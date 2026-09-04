@@ -74,9 +74,9 @@ int SidebarModel::countFor(const Row& row, const UnreadCounts& counts) const {
     return 0;
 }
 
-QList<SidebarModel::Row> SidebarModel::childRows(qint64 accountId, qint64 folderId) const {
+QList<SidebarModel::Row> SidebarModel::childRows(const QList<FeedRecord>& feeds, qint64 folderId) const {
     QList<Row> out;
-    for (const auto& f : m_store.feeds(accountId)) {
+    for (const auto& f : feeds) {
         if (!f.folderId || *f.folderId != folderId) continue;
         Row r; r.kind = "feed"; r.title = displayTitle(f); r.depth = 2; r.itemId = f.id; r.viewKind = int(ViewKind::Feed);
         r.iconPath = f.iconPath; r.errorText = f.lastError; r.accountId = f.accountId; r.folderId = folderId;
@@ -102,7 +102,7 @@ void SidebarModel::rebuild() {
             Row fr; fr.kind = "folder"; fr.title = folder.title; fr.depth = 1; fr.itemId = folder.id;
             fr.viewKind = int(ViewKind::Folder); fr.accountId = acc.id; fr.expanded = !m_collapsed.contains(folder.id);
             m_rows << fr;
-            if (fr.expanded) m_rows << childRows(acc.id, folder.id);
+            if (fr.expanded) m_rows << childRows(feeds, folder.id);
         }
         for (const auto& f : feeds) {
             if (f.folderId) continue;
@@ -157,7 +157,7 @@ void SidebarModel::toggleFolder(qint64 folderId) {
         m_collapsed.insert(folderId);
         m_rows[folderRow].expanded = false;
     } else {
-        QList<Row> children = childRows(folder.accountId, folderId);
+        QList<Row> children = childRows(m_store.feeds(folder.accountId), folderId);
         const auto counts = m_store.unreadCounts();
         for (auto& r : children) r.unread = countFor(r, counts);
         if (!children.isEmpty()) {

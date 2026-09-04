@@ -43,7 +43,7 @@ signals:
 
 private:
     int countFor(const Row& row, const UnreadCounts& counts) const;
-    QList<Row> childRows(qint64 accountId, qint64 folderId) const;
+    QList<Row> childRows(const QList<FeedRecord>& feeds, qint64 folderId) const;
     void onFeedStateChanged(qint64 feedId);
 
     Store& m_store;
