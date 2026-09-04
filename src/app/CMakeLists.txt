@@ -1,6 +1,6 @@
-qt_add_library(rillapp STATIC AppController.h AppController.cpp)
+qt_add_library(rillapp STATIC AppController.h AppController.cpp Settings.h Settings.cpp SingleInstance.h SingleInstance.cpp)
 target_include_directories(rillapp PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(rillapp PUBLIC rillcore)
+target_link_libraries(rillapp PUBLIC rillcore Qt6::Network)
 
 qt_add_executable(rill main.cpp)
 qt_add_qml_module(rill

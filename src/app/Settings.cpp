@@ -1,0 +1,25 @@
+#include "Settings.h"
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QStandardPaths>
+
+Settings::Settings(const QString& path, QObject* parent)
+    : QObject(parent), m_settings(path, QSettings::IniFormat) {
+    QDir().mkpath(QFileInfo(path).absolutePath());
+}
+
+QString Settings::defaultPath() {
+    return QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation) + "/rill.conf";
+}
+
+void Settings::set(const char* key, const QVariant& value) {
+    m_settings.setValue(QLatin1String(key), value);
+    m_settings.sync();
+    restrictPermissions();
+    emit changed();
+}
+
+void Settings::restrictPermissions() {
+    QFile::setPermissions(m_settings.fileName(), QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+}
