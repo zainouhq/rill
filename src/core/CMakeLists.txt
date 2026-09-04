@@ -12,3 +12,7 @@ qt_add_library(rillcore STATIC
 target_include_directories(rillcore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(rillcore PUBLIC RILL_VERSION="${PROJECT_VERSION}")
 target_link_libraries(rillcore PUBLIC Qt6::Core Qt6::Network Qt6::Sql)
+
+qt_add_library(rilltheme STATIC theme/ThemeProvider.h theme/ThemeProvider.cpp)
+target_include_directories(rilltheme PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(rilltheme PUBLIC rillcore Qt6::Gui)
