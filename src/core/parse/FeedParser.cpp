@@ -23,11 +23,15 @@ bool isName(const QXmlStreamReader& r, const char* name) { return r.name() == QL
 bool isNs(const QXmlStreamReader& r, const QString& ns, const char* name) {
     return r.namespaceUri() == ns && r.name() == QLatin1String(name);
 }
-// RSS 2.0 has no default namespace, so its bare elements (title, link, guid, ...) come through
-// with an empty namespaceUri(); matching by local name only lets an unrelated element sharing
-// that name in another namespace (e.g. atom:link, itunes:title) silently win.
-bool isRss2(const QXmlStreamReader& r, const char* name) {
-    return r.namespaceUri().isEmpty() && r.name() == QLatin1String(name);
+// RSS 2.0 usually has no default namespace, so its bare elements (title, link, guid, ...) come
+// through with an empty namespaceUri(); matching by local name only lets an unrelated element
+// sharing that name in another namespace (e.g. atom:link, itunes:title) silently win. Some feeds
+// do declare a default xmlns on <rss> (e.g. "http://backend.userland.com/rss2"), in which case
+// every descendant - including <channel> itself - inherits that namespace instead of being
+// empty; `rootNs` is that document's root namespace (empty when none was declared) and is
+// accepted alongside the empty namespace so such feeds still parse.
+bool isRss2(const QXmlStreamReader& r, const char* name, const QString& rootNs) {
+    return (r.namespaceUri().isEmpty() || r.namespaceUri() == rootNs) && r.name() == QLatin1String(name);
 }
 // RSS 1.0/RDF elements live in the RSS 1.0 namespace when a default xmlns is declared (the
 // common case), or with no namespace when it isn't.
@@ -65,12 +69,13 @@ QString textOf(QXmlStreamReader& r) {
     return r.readElementText(QXmlStreamReader::IncludeChildElements).trimmed();
 }
 
-// `rdf` selects which bare-name matcher applies to this item: RSS 2.0 items require an empty
-// namespace, RDF/RSS 1.0 items accept the RSS 1.0 namespace too (see isRss2/isRdf above).
-void parseRssItem(QXmlStreamReader& r, ParsedItem& item, bool rdf) {
+// `rdf` selects which bare-name matcher applies to this item: RSS 2.0 items accept the empty
+// namespace or the document's root namespace (`rss2Ns`, unused when rdf is true), RDF/RSS 1.0
+// items accept the RSS 1.0 namespace too (see isRss2/isRdf above).
+void parseRssItem(QXmlStreamReader& r, ParsedItem& item, bool rdf, const QString& rss2Ns) {
     QString description, encoded, date;
-    const auto bare = [rdf](const QXmlStreamReader& reader, const char* name) {
-        return rdf ? isRdf(reader, name) : isRss2(reader, name);
+    const auto bare = [rdf, &rss2Ns](const QXmlStreamReader& reader, const char* name) {
+        return rdf ? isRdf(reader, name) : isRss2(reader, name, rss2Ns);
     };
     while (r.readNextStartElement()) {
         if (isNs(r, kContentNs, "encoded")) encoded = textOf(r);
@@ -88,13 +93,13 @@ void parseRssItem(QXmlStreamReader& r, ParsedItem& item, bool rdf) {
     item.publishedAt = FeedParser::parseDate(date);
 }
 
-void parseRss(QXmlStreamReader& r, ParsedFeed& feed) {
+void parseRss(QXmlStreamReader& r, ParsedFeed& feed, const QString& rootNs) {
     while (r.readNextStartElement()) {
-        if (!isRss2(r, "channel")) { r.skipCurrentElement(); continue; }
+        if (!isRss2(r, "channel", rootNs)) { r.skipCurrentElement(); continue; }
         while (r.readNextStartElement()) {
-            if (isRss2(r, "title")) feed.title = HtmlText::toPlainText(textOf(r));
-            else if (isRss2(r, "link")) feed.siteUrl = textOf(r);
-            else if (isRss2(r, "item")) { ParsedItem it; parseRssItem(r, it, false); feed.items.append(it); }
+            if (isRss2(r, "title", rootNs)) feed.title = HtmlText::toPlainText(textOf(r));
+            else if (isRss2(r, "link", rootNs)) feed.siteUrl = textOf(r);
+            else if (isRss2(r, "item", rootNs)) { ParsedItem it; parseRssItem(r, it, false, rootNs); feed.items.append(it); }
             else r.skipCurrentElement();
         }
     }
@@ -110,7 +115,7 @@ void parseRdf(QXmlStreamReader& r, ParsedFeed& feed) {
             }
         } else if (isRdf(r, "item")) {
             ParsedItem it;
-            parseRssItem(r, it, true);
+            parseRssItem(r, it, true, QString());
             feed.items.append(it);
         } else {
             r.skipCurrentElement();
@@ -225,7 +230,7 @@ ParseResult FeedParser::parse(const QByteArray& data, const QUrl& feedUrl) {
         res.error = r.hasError() ? r.errorString() : QStringLiteral("Empty document");
         return res;
     }
-    if (isName(r, "rss")) parseRss(r, res.feed);
+    if (isName(r, "rss")) parseRss(r, res.feed, r.namespaceUri().toString());
     else if (isName(r, "feed") && r.namespaceUri() == kAtomNs) parseAtom(r, res.feed);
     else if (isName(r, "RDF")) parseRdf(r, res.feed);
     else { res.error = "Unknown feed format: <" + r.name().toString() + ">"; return res; }

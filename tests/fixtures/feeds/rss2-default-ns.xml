@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss xmlns="http://backend.userland.com/rss2" version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
+<channel>
+  <title>Default NS Blog</title>
+  <link>https://default-ns.example.com/</link>
+  <atom:link rel="self" href="https://default-ns.example.com/feed.xml"/>
+  <description>Sample</description>
+  <item>
+    <title>First post</title>
+    <link>https://default-ns.example.com/first</link>
+    <guid isPermaLink="false">post-1</guid>
+  </item>
+</channel>
+</rss>

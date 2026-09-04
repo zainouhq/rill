@@ -37,6 +37,17 @@ private slots:
         QVERIFY(!c.guid.isEmpty());                               // hash fallback
         QVERIFY(!c.publishedAt.isValid());
     }
+    void rss2WithDefaultNamespace() {
+        // A default xmlns on <rss> makes every descendant - including <channel> - inherit that
+        // namespace instead of being empty; the bare-name RSS 2.0 matcher must still recognise
+        // them (while continuing to reject atom:link, which lives in a different namespace).
+        auto r = FeedParser::parse(fixture("rss2-default-ns.xml"), QUrl("https://default-ns.example.com/feed.xml"));
+        QVERIFY2(r.ok, qPrintable(r.error));
+        QCOMPARE(r.feed.title, "Default NS Blog");
+        QCOMPARE(r.feed.siteUrl, "https://default-ns.example.com/");   // not clobbered by atom:link
+        QCOMPARE(r.feed.items.size(), 1);
+        QCOMPARE(r.feed.items[0].title, "First post");
+    }
     void atom() {
         auto r = FeedParser::parse(fixture("atom.xml"), QUrl("https://example.org/feed.atom"));
         QVERIFY2(r.ok, qPrintable(r.error));
