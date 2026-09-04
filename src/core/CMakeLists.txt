@@ -6,7 +6,7 @@ qt_add_library(rillcore STATIC
     parse/FeedParser.h parse/FeedParser.cpp
     parse/Opml.h parse/Opml.cpp
     store/Schema.h store/Store.h store/Store.cpp
-    sources/Source.h sync/ActionQueue.h sync/ActionQueue.cpp
+    sources/Source.h sources/LocalSource.h sources/LocalSource.cpp sync/ActionQueue.h sync/ActionQueue.cpp
 )
 target_include_directories(rillcore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(rillcore PUBLIC RILL_VERSION="${PROJECT_VERSION}")

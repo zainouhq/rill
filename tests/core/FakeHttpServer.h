@@ -1,0 +1,25 @@
+#pragma once
+#include <QHash>
+#include <QObject>
+#include <QTcpServer>
+#include <functional>
+
+class FakeHttpServer : public QObject {
+    Q_OBJECT
+public:
+    struct Request { QString method, path, query; QHash<QString, QString> headers; QByteArray body; };
+    struct Response { int status = 200; QByteArray body; QHash<QString, QString> headers; };
+    using Handler = std::function<Response(const Request&)>;
+
+    explicit FakeHttpServer(QObject* parent = nullptr);
+    QString baseUrl() const;
+    void route(const QString& path, Handler h);
+    void routeStatic(const QString& path, int status, const QByteArray& body, const QHash<QString, QString>& headers = {});
+
+    QList<Request> requests;
+
+private:
+    void onNewConnection();
+    QTcpServer m_server;
+    QHash<QString, Handler> m_routes;
+};
