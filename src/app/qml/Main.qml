@@ -90,8 +90,8 @@ ApplicationWindow {
                     else if (event.key === Qt.Key_K) { decrementCurrentIndex(); event.accepted = true }
                     else if (event.key === Qt.Key_S && detail.articleId > 0) { App.setStarred(detail.articleId, !detail.starred); event.accepted = true }
                     else if (event.key === Qt.Key_M && detail.articleId > 0) { App.setRead(detail.articleId, !detail.read); event.accepted = true }
-                    else if (event.key === Qt.Key_V && detail.info.url) { Qt.openUrlExternally(detail.info.url); event.accepted = true }
-                    else if (event.key === Qt.Key_R && (event.modifiers & Qt.ControlModifier)) { App.refresh(); event.accepted = true }
+                    else if ((event.key === Qt.Key_V || event.key === Qt.Key_B) && detail.info.url) { Qt.openUrlExternally(detail.info.url); event.accepted = true }
+                    else if (event.key === Qt.Key_R) { App.refresh(); event.accepted = true }
                 }
             }
         }

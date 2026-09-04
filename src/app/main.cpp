@@ -17,7 +17,6 @@
 
 int main(int argc, char* argv[]) {
     QGuiApplication app(argc, argv);
-    QCoreApplication::setOrganizationName("rill");
     QCoreApplication::setApplicationName("rill");
     QCoreApplication::setApplicationVersion(rill::version());
 
