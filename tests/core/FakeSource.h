@@ -1,0 +1,38 @@
+#pragma once
+#include <QSet>
+#include "sources/Source.h"
+
+class FakeSource : public rill::Source {
+    Q_OBJECT
+public:
+    using rill::Source::Source;
+
+    QList<rill::PendingAction> pushed;
+    QList<rill::PendingAction>* pushedSink = nullptr;   // optional external copy that outlives this object
+    QSet<QString> failActions;                  // action names whose push fails
+    rill::ItemBatch batch;
+    QString itemsError;
+    rill::SubscriptionSnapshot subs;            // if feeds empty, echoes `current`
+    int fetchItemsCalls = 0;
+
+    void fetchSubscriptions(const QList<rill::FeedRecord>& current,
+                            rill::Callback<rill::SubscriptionSnapshot> done) override {
+        if (subs.feeds.isEmpty()) { rill::SubscriptionSnapshot s; s.feeds = current; done(rill::Result<rill::SubscriptionSnapshot>::success(s)); }
+        else done(rill::Result<rill::SubscriptionSnapshot>::success(subs));
+    }
+    void fetchItems(const QList<rill::FeedRecord>&, const rill::SyncCursor&, rill::Callback<rill::ItemBatch> done) override {
+        ++fetchItemsCalls;
+        if (!itemsError.isEmpty()) done(rill::Result<rill::ItemBatch>::failure(itemsError));
+        else done(rill::Result<rill::ItemBatch>::success(batch));
+    }
+    void fetchStateIds(rill::Callback<rill::StateSnapshot> done) override {
+        done(rill::Result<rill::StateSnapshot>::success(rill::StateSnapshot{}));
+    }
+    void pushAction(const rill::PendingAction& a, const std::optional<rill::ArticleRecord>&, rill::Callback<rill::Unit> done) override {
+        if (failActions.contains(a.action)) { done(rill::Result<rill::Unit>::failure("push failed")); return; }
+        pushed.append(a);
+        if (pushedSink) pushedSink->append(a);
+        done(rill::Result<rill::Unit>::success(rill::Unit{}));
+    }
+    bool supportsMarkAllRead() const override { return true; }
+};
