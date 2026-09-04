@@ -1,0 +1,41 @@
+import QtQuick
+import Rill
+
+Rectangle {
+    id: pane
+    color: Theme.darkerBackground
+    property bool paneFocused: false
+    property alias currentRow: list.currentIndex
+    function next() { if (list.currentIndex + 1 < list.count) { list.currentIndex++; select() } }
+    function previous() { if (list.currentIndex > 0) { list.currentIndex--; select() } }
+    function select() { App.accountFilter = App.accounts.data(App.accounts.index(list.currentIndex, 0), Qt.UserRole + 1) }
+
+    FocusInset { active: pane.paneFocused }
+    ListView {
+        id: list
+        anchors.fill: parent
+        anchors.topMargin: 8
+        model: App.accounts
+        clip: true
+        currentIndex: Math.max(0, App.accounts.rowForAccount(App.accountFilter))
+        delegate: Rectangle {
+            required property int index
+            required property var model
+            width: ListView.view.width
+            height: Style.sidebarRowHeight
+            color: index === list.currentIndex ? Theme.withAlpha(Theme.foreground, Style.fillSelected)
+                 : hover.hovered ? Theme.withAlpha(Theme.foreground, Style.fillHover) : "transparent"
+            Behavior on color { ColorAnimation { duration: Style.d(Style.hover) } }
+            HoverHandler { id: hover }
+            Text {
+                anchors.verticalCenter: parent.verticalCenter; x: 12
+                text: (model.kind === "all" ? Icons.users : model.kind === "readlater" ? Icons.bookmark : model.kind === "freshrss" ? Icons.globe : Icons.rss) + "  " + model.name
+                color: index === list.currentIndex ? Theme.brightForeground : Theme.foreground
+                font.family: Theme.fontFamily; font.pixelSize: 13
+                elide: Text.ElideRight; width: parent.width - 60
+            }
+            Badge { anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter; value: model.unreadCount }
+            TapHandler { onTapped: { list.currentIndex = index; pane.select() } }
+        }
+    }
+}

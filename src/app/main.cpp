@@ -8,6 +8,7 @@
 #include <QTextStream>
 #include <QTimer>
 #include <QtQml>
+#include <QtQml/qqmlextensionplugin.h>
 #include <QtWebEngineQuick/qtwebenginequickglobal.h>
 #include "AppController.h"
 #include "Settings.h"
@@ -18,6 +19,8 @@
 #include "store/Store.h"
 #include "sync/SyncEngine.h"
 #include "theme/ThemeProvider.h"
+
+Q_IMPORT_QML_PLUGIN(RillPlugin)
 
 int main(int argc, char* argv[]) {
     QtWebEngineQuick::initialize();

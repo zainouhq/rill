@@ -1,0 +1,12 @@
+set_source_files_properties(Style.qml Icons.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
+
+qt_add_qml_module(rillqml
+    URI Rill
+    VERSION 1.0
+    STATIC
+    QML_FILES
+        Main.qml Style.qml Icons.qml
+        FocusInset.qml PaneSplitter.qml Scrim.qml Badge.qml Toast.qml
+        AccountsPane.qml Sidebar.qml ArticleList.qml ArticleView.qml
+)
+target_link_libraries(rillqml PUBLIC Qt6::Quick Qt6::QuickControls2 Qt6::WebEngineQuick)

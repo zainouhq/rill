@@ -4,142 +4,193 @@ import Rill
 
 ApplicationWindow {
     id: win
-    width: 1280; height: 800; visible: true
+    width: 1280; height: 800
+    minimumWidth: 480; minimumHeight: 400
+    visible: true
     title: "Rill"
     color: Theme.background
+    font.family: Theme.fontFamily
+    font.pixelSize: 13
 
-    Row {
-        anchors.fill: parent
+    Binding { target: Style; property: "reduceMotion"; value: App.settings.reduceMotion }
 
-        Rectangle {
-            id: sidebar
-            width: 240; height: parent.height
-            color: Theme.darkBackground
-            ListView {
-                id: sidebarList
-                anchors.fill: parent
-                model: App.sidebar
-                clip: true
-                delegate: Rectangle {
-                    required property int index
-                    required property var model
-                    width: ListView.view.width
-                    height: model.kind === "account" ? 32 : 28
-                    color: ListView.isCurrentItem ? Theme.selection : "transparent"
-                    Text {
-                        anchors.verticalCenter: parent.verticalCenter
-                        x: 12 + model.depth * 14
-                        text: model.title
-                        color: model.kind === "account" ? Theme.darkForeground
-                             : model.hasError ? Theme.red
-                             : model.unreadCount > 0 ? Theme.brightForeground : Theme.foreground
-                        font.family: Theme.fontFamily; font.pixelSize: 13
-                        font.bold: model.kind === "account"
-                    }
-                    Text {
-                        anchors.right: parent.right; anchors.rightMargin: 12
-                        anchors.verticalCenter: parent.verticalCenter
-                        visible: model.unreadCount > 0
-                        text: model.unreadCount
-                        color: Theme.accent
-                        font.family: Theme.fontFamily; font.pixelSize: 12
-                    }
-                    MouseArea {
-                        anchors.fill: parent
-                        enabled: model.viewKind >= 0
-                        onClicked: { sidebarList.currentIndex = index; App.selectView(model.viewKind, model.itemId) }
-                    }
-                }
-            }
-        }
+    // ---- state ----------------------------------------------------------------
+    readonly property int mode: Style.modeFor(width)           // 3 panes, 2 overlay, 1 stack
+    property bool accountsVisible: App.settings.accountsVisible
+    property bool sidebarCollapsed: App.settings.sidebarCollapsed
+    property bool overlayOpen: false
+    property int stackDepth: 2                                 // 0 accounts, 1 sidebar, 2 list, 3 article
+    property int focusedPane: 2
+    property int currentArticleId: 0
+    readonly property bool typing: activeFocusItem !== null && activeFocusItem !== undefined
+                                   && typeof activeFocusItem.cursorPosition === "number"
+    readonly property bool modal: dialogs.open
 
-        Rectangle { width: 1; height: parent.height; color: Theme.withAlpha(Theme.foreground, 0.25) }
+    onModeChanged: { overlayOpen = false; if (mode === 1) stackDepth = currentArticleId > 0 ? 3 : 2 }
+    onAccountsVisibleChanged: App.settings.accountsVisible = accountsVisible
+    onSidebarCollapsedChanged: App.settings.sidebarCollapsed = sidebarCollapsed
 
-        Rectangle {
-            id: listPane
-            width: 320; height: parent.height
-            color: Theme.background
-            ListView {
-                id: articleList
-                anchors.fill: parent
-                model: App.articles
-                clip: true
-                focus: true
-                onCurrentIndexChanged: {
-                    const id = App.articles.articleIdAt(currentIndex)
-                    if (id > 0) { detail.articleId = id; App.setRead(id, true) }
-                }
-                delegate: Rectangle {
-                    required property int index
-                    required property var model
-                    width: ListView.view.width
-                    height: 84
-                    color: ListView.isCurrentItem ? Theme.selection : "transparent"
-                    Rectangle { width: 8; height: 8; radius: 4; x: 10; y: 14; color: Theme.accent; visible: !model.isRead }
-                    Column {
-                        x: 26; y: 8; width: parent.width - 40; spacing: 2
-                        Text { width: parent.width; text: model.feedTitle; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: 11; elide: Text.ElideRight }
-                        Text { width: parent.width; text: model.title; color: model.isRead ? Theme.foreground : Theme.brightForeground; font.family: Theme.fontFamily; font.pixelSize: 13; wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight }
-                        Text { width: parent.width; text: model.summary; color: Theme.lightForeground; font.family: Theme.fontFamily; font.pixelSize: 11; elide: Text.ElideRight }
-                    }
-                    Text { anchors.right: parent.right; anchors.rightMargin: 10; y: 10; visible: model.isStarred; text: "★"; color: Theme.yellow; font.pixelSize: 12 }
-                    MouseArea { anchors.fill: parent; onClicked: articleList.currentIndex = index }
-                }
-                Keys.onPressed: (event) => {
-                    if (event.key === Qt.Key_J) { incrementCurrentIndex(); event.accepted = true }
-                    else if (event.key === Qt.Key_K) { decrementCurrentIndex(); event.accepted = true }
-                    else if (event.key === Qt.Key_S && detail.articleId > 0) { App.setStarred(detail.articleId, !detail.starred); event.accepted = true }
-                    else if (event.key === Qt.Key_M && detail.articleId > 0) { App.setRead(detail.articleId, !detail.read); event.accepted = true }
-                    else if ((event.key === Qt.Key_V || event.key === Qt.Key_B) && detail.info.url) { Qt.openUrlExternally(detail.info.url); event.accepted = true }
-                    else if (event.key === Qt.Key_R) { App.refresh(); event.accepted = true }
-                }
-            }
-        }
-
-        Rectangle { width: 1; height: parent.height; color: Theme.withAlpha(Theme.foreground, 0.25) }
-
-        Rectangle {
-            id: detail
-            width: parent.width - 240 - 320 - 2; height: parent.height
-            color: Theme.background
-            property int articleId: 0
-            property int version: 0
-            property var info: (version, articleId > 0 ? App.articleDetails(articleId) : ({}))
-            property bool starred: info.isStarred === true
-            property bool read: info.isRead === true
-            Connections { target: App.articles; function onDataChanged() { detail.version++ } }
-            Flickable {
-                anchors.fill: parent; anchors.margins: 24
-                contentHeight: body.height; clip: true
-                Column {
-                    id: body
-                    width: parent.width; spacing: 12
-                    Text { width: parent.width; text: detail.info.title || ""; color: Theme.brightForeground; font.family: Theme.fontFamily; font.pixelSize: 20; wrapMode: Text.WordWrap }
-                    Text { text: (detail.info.feedTitle || "") + (detail.info.author ? " · " + detail.info.author : ""); color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: 12 }
-                    Text {
-                        width: parent.width
-                        text: detail.info.contentHtml || ""
-                        textFormat: Text.RichText
-                        color: Theme.foreground
-                        font.family: Theme.readingFontFamily; font.pixelSize: 15
-                        wrapMode: Text.WordWrap
-                        onLinkActivated: (link) => Qt.openUrlExternally(link)
-                    }
-                }
-            }
-        }
+    function visiblePanes() {
+        if (mode === 1) return [stackDepth]
+        if (mode === 2) return overlayOpen ? (accountsVisible ? [0, 1] : [1]) : [2, 3]
+        const v = []
+        if (accountsVisible) v.push(0)
+        if (!sidebarCollapsed) v.push(1)
+        v.push(2); v.push(3)
+        return v
+    }
+    function focusPane(p) {
+        focusedPane = p
+        if (p === 0) accountsPane.forceActiveFocus()
+        else if (p === 1) sidebar.forceActiveFocus()
+        else if (p === 2) articleList.forceActiveFocus()
+        else articleView.forceActiveFocus()
+    }
+    function moveFocus(step) {
+        if (mode === 1) { stackDepth = Math.max(accountsVisible ? 0 : 1, Math.min(3, stackDepth + step)); focusPane(stackDepth); return }
+        if (mode === 2 && !overlayOpen && step < 0 && focusedPane === 2) { overlayOpen = true; focusPane(1); return }
+        if (mode === 2 && overlayOpen && step > 0 && focusedPane === 1) { overlayOpen = false; focusPane(2); return }
+        const v = visiblePanes()
+        let i = v.indexOf(focusedPane); if (i < 0) i = 0
+        focusPane(v[Math.max(0, Math.min(v.length - 1, i + step))])
+    }
+    function showArticle(id) {
+        currentArticleId = id
+        if (mode === 1) { stackDepth = 3; focusPane(3) }
+    }
+    function toggleAccounts() {
+        accountsVisible = !accountsVisible
+        if (accountsVisible) focusPane(0)
+        else if (focusedPane === 0) focusPane(1)
+    }
+    function popStack() {
+        if (mode === 1 && stackDepth > (accountsVisible ? 0 : 1)) { stackDepth--; focusPane(stackDepth); return true }
+        if (mode === 2 && overlayOpen) { overlayOpen = false; focusPane(2); return true }
+        return false
     }
 
-    footer: Rectangle {
-        height: 24
+    // ---- panes ------------------------------------------------------------------
+    Item {
+        id: panes
+        anchors { left: parent.left; right: parent.right; top: parent.top; bottom: footer.top }
+
+        readonly property int accountsW: win.accountsVisible ? App.settings.accountsWidth : 0
+        readonly property int sidebarW: win.sidebarCollapsed ? 0 : App.settings.sidebarWidth
+        readonly property int listW: App.settings.listWidth
+        readonly property bool animate: !accountsSplit.dragging && !sidebarSplit.dragging && !listSplit.dragging
+
+        function paneX(i) {
+            if (win.mode === 3) return i === 0 ? 0 : i === 1 ? accountsW : i === 2 ? accountsW + sidebarW + (sidebarW > 0 ? 1 : 0) : accountsW + sidebarW + (sidebarW > 0 ? 1 : 0) + listW + 1
+            if (win.mode === 2) {
+                if (i === 0) return win.overlayOpen ? 0 : -(accountsW + sidebarW)
+                if (i === 1) return win.overlayOpen ? accountsW : -sidebarW
+                return i === 2 ? 0 : listW + 1
+            }
+            return i < win.stackDepth ? -width / 3 : i === win.stackDepth ? 0 : width
+        }
+        function paneW(i) {
+            if (win.mode === 1) return width
+            if (i === 0) return accountsW
+            if (i === 1) return win.mode === 2 ? App.settings.sidebarWidth : sidebarW
+            if (i === 2) return listW
+            return win.mode === 3 ? width - paneX(3) : width - listW - 1
+        }
+        function paneOpacity(i) { return win.mode === 1 && i < win.stackDepth ? 0.6 : 1 }
+
+        AccountsPane {
+            id: accountsPane
+            x: panes.paneX(0); width: panes.paneW(0); height: parent.height; z: win.mode === 2 ? 5 : 1
+            opacity: panes.paneOpacity(0); clip: true
+            paneFocused: win.focusedPane === 0
+            Behavior on x { enabled: panes.animate; NumberAnimation { duration: Style.d(win.mode === 1 ? Style.stackPush : Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
+            Behavior on width { enabled: panes.animate; NumberAnimation { duration: Style.d(Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
+            Behavior on opacity { NumberAnimation { duration: Style.d(Style.fade) } }
+        }
+        Sidebar {
+            id: sidebar
+            x: panes.paneX(1); width: panes.paneW(1); height: parent.height; z: win.mode === 2 ? 5 : 1
+            opacity: panes.paneOpacity(1); clip: true
+            paneFocused: win.focusedPane === 1
+            onViewSelected: function(kind, id) { if (win.mode === 1) { win.stackDepth = 2; win.focusPane(2) } else if (win.mode === 2) { win.overlayOpen = false; win.focusPane(2) } }
+            Behavior on x { enabled: panes.animate; NumberAnimation { duration: Style.d(win.mode === 1 ? Style.stackPush : win.mode === 2 ? Style.overlaySlide : Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
+            Behavior on width { enabled: panes.animate; NumberAnimation { duration: Style.d(Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
+            Behavior on opacity { NumberAnimation { duration: Style.d(Style.fade) } }
+        }
+        Scrim { shown: win.mode === 2 && win.overlayOpen; z: 4; onClicked: win.popStack() }
+        ArticleList {
+            id: articleList
+            x: panes.paneX(2); width: panes.paneW(2); height: parent.height
+            opacity: panes.paneOpacity(2); clip: true
+            paneFocused: win.focusedPane === 2
+            onArticleActivated: function(id) { win.showArticle(id) }
+            Behavior on x { enabled: panes.animate; NumberAnimation { duration: Style.d(win.mode === 1 ? Style.stackPush : Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
+            Behavior on width { enabled: panes.animate; NumberAnimation { duration: Style.d(Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
+            Behavior on opacity { NumberAnimation { duration: Style.d(Style.fade) } }
+        }
+        ArticleView {
+            id: articleView
+            x: panes.paneX(3); width: panes.paneW(3); height: parent.height
+            opacity: panes.paneOpacity(3); clip: true
+            paneFocused: win.focusedPane === 3
+            articleId: win.currentArticleId
+            onReachedEnd: articleList.next()
+            Behavior on x { enabled: panes.animate; NumberAnimation { duration: Style.d(win.mode === 1 ? Style.stackPush : Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
+            Behavior on width { enabled: panes.animate; NumberAnimation { duration: Style.d(Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
+            Behavior on opacity { NumberAnimation { duration: Style.d(Style.fade) } }
+        }
+
+        PaneSplitter { id: accountsSplit; visible: win.mode === 3 && win.accountsVisible; x: panes.paneX(1) - 1; height: parent.height; z: 3
+                       value: App.settings.accountsWidth; minimum: Style.accountsMin; maximum: Style.accountsMax
+                       onValueChanged: App.settings.accountsWidth = value }
+        PaneSplitter { id: sidebarSplit; visible: win.mode === 3 && !win.sidebarCollapsed; x: panes.paneX(2) - 1; height: parent.height; z: 3
+                       value: App.settings.sidebarWidth; minimum: Style.sidebarMin; maximum: Style.sidebarMax
+                       onValueChanged: App.settings.sidebarWidth = value }
+        PaneSplitter { id: listSplit; visible: win.mode !== 1; x: panes.paneX(3) - 1; height: parent.height; z: 3
+                       value: App.settings.listWidth; minimum: Style.listMin; maximum: Math.min(Style.listMax, panes.width - panes.paneX(2) - Style.articleMin)
+                       onValueChanged: App.settings.listWidth = value }
+    }
+
+    // ---- footer -----------------------------------------------------------------
+    Rectangle {
+        id: footer
+        anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+        height: Style.footerHeight
         color: Theme.darkBackground
+        Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: Theme.withAlpha(Theme.foreground, Style.borderAlpha) }
         Text {
             anchors.verticalCenter: parent.verticalCenter; x: 12
-            text: App.syncing ? "Refreshing…" : (App.pendingCount > 0 ? App.statusMessage + "  ·  " + App.pendingCount + " pending" : App.statusMessage)
-            color: Theme.darkForeground
-            font.family: Theme.fontFamily; font.pixelSize: 11
+            text: App.syncing ? Icons.refresh + "  Refreshing…" : (App.statusMessage + (App.pendingCount > 0 ? "  ·  " + App.pendingCount + " pending" : ""))
+            color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: 11
         }
     }
 
-    Component.onCompleted: { sidebarList.currentIndex = 0; App.selectView(0, 0) }
+    Item { id: dialogs; property bool open: false; anchors.fill: parent; z: 50 }
+    Toast { id: toast }
+    Connections { target: App; function onToast(message) { toast.show(message) } function onRaiseRequested() { win.raise(); win.requestActivate() } }
+
+    // ---- keyboard map -----------------------------------------------------------
+    readonly property bool keysEnabled: !typing && !modal
+    Shortcut { sequences: ["Left"]; enabled: win.keysEnabled; onActivated: win.moveFocus(-1) }
+    Shortcut { sequences: ["Right"]; enabled: win.keysEnabled; onActivated: win.moveFocus(1) }
+    Shortcut { sequences: ["U"]; enabled: win.keysEnabled; onActivated: win.toggleAccounts() }
+    Shortcut { sequences: ["J"]; enabled: win.keysEnabled; onActivated: win.focusedPane === 0 ? accountsPane.next() : win.focusedPane === 1 ? sidebar.next() : articleList.next() }
+    Shortcut { sequences: ["K"]; enabled: win.keysEnabled; onActivated: win.focusedPane === 0 ? accountsPane.previous() : win.focusedPane === 1 ? sidebar.previous() : articleList.previous() }
+    Shortcut { sequences: ["N"]; enabled: win.keysEnabled; onActivated: sidebar.next() }
+    Shortcut { sequences: ["P"]; enabled: win.keysEnabled; onActivated: sidebar.previous() }
+    Shortcut { sequences: ["X"]; enabled: win.keysEnabled; onActivated: sidebar.toggleFolder() }
+    Shortcut { sequences: ["M"]; enabled: win.keysEnabled; onActivated: articleList.toggleRead() }
+    Shortcut { sequences: ["S"]; enabled: win.keysEnabled; onActivated: articleList.toggleStar() }
+    Shortcut { sequences: ["R"]; enabled: win.keysEnabled; onActivated: App.refresh() }
+    Shortcut { sequences: ["V"]; enabled: win.keysEnabled; onActivated: articleView.openInBrowser(false) }
+    Shortcut { sequences: ["B"]; enabled: win.keysEnabled; onActivated: articleView.openInBrowser(true) }
+    Shortcut { sequences: ["Shift+C"]; enabled: win.keysEnabled; onActivated: articleView.copyLink() }
+    Shortcut { sequences: ["Space"]; enabled: win.keysEnabled; onActivated: articleView.pageDown() }
+    Shortcut { sequences: ["Shift+Space"]; enabled: win.keysEnabled; onActivated: articleView.pageUp() }
+    Shortcut { sequences: ["Escape"]; enabled: !win.modal; onActivated: { if (win.typing) win.focusPane(win.focusedPane); else win.popStack() } }
+
+    Component.onCompleted: {
+        App.selectView(App.settings.startView, 0)
+        sidebar.selectRow(App.sidebar.rowForView(App.settings.startView, 0))
+        focusPane(2)
+    }
 }
