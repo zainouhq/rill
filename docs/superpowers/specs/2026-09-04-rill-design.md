@@ -201,7 +201,7 @@ each feed URL. `FreshRssSource` maps the calls to GReader endpoints. The
 - Dedupe key order: guid → link → sha1(title + published).
 - Favicon: fetched from `<site_url>/favicon.ico` or `<link rel=icon>` of the
   site page, cached under `~/.cache/rill/icons/`, refreshed weekly.
-- Failure policy: on error `fail_count++`, `next_refresh_at = now + min(24h, interval * 2^fail_count)`, `last_error` shown in sidebar. Success resets both.
+- Failure policy: on error `fail_count++`, `next_refresh_at = now + min(24h, interval * 2^fail_count)`, `last_error` shown in sidebar. Success (including 304) resets both and sets `next_refresh_at = now`, so the feed is due again at the next scheduler tick; `next_refresh_at` only ever pushes a feed into the future after failures.
 
 ## 7. FreshRssSource (Google Reader API)
 
@@ -239,6 +239,11 @@ Sync algorithm:
 - One engine, one timer. Default interval 15 min (setting: 5/15/30/60/manual).
   Manual refresh via pull-to-refresh, `Ctrl+R`, or the sidebar button.
 - Runs accounts sequentially, feeds within a local account concurrently.
+- Actions are queued only for accounts that sync remotely (FreshRSS); local
+  and read-later accounts write to the store and nothing else.
+- Retention runs from the engine: when a refresh run ends, at most once per
+  24 h, articles older than the retention setting (default 30 days, 0
+  disables) are pruned per §7.4.
 - `ActionQueue` drains per account, oldest first; coalesces opposite actions on
   the same article (read then unread → nothing). Failed actions stay in the
   queue; the UI shows a subtle "N changes pending" indicator in the sidebar
