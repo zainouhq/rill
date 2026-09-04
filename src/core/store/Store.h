@@ -58,6 +58,8 @@ public:
     void setStarred(qint64 articleId, bool starred);
     void setReaderHtml(qint64 articleId, const QString& html);
     int markAllRead(const ViewSelector& view, qint64 cutoffPublishedAt);
+    int unreadCount(const ViewSelector& view) const;
+    QList<qint64> unreadAccountIds(const ViewSelector& view) const;      // distinct accounts with an unread article in view
     QList<ArticleRecord> search(const ViewSelector& view, const QString& query, int limit = 200) const;
     UnreadCounts unreadCounts() const;
     int prune(int retentionDays, qint64 now);

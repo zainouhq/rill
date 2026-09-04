@@ -1,12 +1,31 @@
 #include <QtTest>
 #include <QTemporaryDir>
+#include <QTimer>
 #include "AppController.h"
 #include "Settings.h"
+#include "reader/ReaderExtractor.h"
 #include "store/Store.h"
 #include "sync/SyncEngine.h"
 #include "theme/ThemeProvider.h"
 
 using namespace rill;
+
+namespace {
+// A ReaderExtractor that never touches the network or WebEngine: extract() is overridden to hand
+// back a caller-configured ExtractResult on the next event loop turn. Constructed with a null
+// QNetworkAccessManager, which the base class must tolerate since this fake never calls the base
+// extract()/extractFromHtml() (so ensureProfile()/m_nam are never reached).
+class FakeExtractor : public ReaderExtractor {
+public:
+    FakeExtractor() : ReaderExtractor(nullptr) {}
+    ExtractResult result;
+    int calls = 0;
+    void extract(const QUrl&, std::function<void(ExtractResult)> done) override {
+        ++calls;
+        QTimer::singleShot(0, [done, r = result] { done(r); });
+    }
+};
+}
 
 class tst_appcontroller : public QObject {
     Q_OBJECT
@@ -27,6 +46,30 @@ class tst_appcontroller : public QObject {
             QList<ParsedItem> items;
             for (int i = 0; i < n; ++i) { ParsedItem it; it.guid = url + QString::number(i); it.title = "T" + QString::number(i);
                 it.contentHtml = "<p>content " + QString::number(i) + "</p>"; it.publishedAt = QDateTime({2025, 9, 1 + i}, {0, 0}, QTimeZone::UTC); items << it; }
+            store.upsertArticles(feedId, items, 1);
+            return feedId;
+        }
+    };
+    // Same shape as Env but wired to a FakeExtractor, for the live-extractor-path tests.
+    struct FakeEnv {
+        QTemporaryDir dir;
+        Store store;
+        bool opened = store.open(":memory:");
+        SyncEngine engine{store};
+        Settings settings{dir.path() + "/rill.conf"};
+        ThemeProvider theme{dir.path()};
+        FakeExtractor extractor;
+        AppController c{store, engine, settings, theme, &extractor};
+        FakeEnv() { Q_ASSERT(opened); theme.setFontResolver([](const QString&) { return "T"; }); c.ensureDefaultAccounts(); }
+        qint64 local() { return store.accountByKind("local")->id; }
+        qint64 addFeedWithArticles(const QString& url, int n) {
+            c.addFeed(url, url);
+            const auto feeds = store.feeds(local());
+            const qint64 feedId = feeds.last().id;
+            QList<ParsedItem> items;
+            for (int i = 0; i < n; ++i) { ParsedItem it; it.guid = url + QString::number(i); it.title = "T" + QString::number(i);
+                it.url = url + "/" + QString::number(i);      // requestReader() needs a non-empty article url to invoke the extractor
+                it.contentHtml = "<p>content " + QString::number(i) + "</p>"; items << it; }
             store.upsertArticles(feedId, items, 1);
             return feedId;
         }
@@ -172,6 +215,57 @@ private slots:
         QCOMPARE(raise.count(), 2);
         e.c.handleInstanceMessage("bogus");
         QCOMPARE(raise.count(), 2);
+    }
+    void requestReaderStoresHtmlAndSignals() {
+        FakeEnv e;
+        const qint64 feed = e.addFeedWithArticles("https://x/feed", 1);
+        const qint64 id = e.store.articles({ViewKind::Feed, feed})[0].id;
+        e.extractor.result = ExtractResult{true, "Title", "By", "<p>clean</p>", QString()};
+        QSignalSpy ready(&e.c, &AppController::readerReady);
+        e.c.requestReader(id);
+        QTRY_COMPARE(ready.count(), 1);
+        QCOMPARE(ready[0][0].toLongLong(), id);
+        QVERIFY(e.c.hasReaderHtml(id));
+        QVERIFY(e.c.articleHtml(id, true).contains("<p>clean</p>"));
+        e.c.requestReader(id);            // already has reader html: emits again without calling the fake
+        QTRY_COMPARE(ready.count(), 2);
+        QCOMPARE(e.extractor.calls, 1);
+    }
+    void requestReaderFailurePropagates() {
+        FakeEnv e;
+        const qint64 feed = e.addFeedWithArticles("https://x/feed", 1);
+        const qint64 id = e.store.articles({ViewKind::Feed, feed})[0].id;
+        e.extractor.result = ExtractResult{false, QString(), QString(), QString(), "boom"};
+        QSignalSpy failed(&e.c, &AppController::readerFailed);
+        e.c.requestReader(id);
+        QTRY_COMPARE(failed.count(), 1);
+        QCOMPARE(failed[0][0].toLongLong(), id);
+        QCOMPARE(failed[0][1].toString(), "boom");
+    }
+    void addReadLaterInsertsArticle() {
+        FakeEnv e;
+        e.extractor.result = ExtractResult{true, "Saved title", QString(), "<p>content</p>", QString()};
+        QSignalSpy toast(&e.c, &AppController::toast);
+        e.c.addReadLater("https://example.com/a");
+        QTRY_COMPARE(toast.count(), 1);
+        QVERIFY(toast[0][0].toString().contains("Saved to Read Later"));
+        const auto rl = e.store.accountByKind("readlater");
+        const auto feeds = e.store.feeds(rl->id);
+        QCOMPARE(feeds.size(), 1);
+        auto arts = e.store.articles({ViewKind::Feed, feeds[0].id});
+        QCOMPARE(arts.size(), 1);
+        QCOMPARE(arts[0].title, "Saved title");
+        QVERIFY(!arts[0].readerHtml.isEmpty());
+
+        e.extractor.result = ExtractResult{false, QString(), QString(), QString(), "network fail"};
+        e.c.addReadLater("https://example.com/b");
+        QTRY_COMPARE(toast.count(), 2);
+        QVERIFY(toast[1][0].toString().contains("Saved link only"));
+        arts = e.store.articles({ViewKind::Feed, feeds[0].id});
+        QCOMPARE(arts.size(), 2);
+        bool found = false;
+        for (const auto& a : arts) if (a.url == "https://example.com/b") { QCOMPARE(a.title, a.url); found = true; }
+        QVERIFY(found);
     }
 };
 QTEST_GUILESS_MAIN(tst_appcontroller)

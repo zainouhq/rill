@@ -33,16 +33,25 @@ const char* const kWrapper = R"JS(
 }
 
 ReaderExtractor::ReaderExtractor(QNetworkAccessManager* nam, QObject* parent) : QObject(parent), m_nam(nam) {
-    m_profile = new QWebEngineProfile(this);            // off-the-record by default
-    m_profile->settings()->setAttribute(QWebEngineSettings::AutoLoadImages, false);
-    m_profile->settings()->setAttribute(QWebEngineSettings::JavascriptEnabled, true);
-    m_profile->settings()->setAttribute(QWebEngineSettings::LocalStorageEnabled, false);
+    // The QWebEngineProfile is created lazily in ensureProfile() (called from extractFromHtml)
+    // rather than here: constructing it requires WebEngine to have been initialised with a GUI
+    // application (QtWebEngineQuick::initialize() + QGuiApplication), which a GUILESS test that
+    // never calls extractFromHtml (e.g. one using a fake that overrides extract()) does not do.
     QFile js(":/rill/reader/Readability.js");
     if (js.open(QIODevice::ReadOnly)) m_readabilityJs = QString::fromUtf8(js.readAll());
     else qCWarning(rillReader) << "Readability.js resource missing";
 }
 
+void ReaderExtractor::ensureProfile() {
+    if (m_profile) return;
+    m_profile = new QWebEngineProfile(this);            // off-the-record by default
+    m_profile->settings()->setAttribute(QWebEngineSettings::AutoLoadImages, false);
+    m_profile->settings()->setAttribute(QWebEngineSettings::JavascriptEnabled, true);
+    m_profile->settings()->setAttribute(QWebEngineSettings::LocalStorageEnabled, false);
+}
+
 void ReaderExtractor::extract(const QUrl& url, std::function<void(ExtractResult)> done) {
+    if (!m_nam) { ExtractResult r; r.error = "no network access manager"; done(r); return; }
     QNetworkRequest req(url);
     req.setTransferTimeout(20000);
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
@@ -61,6 +70,7 @@ void ReaderExtractor::extract(const QUrl& url, std::function<void(ExtractResult)
 
 void ReaderExtractor::extractFromHtml(const QString& html, const QUrl& baseUrl, std::function<void(ExtractResult)> done) {
     if (m_readabilityJs.isEmpty()) { ExtractResult r; r.error = "Readability.js unavailable"; done(r); return; }
+    ensureProfile();
     auto* page = new QWebEnginePage(m_profile, this);
     connect(page, &QWebEnginePage::loadFinished, this, [this, page, done = std::move(done)](bool ok) {
         if (!ok) { page->deleteLater(); ExtractResult r; r.error = "page failed to load"; done(r); return; }

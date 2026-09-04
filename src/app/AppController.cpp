@@ -94,22 +94,16 @@ void AppController::setStarred(qint64 articleId, bool starred) {
 }
 
 int AppController::unreadCountInView(int viewKind, qint64 id) {
-    const ViewSelector v = scoped(viewKind, id);
-    int n = 0;
-    for (const auto& a : m_store.articles(v, 100000)) if (!a.isRead) ++n;
-    return n;
+    return m_store.unreadCount(scoped(viewKind, id));
 }
 
 int AppController::markAllRead(int viewKind, qint64 id) {
     const ViewSelector v = scoped(viewKind, id);
     const qint64 now = QDateTime::currentSecsSinceEpoch();
-    QHash<qint64, bool> touchedRemote;
-    for (const auto& a : m_store.articles(v, 100000)) {
-        if (a.isRead) continue;
-        const auto feed = m_store.feed(a.feedId);
-        if (!feed) continue;
-        const auto account = m_store.account(feed->accountId);
-        if (account && accountSyncsRemotely(*account)) touchedRemote[account->id] = true;
+    QList<qint64> remoteAccounts;
+    for (qint64 accountId : m_store.unreadAccountIds(v)) {
+        const auto account = m_store.account(accountId);
+        if (account && accountSyncsRemotely(*account)) remoteAccounts << accountId;
     }
     const int n = m_store.markAllRead(v, now);
     if (n > 0) {
@@ -119,8 +113,8 @@ int AppController::markAllRead(int viewKind, qint64 id) {
         case ViewKind::Folder: scope = "folder:" + QString::number(v.id); break;
         default: scope = "all"; break;
         }
-        for (auto it = touchedRemote.cbegin(); it != touchedRemote.cend(); ++it)
-            m_engine.queue().recordMarkAllRead(it.key(), scope, now, now);
+        for (qint64 accountId : remoteAccounts)
+            m_engine.queue().recordMarkAllRead(accountId, scope, now, now);
         updatePendingCount();
     }
     return n;
@@ -154,9 +148,10 @@ void AppController::setMarkReadOnScroll(qint64 accountId, bool on) {
 
 bool AppController::addFeed(const QString& url, const QString& title) {
     const auto local = m_store.accountByKind("local");
-    if (!local || url.trimmed().isEmpty()) return false;
-    for (const auto& f : m_store.feeds(local->id)) if (f.url == url) return false;
-    FeedRecord f; f.accountId = local->id; f.url = url.trimmed(); f.title = title;
+    const QString trimmed = url.trimmed();
+    if (!local || trimmed.isEmpty()) return false;
+    for (const auto& f : m_store.feeds(local->id)) if (f.url == trimmed) return false;
+    FeedRecord f; f.accountId = local->id; f.url = trimmed; f.title = title;
     const qint64 id = m_store.upsertFeed(f);
     if (id > 0) m_engine.refreshFeed(id);
     return id > 0;

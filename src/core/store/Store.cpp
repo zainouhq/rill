@@ -526,6 +526,29 @@ int Store::markAllRead(const ViewSelector& view, qint64 cutoffPublishedAt) {
     return n;
 }
 
+int Store::unreadCount(const ViewSelector& view) const {
+    QVariantList binds;
+    const QString where = viewWhere(view, binds);
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT COUNT(*) FROM articles a WHERE a.is_read = 0 AND %1").arg(where));
+    for (const auto& b : binds) q.addBindValue(b);
+    if (!exec(q, "unreadCount") || !q.next()) return 0;
+    return q.value(0).toInt();
+}
+
+QList<qint64> Store::unreadAccountIds(const ViewSelector& view) const {
+    QList<qint64> out;
+    QVariantList binds;
+    const QString where = viewWhere(view, binds);
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT DISTINCT f.account_id FROM articles a JOIN feeds f ON f.id = a.feed_id "
+                             "WHERE a.is_read = 0 AND %1").arg(where));
+    for (const auto& b : binds) q.addBindValue(b);
+    if (!exec(q, "unreadAccountIds")) return out;
+    while (q.next()) out.append(q.value(0).toLongLong());
+    return out;
+}
+
 QList<ArticleRecord> Store::search(const ViewSelector& view, const QString& query, int limit) const {
     QList<ArticleRecord> out;
     const QString match = ftsQuery(query);

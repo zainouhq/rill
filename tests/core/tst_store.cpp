@@ -280,6 +280,43 @@ private slots:
         s.removeAccount(id);
         QCOMPARE(spy.count(), 3);
     }
+    void unreadCountForViews() {
+        Store s; QVERIFY(s.open(":memory:"));
+        auto f = makeFixture(&s);
+        AccountRecord b; b.kind = "freshrss"; b.name = "FR"; const qint64 accB = s.addAccount(b);
+        FeedRecord fb; fb.accountId = accB; fb.url = "https://fr/feed"; fb.title = "FR feed"; const qint64 feedFr = s.upsertFeed(fb);
+        s.upsertArticles(f.feedA, {item("a1", "A1", 1), item("a2", "A2", 2)}, 1000);
+        s.upsertArticles(f.feedB, {item("b1", "B1", 3)}, 1000);
+        s.upsertArticles(feedFr, {item("r1", "R1", 4)}, 1000);
+        const auto a1 = s.articles({ViewKind::Feed, f.feedA})[1];        // oldest of feedA
+        s.setRead(a1.id, true);
+        QCOMPARE(s.unreadCount({ViewKind::Feed, f.feedA}), 1);
+        QCOMPARE(s.unreadCount({ViewKind::Feed, f.feedB}), 1);
+        QCOMPARE(s.unreadCount({ViewKind::Folder, f.folder}), 1);
+        QCOMPARE(s.unreadCount({ViewKind::All}), 3);
+        ViewSelector scoped; scoped.kind = ViewKind::Unread; scoped.accountId = accB;
+        QCOMPARE(s.unreadCount(scoped), 1);
+        ViewSelector scopedLocal; scopedLocal.kind = ViewKind::All; scopedLocal.accountId = f.acc;
+        QCOMPARE(s.unreadCount(scopedLocal), 2);
+    }
+    void unreadAccountIdsForView() {
+        Store s; QVERIFY(s.open(":memory:"));
+        auto f = makeFixture(&s);
+        AccountRecord b; b.kind = "freshrss"; b.name = "FR"; const qint64 accB = s.addAccount(b);
+        FeedRecord fb; fb.accountId = accB; fb.url = "https://fr/feed"; fb.title = "FR feed"; const qint64 feedFr = s.upsertFeed(fb);
+        s.upsertArticles(f.feedA, {item("a1", "A1", 1)}, 1000);
+        s.upsertArticles(feedFr, {item("r1", "R1", 2)}, 1000);
+        const auto ids = s.unreadAccountIds({ViewKind::All});
+        QCOMPARE(ids.size(), 2);
+        QVERIFY(ids.contains(f.acc));
+        QVERIFY(ids.contains(accB));
+        const auto only = s.unreadAccountIds({ViewKind::Feed, f.feedA});
+        QCOMPARE(only.size(), 1);
+        QCOMPARE(only[0], f.acc);
+        const auto a1 = s.articles({ViewKind::Feed, f.feedA})[0];
+        s.setRead(a1.id, true);
+        QVERIFY(s.unreadAccountIds({ViewKind::Feed, f.feedA}).isEmpty());
+    }
     void perAccountCountsAndAccountScopedViews() {
         Store s; QVERIFY(s.open(":memory:"));
         auto f = makeFixture(&s);
