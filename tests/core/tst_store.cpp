@@ -85,6 +85,147 @@ private slots:
         s.removeAccount(acc);
         QVERIFY(s.feeds().isEmpty());
     }
+
+    void upsertArticlesInsertsAndUpdates() {
+        Store s; QVERIFY(s.open(":memory:"));
+        auto f = makeFixture(&s);
+        QSignalSpy spy(&s, &Store::articlesChanged);
+        QCOMPARE(s.upsertArticles(f.feedA, {item("g1", "One", 1), item("g2", "Two", 2)}, 1000), 2);
+        QCOMPARE(spy.count(), 1);
+        auto rows = s.articles({ViewKind::Feed, f.feedA});
+        QCOMPARE(rows.size(), 2);
+        QCOMPARE(rows[0].title, "Two");                        // newest first
+        s.setRead(rows[0].id, true);
+        s.setStarred(rows[0].id, true);
+        QCOMPARE(s.upsertArticles(f.feedA, {item("g2", "Two edited", 2)}, 2000), 0);
+        auto again = *s.article(rows[0].id);
+        QCOMPARE(again.title, "Two edited");
+        QVERIFY(again.isRead);
+        QVERIFY(again.isStarred);
+        QCOMPARE(again.bodyText, "body");
+    }
+    void missingDateUsesFetchedAt() {
+        Store s; QVERIFY(s.open(":memory:"));
+        auto f = makeFixture(&s);
+        ParsedItem it = item("nodate", "No date", 1);
+        it.publishedAt = QDateTime();
+        s.upsertArticles(f.feedA, {it}, 777);
+        QCOMPARE(s.articles({ViewKind::Feed, f.feedA})[0].publishedAt, 777);
+    }
+    void viewsFilterCorrectly() {
+        Store s; QVERIFY(s.open(":memory:"));
+        auto f = makeFixture(&s);
+        s.upsertArticles(f.feedA, {item("a1", "A1", 1), item("a2", "A2", 2)}, 1000);
+        s.upsertArticles(f.feedB, {item("b1", "B1", 3)}, 1000);
+        ArticleRecord rl; rl.feedId = f.readLaterFeed; rl.guid = "https://saved"; rl.url = rl.guid; rl.title = "Saved";
+        rl.publishedAt = 5; rl.fetchedAt = 5; rl.readerHtml = "<p>saved</p>";
+        QVERIFY(s.insertRemoteArticle(rl) > 0);
+        const auto a1 = s.articles({ViewKind::Feed, f.feedA})[1];
+        s.setRead(a1.id, true);
+        s.setStarred(a1.id, true);
+        QCOMPARE(s.articles({ViewKind::Unread}).size(), 3);
+        QCOMPARE(s.articles({ViewKind::All}).size(), 4);
+        QCOMPARE(s.articles({ViewKind::Starred}).size(), 1);
+        QCOMPARE(s.articles({ViewKind::Folder, f.folder}).size(), 2);
+        QCOMPARE(s.articles({ViewKind::Feed, f.feedB}).size(), 1);
+        QCOMPARE(s.articles({ViewKind::ReadLater}).size(), 1);
+        QCOMPARE(s.articles({ViewKind::ReadLater})[0].readerHtml, "<p>saved</p>");
+        QCOMPARE(s.articles({ViewKind::All}, 2, 0).size(), 2);
+        QCOMPARE(s.articles({ViewKind::All}, 2, 3).size(), 1);
+    }
+    void unreadCounts() {
+        Store s; QVERIFY(s.open(":memory:"));
+        auto f = makeFixture(&s);
+        s.upsertArticles(f.feedA, {item("a1", "A1", 1), item("a2", "A2", 2)}, 1000);
+        s.upsertArticles(f.feedB, {item("b1", "B1", 3)}, 1000);
+        ArticleRecord rl; rl.feedId = f.readLaterFeed; rl.guid = "s"; rl.title = "Saved"; rl.publishedAt = 5; rl.fetchedAt = 5;
+        s.insertRemoteArticle(rl);
+        const auto a = s.articles({ViewKind::Feed, f.feedA})[0];
+        s.setRead(a.id, true);
+        s.setStarred(a.id, true);
+        const auto c = s.unreadCounts();
+        QCOMPARE(c.perFeed.value(f.feedA), 1);
+        QCOMPARE(c.perFeed.value(f.feedB), 1);
+        QCOMPARE(c.perFolder.value(f.folder), 1);
+        QCOMPARE(c.total, 3);
+        QCOMPARE(c.starred, 1);
+        QCOMPARE(c.readLater, 1);
+    }
+    void markAllReadRespectsCutoff() {
+        Store s; QVERIFY(s.open(":memory:"));
+        auto f = makeFixture(&s);
+        s.upsertArticles(f.feedA, {item("a1", "A1", 1), item("a2", "A2", 2), item("a3", "A3", 3)}, 1000);
+        const qint64 cutoff = QDateTime({2025, 9, 2}, {12, 0}, QTimeZone::UTC).toSecsSinceEpoch();
+        QCOMPARE(s.markAllRead({ViewKind::Feed, f.feedA}, cutoff), 2);
+        QCOMPARE(s.articles({ViewKind::Unread}).size(), 1);
+        QCOMPARE(s.markAllRead({ViewKind::All}, cutoff + 86400 * 5), 1);
+    }
+    void searchUsesPrefixMatching() {
+        Store s; QVERIFY(s.open(":memory:"));
+        auto f = makeFixture(&s);
+        s.upsertArticles(f.feedA, {item("a1", "Rust compiler news", 1, "<p>Nothing else</p>"),
+                                   item("a2", "Gardening", 2, "<p>Compost and rusty tools</p>")}, 1000);
+        s.upsertArticles(f.feedB, {item("b1", "Rustacean weekly", 3)}, 1000);
+        QCOMPARE(s.search({ViewKind::All}, "rust").size(), 3);
+        QCOMPARE(s.search({ViewKind::Feed, f.feedA}, "rust").size(), 2);
+        QCOMPARE(s.search({ViewKind::All}, "rust compiler").size(), 1);
+        QCOMPARE(s.search({ViewKind::All}, "\"unbalanced").size(), 0);   // must not throw or return garbage
+        QVERIFY(s.search({ViewKind::All}, "   ").isEmpty());
+        const auto a = s.articles({ViewKind::Feed, f.feedA})[1];
+        s.upsertArticles(f.feedA, {item("a1", "Zig compiler news", 1)}, 2000);
+        QCOMPARE(s.search({ViewKind::All}, "zig").size(), 1);           // FTS follows updates
+        QCOMPARE(s.search({ViewKind::All}, "rust").size(), 2);
+        s.removeFeed(f.feedB);
+        QCOMPARE(s.search({ViewKind::All}, "rust").size(), 1);           // FTS follows deletes
+        Q_UNUSED(a);
+    }
+    void pruneKeepsStarredUnreadAndReadLater() {
+        Store s; QVERIFY(s.open(":memory:"));
+        auto f = makeFixture(&s);
+        const qint64 now = QDateTime({2025, 12, 1}, {0, 0}, QTimeZone::UTC).toSecsSinceEpoch();
+        s.upsertArticles(f.feedA, {item("old-read", "1", 1), item("old-starred", "2", 2), item("old-unread", "3", 3)}, 1000);
+        auto rows = s.articles({ViewKind::Feed, f.feedA});          // 3,2,1 order
+        s.setRead(rows[2].id, true);                                 // old-read
+        s.setRead(rows[1].id, true); s.setStarred(rows[1].id, true); // old-starred
+        ArticleRecord rl; rl.feedId = f.readLaterFeed; rl.guid = "s"; rl.title = "Saved"; rl.publishedAt = 1; rl.fetchedAt = 1; rl.isRead = true;
+        s.insertRemoteArticle(rl);
+        QCOMPARE(s.prune(30, now), 1);
+        QCOMPARE(s.articles({ViewKind::All}).size(), 3);
+    }
+    void pendingActions() {
+        Store s; QVERIFY(s.open(":memory:"));
+        auto f = makeFixture(&s);
+        s.upsertArticles(f.feedA, {item("a1", "A1", 1)}, 1000);
+        const auto art = s.articles({ViewKind::All})[0];
+        PendingAction p; p.accountId = f.acc; p.articleId = art.id; p.action = "read"; p.createdAt = 10;
+        const qint64 id = s.enqueueAction(p);
+        QVERIFY(id > 0);
+        QCOMPARE(s.pendingActions(f.acc).size(), 1);
+        QCOMPARE(s.pendingActionsFor(f.acc, art.id)[0].action, "read");
+        QCOMPARE(s.pendingActionCount(), 1);
+        s.bumpActionAttempts(id);
+        QCOMPARE(s.pendingActions(f.acc)[0].attempts, 1);
+        s.removeAction(id);
+        QCOMPARE(s.pendingActionCount(), 0);
+    }
+
+private:
+    struct Fixture { Store* s; qint64 acc, folder, feedA, feedB, readLaterAcc, readLaterFeed; };
+    Fixture makeFixture(Store* s) {
+        Fixture f{s};
+        AccountRecord a; a.kind = "local"; a.name = "L"; f.acc = s->addAccount(a);
+        FolderRecord fo; fo.accountId = f.acc; fo.title = "Tech"; f.folder = s->upsertFolder(fo);
+        FeedRecord fa; fa.accountId = f.acc; fa.url = "https://a/feed"; fa.title = "A"; fa.folderId = f.folder; f.feedA = s->upsertFeed(fa);
+        FeedRecord fb; fb.accountId = f.acc; fb.url = "https://b/feed"; fb.title = "B"; f.feedB = s->upsertFeed(fb);
+        AccountRecord rl; rl.kind = "readlater"; rl.name = "Read Later"; f.readLaterAcc = s->addAccount(rl);
+        FeedRecord rf; rf.accountId = f.readLaterAcc; rf.url = "rill:readlater"; rf.title = "Read Later"; f.readLaterFeed = s->upsertFeed(rf);
+        return f;
+    }
+    static ParsedItem item(const QString& guid, const QString& title, int day, const QString& html = "<p>body</p>") {
+        ParsedItem it; it.guid = guid; it.title = title; it.url = "https://x/" + guid;
+        it.contentHtml = html; it.summary = title; it.publishedAt = QDateTime({2025, 9, day}, {12, 0}, QTimeZone::UTC);
+        return it;
+    }
 };
 QTEST_GUILESS_MAIN(tst_store)
 #include "tst_store.moc"
