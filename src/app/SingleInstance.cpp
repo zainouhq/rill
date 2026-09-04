@@ -1,4 +1,6 @@
 #include "SingleInstance.h"
+#include <QDir>
+#include <QFileInfo>
 #include <QLocalSocket>
 #include <QStandardPaths>
 #include <unistd.h>
@@ -7,8 +9,13 @@ SingleInstance::SingleInstance(const QString& socketPath, QObject* parent) : QOb
     connect(&m_server, &QLocalServer::newConnection, this, [this] {
         while (QLocalSocket* sock = m_server.nextPendingConnection()) {
             connect(sock, &QLocalSocket::readyRead, this, [this, sock] {
+                if (sock->bytesAvailable() > 4096 && !sock->canReadLine()) {
+                    sock->disconnectFromServer();
+                    return;
+                }
                 while (sock->canReadLine()) {
                     QByteArray line = sock->readLine();
+                    if (line.size() > 4096) continue;
                     while (line.endsWith('\n') || line.endsWith('\r')) line.chop(1);
                     emit messageReceived(line);
                 }
@@ -19,9 +26,13 @@ SingleInstance::SingleInstance(const QString& socketPath, QObject* parent) : QOb
 }
 
 QString SingleInstance::defaultSocketPath() {
-    const QString runtime = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
-    if (!runtime.isEmpty()) return runtime + "/rill.sock";
-    return QStringLiteral("/tmp/rill-%1.sock").arg(getuid());
+    const QByteArray xdgRuntimeDir = qgetenv("XDG_RUNTIME_DIR");
+    if (!xdgRuntimeDir.isEmpty()) {
+        return QString::fromLocal8Bit(xdgRuntimeDir) + "/rill.sock";
+    }
+    const QString localData = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    QDir().mkpath(localData);
+    return localData + "/rill.sock";
 }
 
 bool SingleInstance::tryListen() {
@@ -29,6 +40,7 @@ bool SingleInstance::tryListen() {
     probe.connectToServer(m_path);
     if (probe.waitForConnected(300)) { probe.disconnectFromServer(); return false; }
     QLocalServer::removeServer(m_path);          // stale socket file from a crashed instance
+    m_server.setSocketOptions(QLocalServer::UserAccessOption);
     return m_server.listen(m_path);
 }
 
