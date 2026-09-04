@@ -1,0 +1,57 @@
+#pragma once
+#include <QObject>
+#include <QTimer>
+#include <functional>
+#include "store/Store.h"
+#include "sources/Source.h"
+#include "sync/ActionQueue.h"
+
+namespace rill {
+
+class SyncEngine : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(bool syncing READ isSyncing NOTIFY syncingChanged)
+public:
+    using SourceFactory = std::function<Source*(const AccountRecord&, QObject* parent)>;
+
+    explicit SyncEngine(Store& store, QObject* parent = nullptr);
+
+    void setSourceFactory(SourceFactory f) { m_factory = std::move(f); }
+    void setIntervalMinutes(int minutes);
+    int intervalMinutes() const { return m_intervalMinutes; }
+    void setClock(std::function<qint64()> now) { m_now = std::move(now); }
+    bool isSyncing() const { return m_syncing; }
+    ActionQueue& queue() { return m_queue; }
+    qint64 backoffSeconds(int failCount) const;
+
+public slots:
+    void refreshAll(bool force = false);
+    void refreshFeed(qint64 feedId);
+
+signals:
+    void syncingChanged();
+    void progress(qint64 accountId, int done, int total);
+    void accountFinished(qint64 accountId, const QString& error);
+    void finished();
+
+private:
+    struct Job { qint64 accountId = 0; std::optional<qint64> onlyFeedId; bool force = false; };
+
+    void runNext();
+    void runAccount(const Job& job);
+    void finishAccount(Source* source, AccountRecord account, const QString& error);
+    void reconcile(const AccountRecord& account, const SubscriptionSnapshot& snap);
+    void applyBatch(const AccountRecord& account, const ItemBatch& batch);
+    void setSyncing(bool on);
+
+    Store& m_store;
+    ActionQueue m_queue;
+    SourceFactory m_factory;
+    QTimer m_timer;
+    int m_intervalMinutes = 15;
+    bool m_syncing = false;
+    QList<Job> m_jobs;
+    std::function<qint64()> m_now;
+};
+
+}

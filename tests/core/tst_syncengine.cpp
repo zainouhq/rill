@@ -1,0 +1,195 @@
+#include <QtTest>
+#include <QFile>
+#include <QNetworkAccessManager>
+#include "store/Store.h"
+#include "sync/SyncEngine.h"
+#include "sources/LocalSource.h"
+#include "FakeHttpServer.h"
+#include "FakeSource.h"
+
+using namespace rill;
+
+static QByteArray fixture(const char* name) {
+    QFile f(QStringLiteral(RILL_FIXTURES_DIR "/feeds/") + name);
+    f.open(QIODevice::ReadOnly);
+    return f.readAll();
+}
+
+// Sources with synchronous callbacks finish before the call returns, so the
+// spy must exist before the call is made.
+#define RUN_AND_WAIT(engine, call) \
+    do { QSignalSpy done_(&(engine), &SyncEngine::finished); call; \
+         QTRY_VERIFY_WITH_TIMEOUT(done_.count() == 1, 10000); } while (0)
+
+class tst_syncengine : public QObject {
+    Q_OBJECT
+    QNetworkAccessManager nam;
+    static constexpr qint64 kNow = 1'800'000'000;
+
+    void useLocal(SyncEngine& e) {
+        e.setSourceFactory([this](const AccountRecord& a, QObject* parent) -> Source* {
+            if (a.kind != "local") return nullptr;
+            return new LocalSource(&nam, parent);
+        });
+        e.setClock([] { return kNow; });
+        e.setIntervalMinutes(15);
+    }
+private slots:
+    void refreshesDueFeedsAndStoresArticles() {
+        FakeHttpServer srv;
+        srv.routeStatic("/a.xml", 200, fixture("rss2.xml"), {{"ETag", "\"e1\""}});
+        srv.routeStatic("/b.xml", 200, fixture("atom.xml"));
+        Store s; QVERIFY(s.open(":memory:"));
+        AccountRecord a; a.kind = "local"; a.name = "L"; const qint64 acc = s.addAccount(a);
+        AccountRecord rl; rl.kind = "readlater"; rl.name = "RL"; s.addAccount(rl);
+        FeedRecord fa; fa.accountId = acc; fa.url = srv.baseUrl() + "/a.xml"; fa.title = "A"; const qint64 feedA = s.upsertFeed(fa);
+        FeedRecord fb; fb.accountId = acc; fb.url = srv.baseUrl() + "/b.xml"; fb.title = "B"; s.upsertFeed(fb);
+        SyncEngine e(s); useLocal(e);
+        QSignalSpy syncing(&e, &SyncEngine::syncingChanged);
+        QSignalSpy finishedAcc(&e, &SyncEngine::accountFinished);
+        QSignalSpy progress(&e, &SyncEngine::progress);
+        RUN_AND_WAIT(e, e.refreshAll());
+        QVERIFY(!e.isSyncing());
+        QCOMPARE(syncing.count(), 2);
+        QCOMPARE(finishedAcc.count(), 1);
+        QCOMPARE(finishedAcc[0][1].toString(), QString());
+        QVERIFY(progress.count() >= 2);
+        QCOMPARE(s.articles({ViewKind::All}).size(), 5);
+        const auto feed = *s.feed(feedA);
+        QCOMPARE(feed.etag, "\"e1\"");
+        QCOMPARE(feed.failCount, 0);
+        QCOMPARE(feed.nextRefreshAt, kNow + 15 * 60);
+        QCOMPARE(feed.siteUrl, "https://example.com/");
+        QCOMPARE(s.account(acc)->lastSyncAt, kNow);
+    }
+    void skipsFeedsNotDueUnlessForced() {
+        FakeHttpServer srv;
+        srv.routeStatic("/a.xml", 200, fixture("rss2.xml"));
+        Store s; QVERIFY(s.open(":memory:"));
+        AccountRecord a; a.kind = "local"; a.name = "L"; const qint64 acc = s.addAccount(a);
+        FeedRecord fa; fa.accountId = acc; fa.url = srv.baseUrl() + "/a.xml"; fa.title = "A";
+        const qint64 id = s.upsertFeed(fa);
+        auto rec = *s.feed(id); rec.nextRefreshAt = kNow + 1000; s.updateFeed(rec);
+        SyncEngine e(s); useLocal(e);
+        RUN_AND_WAIT(e, e.refreshAll());
+        QCOMPARE(srv.requests.size(), 0);
+        RUN_AND_WAIT(e, e.refreshAll(true));
+        QCOMPARE(srv.requests.size(), 1);
+    }
+    void backsOffOnFailureAndRecovers() {
+        FakeHttpServer srv;
+        int status = 500;
+        srv.route("/f.xml", [&](const FakeHttpServer::Request&) {
+            FakeHttpServer::Response r; r.status = status; if (status == 200) r.body = fixture("rss2.xml"); return r;
+        });
+        Store s; QVERIFY(s.open(":memory:"));
+        AccountRecord a; a.kind = "local"; a.name = "L"; const qint64 acc = s.addAccount(a);
+        FeedRecord f; f.accountId = acc; f.url = srv.baseUrl() + "/f.xml"; f.title = "F"; const qint64 id = s.upsertFeed(f);
+        SyncEngine e(s); useLocal(e);
+        RUN_AND_WAIT(e, e.refreshAll(true));
+        auto rec = *s.feed(id);
+        QCOMPARE(rec.failCount, 1);
+        QVERIFY(!rec.lastError.isEmpty());
+        QCOMPARE(rec.nextRefreshAt, kNow + 15 * 60 * 2);
+        RUN_AND_WAIT(e, e.refreshAll(true));
+        rec = *s.feed(id);
+        QCOMPARE(rec.failCount, 2);
+        QCOMPARE(rec.nextRefreshAt, kNow + 15 * 60 * 4);
+        status = 200;
+        RUN_AND_WAIT(e, e.refreshAll(true));
+        rec = *s.feed(id);
+        QCOMPARE(rec.failCount, 0);
+        QVERIFY(rec.lastError.isEmpty());
+        QCOMPARE(rec.nextRefreshAt, kNow + 15 * 60);
+    }
+    void backoffIsCappedAtOneDay() {
+        Store s; QVERIFY(s.open(":memory:"));
+        SyncEngine e(s); e.setIntervalMinutes(15);
+        QCOMPARE(e.backoffSeconds(0), 15 * 60);
+        QCOMPARE(e.backoffSeconds(3), 15 * 60 * 8);
+        QCOMPARE(e.backoffSeconds(20), 86400);
+        e.setIntervalMinutes(0);
+        QCOMPARE(e.backoffSeconds(1), 15 * 60 * 2);   // manual mode uses 15 min as the base
+    }
+    void notModifiedKeepsArticlesAndResetsFailures() {
+        FakeHttpServer srv;
+        srv.routeStatic("/f.xml", 304, "");
+        Store s; QVERIFY(s.open(":memory:"));
+        AccountRecord a; a.kind = "local"; a.name = "L"; const qint64 acc = s.addAccount(a);
+        FeedRecord f; f.accountId = acc; f.url = srv.baseUrl() + "/f.xml"; f.title = "F"; const qint64 id = s.upsertFeed(f);
+        auto rec = *s.feed(id); rec.failCount = 2; rec.lastError = "old"; rec.etag = "\"x\""; s.updateFeed(rec);
+        SyncEngine e(s); useLocal(e);
+        RUN_AND_WAIT(e, e.refreshAll(true));
+        rec = *s.feed(id);
+        QCOMPARE(rec.failCount, 0);
+        QVERIFY(rec.lastError.isEmpty());
+        QCOMPARE(rec.etag, "\"x\"");
+    }
+    void refreshFeedFetchesOnlyThatFeed() {
+        FakeHttpServer srv;
+        srv.routeStatic("/a.xml", 200, fixture("rss2.xml"));
+        srv.routeStatic("/b.xml", 200, fixture("atom.xml"));
+        Store s; QVERIFY(s.open(":memory:"));
+        AccountRecord a; a.kind = "local"; a.name = "L"; const qint64 acc = s.addAccount(a);
+        FeedRecord fa; fa.accountId = acc; fa.url = srv.baseUrl() + "/a.xml"; fa.title = "A"; s.upsertFeed(fa);
+        FeedRecord fb; fb.accountId = acc; fb.url = srv.baseUrl() + "/b.xml"; fb.title = "B"; const qint64 feedB = s.upsertFeed(fb);
+        SyncEngine e(s); useLocal(e);
+        RUN_AND_WAIT(e, e.refreshFeed(feedB));
+        QCOMPARE(srv.requests.size(), 1);
+        QCOMPARE(srv.requests[0].path, "/b.xml");
+        QCOMPARE(s.articles({ViewKind::All}).size(), 2);
+    }
+    void reconcilesAuthoritativeSubscriptionsAndInsertsRemoteArticles() {
+        Store s; QVERIFY(s.open(":memory:"));
+        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; const qint64 acc = s.addAccount(a);
+        FeedRecord stale; stale.accountId = acc; stale.url = "https://stale/feed"; stale.title = "Stale"; s.upsertFeed(stale);
+        SyncEngine e(s);
+        e.setClock([] { return kNow; });
+        QList<PendingAction> pushed;
+        e.setSourceFactory([&](const AccountRecord&, QObject* parent) -> Source* {
+            auto* src = new FakeSource(parent);
+            src->subs.authoritative = true;
+            FolderRecord news; news.remoteId = "user/-/label/News"; news.title = "News";
+            src->subs.folders << news;
+            FeedRecord x; x.remoteId = "feed/https://x/feed"; x.url = "https://x/feed"; x.title = "X";
+            FeedRecord y; y.remoteId = "feed/https://y/feed"; y.url = "https://y/feed"; y.title = "Y";
+            src->subs.feeds << x << y;
+            src->subs.feedFolderRemoteIds = {{"feed/https://x/feed", "user/-/label/News"}};
+            ArticleRecord art; art.remoteId = "tag:google.com,2005:reader/item/1"; art.guid = art.remoteId;
+            art.title = "Remote"; art.publishedAt = 10; art.fetchedAt = 10; art.feedRemoteId = "feed/https://x/feed";
+            src->batch.remoteArticles << art;
+            src->pushedSink = &pushed;
+            return src;
+        });
+        ActionQueue q(s);
+        FeedRecord tmp; tmp.accountId = acc; tmp.url = "https://tmp/feed"; tmp.title = "T"; const qint64 tmpFeed = s.upsertFeed(tmp);
+        ParsedItem it; it.guid = "g"; it.title = "g"; s.upsertArticles(tmpFeed, {it}, 1);
+        q.record(acc, s.articles({ViewKind::All})[0].id, "read", 1);
+        RUN_AND_WAIT(e, e.refreshAll(true));
+        const auto feeds = s.feeds(acc);
+        QCOMPARE(feeds.size(), 2);
+        QVERIFY(std::none_of(feeds.begin(), feeds.end(), [](const FeedRecord& f) { return f.url == "https://stale/feed"; }));
+        const auto folders = s.folders(acc);
+        QCOMPARE(folders.size(), 1);
+        const auto x = std::find_if(feeds.begin(), feeds.end(), [](const FeedRecord& f) { return f.url == "https://x/feed"; });
+        QVERIFY(x != feeds.end());
+        QCOMPARE(*x->folderId, folders[0].id);
+        const auto arts = s.articles({ViewKind::All});
+        QCOMPARE(arts.size(), 1);
+        QCOMPARE(arts[0].title, "Remote");
+        QCOMPARE(arts[0].feedId, x->id);
+        QCOMPARE(pushed.size(), 1);                       // queue drained before fetching
+        QCOMPARE(s.pendingActionCount(), 0);
+    }
+    void factoryReturningNullSkipsAccount() {
+        Store s; QVERIFY(s.open(":memory:"));
+        AccountRecord rl; rl.kind = "readlater"; rl.name = "RL"; s.addAccount(rl);
+        SyncEngine e(s);
+        e.setSourceFactory([](const AccountRecord&, QObject*) -> Source* { return nullptr; });
+        QSignalSpy accs(&e, &SyncEngine::accountFinished);
+        RUN_AND_WAIT(e, e.refreshAll());
+        QCOMPARE(accs.count(), 0);
+    }
+};
+QTEST_GUILESS_MAIN(tst_syncengine)
+#include "tst_syncengine.moc"

@@ -1,0 +1,154 @@
+#include "SyncEngine.h"
+#include "Log.h"
+#include <QDateTime>
+#include <algorithm>
+
+namespace rill {
+
+SyncEngine::SyncEngine(Store& store, QObject* parent)
+    : QObject(parent), m_store(store), m_queue(store) {
+    m_now = [] { return QDateTime::currentSecsSinceEpoch(); };
+    connect(&m_timer, &QTimer::timeout, this, [this] { refreshAll(false); });
+}
+
+void SyncEngine::setIntervalMinutes(int minutes) {
+    m_intervalMinutes = std::max(0, minutes);
+    m_timer.stop();
+    if (m_intervalMinutes > 0) m_timer.start(m_intervalMinutes * 60 * 1000);
+}
+
+qint64 SyncEngine::backoffSeconds(int failCount) const {
+    const qint64 base = qint64(m_intervalMinutes > 0 ? m_intervalMinutes : 15) * 60;
+    const int shift = std::min(failCount, 10);
+    return std::min<qint64>(86400, base * (qint64(1) << shift));
+}
+
+void SyncEngine::setSyncing(bool on) {
+    if (m_syncing == on) return;
+    m_syncing = on;
+    emit syncingChanged();
+}
+
+void SyncEngine::refreshAll(bool force) {
+    if (m_syncing) return;
+    for (const auto& acc : m_store.accounts()) m_jobs.append(Job{acc.id, std::nullopt, force});
+    setSyncing(true);
+    runNext();                                          // no accounts: still emits finished
+}
+
+void SyncEngine::refreshFeed(qint64 feedId) {
+    const auto feed = m_store.feed(feedId);
+    if (!feed) return;
+    m_jobs.append(Job{feed->accountId, feedId, true});
+    if (!m_syncing) { setSyncing(true); runNext(); }
+}
+
+void SyncEngine::runNext() {
+    if (m_jobs.isEmpty()) {
+        setSyncing(false);
+        emit finished();
+        return;
+    }
+    const Job job = m_jobs.takeFirst();
+    runAccount(job);
+}
+
+void SyncEngine::runAccount(const Job& job) {
+    const auto accountOpt = m_store.account(job.accountId);
+    Source* source = (accountOpt && m_factory) ? m_factory(*accountOpt, this) : nullptr;
+    if (!source) { runNext(); return; }
+    const AccountRecord account = *accountOpt;
+    const qint64 now = m_now();
+
+    connect(source, &Source::feedFetched, this, [this, id = account.id](qint64, int done, int total) {
+        emit progress(id, done, total);
+    });
+
+    m_queue.drain(*source, account.id, [this, source, account, job, now](ActionQueue::DrainResult) {
+        source->fetchSubscriptions(m_store.feeds(account.id), [this, source, account, job, now](Result<SubscriptionSnapshot> subs) {
+            if (!subs.ok) { finishAccount(source, account, subs.error); return; }
+            if (subs.value.authoritative) reconcile(account, subs.value);
+
+            QList<FeedRecord> due;
+            for (const auto& f : m_store.feeds(account.id)) {
+                if (job.onlyFeedId) { if (f.id == *job.onlyFeedId) due << f; continue; }
+                if (job.force || f.nextRefreshAt <= now) due << f;
+            }
+            SyncCursor cursor; cursor.lastSyncAt = account.lastSyncAt;
+            source->fetchItems(due, cursor, [this, source, account](Result<ItemBatch> batch) {
+                if (!batch.ok) { finishAccount(source, account, batch.error); return; }
+                applyBatch(account, batch.value);
+                finishAccount(source, account, QString());
+            });
+        });
+    });
+}
+
+void SyncEngine::finishAccount(Source* source, AccountRecord account, const QString& error) {
+    account.lastError = error;
+    if (error.isEmpty()) account.lastSyncAt = m_now();
+    else qCWarning(rillSync) << "account" << account.name << "failed:" << error;
+    m_store.updateAccount(account);
+    emit accountFinished(account.id, error);
+    source->deleteLater();
+    runNext();
+}
+
+void SyncEngine::reconcile(const AccountRecord& account, const SubscriptionSnapshot& snap) {
+    QHash<QString, qint64> folderIds;
+    for (auto folder : snap.folders) {
+        folder.accountId = account.id;
+        folderIds[folder.remoteId] = m_store.upsertFolder(folder);
+    }
+    QSet<QString> seenUrls;
+    for (auto feed : snap.feeds) {
+        feed.accountId = account.id;
+        const QString folderRemote = snap.feedFolderRemoteIds.value(feed.remoteId);
+        if (!folderRemote.isEmpty() && folderIds.contains(folderRemote)) feed.folderId = folderIds[folderRemote];
+        else feed.folderId.reset();
+        m_store.upsertFeed(feed);
+        seenUrls.insert(feed.url);
+    }
+    for (const auto& existing : m_store.feeds(account.id))
+        if (!seenUrls.contains(existing.url)) m_store.removeFeed(existing.id);
+    for (const auto& folder : m_store.folders(account.id))
+        if (!folder.remoteId.isEmpty() && !folderIds.contains(folder.remoteId)) m_store.removeFolder(folder.id);
+}
+
+void SyncEngine::applyBatch(const AccountRecord& account, const ItemBatch& batch) {
+    const qint64 now = m_now();
+    for (const auto& r : batch.results) {
+        auto feedOpt = m_store.feed(r.feedId);
+        if (!feedOpt) continue;
+        FeedRecord feed = *feedOpt;
+        if (!r.error.isEmpty()) {
+            feed.failCount += 1;
+            feed.lastError = r.error;
+            feed.nextRefreshAt = now + backoffSeconds(feed.failCount);
+        } else {
+            if (!r.notModified) {
+                m_store.upsertArticles(feed.id, r.feed.items, now);
+                if (!r.etag.isEmpty()) feed.etag = r.etag;
+                if (!r.lastModified.isEmpty()) feed.lastModified = r.lastModified;
+                if (feed.siteUrl.isEmpty()) feed.siteUrl = r.feed.siteUrl;
+                if (feed.title.isEmpty()) feed.title = r.feed.title;
+            }
+            feed.failCount = 0;
+            feed.lastError.clear();
+            feed.nextRefreshAt = now + backoffSeconds(0);
+        }
+        m_store.updateFeed(feed);
+    }
+    if (!batch.remoteArticles.isEmpty()) {
+        QHash<QString, qint64> feedByRemote;
+        for (const auto& f : m_store.feeds(account.id)) feedByRemote[f.remoteId] = f.id;
+        for (auto art : batch.remoteArticles) {
+            if (art.feedId == 0) art.feedId = feedByRemote.value(art.feedRemoteId, 0);
+            if (art.feedId == 0) { qCWarning(rillSync) << "remote article without feed" << art.remoteId; continue; }
+            if (art.fetchedAt == 0) art.fetchedAt = now;
+            m_store.insertRemoteArticle(art);
+        }
+    }
+}
+
+}
