@@ -1,6 +1,7 @@
 qt_add_library(rillcore STATIC
     Version.h Version.cpp
     Log.h Log.cpp
+    parse/HtmlText.h parse/HtmlText.cpp
 )
 target_include_directories(rillcore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(rillcore PUBLIC RILL_VERSION="${PROJECT_VERSION}")

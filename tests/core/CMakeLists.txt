@@ -7,3 +7,4 @@ function(rill_add_test name)
 endfunction()
 
 rill_add_test(tst_version)
+rill_add_test(tst_htmltext)
