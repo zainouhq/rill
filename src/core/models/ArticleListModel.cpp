@@ -1,0 +1,116 @@
+#include "ArticleListModel.h"
+#include <algorithm>
+
+namespace rill {
+
+ArticleListModel::ArticleListModel(Store& store, QObject* parent) : QAbstractListModel(parent), m_store(store) {
+    connect(&m_store, &Store::articlesChanged, this, &ArticleListModel::reload);
+    connect(&m_store, &Store::feedsChanged, this, [this] { rebuildFeedTitles(); reload(); });
+    rebuildFeedTitles();
+    reload();
+}
+
+int ArticleListModel::rowCount(const QModelIndex& parent) const { return parent.isValid() ? 0 : m_rows.size(); }
+
+QVariant ArticleListModel::data(const QModelIndex& index, int role) const {
+    if (!index.isValid() || index.row() >= m_rows.size()) return {};
+    const ArticleRecord& a = m_rows[index.row()];
+    switch (role) {
+    case ArticleIdRole: return a.id;
+    case TitleRole: return a.title;
+    case FeedTitleRole: return m_feedTitles.value(a.feedId);
+    case AuthorRole: return a.author;
+    case PublishedAtRole: return a.publishedAt;
+    case SummaryRole: return a.summary;
+    case IsReadRole: return a.isRead;
+    case IsStarredRole: return a.isStarred;
+    case UrlRole: return a.url;
+    case FeedIdRole: return a.feedId;
+    }
+    return {};
+}
+
+QHash<int, QByteArray> ArticleListModel::roleNames() const {
+    return {{ArticleIdRole, "articleId"}, {TitleRole, "title"}, {FeedTitleRole, "feedTitle"}, {AuthorRole, "author"},
+            {PublishedAtRole, "publishedAt"}, {SummaryRole, "summary"}, {IsReadRole, "isRead"},
+            {IsStarredRole, "isStarred"}, {UrlRole, "url"}, {FeedIdRole, "feedId"}};
+}
+
+void ArticleListModel::setView(int viewKind, qint64 id) { setView(ViewSelector{ViewKind(viewKind), id}); }
+
+void ArticleListModel::setView(const ViewSelector& view) {
+    m_view = view;
+    m_sticky.clear();
+    if (!m_query.isEmpty()) { m_query.clear(); emit searchQueryChanged(); }
+    emit viewChanged();
+    beginResetModel();
+    m_rows = fetch();
+    endResetModel();
+}
+
+void ArticleListModel::setSearchQuery(const QString& query) {
+    if (query == m_query) return;
+    m_query = query;
+    emit searchQueryChanged();
+    beginResetModel();
+    m_rows = fetch();
+    endResetModel();
+}
+
+int ArticleListModel::rowForArticle(qint64 id) const {
+    for (int i = 0; i < m_rows.size(); ++i) if (m_rows[i].id == id) return i;
+    return -1;
+}
+
+qint64 ArticleListModel::articleIdAt(int row) const {
+    return (row >= 0 && row < m_rows.size()) ? m_rows[row].id : 0;
+}
+
+int ArticleListModel::nextUnreadRow(int fromRow) const {
+    for (int i = std::max(0, fromRow + 1); i < m_rows.size(); ++i) if (!m_rows[i].isRead) return i;
+    return -1;
+}
+
+void ArticleListModel::rebuildFeedTitles() {
+    m_feedTitles.clear();
+    for (const auto& f : m_store.feeds()) m_feedTitles[f.id] = f.title;
+}
+
+QList<ArticleRecord> ArticleListModel::fetch() const {
+    if (!m_query.trimmed().isEmpty()) return m_store.search(m_view, m_query);
+    QList<ArticleRecord> rows = m_store.articles(m_view);
+    if (m_view.kind == ViewKind::Unread && !m_sticky.isEmpty()) {
+        QSet<qint64> present;
+        for (const auto& r : rows) present.insert(r.id);
+        for (qint64 id : m_sticky) {
+            if (present.contains(id)) continue;
+            if (auto a = m_store.article(id)) rows.append(*a);
+        }
+        std::sort(rows.begin(), rows.end(), [](const ArticleRecord& x, const ArticleRecord& y) {
+            return x.publishedAt != y.publishedAt ? x.publishedAt > y.publishedAt : x.id > y.id;
+        });
+    }
+    return rows;
+}
+
+void ArticleListModel::reload() {
+    if (m_view.kind == ViewKind::Unread) for (const auto& r : m_rows) m_sticky.insert(r.id);
+    QList<ArticleRecord> fresh = fetch();
+    const bool sameIds = fresh.size() == m_rows.size() &&
+        std::equal(fresh.begin(), fresh.end(), m_rows.begin(), [](const ArticleRecord& a, const ArticleRecord& b) { return a.id == b.id; });
+    if (!sameIds) {
+        beginResetModel();
+        m_rows = std::move(fresh);
+        endResetModel();
+        return;
+    }
+    for (int i = 0; i < fresh.size(); ++i) {
+        const ArticleRecord& a = fresh[i];
+        const ArticleRecord& b = m_rows[i];
+        if (a.isRead == b.isRead && a.isStarred == b.isStarred && a.title == b.title && a.summary == b.summary) continue;
+        m_rows[i] = a;
+        emit dataChanged(index(i), index(i));
+    }
+}
+
+}
