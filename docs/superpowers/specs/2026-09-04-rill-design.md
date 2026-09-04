@@ -302,20 +302,30 @@ Sync algorithm:
 
 ## 13. UI layout and behaviour
 
-Three panes with resizable splitters (widths persisted):
+Four panes, left to right, with resizable splitters (widths persisted):
 
 | Pane | Default | Range |
 |---|---|---|
-| Sidebar | 240 px | 180–360 px, collapsible |
+| Accounts | 180 px | 140–260 px, hidden by default, toggled with `U` |
+| Sidebar (subscriptions) | 240 px | 180–360 px, collapsible |
 | Article list | 320 px | 260–480 px |
 | Article view | remainder | ≥ 400 px |
 
+The Accounts pane lists every account (Local, Read Later, each FreshRSS
+account) with its total unread count; selecting one scopes the sidebar to
+that account, and a top "All accounts" row restores the merged view. It slides
+in and out with the same motion as the sidebar collapse (§14).
+
+Exactly one pane has keyboard focus at a time, shown by a 1 px accent inset
+on its top edge. `Left`/`Right` move focus to the neighbouring visible pane;
+`Escape` in stack mode pops instead.
+
 Responsive modes (window width):
 
-- ≥ 1100 px: three panes.
+- ≥ 1100 px: three panes, four when the Accounts pane is shown.
 - 700–1099 px: list + article; sidebar becomes an overlay that slides in from
   the left over a 30 % scrim.
-- < 700 px: navigation stack (sidebar → list → article) with push/pop.
+- < 700 px: navigation stack (accounts → sidebar → list → article) with push/pop.
 
 Sidebar rows: icon (favicon or Nerd Font glyph), title, unread badge; folders
 collapse with a rotating chevron. Error state: a red dot glyph with the error in
@@ -330,29 +340,37 @@ Article view: header with title (link), feed, author, date; toolbar with
 Reader View, Bionic, star, read, open in browser, copy link, share (menu:
 browser, copy); the web view below.
 
-Keyboard map:
+Keyboard map (letters are case-insensitive single keys; the list below is
+the binding source of truth and is exposed read-only in Settings › Shortcuts):
 
 | Key | Action |
 |---|---|
-| `j` / `k` | next / previous article |
-| `n` / `p` | next / previous unread |
-| `space` / `shift+space` | page down, then next unread / page up |
-| `s` | toggle star |
-| `m` | toggle read |
-| `a` | mark all read in current view (confirm if > 50) |
-| `r` | toggle Reader View |
-| `b` | toggle Bionic Reading |
-| `v` | open in browser |
-| `c` | copy link |
-| `l` | add to Read Later (current article) |
-| `1` / `2` / `3` | focus sidebar / list / article |
-| `shift+j` / `shift+k` | next / previous feed in sidebar |
+| `Left` / `Right` | focus the previous / next visible pane |
+| `U` | show / hide the Accounts pane |
+| `J` / `K` | next / previous item |
+| `N` / `P` | next / previous subscription in the sidebar (folders count as entries) |
+| `X` | expand / collapse the selected folder |
+| `M` | toggle read |
+| `S` | toggle starred |
+| `C` | clear: hide read items from the current list until it is reloaded |
+| `R` | refresh / sync all accounts |
+| `B` | open the item in the browser in the background (window does not take focus) |
+| `V` | open the item in the browser (foreground) |
+| `Ctrl+N` | add subscription (`Super+N` is also accepted on Hyprland) |
+| `Space` / `Shift+Space` | page down, then next unread / page up |
+| `A` | mark all read in the current view (confirm if > 50) |
+| `T` | toggle Reader View (text view) |
+| `Shift+B` | toggle Bionic Reading |
+| `L` | add the current item to Read Later |
+| `Shift+C` | copy link |
 | `/`, `Ctrl+F` | search |
-| `Ctrl+R` | refresh |
-| `Ctrl+L` | add URL to Read Later |
+| `Ctrl+L` | add a URL to Read Later |
 | `Ctrl+,` | settings |
-| `Ctrl+\` | toggle sidebar |
 | `Escape` | close search / pop pane / clear |
+
+Background open (`B`) launches the browser with `xdg-open` and immediately
+re-focuses Rill's window through Hyprland (`hyprctl dispatch focuswindow`),
+since Wayland offers no portable "open without focus".
 
 Mouse and trackpad: horizontal two-finger swipe on a list row (right = toggle
 read, left = toggle star), vertical overscroll at the top triggers pull-to-refresh,
@@ -371,6 +389,9 @@ Curves (from Omarchy's Hyprland defaults):
 | Interaction | Animation |
 |---|---|
 | Sidebar collapse/expand | width 0↔W over 300 ms easeOutQuint; content opacity 1↔0 over 150 ms almostLinear; neighbouring panes reflow with the same curve |
+| Accounts pane show/hide (`U`) | same as sidebar collapse; the focus inset moves to the Accounts pane on show |
+| Pane focus change (`Left`/`Right`) | 1 px accent inset fades out on the old pane and in on the new over 120 ms |
+| Clear (`C`) | read rows collapse height→0 with opacity over 200 ms easeInOutCubic, staggered 15 ms per row |
 | Overlay sidebar (mid width) | x −W→0 over 280 ms easeOutQuint, scrim opacity 0→0.3 over 200 ms |
 | Stack push/pop | incoming pane x W→0, outgoing x 0→−W/3 with opacity 1→0.6, 320 ms easeOutQuint; pop mirrors; trackpad drag tracks finger, releases with spring |
 | Selecting an article | article view: opacity 0→1 over 180 ms almostLinear, y 8→0 px over 220 ms easeOutQuint; list highlight moves via `Behavior on y` 180 ms easeOutQuint |
