@@ -9,10 +9,13 @@ namespace rill {
 struct UnreadCounts {
     QHash<qint64, int> perFeed;
     QHash<qint64, int> perFolder;
+    QHash<qint64, int> perAccount;
     int total = 0;
     int starred = 0;      // number of starred articles (read or not)
     int readLater = 0;    // unread in the readlater account
 };
+
+struct UpsertResult { int inserted = 0; int updated = 0; };
 
 class Store : public QObject {
     Q_OBJECT
@@ -42,10 +45,11 @@ public:
     QList<FeedRecord> feeds(std::optional<qint64> accountId = std::nullopt) const;
     std::optional<FeedRecord> feed(qint64 id) const;
     void updateFeed(const FeedRecord& f);
+    void updateFeedState(const FeedRecord& f);
     void removeFeed(qint64 id);
 
     // articles (Task 6)
-    int upsertArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 fetchedAt);
+    UpsertResult upsertArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 fetchedAt);
     qint64 insertRemoteArticle(const ArticleRecord& a);      // FreshRSS/read-later rows; upsert on (feed_id, guid)
     QList<ArticleRecord> articles(const ViewSelector& view, int limit = 500, int offset = 0) const;
     std::optional<ArticleRecord> article(qint64 id) const;
@@ -69,6 +73,8 @@ public:
 signals:
     void feedsChanged();
     void articlesChanged();
+    void feedStateChanged(qint64 feedId);
+    void accountsChanged();
 
 private:
     bool migrate(QString* error);

@@ -62,6 +62,7 @@ enum class ViewKind { Unread, Starred, ReadLater, All, Folder, Feed };
 struct ViewSelector {
     ViewKind kind = ViewKind::Unread;
     qint64 id = 0;             // folder or feed id for Folder/Feed
+    qint64 accountId = 0;      // 0 = any account; otherwise restrict to that account's feeds
 };
 
 }

@@ -250,6 +250,23 @@ private slots:
         RUN_AND_WAIT(e, e.refreshAll());
         QCOMPARE(accs.count(), 0);
     }
+    void stateOnlyFeedWritesDoNotEmitStructuralSignal() {
+        FakeHttpServer srv;
+        srv.routeStatic("/a.xml", 200, fixture("rss2.xml"), {{"ETag", "\"e1\""}});
+        Store s; QVERIFY(s.open(":memory:"));
+        AccountRecord a; a.kind = "local"; a.name = "L"; const qint64 acc = s.addAccount(a);
+        FeedRecord fa; fa.accountId = acc; fa.url = srv.baseUrl() + "/a.xml"; fa.title = "A"; fa.siteUrl = "https://example.com/";
+        s.upsertFeed(fa);
+        SyncEngine e(s); useLocal(e);
+        RUN_AND_WAIT(e, e.refreshAll(true));                     // first fetch: articles + etag; title/siteUrl already set
+        QSignalSpy structural(&s, &Store::feedsChanged);
+        QSignalSpy state(&s, &Store::feedStateChanged);
+        QSignalSpy articles(&s, &Store::articlesChanged);
+        RUN_AND_WAIT(e, e.refreshAll(true));                     // second fetch: identical content
+        QCOMPARE(structural.count(), 0);
+        QCOMPARE(state.count(), 1);
+        QCOMPARE(articles.count(), 0);                           // unchanged items → no articlesChanged
+    }
 };
 QTEST_GUILESS_MAIN(tst_syncengine)
 #include "tst_syncengine.moc"

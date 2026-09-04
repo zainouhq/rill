@@ -149,7 +149,9 @@ void SyncEngine::applyBatch(const AccountRecord& account, const ItemBatch& batch
             // every `interval`, so adding another interval here doubles the effective cadence.
             feed.nextRefreshAt = now;
         }
-        m_store.updateFeed(feed);
+        const bool structural = feed.title != feedOpt->title || feed.siteUrl != feedOpt->siteUrl;
+        if (structural) m_store.updateFeed(feed);
+        else m_store.updateFeedState(feed);
     }
     if (!batch.remoteArticles.isEmpty()) {
         QHash<QString, qint64> feedByRemote;

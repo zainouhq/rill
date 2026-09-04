@@ -115,14 +115,14 @@ private slots:
         Store s; QVERIFY(s.open(":memory:"));
         auto f = makeFixture(&s);
         QSignalSpy spy(&s, &Store::articlesChanged);
-        QCOMPARE(s.upsertArticles(f.feedA, {item("g1", "One", 1), item("g2", "Two", 2)}, 1000), 2);
+        QCOMPARE(s.upsertArticles(f.feedA, {item("g1", "One", 1), item("g2", "Two", 2)}, 1000).inserted, 2);
         QCOMPARE(spy.count(), 1);
         auto rows = s.articles({ViewKind::Feed, f.feedA});
         QCOMPARE(rows.size(), 2);
         QCOMPARE(rows[0].title, "Two");                        // newest first
         s.setRead(rows[0].id, true);
         s.setStarred(rows[0].id, true);
-        QCOMPARE(s.upsertArticles(f.feedA, {item("g2", "Two edited", 2)}, 2000), 0);
+        QCOMPARE(s.upsertArticles(f.feedA, {item("g2", "Two edited", 2)}, 2000).inserted, 0);
         auto again = *s.article(rows[0].id);
         QCOMPARE(again.title, "Two edited");
         QVERIFY(again.isRead);
@@ -242,6 +242,61 @@ private slots:
         s.setReaderHtml(art.id, "<p>reader</p>");
         QCOMPARE(spy.count(), 1);
         QCOMPARE(s.article(art.id)->readerHtml, "<p>reader</p>");
+    }
+    void upsertSkipsUnchangedRows() {
+        Store s; QVERIFY(s.open(":memory:"));
+        auto f = makeFixture(&s);
+        s.upsertArticles(f.feedA, {item("g1", "One", 1), item("g2", "Two", 2)}, 1000);
+        QSignalSpy spy(&s, &Store::articlesChanged);
+        const auto same = s.upsertArticles(f.feedA, {item("g1", "One", 1), item("g2", "Two", 2)}, 2000);
+        QCOMPARE(same.inserted, 0);
+        QCOMPARE(same.updated, 0);
+        QCOMPARE(spy.count(), 0);                                 // nothing changed → no signal
+        const auto changed = s.upsertArticles(f.feedA, {item("g1", "One edited", 1)}, 3000);
+        QCOMPARE(changed.updated, 1);
+        QCOMPARE(spy.count(), 1);
+        QCOMPARE(s.articles({ViewKind::Feed, f.feedA})[1].title, "One edited");
+    }
+    void updateFeedStateEmitsStateSignalOnly() {
+        Store s; QVERIFY(s.open(":memory:"));
+        auto f = makeFixture(&s);
+        QSignalSpy structural(&s, &Store::feedsChanged);
+        QSignalSpy state(&s, &Store::feedStateChanged);
+        auto feed = *s.feed(f.feedA);
+        feed.etag = "\"e\""; feed.failCount = 2; feed.lastError = "x"; feed.nextRefreshAt = 5; feed.iconPath = "/tmp/i.png";
+        s.updateFeedState(feed);
+        QCOMPARE(structural.count(), 0);
+        QCOMPARE(state.count(), 1);
+        QCOMPARE(state[0][0].toLongLong(), f.feedA);
+        const auto again = *s.feed(f.feedA);
+        QCOMPARE(again.etag, "\"e\""); QCOMPARE(again.failCount, 2); QCOMPARE(again.lastError, "x");
+        QCOMPARE(again.nextRefreshAt, 5); QCOMPARE(again.iconPath, "/tmp/i.png");
+    }
+    void accountsChangedSignal() {
+        Store s; QVERIFY(s.open(":memory:"));
+        QSignalSpy spy(&s, &Store::accountsChanged);
+        AccountRecord a; a.kind = "local"; a.name = "L"; const qint64 id = s.addAccount(a);
+        auto rec = *s.account(id); rec.name = "Renamed"; s.updateAccount(rec);
+        s.removeAccount(id);
+        QCOMPARE(spy.count(), 3);
+    }
+    void perAccountCountsAndAccountScopedViews() {
+        Store s; QVERIFY(s.open(":memory:"));
+        auto f = makeFixture(&s);
+        AccountRecord b; b.kind = "freshrss"; b.name = "FR"; const qint64 accB = s.addAccount(b);
+        FeedRecord fb; fb.accountId = accB; fb.url = "https://fr/feed"; fb.title = "FR feed"; const qint64 feedFr = s.upsertFeed(fb);
+        s.upsertArticles(f.feedA, {item("a1", "A1", 1), item("a2", "A2", 2)}, 1000);
+        s.upsertArticles(feedFr, {item("r1", "R1", 3)}, 1000);
+        const auto c = s.unreadCounts();
+        QCOMPARE(c.perAccount.value(f.acc), 2);
+        QCOMPARE(c.perAccount.value(accB), 1);
+        ViewSelector scoped; scoped.kind = ViewKind::Unread; scoped.accountId = accB;
+        QCOMPARE(s.articles(scoped).size(), 1);
+        QCOMPARE(s.articles(scoped)[0].title, "R1");
+        ViewSelector all; all.kind = ViewKind::All; all.accountId = f.acc;
+        QCOMPARE(s.articles(all).size(), 2);
+        QCOMPARE(s.markAllRead(scoped, QDateTime({2025, 9, 9}, {0, 0}, QTimeZone::UTC).toSecsSinceEpoch()), 1);
+        QCOMPARE(s.search(all, "A").size(), 2);
     }
 
 private:

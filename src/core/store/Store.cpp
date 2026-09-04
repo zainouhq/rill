@@ -169,6 +169,7 @@ qint64 Store::addAccount(const AccountRecord& a) {
     q.addBindValue(a.markReadOnScroll ? 1 : 0); q.addBindValue(a.lastSyncAt); q.addBindValue(nullIfEmpty(a.lastError));
     if (!exec(q, "addAccount")) return 0;
     emit feedsChanged();
+    emit accountsChanged();
     return q.lastInsertId().toLongLong();
 }
 
@@ -204,14 +205,14 @@ void Store::updateAccount(const AccountRecord& a) {
     q.addBindValue(nullIfEmpty(a.username)); q.addBindValue(nullIfEmpty(a.authToken));
     q.addBindValue(a.markReadOnScroll ? 1 : 0); q.addBindValue(a.lastSyncAt); q.addBindValue(nullIfEmpty(a.lastError));
     q.addBindValue(a.id);
-    exec(q, "updateAccount");
+    if (exec(q, "updateAccount")) emit accountsChanged();
 }
 
 void Store::removeAccount(qint64 id) {
     QSqlQuery q(m_db);
     q.prepare("DELETE FROM accounts WHERE id = ?");
     q.addBindValue(id);
-    if (exec(q, "removeAccount")) { emit feedsChanged(); emit articlesChanged(); }
+    if (exec(q, "removeAccount")) { emit feedsChanged(); emit articlesChanged(); emit accountsChanged(); }
 }
 
 // ---- folders -----------------------------------------------------------
@@ -320,6 +321,14 @@ void Store::updateFeed(const FeedRecord& f) {
     if (exec(q, "updateFeed")) emit feedsChanged();
 }
 
+void Store::updateFeedState(const FeedRecord& f) {
+    QSqlQuery q(m_db);
+    q.prepare("UPDATE feeds SET icon_path=?, etag=?, last_modified=?, fail_count=?, last_error=?, next_refresh_at=? WHERE id=?");
+    q.addBindValue(nullIfEmpty(f.iconPath)); q.addBindValue(nullIfEmpty(f.etag)); q.addBindValue(nullIfEmpty(f.lastModified));
+    q.addBindValue(f.failCount); q.addBindValue(nullIfEmpty(f.lastError)); q.addBindValue(f.nextRefreshAt); q.addBindValue(f.id);
+    if (exec(q, "updateFeedState")) emit feedStateChanged(f.id);
+}
+
 void Store::removeFeed(qint64 id) {
     QSqlQuery q(m_db);
     q.prepare("DELETE FROM feeds WHERE id = ?");
@@ -373,51 +382,54 @@ QString ftsQuery(const QString& raw) {
 } // namespace
 
 QString Store::viewWhere(const ViewSelector& view, QVariantList& binds) const {
+    QString where;
     switch (view.kind) {
-    case ViewKind::Unread: return "a.is_read = 0";
-    case ViewKind::Starred: return "a.is_starred = 1";
-    case ViewKind::All: return "1 = 1";
+    case ViewKind::Unread: where = "a.is_read = 0"; break;
+    case ViewKind::Starred: where = "a.is_starred = 1"; break;
+    case ViewKind::All: where = "1 = 1"; break;
     case ViewKind::ReadLater:
-        return "a.feed_id IN (SELECT f.id FROM feeds f JOIN accounts ac ON ac.id = f.account_id WHERE ac.kind = 'readlater')";
-    case ViewKind::Folder:
-        binds << view.id;
-        return "a.feed_id IN (SELECT id FROM feeds WHERE folder_id = ?)";
-    case ViewKind::Feed:
-        binds << view.id;
-        return "a.feed_id = ?";
+        where = "a.feed_id IN (SELECT f.id FROM feeds f JOIN accounts ac ON ac.id = f.account_id WHERE ac.kind = 'readlater')"; break;
+    case ViewKind::Folder: binds << view.id; where = "a.feed_id IN (SELECT id FROM feeds WHERE folder_id = ?)"; break;
+    case ViewKind::Feed: binds << view.id; where = "a.feed_id = ?"; break;
     }
-    return "1 = 1";
+    if (view.accountId != 0) {
+        binds << view.accountId;
+        where += " AND a.feed_id IN (SELECT id FROM feeds WHERE account_id = ?)";
+    }
+    return where;
 }
 
-int Store::upsertArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 fetchedAt) {
-    int inserted = 0;
-    m_db.transaction();
+UpsertResult Store::upsertArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 fetchedAt) {
+    UpsertResult result;
+    if (!m_db.transaction()) qCWarning(rillStore) << "upsertArticles: transaction failed" << m_db.lastError().text();
     for (const auto& it : items) {
         const qint64 published = it.publishedAt.isValid() ? it.publishedAt.toSecsSinceEpoch() : fetchedAt;
         const QString body = HtmlText::toPlainText(it.contentHtml);
+        const QVariant url = nullIfEmpty(it.url), author = nullIfEmpty(it.author);
         QSqlQuery find(m_db);
         find.prepare("SELECT id FROM articles WHERE feed_id = ? AND guid = ?");
         find.addBindValue(feedId); find.addBindValue(it.guid);
         if (exec(find, "upsertArticles/find") && find.next()) {
             QSqlQuery q(m_db);
-            q.prepare("UPDATE articles SET url=?, title=?, author=?, summary=?, content_html=?, body_text=? WHERE id=?");
-            q.addBindValue(nullIfEmpty(it.url)); q.addBindValue(it.title); q.addBindValue(nullIfEmpty(it.author));
-            q.addBindValue(it.summary); q.addBindValue(it.contentHtml); q.addBindValue(body);
-            q.addBindValue(find.value(0).toLongLong());
-            exec(q, "upsertArticles/update");
+            q.prepare("UPDATE articles SET url=?, title=?, author=?, summary=?, content_html=?, body_text=? WHERE id=? "
+                      "AND (url IS NOT ? OR title IS NOT ? OR author IS NOT ? OR content_html IS NOT ?)");
+            q.addBindValue(url); q.addBindValue(it.title); q.addBindValue(author); q.addBindValue(it.summary);
+            q.addBindValue(it.contentHtml); q.addBindValue(body); q.addBindValue(find.value(0).toLongLong());
+            q.addBindValue(url); q.addBindValue(it.title); q.addBindValue(author); q.addBindValue(it.contentHtml);
+            if (exec(q, "upsertArticles/update") && q.numRowsAffected() > 0) ++result.updated;
             continue;
         }
         QSqlQuery q(m_db);
         q.prepare("INSERT INTO articles(feed_id, guid, url, title, author, published_at, summary, content_html, body_text, fetched_at) "
                   "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
-        q.addBindValue(feedId); q.addBindValue(it.guid); q.addBindValue(nullIfEmpty(it.url)); q.addBindValue(it.title);
-        q.addBindValue(nullIfEmpty(it.author)); q.addBindValue(published); q.addBindValue(it.summary);
+        q.addBindValue(feedId); q.addBindValue(it.guid); q.addBindValue(url); q.addBindValue(it.title);
+        q.addBindValue(author); q.addBindValue(published); q.addBindValue(it.summary);
         q.addBindValue(it.contentHtml); q.addBindValue(body); q.addBindValue(fetchedAt);
-        if (exec(q, "upsertArticles/insert")) ++inserted;
+        if (exec(q, "upsertArticles/insert")) ++result.inserted;
     }
-    m_db.commit();
-    emit articlesChanged();
-    return inserted;
+    if (!m_db.commit()) qCWarning(rillStore) << "upsertArticles: commit failed" << m_db.lastError().text();
+    if (result.inserted + result.updated > 0) emit articlesChanged();
+    return result;
 }
 
 qint64 Store::insertRemoteArticle(const ArticleRecord& a) {
@@ -536,14 +548,16 @@ UnreadCounts Store::unreadCounts() const {
     UnreadCounts c;
     QHash<qint64, qint64> feedFolder;
     QHash<qint64, bool> feedIsReadLater;
+    QHash<qint64, qint64> feedAccount;
     {
         QSqlQuery q(m_db);
-        q.prepare("SELECT f.id, f.folder_id, ac.kind FROM feeds f JOIN accounts ac ON ac.id = f.account_id");
+        q.prepare("SELECT f.id, f.folder_id, f.account_id, ac.kind FROM feeds f JOIN accounts ac ON ac.id = f.account_id");
         exec(q, "unreadCounts/feeds");
         while (q.next()) {
             const qint64 id = q.value(0).toLongLong();
             if (!q.value(1).isNull()) feedFolder[id] = q.value(1).toLongLong();
-            feedIsReadLater[id] = q.value(2).toString() == "readlater";
+            feedAccount[id] = q.value(2).toLongLong();
+            feedIsReadLater[id] = q.value(3).toString() == "readlater";
         }
     }
     QSqlQuery q(m_db);
@@ -556,6 +570,7 @@ UnreadCounts Store::unreadCounts() const {
         c.total += n;
         if (feedFolder.contains(feedId)) c.perFolder[feedFolder[feedId]] += n;
         if (feedIsReadLater.value(feedId)) c.readLater += n;
+        c.perAccount[feedAccount.value(feedId)] += n;
     }
     QSqlQuery starredQ(m_db);
     starredQ.prepare("SELECT COUNT(*) FROM articles WHERE is_starred = 1");
