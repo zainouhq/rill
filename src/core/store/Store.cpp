@@ -38,6 +38,9 @@ QStringList splitStatements(const QString& script) {
     return out;
 }
 QVariant nullIfEmpty(const QString& s) { return s.isEmpty() ? QVariant() : QVariant(s); }
+// feeds.title is NOT NULL but does allow ''; a default-constructed (null) QString binds as SQL
+// NULL and would violate that constraint, so coerce null to empty before binding.
+QVariant notNullText(const QString& s) { return QVariant(s.isNull() ? QString(QLatin1String("")) : s); }
 
 AccountRecord accountFrom(const QSqlQuery& q) {
     AccountRecord a;
@@ -103,8 +106,10 @@ bool Store::open(const QString& path, QString* error) {
         return false;
     }
     QSqlQuery q(m_db);
-    q.exec("PRAGMA foreign_keys = ON");
-    if (path != ":memory:") q.exec("PRAGMA journal_mode = WAL");
+    if (!q.exec("PRAGMA foreign_keys = ON"))
+        qCWarning(rillStore) << "PRAGMA foreign_keys failed:" << q.lastError().text();
+    if (path != ":memory:" && !q.exec("PRAGMA journal_mode = WAL"))
+        qCWarning(rillStore) << "PRAGMA journal_mode failed:" << q.lastError().text();
     // PRAGMA journal_mode returns a row; leaving q's result set unfetched keeps a statement
     // "in progress" on this connection, which makes migrate()'s db.commit() fail silently
     // (Qt's QSQLITE driver refuses to COMMIT while any statement on the connection is still
@@ -143,9 +148,12 @@ bool Store::migrate(QString* error) {
             QSqlQuery q(m_db);
             q.prepare("UPDATE schema_version SET version = ?");
             q.addBindValue(i + 1);
-            q.exec();
+            exec(q, "updateSchemaVersion");
         }
-        m_db.commit();
+        if (!m_db.commit()) {
+            if (error) *error = QStringLiteral("migration %1 commit failed: %2").arg(i + 1).arg(m_db.lastError().text());
+            return false;
+        }
     }
     return true;
 }
@@ -167,7 +175,8 @@ qint64 Store::addAccount(const AccountRecord& a) {
 QList<AccountRecord> Store::accounts() const {
     QList<AccountRecord> out;
     QSqlQuery q(m_db);
-    q.exec("SELECT * FROM accounts ORDER BY id");
+    q.prepare("SELECT * FROM accounts ORDER BY id");
+    exec(q, "accounts");
     while (q.next()) out.append(accountFrom(q));
     return out;
 }
@@ -176,7 +185,7 @@ std::optional<AccountRecord> Store::account(qint64 id) const {
     QSqlQuery q(m_db);
     q.prepare("SELECT * FROM accounts WHERE id = ?");
     q.addBindValue(id);
-    if (q.exec() && q.next()) return accountFrom(q);
+    if (exec(q, "account") && q.next()) return accountFrom(q);
     return std::nullopt;
 }
 
@@ -184,7 +193,7 @@ std::optional<AccountRecord> Store::accountByKind(const QString& kind) const {
     QSqlQuery q(m_db);
     q.prepare("SELECT * FROM accounts WHERE kind = ? ORDER BY id LIMIT 1");
     q.addBindValue(kind);
-    if (q.exec() && q.next()) return accountFrom(q);
+    if (exec(q, "accountByKind") && q.next()) return accountFrom(q);
     return std::nullopt;
 }
 
@@ -216,7 +225,7 @@ qint64 Store::upsertFolder(const FolderRecord& f) {
         find.prepare("SELECT id FROM folders WHERE account_id = ? AND remote_id IS NULL AND title = ?");
         find.addBindValue(f.accountId); find.addBindValue(f.title);
     }
-    if (find.exec() && find.next()) {
+    if (exec(find, "upsertFolder/find") && find.next()) {
         const qint64 id = find.value(0).toLongLong();
         QSqlQuery q(m_db);
         q.prepare("UPDATE folders SET title = ?, sort_order = ? WHERE id = ?");
@@ -238,7 +247,7 @@ QList<FolderRecord> Store::folders(qint64 accountId) const {
     QSqlQuery q(m_db);
     q.prepare("SELECT * FROM folders WHERE account_id = ? ORDER BY sort_order, id");
     q.addBindValue(accountId);
-    q.exec();
+    exec(q, "folders");
     while (q.next()) out.append(folderFrom(q));
     return out;
 }
@@ -256,12 +265,12 @@ qint64 Store::upsertFeed(const FeedRecord& f) {
     QSqlQuery find(m_db);
     find.prepare("SELECT id FROM feeds WHERE account_id = ? AND url = ?");
     find.addBindValue(f.accountId); find.addBindValue(f.url);
-    if (find.exec() && find.next()) {
+    if (exec(find, "upsertFeed/find") && find.next()) {
         const qint64 id = find.value(0).toLongLong();
         QSqlQuery q(m_db);
         q.prepare("UPDATE feeds SET folder_id = ?, remote_id = ?, site_url = ?, title = ?, sort_order = ? WHERE id = ?");
         q.addBindValue(optId(f.folderId)); q.addBindValue(nullIfEmpty(f.remoteId)); q.addBindValue(nullIfEmpty(f.siteUrl));
-        q.addBindValue(f.title); q.addBindValue(f.sortOrder); q.addBindValue(id);
+        q.addBindValue(notNullText(f.title)); q.addBindValue(f.sortOrder); q.addBindValue(id);
         exec(q, "upsertFeed/update");
         emit feedsChanged();
         return id;
@@ -270,7 +279,7 @@ qint64 Store::upsertFeed(const FeedRecord& f) {
     q.prepare("INSERT INTO feeds(account_id, folder_id, remote_id, url, site_url, title, icon_path, always_reader_view, sort_order) "
               "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
     q.addBindValue(f.accountId); q.addBindValue(optId(f.folderId)); q.addBindValue(nullIfEmpty(f.remoteId));
-    q.addBindValue(f.url); q.addBindValue(nullIfEmpty(f.siteUrl)); q.addBindValue(f.title);
+    q.addBindValue(f.url); q.addBindValue(nullIfEmpty(f.siteUrl)); q.addBindValue(notNullText(f.title));
     q.addBindValue(nullIfEmpty(f.iconPath)); q.addBindValue(f.alwaysReaderView ? 1 : 0); q.addBindValue(f.sortOrder);
     if (!exec(q, "upsertFeed/insert")) return 0;
     emit feedsChanged();
@@ -286,7 +295,7 @@ QList<FeedRecord> Store::feeds(std::optional<qint64> accountId) const {
     } else {
         q.prepare("SELECT * FROM feeds ORDER BY account_id, sort_order, title COLLATE NOCASE");
     }
-    q.exec();
+    exec(q, "feeds");
     while (q.next()) out.append(feedFrom(q));
     return out;
 }
@@ -295,7 +304,7 @@ std::optional<FeedRecord> Store::feed(qint64 id) const {
     QSqlQuery q(m_db);
     q.prepare("SELECT * FROM feeds WHERE id = ?");
     q.addBindValue(id);
-    if (q.exec() && q.next()) return feedFrom(q);
+    if (exec(q, "feed") && q.next()) return feedFrom(q);
     return std::nullopt;
 }
 
@@ -304,7 +313,7 @@ void Store::updateFeed(const FeedRecord& f) {
     q.prepare("UPDATE feeds SET folder_id=?, remote_id=?, url=?, site_url=?, title=?, icon_path=?, etag=?, last_modified=?, "
               "always_reader_view=?, fail_count=?, last_error=?, next_refresh_at=?, sort_order=? WHERE id=?");
     q.addBindValue(optId(f.folderId)); q.addBindValue(nullIfEmpty(f.remoteId)); q.addBindValue(f.url);
-    q.addBindValue(nullIfEmpty(f.siteUrl)); q.addBindValue(f.title); q.addBindValue(nullIfEmpty(f.iconPath));
+    q.addBindValue(nullIfEmpty(f.siteUrl)); q.addBindValue(notNullText(f.title)); q.addBindValue(nullIfEmpty(f.iconPath));
     q.addBindValue(nullIfEmpty(f.etag)); q.addBindValue(nullIfEmpty(f.lastModified));
     q.addBindValue(f.alwaysReaderView ? 1 : 0); q.addBindValue(f.failCount); q.addBindValue(nullIfEmpty(f.lastError));
     q.addBindValue(f.nextRefreshAt); q.addBindValue(f.sortOrder); q.addBindValue(f.id);
@@ -389,7 +398,7 @@ int Store::upsertArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 
         QSqlQuery find(m_db);
         find.prepare("SELECT id FROM articles WHERE feed_id = ? AND guid = ?");
         find.addBindValue(feedId); find.addBindValue(it.guid);
-        if (find.exec() && find.next()) {
+        if (exec(find, "upsertArticles/find") && find.next()) {
             QSqlQuery q(m_db);
             q.prepare("UPDATE articles SET url=?, title=?, author=?, summary=?, content_html=?, body_text=? WHERE id=?");
             q.addBindValue(nullIfEmpty(it.url)); q.addBindValue(it.title); q.addBindValue(nullIfEmpty(it.author));
@@ -416,7 +425,7 @@ qint64 Store::insertRemoteArticle(const ArticleRecord& a) {
     find.prepare("SELECT id FROM articles WHERE feed_id = ? AND guid = ?");
     find.addBindValue(a.feedId); find.addBindValue(a.guid);
     const QString body = a.bodyText.isEmpty() ? HtmlText::toPlainText(a.contentHtml.isEmpty() ? a.readerHtml : a.contentHtml) : a.bodyText;
-    if (find.exec() && find.next()) {
+    if (exec(find, "insertRemoteArticle/find") && find.next()) {
         const qint64 id = find.value(0).toLongLong();
         QSqlQuery q(m_db);
         q.prepare("UPDATE articles SET remote_id=?, url=?, title=?, author=?, summary=?, content_html=?, body_text=?, "
@@ -458,7 +467,7 @@ std::optional<ArticleRecord> Store::article(qint64 id) const {
     QSqlQuery q(m_db);
     q.prepare(QStringLiteral("SELECT %1 FROM articles WHERE id = ?").arg(kArticleColumns));
     q.addBindValue(id);
-    if (q.exec() && q.next()) return articleFrom(q);
+    if (exec(q, "article") && q.next()) return articleFrom(q);
     return std::nullopt;
 }
 
@@ -466,7 +475,7 @@ std::optional<ArticleRecord> Store::articleByRemoteId(const QString& remoteId) c
     QSqlQuery q(m_db);
     q.prepare(QStringLiteral("SELECT %1 FROM articles WHERE remote_id = ?").arg(kArticleColumns));
     q.addBindValue(remoteId);
-    if (q.exec() && q.next()) return articleFrom(q);
+    if (exec(q, "articleByRemoteId") && q.next()) return articleFrom(q);
     return std::nullopt;
 }
 

@@ -8,6 +8,7 @@ qt_add_library(rillcore STATIC
     store/Schema.h store/Store.h store/Store.cpp
     sources/Source.h sources/LocalSource.h sources/LocalSource.cpp sync/ActionQueue.h sync/ActionQueue.cpp
     sync/SyncEngine.h sync/SyncEngine.cpp
+    models/FeedTitle.h
     models/SidebarModel.h models/SidebarModel.cpp models/ArticleListModel.h models/ArticleListModel.cpp
 )
 target_include_directories(rillcore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

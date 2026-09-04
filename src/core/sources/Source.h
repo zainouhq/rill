@@ -50,6 +50,13 @@ struct StateSnapshot {
     QSet<QString> unreadRemoteIds, starredRemoteIds;
 };
 
+// Ownership: a Source is created by SyncEngine's factory, parented to the SyncEngine, and lives
+// only for the duration of one account's sync job; SyncEngine calls deleteLater() on it once its
+// full callback chain (drain -> fetchSubscriptions -> fetchItems) has completed. Implementations
+// must bind every asynchronous completion (network replies, timers, etc.) with `this` as the
+// QObject context, so that if the Source is destroyed early no queued callback can outlive it.
+// Callers must not assume completion is asynchronous: a callback may be invoked synchronously,
+// from within the call that started the operation, or asynchronously, from a later event-loop turn.
 class Source : public QObject {
     Q_OBJECT
 public:

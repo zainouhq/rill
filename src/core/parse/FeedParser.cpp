@@ -17,10 +17,22 @@ namespace {
 const QString kAtomNs = QStringLiteral("http://www.w3.org/2005/Atom");
 const QString kContentNs = QStringLiteral("http://purl.org/rss/1.0/modules/content/");
 const QString kDcNs = QStringLiteral("http://purl.org/dc/elements/1.1/");
+const QString kRss1Ns = QStringLiteral("http://purl.org/rss/1.0/");
 
 bool isName(const QXmlStreamReader& r, const char* name) { return r.name() == QLatin1String(name); }
 bool isNs(const QXmlStreamReader& r, const QString& ns, const char* name) {
     return r.namespaceUri() == ns && r.name() == QLatin1String(name);
+}
+// RSS 2.0 has no default namespace, so its bare elements (title, link, guid, ...) come through
+// with an empty namespaceUri(); matching by local name only lets an unrelated element sharing
+// that name in another namespace (e.g. atom:link, itunes:title) silently win.
+bool isRss2(const QXmlStreamReader& r, const char* name) {
+    return r.namespaceUri().isEmpty() && r.name() == QLatin1String(name);
+}
+// RSS 1.0/RDF elements live in the RSS 1.0 namespace when a default xmlns is declared (the
+// common case), or with no namespace when it isn't.
+bool isRdf(const QXmlStreamReader& r, const char* name) {
+    return (r.namespaceUri().isEmpty() || r.namespaceUri() == kRss1Ns) && r.name() == QLatin1String(name);
 }
 
 // Serialises the children of the current element back to XML text.
@@ -53,18 +65,23 @@ QString textOf(QXmlStreamReader& r) {
     return r.readElementText(QXmlStreamReader::IncludeChildElements).trimmed();
 }
 
-void parseRssItem(QXmlStreamReader& r, ParsedItem& item) {
+// `rdf` selects which bare-name matcher applies to this item: RSS 2.0 items require an empty
+// namespace, RDF/RSS 1.0 items accept the RSS 1.0 namespace too (see isRss2/isRdf above).
+void parseRssItem(QXmlStreamReader& r, ParsedItem& item, bool rdf) {
     QString description, encoded, date;
+    const auto bare = [rdf](const QXmlStreamReader& reader, const char* name) {
+        return rdf ? isRdf(reader, name) : isRss2(reader, name);
+    };
     while (r.readNextStartElement()) {
         if (isNs(r, kContentNs, "encoded")) encoded = textOf(r);
         else if (isNs(r, kDcNs, "creator")) item.author = textOf(r);
         else if (isNs(r, kDcNs, "date")) date = textOf(r);
-        else if (isName(r, "title")) item.title = HtmlText::toPlainText(textOf(r));
-        else if (isName(r, "link")) item.url = textOf(r);
-        else if (isName(r, "guid")) item.guid = textOf(r);
-        else if (isName(r, "description")) description = textOf(r);
-        else if (isName(r, "author")) { if (item.author.isEmpty()) item.author = textOf(r); }
-        else if (isName(r, "pubDate")) date = textOf(r);
+        else if (bare(r, "title")) item.title = HtmlText::toPlainText(textOf(r));
+        else if (bare(r, "link")) item.url = textOf(r);
+        else if (bare(r, "guid")) item.guid = textOf(r);
+        else if (bare(r, "description")) description = textOf(r);
+        else if (bare(r, "author")) { if (item.author.isEmpty()) item.author = textOf(r); }
+        else if (bare(r, "pubDate")) date = textOf(r);
         else r.skipCurrentElement();
     }
     item.contentHtml = encoded.isEmpty() ? description : encoded;
@@ -73,11 +90,11 @@ void parseRssItem(QXmlStreamReader& r, ParsedItem& item) {
 
 void parseRss(QXmlStreamReader& r, ParsedFeed& feed) {
     while (r.readNextStartElement()) {
-        if (!isName(r, "channel")) { r.skipCurrentElement(); continue; }
+        if (!isRss2(r, "channel")) { r.skipCurrentElement(); continue; }
         while (r.readNextStartElement()) {
-            if (isName(r, "title")) feed.title = HtmlText::toPlainText(textOf(r));
-            else if (isName(r, "link")) feed.siteUrl = textOf(r);
-            else if (isName(r, "item")) { ParsedItem it; parseRssItem(r, it); feed.items.append(it); }
+            if (isRss2(r, "title")) feed.title = HtmlText::toPlainText(textOf(r));
+            else if (isRss2(r, "link")) feed.siteUrl = textOf(r);
+            else if (isRss2(r, "item")) { ParsedItem it; parseRssItem(r, it, false); feed.items.append(it); }
             else r.skipCurrentElement();
         }
     }
@@ -85,15 +102,15 @@ void parseRss(QXmlStreamReader& r, ParsedFeed& feed) {
 
 void parseRdf(QXmlStreamReader& r, ParsedFeed& feed) {
     while (r.readNextStartElement()) {
-        if (isName(r, "channel")) {
+        if (isRdf(r, "channel")) {
             while (r.readNextStartElement()) {
-                if (isName(r, "title")) feed.title = HtmlText::toPlainText(textOf(r));
-                else if (isName(r, "link")) feed.siteUrl = textOf(r);
+                if (isRdf(r, "title")) feed.title = HtmlText::toPlainText(textOf(r));
+                else if (isRdf(r, "link")) feed.siteUrl = textOf(r);
                 else r.skipCurrentElement();
             }
-        } else if (isName(r, "item")) {
+        } else if (isRdf(r, "item")) {
             ParsedItem it;
-            parseRssItem(r, it);
+            parseRssItem(r, it, true);
             feed.items.append(it);
         } else {
             r.skipCurrentElement();

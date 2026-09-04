@@ -1,5 +1,6 @@
 #include <QtTest>
 #include <QAbstractItemModelTester>
+#include <QRegularExpression>
 #include "store/Store.h"
 #include "models/SidebarModel.h"
 #include "models/ArticleListModel.h"
@@ -32,6 +33,16 @@ class tst_models : public QObject {
         return {};
     }
 private slots:
+    void initTestCase() {
+        // QAbstractItemModelTester probes Qt::DecorationRole (expects a QPixmap), which isn't
+        // registered in this guiless test binary and prints a benign "invalid type" QWARN the
+        // first time any tester runs. Qt only logs it once per process, so trigger and consume
+        // it here rather than in each slot that constructs a tester.
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression("invalid type, type id: 4097"));
+        Store s; QVERIFY(s.open(":memory:"));
+        SidebarModel dummy(s);
+        QAbstractItemModelTester tester(&dummy);
+    }
     void sidebarStructureAndCounts() {
         Store s; QVERIFY(s.open(":memory:"));
         const Fx f = seed(s);
@@ -56,6 +67,16 @@ private slots:
         QCOMPARE(role(m, 7, "unreadCount").toInt(), 1);
         QCOMPARE(m.rowForView(int(ViewKind::Feed), f.feedB), 7);
         QCOMPARE(m.rowForView(int(ViewKind::Feed), 999), -1);
+    }
+    void emptyTitledFeedFallsBackToHostInSidebar() {
+        Store s; QVERIFY(s.open(":memory:"));
+        AccountRecord a; a.kind = "local"; a.name = "Local"; const qint64 acc = s.addAccount(a);
+        FeedRecord f; f.accountId = acc; f.url = "https://example.com/feed.xml";   // no title
+        const qint64 feedId = s.upsertFeed(f);
+        SidebarModel m(s);
+        const int row = m.rowForView(int(ViewKind::Feed), feedId);
+        QVERIFY(row >= 0);
+        QCOMPARE(role(m, row, "title").toString(), "example.com");
     }
     void sidebarCountsChangeInPlace() {
         Store s; QVERIFY(s.open(":memory:"));

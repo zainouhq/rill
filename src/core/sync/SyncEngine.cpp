@@ -46,11 +46,21 @@ void SyncEngine::refreshFeed(qint64 feedId) {
 void SyncEngine::runNext() {
     if (m_jobs.isEmpty()) {
         setSyncing(false);
+        maybePrune();
         emit finished();
         return;
     }
     const Job job = m_jobs.takeFirst();
     runAccount(job);
+}
+
+void SyncEngine::maybePrune() {
+    if (m_retentionDays <= 0) return;
+    const qint64 now = m_now();
+    if (m_lastPruneAt != 0 && now - m_lastPruneAt < 86400) return;
+    m_lastPruneAt = now;
+    const int n = m_store.prune(m_retentionDays, now);
+    if (n > 0) qCInfo(rillSync) << "pruned" << n << "article(s) older than" << m_retentionDays << "days";
 }
 
 void SyncEngine::runAccount(const Job& job) {
@@ -135,7 +145,9 @@ void SyncEngine::applyBatch(const AccountRecord& account, const ItemBatch& batch
             }
             feed.failCount = 0;
             feed.lastError.clear();
-            feed.nextRefreshAt = now + backoffSeconds(0);
+            // Due at the very next tick, not one interval from now: the timer already fires
+            // every `interval`, so adding another interval here doubles the effective cadence.
+            feed.nextRefreshAt = now;
         }
         m_store.updateFeed(feed);
     }

@@ -1,4 +1,5 @@
 #include "ArticleListModel.h"
+#include "FeedTitle.h"
 #include <algorithm>
 
 namespace rill {
@@ -73,7 +74,7 @@ int ArticleListModel::nextUnreadRow(int fromRow) const {
 
 void ArticleListModel::rebuildFeedTitles() {
     m_feedTitles.clear();
-    for (const auto& f : m_store.feeds()) m_feedTitles[f.id] = f.title;
+    for (const auto& f : m_store.feeds()) m_feedTitles[f.id] = displayTitle(f);
 }
 
 QList<ArticleRecord> ArticleListModel::fetch() const {

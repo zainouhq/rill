@@ -80,6 +80,26 @@ private slots:
         QCOMPARE(left[0].action, "star");
         QCOMPARE(left[0].attempts, 1);
     }
+    void drainWorksWithAsynchronousSource() {
+        // Exercises drainNext's pointer capture across an event-loop turn: unlike the other
+        // drain tests, the fake source here completes `done` from a queued QTimer::singleShot,
+        // so drainNext must still be reachable via the raw pointer once this frame has returned.
+        Store s; QVERIFY(s.open(":memory:")); seed(s);
+        ActionQueue q(s);
+        q.record(acc, art1, "read", 1);
+        q.record(acc, art2, "star", 2);
+        FakeSource src;
+        src.asyncCompletion = true;
+        std::optional<ActionQueue::DrainResult> result;
+        q.drain(src, acc, [&](ActionQueue::DrainResult r) { result = r; });
+        QTRY_VERIFY(result.has_value());
+        QCOMPARE(result->pushed, 2);
+        QCOMPARE(result->failed, 0);
+        QCOMPARE(src.pushed.size(), 2);
+        QCOMPARE(src.pushed[0].action, "read");
+        QCOMPARE(src.pushed[1].action, "star");
+        QCOMPARE(s.pendingActionCount(), 0);
+    }
     void drainWithEmptyQueueCompletes() {
         Store s; QVERIFY(s.open(":memory:")); seed(s);
         ActionQueue q(s);

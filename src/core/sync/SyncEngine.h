@@ -19,6 +19,8 @@ public:
     void setSourceFactory(SourceFactory f) { m_factory = std::move(f); }
     void setIntervalMinutes(int minutes);
     int intervalMinutes() const { return m_intervalMinutes; }
+    void setRetentionDays(int days) { m_retentionDays = std::max(0, days); }
+    int retentionDays() const { return m_retentionDays; }
     void setClock(std::function<qint64()> now) { m_now = std::move(now); }
     bool isSyncing() const { return m_syncing; }
     ActionQueue& queue() { return m_queue; }
@@ -43,12 +45,15 @@ private:
     void reconcile(const AccountRecord& account, const SubscriptionSnapshot& snap);
     void applyBatch(const AccountRecord& account, const ItemBatch& batch);
     void setSyncing(bool on);
+    void maybePrune();
 
     Store& m_store;
     ActionQueue m_queue;
     SourceFactory m_factory;
     QTimer m_timer;
     int m_intervalMinutes = 15;
+    int m_retentionDays = 30;
+    qint64 m_lastPruneAt = 0;
     bool m_syncing = false;
     QList<Job> m_jobs;
     std::function<qint64()> m_now;

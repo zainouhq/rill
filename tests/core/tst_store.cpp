@@ -12,6 +12,11 @@ private slots:
         QVERIFY2(s.open(":memory:", &err), qPrintable(err));
         QCOMPARE(s.schemaVersion(), 1);
     }
+    void openFailsOnUnwritablePath() {
+        Store s; QString err;
+        QVERIFY(!s.open("/proc/rill-not-writable/rill.db", &err));
+        QVERIFY(!err.isEmpty());
+    }
     void persistsToFileAcrossReopen() {
         // Regression: migrate()'s db.commit() used to fail silently for file-backed databases
         // because the PRAGMA journal_mode=WAL query's unfetched result kept a statement "in

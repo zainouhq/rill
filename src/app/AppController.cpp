@@ -3,9 +3,15 @@
 #include "parse/Opml.h"
 #include <QDateTime>
 #include <QFile>
-#include <QUrl>
 
 using namespace rill;
+
+namespace {
+// Only accounts with a remote Source ever have their pending-action queue drained (see
+// SyncEngine::runAccount), so queueing actions for local/read-later accounts would grow
+// pendingActionCount() forever without ever being consumed.
+bool accountSyncsRemotely(const AccountRecord& account) { return account.kind == "freshrss"; }
+}
 
 AppController::AppController(Store& store, SyncEngine& engine, QObject* parent)
     : QObject(parent), m_store(store), m_engine(engine), m_sidebar(store), m_articles(store) {
@@ -46,6 +52,8 @@ void AppController::queueFor(qint64 articleId, const QString& action) {
     if (!article) return;
     const auto feed = m_store.feed(article->feedId);
     if (!feed) return;
+    const auto account = m_store.account(feed->accountId);
+    if (!account || !accountSyncsRemotely(*account)) return;
     m_engine.queue().record(feed->accountId, articleId, action, QDateTime::currentSecsSinceEpoch());
     updatePendingCount();
 }
@@ -68,9 +76,9 @@ bool AppController::addFeed(const QString& url, const QString& title) {
     const auto local = m_store.accountByKind("local");
     if (!local) return false;
     for (const auto& f : m_store.feeds(local->id)) if (f.url == url) return false;
-    FeedRecord f; f.accountId = local->id; f.url = url;
-    f.title = title.isEmpty() ? QUrl(url).host().remove("www.").section('.', 0, 0) : title;
-    if (f.title.isEmpty()) f.title = url;
+    // Leave the title empty when none is given; the next successful refresh fills it in from
+    // the parsed feed (SyncEngine::applyBatch), and the models fall back to displayTitle() until then.
+    FeedRecord f; f.accountId = local->id; f.url = url; f.title = title;
     return m_store.upsertFeed(f) > 0;
 }
 

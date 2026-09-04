@@ -1,5 +1,6 @@
 #pragma once
 #include <QSet>
+#include <QTimer>
 #include "sources/Source.h"
 
 class FakeSource : public rill::Source {
@@ -10,6 +11,7 @@ public:
     QList<rill::PendingAction> pushed;
     QList<rill::PendingAction>* pushedSink = nullptr;   // optional external copy that outlives this object
     QSet<QString> failActions;                  // action names whose push fails
+    bool asyncCompletion = false;                // when set, pushAction's `done` fires on a later event-loop turn
     rill::ItemBatch batch;
     QString itemsError;
     rill::SubscriptionSnapshot subs;            // if feeds empty, echoes `current`
@@ -32,7 +34,11 @@ public:
         if (failActions.contains(a.action)) { done(rill::Result<rill::Unit>::failure("push failed")); return; }
         pushed.append(a);
         if (pushedSink) pushedSink->append(a);
-        done(rill::Result<rill::Unit>::success(rill::Unit{}));
+        if (asyncCompletion) {
+            QTimer::singleShot(0, this, [done] { done(rill::Result<rill::Unit>::success(rill::Unit{})); });
+        } else {
+            done(rill::Result<rill::Unit>::success(rill::Unit{}));
+        }
     }
     bool supportsMarkAllRead() const override { return true; }
 };

@@ -58,7 +58,7 @@ private slots:
         const auto feed = *s.feed(feedA);
         QCOMPARE(feed.etag, "\"e1\"");
         QCOMPARE(feed.failCount, 0);
-        QCOMPARE(feed.nextRefreshAt, kNow + 15 * 60);
+        QCOMPARE(feed.nextRefreshAt, kNow);           // due at the next tick, not one interval later
         QCOMPARE(feed.siteUrl, "https://example.com/");
         QCOMPARE(s.account(acc)->lastSyncAt, kNow);
     }
@@ -100,7 +100,7 @@ private slots:
         rec = *s.feed(id);
         QCOMPARE(rec.failCount, 0);
         QVERIFY(rec.lastError.isEmpty());
-        QCOMPARE(rec.nextRefreshAt, kNow + 15 * 60);
+        QCOMPARE(rec.nextRefreshAt, kNow);           // due at the next tick, not one interval later
     }
     void backoffIsCappedAtOneDay() {
         Store s; QVERIFY(s.open(":memory:"));
@@ -124,6 +124,66 @@ private slots:
         QCOMPARE(rec.failCount, 0);
         QVERIFY(rec.lastError.isEmpty());
         QCOMPARE(rec.etag, "\"x\"");
+        QCOMPARE(rec.nextRefreshAt, kNow);           // 304 is a success path too: due at the next tick
+    }
+    void successfulFeedIsDueAtNextTick() {
+        FakeHttpServer srv;
+        srv.routeStatic("/a.xml", 200, fixture("rss2.xml"));
+        Store s; QVERIFY(s.open(":memory:"));
+        AccountRecord a; a.kind = "local"; a.name = "L"; const qint64 acc = s.addAccount(a);
+        FeedRecord fa; fa.accountId = acc; fa.url = srv.baseUrl() + "/a.xml"; fa.title = "A"; s.upsertFeed(fa);
+        qint64 clock = kNow;
+        SyncEngine e(s);
+        e.setSourceFactory([this](const AccountRecord& a, QObject* parent) -> Source* {
+            if (a.kind != "local") return nullptr;
+            return new LocalSource(&nam, parent);
+        });
+        e.setClock([&clock] { return clock; });
+        e.setIntervalMinutes(15);
+        RUN_AND_WAIT(e, e.refreshAll(false));
+        QCOMPARE(srv.requests.size(), 1);
+        clock += 15 * 60;                             // the timer's next tick
+        RUN_AND_WAIT(e, e.refreshAll(false));
+        QCOMPARE(srv.requests.size(), 2);              // the feed is due again, not skipped
+    }
+    void emptyTitledFeedAdoptsParsedTitle() {
+        FakeHttpServer srv;
+        srv.routeStatic("/a.xml", 200, fixture("rss2.xml"));
+        Store s; QVERIFY(s.open(":memory:"));
+        AccountRecord a; a.kind = "local"; a.name = "L"; const qint64 acc = s.addAccount(a);
+        FeedRecord fa; fa.accountId = acc; fa.url = srv.baseUrl() + "/a.xml";   // no title given
+        const qint64 feedA = s.upsertFeed(fa);
+        SyncEngine e(s); useLocal(e);
+        RUN_AND_WAIT(e, e.refreshAll());
+        QCOMPARE(s.feed(feedA)->title, "Example Blog");
+    }
+    void prunesOncePerDayAfterSync() {
+        Store s; QVERIFY(s.open(":memory:"));
+        AccountRecord a; a.kind = "local"; a.name = "L"; const qint64 acc = s.addAccount(a);
+        FeedRecord f; f.accountId = acc; f.url = "https://x/feed"; f.title = "F"; const qint64 feedId = s.upsertFeed(f);
+        qint64 clock = kNow;
+        SyncEngine e(s);
+        e.setClock([&clock] { return clock; });         // no source factory: refreshAll just runs and finishes
+        e.setRetentionDays(30);
+        const auto seedOldRead = [&](const QString& guid) {
+            ParsedItem it; it.guid = guid; it.title = guid;
+            it.publishedAt = QDateTime::fromSecsSinceEpoch(kNow - 60 * 86400);
+            s.upsertArticles(feedId, {it}, kNow - 60 * 86400);
+            for (const auto& row : s.articles({ViewKind::All}))
+                if (row.guid == guid) { s.setRead(row.id, true); return; }
+        };
+        seedOldRead("old1");
+        RUN_AND_WAIT(e, e.refreshAll());
+        QVERIFY(s.articles({ViewKind::All}).isEmpty());          // pruned on the first sync
+
+        clock += 3600;
+        seedOldRead("old2");
+        RUN_AND_WAIT(e, e.refreshAll());
+        QCOMPARE(s.articles({ViewKind::All}).size(), 1);         // <24h since last prune: skipped
+
+        clock += 25 * 3600;
+        RUN_AND_WAIT(e, e.refreshAll());
+        QVERIFY(s.articles({ViewKind::All}).isEmpty());          // >=24h since last prune: pruned again
     }
     void refreshFeedFetchesOnlyThatFeed() {
         FakeHttpServer srv;

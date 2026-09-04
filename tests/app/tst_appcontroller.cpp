@@ -41,11 +41,14 @@ private slots:
         c.ensureDefaultAccounts();
         QVERIFY(c.addFeed("https://x/feed", "X"));
         QVERIFY(!c.addFeed("https://x/feed"));
-        QVERIFY(c.addFeed("https://y/feed"));                  // title defaults to the URL host
+        QVERIFY(c.addFeed("https://y/feed"));                  // no title given: left empty until refreshed
         const auto feeds = s.feeds(s.accountByKind("local")->id);
         QCOMPARE(feeds.size(), 2);
-        QCOMPARE(feeds[0].title, "X");
-        QCOMPARE(feeds[1].title, "y");
+        // feeds() orders by title COLLATE NOCASE, and '' sorts before 'X'.
+        QCOMPARE(feeds[0].url, "https://y/feed");
+        QCOMPARE(feeds[0].title, QString());
+        QCOMPARE(feeds[1].url, "https://x/feed");
+        QCOMPARE(feeds[1].title, "X");
     }
     void readAndStarWriteStoreAndQueue() {
         Store s; QVERIFY(s.open(":memory:"));
@@ -57,20 +60,34 @@ private slots:
         ParsedItem i; i.guid = "g"; i.title = "T"; i.contentHtml = "<p>c</p>";
         s.upsertArticles(feed.id, {i}, 1);
         const qint64 id = s.articles({ViewKind::All})[0].id;
-        QSignalSpy pending(&c, &AppController::pendingCountChanged);
         c.setRead(id, true);
         c.setStarred(id, true);
         QVERIFY(s.article(id)->isRead);
         QVERIFY(s.article(id)->isStarred);
-        QCOMPARE(s.pendingActionCount(), 2);
-        QCOMPARE(c.pendingCount(), 2);
-        QVERIFY(pending.count() >= 1);
+        // "Local" is not a remotely-syncing account kind, so nothing the queue could ever drain
+        // (see SyncEngine::runAccount) should be enqueued for it.
+        QCOMPARE(s.pendingActionCount(), 0);
+        QCOMPARE(c.pendingCount(), 0);
         const auto d = c.articleDetails(id);
         QCOMPARE(d.value("title").toString(), "T");
         QCOMPARE(d.value("feedTitle").toString(), "X");
         QCOMPARE(d.value("isStarred").toBool(), true);
         QCOMPARE(d.value("contentHtml").toString(), "<p>c</p>");
         QVERIFY(c.articleDetails(9999).isEmpty());
+    }
+    void remoteAccountActionsAreQueued() {
+        Store s; QVERIFY(s.open(":memory:"));
+        SyncEngine e(s);
+        AppController c(s, e);
+        AccountRecord fr; fr.kind = "freshrss"; fr.name = "FR"; const qint64 acc = s.addAccount(fr);
+        FeedRecord f; f.accountId = acc; f.url = "https://x/feed"; f.title = "X"; const qint64 feedId = s.upsertFeed(f);
+        ParsedItem i; i.guid = "g"; i.title = "T";
+        s.upsertArticles(feedId, {i}, 1);
+        const qint64 id = s.articles({ViewKind::All})[0].id;
+        c.setRead(id, true);
+        c.setStarred(id, true);
+        QCOMPARE(s.pendingActionCount(), 2);
+        QCOMPARE(c.pendingCount(), 2);
     }
     void selectViewDrivesArticleModel() {
         Store s; QVERIFY(s.open(":memory:"));

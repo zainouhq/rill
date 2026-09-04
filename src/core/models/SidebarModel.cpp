@@ -1,4 +1,5 @@
 #include "SidebarModel.h"
+#include "FeedTitle.h"
 
 namespace rill {
 
@@ -67,7 +68,7 @@ void SidebarModel::rebuild() {
            << smart("Read Later", ViewKind::ReadLater) << smart("All", ViewKind::All);
 
     const auto feedRow = [](const FeedRecord& f, int depth) {
-        Row r; r.kind = "feed"; r.title = f.title; r.depth = depth; r.itemId = f.id; r.viewKind = int(ViewKind::Feed);
+        Row r; r.kind = "feed"; r.title = displayTitle(f); r.depth = depth; r.itemId = f.id; r.viewKind = int(ViewKind::Feed);
         r.iconPath = f.iconPath; r.errorText = f.lastError; r.accountId = f.accountId; return r;
     };
     for (const auto& acc : m_store.accounts()) {
