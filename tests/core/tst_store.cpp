@@ -208,6 +208,16 @@ private slots:
         s.removeAction(id);
         QCOMPARE(s.pendingActionCount(), 0);
     }
+    void setReaderHtmlEmitsAndPersists() {
+        Store s; QVERIFY(s.open(":memory:"));
+        auto f = makeFixture(&s);
+        s.upsertArticles(f.feedA, {item("a1", "A1", 1)}, 1000);
+        const auto art = s.articles({ViewKind::All})[0];
+        QSignalSpy spy(&s, &Store::articlesChanged);
+        s.setReaderHtml(art.id, "<p>reader</p>");
+        QCOMPARE(spy.count(), 1);
+        QCOMPARE(s.article(art.id)->readerHtml, "<p>reader</p>");
+    }
 
 private:
     struct Fixture { Store* s; qint64 acc, folder, feedA, feedB, readLaterAcc, readLaterFeed; };

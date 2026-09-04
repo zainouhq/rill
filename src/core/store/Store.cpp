@@ -418,7 +418,7 @@ qint64 Store::insertRemoteArticle(const ArticleRecord& a) {
         q.addBindValue(nullIfEmpty(a.remoteId)); q.addBindValue(nullIfEmpty(a.url)); q.addBindValue(a.title);
         q.addBindValue(nullIfEmpty(a.author)); q.addBindValue(a.summary); q.addBindValue(a.contentHtml); q.addBindValue(body);
         q.addBindValue(nullIfEmpty(a.readerHtml)); q.addBindValue(id);
-        exec(q, "insertRemoteArticle/update");
+        if (!exec(q, "insertRemoteArticle/update")) return 0;
         emit articlesChanged();
         return id;
     }
@@ -482,7 +482,7 @@ void Store::setReaderHtml(qint64 articleId, const QString& html) {
     QSqlQuery q(m_db);
     q.prepare("UPDATE articles SET reader_html = ? WHERE id = ?");
     q.addBindValue(html); q.addBindValue(articleId);
-    exec(q, "setReaderHtml");
+    if (exec(q, "setReaderHtml")) emit articlesChanged();
 }
 
 int Store::markAllRead(const ViewSelector& view, qint64 cutoffPublishedAt) {
@@ -523,7 +523,8 @@ UnreadCounts Store::unreadCounts() const {
     QHash<qint64, bool> feedIsReadLater;
     {
         QSqlQuery q(m_db);
-        q.exec("SELECT f.id, f.folder_id, ac.kind FROM feeds f JOIN accounts ac ON ac.id = f.account_id");
+        q.prepare("SELECT f.id, f.folder_id, ac.kind FROM feeds f JOIN accounts ac ON ac.id = f.account_id");
+        exec(q, "unreadCounts/feeds");
         while (q.next()) {
             const qint64 id = q.value(0).toLongLong();
             if (!q.value(1).isNull()) feedFolder[id] = q.value(1).toLongLong();
@@ -531,7 +532,8 @@ UnreadCounts Store::unreadCounts() const {
         }
     }
     QSqlQuery q(m_db);
-    q.exec("SELECT feed_id, COUNT(*) FROM articles WHERE is_read = 0 GROUP BY feed_id");
+    q.prepare("SELECT feed_id, COUNT(*) FROM articles WHERE is_read = 0 GROUP BY feed_id");
+    exec(q, "unreadCounts/perFeed");
     while (q.next()) {
         const qint64 feedId = q.value(0).toLongLong();
         const int n = q.value(1).toInt();
@@ -540,8 +542,10 @@ UnreadCounts Store::unreadCounts() const {
         if (feedFolder.contains(feedId)) c.perFolder[feedFolder[feedId]] += n;
         if (feedIsReadLater.value(feedId)) c.readLater += n;
     }
-    q.exec("SELECT COUNT(*) FROM articles WHERE is_starred = 1");
-    if (q.next()) c.starred = q.value(0).toInt();
+    QSqlQuery starredQ(m_db);
+    starredQ.prepare("SELECT COUNT(*) FROM articles WHERE is_starred = 1");
+    exec(starredQ, "unreadCounts/starred");
+    if (starredQ.next()) c.starred = starredQ.value(0).toInt();
     return c;
 }
 
@@ -586,7 +590,7 @@ QList<PendingAction> Store::pendingActions(qint64 accountId) const {
     QSqlQuery q(m_db);
     q.prepare("SELECT * FROM pending_actions WHERE account_id = ? ORDER BY id");
     q.addBindValue(accountId);
-    q.exec();
+    exec(q, "pendingActions");
     while (q.next()) out.append(actionFrom(q));
     return out;
 }
@@ -596,14 +600,15 @@ QList<PendingAction> Store::pendingActionsFor(qint64 accountId, qint64 articleId
     QSqlQuery q(m_db);
     q.prepare("SELECT * FROM pending_actions WHERE account_id = ? AND article_id = ? ORDER BY id");
     q.addBindValue(accountId); q.addBindValue(articleId);
-    q.exec();
+    exec(q, "pendingActionsFor");
     while (q.next()) out.append(actionFrom(q));
     return out;
 }
 
 int Store::pendingActionCount() const {
     QSqlQuery q(m_db);
-    q.exec("SELECT COUNT(*) FROM pending_actions");
+    q.prepare("SELECT COUNT(*) FROM pending_actions");
+    exec(q, "pendingActionCount");
     return q.next() ? q.value(0).toInt() : 0;
 }
 
