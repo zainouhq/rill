@@ -134,6 +134,7 @@ CREATE TABLE articles (
   published_at INTEGER NOT NULL,
   summary TEXT,                  -- plain text, first ~300 chars, for list rows
   content_html TEXT,             -- as delivered by the feed
+  body_text TEXT,                -- HTML-stripped content, indexed by FTS
   reader_html TEXT,              -- Readability output, cached lazily
   is_read INTEGER NOT NULL DEFAULT 0,
   is_starred INTEGER NOT NULL DEFAULT 0,
@@ -145,8 +146,10 @@ CREATE INDEX articles_unread ON articles(is_read, published_at DESC);
 CREATE INDEX articles_starred ON articles(is_starred, published_at DESC);
 
 CREATE VIRTUAL TABLE articles_fts USING fts5(
-  title, author, body, content='', tokenize='unicode61'
-);                               -- body = HTML-stripped content; kept in sync by store
+  title, author, body_text, content='articles', content_rowid='id',
+  tokenize='unicode61'
+);                               -- external-content table kept in sync by
+                                 -- AFTER INSERT/UPDATE/DELETE triggers on articles
 
 CREATE TABLE pending_actions (
   id INTEGER PRIMARY KEY,
