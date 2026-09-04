@@ -4,6 +4,7 @@ qt_add_library(rillcore STATIC
     Types.h
     parse/HtmlText.h parse/HtmlText.cpp
     parse/FeedParser.h parse/FeedParser.cpp
+    parse/Opml.h parse/Opml.cpp
 )
 target_include_directories(rillcore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(rillcore PUBLIC RILL_VERSION="${PROJECT_VERSION}")

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<opml version="2.0">
+  <head><title>My subscriptions</title></head>
+  <body>
+    <outline text="Loose feed" title="Loose feed" type="rss" xmlUrl="https://loose.example/rss" htmlUrl="https://loose.example/"/>
+    <outline text="Tech" title="Tech">
+      <outline text="Ars" type="rss" xmlUrl="https://ars.example/feed" htmlUrl="https://ars.example/"/>
+      <outline text="Deep">
+        <outline text="Nested feed" type="rss" xmlUrl="https://nested.example/feed"/>
+      </outline>
+    </outline>
+    <outline text="Empty folder"/>
+  </body>
+</opml>
