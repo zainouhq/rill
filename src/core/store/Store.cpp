@@ -105,6 +105,12 @@ bool Store::open(const QString& path, QString* error) {
     QSqlQuery q(m_db);
     q.exec("PRAGMA foreign_keys = ON");
     if (path != ":memory:") q.exec("PRAGMA journal_mode = WAL");
+    // PRAGMA journal_mode returns a row; leaving q's result set unfetched keeps a statement
+    // "in progress" on this connection, which makes migrate()'s db.commit() fail silently
+    // (Qt's QSQLITE driver refuses to COMMIT while any statement on the connection is still
+    // active). Only file-backed databases hit this, since :memory: never runs the WAL pragma,
+    // which is why the existing :memory:-only test suite never caught it.
+    q.finish();
     return migrate(error);
 }
 

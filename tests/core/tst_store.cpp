@@ -1,4 +1,5 @@
 #include <QtTest>
+#include <QTemporaryDir>
 #include "store/Store.h"
 
 using namespace rill;
@@ -10,6 +11,25 @@ private slots:
         Store s; QString err;
         QVERIFY2(s.open(":memory:", &err), qPrintable(err));
         QCOMPARE(s.schemaVersion(), 1);
+    }
+    void persistsToFileAcrossReopen() {
+        // Regression: migrate()'s db.commit() used to fail silently for file-backed databases
+        // because the PRAGMA journal_mode=WAL query's unfetched result kept a statement "in
+        // progress" on the connection, so writes were visible to the same open Store but never
+        // actually reached disk. :memory: databases never run that pragma, so this went unnoticed.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("rill.db");
+        {
+            Store s; QString err;
+            QVERIFY2(s.open(path, &err), qPrintable(err));
+            AccountRecord a; a.kind = "local"; a.name = "Local";
+            QVERIFY(s.addAccount(a) > 0);
+        }
+        Store reopened;
+        QVERIFY(reopened.open(path));
+        QCOMPARE(reopened.accounts().size(), 1);
+        QCOMPARE(reopened.accountByKind("local")->name, "Local");
     }
     void accountsCrud() {
         Store s; QVERIFY(s.open(":memory:"));
