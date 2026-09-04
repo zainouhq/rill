@@ -5,7 +5,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-find_package(Qt6 6.8 REQUIRED COMPONENTS Core Network Sql Gui Quick Test)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core Network Sql Gui Quick QuickControls2 QuickTest Test WebEngineCore WebEngineQuick)
 qt_standard_project_setup(REQUIRES 6.8)
 
 add_subdirectory(src/core)
