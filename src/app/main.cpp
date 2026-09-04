@@ -8,17 +8,23 @@
 #include <QTextStream>
 #include <QTimer>
 #include <QtQml>
+#include <QtWebEngineQuick/qtwebenginequickglobal.h>
 #include "AppController.h"
+#include "Settings.h"
+#include "SingleInstance.h"
 #include "Version.h"
+#include "reader/ReaderExtractor.h"
 #include "sources/LocalSource.h"
 #include "store/Store.h"
 #include "sync/SyncEngine.h"
 #include "theme/ThemeProvider.h"
 
 int main(int argc, char* argv[]) {
+    QtWebEngineQuick::initialize();
     QGuiApplication app(argc, argv);
     QCoreApplication::setApplicationName("rill");
     QCoreApplication::setApplicationVersion(rill::version());
+    QGuiApplication::setDesktopFileName("rill");
 
     QCommandLineParser parser;
     parser.setApplicationDescription("Rill RSS reader");
@@ -26,8 +32,17 @@ int main(int argc, char* argv[]) {
     parser.addVersionOption();
     const QCommandLineOption dbOpt("db", "Database file path", "path");
     const QCommandLineOption importOpt("import", "Import an OPML file and exit", "file");
-    parser.addOptions({dbOpt, importOpt});
+    const QCommandLineOption addOpt("add", "Save a URL to Read Later", "url");
+    const QCommandLineOption socketOpt("socket", "Single-instance socket path", "path");
+    parser.addOptions({dbOpt, importOpt, addOpt, socketOpt});
     parser.process(app);
+
+    const QString socketPath = parser.isSet(socketOpt) ? parser.value(socketOpt) : SingleInstance::defaultSocketPath();
+    SingleInstance instance(socketPath);
+    if (!parser.isSet(importOpt) && !instance.tryListen()) {
+        const QByteArray message = parser.isSet(addOpt) ? ("add " + parser.value(addOpt).toUtf8()) : QByteArray("raise");
+        return SingleInstance::sendToPrimary(socketPath, message) ? 0 : 1;
+    }
 
     QString dbPath = parser.value(dbOpt);
     if (dbPath.isEmpty()) {
@@ -35,7 +50,6 @@ int main(int argc, char* argv[]) {
         QDir().mkpath(dir);
         dbPath = dir + "/rill.db";
     }
-
     rill::Store store;
     QString error;
     if (!store.open(dbPath, &error)) {
@@ -49,8 +63,11 @@ int main(int argc, char* argv[]) {
         if (a.kind == "local") return new rill::LocalSource(&nam, parent);
         return nullptr;
     });
-
-    AppController controller(store, engine);
+    Settings settings(Settings::defaultPath());
+    rill::ThemeProvider theme;
+    theme.setFallbackDark(app.styleHints()->colorScheme() != Qt::ColorScheme::Light);
+    rill::ReaderExtractor extractor(&nam);
+    AppController controller(store, engine, settings, theme, &extractor);
     controller.ensureDefaultAccounts();
 
     if (parser.isSet(importOpt)) {
@@ -59,10 +76,8 @@ int main(int argc, char* argv[]) {
         return message.startsWith("Error") ? 1 : 0;
     }
 
-    engine.setIntervalMinutes(15);
-
-    rill::ThemeProvider theme;
-    theme.setFallbackDark(app.styleHints()->colorScheme() != Qt::ColorScheme::Light);
+    QObject::connect(&instance, &SingleInstance::messageReceived, &controller,
+                     [&controller](const QByteArray& line) { controller.handleInstanceMessage(QString::fromUtf8(line)); });
 
     qmlRegisterSingletonInstance("Rill", 1, 0, "Theme", &theme);
     qmlRegisterSingletonInstance("Rill", 1, 0, "App", &controller);
@@ -71,6 +86,7 @@ int main(int argc, char* argv[]) {
     qml.loadFromModule("Rill", "Main");
     if (qml.rootObjects().isEmpty()) return 1;
 
+    if (parser.isSet(addOpt)) QTimer::singleShot(0, &controller, [&controller, url = parser.value(addOpt)] { controller.addReadLater(url); });
     QTimer::singleShot(1500, &engine, [&engine] { engine.refreshAll(false); });
     return app.exec();
 }
