@@ -27,6 +27,7 @@ QVariant ArticleListModel::data(const QModelIndex& index, int role) const {
     case IsStarredRole: return a.isStarred;
     case UrlRole: return a.url;
     case FeedIdRole: return a.feedId;
+    case AccountIdRole: return m_feedAccounts.value(a.feedId);
     }
     return {};
 }
@@ -34,14 +35,18 @@ QVariant ArticleListModel::data(const QModelIndex& index, int role) const {
 QHash<int, QByteArray> ArticleListModel::roleNames() const {
     return {{ArticleIdRole, "articleId"}, {TitleRole, "title"}, {FeedTitleRole, "feedTitle"}, {AuthorRole, "author"},
             {PublishedAtRole, "publishedAt"}, {SummaryRole, "summary"}, {IsReadRole, "isRead"},
-            {IsStarredRole, "isStarred"}, {UrlRole, "url"}, {FeedIdRole, "feedId"}};
+            {IsStarredRole, "isStarred"}, {UrlRole, "url"}, {FeedIdRole, "feedId"}, {AccountIdRole, "accountId"}};
 }
 
-void ArticleListModel::setView(int viewKind, qint64 id) { setView(ViewSelector{ViewKind(viewKind), id}); }
+void ArticleListModel::setView(int viewKind, qint64 id, qint64 accountId) {
+    ViewSelector v; v.kind = ViewKind(viewKind); v.id = id; v.accountId = accountId;
+    setView(v);
+}
 
 void ArticleListModel::setView(const ViewSelector& view) {
     m_view = view;
     m_sticky.clear();
+    m_hidden.clear();
     if (!m_query.isEmpty()) { m_query.clear(); emit searchQueryChanged(); }
     emit viewChanged();
     beginResetModel();
@@ -74,12 +79,17 @@ int ArticleListModel::nextUnreadRow(int fromRow) const {
 
 void ArticleListModel::rebuildFeedTitles() {
     m_feedTitles.clear();
-    for (const auto& f : m_store.feeds()) m_feedTitles[f.id] = displayTitle(f);
+    m_feedAccounts.clear();
+    for (const auto& f : m_store.feeds()) { m_feedTitles[f.id] = displayTitle(f); m_feedAccounts[f.id] = f.accountId; }
 }
 
 QList<ArticleRecord> ArticleListModel::fetch() const {
-    if (!m_query.trimmed().isEmpty()) return m_store.search(m_view, m_query);
-    QList<ArticleRecord> rows = m_store.articles(m_view);
+    if (!m_query.trimmed().isEmpty()) {
+        QList<ArticleRecord> rows = m_store.search(m_view, m_query);
+        rows.erase(std::remove_if(rows.begin(), rows.end(), [this](const ArticleRecord& r) { return m_hidden.contains(r.id); }), rows.end());
+        return rows;
+    }
+    QList<ArticleRecord> rows = m_store.articles(m_view, kRowLimit);
     if (m_view.kind == ViewKind::Unread && !m_sticky.isEmpty()) {
         QSet<qint64> present;
         for (const auto& r : rows) present.insert(r.id);
@@ -91,7 +101,22 @@ QList<ArticleRecord> ArticleListModel::fetch() const {
             return x.publishedAt != y.publishedAt ? x.publishedAt > y.publishedAt : x.id > y.id;
         });
     }
+    rows.erase(std::remove_if(rows.begin(), rows.end(), [this](const ArticleRecord& r) { return m_hidden.contains(r.id); }), rows.end());
     return rows;
+}
+
+void ArticleListModel::clearRead() {
+    int i = m_rows.size() - 1;
+    while (i >= 0) {
+        if (!m_rows[i].isRead) { --i; continue; }
+        int first = i;
+        while (first - 1 >= 0 && m_rows[first - 1].isRead) --first;
+        beginRemoveRows({}, first, i);
+        for (int k = first; k <= i; ++k) { m_hidden.insert(m_rows[k].id); m_sticky.remove(m_rows[k].id); }
+        m_rows.remove(first, i - first + 1);
+        endRemoveRows();
+        i = first - 1;
+    }
 }
 
 void ArticleListModel::reload() {

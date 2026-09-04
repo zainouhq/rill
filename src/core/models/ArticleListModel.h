@@ -12,7 +12,7 @@ class ArticleListModel : public QAbstractListModel {
     Q_PROPERTY(QString searchQuery READ searchQuery WRITE setSearchQuery NOTIFY searchQueryChanged)
 public:
     enum Roles { ArticleIdRole = Qt::UserRole + 1, TitleRole, FeedTitleRole, AuthorRole, PublishedAtRole,
-                 SummaryRole, IsReadRole, IsStarredRole, UrlRole, FeedIdRole };
+                 SummaryRole, IsReadRole, IsStarredRole, UrlRole, FeedIdRole, AccountIdRole };
 
     explicit ArticleListModel(Store& store, QObject* parent = nullptr);
 
@@ -20,7 +20,7 @@ public:
     QVariant data(const QModelIndex& index, int role) const override;
     QHash<int, QByteArray> roleNames() const override;
 
-    Q_INVOKABLE void setView(int viewKind, qint64 id);
+    Q_INVOKABLE void setView(int viewKind, qint64 id, qint64 accountId = 0);
     void setView(const ViewSelector& view);
     ViewSelector view() const { return m_view; }
     int viewKind() const { return int(m_view.kind); }
@@ -32,6 +32,9 @@ public:
     Q_INVOKABLE int rowForArticle(qint64 id) const;
     Q_INVOKABLE qint64 articleIdAt(int row) const;
     Q_INVOKABLE int nextUnreadRow(int fromRow) const;
+    Q_INVOKABLE void clearRead();
+    static constexpr int kRowLimit = 1000;
+    int rowLimit() const { return kRowLimit; }
 
 public slots:
     void reload();
@@ -50,6 +53,8 @@ private:
     QList<ArticleRecord> m_rows;
     QSet<qint64> m_sticky;
     QHash<qint64, QString> m_feedTitles;
+    QSet<qint64> m_hidden;
+    QHash<qint64, qint64> m_feedAccounts;
 };
 
 }

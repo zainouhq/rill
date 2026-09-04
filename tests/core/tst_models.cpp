@@ -4,6 +4,7 @@
 #include "store/Store.h"
 #include "models/SidebarModel.h"
 #include "models/ArticleListModel.h"
+#include "models/AccountsModel.h"
 
 using namespace rill;
 
@@ -167,6 +168,126 @@ private slots:
         QCOMPARE(m.rowCount(), 0);
         m.setSearchQuery("");
         QCOMPARE(m.rowCount(), 1);
+    }
+    void sidebarAccountFilterScopesRows() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const Fx f = seed(s);
+        AccountRecord b; b.kind = "freshrss"; b.name = "FR"; const qint64 accB = s.addAccount(b);
+        FeedRecord fb; fb.accountId = accB; fb.url = "https://fr/feed"; fb.title = "FR feed"; s.upsertFeed(fb);
+        SidebarModel m(s);
+        QAbstractItemModelTester tester(&m);
+        QCOMPARE(m.rowCount(), 10);                                  // 4 smart + Local(+Tech, Alpha, Beta) + FR(+FR feed)
+        m.setAccountFilter(accB);
+        QCOMPARE(m.accountFilter(), accB);
+        QCOMPARE(m.rowCount(), 6);                                   // 4 smart + FR header + FR feed
+        QCOMPARE(role(m, 4, "title").toString(), "FR");
+        QCOMPARE(role(m, 0, "unreadCount").toInt(), 0);              // Unread count scoped to FR (no articles)
+        m.setAccountFilter(0);
+        QCOMPARE(m.rowCount(), 10);
+        QCOMPARE(role(m, 0, "unreadCount").toInt(), 3);
+    }
+    void sidebarFolderCollapseUsesRemoveAndInsertRanges() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const Fx f = seed(s);
+        SidebarModel m(s);
+        QAbstractItemModelTester tester(&m);
+        QSignalSpy removed(&m, &QAbstractItemModel::rowsRemoved);
+        QSignalSpy inserted(&m, &QAbstractItemModel::rowsInserted);
+        QSignalSpy reset(&m, &QAbstractItemModel::modelReset);
+        QCOMPARE(role(m, 5, "expanded").toBool(), true);
+        m.toggleFolder(f.folder);
+        QCOMPARE(m.rowCount(), 7);                                   // Alpha hidden
+        QCOMPARE(removed.count(), 1);
+        QCOMPARE(removed[0][1].toInt(), 6); QCOMPARE(removed[0][2].toInt(), 6);
+        QCOMPARE(role(m, 5, "expanded").toBool(), false);
+        QVERIFY(m.isCollapsed(f.folder));
+        QCOMPARE(role(m, 6, "title").toString(), "Beta");
+        m.toggleFolder(f.folder);
+        QCOMPARE(m.rowCount(), 8);
+        QCOMPARE(inserted.count(), 1);
+        QCOMPARE(role(m, 6, "title").toString(), "Alpha");
+        QCOMPARE(reset.count(), 0);
+        s.upsertFeed([&] { FeedRecord g; g.accountId = f.acc; g.url = "https://g/feed"; g.title = "Gamma"; return g; }());
+        QVERIFY(reset.count() >= 1);                                 // structural change still rebuilds
+        m.toggleFolder(f.folder);
+        QCOMPARE(m.rowCount(), 8);                                   // Alpha hidden again after rebuild keeps collapsed state
+    }
+    void sidebarFeedStateUpdatesInPlace() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const Fx f = seed(s);
+        SidebarModel m(s);
+        QSignalSpy reset(&m, &QAbstractItemModel::modelReset);
+        QSignalSpy changed(&m, &QAbstractItemModel::dataChanged);
+        auto feed = *s.feed(f.feedB); feed.lastError = "timeout"; feed.iconPath = "/tmp/b.png";
+        s.updateFeedState(feed);
+        QCOMPARE(reset.count(), 0);
+        QCOMPARE(changed.count(), 1);
+        QCOMPARE(role(m, 7, "hasError").toBool(), true);
+        QCOMPARE(role(m, 7, "errorText").toString(), "timeout");
+        QCOMPARE(role(m, 7, "iconPath").toString(), "/tmp/b.png");
+    }
+    void sidebarNextSelectableRowSkipsHeaders() {
+        Store s; QVERIFY(s.open(":memory:"));
+        seed(s);
+        SidebarModel m(s);
+        QCOMPARE(m.nextSelectableRow(3, 1), 5);                      // All → skips "Local" header → Tech
+        QCOMPARE(m.nextSelectableRow(5, -1), 3);
+        QCOMPARE(m.nextSelectableRow(7, 1), -1);
+        QCOMPARE(m.nextSelectableRow(0, -1), -1);
+    }
+    void articleModelAccountScopeAndAccountRole() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const Fx f = seed(s);
+        AccountRecord b; b.kind = "freshrss"; b.name = "FR"; const qint64 accB = s.addAccount(b);
+        FeedRecord fb; fb.accountId = accB; fb.url = "https://fr/feed"; fb.title = "FR feed"; const qint64 feedFr = s.upsertFeed(fb);
+        ParsedItem i; i.guid = "r1"; i.title = "R1"; i.publishedAt = QDateTime({2025, 9, 9}, {0, 0}, QTimeZone::UTC);
+        s.upsertArticles(feedFr, {i}, 1);
+        ArticleListModel m(s);
+        m.setView(int(ViewKind::All), 0, accB);
+        QCOMPARE(m.rowCount(), 1);
+        QCOMPARE(role(m, 0, "accountId").toLongLong(), accB);
+        m.setView(int(ViewKind::All), 0);
+        QCOMPARE(m.rowCount(), 4);
+        QCOMPARE(role(m, 3, "accountId").toLongLong(), f.acc);
+    }
+    void articleModelClearReadRemovesRowsUntilViewChanges() {
+        Store s; QVERIFY(s.open(":memory:"));
+        seed(s);
+        ArticleListModel m(s);
+        QAbstractItemModelTester tester(&m);
+        m.setView(int(ViewKind::All), 0);
+        s.setRead(m.articleIdAt(0), true);
+        s.setRead(m.articleIdAt(2), true);
+        QSignalSpy removed(&m, &QAbstractItemModel::rowsRemoved);
+        QSignalSpy reset(&m, &QAbstractItemModel::modelReset);
+        m.clearRead();
+        QCOMPARE(m.rowCount(), 1);
+        QCOMPARE(removed.count(), 2);
+        QCOMPARE(reset.count(), 0);
+        s.setStarred(m.articleIdAt(0), true);                        // a store change reloads; hidden rows stay hidden
+        QCOMPARE(m.rowCount(), 1);
+        m.setView(int(ViewKind::All), 0);
+        QCOMPARE(m.rowCount(), 3);
+    }
+    void accountsModelRowsAndCounts() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const Fx f = seed(s);
+        AccountsModel m(s);
+        QAbstractItemModelTester tester(&m);
+        QCOMPARE(m.rowCount(), 3);                                   // All accounts, Local, Read Later
+        QCOMPARE(role(m, 0, "accountId").toLongLong(), 0);
+        QCOMPARE(role(m, 0, "kind").toString(), "all");
+        QCOMPARE(role(m, 0, "unreadCount").toInt(), 3);
+        QCOMPARE(role(m, 1, "name").toString(), "Local");
+        QCOMPARE(role(m, 1, "unreadCount").toInt(), 3);
+        QCOMPARE(role(m, 2, "kind").toString(), "readlater");
+        QCOMPARE(m.rowForAccount(f.acc), 1);
+        QSignalSpy changed(&m, &QAbstractItemModel::dataChanged);
+        s.setRead(s.articles({ViewKind::All})[0].id, true);
+        QVERIFY(changed.count() >= 1);
+        QCOMPARE(role(m, 1, "unreadCount").toInt(), 2);
+        AccountRecord b; b.kind = "freshrss"; b.name = "FR"; s.addAccount(b);
+        QCOMPARE(m.rowCount(), 4);
     }
 };
 QTEST_GUILESS_MAIN(tst_models)

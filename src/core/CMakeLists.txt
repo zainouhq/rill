@@ -10,6 +10,7 @@ qt_add_library(rillcore STATIC
     sync/SyncEngine.h sync/SyncEngine.cpp
     models/FeedTitle.h
     models/SidebarModel.h models/SidebarModel.cpp models/ArticleListModel.h models/ArticleListModel.cpp
+    models/AccountsModel.h models/AccountsModel.cpp
 )
 target_include_directories(rillcore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(rillcore PUBLIC RILL_VERSION="${PROJECT_VERSION}")
