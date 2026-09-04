@@ -8,3 +8,4 @@ endfunction()
 
 rill_add_test(tst_version)
 rill_add_test(tst_htmltext)
+rill_add_test(tst_feedparser)

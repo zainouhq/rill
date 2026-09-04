@@ -1,0 +1,67 @@
+#pragma once
+#include <QDateTime>
+#include <QList>
+#include <QString>
+#include <optional>
+
+namespace rill {
+
+struct ParsedItem {
+    QString guid, url, title, author, summary, contentHtml;
+    QDateTime publishedAt;
+};
+
+struct ParsedFeed {
+    QString title, siteUrl;
+    QList<ParsedItem> items;
+};
+
+struct AccountRecord {
+    qint64 id = 0;
+    QString kind;              // "local" | "freshrss" | "readlater"
+    QString name, endpoint, username, authToken, lastError;
+    bool markReadOnScroll = false;
+    qint64 lastSyncAt = 0;
+};
+
+struct FolderRecord {
+    qint64 id = 0, accountId = 0;
+    QString remoteId, title;
+    int sortOrder = 0;
+};
+
+struct FeedRecord {
+    qint64 id = 0, accountId = 0;
+    std::optional<qint64> folderId;
+    QString remoteId, url, siteUrl, title, iconPath, etag, lastModified, lastError;
+    bool alwaysReaderView = false;
+    int failCount = 0;
+    qint64 nextRefreshAt = 0;
+    int sortOrder = 0;
+};
+
+struct ArticleRecord {
+    qint64 id = 0, feedId = 0;
+    QString remoteId, guid, url, title, author, summary, contentHtml, bodyText, readerHtml;
+    QString feedRemoteId;      // transient: remote feed id for rows produced by a Source, never stored
+    qint64 publishedAt = 0, fetchedAt = 0;
+    bool isRead = false, isStarred = false;
+};
+
+struct PendingAction {
+    qint64 id = 0, accountId = 0;
+    std::optional<qint64> articleId;
+    QString action;            // "read" | "unread" | "star" | "unstar" | "mark_all_read"
+    QString scope;             // mark_all_read: "feed:<id>" | "folder:<id>" | "all", plus "|<cutoff>"
+    qint64 createdAt = 0;
+    int attempts = 0;
+};
+
+enum class ViewKind { Unread, Starred, ReadLater, All, Folder, Feed };
+
+struct ViewSelector {
+    ViewKind kind = ViewKind::Unread;
+    qint64 id = 0;             // folder or feed id for Folder/Feed
+};
+
+}

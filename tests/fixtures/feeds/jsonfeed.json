@@ -1,0 +1,23 @@
+{
+  "version": "https://jsonfeed.org/version/1.1",
+  "title": "JSON Feed Example",
+  "home_page_url": "https://json.example/",
+  "items": [
+    {
+      "id": "j1",
+      "url": "https://json.example/1",
+      "title": "JSON one",
+      "content_html": "<p>JSON <b>html</b></p>",
+      "date_published": "2025-09-03T05:00:00Z",
+      "authors": [{"name": "Margaret"}]
+    },
+    {
+      "id": "j2",
+      "url": "https://json.example/2",
+      "title": "JSON two",
+      "content_text": "Plain text body",
+      "date_published": "2025-09-03T06:00:00Z",
+      "author": {"name": "Legacy"}
+    }
+  ]
+}
