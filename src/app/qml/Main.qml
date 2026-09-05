@@ -77,7 +77,7 @@ ApplicationWindow {
         readonly property int accountsW: win.accountsVisible ? (accountsSplit.dragging ? accountsSplit.dragValue : App.settings.accountsWidth) : 0
         readonly property int sidebarW: win.sidebarCollapsed ? 0 : (sidebarSplit.dragging ? sidebarSplit.dragValue : App.settings.sidebarWidth)
         readonly property int listW: listSplit.dragging ? listSplit.dragValue : App.settings.listWidth
-        readonly property bool animate: !accountsSplit.dragging && !sidebarSplit.dragging && !listSplit.dragging
+        readonly property bool animate: !accountsSplit.dragging && !sidebarSplit.dragging && !listSplit.dragging && !articleList.dragging && !articleView.dragging
 
         function paneX(i) {
             if (win.mode === 3) return i === 0 ? 0 : i === 1 ? accountsW : i === 2 ? accountsW + sidebarW + (sidebarW > 0 ? 1 : 0) : accountsW + sidebarW + (sidebarW > 0 ? 1 : 0) + listW + 1

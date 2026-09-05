@@ -13,6 +13,7 @@ Rectangle {
     // Stack mode: drag from the left edge to pop. Main.qml binds x: paneX + dragOffset.
     property bool stackMode: false
     property real dragOffset: 0
+    property bool dragging: edgeDrag.active
     signal popRequested()
 
     function activate(row) {
@@ -41,8 +42,12 @@ Rectangle {
         width: 24
         z: 20
         enabled: pane.stackMode
+        // In stack mode the left 24 px is the reserved back-swipe zone (iOS/Reeder convention);
+        // grabPermissions keeps ArticleRow's own swipe DragHandler from stealing this grab.
         DragHandler {
+            id: edgeDrag
             target: null
+            grabPermissions: PointerHandler.TakeOverForbidden
             xAxis.enabled: true; yAxis.enabled: false
             onTranslationChanged: if (active) pane.dragOffset = Math.max(0, translation.x)
             onActiveChanged: if (!active) { const pop = pane.dragOffset > 80; pane.dragOffset = 0; if (pop) pane.popRequested() }
