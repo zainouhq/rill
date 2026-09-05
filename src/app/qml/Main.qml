@@ -133,7 +133,7 @@ ApplicationWindow {
             opacity: panes.paneOpacity(3); clip: true
             paneFocused: win.focusedPane === 3
             articleId: win.currentArticleId
-            onReachedEnd: articleList.next()
+            onReachedEnd: articleList.nextUnread()
             Behavior on x { enabled: panes.animate; NumberAnimation { duration: Style.d(win.mode === 1 ? Style.stackPush : Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
             Behavior on width { enabled: panes.animate; NumberAnimation { duration: Style.d(Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
             Behavior on opacity { NumberAnimation { duration: Style.d(Style.fade) } }
@@ -184,6 +184,9 @@ ApplicationWindow {
     Shortcut { sequences: ["V"]; enabled: win.keysEnabled; onActivated: articleView.openInBrowser(false) }
     Shortcut { sequences: ["B"]; enabled: win.keysEnabled; onActivated: articleView.openInBrowser(true) }
     Shortcut { sequences: ["Shift+C"]; enabled: win.keysEnabled; onActivated: articleView.copyLink() }
+    Shortcut { sequences: ["T"]; enabled: win.keysEnabled; onActivated: articleView.toggleReader() }
+    Shortcut { sequences: ["Shift+B"]; enabled: win.keysEnabled; onActivated: articleView.toggleBionic() }
+    Shortcut { sequences: ["L"]; enabled: win.keysEnabled; onActivated: articleView.addToReadLater() }
     Shortcut { sequences: ["Space"]; enabled: win.keysEnabled; onActivated: articleView.pageDown() }
     Shortcut { sequences: ["Shift+Space"]; enabled: win.keysEnabled; onActivated: articleView.pageUp() }
     Shortcut { sequences: ["C"]; enabled: win.keysEnabled; onActivated: articleList.clearRead() }

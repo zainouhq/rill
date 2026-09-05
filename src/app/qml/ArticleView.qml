@@ -8,62 +8,138 @@ Rectangle {
     property bool paneFocused: false
     property int articleId: 0
     property var info: ({})
-    property int version: 0
+    property bool readerView: false
+    property bool readerLoading: false
+    signal reachedEnd()
 
     function reload() { info = articleId > 0 ? App.articleDetails(articleId) : ({}) }
     function pageDown() { web.runJavaScript("window.rill ? window.rill.pageDown() : true", WebEngineScript.ApplicationWorld, function(atEnd) { if (atEnd === true) pane.reachedEnd() }) }
     function pageUp() { web.runJavaScript("window.rill && window.rill.pageUp()", WebEngineScript.ApplicationWorld) }
     function openInBrowser(background) { if (info.url) App.openInBrowser(info.url, background) }
     function copyLink() { if (info.url) App.copyLink(info.url) }
-    signal reachedEnd()
+    function addToReadLater() { if (info.url) App.addReadLater(info.url) }
+    function toggleRead() { if (articleId > 0) App.setRead(articleId, !info.isRead) }
+    function toggleStar() { if (articleId > 0) App.setStarred(articleId, !info.isStarred) }
+    function toggleBionic() { App.settings.bionic = !App.settings.bionic; crossFadeTo(readerView) }
+    function toggleReader() {
+        if (articleId <= 0) return
+        if (readerView) { readerView = false; crossFadeTo(false); return }
+        if (App.hasReaderHtml(articleId)) { readerView = true; crossFadeTo(true); return }
+        readerLoading = true
+        App.requestReader(articleId)
+    }
 
-    onArticleIdChanged: { reload(); load() }
-    function load() {
+    // Snapshot cross-fade: grab the current page, load the new document underneath, fade the snapshot out.
+    function crossFadeTo(reader) {
+        if (Style.reduceMotion || articleId <= 0) { load(reader); return }
+        web.grabToImage(function(result) {
+            snapshot.source = result.url
+            snapshot.opacity = 1
+            load(reader)
+            snapshotFade.restart()
+        })
+    }
+    function load(reader) {
         if (articleId <= 0) { web.loadHtml("", ""); return }
-        web.expectedUrl = info.url ? info.url : "about:blank"
-        web.loadHtml(App.articleHtml(articleId, false), info.url ? info.url : "")
+        web.loadHtml(App.articleHtml(articleId, reader), info.url ? info.url : "")
+    }
+
+    onArticleIdChanged: {
+        reload()
+        readerLoading = false
+        readerView = info.alwaysReaderView === true && App.hasReaderHtml(articleId)
+        if (info.alwaysReaderView === true && !readerView && articleId > 0) { readerLoading = true; App.requestReader(articleId) }
+        load(readerView)
+        if (articleId > 0) enter.restart()
     }
     Connections { target: App.articles; function onDataChanged() { pane.reload() } }
+    Connections {
+        target: App
+        function onReaderReady(id) { if (id !== pane.articleId) return; pane.readerLoading = false; pane.readerView = true; pane.crossFadeTo(true) }
+        function onReaderFailed(id, error) { if (id !== pane.articleId) return; pane.readerLoading = false; App.toast("Reader View: " + error) }
+    }
 
     FocusInset { active: pane.paneFocused }
 
-    Column {
-        id: header
-        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 24 }
-        spacing: 6
-        visible: pane.articleId > 0
-        Text { width: parent.width; text: pane.info.title || ""; color: Theme.brightForeground; font.family: Theme.fontFamily; font.pixelSize: 20; font.bold: true; wrapMode: Text.WordWrap }
-        Text {
-            width: parent.width; elide: Text.ElideRight
-            text: [pane.info.feedTitle, pane.info.author, pane.info.publishedAt ? new Date(pane.info.publishedAt * 1000).toLocaleString(Qt.locale(), Locale.ShortFormat) : ""].filter(function(s) { return !!s }).join("  ·  ")
-            color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: 12
+    Item {
+        id: body
+        anchors.fill: parent
+        opacity: 1
+        // Article-in transition: fade + 8 px rise (spec §14).
+        ParallelAnimation {
+            id: enter
+            NumberAnimation { target: body; property: "opacity"; from: 0; to: 1; duration: Style.d(Style.articleFade); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.almostLinear }
+            NumberAnimation { target: body; property: "y"; from: 8; to: 0; duration: Style.d(Style.articleIn); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint }
         }
-    }
-    Rectangle { id: rule; anchors { left: parent.left; right: parent.right; top: header.bottom; topMargin: 16 } height: 1; color: Theme.withAlpha(Theme.foreground, Style.borderAlpha); visible: pane.articleId > 0 }
 
-    WebEngineView {
-        id: web
-        anchors { left: parent.left; right: parent.right; top: rule.bottom; bottom: parent.bottom }
-        property string expectedUrl: ""
-        activeFocusOnPress: false
-        backgroundColor: Theme.background
-        settings.javascriptCanOpenWindows: false
-        settings.localStorageEnabled: false
-        settings.pluginsEnabled: false
-        profile: WebEngineProfile {
-            offTheRecord: true
-            httpUserAgent: "Rill"
-            userScripts.collection: [
-                { sourceUrl: "qrc:/rill/reader/rill-reader.js", injectionPoint: WebEngineScript.DocumentCreation, worldId: WebEngineScript.ApplicationWorld, runsOnSubFrames: false }
-            ]
-        }
-        onNavigationRequested: function(request) {
-            if (request.navigationType === WebEngineView.LinkClickedNavigation) {
-                request.action = WebEngineNavigationRequest.IgnoreRequest
-                App.openInBrowser(request.url.toString(), false)
+        Column {
+            id: header
+            anchors { left: parent.left; right: parent.right; top: parent.top; margins: 24 }
+            spacing: 6
+            visible: pane.articleId > 0
+            Text {
+                width: parent.width; text: pane.info.title || ""; color: Theme.brightForeground; font.family: Theme.fontFamily; font.pixelSize: 20; font.bold: true; wrapMode: Text.WordWrap
+                TapHandler { onTapped: pane.openInBrowser(false) }
+                HoverHandler { cursorShape: Qt.PointingHandCursor }
+            }
+            Text {
+                width: parent.width; elide: Text.ElideRight
+                text: [pane.info.feedTitle, pane.info.author, pane.info.publishedAt ? new Date(pane.info.publishedAt * 1000).toLocaleString(Qt.locale(), Locale.ShortFormat) : ""].filter(function(s) { return !!s }).join("  ·  ")
+                color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: 12
             }
         }
-        onNewWindowRequested: function(request) { App.copyLink(request.requestedUrl.toString()) }
+        ArticleToolbar {
+            id: toolbar
+            anchors { left: parent.left; right: parent.right; top: header.bottom; topMargin: 12 }
+            visible: pane.articleId > 0
+            info: pane.info
+            readerView: pane.readerView
+            readerLoading: pane.readerLoading
+            bionic: App.settings.bionic
+            onReaderToggled: pane.toggleReader()
+            onBionicToggled: pane.toggleBionic()
+            onStarToggled: pane.toggleStar()
+            onReadToggled: pane.toggleRead()
+            onOpenRequested: function(background) { pane.openInBrowser(background) }
+            onCopyRequested: pane.copyLink()
+            onReadLaterRequested: pane.addToReadLater()
+        }
+        WebEngineView {
+            id: web
+            anchors { left: parent.left; right: parent.right; top: pane.articleId > 0 ? toolbar.bottom : parent.top; bottom: parent.bottom }
+            activeFocusOnPress: false
+            backgroundColor: Theme.background
+            settings.javascriptCanOpenWindows: false
+            settings.localStorageEnabled: false
+            settings.pluginsEnabled: false
+            settings.showScrollBars: false
+            // Deviation from brief: Qt 6.11 QML cannot instantiate `WebEngineScript { }` directly,
+            // so userScripts.collection is built from a plain JS object literal instead. Also,
+            // Qt 6.11 prints a WebEngineProfile deprecation notice suggesting WebEngineProfilePrototype,
+            // but that type (QtWebEngine 6.9) has no offTheRecord/httpUserAgent/userScripts properties
+            // in this Qt version, so it is not a drop-in replacement; WebEngineProfile is kept.
+            profile: WebEngineProfile {
+                offTheRecord: true
+                httpUserAgent: "Rill"
+                userScripts.collection: [
+                    { sourceUrl: "qrc:/rill/reader/rill-reader.js", injectionPoint: WebEngineScript.DocumentCreation, worldId: WebEngineScript.ApplicationWorld, runsOnSubFrames: false }
+                ]
+            }
+            onNavigationRequested: function(request) {
+                if (request.navigationType === WebEngineView.LinkClickedNavigation) {
+                    request.action = WebEngineNavigationRequest.IgnoreRequest
+                    App.openInBrowser(request.url.toString(), false)
+                }
+            }
+            onNewWindowRequested: function(request) { App.copyLink(request.requestedUrl.toString()) }
+        }
+        Image {
+            id: snapshot
+            anchors.fill: web
+            opacity: 0
+            visible: opacity > 0
+            NumberAnimation { id: snapshotFade; target: snapshot; property: "opacity"; to: 0; duration: Style.d(200); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.almostLinear }
+        }
         Text {
             anchors.centerIn: parent
             visible: pane.articleId <= 0
