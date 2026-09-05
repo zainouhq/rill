@@ -371,6 +371,7 @@ the binding source of truth and is exposed read-only in Settings › Shortcuts):
 | `/`, `Ctrl+F` | search |
 | `Ctrl+L` | add a URL to Read Later |
 | `Ctrl+,` | settings |
+| `Ctrl+\` | collapse / expand the sidebar |
 | `Escape` | close search / pop pane / clear |
 
 Background open (`B`) launches the browser with `xdg-open` and immediately

@@ -9,8 +9,10 @@ Item {
     required property var model
     property bool selected: false
     property real offset: 0                                  // current horizontal displacement of the content
+    property bool wheelActive: false                         // true while a horizontal wheel/trackpad swipe is in flight
     readonly property real revealProgress: Math.min(1, Math.abs(offset) / Style.swipeThreshold())
     readonly property bool overshoot: Math.abs(offset) >= Style.swipeThreshold()
+    readonly property alias contentX: content.x
     signal activated()
     signal readToggled()
     signal starToggled()
@@ -56,7 +58,7 @@ Item {
         width: parent.width; height: parent.height
         x: row.offset
         color: Theme.background
-        Behavior on x { enabled: !drag.active && !Style.reduceMotion; SpringAnimation { spring: Style.spring; damping: Style.damping; epsilon: Style.epsilon } }
+        Behavior on x { enabled: !drag.active && !row.wheelActive && !Style.reduceMotion; SpringAnimation { spring: Style.spring; damping: Style.damping; epsilon: Style.epsilon } }
 
         Rectangle { anchors.fill: parent; color: Theme.foreground; opacity: row.selected ? Style.fillSelected : hover.hovered ? Style.fillHover : 0
                     Behavior on opacity { NumberAnimation { duration: Style.d(Style.hover) } } }
@@ -77,7 +79,8 @@ Item {
                 Text { text: row.model.feedTitle; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: 11; elide: Text.ElideRight; width: parent.width - stamp.width - 6 }
                 Text { id: stamp; text: Style.relativeTime(row.model.publishedAt); color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: 11 }
             }
-            Text { width: parent.width; text: row.model.title; color: row.model.isRead ? Theme.foreground : Theme.brightForeground; font.family: Theme.fontFamily; font.pixelSize: 13; wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight }
+            Text { width: parent.width; text: row.model.highlightedTitle || row.model.title; textFormat: Text.StyledText
+                   color: row.model.isRead ? Theme.foreground : Theme.brightForeground; font.family: Theme.fontFamily; font.pixelSize: 13; wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight }
             Text { width: parent.width; text: row.model.summary; color: Theme.lightForeground; font.family: Theme.fontFamily; font.pixelSize: 11; elide: Text.ElideRight }
         }
         Text { anchors.right: parent.right; anchors.rightMargin: 10; y: 12; text: Icons.star; color: Theme.yellow; font.family: Theme.fontFamily; font.pixelSize: 11
@@ -95,12 +98,18 @@ Item {
         WheelHandler {
             acceptedDevices: PointerDevice.TouchPad
             orientation: Qt.Horizontal
+            blocking: false
             onWheel: function(event) {
                 const dx = event.pixelDelta.x !== 0 ? event.pixelDelta.x : event.angleDelta.x / 4
+                const dy = event.pixelDelta.y !== 0 ? event.pixelDelta.y : event.angleDelta.y / 4
+                // Only a swipe with dominant horizontal intent reveals the action icons; a mostly
+                // vertical scroll (the common case) passes through to the list undisturbed.
+                if (Math.abs(dx) <= Math.abs(dy)) return
+                row.wheelActive = true
                 row.offset = Math.max(-140, Math.min(140, row.offset + dx))
                 release.restart()
             }
         }
-        Timer { id: release; interval: 150; onTriggered: row.finishDrag(row.offset) }
+        Timer { id: release; interval: 150; onTriggered: { row.wheelActive = false; row.finishDrag(row.offset) } }
     }
 }

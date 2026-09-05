@@ -148,8 +148,14 @@ ApplicationWindow {
                        value: App.settings.accountsWidth; minimum: Style.accountsMin; maximum: Style.accountsMax
                        onCommitted: function(v) { App.settings.accountsWidth = v } }
         PaneSplitter { id: sidebarSplit; visible: win.mode === 3 && !win.sidebarCollapsed; x: panes.paneX(2) - 1; height: parent.height; z: 3
-                       value: App.settings.sidebarWidth; minimum: Style.sidebarMin; maximum: Style.sidebarMax
-                       onCommitted: function(v) { App.settings.sidebarWidth = v } }
+                       value: App.settings.sidebarWidth; minimum: Style.sidebarMin - 40; maximum: Style.sidebarMax
+                       // Dragging past the minimum collapses the sidebar instead of leaving it at
+                       // an unreachably tiny width; the persisted width still clamps to the real
+                       // minimum so expanding it again lands somewhere sane.
+                       onCommitted: function(v) {
+                           if (v < Style.sidebarMin) { win.sidebarCollapsed = true; App.settings.sidebarWidth = Style.sidebarMin }
+                           else App.settings.sidebarWidth = v
+                       } }
         PaneSplitter { id: listSplit; visible: win.mode !== 1; x: panes.paneX(3) - 1; height: parent.height; z: 3
                        value: App.settings.listWidth; minimum: Style.listMin; maximum: Math.min(Style.listMax, panes.width - panes.paneX(2) - Style.articleMin)
                        onCommitted: function(v) { App.settings.listWidth = v } }
@@ -195,6 +201,7 @@ ApplicationWindow {
     Shortcut { sequences: ["Left"]; enabled: win.keysEnabled; onActivated: win.moveFocus(-1) }
     Shortcut { sequences: ["Right"]; enabled: win.keysEnabled; onActivated: win.moveFocus(1) }
     Shortcut { sequences: ["U"]; enabled: win.keysEnabled; onActivated: win.toggleAccounts() }
+    Shortcut { sequences: ["Ctrl+\\"]; enabled: win.keysEnabled; onActivated: { win.sidebarCollapsed = !win.sidebarCollapsed; if (!win.sidebarCollapsed) win.focusPane(1) } }
     Shortcut { sequences: ["J"]; enabled: win.keysEnabled; onActivated: win.focusedPane === 0 ? accountsPane.next() : win.focusedPane === 1 ? sidebar.next() : articleList.next() }
     Shortcut { sequences: ["K"]; enabled: win.keysEnabled; onActivated: win.focusedPane === 0 ? accountsPane.previous() : win.focusedPane === 1 ? sidebar.previous() : articleList.previous() }
     Shortcut { sequences: ["N"]; enabled: win.keysEnabled; onActivated: sidebar.next() }

@@ -1,6 +1,7 @@
 #include <QtTest>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <algorithm>
 #include "AppController.h"
 #include "Settings.h"
 #include "reader/ReaderExtractor.h"
@@ -145,6 +146,30 @@ private slots:
         QCOMPARE(pending[0].action, "mark_all_read");
         QVERIFY(pending[0].scope.startsWith("feed:" + QString::number(frFeed) + "|"));
     }
+    void markAllReadStarredQueuesPerArticle() {
+        Env e;
+        AccountRecord fr; fr.kind = "freshrss"; fr.name = "FR"; const qint64 acc = e.store.addAccount(fr);
+        FeedRecord f; f.accountId = acc; f.url = "https://fr/feed"; f.title = "FR"; const qint64 frFeed = e.store.upsertFeed(f);
+        ParsedItem a; a.guid = "a"; a.title = "a";
+        ParsedItem b; b.guid = "b"; b.title = "b";
+        ParsedItem c; c.guid = "c"; c.title = "c";
+        e.store.upsertArticles(frFeed, {a, b, c}, 1);
+        const auto arts = e.store.articles({ViewKind::Feed, frFeed});
+        QCOMPARE(arts.size(), 3);
+        const qint64 starredA = arts[0].id, starredB = arts[1].id, unstarred = arts[2].id;
+        e.c.setStarred(starredA, true);
+        e.c.setStarred(starredB, true);
+        e.store.pendingActions(acc);           // drain nothing; star actions are allowed to queue too
+        QCOMPARE(e.c.markAllRead(int(ViewKind::Starred), 0), 2);
+        const auto pending = e.store.pendingActions(acc);
+        const int readActions = std::count_if(pending.begin(), pending.end(), [](const PendingAction& p) { return p.action == "read"; });
+        const int markAllReadActions = std::count_if(pending.begin(), pending.end(), [](const PendingAction& p) { return p.action == "mark_all_read"; });
+        QCOMPARE(readActions, 2);
+        QCOMPARE(markAllReadActions, 0);
+        QVERIFY(!e.store.article(unstarred)->isRead);
+        QVERIFY(e.store.article(starredA)->isRead);
+        QVERIFY(e.store.article(starredB)->isRead);
+    }
     void accountFilterScopesModels() {
         Env e;
         e.addFeedWithArticles("https://x/feed", 2);
@@ -280,6 +305,16 @@ private slots:
         bool found = false;
         for (const auto& a : arts) if (a.url == "https://example.com/b") { QCOMPARE(a.title, a.url); found = true; }
         QVERIFY(found);
+    }
+    void addReadLaterRejectsFileScheme() {
+        FakeEnv e;
+        QSignalSpy toast(&e.c, &AppController::toast);
+        e.c.addReadLater("file:///etc/passwd");
+        QCOMPARE(toast.count(), 1);
+        QCOMPARE(toast[0][0].toString(), "Not a valid URL");
+        QCOMPARE(e.extractor.calls, 0);
+        const auto rl = e.store.accountByKind("readlater");
+        QVERIFY(e.store.articles({ViewKind::Feed, e.store.feeds(rl->id)[0].id}).isEmpty());
     }
 };
 QTEST_GUILESS_MAIN(tst_appcontroller)

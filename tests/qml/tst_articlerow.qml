@@ -13,7 +13,7 @@ TestCase {
         id: row
         width: 320
         index: 0
-        model: ({ articleId: 1, title: "Title", feedTitle: "Feed", author: "", publishedAt: 0, summary: "Sum", isRead: false, isStarred: false, url: "", feedId: 1, accountId: 1 })
+        model: ({ articleId: 1, title: "Title", highlightedTitle: "", feedTitle: "Feed", author: "", publishedAt: 0, summary: "Sum", isRead: false, isStarred: false, url: "", feedId: 1, accountId: 1 })
         onReadToggled: reads++
         onStarToggled: stars++
     }
@@ -41,6 +41,16 @@ TestCase {
         fuzzyCompare(row.revealProgress, 0.5, 0.01)
         row.offset = -64
         fuzzyCompare(row.revealProgress, 1.0, 0.01)
+        row.offset = 0
+    }
+    function test_wheelActiveSkipsSpringLag() {
+        // While a wheel-driven swipe is in flight the content's x must track the offset exactly,
+        // not lag behind through the drag-release spring (which only applies once the finger/wheel
+        // gesture has ended).
+        row.wheelActive = true
+        row.offset = 40
+        compare(row.contentX, 40)
+        row.wheelActive = false
         row.offset = 0
     }
 }

@@ -12,7 +12,7 @@ class ArticleListModel : public QAbstractListModel {
     Q_PROPERTY(QString searchQuery READ searchQuery WRITE setSearchQuery NOTIFY searchQueryChanged)
 public:
     enum Roles { ArticleIdRole = Qt::UserRole + 1, TitleRole, FeedTitleRole, AuthorRole, PublishedAtRole,
-                 SummaryRole, IsReadRole, IsStarredRole, UrlRole, FeedIdRole, AccountIdRole };
+                 SummaryRole, IsReadRole, IsStarredRole, UrlRole, FeedIdRole, AccountIdRole, HighlightedTitleRole };
 
     explicit ArticleListModel(Store& store, QObject* parent = nullptr);
 

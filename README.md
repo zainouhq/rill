@@ -1,8 +1,8 @@
 # Rill
 
 Rill is a fast, keyboard-first RSS reader for Omarchy Linux, built with C++20 and Qt 6
-(Qt Quick / QML). It reads local feeds today, with FreshRSS sync and a Read Later account
-planned. The UI follows the Omarchy/Hyprland look — colors, fonts and motion curves are
+(Qt Quick / QML). It reads local feeds, syncs with FreshRSS, and ships a Read Later
+account. The UI follows the Omarchy/Hyprland look — colors, fonts and motion curves are
 pulled from the running theme.
 
 ## Build

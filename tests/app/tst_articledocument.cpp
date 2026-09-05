@@ -45,6 +45,7 @@ private slots:
         QVERIFY(doc.contains("<style>"));
         QVERIFY(doc.contains("<p>Body text here</p>"));
         QVERIFY(!doc.contains("<script"));
+        QVERIFY(doc.contains("<meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'none'\">"));
         opt.bionic = true;
         QVERIFY(articleDocument("<p>Body text here</p>", QUrl(), theme, opt).contains("<b class=\"rb\">Bo</b>dy"));
     }

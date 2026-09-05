@@ -101,21 +101,44 @@ int AppController::unreadCountInView(int viewKind, qint64 id) {
 int AppController::markAllRead(int viewKind, qint64 id) {
     const ViewSelector v = scoped(viewKind, id);
     const qint64 now = QDateTime::currentSecsSinceEpoch();
+    // Feed/Folder views map cleanly onto a single "mark_all_read" scope on the server. Every
+    // other view (Unread/All/Starred/ReadLater) mixes articles from many feeds/accounts, and an
+    // account filter narrows a scope-based view further than the server-side scope can express —
+    // so those record one "read" action per remote article instead.
+    const bool useScope = (v.kind == ViewKind::Feed || v.kind == ViewKind::Folder) && m_accountFilter == 0;
+
     QList<qint64> remoteAccounts;
-    for (qint64 accountId : m_store.unreadAccountIds(v)) {
-        const auto account = m_store.account(accountId);
-        if (account && accountSyncsRemotely(*account)) remoteAccounts << accountId;
+    QList<std::pair<qint64, qint64>> perArticleActions; // (accountId, articleId)
+    if (useScope) {
+        for (qint64 accountId : m_store.unreadAccountIds(v)) {
+            const auto account = m_store.account(accountId);
+            if (account && accountSyncsRemotely(*account)) remoteAccounts << accountId;
+        }
+    } else {
+        for (const auto& a : m_store.articles(v, 100000)) {
+            if (a.isRead) continue;
+            const auto feed = m_store.feed(a.feedId);
+            if (!feed) continue;
+            const auto account = m_store.account(feed->accountId);
+            if (account && accountSyncsRemotely(*account)) perArticleActions.append({feed->accountId, a.id});
+        }
     }
+
     const int n = m_store.markAllRead(v, now);
     if (n > 0) {
-        QString scope;
-        switch (v.kind) {
-        case ViewKind::Feed: scope = "feed:" + QString::number(v.id); break;
-        case ViewKind::Folder: scope = "folder:" + QString::number(v.id); break;
-        default: scope = "all"; break;
+        if (useScope) {
+            QString scope;
+            switch (v.kind) {
+            case ViewKind::Feed: scope = "feed:" + QString::number(v.id); break;
+            case ViewKind::Folder: scope = "folder:" + QString::number(v.id); break;
+            default: scope = "all"; break;
+            }
+            for (qint64 accountId : remoteAccounts)
+                m_engine.queue().recordMarkAllRead(accountId, scope, now, now);
+        } else {
+            for (const auto& [accountId, articleId] : perArticleActions)
+                m_engine.queue().record(accountId, articleId, "read", now);
         }
-        for (qint64 accountId : remoteAccounts)
-            m_engine.queue().recordMarkAllRead(accountId, scope, now, now);
         updatePendingCount();
     }
     return n;
@@ -295,7 +318,7 @@ void AppController::requestReader(qint64 id) {
 
 void AppController::addReadLater(const QString& url) {
     const QUrl parsed(url.trimmed());
-    if (!parsed.isValid() || parsed.scheme().isEmpty()) { emit toast("Not a valid URL"); return; }
+    if (!parsed.isValid() || (parsed.scheme() != "http" && parsed.scheme() != "https")) { emit toast("Not a valid URL"); return; }
     const auto rl = m_store.accountByKind("readlater");
     if (!rl || m_store.feeds(rl->id).isEmpty()) { emit toast("Read Later is not set up"); return; }
     const qint64 feedId = m_store.feeds(rl->id)[0].id;

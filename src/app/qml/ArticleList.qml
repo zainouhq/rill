@@ -35,6 +35,10 @@ Rectangle {
     function closeSearch() { search.text = ""; search.open = false; App.articles.searchQuery = "" }
 
     Connections { target: App; function onViewChanged() { list.currentIndex = -1; pane.currentArticleId = 0; if (search.open) pane.closeSearch() } }
+    // A store bulk (e.g. sync applying a batch) resets the model out from under whatever row was
+    // selected; re-find the still-open article by id rather than leaving currentIndex stale or
+    // snapping back to -1.
+    Connections { target: App.articles; function onModelReset() { list.currentIndex = App.articles.rowForArticle(pane.currentArticleId) } }
 
     FocusInset { active: pane.paneFocused }
     Item {

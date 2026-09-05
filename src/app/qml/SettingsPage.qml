@@ -95,7 +95,7 @@ Item {
                                 ["X", "expand / collapse folder"], ["M", "toggle read"], ["S", "toggle starred"], ["C", "clear read items"], ["R", "refresh all"],
                                 ["B", "open in browser (background)"], ["V", "open in browser"], ["Ctrl+N", "add subscription"], ["Space / Shift+Space", "page down (then next unread) / page up"],
                                 ["A", "mark all read"], ["T", "Reader View"], ["Shift+B", "Bionic Reading"], ["L", "save to Read Later"], ["Shift+C", "copy link"],
-                                ["/ or Ctrl+F", "search"], ["Ctrl+L", "save a URL to Read Later"], ["Ctrl+,", "settings"], ["Escape", "close / back"]]
+                                ["/ or Ctrl+F", "search"], ["Ctrl+L", "save a URL to Read Later"], ["Ctrl+,", "settings"], ["Ctrl+\\", "collapse / expand the sidebar"], ["Escape", "close / back"]]
                         SettingRow { required property var modelData; label: modelData[0]; hint: modelData[1]; height: 34 }
                     }
                 }

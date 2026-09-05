@@ -4,7 +4,7 @@ Run on: [ ] Osaka Jade  [ ] Flexoki Light  ·  Width: [ ] ≥1100  [ ] 700–109
 
 | # | Interaction | Expected | OK |
 |---|---|---|---|
-| 1 | Sidebar collapse/expand (drag splitter to 0 / Ctrl+\ later) | width slides 300 ms easeOutQuint, panes reflow, content fades 150 ms | [ ] |
+| 1 | Sidebar collapse/expand (Ctrl+\ or drag the splitter below its minimum) | width slides 300 ms easeOutQuint, panes reflow, content fades 150 ms | [ ] |
 | 2 | Accounts pane (U) | slides like the sidebar; focus inset moves to it | [ ] |
 | 3 | Pane focus (Left/Right) | 1 px accent inset fades out/in over 120 ms | [ ] |
 | 4 | Overlay sidebar (700–1099 px, Left from list) | slides in from −W over 280 ms with 30 % scrim | [ ] |

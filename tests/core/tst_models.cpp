@@ -169,6 +169,19 @@ private slots:
         m.setSearchQuery("");
         QCOMPARE(m.rowCount(), 1);
     }
+    void searchHighlightsTitle() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const Fx f = seed(s);
+        ArticleListModel m(s);
+        m.setView(int(ViewKind::All), 0);
+        // No active search: highlightedTitle is just the (escaped) title, no <b>.
+        QCOMPARE(role(m, 0, "highlightedTitle").toString(), role(m, 0, "title").toString());
+        QVERIFY(!role(m, 0, "highlightedTitle").toString().contains("<b>"));
+        m.setSearchQuery("rust");
+        QCOMPARE(m.rowCount(), 2);
+        QVERIFY2(role(m, 0, "highlightedTitle").toString().contains("<b>Rust</b>"), qPrintable(role(m, 0, "highlightedTitle").toString()));
+        QVERIFY2(role(m, 1, "highlightedTitle").toString().contains("<b>Rust</b>"), qPrintable(role(m, 1, "highlightedTitle").toString()));
+    }
     void sidebarAccountFilterScopesRows() {
         Store s; QVERIFY(s.open(":memory:"));
         const Fx f = seed(s);

@@ -267,6 +267,20 @@ private slots:
         QCOMPARE(state.count(), 1);
         QCOMPARE(articles.count(), 0);                           // unchanged items → no articlesChanged
     }
+    void applyBatchEmitsOnce() {
+        FakeHttpServer srv;
+        srv.routeStatic("/a.xml", 200, fixture("rss2.xml"), {{"ETag", "\"e1\""}});
+        srv.routeStatic("/b.xml", 200, fixture("atom.xml"));
+        Store s; QVERIFY(s.open(":memory:"));
+        AccountRecord a; a.kind = "local"; a.name = "L"; const qint64 acc = s.addAccount(a);
+        FeedRecord fa; fa.accountId = acc; fa.url = srv.baseUrl() + "/a.xml"; fa.title = "A"; s.upsertFeed(fa);
+        FeedRecord fb; fb.accountId = acc; fb.url = srv.baseUrl() + "/b.xml"; fb.title = "B"; s.upsertFeed(fb);
+        SyncEngine e(s); useLocal(e);
+        QSignalSpy articles(&s, &Store::articlesChanged);
+        RUN_AND_WAIT(e, e.refreshAll(true));                     // two feeds, both with brand-new items
+        QCOMPARE(articles.count(), 1);                           // one applyBatch -> one emission, not one per feed
+        QCOMPARE(s.articles({ViewKind::All}).size(), 5);
+    }
 };
 QTEST_GUILESS_MAIN(tst_syncengine)
 #include "tst_syncengine.moc"

@@ -102,11 +102,14 @@ Rectangle {
         id: body
         anchors.fill: parent
         opacity: 1
+        // anchors.fill pins y to the parent, so animating body.y directly is a no-op; a Translate
+        // moves the painted content without touching the anchored geometry.
+        transform: Translate { id: rise; y: 0 }
         // Article-in transition: fade + 8 px rise (spec §14).
         ParallelAnimation {
             id: enter
             NumberAnimation { target: body; property: "opacity"; from: 0; to: 1; duration: Style.d(Style.articleFade); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.almostLinear }
-            NumberAnimation { target: body; property: "y"; from: 8; to: 0; duration: Style.d(Style.articleIn); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint }
+            NumberAnimation { target: rise; property: "y"; from: 8; to: 0; duration: Style.d(Style.articleIn); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint }
         }
 
         Column {
@@ -163,10 +166,14 @@ Rectangle {
                 ]
             }
             onNavigationRequested: function(request) {
-                if (request.navigationType === WebEngineView.LinkClickedNavigation) {
-                    request.action = WebEngineNavigationRequest.IgnoreRequest
-                    App.openInBrowser(request.url.toString(), false)
-                }
+                // The article body is set via setHtml (a data: URL) as the one navigation we
+                // want the view to actually perform. Everything else — redirects, meta-refresh,
+                // script-driven navigation, clicks — is cancelled; a clicked link is instead
+                // opened in the system browser.
+                const isInitialLoad = request.navigationType === WebEngineView.TypedNavigation && String(request.url).startsWith("data:")
+                if (request.isMainFrame === false || isInitialLoad) return
+                request.action = WebEngineNavigationRequest.IgnoreRequest
+                if (request.navigationType === WebEngineView.LinkClickedNavigation) App.openInBrowser(String(request.url), false)
             }
             onNewWindowRequested: function(request) { App.copyLink(request.requestedUrl.toString()) }
         }

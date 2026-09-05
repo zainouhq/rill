@@ -1,5 +1,6 @@
 #pragma once
 #include <QObject>
+#include <QSet>
 #include <QSqlDatabase>
 #include <QHash>
 #include "Types.h"
@@ -72,6 +73,17 @@ public:
     void removeAction(qint64 id);
     void bumpActionAttempts(qint64 id);
 
+    // Wraps a run of writes in one transaction and coalesces articlesChanged/feedStateChanged/
+    // feedsChanged into a single emission each when the outermost endBulk() runs. Calls nest via
+    // m_bulkDepth (only the outermost begin/endBulk pair touches the database transaction — Qt's
+    // SQLite driver does not support nested transaction()/commit() calls), so a Store method that
+    // runs its own transaction internally (e.g. upsertArticles) skips that when already inside a
+    // bulk. Callers doing many writes in a loop (e.g. SyncEngine::applyBatch) should wrap the loop
+    // in begin/endBulk so that models listening for these signals re-read once instead of once per
+    // row.
+    void beginBulk();
+    void endBulk();
+
 signals:
     void feedsChanged();
     void articlesChanged();
@@ -81,9 +93,16 @@ signals:
 private:
     bool migrate(QString* error);
     QString viewWhere(const ViewSelector& view, QVariantList& binds) const;
+    void signalFeedsChanged();
+    void signalArticlesChanged();
+    void signalFeedStateChanged(qint64 feedId);
 
     QSqlDatabase m_db;
     QString m_connectionName;
+    int m_bulkDepth = 0;
+    bool m_pendingFeedsChanged = false;
+    bool m_pendingArticlesChanged = false;
+    QSet<qint64> m_pendingFeedStateChanged;
 };
 
 }

@@ -1,8 +1,35 @@
 #include "ArticleListModel.h"
 #include "FeedTitle.h"
+#include <QRegularExpression>
 #include <algorithm>
 
 namespace rill {
+
+namespace {
+// Spec §11: wrap every case-insensitive occurrence of each search term in <b>...</b>, matching
+// against the HTML-escaped title so the result is safe to render with Text.StyledText.
+QString highlightTitle(const QString& title, const QString& query) {
+    const QString escaped = title.toHtmlEscaped();
+    const QStringList terms = query.trimmed().split(QRegularExpression("\\s+"), Qt::SkipEmptyParts);
+    if (terms.isEmpty()) return escaped;
+    QStringList patterns;
+    for (const QString& t : terms) patterns << QRegularExpression::escape(t.toHtmlEscaped());
+    const QRegularExpression re(patterns.join('|'), QRegularExpression::CaseInsensitiveOption);
+    QString out;
+    out.reserve(escaped.size() + 16);
+    int last = 0;
+    auto it = re.globalMatch(escaped);
+    while (it.hasNext()) {
+        const auto m = it.next();
+        if (m.capturedStart() < last) continue;    // skip overlaps already covered by a prior match
+        out += escaped.mid(last, m.capturedStart() - last);
+        out += QStringLiteral("<b>") + m.captured() + QStringLiteral("</b>");
+        last = m.capturedEnd();
+    }
+    out += escaped.mid(last);
+    return out;
+}
+}
 
 ArticleListModel::ArticleListModel(Store& store, QObject* parent) : QAbstractListModel(parent), m_store(store) {
     connect(&m_store, &Store::articlesChanged, this, &ArticleListModel::reload);
@@ -28,6 +55,7 @@ QVariant ArticleListModel::data(const QModelIndex& index, int role) const {
     case UrlRole: return a.url;
     case FeedIdRole: return a.feedId;
     case AccountIdRole: return m_feedAccounts.value(a.feedId);
+    case HighlightedTitleRole: return highlightTitle(a.title, m_query);
     }
     return {};
 }
@@ -35,7 +63,8 @@ QVariant ArticleListModel::data(const QModelIndex& index, int role) const {
 QHash<int, QByteArray> ArticleListModel::roleNames() const {
     return {{ArticleIdRole, "articleId"}, {TitleRole, "title"}, {FeedTitleRole, "feedTitle"}, {AuthorRole, "author"},
             {PublishedAtRole, "publishedAt"}, {SummaryRole, "summary"}, {IsReadRole, "isRead"},
-            {IsStarredRole, "isStarred"}, {UrlRole, "url"}, {FeedIdRole, "feedId"}, {AccountIdRole, "accountId"}};
+            {IsStarredRole, "isStarred"}, {UrlRole, "url"}, {FeedIdRole, "feedId"}, {AccountIdRole, "accountId"},
+            {HighlightedTitleRole, "highlightedTitle"}};
 }
 
 void ArticleListModel::setView(int viewKind, qint64 id, qint64 accountId) {

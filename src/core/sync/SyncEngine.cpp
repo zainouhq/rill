@@ -126,6 +126,7 @@ void SyncEngine::reconcile(const AccountRecord& account, const SubscriptionSnaps
 }
 
 void SyncEngine::applyBatch(const AccountRecord& account, const ItemBatch& batch) {
+    m_store.beginBulk();
     const qint64 now = m_now();
     for (const auto& r : batch.results) {
         auto feedOpt = m_store.feed(r.feedId);
@@ -163,6 +164,7 @@ void SyncEngine::applyBatch(const AccountRecord& account, const ItemBatch& batch
             m_store.insertRemoteArticle(art);
         }
     }
+    m_store.endBulk();
 }
 
 }

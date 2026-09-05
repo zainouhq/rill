@@ -336,6 +336,20 @@ private slots:
         QCOMPARE(s.search(all, "A").size(), 2);
     }
 
+    void bulkCoalescesSignals() {
+        Store s; QVERIFY(s.open(":memory:"));
+        Fixture f = makeFixture(&s);
+        QSignalSpy spy(&s, &Store::articlesChanged);
+        s.beginBulk();
+        s.upsertArticles(f.feedA, {item("g1", "One", 1)}, 1000);
+        s.upsertArticles(f.feedB, {item("g2", "Two", 2)}, 1000);
+        QCOMPARE(spy.count(), 0);       // nothing emitted while the bulk is still open
+        s.endBulk();
+        QCOMPARE(spy.count(), 1);       // exactly one emission once the bulk closes
+        QCOMPARE(s.articles({ViewKind::Feed, f.feedA}).size(), 1);
+        QCOMPARE(s.articles({ViewKind::Feed, f.feedB}).size(), 1);
+    }
+
 private:
     struct Fixture { Store* s; qint64 acc, folder, feedA, feedB, readLaterAcc, readLaterFeed; };
     Fixture makeFixture(Store* s) {

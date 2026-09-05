@@ -121,6 +121,44 @@ bool Store::open(const QString& path, QString* error) {
 
 bool Store::isOpen() const { return m_db.isOpen(); }
 
+void Store::beginBulk() {
+    // Qt's SQLite driver does not nest transaction()/commit() (a nested transaction() call fails
+    // with "cannot start a transaction within a transaction"), so only the outermost beginBulk
+    // opens the real transaction; inner Store methods that would otherwise run their own
+    // transaction (e.g. upsertArticles) check m_bulkDepth and skip it, running inside this one.
+    if (m_bulkDepth == 0) m_db.transaction();
+    ++m_bulkDepth;
+}
+
+void Store::endBulk() {
+    if (--m_bulkDepth > 0) return;
+    m_db.commit();
+    const bool feeds = m_pendingFeedsChanged;
+    const bool articles = m_pendingArticlesChanged;
+    const QSet<qint64> feedStates = m_pendingFeedStateChanged;
+    m_pendingFeedsChanged = false;
+    m_pendingArticlesChanged = false;
+    m_pendingFeedStateChanged.clear();
+    if (feeds) emit feedsChanged();
+    if (articles) emit articlesChanged();
+    for (qint64 feedId : feedStates) emit feedStateChanged(feedId);
+}
+
+void Store::signalFeedsChanged() {
+    if (m_bulkDepth > 0) { m_pendingFeedsChanged = true; return; }
+    emit feedsChanged();
+}
+
+void Store::signalArticlesChanged() {
+    if (m_bulkDepth > 0) { m_pendingArticlesChanged = true; return; }
+    emit articlesChanged();
+}
+
+void Store::signalFeedStateChanged(qint64 feedId) {
+    if (m_bulkDepth > 0) { m_pendingFeedStateChanged.insert(feedId); return; }
+    emit feedStateChanged(feedId);
+}
+
 int Store::schemaVersion() const {
     QSqlQuery q(m_db);
     if (!q.exec("SELECT version FROM schema_version") || !q.next()) return 0;
@@ -168,7 +206,7 @@ qint64 Store::addAccount(const AccountRecord& a) {
     q.addBindValue(nullIfEmpty(a.username)); q.addBindValue(nullIfEmpty(a.authToken));
     q.addBindValue(a.markReadOnScroll ? 1 : 0); q.addBindValue(a.lastSyncAt); q.addBindValue(nullIfEmpty(a.lastError));
     if (!exec(q, "addAccount")) return 0;
-    emit feedsChanged();
+    signalFeedsChanged();
     emit accountsChanged();
     return q.lastInsertId().toLongLong();
 }
@@ -212,7 +250,7 @@ void Store::removeAccount(qint64 id) {
     QSqlQuery q(m_db);
     q.prepare("DELETE FROM accounts WHERE id = ?");
     q.addBindValue(id);
-    if (exec(q, "removeAccount")) { emit feedsChanged(); emit articlesChanged(); emit accountsChanged(); }
+    if (exec(q, "removeAccount")) { signalFeedsChanged(); signalArticlesChanged(); emit accountsChanged(); }
 }
 
 // ---- folders -----------------------------------------------------------
@@ -232,14 +270,14 @@ qint64 Store::upsertFolder(const FolderRecord& f) {
         q.prepare("UPDATE folders SET title = ?, sort_order = ? WHERE id = ?");
         q.addBindValue(f.title); q.addBindValue(f.sortOrder); q.addBindValue(id);
         exec(q, "updateFolder");
-        emit feedsChanged();
+        signalFeedsChanged();
         return id;
     }
     QSqlQuery q(m_db);
     q.prepare("INSERT INTO folders(account_id, remote_id, title, sort_order) VALUES (?, ?, ?, ?)");
     q.addBindValue(f.accountId); q.addBindValue(nullIfEmpty(f.remoteId)); q.addBindValue(f.title); q.addBindValue(f.sortOrder);
     if (!exec(q, "insertFolder")) return 0;
-    emit feedsChanged();
+    signalFeedsChanged();
     return q.lastInsertId().toLongLong();
 }
 
@@ -257,7 +295,7 @@ void Store::removeFolder(qint64 id) {
     QSqlQuery q(m_db);
     q.prepare("DELETE FROM folders WHERE id = ?");
     q.addBindValue(id);
-    if (exec(q, "removeFolder")) emit feedsChanged();
+    if (exec(q, "removeFolder")) signalFeedsChanged();
 }
 
 // ---- feeds -------------------------------------------------------------
@@ -273,7 +311,7 @@ qint64 Store::upsertFeed(const FeedRecord& f) {
         q.addBindValue(optId(f.folderId)); q.addBindValue(nullIfEmpty(f.remoteId)); q.addBindValue(nullIfEmpty(f.siteUrl));
         q.addBindValue(notNullText(f.title)); q.addBindValue(f.sortOrder); q.addBindValue(id);
         exec(q, "upsertFeed/update");
-        emit feedsChanged();
+        signalFeedsChanged();
         return id;
     }
     QSqlQuery q(m_db);
@@ -283,7 +321,7 @@ qint64 Store::upsertFeed(const FeedRecord& f) {
     q.addBindValue(f.url); q.addBindValue(nullIfEmpty(f.siteUrl)); q.addBindValue(notNullText(f.title));
     q.addBindValue(nullIfEmpty(f.iconPath)); q.addBindValue(f.alwaysReaderView ? 1 : 0); q.addBindValue(f.sortOrder);
     if (!exec(q, "upsertFeed/insert")) return 0;
-    emit feedsChanged();
+    signalFeedsChanged();
     return q.lastInsertId().toLongLong();
 }
 
@@ -318,7 +356,7 @@ void Store::updateFeed(const FeedRecord& f) {
     q.addBindValue(nullIfEmpty(f.etag)); q.addBindValue(nullIfEmpty(f.lastModified));
     q.addBindValue(f.alwaysReaderView ? 1 : 0); q.addBindValue(f.failCount); q.addBindValue(nullIfEmpty(f.lastError));
     q.addBindValue(f.nextRefreshAt); q.addBindValue(f.sortOrder); q.addBindValue(f.id);
-    if (exec(q, "updateFeed")) emit feedsChanged();
+    if (exec(q, "updateFeed")) signalFeedsChanged();
 }
 
 void Store::updateFeedState(const FeedRecord& f) {
@@ -326,14 +364,14 @@ void Store::updateFeedState(const FeedRecord& f) {
     q.prepare("UPDATE feeds SET icon_path=?, etag=?, last_modified=?, fail_count=?, last_error=?, next_refresh_at=? WHERE id=?");
     q.addBindValue(nullIfEmpty(f.iconPath)); q.addBindValue(nullIfEmpty(f.etag)); q.addBindValue(nullIfEmpty(f.lastModified));
     q.addBindValue(f.failCount); q.addBindValue(nullIfEmpty(f.lastError)); q.addBindValue(f.nextRefreshAt); q.addBindValue(f.id);
-    if (exec(q, "updateFeedState")) emit feedStateChanged(f.id);
+    if (exec(q, "updateFeedState")) signalFeedStateChanged(f.id);
 }
 
 void Store::removeFeed(qint64 id) {
     QSqlQuery q(m_db);
     q.prepare("DELETE FROM feeds WHERE id = ?");
     q.addBindValue(id);
-    if (exec(q, "removeFeed")) { emit feedsChanged(); emit articlesChanged(); }
+    if (exec(q, "removeFeed")) { signalFeedsChanged(); signalArticlesChanged(); }
 }
 
 // ---- articles ----------------------------------------------------------
@@ -401,7 +439,10 @@ QString Store::viewWhere(const ViewSelector& view, QVariantList& binds) const {
 
 UpsertResult Store::upsertArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 fetchedAt) {
     UpsertResult result;
-    if (!m_db.transaction()) qCWarning(rillStore) << "upsertArticles: transaction failed" << m_db.lastError().text();
+    // Inside a beginBulk()/endBulk() span the outer call already owns the one real transaction;
+    // starting another here would fail (Qt's SQLite driver does not nest transaction()/commit()).
+    const bool ownTransaction = m_bulkDepth == 0;
+    if (ownTransaction && !m_db.transaction()) qCWarning(rillStore) << "upsertArticles: transaction failed" << m_db.lastError().text();
     for (const auto& it : items) {
         const qint64 published = it.publishedAt.isValid() ? it.publishedAt.toSecsSinceEpoch() : fetchedAt;
         const QString body = HtmlText::toPlainText(it.contentHtml);
@@ -427,8 +468,8 @@ UpsertResult Store::upsertArticles(qint64 feedId, const QList<ParsedItem>& items
         q.addBindValue(it.contentHtml); q.addBindValue(body); q.addBindValue(fetchedAt);
         if (exec(q, "upsertArticles/insert")) ++result.inserted;
     }
-    if (!m_db.commit()) qCWarning(rillStore) << "upsertArticles: commit failed" << m_db.lastError().text();
-    if (result.inserted + result.updated > 0) emit articlesChanged();
+    if (ownTransaction && !m_db.commit()) qCWarning(rillStore) << "upsertArticles: commit failed" << m_db.lastError().text();
+    if (result.inserted + result.updated > 0) signalArticlesChanged();
     return result;
 }
 
@@ -446,7 +487,7 @@ qint64 Store::insertRemoteArticle(const ArticleRecord& a) {
         q.addBindValue(nullIfEmpty(a.author)); q.addBindValue(a.summary); q.addBindValue(a.contentHtml); q.addBindValue(body);
         q.addBindValue(nullIfEmpty(a.readerHtml)); q.addBindValue(id);
         if (!exec(q, "insertRemoteArticle/update")) return 0;
-        emit articlesChanged();
+        signalArticlesChanged();
         return id;
     }
     QSqlQuery q(m_db);
@@ -457,7 +498,7 @@ qint64 Store::insertRemoteArticle(const ArticleRecord& a) {
     q.addBindValue(a.contentHtml); q.addBindValue(body); q.addBindValue(nullIfEmpty(a.readerHtml));
     q.addBindValue(a.isRead ? 1 : 0); q.addBindValue(a.isStarred ? 1 : 0); q.addBindValue(a.fetchedAt);
     if (!exec(q, "insertRemoteArticle/insert")) return 0;
-    emit articlesChanged();
+    signalArticlesChanged();
     return q.lastInsertId().toLongLong();
 }
 
@@ -495,21 +536,21 @@ void Store::setRead(qint64 articleId, bool read) {
     QSqlQuery q(m_db);
     q.prepare("UPDATE articles SET is_read = ? WHERE id = ?");
     q.addBindValue(read ? 1 : 0); q.addBindValue(articleId);
-    if (exec(q, "setRead")) emit articlesChanged();
+    if (exec(q, "setRead")) signalArticlesChanged();
 }
 
 void Store::setStarred(qint64 articleId, bool starred) {
     QSqlQuery q(m_db);
     q.prepare("UPDATE articles SET is_starred = ? WHERE id = ?");
     q.addBindValue(starred ? 1 : 0); q.addBindValue(articleId);
-    if (exec(q, "setStarred")) emit articlesChanged();
+    if (exec(q, "setStarred")) signalArticlesChanged();
 }
 
 void Store::setReaderHtml(qint64 articleId, const QString& html) {
     QSqlQuery q(m_db);
     q.prepare("UPDATE articles SET reader_html = ? WHERE id = ?");
     q.addBindValue(html); q.addBindValue(articleId);
-    if (exec(q, "setReaderHtml")) emit articlesChanged();
+    if (exec(q, "setReaderHtml")) signalArticlesChanged();
 }
 
 int Store::markAllRead(const ViewSelector& view, qint64 cutoffPublishedAt) {
@@ -522,7 +563,7 @@ int Store::markAllRead(const ViewSelector& view, qint64 cutoffPublishedAt) {
     for (const auto& b : binds) q.addBindValue(b);
     if (!exec(q, "markAllRead")) return 0;
     const int n = q.numRowsAffected();
-    if (n > 0) emit articlesChanged();
+    if (n > 0) signalArticlesChanged();
     return n;
 }
 
@@ -609,7 +650,7 @@ int Store::prune(int retentionDays, qint64 now) {
     q.addBindValue(now - qint64(retentionDays) * 86400);
     if (!exec(q, "prune")) return 0;
     const int n = q.numRowsAffected();
-    if (n > 0) emit articlesChanged();
+    if (n > 0) signalArticlesChanged();
     return n;
 }
 

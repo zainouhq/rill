@@ -63,7 +63,10 @@ QString articleDocument(const QString& bodyHtml, const QUrl& baseUrl, const Them
     const QString body = opt.bionic ? bionicHtml(bodyHtml) : bodyHtml;
     QString base;
     if (baseUrl.isValid() && !baseUrl.isEmpty()) base = "<base href=\"" + baseUrl.toString(QUrl::FullyEncoded).toHtmlEscaped() + "\">";
+    // Page scripts are blocked by CSP; the reader's own script runs from the ApplicationWorld via
+    // WebEngineScript, which page-level CSP does not govern.
     return QStringLiteral("<!doctype html><html><head><meta charset=\"utf-8\">"
+                          "<meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'none'\">"
                           "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">%1<style>%2</style></head>"
                           "<body><div class=\"rill-body\">%3</div></body></html>")
         .arg(base, articleCss(theme, opt), body);
