@@ -16,6 +16,7 @@
 #include "SingleInstance.h"
 #include "Version.h"
 #include "reader/ReaderExtractor.h"
+#include "sources/FreshRssSource.h"
 #include "sources/LocalSource.h"
 #include "store/Store.h"
 #include "sync/SyncEngine.h"
@@ -64,8 +65,9 @@ int main(int argc, char* argv[]) {
 
     QNetworkAccessManager nam;
     rill::SyncEngine engine(store);
-    engine.setSourceFactory([&nam](const rill::AccountRecord& a, QObject* parent) -> rill::Source* {
+    engine.setSourceFactory([&nam, &store](const rill::AccountRecord& a, QObject* parent) -> rill::Source* {
         if (a.kind == "local") return new rill::LocalSource(&nam, parent);
+        if (a.kind == "freshrss") return new rill::FreshRssSource(&nam, a, store.feeds(a.id), store.folders(a.id), parent);
         return nullptr;
     });
     FaviconFetcher favicons(store, &nam, QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + "/icons");
@@ -75,7 +77,7 @@ int main(int argc, char* argv[]) {
     rill::ThemeProvider theme;
     theme.setFallbackDark(app.styleHints()->colorScheme() != Qt::ColorScheme::Light);
     rill::ReaderExtractor extractor(&nam);
-    AppController controller(store, engine, settings, theme, &extractor);
+    AppController controller(store, engine, settings, theme, &extractor, &nam);
     controller.ensureDefaultAccounts();
 
     if (parser.isSet(importOpt)) {

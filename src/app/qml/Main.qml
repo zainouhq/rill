@@ -178,21 +178,36 @@ ApplicationWindow {
     Item {
         id: dialogs
         anchors.fill: parent
-        readonly property bool open: addFeed.open || addUrl.open || confirm.open || renameDlg.open || settingsPage.open
+        readonly property bool open: addFeed.open || addUrl.open || confirm.open || renameDlg.open || freshRss.open || settingsPage.open
         AddFeedDialog { id: addFeed; onClosed: win.focusPane(win.focusedPane) }
         AddUrlDialog { id: addUrl; onClosed: win.focusPane(win.focusedPane) }
         ConfirmDialog { id: confirm; onClosed: win.focusPane(win.focusedPane) }
         RenameFeedDialog { id: renameDlg; onClosed: win.focusPane(win.focusedPane) }
+        FreshRssDialog { id: freshRss; onClosed: win.focusPane(win.focusedPane) }
         SettingsPage { id: settingsPage }
     }
     function markAllRead() {
         const n = App.unreadCountInView(App.viewKind, App.viewId)
         if (n === 0) return
-        if (n > 50) { confirm.message = "Mark all " + n + " unread articles in this view as read?"; confirm.show(); return }
+        if (n > 50) { confirm.pendingRemove = 0; confirm.message = "Mark all " + n + " unread articles in this view as read?"; confirm.show(); return }
         App.markAllRead(App.viewKind, App.viewId)
     }
     function renameFeed(feedId) { renameDlg.feedId = feedId; renameDlg.show() }
-    Connections { target: confirm; function onAccepted() { App.markAllRead(App.viewKind, App.viewId) } }
+    Connections { target: confirm
+        function onAccepted() {
+            if (confirm.pendingRemove > 0) { App.removeAccount(confirm.pendingRemove); confirm.pendingRemove = 0 }
+            else App.markAllRead(App.viewKind, App.viewId)
+        } }
+    Banner {
+        id: banner
+        property int accountId: 0
+        onActionTriggered: { freshRss.accountId = banner.accountId; freshRss.show(); banner.hide() }
+    }
+    Connections { target: App; function onAuthRequired(accountId, name) { banner.accountId = accountId; banner.show("Sign-in expired for " + name, "Sign in again") } }
+    Connections { target: settingsPage
+        function onAddFreshRss() { freshRss.accountId = 0; freshRss.show() }
+        function onRelogin(id) { freshRss.accountId = id; freshRss.show() }
+        function onRemoveAccount(id) { confirm.message = "Remove this account and its articles from Rill?"; confirm.pendingRemove = id; confirm.show() } }
     Toast { id: toast }
     Connections { target: App; function onToast(message) { toast.show(message) } function onRaiseRequested() { win.raise(); win.requestActivate() } }
 
@@ -226,7 +241,7 @@ ApplicationWindow {
     Shortcut { sequences: ["Ctrl+,"]; enabled: !win.modal || settingsPage.open; onActivated: settingsPage.open ? settingsPage.close() : settingsPage.show() }
     Shortcut { sequences: ["Escape"]; onActivated: {
         if (settingsPage.open) settingsPage.close()
-        else if (addFeed.open) addFeed.close(); else if (addUrl.open) addUrl.close(); else if (confirm.open) confirm.close(); else if (renameDlg.open) renameDlg.close()
+        else if (addFeed.open) addFeed.close(); else if (addUrl.open) addUrl.close(); else if (confirm.open) confirm.close(); else if (renameDlg.open) renameDlg.close(); else if (freshRss.open) freshRss.close()
         else if (articleList.searchOpen) { articleList.closeSearch(); win.focusPane(2) }
         else if (win.typing) win.focusPane(win.focusedPane)
         else win.popStack() } }

@@ -5,9 +5,12 @@
 #include "AppController.h"
 #include "Settings.h"
 #include "reader/ReaderExtractor.h"
+#include "sources/Source.h"
 #include "store/Store.h"
 #include "sync/SyncEngine.h"
 #include "theme/ThemeProvider.h"
+#include "../core/FakeGReaderServer.h"
+#include "../core/FakeSource.h"
 
 using namespace rill;
 
@@ -315,6 +318,60 @@ private slots:
         QCOMPARE(e.extractor.calls, 0);
         const auto rl = e.store.accountByKind("readlater");
         QVERIFY(e.store.articles({ViewKind::Feed, e.store.feeds(rl->id)[0].id}).isEmpty());
+    }
+    void addFreshRssAccountStoresTokenNotPassword() {
+        Env e;
+        FakeGReaderServer srv;
+        QSignalSpy ok(&e.c, &AppController::accountSetupSucceeded);
+        QSignalSpy failed(&e.c, &AppController::accountSetupFailed);
+        e.c.addFreshRssAccount("My FreshRSS", srv.baseUrl(), "me@example.com", "secret");
+        QTRY_COMPARE_WITH_TIMEOUT(ok.count(), 1, 5000);
+        const auto acc = e.store.accountByKind("freshrss");
+        QVERIFY(acc.has_value());
+        QCOMPARE(acc->name, "My FreshRSS"); QCOMPARE(acc->endpoint, srv.baseUrl()); QCOMPARE(acc->username, "me@example.com"); QCOMPARE(acc->authToken, "AUTHTOKEN");
+        QCOMPARE(e.c.accountDetails(acc->id).value("needsLogin").toBool(), false);
+        e.c.addFreshRssAccount("Bad", srv.baseUrl(), "me@example.com", "wrong");
+        QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 1, 5000);
+        QVERIFY(failed[0][0].toString().contains("auth"));
+        QCOMPARE(e.store.accounts().size(), 3);                            // local, readlater, one freshrss
+    }
+    void reloginReplacesToken() {
+        Env e;
+        FakeGReaderServer srv;
+        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; a.endpoint = srv.baseUrl(); a.username = "me@example.com"; a.authToken = "STALE"; a.lastError = "auth: expired";
+        const qint64 id = e.store.addAccount(a);
+        QVERIFY(e.c.accountDetails(id).value("needsLogin").toBool());
+        QSignalSpy ok(&e.c, &AppController::accountSetupSucceeded);
+        e.c.reloginAccount(id, "secret");
+        QTRY_COMPARE_WITH_TIMEOUT(ok.count(), 1, 5000);
+        QCOMPARE(e.store.account(id)->authToken, "AUTHTOKEN");
+        QCOMPARE(e.store.account(id)->lastError, QString());
+    }
+    void removeAccountRefusesBuiltIns() {
+        Env e;
+        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; const qint64 id = e.store.addAccount(a);
+        QVERIFY(!e.c.removeAccount(e.local()));
+        QVERIFY(!e.c.removeAccount(e.store.accountByKind("readlater")->id));
+        QVERIFY(e.c.removeAccount(id));
+        QVERIFY(!e.store.account(id).has_value());
+    }
+    void authErrorFromSyncRaisesBanner() {
+        Env e;
+        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; const qint64 id = e.store.addAccount(a);
+        e.engine.setSourceFactory([](const AccountRecord& acc, QObject* parent) -> Source* {
+            if (acc.kind != "freshrss") return nullptr;
+            auto* src = new FakeSource(parent);
+            src->itemsError = "auth: token expired";
+            return src;
+        });
+        QSignalSpy auth(&e.c, &AppController::authRequired);
+        QSignalSpy done(&e.engine, &SyncEngine::finished);
+        e.engine.refreshAll(true);
+        QTRY_VERIFY(done.count() == 1);
+        QCOMPARE(auth.count(), 1);
+        QCOMPARE(auth[0][0].toLongLong(), id);
+        QCOMPARE(auth[0][1].toString(), "FR");
+        QVERIFY(e.c.accountDetails(id).value("needsLogin").toBool());
     }
 };
 QTEST_GUILESS_MAIN(tst_appcontroller)

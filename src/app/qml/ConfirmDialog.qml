@@ -4,6 +4,7 @@ import Rill
 Dialog {
     id: dlg
     property string message: ""
+    property int pendingRemove: 0
     signal accepted()
     title: "Are you sure?"
     Text { width: parent.width; text: dlg.message; color: Theme.foreground; font.family: Theme.fontFamily; font.pixelSize: 13; wrapMode: Text.WordWrap }

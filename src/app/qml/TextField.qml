@@ -16,7 +16,8 @@ Rectangle {
         id: input
         anchors { fill: parent; leftMargin: 8; rightMargin: 8 }
         verticalAlignment: TextInput.AlignVCenter
-        color: Theme.brightForeground; font.family: Theme.fontFamily; font.pixelSize: 13
+        readOnly: !field.enabled
+        color: field.enabled ? Theme.brightForeground : Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: 13
         selectionColor: Theme.selection; selectedTextColor: Theme.brightForeground
         clip: true
         onAccepted: field.accepted()

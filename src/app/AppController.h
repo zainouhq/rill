@@ -12,6 +12,8 @@
 #include "sync/SyncEngine.h"
 #include "theme/ThemeProvider.h"
 
+class QNetworkAccessManager;
+
 class AppController : public QObject {
     Q_OBJECT
     Q_PROPERTY(rill::SidebarModel* sidebar READ sidebar CONSTANT)
@@ -26,7 +28,7 @@ class AppController : public QObject {
     Q_PROPERTY(qint64 viewId READ viewId NOTIFY viewChanged)
 public:
     AppController(rill::Store& store, rill::SyncEngine& engine, Settings& settings, rill::ThemeProvider& theme,
-                  rill::ReaderExtractor* extractor, QObject* parent = nullptr);
+                  rill::ReaderExtractor* extractor, QNetworkAccessManager* nam = nullptr, QObject* parent = nullptr);
 
     void ensureDefaultAccounts();
 
@@ -67,6 +69,10 @@ public:
     Q_INVOKABLE void requestReader(qint64 id);
     Q_INVOKABLE void addReadLater(const QString& url);
     Q_INVOKABLE void handleInstanceMessage(const QString& line);
+    Q_INVOKABLE void addFreshRssAccount(const QString& name, const QString& endpoint, const QString& email, const QString& password);
+    Q_INVOKABLE void reloginAccount(qint64 accountId, const QString& password);
+    Q_INVOKABLE bool removeAccount(qint64 accountId);
+    Q_INVOKABLE QVariantMap accountDetails(qint64 accountId);
 
 signals:
     void syncingChanged();
@@ -78,6 +84,9 @@ signals:
     void readerFailed(qint64 articleId, const QString& error);
     void toast(const QString& message);
     void raiseRequested();
+    void accountSetupFailed(const QString& message);
+    void accountSetupSucceeded(qint64 accountId);
+    void authRequired(qint64 accountId, const QString& name);
 
 private:
     static bool accountSyncsRemotely(const rill::AccountRecord& a) { return a.kind == "freshrss"; }
@@ -87,12 +96,14 @@ private:
     void applySettings();
     rill::ArticleDocumentOptions documentOptions() const;
     rill::ViewSelector scoped(int viewKind, qint64 id) const;
+    QNetworkAccessManager* networkManager();
 
     rill::Store& m_store;
     rill::SyncEngine& m_engine;
     Settings& m_settings;
     rill::ThemeProvider& m_theme;
     rill::ReaderExtractor* m_extractor;
+    QNetworkAccessManager* m_nam = nullptr;
     rill::SidebarModel m_sidebar;
     rill::ArticleListModel m_articles;
     rill::AccountsModel m_accounts;

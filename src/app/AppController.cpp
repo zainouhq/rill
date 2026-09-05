@@ -3,11 +3,13 @@
 #include "models/FeedTitle.h"
 #include "parse/Opml.h"
 #include "reader/ArticleDocument.h"
+#include "sources/FreshRssClient.h"
 #include <QClipboard>
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QFile>
 #include <QGuiApplication>
+#include <QNetworkAccessManager>
 #include <QProcess>
 #include <QSet>
 #include <QStandardPaths>
@@ -17,9 +19,9 @@
 using namespace rill;
 
 AppController::AppController(Store& store, SyncEngine& engine, Settings& settings, ThemeProvider& theme,
-                             ReaderExtractor* extractor, QObject* parent)
+                             ReaderExtractor* extractor, QNetworkAccessManager* nam, QObject* parent)
     : QObject(parent), m_store(store), m_engine(engine), m_settings(settings), m_theme(theme), m_extractor(extractor),
-      m_sidebar(store), m_articles(store), m_accounts(store) {
+      m_nam(nam), m_sidebar(store), m_articles(store), m_accounts(store) {
     connect(&m_engine, &SyncEngine::syncingChanged, this, &AppController::syncingChanged);
     connect(&m_engine, &SyncEngine::accountFinished, this, [this](qint64 accountId, const QString& error) {
         const auto acc = m_store.account(accountId);
@@ -27,6 +29,7 @@ AppController::AppController(Store& store, SyncEngine& engine, Settings& setting
         setStatus(error.isEmpty() ? QStringLiteral("Updated %1 at %2").arg(name, QDateTime::currentDateTime().toString("HH:mm"))
                                   : QStringLiteral("%1: %2").arg(name, error));
         if (!error.isEmpty()) emit toast(QStringLiteral("%1: %2").arg(name, error));
+        if (error.startsWith("auth:")) emit authRequired(accountId, name);
         updatePendingCount();
     });
     connect(&m_settings, &Settings::changed, this, &AppController::applySettings);
@@ -335,6 +338,58 @@ void AppController::addReadLater(const QString& url) {
         m_store.insertRemoteArticle(art);
         emit toast(r.ok ? QStringLiteral("Saved to Read Later") : QStringLiteral("Saved link only: %1").arg(r.error));
     });
+}
+
+QNetworkAccessManager* AppController::networkManager() {
+    if (!m_nam) m_nam = new QNetworkAccessManager(this);
+    return m_nam;
+}
+
+void AppController::addFreshRssAccount(const QString& name, const QString& endpoint, const QString& email, const QString& password) {
+    auto* client = new FreshRssClient(networkManager(), this);
+    client->setEndpoint(endpoint.trimmed());
+    client->login(email.trimmed(), password, [this, client, name, endpoint, email](Result<QString> r) {
+        client->deleteLater();
+        if (!r.ok) { emit accountSetupFailed(r.error); return; }
+        AccountRecord a; a.kind = "freshrss"; a.name = name.trimmed().isEmpty() ? QStringLiteral("FreshRSS") : name.trimmed();
+        a.endpoint = endpoint.trimmed(); while (a.endpoint.endsWith('/')) a.endpoint.chop(1);
+        a.username = email.trimmed(); a.authToken = r.value;
+        const qint64 id = m_store.addAccount(a);
+        emit accountSetupSucceeded(id);
+        emit toast(QStringLiteral("Signed in to %1").arg(a.name));
+        m_engine.refreshAll(true);
+    });
+}
+
+void AppController::reloginAccount(qint64 accountId, const QString& password) {
+    const auto acc = m_store.account(accountId);
+    if (!acc || acc->kind != "freshrss") { emit accountSetupFailed("Not a FreshRSS account"); return; }
+    auto* client = new FreshRssClient(networkManager(), this);
+    client->setEndpoint(acc->endpoint);
+    client->login(acc->username, password, [this, client, accountId, name = acc->name](Result<QString> r) {
+        client->deleteLater();
+        if (!r.ok) { emit accountSetupFailed(r.error); return; }
+        m_store.setAccountAuthToken(accountId, r.value);
+        m_store.setAccountSyncResult(accountId, m_store.account(accountId)->lastSyncAt, QString());
+        emit accountSetupSucceeded(accountId);
+        emit toast(QStringLiteral("Signed in to %1").arg(name));
+        m_engine.refreshAll(true);
+    });
+}
+
+bool AppController::removeAccount(qint64 accountId) {
+    const auto acc = m_store.account(accountId);
+    if (!acc || acc->kind == "local" || acc->kind == "readlater") return false;
+    if (m_accountFilter == accountId) setAccountFilter(0);
+    m_store.removeAccount(accountId);
+    return true;
+}
+
+QVariantMap AppController::accountDetails(qint64 accountId) {
+    const auto a = m_store.account(accountId);
+    if (!a) return {};
+    return {{"id", a->id}, {"name", a->name}, {"kind", a->kind}, {"endpoint", a->endpoint}, {"username", a->username},
+            {"lastError", a->lastError}, {"lastSyncAt", a->lastSyncAt}, {"needsLogin", a->lastError.startsWith("auth:")}};
 }
 
 void AppController::handleInstanceMessage(const QString& line) {
