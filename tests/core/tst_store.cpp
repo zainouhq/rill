@@ -350,6 +350,41 @@ private slots:
         QCOMPARE(s.articles({ViewKind::Feed, f.feedB}).size(), 1);
     }
 
+    void accountColumnSetters() {
+        Store s; QVERIFY(s.open(":memory:"));
+        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; a.username = "me"; const qint64 id = s.addAccount(a);
+        QSignalSpy spy(&s, &Store::accountsChanged);
+        s.setAccountSyncResult(id, 1234, "oops");
+        s.setAccountAuthToken(id, "tok");
+        s.setAccountMarkReadOnScroll(id, true);
+        const auto got = *s.account(id);
+        QCOMPARE(got.lastSyncAt, 1234); QCOMPARE(got.lastError, "oops"); QCOMPARE(got.authToken, "tok");
+        QVERIFY(got.markReadOnScroll); QCOMPARE(got.username, "me");     // untouched columns survive
+        QCOMPARE(spy.count(), 3);
+    }
+    void applyRemoteStateFlipsFlags() {
+        Store s; QVERIFY(s.open(":memory:"));
+        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; const qint64 acc = s.addAccount(a);
+        FeedRecord f; f.accountId = acc; f.url = "https://fr/feed"; f.title = "FR"; f.remoteId = "feed/https://fr/feed"; const qint64 feed = s.upsertFeed(f);
+        auto remote = [&](const QString& rid, bool read, bool star) {
+            ArticleRecord r; r.feedId = feed; r.remoteId = rid; r.guid = rid; r.title = rid; r.publishedAt = 1; r.fetchedAt = 1; r.isRead = read; r.isStarred = star;
+            return s.insertRemoteArticle(r);
+        };
+        const qint64 a1 = remote("tag:1", false, false), a2 = remote("tag:2", true, true), a3 = remote("tag:3", false, false);
+        QCOMPARE(s.remoteIdsForAccount(acc), (QSet<QString>{"tag:1", "tag:2", "tag:3"}));
+        QSignalSpy spy(&s, &Store::articlesChanged);
+        const auto r = s.applyRemoteState(acc, {"tag:2"}, {"tag:1", "tag:3"});
+        QCOMPARE(r.readChanged, 3);                                       // a1 → read, a2 → unread, a3 → read
+        QCOMPARE(r.starChanged, 3);
+        QCOMPARE(spy.count(), 1);
+        QVERIFY(s.article(a1)->isRead); QVERIFY(s.article(a1)->isStarred);
+        QVERIFY(!s.article(a2)->isRead); QVERIFY(!s.article(a2)->isStarred);
+        QVERIFY(s.article(a3)->isRead); QVERIFY(s.article(a3)->isStarred);
+        const auto again = s.applyRemoteState(acc, {"tag:2"}, {"tag:1", "tag:3"});
+        QCOMPARE(again.readChanged + again.starChanged, 0);
+        QCOMPARE(spy.count(), 1);                                         // nothing changed → no signal
+    }
+
 private:
     struct Fixture { Store* s; qint64 acc, folder, feedA, feedB, readLaterAcc, readLaterFeed; };
     Fixture makeFixture(Store* s) {

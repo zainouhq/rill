@@ -3,6 +3,8 @@
 
 namespace rill {
 
+namespace { constexpr int kMaxAttempts = 10; }
+
 ActionQueue::ActionQueue(Store& store, QObject* parent) : QObject(parent), m_store(store) {}
 
 QString ActionQueue::opposite(const QString& action) {
@@ -38,11 +40,21 @@ void ActionQueue::drain(Source& source, qint64 accountId, std::function<void(Dra
 void ActionQueue::drainNext(Source& source, QList<PendingAction> remaining, DrainResult acc, std::function<void(DrainResult)> done) {
     if (remaining.isEmpty()) { done(acc); return; }
     const PendingAction next = remaining.takeFirst();
+    if (next.attempts >= kMaxAttempts) {
+        qCWarning(rillSync) << "dropping action after" << next.attempts << "attempts:" << next.action << next.scope;
+        m_store.removeAction(next.id);
+        drainNext(source, std::move(remaining), acc, std::move(done));
+        return;
+    }
     const std::optional<ArticleRecord> article = next.articleId ? m_store.article(*next.articleId) : std::nullopt;
     Source* src = &source;   // the callback may run after this frame is gone, so capture a pointer, not the reference
     src->pushAction(next, article, [this, src, remaining = std::move(remaining), acc, done, next](Result<Unit> r) mutable {
         if (r.ok) { m_store.removeAction(next.id); ++acc.pushed; }
-        else { m_store.bumpActionAttempts(next.id); ++acc.failed; qCWarning(rillSync) << "push failed" << next.action << r.error; }
+        else {
+            m_store.bumpActionAttempts(next.id); ++acc.failed;
+            qCWarning(rillSync) << "push failed" << next.action << r.error;
+            if (r.error.startsWith("auth:")) { acc.stoppedOn = r.error; done(acc); return; }   // stop; nothing else can succeed now
+        }
         drainNext(*src, std::move(remaining), acc, std::move(done));
     });
 }

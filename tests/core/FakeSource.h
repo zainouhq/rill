@@ -11,27 +11,33 @@ public:
     QList<rill::PendingAction> pushed;
     QList<rill::PendingAction>* pushedSink = nullptr;   // optional external copy that outlives this object
     QSet<QString> failActions;                  // action names whose push fails
+    QString failureMessage = "push failed";     // error text returned for a failed push
     bool asyncCompletion = false;                // when set, pushAction's `done` fires on a later event-loop turn
     rill::ItemBatch batch;
     QString itemsError;
     rill::SubscriptionSnapshot subs;            // if feeds empty, echoes `current`
+    rill::StateSnapshot state;                  // returned by fetchStateIds
+    std::function<void()> onFetchItems;         // invoked at the start of fetchItems when set
     int fetchItemsCalls = 0;
+    int subsCalls = 0;
 
     void fetchSubscriptions(const QList<rill::FeedRecord>& current,
                             rill::Callback<rill::SubscriptionSnapshot> done) override {
+        ++subsCalls;
         if (subs.feeds.isEmpty()) { rill::SubscriptionSnapshot s; s.feeds = current; done(rill::Result<rill::SubscriptionSnapshot>::success(s)); }
         else done(rill::Result<rill::SubscriptionSnapshot>::success(subs));
     }
     void fetchItems(const QList<rill::FeedRecord>&, const rill::SyncCursor&, rill::Callback<rill::ItemBatch> done) override {
         ++fetchItemsCalls;
+        if (onFetchItems) onFetchItems();
         if (!itemsError.isEmpty()) done(rill::Result<rill::ItemBatch>::failure(itemsError));
         else done(rill::Result<rill::ItemBatch>::success(batch));
     }
     void fetchStateIds(rill::Callback<rill::StateSnapshot> done) override {
-        done(rill::Result<rill::StateSnapshot>::success(rill::StateSnapshot{}));
+        done(rill::Result<rill::StateSnapshot>::success(state));
     }
     void pushAction(const rill::PendingAction& a, const std::optional<rill::ArticleRecord>&, rill::Callback<rill::Unit> done) override {
-        if (failActions.contains(a.action)) { done(rill::Result<rill::Unit>::failure("push failed")); return; }
+        if (failActions.contains(a.action)) { done(rill::Result<rill::Unit>::failure(failureMessage)); return; }
         pushed.append(a);
         if (pushedSink) pushedSink->append(a);
         if (asyncCompletion) {

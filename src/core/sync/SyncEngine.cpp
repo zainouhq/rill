@@ -74,7 +74,8 @@ void SyncEngine::runAccount(const Job& job) {
         emit progress(id, done, total);
     });
 
-    m_queue.drain(*source, account.id, [this, source, account, job, now](ActionQueue::DrainResult) {
+    m_queue.drain(*source, account.id, [this, source, account, job, now](ActionQueue::DrainResult result) {
+        if (!result.stoppedOn.isEmpty()) { finishAccount(source, account, result.stoppedOn); return; }
         source->fetchSubscriptions(m_store.feeds(account.id), [this, source, account, job, now](Result<SubscriptionSnapshot> subs) {
             if (!subs.ok) { finishAccount(source, account, subs.error); return; }
             if (subs.value.authoritative) reconcile(account, subs.value);
@@ -88,17 +89,21 @@ void SyncEngine::runAccount(const Job& job) {
             source->fetchItems(due, cursor, [this, source, account](Result<ItemBatch> batch) {
                 if (!batch.ok) { finishAccount(source, account, batch.error); return; }
                 applyBatch(account, batch.value);
-                finishAccount(source, account, QString());
+                source->fetchStateIds([this, source, account](Result<StateSnapshot> state) {
+                    if (state.ok && state.value.available) {
+                        const auto r = m_store.applyRemoteState(account.id, state.value.unreadRemoteIds, state.value.starredRemoteIds);
+                        qCInfo(rillSync) << "reconciled" << account.name << "read" << r.readChanged << "star" << r.starChanged;
+                    }
+                    finishAccount(source, account, QString());
+                });
             });
         });
     });
 }
 
 void SyncEngine::finishAccount(Source* source, AccountRecord account, const QString& error) {
-    account.lastError = error;
-    if (error.isEmpty()) account.lastSyncAt = m_now();
-    else qCWarning(rillSync) << "account" << account.name << "failed:" << error;
-    m_store.updateAccount(account);
+    if (!error.isEmpty()) qCWarning(rillSync) << "account" << account.name << "failed:" << error;
+    m_store.setAccountSyncResult(account.id, error.isEmpty() ? m_now() : account.lastSyncAt, error);
     emit accountFinished(account.id, error);
     source->deleteLater();
     runNext();

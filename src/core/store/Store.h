@@ -17,6 +17,7 @@ struct UnreadCounts {
 };
 
 struct UpsertResult { int inserted = 0; int updated = 0; };
+struct RemoteStateResult { int readChanged = 0; int starChanged = 0; };
 
 class Store : public QObject {
     Q_OBJECT
@@ -35,6 +36,9 @@ public:
     std::optional<AccountRecord> accountByKind(const QString& kind) const;
     void updateAccount(const AccountRecord& a);
     void removeAccount(qint64 id);
+    void setAccountSyncResult(qint64 id, qint64 lastSyncAt, const QString& error);
+    void setAccountAuthToken(qint64 id, const QString& token);
+    void setAccountMarkReadOnScroll(qint64 id, bool on);
 
     // folders
     qint64 upsertFolder(const FolderRecord& f);
@@ -59,6 +63,8 @@ public:
     void setStarred(qint64 articleId, bool starred);
     void setReaderHtml(qint64 articleId, const QString& html);
     int markAllRead(const ViewSelector& view, qint64 cutoffPublishedAt);
+    QSet<QString> remoteIdsForAccount(qint64 accountId) const;
+    RemoteStateResult applyRemoteState(qint64 accountId, const QSet<QString>& unreadRemoteIds, const QSet<QString>& starredRemoteIds);
     int unreadCount(const ViewSelector& view) const;
     QList<qint64> unreadAccountIds(const ViewSelector& view) const;      // distinct accounts with an unread article in view
     QList<ArticleRecord> search(const ViewSelector& view, const QString& query, int limit = 200) const;

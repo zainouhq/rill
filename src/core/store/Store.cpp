@@ -246,6 +246,27 @@ void Store::updateAccount(const AccountRecord& a) {
     if (exec(q, "updateAccount")) emit accountsChanged();
 }
 
+void Store::setAccountSyncResult(qint64 id, qint64 lastSyncAt, const QString& error) {
+    QSqlQuery q(m_db);
+    q.prepare("UPDATE accounts SET last_sync_at = ?, last_error = ? WHERE id = ?");
+    q.addBindValue(lastSyncAt); q.addBindValue(nullIfEmpty(error)); q.addBindValue(id);
+    if (exec(q, "setAccountSyncResult")) emit accountsChanged();
+}
+
+void Store::setAccountAuthToken(qint64 id, const QString& token) {
+    QSqlQuery q(m_db);
+    q.prepare("UPDATE accounts SET auth_token = ? WHERE id = ?");
+    q.addBindValue(nullIfEmpty(token)); q.addBindValue(id);
+    if (exec(q, "setAccountAuthToken")) emit accountsChanged();
+}
+
+void Store::setAccountMarkReadOnScroll(qint64 id, bool on) {
+    QSqlQuery q(m_db);
+    q.prepare("UPDATE accounts SET mark_read_on_scroll = ? WHERE id = ?");
+    q.addBindValue(on ? 1 : 0); q.addBindValue(id);
+    if (exec(q, "setAccountMarkReadOnScroll")) emit accountsChanged();
+}
+
 void Store::removeAccount(qint64 id) {
     QSqlQuery q(m_db);
     q.prepare("DELETE FROM accounts WHERE id = ?");
@@ -565,6 +586,36 @@ int Store::markAllRead(const ViewSelector& view, qint64 cutoffPublishedAt) {
     const int n = q.numRowsAffected();
     if (n > 0) signalArticlesChanged();
     return n;
+}
+
+QSet<QString> Store::remoteIdsForAccount(qint64 accountId) const {
+    QSet<QString> out;
+    QSqlQuery q(m_db);
+    q.prepare("SELECT a.remote_id FROM articles a JOIN feeds f ON f.id = a.feed_id WHERE f.account_id = ? AND a.remote_id IS NOT NULL");
+    q.addBindValue(accountId);
+    if (!exec(q, "remoteIdsForAccount")) return out;
+    while (q.next()) out.insert(q.value(0).toString());
+    return out;
+}
+
+RemoteStateResult Store::applyRemoteState(qint64 accountId, const QSet<QString>& unread, const QSet<QString>& starred) {
+    RemoteStateResult result;
+    beginBulk();
+    QSqlQuery q(m_db);
+    q.prepare("SELECT a.id, a.remote_id, a.is_read, a.is_starred FROM articles a JOIN feeds f ON f.id = a.feed_id "
+              "WHERE f.account_id = ? AND a.remote_id IS NOT NULL");
+    q.addBindValue(accountId);
+    if (exec(q, "applyRemoteState/select")) {
+        while (q.next()) {
+            const qint64 id = q.value(0).toLongLong();
+            const QString rid = q.value(1).toString();
+            const bool wantRead = !unread.contains(rid), wantStar = starred.contains(rid);
+            if (q.value(2).toBool() != wantRead) { setRead(id, wantRead); ++result.readChanged; }
+            if (q.value(3).toBool() != wantStar) { setStarred(id, wantStar); ++result.starChanged; }
+        }
+    }
+    endBulk();
+    return result;
 }
 
 int Store::unreadCount(const ViewSelector& view) const {

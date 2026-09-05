@@ -164,10 +164,9 @@ bool AppController::markReadOnScroll(qint64 accountId) {
 }
 
 void AppController::setMarkReadOnScroll(qint64 accountId, bool on) {
-    auto acc = m_store.account(accountId);
+    const auto acc = m_store.account(accountId);
     if (!acc || acc->markReadOnScroll == on) return;
-    acc->markReadOnScroll = on;
-    m_store.updateAccount(*acc);
+    m_store.setAccountMarkReadOnScroll(accountId, on);
 }
 
 bool AppController::addFeed(const QString& url, const QString& title) {

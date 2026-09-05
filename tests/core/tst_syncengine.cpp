@@ -281,6 +281,69 @@ private slots:
         QCOMPARE(articles.count(), 1);                           // one applyBatch -> one emission, not one per feed
         QCOMPARE(s.articles({ViewKind::All}).size(), 5);
     }
+    void appliesRemoteStateAfterItems() {
+        Store s; QVERIFY(s.open(":memory:"));
+        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; const qint64 acc = s.addAccount(a);
+        FeedRecord f; f.accountId = acc; f.url = "https://x/feed"; f.title = "X"; f.remoteId = "feed/https://x/feed"; const qint64 feed = s.upsertFeed(f);
+        ArticleRecord old; old.feedId = feed; old.remoteId = "tag:old"; old.guid = "tag:old"; old.title = "old"; old.publishedAt = 1; old.fetchedAt = 1;
+        const qint64 oldId = s.insertRemoteArticle(old);
+        SyncEngine e(s); e.setClock([] { return kNow; });
+        e.setSourceFactory([&](const AccountRecord&, QObject* parent) -> Source* {
+            auto* src = new FakeSource(parent);
+            ArticleRecord fresh; fresh.remoteId = "tag:new"; fresh.guid = "tag:new"; fresh.title = "new"; fresh.publishedAt = 2; fresh.fetchedAt = 2; fresh.feedRemoteId = "feed/https://x/feed";
+            src->batch.remoteArticles << fresh;
+            src->state.available = true;
+            src->state.unreadRemoteIds = {"tag:new"};                    // server says old is read, new unread
+            src->state.starredRemoteIds = {"tag:old"};
+            return src;
+        });
+        RUN_AND_WAIT(e, e.refreshAll(true));
+        QVERIFY(s.article(oldId)->isRead);
+        QVERIFY(s.article(oldId)->isStarred);
+        const auto arts = s.articles({ViewKind::Unread});
+        QCOMPARE(arts.size(), 1);
+        QCOMPARE(arts[0].title, "new");
+        QCOMPARE(s.account(acc)->lastSyncAt, kNow);
+    }
+    void finishAccountDoesNotClobberConcurrentWrites() {
+        Store s; QVERIFY(s.open(":memory:"));
+        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; a.authToken = "old"; const qint64 acc = s.addAccount(a);
+        SyncEngine e(s); e.setClock([] { return kNow; });
+        e.setSourceFactory([&](const AccountRecord&, QObject* parent) -> Source* {
+            auto* src = new FakeSource(parent);
+            src->onFetchItems = [&] { s.setAccountAuthToken(acc, "refreshed"); };   // token refreshed mid-sync
+            return src;
+        });
+        RUN_AND_WAIT(e, e.refreshAll(true));
+        QCOMPARE(s.account(acc)->authToken, "refreshed");
+        QCOMPARE(s.account(acc)->lastSyncAt, kNow);
+    }
+    void authFailureInDrainFinishesAccountWithoutFetching() {
+        Store s; QVERIFY(s.open(":memory:"));
+        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; const qint64 acc = s.addAccount(a);
+        FeedRecord f; f.accountId = acc; f.url = "https://x/feed"; f.title = "X"; const qint64 feed = s.upsertFeed(f);
+        ParsedItem it; it.guid = "g"; it.title = "g"; s.upsertArticles(feed, {it}, 1);
+        ActionQueue q(s);
+        q.record(acc, s.articles({ViewKind::All})[0].id, "read", 1);
+        SyncEngine e(s); e.setClock([] { return kNow; });
+        FakeSource* captured = nullptr;
+        e.setSourceFactory([&](const AccountRecord&, QObject* parent) -> Source* {
+            auto* src = new FakeSource(parent);
+            src->failActions.insert("read");
+            src->failureMessage = "auth: token expired";
+            captured = src;
+            return src;
+        });
+        QSignalSpy finishedAcc(&e, &SyncEngine::accountFinished);
+        RUN_AND_WAIT(e, e.refreshAll(true));
+        QCOMPARE(finishedAcc.count(), 1);
+        QVERIFY(finishedAcc[0][1].toString().startsWith("auth:"));
+        QVERIFY(captured);
+        QCOMPARE(captured->subsCalls, 0);                                 // never got to fetchSubscriptions
+        const auto pending = s.pendingActions(acc);
+        QCOMPARE(pending.size(), 1);
+        QCOMPARE(pending[0].attempts, 1);
+    }
 };
 QTEST_GUILESS_MAIN(tst_syncengine)
 #include "tst_syncengine.moc"

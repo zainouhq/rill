@@ -109,6 +109,36 @@ private slots:
         QTRY_VERIFY(result.has_value());
         QCOMPARE(result->pushed, 0);
     }
+    void dropsPoisonedActions() {
+        Store s; QVERIFY(s.open(":memory:")); seed(s);
+        ActionQueue q(s);
+        q.record(acc, art1, "read", 1);
+        const qint64 id = s.pendingActions(acc)[0].id;
+        for (int i = 0; i < 10; ++i) s.bumpActionAttempts(id);
+        FakeSource src;
+        std::optional<ActionQueue::DrainResult> result;
+        q.drain(src, acc, [&](ActionQueue::DrainResult r) { result = r; });
+        QTRY_VERIFY(result.has_value());
+        QCOMPARE(src.pushed.size(), 0);
+        QCOMPARE(s.pendingActionCount(), 0);                              // dropped, not retried
+    }
+    void stopsAtAuthFailure() {
+        Store s; QVERIFY(s.open(":memory:")); seed(s);
+        ActionQueue q(s);
+        q.record(acc, art1, "read", 1);
+        q.record(acc, art2, "star", 2);
+        FakeSource src;
+        src.failActions.insert("read");
+        src.failureMessage = "auth: token expired";
+        std::optional<ActionQueue::DrainResult> result;
+        q.drain(src, acc, [&](ActionQueue::DrainResult r) { result = r; });
+        QTRY_VERIFY(result.has_value());
+        QCOMPARE(result->failed, 1);
+        QCOMPARE(result->pushed, 0);                                      // star never attempted
+        QCOMPARE(s.pendingActionCount(), 2);
+        QCOMPARE(s.pendingActions(acc)[0].attempts, 1);
+        QCOMPARE(result->stoppedOn, "auth: token expired");
+    }
 };
 QTEST_GUILESS_MAIN(tst_actionqueue)
 #include "tst_actionqueue.moc"
