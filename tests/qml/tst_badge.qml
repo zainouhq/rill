@@ -24,4 +24,13 @@ TestCase {
         badge.value = 0
         tryCompare(badge, "scale", 0, 2000)
     }
+    function test_hideThenShowStartsEmpty() {
+        badge.value = 7
+        tryCompare(badge, "shownText", "7")
+        badge.value = 0
+        tryCompare(badge, "scale", 0)
+        compare(badge.shownText, "")
+        badge.value = 3
+        tryCompare(badge, "shownText", "3")
+    }
 }

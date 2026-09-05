@@ -74,9 +74,9 @@ ApplicationWindow {
         id: panes
         anchors { left: parent.left; right: parent.right; top: parent.top; bottom: footer.top }
 
-        readonly property int accountsW: win.accountsVisible ? App.settings.accountsWidth : 0
-        readonly property int sidebarW: win.sidebarCollapsed ? 0 : App.settings.sidebarWidth
-        readonly property int listW: App.settings.listWidth
+        readonly property int accountsW: win.accountsVisible ? (accountsSplit.dragging ? accountsSplit.dragValue : App.settings.accountsWidth) : 0
+        readonly property int sidebarW: win.sidebarCollapsed ? 0 : (sidebarSplit.dragging ? sidebarSplit.dragValue : App.settings.sidebarWidth)
+        readonly property int listW: listSplit.dragging ? listSplit.dragValue : App.settings.listWidth
         readonly property bool animate: !accountsSplit.dragging && !sidebarSplit.dragging && !listSplit.dragging
 
         function paneX(i) {
@@ -141,13 +141,13 @@ ApplicationWindow {
 
         PaneSplitter { id: accountsSplit; visible: win.mode === 3 && win.accountsVisible; x: panes.paneX(1) - 1; height: parent.height; z: 3
                        value: App.settings.accountsWidth; minimum: Style.accountsMin; maximum: Style.accountsMax
-                       onValueChanged: App.settings.accountsWidth = value }
+                       onCommitted: function(v) { App.settings.accountsWidth = v } }
         PaneSplitter { id: sidebarSplit; visible: win.mode === 3 && !win.sidebarCollapsed; x: panes.paneX(2) - 1; height: parent.height; z: 3
                        value: App.settings.sidebarWidth; minimum: Style.sidebarMin; maximum: Style.sidebarMax
-                       onValueChanged: App.settings.sidebarWidth = value }
+                       onCommitted: function(v) { App.settings.sidebarWidth = v } }
         PaneSplitter { id: listSplit; visible: win.mode !== 1; x: panes.paneX(3) - 1; height: parent.height; z: 3
                        value: App.settings.listWidth; minimum: Style.listMin; maximum: Math.min(Style.listMax, panes.width - panes.paneX(2) - Style.articleMin)
-                       onValueChanged: App.settings.listWidth = value }
+                       onCommitted: function(v) { App.settings.listWidth = v } }
     }
 
     // ---- footer -----------------------------------------------------------------

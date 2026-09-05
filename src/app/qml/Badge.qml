@@ -39,7 +39,7 @@ Item {
 
     property int _pending: -1
     onValueChanged: {
-        if (value <= 0) { _pending = -1; roll.stop(); current.y = 0; return }
+        if (value <= 0) { _pending = -1; roll.stop(); current.y = 0; current.text = ""; incoming.text = ""; return }
         if (roll.running) { _pending = value; return }
         roll.target = value
         roll.start()

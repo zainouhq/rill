@@ -8,10 +8,22 @@ Item {
     property int minimum: 100
     property int maximum: 1000
     property bool dragging: handler.active
+    // Live position while dragging; `value` stays a pure input so an external binding
+    // (e.g. `value: App.settings.xWidth`) is never broken by the drag itself.
+    property int dragValue: value
     signal committed(int value)
 
     width: 1
     property int startValue: 0
+
+    // Runs the same start/translate/release sequence as the DragHandler, for tests that
+    // cannot easily synthesize a real drag gesture against this thin grab area.
+    function simulateDrag(dx) {
+        startValue = value
+        dragValue = value
+        dragValue = Math.max(minimum, Math.min(maximum, startValue + Math.round(dx)))
+        committed(dragValue)
+    }
 
     Rectangle { anchors.fill: parent; color: Theme.withAlpha(Theme.foreground, Style.borderAlpha) }
     Rectangle {
@@ -30,10 +42,10 @@ Item {
             target: null
             xAxis.enabled: true; yAxis.enabled: false
             onActiveChanged: {
-                if (active) splitter.startValue = splitter.value
-                else splitter.committed(splitter.value)
+                if (active) { splitter.startValue = splitter.value; splitter.dragValue = splitter.value }
+                else splitter.committed(splitter.dragValue)
             }
-            onTranslationChanged: if (active) splitter.value = Math.max(splitter.minimum, Math.min(splitter.maximum, splitter.startValue + Math.round(translation.x)))
+            onTranslationChanged: if (active) splitter.dragValue = Math.max(splitter.minimum, Math.min(splitter.maximum, splitter.startValue + Math.round(translation.x)))
         }
     }
 }
