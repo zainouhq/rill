@@ -9,5 +9,6 @@ qt_add_qml_module(rillqml
         FocusInset.qml PaneSplitter.qml Scrim.qml Badge.qml Toast.qml
         AccountsPane.qml Sidebar.qml SidebarRow.qml ArticleList.qml ArticleView.qml
         ArticleRow.qml SearchField.qml PullIndicator.qml ArticleToolbar.qml ToolButton.qml
+        Dialog.qml AddFeedDialog.qml AddUrlDialog.qml ConfirmDialog.qml TextField.qml RenameFeedDialog.qml
 )
 target_link_libraries(rillqml PUBLIC Qt6::Quick Qt6::QuickControls2 Qt6::WebEngineQuick)

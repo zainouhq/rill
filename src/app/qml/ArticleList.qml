@@ -10,6 +10,11 @@ Rectangle {
     property alias searchText: search.text
     signal articleActivated(int id)
 
+    // Stack mode: drag from the left edge to pop. Main.qml binds x: paneX + dragOffset.
+    property bool stackMode: false
+    property real dragOffset: 0
+    signal popRequested()
+
     function activate(row) {
         if (row < 0 || row >= list.count) return
         list.currentIndex = row
@@ -31,6 +36,18 @@ Rectangle {
     Connections { target: App; function onViewChanged() { list.currentIndex = -1; pane.currentArticleId = 0; if (search.open) pane.closeSearch() } }
 
     FocusInset { active: pane.paneFocused }
+    Item {
+        anchors { left: parent.left; top: parent.top; bottom: parent.bottom }
+        width: 24
+        z: 20
+        enabled: pane.stackMode
+        DragHandler {
+            target: null
+            xAxis.enabled: true; yAxis.enabled: false
+            onTranslationChanged: if (active) pane.dragOffset = Math.max(0, translation.x)
+            onActiveChanged: if (!active) { const pop = pane.dragOffset > 80; pane.dragOffset = 0; if (pop) pane.popRequested() }
+        }
+    }
     SearchField {
         id: search
         anchors { left: parent.left; right: parent.right; top: parent.top }

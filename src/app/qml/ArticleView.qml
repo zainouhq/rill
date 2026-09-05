@@ -12,6 +12,11 @@ Rectangle {
     property bool readerLoading: false
     signal reachedEnd()
 
+    // Stack mode: drag from the left edge to pop. Main.qml binds x: paneX + dragOffset.
+    property bool stackMode: false
+    property real dragOffset: 0
+    signal popRequested()
+
     function reload() { info = articleId > 0 ? App.articleDetails(articleId) : ({}) }
     function pageDown() { web.runJavaScript("window.rill ? window.rill.pageDown() : true", WebEngineScript.ApplicationWorld, function(atEnd) { if (atEnd === true) pane.reachedEnd() }) }
     function pageUp() { web.runJavaScript("window.rill && window.rill.pageUp()", WebEngineScript.ApplicationWorld) }
@@ -66,6 +71,27 @@ Rectangle {
     }
 
     FocusInset { active: pane.paneFocused }
+    Item {
+        anchors { left: parent.left; top: parent.top; bottom: parent.bottom }
+        width: 24
+        z: 20
+        enabled: pane.stackMode
+        DragHandler {
+            target: null
+            xAxis.enabled: true; yAxis.enabled: false
+            onTranslationChanged: if (active) pane.dragOffset = Math.max(0, translation.x)
+            onActiveChanged: if (!active) { const pop = pane.dragOffset > 80; pane.dragOffset = 0; if (pop) pane.popRequested() }
+        }
+    }
+    WheelHandler {
+        id: swipeBack
+        enabled: pane.stackMode
+        acceptedDevices: PointerDevice.TouchPad
+        orientation: Qt.Horizontal
+        property real accumulated: 0
+        onWheel: function(event) { accumulated += event.pixelDelta.x; if (accumulated > 120) { accumulated = 0; pane.popRequested() } swipeReset.restart() }
+    }
+    Timer { id: swipeReset; interval: 300; onTriggered: swipeBack.accumulated = 0 }
 
     Item {
         id: body

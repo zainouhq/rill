@@ -112,6 +112,7 @@ ApplicationWindow {
             opacity: panes.paneOpacity(1); clip: true
             paneFocused: win.focusedPane === 1
             onViewSelected: function(kind, id) { if (win.mode === 1) { win.stackDepth = 2; win.focusPane(2) } else if (win.mode === 2) { win.overlayOpen = false; win.focusPane(2) } }
+            onRenameRequested: function(feedId) { win.renameFeed(feedId) }
             Behavior on x { enabled: panes.animate; NumberAnimation { duration: Style.d(win.mode === 1 ? Style.stackPush : win.mode === 2 ? Style.overlaySlide : Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
             Behavior on width { enabled: panes.animate; NumberAnimation { duration: Style.d(Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
             Behavior on opacity { NumberAnimation { duration: Style.d(Style.fade) } }
@@ -119,21 +120,25 @@ ApplicationWindow {
         Scrim { shown: win.mode === 2 && win.overlayOpen; z: 4; onClicked: win.popStack() }
         ArticleList {
             id: articleList
-            x: panes.paneX(2); width: panes.paneW(2); height: parent.height
+            x: panes.paneX(2) + articleList.dragOffset; width: panes.paneW(2); height: parent.height
             opacity: panes.paneOpacity(2); clip: true
             paneFocused: win.focusedPane === 2
+            stackMode: win.mode === 1
             onArticleActivated: function(id) { win.showArticle(id) }
+            onPopRequested: win.popStack()
             Behavior on x { enabled: panes.animate; NumberAnimation { duration: Style.d(win.mode === 1 ? Style.stackPush : Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
             Behavior on width { enabled: panes.animate; NumberAnimation { duration: Style.d(Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
             Behavior on opacity { NumberAnimation { duration: Style.d(Style.fade) } }
         }
         ArticleView {
             id: articleView
-            x: panes.paneX(3); width: panes.paneW(3); height: parent.height
+            x: panes.paneX(3) + articleView.dragOffset; width: panes.paneW(3); height: parent.height
             opacity: panes.paneOpacity(3); clip: true
             paneFocused: win.focusedPane === 3
+            stackMode: win.mode === 1
             articleId: win.currentArticleId
             onReachedEnd: articleList.nextUnread()
+            onPopRequested: win.popStack()
             Behavior on x { enabled: panes.animate; NumberAnimation { duration: Style.d(win.mode === 1 ? Style.stackPush : Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
             Behavior on width { enabled: panes.animate; NumberAnimation { duration: Style.d(Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
             Behavior on opacity { NumberAnimation { duration: Style.d(Style.fade) } }
@@ -164,7 +169,23 @@ ApplicationWindow {
         }
     }
 
-    Item { id: dialogs; property bool open: false; anchors.fill: parent; z: 50 }
+    Item {
+        id: dialogs
+        anchors.fill: parent
+        readonly property bool open: addFeed.open || addUrl.open || confirm.open || renameDlg.open
+        AddFeedDialog { id: addFeed; onClosed: win.focusPane(win.focusedPane) }
+        AddUrlDialog { id: addUrl; onClosed: win.focusPane(win.focusedPane) }
+        ConfirmDialog { id: confirm; onClosed: win.focusPane(win.focusedPane) }
+        RenameFeedDialog { id: renameDlg; onClosed: win.focusPane(win.focusedPane) }
+    }
+    function markAllRead() {
+        const n = App.unreadCountInView(App.viewKind, App.viewId)
+        if (n === 0) return
+        if (n > 50) { confirm.message = "Mark all " + n + " unread articles in this view as read?"; confirm.show(); return }
+        App.markAllRead(App.viewKind, App.viewId)
+    }
+    function renameFeed(feedId) { renameDlg.feedId = feedId; renameDlg.show() }
+    Connections { target: confirm; function onAccepted() { App.markAllRead(App.viewKind, App.viewId) } }
     Toast { id: toast }
     Connections { target: App; function onToast(message) { toast.show(message) } function onRaiseRequested() { win.raise(); win.requestActivate() } }
 
@@ -190,8 +211,15 @@ ApplicationWindow {
     Shortcut { sequences: ["Space"]; enabled: win.keysEnabled; onActivated: articleView.pageDown() }
     Shortcut { sequences: ["Shift+Space"]; enabled: win.keysEnabled; onActivated: articleView.pageUp() }
     Shortcut { sequences: ["C"]; enabled: win.keysEnabled; onActivated: articleList.clearRead() }
+    Shortcut { sequences: ["A"]; enabled: win.keysEnabled; onActivated: win.markAllRead() }
     Shortcut { sequences: ["/", "Ctrl+F"]; enabled: !win.modal; onActivated: { win.focusPane(2); articleList.focusSearch() } }
-    Shortcut { sequences: ["Escape"]; enabled: !win.modal; onActivated: { if (articleList.searchOpen) { articleList.closeSearch(); win.focusPane(2) } else if (win.typing) win.focusPane(win.focusedPane); else win.popStack() } }
+    Shortcut { sequences: ["Ctrl+N", "Meta+N"]; enabled: !win.modal; onActivated: addFeed.show() }
+    Shortcut { sequences: ["Ctrl+L"]; enabled: !win.modal; onActivated: addUrl.show() }
+    Shortcut { sequences: ["Escape"]; onActivated: {
+        if (addFeed.open) addFeed.close(); else if (addUrl.open) addUrl.close(); else if (confirm.open) confirm.close(); else if (renameDlg.open) renameDlg.close()
+        else if (articleList.searchOpen) { articleList.closeSearch(); win.focusPane(2) }
+        else if (win.typing) win.focusPane(win.focusedPane)
+        else win.popStack() } }
 
     Component.onCompleted: {
         App.selectView(App.settings.startView, 0)

@@ -8,6 +8,7 @@ Rectangle {
     property bool paneFocused: false
     property alias currentRow: list.currentIndex
     signal viewSelected(int viewKind, int itemId)
+    signal renameRequested(int feedId)
 
     function roleAt(row, role) { return App.sidebar.data(App.sidebar.index(row, 0), role) }
     function selectRow(row) {
@@ -71,6 +72,7 @@ Rectangle {
         StyledItem { text: "Refresh"; visible: menu.isFeed; onTriggered: App.openFeedMenuAction(menu.feedId, "refresh") }
         StyledItem { text: menu.readerOn ? "Stop using Reader View" : "Always use Reader View"; visible: menu.isFeed
                      onTriggered: App.openFeedMenuAction(menu.feedId, menu.readerOn ? "reader:off" : "reader:on") }
+        StyledItem { text: "Rename…"; visible: menu.isFeed; onTriggered: pane.renameRequested(menu.feedId) }
         StyledItem { text: "Remove subscription"; visible: menu.isFeed; onTriggered: App.openFeedMenuAction(menu.feedId, "remove") }
         StyledItem { text: "Collapse / expand"; visible: !menu.isFeed; onTriggered: App.sidebar.toggleFolder(menu.feedId) }
     }

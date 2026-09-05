@@ -38,7 +38,8 @@ int main(int argc, char* argv[]) {
     const QCommandLineOption importOpt("import", "Import an OPML file and exit", "file");
     const QCommandLineOption addOpt("add", "Save a URL to Read Later", "url");
     const QCommandLineOption socketOpt("socket", "Single-instance socket path", "path");
-    parser.addOptions({dbOpt, importOpt, addOpt, socketOpt});
+    const QCommandLineOption widthOpt("width", "Initial window width in px (testing aid)", "px");
+    parser.addOptions({dbOpt, importOpt, addOpt, socketOpt, widthOpt});
     parser.process(app);
 
     const QString socketPath = parser.isSet(socketOpt) ? parser.value(socketOpt) : SingleInstance::defaultSocketPath();
@@ -92,6 +93,7 @@ int main(int argc, char* argv[]) {
     QQmlApplicationEngine qml;
     qml.loadFromModule("Rill", "Main");
     if (qml.rootObjects().isEmpty()) return 1;
+    if (parser.isSet(widthOpt)) qml.rootObjects().first()->setProperty("width", parser.value(widthOpt).toInt());
 
     if (parser.isSet(addOpt)) QTimer::singleShot(0, &controller, [&controller, url = parser.value(addOpt)] { controller.addReadLater(url); });
     QTimer::singleShot(1500, &engine, [&engine] { engine.refreshAll(false); });
