@@ -6,10 +6,20 @@
 #include <QSqlQuery>
 #include <QVariant>
 #include <QRegularExpression>
+#include <QFile>
 
 namespace rill {
 
 namespace {
+
+// The auth token lives in this database (accounts.auth_token); keep the file and its WAL/SHM
+// siblings readable/writable only by the owner, regardless of the process umask.
+void restrictPermissions(const QString& path) {
+    for (const QString& p : {path, path + QStringLiteral("-wal"), path + QStringLiteral("-shm")}) {
+        if (QFile::exists(p) && !QFile::setPermissions(p, QFile::ReadOwner | QFile::WriteOwner))
+            qCWarning(rillStore) << "failed to restrict permissions on" << p;
+    }
+}
 
 bool exec(QSqlQuery& q, const char* what) {
     if (!q.exec()) {
@@ -105,6 +115,7 @@ bool Store::open(const QString& path, QString* error) {
         if (error) *error = m_db.lastError().text();
         return false;
     }
+    if (path != ":memory:") restrictPermissions(path);
     QSqlQuery q(m_db);
     if (!q.exec("PRAGMA foreign_keys = ON"))
         qCWarning(rillStore) << "PRAGMA foreign_keys failed:" << q.lastError().text();
@@ -116,7 +127,10 @@ bool Store::open(const QString& path, QString* error) {
     // active). Only file-backed databases hit this, since :memory: never runs the WAL pragma,
     // which is why the existing :memory:-only test suite never caught it.
     q.finish();
-    return migrate(error);
+    if (path != ":memory:") restrictPermissions(path);   // journal_mode = WAL may have just created -wal/-shm
+    const bool ok = migrate(error);
+    if (path != ":memory:") restrictPermissions(path);   // the schema migration's writes may have (re)created them
+    return ok;
 }
 
 bool Store::isOpen() const { return m_db.isOpen(); }
@@ -601,16 +615,29 @@ QSet<QString> Store::remoteIdsForAccount(qint64 accountId) const {
 RemoteStateResult Store::applyRemoteState(qint64 accountId, const QSet<QString>& unread, const QSet<QString>& starred) {
     RemoteStateResult result;
     beginBulk();
+
+    // A pending mark_all_read means the user's bulk "read" intent for this account hasn't
+    // reached the server yet: applying the server's still-stale unread list would flip those
+    // articles back to unread now, then flip them again once the queued action lands.
+    bool pendingMarkAllRead = false;
+    {
+        QSqlQuery pq(m_db);
+        pq.prepare("SELECT 1 FROM pending_actions WHERE account_id = ? AND action = 'mark_all_read' LIMIT 1");
+        pq.addBindValue(accountId);
+        if (exec(pq, "applyRemoteState/markAllReadCheck") && pq.next()) pendingMarkAllRead = true;
+    }
+
     QSqlQuery q(m_db);
     q.prepare("SELECT a.id, a.remote_id, a.is_read, a.is_starred FROM articles a JOIN feeds f ON f.id = a.feed_id "
-              "WHERE f.account_id = ? AND a.remote_id IS NOT NULL");
+              "WHERE f.account_id = ? AND a.remote_id IS NOT NULL "
+              "AND NOT EXISTS (SELECT 1 FROM pending_actions p WHERE p.article_id = a.id)");
     q.addBindValue(accountId);
     if (exec(q, "applyRemoteState/select")) {
         while (q.next()) {
             const qint64 id = q.value(0).toLongLong();
             const QString rid = q.value(1).toString();
             const bool wantRead = !unread.contains(rid), wantStar = starred.contains(rid);
-            if (q.value(2).toBool() != wantRead) { setRead(id, wantRead); ++result.readChanged; }
+            if (!pendingMarkAllRead && q.value(2).toBool() != wantRead) { setRead(id, wantRead); ++result.readChanged; }
             if (q.value(3).toBool() != wantStar) { setStarred(id, wantStar); ++result.starChanged; }
         }
     }

@@ -51,9 +51,12 @@ void ActionQueue::drainNext(Source& source, QList<PendingAction> remaining, Drai
     src->pushAction(next, article, [this, src, remaining = std::move(remaining), acc, done, next](Result<Unit> r) mutable {
         if (r.ok) { m_store.removeAction(next.id); ++acc.pushed; }
         else {
-            m_store.bumpActionAttempts(next.id); ++acc.failed;
+            ++acc.failed;
             qCWarning(rillSync) << "push failed" << next.action << r.error;
-            if (r.error.startsWith("auth:")) { acc.stoppedOn = r.error; done(acc); return; }   // stop; nothing else can succeed now
+            // An auth failure means the token is bad, not that this action is malformed: don't
+            // count it against the poison-cap attempts, and stop before touching anything else.
+            if (r.error.startsWith("auth:")) { acc.stoppedOn = r.error; done(acc); return; }
+            m_store.bumpActionAttempts(next.id);
         }
         drainNext(*src, std::move(remaining), acc, std::move(done));
     });

@@ -136,7 +136,7 @@ private slots:
         QCOMPARE(result->failed, 1);
         QCOMPARE(result->pushed, 0);                                      // star never attempted
         QCOMPARE(s.pendingActionCount(), 2);
-        QCOMPARE(s.pendingActions(acc)[0].attempts, 1);
+        QCOMPARE(s.pendingActions(acc)[0].attempts, 0);                   // auth failures never count as attempts
         QCOMPARE(result->stoppedOn, "auth: token expired");
     }
 };

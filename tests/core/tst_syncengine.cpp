@@ -342,7 +342,47 @@ private slots:
         QCOMPARE(captured->subsCalls, 0);                                 // never got to fetchSubscriptions
         const auto pending = s.pendingActions(acc);
         QCOMPARE(pending.size(), 1);
-        QCOMPARE(pending[0].attempts, 1);
+        QCOMPARE(pending[0].attempts, 0);                                 // auth failures never count as attempts
+    }
+    void refreshAllSkipsSignedOutAccountsUnlessForced() {
+        Store s; QVERIFY(s.open(":memory:"));
+        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; a.lastError = "auth: token expired";
+        const qint64 acc = s.addAccount(a);
+        SyncEngine e(s); e.setClock([] { return kNow; });
+        int constructedFor = 0;
+        e.setSourceFactory([&](const AccountRecord& acct, QObject* parent) -> Source* {
+            constructedFor = acct.id;
+            return new FakeSource(parent);
+        });
+        QSignalSpy finishedAcc(&e, &SyncEngine::accountFinished);
+        RUN_AND_WAIT(e, e.refreshAll(false));
+        QCOMPARE(constructedFor, 0);
+        QCOMPARE(finishedAcc.count(), 0);
+        RUN_AND_WAIT(e, e.refreshAll(true));
+        QCOMPARE(constructedFor, acc);
+        QCOMPARE(finishedAcc.count(), 1);
+    }
+    void removingAccountMidSyncFinishesQuietly() {
+        Store s; QVERIFY(s.open(":memory:"));
+        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; const qint64 acc = s.addAccount(a);
+        FeedRecord f; f.accountId = acc; f.url = "https://x/feed"; f.title = "X"; f.remoteId = "feed/https://x/feed"; s.upsertFeed(f);
+        SyncEngine e(s); e.setClock([] { return kNow; });
+        e.setSourceFactory([&](const AccountRecord&, QObject* parent) -> Source* {
+            auto* src = new FakeSource(parent);
+            src->onFetchItems = [&] { s.removeAccount(acc); };   // account removed mid-sync, before applyBatch runs
+            ArticleRecord art; art.remoteId = "tag:new"; art.guid = "tag:new"; art.title = "new";
+            art.publishedAt = 1; art.fetchedAt = 1; art.feedRemoteId = "feed/https://x/feed";
+            src->batch.remoteArticles << art;
+            src->state.available = true;
+            return src;
+        });
+        QSignalSpy finishedAcc(&e, &SyncEngine::accountFinished);
+        RUN_AND_WAIT(e, e.refreshAll(true));
+        QCOMPARE(finishedAcc.count(), 1);
+        QCOMPARE(finishedAcc[0][1].toString(), QString());
+        QVERIFY(!s.account(acc).has_value());
+        QCOMPARE(s.feeds(acc).size(), 0);
+        QCOMPARE(s.articles({ViewKind::All}).size(), 0);
     }
 };
 QTEST_GUILESS_MAIN(tst_syncengine)

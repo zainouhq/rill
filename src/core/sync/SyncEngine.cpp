@@ -31,7 +31,12 @@ void SyncEngine::setSyncing(bool on) {
 
 void SyncEngine::refreshAll(bool force) {
     if (m_syncing) return;
-    for (const auto& acc : m_store.accounts()) m_jobs.append(Job{acc.id, std::nullopt, force});
+    for (const auto& acc : m_store.accounts()) {
+        // Signed-out accounts stay quiet until re-login (or a forced refresh) clears the error:
+        // otherwise every cycle re-derives the same auth failure and burns a toast for nothing.
+        if (!force && acc.lastError.startsWith("auth:")) continue;
+        m_jobs.append(Job{acc.id, std::nullopt, force});
+    }
     setSyncing(true);
     runNext();                                          // no accounts: still emits finished
 }
@@ -90,7 +95,7 @@ void SyncEngine::runAccount(const Job& job) {
                 if (!batch.ok) { finishAccount(source, account, batch.error); return; }
                 applyBatch(account, batch.value);
                 source->fetchStateIds([this, source, account](Result<StateSnapshot> state) {
-                    if (state.ok && state.value.available) {
+                    if (state.ok && state.value.available && m_store.account(account.id)) {
                         const auto r = m_store.applyRemoteState(account.id, state.value.unreadRemoteIds, state.value.starredRemoteIds);
                         qCInfo(rillSync) << "reconciled" << account.name << "read" << r.readChanged << "star" << r.starChanged;
                     }
@@ -102,6 +107,15 @@ void SyncEngine::runAccount(const Job& job) {
 }
 
 void SyncEngine::finishAccount(Source* source, AccountRecord account, const QString& error) {
+    if (!m_store.account(account.id)) {
+        // The account was removed while this sync was in flight: finish the chain cleanly
+        // without writing a sync result to a row that no longer exists.
+        qCInfo(rillSync) << "account" << account.id << "removed mid-sync; skipping result write";
+        emit accountFinished(account.id, QString());
+        source->deleteLater();
+        runNext();
+        return;
+    }
     if (!error.isEmpty()) qCWarning(rillSync) << "account" << account.name << "failed:" << error;
     m_store.setAccountSyncResult(account.id, error.isEmpty() ? m_now() : account.lastSyncAt, error);
     emit accountFinished(account.id, error);
@@ -110,6 +124,7 @@ void SyncEngine::finishAccount(Source* source, AccountRecord account, const QStr
 }
 
 void SyncEngine::reconcile(const AccountRecord& account, const SubscriptionSnapshot& snap) {
+    if (!m_store.account(account.id)) return;   // account removed mid-sync: nothing to reconcile against
     QHash<QString, qint64> folderIds;
     for (auto folder : snap.folders) {
         folder.accountId = account.id;
@@ -131,6 +146,7 @@ void SyncEngine::reconcile(const AccountRecord& account, const SubscriptionSnaps
 }
 
 void SyncEngine::applyBatch(const AccountRecord& account, const ItemBatch& batch) {
+    if (!m_store.account(account.id)) return;   // account removed mid-sync: nothing to write
     m_store.beginBulk();
     const qint64 now = m_now();
     for (const auto& r : batch.results) {

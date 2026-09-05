@@ -1,5 +1,6 @@
 #include <QtTest>
 #include <QTemporaryDir>
+#include <QFile>
 #include "store/Store.h"
 
 using namespace rill;
@@ -35,6 +36,20 @@ private slots:
         QVERIFY(reopened.open(path));
         QCOMPARE(reopened.accounts().size(), 1);
         QCOMPARE(reopened.accountByKind("local")->name, "Local");
+    }
+    void openCreatesOwnerOnlyFiles() {
+        // accounts.auth_token lives in this file; it must not be group/world readable
+        // regardless of the process umask.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("rill.db");
+        Store s; QString err;
+        QVERIFY2(s.open(path, &err), qPrintable(err));
+        const QFile::Permissions perms = QFile(path).permissions();
+        QCOMPARE(perms & (QFile::ReadGroup | QFile::WriteGroup | QFile::ExeGroup |
+                           QFile::ReadOther | QFile::WriteOther | QFile::ExeOther), QFile::Permissions());
+        QVERIFY(perms & QFile::ReadOwner);
+        QVERIFY(perms & QFile::WriteOwner);
     }
     void accountsCrud() {
         Store s; QVERIFY(s.open(":memory:"));
@@ -383,6 +398,53 @@ private slots:
         const auto again = s.applyRemoteState(acc, {"tag:2"}, {"tag:1", "tag:3"});
         QCOMPARE(again.readChanged + again.starChanged, 0);
         QCOMPARE(spy.count(), 1);                                         // nothing changed → no signal
+    }
+    void applyRemoteStateSkipsPendingArticles() {
+        Store s; QVERIFY(s.open(":memory:"));
+        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; const qint64 acc = s.addAccount(a);
+        FeedRecord f; f.accountId = acc; f.url = "https://fr/feed"; f.title = "FR"; f.remoteId = "feed/https://fr/feed"; const qint64 feed = s.upsertFeed(f);
+        auto remote = [&](const QString& rid, bool read, bool star) {
+            ArticleRecord r; r.feedId = feed; r.remoteId = rid; r.guid = rid; r.title = rid; r.publishedAt = 1; r.fetchedAt = 1; r.isRead = read; r.isStarred = star;
+            return s.insertRemoteArticle(r);
+        };
+        // a1 has a pending "read" action: server still thinks it's unread/unstarred, but the
+        // local flag must survive until the queue drains.
+        const qint64 a1 = remote("tag:1", true, false);
+        const qint64 a2 = remote("tag:2", false, false);
+        const qint64 a3 = remote("tag:3", false, false);
+        PendingAction p; p.accountId = acc; p.articleId = a1; p.action = "read"; p.createdAt = 1;
+        s.enqueueAction(p);
+
+        // A second account's articles must be untouched by an applyRemoteState call for the first.
+        AccountRecord a2acc; a2acc.kind = "freshrss"; a2acc.name = "FR2"; const qint64 acc2 = s.addAccount(a2acc);
+        FeedRecord f2; f2.accountId = acc2; f2.url = "https://fr2/feed"; f2.title = "FR2"; f2.remoteId = "feed/https://fr2/feed"; const qint64 feed2 = s.upsertFeed(f2);
+        ArticleRecord other; other.feedId = feed2; other.remoteId = "tag:other"; other.guid = "tag:other"; other.title = "other";
+        other.publishedAt = 1; other.fetchedAt = 1; other.isRead = false; other.isStarred = true;
+        const qint64 otherId = s.insertRemoteArticle(other);
+
+        // Empty id sets should mark everything read/unstarred, except rows with a pending action.
+        const auto r = s.applyRemoteState(acc, {}, {});
+        QVERIFY(s.article(a1)->isRead); QVERIFY(!s.article(a1)->isStarred);   // pending: local flag preserved, no change counted for it
+        QVERIFY(s.article(a2)->isRead); QVERIFY(!s.article(a2)->isStarred);
+        QVERIFY(s.article(a3)->isRead); QVERIFY(!s.article(a3)->isStarred);
+        QCOMPARE(r.readChanged, 2);                                          // only a2, a3 (a1 excluded: pending action)
+        QCOMPARE(r.starChanged, 0);
+
+        QVERIFY(!s.article(otherId)->isRead); QVERIFY(s.article(otherId)->isStarred);   // untouched: different account
+    }
+    void applyRemoteStateSkipsReadPassWithPendingMarkAllRead() {
+        Store s; QVERIFY(s.open(":memory:"));
+        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; const qint64 acc = s.addAccount(a);
+        FeedRecord f; f.accountId = acc; f.url = "https://fr/feed"; f.title = "FR"; f.remoteId = "feed/https://fr/feed"; const qint64 feed = s.upsertFeed(f);
+        ArticleRecord r1; r1.feedId = feed; r1.remoteId = "tag:1"; r1.guid = "tag:1"; r1.title = "t1"; r1.publishedAt = 1; r1.fetchedAt = 1; r1.isRead = false; r1.isStarred = false;
+        const qint64 a1 = s.insertRemoteArticle(r1);
+        PendingAction p; p.accountId = acc; p.action = "mark_all_read"; p.scope = "all|1"; p.createdAt = 1;
+        s.enqueueAction(p);
+        const auto res = s.applyRemoteState(acc, {}, {"tag:1"});   // server says unread=none, starred={tag:1}
+        QVERIFY(!s.article(a1)->isRead);                            // read pass entirely skipped while mark_all_read is pending
+        QVERIFY(s.article(a1)->isStarred);                          // star pass still runs
+        QCOMPARE(res.readChanged, 0);
+        QCOMPARE(res.starChanged, 1);
     }
 
 private:

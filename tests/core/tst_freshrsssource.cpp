@@ -79,6 +79,22 @@ private slots:
         for (int i = before; i < e.srv.requests().size(); ++i) if (e.srv.requests()[i].path.contains("stream/contents") && e.srv.requests()[i].query.contains("ot=")) usedOt = true;
         QVERIFY(usedOt);
     }
+    void serverUnsubscribeRemovesFeedAndArticles() {
+        Env e(&nam); seedServer(e.srv);
+        RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
+        QCOMPARE(e.store.feeds(e.acc).size(), 2);
+        QVERIFY(e.store.articleByRemoteId("tag:google.com,2005:reader/item/0000000000000001").has_value());   // "site" feed
+        QVERIFY(e.store.articleByRemoteId("tag:google.com,2005:reader/item/0000000000000004").has_value());   // "other" feed
+        // Unsubscribe "site" on the server: the next reconcile should drop the feed and cascade its articles.
+        e.srv.subscriptions.removeIf([](const FakeGReaderServer::Subscription& s) { return s.id == "feed/https://site/feed"; });
+        RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
+        const auto feeds = e.store.feeds(e.acc);
+        QCOMPARE(feeds.size(), 1);
+        QCOMPARE(feeds[0].url, "https://other/feed");
+        QVERIFY(!e.store.articleByRemoteId("tag:google.com,2005:reader/item/0000000000000001").has_value());
+        QVERIFY(!e.store.articleByRemoteId("tag:google.com,2005:reader/item/0000000000000002").has_value());
+        QVERIFY(e.store.articleByRemoteId("tag:google.com,2005:reader/item/0000000000000004").has_value());   // other feed's article remains
+    }
     void pushesQueuedActionsBeforeFetching() {
         Env e(&nam); seedServer(e.srv);
         RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
@@ -106,7 +122,7 @@ private slots:
         QVERIFY(finished[0][1].toString().startsWith("auth:"));
         QVERIFY(e.store.account(e.acc)->lastError.startsWith("auth:"));
         QCOMPARE(e.store.pendingActionCount(), 1);                         // kept for after re-login
-        QCOMPARE(e.store.pendingActions(e.acc)[0].attempts, 1);
+        QCOMPARE(e.store.pendingActions(e.acc)[0].attempts, 0);            // auth failures never count as attempts
     }
     void folderScopeMapsToLabelStream() {
         Env e(&nam); seedServer(e.srv);
