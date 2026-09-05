@@ -65,7 +65,9 @@ ItemBatch FreshRssSource::batchFrom(const QList<GReaderItem>& items, qint64 now)
     return batch;
 }
 
-void FreshRssSource::fetchItems(const QList<FeedRecord>&, const SyncCursor& cursor, Callback<ItemBatch> done) {
+void FreshRssSource::fetchItems(const QList<FeedRecord>& /*feeds*/, const SyncCursor& cursor, Callback<ItemBatch> done) {
+    // `feeds` is intentionally unused: FreshRSS is authoritative for the subscription list, so this
+    // source pulls items by stream (reading-list) rather than per local feed.
     if (cursor.lastSyncAt == 0) fetchInitial(std::move(done));
     else fetchIncremental(cursor.lastSyncAt - 300, std::move(done));
 }
@@ -76,8 +78,9 @@ void FreshRssSource::fetchInitial(Callback<ItemBatch> done) {
         if (!unread.ok) { done(Result<ItemBatch>::failure(unread.error)); return; }
         m_client.streamItemIds(kStarred, QString(), 10000, [this, now, done, unreadIds = unread.value](Result<QStringList> starred) {
             if (!starred.ok) { done(Result<ItemBatch>::failure(starred.error)); return; }
+            QSet<QString> seen(unreadIds.begin(), unreadIds.end());
             QStringList ids = unreadIds;
-            for (const auto& id : starred.value) if (!ids.contains(id)) ids << id;
+            for (const auto& id : starred.value) if (!seen.contains(id)) { seen.insert(id); ids << id; }
             m_client.itemContents(ids, [this, now, done](Result<QList<GReaderItem>> contents) {
                 if (!contents.ok) { done(Result<ItemBatch>::failure(contents.error)); return; }
                 auto acc = std::make_shared<QList<GReaderItem>>(contents.value);
@@ -119,8 +122,9 @@ void FreshRssSource::pushAction(const PendingAction& action, const std::optional
         const QStringList parts = action.scope.split('|');
         const QString scope = parts.value(0);
         const qint64 cutoff = parts.value(1).toLongLong();
-        QString stream = kReadingList;
-        if (scope.startsWith("feed:")) stream = m_feedStreams.value(scope.mid(5).toLongLong());
+        QString stream;
+        if (scope == "all") stream = kReadingList;
+        else if (scope.startsWith("feed:")) stream = m_feedStreams.value(scope.mid(5).toLongLong());
         else if (scope.startsWith("folder:")) stream = m_folderStreams.value(scope.mid(7).toLongLong());
         if (stream.isEmpty()) { done(Result<Unit>::failure("unknown mark-all-read scope " + scope)); return; }
         m_client.markAllAsRead(stream, cutoff > 0 ? cutoff : m_now(), std::move(done));

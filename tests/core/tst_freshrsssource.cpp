@@ -117,6 +117,24 @@ private slots:
         QCOMPARE(e.srv.markAllCalls.size(), 1);
         QVERIFY(e.srv.markAllCalls[0].startsWith("user/-/label/News|"));
     }
+    void unknownScopeFailsWithoutCallingServer() {
+        Env e(&nam); seedServer(e.srv);
+        RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
+        e.engine.queue().recordMarkAllRead(e.acc, "bogus:1", kNow, kNow);
+        RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
+        QCOMPARE(e.srv.markAllCalls.size(), 0);
+        QCOMPARE(e.store.pendingActionCount(), 1);
+        QCOMPARE(e.store.pendingActions(e.acc)[0].attempts, 1);
+        QCOMPARE(e.store.account(e.acc)->lastError, QString());     // non-auth failure doesn't stop the drain or the sync
+    }
+    void allScopeMapsToReadingList() {
+        Env e(&nam); seedServer(e.srv);
+        RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
+        e.engine.queue().recordMarkAllRead(e.acc, "all", kNow, kNow);
+        RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
+        QCOMPARE(e.srv.markAllCalls.size(), 1);
+        QVERIFY(e.srv.markAllCalls[0].startsWith("user/-/state/com.google/reading-list|"));
+    }
 };
 QTEST_GUILESS_MAIN(tst_freshrsssource)
 #include "tst_freshrsssource.moc"
