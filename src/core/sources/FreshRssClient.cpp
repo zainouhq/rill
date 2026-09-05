@@ -22,7 +22,8 @@ void FreshRssClient::setEndpoint(const QString& endpoint) {
     while (e.endsWith('/')) e.chop(1);
     if (e.endsWith(kBase, Qt::CaseInsensitive)) e.chop(kBase.size());
     while (e.endsWith('/')) e.chop(1);
-    if (!e.isEmpty() && QUrl(e).scheme().isEmpty()) e.prepend(QStringLiteral("https://"));
+    // QUrl::scheme() misparses "host:port" (dots are legal in scheme names), so test for "://" instead.
+    if (!e.isEmpty() && !e.contains(QStringLiteral("://"))) e.prepend(QStringLiteral("https://"));
     m_endpoint = e;
 }
 

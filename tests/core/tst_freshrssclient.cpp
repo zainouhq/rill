@@ -28,6 +28,8 @@ private slots:
         QCOMPARE(c.endpoint(), "https://rss.example.com");
         c.setEndpoint("http://rss.example.com");
         QCOMPARE(c.endpoint(), "http://rss.example.com");   // an explicit scheme is left alone
+        c.setEndpoint("freshrss.example.com:8080");
+        QCOMPARE(c.endpoint(), "https://freshrss.example.com:8080");   // host:port is not a scheme
     }
     void loginStoresTokenAndRejectsBadPassword() {
         FakeGReaderServer srv;

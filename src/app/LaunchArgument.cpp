@@ -4,6 +4,7 @@
 
 LaunchArgument classifyLaunchArgument(const QString& arg) {
     if (arg.isEmpty()) return {LaunchArgument::None, QString()};
+    if (arg.contains('\n') || arg.contains('\r')) return {LaunchArgument::None, QString()};   // line-based instance protocol
 
     QString value = arg;
     const QUrl url(arg);

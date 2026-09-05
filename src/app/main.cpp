@@ -1,4 +1,5 @@
 #include <QCommandLineParser>
+#include <cstdio>
 #include <QDir>
 #include <QGuiApplication>
 #include <QNetworkAccessManager>
@@ -60,6 +61,10 @@ int main(int argc, char* argv[]) {
 
     const QString socketPath = parser.isSet(socketOpt) ? parser.value(socketOpt) : SingleInstance::defaultSocketPath();
     SingleInstance instance(socketPath);
+    if (importPath.contains('\n') || importPath.contains('\r') || addUrl.contains('\n') || addUrl.contains('\r')) {
+        fputs("Error: the path or URL must not contain line breaks\n", stderr);   // the instance protocol is line-based
+        return 1;
+    }
     if (!instance.tryListen()) {
         // A running instance already owns the store: forward the request over the socket
         // instead of opening a second process against the same database file.

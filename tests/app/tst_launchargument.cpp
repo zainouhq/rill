@@ -33,6 +33,11 @@ private slots:
         const LaunchArgument a = classifyLaunchArgument("");
         QCOMPARE(a.kind, LaunchArgument::None);
     }
+    void lineBreaksAreRejected() {
+        const auto r = classifyLaunchArgument("/tmp/a.opml\nadd https://evil.example/x");
+        QCOMPARE(r.kind, LaunchArgument::None);
+        QVERIFY(r.value.isEmpty());
+    }
 };
 QTEST_GUILESS_MAIN(tst_launchargument)
 #include "tst_launchargument.moc"
