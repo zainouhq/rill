@@ -1981,6 +1981,8 @@ In the spec append to §7 (FreshRSS) a short "Implementation notes" paragraph: f
 - **Task 5:** `ArticleListModel` gained a `count` Q_PROPERTY to support `App.articles.count` from QML test code. The QML test harness registers a test-only `TestSeed` singleton with `resetArticles`, `addFeedWithUnread`, and `removeFeed` methods, since QtQuickTest runs functions alphabetically over one shared data store; every test file's `init()` resets the view and rows. `Main.qml` gained a `property alias confirmDialog: confirm` for test access. The plan's `test_stackModePushesAndPops` expected `popStack()` to return true at the stack floor, but the code (and spec) returns false since popping at the floor is a no-op; the test assertion was corrected. Added test `test_confirmPendingRemoveResetBeforeMarkAllRead`.
 - **Task 6:** Launch argument normalization moved to a `classifyLaunchArgument` function in `src/app/LaunchArgument.h`, which converts local-file URIs via `QUrl::toLocalFile`, treats `.opml` as imports, and converts `feed:` and `feed://` URLs to `https://`; tested by `tst_launchargument`. The desktop file's `Categories` field is `Network;Feed;` (without `Qt`). `.gitignore` gained `pkg/`, `src/build/`, and `*.pkg.tar.zst` entries. A `LICENSE` file with MIT terms was added. The AppStream metainfo includes a `<developer>` element with project attribution.
 
+- **Final review fix wave:** the auth banner was pinned visible by an `anchors.top` + `y` binding conflict (now driven by `y` like the toast, with a `Main.banner` alias and a QML test); auth failures no longer bump action attempts and `SyncEngine::refreshAll` skips accounts whose last error is `auth:` unless forced; `Store::applyRemoteState` leaves articles with pending actions alone and skips the read pass while a `mark_all_read` is pending; `reloginAccount` tolerates an account removed mid-login; the sync chain finishes quietly when its account is removed mid-run; the database file and its WAL/SHM are set owner-only (spec §16); `rill <file.opml>` forwards `import <path>` to a running instance; `FreshRssClient::setEndpoint` adds `https://` when no scheme is given and strips a trailing `/api/greader.php`; new tests cover each of these plus server-side unsubscription.
+
 ### Carried over
 
 - `SyncEngine`: a failed `fetchStateIds` is not logged; silent skips are used to tolerate incremental sync hiccups.
@@ -1991,3 +1993,19 @@ In the spec append to §7 (FreshRSS) a short "Implementation notes" paragraph: f
 - Per-account change signal (from Plan 2) remains unimplemented; the fired-QTimer leak in the extractor's timeout path (Plan 2) is unverified.
 - Pre-existing CMake warning about the `rillqml` module's OUTPUT_DIRECTORY setting.
 - `tst_qml` test runs print WebEngine offscreen noise: Vulkan/GPUInfo diagnostics, `WebEngineProfilePrototype` deprecation warnings, and `rill-reader.js` qrc missing in the test binary.
+
+### Final review minors (carried over, 2026-09-05)
+
+- `addFreshRssAccount`: an endpoint without a scheme should get `https://` prepended at the controller level too (the client now normalises); consider warning for plain `http://`.
+- `FreshRssDialog.qml`: `error.text` is not cleared in `onOpened`, so a stale failure shows on the next open.
+- `addFreshRssAccount`/`reloginAccount` call `refreshAll(true)`, a no-op while a sync runs; queue a follow-up on `SyncEngine::finished`.
+- `streamItemIds(…, 10000)`: more than 10 000 unread on the server truncates the id list and the overflow is marked read locally; page the `ids` endpoint with `c` (spec §7 sets `n=10000`, so this is a spec issue too).
+- `FreshRssClient`/`FreshRssSource` never log; the `rill.freshrss` category (§17) is unused.
+- `classify()` puts up to 120 bytes of body into the error string shown in toasts; take the first line only.
+- `LaunchArgument`: `https://host/feeds.opml` is classified as an import and fails; treat only local paths as imports.
+- `AccountsModel` could expose `needsLogin` as a role instead of per-row `Connections` in Settings.
+- `tests/qml/main.cpp`: `static TestSeed` holds a reference to a stack-local `Store`; make it a plain local.
+- `Dialog.qml` card uses `anchors.centerIn` + `y` (pre-existing no-op pattern like the banner bug).
+- `FakeGReaderServer` filters `stream/contents` by `published >= ot`, real FreshRSS filters by entry id; document.
+- PKGBUILD has no `source=()`/`pkgver()` (local build only); spec §19's LTO (`CMAKE_INTERPROCEDURAL_OPTIMIZATION`) is not set; README still lists `QuickTest, Test` as required.
+- Dropped poisoned actions are only logged; §17 suggests a toast.
