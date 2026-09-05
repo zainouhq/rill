@@ -21,10 +21,18 @@ Rectangle {
     function next() { const r = App.sidebar.nextSelectableRow(list.currentIndex, 1); if (r >= 0) selectRow(r) }
     function previous() { const r = App.sidebar.nextSelectableRow(list.currentIndex, -1); if (r >= 0) selectRow(r) }
     function toggleFolder() { if (roleAt(list.currentIndex, Qt.UserRole + 1) === "folder") App.sidebar.toggleFolder(roleAt(list.currentIndex, Qt.UserRole + 5)) }
-    function syncSelection() { const r = App.sidebar.rowForView(App.viewKind, App.viewId); if (r >= 0 && r !== list.currentIndex) list.currentIndex = r }
+    function syncSelection() {
+        const r = App.sidebar.rowForView(App.viewKind, App.viewId)
+        if (r !== list.currentIndex) list.currentIndex = r    // -1 when the current view's row is hidden inside a collapsed folder
+    }
 
     Connections { target: App; function onViewChanged() { pane.syncSelection() } }
-    Connections { target: App.sidebar; function onModelReset() { pane.syncSelection() } }
+    Connections {
+        target: App.sidebar
+        function onModelReset() { pane.syncSelection() }
+        function onRowsRemoved() { pane.syncSelection() }     // folder collapse can remove the currently-selected feed's row
+        function onRowsInserted() { pane.syncSelection() }    // folder expand restores it
+    }
 
     FocusInset { active: pane.paneFocused }
     ListView {
