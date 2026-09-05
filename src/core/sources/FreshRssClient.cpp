@@ -17,6 +17,15 @@ const QString kItemPrefix = QStringLiteral("tag:google.com,2005:reader/item/");
 
 FreshRssClient::FreshRssClient(QNetworkAccessManager* nam, QObject* parent) : QObject(parent), m_nam(nam) {}
 
+void FreshRssClient::setEndpoint(const QString& endpoint) {
+    QString e = endpoint.trimmed();
+    while (e.endsWith('/')) e.chop(1);
+    if (e.endsWith(kBase, Qt::CaseInsensitive)) e.chop(kBase.size());
+    while (e.endsWith('/')) e.chop(1);
+    if (!e.isEmpty() && QUrl(e).scheme().isEmpty()) e.prepend(QStringLiteral("https://"));
+    m_endpoint = e;
+}
+
 QString FreshRssClient::longItemId(const QString& id) {
     if (id.startsWith(kItemPrefix)) return id;
     bool ok = false;

@@ -16,7 +16,12 @@ class FreshRssClient : public QObject {
     Q_OBJECT
 public:
     explicit FreshRssClient(QNetworkAccessManager* nam, QObject* parent = nullptr);
-    void setEndpoint(const QString& endpoint) { m_endpoint = endpoint; while (m_endpoint.endsWith('/')) m_endpoint.chop(1); }
+    // Accepts a bare host, a scheme-less URL, or a URL that already includes the
+    // "/api/greader.php" base (as copy-pasted from a browser address bar): normalises to
+    // "https://<host>[/path]" with no trailing slash and no greader.php suffix, since request()
+    // appends both the base and the endpoint path itself.
+    void setEndpoint(const QString& endpoint);
+    QString endpoint() const { return m_endpoint; }
     void setAuthToken(const QString& token) { m_token = token; }
     QString authToken() const { return m_token; }
 

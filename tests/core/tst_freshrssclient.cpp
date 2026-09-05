@@ -18,6 +18,17 @@ private slots:
         QCOMPARE(FreshRssClient::longItemId("tag:google.com,2005:reader/item/0000000000003039"), "tag:google.com,2005:reader/item/0000000000003039");
         QCOMPARE(FreshRssClient::shortItemId("tag:google.com,2005:reader/item/0000000000003039"), "12345");
     }
+    void setEndpointNormalises() {
+        FreshRssClient c(&nam);
+        c.setEndpoint("rss.example.com/");
+        QCOMPARE(c.endpoint(), "https://rss.example.com");
+        c.setEndpoint("https://rss.example.com/api/greader.php");
+        QCOMPARE(c.endpoint(), "https://rss.example.com");
+        c.setEndpoint("rss.example.com/api/greader.php/");
+        QCOMPARE(c.endpoint(), "https://rss.example.com");
+        c.setEndpoint("http://rss.example.com");
+        QCOMPARE(c.endpoint(), "http://rss.example.com");   // an explicit scheme is left alone
+    }
     void loginStoresTokenAndRejectsBadPassword() {
         FakeGReaderServer srv;
         FreshRssClient c(&nam); c.setEndpoint(srv.baseUrl());
