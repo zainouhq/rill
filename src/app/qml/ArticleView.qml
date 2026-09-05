@@ -22,7 +22,7 @@ Rectangle {
     function toggleStar() { if (articleId > 0) App.setStarred(articleId, !info.isStarred) }
     function toggleBionic() { App.settings.bionic = !App.settings.bionic; crossFadeTo(readerView) }
     function toggleReader() {
-        if (articleId <= 0) return
+        if (articleId <= 0 || readerLoading) return
         if (readerView) { readerView = false; crossFadeTo(false); return }
         if (App.hasReaderHtml(articleId)) { readerView = true; crossFadeTo(true); return }
         readerLoading = true
@@ -30,12 +30,16 @@ Rectangle {
     }
 
     // Snapshot cross-fade: grab the current page, load the new document underneath, fade the snapshot out.
+    // Guarded against the article changing while grabToImage's callback is still pending (async).
     function crossFadeTo(reader) {
         if (Style.reduceMotion || articleId <= 0) { load(reader); return }
+        const id = articleId
+        const wantReader = reader
         web.grabToImage(function(result) {
+            if (id !== pane.articleId) return
             snapshot.source = result.url
             snapshot.opacity = 1
-            load(reader)
+            load(wantReader)
             snapshotFade.restart()
         })
     }
@@ -47,6 +51,8 @@ Rectangle {
     onArticleIdChanged: {
         reload()
         readerLoading = false
+        snapshotFade.stop()
+        snapshot.opacity = 0
         readerView = info.alwaysReaderView === true && App.hasReaderHtml(articleId)
         if (info.alwaysReaderView === true && !readerView && articleId > 0) { readerLoading = true; App.requestReader(articleId) }
         load(readerView)

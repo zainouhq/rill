@@ -9,6 +9,7 @@
 #include <QFile>
 #include <QGuiApplication>
 #include <QProcess>
+#include <QSet>
 #include <QStandardPaths>
 #include <QTimer>
 #include <QUrl>
@@ -278,11 +279,14 @@ void AppController::requestReader(qint64 id) {
     const auto a = m_store.article(id);
     if (!a) { emit readerFailed(id, "unknown article"); return; }
     if (!a->readerHtml.isEmpty()) { emit readerReady(id); return; }
+    if (m_readerPending.contains(id)) return;
     if (!m_extractor || a->url.isEmpty()) {
         QTimer::singleShot(0, this, [this, id] { emit readerFailed(id, "Reader View is unavailable for this article"); });
         return;
     }
+    m_readerPending.insert(id);
     m_extractor->extract(QUrl(a->url), [this, id](ExtractResult r) {
+        m_readerPending.remove(id);
         if (!r.ok) { emit readerFailed(id, r.error); return; }
         m_store.setReaderHtml(id, r.contentHtml);
         emit readerReady(id);

@@ -7,7 +7,6 @@ Item {
     property string glyph: ""
     property string label: ""
     property bool active: false
-    property bool enabled: true
     signal clicked()
     width: 28; height: 28
     opacity: enabled ? 1 : 0.4

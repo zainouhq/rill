@@ -1,5 +1,6 @@
 #pragma once
 #include <QObject>
+#include <QSet>
 #include <QVariantMap>
 #include "Settings.h"
 #include "models/AccountsModel.h"
@@ -99,4 +100,5 @@ private:
     qint64 m_accountFilter = 0;
     int m_pendingCount = 0;
     QString m_status;
+    QSet<qint64> m_readerPending;
 };

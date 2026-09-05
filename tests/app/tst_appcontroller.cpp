@@ -231,6 +231,20 @@ private slots:
         QTRY_COMPARE(ready.count(), 2);
         QCOMPARE(e.extractor.calls, 1);
     }
+    void requestReaderDeduplicatesInFlight() {
+        FakeEnv e;
+        const qint64 feed = e.addFeedWithArticles("https://x/feed", 1);
+        const qint64 id = e.store.articles({ViewKind::Feed, feed})[0].id;
+        e.extractor.result = ExtractResult{true, "Title", "By", "<p>clean</p>", QString()};
+        QSignalSpy ready(&e.c, &AppController::readerReady);
+        e.c.requestReader(id);
+        e.c.requestReader(id);            // still in flight: must not start a second extraction
+        QTRY_COMPARE(ready.count(), 1);
+        QCOMPARE(e.extractor.calls, 1);
+        e.c.requestReader(id);            // now cached: emits again without a new fake call
+        QTRY_COMPARE(ready.count(), 2);
+        QCOMPARE(e.extractor.calls, 1);
+    }
     void requestReaderFailurePropagates() {
         FakeEnv e;
         const qint64 feed = e.addFeedWithArticles("https://x/feed", 1);
