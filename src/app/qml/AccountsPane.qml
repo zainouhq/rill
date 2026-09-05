@@ -11,10 +11,11 @@ Rectangle {
     function select() { App.accountFilter = App.accounts.data(App.accounts.index(list.currentIndex, 0), Qt.UserRole + 1) }
 
     FocusInset { active: pane.paneFocused }
+    Text { x: 12; y: 10; text: "ACCOUNTS"; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: 11; font.bold: true }
     ListView {
         id: list
         anchors.fill: parent
-        anchors.topMargin: 8
+        anchors.topMargin: 32
         model: App.accounts
         clip: true
         currentIndex: Math.max(0, App.accounts.rowForAccount(App.accountFilter))

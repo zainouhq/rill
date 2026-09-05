@@ -18,3 +18,7 @@ target_link_libraries(tst_readerextractor PRIVATE rillreader Qt6::Test Qt6::WebE
 rill_add_reader_resources(tst_readerextractor)
 add_test(NAME tst_readerextractor COMMAND tst_readerextractor)
 set_tests_properties(tst_readerextractor PROPERTIES LABELS webengine TIMEOUT 120)
+
+qt_add_executable(tst_faviconfetcher tst_faviconfetcher.cpp ../core/FakeHttpServer.h ../core/FakeHttpServer.cpp)
+target_link_libraries(tst_faviconfetcher PRIVATE rillapp Qt6::Test)
+add_test(NAME tst_faviconfetcher COMMAND tst_faviconfetcher)

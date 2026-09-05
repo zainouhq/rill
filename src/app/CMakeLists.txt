@@ -2,6 +2,7 @@ add_subdirectory(reader)
 
 qt_add_library(rillapp STATIC
     AppController.h AppController.cpp
+    FaviconFetcher.h FaviconFetcher.cpp
     Settings.h Settings.cpp
     SingleInstance.h SingleInstance.cpp
 )

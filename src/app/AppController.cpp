@@ -185,6 +185,14 @@ void AppController::setFeedAlwaysReaderView(qint64 feedId, bool on) {
     m_store.updateFeed(*feed);
 }
 
+void AppController::openFeedMenuAction(qint64 feedId, const QString& action) {
+    if (action == "refresh") { refreshFeed(feedId); return; }
+    if (action == "remove") { removeFeed(feedId); return; }
+    if (action == "reader:on") { setFeedAlwaysReaderView(feedId, true); return; }
+    if (action == "reader:off") { setFeedAlwaysReaderView(feedId, false); return; }
+    if (action.startsWith("rename:")) { renameFeed(feedId, action.mid(7)); return; }
+}
+
 QString AppController::importOpml(const QString& path) {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) return QStringLiteral("Error: cannot open %1").arg(path);

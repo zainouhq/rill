@@ -1,0 +1,81 @@
+import QtQuick
+import QtQuick.Controls.Basic as Controls
+import Rill
+
+Item {
+    id: row
+    required property int index
+    required property var model
+    property bool selected: false
+    signal activated()
+    signal toggled()
+    signal menuRequested(real x, real y)
+
+    readonly property bool isAccount: model.kind === "account"
+    readonly property bool isFolder: model.kind === "folder"
+    readonly property bool isFeed: model.kind === "feed"
+    height: isAccount ? Style.accountHeaderHeight : Style.sidebarRowHeight
+
+    Controls.ToolTip.visible: model.hasError && hover.hovered
+    Controls.ToolTip.text: model.errorText
+    Controls.ToolTip.delay: 500
+
+    Rectangle {
+        anchors.fill: parent
+        color: Theme.foreground
+        opacity: row.selected ? Style.fillSelected : hover.hovered && model.viewKind >= 0 ? Style.fillHover : 0
+        Behavior on opacity { NumberAnimation { duration: Style.d(Style.hover) } }
+    }
+    HoverHandler { id: hover }
+
+    // Folder chevron rotates 90 degrees when expanded.
+    Text {
+        visible: row.isFolder
+        x: 12 + model.depth * 14 - 2
+        anchors.verticalCenter: parent.verticalCenter
+        text: Icons.chevronRight
+        color: Theme.darkForeground
+        font.family: Theme.fontFamily; font.pixelSize: 10
+        rotation: model.expanded ? 90 : 0
+        Behavior on rotation { NumberAnimation { duration: Style.d(180); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
+        TapHandler { onTapped: row.toggled() }
+    }
+    // Favicon with glyph fallback.
+    Item {
+        visible: row.isFeed
+        x: 12 + model.depth * 14 - 2
+        width: 14; height: 14
+        anchors.verticalCenter: parent.verticalCenter
+        Image {
+            id: iconImage
+            anchors.fill: parent
+            source: model.iconPath ? "file://" + model.iconPath : ""
+            visible: status === Image.Ready && !model.hasError
+            sourceSize: Qt.size(28, 28)
+            smooth: true
+        }
+        Text {
+            anchors.centerIn: parent
+            visible: !iconImage.visible
+            text: model.hasError ? Icons.warning : Icons.rss
+            color: model.hasError ? Theme.red : Theme.darkForeground
+            font.family: Theme.fontFamily; font.pixelSize: 11
+        }
+    }
+    Text {
+        anchors.verticalCenter: parent.verticalCenter
+        x: row.isAccount ? 12 : 12 + model.depth * 14 + 18
+        width: parent.width - x - 48
+        elide: Text.ElideRight
+        text: model.title
+        color: row.isAccount ? Theme.darkForeground : model.hasError ? Theme.red : model.unreadCount > 0 ? Theme.brightForeground : Theme.foreground
+        font.family: Theme.fontFamily
+        font.pixelSize: row.isAccount ? 11 : 13
+        font.bold: row.isAccount
+        font.capitalization: row.isAccount ? Font.AllUppercase : Font.MixedCase
+    }
+    Badge { anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter; value: model.unreadCount; visible: !row.isAccount }
+    Rectangle { visible: model.hasError; width: 6; height: 6; anchors.right: parent.right; anchors.rightMargin: 4; anchors.verticalCenter: parent.verticalCenter; color: Theme.red }
+    TapHandler { acceptedButtons: Qt.LeftButton; enabled: model.viewKind >= 0; onTapped: row.activated(); onDoubleTapped: if (row.isFolder) row.toggled() }
+    TapHandler { acceptedButtons: Qt.RightButton; enabled: row.isFeed || row.isFolder; onTapped: function(eventPoint) { row.menuRequested(eventPoint.position.x, eventPoint.position.y) } }
+}

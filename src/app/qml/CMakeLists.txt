@@ -7,6 +7,6 @@ qt_add_qml_module(rillqml
     QML_FILES
         Main.qml Style.qml Icons.qml
         FocusInset.qml PaneSplitter.qml Scrim.qml Badge.qml Toast.qml
-        AccountsPane.qml Sidebar.qml ArticleList.qml ArticleView.qml
+        AccountsPane.qml Sidebar.qml SidebarRow.qml ArticleList.qml ArticleView.qml
 )
 target_link_libraries(rillqml PUBLIC Qt6::Quick Qt6::QuickControls2 Qt6::WebEngineQuick)

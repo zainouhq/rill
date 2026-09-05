@@ -11,6 +11,7 @@
 #include <QtQml/qqmlextensionplugin.h>
 #include <QtWebEngineQuick/qtwebenginequickglobal.h>
 #include "AppController.h"
+#include "FaviconFetcher.h"
 #include "Settings.h"
 #include "SingleInstance.h"
 #include "Version.h"
@@ -66,6 +67,9 @@ int main(int argc, char* argv[]) {
         if (a.kind == "local") return new rill::LocalSource(&nam, parent);
         return nullptr;
     });
+    FaviconFetcher favicons(store, &nam, QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + "/icons");
+    QObject::connect(&engine, &rill::SyncEngine::accountFinished, &favicons,
+                      [&favicons](qint64 accountId, const QString&) { favicons.fetchMissing(accountId); });
     Settings settings(Settings::defaultPath());
     rill::ThemeProvider theme;
     theme.setFallbackDark(app.styleHints()->colorScheme() != Qt::ColorScheme::Light);
