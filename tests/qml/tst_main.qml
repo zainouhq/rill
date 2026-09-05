@@ -21,6 +21,12 @@ TestCase {
         return win
     }
 
+    // QtQuickTest runs test functions in alphabetical order, not declaration order, and App
+    // is a singleton shared by the whole run: restore the All view before every test so
+    // App.articles.articleIdAt(0) always returns a real seeded row, regardless of what an
+    // earlier test (e.g. the >50-unread confirm test) left App.viewKind/App.viewId pointing at.
+    function init() { App.selectView(3, 0); tryCompare(App.articles, "count", 5) }
+
     function test_threePaneDefault() {
         const win = makeWin(1400)
         compare(win.mode, 3)
@@ -66,8 +72,11 @@ TestCase {
         const win = makeWin(600)
         compare(win.mode, 1)
         compare(win.visiblePanes(), [2])
-        win.showArticle(App.articles.articleIdAt(0))
+        const id = App.articles.articleIdAt(0)
+        verify(id > 0)
+        win.showArticle(id)
         compare(win.visiblePanes(), [3]); compare(win.focusedPane, 3)
+        compare(win.currentArticleId, id)
         verify(win.popStack()); compare(win.visiblePanes(), [2])
         verify(win.popStack()); compare(win.visiblePanes(), [1])
         verify(!win.popStack()); compare(win.visiblePanes(), [1])   // accounts hidden: already at the bottom of the stack
@@ -87,6 +96,7 @@ TestCase {
         compare(win.confirmDialog.pendingRemove, 0)
         verify(win.confirmDialog.open)
         win.confirmDialog.close()
+        App.selectView(3, 0)                              // restore the All view before dropping the bulk feed
         TestSeed.removeFeed(feedId)
     }
 }
