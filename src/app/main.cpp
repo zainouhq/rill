@@ -41,12 +41,31 @@ int main(int argc, char* argv[]) {
     const QCommandLineOption socketOpt("socket", "Single-instance socket path", "path");
     const QCommandLineOption widthOpt("width", "Initial window width in px (testing aid)", "px");
     parser.addOptions({dbOpt, importOpt, addOpt, socketOpt, widthOpt});
+    parser.addPositionalArgument("url-or-file",
+                                  "An OPML file to import, or a feed URL (optionally feed:/feed:// scheme) to save to Read Later",
+                                  "[url|file]");
     parser.process(app);
+
+    QString importPath = parser.isSet(importOpt) ? parser.value(importOpt) : QString();
+    QString addUrl = parser.isSet(addOpt) ? parser.value(addOpt) : QString();
+    const QStringList positional = parser.positionalArguments();
+    if (!positional.isEmpty()) {
+        QString arg = positional.first();
+        if (arg.endsWith(".opml", Qt::CaseInsensitive)) {
+            if (importPath.isEmpty()) importPath = arg;
+        } else {
+            if (arg.startsWith("feed://", Qt::CaseInsensitive)) arg = "https://" + arg.mid(7);
+            else if (arg.startsWith("feed:", Qt::CaseInsensitive)) arg = arg.mid(5);
+            if (addUrl.isEmpty()) addUrl = arg;
+        }
+    }
+    const bool hasImport = !importPath.isEmpty();
+    const bool hasAdd = !addUrl.isEmpty();
 
     const QString socketPath = parser.isSet(socketOpt) ? parser.value(socketOpt) : SingleInstance::defaultSocketPath();
     SingleInstance instance(socketPath);
-    if (!parser.isSet(importOpt) && !instance.tryListen()) {
-        const QByteArray message = parser.isSet(addOpt) ? ("add " + parser.value(addOpt).toUtf8()) : QByteArray("raise");
+    if (!hasImport && !instance.tryListen()) {
+        const QByteArray message = hasAdd ? ("add " + addUrl.toUtf8()) : QByteArray("raise");
         return SingleInstance::sendToPrimary(socketPath, message) ? 0 : 1;
     }
 
@@ -80,8 +99,8 @@ int main(int argc, char* argv[]) {
     AppController controller(store, engine, settings, theme, &extractor, &nam);
     controller.ensureDefaultAccounts();
 
-    if (parser.isSet(importOpt)) {
-        const QString message = controller.importOpml(parser.value(importOpt));
+    if (hasImport) {
+        const QString message = controller.importOpml(importPath);
         QTextStream(stdout) << message << '\n';
         return message.startsWith("Error") ? 1 : 0;
     }
@@ -97,7 +116,7 @@ int main(int argc, char* argv[]) {
     if (qml.rootObjects().isEmpty()) return 1;
     if (parser.isSet(widthOpt)) qml.rootObjects().first()->setProperty("width", parser.value(widthOpt).toInt());
 
-    if (parser.isSet(addOpt)) QTimer::singleShot(0, &controller, [&controller, url = parser.value(addOpt)] { controller.addReadLater(url); });
+    if (hasAdd) QTimer::singleShot(0, &controller, [&controller, url = addUrl] { controller.addReadLater(url); });
     QTimer::singleShot(1500, &engine, [&engine] { engine.refreshAll(false); });
     return app.exec();
 }

@@ -3,3 +3,6 @@ build/
 .cache/
 compile_commands.json
 *.user
+pkg/
+src/build/
+*.pkg.tar.zst

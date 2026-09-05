@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Rill
+GenericName=RSS Reader
+Comment=Keyboard-first RSS reader with FreshRSS sync
+Exec=rill %u
+TryExec=rill
+Icon=rill
+Terminal=false
+Categories=Network;Feed;Qt;
+MimeType=text/x-opml+xml;x-scheme-handler/feed;
+Keywords=rss;atom;feed;reader;freshrss;
+StartupWMClass=rill
+StartupNotify=true

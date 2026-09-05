@@ -14,3 +14,6 @@ add_subdirectory(qml)
 qt_add_executable(rill main.cpp)
 target_link_libraries(rill PRIVATE rillapp rillqmlplugin Qt6::Gui Qt6::Quick Qt6::WebEngineQuick)
 rill_add_reader_resources(rill)
+
+include(GNUInstallDirs)
+install(TARGETS rill RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})

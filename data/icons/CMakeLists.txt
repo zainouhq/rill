@@ -1,0 +1,21 @@
+include(GNUInstallDirs)
+find_program(RSVG_CONVERT rsvg-convert)
+set(RILL_ICON_SVG ${CMAKE_SOURCE_DIR}/data/rill.svg)
+install(FILES ${RILL_ICON_SVG} DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
+install(FILES ${CMAKE_SOURCE_DIR}/data/rill.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+install(FILES ${CMAKE_SOURCE_DIR}/data/org.rill.Rill.metainfo.xml DESTINATION ${CMAKE_INSTALL_DATADIR}/metainfo)
+if(RSVG_CONVERT)
+    set(_pngs)
+    foreach(size 16 32 48 64 128 256 512)
+        set(_png ${CMAKE_CURRENT_BINARY_DIR}/${size}/rill.png)
+        add_custom_command(OUTPUT ${_png}
+            COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/${size}
+            COMMAND ${RSVG_CONVERT} -w ${size} -h ${size} -o ${_png} ${RILL_ICON_SVG}
+            DEPENDS ${RILL_ICON_SVG} VERBATIM)
+        list(APPEND _pngs ${_png})
+        install(FILES ${_png} DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/${size}x${size}/apps)
+    endforeach()
+    add_custom_target(rill_icons ALL DEPENDS ${_pngs})
+else()
+    message(WARNING "rsvg-convert not found: only the scalable icon will be installed")
+endif()

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.rill.Rill</id>
+  <name>Rill</name>
+  <summary>Keyboard-first RSS reader for Omarchy</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <description>
+    <p>Rill is a fast, keyboard-driven RSS reader in the spirit of Reeder Classic. It reads local feeds, imports OPML, syncs with FreshRSS and keeps a Read Later list, with a Reader View and full-text search.</p>
+  </description>
+  <launchable type="desktop-id">rill.desktop</launchable>
+  <provides><binary>rill</binary></provides>
+  <url type="homepage">https://github.com/zainou/rill</url>
+  <developer id="com.zainou">
+    <name>Peter Baricic</name>
+  </developer>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-09-05"/>
+  </releases>
+</component>
