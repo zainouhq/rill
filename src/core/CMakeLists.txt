@@ -8,6 +8,7 @@ qt_add_library(rillcore STATIC
     store/Schema.h store/Store.h store/Store.cpp
     sources/Source.h sources/LocalSource.h sources/LocalSource.cpp
     sources/FreshRssClient.h sources/FreshRssClient.cpp
+    sources/FreshRssSource.h sources/FreshRssSource.cpp
     sync/ActionQueue.h sync/ActionQueue.cpp
     sync/SyncEngine.h sync/SyncEngine.cpp
     models/FeedTitle.h

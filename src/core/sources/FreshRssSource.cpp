@@ -1,0 +1,139 @@
+#include "FreshRssSource.h"
+#include "Log.h"
+#include "parse/HtmlText.h"
+#include <QDateTime>
+#include <QSet>
+
+namespace rill {
+
+namespace {
+const QString kReadingList = QStringLiteral("user/-/state/com.google/reading-list");
+const QString kRead = QStringLiteral("user/-/state/com.google/read");
+const QString kStarred = QStringLiteral("user/-/state/com.google/starred");
+constexpr int kPageSize = 500;
+constexpr int kMaxPages = 10;
+}
+
+FreshRssSource::FreshRssSource(QNetworkAccessManager* nam, const AccountRecord& account,
+                               const QList<FeedRecord>& feeds, const QList<FolderRecord>& folders, QObject* parent)
+    : Source(parent), m_client(nam, this) {
+    m_client.setEndpoint(account.endpoint);
+    m_client.setAuthToken(account.authToken);
+    for (const auto& f : feeds) m_feedStreams[f.id] = f.remoteId;
+    for (const auto& f : folders) m_folderStreams[f.id] = f.remoteId;
+    m_now = [] { return QDateTime::currentSecsSinceEpoch(); };
+}
+
+void FreshRssSource::fetchSubscriptions(const QList<FeedRecord>&, Callback<SubscriptionSnapshot> done) {
+    m_client.subscriptionList([done](Result<QList<GReaderSubscription>> r) {
+        if (!r.ok) { done(Result<SubscriptionSnapshot>::failure(r.error)); return; }
+        SubscriptionSnapshot snap;
+        snap.authoritative = true;
+        QSet<QString> seenFolders;
+        for (const auto& s : r.value) {
+            FeedRecord f;
+            f.remoteId = s.id; f.url = s.url.isEmpty() ? s.id.mid(5) : s.url; f.siteUrl = s.htmlUrl; f.title = s.title;
+            snap.feeds << f;
+            if (!s.categories.isEmpty()) {
+                const auto& cat = s.categories.first();
+                snap.feedFolderRemoteIds[s.id] = cat.first;
+                if (!seenFolders.contains(cat.first)) { seenFolders.insert(cat.first); FolderRecord fr; fr.remoteId = cat.first; fr.title = cat.second; snap.folders << fr; }
+            }
+        }
+        done(Result<SubscriptionSnapshot>::success(snap));
+    });
+}
+
+ArticleRecord FreshRssSource::toArticle(const GReaderItem& item, qint64 now) {
+    ArticleRecord a;
+    a.remoteId = item.id; a.guid = item.id; a.url = item.url; a.author = item.author;
+    a.title = item.title.isEmpty() ? QStringLiteral("(untitled)") : HtmlText::toPlainText(item.title);
+    a.contentHtml = item.contentHtml;
+    a.summary = HtmlText::summary(item.contentHtml);
+    a.publishedAt = item.published > 0 ? item.published : now;
+    a.fetchedAt = now;
+    a.isRead = item.categories.contains(kRead);
+    a.isStarred = item.categories.contains(kStarred);
+    a.feedRemoteId = item.feedStreamId;
+    return a;
+}
+
+ItemBatch FreshRssSource::batchFrom(const QList<GReaderItem>& items, qint64 now) {
+    ItemBatch batch;
+    QSet<QString> seen;
+    for (const auto& it : items) { if (seen.contains(it.id)) continue; seen.insert(it.id); batch.remoteArticles << toArticle(it, now); }
+    return batch;
+}
+
+void FreshRssSource::fetchItems(const QList<FeedRecord>&, const SyncCursor& cursor, Callback<ItemBatch> done) {
+    if (cursor.lastSyncAt == 0) fetchInitial(std::move(done));
+    else fetchIncremental(cursor.lastSyncAt - 300, std::move(done));
+}
+
+void FreshRssSource::fetchInitial(Callback<ItemBatch> done) {
+    const qint64 now = m_now();
+    m_client.streamItemIds(kReadingList, kRead, 10000, [this, now, done](Result<QStringList> unread) {
+        if (!unread.ok) { done(Result<ItemBatch>::failure(unread.error)); return; }
+        m_client.streamItemIds(kStarred, QString(), 10000, [this, now, done, unreadIds = unread.value](Result<QStringList> starred) {
+            if (!starred.ok) { done(Result<ItemBatch>::failure(starred.error)); return; }
+            QStringList ids = unreadIds;
+            for (const auto& id : starred.value) if (!ids.contains(id)) ids << id;
+            m_client.itemContents(ids, [this, now, done](Result<QList<GReaderItem>> contents) {
+                if (!contents.ok) { done(Result<ItemBatch>::failure(contents.error)); return; }
+                auto acc = std::make_shared<QList<GReaderItem>>(contents.value);
+                fetchPages(now - 30 * 86400, QString(), 0, acc, std::move(done));
+            });
+        });
+    });
+}
+
+void FreshRssSource::fetchIncremental(qint64 since, Callback<ItemBatch> done) {
+    fetchPages(since, QString(), 0, std::make_shared<QList<GReaderItem>>(), std::move(done));
+}
+
+void FreshRssSource::fetchPages(qint64 since, const QString& continuation, int page, std::shared_ptr<QList<GReaderItem>> acc, Callback<ItemBatch> done) {
+    m_client.streamContents(kReadingList, since, kPageSize, continuation, [this, since, page, acc, done](Result<GReaderContents> r) {
+        if (!r.ok) { done(Result<ItemBatch>::failure(r.error)); return; }
+        acc->append(r.value.items);
+        if (!r.value.continuation.isEmpty() && page + 1 < kMaxPages) { fetchPages(since, r.value.continuation, page + 1, acc, std::move(done)); return; }
+        done(Result<ItemBatch>::success(batchFrom(*acc, m_now())));
+    });
+}
+
+void FreshRssSource::fetchStateIds(Callback<StateSnapshot> done) {
+    m_client.streamItemIds(kReadingList, kRead, 10000, [this, done](Result<QStringList> unread) {
+        if (!unread.ok) { done(Result<StateSnapshot>::failure(unread.error)); return; }
+        m_client.streamItemIds(kStarred, QString(), 10000, [done, unreadIds = unread.value](Result<QStringList> starred) {
+            if (!starred.ok) { done(Result<StateSnapshot>::failure(starred.error)); return; }
+            StateSnapshot s;
+            s.available = true;
+            for (const auto& id : unreadIds) s.unreadRemoteIds.insert(id);
+            for (const auto& id : starred.value) s.starredRemoteIds.insert(id);
+            done(Result<StateSnapshot>::success(s));
+        });
+    });
+}
+
+void FreshRssSource::pushAction(const PendingAction& action, const std::optional<ArticleRecord>& article, Callback<Unit> done) {
+    if (action.action == "mark_all_read") {
+        const QStringList parts = action.scope.split('|');
+        const QString scope = parts.value(0);
+        const qint64 cutoff = parts.value(1).toLongLong();
+        QString stream = kReadingList;
+        if (scope.startsWith("feed:")) stream = m_feedStreams.value(scope.mid(5).toLongLong());
+        else if (scope.startsWith("folder:")) stream = m_folderStreams.value(scope.mid(7).toLongLong());
+        if (stream.isEmpty()) { done(Result<Unit>::failure("unknown mark-all-read scope " + scope)); return; }
+        m_client.markAllAsRead(stream, cutoff > 0 ? cutoff : m_now(), std::move(done));
+        return;
+    }
+    if (!article || article->remoteId.isEmpty()) { done(Result<Unit>::success(Unit{})); return; }   // nothing to push for local-only rows
+    QString add, remove;
+    if (action.action == "read") add = kRead;
+    else if (action.action == "unread") remove = kRead;
+    else if (action.action == "star") add = kStarred;
+    else if (action.action == "unstar") remove = kStarred;
+    else { done(Result<Unit>::failure("unknown action " + action.action)); return; }
+    m_client.editTag({article->remoteId}, add, remove, std::move(done));
+}
+
+}
