@@ -22,3 +22,9 @@ Run on: [ ] Osaka Jade  [ ] Flexoki Light  ·  Width: [ ] ≥1100  [ ] 700–109
 | 16 | Clear (C) | read rows collapse with a 15 ms stagger | [ ] |
 | 17 | Window resize across a mode boundary | panes reflow over 250 ms, no jump cuts | [ ] |
 | 18 | Reduce motion on | every item above completes instantly; swipes still work | [ ] |
+| 19 | ←/→ across all four panes with Accounts shown (U) | focus inset moves without any pane sliding in 3-pane mode; sidebar slides in/out in 2-pane mode | [ ] |
+| 20 | Search (`/`), type, Esc | field slides open over 180 ms, results replace the list with a cross-fade, Esc restores the view | [ ] |
+| 21 | FreshRSS sign-in banner | slides down under the top edge over 220 ms; dismiss slides it back | [ ] |
+| 22 | Add FreshRSS account (Settings) | dialog scales/fades in over 200 ms; "Signing in…" state disables the button | [ ] |
+| 23 | Sync with pending actions (R) | status line shows pending count falling to 0; no list jump when remote state arrives | [ ] |
+| 24 | Re-login after an auth error | banner disappears, sync resumes, queued changes reach the server | [ ] |

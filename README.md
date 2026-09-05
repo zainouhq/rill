@@ -5,15 +5,44 @@ Rill is a fast, keyboard-first RSS reader for Omarchy Linux, built with C++20 an
 account. The UI follows the Omarchy/Hyprland look — colors, fonts and motion curves are
 pulled from the running theme.
 
+## Install (Arch / Omarchy)
+
+```bash
+git clone https://github.com/zainou/rill && cd rill
+makepkg -si
+```
+
+This builds a Release binary and installs `rill`, its desktop entry, icons and AppStream
+metadata under `/usr`. Launch it from the Omarchy menu (Super+Space → Rill) or run `rill`.
+`rill <file.opml>` imports subscriptions; `rill <url>` saves a page to Read Later.
+
+## FreshRSS
+
+Open Settings (`Ctrl+,`) → Accounts → "Add account…" under FreshRSS. Rill uses the Google
+Reader compatible API: enable it in FreshRSS under Settings → Authentication and set an API
+password. Rill stores only the auth token it receives at sign-in, never the password. When a
+token stops working, a banner offers "Sign in again"; queued read/star changes are pushed on
+the next successful sync.
+
 ## Build
 
 Requires Qt 6.8+ (Core, Network, Sql, Gui, Quick, QuickControls2, QuickTest, Test,
-WebEngineCore, WebEngineQuick) and CMake 3.25+.
+WebEngineCore, WebEngineQuick) and CMake 3.25+. To install runtime and build dependencies
+on Arch, run:
+
+```bash
+sudo pacman -S qt6-base qt6-declarative qt6-webengine qt6-svg cmake ninja librsvg
+```
+
+Then configure and build:
 
 ```bash
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
 cmake --build build
 ```
+
+Alternatively, run `scripts/check.sh [build-dir]` to validate packaging metadata,
+configure, build, and run tests.
 
 ## Run
 

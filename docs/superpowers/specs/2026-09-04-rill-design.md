@@ -234,6 +234,8 @@ Sync algorithm:
 4. Retention: articles that are read, unstarred and older than 30 days are
    pruned nightly (setting), except in the read-later account.
 
+**Implementation notes (2026-09-05):** First sync fetches subscriptions and pulls article contents for the union of unread articles, starred articles, and those from the last 30 days. Incremental syncs use a window of `last_sync_at − 5 min` and allow up to 10 pages of 500 items each to avoid unbounded accumulation. Remote state is applied to the database after every item fetch so local UI updates stream through the sync. The mark-all-read operation maps folder-scoped requests to GReader `folder:` streams, feed-scoped to `feed:` streams, and all-scope to the reading-list stream; unknown scopes are rejected. Actions that fail 10 or more times are dropped with a warning to prevent queue blockage. A drain terminates at the first `auth:` error, and the engine finishes the account with that error, raises the "Sign in again" banner, and skips further fetching for that account until re-login succeeds.
+
 ## 8. SyncEngine and ActionQueue
 
 - One engine, one timer. Default interval 15 min (setting: 5/15/30/60/manual).
