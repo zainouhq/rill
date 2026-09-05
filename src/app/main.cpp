@@ -60,8 +60,12 @@ int main(int argc, char* argv[]) {
 
     const QString socketPath = parser.isSet(socketOpt) ? parser.value(socketOpt) : SingleInstance::defaultSocketPath();
     SingleInstance instance(socketPath);
-    if (!hasImport && !instance.tryListen()) {
-        const QByteArray message = hasAdd ? ("add " + addUrl.toUtf8()) : QByteArray("raise");
+    if (!instance.tryListen()) {
+        // A running instance already owns the store: forward the request over the socket
+        // instead of opening a second process against the same database file.
+        const QByteArray message = hasImport ? ("import " + importPath.toUtf8())
+                                  : hasAdd    ? ("add " + addUrl.toUtf8())
+                                              : QByteArray("raise");
         return SingleInstance::sendToPrimary(socketPath, message) ? 0 : 1;
     }
 

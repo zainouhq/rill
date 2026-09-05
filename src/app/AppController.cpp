@@ -369,8 +369,10 @@ void AppController::reloginAccount(qint64 accountId, const QString& password) {
     client->login(acc->username, password, [this, client, accountId, name = acc->name](Result<QString> r) {
         client->deleteLater();
         if (!r.ok) { emit accountSetupFailed(r.error); return; }
+        const auto current = m_store.account(accountId);
+        if (!current) { emit accountSetupFailed("Account no longer exists"); return; }
         m_store.setAccountAuthToken(accountId, r.value);
-        m_store.setAccountSyncResult(accountId, m_store.account(accountId)->lastSyncAt, QString());
+        m_store.setAccountSyncResult(accountId, current->lastSyncAt, QString());
         emit accountSetupSucceeded(accountId);
         emit toast(QStringLiteral("Signed in to %1").arg(name));
         m_engine.refreshAll(true);
@@ -395,6 +397,12 @@ QVariantMap AppController::accountDetails(qint64 accountId) {
 void AppController::handleInstanceMessage(const QString& line) {
     if (line == "raise") { emit raiseRequested(); return; }
     if (line.startsWith("add ")) { addReadLater(line.mid(4).trimmed()); emit raiseRequested(); return; }
+    if (line.startsWith("import ")) {
+        const QString message = importOpml(line.mid(7).trimmed());
+        emit toast(message);
+        emit raiseRequested();
+        return;
+    }
     qCWarning(rillReader) << "unknown instance message" << line;
 }
 

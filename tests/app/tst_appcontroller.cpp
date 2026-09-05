@@ -244,6 +244,17 @@ private slots:
         e.c.handleInstanceMessage("bogus");
         QCOMPARE(raise.count(), 2);
     }
+    void instanceMessageImportsOpmlIntoLocalAccount() {
+        Env e;
+        QSignalSpy raise(&e.c, &AppController::raiseRequested);
+        QSignalSpy toast(&e.c, &AppController::toast);
+        const QString path = QStringLiteral(RILL_FIXTURES_DIR "/opml/nested.opml");
+        e.c.handleInstanceMessage("import " + path);
+        QCOMPARE(raise.count(), 1);
+        QCOMPARE(toast.count(), 1);
+        QVERIFY(toast[0][0].toString().startsWith("Imported"));
+        QCOMPARE(e.store.feeds(e.local()).size(), 3);
+    }
     void requestReaderStoresHtmlAndSignals() {
         FakeEnv e;
         const qint64 feed = e.addFeedWithArticles("https://x/feed", 1);
