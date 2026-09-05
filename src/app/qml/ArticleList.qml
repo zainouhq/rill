@@ -6,6 +6,8 @@ Rectangle {
     color: Theme.background
     property bool paneFocused: false
     property int currentArticleId: 0
+    property alias searchOpen: search.open
+    property alias searchText: search.text
     signal articleActivated(int id)
 
     function activate(row) {
@@ -19,51 +21,72 @@ Rectangle {
     }
     function next() { activate(list.currentIndex + 1) }
     function previous() { activate(list.currentIndex - 1) }
+    function nextUnread() { const r = App.articles.nextUnreadRow(list.currentIndex); if (r >= 0) activate(r) }
     function toggleRead() { if (currentArticleId > 0) App.setRead(currentArticleId, !App.articleDetails(currentArticleId).isRead) }
     function toggleStar() { if (currentArticleId > 0) App.setStarred(currentArticleId, !App.articleDetails(currentArticleId).isStarred) }
+    function clearRead() { App.articles.clearRead(); if (list.currentIndex >= list.count) list.currentIndex = list.count - 1 }
+    function focusSearch() { search.open = true; search.focusInput() }
+    function closeSearch() { search.text = ""; search.open = false; App.articles.searchQuery = "" }
 
-    Connections { target: App; function onViewChanged() { list.currentIndex = -1; pane.currentArticleId = 0 } }
+    Connections { target: App; function onViewChanged() { list.currentIndex = -1; pane.currentArticleId = 0; if (search.open) pane.closeSearch() } }
 
     FocusInset { active: pane.paneFocused }
+    SearchField {
+        id: search
+        anchors { left: parent.left; right: parent.right; top: parent.top }
+        onTextChanged: App.articles.searchQuery = text
+        onDismissed: pane.closeSearch()
+    }
+    PullIndicator {
+        id: pull
+        anchors { left: parent.left; right: parent.right; top: search.bottom }
+        progress: list.contentY < 0 ? Math.min(1, -list.contentY / 80) : 0
+        spinning: App.syncing
+        visible: progress > 0 || spinning
+    }
     ListView {
         id: list
-        anchors.fill: parent
+        anchors { left: parent.left; right: parent.right; top: search.bottom; bottom: parent.bottom }
         model: App.articles
         clip: true
         currentIndex: -1
+        boundsBehavior: Flickable.DragOverBounds
         highlightMoveDuration: Style.d(Style.selectionMove)
         highlightResizeDuration: 0
-        highlight: Rectangle { color: Theme.withAlpha(Theme.foreground, Style.fillSelected) }
-        delegate: Item {
-            required property int index
-            required property var model
+        highlight: Rectangle { color: "transparent" }
+        remove: Transition { SequentialAnimation { PauseAnimation { duration: Style.d(Style.clearStagger) * Math.min(20, ViewTransition.index) }
+                                                   ParallelAnimation { NumberAnimation { property: "opacity"; to: 0; duration: Style.d(Style.clearRow); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeInOutCubic }
+                                                                       NumberAnimation { property: "height"; to: 0; duration: Style.d(Style.clearRow); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeInOutCubic } } } }
+        displaced: Transition { NumberAnimation { properties: "y"; duration: Style.d(Style.clearRow); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeInOutCubic } }
+        delegate: ArticleRow {
             width: ListView.view.width
-            height: Style.rowHeight
-            Rectangle { anchors.fill: parent; color: Theme.withAlpha(Theme.foreground, Style.fillHover); opacity: hover.hovered ? 1 : 0
-                        Behavior on opacity { NumberAnimation { duration: Style.d(Style.hover) } } }
-            HoverHandler { id: hover }
-            Rectangle {
-                width: 8; height: 8; x: 12; y: 16
-                color: Theme.accent
-                opacity: model.isRead ? 0 : 1
-                scale: model.isRead ? 0.4 : 1
-                Behavior on opacity { NumberAnimation { duration: Style.d(Style.dot); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.almostLinear } }
-                Behavior on scale { NumberAnimation { duration: Style.d(Style.dot); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.almostLinear } }
-            }
-            Column {
-                x: 28; y: 10; width: parent.width - 44; spacing: 3
-                Row {
-                    width: parent.width; spacing: 6
-                    Text { text: model.feedTitle; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: 11; elide: Text.ElideRight; width: parent.width - stamp.width - 6 }
-                    Text { id: stamp; text: Style.relativeTime(model.publishedAt); color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: 11 }
-                }
-                Text { width: parent.width; text: model.title; color: model.isRead ? Theme.foreground : Theme.brightForeground; font.family: Theme.fontFamily; font.pixelSize: 13; wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight }
-                Text { width: parent.width; text: model.summary; color: Theme.lightForeground; font.family: Theme.fontFamily; font.pixelSize: 11; elide: Text.ElideRight }
-            }
-            Text { anchors.right: parent.right; anchors.rightMargin: 10; y: 12; text: Icons.star; color: Theme.yellow; font.family: Theme.fontFamily; font.pixelSize: 11
-                   opacity: model.isStarred ? 1 : 0; Behavior on opacity { NumberAnimation { duration: Style.d(Style.dot) } } }
-            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.withAlpha(Theme.foreground, 0.08) }
-            TapHandler { onTapped: pane.activate(index) }
+            selected: ListView.isCurrentItem
+            onActivated: pane.activate(index)
+            onReadToggled: App.setRead(model.articleId, !model.isRead)
+            onStarToggled: App.setStarred(model.articleId, !model.isStarred)
         }
+        onDragEnded: if (contentY < -80) App.refresh()
+
+        // Mark as read on scroll: rows whose bottom edge passed the top edge, debounced.
+        onContentYChanged: scrollMark.restart()
+        Timer {
+            id: scrollMark
+            interval: 500
+            onTriggered: {
+                const top = list.contentY
+                for (let i = 0; i < list.count; ++i) {
+                    const item = list.itemAtIndex(i)
+                    if (!item) continue
+                    if (item.y + item.height > top) break
+                    if (!item.model.isRead && App.markReadOnScroll(item.model.accountId)) App.setRead(item.model.articleId, true)
+                }
+            }
+        }
+    }
+    Text {
+        anchors.centerIn: parent
+        visible: list.count === 0
+        text: search.open && search.text ? "No matches" : "Nothing here"
+        color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: 13
     }
 }

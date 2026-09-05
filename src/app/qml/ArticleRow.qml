@@ -1,0 +1,105 @@
+import QtQuick
+import Rill
+
+// One article row. Horizontal drag or two-finger swipe reveals an action icon behind the row:
+// right → toggle read, left → toggle star. Release past the threshold fires the action; the row springs back.
+Item {
+    id: row
+    required property int index
+    required property var model
+    property bool selected: false
+    property real offset: 0                                  // current horizontal displacement of the content
+    readonly property real revealProgress: Math.min(1, Math.abs(offset) / Style.swipeThreshold())
+    readonly property bool overshoot: Math.abs(offset) >= Style.swipeThreshold()
+    signal activated()
+    signal readToggled()
+    signal starToggled()
+
+    height: Style.rowHeight
+    clip: true
+
+    function actionFor(dx) {
+        if (dx >= Style.swipeThreshold()) return "read"
+        if (dx <= -Style.swipeThreshold()) return "star"
+        return ""
+    }
+    function finishDrag(dx) {
+        const action = actionFor(dx)
+        if (action === "read") readToggled()
+        else if (action === "star") starToggled()
+        offset = 0
+    }
+
+    // Behind-row icons.
+    Item {
+        anchors.fill: parent
+        Text {
+            anchors.verticalCenter: parent.verticalCenter; x: 20
+            text: row.model.isRead ? Icons.circle : Icons.check
+            color: Theme.accent; font.family: Theme.fontFamily; font.pixelSize: 16
+            opacity: row.offset > 0 ? row.revealProgress : 0
+            scale: row.offset > 0 ? (row.overshoot ? 1.15 : 0.6 + 0.4 * row.revealProgress) : 0.6
+            Behavior on scale { NumberAnimation { duration: Style.d(40) } }
+        }
+        Text {
+            anchors.verticalCenter: parent.verticalCenter; anchors.right: parent.right; anchors.rightMargin: 20
+            text: row.model.isStarred ? Icons.starOutline : Icons.star
+            color: Theme.yellow; font.family: Theme.fontFamily; font.pixelSize: 16
+            opacity: row.offset < 0 ? row.revealProgress : 0
+            scale: row.offset < 0 ? (row.overshoot ? 1.15 : 0.6 + 0.4 * row.revealProgress) : 0.6
+            Behavior on scale { NumberAnimation { duration: Style.d(40) } }
+        }
+    }
+
+    Rectangle {
+        id: content
+        width: parent.width; height: parent.height
+        x: row.offset
+        color: Theme.background
+        Behavior on x { enabled: !drag.active && !Style.reduceMotion; SpringAnimation { spring: Style.spring; damping: Style.damping; epsilon: Style.epsilon } }
+
+        Rectangle { anchors.fill: parent; color: Theme.foreground; opacity: row.selected ? Style.fillSelected : hover.hovered ? Style.fillHover : 0
+                    Behavior on opacity { NumberAnimation { duration: Style.d(Style.hover) } } }
+        HoverHandler { id: hover }
+
+        Rectangle {
+            width: 8; height: 8; x: 12; y: 16
+            color: Theme.accent
+            opacity: row.model.isRead ? 0 : 1
+            scale: row.model.isRead ? 0.4 : 1
+            Behavior on opacity { NumberAnimation { duration: Style.d(Style.dot); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.almostLinear } }
+            Behavior on scale { NumberAnimation { duration: Style.d(Style.dot); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.almostLinear } }
+        }
+        Column {
+            x: 28; y: 10; width: parent.width - 44; spacing: 3
+            Row {
+                width: parent.width; spacing: 6
+                Text { text: row.model.feedTitle; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: 11; elide: Text.ElideRight; width: parent.width - stamp.width - 6 }
+                Text { id: stamp; text: Style.relativeTime(row.model.publishedAt); color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: 11 }
+            }
+            Text { width: parent.width; text: row.model.title; color: row.model.isRead ? Theme.foreground : Theme.brightForeground; font.family: Theme.fontFamily; font.pixelSize: 13; wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight }
+            Text { width: parent.width; text: row.model.summary; color: Theme.lightForeground; font.family: Theme.fontFamily; font.pixelSize: 11; elide: Text.ElideRight }
+        }
+        Text { anchors.right: parent.right; anchors.rightMargin: 10; y: 12; text: Icons.star; color: Theme.yellow; font.family: Theme.fontFamily; font.pixelSize: 11
+               opacity: row.model.isStarred ? 1 : 0; Behavior on opacity { NumberAnimation { duration: Style.d(Style.dot) } } }
+        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.withAlpha(Theme.foreground, 0.08) }
+
+        TapHandler { acceptedButtons: Qt.LeftButton; onTapped: row.activated() }
+        DragHandler {
+            id: drag
+            target: null
+            xAxis.enabled: true; yAxis.enabled: false
+            onTranslationChanged: if (active) row.offset = Math.max(-140, Math.min(140, translation.x))
+            onActiveChanged: if (!active) row.finishDrag(row.offset)
+        }
+        WheelHandler {
+            acceptedDevices: PointerDevice.TouchPad
+            orientation: Qt.Horizontal
+            onWheel: function(event) {
+                row.offset = Math.max(-140, Math.min(140, row.offset + event.pixelDelta.x))
+                release.restart()
+            }
+        }
+        Timer { id: release; interval: 150; onTriggered: row.finishDrag(row.offset) }
+    }
+}

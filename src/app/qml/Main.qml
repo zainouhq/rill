@@ -186,7 +186,9 @@ ApplicationWindow {
     Shortcut { sequences: ["Shift+C"]; enabled: win.keysEnabled; onActivated: articleView.copyLink() }
     Shortcut { sequences: ["Space"]; enabled: win.keysEnabled; onActivated: articleView.pageDown() }
     Shortcut { sequences: ["Shift+Space"]; enabled: win.keysEnabled; onActivated: articleView.pageUp() }
-    Shortcut { sequences: ["Escape"]; enabled: !win.modal; onActivated: { if (win.typing) win.focusPane(win.focusedPane); else win.popStack() } }
+    Shortcut { sequences: ["C"]; enabled: win.keysEnabled; onActivated: articleList.clearRead() }
+    Shortcut { sequences: ["/", "Ctrl+F"]; enabled: !win.modal; onActivated: { win.focusPane(2); articleList.focusSearch() } }
+    Shortcut { sequences: ["Escape"]; enabled: !win.modal; onActivated: { if (articleList.searchOpen) { articleList.closeSearch(); win.focusPane(2) } else if (win.typing) win.focusPane(win.focusedPane); else win.popStack() } }
 
     Component.onCompleted: {
         App.selectView(App.settings.startView, 0)
