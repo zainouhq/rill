@@ -12,6 +12,7 @@
 #include <QtWebEngineQuick/qtwebenginequickglobal.h>
 #include "AppController.h"
 #include "FaviconFetcher.h"
+#include "LaunchArgument.h"
 #include "Settings.h"
 #include "SingleInstance.h"
 #include "Version.h"
@@ -50,14 +51,9 @@ int main(int argc, char* argv[]) {
     QString addUrl = parser.isSet(addOpt) ? parser.value(addOpt) : QString();
     const QStringList positional = parser.positionalArguments();
     if (!positional.isEmpty()) {
-        QString arg = positional.first();
-        if (arg.endsWith(".opml", Qt::CaseInsensitive)) {
-            if (importPath.isEmpty()) importPath = arg;
-        } else {
-            if (arg.startsWith("feed://", Qt::CaseInsensitive)) arg = "https://" + arg.mid(7);
-            else if (arg.startsWith("feed:", Qt::CaseInsensitive)) arg = arg.mid(5);
-            if (addUrl.isEmpty()) addUrl = arg;
-        }
+        const LaunchArgument launch = classifyLaunchArgument(positional.first());
+        if (launch.kind == LaunchArgument::ImportOpml && importPath.isEmpty()) importPath = launch.value;
+        else if (launch.kind == LaunchArgument::AddUrl && addUrl.isEmpty()) addUrl = launch.value;
     }
     const bool hasImport = !importPath.isEmpty();
     const bool hasAdd = !addUrl.isEmpty();
