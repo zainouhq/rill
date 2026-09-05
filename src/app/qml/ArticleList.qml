@@ -24,7 +24,7 @@ Rectangle {
     function nextUnread() { const r = App.articles.nextUnreadRow(list.currentIndex); if (r >= 0) activate(r) }
     function toggleRead() { if (currentArticleId > 0) App.setRead(currentArticleId, !App.articleDetails(currentArticleId).isRead) }
     function toggleStar() { if (currentArticleId > 0) App.setStarred(currentArticleId, !App.articleDetails(currentArticleId).isStarred) }
-    function clearRead() { App.articles.clearRead(); if (list.currentIndex >= list.count) list.currentIndex = list.count - 1 }
+    function clearRead() { App.articles.clearRead(); list.currentIndex = App.articles.rowForArticle(pane.currentArticleId) }
     function focusSearch() { search.open = true; search.focusInput() }
     function closeSearch() { search.text = ""; search.open = false; App.articles.searchQuery = "" }
 
@@ -67,18 +67,17 @@ Rectangle {
         }
         onDragEnded: if (contentY < -80) App.refresh()
 
-        // Mark as read on scroll: rows whose bottom edge passed the top edge, debounced.
+        // Mark as read on scroll: rows fully above the viewport, computed from fixed row
+        // height (delegates for scrolled-past rows are recycled, so itemAtIndex(i) would
+        // return null for exactly the rows this needs to inspect), debounced.
         onContentYChanged: scrollMark.restart()
         Timer {
             id: scrollMark
             interval: 500
             onTriggered: {
-                const top = list.contentY
-                for (let i = 0; i < list.count; ++i) {
-                    const item = list.itemAtIndex(i)
-                    if (!item) continue
-                    if (item.y + item.height > top) break
-                    if (!item.model.isRead && App.markReadOnScroll(item.model.accountId)) App.setRead(item.model.articleId, true)
+                const passed = Math.max(0, Math.min(list.count, Math.floor((list.contentY - list.originY) / Style.rowHeight)))
+                for (let i = 0; i < passed; ++i) {
+                    if (!App.articles.isReadAt(i) && App.markReadOnScroll(App.articles.accountIdAt(i))) App.setRead(App.articles.articleIdAt(i), true)
                 }
             }
         }

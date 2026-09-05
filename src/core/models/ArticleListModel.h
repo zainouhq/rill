@@ -31,6 +31,8 @@ public:
 
     Q_INVOKABLE int rowForArticle(qint64 id) const;
     Q_INVOKABLE qint64 articleIdAt(int row) const;
+    Q_INVOKABLE bool isReadAt(int row) const;
+    Q_INVOKABLE qint64 accountIdAt(int row) const;
     Q_INVOKABLE int nextUnreadRow(int fromRow) const;
     Q_INVOKABLE void clearRead();
     static constexpr int kRowLimit = 1000;

@@ -250,6 +250,19 @@ private slots:
         QCOMPARE(m.rowCount(), 4);
         QCOMPARE(role(m, 3, "accountId").toLongLong(), f.acc);
     }
+    void rowAccessors() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const Fx f = seed(s);
+        ArticleListModel m(s);
+        m.setView(int(ViewKind::All), 0);
+        QCOMPARE(m.rowCount(), 3);
+        s.setRead(m.articleIdAt(0), true);
+        QCOMPARE(m.isReadAt(0), true);
+        QCOMPARE(m.isReadAt(1), false);
+        QCOMPARE(m.accountIdAt(0), f.acc);
+        QCOMPARE(m.isReadAt(99), true);
+        QCOMPARE(m.accountIdAt(99), qint64(0));
+    }
     void articleModelClearReadRemovesRowsUntilViewChanges() {
         Store s; QVERIFY(s.open(":memory:"));
         seed(s);

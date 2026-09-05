@@ -72,6 +72,14 @@ qint64 ArticleListModel::articleIdAt(int row) const {
     return (row >= 0 && row < m_rows.size()) ? m_rows[row].id : 0;
 }
 
+bool ArticleListModel::isReadAt(int row) const {
+    return (row >= 0 && row < m_rows.size()) ? m_rows[row].isRead : true;
+}
+
+qint64 ArticleListModel::accountIdAt(int row) const {
+    return (row >= 0 && row < m_rows.size()) ? m_feedAccounts.value(m_rows[row].feedId) : 0;
+}
+
 int ArticleListModel::nextUnreadRow(int fromRow) const {
     for (int i = std::max(0, fromRow + 1); i < m_rows.size(); ++i) if (!m_rows[i].isRead) return i;
     return -1;

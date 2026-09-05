@@ -96,7 +96,8 @@ Item {
             acceptedDevices: PointerDevice.TouchPad
             orientation: Qt.Horizontal
             onWheel: function(event) {
-                row.offset = Math.max(-140, Math.min(140, row.offset + event.pixelDelta.x))
+                const dx = event.pixelDelta.x !== 0 ? event.pixelDelta.x : event.angleDelta.x / 4
+                row.offset = Math.max(-140, Math.min(140, row.offset + dx))
                 release.restart()
             }
         }
