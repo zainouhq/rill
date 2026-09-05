@@ -4,6 +4,7 @@ import Rill
 Rectangle {
     id: field
     property alias text: input.text
+    property alias echoMode: input.echoMode
     property string placeholder: ""
     signal accepted()
     height: 32
