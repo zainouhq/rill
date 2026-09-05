@@ -172,11 +172,12 @@ ApplicationWindow {
     Item {
         id: dialogs
         anchors.fill: parent
-        readonly property bool open: addFeed.open || addUrl.open || confirm.open || renameDlg.open
+        readonly property bool open: addFeed.open || addUrl.open || confirm.open || renameDlg.open || settingsPage.open
         AddFeedDialog { id: addFeed; onClosed: win.focusPane(win.focusedPane) }
         AddUrlDialog { id: addUrl; onClosed: win.focusPane(win.focusedPane) }
         ConfirmDialog { id: confirm; onClosed: win.focusPane(win.focusedPane) }
         RenameFeedDialog { id: renameDlg; onClosed: win.focusPane(win.focusedPane) }
+        SettingsPage { id: settingsPage }
     }
     function markAllRead() {
         const n = App.unreadCountInView(App.viewKind, App.viewId)
@@ -215,8 +216,10 @@ ApplicationWindow {
     Shortcut { sequences: ["/", "Ctrl+F"]; enabled: !win.modal; onActivated: { win.focusPane(2); articleList.focusSearch() } }
     Shortcut { sequences: ["Ctrl+N", "Meta+N"]; enabled: !win.modal; onActivated: addFeed.show() }
     Shortcut { sequences: ["Ctrl+L"]; enabled: !win.modal; onActivated: addUrl.show() }
+    Shortcut { sequences: ["Ctrl+,"]; onActivated: settingsPage.open ? settingsPage.close() : settingsPage.show() }
     Shortcut { sequences: ["Escape"]; onActivated: {
-        if (addFeed.open) addFeed.close(); else if (addUrl.open) addUrl.close(); else if (confirm.open) confirm.close(); else if (renameDlg.open) renameDlg.close()
+        if (settingsPage.open) settingsPage.close()
+        else if (addFeed.open) addFeed.close(); else if (addUrl.open) addUrl.close(); else if (confirm.open) confirm.close(); else if (renameDlg.open) renameDlg.close()
         else if (articleList.searchOpen) { articleList.closeSearch(); win.focusPane(2) }
         else if (win.typing) win.focusPane(win.focusedPane)
         else win.popStack() } }
