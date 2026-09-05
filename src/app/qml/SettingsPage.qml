@@ -68,12 +68,13 @@ Item {
                         model: App.accounts
                         SettingRow {
                             required property var model
+                            property bool on: App.markReadOnScroll(model.accountId)
                             visible: model.accountId > 0
                             height: visible ? 40 : 0
                             label: model.name
                             hint: model.kind === "freshrss" ? "FreshRSS" : model.kind === "readlater" ? "Saved links" : "Local feeds"
                             Text { text: "mark read on scroll"; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: 11; anchors.verticalCenter: parent.verticalCenter }
-                            Toggle { checked: App.markReadOnScroll(model.accountId); onToggled: function(c) { App.setMarkReadOnScroll(model.accountId, c) } }
+                            Toggle { checked: on; onToggled: function(c) { App.setMarkReadOnScroll(model.accountId, c); on = c } }
                         }
                     }
                     SettingRow { label: "FreshRSS"; hint: "Sync with a FreshRSS server arrives in the next release" }
@@ -102,7 +103,7 @@ Item {
         }
     }
     FileDialog { id: importDialog; title: "Import OPML"; nameFilters: ["OPML files (*.opml *.xml)", "All files (*)"]
-                 onAccepted: App.toast(App.importOpml(selectedFile.toString().replace("file://", ""))) }
+                 onAccepted: App.toast(App.importOpml(decodeURIComponent(selectedFile.toString().replace("file://", "")))) }
     FileDialog { id: exportDialog; title: "Export OPML"; fileMode: FileDialog.SaveFile; defaultSuffix: "opml"; nameFilters: ["OPML files (*.opml)"]
-                 onAccepted: App.toast(App.exportOpml(selectedFile.toString().replace("file://", ""))) }
+                 onAccepted: App.toast(App.exportOpml(decodeURIComponent(selectedFile.toString().replace("file://", "")))) }
 }

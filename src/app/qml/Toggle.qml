@@ -10,5 +10,5 @@ Item {
                 Behavior on color { ColorAnimation { duration: Style.d(Style.hover) } } }
     Rectangle { width: 14; height: 14; y: 2; x: toggle.checked ? 20 : 2; color: toggle.checked ? Theme.background : Theme.foreground
                 Behavior on x { NumberAnimation { duration: Style.d(Style.selectionMove); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } } }
-    TapHandler { onTapped: { toggle.checked = !toggle.checked; toggle.toggled(toggle.checked) } }
+    TapHandler { onTapped: toggle.toggled(!toggle.checked) }
 }

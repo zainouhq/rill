@@ -216,7 +216,7 @@ ApplicationWindow {
     Shortcut { sequences: ["/", "Ctrl+F"]; enabled: !win.modal; onActivated: { win.focusPane(2); articleList.focusSearch() } }
     Shortcut { sequences: ["Ctrl+N", "Meta+N"]; enabled: !win.modal; onActivated: addFeed.show() }
     Shortcut { sequences: ["Ctrl+L"]; enabled: !win.modal; onActivated: addUrl.show() }
-    Shortcut { sequences: ["Ctrl+,"]; onActivated: settingsPage.open ? settingsPage.close() : settingsPage.show() }
+    Shortcut { sequences: ["Ctrl+,"]; enabled: !win.modal || settingsPage.open; onActivated: settingsPage.open ? settingsPage.close() : settingsPage.show() }
     Shortcut { sequences: ["Escape"]; onActivated: {
         if (settingsPage.open) settingsPage.close()
         else if (addFeed.open) addFeed.close(); else if (addUrl.open) addUrl.close(); else if (confirm.open) confirm.close(); else if (renameDlg.open) renameDlg.close()
