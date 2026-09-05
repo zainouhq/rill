@@ -10,6 +10,7 @@ class ArticleListModel : public QAbstractListModel {
     Q_PROPERTY(int viewKind READ viewKind NOTIFY viewChanged)
     Q_PROPERTY(qint64 viewId READ viewId NOTIFY viewChanged)
     Q_PROPERTY(QString searchQuery READ searchQuery WRITE setSearchQuery NOTIFY searchQueryChanged)
+    Q_PROPERTY(int count READ count NOTIFY countChanged)
 public:
     enum Roles { ArticleIdRole = Qt::UserRole + 1, TitleRole, FeedTitleRole, AuthorRole, PublishedAtRole,
                  SummaryRole, IsReadRole, IsStarredRole, UrlRole, FeedIdRole, AccountIdRole, HighlightedTitleRole };
@@ -19,6 +20,7 @@ public:
     int rowCount(const QModelIndex& parent = {}) const override;
     QVariant data(const QModelIndex& index, int role) const override;
     QHash<int, QByteArray> roleNames() const override;
+    int count() const { return rowCount(); }
 
     Q_INVOKABLE void setView(int viewKind, qint64 id, qint64 accountId = 0);
     void setView(const ViewSelector& view);
@@ -44,6 +46,7 @@ public slots:
 signals:
     void viewChanged();
     void searchQueryChanged();
+    void countChanged();
 
 private:
     QList<ArticleRecord> fetch() const;

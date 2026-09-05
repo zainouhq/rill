@@ -22,6 +22,7 @@ ApplicationWindow {
     property int stackDepth: 2                                 // 0 accounts, 1 sidebar, 2 list, 3 article
     property int focusedPane: 2
     property int currentArticleId: 0
+    property alias confirmDialog: confirm
     readonly property bool typing: activeFocusItem !== null && activeFocusItem !== undefined
                                    && typeof activeFocusItem.cursorPosition === "number"
     readonly property bool modal: dialogs.open

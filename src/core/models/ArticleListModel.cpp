@@ -81,6 +81,7 @@ void ArticleListModel::setView(const ViewSelector& view) {
     beginResetModel();
     m_rows = fetch();
     endResetModel();
+    emit countChanged();
 }
 
 void ArticleListModel::setSearchQuery(const QString& query) {
@@ -90,6 +91,7 @@ void ArticleListModel::setSearchQuery(const QString& query) {
     beginResetModel();
     m_rows = fetch();
     endResetModel();
+    emit countChanged();
 }
 
 int ArticleListModel::rowForArticle(qint64 id) const {
@@ -154,6 +156,7 @@ void ArticleListModel::clearRead() {
         endRemoveRows();
         i = first - 1;
     }
+    emit countChanged();
 }
 
 void ArticleListModel::reload() {
@@ -165,6 +168,7 @@ void ArticleListModel::reload() {
         beginResetModel();
         m_rows = std::move(fresh);
         endResetModel();
+        emit countChanged();
         return;
     }
     for (int i = 0; i < fresh.size(); ++i) {
