@@ -62,7 +62,8 @@ private slots:
         std::optional<Result<QStringList>> unread;
         c.streamItemIds("user/-/state/com.google/reading-list", "user/-/state/com.google/read", 10000, [&](Result<QStringList> x) { unread = x; });
         QTRY_VERIFY(unread.has_value());
-        QCOMPARE(unread->value, (QStringList{"tag:google.com,2005:reader/item/0000000000000001", "tag:google.com,2005:reader/item/0000000000000003"}));
+        // Newest (highest published) first.
+        QCOMPARE(unread->value, (QStringList{"tag:google.com,2005:reader/item/0000000000000003", "tag:google.com,2005:reader/item/0000000000000001"}));
         std::optional<Result<QStringList>> starred;
         c.streamItemIds("user/-/state/com.google/starred", QString(), 10000, [&](Result<QStringList> x) { starred = x; });
         QTRY_VERIFY(starred.has_value());
@@ -91,6 +92,49 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(all.has_value(), 10000);
         QCOMPARE(all->value.size(), 250);
         QCOMPARE(srv.requests().size() - before, 3);                     // 100 + 100 + 50
+    }
+    void streamContentsPagesWithContinuation() {
+        FakeGReaderServer srv;
+        for (int i = 1; i <= 7; ++i) srv.items << item(QString("%1").arg(i, 16, 16, QChar('0')), QString("n%1").arg(i), i);
+        FreshRssClient c(&nam); c.setEndpoint(srv.baseUrl()); c.setAuthToken("AUTHTOKEN");
+        QStringList titles;
+        QString continuation;
+        int pages = 0;
+        for (; pages < 10; ++pages) {
+            std::optional<Result<GReaderContents>> r;
+            c.streamContents("user/-/state/com.google/reading-list", 0, 3, continuation, [&](Result<GReaderContents> x) { r = x; });
+            QTRY_VERIFY(r.has_value());
+            QVERIFY2(r->ok, qPrintable(r->error));
+            for (const auto& it : r->value.items) titles << it.title;
+            continuation = r->value.continuation;
+            if (continuation.isEmpty()) { ++pages; break; }
+        }
+        QCOMPARE(pages, 3);                                              // initial page + two continuations
+        QCOMPARE(titles, (QStringList{"n7", "n6", "n5", "n4", "n3", "n2", "n1"}));   // newest first, no duplicates
+        QVERIFY(continuation.isEmpty());
+    }
+    void malformedJsonIsAnError() {
+        FakeGReaderServer srv;
+        srv.overridePath = "/reader/api/0/subscription/list";
+        srv.overrideBody = "<html>not json</html>";
+        FreshRssClient c(&nam); c.setEndpoint(srv.baseUrl()); c.setAuthToken("AUTHTOKEN");
+        std::optional<Result<QList<GReaderSubscription>>> r;
+        c.subscriptionList([&](Result<QList<GReaderSubscription>> x) { r = x; });
+        QTRY_VERIFY(r.has_value());
+        QVERIFY(!r->ok);
+        QVERIFY2(r->error.startsWith("bad response"), qPrintable(r->error));
+    }
+    void serverErrorIsHttpError() {
+        FakeGReaderServer srv;
+        srv.overridePath = "/reader/api/0/subscription/list";
+        srv.overrideStatus = 500;
+        srv.overrideBody = "boom";
+        FreshRssClient c(&nam); c.setEndpoint(srv.baseUrl()); c.setAuthToken("AUTHTOKEN");
+        std::optional<Result<QList<GReaderSubscription>>> r;
+        c.subscriptionList([&](Result<QList<GReaderSubscription>> x) { r = x; });
+        QTRY_VERIFY(r.has_value());
+        QVERIFY(!r->ok);
+        QVERIFY2(r->error.startsWith("http 500:"), qPrintable(r->error));
     }
     void editTagRefreshesWriteTokenOnce() {
         FakeGReaderServer srv;

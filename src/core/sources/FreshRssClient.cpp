@@ -6,6 +6,7 @@
 #include <QJsonObject>
 #include <QNetworkReply>
 #include <QUrlQuery>
+#include <memory>
 
 namespace rill {
 
@@ -47,6 +48,17 @@ QString FreshRssClient::classify(int status, const QByteArray& body, const QStri
     return {};
 }
 
+QString FreshRssClient::parseJson(const QByteArray& body, const QString& requiredArrayKey, QJsonObject& out) {
+    QJsonParseError perr;
+    const QJsonDocument doc = QJsonDocument::fromJson(body, &perr);
+    if (perr.error != QJsonParseError::NoError) return QStringLiteral("bad response: %1").arg(perr.errorString());
+    if (!doc.isObject()) return QStringLiteral("bad response: expected a JSON object");
+    out = doc.object();
+    if (!requiredArrayKey.isEmpty() && !out.value(requiredArrayKey).isArray())
+        return QStringLiteral("bad response: missing '%1' array").arg(requiredArrayKey);
+    return {};
+}
+
 void FreshRssClient::get(const QString& path, const QUrlQuery& query, std::function<void(int, const QByteArray&, const QString&)> done) {
     QNetworkReply* reply = m_nam->get(request(path, query));
     connect(reply, &QNetworkReply::finished, this, [reply, done = std::move(done)] {
@@ -56,8 +68,9 @@ void FreshRssClient::get(const QString& path, const QUrlQuery& query, std::funct
     });
 }
 
-void FreshRssClient::post(const QString& path, const QUrlQuery& form, std::function<void(int, const QByteArray&, const QString&)> done) {
-    QNetworkRequest req = request(path, {});
+void FreshRssClient::post(const QString& path, const QUrlQuery& form, std::function<void(int, const QByteArray&, const QString&)> done,
+                           const QUrlQuery& urlQuery) {
+    QNetworkRequest req = request(path, urlQuery);
     req.setHeader(QNetworkRequest::ContentTypeHeader, "application/x-www-form-urlencoded");
     QNetworkReply* reply = m_nam->post(req, form.toString(QUrl::FullyEncoded).toUtf8());
     connect(reply, &QNetworkReply::finished, this, [reply, done = std::move(done)] {
@@ -89,8 +102,11 @@ void FreshRssClient::subscriptionList(Callback<QList<GReaderSubscription>> done)
     get("/reader/api/0/subscription/list", q, [done](int status, const QByteArray& body, const QString& err) {
         const QString problem = classify(status, body, err);
         if (!problem.isEmpty()) { done(Result<QList<GReaderSubscription>>::failure(problem)); return; }
+        QJsonObject root;
+        const QString parseErr = parseJson(body, "subscriptions", root);
+        if (!parseErr.isEmpty()) { done(Result<QList<GReaderSubscription>>::failure(parseErr)); return; }
         QList<GReaderSubscription> out;
-        for (const auto v : QJsonDocument::fromJson(body).object().value("subscriptions").toArray()) {
+        for (const auto v : root.value("subscriptions").toArray()) {
             const auto o = v.toObject();
             GReaderSubscription s;
             s.id = o.value("id").toString(); s.title = o.value("title").toString(); s.url = o.value("url").toString(); s.htmlUrl = o.value("htmlUrl").toString();
@@ -106,8 +122,11 @@ void FreshRssClient::streamItemIds(const QString& stream, const QString& exclude
     get("/reader/api/0/stream/items/ids", q, [done](int status, const QByteArray& body, const QString& err) {
         const QString problem = classify(status, body, err);
         if (!problem.isEmpty()) { done(Result<QStringList>::failure(problem)); return; }
+        QJsonObject root;
+        const QString parseErr = parseJson(body, "itemRefs", root);
+        if (!parseErr.isEmpty()) { done(Result<QStringList>::failure(parseErr)); return; }
         QStringList ids;
-        for (const auto v : QJsonDocument::fromJson(body).object().value("itemRefs").toArray()) ids << longItemId(v.toObject().value("id").toVariant().toString());
+        for (const auto v : root.value("itemRefs").toArray()) ids << longItemId(v.toObject().value("id").toVariant().toString());
         done(Result<QStringList>::success(ids));
     });
 }
@@ -134,7 +153,9 @@ void FreshRssClient::streamContents(const QString& stream, qint64 olderThan, int
     get("/reader/api/0/stream/contents/" + stream, q, [done](int status, const QByteArray& body, const QString& err) {
         const QString problem = classify(status, body, err);
         if (!problem.isEmpty()) { done(Result<GReaderContents>::failure(problem)); return; }
-        const auto root = QJsonDocument::fromJson(body).object();
+        QJsonObject root;
+        const QString parseErr = parseJson(body, "items", root);
+        if (!parseErr.isEmpty()) { done(Result<GReaderContents>::failure(parseErr)); return; }
         GReaderContents out;
         for (const auto v : root.value("items").toArray()) out.items << parseItem(v.toObject());
         out.continuation = root.value("continuation").toString();
@@ -143,29 +164,24 @@ void FreshRssClient::streamContents(const QString& stream, qint64 olderThan, int
 }
 
 void FreshRssClient::itemContents(const QStringList& longIds, Callback<QList<GReaderItem>> done) {
-    auto acc = std::make_shared<QList<GReaderItem>>();
-    auto remaining = std::make_shared<QStringList>(longIds);
-    auto step = std::make_shared<std::function<void()>>();
-    *step = [this, acc, remaining, step, done]() {
-        if (remaining->isEmpty()) { done(Result<QList<GReaderItem>>::success(*acc)); return; }
-        const QStringList batch = remaining->mid(0, 100);
-        remaining->erase(remaining->begin(), remaining->begin() + batch.size());
-        QUrlQuery form; for (const auto& id : batch) form.addQueryItem("i", id);
-        QUrlQuery q; q.addQueryItem("output", "json");
-        QNetworkRequest req = request("/reader/api/0/stream/items/contents", q);
-        req.setHeader(QNetworkRequest::ContentTypeHeader, "application/x-www-form-urlencoded");
-        QNetworkReply* reply = m_nam->post(req, form.toString(QUrl::FullyEncoded).toUtf8());
-        connect(reply, &QNetworkReply::finished, this, [reply, acc, step, done] {
-            reply->deleteLater();
-            const QByteArray body = reply->readAll();
-            const QString problem = classify(reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt(), body,
-                                             reply->error() != QNetworkReply::NoError ? reply->errorString() : QString());
-            if (!problem.isEmpty()) { done(Result<QList<GReaderItem>>::failure(problem)); return; }
-            for (const auto v : QJsonDocument::fromJson(body).object().value("items").toArray()) acc->append(parseItem(v.toObject()));
-            (*step)();
-        });
-    };
-    (*step)();
+    itemContentsStep(std::make_shared<QStringList>(longIds), std::make_shared<QList<GReaderItem>>(), std::move(done));
+}
+
+void FreshRssClient::itemContentsStep(std::shared_ptr<QStringList> remaining, std::shared_ptr<QList<GReaderItem>> acc, Callback<QList<GReaderItem>> done) {
+    if (remaining->isEmpty()) { done(Result<QList<GReaderItem>>::success(*acc)); return; }
+    const QStringList batch = remaining->mid(0, 100);
+    remaining->erase(remaining->begin(), remaining->begin() + batch.size());
+    QUrlQuery form; for (const auto& id : batch) form.addQueryItem("i", id);
+    QUrlQuery q; q.addQueryItem("output", "json");
+    post("/reader/api/0/stream/items/contents", form, [this, remaining, acc, done](int status, const QByteArray& body, const QString& err) {
+        const QString problem = classify(status, body, err);
+        if (!problem.isEmpty()) { done(Result<QList<GReaderItem>>::failure(problem)); return; }
+        QJsonObject root;
+        const QString parseErr = parseJson(body, "items", root);
+        if (!parseErr.isEmpty()) { done(Result<QList<GReaderItem>>::failure(parseErr)); return; }
+        for (const auto v : root.value("items").toArray()) acc->append(parseItem(v.toObject()));
+        itemContentsStep(remaining, acc, done);
+    }, q);
 }
 
 void FreshRssClient::withWriteToken(std::function<void(const QString&)> use, Callback<Unit> fail) {

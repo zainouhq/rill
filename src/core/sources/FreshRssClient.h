@@ -2,6 +2,8 @@
 #include <QNetworkAccessManager>
 #include <QObject>
 #include <QStringList>
+#include <QUrlQuery>
+#include <memory>
 #include "Source.h"
 
 namespace rill {
@@ -32,11 +34,18 @@ public:
 private:
     QNetworkRequest request(const QString& path, const QUrlQuery& query) const;
     void get(const QString& path, const QUrlQuery& query, std::function<void(int status, const QByteArray& body, const QString& error)> done);
-    void post(const QString& path, const QUrlQuery& form, std::function<void(int status, const QByteArray& body, const QString& error)> done);
+    void post(const QString& path, const QUrlQuery& form, std::function<void(int status, const QByteArray& body, const QString& error)> done,
+              const QUrlQuery& urlQuery = {});
     void withWriteToken(std::function<void(const QString& token)> use, Callback<Unit> fail);
     void postEdit(const QString& path, QUrlQuery form, Callback<Unit> done, bool retried);
+    // Recurses (via a plain member-function call from the completion callback, not a self-referencing
+    // closure) until `remaining` is drained 100 ids at a time.
+    void itemContentsStep(std::shared_ptr<QStringList> remaining, std::shared_ptr<QList<GReaderItem>> acc, Callback<QList<GReaderItem>> done);
     static GReaderItem parseItem(const QJsonObject& o);
     static QString classify(int status, const QByteArray& body, const QString& netError);
+    // Parses `body` as a JSON object; if `requiredArrayKey` is non-empty, also requires that key to hold
+    // a JSON array. Returns an empty string on success (with `out` populated) or a "bad response: ..." error.
+    static QString parseJson(const QByteArray& body, const QString& requiredArrayKey, QJsonObject& out);
 
     QNetworkAccessManager* m_nam;
     QString m_endpoint, m_token, m_writeToken;

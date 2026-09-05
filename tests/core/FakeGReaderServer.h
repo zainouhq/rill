@@ -20,6 +20,11 @@ public:
     QList<QString> editCalls;                                // "add:<tag>|<ids>" / "remove:<tag>|<ids>"
     QList<QString> markAllCalls;                             // "<stream>|<ts>"
     int loginCalls = 0, tokenCalls = 0;
+    // When overridePath matches the next authorized request's path, respond with overrideStatus/overrideBody
+    // instead of the normal handling, then clear overridePath so later requests behave normally again.
+    QString overridePath;
+    int overrideStatus = 200;
+    QByteArray overrideBody;
     QList<FakeHttpServer::Request>& requests() { return m_http.requests; }
 
 private:

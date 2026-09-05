@@ -1,6 +1,8 @@
 #include "FakeGReaderServer.h"
 #include <QJsonDocument>
 #include <QUrlQuery>
+#include <algorithm>
+#include <limits>
 
 static QHash<QString, QStringList> formValues(const QString& body) {
     QHash<QString, QStringList> out;
@@ -45,6 +47,11 @@ FakeHttpServer::Response FakeGReaderServer::handle(const FakeHttpServer::Request
         res.status = 401; res.body = "Error=BadAuthentication"; return res;
     }
     if (!authorized(req)) { res.status = 401; res.body = "Unauthorized"; return res; }
+    if (!overridePath.isEmpty() && path == overridePath) {
+        res.status = overrideStatus; res.body = overrideBody;
+        overridePath.clear(); overrideStatus = 200;
+        return res;
+    }
     if (path == "/reader/api/0/token") { ++tokenCalls; res.body = writeToken.toUtf8(); return res; }
     if (path == "/reader/api/0/subscription/list") {
         QJsonArray subs;
@@ -56,12 +63,17 @@ FakeHttpServer::Response FakeGReaderServer::handle(const FakeHttpServer::Request
     }
     if (path == "/reader/api/0/stream/items/ids") {
         const QString s = query.queryItemValue("s"), xt = query.queryItemValue("xt");
-        QJsonArray refs;
+        const int n = query.queryItemValue("n").isEmpty() ? std::numeric_limits<int>::max() : query.queryItemValue("n").toInt();
+        QList<Item> matched;
         for (const auto& it : items) {
             const bool inStream = s.endsWith("reading-list") || (s.endsWith("starred") && it.starred);
             const bool excluded = xt.endsWith("/read") && it.read;
-            if (inStream && !excluded) refs << QJsonObject{{"id", QString::number(it.longId.right(16).toULongLong(nullptr, 16))}};
+            if (inStream && !excluded) matched << it;
         }
+        std::sort(matched.begin(), matched.end(), [](const Item& a, const Item& b) { return a.published > b.published; });
+        if (matched.size() > n) matched = matched.mid(0, n);
+        QJsonArray refs;
+        for (const auto& it : matched) refs << QJsonObject{{"id", QString::number(it.longId.right(16).toULongLong(nullptr, 16))}};
         return json({{"itemRefs", refs}});
     }
     if (path == "/reader/api/0/stream/items/contents") {
@@ -71,9 +83,16 @@ FakeHttpServer::Response FakeGReaderServer::handle(const FakeHttpServer::Request
     }
     if (path.startsWith("/reader/api/0/stream/contents/")) {
         const qint64 ot = query.queryItemValue("ot").toLongLong();
+        const int n = query.queryItemValue("n").isEmpty() ? std::numeric_limits<int>::max() : query.queryItemValue("n").toInt();
+        const int offset = query.queryItemValue("c").isEmpty() ? 0 : query.queryItemValue("c").toInt();
+        QList<Item> matched;
+        for (const auto& it : items) if (it.published >= ot) matched << it;
+        std::sort(matched.begin(), matched.end(), [](const Item& a, const Item& b) { return a.published > b.published; });
+        const QList<Item> page = matched.mid(offset, n);
         QJsonArray out;
-        for (const auto& it : items) if (it.published >= ot) out << itemJson(it);
-        return json({{"items", out}, {"continuation", ""}});
+        for (const auto& it : page) out << itemJson(it);
+        const QString continuation = (offset + page.size() < matched.size()) ? QString::number(offset + page.size()) : QString();
+        return json({{"items", out}, {"continuation", continuation}});
     }
     if (path == "/reader/api/0/edit-tag" || path == "/reader/api/0/mark-all-as-read") {
         if (form.value("T").value(0) != writeToken || rejectWriteTokenOnce) { rejectWriteTokenOnce = false; res.status = 401; res.body = "Unauthorized"; return res; }
