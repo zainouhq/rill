@@ -10,7 +10,7 @@ Rectangle {
     signal actionTriggered()
     function show(message, action) { text = message; actionLabel = action; shown = true }
     function hide() { shown = false }
-    anchors { left: parent.left; right: parent.right; top: parent.top }
+    anchors { left: parent.left; right: parent.right }
     height: 36
     y: shown ? 0 : -height
     visible: y > -height

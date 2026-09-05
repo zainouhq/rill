@@ -23,6 +23,7 @@ ApplicationWindow {
     property int focusedPane: 2
     property int currentArticleId: 0
     property alias confirmDialog: confirm
+    property alias banner: banner
     readonly property bool typing: activeFocusItem !== null && activeFocusItem !== undefined
                                    && typeof activeFocusItem.cursorPosition === "number"
     readonly property bool modal: dialogs.open

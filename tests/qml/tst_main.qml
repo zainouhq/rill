@@ -99,4 +99,12 @@ TestCase {
         App.selectView(3, 0)                              // restore the All view before dropping the bulk feed
         TestSeed.removeFeed(feedId)
     }
+    function test_bannerHiddenUntilAuthRequired() {
+        const win = makeWin(1400)
+        tryVerify(() => !win.banner.visible)
+        win.banner.show("x", "Sign in again")
+        tryVerify(() => win.banner.visible && win.banner.y === 0, 1000)
+        win.banner.hide()
+        tryVerify(() => !win.banner.visible, 1000)
+    }
 }
