@@ -1,9 +1,9 @@
 # Maintainer: Peter Baricic <hi@zainou.com>
 #
 # Builds the checkout this file sits in ($startdir) rather than a release tarball, so source=() is
-# empty and pkgver() follows the version in CMakeLists.txt. Run `makepkg -si` from the checkout.
+# empty. Run `makepkg -si` from the checkout; after uncommitted changes, `makepkg -sif`.
 pkgname=rill
-pkgver=0.1.0
+pkgver=0.1.0.r71.gbaa1c8f
 pkgrel=1
 pkgdesc="Keyboard-first RSS reader for Omarchy with FreshRSS sync"
 arch=('x86_64')
@@ -18,8 +18,17 @@ source=()
 # delete $srcdir), so its work directories go under the ignored build/ instead.
 if [[ ${BUILDDIR:-} -ef ${startdir:-} ]]; then BUILDDIR="$startdir/build/makepkg"; fi
 
+# The CMake version plus the commit, e.g. 0.1.0.r71.gbaa1c8f: makepkg -i installs an already-built
+# package of the same version instead of building, so a version that never changes kept reinstalling
+# the first build. makepkg writes the result back into pkgver= above.
 pkgver() {
-    sed -n 's/^project(rill VERSION \([0-9.]*\).*/\1/p' "$startdir/CMakeLists.txt"
+    local version
+    version=$(sed -n 's/^project(rill VERSION \([0-9.]*\).*/\1/p' "$startdir/CMakeLists.txt")
+    if git -C "$startdir" rev-parse --git-dir >/dev/null 2>&1; then
+        printf '%s.r%s.g%s\n' "$version" "$(git -C "$startdir" rev-list --count HEAD)" "$(git -C "$startdir" rev-parse --short HEAD)"
+    else
+        printf '%s\n' "$version"
+    fi
 }
 
 build() {
