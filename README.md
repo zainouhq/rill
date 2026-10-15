@@ -12,9 +12,11 @@ git clone https://github.com/zainou/rill && cd rill
 makepkg -si
 ```
 
-This builds a Release binary and installs `rill`, its desktop entry, icons and AppStream
-metadata under `/usr`. Launch it from the Omarchy menu (Super+Space → Rill) or run `rill`.
-`rill <file.opml>` imports subscriptions; `rill <url>` saves a page to Read Later.
+This builds a Release binary from the checkout and installs `rill`, its desktop entry, icons
+and AppStream metadata under `/usr`. Launch it from the Omarchy menu (Super+Space → Rill) or run
+`rill`. `rill <file.opml>` imports subscriptions; `rill <url>` saves a page to Read Later;
+`rill feed://example.com/feed.xml` (or a `feed:` link opened from the browser, which the desktop
+entry registers Rill for) subscribes to the feed.
 
 ## FreshRSS
 
@@ -26,9 +28,10 @@ the next successful sync.
 
 ## Build
 
-Requires Qt 6.8+ (Core, Network, Sql, Gui, Quick, QuickControls2, QuickTest, Test,
-WebEngineCore, WebEngineQuick) and CMake 3.25+. To install runtime and build dependencies
-on Arch, run:
+Requires Qt 6.8+ (Core, Network, Sql, Gui, Quick, QuickControls2, WebEngineCore,
+WebEngineQuick) and CMake 3.25+. The tests also need Qt's QuickTest and Test modules; they are
+built by default, and `-DRILL_BUILD_TESTS=OFF` skips them. To install runtime and build
+dependencies on Arch, run:
 
 ```bash
 sudo pacman -S qt6-base qt6-declarative qt6-webengine qt6-svg cmake ninja librsvg
@@ -71,6 +74,12 @@ ctest --test-dir build --output-on-failure
 This runs the core, app, and QML test suites (QML tests are labelled `qml`; the WebEngine
 snapshot test is labelled `webengine`). For manual verification of motion and interaction
 details that automated tests don't cover, see `docs/MOTION-CHECKLIST.md`.
+
+## License
+
+Rill is MIT licensed (`LICENSE`). It bundles Mozilla's Readability.js, which is Apache-2.0
+(`third_party/readability/LICENSE.md`); both licences are installed under
+`/usr/share/licenses/rill/`.
 
 ## Design docs
 

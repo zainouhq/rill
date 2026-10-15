@@ -7,6 +7,17 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(RILL_BUILD_TESTS "Build tests" ON)
 
+# Release builds (the PKGBUILD's) use LTO where the toolchain supports it.
+if(CMAKE_BUILD_TYPE STREQUAL "Release")
+    include(CheckIPOSupported)
+    check_ipo_supported(RESULT RILL_IPO OUTPUT RILL_IPO_ERROR LANGUAGES CXX)
+    if(RILL_IPO)
+        set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+    else()
+        message(STATUS "LTO unavailable: ${RILL_IPO_ERROR}")
+    endif()
+endif()
+
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Network Sql Gui Quick QuickControls2 WebEngineCore WebEngineQuick)
 if(RILL_BUILD_TESTS)
     find_package(Qt6 6.8 REQUIRED COMPONENTS QuickTest Test)
@@ -16,6 +27,11 @@ qt_standard_project_setup(REQUIRES 6.8)
 add_subdirectory(src/core)
 add_subdirectory(src/app)
 add_subdirectory(data/icons)
+
+# Readability.js is compiled into the binary, so its Apache-2.0 licence ships alongside Rill's.
+include(GNUInstallDirs)
+install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/rill)
+install(FILES third_party/readability/LICENSE.md DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/rill RENAME Readability-LICENSE.md)
 
 if(RILL_BUILD_TESTS)
     enable_testing()

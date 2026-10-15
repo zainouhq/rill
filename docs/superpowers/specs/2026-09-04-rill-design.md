@@ -236,6 +236,8 @@ Sync algorithm:
 
 **Implementation notes (2026-09-05):** First sync fetches subscriptions and pulls article contents for the union of unread articles, starred articles, and those from the last 30 days. Incremental syncs use a window of `last_sync_at − 5 min` and allow up to 10 pages of 500 items each to avoid unbounded accumulation. The mark-all-read operation maps a `folder:<id>` scope to the folder's `user/-/label/<name>` stream, a `feed:<id>` scope to the feed's `feed/<url>` stream, and `all` to the reading-list stream; unknown scopes fail without calling the server. Remote state (unread and starred id lists) is applied after every item fetch, so the server wins once the queue has drained. Actions that fail 10 or more times are dropped with a warning to prevent queue blockage. A drain terminates at the first `auth:` error, and the engine finishes the account with that error, raises the "Sign in again" banner, and skips further fetching for that account until re-login succeeds.
 
+**Implementation notes (2026-10-15):** Failures carry a prefix the sync layer keys on: `auth:` (401/403), `network:` (no response, timeout, 5xx, 429, a redirect that was not followed) or `http <code>:` / `bad response:` (permanent). A drain stops at the first `auth:` or `network:` error without counting an attempt, so an offline queue keeps growing instead of hitting the poison cap; only permanent failures count toward the 10 attempts, and dropped actions raise a toast. Redirects are followed only within the endpoint's origin, plus an http → https upgrade on the same host, so neither the token nor the password reaches another host. Every request has a 60 s hard deadline and a 50 MB body cap on top of the 20 s inactivity timeout. Unread and starred id lists are paged with `c` and applied only when every page arrived; a partial list never becomes the remote state. Edit-tag and mark-all-as-read succeed only on an `OK` body. A server-side mark-all-read cuts at the account's last sync (`ts`), so items the server crawled since were never shown and stay unread. Feeds are matched by remote id before URL, so a server-side URL change keeps the feed's articles.
+
 ## 8. SyncEngine and ActionQueue
 
 - One engine, one timer. Default interval 15 min (setting: 5/15/30/60/manual).
@@ -289,6 +291,15 @@ Sync algorithm:
   opened with `QDesktopServices::openUrl`. Middle click copies the link.
 - Scrolling: `space` scrolls one page; at the bottom, `space` advances to the
   next unread article (Reeder behaviour).
+
+**Implementation notes (2026-10-15):** The article document carries a `script-src 'none'` CSP, so feed
+HTML's scripts and `on*` handlers never run while JavaScript stays on for embedded players; page
+scrolling runs as one-off ApplicationWorld scripts rather than an injected controller script; the
+base URL (and `<base>`) is set only for http(s) articles, and file URLs are blocked. Reader View
+parses the fetched page with `DOMParser` in the isolated world, so the page's own scripts, frames and
+subresources never run or load; only http(s) HTML up to 5 MB is accepted, two extractions run at once.
+Bionic Reading is a tag-aware C++ pass that skips `svg`, `math`, `script`, `style`, `textarea`,
+`title`, `code` and `pre`. Clicked links open only for http(s) and mailto.
 
 ## 11. Search
 

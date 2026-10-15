@@ -4,7 +4,7 @@
   <name>Rill</name>
   <summary>Keyboard-first RSS reader for Omarchy</summary>
   <metadata_license>CC0-1.0</metadata_license>
-  <project_license>MIT</project_license>
+  <project_license>MIT AND Apache-2.0</project_license>
   <description>
     <p>Rill is a fast, keyboard-driven RSS reader in the spirit of Reeder Classic. It reads local feeds, imports OPML, syncs with FreshRSS and keeps a Read Later list, with a Reader View and full-text search.</p>
   </description>

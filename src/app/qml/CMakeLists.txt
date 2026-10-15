@@ -4,6 +4,7 @@ qt_add_qml_module(rillqml
     URI Rill
     VERSION 1.0
     STATIC
+    OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/qml/Rill
     QML_FILES
         Main.qml Style.qml Icons.qml
         FocusInset.qml PaneSplitter.qml Scrim.qml Badge.qml Toast.qml
