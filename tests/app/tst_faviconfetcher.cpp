@@ -1,25 +1,75 @@
 #include <QtTest>
 #include <QTemporaryDir>
 #include <QNetworkAccessManager>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include "FaviconFetcher.h"
 #include "store/Store.h"
 #include "../core/FakeHttpServer.h"
 
 using namespace rill;
 
+static const QByteArray kPng = QByteArray::fromHex("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000b49444154789c6360000200000500017a5eab3f0000000049454e44ae426082");
+
+// A raw HTTP peer for what FakeHttpServer cannot do: it sends `head`, then `chunk` every
+// `intervalMs` until the client hangs up.
+class StreamServer : public QObject {
+public:
+    StreamServer(const QByteArray& head, const QByteArray& chunk, int intervalMs) {
+        m_server.listen(QHostAddress::LocalHost, 0);
+        connect(&m_server, &QTcpServer::newConnection, this, [this, head, chunk, intervalMs] {
+            while (QTcpSocket* s = m_server.nextPendingConnection()) {
+                connect(s, &QTcpSocket::disconnected, this, [this] { ++closed; });
+                connect(s, &QTcpSocket::readyRead, this, [s, head, chunk, intervalMs] {
+                    s->readAll();
+                    if (s->property("seen").toBool()) return;
+                    s->setProperty("seen", true);
+                    s->write(head);
+                    auto* t = new QTimer(s);
+                    connect(t, &QTimer::timeout, s, [s, chunk] { if (s->state() == QAbstractSocket::ConnectedState) s->write(chunk); });
+                    t->start(intervalMs);
+                });
+            }
+        });
+    }
+    QString baseUrl() const { return QStringLiteral("http://127.0.0.1:%1").arg(m_server.serverPort()); }
+    int closed = 0;
+
+private:
+    QTcpServer m_server;
+};
+
+static const QByteArray kStreamHead = "HTTP/1.1 200 OK\r\nContent-Type: image/x-icon\r\nConnection: close\r\n\r\n";
+
 class tst_faviconfetcher : public QObject {
     Q_OBJECT
     QNetworkAccessManager nam;
+
+    struct Fixture {
+        Store store;
+        qint64 account = 0, feed = 0;
+        explicit Fixture(const QString& siteUrl) {
+            store.open(":memory:");
+            AccountRecord a; a.kind = "local"; a.name = "L"; account = store.addAccount(a);
+            FeedRecord f; f.accountId = account; f.url = "https://example.com/feed"; f.title = "F"; f.siteUrl = siteUrl;
+            feed = store.upsertFeed(f);
+        }
+    };
+
 private slots:
     void faviconUrlFromSite() {
         QCOMPARE(FaviconFetcher::faviconUrl("https://example.com/blog/"), QUrl("https://example.com/favicon.ico"));
         QCOMPARE(FaviconFetcher::faviconUrl("https://example.com"), QUrl("https://example.com/favicon.ico"));
+        QCOMPARE(FaviconFetcher::faviconUrl("http://example.com:8080/x"), QUrl("http://example.com:8080/favicon.ico"));
         QVERIFY(!FaviconFetcher::faviconUrl("").isValid());
+        // Feed metadata is untrusted: only web sites are asked for an icon.
+        QVERIFY(FaviconFetcher::faviconUrl("file://host/etc/").isEmpty());
+        QVERIFY(FaviconFetcher::faviconUrl("ftp://example.com/").isEmpty());
+        QVERIFY(FaviconFetcher::faviconUrl("smb://example.com/share").isEmpty());
     }
     void fetchesAndStoresMissingIcons() {
         FakeHttpServer srv;
-        const QByteArray png = QByteArray::fromHex("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360000002000154a24f5f0000000049454e44ae426082");
-        srv.routeStatic("/favicon.ico", 200, png, {{"Content-Type", "image/png"}});
+        srv.routeStatic("/favicon.ico", 200, kPng, {{"Content-Type", "image/png"}});
         QTemporaryDir cache;
         Store s; QVERIFY(s.open(":memory:"));
         AccountRecord a; a.kind = "local"; a.name = "L"; const qint64 acc = s.addAccount(a);
@@ -34,6 +84,9 @@ private slots:
         const QString path = spy[0][1].toString();
         QVERIFY(path.startsWith(cache.path()));
         QVERIFY(QFile::exists(path));
+        QFile saved(path);
+        QVERIFY(saved.open(QIODevice::ReadOnly));
+        QCOMPARE(saved.readAll(), kPng);
         QCOMPARE(s.feed(feed)->iconPath, path);
         QVERIFY(s.feed(noSite)->iconPath.isEmpty());
         QCOMPARE(state.count(), 1);
@@ -54,6 +107,68 @@ private slots:
         fetcher.fetchMissing(acc);
         QTest::qWait(200);
         QCOMPARE(srv.requests.size(), 1);
+    }
+    // A soft 404 (or anything else that does not decode as an image) is not saved, so the next
+    // run asks again instead of showing a broken icon for good.
+    void rejectsResponsesThatAreNotImages_data() {
+        QTest::addColumn<QString>("type");
+        QTest::addColumn<QByteArray>("body");
+        const QByteArray page = "<!doctype html><html><body><h1>Page not found</h1><p>Try the home page.</p></body></html>";
+        QTest::newRow("soft 404") << "text/html" << page;
+        QTest::newRow("mislabelled") << "image/png" << page;
+        QTest::newRow("truncated png") << "image/png" << kPng.left(40);
+    }
+    void rejectsResponsesThatAreNotImages() {
+        QFETCH(QString, type);
+        QFETCH(QByteArray, body);
+        FakeHttpServer srv;
+        srv.routeStatic("/favicon.ico", 200, body, {{"Content-Type", type}});
+        QTemporaryDir cache;
+        Fixture fx(srv.baseUrl() + "/");
+        FaviconFetcher fetcher(fx.store, &nam, cache.path());
+        QSignalSpy spy(&fetcher, &FaviconFetcher::fetched);
+        fetcher.fetchMissing(fx.account);
+        QTRY_COMPARE_WITH_TIMEOUT(srv.requests.size(), 1, 5000);
+        QTest::qWait(300);
+        QCOMPARE(spy.count(), 0);
+        QVERIFY(fx.store.feed(fx.feed)->iconPath.isEmpty());
+        QVERIFY(QDir(cache.path()).isEmpty());
+    }
+    void reportsWriteFailures() {
+        FakeHttpServer srv;
+        srv.routeStatic("/favicon.ico", 200, kPng, {{"Content-Type", "image/png"}});
+        QTemporaryDir cache;
+        QVERIFY(QFile::setPermissions(cache.path(), QFile::ReadOwner | QFile::ExeOwner));
+        Fixture fx(srv.baseUrl() + "/");
+        FaviconFetcher fetcher(fx.store, &nam, cache.path());
+        QSignalSpy spy(&fetcher, &FaviconFetcher::fetched);
+        fetcher.fetchMissing(fx.account);
+        QTRY_COMPARE_WITH_TIMEOUT(srv.requests.size(), 1, 5000);
+        QTest::qWait(300);
+        QFile::setPermissions(cache.path(), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        QCOMPARE(spy.count(), 0);
+        QVERIFY(fx.store.feed(fx.feed)->iconPath.isEmpty());
+    }
+    void stopsAnEndlessIcon() {
+        StreamServer endless(kStreamHead, QByteArray(64 * 1024, '\0'), 1);
+        QTemporaryDir cache;
+        Fixture fx(endless.baseUrl() + "/");
+        FaviconFetcher fetcher(fx.store, &nam, cache.path());
+        QSignalSpy spy(&fetcher, &FaviconFetcher::fetched);
+        fetcher.fetchMissing(fx.account);
+        QTRY_COMPARE_WITH_TIMEOUT(endless.closed, 1, 5000);
+        QCOMPARE(spy.count(), 0);
+        QVERIFY(fx.store.feed(fx.feed)->iconPath.isEmpty());
+    }
+    void deadlineStopsATricklingIcon() {
+        StreamServer trickle(kStreamHead, QByteArray(1, '\0'), 100);
+        QTemporaryDir cache;
+        Fixture fx(trickle.baseUrl() + "/");
+        FaviconFetcher fetcher(fx.store, &nam, cache.path());
+        fetcher.setDeadline(1000);
+        fetcher.fetchMissing(fx.account);
+        QTRY_COMPARE_WITH_TIMEOUT(trickle.closed, 1, 5000);
+        QVERIFY(fx.store.feed(fx.feed)->iconPath.isEmpty());
     }
 };
 QTEST_GUILESS_MAIN(tst_faviconfetcher)

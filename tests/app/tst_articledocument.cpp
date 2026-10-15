@@ -4,6 +4,7 @@
 #include "theme/ThemeProvider.h"
 
 using namespace rill;
+using namespace Qt::StringLiterals;
 
 class tst_articledocument : public QObject {
     Q_OBJECT
@@ -17,6 +18,26 @@ private slots:
         QCOMPARE(bionicHtml("<a href=\"https://example.com/longpath\">link</a>"),
                  "<a href=\"https://example.com/longpath\"><b class=\"rb\">li</b>nk</a>");   // attributes untouched
         QCOMPARE(bionicHtml("caf&eacute; naïve"), "<b class=\"rb\">ca</b>f&eacute; <b class=\"rb\">na</b>ïve");  // entities are word boundaries
+    }
+    void bionicLeavesMarkupIntact() {
+        // A '>' inside a quoted attribute value does not end the tag; an unquoted apostrophe does not open a quote.
+        QCOMPARE(bionicHtml("<img alt=\"a > b\" src=\"https://example.com/longname.png\"> words"),
+                 "<img alt=\"a > b\" src=\"https://example.com/longname.png\"> <b class=\"rb\">wo</b>rds");
+        QCOMPARE(bionicHtml("<a title=it's href=/x>link</a>"), "<a title=it's href=/x><b class=\"rb\">li</b>nk</a>");
+        // Text that is not prose, or whose element would break with markup inside, passes through, nesting included.
+        const QString kept = "<svg viewBox=\"0 0 10 10\"><text x=\"1\">Label text</text><svg><title>Inner</title></svg><desc>more</desc></svg>"
+                             "<math><mi>sin</mi></math><textarea>raw <words></textarea><title>Page title</title>"
+                             "<PRE><code>keep this</code> also</PRE><style>p > a { color: red }</style>"
+                             "<script>if (a<b) x = '</p>';</script><!-- comment > words -->";
+        QCOMPARE(bionicHtml(kept + " after"), kept + " <b class=\"rb\">af</b>ter");
+        QCOMPARE(bionicHtml("<svg/> after"), "<svg/> <b class=\"rb\">af</b>ter");
+        QCOMPARE(bionicHtml("a < b and more"), "a < b <b class=\"rb\">an</b>d <b class=\"rb\">mo</b>re");   // a lone '<' is text
+        // Lengths are counted in code points, so a word outside the BMP is never split inside a surrogate pair.
+        QCOMPARE(bionicHtml(u"\U00010330\U00010331\U00010332"_s), u"<b class=\"rb\">\U00010330\U00010331</b>\U00010332"_s);
+        QCOMPARE(bionicHtml(u"\U00010330\U00010331"_s), u"\U00010330\U00010331"_s);
+        // Combining marks stay with their letter.
+        QCOMPARE(bionicHtml(u"nai\u0308ve"_s), u"<b class=\"rb\">na</b>i\u0308ve"_s);
+        QCOMPARE(bionicHtml(u"ve\u0301ro"_s), u"<b class=\"rb\">ve\u0301</b>ro"_s);
     }
     void cssUsesThemeTokensAndOptions() {
         QTemporaryDir dir;
@@ -33,6 +54,19 @@ private slots:
         QVERIFY(css.contains("border-radius: 0"));
         ArticleDocumentOptions fallback;
         QVERIFY(articleCss(theme, fallback).contains("font-family: \"TestSans\""));
+    }
+    void cssFollowsThemeModeAndKeepsEmbedsInProportion() {
+        QTemporaryDir dir;
+        ThemeProvider theme(dir.path());
+        theme.setFontResolver([](const QString&) { return "TestSans"; });
+        theme.setFallbackDark(true);
+        QVERIFY(articleCss(theme, {}).contains(":root { color-scheme: dark; }"));
+        theme.setFallbackDark(false);
+        const QString css = articleCss(theme, {});
+        QVERIFY(css.contains(":root { color-scheme: light; }"));
+        // height:auto would squash an iframe to its 150 px default; tst_readerextractor renders the result.
+        QVERIFY(css.contains("img, video { max-width: 100%; height: auto; }"));
+        QVERIFY(css.contains("aspect-ratio: attr(width type(<number>)) / attr(height type(<number>))"));
     }
     void documentWrapsBodyWithBaseAndStyle() {
         QTemporaryDir dir;

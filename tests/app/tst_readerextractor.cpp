@@ -1,35 +1,92 @@
 #include <QtTest>
 #include <QGuiApplication>
 #include <QNetworkAccessManager>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QTemporaryDir>
+#include <QWebEnginePage>
+#include <QWebEngineProfile>
+#include <QWebEngineScript>
 #include <QtWebEngineQuick/qtwebenginequickglobal.h>
+#include "reader/ArticleDocument.h"
 #include "reader/ReaderExtractor.h"
+#include "theme/ThemeProvider.h"
 #include "../core/FakeHttpServer.h"
 
 using namespace rill;
 
-static QByteArray articlePage() {
+static QByteArray prose() {
     QByteArray body;
     for (int i = 0; i < 6; ++i)
         body += "<p>Paragraph " + QByteArray::number(i) + ": the quick brown fox jumps over the lazy dog again and again, "
                 "producing enough prose for a readability heuristic to consider this the main content of the page. "
                 "It keeps going with more sentences so that the scoring favours this block over the navigation.</p>";
+    return body;
+}
+
+static QByteArray articlePage() {
     return "<!doctype html><html><head><title>Test Article | Site</title></head><body>"
            "<nav><ul><li><a href=\"/\">Home</a></li><li><a href=\"/about\">About</a></li></ul></nav>"
-           "<article><h1>Test Article</h1><p class=\"byline\">By Ada</p>" + body + "</article>"
+           "<article><h1>Test Article</h1><p class=\"byline\">By Ada</p>" + prose() + "</article>"
            "<footer>Copyright footer text</footer></body></html>";
 }
+
+// A raw HTTP peer for what FakeHttpServer cannot do: with an empty `head` it never answers;
+// otherwise it sends `head`, then `chunk` every `intervalMs` until the client hangs up.
+class StreamServer : public QObject {
+public:
+    explicit StreamServer(const QByteArray& head = {}, const QByteArray& chunk = {}, int intervalMs = 1) {
+        m_server.listen(QHostAddress::LocalHost, 0);
+        connect(&m_server, &QTcpServer::newConnection, this, [this, head, chunk, intervalMs] {
+            while (QTcpSocket* s = m_server.nextPendingConnection()) {
+                connect(s, &QTcpSocket::disconnected, this, [this] { ++closed; });
+                connect(s, &QTcpSocket::readyRead, this, [this, s, head, chunk, intervalMs] {
+                    const QByteArray request = s->readAll();
+                    if (s->property("seen").toBool()) return;
+                    s->setProperty("seen", true);
+                    paths << QString::fromLatin1(request.split(' ').value(1));
+                    if (head.isEmpty()) return;
+                    s->write(head);
+                    auto* t = new QTimer(s);
+                    connect(t, &QTimer::timeout, s, [this, s, chunk] {
+                        if (s->state() == QAbstractSocket::ConnectedState) { s->write(chunk); sent += chunk.size(); }
+                    });
+                    t->start(intervalMs);
+                });
+            }
+        });
+    }
+    QString baseUrl() const { return QStringLiteral("http://127.0.0.1:%1").arg(m_server.serverPort()); }
+
+    QStringList paths;
+    int closed = 0;
+    qint64 sent = 0;
+
+private:
+    QTcpServer m_server;
+};
+
+static const QByteArray kStreamHead = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n"
+                                      "<!doctype html><html><body><article>";
 
 class tst_readerextractor : public QObject {
     Q_OBJECT
     QNetworkAccessManager nam;
+
+    static std::optional<ExtractResult> run(ReaderExtractor& ex, const QUrl& url, int timeout = 30000) {
+        std::optional<ExtractResult> result;
+        ex.extract(url, [&](ExtractResult r) { result = r; });
+        [&] { QTRY_VERIFY_WITH_TIMEOUT(result.has_value(), timeout); }();
+        return result;
+    }
+
 private slots:
     void extractsMainContentFromUrl() {
         FakeHttpServer srv;
         srv.routeStatic("/post", 200, articlePage(), {{"Content-Type", "text/html; charset=utf-8"}});
         ReaderExtractor ex(&nam);
-        std::optional<ExtractResult> result;
-        ex.extract(QUrl(srv.baseUrl() + "/post"), [&](ExtractResult r) { result = r; });
-        QTRY_VERIFY_WITH_TIMEOUT(result.has_value(), 30000);
+        const auto result = run(ex, QUrl(srv.baseUrl() + "/post"));
+        QVERIFY(result);
         QVERIFY2(result->ok, qPrintable(result->error));
         QVERIFY(result->title.contains("Test Article"));
         QVERIFY(result->contentHtml.contains("Paragraph 3"));
@@ -38,9 +95,8 @@ private slots:
     void reportsHttpFailure() {
         FakeHttpServer srv;
         ReaderExtractor ex(&nam);
-        std::optional<ExtractResult> result;
-        ex.extract(QUrl(srv.baseUrl() + "/missing"), [&](ExtractResult r) { result = r; });
-        QTRY_VERIFY_WITH_TIMEOUT(result.has_value(), 10000);
+        const auto result = run(ex, QUrl(srv.baseUrl() + "/missing"), 10000);
+        QVERIFY(result);
         QVERIFY(!result->ok);
         QVERIFY(!result->error.isEmpty());
     }
@@ -51,53 +107,189 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(result.has_value(), 30000);
         QVERIFY(!result->ok);
     }
+    void resolvesRelativeLinksAgainstThePage() {
+        ReaderExtractor ex(&nam);
+        std::optional<ExtractResult> result;
+        ex.extractFromHtml("<html><body><article>" + QString::fromUtf8(prose()) + "<p><a href=\"next/page\">next</a></p></article></body></html>",
+                           QUrl("https://example.com/blog/post"), [&](ExtractResult r) { result = r; });
+        QTRY_VERIFY_WITH_TIMEOUT(result.has_value(), 30000);
+        QVERIFY2(result->ok, qPrintable(result->error));
+        QVERIFY2(result->contentHtml.contains("https://example.com/blog/next/page"), qPrintable(result->contentHtml));
+    }
     void stripsScriptsBeforeParsing() {
         FakeHttpServer srv;
-        // Same body prose as articlePage(), with a trailing script that would rewrite the body if
-        // it were ever allowed to run.
-        QByteArray body;
-        for (int i = 0; i < 6; ++i)
-            body += "<p>Paragraph " + QByteArray::number(i) + ": the quick brown fox jumps over the lazy dog again and again, "
-                    "producing enough prose for a readability heuristic to consider this the main content of the page. "
-                    "It keeps going with more sentences so that the scoring favours this block over the navigation.</p>";
+        // Same prose as articlePage(), with a trailing script that would rewrite the body if it
+        // were ever allowed to run.
         QByteArray page = "<!doctype html><html><head><title>Test Article | Site</title></head><body>"
                "<nav><ul><li><a href=\"/\">Home</a></li><li><a href=\"/about\">About</a></li></ul></nav>"
-               "<article><h1>Test Article</h1><p class=\"byline\">By Ada</p>" + body +
+               "<article><h1>Test Article</h1><p class=\"byline\">By Ada</p>" + prose() +
                "<script>document.body.innerHTML = 'HIJACKED_BY_SCRIPT';</script></article>"
                "<footer>Copyright footer text</footer></body></html>";
         srv.routeStatic("/post", 200, page, {{"Content-Type", "text/html; charset=utf-8"}});
         ReaderExtractor ex(&nam);
-        std::optional<ExtractResult> result;
-        ex.extract(QUrl(srv.baseUrl() + "/post"), [&](ExtractResult r) { result = r; });
-        QTRY_VERIFY_WITH_TIMEOUT(result.has_value(), 30000);
+        const auto result = run(ex, QUrl(srv.baseUrl() + "/post"));
+        QVERIFY(result);
         QVERIFY2(result->ok, qPrintable(result->error));
         QVERIFY(result->contentHtml.contains("Paragraph 3"));
         QVERIFY(!result->contentHtml.contains("HIJACKED_BY_SCRIPT"));
     }
+    // No event handler runs and nothing the page references is fetched, so a dead embed cannot
+    // stall the extraction. `<header>` without a `<head>` used to catch the CSP meta, and the
+    // onload handler then ran.
+    void pageNeverRunsOrLoadsAnything() {
+        FakeHttpServer srv;
+        StreamServer dead;
+        // Readability keeps the handler attributes, so the marker is assembled only when one runs.
+        const QByteArray hijack = "document.querySelector('article').insertAdjacentHTML('afterbegin','<p>HIJ' + 'ACKED</p>')";
+        const QByteArray page = "<!doctype html><html><body onload=\"" + hijack + "\"><header>Site header</header>"
+                                "<link rel=\"stylesheet\" href=\"/style.css\"><article><h1>Test Article</h1>" + prose() +
+                                "<img src=\"/pixel.png\" onerror=\"" + hijack + "\"><iframe src=\"" + dead.baseUrl().toUtf8() + "/embed\"></iframe>"
+                                "</article></body></html>";
+        srv.routeStatic("/post", 200, page, {{"Content-Type", "text/html"}});
+        ReaderExtractor ex(&nam);
+        QElapsedTimer clock;
+        clock.start();
+        const auto result = run(ex, QUrl(srv.baseUrl() + "/post"));
+        QVERIFY(result);
+        QVERIFY2(result->ok, qPrintable(result->error));
+        QVERIFY2(clock.elapsed() < 10000, qPrintable(QString::number(clock.elapsed())));
+        QVERIFY(!result->contentHtml.contains("HIJACKED"));
+        QTest::qWait(300);
+        QCOMPARE(dead.paths, QStringList());
+        QStringList paths; for (const auto& r : srv.requests) paths << r.path;
+        QVERIFY2(paths == QStringList{"/post"}, qPrintable(paths.join(", ")));
+    }
     void decodesDeclaredCharset() {
         FakeHttpServer srv;
-        QByteArray body;
-        for (int i = 0; i < 6; ++i)
-            body += "<p>Paragraph " + QByteArray::number(i) + ": the quick brown fox jumps over the lazy dog again and again, "
-                    "producing enough prose for a readability heuristic to consider this the main content of the page. "
-                    "It keeps going with more sentences so that the scoring favours this block over the navigation.</p>";
         QByteArray page = QByteArray("<!doctype html><html><head><meta charset=\"iso-8859-1\">"
                                       "<title>Test caf\xe9 Article | Site</title></head><body>"
-                                      "<article><h1>Test caf\xe9 Article</h1><p class=\"byline\">By Ada</p>") + body +
+                                      "<article><h1>Test caf\xe9 Article</h1><p class=\"byline\">By Ada</p>") + prose() +
                            "<footer>Copyright footer text</footer></article></body></html>";
         srv.routeStatic("/post", 200, page, {{"Content-Type", "text/html"}});
         ReaderExtractor ex(&nam);
-        std::optional<ExtractResult> result;
-        ex.extract(QUrl(srv.baseUrl() + "/post"), [&](ExtractResult r) { result = r; });
-        QTRY_VERIFY_WITH_TIMEOUT(result.has_value(), 30000);
+        const auto result = run(ex, QUrl(srv.baseUrl() + "/post"));
+        QVERIFY(result);
         QVERIFY2(result->ok, qPrintable(result->error));
         QVERIFY2(result->title.contains(QString::fromUtf8("café")), qPrintable(result->title));
+    }
+    void decodesHeaderCharset() {
+        FakeHttpServer srv;
+        // windows-1251 "Привет", with no <meta> declaration: only the header names the charset.
+        const QByteArray word = "\xCF\xF0\xE8\xE2\xE5\xF2";
+        srv.routeStatic("/post", 200, "<!doctype html><html><head><title>" + word + " Title</title></head><body><article><h1>" + word +
+                                      "</h1>" + prose() + "</article></body></html>",
+                        {{"Content-Type", "text/html; charset=\"windows-1251\""}});
+        ReaderExtractor ex(&nam);
+        const auto result = run(ex, QUrl(srv.baseUrl() + "/post"));
+        QVERIFY(result);
+        QVERIFY2(result->ok, qPrintable(result->error));
+        QVERIFY2(result->title.contains(QString::fromUtf8("Привет")), qPrintable(result->title));
+    }
+    void rejectsNonHtmlResponses_data() {
+        QTest::addColumn<QString>("type");
+        QTest::addColumn<QByteArray>("body");
+        QTest::addColumn<QString>("error");
+        QByteArray rss = "<?xml version=\"1.0\"?><rss version=\"2.0\"><channel><title>Feed</title>";
+        for (int i = 0; i < 5; ++i)
+            rss += "<item><title>Item</title><description>A summary long enough to be counted as prose by a readability "
+                   "heuristic, repeated for every item in the channel.</description></item>";
+        rss += "</channel></rss>";
+        QByteArray text;
+        for (int i = 0; i < 20; ++i) text += "Line of a plain text file with <angle> brackets and enough words to count as prose.\n";
+        const QByteArray pdf = "%PDF-1.4\n%\xE2\xE3\xCF\xD3\n1 0 obj << /Type /Catalog >> endobj\n" + QByteArray(4000, 'x');
+        QTest::newRow("pdf") << "application/pdf" << pdf << "not an HTML page (application/pdf)";
+        QTest::newRow("rss") << "application/rss+xml" << rss << "not an HTML page (application/rss+xml)";
+        QTest::newRow("text") << "Text/Plain; charset=utf-8" << text << "not an HTML page (text/plain)";
+        QTest::newRow("sniffed pdf") << QString() << pdf << "not an HTML page (application/pdf)";
+    }
+    void rejectsNonHtmlResponses() {
+        QFETCH(QString, type);
+        QFETCH(QByteArray, body);
+        QFETCH(QString, error);
+        FakeHttpServer srv;
+        QHash<QString, QString> headers;
+        if (!type.isEmpty()) headers["Content-Type"] = type;
+        srv.routeStatic("/doc", 200, body, headers);
+        ReaderExtractor ex(&nam);
+        const auto result = run(ex, QUrl(srv.baseUrl() + "/doc"));
+        QVERIFY(result);
+        QVERIFY(!result->ok);
+        QCOMPARE(result->error, error);
+        QVERIFY(result->contentHtml.isEmpty());
+    }
+    void acceptsHtmlWithoutContentTypeAndXhtml() {
+        FakeHttpServer srv;
+        srv.routeStatic("/bare", 200, articlePage());
+        srv.routeStatic("/xhtml", 200, articlePage(), {{"Content-Type", "application/xhtml+xml"}});
+        ReaderExtractor ex(&nam);
+        for (const char* path : {"/bare", "/xhtml"}) {
+            const auto result = run(ex, QUrl(srv.baseUrl() + path));
+            QVERIFY(result);
+            QVERIFY2(result->ok, qPrintable(QString::fromLatin1(path) + ": " + result->error));
+        }
+    }
+    void refusesNonWebUrls() {
+        QTemporaryDir dir;
+        QFile secret(dir.filePath("notes.html"));
+        QVERIFY(secret.open(QIODevice::WriteOnly));
+        secret.write("<html><body><article>SECRET " + prose() + "</article></body></html>");
+        secret.close();
+        ReaderExtractor ex(&nam);
+        for (const QUrl& url : {QUrl::fromLocalFile(secret.fileName()), QUrl("ftp://example.com/a.html"), QUrl("data:text/html,<p>x</p>"), QUrl("/relative")}) {
+            const auto result = run(ex, url, 5000);
+            QVERIFY(result);
+            QVERIFY2(!result->ok, qPrintable(url.toString()));
+            QCOMPARE(result->error, QStringLiteral("not an http(s) URL"));
+            QVERIFY(!result->contentHtml.contains("SECRET"));
+        }
+    }
+    void rejectsOversizedPages() {
+        FakeHttpServer srv;
+        QByteArray page = "<!doctype html><html><body><article>" + prose();
+        while (page.size() <= ReaderExtractor::kMaxPageBytes) page += prose();
+        srv.routeStatic("/big", 200, page, {{"Content-Type", "text/html"}});
+        ReaderExtractor ex(&nam);
+        const auto result = run(ex, QUrl(srv.baseUrl() + "/big"));
+        QVERIFY(result);
+        QCOMPARE(result->error, QStringLiteral("page too large for Reader View"));
+    }
+    void stopsAnEndlessPage() {
+        StreamServer endless(kStreamHead, QByteArray(64 * 1024, 'a'));
+        ReaderExtractor ex(&nam);
+        const auto result = run(ex, QUrl(endless.baseUrl() + "/endless"));
+        QVERIFY(result);
+        QCOMPARE(result->error, QStringLiteral("page too large for Reader View"));
+        QTRY_COMPARE_WITH_TIMEOUT(endless.closed, 1, 5000);
+    }
+    void deadlineStopsATricklingPage() {
+        StreamServer trickle(kStreamHead, "<p>.</p>", 100);
+        ReaderExtractor ex(&nam);
+        ex.setDeadline(1500);
+        const auto result = run(ex, QUrl(trickle.baseUrl() + "/slow"), 10000);
+        QVERIFY(result);
+        QCOMPARE(result->error, QStringLiteral("timed out"));
+        QTRY_COMPARE_WITH_TIMEOUT(trickle.closed, 1, 5000);
+    }
+    // setHtml() goes through a data: URL capped at 2 MB once percent-encoded; such a page used
+    // to fail with "page failed to load".
+    void extractsPagesBeyondTheDataUrlLimit() {
+        FakeHttpServer srv;
+        QByteArray page = "<!doctype html><html><head><meta charset=\"utf-8\"><title>Big</title></head><body><article><h1>Big</h1>" + prose();
+        while (page.size() < 3 * 1024 * 1024)
+            page += "<p>Žluťoučký kůň úpěl ďábelské ódy, again and again and again, with more prose here.</p>\n";
+        page += "</article></body></html>";
+        srv.routeStatic("/big", 200, page, {{"Content-Type", "text/html; charset=utf-8"}});
+        ReaderExtractor ex(&nam);
+        const auto result = run(ex, QUrl(srv.baseUrl() + "/big"), 60000);
+        QVERIFY(result);
+        QVERIFY2(result->ok, qPrintable(result->error));
+        QVERIFY(result->contentHtml.contains(QString::fromUtf8("ďábelské")));
     }
     void timesOutWithoutSecondCallback() {
         FakeHttpServer srv;
         srv.routeStatic("/post", 200,
                         "<!doctype html><html><head><meta http-equiv=\"refresh\" content=\"0;url=/again\"></head>"
-                        "<body><p>redirecting</p></body></html>");
+                        "<body><p>redirecting</p></body></html>", {{"Content-Type", "text/html"}});
         ReaderExtractor ex(&nam);
         int calls = 0;
         std::optional<ExtractResult> result;
@@ -106,6 +298,101 @@ private slots:
         // Give any (incorrectly) queued second callback a chance to fire before we count.
         QTest::qWait(1000);
         QCOMPARE(calls, 1);
+        QStringList paths; for (const auto& r : srv.requests) paths << r.path;
+        QVERIFY2(paths == QStringList{"/post"}, qPrintable(paths.join(", ")));   // no refresh, no favicon
+    }
+    // The deadline timer and the hidden page are released however an extraction ends.
+    void releasesTimersAndPagesOnEveryPath() {
+        StreamServer dead;
+        ReaderExtractor ex(&nam);
+        const auto settle = [&] {
+            QTest::qWait(100);
+            QVERIFY(ex.findChildren<QTimer*>(Qt::FindDirectChildrenOnly).isEmpty());
+            QVERIFY(ex.findChildren<QWebEnginePage*>(Qt::FindDirectChildrenOnly).isEmpty());
+        };
+        std::optional<ExtractResult> result;
+        ex.extractFromHtml("<html><body><article>" + QString::fromUtf8(prose()) + "</article></body></html>", QUrl("https://example.com/a"),
+                           [&](ExtractResult r) { result = r; });
+        QTRY_VERIFY_WITH_TIMEOUT(result.has_value(), 30000);
+        QVERIFY(result->ok);
+        settle();
+        ex.setDeadline(1000);
+        result = run(ex, QUrl(dead.baseUrl() + "/never"), 10000);
+        QCOMPARE(result->error, QStringLiteral("timed out"));
+        settle();
+        ex.setDeadline(1);                                          // expires while the page loads
+        result.reset();
+        ex.extractFromHtml("<html><body><p>x</p></body></html>", QUrl("https://example.com/a"), [&](ExtractResult r) { result = r; });
+        QTRY_VERIFY_WITH_TIMEOUT(result.has_value(), 10000);
+        QCOMPARE(result->error, QStringLiteral("timed out"));
+        settle();
+    }
+    // Pages are released before their profile, and nothing calls back into a caller that is
+    // being torn down alongside the extractor.
+    void destroyingMidExtractionIsQuiet() {
+        QTest::failOnWarning(QRegularExpression("Release of profile requested"));
+        StreamServer dead;
+        int calls = 0;
+        auto* ex = new ReaderExtractor(&nam);
+        ex->extract(QUrl(dead.baseUrl() + "/never"), [&](ExtractResult) { ++calls; });
+        QTRY_COMPARE_WITH_TIMEOUT(dead.paths.size(), 1, 10000);
+        ex->extractFromHtml("<html><body><article>" + QString::fromUtf8(prose()) + "</article></body></html>", QUrl("https://example.com/a"),
+                            [&](ExtractResult) { ++calls; });
+        QCOMPARE(ex->findChildren<QWebEnginePage*>().size(), 1);
+        delete ex;
+        QTRY_COMPARE_WITH_TIMEOUT(dead.closed, 1, 5000);
+        QTest::qWait(500);
+        QCOMPARE(calls, 0);
+    }
+    // Two at a time, newest first: the article on screen is the latest request.
+    void limitsConcurrentExtractions() {
+        StreamServer dead;
+        ReaderExtractor ex(&nam);
+        ex.setDeadline(1500);
+        QStringList errors;
+        for (int i = 0; i < 5; ++i)
+            ex.extract(QUrl(dead.baseUrl() + "/" + QString::number(i)), [&](ExtractResult r) { errors << r.error; });
+        QTRY_COMPARE_WITH_TIMEOUT(dead.paths.size(), 2, 10000);
+        QTest::qWait(500);
+        QCOMPARE(dead.paths.size(), 2);
+        QTRY_COMPARE_WITH_TIMEOUT(errors.size(), 5, 20000);
+        QCOMPARE(errors, QStringList(5, "timed out"));
+        QCOMPARE(QSet<QString>(dead.paths.cbegin(), dead.paths.cbegin() + 2), (QSet<QString>{"/0", "/1"}));
+        QCOMPARE(QSet<QString>(dead.paths.cbegin() + 2, dead.paths.cbegin() + 4), (QSet<QString>{"/3", "/4"}));
+        QCOMPARE(dead.paths.value(4), "/2");
+    }
+    void sharesOneFetchForTheSameUrl() {
+        FakeHttpServer srv;
+        srv.routeStatic("/post", 200, articlePage(), {{"Content-Type", "text/html"}});
+        ReaderExtractor ex(&nam);
+        QList<ExtractResult> results;
+        for (int i = 0; i < 2; ++i) ex.extract(QUrl(srv.baseUrl() + "/post"), [&](ExtractResult r) { results << r; });
+        QTRY_COMPARE_WITH_TIMEOUT(results.size(), 2, 30000);
+        QVERIFY2(results[0].ok && results[1].ok, qPrintable(results[0].error));
+        QCOMPARE(results[0].contentHtml, results[1].contentHtml);
+        QStringList paths; for (const auto& r : srv.requests) paths << r.path;
+        QVERIFY2(paths == QStringList{"/post"}, qPrintable(paths.join(", ")));
+    }
+    // ArticleDocument's CSS, rendered: embeds scale to the column at their width/height ratio
+    // (a 560x315 YouTube frame used to render 150 px tall), and form controls follow the theme.
+    void articleCssKeepsEmbedProportions() {
+        QTemporaryDir dir;
+        ThemeProvider theme(dir.path());
+        theme.setFontResolver([](const QString&) { return "TestSans"; });
+        const QString body = "<div style=\"width: 400px\"><iframe id=\"video\" width=\"560\" height=\"315\"></iframe>"
+                             "<iframe id=\"audio\" width=\"100%\" height=\"166\"></iframe><iframe id=\"bare\"></iframe>"
+                             "<iframe id=\"small\" width=\"200\" height=\"300\"></iframe></div>";
+        QWebEnginePage page;
+        QSignalSpy loaded(&page, &QWebEnginePage::loadFinished);
+        page.setHtml(articleDocument(body, QUrl("https://example.com/"), theme, {}), QUrl("https://example.com/"));
+        QVERIFY(loaded.wait(20000));
+        std::optional<QVariant> sizes;
+        page.runJavaScript("[...document.querySelectorAll('iframe')].map(f => { const r = f.getBoundingClientRect();"
+                           " return f.id + ' ' + Math.round(r.width) + 'x' + Math.round(r.height); }).join(', ')"
+                           " + ' / ' + getComputedStyle(document.documentElement).colorScheme",
+                           QWebEngineScript::ApplicationWorld, [&](const QVariant& v) { sizes = v; });
+        QTRY_VERIFY_WITH_TIMEOUT(sizes.has_value(), 10000);
+        QCOMPARE(sizes->toString(), QStringLiteral("video 400x225, audio 400x166, bare 400x225, small 200x300 / dark"));
     }
 };
 

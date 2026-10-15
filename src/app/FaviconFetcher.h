@@ -10,6 +10,9 @@ class FaviconFetcher : public QObject {
 public:
     FaviconFetcher(rill::Store& store, QNetworkAccessManager* nam, const QString& cacheDir, QObject* parent = nullptr);
     void fetchMissing(qint64 accountId);
+    // Bounds each download; the transfer timeout alone misses a server that trickles.
+    void setDeadline(int ms) { m_deadlineMs = ms; }
+    // `siteUrl`'s /favicon.ico, or an empty URL unless the site is http(s).
     static QUrl faviconUrl(const QString& siteUrl);
 
 signals:
@@ -22,4 +25,5 @@ private:
     QNetworkAccessManager* m_nam;
     QString m_cacheDir;
     QSet<qint64> m_attempted;
+    int m_deadlineMs = 30000;
 };

@@ -1,8 +1,11 @@
 #include "ArticleDocument.h"
-#include <QRegularExpression>
-#include <cmath>
+#include "Url.h"
+#include <QStringList>
+#include <QVarLengthArray>
 
 namespace rill {
+
+using namespace Qt::StringLiterals;
 
 QString articleCss(const ThemeProvider& theme, const ArticleDocumentOptions& opt) {
     const QString font = opt.readingFont.isEmpty() ? theme.readingFontFamily() : opt.readingFont;
@@ -16,6 +19,7 @@ QString articleCss(const ThemeProvider& theme, const ArticleDocumentOptions& opt
     const QString muted = theme.muted().name();
     const QString mono = theme.fontFamily();
     return QStringLiteral(R"CSS(
+:root { color-scheme: %12; }
 html { background: %1; color: %2; }
 body { margin: 0; padding: 32px 24px 64px; font-family: "%3", sans-serif; font-size: %4px; line-height: 1.6; }
 .rill-body { max-width: 680px; margin: 0 auto; }
@@ -23,8 +27,11 @@ h1, h2, h3, h4, h5, h6 { color: %5; line-height: 1.25; font-weight: 700; }
 a { color: %6; text-decoration: none; border-bottom: 1px solid %6; }
 a:hover { border-bottom-width: 2px; }
 p, li { color: %2; }
-img, video, iframe, figure { max-width: 100%; height: auto; }
-figure { margin: 1.5em 0; }
+img, video { max-width: 100%; height: auto; }
+figure { max-width: 100%; margin: 1.5em 0; }
+iframe { max-width: 100%; border: 0; }
+iframe[width][height]:not([width*="%"]):not([height*="%"]) { height: auto; aspect-ratio: attr(width type(<number>)) / attr(height type(<number>)); }
+iframe:not([width]):not([height]) { width: 100%; height: auto; aspect-ratio: 16 / 9; }
 figcaption, .byline, small { color: %7; font-size: 0.9em; }
 pre, code { font-family: "%8", monospace; background: %9; font-size: 0.9em; }
 pre { padding: 12px 14px; overflow-x: auto; }
@@ -35,34 +42,115 @@ table { border-collapse: collapse; width: 100%; }
 td, th { border: 1px solid %10; padding: 6px 8px; text-align: left; }
 b.rb { font-weight: 700; }
 * { border-radius: 0 !important; box-shadow: none !important; }
-)CSS").arg(bg, fg, font, QString::number(opt.fontSize), bright, accent, dark, mono, codeBg, muted).arg(light);
+)CSS").arg(bg, fg, font, QString::number(opt.fontSize), bright, accent, dark, mono, codeBg, muted)
+        .arg(light, theme.dark() ? QStringLiteral("dark") : QStringLiteral("light"));
+}
+
+namespace {
+
+// Elements whose text is not prose, or where inserted markup would break them: SVG <text> and
+// MathML tokens do not render a <b>, and raw-text elements would show it literally.
+const QStringList kBionicSkip = {u"svg"_s, u"math"_s, u"script"_s, u"style"_s, u"textarea"_s, u"title"_s, u"code"_s, u"pre"_s};
+bool isRawText(const QString& name) { return name == u"script" || name == u"style" || name == u"textarea" || name == u"title"; }
+
+// Index just past the end of the comment or tag opening at `from`. A '>' inside a quoted attribute
+// value does not end a tag, and a quote only opens a value right after '=', as in the HTML tokenizer.
+qsizetype tagEnd(const QString& s, qsizetype from) {
+    if (QStringView(s).sliced(from).startsWith(u"<!--")) {
+        const qsizetype close = s.indexOf(u"-->"_s, from + 4);
+        return close < 0 ? s.size() : close + 3;
+    }
+    QChar quote;
+    bool afterEquals = false;
+    for (qsizetype i = from + 1; i < s.size(); ++i) {
+        const QChar c = s[i];
+        if (!quote.isNull()) { if (c == quote) quote = QChar(); }
+        else if (c == u'>') return i + 1;
+        else if (c == u'=') afterEquals = true;
+        else if (afterEquals && (c == u'"' || c == u'\'')) { quote = c; afterEquals = false; }
+        else if (!c.isSpace()) afterEquals = false;
+    }
+    return s.size();
+}
+
+char32_t codePointAt(const QString& s, qsizetype i) {
+    if (s[i].isHighSurrogate() && i + 1 < s.size() && s[i + 1].isLowSurrogate()) return QChar::surrogateToUcs4(s[i], s[i + 1]);
+    return s[i].unicode();
+}
+
+bool isEntityChar(QChar c) { return c == u'#' || (c.unicode() < 128 && c.isLetterOrNumber()); }
+
 }
 
 QString bionicHtml(const QString& html) {
-    static const QRegularExpression token(
-        "(<(?:pre|code|script|style)\\b[^>]*>.*?</(?:pre|code|script|style)\\s*>)|(<[^>]+>)|(&[#a-zA-Z0-9]+;)|([\\p{L}]+)",
-        QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption | QRegularExpression::UseUnicodePropertiesOption);
     QString out;
     out.reserve(html.size() + html.size() / 4);
-    int last = 0;
-    auto it = token.globalMatch(html);
-    while (it.hasNext()) {
-        const auto m = it.next();
-        out += html.mid(last, m.capturedStart() - last);
-        last = m.capturedEnd();
-        const QString word = m.captured(4);
-        if (word.isEmpty() || word.size() < 3) { out += m.captured(0); continue; }
-        const int bold = int(std::ceil(word.size() * 0.4));
-        out += "<b class=\"rb\">" + word.left(bold) + "</b>" + word.mid(bold);
+    QString skipping;                       // element whose content passes through untouched
+    int depth = 0;                          // and how deeply it is nested in itself
+    const qsizetype n = html.size();
+    qsizetype i = 0;
+    while (i < n) {
+        const QChar c = html[i];
+        if (c == u'<' && i + 1 < n && (html[i + 1].isLetter() || html[i + 1] == u'/' || html[i + 1] == u'!' || html[i + 1] == u'?')) {
+            const qsizetype end = tagEnd(html, i);
+            const QStringView tag = QStringView(html).sliced(i, end - i);
+            out += tag;
+            i = end;
+            const bool closing = tag[1] == u'/', selfClosing = tag.endsWith(u"/>");
+            const qsizetype nameStart = closing ? 2 : 1;
+            qsizetype k = nameStart;
+            while (k < tag.size() && (tag[k].isLetterOrNumber() || tag[k] == u'-' || tag[k] == u':')) ++k;
+            const QString name = tag.sliced(nameStart, k - nameStart).toString().toLower();
+            if (skipping.isEmpty()) {
+                if (closing || selfClosing || !kBionicSkip.contains(name)) continue;
+                skipping = name;
+                depth = 1;
+                if (isRawText(name)) {              // its text runs to the end tag, which closes it below
+                    const qsizetype close = html.indexOf(u"</"_s + name, i, Qt::CaseInsensitive);
+                    const qsizetype to = close < 0 ? n : close;
+                    out += QStringView(html).sliced(i, to - i);
+                    i = to;
+                }
+            } else if (name == skipping && !selfClosing && (depth += closing ? -1 : 1) == 0) {
+                skipping.clear();
+            }
+            continue;
+        }
+        if (!skipping.isEmpty()) { out += c; ++i; continue; }
+        if (c == u'&') {                            // an entity is copied whole and ends a word
+            qsizetype j = i + 1;
+            while (j < n && isEntityChar(html[j])) ++j;
+            const qsizetype to = (j > i + 1 && j < n && html[j] == u';') ? j + 1 : i + 1;
+            out += QStringView(html).sliced(i, to - i);
+            i = to;
+            continue;
+        }
+        if (!QChar::isLetter(codePointAt(html, i))) { out += c; ++i; continue; }
+        // A word: letters, each with the combining marks that follow it, measured in code points.
+        QVarLengthArray<qsizetype, 32> letters;     // where each letter starts
+        qsizetype j = i;
+        while (j < n) {
+            const char32_t cp = codePointAt(html, j);
+            if (QChar::isLetter(cp)) letters.append(j);
+            else if (!QChar::isMark(cp)) break;
+            j += QChar::requiresSurrogates(cp) ? 2 : 1;
+        }
+        const QStringView word = QStringView(html).sliced(i, j - i);
+        if (letters.size() < 3) {
+            out += word;
+        } else {
+            const qsizetype split = letters[(letters.size() * 2 + 4) / 5] - i;    // after ceil(40 %) of the letters
+            out += "<b class=\"rb\">"_L1 + word.first(split) + "</b>"_L1 + word.sliced(split);
+        }
+        i = j;
     }
-    out += html.mid(last);
     return out;
 }
 
 QString articleDocument(const QString& bodyHtml, const QUrl& baseUrl, const ThemeProvider& theme, const ArticleDocumentOptions& opt) {
     const QString body = opt.bionic ? bionicHtml(bodyHtml) : bodyHtml;
     QString base;
-    if (baseUrl.isValid() && !baseUrl.isEmpty()) base = "<base href=\"" + baseUrl.toString(QUrl::FullyEncoded).toHtmlEscaped() + "\">";
+    if (rill::isWebUrl(baseUrl)) base = "<base href=\"" + baseUrl.toString(QUrl::FullyEncoded).toHtmlEscaped() + "\">";
     // Page scripts are blocked by CSP; the reader's own script runs from the ApplicationWorld via
     // WebEngineScript, which page-level CSP does not govern.
     return QStringLiteral("<!doctype html><html><head><meta charset=\"utf-8\">"

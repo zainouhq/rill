@@ -1,11 +1,18 @@
 #include "FaviconFetcher.h"
 #include "Log.h"
+#include "Url.h"
 #include "Version.h"
 #include <QDir>
-#include <QFile>
+#include <QImage>
 #include <QNetworkReply>
+#include <QSaveFile>
+#include <QTimer>
 
 using namespace rill;
+
+namespace {
+constexpr qint64 kMaxIconBytes = 512 * 1024;
+}
 
 FaviconFetcher::FaviconFetcher(Store& store, QNetworkAccessManager* nam, const QString& cacheDir, QObject* parent)
     : QObject(parent), m_store(store), m_nam(nam), m_cacheDir(cacheDir) {
@@ -14,7 +21,7 @@ FaviconFetcher::FaviconFetcher(Store& store, QNetworkAccessManager* nam, const Q
 
 QUrl FaviconFetcher::faviconUrl(const QString& siteUrl) {
     const QUrl site(siteUrl);
-    if (!site.isValid() || site.host().isEmpty()) return {};
+    if (!isWebUrl(site)) return {};
     QUrl out;
     out.setScheme(site.scheme());
     out.setHost(site.host());
@@ -39,20 +46,29 @@ void FaviconFetcher::fetchOne(const FeedRecord& feed) {
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
     req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Rill/%1").arg(version()));
     QNetworkReply* reply = m_nam->get(req);
+    QTimer::singleShot(m_deadlineMs, reply, &QNetworkReply::abort);
+    connect(reply, &QNetworkReply::readyRead, reply, [reply] {
+        if (reply->header(QNetworkRequest::ContentLengthHeader).toLongLong() > kMaxIconBytes || reply->bytesAvailable() > kMaxIconBytes) {
+            qCInfo(rillSync) << "favicon" << reply->url() << "is too large";
+            reply->abort();
+        }
+    });
     connect(reply, &QNetworkReply::finished, this, [this, reply, feedId = feed.id] {
         reply->deleteLater();
         if (reply->error() != QNetworkReply::NoError) { qCInfo(rillSync) << "favicon" << reply->url() << reply->errorString(); return; }
+        // A soft 404 page saved as the icon would never be fetched again.
         const QByteArray data = reply->readAll();
-        if (data.size() < 16 || data.size() > 512 * 1024) return;
+        if (QImage image; !image.loadFromData(data)) { qCInfo(rillSync) << "favicon" << reply->url() << "is not an image"; return; }
         const QString path = m_cacheDir + "/" + QString::number(feedId) + ".ico";
-        QFile file(path);
-        if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) return;
-        file.write(data);
-        file.close();
-        auto feed = m_store.feed(feedId);
-        if (!feed) return;
-        feed->iconPath = path;
-        m_store.updateFeedState(*feed);
+        QSaveFile file(path);
+        if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit()) {
+            qCWarning(rillSync) << "cannot save favicon" << path << file.errorString();
+            return;
+        }
+        auto record = m_store.feed(feedId);
+        if (!record) return;
+        record->iconPath = path;
+        m_store.updateFeedState(*record);
         emit fetched(feedId, path);
     });
 }
