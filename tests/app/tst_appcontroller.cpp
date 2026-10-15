@@ -205,6 +205,23 @@ private slots:
         QCOMPARE(catcher.urls[2].scheme(), "mailto");
         QCOMPARE(toast.count(), 6);
     }
+    void mailtoLinksLoseAttachments() {
+        // attach=/attachment= in a feed's mailto: link could make the mail client attach a local file.
+        Env e;
+        UrlCatcher catcher;
+        QDesktopServices::setUrlHandler("mailto", &catcher, "open");
+        e.c.openInBrowser("mailto:me@example.com?subject=Hi%20there&ATTACH=/home/u/.ssh/id_rsa&attachment=file:///etc/passwd&cc=x@y.z&body=a%26b#frag", false);
+        QDesktopServices::unsetUrlHandler("mailto");
+        QCOMPARE(catcher.urls.size(), 1);
+        const QUrl sent = catcher.urls[0];
+        QCOMPARE(sent.path(), "me@example.com");
+        const QUrlQuery q(sent);
+        QCOMPARE(q.queryItemValue("subject", QUrl::FullyDecoded), "Hi there");
+        QCOMPARE(q.queryItemValue("cc"), "x@y.z");
+        QCOMPARE(q.queryItemValue("body", QUrl::FullyDecoded), "a&b");
+        QVERIFY(!sent.query().contains("attach", Qt::CaseInsensitive));
+        QVERIFY(!sent.hasFragment());
+    }
     void addRenameRemoveFeed() {
         Env e;
         QVERIFY(e.c.addFeed("https://x/feed"));

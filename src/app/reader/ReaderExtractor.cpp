@@ -236,7 +236,7 @@ void ReaderExtractor::finish(JobPtr job, const ExtractResult& result) {
     job->done = true;
     m_jobs.removeOne(job);
     release(*job);
-    if (!result.ok) qCInfo(rillReader) << "extraction failed:" << job->url << result.error;
+    if (!result.ok) qCInfo(rillReader) << "extraction failed:" << job->url.toDisplayString(QUrl::RemoveUserInfo | QUrl::RemoveQuery | QUrl::RemoveFragment) << result.error;
     pump();                                 // first: a callback may destroy the extractor
     for (const auto& done : std::as_const(job->waiters)) done(result);
 }

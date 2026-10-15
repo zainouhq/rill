@@ -17,6 +17,7 @@
 #include <QStandardPaths>
 #include <QTimer>
 #include <QUrl>
+#include <QUrlQuery>
 
 using namespace rill;
 
@@ -198,9 +199,20 @@ void AppController::openInBrowser(const QString& url, bool background) {
     if (url.trimmed().isEmpty()) return;
     // Links come from untrusted feed content: xdg-open would happily run file:///usr/bin/xterm or
     // hand smb:// and custom schemes to whatever handler is installed. Only web and mail links go out.
-    const QUrl target(url.trimmed());
+    QUrl target(url.trimmed());
     const bool mail = target.isValid() && target.scheme().compare(QLatin1String("mailto"), Qt::CaseInsensitive) == 0 && !target.path().isEmpty();
     if (!isWebUrl(target) && !mail) { emit toast(QStringLiteral("Unsupported link")); return; }
+    if (mail) {
+        // Some mail clients honour attach=/attachment= in a mailto: link, which would let an article
+        // mail out a local file: pass on only the address and the plain header fields.
+        QUrlQuery kept;
+        for (const auto& [key, value] : QUrlQuery(target).queryItems(QUrl::FullyEncoded)) {
+            const QString k = key.toLower();
+            if (k == QLatin1String("subject") || k == QLatin1String("body") || k == QLatin1String("cc")) kept.addQueryItem(key, value);
+        }
+        target.setQuery(kept);
+        target.setFragment({});
+    }
     QDesktopServices::openUrl(target);
     if (!background) return;
     const QString hyprctl = QStandardPaths::findExecutable("hyprctl");

@@ -314,7 +314,7 @@ std::optional<QString> decodeWithCharset(const QByteArray& xml, const QByteArray
 // defeat Qt's strict RFC 2822 parser.
 QDateTime parseRfc822(const QString& text) {
     static const QRegularExpression re(
-        R"(^(?:[a-z]+\.?,?\s*)?(\d{1,2})[\s-]+([a-z]{3,})\.?[\s-]+(\d{2,4})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?\s*(.*?)\s*(?:\(.*\))?$)",
+        R"(^(?:[a-z]+\.?,?\s*)?(\d{1,2})[\s-]+([a-z]{3,})\.?[\s-]+(\d{2,4})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?\s*(.*?)\s*(?:\([^()]*\))?$)",
         QRegularExpression::CaseInsensitiveOption);
     const auto m = re.match(text);
     if (!m.hasMatch()) return {};
@@ -404,7 +404,8 @@ ParseResult FeedParser::parse(const QByteArray& data, const QUrl& feedUrl, const
 
 QDateTime FeedParser::parseDate(const QString& raw) {
     const QString text = raw.trimmed();
-    if (text.isEmpty()) return {};
+    // Real dates are short; a feed-supplied megabyte "date" must not reach the backtracking parsers.
+    if (text.isEmpty() || text.size() > 100) return {};
 
     static const QRegularExpression dateOnly("^\\d{4}-\\d{2}-\\d{2}$");
     if (dateOnly.match(text).hasMatch()) {

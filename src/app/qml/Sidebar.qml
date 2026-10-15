@@ -80,7 +80,7 @@ Rectangle {
         id: mi
         height: visible ? implicitHeight : 0
         property color textColor: highlighted ? Theme.brightForeground : Theme.foreground
-        contentItem: Text { text: mi.text; color: mi.textColor; font.family: Theme.fontFamily; font.pixelSize: 12; verticalAlignment: Text.AlignVCenter; leftPadding: 10; elide: Text.ElideRight }
+        contentItem: Text { text: mi.text; textFormat: Text.PlainText; color: mi.textColor; font.family: Theme.fontFamily; font.pixelSize: 12; verticalAlignment: Text.AlignVCenter; leftPadding: 10; elide: Text.ElideRight }
         background: Rectangle { implicitHeight: 28; color: Theme.foreground; opacity: mi.highlighted ? Style.fillHover : 0 }
     }
     Controls.Menu {

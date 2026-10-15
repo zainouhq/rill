@@ -40,6 +40,7 @@ Rectangle {
             Text {
                 anchors.verticalCenter: parent.verticalCenter; x: 12
                 text: (model.kind === "all" ? Icons.users : model.kind === "readlater" ? Icons.bookmark : model.kind === "freshrss" ? Icons.globe : Icons.rss) + "  " + model.name
+                textFormat: Text.PlainText
                 color: index === list.currentIndex ? Theme.brightForeground : Theme.foreground
                 font.family: Theme.fontFamily; font.pixelSize: 13
                 elide: Text.ElideRight; width: parent.width - 60

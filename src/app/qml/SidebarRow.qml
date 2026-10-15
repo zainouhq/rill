@@ -68,6 +68,7 @@ Item {
         width: parent.width - x - 48
         elide: Text.ElideRight
         text: model.title
+        textFormat: Text.PlainText                   // feed titles are untrusted: never markup
         color: row.isAccount ? Theme.darkForeground : model.hasError ? Theme.red : model.unreadCount > 0 ? Theme.brightForeground : Theme.foreground
         font.family: Theme.fontFamily
         font.pixelSize: row.isAccount ? 11 : 13

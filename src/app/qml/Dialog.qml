@@ -46,7 +46,7 @@ FocusScope {
         color: Theme.darkBackground
         border.width: 1; border.color: Theme.withAlpha(Theme.foreground, Style.borderAlpha)
         transform: Translate { y: dialog.open ? 0 : 12; Behavior on y { NumberAnimation { duration: Style.d(Style.toast); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } } }
-        Text { x: 20; y: 16; text: dialog.title; color: Theme.brightForeground; font.family: Theme.fontFamily; font.pixelSize: 14; font.bold: true }
+        Text { x: 20; y: 16; text: dialog.title; textFormat: Text.PlainText; color: Theme.brightForeground; font.family: Theme.fontFamily; font.pixelSize: 14; font.bold: true }
         Column {
             id: body
             anchors { left: parent.left; right: parent.right; top: parent.top; margins: 20; topMargin: 44 }

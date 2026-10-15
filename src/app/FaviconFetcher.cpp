@@ -49,16 +49,16 @@ void FaviconFetcher::fetchOne(const FeedRecord& feed) {
     QTimer::singleShot(m_deadlineMs, reply, &QNetworkReply::abort);
     connect(reply, &QNetworkReply::readyRead, reply, [reply] {
         if (reply->header(QNetworkRequest::ContentLengthHeader).toLongLong() > kMaxIconBytes || reply->bytesAvailable() > kMaxIconBytes) {
-            qCInfo(rillSync) << "favicon" << reply->url() << "is too large";
+            qCInfo(rillSync) << "favicon" << reply->url().toDisplayString(QUrl::RemoveUserInfo | QUrl::RemoveQuery) << "is too large";
             reply->abort();
         }
     });
     connect(reply, &QNetworkReply::finished, this, [this, reply, feedId = feed.id] {
         reply->deleteLater();
-        if (reply->error() != QNetworkReply::NoError) { qCInfo(rillSync) << "favicon" << reply->url() << reply->errorString(); return; }
+        if (reply->error() != QNetworkReply::NoError) { qCInfo(rillSync) << "favicon" << reply->url().toDisplayString(QUrl::RemoveUserInfo | QUrl::RemoveQuery) << reply->errorString(); return; }
         // A soft 404 page saved as the icon would never be fetched again.
         const QByteArray data = reply->readAll();
-        if (QImage image; !image.loadFromData(data)) { qCInfo(rillSync) << "favicon" << reply->url() << "is not an image"; return; }
+        if (QImage image; !image.loadFromData(data)) { qCInfo(rillSync) << "favicon" << reply->url().toDisplayString(QUrl::RemoveUserInfo | QUrl::RemoveQuery) << "is not an image"; return; }
         const QString path = m_cacheDir + "/" + QString::number(feedId) + ".ico";
         QSaveFile file(path);
         if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit()) {

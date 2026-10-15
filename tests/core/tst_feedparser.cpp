@@ -1,4 +1,5 @@
 #include <QtTest>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QSet>
 #include "parse/FeedParser.h"
@@ -363,6 +364,14 @@ second line</summary></entry>
         // Valid UTF-8 is left alone.
         r = FeedParser::parse("<rss version=\"2.0\"><channel><title>caf\xC3\xA9</title></channel></rss>", QUrl("https://e.com/f"));
         QCOMPARE(r.feed.title, QString::fromUtf8("café"));
+    }
+    void oversizedDatesAreRejectedQuickly() {
+        // A feed-controlled "date" must not drive the RFC 822 regex into heavy backtracking.
+        QElapsedTimer t; t.start();
+        QVERIFY(!FeedParser::parseDate("01 Jan 2020 10:00" + QString(200000, ' ') + "x(").isValid());
+        QVERIFY(!FeedParser::parseDate(QString(50000, '1') + " Jan 2020 10:00 GMT").isValid());
+        QVERIFY(t.elapsed() < 500);
+        QVERIFY(FeedParser::parseDate("Mon, 01 Sep 2025 10:00:00 GMT (UTC)").isValid());
     }
     void jsonFeedAcceptsHttpVersionUrl() {
         const auto r = FeedParser::parse("{\"version\":\"http://jsonfeed.org/version/1\",\"title\":\"J\",\"items\":[]}", QUrl("https://e.com/f"));
