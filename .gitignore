@@ -6,3 +6,5 @@ compile_commands.json
 pkg/
 src/build/
 *.pkg.tar.zst
+/build-release/
+/build-tests/

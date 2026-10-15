@@ -3,7 +3,8 @@
 Rill is a fast, keyboard-first RSS reader for Omarchy Linux, built with C++20 and Qt 6
 (Qt Quick / QML). It reads local feeds, syncs with FreshRSS, and ships a Read Later
 account. The UI follows the Omarchy/Hyprland look — colors, fonts and motion curves are
-pulled from the running theme.
+pulled from the running theme. It also builds and runs on macOS (see below), where it falls back
+to the system's light/dark appearance and fonts.
 
 ## Install (Arch / Omarchy)
 
@@ -46,6 +47,37 @@ cmake --build build
 
 Alternatively, run `scripts/check.sh [build-dir]` to validate packaging metadata,
 configure, build, and run tests.
+
+### macOS
+
+Install Xcode's command line tools (`xcode-select --install`) and the dependencies from Homebrew,
+whose `qt` formula pulls in every module including Qt WebEngine (the Qt online installer works
+too: pick the macOS kit plus Qt WebEngine, and point `CMAKE_PREFIX_PATH` at that kit instead):
+
+```bash
+brew install qt cmake ninja
+make            # Release build: build-release/src/app/Rill.app
+make run        # build and open it
+make dmg        # build-release/Rill-<version>-<arch>.dmg, ready to drag into Applications
+```
+
+`make help` lists the targets (`make test` builds and runs the test suite; `make` works on Linux
+too). The Makefile drives CMake with `-DCMAKE_PREFIX_PATH="$(brew --prefix)"`; set `QT_PREFIX` for
+another Qt. `make dmg` copies the app, bundles Qt into the copy with `macdeployqt`, signs it
+(`scripts/macos-sign.sh`, which re-signs the WebEngine helper with the entitlements Chromium needs)
+and wraps it with an Applications shortcut. The DMG holds a build for this Mac's architecture.
+
+By default the app is signed ad hoc, which runs on this Mac. On another Mac, Gatekeeper blocks a
+downloaded ad-hoc app until you allow it (System Settings → Privacy & Security → Open Anyway, or
+`xattr -dr com.apple.quarantine /Applications/Rill.app`). To distribute it, sign with your
+Developer ID (`make dmg SIGN_IDENTITY="Developer ID Application: …"`, which adds the hardened
+runtime), then notarise the DMG with `xcrun notarytool submit … --wait` and `xcrun stapler staple`.
+
+The command-line flags below work on the bundle's executable, e.g.
+`build-release/src/app/Rill.app/Contents/MacOS/Rill --add <url>`. Data lives in
+`~/Library/Application Support/rill/`. The interface's icons are Nerd Font glyphs, so install one
+(`brew install --cask font-jetbrains-mono-nerd-font`); without it Rill uses the system's
+monospace font and the icons show as boxes. Shortcuts written with `Ctrl` use `⌘` on macOS.
 
 ## Run
 
