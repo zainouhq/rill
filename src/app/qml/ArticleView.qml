@@ -10,6 +10,8 @@ Rectangle {
     property var info: ({})
     property bool readerView: false
     property bool readerLoading: false
+    property bool loadFailed: false          // the article document itself failed to load (e.g. over Chromium's ~2 MB data: URL cap)
+    property int fadeFor: 0                  // article whose pending load ends the snapshot cross-fade
     signal reachedEnd()
 
     // Stack mode: drag from the left edge to pop. Main.qml binds x: paneX + dragOffset.
@@ -19,14 +21,23 @@ Rectangle {
     signal popRequested()
 
     function reload() { info = articleId > 0 ? App.articleDetails(articleId) : ({}) }
-    function pageDown() { web.runJavaScript("window.rill ? window.rill.pageDown() : true", WebEngineScript.ApplicationWorld, function(atEnd) { if (atEnd === true) pane.reachedEnd() }) }
-    function pageUp() { web.runJavaScript("window.rill && window.rill.pageUp()", WebEngineScript.ApplicationWorld) }
+    // Page scrolling runs as a one-off script in the ApplicationWorld, isolated from the page and
+    // untouched by the document's `script-src 'none'` CSP.
+    function scrollScript(dir) {
+        return "(function(d){const r=document.scrollingElement||document.documentElement;if(d>0&&r.scrollTop+innerHeight>=r.scrollHeight-2)return true;"
+             + "scrollBy({top:d*innerHeight*0.9,behavior:'" + (Style.reduceMotion ? "auto" : "smooth") + "'});return false})(" + dir + ")"
+    }
+    function pageDown() { web.runJavaScript(scrollScript(1), WebEngineScript.ApplicationWorld, function(atEnd) { if (atEnd === true) pane.reachedEnd() }) }
+    function pageUp() { web.runJavaScript(scrollScript(-1), WebEngineScript.ApplicationWorld) }
     function openInBrowser(background) { if (info.url) App.openInBrowser(info.url, background) }
     function copyLink() { if (info.url) App.copyLink(info.url) }
     function addToReadLater() { if (info.url) App.addReadLater(info.url) }
-    function toggleRead() { if (articleId > 0) App.setRead(articleId, !info.isRead) }
-    function toggleStar() { if (articleId > 0) App.setStarred(articleId, !info.isStarred) }
-    function toggleBionic() { App.settings.bionic = !App.settings.bionic; crossFadeTo(readerView) }
+    // Toggle from the store's current state, then re-read it: the open article need not be in the
+    // current list (or may just have left it), so no list-model signal is guaranteed to refresh `info`.
+    function toggleRead() { if (articleId > 0) { App.setRead(articleId, !App.articleDetails(articleId).isRead); reload() } }
+    function toggleStar() { if (articleId > 0) { App.setStarred(articleId, !App.articleDetails(articleId).isStarred); reload() } }
+    function toggleBionic() { App.settings.bionic = !App.settings.bionic }   // re-rendered through renderKey
+    function rerender() { if (articleId > 0 && renderKey !== renderedKey) crossFadeTo(readerView) }
     function toggleReader() {
         if (articleId <= 0 || readerLoading) return
         if (readerView) { readerView = false; crossFadeTo(false); return }
@@ -35,36 +46,58 @@ Rectangle {
         App.requestReader(articleId)
     }
 
-    // Snapshot cross-fade: grab the current page, load the new document underneath, fade the snapshot out.
+    // Snapshot cross-fade: grab the current page, load the new document underneath, fade the snapshot
+    // out once that load has finished (onLoadingChanged), not before the new page exists.
     // Guarded against the article changing while grabToImage's callback is still pending (async).
     function crossFadeTo(reader) {
         if (Style.reduceMotion || articleId <= 0) { load(reader); return }
         const id = articleId
         const wantReader = reader
-        web.grabToImage(function(result) {
+        const grabbing = web.grabToImage(function(result) {
             if (id !== pane.articleId) return
             snapshot.source = result.url
             snapshot.opacity = 1
+            pane.fadeFor = id
             load(wantReader)
-            snapshotFade.restart()
         })
+        if (!grabbing) load(reader)              // e.g. window not shown: no snapshot, but still render
     }
     function load(reader) {
+        renderedKey = renderKey
         if (articleId <= 0) { web.loadHtml("", ""); return }
-        web.loadHtml(App.articleHtml(articleId, reader), info.url ? info.url : "")
+        // A base URL only for web articles: relative links and images resolve against the site,
+        // while anything else (file:, javascript:, a bare path) never becomes the document origin.
+        web.loadHtml(App.articleHtml(articleId, reader), /^https?:\/\//i.test(info.url || "") ? info.url : "")
     }
+
+    // Theme, reading font, size and Bionic changes re-render the open article (spec §15). App.settings
+    // has one `changed` signal for every key, so only a change in these values counts, compared with
+    // what the shown document was rendered with; callLater folds a theme reload and a settings change
+    // arriving together into one render.
+    property int themeGeneration: 0
+    property string renderedKey: ""
+    readonly property string renderKey: [themeGeneration, App.settings.readingFont, App.settings.readingFontSize, App.settings.bionic].join("|")
+    onRenderKeyChanged: Qt.callLater(pane.rerender)
+    Connections { target: Theme; function onChanged() { pane.themeGeneration++ } }
 
     onArticleIdChanged: {
         reload()
         readerLoading = false
         snapshotFade.stop()
         snapshot.opacity = 0
+        fadeFor = 0
         readerView = info.alwaysReaderView === true && App.hasReaderHtml(articleId)
         if (info.alwaysReaderView === true && !readerView && articleId > 0) { readerLoading = true; App.requestReader(articleId) }
         load(readerView)
         if (articleId > 0) enter.restart()
     }
-    Connections { target: App.articles; function onDataChanged() { pane.reload() } }
+    Connections {
+        target: App.articles
+        function onDataChanged() { pane.reload() }
+        function onModelReset() { pane.reload() }
+        function onRowsRemoved() { pane.reload() }
+        function onRowsInserted() { pane.reload() }
+    }
     Connections {
         target: App
         function onReaderReady(id) { if (id !== pane.articleId) return; pane.readerLoading = false; pane.readerView = true; pane.crossFadeTo(true) }
@@ -118,13 +151,14 @@ Rectangle {
             spacing: 6
             visible: pane.articleId > 0
             Text {
-                width: parent.width; text: pane.info.title || ""; color: Theme.brightForeground; font.family: Theme.fontFamily; font.pixelSize: 20; font.bold: true; wrapMode: Text.WordWrap
+                width: parent.width; text: pane.info.title || ""; textFormat: Text.PlainText; color: Theme.brightForeground; font.family: Theme.fontFamily; font.pixelSize: 20; font.bold: true; wrapMode: Text.WordWrap
                 TapHandler { onTapped: pane.openInBrowser(false) }
                 HoverHandler { cursorShape: Qt.PointingHandCursor }
             }
             Text {
                 width: parent.width; elide: Text.ElideRight
                 text: [pane.info.feedTitle, pane.info.author, pane.info.publishedAt ? new Date(pane.info.publishedAt * 1000).toLocaleString(Qt.locale(), Locale.ShortFormat) : ""].filter(function(s) { return !!s }).join("  ·  ")
+                textFormat: Text.PlainText
                 color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: 12
             }
         }
@@ -149,21 +183,20 @@ Rectangle {
             anchors { left: parent.left; right: parent.right; top: pane.articleId > 0 ? toolbar.bottom : parent.top; bottom: parent.bottom }
             activeFocusOnPress: false
             backgroundColor: Theme.background
+            // Spec §10: JavaScript stays on so embedded players (their own origin, in iframes) work; the
+            // article document's `script-src 'none'` CSP keeps feed HTML's scripts and on* handlers inert.
+            settings.javascriptEnabled: true
             settings.javascriptCanOpenWindows: false
+            settings.localContentCanAccessFileUrls: false
             settings.localStorageEnabled: false
             settings.pluginsEnabled: false
             settings.showScrollBars: false
-            // Deviation from brief: Qt 6.11 QML cannot instantiate `WebEngineScript { }` directly,
-            // so userScripts.collection is built from a plain JS object literal instead. Also,
             // Qt 6.11 prints a WebEngineProfile deprecation notice suggesting WebEngineProfilePrototype,
-            // but that type (QtWebEngine 6.9) has no offTheRecord/httpUserAgent/userScripts properties
-            // in this Qt version, so it is not a drop-in replacement; WebEngineProfile is kept.
+            // but that type (QtWebEngine 6.9) has no offTheRecord/httpUserAgent properties in this Qt
+            // version, so it is not a drop-in replacement; WebEngineProfile is kept.
             profile: WebEngineProfile {
                 offTheRecord: true
                 httpUserAgent: "Rill"
-                userScripts.collection: [
-                    { sourceUrl: "qrc:/rill/reader/rill-reader.js", injectionPoint: WebEngineScript.DocumentCreation, worldId: WebEngineScript.ApplicationWorld, runsOnSubFrames: false }
-                ]
             }
             onNavigationRequested: function(request) {
                 // The article body is set via setHtml (a data: URL) as the one navigation we
@@ -172,10 +205,22 @@ Rectangle {
                 // opened in the system browser.
                 const isInitialLoad = request.navigationType === WebEngineView.TypedNavigation && String(request.url).startsWith("data:")
                 if (request.isMainFrame === false || isInitialLoad) return
-                request.action = WebEngineNavigationRequest.IgnoreRequest
+                request.reject()
                 if (request.navigationType === WebEngineView.LinkClickedNavigation) App.openInBrowser(String(request.url), false)
             }
-            onNewWindowRequested: function(request) { App.copyLink(request.requestedUrl.toString()) }
+            // Spec §10: a middle click (background-tab request) copies the link; any other new-window
+            // request (a target=_blank link, shift-click) opens it in the browser like a plain click.
+            onNewWindowRequested: function(request) {
+                const u = request.requestedUrl.toString()
+                if (request.destination === WebEngineNewWindowRequest.InNewBackgroundTab) App.copyLink(u)
+                else App.openInBrowser(u, false)
+            }
+            onLoadingChanged: function(change) {
+                if (change.status === WebEngineView.LoadStartedStatus) { pane.loadFailed = false; return }
+                if (change.status === WebEngineView.LoadStoppedStatus) return          // superseded by a newer load
+                pane.loadFailed = change.status === WebEngineView.LoadFailedStatus && pane.articleId > 0
+                if (pane.fadeFor > 0 && pane.fadeFor === pane.articleId) { pane.fadeFor = 0; snapshotFade.restart() }
+            }
         }
         Image {
             id: snapshot
@@ -183,6 +228,14 @@ Rectangle {
             opacity: 0
             visible: opacity > 0
             NumberAnimation { id: snapshotFade; target: snapshot; property: "opacity"; to: 0; duration: Style.d(200); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.almostLinear }
+        }
+        Text {
+            anchors.centerIn: web
+            width: Math.min(420, web.width - 48)
+            visible: pane.loadFailed
+            horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
+            text: "This article is too large to display — press V to open it in the browser"
+            color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: 13
         }
         Text {
             anchors.centerIn: parent

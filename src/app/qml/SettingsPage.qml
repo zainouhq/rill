@@ -2,34 +2,55 @@ import QtQuick
 import QtQuick.Dialogs
 import Rill
 
-Item {
+FocusScope {
     id: page
     property bool open: false
     signal addFreshRss()
     signal relogin(int accountId)
     signal removeAccount(int accountId)
+    signal closed()
     anchors.fill: parent
-    visible: opacity > 0
+    visible: open || opacity > 0
     opacity: open ? 1 : 0
     z: 55
     Behavior on opacity { NumberAnimation { duration: Style.d(Style.fade) } }
-    function show() { open = true; content.forceActiveFocus() }
-    function close() { open = false }
+    // forceActiveFocus() on the page later (e.g. after a dialog opened from here closes) returns to the last focused control.
+    function show() { fontField.text = App.settings.readingFont; open = true; content.forceActiveFocus() }
+    function close() { if (!open) return; open = false; closed() }
 
+    // Tab order: every visible, enabled tab stop on the page, wrapping, so focus never reaches the panes behind.
+    function focusStep(step) {
+        const stops = []
+        ;(function walk(it) { for (let i = 0; i < it.children.length; ++i) { const c = it.children[i]; if (!c.visible || !c.enabled) continue; if (c.activeFocusOnTab) stops.push(c); walk(c) } })(page)
+        if (stops.length === 0) return true
+        const i = stops.findIndex(s => s.activeFocus)
+        const next = stops[i < 0 ? (step > 0 ? 0 : stops.length - 1) : (i + step + stops.length) % stops.length]
+        next.forceActiveFocus(Qt.TabFocusReason)
+        if (next === closeButton) return true
+        const y = next.mapToItem(content.contentItem, 0, 0).y   // scroll the stop into view
+        let cy = content.contentY
+        if (y < cy) cy = y - 8; else if (y + next.height > cy + content.height) cy = y + next.height - content.height + 8
+        content.contentY = Math.max(0, Math.min(cy, content.contentHeight - content.height))
+        return true
+    }
+    Keys.onTabPressed: e => e.accepted = focusStep(e.modifiers & Qt.ShiftModifier ? -1 : 1)
+    Keys.onBacktabPressed: e => e.accepted = focusStep(-1)
+    Keys.onEscapePressed: page.close()
+
+    // Opaque to input: nothing in the header or margins may reach the panes behind.
+    MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons; hoverEnabled: true; onWheel: w => w.accepted = true }
     Rectangle { anchors.fill: parent; color: Theme.background }
     Rectangle {
         anchors.fill: parent
         anchors.margins: 0
         color: "transparent"
         Text { x: 32; y: 24; text: "Settings"; color: Theme.brightForeground; font.family: Theme.fontFamily; font.pixelSize: 18; font.bold: true }
-        ToolButton { anchors { right: parent.right; top: parent.top; margins: 20 } glyph: Icons.close; label: "Close (Esc)"; onClicked: page.close() }
         Flickable {
             id: content
             anchors { fill: parent; topMargin: 64; leftMargin: 32; rightMargin: 32; bottomMargin: 24 }
             contentHeight: column.height
             clip: true
             focus: true
-            Keys.onEscapePressed: page.close()
             Column {
                 id: column
                 width: Math.min(640, content.width)
@@ -56,7 +77,7 @@ Item {
                 Column { width: parent.width; spacing: 0
                     Text { text: "READING"; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: 11; font.bold: true; bottomPadding: 8 }
                     SettingRow { label: "Article font"; hint: "empty = system sans-serif (" + Theme.readingFontFamily + ")"
-                        TextField { width: 220; text: App.settings.readingFont; placeholder: "Font family"; onAccepted: App.settings.readingFont = text } }
+                        TextField { id: fontField; width: 220; text: App.settings.readingFont; placeholder: "Font family"; onAccepted: App.settings.readingFont = text } }
                     SettingRow { label: "Article size"
                         Row { spacing: 4
                             Repeater { model: [15, 17, 19, 21]
@@ -84,7 +105,8 @@ Item {
                                 function onModelReset() { accountRow.details = App.accountDetails(accountRow.model.accountId) }
                             }
                             Text { text: "mark read on scroll"; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: 11; anchors.verticalCenter: parent.verticalCenter }
-                            Toggle { checked: on; onToggled: function(c) { App.setMarkReadOnScroll(model.accountId, c); on = c } }
+                            // Assign first: the App call can rebuild App.accounts and destroy this delegate.
+                            Toggle { checked: accountRow.on; onToggled: function(c) { accountRow.on = c; App.setMarkReadOnScroll(accountRow.model.accountId, c) } }
                             ToolButton { visible: accountRow.model.kind === "freshrss"; glyph: Icons.trash; label: "Remove account"; onClicked: page.removeAccount(accountRow.model.accountId) }
                             ToolButton { visible: accountRow.details.needsLogin === true; glyph: Icons.user; label: "Sign in again"; onClicked: page.relogin(accountRow.model.accountId) }
                         }
@@ -114,6 +136,7 @@ Item {
                 }
             }
         }
+        ToolButton { id: closeButton; anchors { right: parent.right; top: parent.top; margins: 20 } glyph: Icons.close; label: "Close (Esc)"; onClicked: page.close() }   // last in the Tab order
     }
     FileDialog { id: importDialog; title: "Import OPML"; nameFilters: ["OPML files (*.opml *.xml)", "All files (*)"]
                  onAccepted: App.toast(App.importOpml(decodeURIComponent(selectedFile.toString().replace("file://", "")))) }

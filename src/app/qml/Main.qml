@@ -24,11 +24,16 @@ ApplicationWindow {
     property int currentArticleId: 0
     property alias confirmDialog: confirm
     property alias banner: banner
+    readonly property var parts: ({ panes: panes, accounts: accountsPane, sidebar: sidebar, list: articleList, view: articleView, settings: settingsPage })
     readonly property bool typing: activeFocusItem !== null && activeFocusItem !== undefined
                                    && typeof activeFocusItem.cursorPosition === "number"
     readonly property bool modal: dialogs.open
+    property bool browsingSidebar: false                      // J/K moving through the sidebar: select, don't navigate
+    property string confirmAction: ""                         // what the open confirm dialog does: "markAllRead" | "removeAccount"
+    property int confirmAccountId: 0
+    property var confirmView: [0, 0]
 
-    onModeChanged: { overlayOpen = false; if (mode === 1) stackDepth = currentArticleId > 0 ? 3 : 2 }
+    onModeChanged: { overlayOpen = false; ensureFocusVisible() }
     onAccountsVisibleChanged: App.settings.accountsVisible = accountsVisible
     onSidebarCollapsedChanged: App.settings.sidebarCollapsed = sidebarCollapsed
 
@@ -40,6 +45,19 @@ ApplicationWindow {
         if (!sidebarCollapsed) v.push(1)
         v.push(2); v.push(3)
         return v
+    }
+    // Focuses pane `p` (default: the focused pane) and makes sure it is on screen, so J/K/X never act
+    // on a pane the user cannot see: stack mode shows that pane, overlay mode opens the overlay for
+    // the accounts/sidebar panes (and closes it for the list/article), three-pane mode moves focus
+    // to the next visible pane to the right.
+    function ensureFocusVisible(p) {
+        const keep = p === undefined
+        if (keep) p = focusedPane
+        if (p === 0 && !accountsVisible) p = 1
+        if (mode === 1) stackDepth = p = Math.max(accountsVisible ? 0 : 1, Math.min(3, p))
+        else if (mode === 2) overlayOpen = p <= 1
+        else if (visiblePanes().indexOf(p) < 0) p = visiblePanes().find(q => q > p)
+        if (!keep || p !== focusedPane) focusPane(p)
     }
     function focusPane(p) {
         focusedPane = p
@@ -62,9 +80,14 @@ ApplicationWindow {
     }
     function toggleAccounts() {
         accountsVisible = !accountsVisible
-        if (accountsVisible) focusPane(0)
-        else if (focusedPane === 0) focusPane(1)
+        if (accountsVisible) ensureFocusVisible(0); else ensureFocusVisible()
     }
+    function toggleSidebar() {
+        sidebarCollapsed = !sidebarCollapsed
+        ensureFocusVisible(!sidebarCollapsed ? 1 : focusedPane === 1 ? 2 : focusedPane)
+    }
+    function browseSidebar(step) { browsingSidebar = true; if (step > 0) sidebar.next(); else sidebar.previous(); browsingSidebar = false }
+    function restoreFocus() { if (settingsPage.open) settingsPage.forceActiveFocus(); else focusPane(focusedPane) }
     function popStack() {
         if (mode === 1 && stackDepth > (accountsVisible ? 0 : 1)) { stackDepth--; focusPane(stackDepth); return true }
         if (mode === 2 && overlayOpen) { overlayOpen = false; focusPane(2); return true }
@@ -76,16 +99,24 @@ ApplicationWindow {
         id: panes
         anchors { left: parent.left; right: parent.right; top: parent.top; bottom: footer.top }
 
-        readonly property int accountsW: win.accountsVisible ? (accountsSplit.dragging ? accountsSplit.dragValue : App.settings.accountsWidth) : 0
-        readonly property int sidebarW: win.sidebarCollapsed ? 0 : (sidebarSplit.dragging ? sidebarSplit.dragValue : App.settings.sidebarWidth)
-        readonly property int listW: listSplit.dragging ? listSplit.dragValue : App.settings.listWidth
+        // Persisted widths are capped so the article pane keeps Style.articleMin (spec §13) at any
+        // window width: the list gives way first, then the sidebar, then the accounts pane. The
+        // overlay (mode 2) keeps its own widths; only the list shares the row with the article there.
+        readonly property int accountsMaxW: Math.max(Style.accountsMin, width - Style.articleMin - Style.listMin - 1 - (win.sidebarCollapsed ? 0 : Style.sidebarMin + 1))
+        readonly property int sidebarMaxW: Math.max(Style.sidebarMin, width - Style.articleMin - Style.listMin - 2 - accountsW)
+        readonly property int listMaxW: Math.max(Style.listMin, width - Style.articleMin - 1 - (win.mode === 3 ? paneX(2) : 0))
+        readonly property int accountsW: !win.accountsVisible ? 0 : Math.min(accountsSplit.dragging ? accountsSplit.dragValue : App.settings.accountsWidth, win.mode === 3 ? accountsMaxW : Style.accountsMax)
+        readonly property int sidebarW: win.sidebarCollapsed ? 0 : Math.min(sidebarSplit.dragging ? sidebarSplit.dragValue : App.settings.sidebarWidth, win.mode === 3 ? sidebarMaxW : Style.sidebarMax)
+        readonly property int listW: Math.min(listSplit.dragging ? listSplit.dragValue : App.settings.listWidth, listMaxW)
         readonly property bool animate: !accountsSplit.dragging && !sidebarSplit.dragging && !listSplit.dragging && !articleList.dragging && !articleView.dragging
 
         function paneX(i) {
             if (win.mode === 3) return i === 0 ? 0 : i === 1 ? accountsW : i === 2 ? accountsW + sidebarW + (sidebarW > 0 ? 1 : 0) : accountsW + sidebarW + (sidebarW > 0 ? 1 : 0) + listW + 1
             if (win.mode === 2) {
-                if (i === 0) return win.overlayOpen ? 0 : -(accountsW + sidebarW)
-                if (i === 1) return win.overlayOpen ? accountsW : -sidebarW
+                // Off-screen by the overlay's real width (it ignores the collapsed flag), not sidebarW,
+                // which is 0 when collapsed and would leave the sidebar parked over the list.
+                if (i === 0) return win.overlayOpen ? 0 : -(accountsW + App.settings.sidebarWidth)
+                if (i === 1) return win.overlayOpen ? accountsW : -App.settings.sidebarWidth
                 return i === 2 ? 0 : listW + 1
             }
             return i < win.stackDepth ? -width / 3 : i === win.stackDepth ? 0 : width
@@ -101,7 +132,9 @@ ApplicationWindow {
 
         AccountsPane {
             id: accountsPane
-            x: panes.paneX(0); width: panes.paneW(0); height: parent.height; z: win.mode === 2 ? 5 : 1
+            // Stack mode: z 0 for every pane, so declaration order (accounts < sidebar < list < view)
+            // keeps the pane on top of the stack above the ones it was pushed over.
+            x: panes.paneX(0); width: panes.paneW(0); height: parent.height; z: win.mode === 2 ? 5 : win.mode === 1 ? 0 : 1
             opacity: panes.paneOpacity(0); clip: true
             paneFocused: win.focusedPane === 0
             Behavior on x { enabled: panes.animate; NumberAnimation { duration: Style.d(win.mode === 1 ? Style.stackPush : Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
@@ -110,10 +143,12 @@ ApplicationWindow {
         }
         Sidebar {
             id: sidebar
-            x: panes.paneX(1); width: panes.paneW(1); height: parent.height; z: win.mode === 2 ? 5 : 1
+            x: panes.paneX(1); width: panes.paneW(1); height: parent.height; z: win.mode === 2 ? 5 : win.mode === 1 ? 0 : 1
             opacity: panes.paneOpacity(1); clip: true
             paneFocused: win.focusedPane === 1
-            onViewSelected: function(kind, id) { if (win.mode === 1) { win.stackDepth = 2; win.focusPane(2) } else if (win.mode === 2) { win.overlayOpen = false; win.focusPane(2) } }
+            // A click (or N/P) opens the selected view: closes the overlay or pushes the list. J/K only
+            // move the selection, so subscriptions can be browsed; Enter then opens the list.
+            onViewSelected: function(kind, id) { if (!win.browsingSidebar && win.mode !== 3) win.ensureFocusVisible(2) }
             onRenameRequested: function(feedId) { win.renameFeed(feedId) }
             Behavior on x { enabled: panes.animate; NumberAnimation { duration: Style.d(win.mode === 1 ? Style.stackPush : win.mode === 2 ? Style.overlaySlide : Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
             Behavior on width { enabled: panes.animate; NumberAnimation { duration: Style.d(Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
@@ -147,10 +182,10 @@ ApplicationWindow {
         }
 
         PaneSplitter { id: accountsSplit; visible: win.mode === 3 && win.accountsVisible; x: panes.paneX(1) - 1; height: parent.height; z: 3
-                       value: App.settings.accountsWidth; minimum: Style.accountsMin; maximum: Style.accountsMax
+                       value: App.settings.accountsWidth; minimum: Style.accountsMin; maximum: Math.min(Style.accountsMax, panes.accountsMaxW)
                        onCommitted: function(v) { App.settings.accountsWidth = v } }
         PaneSplitter { id: sidebarSplit; visible: win.mode === 3 && !win.sidebarCollapsed; x: panes.paneX(2) - 1; height: parent.height; z: 3
-                       value: App.settings.sidebarWidth; minimum: Style.sidebarMin - 40; maximum: Style.sidebarMax
+                       value: App.settings.sidebarWidth; minimum: Style.sidebarMin - 40; maximum: Math.min(Style.sidebarMax, panes.sidebarMaxW)
                        // Dragging past the minimum collapses the sidebar instead of leaving it at
                        // an unreachably tiny width; the persisted width still clamps to the real
                        // minimum so expanding it again lands somewhere sane.
@@ -159,7 +194,7 @@ ApplicationWindow {
                            else App.settings.sidebarWidth = v
                        } }
         PaneSplitter { id: listSplit; visible: win.mode !== 1; x: panes.paneX(3) - 1; height: parent.height; z: 3
-                       value: App.settings.listWidth; minimum: Style.listMin; maximum: Math.min(Style.listMax, panes.width - panes.paneX(2) - Style.articleMin)
+                       value: App.settings.listWidth; minimum: Style.listMin; maximum: Math.min(Style.listMax, panes.listMaxW)
                        onCommitted: function(v) { App.settings.listWidth = v } }
     }
 
@@ -173,6 +208,7 @@ ApplicationWindow {
         Text {
             anchors.verticalCenter: parent.verticalCenter; x: 12
             text: App.syncing ? Icons.refresh + "  Refreshing…" : (App.statusMessage + (App.pendingCount > 0 ? "  ·  " + App.pendingCount + " pending" : ""))
+            textFormat: Text.PlainText
             color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: 11
         }
     }
@@ -180,25 +216,31 @@ ApplicationWindow {
     Item {
         id: dialogs
         anchors.fill: parent
-        readonly property bool open: addFeed.open || addUrl.open || confirm.open || renameDlg.open || freshRss.open || settingsPage.open
-        AddFeedDialog { id: addFeed; onClosed: win.focusPane(win.focusedPane) }
-        AddUrlDialog { id: addUrl; onClosed: win.focusPane(win.focusedPane) }
-        ConfirmDialog { id: confirm; onClosed: win.focusPane(win.focusedPane) }
-        RenameFeedDialog { id: renameDlg; onClosed: win.focusPane(win.focusedPane) }
-        FreshRssDialog { id: freshRss; onClosed: win.focusPane(win.focusedPane) }
+        z: 50                                                  // above the Banner (40): the z values inside only order the modals
+        readonly property bool dialogOpen: addFeed.open || addUrl.open || confirm.open || renameDlg.open || freshRss.open
+        readonly property bool open: dialogOpen || settingsPage.open
+        AddFeedDialog { id: addFeed; onClosed: win.restoreFocus() }
+        AddUrlDialog { id: addUrl; onClosed: win.restoreFocus() }
+        ConfirmDialog { id: confirm; onClosed: { win.confirmAction = ""; win.restoreFocus() } }
+        RenameFeedDialog { id: renameDlg; onClosed: win.restoreFocus() }
+        FreshRssDialog { id: freshRss; onClosed: win.restoreFocus() }
         SettingsPage { id: settingsPage }
     }
     function markAllRead() {
         const n = App.unreadCountInView(App.viewKind, App.viewId)
         if (n === 0) return
-        if (n > 50) { confirm.pendingRemove = 0; confirm.message = "Mark all " + n + " unread articles in this view as read?"; confirm.show(); return }
+        if (n > 50) { confirmAction = "markAllRead"; confirmView = [App.viewKind, App.viewId]; confirm.message = "Mark all " + n + " unread articles in this view as read?"; confirm.show(); return }
         App.markAllRead(App.viewKind, App.viewId)
     }
     function renameFeed(feedId) { renameDlg.feedId = feedId; renameDlg.show() }
+    // One action per open dialog: it is cleared on the first accept (and on close), so a second
+    // accept from a double click does nothing instead of falling through to another action.
     Connections { target: confirm
         function onAccepted() {
-            if (confirm.pendingRemove > 0) { App.removeAccount(confirm.pendingRemove); confirm.pendingRemove = 0 }
-            else App.markAllRead(App.viewKind, App.viewId)
+            const action = win.confirmAction
+            win.confirmAction = ""
+            if (action === "removeAccount") App.removeAccount(win.confirmAccountId)
+            else if (action === "markAllRead") App.markAllRead(win.confirmView[0], win.confirmView[1])
         } }
     Banner {
         id: banner
@@ -207,9 +249,10 @@ ApplicationWindow {
     }
     Connections { target: App; function onAuthRequired(accountId, name) { banner.accountId = accountId; banner.show("Sign-in expired for " + name, "Sign in again") } }
     Connections { target: settingsPage
+        function onClosed() { if (!dialogs.dialogOpen) win.focusPane(win.focusedPane) }   // keyboard focus back to the pane
         function onAddFreshRss() { freshRss.accountId = 0; freshRss.show() }
         function onRelogin(id) { freshRss.accountId = id; freshRss.show() }
-        function onRemoveAccount(id) { confirm.message = "Remove this account and its articles from Rill?"; confirm.pendingRemove = id; confirm.show() } }
+        function onRemoveAccount(id) { win.confirmAction = "removeAccount"; win.confirmAccountId = id; confirm.message = "Remove this account and its articles from Rill?"; confirm.show() } }
     Toast { id: toast }
     Connections { target: App; function onToast(message) { toast.show(message) } function onRaiseRequested() { win.raise(); win.requestActivate() } }
 
@@ -218,14 +261,17 @@ ApplicationWindow {
     Shortcut { sequences: ["Left"]; enabled: win.keysEnabled; onActivated: win.moveFocus(-1) }
     Shortcut { sequences: ["Right"]; enabled: win.keysEnabled; onActivated: win.moveFocus(1) }
     Shortcut { sequences: ["U"]; enabled: win.keysEnabled; onActivated: win.toggleAccounts() }
-    Shortcut { sequences: ["Ctrl+\\"]; enabled: win.keysEnabled; onActivated: { win.sidebarCollapsed = !win.sidebarCollapsed; if (!win.sidebarCollapsed) win.focusPane(1) } }
-    Shortcut { sequences: ["J"]; enabled: win.keysEnabled; onActivated: win.focusedPane === 0 ? accountsPane.next() : win.focusedPane === 1 ? sidebar.next() : articleList.next() }
-    Shortcut { sequences: ["K"]; enabled: win.keysEnabled; onActivated: win.focusedPane === 0 ? accountsPane.previous() : win.focusedPane === 1 ? sidebar.previous() : articleList.previous() }
+    Shortcut { sequences: ["Ctrl+\\"]; enabled: win.keysEnabled; onActivated: win.toggleSidebar() }
+    Shortcut { sequences: ["J"]; enabled: win.keysEnabled; onActivated: win.focusedPane === 0 ? accountsPane.next() : win.focusedPane === 1 ? win.browseSidebar(1) : articleList.next() }
+    Shortcut { sequences: ["K"]; enabled: win.keysEnabled; onActivated: win.focusedPane === 0 ? accountsPane.previous() : win.focusedPane === 1 ? win.browseSidebar(-1) : articleList.previous() }
+    // Overlay/stack modes: Enter opens what J/K selected (accounts → sidebar → the selected view's list).
+    Shortcut { sequences: ["Return", "Enter"]; enabled: win.keysEnabled && win.mode !== 3 && win.focusedPane <= 1; onActivated: win.ensureFocusVisible(win.focusedPane + 1) }
     Shortcut { sequences: ["N"]; enabled: win.keysEnabled; onActivated: sidebar.next() }
     Shortcut { sequences: ["P"]; enabled: win.keysEnabled; onActivated: sidebar.previous() }
     Shortcut { sequences: ["X"]; enabled: win.keysEnabled; onActivated: sidebar.toggleFolder() }
-    Shortcut { sequences: ["M"]; enabled: win.keysEnabled; onActivated: articleList.toggleRead() }
-    Shortcut { sequences: ["S"]; enabled: win.keysEnabled; onActivated: articleList.toggleStar() }
+    // The open article, not the list's selection: a view switch clears the latter while the article stays shown.
+    Shortcut { sequences: ["M"]; enabled: win.keysEnabled; onActivated: articleView.toggleRead() }
+    Shortcut { sequences: ["S"]; enabled: win.keysEnabled; onActivated: articleView.toggleStar() }
     Shortcut { sequences: ["R"]; enabled: win.keysEnabled; onActivated: App.refresh() }
     Shortcut { sequences: ["V"]; enabled: win.keysEnabled; onActivated: articleView.openInBrowser(false) }
     Shortcut { sequences: ["B"]; enabled: win.keysEnabled; onActivated: articleView.openInBrowser(true) }
@@ -237,13 +283,14 @@ ApplicationWindow {
     Shortcut { sequences: ["Shift+Space"]; enabled: win.keysEnabled; onActivated: articleView.pageUp() }
     Shortcut { sequences: ["C"]; enabled: win.keysEnabled; onActivated: articleList.clearRead() }
     Shortcut { sequences: ["A"]; enabled: win.keysEnabled; onActivated: win.markAllRead() }
-    Shortcut { sequences: ["/", "Ctrl+F"]; enabled: !win.modal; onActivated: { win.focusPane(2); articleList.focusSearch() } }
+    Shortcut { sequences: ["/", "Ctrl+F"]; enabled: !win.modal; onActivated: { win.ensureFocusVisible(2); articleList.focusSearch() } }
     Shortcut { sequences: ["Ctrl+N", "Meta+N"]; enabled: !win.modal; onActivated: addFeed.show() }
     Shortcut { sequences: ["Ctrl+L"]; enabled: !win.modal; onActivated: addUrl.show() }
-    Shortcut { sequences: ["Ctrl+,"]; enabled: !win.modal || settingsPage.open; onActivated: settingsPage.open ? settingsPage.close() : settingsPage.show() }
+    // Dialogs first: one opened from Settings sits above it and must close before Settings does.
+    Shortcut { sequences: ["Ctrl+,"]; enabled: !dialogs.dialogOpen; onActivated: settingsPage.open ? settingsPage.close() : settingsPage.show() }
     Shortcut { sequences: ["Escape"]; onActivated: {
-        if (settingsPage.open) settingsPage.close()
-        else if (addFeed.open) addFeed.close(); else if (addUrl.open) addUrl.close(); else if (confirm.open) confirm.close(); else if (renameDlg.open) renameDlg.close(); else if (freshRss.open) freshRss.close()
+        if (addFeed.open) addFeed.close(); else if (addUrl.open) addUrl.close(); else if (confirm.open) confirm.close(); else if (renameDlg.open) renameDlg.close(); else if (freshRss.open) freshRss.close()
+        else if (settingsPage.open) settingsPage.close()
         else if (articleList.searchOpen) { articleList.closeSearch(); win.focusPane(2) }
         else if (win.typing) win.focusPane(win.focusedPane)
         else win.popStack() } }

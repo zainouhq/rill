@@ -76,12 +76,14 @@ Item {
             x: 28; y: 10; width: parent.width - 44; spacing: 3
             Row {
                 width: parent.width; spacing: 6
-                Text { text: row.model.feedTitle; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: 11; elide: Text.ElideRight; width: parent.width - stamp.width - 6 }
+                Text { text: row.model.feedTitle || ""; textFormat: Text.PlainText; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: 11; elide: Text.ElideRight; width: parent.width - stamp.width - 6 }
                 Text { id: stamp; text: Style.relativeTime(row.model.publishedAt); color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: 11 }
             }
-            Text { width: parent.width; text: row.model.highlightedTitle || row.model.title; textFormat: Text.StyledText
+            // highlightedTitle is escaped HTML with <b> around search matches; anything else is plain text.
+            // `|| ""`: a removed row animating out (remove transition) has no role data left.
+            Text { width: parent.width; text: row.model.highlightedTitle || row.model.title || ""; textFormat: row.model.highlightedTitle ? Text.StyledText : Text.PlainText
                    color: row.model.isRead ? Theme.foreground : Theme.brightForeground; font.family: Theme.fontFamily; font.pixelSize: 13; wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight }
-            Text { width: parent.width; text: row.model.summary; color: Theme.lightForeground; font.family: Theme.fontFamily; font.pixelSize: 11; elide: Text.ElideRight }
+            Text { width: parent.width; text: row.model.summary || ""; textFormat: Text.PlainText; color: Theme.lightForeground; font.family: Theme.fontFamily; font.pixelSize: 11; elide: Text.ElideRight }
         }
         Text { anchors.right: parent.right; anchors.rightMargin: 10; y: 12; text: Icons.star; color: Theme.yellow; font.family: Theme.fontFamily; font.pixelSize: 11
                opacity: row.model.isStarred ? 1 : 0; Behavior on opacity { NumberAnimation { duration: Style.d(Style.dot) } } }

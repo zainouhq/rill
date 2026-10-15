@@ -19,20 +19,34 @@ Rectangle {
         App.selectView(kind, id)
         viewSelected(kind, id)
     }
-    function next() { const r = App.sidebar.nextSelectableRow(list.currentIndex, 1); if (r >= 0) selectRow(r) }
-    function previous() { const r = App.sidebar.nextSelectableRow(list.currentIndex, -1); if (r >= 0) selectRow(r) }
+    // Row of the collapsed folder (view 4) hiding the selected feed (view 5), or -1 when the selection is visible:
+    // N then continues after that folder and P lands on it.
+    function hiddenParentRow() {
+        if (list.currentIndex >= 0 || App.viewKind !== 5) return -1
+        const folderId = App.feedDetails(App.viewId).folderId
+        return folderId ? App.sidebar.rowForView(4, folderId) : -1
+    }
+    function next() { const h = hiddenParentRow(), r = App.sidebar.nextSelectableRow(h >= 0 ? h : list.currentIndex, 1); if (r >= 0) selectRow(r) }
+    function previous() { const h = hiddenParentRow(), r = h >= 0 ? h : App.sidebar.nextSelectableRow(list.currentIndex, -1); if (r >= 0) selectRow(r) }
     function toggleFolder() { if (roleAt(list.currentIndex, Qt.UserRole + 1) === "folder") App.sidebar.toggleFolder(roleAt(list.currentIndex, Qt.UserRole + 5)) }
-    function syncSelection() {
-        const r = App.sidebar.rowForView(App.viewKind, App.viewId)
-        if (r !== list.currentIndex) list.currentIndex = r    // -1 when the current view's row is hidden inside a collapsed folder
+    // Assigning always (not only when it differs) makes ListView apply its pending row changes first.
+    function syncSelection() { list.currentIndex = App.sidebar.rowForView(App.viewKind, App.viewId) }   // -1 when hidden in a collapsed folder
+    // A reset (every sync rebuilds the sidebar) would otherwise scroll it back to the top.
+    property real _savedY: -1                   // >= 0 while a restore is pending, so back-to-back resets keep the first position
+    function afterReset() {
+        syncSelection(); list.forceLayout()
+        if (_savedY < 0) return
+        list.contentY = Math.max(list.originY, Math.min(_savedY, list.originY + list.contentHeight - list.height)); _savedY = -1
     }
 
     Connections { target: App; function onViewChanged() { pane.syncSelection() } }
+    // Model change handlers are connected before ListView's own, so defer: syncing now would be shifted again by the view.
     Connections {
         target: App.sidebar
-        function onModelReset() { pane.syncSelection() }
-        function onRowsRemoved() { pane.syncSelection() }     // folder collapse can remove the currently-selected feed's row
-        function onRowsInserted() { pane.syncSelection() }    // folder expand restores it
+        function onModelAboutToBeReset() { if (pane._savedY < 0) pane._savedY = list.contentY }
+        function onModelReset() { Qt.callLater(pane.afterReset) }
+        function onRowsRemoved() { Qt.callLater(pane.syncSelection) }     // folder collapse can remove the currently-selected feed's row
+        function onRowsInserted() { Qt.callLater(pane.syncSelection) }    // folder expand restores it
     }
 
     FocusInset { active: pane.paneFocused }
@@ -54,13 +68,19 @@ Rectangle {
             selected: false
             onActivated: pane.selectRow(index)
             onToggled: App.sidebar.toggleFolder(model.itemId)
-            onMenuRequested: function(x, y) { menu.feedId = model.itemId; menu.isFeed = model.kind === "feed"; menu.readerOn = model.kind === "feed" && App.feedDetails(model.itemId).alwaysReaderView; menu.popup() }
+            onMenuRequested: function(x, y) {
+                const isFeed = model.kind === "feed", d = isFeed ? App.feedDetails(model.itemId) : {}
+                menu.feedId = model.itemId; menu.isFeed = isFeed; menu.readerOn = d.alwaysReaderView === true; menu.error = d.lastError ?? ""
+                menu.editable = d.editable === true      // local feeds only: a sync would undo a rename or removal on a FreshRSS feed
+                menu.popup()
+            }
         }
     }
     component StyledItem: Controls.MenuItem {
         id: mi
         height: visible ? implicitHeight : 0
-        contentItem: Text { text: mi.text; color: mi.highlighted ? Theme.brightForeground : Theme.foreground; font.family: Theme.fontFamily; font.pixelSize: 12; verticalAlignment: Text.AlignVCenter; leftPadding: 10 }
+        property color textColor: highlighted ? Theme.brightForeground : Theme.foreground
+        contentItem: Text { text: mi.text; color: mi.textColor; font.family: Theme.fontFamily; font.pixelSize: 12; verticalAlignment: Text.AlignVCenter; leftPadding: 10; elide: Text.ElideRight }
         background: Rectangle { implicitHeight: 28; color: Theme.foreground; opacity: mi.highlighted ? Style.fillHover : 0 }
     }
     Controls.Menu {
@@ -68,12 +88,15 @@ Rectangle {
         property int feedId: 0
         property bool isFeed: false
         property bool readerOn: false
+        property bool editable: false
+        property string error: ""
         background: Rectangle { implicitWidth: 220; color: Theme.darkBackground; border.width: 1; border.color: Theme.withAlpha(Theme.foreground, Style.borderAlpha) }
-        StyledItem { text: "Refresh"; visible: menu.isFeed; onTriggered: App.openFeedMenuAction(menu.feedId, "refresh") }
+        StyledItem { text: menu.error; visible: menu.isFeed && menu.error !== ""; enabled: false; implicitWidth: 220; textColor: Theme.red }
+        StyledItem { text: menu.error !== "" ? "Retry now" : "Refresh"; visible: menu.isFeed; onTriggered: App.openFeedMenuAction(menu.feedId, "refresh") }
         StyledItem { text: menu.readerOn ? "Stop using Reader View" : "Always use Reader View"; visible: menu.isFeed
                      onTriggered: App.openFeedMenuAction(menu.feedId, menu.readerOn ? "reader:off" : "reader:on") }
-        StyledItem { text: "Rename…"; visible: menu.isFeed; onTriggered: pane.renameRequested(menu.feedId) }
-        StyledItem { text: "Remove subscription"; visible: menu.isFeed; onTriggered: App.openFeedMenuAction(menu.feedId, "remove") }
+        StyledItem { text: "Rename…"; visible: menu.isFeed && menu.editable; onTriggered: pane.renameRequested(menu.feedId) }
+        StyledItem { text: "Remove subscription"; visible: menu.isFeed && menu.editable; onTriggered: App.openFeedMenuAction(menu.feedId, "remove") }
         StyledItem { text: "Collapse / expand"; visible: !menu.isFeed; onTriggered: App.sidebar.toggleFolder(menu.feedId) }
     }
 }

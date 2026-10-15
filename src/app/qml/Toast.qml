@@ -34,6 +34,6 @@ Item {
         y: toast.shown ? 0 : height
         Behavior on opacity { NumberAnimation { duration: Style.d(Style.toast); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.almostLinear } }
         Behavior on y { NumberAnimation { duration: Style.d(Style.toast); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
-        Text { id: label; anchors.centerIn: parent; text: toast.text; color: Theme.foreground; font.family: Theme.fontFamily; font.pixelSize: 12 }
+        Text { id: label; anchors.centerIn: parent; text: toast.text; textFormat: Text.PlainText; color: Theme.foreground; font.family: Theme.fontFamily; font.pixelSize: 12 }
     }
 }

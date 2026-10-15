@@ -9,9 +9,10 @@ TestCase {
     width: 200; height: 200
 
     Component { id: mainComp; Main { visible: false } }
+    Component { id: shownComp; Main { visible: true } }      // for real mouse/keyboard input
 
-    function makeWin(w) {
-        const win = createTemporaryObject(mainComp, tc, { width: w, height: 700 })
+    function makeWin(w, shown) {
+        const win = createTemporaryObject(shown ? shownComp : mainComp, tc, { width: w, height: 700 })
         verify(win)
         win.accountsVisible = false
         win.sidebarCollapsed = false
@@ -20,12 +21,20 @@ TestCase {
         win.focusedPane = 2
         return win
     }
+    function activate(win) { win.requestActivate(); tryVerify(() => win.active, 2000) }
+    function focusVisible(win) { return win.visiblePanes().indexOf(win.focusedPane) >= 0 }
 
     // QtQuickTest runs test functions in alphabetical order, not declaration order, and App
-    // is a singleton shared by the whole run: restore the All view before every test so
-    // App.articles.articleIdAt(0) always returns a real seeded row, regardless of what an
-    // earlier test (e.g. the >50-unread confirm test) left App.viewKind/App.viewId pointing at.
-    function init() { App.selectView(3, 0); tryCompare(App.articles, "count", 5) }
+    // is a singleton shared by the whole run: restore the All view, the seed's read/starred
+    // state and the default pane widths before every test so App.articles.articleIdAt(0)
+    // always returns a real seeded row, regardless of what an earlier test left behind.
+    property int bulkFeed: 0
+    function cleanup() { if (bulkFeed > 0) { App.selectView(3, 0); TestSeed.removeFeed(bulkFeed); bulkFeed = 0 } }
+    function init() {
+        TestSeed.resetArticles()
+        App.settings.accountsWidth = 180; App.settings.sidebarWidth = 240; App.settings.listWidth = 320
+        App.selectView(3, 0); tryCompare(App.articles, "count", 5)
+    }
 
     function test_threePaneDefault() {
         const win = makeWin(1400)
@@ -87,18 +96,6 @@ TestCase {
         win.width = 600; compare(win.mode, 1); compare(win.visiblePanes(), [2])
         win.width = 1400; compare(win.mode, 3); compare(win.visiblePanes(), [1, 2, 3])
     }
-    function test_confirmPendingRemoveResetBeforeMarkAllRead() {
-        const win = makeWin(1400)
-        const feedId = TestSeed.addFeedWithUnread(60)
-        App.selectView(5, feedId)                        // ViewKind::Feed; 60 unread > 50 threshold
-        win.confirmDialog.pendingRemove = 42
-        win.markAllRead()
-        compare(win.confirmDialog.pendingRemove, 0)
-        verify(win.confirmDialog.open)
-        win.confirmDialog.close()
-        App.selectView(3, 0)                              // restore the All view before dropping the bulk feed
-        TestSeed.removeFeed(feedId)
-    }
     function test_bannerHiddenUntilAuthRequired() {
         const win = makeWin(1400)
         tryVerify(() => !win.banner.visible)
@@ -106,5 +103,238 @@ TestCase {
         tryVerify(() => win.banner.visible && win.banner.y === 0, 1000)
         win.banner.hide()
         tryVerify(() => !win.banner.visible, 1000)
+    }
+
+    // H1: in stack mode the panes below the top one used to sit above it (z 1 vs 0) and take its taps.
+    function test_stackModeTopPaneTakesTaps() {
+        const win = makeWin(600, true)
+        const p = win.parts
+        compare(win.mode, 1)
+        tryCompare(p.list, "x", 0)
+        compare(p.panes.childAt(200, 300), p.list)
+        const kind = App.viewKind
+        mouseClick(win.contentItem, 200, 40)                    // the first article row
+        tryCompare(win, "currentArticleId", App.articles.articleIdAt(0))
+        compare(App.viewKind, kind)                             // not a sidebar row underneath
+        compare(win.stackDepth, 3)
+        tryCompare(p.view, "x", 0)
+        compare(p.panes.childAt(200, 300), p.view)
+    }
+    // H2: at mid width a collapsed sidebar was parked at x 0 over the list.
+    function test_overlayClosedHidesACollapsedSidebar() {
+        const win = makeWin(900)
+        const p = win.parts
+        win.accountsVisible = true
+        win.sidebarCollapsed = true
+        tryVerify(() => p.sidebar.x + p.sidebar.width <= 0 && p.accounts.x + p.accounts.width <= 0, 2000)
+        win.moveFocus(-1)                                       // the overlay still opens at full width
+        verify(win.overlayOpen)
+        tryCompare(p.accounts, "width", App.settings.accountsWidth)
+        tryCompare(p.sidebar, "x", App.settings.accountsWidth)
+        compare(p.sidebar.width, App.settings.sidebarWidth)
+        win.popStack()
+        tryVerify(() => p.sidebar.x + p.sidebar.width <= 0, 2000)
+        win.sidebarCollapsed = false; win.accountsVisible = false
+    }
+    // H3: a view change closed the search field but left focus in its input, so `typing` stayed
+    // true, single-key shortcuts died and J typed an invisible query.
+    function test_viewChangeWhileSearchingReleasesKeys() {
+        const win = makeWin(1400, true)
+        const p = win.parts
+        activate(win)
+        keyClick(Qt.Key_Slash)
+        verify(p.list.searchOpen); verify(win.typing)
+        keyClick(Qt.Key_A)
+        compare(App.articles.searchQuery, "a")
+        App.selectView(3, 0)                                    // e.g. a click on a sidebar row
+        verify(!p.list.searchOpen)
+        verify(!win.typing); verify(win.keysEnabled)
+        keyClick(Qt.Key_J)
+        compare(App.articles.searchQuery, "")
+        compare(win.currentArticleId, App.articles.articleIdAt(0))
+    }
+    // H4: every path that changes which panes are on screen keeps the focused pane among them.
+    function test_focusFollowsModeChanges() {
+        const win = makeWin(1400)
+        win.moveFocus(-1); compare(win.focusedPane, 1)
+        win.width = 900
+        verify(win.overlayOpen); compare(win.focusedPane, 1); verify(focusVisible(win))
+        win.width = 600
+        compare(win.stackDepth, 1); compare(win.visiblePanes(), [1]); verify(focusVisible(win))
+        win.moveFocus(1); win.moveFocus(1); compare(win.focusedPane, 3)
+        win.width = 900
+        verify(!win.overlayOpen); verify(focusVisible(win))
+    }
+    function test_accountsToggleKeepsFocusVisible() {
+        const mid = makeWin(900)
+        mid.toggleAccounts()
+        verify(mid.overlayOpen); compare(mid.focusedPane, 0); verify(focusVisible(mid))
+        mid.toggleAccounts()
+        compare(mid.focusedPane, 1); verify(focusVisible(mid))
+        const stack = makeWin(600)
+        stack.toggleAccounts()
+        compare(stack.stackDepth, 0); compare(stack.focusedPane, 0)
+        stack.toggleAccounts()                                  // hidden while it is the top of the stack
+        compare(stack.stackDepth, 1); compare(stack.focusedPane, 1); verify(focusVisible(stack))
+        compare(App.settings.accountsVisible, false)
+    }
+    function test_sidebarCollapseMovesFocusOff() {
+        const win = makeWin(1400)
+        win.moveFocus(-1); compare(win.focusedPane, 1)
+        win.toggleSidebar()
+        verify(win.sidebarCollapsed); compare(win.focusedPane, 2)
+        win.toggleSidebar()
+        verify(!win.sidebarCollapsed); compare(win.focusedPane, 1)
+        const mid = makeWin(900)
+        mid.sidebarCollapsed = true
+        mid.toggleSidebar()                                     // expanding at mid width shows it in the overlay
+        verify(mid.overlayOpen); compare(mid.focusedPane, 1)
+        mid.toggleSidebar()
+        verify(!mid.overlayOpen); compare(mid.focusedPane, 2)
+        mid.sidebarCollapsed = false
+    }
+    // Minor: J/K browse the sidebar without closing the overlay; Enter opens the selected view.
+    function test_jkBrowseTheOverlaySidebar() {
+        const win = makeWin(900, true)
+        activate(win)
+        win.moveFocus(-1); verify(win.overlayOpen); compare(win.focusedPane, 1)
+        keyClick(Qt.Key_J)
+        verify(win.overlayOpen); compare(win.focusedPane, 1)
+        keyClick(Qt.Key_J)
+        verify(win.overlayOpen)
+        const kind = App.viewKind
+        keyClick(Qt.Key_Return)
+        verify(!win.overlayOpen); compare(win.focusedPane, 2); compare(App.viewKind, kind)
+    }
+    // M1: the tap that dismissed the overlay also opened the article under the scrim.
+    function test_scrimTapOnlyClosesTheOverlay() {
+        const win = makeWin(900, true)
+        win.moveFocus(-1); verify(win.overlayOpen)
+        tryCompare(win.parts.sidebar, "x", 0)
+        mouseClick(win.contentItem, 300, 40)                    // over the list's first row, outside the sidebar
+        verify(!win.overlayOpen)
+        wait(50)
+        compare(win.currentArticleId, 0)
+        compare(win.parts.list.currentArticleId, 0)
+    }
+    // M4: toolbar state is read back from the store, also when the article is not (or no longer) in the list.
+    function test_toolbarTogglesFollowTheStore() {
+        const win = makeWin(1400)
+        const p = win.parts
+        const id = App.articles.articleIdAt(1)
+        App.setStarred(id, true)
+        App.selectView(1, 0); tryCompare(App.articles, "count", 1)      // Starred
+        p.list.activate(0); compare(win.currentArticleId, id)
+        p.view.toggleStar()                                     // the row leaves Starred (model reset)
+        verify(!App.articleDetails(id).isStarred); compare(p.view.info.isStarred, false)
+        p.view.toggleStar()
+        verify(App.articleDetails(id).isStarred); compare(p.view.info.isStarred, true)
+        App.selectView(2, 0)                                    // Read Later: the article is in no list at all
+        p.view.toggleRead()
+        verify(!App.articleDetails(id).isRead); compare(p.view.info.isRead, false)
+        p.view.toggleRead()
+        verify(App.articleDetails(id).isRead); compare(p.view.info.isRead, true)
+    }
+    // M6: after a view switch M/S acted on the list's (cleared) selection instead of the open article.
+    function test_markKeysActOnTheOpenArticle() {
+        const win = makeWin(1400, true)
+        const p = win.parts
+        activate(win)
+        p.list.activate(0)
+        const id = win.currentArticleId
+        verify(App.articleDetails(id).isRead)
+        App.selectView(5, App.articleDetails(App.articles.articleIdAt(1)).feedId)   // the other feed
+        compare(p.list.currentArticleId, 0); compare(win.currentArticleId, id)
+        keyClick(Qt.Key_M)
+        verify(!App.articleDetails(id).isRead); compare(p.view.info.isRead, false)
+        keyClick(Qt.Key_S)
+        verify(App.articleDetails(id).isStarred); compare(p.view.info.isStarred, true)
+    }
+    // M7: '/' in stack mode opened the search field on the (off-screen) list.
+    function test_slashInStackModeShowsTheSearchField() {
+        const win = makeWin(600, true)
+        activate(win)
+        win.showArticle(App.articles.articleIdAt(0)); compare(win.stackDepth, 3)
+        keyClick(Qt.Key_Slash)
+        compare(win.stackDepth, 2); compare(win.focusedPane, 2)
+        verify(win.parts.list.searchOpen); verify(win.typing)
+        keyClick(Qt.Key_Escape)
+        verify(!win.parts.list.searchOpen); verify(!win.typing)
+    }
+    // L2 (+ QD-14): Escape and Ctrl+, close a dialog opened from Settings before Settings itself,
+    // and keyboard focus returns to Settings, then to the focused pane.
+    function test_escapeClosesTheDialogBeforeSettings() {
+        const win = makeWin(1400, true)
+        const p = win.parts
+        activate(win)
+        p.settings.show()
+        p.settings.removeAccount(987654)                        // Main opens the confirm dialog over Settings
+        verify(win.confirmDialog.open)
+        keyClick(Qt.Key_Comma, Qt.ControlModifier)
+        verify(p.settings.open); verify(win.confirmDialog.open)
+        keyClick(Qt.Key_Escape)
+        verify(!win.confirmDialog.open); verify(p.settings.open)
+        compare(win.confirmAction, "")
+        verify(p.settings.activeFocus)
+        keyClick(Qt.Key_Escape)
+        verify(!p.settings.open)
+        verify(p.list.activeFocus)
+    }
+    // L3: the Banner (z 40) drew above every modal, whose z only ordered them inside their container.
+    function test_modalsDrawAboveTheBanner() {
+        const win = makeWin(1400, true)
+        const p = win.parts
+        verify(p.settings.parent.z > win.banner.z)
+        p.settings.show()
+        win.banner.show("Sign-in expired for X", "Sign in again")
+        tryCompare(win.banner, "y", 0)
+        tryCompare(p.settings, "opacity", 1)
+        wait(50)
+        const img = grabImage(win.contentItem)
+        verify(Qt.colorEqual(img.pixel(700, 10), Theme.background), "banner painted over Settings: " + img.pixel(700, 10))
+        p.settings.close(); win.banner.hide()
+    }
+    // QD-02: the confirm handler treated "no account pending" as "mark all read", so a second
+    // accept (double click on Confirm) after removing an account marked the whole view read.
+    function test_confirmRunsItsActionOnce() {
+        const win = makeWin(1400)
+        const before = App.unreadCountInView(3, 0)
+        verify(before > 0)
+        win.parts.settings.removeAccount(987654)                // no such account: removal is a no-op
+        compare(win.confirmAction, "removeAccount")
+        win.confirmDialog.accepted()
+        win.confirmDialog.accepted()
+        compare(win.confirmAction, "")
+        compare(App.unreadCountInView(3, 0), before)
+        win.confirmDialog.close()
+    }
+    function test_markAllReadOverFiftyAsksFirst() {
+        const win = makeWin(1400)
+        const feedId = bulkFeed = TestSeed.addFeedWithUnread(60)
+        App.selectView(5, feedId)                               // ViewKind::Feed; 60 unread > 50 threshold
+        win.markAllRead()
+        verify(win.confirmDialog.open)
+        compare(win.confirmAction, "markAllRead")
+        compare(App.unreadCountInView(5, feedId), 60)
+        App.selectView(3, 0)                                    // the confirmation applies to the view it asked about
+        win.confirmDialog.accepted()
+        compare(App.unreadCountInView(5, feedId), 0)
+        compare(App.unreadCountInView(3, 0), 4)
+        win.confirmDialog.close()
+    }
+    // L4: persisted widths could squeeze the article pane below Style.articleMin (even negative).
+    function test_articlePaneKeepsItsMinimumWidth() {
+        App.settings.accountsWidth = 260; App.settings.sidebarWidth = 360; App.settings.listWidth = 480
+        const win = makeWin(1100, true)                         // shown: a hidden window gets no resize events
+        win.accountsVisible = true
+        const p = win.parts
+        compare(p.panes.paneW(3), Style.articleMin)
+        tryCompare(p.view, "width", Style.articleMin, 2000)
+        tryCompare(p.view, "x", 1100 - Style.articleMin, 2000)
+        win.width = 1600                                        // room again: the persisted widths come back
+        tryCompare(p.panes, "listW", 480)
+        compare(p.panes.accountsW, 260); compare(p.panes.sidebarW, 360)
+        verify(p.panes.paneW(3) >= Style.articleMin)
+        win.accountsVisible = false
     }
 }

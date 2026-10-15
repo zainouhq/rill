@@ -10,6 +10,7 @@ Rectangle {
     clip: true
     color: Theme.darkerBackground
     Behavior on height { NumberAnimation { duration: Style.d(Style.fade); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
+    readonly property bool hasFocus: input.activeFocus
     function focusInput() { input.forceActiveFocus(); input.selectAll() }
 
     Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.withAlpha(Theme.foreground, Style.borderAlpha) }
@@ -20,6 +21,7 @@ Rectangle {
         color: Theme.brightForeground; font.family: Theme.fontFamily; font.pixelSize: 13
         selectionColor: Theme.selection; selectedTextColor: Theme.brightForeground
         clip: true
+        enabled: field.open      // a collapsed field must not keep focus or swallow keystrokes
         Keys.onEscapePressed: field.dismissed()
         Text { anchors.fill: parent; text: "Search"; color: Theme.darkForeground; font: input.font; visible: !input.text && !input.activeFocus }
     }

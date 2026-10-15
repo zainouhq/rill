@@ -53,4 +53,14 @@ TestCase {
         row.wheelActive = false
         row.offset = 0
     }
+    // App L14: only the escaped, highlighted search title is rich text; a raw title never is.
+    function test_rawTitleIsPlainText() {
+        const r = createTemporaryQmlObject('import Rill; ArticleRow { width: 320; index: 0; model: ({ articleId: 2, title: "<img src=x>T", highlightedTitle: "", feedTitle: "<b>F</b>", author: "", publishedAt: 0, summary: "<i>S</i>", isRead: false, isStarred: false, url: "", feedId: 1, accountId: 1 }) }', this)
+        const texts = []
+        ;(function walk(it) { for (let i = 0; i < it.children.length; ++i) { const c = it.children[i]; if (c.textFormat !== undefined && /[<]/.test(c.text)) texts.push(c); walk(c) } })(r)
+        compare(texts.length, 3)
+        for (const t of texts) compare(t.textFormat, Text.PlainText)
+        r.model = ({ articleId: 2, title: "T", highlightedTitle: "<b>T</b>", feedTitle: "F", author: "", publishedAt: 0, summary: "", isRead: false, isStarred: false, url: "", feedId: 1, accountId: 1 })
+        compare(texts[1].textFormat, Text.StyledText)
+    }
 }

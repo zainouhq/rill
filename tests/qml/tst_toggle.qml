@@ -23,5 +23,16 @@ Item {
             root.value = false
             compare(toggle.checked, false)
         }
+        function test_keyboard() {
+            verify(toggle.activeFocusOnTab)
+            const ring = () => { for (let i = 0; i < toggle.children.length; ++i) { const c = toggle.children[i]; if (c.border.width === 1 && Qt.colorEqual(c.border.color, Theme.accent)) return c } return null }
+            verify(ring()); verify(!ring().visible)
+            root.value = false
+            toggle.forceActiveFocus(); verify(ring().visible)
+            keyClick(Qt.Key_Space); compare(root.value, true)
+            keyClick(Qt.Key_Return); compare(root.value, false)
+            keyClick(Qt.Key_Enter); compare(root.value, true)
+            root.value = false
+        }
     }
 }

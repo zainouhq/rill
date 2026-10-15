@@ -31,4 +31,13 @@ TestCase {
         compare(Style.relativeTime(now - 86400 * 3), "3d")
         compare(Style.relativeTime(0), "")
     }
+    // L9: relative timestamps re-evaluate every minute instead of freezing at their first value.
+    function test_relativeTimeBindingsTick() {
+        const t = createTemporaryQmlObject('import QtQuick; import Rill; Text { property real at: 0; text: Style.relativeTime(at) }', this)
+        t.at = Date.now() / 1000 - 59.8
+        compare(t.text, "now")
+        wait(300)
+        Style.minuteTick++                              // what the minute timer does
+        compare(t.text, "1m")
+    }
 }

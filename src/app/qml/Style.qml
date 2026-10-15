@@ -2,6 +2,7 @@ pragma Singleton
 import QtQuick
 
 QtObject {
+    id: style
     // Motion. Durations in ms; d() applies the reduce-motion setting.
     property bool reduceMotion: false
     function d(ms) { return reduceMotion ? 0 : ms }
@@ -55,8 +56,12 @@ QtObject {
 
     function modeFor(width) { return width >= 1100 ? 3 : (width >= 700 ? 2 : 1) }
     function swipeThreshold() { return 64 }
+    // Bumped once a minute; relativeTime() reads it so every binding that shows a relative
+    // timestamp re-evaluates as time passes instead of freezing at its first value.
+    property int minuteTick: 0
+    readonly property Timer ticker: Timer { interval: 60000; running: true; repeat: true; onTriggered: style.minuteTick++ }
     function relativeTime(secs) {
-        if (!secs) return ""
+        if (!secs || minuteTick < 0) return ""
         const diff = Math.max(0, Date.now() / 1000 - secs)
         if (diff < 60) return "now"
         if (diff < 3600) return Math.floor(diff / 60) + "m"

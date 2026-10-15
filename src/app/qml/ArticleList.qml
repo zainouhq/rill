@@ -32,13 +32,36 @@ Rectangle {
     function toggleStar() { if (currentArticleId > 0) App.setStarred(currentArticleId, !App.articleDetails(currentArticleId).isStarred) }
     function clearRead() { App.articles.clearRead(); list.currentIndex = App.articles.rowForArticle(pane.currentArticleId) }
     function focusSearch() { search.open = true; search.focusInput() }
-    function closeSearch() { search.text = ""; search.open = false; App.articles.searchQuery = "" }
+    // Closing hands focus back to the pane: a collapsed field that kept it would leave Main's
+    // `typing` true, disabling every single-key shortcut while J etc. typed an invisible query.
+    function closeSearch() { const had = search.hasFocus; search.text = ""; search.open = false; App.articles.searchQuery = ""; if (had) pane.forceActiveFocus() }
 
     Connections { target: App; function onViewChanged() { list.currentIndex = -1; pane.currentArticleId = 0; if (search.open) pane.closeSearch() } }
     // A store bulk (e.g. sync applying a batch) resets the model out from under whatever row was
     // selected; re-find the still-open article by id rather than leaving currentIndex stale or
-    // snapping back to -1.
-    Connections { target: App.articles; function onModelReset() { list.currentIndex = App.articles.rowForArticle(pane.currentArticleId) } }
+    // snapping back to -1. Such a reset also keeps the scroll position: the first visible article
+    // stays put (by id, at the same pixel offset) instead of the list jumping back to the top.
+    // A new view, account or search (the model announces those before resetting) starts at the top.
+    property bool keepScroll: false
+    property var scrollAnchor: null
+    Connections {
+        target: App.articles
+        function onViewChanged() { pane.keepScroll = false }
+        function onSearchQueryChanged() { pane.keepScroll = false }
+        function onModelAboutToBeReset() {
+            const y = list.contentY - list.originY, row = Math.floor(y / Style.rowHeight)
+            pane.scrollAnchor = y > 0 ? { id: App.articles.articleIdAt(row), offset: y - row * Style.rowHeight } : null
+        }
+        function onModelReset() {
+            const anchor = pane.keepScroll ? pane.scrollAnchor : null
+            pane.keepScroll = true; pane.scrollAnchor = null
+            list.currentIndex = App.articles.rowForArticle(pane.currentArticleId)
+            const row = anchor ? App.articles.rowForArticle(anchor.id) : -1
+            if (row < 0) return
+            list.positionViewAtIndex(row, ListView.Beginning)
+            list.contentY = Math.min(list.contentY + anchor.offset, list.originY + Math.max(0, list.contentHeight - list.height))
+        }
+    }
 
     FocusInset { active: pane.paneFocused }
     Item {
@@ -60,19 +83,26 @@ Rectangle {
     SearchField {
         id: search
         anchors { left: parent.left; right: parent.right; top: parent.top }
-        onTextChanged: App.articles.searchQuery = text
+        onTextChanged: if (open) App.articles.searchQuery = text
         onDismissed: pane.closeSearch()
     }
+    // A pull that starts a sync keeps the list shifted down by the indicator's height until the
+    // sync ends, so the spinner is not hidden under the (opaque) first row once the list springs
+    // back. Background syncs only show in the footer and never shift the list.
+    property bool pullRefreshing: false
+    Connections { target: App; function onSyncingChanged() { if (!App.syncing) pane.pullRefreshing = false } }
     PullIndicator {
         id: pull
+        z: 1
         anchors { left: parent.left; right: parent.right; top: search.bottom }
-        progress: list.contentY < 0 ? Math.min(1, -list.contentY / 80) : 0
-        spinning: App.syncing
+        progress: list.contentY < list.originY ? Math.min(1, (list.originY - list.contentY) / 80) : 0
+        spinning: App.syncing && pane.pullRefreshing
         visible: progress > 0 || spinning
     }
     ListView {
         id: list
-        anchors { left: parent.left; right: parent.right; top: search.bottom; bottom: parent.bottom }
+        anchors { left: parent.left; right: parent.right; top: search.bottom; bottom: parent.bottom; topMargin: pull.spinning ? pull.height : 0 }
+        Behavior on anchors.topMargin { NumberAnimation { duration: Style.d(Style.reflow); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeInOutCubic } }
         model: App.articles
         clip: true
         currentIndex: -1
@@ -80,7 +110,10 @@ Rectangle {
         highlightMoveDuration: Style.d(Style.selectionMove)
         highlightResizeDuration: 0
         highlight: Rectangle { color: "transparent" }
-        remove: Transition { SequentialAnimation { PauseAnimation { duration: Style.d(Style.clearStagger) * Math.min(20, ViewTransition.index) }
+        // `removeTrans.ViewTransition`: unqualified, the attached property would attach to the
+        // PauseAnimation (index always -1). The stagger counts from the first visible row.
+        remove: Transition { id: removeTrans
+                             SequentialAnimation { PauseAnimation { duration: Style.d(Style.clearStagger) * Math.max(0, Math.min(20, removeTrans.ViewTransition.index - Math.floor((list.contentY - list.originY) / Style.rowHeight))) }
                                                    ParallelAnimation { NumberAnimation { property: "opacity"; to: 0; duration: Style.d(Style.clearRow); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeInOutCubic }
                                                                        NumberAnimation { property: "height"; to: 0; duration: Style.d(Style.clearRow); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeInOutCubic } } } }
         displaced: Transition { NumberAnimation { properties: "y"; duration: Style.d(Style.clearRow); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeInOutCubic } }
@@ -91,7 +124,7 @@ Rectangle {
             onReadToggled: App.setRead(model.articleId, !model.isRead)
             onStarToggled: App.setStarred(model.articleId, !model.isStarred)
         }
-        onDragEnded: if (contentY < -80) App.refresh()
+        onDragEnded: if (contentY < originY - 80) { App.refresh(); pane.pullRefreshing = App.syncing }
 
         // Mark as read on scroll: rows fully above the viewport, computed from fixed row
         // height (delegates for scrolled-past rows are recycled, so itemAtIndex(i) would

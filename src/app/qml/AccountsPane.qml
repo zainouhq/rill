@@ -9,6 +9,15 @@ Rectangle {
     function next() { if (list.currentIndex + 1 < list.count) { list.currentIndex++; select() } }
     function previous() { if (list.currentIndex > 0) { list.currentIndex--; select() } }
     function select() { App.accountFilter = App.accounts.data(App.accounts.index(list.currentIndex, 0), Qt.UserRole + 1) }
+    // Taps and J/K assign currentIndex (dropping its binding), so resync it from the filter whenever either side moves.
+    function sync() { list.currentIndex = Math.max(0, App.accounts.rowForAccount(App.accountFilter)) }
+    Connections { target: App; function onAccountFilterChanged() { Qt.callLater(pane.sync) } }
+    Connections {
+        target: App.accounts
+        function onModelReset() { Qt.callLater(pane.sync) }
+        function onRowsInserted() { Qt.callLater(pane.sync) }
+        function onRowsRemoved() { Qt.callLater(pane.sync) }
+    }
 
     FocusInset { active: pane.paneFocused }
     Text { x: 12; y: 10; text: "ACCOUNTS"; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: 11; font.bold: true }

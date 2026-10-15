@@ -2,6 +2,9 @@
 #include <QGuiApplication>
 #include <QTemporaryDir>
 #include <QDateTime>
+#include <QDesktopServices>
+#include <QUrl>
+#include <QTimeZone>
 #include <QtQml>
 #include <QtQml/qqmlextensionplugin.h>
 #include <QtWebEngineQuick/qtwebenginequickglobal.h>
@@ -18,7 +21,7 @@ rill::ParsedItem item(const QString& title, qint64 published) {
     rill::ParsedItem i;
     i.guid = "urn:" + title; i.url = "https://example.test/" + title; i.title = title; i.author = "Seed";
     i.summary = title + " summary"; i.contentHtml = "<p>" + title + "</p>";
-    i.publishedAt = QDateTime::fromSecsSinceEpoch(published, Qt::UTC);
+    i.publishedAt = QDateTime::fromSecsSinceEpoch(published, QTimeZone::UTC);
     return i;
 }
 
@@ -52,6 +55,9 @@ QList<qint64> seed(rill::Store& store) {
 //  - addFeedWithUnread()/removeFeed() let tst_main.qml push a view over the >50-unread
 //    threshold that Main.qml's markAllRead() gates on, without disturbing the 5-row seed;
 //    removeFeed() cascades to the feed's articles so the store is fully restored after.
+//  - addArticle() seeds one article with a chosen body and link for ArticleView tests.
+//  - openedUrls()/clearOpenedUrls(): main() routes QDesktopServices::openUrl for http(s) and
+//    mailto here, so App.openInBrowser in a test records the URL instead of launching a browser.
 class TestSeed : public QObject {
     Q_OBJECT
 public:
@@ -78,11 +84,32 @@ public:
         return feedId;
     }
     Q_INVOKABLE void removeFeed(qint64 feedId) { m_store.removeFeed(feedId); }
+    // One article with the given body and link in a "Fixture" feed; returns the article id
+    // (App.articleDetails(id).feedId is what to pass to removeFeed() afterwards).
+    Q_INVOKABLE qint64 addArticle(const QString& title, const QString& html, const QString& url) {
+        rill::FeedRecord f;
+        f.accountId = m_accountId;
+        f.url = QStringLiteral("https://fixture.example/feed");
+        f.title = QStringLiteral("Fixture");
+        const qint64 feedId = m_store.upsertFeed(f);
+        rill::ParsedItem i = item(title, 1500000000);
+        i.contentHtml = html; i.url = url;
+        m_store.upsertArticles(feedId, {i}, 1500000100);
+        const QList<rill::ArticleRecord> rows = m_store.articles({rill::ViewKind::Feed, feedId});
+        for (const auto& a : rows) if (a.title == title) return a.id;
+        return 0;
+    }
+    Q_INVOKABLE QStringList openedUrls() const { return m_opened; }
+    Q_INVOKABLE void clearOpenedUrls() { m_opened.clear(); }
+
+public slots:
+    void openUrl(const QUrl& url) { m_opened << url.toString(); }
 
 private:
     rill::Store& m_store;
     qint64 m_accountId;
     QList<qint64> m_seedIds;
+    QStringList m_opened;
 };
 }
 
@@ -103,11 +130,14 @@ int main(int argc, char** argv) {
     const QList<qint64> seedIds = seed(store);
 
     const qint64 localAccountId = store.accountByKind("local")->id;
-    static TestSeed testSeed(store, localAccountId, seedIds);
+    TestSeed testSeed(store, localAccountId, seedIds);
 
     qmlRegisterSingletonInstance("Rill", 1, 0, "Theme", &theme);
     qmlRegisterSingletonInstance("Rill", 1, 0, "App", &controller);
     qmlRegisterSingletonInstance("Rill", 1, 0, "TestSeed", &testSeed);
-    return quick_test_main(argc, argv, "rillqml", QUICK_TEST_SOURCE_DIR);
+    for (const char* scheme : {"http", "https", "mailto"}) QDesktopServices::setUrlHandler(scheme, &testSeed, "openUrl");
+    const int rc = quick_test_main(argc, argv, "rillqml", QUICK_TEST_SOURCE_DIR);
+    for (const char* scheme : {"http", "https", "mailto"}) QDesktopServices::unsetUrlHandler(scheme);
+    return rc;
 }
 #include "main.moc"

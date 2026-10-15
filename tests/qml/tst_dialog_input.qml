@@ -1,0 +1,165 @@
+import QtQuick
+import QtTest
+import Rill
+
+// Dialog input: modal clicks, single submit, slide-in, Tab order, URL validation, FreshRSS session handling.
+Item {
+    id: root
+    width: 800; height: 600
+
+    property int underTaps: 0
+    property int underWheels: 0
+    // Stands in for the panes behind a dialog.
+    Rectangle {
+        anchors.fill: parent; color: "gray"
+        TapHandler { acceptedButtons: Qt.LeftButton | Qt.RightButton; onTapped: root.underTaps++ }
+        WheelHandler { onWheel: root.underWheels++ }
+    }
+    TextInput { id: outside; width: 100; height: 20; activeFocusOnTab: true }   // a tab stop behind the modal
+
+    ConfirmDialog { id: confirm; message: "Sure?" }
+    FreshRssDialog { id: fresh }
+    AddUrlDialog { id: addUrl }
+    AddFeedDialog { id: addFeed }
+    SignalSpy { id: acceptedSpy; target: confirm; signalName: "accepted" }
+    SignalSpy { id: closedSpy; target: confirm; signalName: "closed" }
+    SignalSpy { id: toastSpy; target: App; signalName: "toast" }
+    SignalSpy { id: failedSpy; target: App; signalName: "accountSetupFailed" }
+
+    function find(it, pred) {
+        if (pred(it)) return it
+        for (let i = 0; i < it.children.length; ++i) { const r = find(it.children[i], pred); if (r) return r }
+        return null
+    }
+    function cardOf(dlg) { return find(dlg, c => c.parent === dlg && c.width > 0 && c.width < dlg.width) }
+    function button(dlg, label) { return find(dlg, c => c.label === label) }
+    function field(dlg, placeholder) { return find(dlg, c => c.placeholder === placeholder) }
+    function errorText(dlg) { const t = find(dlg, c => c.wrapMode !== undefined && c.text !== undefined && Qt.colorEqual(c.color, Theme.red)); return t ? t.text : null }
+    function localAccountId() {
+        for (let i = 0; i < App.accounts.rowCount(); ++i)
+            if (App.accounts.data(App.accounts.index(i, 0), Qt.UserRole + 3) === "local") return App.accounts.data(App.accounts.index(i, 0), Qt.UserRole + 1)
+        return 0
+    }
+
+    TestCase {
+        name: "DialogInput"
+        when: windowShown
+
+        function init() { Style.reduceMotion = false; acceptedSpy.clear(); closedSpy.clear(); toastSpy.clear(); failedSpy.clear(); root.underTaps = 0; root.underWheels = 0 }
+        function cleanup() {
+            for (const d of [confirm, fresh, addUrl, addFeed]) d.close()
+            tryVerify(() => !confirm.visible && !fresh.visible && !addUrl.visible && !addFeed.visible, 2000)
+        }
+
+        function test_backdropClosesAndSwallowsInput() {
+            confirm.show(); tryCompare(confirm, "opacity", 1)
+            mouseClick(root, 5, 300)
+            verify(!confirm.open)
+            mouseClick(root, 5, 300, Qt.RightButton)            // still fading out: swallowed too
+            mouseWheel(root, 5, 300, 0, -120)
+            compare(root.underTaps, 0); compare(root.underWheels, 0)
+            tryVerify(() => !confirm.visible)
+            mouseClick(root, 5, 300); compare(root.underTaps, 1)  // the detector itself works once the dialog is gone
+        }
+        function test_cardClickKeepsDialogOpen() {
+            confirm.show(); tryCompare(confirm, "opacity", 1)
+            const card = cardOf(confirm)
+            mouseClick(card, 10, card.height - 8)
+            mouseClick(card, 10, card.height - 8, Qt.RightButton)
+            mouseWheel(card, 10, card.height - 8, 0, -120)
+            verify(confirm.open)
+            mouseClick(button(confirm, "Cancel (Esc)"))
+            verify(!confirm.open)
+            compare(root.underTaps, 0); compare(root.underWheels, 0)
+        }
+        function test_doubleClickConfirmAcceptsOnce() {
+            confirm.show(); tryCompare(confirm, "opacity", 1)
+            const ok = button(confirm, "Confirm (Enter)")
+            mouseClick(ok); mouseClick(ok)
+            compare(acceptedSpy.count, 1); compare(closedSpy.count, 1)
+            compare(root.underTaps, 0)
+        }
+        function test_returnDuringFadeOutAcceptsOnce() {
+            confirm.show(); verify(confirm.activeFocus)
+            keyClick(Qt.Key_Return); keyClick(Qt.Key_Return)
+            compare(acceptedSpy.count, 1)
+            confirm.close(); compare(closedSpy.count, 1)        // close() on a closed dialog doesn't emit again
+        }
+        function test_cardSlidesIn() {
+            const card = cardOf(confirm), t = card.transform[0]
+            verify(t); compare(t.y, 12)
+            confirm.show()
+            const seen = []
+            for (let i = 0; i < 12; ++i) { seen.push(t.y); wait(16) }
+            verify(seen.some(y => y > 0 && y < 12), JSON.stringify(seen))
+            tryCompare(t, "y", 0)
+            compare(card.y, (confirm.height - card.height) / 2)
+        }
+        function test_tabCyclesInsideDialog() {
+            fresh.accountId = 0; fresh.show()
+            const f = ["Account name", "Server URL, e.g. https://rss.example.com", "Username or email", "API password"].map(p => field(fresh, p))
+            const cancel = button(fresh, "Cancel (Esc)"), signIn = button(fresh, "Sign in (Enter)")
+            verify(f[1].inputFocused)
+            keyClick(Qt.Key_Tab); verify(f[2].inputFocused)
+            keyClick(Qt.Key_Tab); verify(f[3].inputFocused)
+            keyClick(Qt.Key_Tab); verify(cancel.activeFocus)
+            keyClick(Qt.Key_Tab); verify(signIn.activeFocus)
+            keyClick(Qt.Key_Tab); verify(f[0].inputFocused)          // wraps instead of leaving the modal
+            keyClick(Qt.Key_Backtab); verify(signIn.activeFocus)
+            keyClick(Qt.Key_Tab, Qt.ShiftModifier); verify(cancel.activeFocus)
+            verify(!outside.activeFocus)
+            keyClick(Qt.Key_Space); verify(!fresh.open)               // Space activates the focused button
+        }
+        function test_tabSkipsDisabledFields() {
+            fresh.accountId = localAccountId(); verify(fresh.accountId > 0)
+            fresh.show(); verify(fresh.open)
+            const password = field(fresh, "API password"), cancel = button(fresh, "Cancel (Esc)"), signIn = button(fresh, "Sign in (Enter)")
+            verify(password.inputFocused)
+            keyClick(Qt.Key_Tab); verify(cancel.activeFocus)
+            keyClick(Qt.Key_Tab); verify(signIn.activeFocus)
+            keyClick(Qt.Key_Tab); verify(password.inputFocused)
+            fresh.accountId = 0
+        }
+        function test_reloginForRemovedAccountCloses() {
+            fresh.accountId = 987654; fresh.show()
+            verify(!fresh.open); compare(toastSpy.count, 1)
+            fresh.accountId = 0
+        }
+        function test_staleSignInResultIgnored() {
+            fresh.accountId = 0; fresh.show()
+            const server = field(fresh, "Server URL, e.g. https://rss.example.com"), email = field(fresh, "Username or email"), password = field(fresh, "API password")
+            server.text = "http://127.0.0.1:9"; email.text = "u"; password.text = "p"
+            fresh.submit(); verify(fresh.busy)
+            fresh.close(); compare(password.text, "")
+            fresh.show(); verify(fresh.busy)                          // still in flight: no second request may start
+            server.text = "http://127.0.0.1:9"; email.text = "u"; password.text = "p"
+            fresh.submit()
+            tryVerify(() => !fresh.busy, 25000)
+            compare(failedSpy.count, 1)
+            verify(fresh.open); compare(errorText(fresh), "")         // the earlier open's failure doesn't land here
+            fresh.submit(); verify(fresh.busy)
+            tryVerify(() => !fresh.busy, 25000)
+            verify(fresh.open); verify(errorText(fresh) !== "")
+            fresh.close(); fresh.show()
+            compare(errorText(fresh), ""); compare(password.text, "")  // no stale error or password on reopen
+        }
+        function test_invalidReadLaterUrlKeepsDialogOpen() {
+            addUrl.show()
+            const u = field(addUrl, "https://…")
+            verify(u.inputFocused)
+            u.text = "javascript:void(0)"; keyClick(Qt.Key_Return)
+            verify(addUrl.open); compare(u.text, "javascript:void(0)")
+            compare(errorText(addUrl), toastSpy.signalArguments[toastSpy.count - 1][0])   // the reason App gave
+            keyClick("x"); compare(errorText(addUrl), "")
+            addUrl.close(); addUrl.show(); compare(u.text, ""); compare(errorText(addUrl), "")
+        }
+        function test_duplicateFeedKeepsDialogOpen() {
+            addFeed.show()
+            const u = field(addFeed, "Feed URL")
+            for (const url of ["https://alpha.example/feed", "alpha.example/feed"]) {   // the second one only matches once normalised
+                u.text = url; addFeed.submit()
+                verify(addFeed.open, url); compare(errorText(addFeed), "Already subscribed or invalid URL")
+            }
+        }
+    }
+}

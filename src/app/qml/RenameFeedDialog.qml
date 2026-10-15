@@ -5,10 +5,10 @@ Dialog {
     id: dlg
     property int feedId: 0
     title: "Rename subscription"
-    onOpened: { name.text = feedId > 0 ? App.feedDetails(feedId).title : ""; name.focusInput() }
+    onOpened: { name.text = feedId > 0 ? App.feedDetails(feedId).title ?? "" : ""; name.focusInput() }
     function submit() {
         const t = name.text.trim()
-        if (!t) return
+        if (!dlg.open || !t) return
         App.openFeedMenuAction(feedId, "rename:" + t)
         dlg.close()
     }

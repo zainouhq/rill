@@ -7,6 +7,7 @@ Item {
     property int value: 0
     property color color: Theme.accent
     readonly property string shownText: current.text
+    readonly property bool rolling: roll.running
 
     implicitWidth: Math.max(current.implicitWidth, incoming.implicitWidth) + 8
     implicitHeight: 16
@@ -38,7 +39,10 @@ Item {
     }
 
     property int _pending: -1
+    property bool _ready: false                  // the initial binding shows its value as is; only later changes roll
+    Component.onCompleted: _ready = true
     onValueChanged: {
+        if (!_ready) return
         if (value <= 0) { _pending = -1; roll.stop(); current.y = 0; current.text = ""; incoming.text = ""; return }
         if (roll.running) { _pending = value; return }
         roll.target = value

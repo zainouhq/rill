@@ -4,23 +4,34 @@ import Rill
 Dialog {
     id: dlg
     property int accountId: 0                    // > 0 → re-login mode
-    property bool busy: false
+    property bool busy: false                    // a sign-in request is in flight; stays set across close/reopen until it answers
+    property int session: 0                      // bumped on every open: a result only lands in the session that sent it
+    property int requestSession: -1
     title: accountId > 0 ? "Sign in again" : "Add FreshRSS account"
     onOpened: {
-        busy = false
-        if (accountId > 0) { const d = App.accountDetails(accountId); name.text = d.name; server.text = d.endpoint; email.text = d.username; password.text = ""; password.focusInput() }
-        else { name.text = ""; server.text = "https://"; email.text = ""; password.text = ""; server.focusInput() }
+        session++; error.text = ""; password.text = ""
+        if (accountId > 0) {
+            const d = App.accountDetails(accountId)
+            if (!d.id) { App.toast("That account no longer exists"); dlg.close(); return }
+            name.text = d.name; server.text = d.endpoint; email.text = d.username; password.focusInput()
+        }
+        else { name.text = ""; server.text = "https://"; email.text = ""; server.focusInput() }
     }
     function submit() {
-        if (busy || !password.text) return
-        busy = true
+        if (!dlg.open || busy || !password.text) return
+        busy = true; error.text = ""; requestSession = session
         if (accountId > 0) App.reloginAccount(accountId, password.text)
         else App.addFreshRssAccount(name.text, server.text, email.text, password.text)
     }
+    function finish(ok, message) {
+        busy = false
+        if (!dlg.open || requestSession !== session) return     // stale: cancelled, or answering an earlier open
+        if (ok) { password.text = ""; dlg.close() } else error.text = message
+    }
     Connections {
         target: App
-        function onAccountSetupSucceeded(id) { if (dlg.open) { dlg.busy = false; password.text = ""; dlg.close() } }
-        function onAccountSetupFailed(message) { if (dlg.open) { dlg.busy = false; error.text = message } }
+        function onAccountSetupSucceeded(id) { dlg.finish(true, "") }
+        function onAccountSetupFailed(message) { dlg.finish(false, message) }
     }
     Connections {
         target: dlg
