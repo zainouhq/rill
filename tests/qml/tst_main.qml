@@ -280,6 +280,24 @@ TestCase {
         verify(!p.settings.open)
         verify(p.list.activeFocus)
     }
+    // Reported: Tab didn't move between the FreshRSS fields. Opened the way users do, from Settings,
+    // where Settings' own Tab handling and Main's window shortcuts sit around the dialog.
+    function test_tabWalksTheFreshRssDialogOpenedFromSettings() {
+        const win = makeWin(1400, true)
+        const p = win.parts
+        activate(win)
+        p.settings.show()
+        p.settings.addFreshRss()                                // what "Add account…" emits
+        const field = () => win.activeFocusItem && win.activeFocusItem.parent ? win.activeFocusItem.parent.placeholder : undefined
+        tryVerify(() => field() !== undefined)
+        const order = [field()]
+        for (let i = 0; i < 5; ++i) { keyClick(Qt.Key_Tab); order.push(field() ?? "button") }
+        compare(order.filter(f => f !== "button").length, 4)    // all four fields reached
+        compare(new Set(order.filter(f => f !== "button")).size, 4)
+        keyClick(Qt.Key_Tab); compare(field(), order[0])        // wraps inside the dialog
+        keyClick(Qt.Key_Tab, Qt.ShiftModifier); compare(field(), order[5])
+        keyClick(Qt.Key_Escape); keyClick(Qt.Key_Escape)
+    }
     // L3: the Banner (z 40) drew above every modal, whose z only ordered them inside their container.
     function test_modalsDrawAboveTheBanner() {
         const win = makeWin(1400, true)
