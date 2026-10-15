@@ -1,4 +1,5 @@
 #include <QtTest>
+#include <QDir>
 #include "LaunchArgument.h"
 
 class tst_launchargument : public QObject {
@@ -14,20 +15,51 @@ private slots:
         QCOMPARE(a.kind, LaunchArgument::ImportOpml);
         QCOMPARE(a.value, QString("/tmp/B.OPML"));
     }
-    void feedDoubleSlashSchemeIsAddUrl() {
-        const LaunchArgument a = classifyLaunchArgument("feed://example.org/rss");
+    void relativeOpmlPathIsMadeAbsolute() {
+        // The running instance resolves paths against its own cwd, not the launcher's.
+        const LaunchArgument a = classifyLaunchArgument("sub/feeds.opml");
+        QCOMPARE(a.kind, LaunchArgument::ImportOpml);
+        QCOMPARE(a.value, QDir::current().absoluteFilePath("sub/feeds.opml"));
+    }
+    void remoteOpmlUrlIsAddUrl() {
+        const LaunchArgument a = classifyLaunchArgument("https://example.org/feeds.opml");
         QCOMPARE(a.kind, LaunchArgument::AddUrl);
+        QCOMPARE(a.value, QString("https://example.org/feeds.opml"));
+    }
+    void feedDoubleSlashSchemeIsSubscribe() {
+        const LaunchArgument a = classifyLaunchArgument("feed://example.org/rss");
+        QCOMPARE(a.kind, LaunchArgument::Subscribe);
         QCOMPARE(a.value, QString("https://example.org/rss"));
     }
-    void feedColonSchemeIsAddUrl() {
+    void feedColonSchemeIsSubscribe() {
         const LaunchArgument a = classifyLaunchArgument("feed:https://example.org/rss");
-        QCOMPARE(a.kind, LaunchArgument::AddUrl);
+        QCOMPARE(a.kind, LaunchArgument::Subscribe);
         QCOMPARE(a.value, QString("https://example.org/rss"));
+    }
+    void feedColonBareHostIsSubscribe() {
+        const LaunchArgument a = classifyLaunchArgument("FEED:example.org/rss");
+        QCOMPARE(a.kind, LaunchArgument::Subscribe);
+        QCOMPARE(a.value, QString("https://example.org/rss"));
+    }
+    void emptyFeedLinkIsNone() {
+        QCOMPARE(classifyLaunchArgument("feed:").kind, LaunchArgument::None);
+        QCOMPARE(classifyLaunchArgument("feed://").kind, LaunchArgument::None);
     }
     void plainUrlIsAddUrlUnchanged() {
         const LaunchArgument a = classifyLaunchArgument("https://example.org/post");
         QCOMPARE(a.kind, LaunchArgument::AddUrl);
         QCOMPARE(a.value, QString("https://example.org/post"));
+    }
+    void schemelessUrlGetsHttps() {
+        const LaunchArgument a = classifyLaunchArgument("example.org/post");
+        QCOMPARE(a.kind, LaunchArgument::AddUrl);
+        QCOMPARE(a.value, QString("https://example.org/post"));
+    }
+    void nonWebArgumentIsNone() {
+        QCOMPARE(classifyLaunchArgument("file:///tmp/page.html").kind, LaunchArgument::None);
+        QCOMPARE(classifyLaunchArgument("/tmp/notes.txt").kind, LaunchArgument::None);
+        QCOMPARE(classifyLaunchArgument("javascript:alert(1)").kind, LaunchArgument::None);
+        QCOMPARE(classifyLaunchArgument("ftp://example.org/x").kind, LaunchArgument::None);
     }
     void emptyIsNone() {
         const LaunchArgument a = classifyLaunchArgument("");

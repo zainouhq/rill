@@ -1,6 +1,6 @@
 #include <QCommandLineParser>
-#include <cstdio>
 #include <QDir>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QNetworkAccessManager>
 #include <QQmlApplicationEngine>
@@ -16,6 +16,7 @@
 #include "LaunchArgument.h"
 #include "Settings.h"
 #include "SingleInstance.h"
+#include "Url.h"
 #include "Version.h"
 #include "reader/ReaderExtractor.h"
 #include "sources/FreshRssSource.h"
@@ -25,6 +26,11 @@
 #include "theme/ThemeProvider.h"
 
 Q_IMPORT_QML_PLUGIN(RillPlugin)
+
+static int fail(const QString& message) {
+    QTextStream(stderr) << "Error: " << message << '\n';
+    return 1;
+}
 
 int main(int argc, char* argv[]) {
     QtWebEngineQuick::initialize();
@@ -44,34 +50,46 @@ int main(int argc, char* argv[]) {
     const QCommandLineOption widthOpt("width", "Initial window width in px (testing aid)", "px");
     parser.addOptions({dbOpt, importOpt, addOpt, socketOpt, widthOpt});
     parser.addPositionalArgument("url-or-file",
-                                  "An OPML file to import, or a feed URL (optionally feed:/feed:// scheme) to save to Read Later",
+                                  "An OPML file to import, a web URL to save to Read Later, or a feed:/feed:// link to subscribe to",
                                   "[url|file]");
     parser.process(app);
 
-    QString importPath = parser.isSet(importOpt) ? parser.value(importOpt) : QString();
-    QString addUrl = parser.isSet(addOpt) ? parser.value(addOpt) : QString();
     const QStringList positional = parser.positionalArguments();
+    for (const QString& s : {parser.value(importOpt), parser.value(addOpt), positional.value(0)})
+        if (s.contains('\n') || s.contains('\r')) return fail("the path or URL must not contain line breaks");   // the instance protocol is line-based
+
+    // One request per launch: an OPML import, a Read Later URL or a feed subscription.
+    QString importPath = parser.value(importOpt), addUrl, subscribeUrl;
+    if (!importPath.isEmpty()) importPath = QFileInfo(importPath).absoluteFilePath();   // the primary has its own cwd
+    if (parser.isSet(addOpt)) {
+        addUrl = rill::normalizeWebUrl(parser.value(addOpt)).toString();
+        if (addUrl.isEmpty()) return fail("not a web URL: " + parser.value(addOpt));
+    }
     if (!positional.isEmpty()) {
         const LaunchArgument launch = classifyLaunchArgument(positional.first());
+        if (launch.kind == LaunchArgument::None) return fail("not an OPML file or web URL: " + positional.first());
         if (launch.kind == LaunchArgument::ImportOpml && importPath.isEmpty()) importPath = launch.value;
         else if (launch.kind == LaunchArgument::AddUrl && addUrl.isEmpty()) addUrl = launch.value;
+        else if (launch.kind == LaunchArgument::Subscribe) subscribeUrl = launch.value;
     }
-    const bool hasImport = !importPath.isEmpty();
-    const bool hasAdd = !addUrl.isEmpty();
+    const QByteArray message = !importPath.isEmpty()   ? "import " + importPath.toUtf8()
+                             : !addUrl.isEmpty()       ? "add " + addUrl.toUtf8()
+                             : !subscribeUrl.isEmpty() ? "subscribe " + subscribeUrl.toUtf8()
+                                                       : QByteArray("raise");
+    if (message.size() > SingleInstance::MaxMessageSize) return fail("the path or URL is too long");
 
     const QString socketPath = parser.isSet(socketOpt) ? parser.value(socketOpt) : SingleInstance::defaultSocketPath();
-    SingleInstance instance(socketPath);
-    if (importPath.contains('\n') || importPath.contains('\r') || addUrl.contains('\n') || addUrl.contains('\r')) {
-        fputs("Error: the path or URL must not contain line breaks\n", stderr);   // the instance protocol is line-based
-        return 1;
-    }
-    if (!instance.tryListen()) {
+    SingleInstance instance(socketPath);   // holds the single-instance lock until exit
+    switch (instance.tryListen()) {
+    case SingleInstance::Primary: break;
+    case SingleInstance::Error:
+        QTextStream(stderr) << "Warning: running without single-instance support: " << instance.errorString() << '\n';
+        break;
+    case SingleInstance::Forward:
         // A running instance already owns the store: forward the request over the socket
         // instead of opening a second process against the same database file.
-        const QByteArray message = hasImport ? ("import " + importPath.toUtf8())
-                                  : hasAdd    ? ("add " + addUrl.toUtf8())
-                                              : QByteArray("raise");
-        return SingleInstance::sendToPrimary(socketPath, message) ? 0 : 1;
+        if (SingleInstance::sendToPrimary(socketPath, message)) return 0;
+        return fail("cannot reach the running Rill instance at " + socketPath);
     }
 
     QString dbPath = parser.value(dbOpt);
@@ -104,10 +122,10 @@ int main(int argc, char* argv[]) {
     AppController controller(store, engine, settings, theme, &extractor, &nam);
     controller.ensureDefaultAccounts();
 
-    if (hasImport) {
-        const QString message = controller.importOpml(importPath);
-        QTextStream(stdout) << message << '\n';
-        return message.startsWith("Error") ? 1 : 0;
+    if (!importPath.isEmpty()) {
+        const QString result = controller.importOpml(importPath);
+        QTextStream(stdout) << result << '\n';
+        return result.startsWith("Error") ? 1 : 0;
     }
 
     QObject::connect(&instance, &SingleInstance::messageReceived, &controller,
@@ -121,7 +139,9 @@ int main(int argc, char* argv[]) {
     if (qml.rootObjects().isEmpty()) return 1;
     if (parser.isSet(widthOpt)) qml.rootObjects().first()->setProperty("width", parser.value(widthOpt).toInt());
 
-    if (hasAdd) QTimer::singleShot(0, &controller, [&controller, url = addUrl] { controller.addReadLater(url); });
+    // An add or subscribe request is handled exactly as if it had been forwarded.
+    if (message != "raise")
+        QTimer::singleShot(0, &controller, [&controller, line = QString::fromUtf8(message)] { controller.handleInstanceMessage(line); });
     QTimer::singleShot(1500, &engine, [&engine] { engine.refreshAll(false); });
     return app.exec();
 }

@@ -2,11 +2,11 @@
 
 #include <QString>
 
-// Classifies a single CLI positional argument (or Exec=rill %u launch argument)
-// into an OPML import or a Read-Later URL, normalising file:// URIs and the
-// feed:/feed:// pseudo-scheme along the way.
+// Classifies a single CLI positional argument (or Exec=rill %u launch argument): a local .opml path
+// or file:// URI is an import (made absolute), a feed:/feed:// link a subscription, and any other web
+// URL a Read Later save, normalised to http(s). Anything else is None.
 struct LaunchArgument {
-    enum Kind { None, ImportOpml, AddUrl };
+    enum Kind { None, ImportOpml, AddUrl, Subscribe };
     Kind kind = None;
     QString value;
 };

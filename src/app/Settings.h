@@ -21,35 +21,46 @@ public:
     static QString defaultPath();
     QString path() const { return m_settings.fileName(); }
 
-    int refreshIntervalMinutes() const { return get("sync/refreshIntervalMinutes", 15).toInt(); }
-    void setRefreshIntervalMinutes(int v) { if (v == refreshIntervalMinutes()) return; set("sync/refreshIntervalMinutes", v); }
-    int retentionDays() const { return get("sync/retentionDays", 30).toInt(); }
-    void setRetentionDays(int v) { if (v == retentionDays()) return; set("sync/retentionDays", v); }
+    int refreshIntervalMinutes() const { return getInt(RefreshInterval); }
+    void setRefreshIntervalMinutes(int v) { setInt(RefreshInterval, v); }
+    int retentionDays() const { return getInt(RetentionDays); }
+    void setRetentionDays(int v) { setInt(RetentionDays, v); }
     QString readingFont() const { return get("reading/font", QString()).toString(); }
     void setReadingFont(const QString& v) { if (v == readingFont()) return; set("reading/font", v); }
-    int readingFontSize() const { return get("reading/fontSize", 17).toInt(); }
-    void setReadingFontSize(int v) { if (v == readingFontSize()) return; set("reading/fontSize", v); }
+    int readingFontSize() const { return getInt(FontSize); }
+    void setReadingFontSize(int v) { setInt(FontSize, v); }
     bool bionic() const { return get("reading/bionic", false).toBool(); }
     void setBionic(bool v) { if (v == bionic()) return; set("reading/bionic", v); }
     bool reduceMotion() const { return get("ui/reduceMotion", false).toBool(); }
     void setReduceMotion(bool v) { if (v == reduceMotion()) return; set("ui/reduceMotion", v); }
-    int accountsWidth() const { return get("ui/accountsWidth", 180).toInt(); }
-    void setAccountsWidth(int v) { if (v == accountsWidth()) return; set("ui/accountsWidth", v); }
-    int sidebarWidth() const { return get("ui/sidebarWidth", 240).toInt(); }
-    void setSidebarWidth(int v) { if (v == sidebarWidth()) return; set("ui/sidebarWidth", v); }
-    int listWidth() const { return get("ui/listWidth", 320).toInt(); }
-    void setListWidth(int v) { if (v == listWidth()) return; set("ui/listWidth", v); }
+    int accountsWidth() const { return getInt(AccountsWidth); }
+    void setAccountsWidth(int v) { setInt(AccountsWidth, v); }
+    int sidebarWidth() const { return getInt(SidebarWidth); }
+    void setSidebarWidth(int v) { setInt(SidebarWidth, v); }
+    int listWidth() const { return getInt(ListWidth); }
+    void setListWidth(int v) { setInt(ListWidth, v); }
     bool sidebarCollapsed() const { return get("ui/sidebarCollapsed", false).toBool(); }
     void setSidebarCollapsed(bool v) { if (v == sidebarCollapsed()) return; set("ui/sidebarCollapsed", v); }
     bool accountsVisible() const { return get("ui/accountsVisible", false).toBool(); }
     void setAccountsVisible(bool v) { if (v == accountsVisible()) return; set("ui/accountsVisible", v); }
-    int startView() const { return get("ui/startView", 0).toInt(); }
-    void setStartView(int v) { if (v == startView()) return; set("ui/startView", v); }
+    int startView() const { return getInt(StartView); }
+    void setStartView(int v) { setInt(StartView, v); }
 
 signals:
     void changed();
 
 private:
+    // The file is hand-editable, so integers are clamped on read as well as on write.
+    struct IntKey { const char* key; int fallback, min, max; };
+    static constexpr IntKey RefreshInterval{"sync/refreshIntervalMinutes", 15, 0, 1440};   // 0 = manual only
+    static constexpr IntKey RetentionDays{"sync/retentionDays", 30, 0, 3650};              // 0 = never prune
+    static constexpr IntKey FontSize{"reading/fontSize", 17, 10, 40};
+    static constexpr IntKey AccountsWidth{"ui/accountsWidth", 180, 140, 260};              // pane ranges: spec §13
+    static constexpr IntKey SidebarWidth{"ui/sidebarWidth", 240, 180, 360};
+    static constexpr IntKey ListWidth{"ui/listWidth", 320, 260, 480};
+    static constexpr IntKey StartView{"ui/startView", 0, 0, 3};                            // a smart view, Unread..All
+    int getInt(const IntKey& k) const;
+    void setInt(const IntKey& k, int v);
     QVariant get(const char* key, const QVariant& fallback) const { return m_settings.value(QLatin1String(key), fallback); }
     void set(const char* key, const QVariant& value);
     void restrictPermissions();
