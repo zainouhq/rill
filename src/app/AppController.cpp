@@ -213,6 +213,11 @@ void AppController::openInBrowser(const QString& url, bool background) {
         target.setQuery(kept);
         target.setFragment({});
     }
+#ifdef Q_OS_MACOS
+    // `open -g` hands the link to the default browser without bringing it to the front. The URL was
+    // checked above, so it starts with a scheme and can't be mistaken for an option.
+    if (background && QProcess::startDetached(QStringLiteral("/usr/bin/open"), {QStringLiteral("-g"), target.toString(QUrl::FullyEncoded)})) return;
+#endif
     QDesktopServices::openUrl(target);
     if (!background) return;
     const QString hyprctl = QStandardPaths::findExecutable("hyprctl");

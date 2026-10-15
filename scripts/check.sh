@@ -3,8 +3,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 build=${1:-build}
-desktop-file-validate data/rill.desktop
-appstreamcli validate --no-net data/org.rill.Rill.metainfo.xml
+if [ "$(uname -s)" != Darwin ]; then   # freedesktop metadata; macOS builds Rill.app instead
+    desktop-file-validate data/rill.desktop
+    appstreamcli validate --no-net data/org.rill.Rill.metainfo.xml
+fi
 xmllint --noout data/rill.svg 2>/dev/null || true
 cmake -S . -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Debug >/dev/null
 cmake --build "$build"

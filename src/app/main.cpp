@@ -118,6 +118,9 @@ int main(int argc, char* argv[]) {
     Settings settings(Settings::defaultPath());
     rill::ThemeProvider theme;
     theme.setFallbackDark(app.styleHints()->colorScheme() != Qt::ColorScheme::Light);
+    // Without an Omarchy theme (macOS, other desktops) the palette follows the system appearance live.
+    QObject::connect(app.styleHints(), &QStyleHints::colorSchemeChanged, &theme,
+                     [&theme](Qt::ColorScheme scheme) { theme.setFallbackDark(scheme != Qt::ColorScheme::Light); });
     rill::ReaderExtractor extractor(&nam);
     AppController controller(store, engine, settings, theme, &extractor, &nam);
     controller.ensureDefaultAccounts();

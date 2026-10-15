@@ -397,7 +397,9 @@ private slots:
 };
 
 int main(int argc, char* argv[]) {
-    qputenv("QT_QPA_PLATFORM", "offscreen");
+#ifndef Q_OS_MACOS
+    qputenv("QT_QPA_PLATFORM", "offscreen");    // headless Linux; on macOS WebEngine needs the Cocoa platform
+#endif
     qputenv("QTWEBENGINE_CHROMIUM_FLAGS", "--no-sandbox --disable-gpu");
     QtWebEngineQuick::initialize();
     QGuiApplication app(argc, argv);

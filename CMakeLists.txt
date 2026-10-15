@@ -28,10 +28,13 @@ add_subdirectory(src/core)
 add_subdirectory(src/app)
 add_subdirectory(data/icons)
 
-# Readability.js is compiled into the binary, so its Apache-2.0 licence ships alongside Rill's.
-include(GNUInstallDirs)
-install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/rill)
-install(FILES third_party/readability/LICENSE.md DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/rill RENAME Readability-LICENSE.md)
+# Readability.js is compiled into the binary, so its Apache-2.0 licence ships alongside Rill's (inside
+# Rill.app on macOS, see src/app/CMakeLists.txt).
+if(NOT APPLE)
+    include(GNUInstallDirs)
+    install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/rill)
+    install(FILES third_party/readability/LICENSE.md DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/rill RENAME Readability-LICENSE.md)
+endif()
 
 if(RILL_BUILD_TESTS)
     enable_testing()

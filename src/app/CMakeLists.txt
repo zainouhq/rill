@@ -16,5 +16,27 @@ qt_add_executable(rill main.cpp)
 target_link_libraries(rill PRIVATE rillapp rillqmlplugin Qt6::Gui Qt6::Quick Qt6::WebEngineQuick)
 rill_add_reader_resources(rill)
 
+if(APPLE)
+    # A Rill.app bundle: identity, Retina rendering, the icon, and the licences in Resources (there is no
+    # /usr/share/licenses to put them in).
+    set(_macos ${CMAKE_SOURCE_DIR}/data/macos)
+    set(_bundled ${_macos}/rill.icns ${CMAKE_SOURCE_DIR}/LICENSE ${CMAKE_SOURCE_DIR}/third_party/readability/LICENSE.md)
+    target_sources(rill PRIVATE ${_bundled})
+    set_source_files_properties(${_macos}/rill.icns PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+    set_source_files_properties(${CMAKE_SOURCE_DIR}/LICENSE PROPERTIES MACOSX_PACKAGE_LOCATION Resources/licenses)
+    set_source_files_properties(${CMAKE_SOURCE_DIR}/third_party/readability/LICENSE.md
+                                PROPERTIES MACOSX_PACKAGE_LOCATION Resources/licenses/Readability)
+    set_target_properties(rill PROPERTIES
+        MACOSX_BUNDLE TRUE
+        OUTPUT_NAME Rill
+        MACOSX_BUNDLE_INFO_PLIST ${_macos}/Info.plist.in
+        MACOSX_BUNDLE_GUI_IDENTIFIER org.rill.Rill
+        MACOSX_BUNDLE_BUNDLE_NAME Rill
+        MACOSX_BUNDLE_BUNDLE_VERSION ${PROJECT_VERSION}
+        MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION}
+        MACOSX_BUNDLE_COPYRIGHT "Copyright © 2026 Peter Baricic. MIT License."
+        MACOSX_BUNDLE_ICON_FILE rill.icns)
+endif()
+
 include(GNUInstallDirs)
-install(TARGETS rill RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(TARGETS rill BUNDLE DESTINATION . RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})

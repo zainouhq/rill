@@ -2,7 +2,10 @@
 #include "Log.h"
 #include <QDir>
 #include <QFile>
+#include <QFontDatabase>
+#include <QGuiApplication>
 #include <QProcess>
+#include <QStandardPaths>
 
 namespace rill {
 
@@ -180,11 +183,29 @@ void ThemeProvider::watchPaths() {
 }
 
 QString ThemeProvider::resolveFont(const QString& alias) const {
-    QProcess p;
-    p.start("fc-match", {alias, "-f", "%{family}"});
-    if (!p.waitForFinished(1000)) return alias;
-    const QString family = QString::fromUtf8(p.readAllStandardOutput()).split(',').value(0).trimmed();
-    return family.isEmpty() ? alias : family;
+#ifndef Q_OS_MACOS
+    // fontconfig (Linux, Omarchy) knows what "monospace" and "sans-serif" mean on this machine. On macOS
+    // a Homebrew fontconfig may exist too, but CoreText, not fontconfig, is the font authority there.
+    if (!QStandardPaths::findExecutable(QStringLiteral("fc-match")).isEmpty()) {
+        QProcess p;
+        p.start("fc-match", {alias, "-f", "%{family}"});
+        if (!p.waitForFinished(1000)) return alias;
+        const QString family = QString::fromUtf8(p.readAllStandardOutput()).split(',').value(0).trimmed();
+        return family.isEmpty() ? alias : family;
+    }
+#endif
+    // Without fontconfig (macOS) Qt's font database answers instead: the UI's glyph icons need a Nerd
+    // Font, so an installed one wins for the monospace face, else the system's fixed and UI fonts.
+    if (!qobject_cast<QGuiApplication*>(QCoreApplication::instance())) return alias;
+    if (alias == QLatin1String("monospace")) {
+        const QStringList families = QFontDatabase::families();
+        for (const QString& preferred : {QStringLiteral("JetBrainsMono Nerd Font"), QStringLiteral("JetBrainsMono Nerd Font Mono")})
+            if (families.contains(preferred)) return preferred;
+        for (const QString& f : families) if (f.contains(QLatin1String("Nerd Font"), Qt::CaseInsensitive)) return f;
+        return QFontDatabase::systemFont(QFontDatabase::FixedFont).family();
+    }
+    if (alias == QLatin1String("sans-serif")) return QFontDatabase::systemFont(QFontDatabase::GeneralFont).family();
+    return alias;
 }
 
 QColor ThemeProvider::color(const QString& token) const {

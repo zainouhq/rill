@@ -2,5 +2,11 @@ qt_add_executable(tst_qml main.cpp)
 target_link_libraries(tst_qml PRIVATE rillqmlplugin rillapp rillreader rilltheme rillcore Qt6::QuickTest Qt6::Qml Qt6::Quick Qt6::WebEngineQuick)
 target_include_directories(tst_qml PRIVATE ${CMAKE_SOURCE_DIR}/src/app ${CMAKE_SOURCE_DIR}/src/core)
 target_compile_definitions(tst_qml PRIVATE QUICK_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
-add_test(NAME tst_qml COMMAND tst_qml -platform offscreen)
+# Headless Linux needs the offscreen platform; on macOS WebEngine renders through Cocoa, so the
+# default platform plugin is used there.
+if(APPLE)
+    add_test(NAME tst_qml COMMAND tst_qml)
+else()
+    add_test(NAME tst_qml COMMAND tst_qml -platform offscreen)
+endif()
 set_tests_properties(tst_qml PROPERTIES LABELS "qml;webengine" ENVIRONMENT "QTWEBENGINE_CHROMIUM_FLAGS=--no-sandbox --disable-gpu")

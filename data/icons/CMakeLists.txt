@@ -1,3 +1,7 @@
+# Freedesktop integration (hicolor icons, .desktop entry, AppStream metadata); macOS gets Rill.app instead.
+if(APPLE OR NOT UNIX)
+    return()
+endif()
 include(GNUInstallDirs)
 find_program(RSVG_CONVERT rsvg-convert)
 set(RILL_ICON_SVG ${CMAKE_SOURCE_DIR}/data/rill.svg)

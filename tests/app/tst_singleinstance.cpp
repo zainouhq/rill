@@ -3,14 +3,26 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QLocalSocket>
+#include <QProcess>
 #include <QThread>
+#include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <vector>
 #include <sys/socket.h>
 #include <sys/un.h>
-#include <sys/wait.h>
 #include <unistd.h>
 #include "SingleInstance.h"
+
+namespace {
+// Launches this test binary in its --contend helper mode (see main()). Real processes rather than fork():
+// on macOS a forked child of a process that has touched CoreFoundation must not use it before exec().
+std::unique_ptr<QProcess> contender(const QString& sock, int holdMs) {
+    auto p = std::make_unique<QProcess>();
+    p->start(QCoreApplication::applicationFilePath(), {"--contend", sock, QString::number(holdMs)});
+    return p;
+}
+}
 
 class tst_singleinstance : public QObject {
     Q_OBJECT
@@ -40,29 +52,20 @@ private slots:
         for (int round = 0; round < 5; ++round) {
             QTemporaryDir dir;
             const QString sock = dir.path() + "/rill.sock";
-            int go[2]; QCOMPARE(::pipe(go), 0);
-            QList<pid_t> children;
-            for (int i = 0; i < 6; ++i) {
-                const pid_t pid = ::fork();
-                QVERIFY(pid >= 0);
-                if (pid == 0) {
-                    ::close(go[1]);
-                    char c; (void)!::read(go[0], &c, 1);   // released together when the parent closes the pipe
-                    SingleInstance s(sock);
-                    const SingleInstance::Role role = s.tryListen();
-                    ::usleep(500 * 1000);                    // hold the role while the others race
-                    ::_exit(int(role));
-                }
-                children << pid;
+            std::vector<std::unique_ptr<QProcess>> children;
+            for (int i = 0; i < 6; ++i) children.push_back(contender(sock, 500));   // each holds its role 500 ms
+            for (auto& c : children) {                                               // all parked at the barrier
+                QVERIFY(c->waitForStarted(5000));
+                while (!c->canReadLine()) QVERIFY(c->waitForReadyRead(5000));
             }
-            ::close(go[0]); ::close(go[1]);
+            for (auto& c : children) c->write("g");                                  // released together
+            for (auto& c : children) QVERIFY(c->waitForBytesWritten(1000));
             int primaries = 0, forwards = 0;
-            for (const pid_t pid : children) {
-                int status = 0;
-                QCOMPARE(::waitpid(pid, &status, 0), pid);
-                QVERIFY(WIFEXITED(status));
-                primaries += WEXITSTATUS(status) == SingleInstance::Primary;
-                forwards += WEXITSTATUS(status) == SingleInstance::Forward;
+            for (auto& c : children) {
+                QVERIFY(c->waitForFinished(10000));
+                QCOMPARE(c->exitStatus(), QProcess::NormalExit);
+                primaries += c->exitCode() == SingleInstance::Primary;
+                forwards += c->exitCode() == SingleInstance::Forward;
             }
             QCOMPARE(primaries, 1);
             QCOMPARE(forwards, int(children.size()) - 1);
@@ -71,15 +74,11 @@ private slots:
     void crashedPrimaryIsReplaced() {
         QTemporaryDir dir;
         const QString sock = dir.path() + "/rill.sock";
-        const pid_t pid = ::fork();
-        QVERIFY(pid >= 0);
-        if (pid == 0) {
-            SingleInstance s(sock);
-            ::_exit(s.tryListen() == SingleInstance::Primary ? 0 : 1);   // dies without releasing anything
-        }
-        int status = 0;
-        QCOMPARE(::waitpid(pid, &status, 0), pid);
-        QCOMPARE(WEXITSTATUS(status), 0);
+        const auto c = contender(sock, 0);   // becomes primary, then dies without releasing anything
+        QVERIFY(c->waitForStarted(5000));
+        c->write("g");
+        QVERIFY(c->waitForFinished(10000));
+        QCOMPARE(c->exitCode(), int(SingleInstance::Primary));
         QVERIFY(QFileInfo::exists(sock + ".lock"));
         QVERIFY(QFileInfo::exists(sock));
         SingleInstance a(sock);
@@ -144,7 +143,7 @@ private slots:
         QCOMPARE(missingDir.tryListen(), SingleInstance::Error);
         QVERIFY(!missingDir.errorString().isEmpty());
         QTemporaryDir dir;
-        SingleInstance tooLong(dir.path() + '/' + QString(120, 'x') + ".sock");   // past sockaddr_un's 108 bytes
+        SingleInstance tooLong(dir.path() + '/' + QString(120, 'x') + ".sock");   // past sun_path (108 bytes; 104 on macOS)
         QCOMPARE(tooLong.tryListen(), SingleInstance::Error);
         QVERIFY(!tooLong.errorString().isEmpty());
     }
@@ -195,5 +194,23 @@ private slots:
         QVERIFY(!perms.testFlag(QFileDevice::WriteOther));
     }
 };
-QTEST_GUILESS_MAIN(tst_singleinstance)
+// `tst_singleinstance --contend <socket> <holdMs>`: reports "ready", waits for a byte on stdin (the
+// release), tries to become primary, holds the role for holdMs, then exits with it via _Exit(), skipping
+// every destructor exactly as a crash would.
+int main(int argc, char** argv) {
+    QCoreApplication app(argc, argv);
+    if (argc == 4 && qstrcmp(argv[1], "--contend") == 0) {
+        std::fputs("ready\n", stdout);
+        std::fflush(stdout);
+        char go = 0;
+        if (std::fread(&go, 1, 1, stdin) != 1) std::_Exit(100);
+        SingleInstance s(QString::fromLocal8Bit(argv[2]));
+        const int role = int(s.tryListen());
+        QThread::msleep(QByteArray(argv[3]).toULong());
+        std::_Exit(role);
+    }
+    tst_singleinstance test;
+    QTEST_SET_MAIN_SOURCE_PATH
+    return QTest::qExec(&test, argc, argv);
+}
 #include "tst_singleinstance.moc"

@@ -131,7 +131,8 @@ FocusScope {
                                 ["B", "open in browser (background)"], ["V", "open in browser"], ["Ctrl+N", "add subscription"], ["Space / Shift+Space", "page down (then next unread) / page up"],
                                 ["A", "mark all read"], ["T", "Reader View"], ["Shift+B", "Bionic Reading"], ["L", "save to Read Later"], ["Shift+C", "copy link"],
                                 ["/ or Ctrl+F", "search"], ["Ctrl+L", "save a URL to Read Later"], ["Ctrl+,", "settings"], ["Ctrl+\\", "collapse / expand the sidebar"], ["Escape", "close / back"]]
-                        SettingRow { required property var modelData; label: modelData[0]; hint: modelData[1]; height: 34 }
+                        // Qt maps Ctrl to Command on macOS, so show the key the user actually presses there.
+                        SettingRow { required property var modelData; label: Qt.platform.os === "osx" ? modelData[0].replace(/Ctrl\+/g, "⌘") : modelData[0]; hint: modelData[1]; height: 34 }
                     }
                 }
             }
