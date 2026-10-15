@@ -24,6 +24,48 @@ const QHash<QString, QString> kLightFallback = {
     {"cyan", "#179299"}, {"blue", "#2e7de9"}, {"magenta", "#8839ef"}, {"brown", "#7b5b55"},
 };
 
+QColor mix(const QColor& from, const QColor& to, qreal t) {
+    return QColor::fromRgbF(from.redF() + (to.redF() - from.redF()) * t, from.greenF() + (to.greenF() - from.greenF()) * t,
+                            from.blueF() + (to.blueF() - from.blueF()) * t);
+}
+
+// Omarchy themes generated from an alacritty palette have only accent, selection, background,
+// foreground and color0..15: no mode and none of the shaded or named tokens. Start from the
+// fallback palette for the theme's actual mode, derive what the palette implies, then apply every
+// valid token the theme does define.
+QHash<QString, QString> themeColors(const QHash<QString, QString>& toml, bool dark) {
+    QHash<QString, QString> colors = dark ? kDarkFallback : kLightFallback;
+    const QColor bg(toml.value("background")), fg(toml.value("foreground"));
+    const QColor black(Qt::black), white(Qt::white);
+    const auto set = [&colors](const char* token, const QColor& c) { colors[token] = c.name(); };
+    // Sunken surfaces are darker in both modes; hover/selection fills move toward the text colour.
+    set("dark_background", dark ? mix(bg, black, 0.25) : mix(bg, fg, 0.06));
+    set("darker_background", dark ? mix(bg, black, 0.45) : mix(bg, fg, 0.12));
+    set("lighter_background", mix(bg, fg, 0.1));
+    set("muted", mix(bg, fg, 0.3));
+    set("dark_foreground", mix(fg, bg, 0.4));
+    set("light_foreground", mix(fg, white, 0.15));
+    set("bright_foreground", mix(fg, dark ? white : black, 0.3));
+    static const std::pair<const char*, const char*> kAnsi[] = {
+        {"red", "color1"}, {"green", "color2"}, {"yellow", "color3"}, {"blue", "color4"}, {"magenta", "color5"}, {"cyan", "color6"},
+    };
+    for (const auto& [token, ansi] : kAnsi)
+        if (QColor::isValidColorName(toml.value(ansi))) colors[token] = toml.value(ansi);
+    // Bright black is usually a dimmed foreground, but some palettes (Solarized) use it for a base
+    // tone that would out-contrast the foreground or vanish into the background.
+    if (const QColor c8(toml.value("color8")); c8.isValid()) {
+        const qreal t = (qGray(c8.rgb()) - qGray(bg.rgb())) / qreal(qGray(fg.rgb()) - qGray(bg.rgb()));
+        if (t > 0.25 && t < 1) set("dark_foreground", c8);
+    }
+    for (auto it = toml.cbegin(); it != toml.cend(); ++it) {
+        if (it.key() == u"mode") continue;
+        if (QColor::isValidColorName(it.value())) colors[it.key()] = it.value();
+        else qCWarning(rillTheme) << "ignoring invalid colour" << it.key() << it.value();
+    }
+    colors["mode"] = dark ? "dark" : "light";
+    return colors;
+}
+
 QString snakeCase(const QString& token) {
     QString out;
     for (const QChar ch : token) {
@@ -57,14 +99,20 @@ QHash<QString, QString> ThemeProvider::parseColorsToml(const QString& text) {
     QHash<QString, QString> out;
     for (QString line : text.split('\n')) {
         line = line.trimmed();
+        if (line.startsWith(QChar(0xFEFF))) line = line.mid(1);
         if (line.isEmpty() || line.startsWith('#')) continue;
         const int eq = line.indexOf('=');
         if (eq < 0) continue;
         const QString key = line.left(eq).trimmed();
         QString value = line.mid(eq + 1).trimmed();
-        const int hash = value.indexOf(" #");
-        if (hash > 0 && !value.startsWith('"')) value = value.left(hash).trimmed();
-        if (value.size() >= 2 && value.startsWith('"') && value.endsWith('"')) value = value.mid(1, value.size() - 2);
+        if (value.startsWith('"') || value.startsWith('\'')) {
+            // A basic or literal string, possibly followed by a comment: `accent = "#7aa2f7" # c`.
+            const int close = value.indexOf(value.front(), 1);
+            if (close < 0) continue;
+            value = value.mid(1, close - 1);
+        } else if (const int hash = value.indexOf(" #"); hash > 0) {
+            value = value.left(hash).trimmed();
+        }
         out[key] = value;
     }
     return out;
@@ -83,6 +131,7 @@ void ThemeProvider::setFontResolver(std::function<QString(const QString&)> resol
 }
 
 void ThemeProvider::setReadingFontOverride(const QString& family) {
+    if (family == m_readingOverride) return;    // called on every settings change; a restyle is costly
     m_readingOverride = family;
     emit changed();
 }
@@ -98,15 +147,16 @@ void ThemeProvider::reload() {
     QFile file(m_stateDir + "/theme/colors.toml");
     if (file.open(QIODevice::ReadOnly)) {
         const auto parsed = parseColorsToml(QString::fromUtf8(file.readAll()));
-        if (parsed.contains("background") && parsed.contains("foreground")) {
-            m_colors = kDarkFallback;              // any token a theme omits keeps a sane value
-            for (auto it = parsed.cbegin(); it != parsed.cend(); ++it) m_colors[it.key()] = it.value();
-            m_dark = m_colors.value("mode", "dark") != "light";
+        const QColor bg(parsed.value("background"));
+        if (bg.isValid() && QColor::isValidColorName(parsed.value("foreground"))) {
+            const QString mode = parsed.value("mode");
+            m_dark = mode == u"dark" || (mode != u"light" && qGray(bg.rgb()) < 128);
+            m_colors = themeColors(parsed, m_dark);
             m_omarchy = true;
             QFile nameFile(m_stateDir + "/theme.name");
             m_themeName = nameFile.open(QIODevice::ReadOnly) ? QString::fromUtf8(nameFile.readAll()).trimmed() : QString();
         } else {
-            qCWarning(rillTheme) << "colors.toml missing background/foreground; using fallback";
+            qCWarning(rillTheme) << "colors.toml has no valid background/foreground; using fallback";
             applyFallback();
         }
     } else {

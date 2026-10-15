@@ -37,6 +37,7 @@ public:
     Q_INVOKABLE qint64 accountIdAt(int row) const;
     Q_INVOKABLE int nextUnreadRow(int fromRow) const;
     Q_INVOKABLE void clearRead();
+    const QList<ArticleRecord>& rows() const { return m_rows; }
     static constexpr int kRowLimit = 1000;
     int rowLimit() const { return kRowLimit; }
 

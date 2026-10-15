@@ -4,10 +4,12 @@
 #include "parse/Opml.h"
 #include "reader/ArticleDocument.h"
 #include "sources/FreshRssClient.h"
+#include "Url.h"
 #include <QClipboard>
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QFile>
+#include <QSaveFile>
 #include <QGuiApplication>
 #include <QNetworkAccessManager>
 #include <QProcess>
@@ -22,25 +24,54 @@ AppController::AppController(Store& store, SyncEngine& engine, Settings& setting
                              ReaderExtractor* extractor, QNetworkAccessManager* nam, QObject* parent)
     : QObject(parent), m_store(store), m_engine(engine), m_settings(settings), m_theme(theme), m_extractor(extractor),
       m_nam(nam), m_sidebar(store), m_articles(store), m_accounts(store) {
-    connect(&m_engine, &SyncEngine::syncingChanged, this, &AppController::syncingChanged);
-    connect(&m_engine, &SyncEngine::accountFinished, this, [this](qint64 accountId, const QString& error) {
-        const auto acc = m_store.account(accountId);
-        const QString name = acc ? acc->name : QString::number(accountId);
-        setStatus(error.isEmpty() ? QStringLiteral("Updated %1 at %2").arg(name, QDateTime::currentDateTime().toString("HH:mm"))
-                                  : QStringLiteral("%1: %2").arg(name, error));
-        if (!error.isEmpty()) emit toast(QStringLiteral("%1: %2").arg(name, error));
-        if (error.startsWith("auth:")) emit authRequired(accountId, name);
-        updatePendingCount();
+    // Spec §8/§17: the footer counts only actions that outlived a sync cycle of their account, so
+    // a change made a moment ago doesn't flash "1 pending" before a drain has had a go at it. The
+    // engine runs account jobs back to back (the first right after syncingChanged, each next one
+    // right after the previous accountFinished), so the pending set at those two moments is what
+    // the next job's drain will see; what of it is still pending when that job finishes survived.
+    connect(&m_engine, &SyncEngine::syncingChanged, this, [this] {
+        if (m_engine.isSyncing()) m_pendingAtJobStart = pendingActionIds();
+        emit syncingChanged();
     });
+    connect(&m_engine, &SyncEngine::accountFinished, this, [this](qint64 accountId, const QString& error) {
+        QSet<qint64> survivors;
+        for (const auto& p : m_store.pendingActions(accountId)) if (m_pendingAtJobStart.contains(p.id)) survivors.insert(p.id);
+        if (survivors.isEmpty()) m_survivors.remove(accountId); else m_survivors.insert(accountId, survivors);
+        m_pendingAtJobStart = pendingActionIds();
+        updatePendingCount();
+        const auto acc = m_store.account(accountId);
+        if (!acc) return;   // removed while its sync was in flight: nothing was updated
+        setStatus(error.isEmpty() ? QStringLiteral("Updated %1 at %2").arg(acc->name, QDateTime::currentDateTime().toString("HH:mm"))
+                                  : QStringLiteral("%1: %2").arg(acc->name, error));
+        // Offline is reported once (spec §17: the footer's pending count carries it after that), not
+        // with a toast on every cycle until the network comes back.
+        const bool offline = error.startsWith("network:");
+        const bool wasOffline = offline && m_offlineAccounts.contains(accountId);
+        if (offline) m_offlineAccounts.insert(accountId); else m_offlineAccounts.remove(accountId);
+        if (!error.isEmpty() && !wasOffline) emit toast(QStringLiteral("%1: %2").arg(acc->name, error));
+        if (error.startsWith("auth:")) emit authRequired(accountId, acc->name);
+    });
+    connect(&m_engine, &SyncEngine::actionsDropped, this, [this](qint64 accountId, int count) {
+        const auto acc = m_store.account(accountId);
+        emit toast(QStringLiteral("%1: %2 after repeated failures")
+                       .arg(acc ? acc->name : QStringLiteral("Account"),
+                            count == 1 ? QStringLiteral("1 unsynced change was dropped")
+                                       : QStringLiteral("%1 unsynced changes were dropped").arg(count)));
+    });
+    connect(&m_store, &Store::pendingActionsChanged, this, &AppController::updatePendingCount);
     connect(&m_settings, &Settings::changed, this, &AppController::applySettings);
     applySettings();
     updatePendingCount();
 }
 
 void AppController::applySettings() {
-    m_engine.setIntervalMinutes(m_settings.refreshIntervalMinutes());
+    // Settings::changed fires for every key (pane widths, toggles). Restarting the refresh timer
+    // on each of those would postpone auto-refresh forever, and a font override restyles the app.
+    const int interval = m_settings.refreshIntervalMinutes();
+    if (interval != m_appliedInterval) { m_appliedInterval = interval; m_engine.setIntervalMinutes(interval); }
     m_engine.setRetentionDays(m_settings.retentionDays());
-    m_theme.setReadingFontOverride(m_settings.readingFont());
+    const QString font = m_settings.readingFont();
+    if (font != m_appliedFont) { m_appliedFont = font; m_theme.setReadingFontOverride(font); }
 }
 
 void AppController::ensureDefaultAccounts() {
@@ -55,6 +86,11 @@ ViewSelector AppController::scoped(int viewKind, qint64 id) const {
     return v;
 }
 
+bool AppController::validView(int viewKind, qint64 id) {
+    if (viewKind < int(ViewKind::Unread) || viewKind > int(ViewKind::Feed)) return false;
+    return viewKind < int(ViewKind::Folder) || id > 0;
+}
+
 void AppController::setAccountFilter(qint64 accountId) {
     if (accountId == m_accountFilter) return;
     m_accountFilter = accountId;
@@ -64,6 +100,7 @@ void AppController::setAccountFilter(qint64 accountId) {
 }
 
 void AppController::selectView(int viewKind, qint64 id) {
+    if (!validView(viewKind, id)) return;
     m_view = scoped(viewKind, id);
     m_articles.setView(m_view);
     emit viewChanged();
@@ -80,7 +117,6 @@ void AppController::queueFor(qint64 articleId, const QString& action) {
     const auto account = m_store.account(feed->accountId);
     if (!account || !accountSyncsRemotely(*account)) return;
     m_engine.queue().record(feed->accountId, articleId, action, QDateTime::currentSecsSinceEpoch());
-    updatePendingCount();
 }
 
 void AppController::setRead(qint64 articleId, bool read) {
@@ -97,59 +133,75 @@ void AppController::setStarred(qint64 articleId, bool starred) {
     queueFor(articleId, starred ? "star" : "unstar");
 }
 
+// With a search active on this very view, "all" means the rows the user can see, not the rows
+// the search hides.
+std::optional<QList<ArticleRecord>> AppController::listedUnread(const ViewSelector& view) const {
+    if (m_articles.searchQuery().trimmed().isEmpty() || view.kind != m_view.kind || view.id != m_view.id) return std::nullopt;
+    QList<ArticleRecord> out;
+    for (const auto& a : m_articles.rows()) if (!a.isRead) out << a;
+    return out;
+}
+
 int AppController::unreadCountInView(int viewKind, qint64 id) {
-    return m_store.unreadCount(scoped(viewKind, id));
+    if (!validView(viewKind, id)) return 0;
+    const ViewSelector v = scoped(viewKind, id);
+    if (const auto listed = listedUnread(v)) return int(listed->size());
+    return m_store.unreadCount(v);
+}
+
+// One server call per account where the view maps onto a server stream (`scope`), else one
+// "read" per article. Local and read-later ids queue nothing.
+void AppController::queueMarkedRead(const QHash<qint64, QList<qint64>>& idsByAccount, const QString& scope, qint64 now) {
+    m_store.beginBulk();
+    for (auto it = idsByAccount.cbegin(); it != idsByAccount.cend(); ++it) {
+        const auto account = m_store.account(it.key());
+        if (it->isEmpty() || !account || !accountSyncsRemotely(*account)) continue;
+        // The server-side cut is the account's last sync, not `now`: anything the server crawled
+        // since then has never been shown here, so it must stay unread there.
+        const qint64 cutoff = account->lastSyncAt > 0 ? std::min(account->lastSyncAt, now) : now;
+        if (!scope.isEmpty()) m_engine.queue().recordMarkAllRead(it.key(), scope, cutoff, now);
+        else for (qint64 articleId : *it) m_engine.queue().record(it.key(), articleId, "read", now);
+    }
+    m_store.endBulk();
 }
 
 int AppController::markAllRead(int viewKind, qint64 id) {
+    if (!validView(viewKind, id)) return 0;
     const ViewSelector v = scoped(viewKind, id);
-    const qint64 now = QDateTime::currentSecsSinceEpoch();
-    // Feed/Folder views map cleanly onto a single "mark_all_read" scope on the server. Every
-    // other view (Unread/All/Starred/ReadLater) mixes articles from many feeds/accounts, and an
-    // account filter narrows a scope-based view further than the server-side scope can express —
-    // so those record one "read" action per remote article instead.
-    const bool useScope = (v.kind == ViewKind::Feed || v.kind == ViewKind::Folder) && m_accountFilter == 0;
-
-    QList<qint64> remoteAccounts;
-    QList<std::pair<qint64, qint64>> perArticleActions; // (accountId, articleId)
-    if (useScope) {
-        for (qint64 accountId : m_store.unreadAccountIds(v)) {
-            const auto account = m_store.account(accountId);
-            if (account && accountSyncsRemotely(*account)) remoteAccounts << accountId;
-        }
-    } else {
-        for (const auto& a : m_store.articles(v, 100000)) {
-            if (a.isRead) continue;
-            const auto feed = m_store.feed(a.feedId);
-            if (!feed) continue;
-            const auto account = m_store.account(feed->accountId);
-            if (account && accountSyncsRemotely(*account)) perArticleActions.append({feed->accountId, a.id});
-        }
+    const qint64 now = QDateTime::currentSecsSinceEpoch();   // one cutoff for the local mark and the queued server call
+    if (const auto listed = listedUnread(v)) {
+        QHash<qint64, qint64> accountOfFeed;
+        for (const auto& f : m_store.feeds()) accountOfFeed.insert(f.id, f.accountId);
+        QHash<qint64, QList<qint64>> idsByAccount;
+        m_store.beginBulk();
+        for (const auto& a : *listed) { m_store.setRead(a.id, true); idsByAccount[accountOfFeed.value(a.feedId)] << a.id; }
+        m_store.endBulk();
+        queueMarkedRead(idsByAccount, QString(), now);   // a search hit list has no server-side scope
+        return int(listed->size());
     }
-
-    const int n = m_store.markAllRead(v, now);
-    if (n > 0) {
-        if (useScope) {
-            QString scope;
-            switch (v.kind) {
-            case ViewKind::Feed: scope = "feed:" + QString::number(v.id); break;
-            case ViewKind::Folder: scope = "folder:" + QString::number(v.id); break;
-            default: scope = "all"; break;
-            }
-            for (qint64 accountId : remoteAccounts)
-                m_engine.queue().recordMarkAllRead(accountId, scope, now, now);
-        } else {
-            for (const auto& [accountId, articleId] : perArticleActions)
-                m_engine.queue().record(accountId, articleId, "read", now);
-        }
-        updatePendingCount();
+    // The server's mark-all-as-read covers one stream of one account. Unread/All map onto each
+    // account's reading list (an account filter only leaves that account's ids), Feed/Folder onto
+    // their stream; Starred and Read Later have no such stream, so they queue per-article reads.
+    QString scope;
+    switch (v.kind) {
+    case ViewKind::Unread: case ViewKind::All: scope = "all"; break;
+    case ViewKind::Feed: scope = "feed:" + QString::number(v.id); break;
+    case ViewKind::Folder: scope = "folder:" + QString::number(v.id); break;
+    case ViewKind::Starred: case ViewKind::ReadLater: break;
     }
-    return n;
+    const MarkAllReadResult r = m_store.markAllRead(v, now);
+    if (r.changed > 0) queueMarkedRead(r.idsByAccount, scope, now);
+    return r.changed;
 }
 
 void AppController::openInBrowser(const QString& url, bool background) {
-    if (url.isEmpty()) return;
-    QDesktopServices::openUrl(QUrl(url));
+    if (url.trimmed().isEmpty()) return;
+    // Links come from untrusted feed content: xdg-open would happily run file:///usr/bin/xterm or
+    // hand smb:// and custom schemes to whatever handler is installed. Only web and mail links go out.
+    const QUrl target(url.trimmed());
+    const bool mail = target.isValid() && target.scheme().compare(QLatin1String("mailto"), Qt::CaseInsensitive) == 0 && !target.path().isEmpty();
+    if (!isWebUrl(target) && !mail) { emit toast(QStringLiteral("Unsupported link")); return; }
+    QDesktopServices::openUrl(target);
     if (!background) return;
     const QString hyprctl = QStandardPaths::findExecutable("hyprctl");
     if (hyprctl.isEmpty()) return;
@@ -174,17 +226,27 @@ void AppController::setMarkReadOnScroll(qint64 accountId, bool on) {
 
 bool AppController::addFeed(const QString& url, const QString& title) {
     const auto local = m_store.accountByKind("local");
-    const QString trimmed = url.trimmed();
-    if (!local || trimmed.isEmpty()) return false;
-    for (const auto& f : m_store.feeds(local->id)) if (f.url == trimmed) return false;
-    FeedRecord f; f.accountId = local->id; f.url = trimmed; f.title = title;
+    const QString normalized = normalizeWebUrl(url).toString();
+    if (!local || normalized.isEmpty()) return false;
+    for (const auto& f : m_store.feeds(local->id)) if (normalizeWebUrl(f.url).toString() == normalized) return false;
+    FeedRecord f; f.accountId = local->id; f.url = normalized; f.title = title;
     const qint64 id = m_store.upsertFeed(f);
     if (id > 0) m_engine.refreshFeed(id);
     return id > 0;
 }
 
+// Only the local account's subscriptions are Rill's to change. A FreshRSS feed removed here comes
+// back on the next sync (minus its cascaded pending stars) and a rename is reverted, so refuse
+// both rather than lose the edit silently.
+bool AppController::isEditable(const FeedRecord& feed) const {
+    const auto acc = m_store.account(feed.accountId);
+    return acc && acc->kind == "local";
+}
+
 bool AppController::removeFeed(qint64 feedId) {
-    if (!m_store.feed(feedId)) return false;
+    const auto feed = m_store.feed(feedId);
+    if (!feed) return false;
+    if (!isEditable(*feed)) { emit toast(QStringLiteral("Only local feeds can be renamed or removed")); return false; }
     m_store.removeFeed(feedId);
     return true;
 }
@@ -192,6 +254,7 @@ bool AppController::removeFeed(qint64 feedId) {
 bool AppController::renameFeed(qint64 feedId, const QString& title) {
     auto feed = m_store.feed(feedId);
     if (!feed) return false;
+    if (!isEditable(*feed)) { emit toast(QStringLiteral("Only local feeds can be renamed or removed")); return false; }
     feed->title = title;
     m_store.updateFeed(*feed);
     return true;
@@ -201,7 +264,8 @@ QVariantMap AppController::feedDetails(qint64 feedId) {
     const auto f = m_store.feed(feedId);
     if (!f) return {};
     return {{"id", f->id}, {"title", f->title}, {"url", f->url}, {"siteUrl", f->siteUrl}, {"alwaysReaderView", f->alwaysReaderView},
-            {"lastError", f->lastError}, {"accountId", f->accountId}};
+            {"lastError", f->lastError}, {"accountId", f->accountId}, {"editable", isEditable(*f)},
+            {"folderId", f->folderId.value_or(0)}};
 }
 
 void AppController::setFeedAlwaysReaderView(qint64 feedId, bool on) {
@@ -227,21 +291,24 @@ QString AppController::importOpml(const QString& path) {
     const auto local = m_store.accountByKind("local");
     if (!local) return QStringLiteral("Error: no local account");
     QSet<QString> existing;
-    for (const auto& f : m_store.feeds(local->id)) existing.insert(f.url);
+    for (const auto& f : m_store.feeds(local->id)) existing.insert(normalizeWebUrl(f.url).toString());
     int imported = 0, skipped = 0;
     const auto add = [&](const OpmlFeed& of, std::optional<qint64> folderId) {
-        if (of.xmlUrl.isEmpty() || existing.contains(of.xmlUrl)) { ++skipped; return; }
-        FeedRecord f; f.accountId = local->id; f.url = of.xmlUrl; f.siteUrl = of.htmlUrl; f.title = of.title; f.folderId = folderId;
+        const QString url = normalizeWebUrl(of.xmlUrl).toString();   // same rules as addFeed: no file:, no garbage
+        if (url.isEmpty() || existing.contains(url)) { ++skipped; return; }
+        FeedRecord f; f.accountId = local->id; f.url = url; f.siteUrl = of.htmlUrl; f.title = of.title; f.folderId = folderId;
         m_store.upsertFeed(f);
-        existing.insert(of.xmlUrl);
+        existing.insert(url);
         ++imported;
     };
+    m_store.beginBulk();   // one transaction and one model rebuild, not one per feed
     for (const auto& of : doc.rootFeeds) add(of, std::nullopt);
     for (const auto& folder : doc.folders) {
         FolderRecord fr; fr.accountId = local->id; fr.title = folder.title;
         const qint64 folderId = m_store.upsertFolder(fr);
         for (const auto& of : folder.feeds) add(of, folderId);
     }
+    m_store.endBulk();
     if (imported > 0) m_engine.refreshAll(true);
     return QStringLiteral("Imported %1 feeds in %2 folders (%3 skipped)").arg(imported).arg(doc.folders.size()).arg(skipped);
 }
@@ -264,9 +331,10 @@ QString AppController::exportOpml(const QString& path) {
         else doc.rootFeeds << of;
         ++count;
     }
-    QFile file(path);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) return QStringLiteral("Error: cannot write %1").arg(path);
-    file.write(Opml::write(doc));
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) return QStringLiteral("Error: cannot write %1").arg(path);
+    const QByteArray xml = Opml::write(doc);
+    if (file.write(xml) != xml.size() || !file.commit()) return QStringLiteral("Error: cannot write %1: %2").arg(path, file.errorString());
     return QStringLiteral("Exported %1 feeds").arg(count);
 }
 
@@ -292,7 +360,8 @@ QString AppController::articleHtml(qint64 id, bool readerView) {
     const auto a = m_store.article(id);
     if (!a) return {};
     const QString body = (readerView && !a->readerHtml.isEmpty()) ? a->readerHtml : a->contentHtml;
-    return articleDocument(body, QUrl(a->url), m_theme, documentOptions());
+    const QUrl base(a->url);
+    return articleDocument(body, isWebUrl(base) ? base : QUrl(), m_theme, documentOptions());
 }
 
 bool AppController::hasReaderHtml(qint64 id) {
@@ -305,7 +374,7 @@ void AppController::requestReader(qint64 id) {
     if (!a) { emit readerFailed(id, "unknown article"); return; }
     if (!a->readerHtml.isEmpty()) { emit readerReady(id); return; }
     if (m_readerPending.contains(id)) return;
-    if (!m_extractor || a->url.isEmpty()) {
+    if (!m_extractor || !isWebUrl(QUrl(a->url))) {   // feed-supplied: never fetch file: or other schemes
         QTimer::singleShot(0, this, [this, id] { emit readerFailed(id, "Reader View is unavailable for this article"); });
         return;
     }
@@ -318,26 +387,25 @@ void AppController::requestReader(qint64 id) {
     });
 }
 
-void AppController::addReadLater(const QString& url) {
-    const QUrl parsed(url.trimmed());
-    if (!parsed.isValid() || (parsed.scheme() != "http" && parsed.scheme() != "https")) { emit toast("Not a valid URL"); return; }
+// Store-first (spec §12): the link is saved, unread, before the page is fetched, so quitting
+// during the up-to-45 s extraction loses nothing. Content only ever replaces the link-only
+// placeholder on success, so a failed re-add never downgrades an article saved earlier.
+bool AppController::addReadLater(const QString& url) {
+    const QUrl target = normalizeWebUrl(url);
+    if (target.isEmpty()) { emit toast("Not a valid URL"); return false; }
     const auto rl = m_store.accountByKind("readlater");
-    if (!rl || m_store.feeds(rl->id).isEmpty()) { emit toast("Read Later is not set up"); return; }
-    const qint64 feedId = m_store.feeds(rl->id)[0].id;
-    if (!m_extractor) {
-        QTimer::singleShot(0, this, [this] { emit toast("Cannot fetch the page: reader unavailable"); });
-        return;
-    }
-    m_extractor->extract(parsed, [this, parsed, feedId](ExtractResult r) {
-        ArticleRecord art;
-        art.feedId = feedId; art.guid = parsed.toString(); art.url = parsed.toString();
-        art.title = r.ok && !r.title.isEmpty() ? r.title : parsed.toString();
-        art.author = r.byline; art.readerHtml = r.ok ? r.contentHtml : QString();
-        art.contentHtml = r.ok ? r.contentHtml : QStringLiteral("<p><a href=\"%1\">%1</a></p>").arg(parsed.toString().toHtmlEscaped());
-        art.publishedAt = QDateTime::currentSecsSinceEpoch(); art.fetchedAt = art.publishedAt;
-        m_store.insertRemoteArticle(art);
-        emit toast(r.ok ? QStringLiteral("Saved to Read Later") : QStringLiteral("Saved link only: %1").arg(r.error));
+    const auto feeds = rl ? m_store.feeds(rl->id) : QList<FeedRecord>();
+    if (feeds.isEmpty()) { emit toast("Read Later is not set up"); return false; }
+    const qint64 id = m_store.saveReadLater(feeds[0].id, target.toString(), QDateTime::currentSecsSinceEpoch());
+    if (id <= 0) { emit toast("Could not save the link"); return false; }
+    if (!m_extractor) { emit toast("Saved link only: reader unavailable"); return true; }
+    m_extractor->extract(target, [this, id](ExtractResult r) {
+        if (r.ok) { m_store.setReadLaterContent(id, r.title, r.byline, r.contentHtml); emit toast("Saved to Read Later"); return; }
+        const auto saved = m_store.article(id);
+        emit toast(saved && !saved->readerHtml.isEmpty() ? QStringLiteral("Saved to Read Later (kept the earlier copy: %1)").arg(r.error)
+                                                         : QStringLiteral("Saved link only: %1").arg(r.error));
     });
+    return true;
 }
 
 QNetworkAccessManager* AppController::networkManager() {
@@ -348,15 +416,17 @@ QNetworkAccessManager* AppController::networkManager() {
 void AppController::addFreshRssAccount(const QString& name, const QString& endpoint, const QString& email, const QString& password) {
     auto* client = new FreshRssClient(networkManager(), this);
     client->setEndpoint(endpoint.trimmed());
-    client->login(email.trimmed(), password, [this, client, name, endpoint, email](Result<QString> r) {
+    client->login(email.trimmed(), password, [this, client, name, email](Result<QString> r) {
         client->deleteLater();
         if (!r.ok) { emit accountSetupFailed(r.error); return; }
         AccountRecord a; a.kind = "freshrss"; a.name = name.trimmed().isEmpty() ? QStringLiteral("FreshRSS") : name.trimmed();
-        a.endpoint = endpoint.trimmed(); while (a.endpoint.endsWith('/')) a.endpoint.chop(1);
+        a.endpoint = client->endpoint();   // normalised: scheme added, greader.php suffix and trailing slashes gone
         a.username = email.trimmed(); a.authToken = r.value;
         const qint64 id = m_store.addAccount(a);
         emit accountSetupSucceeded(id);
-        emit toast(QStringLiteral("Signed in to %1").arg(a.name));
+        const bool plain = QUrl(a.endpoint).scheme().compare(QLatin1String("http"), Qt::CaseInsensitive) == 0;
+        emit toast(plain ? QStringLiteral("Signed in to %1. Warning: plain http sends your password and token unencrypted").arg(a.name)
+                         : QStringLiteral("Signed in to %1").arg(a.name));
         m_engine.refreshAll(true);
     });
 }
@@ -397,6 +467,13 @@ QVariantMap AppController::accountDetails(qint64 accountId) {
 void AppController::handleInstanceMessage(const QString& line) {
     if (line == "raise") { emit raiseRequested(); return; }
     if (line.startsWith("add ")) { addReadLater(line.mid(4).trimmed()); emit raiseRequested(); return; }
+    if (line.startsWith("subscribe ")) {
+        const QString url = line.mid(10).trimmed();
+        emit toast(addFeed(url) ? QStringLiteral("Subscribed to %1").arg(normalizeWebUrl(url).toString())
+                                : QStringLiteral("Already subscribed or invalid URL"));
+        emit raiseRequested();
+        return;
+    }
     if (line.startsWith("import ")) {
         const QString message = importOpml(line.mid(7).trimmed());
         emit toast(message);
@@ -406,8 +483,24 @@ void AppController::handleInstanceMessage(const QString& line) {
     qCWarning(rillReader) << "unknown instance message" << line;
 }
 
+QSet<qint64> AppController::pendingActionIds() const {
+    QSet<qint64> ids;
+    if (m_store.pendingActionCount() == 0) return ids;
+    for (const auto& acc : m_store.accounts())
+        for (const auto& p : m_store.pendingActions(acc.id)) ids.insert(p.id);
+    return ids;
+}
+
 void AppController::updatePendingCount() {
-    const int n = m_store.pendingActionCount();
+    int n = 0;
+    for (auto it = m_survivors.begin(); it != m_survivors.end();) {
+        QSet<qint64> still;   // pushed, coalesced or cascaded away since: no longer pending
+        for (const auto& p : m_store.pendingActions(it.key())) if (it->contains(p.id)) still.insert(p.id);
+        if (still.isEmpty()) { it = m_survivors.erase(it); continue; }
+        n += int(still.size());
+        *it = std::move(still);
+        ++it;
+    }
     if (n == m_pendingCount) return;
     m_pendingCount = n;
     emit pendingCountChanged();

@@ -12,6 +12,7 @@ public:
     FreshRssSource(QNetworkAccessManager* nam, const AccountRecord& account,
                    const QList<FeedRecord>& feeds, const QList<FolderRecord>& folders, QObject* parent = nullptr);
     void setClock(std::function<qint64()> now) { m_now = std::move(now); }
+    void setIdPageSize(int n) { m_idPageSize = n; }   // tests page with a handful of ids
 
     void fetchSubscriptions(const QList<FeedRecord>& current, Callback<SubscriptionSnapshot> done) override;
     void fetchItems(const QList<FeedRecord>& feeds, const SyncCursor& cursor, Callback<ItemBatch> done) override;
@@ -25,11 +26,14 @@ private:
     void fetchInitial(Callback<ItemBatch> done);
     void fetchIncremental(qint64 since, Callback<ItemBatch> done);
     void fetchPages(qint64 since, const QString& continuation, int page, std::shared_ptr<QList<GReaderItem>> acc, Callback<ItemBatch> done);
+    void fetchAllIds(const QString& stream, const QString& excludeTag, const QString& continuation, int page,
+                     std::shared_ptr<QStringList> acc, Callback<QStringList> done);
     static ItemBatch batchFrom(const QList<GReaderItem>& items, qint64 now);
 
     FreshRssClient m_client;
     QHash<qint64, QString> m_feedStreams, m_folderStreams;
     std::function<qint64()> m_now;
+    int m_idPageSize = 10000;
 };
 
 }

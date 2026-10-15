@@ -6,34 +6,44 @@
 namespace rill {
 
 namespace {
-// Spec §11: wrap every case-insensitive occurrence of each search term in <b>...</b>, matching
-// against the HTML-escaped title so the result is safe to render with Text.StyledText.
+// Spec §11: wrap every case-insensitive occurrence of each search term in <b>...</b>. Matches are
+// found in the raw title and each piece is escaped on its own, so a term can never land inside
+// an entity ("t" in &quot;) and the result stays safe to render with Text.StyledText.
 QString highlightTitle(const QString& title, const QString& query) {
-    const QString escaped = title.toHtmlEscaped();
     const QStringList terms = query.trimmed().split(QRegularExpression("\\s+"), Qt::SkipEmptyParts);
-    if (terms.isEmpty()) return escaped;
+    if (terms.isEmpty()) return title.toHtmlEscaped();
     QStringList patterns;
-    for (const QString& t : terms) patterns << QRegularExpression::escape(t.toHtmlEscaped());
+    for (const QString& t : terms) patterns << QRegularExpression::escape(t);
     const QRegularExpression re(patterns.join('|'), QRegularExpression::CaseInsensitiveOption);
     QString out;
-    out.reserve(escaped.size() + 16);
+    out.reserve(title.size() + 16);
     int last = 0;
-    auto it = re.globalMatch(escaped);
+    auto it = re.globalMatch(title);
     while (it.hasNext()) {
         const auto m = it.next();
-        if (m.capturedStart() < last) continue;    // skip overlaps already covered by a prior match
-        out += escaped.mid(last, m.capturedStart() - last);
-        out += QStringLiteral("<b>") + m.captured() + QStringLiteral("</b>");
+        out += title.mid(last, m.capturedStart() - last).toHtmlEscaped();
+        out += QStringLiteral("<b>") + m.captured().toHtmlEscaped() + QStringLiteral("</b>");
         last = m.capturedEnd();
     }
-    out += escaped.mid(last);
+    out += title.mid(last).toHtmlEscaped();
     return out;
+}
+
+bool newestFirst(const ArticleRecord& x, const ArticleRecord& y) {
+    return x.publishedAt != y.publishedAt ? x.publishedAt > y.publishedAt : x.id > y.id;
 }
 }
 
 ArticleListModel::ArticleListModel(Store& store, QObject* parent) : QAbstractListModel(parent), m_store(store) {
     connect(&m_store, &Store::articlesChanged, this, &ArticleListModel::reload);
-    connect(&m_store, &Store::feedsChanged, this, [this] { rebuildFeedTitles(); reload(); });
+    connect(&m_store, &Store::feedsChanged, this, [this] {
+        const auto oldTitles = m_feedTitles;
+        rebuildFeedTitles();
+        reload();
+        // reload() only compares article fields; a renamed feed still has to repaint its rows.
+        for (int i = 0; i < m_rows.size(); ++i)
+            if (oldTitles.value(m_rows[i].feedId) != m_feedTitles.value(m_rows[i].feedId)) emit dataChanged(index(i), index(i), {FeedTitleRole});
+    });
     rebuildFeedTitles();
     reload();
 }
@@ -123,22 +133,30 @@ void ArticleListModel::rebuildFeedTitles() {
 }
 
 QList<ArticleRecord> ArticleListModel::fetch() const {
+    QList<ArticleRecord> rows;
     if (!m_query.trimmed().isEmpty()) {
-        QList<ArticleRecord> rows = m_store.search(m_view, m_query);
-        rows.erase(std::remove_if(rows.begin(), rows.end(), [this](const ArticleRecord& r) { return m_hidden.contains(r.id); }), rows.end());
-        return rows;
-    }
-    QList<ArticleRecord> rows = m_store.articles(m_view, kRowLimit);
-    if (m_view.kind == ViewKind::Unread && !m_sticky.isEmpty()) {
-        QSet<qint64> present;
-        for (const auto& r : rows) present.insert(r.id);
-        for (qint64 id : m_sticky) {
-            if (present.contains(id)) continue;
-            if (auto a = m_store.article(id)) rows.append(*a);
+        if (m_view.kind == ViewKind::Unread) {
+            // Same stickiness as the plain Unread list: search without the unread filter, then keep
+            // unread hits plus the read rows already on screen, so reading a result doesn't shift
+            // the rows below it (mark-on-scroll would then mark rows the reader never saw).
+            ViewSelector any = m_view; any.kind = ViewKind::All;
+            rows = m_store.search(any, m_query, kRowLimit);
+            rows.erase(std::remove_if(rows.begin(), rows.end(), [this](const ArticleRecord& r) { return r.isRead && !m_sticky.contains(r.id); }), rows.end());
+        } else {
+            rows = m_store.search(m_view, m_query);
         }
-        std::sort(rows.begin(), rows.end(), [](const ArticleRecord& x, const ArticleRecord& y) {
-            return x.publishedAt != y.publishedAt ? x.publishedAt > y.publishedAt : x.id > y.id;
-        });
+        std::sort(rows.begin(), rows.end(), newestFirst);   // search orders by date alone; ties need a stable order across reloads
+    } else {
+        rows = m_store.articles(m_view, kRowLimit);
+        if (m_view.kind == ViewKind::Unread && !m_sticky.isEmpty()) {
+            QSet<qint64> present;
+            for (const auto& r : rows) present.insert(r.id);
+            for (qint64 id : m_sticky) {
+                if (present.contains(id)) continue;
+                if (auto a = m_store.article(id)) rows.append(*a);
+            }
+            std::sort(rows.begin(), rows.end(), newestFirst);
+        }
     }
     rows.erase(std::remove_if(rows.begin(), rows.end(), [this](const ArticleRecord& r) { return m_hidden.contains(r.id); }), rows.end());
     return rows;
@@ -162,22 +180,51 @@ void ArticleListModel::clearRead() {
 void ArticleListModel::reload() {
     if (m_view.kind == ViewKind::Unread) for (const auto& r : m_rows) m_sticky.insert(r.id);
     QList<ArticleRecord> fresh = fetch();
-    const bool sameIds = fresh.size() == m_rows.size() &&
-        std::equal(fresh.begin(), fresh.end(), m_rows.begin(), [](const ArticleRecord& a, const ArticleRecord& b) { return a.id == b.id; });
-    if (!sameIds) {
+    // A background sync mostly adds rows on top or drops pruned ones. Publish those as row
+    // inserts/removes so the list keeps its scroll position and current item; only a reorder of
+    // the surviving rows (a re-added Read Later link jumps to the top) still needs a reset.
+    QSet<qint64> oldIds, freshIds;
+    for (const auto& a : m_rows) oldIds.insert(a.id);
+    for (const auto& a : fresh) freshIds.insert(a.id);
+    QList<qint64> keptOld, keptFresh;
+    for (const auto& a : m_rows) if (freshIds.contains(a.id)) keptOld << a.id;
+    for (const auto& a : fresh) if (oldIds.contains(a.id)) keptFresh << a.id;
+    if (keptOld != keptFresh) {
         beginResetModel();
         m_rows = std::move(fresh);
         endResetModel();
         emit countChanged();
         return;
     }
-    for (int i = 0; i < fresh.size(); ++i) {
+    const qsizetype before = m_rows.size();
+    for (qsizetype i = m_rows.size() - 1; i >= 0; --i) {
+        if (freshIds.contains(m_rows[i].id)) continue;
+        qsizetype first = i;
+        while (first > 0 && !freshIds.contains(m_rows[first - 1].id)) --first;
+        beginRemoveRows({}, int(first), int(i));
+        m_rows.remove(first, i - first + 1);
+        endRemoveRows();
+        i = first;
+    }
+    // m_rows is now the kept rows, in fresh's order: each run of new rows goes in where fresh has it.
+    for (qsizetype i = 0; i < fresh.size(); ++i) {
+        if (oldIds.contains(fresh[i].id)) continue;
+        qsizetype last = i;
+        while (last + 1 < fresh.size() && !oldIds.contains(fresh[last + 1].id)) ++last;
+        beginInsertRows({}, int(i), int(last));
+        for (qsizetype k = i; k <= last; ++k) m_rows.insert(k, fresh[k]);
+        endInsertRows();
+        i = last;
+    }
+    for (qsizetype i = 0; i < fresh.size(); ++i) {
         const ArticleRecord& a = fresh[i];
         const ArticleRecord& b = m_rows[i];
-        if (a.isRead == b.isRead && a.isStarred == b.isStarred && a.title == b.title && a.summary == b.summary) continue;
+        if (a.isRead == b.isRead && a.isStarred == b.isStarred && a.title == b.title && a.summary == b.summary
+            && a.author == b.author && a.url == b.url) continue;
         m_rows[i] = a;
-        emit dataChanged(index(i), index(i));
+        emit dataChanged(index(int(i)), index(int(i)));
     }
+    if (m_rows.size() != before) emit countChanged();
 }
 
 }

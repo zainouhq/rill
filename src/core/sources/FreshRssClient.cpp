@@ -5,7 +5,8 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkReply>
-#include <QUrlQuery>
+#include <QRegularExpression>
+#include <QTimer>
 #include <memory>
 
 namespace rill {
@@ -13,6 +14,23 @@ namespace rill {
 namespace {
 const QString kBase = QStringLiteral("/api/greader.php");
 const QString kItemPrefix = QStringLiteral("tag:google.com,2005:reader/item/");
+
+// application/x-www-form-urlencoded, as PHP decodes it: every reserved character is escaped, so a '+'
+// (which PHP reads as a space) or a literal "%41" in a label or stream id survives the round trip.
+QByteArray encodeParams(const QList<QPair<QString, QString>>& params) {
+    QByteArray out;
+    for (const auto& [k, v] : params) {
+        if (!out.isEmpty()) out += '&';
+        out += QUrl::toPercentEncoding(k) + '=' + QUrl::toPercentEncoding(v);
+    }
+    return out;
+}
+
+// Errors end up in toasts: one line, about 80 characters.
+QString shorten(const QString& s) {
+    const QString line = s.trimmed().section('\n', 0, 0).trimmed();
+    return line.size() > 80 ? line.left(79) + QChar(0x2026) : line;
+}
 }
 
 FreshRssClient::FreshRssClient(QNetworkAccessManager* nam, QObject* parent) : QObject(parent), m_nam(nam) {}
@@ -40,21 +58,31 @@ QString FreshRssClient::shortItemId(const QString& longId) {
     return QString::number(longId.mid(kItemPrefix.size()).toULongLong(nullptr, 16));
 }
 
-QNetworkRequest FreshRssClient::request(const QString& path, const QUrlQuery& query) const {
+QNetworkRequest FreshRssClient::request(const QString& path, const Params& query) const {
     QUrl url(m_endpoint + kBase + path);
-    url.setQuery(query);
+    if (!query.isEmpty()) url.setQuery(QString::fromLatin1(encodeParams(query)), QUrl::StrictMode);
     QNetworkRequest req(url);
     req.setTransferTimeout(20000);
-    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    // Redirects are vetted in track(): same origin, or an http -> https upgrade on the same host.
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::UserVerifiedRedirectPolicy);
     req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Rill/%1").arg(version()));
     if (!m_token.isEmpty()) req.setRawHeader("Authorization", ("GoogleLogin auth=" + m_token).toUtf8());
     return req;
 }
 
-QString FreshRssClient::classify(int status, const QByteArray& body, const QString& netError) {
-    if (status == 401 || status == 403) return "auth: " + (body.isEmpty() ? QStringLiteral("unauthorized") : QString::fromUtf8(body.left(120)).trimmed());
-    if (status >= 400) return QStringLiteral("http %1: %2").arg(status).arg(QString::fromUtf8(body.left(120)).trimmed());
-    if (status == 0) return netError.isEmpty() ? QStringLiteral("network error") : netError;
+QString FreshRssClient::classify(const QNetworkReply* reply, int status, const QByteArray& body) {
+    QString why = shorten(QString::fromUtf8(body.left(1024)));
+    if (why.isEmpty() || why.startsWith('<')) why = reply->attribute(QNetworkRequest::HttpReasonPhraseAttribute).toString();   // HTML error page
+    if (status == 401 || status == 403) return "auth: " + (why.isEmpty() ? QStringLiteral("unauthorized") : why);
+    if (status == 429 || status >= 500) return QStringLiteral("network: http %1").arg(status) + (why.isEmpty() ? QString() : ": " + why);
+    if (status >= 400) return QStringLiteral("http %1: %2").arg(status).arg(why);
+    if (status >= 300) {
+        const QUrl to = reply->header(QNetworkRequest::LocationHeader).toUrl();
+        const QString origin = to.adjusted(QUrl::RemoveUserInfo | QUrl::RemovePath | QUrl::RemoveQuery | QUrl::RemoveFragment).toString();
+        return origin.isEmpty() ? QStringLiteral("network: http %1 redirect not followed").arg(status)
+                                : QStringLiteral("network: redirect to %1 not followed").arg(shorten(origin));
+    }
+    if (status == 0 || reply->error() != QNetworkReply::NoError) return "network: " + shorten(reply->errorString());
     return {};
 }
 
@@ -69,52 +97,69 @@ QString FreshRssClient::parseJson(const QByteArray& body, const QString& require
     return {};
 }
 
-void FreshRssClient::get(const QString& path, const QUrlQuery& query, std::function<void(int, const QByteArray&, const QString&)> done) {
-    QNetworkReply* reply = m_nam->get(request(path, query));
-    connect(reply, &QNetworkReply::finished, this, [reply, done = std::move(done)] {
-        reply->deleteLater();
-        done(reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt(), reply->readAll(),
-             reply->error() != QNetworkReply::NoError ? reply->errorString() : QString());
-    });
+void FreshRssClient::get(const QString& path, const Params& query, Ok ok, Fail fail) {
+    track(m_nam->get(request(path, query)), "GET", path, std::move(ok), std::move(fail));
 }
 
-void FreshRssClient::post(const QString& path, const QUrlQuery& form, std::function<void(int, const QByteArray&, const QString&)> done,
-                           const QUrlQuery& urlQuery) {
-    QNetworkRequest req = request(path, urlQuery);
+void FreshRssClient::post(const QString& path, const Params& form, Ok ok, Fail fail, const Params& query) {
+    QNetworkRequest req = request(path, query);
     req.setHeader(QNetworkRequest::ContentTypeHeader, "application/x-www-form-urlencoded");
-    QNetworkReply* reply = m_nam->post(req, form.toString(QUrl::FullyEncoded).toUtf8());
-    connect(reply, &QNetworkReply::finished, this, [reply, done = std::move(done)] {
-        reply->deleteLater();
-        done(reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt(), reply->readAll(),
-             reply->error() != QNetworkReply::NoError ? reply->errorString() : QString());
+    track(m_nam->post(req, encodeParams(form)), "POST", path, std::move(ok), std::move(fail));
+}
+
+void FreshRssClient::track(QNetworkReply* reply, const char* method, const QString& path, Ok ok, Fail fail) {
+    // The transfer timeout only fires on inactivity: a slow drip or an endless body would otherwise hold the
+    // sync open forever. Both cut-offs abort the reply, which then finishes through the handler below.
+    auto cutOff = std::make_shared<QString>();
+    QTimer::singleShot(m_deadlineMs, reply, [reply, cutOff, secs = m_deadlineMs / 1000.0] {
+        *cutOff = QStringLiteral("network: no complete response within %1 s").arg(secs);
+        reply->abort();
+    });
+    connect(reply, &QNetworkReply::downloadProgress, reply, [reply, cutOff, max = m_maxBodyBytes](qint64 received, qint64 total) {
+        if (!cutOff->isEmpty() || std::max(received, total) <= max) return;
+        *cutOff = QStringLiteral("network: response larger than %1 bytes").arg(max);
+        reply->abort();
+    });
+    // Following a redirect to another host would hand it the Authorization header, and a 307 on ClientLogin
+    // would re-POST the password there; an http -> https upgrade on the same host only adds encryption.
+    // reply->url() already names the target by the time redirected() fires, so track each hop's source.
+    connect(reply, &QNetworkReply::redirected, reply, [reply, from = std::make_shared<QUrl>(reply->url())](const QUrl& to) {
+        const auto port = [](const QUrl& u) { return u.port(u.scheme() == QLatin1String("https") ? 443 : 80); };
+        const bool sameHost = from->host().compare(to.host(), Qt::CaseInsensitive) == 0;
+        const bool sameOrigin = sameHost && from->scheme() == to.scheme() && port(*from) == port(to);
+        const bool upgrade = sameHost && from->scheme() == QLatin1String("http") && to.scheme() == QLatin1String("https");
+        if (!sameOrigin && !upgrade) { reply->abort(); return; }   // finishes as "network: redirect … not followed"
+        *from = to;
+        emit reply->redirectAllowed();
+    });
+    connect(reply, &QNetworkReply::finished, reply, &QObject::deleteLater);   // even if this client is gone by then
+    connect(reply, &QNetworkReply::finished, this, [reply, method, path, cutOff, ok = std::move(ok), fail = std::move(fail)] {
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QByteArray body = cutOff->isEmpty() ? reply->readAll() : QByteArray();
+        QString problem = cutOff->isEmpty() ? classify(reply, status, body) : *cutOff;
+        if (problem.isEmpty()) problem = ok(body);
+        if (problem.isEmpty()) return;
+        // Path only: no query, body, token or Authorization header ever reaches the log.
+        qCWarning(rillFreshRss).noquote() << method << path << "failed:" << (status ? QString::number(status) : QStringLiteral("-")) << problem;
+        fail(status, problem);
     });
 }
 
 void FreshRssClient::login(const QString& email, const QString& password, Callback<QString> done) {
-    QUrlQuery form;
-    form.addQueryItem("Email", QUrl::toPercentEncoding(email));
-    form.addQueryItem("Passwd", QUrl::toPercentEncoding(password));
     const QString saved = m_token;
     m_token.clear();
-    post("/accounts/ClientLogin", form, [this, saved, done](int status, const QByteArray& body, const QString& err) {
-        const QString problem = classify(status, body, err);
-        if (!problem.isEmpty()) { m_token = saved; done(Result<QString>::failure(problem)); return; }
+    post("/accounts/ClientLogin", {{"Email", email}, {"Passwd", password}}, [this, done](const QByteArray& body) {
         for (const auto& line : body.split('\n')) {
-            if (line.startsWith("Auth=")) { m_token = QString::fromUtf8(line.mid(5)).trimmed(); m_writeToken.clear(); done(Result<QString>::success(m_token)); return; }
+            if (line.startsWith("Auth=")) { m_token = QString::fromUtf8(line.mid(5)).trimmed(); m_writeToken.clear(); done(Result<QString>::success(m_token)); return QString(); }
         }
-        m_token = saved;
-        done(Result<QString>::failure("auth: no token in response"));
-    });
+        return QStringLiteral("bad response: no Auth token in the login reply");
+    }, [this, saved, done](int, const QString& problem) { m_token = saved; done(Result<QString>::failure(problem)); });
 }
 
 void FreshRssClient::subscriptionList(Callback<QList<GReaderSubscription>> done) {
-    QUrlQuery q; q.addQueryItem("output", "json");
-    get("/reader/api/0/subscription/list", q, [done](int status, const QByteArray& body, const QString& err) {
-        const QString problem = classify(status, body, err);
-        if (!problem.isEmpty()) { done(Result<QList<GReaderSubscription>>::failure(problem)); return; }
+    get("/reader/api/0/subscription/list", {{"output", "json"}}, [done](const QByteArray& body) {
         QJsonObject root;
-        const QString parseErr = parseJson(body, "subscriptions", root);
-        if (!parseErr.isEmpty()) { done(Result<QList<GReaderSubscription>>::failure(parseErr)); return; }
+        if (QString err = parseJson(body, "subscriptions", root); !err.isEmpty()) return err;
         QList<GReaderSubscription> out;
         for (const auto v : root.value("subscriptions").toArray()) {
             const auto o = v.toObject();
@@ -124,21 +169,25 @@ void FreshRssClient::subscriptionList(Callback<QList<GReaderSubscription>> done)
             out << s;
         }
         done(Result<QList<GReaderSubscription>>::success(out));
-    });
+        return QString();
+    }, [done](int, const QString& problem) { done(Result<QList<GReaderSubscription>>::failure(problem)); });
 }
 
-void FreshRssClient::streamItemIds(const QString& stream, const QString& excludeTag, int n, Callback<QStringList> done) {
-    QUrlQuery q; q.addQueryItem("s", stream); if (!excludeTag.isEmpty()) q.addQueryItem("xt", excludeTag); q.addQueryItem("n", QString::number(n)); q.addQueryItem("output", "json");
-    get("/reader/api/0/stream/items/ids", q, [done](int status, const QByteArray& body, const QString& err) {
-        const QString problem = classify(status, body, err);
-        if (!problem.isEmpty()) { done(Result<QStringList>::failure(problem)); return; }
+void FreshRssClient::streamItemIds(const QString& stream, const QString& excludeTag, int n, const QString& continuation, Callback<GReaderIds> done) {
+    Params q{{"s", stream}};
+    if (!excludeTag.isEmpty()) q.append({"xt", excludeTag});
+    q.append({"n", QString::number(n)});
+    if (!continuation.isEmpty()) q.append({"c", continuation});
+    q.append({"output", QStringLiteral("json")});
+    get("/reader/api/0/stream/items/ids", q, [done](const QByteArray& body) {
         QJsonObject root;
-        const QString parseErr = parseJson(body, "itemRefs", root);
-        if (!parseErr.isEmpty()) { done(Result<QStringList>::failure(parseErr)); return; }
-        QStringList ids;
-        for (const auto v : root.value("itemRefs").toArray()) ids << longItemId(v.toObject().value("id").toVariant().toString());
-        done(Result<QStringList>::success(ids));
-    });
+        if (QString err = parseJson(body, "itemRefs", root); !err.isEmpty()) return err;
+        GReaderIds out;
+        for (const auto v : root.value("itemRefs").toArray()) out.ids << longItemId(v.toObject().value("id").toVariant().toString());
+        out.continuation = root.value("continuation").toVariant().toString();
+        done(Result<GReaderIds>::success(out));
+        return QString();
+    }, [done](int, const QString& problem) { done(Result<GReaderIds>::failure(problem)); });
 }
 
 GReaderItem FreshRssClient::parseItem(const QJsonObject& o) {
@@ -158,19 +207,21 @@ GReaderItem FreshRssClient::parseItem(const QJsonObject& o) {
 }
 
 void FreshRssClient::streamContents(const QString& stream, qint64 olderThan, int n, const QString& continuation, Callback<GReaderContents> done) {
-    QUrlQuery q; if (olderThan > 0) q.addQueryItem("ot", QString::number(olderThan)); q.addQueryItem("n", QString::number(n));
-    if (!continuation.isEmpty()) q.addQueryItem("c", continuation); q.addQueryItem("output", "json");
-    get("/reader/api/0/stream/contents/" + stream, q, [done](int status, const QByteArray& body, const QString& err) {
-        const QString problem = classify(status, body, err);
-        if (!problem.isEmpty()) { done(Result<GReaderContents>::failure(problem)); return; }
+    Params q;
+    if (olderThan > 0) q.append({"ot", QString::number(olderThan)});
+    q.append({"n", QString::number(n)});
+    if (!continuation.isEmpty()) q.append({"c", continuation});
+    q.append({"output", QStringLiteral("json")});
+    const QString path = "/reader/api/0/stream/contents/" + QString::fromLatin1(QUrl::toPercentEncoding(stream, "/"));
+    get(path, q, [done](const QByteArray& body) {
         QJsonObject root;
-        const QString parseErr = parseJson(body, "items", root);
-        if (!parseErr.isEmpty()) { done(Result<GReaderContents>::failure(parseErr)); return; }
+        if (QString err = parseJson(body, "items", root); !err.isEmpty()) return err;
         GReaderContents out;
         for (const auto v : root.value("items").toArray()) out.items << parseItem(v.toObject());
         out.continuation = root.value("continuation").toString();
         done(Result<GReaderContents>::success(out));
-    });
+        return QString();
+    }, [done](int, const QString& problem) { done(Result<GReaderContents>::failure(problem)); });
 }
 
 void FreshRssClient::itemContents(const QStringList& longIds, Callback<QList<GReaderItem>> done) {
@@ -181,55 +232,56 @@ void FreshRssClient::itemContentsStep(std::shared_ptr<QStringList> remaining, st
     if (remaining->isEmpty()) { done(Result<QList<GReaderItem>>::success(*acc)); return; }
     const QStringList batch = remaining->mid(0, 100);
     remaining->erase(remaining->begin(), remaining->begin() + batch.size());
-    QUrlQuery form; for (const auto& id : batch) form.addQueryItem("i", id);
-    QUrlQuery q; q.addQueryItem("output", "json");
-    post("/reader/api/0/stream/items/contents", form, [this, remaining, acc, done](int status, const QByteArray& body, const QString& err) {
-        const QString problem = classify(status, body, err);
-        if (!problem.isEmpty()) { done(Result<QList<GReaderItem>>::failure(problem)); return; }
+    Params form;
+    for (const auto& id : batch) form.append({"i", id});
+    post("/reader/api/0/stream/items/contents", form, [this, remaining, acc, done](const QByteArray& body) {
         QJsonObject root;
-        const QString parseErr = parseJson(body, "items", root);
-        if (!parseErr.isEmpty()) { done(Result<QList<GReaderItem>>::failure(parseErr)); return; }
+        if (QString err = parseJson(body, "items", root); !err.isEmpty()) return err;
         for (const auto v : root.value("items").toArray()) acc->append(parseItem(v.toObject()));
         itemContentsStep(remaining, acc, done);
-    }, q);
+        return QString();
+    }, [done](int, const QString& problem) { done(Result<QList<GReaderItem>>::failure(problem)); }, {{"output", "json"}});
 }
 
 void FreshRssClient::withWriteToken(std::function<void(const QString&)> use, Callback<Unit> fail) {
     if (!m_writeToken.isEmpty()) { use(m_writeToken); return; }
-    get("/reader/api/0/token", {}, [this, use, fail](int status, const QByteArray& body, const QString& err) {
-        const QString problem = classify(status, body, err);
-        if (!problem.isEmpty()) { fail(Result<Unit>::failure(problem)); return; }
-        m_writeToken = QString::fromUtf8(body).trimmed();
+    get("/reader/api/0/token", {}, [this, use](const QByteArray& body) {
+        // A single printable word: anything else (an HTML page from a captive portal) is not a token.
+        static const QRegularExpression kToken(QStringLiteral("^[\\x21-\\x7e]{1,256}$"));
+        const QString token = QString::fromUtf8(body).trimmed();
+        if (!kToken.match(token).hasMatch()) return QStringLiteral("bad response: no write token");
+        m_writeToken = token;
         use(m_writeToken);
-    });
+        return QString();
+    }, [fail](int, const QString& problem) { fail(Result<Unit>::failure(problem)); });
 }
 
-void FreshRssClient::postEdit(const QString& path, QUrlQuery form, Callback<Unit> done, bool retried) {
+void FreshRssClient::postEdit(const QString& path, Params form, Callback<Unit> done, bool retried) {
     withWriteToken([this, path, form, done, retried](const QString& token) mutable {
-        form.removeAllQueryItems("T");
-        form.addQueryItem("T", token);
-        post(path, form, [this, path, form, done, retried](int status, const QByteArray& body, const QString& err) {
-            if (status == 401 && !retried) { m_writeToken.clear(); postEdit(path, form, done, true); return; }
-            const QString problem = classify(status, body, err);
-            if (!problem.isEmpty()) { done(Result<Unit>::failure(problem)); return; }
+        form.removeIf([](const QPair<QString, QString>& p) { return p.first == "T"; });
+        form.append({"T", token});
+        post(path, form, [done](const QByteArray& body) {
+            // FreshRSS answers "OK" even when it matched nothing; any other 2xx body is not FreshRSS saying yes.
+            if (body.trimmed() != "OK") return "bad response: expected OK, got " + (body.trimmed().isEmpty() ? QStringLiteral("an empty body") : shorten(QString::fromUtf8(body.left(1024))));
             done(Result<Unit>::success(Unit{}));
+            return QString();
+        }, [this, path, form, done, retried](int status, const QString& problem) {
+            if (status == 401 && !retried) { m_writeToken.clear(); postEdit(path, form, done, true); return; }
+            done(Result<Unit>::failure(problem));
         });
     }, done);
 }
 
 void FreshRssClient::editTag(const QStringList& longIds, const QString& addTag, const QString& removeTag, Callback<Unit> done) {
-    QUrlQuery form;
-    for (const auto& id : longIds) form.addQueryItem("i", id);
-    if (!addTag.isEmpty()) form.addQueryItem("a", addTag);
-    if (!removeTag.isEmpty()) form.addQueryItem("r", removeTag);
+    Params form;
+    for (const auto& id : longIds) form.append({"i", id});
+    if (!addTag.isEmpty()) form.append({"a", addTag});
+    if (!removeTag.isEmpty()) form.append({"r", removeTag});
     postEdit("/reader/api/0/edit-tag", form, std::move(done), false);
 }
 
 void FreshRssClient::markAllAsRead(const QString& stream, qint64 cutoffSecs, Callback<Unit> done) {
-    QUrlQuery form;
-    form.addQueryItem("s", stream);
-    form.addQueryItem("ts", QString::number(cutoffSecs) + "000000");
-    postEdit("/reader/api/0/mark-all-as-read", form, std::move(done), false);
+    postEdit("/reader/api/0/mark-all-as-read", {{"s", stream}, {"ts", QString::number(cutoffSecs) + "000000"}}, std::move(done), false);
 }
 
 }

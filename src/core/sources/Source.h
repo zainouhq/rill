@@ -57,6 +57,10 @@ struct StateSnapshot {
 // QObject context, so that if the Source is destroyed early no queued callback can outlive it.
 // Callers must not assume completion is asynchronous: a callback may be invoked synchronously,
 // from within the call that started the operation, or asynchronously, from a later event-loop turn.
+// Failure text is classified by prefix: "auth: …" means the credentials were rejected; "network: …"
+// is transient (no HTTP response, timeout, abort, HTTP 5xx or 429, an unfollowed 3xx). Neither
+// counts against a queued action's poison cap, and both end the account's run. Anything else is
+// permanent.
 class Source : public QObject {
     Q_OBJECT
 public:

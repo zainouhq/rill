@@ -1,11 +1,13 @@
 #include "FeedParser.h"
 #include "HtmlText.h"
 #include "Log.h"
+#include "Url.h"
 #include <QCryptographicHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
+#include <QStringDecoder>
 #include <QTimeZone>
 #include <QXmlStreamReader>
 #include <QXmlStreamWriter>
@@ -15,9 +17,11 @@ namespace rill {
 namespace {
 
 const QString kAtomNs = QStringLiteral("http://www.w3.org/2005/Atom");
+const QString kAtom03Ns = QStringLiteral("http://purl.org/atom/ns#");
 const QString kContentNs = QStringLiteral("http://purl.org/rss/1.0/modules/content/");
 const QString kDcNs = QStringLiteral("http://purl.org/dc/elements/1.1/");
 const QString kRss1Ns = QStringLiteral("http://purl.org/rss/1.0/");
+const QString kXmlNs = QStringLiteral("http://www.w3.org/XML/1998/namespace");
 
 bool isName(const QXmlStreamReader& r, const char* name) { return r.name() == QLatin1String(name); }
 bool isNs(const QXmlStreamReader& r, const QString& ns, const char* name) {
@@ -37,6 +41,15 @@ bool isRss2(const QXmlStreamReader& r, const char* name, const QString& rootNs) 
 // common case), or with no namespace when it isn't.
 bool isRdf(const QXmlStreamReader& r, const char* name) {
     return (r.namespaceUri().isEmpty() || r.namespaceUri() == kRss1Ns) && r.name() == QLatin1String(name);
+}
+
+// The base URL in effect for the current element: its xml:base resolved against the inherited one.
+QUrl baseOf(const QXmlStreamReader& r, const QUrl& inherited) {
+    const QString base = r.attributes().value(kXmlNs, QLatin1String("base")).toString();
+    return base.isEmpty() ? inherited : inherited.resolved(QUrl(base));
+}
+QString resolveLink(const QUrl& base, const QString& link) {
+    return link.isEmpty() ? QString() : base.resolved(QUrl(link)).toString();
 }
 
 // Serialises the children of the current element back to XML text.
@@ -69,11 +82,17 @@ QString textOf(QXmlStreamReader& r) {
     return r.readElementText(QXmlStreamReader::IncludeChildElements).trimmed();
 }
 
+QString textToHtml(const QString& text) {
+    return text.toHtmlEscaped().replace(QLatin1String("\r\n"), QLatin1String("\n")).replace('\n', QLatin1String("<br>"));
+}
+
 // `rdf` selects which bare-name matcher applies to this item: RSS 2.0 items accept the empty
 // namespace or the document's root namespace (`rss2Ns`, unused when rdf is true), RDF/RSS 1.0
 // items accept the RSS 1.0 namespace too (see isRss2/isRdf above).
-void parseRssItem(QXmlStreamReader& r, ParsedItem& item, bool rdf, const QString& rss2Ns) {
+void parseRssItem(QXmlStreamReader& r, ParsedItem& item, bool rdf, const QString& rss2Ns, const QUrl& parentBase) {
+    const QUrl base = baseOf(r, parentBase);
     QString description, encoded, date;
+    bool guidIsPermaLink = true;
     const auto bare = [rdf, &rss2Ns](const QXmlStreamReader& reader, const char* name) {
         return rdf ? isRdf(reader, name) : isRss2(reader, name, rss2Ns);
     };
@@ -81,41 +100,50 @@ void parseRssItem(QXmlStreamReader& r, ParsedItem& item, bool rdf, const QString
         if (isNs(r, kContentNs, "encoded")) encoded = textOf(r);
         else if (isNs(r, kDcNs, "creator")) item.author = textOf(r);
         else if (isNs(r, kDcNs, "date")) date = textOf(r);
-        else if (bare(r, "title")) item.title = HtmlText::toPlainText(textOf(r));
-        else if (bare(r, "link")) item.url = textOf(r);
-        else if (bare(r, "guid")) item.guid = textOf(r);
+        else if (bare(r, "title")) item.title = HtmlText::titleText(textOf(r));
+        else if (bare(r, "link")) { const QUrl b = baseOf(r, base); item.url = resolveLink(b, textOf(r)); }
+        else if (bare(r, "guid")) {
+            guidIsPermaLink = r.attributes().value("isPermaLink").compare(QLatin1String("false"), Qt::CaseInsensitive) != 0;
+            item.guid = textOf(r);
+        }
         else if (bare(r, "description")) description = textOf(r);
-        else if (bare(r, "author")) { if (item.author.isEmpty()) item.author = textOf(r); }
+        else if (bare(r, "author")) { const QString author = textOf(r); if (item.author.isEmpty()) item.author = author; }
         else if (bare(r, "pubDate")) date = textOf(r);
         else r.skipCurrentElement();
     }
+    // A guid is a permalink unless it says otherwise; it is the only link some feeds give.
+    if (item.url.isEmpty() && guidIsPermaLink && isWebUrl(QUrl(item.guid))) item.url = item.guid;
     item.contentHtml = encoded.isEmpty() ? description : encoded;
     item.publishedAt = FeedParser::parseDate(date);
 }
 
-void parseRss(QXmlStreamReader& r, ParsedFeed& feed, const QString& rootNs) {
+void parseRss(QXmlStreamReader& r, ParsedFeed& feed, const QString& rootNs, const QUrl& parentBase) {
+    const QUrl rssBase = baseOf(r, parentBase);
     while (r.readNextStartElement()) {
         if (!isRss2(r, "channel", rootNs)) { r.skipCurrentElement(); continue; }
+        const QUrl base = baseOf(r, rssBase);
         while (r.readNextStartElement()) {
-            if (isRss2(r, "title", rootNs)) feed.title = HtmlText::toPlainText(textOf(r));
-            else if (isRss2(r, "link", rootNs)) feed.siteUrl = textOf(r);
-            else if (isRss2(r, "item", rootNs)) { ParsedItem it; parseRssItem(r, it, false, rootNs); feed.items.append(it); }
+            if (isRss2(r, "title", rootNs)) feed.title = HtmlText::titleText(textOf(r));
+            else if (isRss2(r, "link", rootNs)) { const QUrl b = baseOf(r, base); feed.siteUrl = resolveLink(b, textOf(r)); }
+            else if (isRss2(r, "item", rootNs)) { ParsedItem it; parseRssItem(r, it, false, rootNs, base); feed.items.append(it); }
             else r.skipCurrentElement();
         }
     }
 }
 
-void parseRdf(QXmlStreamReader& r, ParsedFeed& feed) {
+void parseRdf(QXmlStreamReader& r, ParsedFeed& feed, const QUrl& parentBase) {
+    const QUrl base = baseOf(r, parentBase);
     while (r.readNextStartElement()) {
         if (isRdf(r, "channel")) {
+            const QUrl channelBase = baseOf(r, base);
             while (r.readNextStartElement()) {
-                if (isRdf(r, "title")) feed.title = HtmlText::toPlainText(textOf(r));
-                else if (isRdf(r, "link")) feed.siteUrl = textOf(r);
+                if (isRdf(r, "title")) feed.title = HtmlText::titleText(textOf(r));
+                else if (isRdf(r, "link")) { const QUrl b = baseOf(r, channelBase); feed.siteUrl = resolveLink(b, textOf(r)); }
                 else r.skipCurrentElement();
             }
         } else if (isRdf(r, "item")) {
             ParsedItem it;
-            parseRssItem(r, it, true, QString());
+            parseRssItem(r, it, true, QString(), base);
             feed.items.append(it);
         } else {
             r.skipCurrentElement();
@@ -123,51 +151,72 @@ void parseRdf(QXmlStreamReader& r, ParsedFeed& feed) {
     }
 }
 
-QString atomText(QXmlStreamReader& r) {
-    const QString type = r.attributes().value("type").toString();
-    if (type == "xhtml") return readInnerXml(r).trimmed();
-    return textOf(r);
+// Atom text constructs default to type="text": plain text, where "<" is a literal character.
+// Atom 0.3 used MIME types instead (text/plain, text/html, application/xhtml+xml).
+struct AtomText { QString text; bool html = false; };
+AtomText atomText(QXmlStreamReader& r) {
+    const QString type = r.attributes().value("type").toString().toLower();
+    if (type == u"xhtml" || type.endsWith(u"xhtml+xml")) return {readInnerXml(r).trimmed(), true};
+    return {textOf(r), type == u"html" || type == u"text/html"};
+}
+QString atomTitle(QXmlStreamReader& r) {
+    const AtomText t = atomText(r);
+    return t.html ? HtmlText::toPlainText(t.text) : t.text.simplified();
+}
+QString atomHtml(QXmlStreamReader& r) {
+    const AtomText t = atomText(r);
+    return t.html ? t.text : textToHtml(t.text);
+}
+QString atomAuthor(QXmlStreamReader& r, const QString& ns) {
+    QString name;
+    while (r.readNextStartElement()) {
+        if (isNs(r, ns, "name")) name = textOf(r);
+        else r.skipCurrentElement();
+    }
+    return name;
+}
+// The first rel="alternate" (or rel-less) link wins.
+void atomLink(QXmlStreamReader& r, const QUrl& base, QString& url) {
+    const QXmlStreamAttributes attrs = r.attributes();
+    const QStringView rel = attrs.value("rel");
+    if ((rel.isEmpty() || rel == u"alternate") && url.isEmpty()) url = resolveLink(baseOf(r, base), attrs.value("href").toString());
+    r.skipCurrentElement();
 }
 
-void parseAtomEntry(QXmlStreamReader& r, ParsedItem& item) {
+// `ns` is the document's Atom namespace (1.0 or 0.3): elements from any other namespace that
+// share a local name (media:title, media:content) must not count.
+void parseAtomEntry(QXmlStreamReader& r, ParsedItem& item, const QString& ns, const QUrl& parentBase) {
+    const QUrl base = baseOf(r, parentBase);
     QString published, updated, summary, content;
     while (r.readNextStartElement()) {
-        if (isName(r, "id")) item.guid = textOf(r);
-        else if (isName(r, "title")) item.title = HtmlText::toPlainText(atomText(r));
-        else if (isName(r, "link")) {
-            const auto rel = r.attributes().value("rel").toString();
-            if ((rel.isEmpty() || rel == "alternate") && item.url.isEmpty())
-                item.url = r.attributes().value("href").toString();
-            r.skipCurrentElement();
-        }
-        else if (isName(r, "published")) published = textOf(r);
-        else if (isName(r, "updated")) updated = textOf(r);
-        else if (isName(r, "author")) {
-            while (r.readNextStartElement()) {
-                if (isName(r, "name")) item.author = textOf(r);
-                else r.skipCurrentElement();
-            }
-        }
-        else if (isName(r, "summary")) summary = atomText(r);
-        else if (isName(r, "content")) content = atomText(r);
+        if (isNs(r, ns, "id")) item.guid = textOf(r);
+        else if (isNs(r, ns, "title")) item.title = atomTitle(r);
+        else if (isNs(r, ns, "link")) atomLink(r, base, item.url);
+        else if (isNs(r, ns, "published") || isNs(r, ns, "issued")) published = textOf(r);
+        else if (isNs(r, ns, "updated") || isNs(r, ns, "modified")) updated = textOf(r);
+        else if (isNs(r, ns, "author")) { const QString name = atomAuthor(r, ns); if (item.author.isEmpty()) item.author = name; }
+        else if (isNs(r, ns, "summary")) summary = atomHtml(r);
+        else if (isNs(r, ns, "content")) content = atomHtml(r);
         else r.skipCurrentElement();
     }
     item.contentHtml = content.isEmpty() ? summary : content;
     item.publishedAt = FeedParser::parseDate(published.isEmpty() ? updated : published);
 }
 
-void parseAtom(QXmlStreamReader& r, ParsedFeed& feed) {
+void parseAtom(QXmlStreamReader& r, ParsedFeed& feed, const QString& ns, const QUrl& parentBase) {
+    const QUrl base = baseOf(r, parentBase);
+    QString feedAuthor;
+    const qsizetype firstItem = feed.items.size();
     while (r.readNextStartElement()) {
-        if (isName(r, "title")) feed.title = HtmlText::toPlainText(atomText(r));
-        else if (isName(r, "link")) {
-            const auto rel = r.attributes().value("rel").toString();
-            if ((rel.isEmpty() || rel == "alternate") && feed.siteUrl.isEmpty())
-                feed.siteUrl = r.attributes().value("href").toString();
-            r.skipCurrentElement();
-        }
-        else if (isName(r, "entry")) { ParsedItem it; parseAtomEntry(r, it); feed.items.append(it); }
+        if (isNs(r, ns, "title")) feed.title = atomTitle(r);
+        else if (isNs(r, ns, "link")) atomLink(r, base, feed.siteUrl);
+        else if (isNs(r, ns, "author")) { const QString name = atomAuthor(r, ns); if (feedAuthor.isEmpty()) feedAuthor = name; }
+        else if (isNs(r, ns, "entry")) { ParsedItem it; parseAtomEntry(r, it, ns, base); feed.items.append(it); }
         else r.skipCurrentElement();
     }
+    // RFC 4287 4.2.1: entries without an author inherit the feed's.
+    for (qsizetype i = firstItem; i < feed.items.size(); ++i)
+        if (feed.items[i].author.isEmpty()) feed.items[i].author = feedAuthor;
 }
 
 ParseResult parseJsonFeed(const QJsonObject& root) {
@@ -181,9 +230,10 @@ ParseResult parseJsonFeed(const QJsonObject& root) {
         it.url = o.value("url").toString();
         it.title = o.value("title").toString();
         it.contentHtml = o.value("content_html").toString();
-        if (it.contentHtml.isEmpty()) it.contentHtml = o.value("content_text").toString().toHtmlEscaped();
+        if (it.contentHtml.isEmpty()) it.contentHtml = textToHtml(o.value("content_text").toString());
         if (it.contentHtml.isEmpty()) it.contentHtml = o.value("summary").toString();
         it.publishedAt = FeedParser::parseDate(o.value("date_published").toString());
+        if (!it.publishedAt.isValid()) it.publishedAt = FeedParser::parseDate(o.value("date_modified").toString());
         const auto authors = o.value("authors").toArray();
         if (!authors.isEmpty()) it.author = authors.first().toObject().value("name").toString();
         else it.author = o.value("author").toObject().value("name").toString();
@@ -193,30 +243,131 @@ ParseResult parseJsonFeed(const QJsonObject& root) {
     return res;
 }
 
-void finalizeItems(ParsedFeed& feed, const QUrl& feedUrl) {
+QString leftNoSplit(const QString& s, qsizetype n) {
+    QString out = s.left(n);
+    if (!out.isEmpty() && out.back().isHighSurrogate()) out.chop(1);
+    return out;
+}
+
+QString sha1Hex(const QString& seed) {
+    return QString::fromLatin1(QCryptographicHash::hash(seed.toUtf8(), QCryptographicHash::Sha1).toHex());
+}
+
+void finalizeItems(ParsedFeed& feed, const QUrl& baseUrl) {
+    // Feed content is untrusted: only web links survive (no file:, javascript: or custom schemes).
+    const auto webLink = [&baseUrl](const QString& link) {
+        const QUrl url = baseUrl.resolved(QUrl(link));
+        return !link.isEmpty() && isWebUrl(url) ? url.toString() : QString();
+    };
+    QHash<QString, int> keyUses;
     for (auto& it : feed.items) {
-        if (!it.url.isEmpty()) it.url = feedUrl.resolved(QUrl(it.url)).toString();
+        it.url = webLink(it.url);
         it.summary = HtmlText::summary(it.contentHtml);
-        if (it.title.isEmpty()) it.title = it.summary.isEmpty() ? QStringLiteral("(untitled)") : it.summary.left(80);
+        if (it.title.isEmpty()) it.title = it.summary.isEmpty() ? QStringLiteral("(untitled)") : leftNoSplit(it.summary, 80);
         it.guid = FeedParser::dedupeKey(it.guid, it.url, it.title, it.publishedAt);
+        ++keyUses[it.guid];
     }
-    if (!feed.siteUrl.isEmpty()) feed.siteUrl = feedUrl.resolved(QUrl(feed.siteUrl)).toString();
+    // Articles are keyed by (feed, key), so items sharing one (a repeated guid, or guid-less items
+    // that all link to the same page) would collapse into a single row. Re-key just those.
+    for (auto& it : feed.items) {
+        if (keyUses.value(it.guid) < 2) continue;
+        it.guid = sha1Hex(it.guid + '|' + it.title + '|' + (it.publishedAt.isValid() ? it.publishedAt.toUTC().toString(Qt::ISODate) : QString()));
+    }
+    feed.siteUrl = webLink(feed.siteUrl);
+}
+
+// Feeds use HTML entities (&nbsp;, &eacute;) that XML doesn't predefine: without a DTD they are a
+// fatal error, and with one they are silently dropped. Resolve them from the HTML table instead.
+class HtmlEntityResolver : public QXmlStreamEntityResolver {
+public:
+    QString resolveUndeclaredEntity(const QString& name) override {
+        const QString text = HtmlText::entity(name);
+        // The replacement is parsed as markup, so '<' and '&' (from &LT; and &AMP;) stay escaped,
+        // and an unknown name is kept as literal text rather than failing the whole feed.
+        if (text.isNull()) return QStringLiteral("&amp;") + name + u';';
+        if (text == u"<") return QStringLiteral("&lt;");
+        if (text == u"&") return QStringLiteral("&amp;");
+        return text;
+    }
+};
+
+// The HTTP charset applies only when the document doesn't name its own encoding. With neither, XML
+// means UTF-8, but bytes that aren't valid UTF-8 are almost always an undeclared windows-1252 feed,
+// which the XML reader would otherwise reject outright.
+std::optional<QString> decodeWithCharset(const QByteArray& xml, const QByteArray& charset) {
+    if (xml.startsWith("\xFF\xFE") || xml.startsWith("\xFE\xFF")) return std::nullopt;
+    static const QRegularExpression declaredEncoding(R"(^<\?xml[^>]*\sencoding\s*=)");
+    if (declaredEncoding.match(QString::fromLatin1(xml.left(256))).hasMatch()) return std::nullopt;
+    if (!charset.isEmpty()) {
+        QStringDecoder decoder(charset.constData());
+        if (decoder.isValid()) return QString(decoder(xml));
+    }
+    QStringDecoder utf8(QStringDecoder::Utf8);
+    const QString asUtf8 = utf8(xml);           // the decoder is lazy: only the QString conversion runs it
+    if (!utf8.hasError()) return std::nullopt;
+    QStringDecoder cp1252("windows-1252");
+    return cp1252.isValid() ? QString(cp1252(xml)) : QString::fromLatin1(xml);
+}
+
+// RFC 822 dates as found in the wild: missing or wrong weekdays, 2-digit years, full or "Sept"
+// month names, "Mon,01", lowercase or named zones, "+02:00" offsets and a trailing "(UTC)" all
+// defeat Qt's strict RFC 2822 parser.
+QDateTime parseRfc822(const QString& text) {
+    static const QRegularExpression re(
+        R"(^(?:[a-z]+\.?,?\s*)?(\d{1,2})[\s-]+([a-z]{3,})\.?[\s-]+(\d{2,4})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?\s*(.*?)\s*(?:\(.*\))?$)",
+        QRegularExpression::CaseInsensitiveOption);
+    const auto m = re.match(text);
+    if (!m.hasMatch()) return {};
+    static const QString months = QStringLiteral("janfebmaraprmayjunjulaugsepoctnovdec");
+    const qsizetype monthIndex = months.indexOf(m.captured(2).left(3).toLower());
+    if (monthIndex < 0 || monthIndex % 3) return {};
+    int year = m.captured(3).toInt();
+    if (m.capturedLength(3) == 2) year += year < 50 ? 2000 : 1900;
+    else if (m.capturedLength(3) == 3) year += 1900;
+    const QDate date(year, int(monthIndex / 3) + 1, m.captured(1).toInt());
+    const QTime time(m.captured(4).toInt(), m.captured(5).toInt(), m.captured(6).toInt());
+    if (!date.isValid() || !time.isValid()) return {};
+
+    const QString zone = m.captured(7).toUpper();
+    static const QRegularExpression numeric(R"(^(?:GMT|UTC?)?([+-])(\d{1,2}):?(\d{2})?$)");
+    static const QHash<QString, int> named = {   // minutes east of UTC
+        {"GMT", 0}, {"UT", 0}, {"UTC", 0}, {"Z", 0}, {"WET", 0}, {"BST", 60}, {"WEST", 60},
+        {"CET", 60}, {"MET", 60}, {"CEST", 120}, {"MEST", 120}, {"EET", 120}, {"EEST", 180}, {"MSK", 180},
+        {"IST", 330}, {"SGT", 480}, {"HKT", 480}, {"AWST", 480}, {"JST", 540}, {"KST", 540},
+        {"ACST", 570}, {"AEST", 600}, {"ACDT", 630}, {"AEDT", 660}, {"NZST", 720}, {"NZDT", 780},
+        {"EST", -300}, {"EDT", -240}, {"CST", -360}, {"CDT", -300}, {"MST", -420}, {"MDT", -360},
+        {"PST", -480}, {"PDT", -420}, {"AKST", -540}, {"AKDT", -480}, {"HST", -600},
+    };
+    int offset = named.value(zone) * 60;      // unknown zones count as UTC (RFC 2822 4.3)
+    if (const auto n = numeric.match(zone); n.hasMatch()) {
+        offset = n.captured(2).toInt() * 3600 + n.captured(3).toInt() * 60;
+        if (n.captured(1) == u"-") offset = -offset;
+    }
+    return QDateTime(date, time, offset ? QTimeZone::fromSecondsAheadOfUtc(offset) : QTimeZone(QTimeZone::UTC));
 }
 
 } // namespace
 
-ParseResult FeedParser::parse(const QByteArray& data, const QUrl& feedUrl) {
+ParseResult FeedParser::parse(const QByteArray& data, const QUrl& feedUrl, const QByteArray& charset) {
     ParseResult res;
-    const QByteArray trimmed = data.trimmed();
-    if (trimmed.startsWith('{')) {
+    // A UTF-8 BOM or leading whitespace (common from misbehaving CMSs) defeats the JSON sniff, and
+    // whitespace before "<?xml" is fatal to the XML parser. UTF-16 input starts with its BOM and is
+    // left to QXmlStreamReader.
+    const bool utf8Bom = data.startsWith("\xEF\xBB\xBF");
+    qsizetype start = utf8Bom ? 3 : 0;
+    while (start < data.size() && (data[start] == ' ' || data[start] == '\t' || data[start] == '\r' || data[start] == '\n')) ++start;
+    const QByteArray body = data.mid(start);
+
+    if (body.startsWith('{')) {
         QJsonParseError err;
-        const auto doc = QJsonDocument::fromJson(trimmed, &err);
+        const auto doc = QJsonDocument::fromJson(body, &err);
         if (err.error != QJsonParseError::NoError || !doc.isObject()) {
             res.error = "Invalid JSON: " + err.errorString();
             return res;
         }
         const auto root = doc.object();
-        if (!root.value("version").toString().startsWith("https://jsonfeed.org/")) {
+        const QString version = root.value("version").toString();
+        if (!version.startsWith("https://jsonfeed.org/") && !version.startsWith("http://jsonfeed.org/")) {
             res.error = "Not a JSON Feed document";
             return res;
         }
@@ -225,19 +376,25 @@ ParseResult FeedParser::parse(const QByteArray& data, const QUrl& feedUrl) {
         return res;
     }
 
-    QXmlStreamReader r(data);
+    HtmlEntityResolver entities;
+    QXmlStreamReader r;
+    r.setEntityResolver(&entities);
+    if (utf8Bom) r.addData(QString::fromUtf8(body));      // a BOM outranks any declared encoding
+    else if (const auto decoded = decodeWithCharset(body, charset)) r.addData(*decoded);
+    else r.addData(body);
     if (!r.readNextStartElement()) {
         res.error = r.hasError() ? r.errorString() : QStringLiteral("Empty document");
         return res;
     }
-    if (isName(r, "rss")) parseRss(r, res.feed, r.namespaceUri().toString());
-    else if (isName(r, "feed") && r.namespaceUri() == kAtomNs) parseAtom(r, res.feed);
-    else if (isName(r, "RDF")) parseRdf(r, res.feed);
+    if (isName(r, "rss")) parseRss(r, res.feed, r.namespaceUri().toString(), feedUrl);
+    else if (isName(r, "feed") && (r.namespaceUri() == kAtomNs || r.namespaceUri() == kAtom03Ns))
+        parseAtom(r, res.feed, r.namespaceUri().toString(), feedUrl);
+    else if (isName(r, "RDF")) parseRdf(r, res.feed, feedUrl);
     else { res.error = "Unknown feed format: <" + r.name().toString() + ">"; return res; }
 
     if (r.hasError()) {
         res.error = QStringLiteral("XML error at line %1: %2").arg(r.lineNumber()).arg(r.errorString());
-        qCWarning(rillParse) << feedUrl << res.error;
+        qCWarning(rillParse) << feedUrl.toDisplayString(QUrl::RemoveUserInfo | QUrl::RemoveQuery) << res.error;
         return res;
     }
     finalizeItems(res.feed, feedUrl);
@@ -246,42 +403,29 @@ ParseResult FeedParser::parse(const QByteArray& data, const QUrl& feedUrl) {
 }
 
 QDateTime FeedParser::parseDate(const QString& raw) {
-    QString text = raw.trimmed();
+    const QString text = raw.trimmed();
     if (text.isEmpty()) return {};
-
-    static const QList<QPair<QString, QString>> zones = {
-        {" GMT", " +0000"}, {" UTC", " +0000"}, {" UT", " +0000"}, {" Z", " +0000"},
-        {" EST", " -0500"}, {" EDT", " -0400"}, {" CST", " -0600"}, {" CDT", " -0500"},
-        {" MST", " -0700"}, {" MDT", " -0600"}, {" PST", " -0800"}, {" PDT", " -0700"},
-    };
-    for (const auto& [name, offset] : zones)
-        if (text.endsWith(name)) { text.chop(name.size()); text += offset; break; }
 
     static const QRegularExpression dateOnly("^\\d{4}-\\d{2}-\\d{2}$");
     if (dateOnly.match(text).hasMatch()) {
         const QDate d = QDate::fromString(text, Qt::ISODate);
         return d.isValid() ? QDateTime(d, QTime(0, 0), QTimeZone::UTC) : QDateTime();
     }
-
-    QDateTime dt = QDateTime::fromString(text, Qt::RFC2822Date);
-    if (dt.isValid()) return dt;
-    dt = QDateTime::fromString(text, Qt::ISODateWithMs);
-    if (dt.isValid()) return dt;
-    dt = QDateTime::fromString(text, Qt::ISODate);
-    if (dt.isValid()) return dt;
-    for (const char* fmt : {"yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd"}) {
-        dt = QDateTime::fromString(text, QString::fromLatin1(fmt));
-        if (dt.isValid()) { dt.setTimeZone(QTimeZone::UTC); return dt; }
+    QDateTime dt = QDateTime::fromString(text, Qt::ISODate);
+    if (dt.isValid()) {
+        // A feed timestamp without a zone is UTC, not the reader's local time.
+        if (dt.timeSpec() == Qt::LocalTime) dt.setTimeZone(QTimeZone::UTC);
+        return dt;
     }
-    return {};
+    dt = parseRfc822(text);
+    return dt.isValid() ? dt : QDateTime::fromString(text, Qt::RFC2822Date);
 }
 
 QString FeedParser::dedupeKey(const QString& guid, const QString& link,
                               const QString& title, const QDateTime& published) {
     if (!guid.trimmed().isEmpty()) return guid.trimmed();
     if (!link.trimmed().isEmpty()) return link.trimmed();
-    const QByteArray seed = (title + '|' + (published.isValid() ? published.toUTC().toString(Qt::ISODate) : QString())).toUtf8();
-    return QString::fromLatin1(QCryptographicHash::hash(seed, QCryptographicHash::Sha1).toHex());
+    return sha1Hex(title + '|' + (published.isValid() ? published.toUTC().toString(Qt::ISODate) : QString()));
 }
 
 }

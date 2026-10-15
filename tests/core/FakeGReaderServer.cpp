@@ -1,13 +1,31 @@
 #include "FakeGReaderServer.h"
 #include <QJsonDocument>
-#include <QUrlQuery>
 #include <algorithm>
 #include <limits>
 
-static QHash<QString, QStringList> formValues(const QString& body) {
+// Decodes a query string or form body the way PHP does: '+' is a space, then %XX escapes. (QUrlQuery keeps '+',
+// which would hide a client that leaves it unescaped.)
+static QHash<QString, QStringList> formValues(const QByteArray& encoded) {
     QHash<QString, QStringList> out;
-    for (const auto& pair : QUrlQuery(body).queryItems(QUrl::FullyDecoded)) out[pair.first] << pair.second;
+    const auto decode = [](QByteArray s) { return QString::fromUtf8(QByteArray::fromPercentEncoding(s.replace('+', ' '))); };
+    for (const auto& pair : encoded.split('&')) {
+        if (pair.isEmpty()) continue;
+        const int eq = pair.indexOf('=');
+        out[decode(pair.left(eq < 0 ? pair.size() : eq))] << (eq < 0 ? QString() : decode(pair.mid(eq + 1)));
+    }
     return out;
+}
+
+static qint64 crawlTime(const FakeGReaderServer::Item& it) { return it.crawled ? it.crawled : it.published; }
+static QString shortId(const FakeGReaderServer::Item& it) { return QString::number(it.longId.right(16).toULongLong(nullptr, 16)); }
+static bool inStream(const FakeGReaderServer::Item& it, const QString& stream) {
+    if (stream.endsWith("/state/com.google/reading-list")) return true;
+    if (stream.endsWith("/state/com.google/starred")) return it.starred;
+    if (stream.startsWith("user/-/label/")) return it.labels.contains(stream.mid(13));
+    return it.feedStreamId == stream;
+}
+static void newestFirst(QList<FakeGReaderServer::Item>& items) {
+    std::stable_sort(items.begin(), items.end(), [](const auto& a, const auto& b) { return crawlTime(a) > crawlTime(b); });
 }
 
 FakeGReaderServer::FakeGReaderServer(QObject* parent) : QObject(parent) {
@@ -37,8 +55,9 @@ static QJsonObject itemJson(const FakeGReaderServer::Item& it) {
 FakeHttpServer::Response FakeGReaderServer::handle(const FakeHttpServer::Request& req) {
     FakeHttpServer::Response res;
     const QString path = req.path.mid(QString("/api/greader.php").size());
-    const auto query = QUrlQuery(req.query);
-    const auto form = formValues(QString::fromUtf8(req.body));
+    const auto params = formValues(req.query.toLatin1());
+    const auto form = formValues(req.body);
+    const auto param = [&](const char* key) { return params.value(QString::fromLatin1(key)).value(0); };
     auto json = [&](const QJsonObject& o) { res.body = QJsonDocument(o).toJson(QJsonDocument::Compact); res.headers["Content-Type"] = "application/json"; return res; };
 
     if (path == "/accounts/ClientLogin") {
@@ -47,9 +66,9 @@ FakeHttpServer::Response FakeGReaderServer::handle(const FakeHttpServer::Request
         res.status = 401; res.body = "Error=BadAuthentication"; return res;
     }
     if (!authorized(req)) { res.status = 401; res.body = "Unauthorized"; return res; }
-    if (!overridePath.isEmpty() && path == overridePath) {
-        res.status = overrideStatus; res.body = overrideBody;
-        overridePath.clear(); overrideStatus = 200;
+    if (!overridePath.isEmpty() && path == overridePath && overrideSkip-- <= 0) {
+        res.status = overrideStatus; res.body = overrideBody; res.headers = overrideHeaders;
+        overridePath.clear(); overrideStatus = 200; overrideSkip = 0; overrideBody.clear(); overrideHeaders.clear();
         return res;
     }
     if (path == "/reader/api/0/token") { ++tokenCalls; res.body = writeToken.toUtf8(); return res; }
@@ -62,19 +81,23 @@ FakeHttpServer::Response FakeGReaderServer::handle(const FakeHttpServer::Request
         return json({{"subscriptions", subs}});
     }
     if (path == "/reader/api/0/stream/items/ids") {
-        const QString s = query.queryItemValue("s"), xt = query.queryItemValue("xt");
-        const int n = query.queryItemValue("n").isEmpty() ? std::numeric_limits<int>::max() : query.queryItemValue("n").toInt();
+        const QString s = param("s"), xt = param("xt"), c = param("c");
+        const int n = param("n").isEmpty() ? std::numeric_limits<int>::max() : param("n").toInt();
         QList<Item> matched;
-        for (const auto& it : items) {
-            const bool inStream = s.endsWith("reading-list") || (s.endsWith("starred") && it.starred);
-            const bool excluded = xt.endsWith("/read") && it.read;
-            if (inStream && !excluded) matched << it;
+        for (const auto& it : items) if (inStream(it, s) && !(xt.endsWith("/read") && it.read)) matched << it;
+        newestFirst(matched);
+        // Like FreshRSS: the continuation is the last id of a full page, and the next page starts after it.
+        qsizetype start = 0;
+        if (!c.isEmpty()) {
+            start = matched.size();
+            for (qsizetype i = 0; i < matched.size(); ++i) if (shortId(matched[i]) == c) { start = i + 1; break; }
         }
-        std::sort(matched.begin(), matched.end(), [](const Item& a, const Item& b) { return a.published > b.published; });
-        if (matched.size() > n) matched = matched.mid(0, n);
+        const QList<Item> page = matched.mid(start, n);
         QJsonArray refs;
-        for (const auto& it : matched) refs << QJsonObject{{"id", QString::number(it.longId.right(16).toULongLong(nullptr, 16))}};
-        return json({{"itemRefs", refs}});
+        for (const auto& it : page) refs << QJsonObject{{"id", shortId(it)}};
+        QJsonObject out{{"itemRefs", refs}};
+        if (!page.isEmpty() && page.size() >= n) out["continuation"] = shortId(page.last());
+        return json(out);
     }
     if (path == "/reader/api/0/stream/items/contents") {
         QJsonArray out;
@@ -82,12 +105,12 @@ FakeHttpServer::Response FakeGReaderServer::handle(const FakeHttpServer::Request
         return json({{"items", out}});
     }
     if (path.startsWith("/reader/api/0/stream/contents/")) {
-        const qint64 ot = query.queryItemValue("ot").toLongLong();
-        const int n = query.queryItemValue("n").isEmpty() ? std::numeric_limits<int>::max() : query.queryItemValue("n").toInt();
-        const int offset = query.queryItemValue("c").isEmpty() ? 0 : query.queryItemValue("c").toInt();
+        const qint64 ot = param("ot").toLongLong();
+        const int n = param("n").isEmpty() ? std::numeric_limits<int>::max() : param("n").toInt();
+        const int offset = param("c").isEmpty() ? 0 : param("c").toInt();
         QList<Item> matched;
-        for (const auto& it : items) if (it.published >= ot) matched << it;
-        std::sort(matched.begin(), matched.end(), [](const Item& a, const Item& b) { return a.published > b.published; });
+        for (const auto& it : items) if (crawlTime(it) >= ot) matched << it;
+        newestFirst(matched);
         const QList<Item> page = matched.mid(offset, n);
         QJsonArray out;
         for (const auto& it : page) out << itemJson(it);
@@ -101,7 +124,10 @@ FakeHttpServer::Response FakeGReaderServer::handle(const FakeHttpServer::Request
             for (const auto& tag : form.value("a")) { editCalls << "add:" + tag + "|" + ids.join(","); for (auto& it : items) if (ids.contains(it.longId)) { if (tag.endsWith("/read")) it.read = true; if (tag.endsWith("/starred")) it.starred = true; } }
             for (const auto& tag : form.value("r")) { editCalls << "remove:" + tag + "|" + ids.join(","); for (auto& it : items) if (ids.contains(it.longId)) { if (tag.endsWith("/read")) it.read = false; if (tag.endsWith("/starred")) it.starred = false; } }
         } else {
-            markAllCalls << form.value("s").value(0) + "|" + form.value("ts").value(0);
+            const QString s = form.value("s").value(0);
+            const qint64 ts = form.value("ts").value(0).toLongLong();
+            markAllCalls << s + "|" + form.value("ts").value(0);
+            for (auto& it : items) if (inStream(it, s) && crawlTime(it) * 1000000 <= ts) it.read = true;   // like FreshRSS: entry id <= ts
         }
         res.body = "OK"; return res;
     }

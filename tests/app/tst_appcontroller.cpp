@@ -1,4 +1,6 @@
 #include <QtTest>
+#include <QAbstractItemModelTester>
+#include <QDesktopServices>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <algorithm>
@@ -29,6 +31,30 @@ public:
         QTimer::singleShot(0, [done, r = result] { done(r); });
     }
 };
+
+class UrlCatcher : public QObject {
+    Q_OBJECT
+public:
+    QList<QUrl> urls;
+public slots:
+    void open(const QUrl& url) { urls << url; }
+};
+
+// Two FreshRSS accounts with unread articles, for the mark-all-read queueing rules.
+struct RemoteFixture { qint64 accA = 0, accB = 0, feedA = 0, feedB = 0; };
+RemoteFixture addRemoteAccounts(Store& store) {
+    RemoteFixture fx;
+    const auto add = [&](const QString& name, int n, qint64& acc, qint64& feed) {
+        AccountRecord a; a.kind = "freshrss"; a.name = name; acc = store.addAccount(a);
+        FeedRecord f; f.accountId = acc; f.url = "https://" + name + "/feed"; f.title = name; feed = store.upsertFeed(f);
+        QList<ParsedItem> items;
+        for (int i = 0; i < n; ++i) { ParsedItem it; it.guid = name + QString::number(i); it.title = (i == 0 ? "rust " : "garden ") + name; items << it; }
+        store.upsertArticles(feed, items, 1);
+    };
+    add("A", 3, fx.accA, fx.feedA);
+    add("B", 2, fx.accB, fx.feedB);
+    return fx;
+}
 }
 
 class tst_appcontroller : public QObject {
@@ -103,6 +129,81 @@ private slots:
         QVERIFY(xml.contains("https://nested.example/feed"));
         QVERIFY(xml.contains("Tech / Deep"));
         QVERIFY(e.c.exportOpml("/proc/nope/x.opml").startsWith("Error:"));
+        if (QFile::exists("/dev/full")) QVERIFY2(e.c.exportOpml("/dev/full").startsWith("Error:"), "a failed write must not report success");
+    }
+    void importOpmlNormalisesSkipsInvalidAndCoalescesSignals() {
+        Env e;
+        QVERIFY(e.c.addFeed("https://known.example/feed"));
+        const QString path = e.dir.path() + "/mixed.opml";
+        QFile out(path); QVERIFY(out.open(QIODevice::WriteOnly));
+        QByteArray xml = "<?xml version=\"1.0\"?><opml version=\"2.0\"><head><title>t</title></head><body><outline text=\"F\">";
+        for (const char* url : {"feed://a.example/rss", "b.example/rss", "file:///etc/passwd", "javascript:alert(1)", "not a url",
+                                "HTTPS://known.example/feed", "https://a.example/rss"})
+            xml += QByteArray("<outline type=\"rss\" text=\"x\" xmlUrl=\"") + url + "\"/>";
+        for (int i = 0; i < 50; ++i) xml += "<outline type=\"rss\" text=\"n\" xmlUrl=\"https://bulk.example/" + QByteArray::number(i) + "\"/>";
+        out.write(xml + "</outline></body></opml>"); out.close();
+        QSignalSpy sidebarReset(e.c.sidebar(), &QAbstractItemModel::modelReset);
+        QSignalSpy accountsReset(e.c.accounts(), &QAbstractItemModel::modelReset);
+        QCOMPARE(e.c.importOpml(path), "Imported 52 feeds in 1 folders (5 skipped)");
+        QCOMPARE(sidebarReset.count(), 1);                           // one rebuild for the whole import, not one per feed
+        QCOMPARE(accountsReset.count(), 0);
+        QStringList urls;
+        for (const auto& f : e.store.feeds(e.local())) urls << f.url;
+        QVERIFY(urls.contains("https://a.example/rss"));
+        QVERIFY(urls.contains("https://b.example/rss"));
+        for (const QString& u : urls) QVERIFY2(u.startsWith("https://"), qPrintable(u));
+    }
+    void addFeedNormalisesAndRejects() {
+        Env e;
+        QVERIFY(e.c.addFeed("feed://example.com/rss"));
+        QVERIFY(e.c.addFeed("feed:https://example.com/rss2"));
+        QVERIFY(e.c.addFeed("  example.com/rss3 "));
+        QVERIFY(!e.c.addFeed("not a url"));
+        QVERIFY(!e.c.addFeed("javascript:alert(1)"));
+        QVERIFY(!e.c.addFeed("file:///etc/passwd"));
+        QVERIFY(!e.c.addFeed("https://"));
+        QVERIFY(!e.c.addFeed("HTTPS://EXAMPLE.COM/rss"));            // the same feed as feed://example.com/rss
+        QStringList urls;
+        for (const auto& f : e.store.feeds(e.local())) urls << f.url;
+        urls.sort();
+        QCOMPARE(urls, QStringList({"https://example.com/rss", "https://example.com/rss2", "https://example.com/rss3"}));
+    }
+    void freshRssFeedsAreNotEditable() {
+        Env e;
+        const qint64 localFeed = e.addFeedWithArticles("https://x/feed", 1);
+        AccountRecord fr; fr.kind = "freshrss"; fr.name = "FR"; const qint64 acc = e.store.addAccount(fr);
+        FeedRecord f; f.accountId = acc; f.url = "https://fr/feed"; f.title = "FR feed"; const qint64 frFeed = e.store.upsertFeed(f);
+        QVERIFY(e.c.feedDetails(localFeed).value("editable").toBool());
+        QCOMPARE(e.c.feedDetails(frFeed).value("editable"), QVariant(false));
+        QSignalSpy toast(&e.c, &AppController::toast);
+        QVERIFY(!e.c.renameFeed(frFeed, "Mine"));
+        QVERIFY(!e.c.removeFeed(frFeed));
+        e.c.openFeedMenuAction(frFeed, "remove");
+        e.c.openFeedMenuAction(frFeed, "rename:Mine");
+        QCOMPARE(e.store.feed(frFeed)->title, "FR feed");
+        QCOMPARE(toast.count(), 4);
+        QVERIFY(e.c.renameFeed(localFeed, "Local feed"));
+        QCOMPARE(e.store.feed(localFeed)->title, "Local feed");
+    }
+    void openInBrowserOnlyOpensWebAndMailLinks() {
+        Env e;
+        UrlCatcher catcher;
+        const QStringList schemes = {"http", "https", "mailto", "file", "javascript", "smb", "ftp"};
+        for (const QString& scheme : schemes) QDesktopServices::setUrlHandler(scheme, &catcher, "open");
+        QSignalSpy toast(&e.c, &AppController::toast);
+        for (const char* bad : {"file:///usr/bin/xterm", "javascript:alert(1)", "smb://evil/share", "ftp://x/y", "https://", "mailto:"})
+            e.c.openInBrowser(QString::fromLatin1(bad), false);
+        QCOMPARE(catcher.urls.size(), 0);
+        QCOMPARE(toast.count(), 6);
+        QCOMPARE(toast[0][0].toString(), "Unsupported link");
+        e.c.openInBrowser("https://example.com/a", false);
+        e.c.openInBrowser("HTTP://Example.com/b", false);
+        e.c.openInBrowser("mailto:me@example.com", false);
+        for (const QString& scheme : schemes) QDesktopServices::unsetUrlHandler(scheme);
+        QCOMPARE(catcher.urls.size(), 3);
+        QCOMPARE(catcher.urls[0], QUrl("https://example.com/a"));
+        QCOMPARE(catcher.urls[2].scheme(), "mailto");
+        QCOMPARE(toast.count(), 6);
     }
     void addRenameRemoveFeed() {
         Env e;
@@ -131,7 +232,60 @@ private slots:
         const qint64 remote = e.store.articles({ViewKind::Feed, frFeed})[0].id;
         e.c.setRead(remote, true); e.c.setStarred(remote, true);
         QCOMPARE(e.store.pendingActionCount(), 2);
+        QCOMPARE(e.c.pendingCount(), 0);                             // queued, but no sync has had a go at them yet
+    }
+    void pendingCountShowsOnlyActionsThatSurvivedASync() {
+        Env e;
+        AccountRecord fr; fr.kind = "freshrss"; fr.name = "FR"; const qint64 acc = e.store.addAccount(fr);
+        FeedRecord f; f.accountId = acc; f.url = "https://fr/feed"; f.title = "FR"; const qint64 frFeed = e.store.upsertFeed(f);
+        ParsedItem a; a.guid = "a"; a.title = "a"; ParsedItem b; b.guid = "b"; b.title = "b";
+        e.store.upsertArticles(frFeed, {a, b}, 1);
+        const auto arts = e.store.articles({ViewKind::Feed, frFeed});
+        bool failPushes = true;
+        e.engine.setSourceFactory([&](const AccountRecord& acc, QObject* parent) -> Source* {
+            if (acc.kind != "freshrss") return nullptr;
+            auto* src = new FakeSource(parent);
+            if (failPushes) src->failActions = {"read", "star"};
+            return src;
+        });
+        QSignalSpy done(&e.engine, &SyncEngine::finished);
+        e.c.setRead(arts[0].id, true);
+        QCOMPARE(e.c.pendingCount(), 0);
+        e.engine.refreshAll(true);                                   // the push fails: the action outlived a cycle
+        QTRY_COMPARE(done.count(), 1);
+        QCOMPARE(e.c.pendingCount(), 1);
+        e.c.setStarred(arts[1].id, true);                            // newer than that cycle: not counted yet
+        QCOMPARE(e.store.pendingActionCount(), 2);
+        QCOMPARE(e.c.pendingCount(), 1);
+        e.engine.refreshAll(true);
+        QTRY_COMPARE(done.count(), 2);
         QCOMPARE(e.c.pendingCount(), 2);
+        e.c.setRead(arts[0].id, false);                              // coalesces the queued "read" away
+        QCOMPARE(e.c.pendingCount(), 1);
+        failPushes = false;
+        e.engine.refreshAll(true);
+        QTRY_COMPARE(done.count(), 3);
+        QCOMPARE(e.store.pendingActionCount(), 0);
+        QCOMPARE(e.c.pendingCount(), 0);
+    }
+    void pendingCountFollowsCascades() {
+        Env e;
+        AccountRecord fr; fr.kind = "freshrss"; fr.name = "FR"; const qint64 acc = e.store.addAccount(fr);
+        FeedRecord f; f.accountId = acc; f.url = "https://fr/feed"; f.title = "FR"; const qint64 frFeed = e.store.upsertFeed(f);
+        ParsedItem it; it.guid = "g"; it.title = "g"; e.store.upsertArticles(frFeed, {it}, 1);
+        e.engine.setSourceFactory([](const AccountRecord& acc, QObject* parent) -> Source* {
+            if (acc.kind != "freshrss") return nullptr;
+            auto* src = new FakeSource(parent); src->failActions = {"read"}; return src;
+        });
+        QSignalSpy done(&e.engine, &SyncEngine::finished);
+        e.c.setRead(e.store.articles({ViewKind::Feed, frFeed})[0].id, true);
+        e.engine.refreshAll(true);
+        QTRY_COMPARE(done.count(), 1);
+        QCOMPARE(e.c.pendingCount(), 1);
+        QSignalSpy changed(&e.c, &AppController::pendingCountChanged);
+        QVERIFY(e.c.removeAccount(acc));                             // the store cascades the queued action away
+        QCOMPARE(e.c.pendingCount(), 0);
+        QCOMPARE(changed.count(), 1);
     }
     void markAllReadCountsAndQueues() {
         Env e;
@@ -148,6 +302,81 @@ private slots:
         QCOMPARE(pending.size(), 1);
         QCOMPARE(pending[0].action, "mark_all_read");
         QVERIFY(pending[0].scope.startsWith("feed:" + QString::number(frFeed) + "|"));
+    }
+    void markAllReadServerCutoffIsTheLastSync() {
+        // Items the server crawled after our last sync were never shown here: the server-side cut must
+        // stop at that sync, not at `now`, or they'd be marked read unseen.
+        Env e;
+        AccountRecord fr; fr.kind = "freshrss"; fr.name = "FR"; fr.lastSyncAt = 1700000000; const qint64 acc = e.store.addAccount(fr);
+        FeedRecord f; f.accountId = acc; f.url = "https://fr/feed"; f.title = "FR"; const qint64 frFeed = e.store.upsertFeed(f);
+        ParsedItem it; it.guid = "g"; it.title = "g"; e.store.upsertArticles(frFeed, {it}, 1);
+        QCOMPARE(e.c.markAllRead(int(ViewKind::Feed), frFeed), 1);
+        const auto pending = e.store.pendingActions(acc);
+        QCOMPARE(pending.size(), 1);
+        QCOMPARE(pending[0].scope, "feed:" + QString::number(frFeed) + "|1700000000");
+        QVERIFY(pending[0].createdAt > 1700000000);
+    }
+    void markAllReadUnreadQueuesOneScopedActionPerAccount() {
+        Env e;
+        e.addFeedWithArticles("https://x/feed", 2);                  // local: marked, never queued
+        const RemoteFixture fx = addRemoteAccounts(e.store);
+        const qint64 before = QDateTime::currentSecsSinceEpoch();
+        QCOMPARE(e.c.markAllRead(int(ViewKind::Unread), 0), 7);
+        QCOMPARE(e.c.unreadCountInView(int(ViewKind::All), 0), 0);
+        for (qint64 acc : {fx.accA, fx.accB}) {
+            const auto pending = e.store.pendingActions(acc);
+            QCOMPARE(pending.size(), 1);
+            QCOMPARE(pending[0].action, "mark_all_read");
+            QVERIFY(pending[0].scope.startsWith("all|"));
+            const qint64 cutoff = pending[0].scope.mid(4).toLongLong();
+            QVERIFY(cutoff >= before);
+            QCOMPARE(cutoff, pending[0].createdAt);                  // one `now` for the local mark and the server call
+        }
+        QCOMPARE(e.store.pendingActionCount(), 2);
+    }
+    void markAllReadUnderAccountFilterQueuesThatAccountOnly() {
+        Env e;
+        const RemoteFixture fx = addRemoteAccounts(e.store);
+        e.c.setAccountFilter(fx.accA);
+        QCOMPARE(e.c.markAllRead(int(ViewKind::All), 0), 3);
+        QCOMPARE(e.store.pendingActions(fx.accA).size(), 1);
+        QCOMPARE(e.store.pendingActions(fx.accA)[0].scope.section('|', 0, 0), "all");
+        QVERIFY(e.store.pendingActions(fx.accB).isEmpty());
+        QCOMPARE(e.store.unreadCount({ViewKind::Feed, fx.feedB}), 2);
+    }
+    void markAllReadDuringSearchMarksOnlyListedRows() {
+        Env e;
+        const RemoteFixture fx = addRemoteAccounts(e.store);
+        e.c.selectView(int(ViewKind::Feed), fx.feedA);
+        e.c.articles()->setSearchQuery("rust");
+        QCOMPARE(e.c.articles()->rowCount(), 1);
+        QCOMPARE(e.c.unreadCountInView(int(ViewKind::Feed), fx.feedA), 1);
+        QCOMPARE(e.c.unreadCountInView(int(ViewKind::Feed), fx.feedB), 2);   // not the searched view
+        QCOMPARE(e.c.markAllRead(int(ViewKind::Feed), fx.feedA), 1);
+        QCOMPARE(e.store.unreadCount({ViewKind::Feed, fx.feedA}), 2);        // the hidden "garden" rows stay unread
+        const auto pending = e.store.pendingActions(fx.accA);
+        QCOMPARE(pending.size(), 1);
+        QCOMPARE(pending[0].action, "read");                         // a hit list has no server-side scope
+        QCOMPARE(*pending[0].articleId, e.c.articles()->articleIdAt(0));
+        QCOMPARE(e.c.unreadCountInView(int(ViewKind::Feed), fx.feedA), 0);
+    }
+    void invalidViewsAreRejected() {
+        Env e;
+        e.addFeedWithArticles("https://x/feed", 2);
+        e.c.selectView(int(ViewKind::All), 0);
+        QSignalSpy viewChanged(&e.c, &AppController::viewChanged);
+        e.c.selectView(99, 0);
+        e.c.selectView(-1, 0);
+        e.c.selectView(int(ViewKind::Feed), 0);
+        e.c.selectView(int(ViewKind::Folder), -3);
+        QCOMPARE(viewChanged.count(), 0);
+        QCOMPARE(e.c.viewKind(), int(ViewKind::All));
+        QCOMPARE(e.c.articles()->rowCount(), 2);
+        QCOMPARE(e.c.unreadCountInView(99, 0), 0);
+        QCOMPARE(e.c.unreadCountInView(int(ViewKind::Feed), 0), 0);
+        QCOMPARE(e.c.markAllRead(99, 0), 0);
+        QCOMPARE(e.c.markAllRead(int(ViewKind::Folder), 0), 0);
+        QCOMPARE(e.store.unreadCount({ViewKind::All}), 2);
     }
     void markAllReadStarredQueuesPerArticle() {
         Env e;
@@ -214,6 +443,28 @@ private slots:
         QCOMPARE(d.value("accountId").toLongLong(), e.local());
         QVERIFY(d.value("hasReader").toBool());
     }
+    void articleHtmlBaseUrlOnlyForWebLinks() {
+        Env e;
+        const qint64 feed = e.addFeedWithArticles("https://x/feed", 1);
+        ArticleRecord local; local.feedId = feed; local.guid = "f"; local.url = "file:///home/me/secret"; local.title = "f"; local.contentHtml = "<p>f</p>";
+        const qint64 fileId = e.store.insertRemoteArticle(local);
+        ArticleRecord web = local; web.guid = "w"; web.url = "https://example.com/post";
+        const qint64 webId = e.store.insertRemoteArticle(web);
+        QVERIFY(!e.c.articleHtml(fileId, false).contains("<base"));
+        QVERIFY(e.c.articleHtml(webId, false).contains("<base href=\"https://example.com/post\">"));
+    }
+    void requestReaderRefusesNonWebUrls() {
+        FakeEnv e;
+        const qint64 feed = e.addFeedWithArticles("https://x/feed", 1);
+        ArticleRecord a; a.feedId = feed; a.guid = "f"; a.url = "file:///etc/passwd"; a.title = "f";
+        const qint64 id = e.store.insertRemoteArticle(a);
+        e.extractor.result = ExtractResult{true, "T", "", "<p>x</p>", QString()};
+        QSignalSpy failed(&e.c, &AppController::readerFailed);
+        e.c.requestReader(id);
+        QTRY_COMPARE(failed.count(), 1);
+        QCOMPARE(e.extractor.calls, 0);
+        QVERIFY(!e.c.hasReaderHtml(id));
+    }
     void requestReaderWithoutExtractorFails() {
         Env e;
         const qint64 feed = e.addFeedWithArticles("https://x/feed", 1);
@@ -222,6 +473,19 @@ private slots:
         e.c.requestReader(id);
         QTRY_COMPARE(failed.count(), 1);
         QCOMPARE(failed[0][0].toLongLong(), id);
+    }
+    void unrelatedSettingsLeaveTimerAndThemeAlone() {
+        Env e;
+        e.engine.setIntervalMinutes(5);                              // stands in for "the timer as it is now"
+        QSignalSpy restyled(&e.theme, &ThemeProvider::changed);
+        e.settings.setBionic(true);
+        e.settings.setAccountsVisible(!e.settings.accountsVisible());
+        e.settings.setListWidth(e.settings.listWidth() + 10);
+        QCOMPARE(e.engine.intervalMinutes(), 5);                     // not re-applied, so the countdown wasn't restarted
+        QCOMPARE(restyled.count(), 0);
+        e.settings.setRefreshIntervalMinutes(60);
+        QCOMPARE(e.engine.intervalMinutes(), 60);
+        QCOMPARE(restyled.count(), 0);
     }
     void settingsDriveEngineAndTheme() {
         Env e;
@@ -243,6 +507,49 @@ private slots:
         QCOMPARE(raise.count(), 2);
         e.c.handleInstanceMessage("bogus");
         QCOMPARE(raise.count(), 2);
+    }
+    void instanceMessageSubscribes() {
+        Env e;
+        QSignalSpy raise(&e.c, &AppController::raiseRequested);
+        QSignalSpy toast(&e.c, &AppController::toast);
+        e.c.handleInstanceMessage("subscribe feed://example.com/rss");
+        QCOMPARE(raise.count(), 1);
+        QCOMPARE(toast.count(), 1);
+        QCOMPARE(toast[0][0].toString(), "Subscribed to https://example.com/rss");
+        QCOMPARE(e.store.feeds(e.local()).size(), 1);
+        QCOMPARE(e.store.feeds(e.local())[0].url, "https://example.com/rss");
+        e.c.handleInstanceMessage("subscribe https://example.com/rss");
+        e.c.handleInstanceMessage("subscribe javascript:alert(1)");
+        QCOMPARE(raise.count(), 3);
+        QCOMPARE(toast.count(), 3);
+        QCOMPARE(toast[1][0].toString(), "Already subscribed or invalid URL");
+        QCOMPARE(toast[2][0].toString(), "Already subscribed or invalid URL");
+        QCOMPARE(e.store.feeds(e.local()).size(), 1);
+    }
+    void droppedActionsAreToasted() {
+        Env e;
+        AccountRecord fr; fr.kind = "freshrss"; fr.name = "FR"; const qint64 acc = e.store.addAccount(fr);
+        QSignalSpy toast(&e.c, &AppController::toast);
+        emit e.engine.actionsDropped(acc, 3);
+        emit e.engine.actionsDropped(acc, 1);
+        QCOMPARE(toast.count(), 2);
+        QCOMPARE(toast[0][0].toString(), "FR: 3 unsynced changes were dropped after repeated failures");
+        QCOMPARE(toast[1][0].toString(), "FR: 1 unsynced change was dropped after repeated failures");
+    }
+    void offlineIsToastedOncePerSpell() {
+        Env e;
+        AccountRecord fr; fr.kind = "freshrss"; fr.name = "FR"; const qint64 acc = e.store.addAccount(fr);
+        QSignalSpy toast(&e.c, &AppController::toast);
+        emit e.engine.accountFinished(acc, "network: Connection refused");
+        emit e.engine.accountFinished(acc, "network: Connection refused");   // still offline: status only
+        QCOMPARE(toast.count(), 1);
+        QCOMPARE(e.c.statusMessage(), "FR: network: Connection refused");
+        emit e.engine.accountFinished(acc, QString());                        // back online
+        emit e.engine.accountFinished(acc, "network: Host not found");        // a new spell toasts again
+        QCOMPARE(toast.count(), 2);
+        emit e.engine.accountFinished(acc, "http 404: not found");            // non-network errors always toast
+        emit e.engine.accountFinished(acc, "http 404: not found");
+        QCOMPARE(toast.count(), 4);
     }
     void instanceMessageImportsOpmlIntoLocalAccount() {
         Env e;
@@ -320,10 +627,45 @@ private slots:
         for (const auto& a : arts) if (a.url == "https://example.com/b") { QCOMPARE(a.title, a.url); found = true; }
         QVERIFY(found);
     }
+    void addReadLaterIsStoreFirst() {
+        FakeEnv e;
+        e.extractor.result = ExtractResult{true, "Great Article", "Alice", "<p>full content</p>", QString()};
+        QSignalSpy toast(&e.c, &AppController::toast);
+        const qint64 rlFeed = e.store.feeds(e.store.accountByKind("readlater")->id)[0].id;
+        QVERIFY(e.c.addReadLater("example.com/a"));
+        auto arts = e.store.articles({ViewKind::Feed, rlFeed});
+        QCOMPARE(arts.size(), 1);                                    // saved before the page is fetched
+        QCOMPARE(arts[0].url, "https://example.com/a");
+        QVERIFY(!arts[0].isRead);
+        QTRY_COMPARE(toast.count(), 1);
+        QCOMPARE(toast[0][0].toString(), "Saved to Read Later");
+        const qint64 id = arts[0].id;
+        QCOMPARE(e.store.article(id)->title, "Great Article");
+        QCOMPARE(e.store.article(id)->author, "Alice");
+        e.c.setRead(id, true);
+        e.extractor.result = ExtractResult{false, QString(), QString(), QString(), "offline"};
+        QVERIFY(e.c.addReadLater("https://example.com/a"));          // a failed re-add
+        QTRY_COMPARE(toast.count(), 2);
+        QVERIFY(toast[1][0].toString().contains("kept the earlier copy"));
+        const auto after = *e.store.article(id);
+        QCOMPARE(e.store.articles({ViewKind::Feed, rlFeed}).size(), 1);
+        QCOMPARE(after.title, "Great Article");                      // not downgraded to the link-only placeholder
+        QVERIFY(after.readerHtml.contains("full content"));
+        QVERIFY(!after.isRead);                                      // re-adding brings it back as unread
+    }
+    void addReadLaterRejectsHostlessUrls() {
+        FakeEnv e;
+        QSignalSpy toast(&e.c, &AppController::toast);
+        QVERIFY(!e.c.addReadLater("https://"));
+        QVERIFY(!e.c.addReadLater("   "));
+        QCOMPARE(toast.count(), 2);
+        QCOMPARE(toast[0][0].toString(), "Not a valid URL");
+        QCOMPARE(e.extractor.calls, 0);
+    }
     void addReadLaterRejectsFileScheme() {
         FakeEnv e;
         QSignalSpy toast(&e.c, &AppController::toast);
-        e.c.addReadLater("file:///etc/passwd");
+        QVERIFY(!e.c.addReadLater("file:///etc/passwd"));
         QCOMPARE(toast.count(), 1);
         QCOMPARE(toast[0][0].toString(), "Not a valid URL");
         QCOMPARE(e.extractor.calls, 0);
@@ -345,6 +687,35 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 1, 5000);
         QVERIFY(failed[0][0].toString().contains("auth"));
         QCOMPARE(e.store.accounts().size(), 3);                            // local, readlater, one freshrss
+    }
+    void addFreshRssAccountStoresNormalisedEndpointAndWarnsOnHttp() {
+        Env e;
+        FakeGReaderServer srv;
+        QVERIFY(srv.baseUrl().startsWith("http://"));
+        QSignalSpy ok(&e.c, &AppController::accountSetupSucceeded);
+        QSignalSpy toast(&e.c, &AppController::toast);
+        e.c.addFreshRssAccount("FR", srv.baseUrl() + "/api/greader.php/", "me@example.com", "secret");
+        QTRY_COMPARE_WITH_TIMEOUT(ok.count(), 1, 5000);
+        QCOMPARE(e.store.account(ok[0][0].toLongLong())->endpoint, srv.baseUrl());
+        QVERIFY(toast.count() >= 1);
+        QVERIFY2(toast[0][0].toString().contains("unencrypted"), qPrintable(toast[0][0].toString()));
+    }
+    void removedAccountGetsNoUpdatedStatus() {
+        Env e;
+        AccountRecord fr; fr.kind = "freshrss"; fr.name = "FR"; const qint64 id = e.store.addAccount(fr);
+        e.engine.setSourceFactory([&](const AccountRecord& acc, QObject* parent) -> Source* {
+            if (acc.kind != "freshrss") return nullptr;
+            auto* src = new FakeSource(parent);
+            src->onFetchItems = [&e, id] { e.c.removeAccount(id); };   // removed while its sync is in flight
+            return src;
+        });
+        QSignalSpy toast(&e.c, &AppController::toast);
+        QSignalSpy done(&e.engine, &SyncEngine::finished);
+        e.engine.refreshAll(true);
+        QTRY_COMPARE(done.count(), 1);
+        QVERIFY(!e.store.account(id).has_value());
+        QVERIFY2(!e.c.statusMessage().contains("FR") && !e.c.statusMessage().contains(QString::number(id)), qPrintable(e.c.statusMessage()));
+        QCOMPARE(toast.count(), 0);
     }
     void reloginReplacesToken() {
         Env e;

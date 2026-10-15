@@ -1,6 +1,8 @@
 #pragma once
+#include <QHash>
 #include <QObject>
 #include <QSet>
+#include <optional>
 #include <QVariantMap>
 #include "Settings.h"
 #include "models/AccountsModel.h"
@@ -67,7 +69,7 @@ public:
     Q_INVOKABLE QString articleHtml(qint64 id, bool readerView);
     Q_INVOKABLE bool hasReaderHtml(qint64 id);
     Q_INVOKABLE void requestReader(qint64 id);
-    Q_INVOKABLE void addReadLater(const QString& url);
+    Q_INVOKABLE bool addReadLater(const QString& url);
     Q_INVOKABLE void handleInstanceMessage(const QString& line);
     Q_INVOKABLE void addFreshRssAccount(const QString& name, const QString& endpoint, const QString& email, const QString& password);
     Q_INVOKABLE void reloginAccount(qint64 accountId, const QString& password);
@@ -90,7 +92,12 @@ signals:
 
 private:
     static bool accountSyncsRemotely(const rill::AccountRecord& a) { return a.kind == "freshrss"; }
+    static bool validView(int viewKind, qint64 id);
+    bool isEditable(const rill::FeedRecord& feed) const;
     void queueFor(qint64 articleId, const QString& action);
+    void queueMarkedRead(const QHash<qint64, QList<qint64>>& idsByAccount, const QString& scope, qint64 now);
+    std::optional<QList<rill::ArticleRecord>> listedUnread(const rill::ViewSelector& view) const;
+    QSet<qint64> pendingActionIds() const;
     void updatePendingCount();
     void setStatus(const QString& s);
     void applySettings();
@@ -110,6 +117,11 @@ private:
     rill::ViewSelector m_view;
     qint64 m_accountFilter = 0;
     int m_pendingCount = 0;
+    QSet<qint64> m_pendingAtJobStart;               // pending action ids when the engine's current account job began
+    QHash<qint64, QSet<qint64>> m_survivors;        // account -> pending ids its last finished job left behind
     QString m_status;
     QSet<qint64> m_readerPending;
+    QSet<qint64> m_offlineAccounts;                 // accounts whose last sync failed with a "network:" error
+    int m_appliedInterval = -1;
+    std::optional<QString> m_appliedFont;
 };

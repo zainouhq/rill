@@ -3,7 +3,14 @@
 
 namespace rill {
 
-namespace { constexpr int kMaxAttempts = 10; }
+struct ActionQueue::Drain {
+    Source* source = nullptr;
+    QList<qint64> ids;   // snapshot at drain start; each row is re-read before its push
+    qsizetype next = 0;
+    DrainResult result;
+    std::function<void(DrainResult)> done;
+    bool pushing = false, completedInPush = false;
+};
 
 ActionQueue::ActionQueue(Store& store, QObject* parent) : QObject(parent), m_store(store) {}
 
@@ -17,10 +24,13 @@ QString ActionQueue::opposite(const QString& action) {
 
 void ActionQueue::record(qint64 accountId, qint64 articleId, const QString& action, qint64 now) {
     const QString opp = opposite(action);
-    for (const auto& existing : m_store.pendingActionsFor(accountId, articleId)) {
-        if (existing.action == opp) { m_store.removeAction(existing.id); return; }
-        if (existing.action == action) return;
-    }
+    std::optional<PendingAction> last;   // the newest queued action on the same axis (read/unread, star/unstar)
+    for (const auto& existing : m_store.pendingActionsFor(accountId, articleId))
+        if (existing.action == action || existing.action == opp) last = existing;
+    if (last && last->action == action) return;
+    // Cancelling the queued opposite nets out, unless that push is already on the wire: then the
+    // server will apply it regardless, so queue this action to land after it.
+    if (last && last->id != m_inFlight) { m_store.removeAction(last->id); return; }
     PendingAction p;
     p.accountId = accountId; p.articleId = articleId; p.action = action; p.createdAt = now;
     m_store.enqueueAction(p);
@@ -34,32 +44,46 @@ void ActionQueue::recordMarkAllRead(qint64 accountId, const QString& scope, qint
 }
 
 void ActionQueue::drain(Source& source, qint64 accountId, std::function<void(DrainResult)> done) {
-    drainNext(source, m_store.pendingActions(accountId), DrainResult{}, std::move(done));
+    auto d = std::make_shared<Drain>();
+    d->source = &source;   // the callbacks may run after this frame is gone, so keep a pointer, not the reference
+    d->done = std::move(done);
+    d->result.dropped = m_store.dropPoisonedActions(accountId, kMaxAttempts);
+    if (d->result.dropped > 0) qCWarning(rillSync) << "dropped" << d->result.dropped << "action(s) after" << kMaxAttempts << "failed attempts";
+    for (const auto& a : m_store.pendingActions(accountId)) d->ids << a.id;
+    m_inFlight = 0;
+    drainNext(d);
 }
 
-void ActionQueue::drainNext(Source& source, QList<PendingAction> remaining, DrainResult acc, std::function<void(DrainResult)> done) {
-    if (remaining.isEmpty()) { done(acc); return; }
-    const PendingAction next = remaining.takeFirst();
-    if (next.attempts >= kMaxAttempts) {
-        qCWarning(rillSync) << "dropping action after" << next.attempts << "attempts:" << next.action << next.scope;
-        m_store.removeAction(next.id);
-        drainNext(source, std::move(remaining), acc, std::move(done));
-        return;
+void ActionQueue::drainNext(const std::shared_ptr<Drain>& d) {
+    // A loop rather than recursion: a push that completes synchronously (the Source contract allows
+    // it) lets this loop carry on, and only a push completing later re-enters from its callback.
+    while (d->next < d->ids.size()) {
+        // record() may have coalesced this row away since the snapshot; pushing it anyway would
+        // leave the server diverged from local state with nothing left pending.
+        const std::optional<PendingAction> next = m_store.pendingAction(d->ids[d->next++]);
+        if (!next) continue;
+        const std::optional<ArticleRecord> article = next->articleId ? m_store.article(*next->articleId) : std::nullopt;
+        m_inFlight = next->id;
+        d->pushing = true;
+        d->completedInPush = false;
+        d->source->pushAction(*next, article, [this, d, id = next->id, action = next->action](Result<Unit> r) {
+            m_inFlight = 0;
+            if (r.ok) { m_store.removeAction(id); ++d->result.pushed; }
+            else {
+                ++d->result.failed;
+                qCWarning(rillSync) << "push failed" << action << r.error;
+                // Rejected credentials or no connectivity say nothing about this action: don't count
+                // them against the poison cap, and stop before pushing anything else.
+                if (r.error.startsWith("auth:") || r.error.startsWith("network:")) { d->result.stoppedOn = r.error; d->next = d->ids.size(); }
+                else m_store.bumpActionAttempts(id);
+            }
+            if (d->pushing) d->completedInPush = true;
+            else drainNext(d);
+        });
+        d->pushing = false;
+        if (!d->completedInPush) return;   // still on the wire: its callback resumes the drain
     }
-    const std::optional<ArticleRecord> article = next.articleId ? m_store.article(*next.articleId) : std::nullopt;
-    Source* src = &source;   // the callback may run after this frame is gone, so capture a pointer, not the reference
-    src->pushAction(next, article, [this, src, remaining = std::move(remaining), acc, done, next](Result<Unit> r) mutable {
-        if (r.ok) { m_store.removeAction(next.id); ++acc.pushed; }
-        else {
-            ++acc.failed;
-            qCWarning(rillSync) << "push failed" << next.action << r.error;
-            // An auth failure means the token is bad, not that this action is malformed: don't
-            // count it against the poison-cap attempts, and stop before touching anything else.
-            if (r.error.startsWith("auth:")) { acc.stoppedOn = r.error; done(acc); return; }
-            m_store.bumpActionAttempts(next.id);
-        }
-        drainNext(*src, std::move(remaining), acc, std::move(done));
-    });
+    d->done(d->result);
 }
 
 }

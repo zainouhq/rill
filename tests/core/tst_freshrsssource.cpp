@@ -22,6 +22,7 @@ class tst_freshrsssource : public QObject {
         bool opened = store.open(":memory:");
         SyncEngine engine{store};
         qint64 acc = 0;
+        int idPageSize = 0;                                                   // 0: the source's default
         Env(QNetworkAccessManager* nam) {
             AccountRecord a; a.kind = "freshrss"; a.name = "FR"; a.endpoint = srv.baseUrl(); a.username = "me@example.com"; a.authToken = "AUTHTOKEN";
             acc = store.addAccount(a);
@@ -30,6 +31,7 @@ class tst_freshrsssource : public QObject {
                 if (account.kind != "freshrss") return nullptr;
                 auto* src = new FreshRssSource(nam, account, store.feeds(account.id), store.folders(account.id), parent);
                 src->setClock([] { return kNow; });
+                if (idPageSize > 0) src->setIdPageSize(idPageSize);
                 return src;
             });
         }
@@ -142,6 +144,97 @@ private slots:
         QCOMPARE(e.store.pendingActionCount(), 1);
         QCOMPARE(e.store.pendingActions(e.acc)[0].attempts, 1);
         QCOMPARE(e.store.account(e.acc)->lastError, QString());     // non-auth failure doesn't stop the drain or the sync
+    }
+    void plusInFolderNameSurvivesMarkAllRead() {
+        Env e(&nam);
+        e.srv.subscriptions << FakeGReaderServer::Subscription{"feed/https://cpp/feed", "Cpp", "https://cpp/feed", "https://cpp/", {{"user/-/label/C++", "C++"}}};
+        for (const QString n : {"1", "2"}) {
+            auto it = item("000000000000000" + n, "cpp" + n, kNow - 100, false, false, "feed/https://cpp/feed");
+            it.labels << "C++";
+            e.srv.items << it;
+        }
+        RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
+        const qint64 folderId = e.store.folders(e.acc)[0].id;
+        QCOMPARE(e.store.unreadCount({ViewKind::Folder, folderId}), 2);
+        e.store.markAllRead({ViewKind::Folder, folderId}, kNow);
+        e.engine.queue().recordMarkAllRead(e.acc, "folder:" + QString::number(folderId), kNow, kNow);
+        RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
+        QCOMPARE(e.srv.markAllCalls.size(), 1);
+        QVERIFY2(e.srv.markAllCalls[0].startsWith("user/-/label/C++|"), qPrintable(e.srv.markAllCalls[0]));
+        QVERIFY(e.srv.items[0].read && e.srv.items[1].read);
+        QCOMPARE(e.store.unreadCount({ViewKind::Folder, folderId}), 0);   // not flipped back by the reconcile
+    }
+    void stateIdsPageThroughEverything() {
+        Env e(&nam); e.idPageSize = 2; seedServer(e.srv);
+        for (int i = 5; i <= 9; ++i) e.srv.items << item(QString("%1").arg(i, 16, 16, QChar('0')), QString("u%1").arg(i), kNow - 1000 - i);
+        RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
+        QCOMPARE(e.store.account(e.acc)->lastError, QString());
+        QCOMPARE(e.store.unreadCounts().perAccount.value(e.acc), 7);    // one, four, u5..u9: none lost past the first page
+        int withContinuation = 0;
+        for (const auto& r : e.srv.requests()) if (r.path.endsWith("/stream/items/ids") && r.query.contains("c=")) ++withContinuation;
+        QCOMPARE(withContinuation, 3);                                      // unread: 2 + 2 + 2 + 1
+    }
+    void stateIdsFailureMidPagingAppliesNothing() {
+        Env e(&nam); e.idPageSize = 2; seedServer(e.srv);
+        for (int i = 5; i <= 9; ++i) e.srv.items << item(QString("%1").arg(i, 16, 16, QChar('0')), QString("u%1").arg(i), kNow - 1000 - i);
+        RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
+        QCOMPARE(e.store.unreadCounts().perAccount.value(e.acc), 7);
+        // Page 2 of the unread ids fails: page 1 alone must not be taken for the whole unread set.
+        e.srv.overridePath = "/reader/api/0/stream/items/ids"; e.srv.overrideSkip = 1; e.srv.overrideStatus = 503;
+        RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
+        QVERIFY(e.srv.overridePath.isEmpty());                              // the failure did happen
+        QCOMPARE(e.store.unreadCounts().perAccount.value(e.acc), 7);
+    }
+    void stateIdsPastTheBoundAppliesNothing() {
+        Env e(&nam); e.idPageSize = 1;
+        e.srv.subscriptions << FakeGReaderServer::Subscription{"feed/https://site/feed", "Site", "https://site/feed", "https://site/", {}};
+        for (int i = 1; i <= 25; ++i) e.srv.items << item(QString("%1").arg(i, 16, 16, QChar('0')), QString("n%1").arg(i), kNow - i);
+        RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
+        QCOMPARE(e.store.unreadCounts().perAccount.value(e.acc), 25);   // the first 20 pages are not applied as the full set
+    }
+    void failureMidItemPagingFailsTheSync() {
+        Env e(&nam);
+        e.srv.subscriptions << FakeGReaderServer::Subscription{"feed/https://site/feed", "Site", "https://site/feed", "https://site/", {}};
+        for (int i = 1; i <= 600; ++i) e.srv.items << item(QString("%1").arg(i, 16, 16, QChar('0')), QString("n%1").arg(i), kNow - i, true);
+        e.srv.overridePath = "/reader/api/0/stream/contents/user/-/state/com.google/reading-list"; e.srv.overrideSkip = 1; e.srv.overrideStatus = 502;
+        RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
+        QVERIFY(e.srv.overridePath.isEmpty());
+        QVERIFY2(e.store.account(e.acc)->lastError.startsWith("network: http 502"), qPrintable(e.store.account(e.acc)->lastError));
+        QCOMPARE(e.store.account(e.acc)->lastSyncAt, 0);                    // the window is fetched again next time
+        QVERIFY(e.store.articles({ViewKind::All}).isEmpty());               // page 1 is not applied as a partial success
+    }
+    void incrementalWindowFollowsCrawlTime() {
+        Env e(&nam); seedServer(e.srv);
+        RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
+        auto late = item("0000000000000009", "late", kNow - 10 * 86400);    // published long ago, crawled just now
+        late.crawled = kNow;
+        e.srv.items << late;
+        RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
+        QVERIFY(e.store.articleByRemoteId("tag:google.com,2005:reader/item/0000000000000009").has_value());
+    }
+    void errorPrefixesPassThrough() {
+        Env e(&nam); seedServer(e.srv);
+        RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
+        AccountRecord account = *e.store.account(e.acc);
+        FreshRssSource src(&nam, account, e.store.feeds(e.acc), e.store.folders(e.acc));
+        const ArticleRecord one = *e.store.articleByRemoteId("tag:google.com,2005:reader/item/0000000000000001");
+        PendingAction star; star.accountId = e.acc; star.articleId = one.id; star.action = "star";
+        const auto push = [&](int status) {
+            e.srv.overridePath = "/reader/api/0/edit-tag"; e.srv.overrideStatus = status;
+            std::optional<Result<Unit>> r;
+            src.pushAction(star, one, [&](Result<Unit> x) { r = x; });
+            if (!QTest::qWaitFor([&] { return r.has_value(); }, 5000)) return QStringLiteral("timed out");
+            return r->ok ? QStringLiteral("ok") : r->error;
+        };
+        QVERIFY(push(503).startsWith("network: http 503"));
+        QVERIFY(push(400).startsWith("http 400: "));
+        QVERIFY(push(403).startsWith("auth: "));
+        QCOMPARE(push(200), "bad response: expected OK, got an empty body");
+        std::optional<Result<SubscriptionSnapshot>> subs;
+        e.srv.overridePath = "/reader/api/0/subscription/list"; e.srv.overrideStatus = 429;
+        src.fetchSubscriptions({}, [&](Result<SubscriptionSnapshot> x) { subs = x; });
+        QTRY_VERIFY(subs.has_value());
+        QVERIFY2(subs->error.startsWith("network: http 429"), qPrintable(subs->error));
     }
     void allScopeMapsToReadingList() {
         Env e(&nam); seedServer(e.srv);

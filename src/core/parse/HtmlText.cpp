@@ -1,69 +1,200 @@
 #include "HtmlText.h"
 #include <QRegularExpression>
 #include <QHash>
+#include <QSet>
 
 namespace rill::HtmlText {
 
-static QString decodeEntities(QString s) {
-    static const QHash<QString, QString> named = {
-        {"amp", "&"}, {"lt", "<"}, {"gt", ">"}, {"quot", "\""}, {"apos", "'"},
-        {"nbsp", " "}, {"ndash", "–"}, {"mdash", "—"}, {"hellip", "…"},
-        {"lsquo", "‘"}, {"rsquo", "’"}, {"ldquo", "“"}, {"rdquo", "”"},
-        {"copy", "©"}, {"reg", "®"}, {"trade", "™"}, {"euro", "€"},
+namespace {
+
+// HTML 4.01's full entity set plus the common HTML5 additions. Each run names consecutive code
+// points starting at `first`; "-" skips one.
+const struct { char16_t first; const char* names; } kEntityRuns[] = {
+    {0x0009, "Tab NewLine"},
+    {0x0021, "excl quot num dollar percnt amp apos lpar rpar ast plus comma - period sol"},
+    {0x003A, "colon semi lt equals gt quest commat"},
+    {0x005B, "lsqb bsol rsqb Hat lowbar grave"},
+    {0x007B, "lcub verbar rcub"}, {0x007C, "vert"},
+    {0x00A0, "nbsp iexcl cent pound curren yen brvbar sect uml copy ordf laquo not shy reg macr "
+             "deg plusmn sup2 sup3 acute micro para middot cedil sup1 ordm raquo frac14 frac12 frac34 iquest "
+             "Agrave Aacute Acirc Atilde Auml Aring AElig Ccedil Egrave Eacute Ecirc Euml Igrave Iacute Icirc Iuml "
+             "ETH Ntilde Ograve Oacute Ocirc Otilde Ouml times Oslash Ugrave Uacute Ucirc Uuml Yacute THORN szlig "
+             "agrave aacute acirc atilde auml aring aelig ccedil egrave eacute ecirc euml igrave iacute icirc iuml "
+             "eth ntilde ograve oacute ocirc otilde ouml divide oslash ugrave uacute ucirc uuml yacute thorn yuml"},
+    {0x0152, "OElig oelig"}, {0x0160, "Scaron scaron"}, {0x0178, "Yuml"}, {0x0192, "fnof"},
+    {0x02C6, "circ"}, {0x02DC, "tilde"},
+    {0x0391, "Alpha Beta Gamma Delta Epsilon Zeta Eta Theta Iota Kappa Lambda Mu Nu Xi Omicron Pi Rho - "
+             "Sigma Tau Upsilon Phi Chi Psi Omega"},
+    {0x03B1, "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigmaf "
+             "sigma tau upsilon phi chi psi omega"},
+    {0x03D1, "thetasym upsih"}, {0x03D6, "piv"},
+    {0x2002, "ensp emsp"}, {0x2009, "thinsp hairsp ZeroWidthSpace zwnj zwj lrm rlm hyphen"}, {0x2010, "dash"},
+    {0x2013, "ndash mdash horbar"},
+    {0x2018, "lsquo rsquo sbquo - ldquo rdquo bdquo - dagger Dagger bull - - nldr hellip"},
+    {0x2022, "bullet"}, {0x2026, "mldr"},
+    {0x2030, "permil - prime Prime"}, {0x2039, "lsaquo rsaquo"}, {0x203E, "oline"}, {0x2044, "frasl"},
+    {0x20AC, "euro"}, {0x2111, "image"}, {0x2118, "weierp"}, {0x211C, "real"}, {0x2122, "trade"},
+    {0x2135, "alefsym"},
+    {0x2190, "larr uarr rarr darr harr"}, {0x21B5, "crarr"}, {0x21D0, "lArr uArr rArr dArr hArr"},
+    {0x2200, "forall - part exist - empty - nabla isin notin - ni"}, {0x220F, "prod - sum minus"},
+    {0x2217, "lowast"}, {0x221A, "radic - - prop infin - ang"}, {0x2227, "and or cap cup int"},
+    {0x2234, "there4"}, {0x223C, "sim"}, {0x2245, "cong"}, {0x2248, "asymp"},
+    {0x2260, "ne equiv - - le ge"}, {0x2282, "sub sup nsub - sube supe"}, {0x2295, "oplus - otimes"},
+    {0x22A5, "perp"}, {0x22C5, "sdot"}, {0x2308, "lceil rceil lfloor rfloor"}, {0x25CA, "loz"},
+    {0x2605, "starf star"}, {0x2660, "spades - - clubs - hearts diams"}, {0x2713, "check"}, {0x2717, "cross"},
+    {0x27E8, "lang rang"},
+    {0x0026, "AMP"}, {0x003C, "LT"}, {0x003E, "GT"}, {0x0022, "QUOT"}, {0x00A9, "COPY"}, {0x00AE, "REG"},
+    {0x2122, "TRADE"}, {0x00BD, "half"},
+};
+
+const QHash<QString, QChar>& entityTable() {
+    static const QHash<QString, QChar> table = [] {
+        QHash<QString, QChar> t;
+        for (const auto& run : kEntityRuns) {
+            char16_t cp = run.first;
+            for (const QByteArray& name : QByteArray(run.names).split(' ')) {
+                if (name != "-") t.insert(QString::fromLatin1(name), QChar(cp));
+                ++cp;
+            }
+        }
+        return t;
+    }();
+    return table;
+}
+
+// Numeric references as HTML5 decodes them: C1 controls are windows-1252 bytes in disguise, and
+// NUL, surrogates and out-of-range values become U+FFFD.
+QString codePoint(char32_t cp) {
+    static constexpr char16_t kWindows1252[32] = {
+        0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x008D, 0x017D, 0x008F,
+        0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178,
     };
-    static const QRegularExpression re("&(#x[0-9a-fA-F]+|#[0-9]+|[a-zA-Z]+);");
+    if (cp >= 0x80 && cp <= 0x9F) cp = kWindows1252[cp - 0x80];
+    else if (cp == 0 || (cp >= 0xD800 && cp <= 0xDFFF) || cp > 0x10FFFF) cp = 0xFFFD;
+    return QString::fromUcs4(&cp, 1);
+}
+
+QString decodeEntities(const QString& s) {
+    static const QRegularExpression re("&(#[xX][0-9a-fA-F]+|#[0-9]+|[a-zA-Z][a-zA-Z0-9]*);");
     QString out;
     out.reserve(s.size());
-    int last = 0;
+    qsizetype last = 0;
     auto it = re.globalMatch(s);
     while (it.hasNext()) {
         const auto m = it.next();
-        out += s.mid(last, m.capturedStart() - last);
+        out += QStringView(s).mid(last, m.capturedStart() - last);
         const QString body = m.captured(1);
-        QString rep = m.captured(0);
-        if (body.startsWith("#x", Qt::CaseInsensitive)) {
+        if (body.startsWith('#')) {
+            const bool hex = body.size() > 1 && (body[1] == 'x' || body[1] == 'X');
             bool ok = false;
-            const char32_t cp = body.mid(2).toUInt(&ok, 16);
-            if (ok) rep = QString::fromUcs4(&cp, 1);
-        } else if (body.startsWith('#')) {
-            bool ok = false;
-            const char32_t cp = body.mid(1).toUInt(&ok, 10);
-            if (ok) rep = QString::fromUcs4(&cp, 1);
-        } else if (named.contains(body)) {
-            rep = named.value(body);
+            const uint cp = body.mid(hex ? 2 : 1).toUInt(&ok, hex ? 16 : 10);
+            out += codePoint(ok ? cp : 0x110000);          // overflow is out of range too
+        } else {
+            const QString named = entity(body);
+            out += named.isNull() ? m.captured(0) : named;
         }
-        out += rep;
         last = m.capturedEnd();
     }
-    out += s.mid(last);
+    out += QStringView(s).mid(last);
     return out;
 }
 
-QString toPlainText(const QString& html) {
-    static const QRegularExpression scriptStyle(
-        "<(script|style)\\b[^>]*>.*?</\\1\\s*>",
-        QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
-    static const QRegularExpression blockTags(
-        "</?(p|div|br|li|ul|ol|h[1-6]|tr|td|th|blockquote|pre|section|article|header|footer|figure|figcaption|table)\\b[^>]*>",
-        QRegularExpression::CaseInsensitiveOption);
-    static const QRegularExpression anyTag("<[^>]+>");
-    static const QRegularExpression ws("\\s+");
+const QSet<QString> kBlockTags = {
+    "p", "div", "br", "li", "ul", "ol", "dl", "dt", "dd", "h1", "h2", "h3", "h4", "h5", "h6", "hr",
+    "table", "caption", "thead", "tbody", "tfoot", "tr", "td", "th", "blockquote", "pre", "address",
+    "section", "article", "header", "footer", "nav", "aside", "main", "figure", "figcaption",
+    "details", "summary", "fieldset", "legend", "form",
+};
+// The markup that turns up in titles; anything else in angle brackets ("List<Header>") is text.
+const QSet<QString> kTitleTags = {
+    "a", "abbr", "acronym", "b", "big", "br", "cite", "code", "del", "dfn", "div", "em", "font", "h1", "h2", "h3",
+    "h4", "h5", "h6", "hr", "i", "img", "ins", "kbd", "mark", "nobr", "p", "q", "s", "samp", "script", "small",
+    "span", "strike", "strong", "style", "sub", "sup", "tt", "u", "var", "wbr",
+};
 
-    QString s = html;
-    s.remove(scriptStyle);
-    s.replace(blockTags, " ");
-    s.remove(anyTag);
-    s = decodeEntities(s);
-    s.replace(ws, " ");
-    return s.trimmed();
+bool isAsciiAlpha(QChar c) { return (c >= u'a' && c <= u'z') || (c >= u'A' && c <= u'Z'); }
+bool isAsciiAlnum(QChar c) { return isAsciiAlpha(c) || (c >= u'0' && c <= u'9'); }
+
+// Index just past the '>' ending the tag whose attributes start at `from`, or -1 if it never ends.
+// Quotes only delimit attribute values (right after '='), so alt="a > b" doesn't end the tag early
+// and a stray apostrophe doesn't swallow the document.
+qsizetype tagEnd(QStringView s, qsizetype from) {
+    QChar quote;
+    bool afterEquals = false;
+    for (qsizetype i = from; i < s.size(); ++i) {
+        const QChar c = s[i];
+        if (!quote.isNull()) { if (c == quote) quote = QChar(); }
+        else if (c == u'>') return i + 1;
+        else if (afterEquals && (c == u'"' || c == u'\'')) { quote = c; afterEquals = false; }
+        else if (c == u'=') afterEquals = true;
+        else if (!c.isSpace()) afterEquals = false;
+    }
+    return -1;
+}
+
+// A single linear pass: regexes here went quadratic on unclosed <script> or '<' without '>'.
+QString stripMarkup(const QString& html, bool titleTagsOnly) {
+    const QStringView s(html);
+    QString out;
+    out.reserve(s.size());
+    qsizetype i = 0;
+    while (i < s.size()) {
+        const qsizetype lt = s.indexOf(u'<', i);
+        if (lt < 0) { out += s.mid(i); break; }
+        out += s.mid(i, lt - i);
+        if (s.mid(lt, 4) == u"<!--") {
+            const qsizetype end = s.indexOf(u"-->", lt + 4);
+            if (end < 0) break;                            // unterminated comments run to the end
+            i = end + 3;
+            continue;
+        }
+        const bool closing = lt + 1 < s.size() && s[lt + 1] == u'/';
+        const qsizetype nameStart = lt + 1 + closing;
+        qsizetype nameEnd = nameStart;
+        while (nameEnd < s.size() && isAsciiAlnum(s[nameEnd])) ++nameEnd;
+        const QString name = s.mid(nameStart, nameEnd - nameStart).toString().toLower();
+        const bool declaration = !closing && nameEnd == nameStart && nameEnd < s.size() && (s[nameEnd] == u'!' || s[nameEnd] == u'?');
+        const bool tag = titleTagsOnly ? kTitleTags.contains(name) : (!name.isEmpty() && isAsciiAlpha(name[0])) || declaration;
+        if (!tag) { out += u'<'; i = lt + 1; continue; }   // a literal '<', as in "a < b"
+        const qsizetype end = tagEnd(s, nameEnd);
+        if (end < 0) break;                                // e.g. a description truncated mid-tag
+        if (!closing && (name == u"script" || name == u"style") && s[end - 2] != u'/') {
+            const qsizetype close = s.indexOf(QStringLiteral("</") + name, end, Qt::CaseInsensitive);
+            const qsizetype closeEnd = close < 0 ? -1 : s.indexOf(u'>', close);
+            if (closeEnd < 0) break;                       // unclosed: the rest is script, not text
+            i = closeEnd + 1;
+            continue;
+        }
+        if (kBlockTags.contains(name)) out += u' ';
+        i = end;
+    }
+    return out;
+}
+
+} // namespace
+
+QString entity(const QString& name) {
+    const auto& table = entityTable();
+    const auto it = table.constFind(name);
+    return it == table.cend() ? QString() : QString(*it);
+}
+
+// Soft hyphens are invisible in running text but would split words for search.
+QString toPlainText(const QString& html) {
+    return decodeEntities(stripMarkup(html, false)).remove(QChar(0x00AD)).simplified();
+}
+
+QString titleText(const QString& html) {
+    return decodeEntities(stripMarkup(html, true)).remove(QChar(0x00AD)).simplified();
 }
 
 QString summary(const QString& html, int maxChars) {
     const QString text = toPlainText(html);
     if (text.size() <= maxChars) return text;
     QString cut = text.left(maxChars);
-    const int lastSpace = cut.lastIndexOf(' ');
-    if (lastSpace > maxChars / 2) cut = cut.left(lastSpace);
+    const qsizetype lastSpace = cut.lastIndexOf(' ');
+    if (lastSpace > maxChars / 2) cut.truncate(lastSpace);
+    else if (!cut.isEmpty() && cut.back().isHighSurrogate()) cut.chop(1);    // don't split a surrogate pair
     return cut.trimmed() + QStringLiteral("…");
 }
 

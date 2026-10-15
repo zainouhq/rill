@@ -7,7 +7,9 @@
 class FakeGReaderServer : public QObject {
     Q_OBJECT
 public:
-    struct Item { QString longId, title, url, author, content, feedStreamId; qint64 published = 0; bool read = false; bool starred = false; QStringList labels; };
+    // FreshRSS's entry id is the crawl time in microseconds: `ot` filters on it and streams are ordered by it, newest
+    // first. `crawled` stands in for it (seconds; 0 means "same as published") since test ids are small counters.
+    struct Item { QString longId, title, url, author, content, feedStreamId; qint64 published = 0, crawled = 0; bool read = false; bool starred = false; QStringList labels; };
     struct Subscription { QString id, title, url, htmlUrl; QList<QPair<QString, QString>> categories; };
 
     explicit FakeGReaderServer(QObject* parent = nullptr);
@@ -20,11 +22,13 @@ public:
     QList<QString> editCalls;                                // "add:<tag>|<ids>" / "remove:<tag>|<ids>"
     QList<QString> markAllCalls;                             // "<stream>|<ts>"
     int loginCalls = 0, tokenCalls = 0;
-    // When overridePath matches the next authorized request's path, respond with overrideStatus/overrideBody
-    // instead of the normal handling, then clear overridePath so later requests behave normally again.
+    // When overridePath matches an authorized request's path (after letting overrideSkip such requests through),
+    // respond with overrideStatus/Body/Headers instead of the normal handling, then reset every override field so later
+    // requests behave normally again.
     QString overridePath;
-    int overrideStatus = 200;
+    int overrideStatus = 200, overrideSkip = 0;
     QByteArray overrideBody;
+    QHash<QString, QString> overrideHeaders;
     QList<FakeHttpServer::Request>& requests() { return m_http.requests; }
 
 private:

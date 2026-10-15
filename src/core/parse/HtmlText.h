@@ -2,10 +2,16 @@
 #include <QString>
 
 namespace rill::HtmlText {
-// Strips tags, drops <script>/<style> content, decodes common entities and
-// collapses whitespace. Block-level tags and <br> become single spaces.
+// Strips tags and comments, drops <script>/<style> content, decodes HTML
+// entities and collapses whitespace. Block-level tags and <br> become single spaces.
 QString toPlainText(const QString& html);
+// toPlainText for RSS titles, which are plain text that may carry HTML: only
+// tags with a known HTML element name are stripped, so "vector<T>" survives.
+QString titleText(const QString& html);
 // Plain text truncated at a word boundary to at most maxChars characters,
 // with a trailing U+2026 when truncated.
 QString summary(const QString& html, int maxChars = 300);
+// Replacement text for a named HTML character reference ("eacute" -> "é"),
+// or a null string when the name is unknown.
+QString entity(const QString& name);
 }

@@ -17,7 +17,9 @@ public:
     QString itemsError;
     rill::SubscriptionSnapshot subs;            // if feeds empty, echoes `current`
     rill::StateSnapshot state;                  // returned by fetchStateIds
+    QString stateError;                         // when set, fetchStateIds fails with it
     std::function<void()> onFetchItems;         // invoked at the start of fetchItems when set
+    std::function<void(const rill::PendingAction&)> onPush;   // invoked at the start of pushAction, while it is in flight
     int fetchItemsCalls = 0;
     int subsCalls = 0;
 
@@ -34,9 +36,11 @@ public:
         else done(rill::Result<rill::ItemBatch>::success(batch));
     }
     void fetchStateIds(rill::Callback<rill::StateSnapshot> done) override {
-        done(rill::Result<rill::StateSnapshot>::success(state));
+        if (!stateError.isEmpty()) done(rill::Result<rill::StateSnapshot>::failure(stateError));
+        else done(rill::Result<rill::StateSnapshot>::success(state));
     }
     void pushAction(const rill::PendingAction& a, const std::optional<rill::ArticleRecord>&, rill::Callback<rill::Unit> done) override {
+        if (onPush) onPush(a);
         if (failActions.contains(a.action)) { done(rill::Result<rill::Unit>::failure(failureMessage)); return; }
         pushed.append(a);
         if (pushedSink) pushedSink->append(a);

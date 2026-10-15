@@ -9,6 +9,9 @@ class LocalSource : public Source {
 public:
     explicit LocalSource(QNetworkAccessManager* nam, QObject* parent = nullptr);
     void setMaxConcurrent(int n) { m_maxConcurrent = n; }
+    // Hard per-request limits; either one ends that feed's fetch with an error.
+    void setRequestTimeout(int ms) { m_requestTimeoutMs = ms; }
+    void setMaxResponseBytes(qint64 bytes) { m_maxResponseBytes = bytes; }
 
     void fetchSubscriptions(const QList<FeedRecord>& current, Callback<SubscriptionSnapshot> done) override;
     void fetchItems(const QList<FeedRecord>& feeds, const SyncCursor& cursor, Callback<ItemBatch> done) override;
@@ -22,6 +25,8 @@ private:
 
     QNetworkAccessManager* m_nam;
     int m_maxConcurrent = 6;
+    int m_requestTimeoutMs = 30000;
+    qint64 m_maxResponseBytes = 20 * 1024 * 1024;
     QList<FeedRecord> m_queue;
     int m_inFlight = 0, m_total = 0, m_done = 0;
     ItemBatch m_batch;

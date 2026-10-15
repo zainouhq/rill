@@ -34,14 +34,17 @@ signals:
     void syncingChanged();
     void progress(qint64 accountId, int done, int total);
     void accountFinished(qint64 accountId, const QString& error);
+    // Emitted when the drain discards actions that hit the poison cap, so the UI can tell the user (spec §17).
+    void actionsDropped(qint64 accountId, int count);
     void finished();
 
 private:
     struct Job { qint64 accountId = 0; std::optional<qint64> onlyFeedId; bool force = false; };
 
+    void queueAccounts(bool force);
     void runNext();
     void runAccount(const Job& job);
-    void finishAccount(Source* source, AccountRecord account, const QString& error);
+    void finishAccount(Source* source, AccountRecord account, const QString& error, qint64 syncedAt = 0);
     void reconcile(const AccountRecord& account, const SubscriptionSnapshot& snap);
     void applyBatch(const AccountRecord& account, const ItemBatch& batch);
     void setSyncing(bool on);
@@ -50,11 +53,12 @@ private:
     Store& m_store;
     ActionQueue m_queue;
     SourceFactory m_factory;
-    QTimer m_timer;
+    QTimer m_timer{this};
     int m_intervalMinutes = 15;
     int m_retentionDays = 30;
     qint64 m_lastPruneAt = 0;
     bool m_syncing = false;
+    bool m_followUp = false, m_followUpForce = false;   // refreshAll() arrived mid-run: go again once it ends
     QList<Job> m_jobs;
     std::function<qint64()> m_now;
 };

@@ -1,5 +1,6 @@
 #include <QtTest>
 #include <QFile>
+#include <QSet>
 #include "parse/FeedParser.h"
 
 using namespace rill;
@@ -115,6 +116,24 @@ private slots:
         QTest::newRow("iso ms offset") << "2025-09-01T12:00:00.000+02:00" << u;
         QTest::newRow("date only") << "2025-09-01" << QDateTime({2025, 9, 1}, {0, 0}, QTimeZone::UTC);
         QTest::newRow("garbage") << "yesterday" << QDateTime();
+        // Real-world RFC 822 defects that Qt's strict parser rejects.
+        QTest::newRow("wrong weekday") << "Tue, 01 Sep 2025 10:00:00 GMT" << u;
+        QTest::newRow("2-digit year") << "Mon, 01 Sep 25 10:00:00 GMT" << u;
+        QTest::newRow("2-digit year 19xx") << "Wed, 01 Sep 99 10:00:00 GMT" << QDateTime({1999, 9, 1}, {10, 0}, QTimeZone::UTC);
+        QTest::newRow("lowercase gmt") << "Mon, 01 Sep 2025 10:00:00 gmt" << u;
+        QTest::newRow("colon offset") << "Mon, 01 Sep 2025 12:00:00 +02:00" << u;
+        QTest::newRow("trailing comment") << "Mon, 01 Sep 2025 10:00:00 +0000 (UTC)" << u;
+        QTest::newRow("full names") << "Monday, 01 September 2025 10:00:00 GMT" << u;
+        QTest::newRow("Sept") << "Mon, 01 Sept 2025 10:00:00 GMT" << u;
+        QTest::newRow("no space after comma") << "Mon,01 Sep 2025 10:00:00 GMT" << u;
+        QTest::newRow("CEST") << "Mon, 01 Sep 2025 12:00:00 CEST" << u;
+        QTest::newRow("BST") << "Mon, 01 Sep 2025 11:00:00 BST" << u;
+        QTest::newRow("no seconds, no weekday") << "1 Sep 2025 10:00 GMT" << u;
+        QTest::newRow("rfc822 no zone") << "Mon, 01 Sep 2025 10:00:00" << u;
+        QTest::newRow("bad day") << "Mon, 31 Feb 2025 10:00:00 GMT" << QDateTime();
+        // A zone-less ISO timestamp is UTC, not local time.
+        QTest::newRow("iso no zone") << "2025-09-01T10:00:00" << u;
+        QTest::newRow("iso space no zone") << "2025-09-01 10:00:00" << u;
     }
     void parseDateVariants() {
         QFETCH(QString, text);
@@ -122,6 +141,233 @@ private slots:
         const QDateTime got = FeedParser::parseDate(text);
         QCOMPARE(got.isValid(), expected.isValid());
         if (expected.isValid()) QCOMPARE(got.toUTC(), expected);
+    }
+    void zonelessIsoIsUtcWhateverTheLocalZone() {
+        qputenv("TZ", "Pacific/Auckland");
+        const QDateTime got = FeedParser::parseDate("2025-09-01T10:00:00");
+        qunsetenv("TZ");
+        QCOMPARE(got.timeSpec(), Qt::UTC);
+        QCOMPARE(got, QDateTime({2025, 9, 1}, {10, 0}, QTimeZone::UTC));
+    }
+    void collidingKeysAreReKeyed() {
+        // Guid-less items sharing one link (and a repeated guid) would otherwise be stored as a
+        // single article: each colliding item gets its own key, stable across fetches.
+        const QByteArray xml = R"(<rss version='2.0'><channel><title>T</title>
+<item><title>Day 1</title><link>https://example.com/</link><pubDate>Mon, 01 Sep 2025 10:00:00 GMT</pubDate></item>
+<item><title>Day 2</title><link>https://example.com/</link><pubDate>Tue, 02 Sep 2025 10:00:00 GMT</pubDate></item>
+<item><title>Day 3</title><link>https://example.com/</link><pubDate>Wed, 03 Sep 2025 10:00:00 GMT</pubDate></item>
+<item><title>A</title><guid>dup</guid></item><item><title>B</title><guid>dup</guid></item>
+<item><title>Unique</title><guid>u-1</guid><link>https://example.com/</link></item>
+</channel></rss>)";
+        const auto r = FeedParser::parse(xml, QUrl("https://example.com/feed"));
+        QVERIFY2(r.ok, qPrintable(r.error));
+        QSet<QString> keys;
+        for (const auto& it : r.feed.items) keys.insert(it.guid);
+        QCOMPARE(keys.size(), 6);
+        QCOMPARE(r.feed.items[5].guid, "u-1");                     // non-colliding keys are untouched
+        const auto again = FeedParser::parse(xml, QUrl("https://example.com/feed"));
+        for (int i = 0; i < r.feed.items.size(); ++i) QCOMPARE(again.feed.items[i].guid, r.feed.items[i].guid);
+    }
+    void leadingWhitespaceAndBom_data() {
+        QTest::addColumn<QByteArray>("data");
+        const QByteArray rss = "<rss version=\"2.0\"><channel><title>WS</title></channel></rss>";
+        const QByteArray json = "{\"version\":\"https://jsonfeed.org/version/1.1\",\"title\":\"WS\",\"items\":[]}";
+        QTest::newRow("newline before decl") << "\n<?xml version=\"1.0\" encoding=\"UTF-8\"?>" + rss;
+        QTest::newRow("spaces and crlf before decl") << "  \r\n<?xml version=\"1.0\"?>" + rss;
+        QTest::newRow("bom, newline, decl") << "\xEF\xBB\xBF\n<?xml version=\"1.0\"?>" + rss;
+        QTest::newRow("bom json") << "\xEF\xBB\xBF" + json;
+        QTest::newRow("bom, whitespace, json") << "\xEF\xBB\xBF \n" + json;
+        const QString u16 = "<?xml version=\"1.0\" encoding=\"UTF-16\"?>" + QString::fromLatin1(rss);
+        QTest::newRow("utf-16le bom") << QByteArray("\xFF\xFE", 2) + QByteArray(reinterpret_cast<const char*>(u16.utf16()), u16.size() * 2);
+    }
+    void leadingWhitespaceAndBom() {
+        QFETCH(QByteArray, data);
+        const auto r = FeedParser::parse(data, QUrl("https://x.example/feed"));
+        QVERIFY2(r.ok, qPrintable(r.error));
+        QCOMPARE(r.feed.title, "WS");
+    }
+    void bomOutranksDeclaredEncoding() {
+        const auto r = FeedParser::parse("\xEF\xBB\xBF<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><rss><channel><title>caf\xC3\xA9</title></channel></rss>",
+                                         QUrl("https://x.example/feed"));
+        QVERIFY2(r.ok, qPrintable(r.error));
+        QCOMPARE(r.feed.title, QString::fromUtf8("café"));
+    }
+    void atomIgnoresForeignNamespaces() {
+        const auto r = FeedParser::parse(R"(<feed xmlns='http://www.w3.org/2005/Atom' xmlns:media='http://search.yahoo.com/mrss/'><title>T</title>
+<entry><id>1</id><title>Real title</title><link href='https://e.com/1'/><content type='html'>&lt;p&gt;Body&lt;/p&gt;</content>
+<media:content url='https://e.com/i.jpg'><media:title>Caption</media:title></media:content><media:title>Media title</media:title>
+<media:link href='https://wrong.example/'/></entry></feed>)", QUrl("https://e.com/feed"));
+        QVERIFY2(r.ok, qPrintable(r.error));
+        const auto& it = r.feed.items[0];
+        QCOMPARE(it.title, "Real title");
+        QCOMPARE(it.contentHtml, "<p>Body</p>");
+        QCOMPARE(it.url, "https://e.com/1");
+    }
+    void atomTextIsNotHtml() {
+        const auto r = FeedParser::parse(R"(<feed xmlns='http://www.w3.org/2005/Atom'><title>T</title>
+<entry><id>1</id><title>Using std::vector&lt;T&gt; in C++</title><summary>a &lt;script&gt; b
+second line</summary></entry>
+<entry><id>2</id><title type='text'>AT&amp;amp;T &amp; a &lt;b&gt;</title><content type='text'>x &amp; y</content></entry>
+<entry><id>3</id><title type='html'>&lt;b&gt;Bold&lt;/b&gt; &amp;amp; co</title><content type='html'>&lt;p&gt;html&lt;/p&gt;</content></entry>
+</feed>)", QUrl("https://e.com/feed"));
+        QVERIFY2(r.ok, qPrintable(r.error));
+        QCOMPARE(r.feed.items[0].title, "Using std::vector<T> in C++");
+        QCOMPARE(r.feed.items[0].contentHtml, "a &lt;script&gt; b<br>second line");
+        QCOMPARE(r.feed.items[0].summary, "a <script> b second line");
+        QCOMPARE(r.feed.items[1].title, "AT&amp;T & a <b>");
+        QCOMPARE(r.feed.items[1].contentHtml, "x &amp; y");
+        QCOMPARE(r.feed.items[2].title, "Bold & co");
+        QCOMPARE(r.feed.items[2].contentHtml, "<p>html</p>");
+    }
+    void repeatedAuthorsDontEndTheItem() {
+        // An <author> after dc:creator (or a second feed-level Atom author) used to be left
+        // unconsumed, ending the item - or the whole feed - at that point.
+        const auto rss = FeedParser::parse(R"(<rss version='2.0' xmlns:dc='http://purl.org/dc/elements/1.1/'><channel><title>T</title>
+<item><title>A</title><dc:creator>Ada</dc:creator><author>ada@example.com</author><link>https://e.com/a</link></item>
+<item><title>B</title><link>https://e.com/b</link></item></channel></rss>)", QUrl("https://e.com/f"));
+        QVERIFY2(rss.ok, qPrintable(rss.error));
+        QCOMPARE(rss.feed.items.size(), 2);
+        QCOMPARE(rss.feed.items[0].author, "Ada");
+        QCOMPARE(rss.feed.items[0].url, "https://e.com/a");
+        const auto atom = FeedParser::parse(R"(<feed xmlns='http://www.w3.org/2005/Atom'><title>T</title><author><name>X</name></author>
+<author><name>Y</name></author><entry><id>1</id><title>A</title></entry></feed>)", QUrl("https://e.com/f"));
+        QVERIFY2(atom.ok, qPrintable(atom.error));
+        QCOMPARE(atom.feed.items.size(), 1);
+        QCOMPARE(atom.feed.items[0].author, "X");
+    }
+    void rssTitlesKeepNonHtmlAngleBrackets() {
+        const auto r = FeedParser::parse(R"(<rss version='2.0'><channel><title>T</title>
+<item><title>Why vector&lt;int&gt; beats List&lt;Header&gt;</title><link>https://e.com/a</link></item>
+<item><title>&lt;b&gt;Bold&lt;/b&gt; &amp;amp; 1 &lt; 2</title><link>https://e.com/b</link></item>
+</channel></rss>)", QUrl("https://e.com/feed"));
+        QVERIFY2(r.ok, qPrintable(r.error));
+        QCOMPARE(r.feed.items[0].title, "Why vector<int> beats List<Header>");
+        QCOMPARE(r.feed.items[1].title, "Bold & 1 < 2");
+    }
+    void guidPermalinkBecomesUrl() {
+        const auto r = FeedParser::parse(R"(<rss version='2.0'><channel><title>T</title>
+<item><title>A</title><guid>https://example.com/a</guid></item>
+<item><title>B</title><guid isPermaLink='false'>https://example.com/b</guid></item>
+<item><title>C</title><guid>tag:example.com,2025:c</guid></item>
+<item><title>D</title><guid>https://example.com/d-guid</guid><link>https://example.com/d</link></item>
+</channel></rss>)", QUrl("https://example.com/feed"));
+        QVERIFY2(r.ok, qPrintable(r.error));
+        QCOMPARE(r.feed.items[0].url, "https://example.com/a");
+        QVERIFY(r.feed.items[1].url.isEmpty());
+        QVERIFY(r.feed.items[2].url.isEmpty());
+        QCOMPARE(r.feed.items[3].url, "https://example.com/d");
+    }
+    void xmlBaseResolvesLinks() {
+        const auto atom = FeedParser::parse(R"(<feed xmlns='http://www.w3.org/2005/Atom' xml:base='https://example.com/blog/'><title>T</title><link href='./'/>
+<entry><id>1</id><title>A</title><link href='posts/a'/></entry>
+<entry xml:base='https://other.example/x/'><id>2</id><title>B</title><link href='b.html'/></entry>
+<entry><id>3</id><title>C</title><link xml:base='/root/' href='c'/></entry></feed>)", QUrl("https://feeds.example.net/feed.xml"));
+        QVERIFY2(atom.ok, qPrintable(atom.error));
+        QCOMPARE(atom.feed.siteUrl, "https://example.com/blog/");
+        QCOMPARE(atom.feed.items[0].url, "https://example.com/blog/posts/a");
+        QCOMPARE(atom.feed.items[1].url, "https://other.example/x/b.html");
+        QCOMPARE(atom.feed.items[2].url, "https://example.com/root/c");
+        const auto rss = FeedParser::parse(R"(<rss version='2.0' xml:base='https://example.com/blog/'><channel><title>T</title><link>./</link>
+<item><title>A</title><link>post-a</link></item></channel></rss>)", QUrl("https://feeds.example.net/feed.xml"));
+        QVERIFY2(rss.ok, qPrintable(rss.error));
+        QCOMPARE(rss.feed.siteUrl, "https://example.com/blog/");
+        QCOMPARE(rss.feed.items[0].url, "https://example.com/blog/post-a");
+    }
+    void jsonDateModifiedFallback() {
+        const auto r = FeedParser::parse("{\"version\":\"https://jsonfeed.org/version/1.1\",\"title\":\"J\",\"items\":["
+                                         "{\"id\":\"1\",\"title\":\"A\",\"date_modified\":\"2025-09-01T10:00:00Z\"},"
+                                         "{\"id\":\"2\",\"title\":\"B\",\"date_published\":\"2025-09-02T10:00:00Z\",\"date_modified\":\"2025-09-03T10:00:00Z\"},"
+                                         "{\"id\":\"3\",\"content_text\":\"line 1\\nline <2>\"}]}", QUrl("https://json.example/feed.json"));
+        QVERIFY2(r.ok, qPrintable(r.error));
+        QCOMPARE(r.feed.items[0].publishedAt.toUTC(), QDateTime({2025, 9, 1}, {10, 0}, QTimeZone::UTC));
+        QCOMPARE(r.feed.items[1].publishedAt.toUTC(), QDateTime({2025, 9, 2}, {10, 0}, QTimeZone::UTC));
+        QCOMPARE(r.feed.items[2].contentHtml, "line 1<br>line &lt;2&gt;");
+    }
+    void atomFeedAuthorIsInherited() {
+        const auto r = FeedParser::parse(R"(<feed xmlns='http://www.w3.org/2005/Atom'><title>T</title>
+<entry><id>1</id><title>A</title></entry>
+<entry><id>2</id><title>B</title><author><name>Own</name></author></entry>
+<author><name>Feed Author</name></author></feed>)", QUrl("https://e.com/feed"));
+        QVERIFY2(r.ok, qPrintable(r.error));
+        QCOMPARE(r.feed.items[0].author, "Feed Author");
+        QCOMPARE(r.feed.items[1].author, "Own");
+    }
+    void atom03() {
+        const auto r = FeedParser::parse(R"(<feed version='0.3' xmlns='http://purl.org/atom/ns#'><title>Old</title>
+<link rel='alternate' type='text/html' href='https://old.example/'/>
+<entry><id>1</id><title>A</title><link rel='alternate' href='https://old.example/1'/><issued>2025-09-01T10:00:00Z</issued>
+<content type='text/html' mode='escaped'>&lt;p&gt;Hi&lt;/p&gt;</content><author><name>Ann</name></author></entry></feed>)", QUrl("https://old.example/atom"));
+        QVERIFY2(r.ok, qPrintable(r.error));
+        QCOMPARE(r.feed.title, "Old");
+        QCOMPARE(r.feed.siteUrl, "https://old.example/");
+        QCOMPARE(r.feed.items.size(), 1);
+        QCOMPARE(r.feed.items[0].url, "https://old.example/1");
+        QCOMPARE(r.feed.items[0].author, "Ann");
+        QCOMPARE(r.feed.items[0].contentHtml, "<p>Hi</p>");
+        QCOMPARE(r.feed.items[0].publishedAt.toUTC(), QDateTime({2025, 9, 1}, {10, 0}, QTimeZone::UTC));
+    }
+    void fallbackTitleKeepsSurrogatePairs() {
+        const QString text = QString(79, 'x') + QString::fromUtf8("\xF0\x9F\x98\x80") + " rest of it here";
+        const auto r = FeedParser::parse("<rss version=\"2.0\"><channel><title>T</title><item><description>" + text.toUtf8()
+                                         + "</description><link>https://e.com/1</link></item></channel></rss>", QUrl("https://e.com/f"));
+        QVERIFY2(r.ok, qPrintable(r.error));
+        QCOMPARE(r.feed.items[0].title, QString(79, 'x'));
+    }
+    void htmlEntitiesInXml() {
+        // With a DOCTYPE, undeclared entities used to vanish; without one they failed the feed.
+        const auto dtd = FeedParser::parse(R"(<?xml version='1.0'?><!DOCTYPE rss PUBLIC '-//Netscape Communications//DTD RSS 0.91//EN' 'http://my.netscape.com/publish/formats/rss-0.91.dtd'>
+<rss version='0.91'><channel><title>A&nbsp;B&eacute;C</title><item><title>x&mdash;y</title><link>https://e.com/x</link></item></channel></rss>)",
+                                           QUrl("https://e.com/f"));
+        QVERIFY2(dtd.ok, qPrintable(dtd.error));
+        QCOMPARE(dtd.feed.title, QString::fromUtf8("A BéC"));
+        QCOMPARE(dtd.feed.items[0].title, QString::fromUtf8("x—y"));
+        const auto bare = FeedParser::parse("<rss version=\"2.0\"><channel><title>A&nbsp;B &LT;T&GT; &bogus; &AMP;</title></channel></rss>",
+                                            QUrl("https://e.com/f"));
+        QVERIFY2(bare.ok, qPrintable(bare.error));
+        QCOMPARE(bare.feed.title, "A B <T> &bogus; &");
+    }
+    void unsafeLinksAreDropped() {
+        const auto r = FeedParser::parse(R"(<rss version='2.0'><channel><title>T</title><link>file:///home/u/.config/rill/rill.conf</link>
+<item><title>A</title><link>file:///etc/passwd</link></item>
+<item><title>B</title><link>javascript:alert(1)</link></item>
+<item><title>C</title><link>steam://run/123</link></item>
+<item><title>D</title><link>/relative</link></item></channel></rss>)", QUrl("https://e.com/feed"));
+        QVERIFY2(r.ok, qPrintable(r.error));
+        QVERIFY(r.feed.siteUrl.isEmpty());
+        for (int i = 0; i < 3; ++i) QVERIFY2(r.feed.items[i].url.isEmpty(), qPrintable(r.feed.items[i].url));
+        QCOMPARE(r.feed.items[3].url, "https://e.com/relative");
+        QSet<QString> keys;
+        for (const auto& it : r.feed.items) keys.insert(it.guid);
+        QCOMPARE(keys.size(), 4);
+    }
+    void httpCharsetAppliesOnlyWithoutDeclaredEncoding() {
+        const QByteArray latin1 = "<rss version=\"2.0\"><channel><title>caf\xE9</title></channel></rss>";
+        auto r = FeedParser::parse(latin1, QUrl("https://e.com/f"), "ISO-8859-1");
+        QVERIFY2(r.ok, qPrintable(r.error));
+        QCOMPARE(r.feed.title, QString::fromUtf8("café"));
+        r = FeedParser::parse("<?xml version=\"1.0\"?>" + latin1, QUrl("https://e.com/f"), "ISO-8859-1");
+        QCOMPARE(r.feed.title, QString::fromUtf8("café"));
+        // A declared encoding wins over the header.
+        r = FeedParser::parse("<?xml version=\"1.0\" encoding=\"windows-1252\"?><rss><channel><title>\x80</title></channel></rss>",
+                              QUrl("https://e.com/f"), "ISO-8859-1");
+        QCOMPARE(r.feed.title, QString::fromUtf8("€"));
+        r = FeedParser::parse("<?xml version=\"1.0\" encoding=\"UTF-8\"?><rss><channel><title>caf\xC3\xA9</title></channel></rss>",
+                              QUrl("https://e.com/f"), "ISO-8859-1");
+        QCOMPARE(r.feed.title, QString::fromUtf8("café"));
+    }
+    void undeclaredNonUtf8FallsBackToWindows1252() {
+        // No BOM, no declaration, no HTTP charset, and not valid UTF-8: read it as windows-1252.
+        auto r = FeedParser::parse("<rss version=\"2.0\"><channel><title>caf\xE9 \x80</title></channel></rss>", QUrl("https://e.com/f"));
+        QVERIFY2(r.ok, qPrintable(r.error));
+        QCOMPARE(r.feed.title, QString::fromUtf8("café €"));
+        // Valid UTF-8 is left alone.
+        r = FeedParser::parse("<rss version=\"2.0\"><channel><title>caf\xC3\xA9</title></channel></rss>", QUrl("https://e.com/f"));
+        QCOMPARE(r.feed.title, QString::fromUtf8("café"));
+    }
+    void jsonFeedAcceptsHttpVersionUrl() {
+        const auto r = FeedParser::parse("{\"version\":\"http://jsonfeed.org/version/1\",\"title\":\"J\",\"items\":[]}", QUrl("https://e.com/f"));
+        QVERIFY2(r.ok, qPrintable(r.error));
+        QCOMPARE(r.feed.title, "J");
     }
 };
 QTEST_GUILESS_MAIN(tst_feedparser)

@@ -1,5 +1,6 @@
 #include "SidebarModel.h"
 #include "FeedTitle.h"
+#include <algorithm>
 
 namespace rill {
 
@@ -63,8 +64,9 @@ int SidebarModel::countFor(const Row& row, const UnreadCounts& counts) const {
         switch (ViewKind(row.viewKind)) {
         case ViewKind::Unread: case ViewKind::All:
             return m_accountFilter ? counts.perAccount.value(m_accountFilter) : counts.total;
-        case ViewKind::Starred: return counts.starred;
-        case ViewKind::ReadLater: return counts.readLater;
+        case ViewKind::Starred: return m_accountFilter ? counts.starredPerAccount.value(m_accountFilter) : counts.starred;
+        // Read Later rows belong to their own account, so any other filter leaves the view empty.
+        case ViewKind::ReadLater: return m_accountFilter == 0 || m_accountFilter == m_readLaterAccount ? counts.readLater : 0;
         default: return 0;
         }
     }
@@ -85,35 +87,55 @@ QList<SidebarModel::Row> SidebarModel::childRows(const QList<FeedRecord>& feeds,
     return out;
 }
 
-void SidebarModel::rebuild() {
-    beginResetModel();
-    m_rows.clear();
+QList<SidebarModel::Row> SidebarModel::buildRows() {
+    QList<Row> rows;
     const auto smart = [](const QString& title, ViewKind k) { Row r; r.kind = "smart"; r.title = title; r.viewKind = int(k); return r; };
-    m_rows << smart("Unread", ViewKind::Unread) << smart("Starred", ViewKind::Starred)
-           << smart("Read Later", ViewKind::ReadLater) << smart("All", ViewKind::All);
+    rows << smart("Unread", ViewKind::Unread) << smart("Starred", ViewKind::Starred)
+         << smart("Read Later", ViewKind::ReadLater) << smart("All", ViewKind::All);
 
+    m_readLaterAccount = 0;
     for (const auto& acc : m_store.accounts()) {
-        if (acc.kind == "readlater") continue;
+        if (acc.kind == "readlater") { m_readLaterAccount = acc.id; continue; }
         if (m_accountFilter != 0 && acc.id != m_accountFilter) continue;
         Row header; header.kind = "account"; header.title = acc.name; header.accountId = acc.id;
-        m_rows << header;
+        rows << header;
         const auto feeds = m_store.feeds(acc.id);
         for (const auto& folder : m_store.folders(acc.id)) {
             Row fr; fr.kind = "folder"; fr.title = folder.title; fr.depth = 1; fr.itemId = folder.id;
             fr.viewKind = int(ViewKind::Folder); fr.accountId = acc.id; fr.expanded = !m_collapsed.contains(folder.id);
-            m_rows << fr;
-            if (fr.expanded) m_rows << childRows(feeds, folder.id);
+            rows << fr;
+            if (fr.expanded) rows << childRows(feeds, folder.id);
         }
         for (const auto& f : feeds) {
             if (f.folderId) continue;
             Row r; r.kind = "feed"; r.title = displayTitle(f); r.depth = 1; r.itemId = f.id; r.viewKind = int(ViewKind::Feed);
             r.iconPath = f.iconPath; r.errorText = f.lastError; r.accountId = f.accountId;
-            m_rows << r;
+            rows << r;
         }
     }
     const auto counts = m_store.unreadCounts();
-    for (auto& r : m_rows) r.unread = countFor(r, counts);
-    endResetModel();
+    for (auto& r : rows) r.unread = countFor(r, counts);
+    return rows;
+}
+
+void SidebarModel::rebuild() {
+    QList<Row> rows = buildRows();
+    // Every sync end and account toggle lands here. When the same rows come back in the same
+    // order, update them in place: a reset scrolls the sidebar to the top and drops the highlight.
+    const auto sameSlot = [](const Row& a, const Row& b) {
+        return a.kind == b.kind && a.itemId == b.itemId && a.accountId == b.accountId && a.viewKind == b.viewKind && a.depth == b.depth;
+    };
+    if (rows.size() != m_rows.size() || !std::equal(rows.cbegin(), rows.cend(), m_rows.cbegin(), sameSlot)) {
+        beginResetModel();
+        m_rows = std::move(rows);
+        endResetModel();
+        return;
+    }
+    for (int i = 0; i < rows.size(); ++i) {
+        if (rows[i] == m_rows[i]) continue;
+        m_rows[i] = rows[i];
+        emit dataChanged(index(i), index(i));
+    }
 }
 
 void SidebarModel::refreshCounts() {

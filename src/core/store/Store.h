@@ -12,12 +12,17 @@ struct UnreadCounts {
     QHash<qint64, int> perFolder;
     QHash<qint64, int> perAccount;
     int total = 0;
-    int starred = 0;      // number of starred articles (read or not)
+    int starred = 0;      // unread starred articles (spec §12: every smart-view row shows an unread badge)
+    QHash<qint64, int> starredPerAccount;   // unread starred articles per account, for account-scoped badges
     int readLater = 0;    // unread in the readlater account
 };
 
 struct UpsertResult { int inserted = 0; int updated = 0; };
 struct RemoteStateResult { int readChanged = 0; int starChanged = 0; };
+struct MarkAllReadResult {
+    int changed = 0;
+    QHash<qint64, QList<qint64>> idsByAccount;   // account id -> article ids this call marked read
+};
 
 class Store : public QObject {
     Q_OBJECT
@@ -62,31 +67,44 @@ public:
     void setRead(qint64 articleId, bool read);
     void setStarred(qint64 articleId, bool starred);
     void setReaderHtml(qint64 articleId, const QString& html);
-    int markAllRead(const ViewSelector& view, qint64 cutoffPublishedAt);
+    // Marks every unread article in `view` that arrived (fetched_at) at or before `cutoffFetchedAt`.
+    // Arrival time, not published_at, so a future-dated item can still be cleared and the local
+    // cut matches FreshRSS, whose mark-all-as-read `ts` compares crawl time.
+    MarkAllReadResult markAllRead(const ViewSelector& view, qint64 cutoffFetchedAt);
+    // Read Later, store-first: saveReadLater() writes (or revives as unread, dated `now`) a
+    // link-only row for `url` before any network fetch and returns its id; once extraction
+    // succeeds, setReadLaterContent() fills in the page. A failed extraction never downgrades
+    // content that an earlier save already stored.
+    qint64 saveReadLater(qint64 feedId, const QString& url, qint64 now);
+    void setReadLaterContent(qint64 articleId, const QString& title, const QString& author, const QString& html);
     QSet<QString> remoteIdsForAccount(qint64 accountId) const;
     RemoteStateResult applyRemoteState(qint64 accountId, const QSet<QString>& unreadRemoteIds, const QSet<QString>& starredRemoteIds);
     int unreadCount(const ViewSelector& view) const;
     QList<qint64> unreadAccountIds(const ViewSelector& view) const;      // distinct accounts with an unread article in view
     QList<ArticleRecord> search(const ViewSelector& view, const QString& query, int limit = 200) const;
     UnreadCounts unreadCounts() const;
+    // Deletes read, unstarred articles published before the retention cutoff, except Read Later and
+    // rows a pending action still refers to; leaves a tombstone so a later fetch can't re-insert them.
     int prune(int retentionDays, qint64 now);
 
     // pending actions (Task 6)
     qint64 enqueueAction(const PendingAction& a);
     QList<PendingAction> pendingActions(qint64 accountId) const;
     QList<PendingAction> pendingActionsFor(qint64 accountId, qint64 articleId) const;
+    std::optional<PendingAction> pendingAction(qint64 id) const;
     int pendingActionCount() const;
     void removeAction(qint64 id);
     void bumpActionAttempts(qint64 id);
+    int dropPoisonedActions(qint64 accountId, int maxAttempts);   // deletes actions at the cap; returns how many
 
     // Wraps a run of writes in one transaction and coalesces articlesChanged/feedStateChanged/
-    // feedsChanged into a single emission each when the outermost endBulk() runs. Calls nest via
-    // m_bulkDepth (only the outermost begin/endBulk pair touches the database transaction — Qt's
-    // SQLite driver does not support nested transaction()/commit() calls), so a Store method that
-    // runs its own transaction internally (e.g. upsertArticles) skips that when already inside a
-    // bulk. Callers doing many writes in a loop (e.g. SyncEngine::applyBatch) should wrap the loop
-    // in begin/endBulk so that models listening for these signals re-read once instead of once per
-    // row.
+    // feedsChanged/pendingActionsChanged into a single emission each when the outermost endBulk()
+    // runs. Calls nest via m_bulkDepth (only the outermost begin/endBulk pair touches the database
+    // transaction — Qt's SQLite driver does not support nested transaction()/commit() calls), so a
+    // Store method that runs its own transaction internally (e.g. upsertArticles) skips that when
+    // already inside a bulk. Callers doing many writes in a loop (e.g. SyncEngine::applyBatch)
+    // should wrap the loop in begin/endBulk so that models listening for these signals re-read once
+    // instead of once per row.
     void beginBulk();
     void endBulk();
 
@@ -95,6 +113,7 @@ signals:
     void articlesChanged();
     void feedStateChanged(qint64 feedId);
     void accountsChanged();
+    void pendingActionsChanged();   // the pending_actions row count may have changed (incl. FK cascades)
 
 private:
     bool migrate(QString* error);
@@ -102,12 +121,15 @@ private:
     void signalFeedsChanged();
     void signalArticlesChanged();
     void signalFeedStateChanged(qint64 feedId);
+    void signalPendingActionsChanged();
+    int removeScopedActions(const QString& scope);
 
     QSqlDatabase m_db;
     QString m_connectionName;
     int m_bulkDepth = 0;
     bool m_pendingFeedsChanged = false;
     bool m_pendingArticlesChanged = false;
+    bool m_pendingQueueChanged = false;
     QSet<qint64> m_pendingFeedStateChanged;
 };
 

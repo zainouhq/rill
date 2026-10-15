@@ -1,6 +1,10 @@
 #include <QtTest>
 #include <QTemporaryDir>
 #include <QFile>
+#include <QSqlDatabase>
+#include <QSqlError>
+#include <QSqlQuery>
+#include "store/Schema.h"
 #include "store/Store.h"
 
 using namespace rill;
@@ -11,7 +15,132 @@ private slots:
     void opensAndMigrates() {
         Store s; QString err;
         QVERIFY2(s.open(":memory:", &err), qPrintable(err));
-        QCOMPARE(s.schemaVersion(), 1);
+        QCOMPARE(s.schemaVersion(), schema::kMigrationCount);
+        QCOMPARE(schema::kMigrationCount, 3);
+    }
+    void migratesV1DatabaseToAutoincrementIds() {
+        // A file written by schema v1 (plain INTEGER PRIMARY KEY, so SQLite reuses the highest
+        // freed id) must come through the table rebuild with its data, FTS index, cascades and
+        // constraints intact, and from then on never hand a deleted id out again.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("v1.db");
+        {
+            QSqlDatabase db = QSqlDatabase::addDatabase("QSQLITE", "v1");
+            db.setDatabaseName(path);
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            QVERIFY(q.exec("PRAGMA foreign_keys = ON"));
+            const QStringList seed = {
+                "INSERT INTO accounts(id, kind, name, auth_token, last_sync_at) VALUES (1, 'local', 'Local', NULL, 0), (2, 'freshrss', 'FR', 'tok', 1234)",
+                "INSERT INTO folders(id, account_id, remote_id, title) VALUES (5, 2, 'user/-/label/News', 'News')",
+                "INSERT INTO feeds(id, account_id, folder_id, remote_id, url, title, etag) VALUES "
+                "(3, 1, NULL, NULL, 'https://l/feed', 'L', '\"e\"'), (8, 2, 5, 'feed/1', 'https://r/feed', 'R', NULL)",
+                "INSERT INTO articles(id, feed_id, remote_id, guid, title, published_at, body_text, reader_html, is_read, is_starred, fetched_at) VALUES "
+                "(10, 3, NULL, 'g1', 'Local zebra', 1, 'striped', NULL, 0, 0, 1), (11, 8, 'tag:1', 'tag:1', 'Remote giraffe', 2, 'tall', '<p>r</p>', 1, 1, 2), "
+                "(12, 8, 'tag:2', 'tag:2', 'Remote okapi', 3, 'shy', NULL, 0, 0, 3)",
+                "INSERT INTO pending_actions(id, account_id, article_id, action, scope, created_at, attempts) VALUES "
+                "(20, 2, 11, 'star', NULL, 5, 2), (21, 2, NULL, 'mark_all_read', 'feed:8|9', 6, 0), (22, 2, NULL, 'mark_all_read', 'feed:99|9', 6, 0)",
+                "DELETE FROM articles WHERE id = 12",
+            };
+            for (const QString& stmt : v1Schema() + seed) QVERIFY2(q.exec(stmt), qPrintable(q.lastError().text() + " in " + stmt));
+        }
+        QSqlDatabase::removeDatabase("v1");
+
+        {
+            Store s; QString err;
+            QVERIFY2(s.open(path, &err), qPrintable(err));
+            QCOMPARE(s.schemaVersion(), schema::kMigrationCount);
+            QCOMPARE(s.accounts().size(), 2);
+            QCOMPARE(s.account(2)->authToken, "tok");
+            QCOMPARE(s.account(2)->lastSyncAt, 1234);
+            QCOMPARE(s.folders(2).size(), 1);
+            QCOMPARE(*s.feed(8)->folderId, 5);
+            QCOMPARE(s.feed(3)->etag, "\"e\"");
+            const auto giraffe = *s.article(11);
+            QVERIFY(giraffe.isRead); QVERIFY(giraffe.isStarred);
+            QCOMPARE(giraffe.remoteId, "tag:1"); QCOMPARE(giraffe.readerHtml, "<p>r</p>");
+            QCOMPARE(s.pendingAction(20)->attempts, 2);
+            QCOMPARE(s.pendingActions(2).size(), 2);                          // the scope naming a long-gone feed 99 is dropped
+
+            QCOMPARE(s.search({ViewKind::All}, "zebra").size(), 1);           // FTS index still keyed by article id
+            QCOMPARE(s.search({ViewKind::All}, "tall").size(), 1);
+            QCOMPARE(s.search({ViewKind::All}, "okapi").size(), 0);
+            ParsedItem it; it.guid = "g2"; it.title = "Fresh antelope";
+            s.upsertArticles(3, {it}, 50);                                     // insert trigger is back
+            const auto antelope = s.search({ViewKind::All}, "antelope");
+            QCOMPARE(antelope.size(), 1);
+            QVERIFY(antelope[0].id > 11);
+            s.removeFeed(3);                                                   // delete trigger and FK cascade are back
+            QCOMPARE(s.search({ViewKind::All}, "antelope").size(), 0);
+            QVERIFY(!s.article(10).has_value());
+            ParsedItem it2; it2.guid = "g3"; it2.title = "Later";
+            FeedRecord again; again.accountId = 1; again.url = "https://l2/feed"; again.title = "L2";
+            const qint64 feed = s.upsertFeed(again);
+            QVERIFY(feed > 8);
+            s.upsertArticles(feed, {it2}, 60);
+            QVERIFY(s.articles({ViewKind::Feed, feed})[0].id > antelope[0].id);   // the freed id is not reused
+
+            s.removeFeed(8);                                                   // cascades through articles to their actions
+            QVERIFY(!s.article(11).has_value());
+            QCOMPARE(s.pendingActionCount(), 0);
+            s.removeAccount(2);
+            QVERIFY(s.folders(2).isEmpty());
+            AccountRecord a; a.kind = "freshrss"; a.name = "FR again";
+            QVERIFY(s.addAccount(a) > 2);
+        }
+
+        QSqlDatabase db = QSqlDatabase::addDatabase("QSQLITE", "v3");
+        db.setDatabaseName(path);
+        QVERIFY(db.open());
+        {
+            QSqlQuery q(db);
+            QVERIFY(q.exec("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name IN "
+                           "('accounts', 'folders', 'feeds', 'articles', 'pending_actions')"));
+            int tables = 0;
+            while (q.next()) { ++tables; QVERIFY2(q.value(1).toString().contains("AUTOINCREMENT"), qPrintable(q.value(0).toString())); }
+            QCOMPARE(tables, 5);
+            QVERIFY(q.exec("SELECT COUNT(*) FROM sqlite_master WHERE (type = 'trigger' AND tbl_name = 'articles') OR "
+                           "(type = 'index' AND name IN ('articles_feed_pub', 'articles_unread', 'articles_starred', 'articles_remote'))"));
+            QVERIFY(q.next());
+            QCOMPARE(q.value(0).toInt(), 7);
+            QVERIFY(q.exec("SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%_new'"));
+            QVERIFY(q.next());
+            QCOMPARE(q.value(0).toInt(), 0);
+            QVERIFY(q.exec("PRAGMA foreign_key_check"));
+            QVERIFY(!q.next());
+            QVERIFY(!q.exec("INSERT INTO feeds(account_id, url, title) VALUES (1, 'https://l2/feed', 'dup')"));   // UNIQUE(account_id, url) survived
+        }
+        db.close();
+        db = QSqlDatabase();
+        QSqlDatabase::removeDatabase("v3");
+    }
+    void idsAreNeverReused() {
+        // In-flight async work keyed by a removed row's id (a sync, a feed fetch, a Reader View
+        // extraction) must find nothing, not write into whichever new row took that id.
+        Store s; QVERIFY(s.open(":memory:"));
+        AccountRecord a; a.kind = "freshrss"; a.name = "FR";
+        const qint64 acc = s.addAccount(a);
+        s.removeAccount(acc);
+        const qint64 acc2 = s.addAccount(a);
+        QVERIFY(acc2 > acc);
+        FolderRecord fo; fo.accountId = acc2; fo.title = "T";
+        const qint64 folder = s.upsertFolder(fo);
+        s.removeFolder(folder);
+        QVERIFY(s.upsertFolder(fo) > folder);
+        FeedRecord f; f.accountId = acc2; f.url = "https://x/feed"; f.title = "X";
+        const qint64 feed = s.upsertFeed(f);
+        s.upsertArticles(feed, {item("g", "G", 1)}, 1);
+        const qint64 article = s.articles({ViewKind::All})[0].id;
+        PendingAction p; p.accountId = acc2; p.articleId = article; p.action = "read"; p.createdAt = 1;
+        const qint64 action = s.enqueueAction(p);
+        s.removeFeed(feed);
+        const qint64 feed2 = s.upsertFeed(f);
+        QVERIFY(feed2 > feed);
+        s.upsertArticles(feed2, {item("g", "G", 1)}, 1);
+        QVERIFY(s.articles({ViewKind::All})[0].id > article);
+        p.articleId = s.articles({ViewKind::All})[0].id;
+        QVERIFY(s.enqueueAction(p) > action);
     }
     void openFailsOnUnwritablePath() {
         Store s; QString err;
@@ -178,27 +307,56 @@ private slots:
         auto f = makeFixture(&s);
         s.upsertArticles(f.feedA, {item("a1", "A1", 1), item("a2", "A2", 2)}, 1000);
         s.upsertArticles(f.feedB, {item("b1", "B1", 3)}, 1000);
-        ArticleRecord rl; rl.feedId = f.readLaterFeed; rl.guid = "s"; rl.title = "Saved"; rl.publishedAt = 5; rl.fetchedAt = 5;
+        ArticleRecord rl; rl.feedId = f.readLaterFeed; rl.guid = "s"; rl.title = "Saved"; rl.publishedAt = 5; rl.fetchedAt = 5; rl.isStarred = true;
         s.insertRemoteArticle(rl);
         const auto a = s.articles({ViewKind::Feed, f.feedA})[0];
         s.setRead(a.id, true);
-        s.setStarred(a.id, true);
+        s.setStarred(a.id, true);                                         // starred but read: no badge
+        s.setStarred(s.articles({ViewKind::Feed, f.feedB})[0].id, true);
         const auto c = s.unreadCounts();
         QCOMPARE(c.perFeed.value(f.feedA), 1);
         QCOMPARE(c.perFeed.value(f.feedB), 1);
         QCOMPARE(c.perFolder.value(f.folder), 1);
         QCOMPARE(c.total, 3);
-        QCOMPARE(c.starred, 1);
+        QCOMPARE(c.starred, 2);                                           // unread starred only (spec §12)
+        QCOMPARE(c.starredPerAccount.value(f.acc), 1);
+        QCOMPARE(c.starredPerAccount.value(f.readLaterAcc), 1);
         QCOMPARE(c.readLater, 1);
+        s.setRead(s.articles({ViewKind::Feed, f.feedB})[0].id, true);
+        QCOMPARE(s.unreadCounts().starredPerAccount.value(f.acc), 0);
     }
     void markAllReadRespectsCutoff() {
+        // The cut is arrival time (fetched_at), not published_at: it matches FreshRSS's crawl-time ts.
         Store s; QVERIFY(s.open(":memory:"));
         auto f = makeFixture(&s);
-        s.upsertArticles(f.feedA, {item("a1", "A1", 1), item("a2", "A2", 2), item("a3", "A3", 3)}, 1000);
-        const qint64 cutoff = QDateTime({2025, 9, 2}, {12, 0}, QTimeZone::UTC).toSecsSinceEpoch();
-        QCOMPARE(s.markAllRead({ViewKind::Feed, f.feedA}, cutoff), 2);
-        QCOMPARE(s.articles({ViewKind::Unread}).size(), 1);
-        QCOMPARE(s.markAllRead({ViewKind::All}, cutoff + 86400 * 5), 1);
+        AccountRecord b; b.kind = "freshrss"; b.name = "FR"; const qint64 accB = s.addAccount(b);
+        FeedRecord fb; fb.accountId = accB; fb.url = "https://fr/feed"; fb.title = "FR"; const qint64 feedFr = s.upsertFeed(fb);
+        s.upsertArticles(f.feedA, {item("a1", "A1", 3)}, 1000);                // newest by date, but arrived first
+        s.upsertArticles(f.feedA, {item("a2", "A2", 1)}, 2000);
+        s.upsertArticles(f.feedA, {item("a3", "A3", 2)}, 3000);                // arrived after the cut
+        s.upsertArticles(feedFr, {item("r1", "R1", 1)}, 1500);
+        const auto r = s.markAllRead({ViewKind::Unread}, 2000);
+        QCOMPARE(r.changed, 3);
+        QCOMPARE(r.idsByAccount.size(), 2);
+        QCOMPARE(r.idsByAccount.value(f.acc).size(), 2);
+        QCOMPARE(r.idsByAccount.value(accB).size(), 1);
+        QCOMPARE(r.idsByAccount.value(accB)[0], s.articles({ViewKind::Feed, feedFr})[0].id);
+        const auto left = s.articles({ViewKind::Unread});
+        QCOMPARE(left.size(), 1);
+        QCOMPARE(left[0].guid, "a3");
+        QCOMPARE(s.markAllRead({ViewKind::Feed, f.feedA}, 3000).changed, 1);
+        const auto none = s.markAllRead({ViewKind::All}, 3000);
+        QCOMPARE(none.changed, 0);
+        QVERIFY(none.idsByAccount.isEmpty());
+    }
+    void markAllReadClearsFutureDatedItems() {
+        Store s; QVERIFY(s.open(":memory:"));
+        auto f = makeFixture(&s);
+        ParsedItem future = item("f1", "From the future", 1);
+        future.publishedAt = QDateTime({2099, 1, 1}, {0, 0}, QTimeZone::UTC);
+        s.upsertArticles(f.feedA, {future}, 1000);
+        QCOMPARE(s.markAllRead({ViewKind::Unread}, 1000).changed, 1);           // dated after the cut, arrived before it
+        QCOMPARE(s.unreadCount({ViewKind::All}), 0);
     }
     void searchUsesPrefixMatching() {
         Store s; QVERIFY(s.open(":memory:"));
@@ -219,6 +377,16 @@ private slots:
         QCOMPARE(s.search({ViewKind::All}, "rust").size(), 1);           // FTS follows deletes
         Q_UNUSED(a);
     }
+    void searchSplitsOnUnicodeSpaces() {
+        // Words joined by an ideographic or no-break space used to become one quoted phrase.
+        Store s; QVERIFY(s.open(":memory:"));
+        auto f = makeFixture(&s);
+        s.upsertArticles(f.feedA, {item("a1", "Rust compiler news", 1)}, 1000);
+        QCOMPARE(s.search({ViewKind::All}, QStringLiteral("news\u3000rust")).size(), 1);
+        QCOMPARE(s.search({ViewKind::All}, QStringLiteral("news\u00A0rust")).size(), 1);
+        QCOMPARE(s.search({ViewKind::All}, QStringLiteral("\u2003rust\u2003")).size(), 1);
+        QVERIFY(s.search({ViewKind::All}, QStringLiteral("\u3000\u00A0")).isEmpty());
+    }
     void pruneKeepsStarredUnreadAndReadLater() {
         Store s; QVERIFY(s.open(":memory:"));
         auto f = makeFixture(&s);
@@ -231,6 +399,47 @@ private slots:
         s.insertRemoteArticle(rl);
         QCOMPARE(s.prune(30, now), 1);
         QCOMPARE(s.articles({ViewKind::All}).size(), 3);
+    }
+    void pruneKeepsArticlesWithPendingActions() {
+        // Deleting a row the queue still has to push would cascade the action away: the server
+        // would never hear about it, and the pending count would drop without a signal.
+        Store s; QVERIFY(s.open(":memory:"));
+        auto f = makeFixture(&s);
+        const qint64 now = QDateTime({2025, 12, 1}, {0, 0}, QTimeZone::UTC).toSecsSinceEpoch();
+        s.upsertArticles(f.feedA, {item("queued", "Q", 1), item("plain", "P", 2)}, 1000);
+        const auto rows = s.articles({ViewKind::Feed, f.feedA});          // plain, queued
+        for (const auto& r : rows) s.setRead(r.id, true);
+        PendingAction p; p.accountId = f.acc; p.articleId = rows[1].id; p.action = "read"; p.createdAt = 1;
+        s.enqueueAction(p);
+        QSignalSpy pending(&s, &Store::pendingActionsChanged);
+        QCOMPARE(s.prune(30, now), 1);
+        QVERIFY(s.article(rows[1].id).has_value());
+        QVERIFY(!s.article(rows[0].id).has_value());
+        QCOMPARE(s.pendingActionCount(), 1);
+        QCOMPARE(pending.count(), 0);
+        s.removeAction(s.pendingActions(f.acc)[0].id);
+        QCOMPARE(s.prune(30, now), 1);                                    // pushed: now it can go
+    }
+    void prunedArticlesStayGoneWhileTheFeedStillCarriesThem() {
+        Store s; QVERIFY(s.open(":memory:"));
+        auto f = makeFixture(&s);
+        const qint64 now = QDateTime({2025, 12, 1}, {0, 0}, QTimeZone::UTC).toSecsSinceEpoch();
+        const ParsedItem old = item("old", "Old", 1), fresh = item("fresh", "Fresh", 2);
+        s.upsertArticles(f.feedA, {old}, 1000);
+        s.setRead(s.articles({ViewKind::Feed, f.feedA})[0].id, true);
+        QCOMPARE(s.prune(30, now), 1);
+        QCOMPARE(s.upsertArticles(f.feedA, {old, fresh}, now + 3600).inserted, 1);     // the next non-304 fetch
+        QCOMPARE(s.upsertArticles(f.feedA, {old, fresh}, now + 7200).inserted, 0);     // and the one after
+        const auto rows = s.articles({ViewKind::Feed, f.feedA});
+        QCOMPARE(rows.size(), 1);
+        QCOMPARE(rows[0].guid, "fresh");
+        QCOMPARE(s.upsertArticles(f.feedB, {old}, now + 3600).inserted, 1);              // tombstones are per feed
+        s.upsertArticles(f.feedA, {fresh}, now + 10800);                                 // the feed drops the item: tombstone expires
+        QCOMPARE(s.upsertArticles(f.feedA, {old, fresh}, now + 14400).inserted, 1);     // so a re-published item is new again
+        s.setRead(s.articles({ViewKind::Feed, f.feedA})[1].id, true);
+        QCOMPARE(s.prune(30, now), 1);
+        s.removeFeed(f.feedA);                                                           // tombstones cascade with their feed
+        QVERIFY(!s.feed(f.feedA).has_value());
     }
     void pendingActions() {
         Store s; QVERIFY(s.open(":memory:"));
@@ -247,6 +456,119 @@ private slots:
         QCOMPARE(s.pendingActions(f.acc)[0].attempts, 1);
         s.removeAction(id);
         QCOMPARE(s.pendingActionCount(), 0);
+    }
+    void pendingActionLookupAndPoisonDrop() {
+        Store s; QVERIFY(s.open(":memory:"));
+        auto f = makeFixture(&s);
+        PendingAction p; p.accountId = f.acc; p.action = "mark_all_read"; p.scope = "all|1"; p.createdAt = 1;
+        const qint64 live = s.enqueueAction(p);
+        p.attempts = 10;
+        s.enqueueAction(p);
+        s.enqueueAction(p);
+        AccountRecord other; other.kind = "freshrss"; other.name = "FR"; p.accountId = s.addAccount(other);
+        s.enqueueAction(p);
+        QCOMPARE(s.pendingAction(live)->scope, "all|1");
+        QVERIFY(!s.pendingAction(live + 100).has_value());
+        QSignalSpy spy(&s, &Store::pendingActionsChanged);
+        QCOMPARE(s.dropPoisonedActions(f.acc, 10), 2);
+        QCOMPARE(spy.count(), 1);
+        QCOMPARE(s.pendingActions(f.acc).size(), 1);
+        QCOMPARE(s.pendingActionCount(), 2);                              // the other account's are its own business
+        QCOMPARE(s.dropPoisonedActions(f.acc, 10), 0);
+        QCOMPARE(spy.count(), 1);
+    }
+    void removingFeedOrFolderDropsItsMarkAllRead() {
+        // A mark_all_read scoped to a deleted feed or folder can never be pushed, and while queued
+        // it holds back applyRemoteState's read pass.
+        Store s; QVERIFY(s.open(":memory:"));
+        auto f = makeFixture(&s);
+        const auto queue = [&](const QString& scope) {
+            PendingAction p; p.accountId = f.acc; p.action = "mark_all_read"; p.scope = scope; p.createdAt = 1;
+            return s.enqueueAction(p);
+        };
+        queue(QStringLiteral("feed:%1|100").arg(f.feedA));
+        const qint64 longerId = queue(QStringLiteral("feed:%1|100").arg(f.feedA * 10));   // feedA's id with a digit appended
+        const qint64 feedB = queue(QStringLiteral("feed:%1|100").arg(f.feedB));
+        queue(QStringLiteral("folder:%1|100").arg(f.folder));
+        const qint64 all = queue("all|100");
+        QSignalSpy spy(&s, &Store::pendingActionsChanged);
+        s.removeFeed(f.feedA);
+        QCOMPARE(spy.count(), 1);
+        s.removeFolder(f.folder);
+        QCOMPARE(spy.count(), 2);
+        QList<qint64> left;
+        for (const auto& p : s.pendingActions(f.acc)) left << p.id;
+        QCOMPARE(left, (QList<qint64>{longerId, feedB, all}));
+        s.removeFolder(f.folder);                                        // already gone: nothing to signal
+        QCOMPARE(spy.count(), 2);
+    }
+    void unchangedUpsertsDoNotSignal() {
+        // reconcile upserts every folder and feed on every sync; each feedsChanged resets the
+        // sidebar, accounts and article list models.
+        Store s; QVERIFY(s.open(":memory:"));
+        auto f = makeFixture(&s);
+        QSignalSpy spy(&s, &Store::feedsChanged);
+        FolderRecord fo; fo.accountId = f.acc; fo.title = "Tech";
+        QCOMPARE(s.upsertFolder(fo), f.folder);
+        FeedRecord fa = *s.feed(f.feedA);
+        QCOMPARE(s.upsertFeed(fa), f.feedA);
+        QCOMPARE(spy.count(), 0);
+        fa.title = "A renamed";
+        s.upsertFeed(fa);
+        fo.sortOrder = 3;
+        s.upsertFolder(fo);
+        QCOMPARE(spy.count(), 2);
+        s.removeFeed(f.feedA + 1000);
+        s.removeFolder(f.folder + 1000);
+        QCOMPARE(spy.count(), 2);
+    }
+    void upsertFeedFollowsRemoteIdAcrossUrlChange() {
+        Store s; QVERIFY(s.open(":memory:"));
+        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; const qint64 acc = s.addAccount(a);
+        FeedRecord f; f.accountId = acc; f.remoteId = "feed/7"; f.url = "http://x/feed"; f.title = "X";
+        const qint64 id = s.upsertFeed(f);
+        f.url = "https://x/feed";                                         // moved on the server; same remote id
+        QCOMPARE(s.upsertFeed(f), id);
+        QCOMPARE(s.feeds(acc).size(), 1);
+        QCOMPARE(s.feed(id)->url, "https://x/feed");
+        FeedRecord other; other.accountId = acc; other.remoteId = "feed/8"; other.url = "https://y/feed"; other.title = "Y";
+        QVERIFY(s.upsertFeed(other) != id);
+    }
+    void readLaterSaveIsStoreFirstAndResaveRevives() {
+        Store s; QVERIFY(s.open(":memory:"));
+        auto f = makeFixture(&s);
+        const QString url = "https://example.com/post?a=1&b=2";
+        const qint64 id = s.saveReadLater(f.readLaterFeed, url, 100);
+        QVERIFY(id > 0);
+        auto a = *s.article(id);
+        QVERIFY(!a.isRead);
+        QCOMPARE(a.title, url); QCOMPARE(a.url, url); QCOMPARE(a.guid, url);
+        QCOMPARE(a.publishedAt, 100); QCOMPARE(a.fetchedAt, 100);
+        QVERIFY(a.readerHtml.isEmpty());
+        QVERIFY(a.contentHtml.contains(url.toHtmlEscaped()));             // link-only until an extraction lands
+        s.setReadLaterContent(id, "A post", "Ann", "<p>Full text body</p>");
+        a = *s.article(id);
+        QCOMPARE(a.title, "A post"); QCOMPARE(a.author, "Ann");
+        QCOMPARE(a.readerHtml, "<p>Full text body</p>"); QCOMPARE(a.contentHtml, "<p>Full text body</p>");
+        QCOMPARE(s.search({ViewKind::ReadLater}, "full text").size(), 1);
+        s.setRead(id, true);
+
+        // Saving the URL again revives the row as unread and dated now; this save's extraction
+        // fails (setReadLaterContent is never called), and the earlier content survives.
+        QCOMPARE(s.saveReadLater(f.readLaterFeed, url, 500), id);
+        a = *s.article(id);
+        QVERIFY(!a.isRead);
+        QCOMPARE(a.publishedAt, 500); QCOMPARE(a.fetchedAt, 500);
+        QCOMPARE(a.title, "A post"); QCOMPARE(a.readerHtml, "<p>Full text body</p>");
+        QCOMPARE(s.articles({ViewKind::ReadLater}).size(), 1);
+        QCOMPARE(s.articles({ViewKind::ReadLater})[0].id, id);              // dated now: top of the list
+
+        s.setReadLaterContent(id, QString(), QString(), QString());           // an empty extraction downgrades nothing either
+        a = *s.article(id);
+        QCOMPARE(a.title, "A post"); QCOMPARE(a.author, "Ann");
+        QCOMPARE(a.readerHtml, "<p>Full text body</p>"); QCOMPARE(a.contentHtml, "<p>Full text body</p>");
+        QCOMPARE(s.search({ViewKind::ReadLater}, "full text").size(), 1);
+        QVERIFY(s.saveReadLater(f.readLaterFeed, "https://example.com/other", 600) != id);
     }
     void setReaderHtmlEmitsAndPersists() {
         Store s; QVERIFY(s.open(":memory:"));
@@ -347,7 +669,7 @@ private slots:
         QCOMPARE(s.articles(scoped)[0].title, "R1");
         ViewSelector all; all.kind = ViewKind::All; all.accountId = f.acc;
         QCOMPARE(s.articles(all).size(), 2);
-        QCOMPARE(s.markAllRead(scoped, QDateTime({2025, 9, 9}, {0, 0}, QTimeZone::UTC).toSecsSinceEpoch()), 1);
+        QCOMPARE(s.markAllRead(scoped, QDateTime({2025, 9, 9}, {0, 0}, QTimeZone::UTC).toSecsSinceEpoch()).changed, 1);
         QCOMPARE(s.search(all, "A").size(), 2);
     }
 
@@ -446,9 +768,46 @@ private slots:
         QCOMPARE(res.readChanged, 0);
         QCOMPARE(res.starChanged, 1);
     }
+    void applyRemoteStateGatesOnlyTheMarkAllReadScope() {
+        Store s; QVERIFY(s.open(":memory:"));
+        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; const qint64 acc = s.addAccount(a);
+        FolderRecord fo; fo.accountId = acc; fo.remoteId = "user/-/label/News"; fo.title = "News"; const qint64 folder = s.upsertFolder(fo);
+        const auto feed = [&](const QString& name, std::optional<qint64> folderId) {
+            FeedRecord f; f.accountId = acc; f.url = "https://" + name + "/feed"; f.title = name; f.remoteId = "feed/" + name; f.folderId = folderId;
+            return s.upsertFeed(f);
+        };
+        const qint64 inFolder = feed("a", folder), scoped = feed("b", std::nullopt), free = feed("c", std::nullopt);
+        const auto read = [&](qint64 feedId, const QString& rid) {
+            ArticleRecord r; r.feedId = feedId; r.remoteId = rid; r.guid = rid; r.title = rid; r.publishedAt = 1; r.fetchedAt = 1; r.isRead = true;
+            return s.insertRemoteArticle(r);
+        };
+        const qint64 a1 = read(inFolder, "tag:1"), a2 = read(scoped, "tag:2"), a3 = read(free, "tag:3");
+        PendingAction p; p.accountId = acc; p.action = "mark_all_read"; p.createdAt = 1;
+        p.scope = QStringLiteral("folder:%1|1").arg(folder); s.enqueueAction(p);
+        p.scope = QStringLiteral("feed:%1|1").arg(scoped); s.enqueueAction(p);
+        const auto res = s.applyRemoteState(acc, {"tag:1", "tag:2", "tag:3"}, {});   // the server hasn't seen either yet
+        QVERIFY(s.article(a1)->isRead);
+        QVERIFY(s.article(a2)->isRead);
+        QVERIFY(!s.article(a3)->isRead);                                   // outside both scopes: the server wins
+        QCOMPARE(res.readChanged, 1);
+    }
 
 private:
-    struct Fixture { Store* s; qint64 acc, folder, feedA, feedB, readLaterAcc, readLaterFeed; };
+    // Schema v1 as Store::migrate runs it: split on ";\n", keeping CREATE TRIGGER bodies whole.
+    static QStringList v1Schema() {
+        QStringList out;
+        QString current;
+        for (const QString& piece : QString::fromUtf8(schema::kMigrations[0]).split(";\n")) {
+            current += piece;
+            const QString t = current.trimmed();
+            if (t.isEmpty()) { current.clear(); continue; }
+            if (t.contains("CREATE TRIGGER") && !t.endsWith("END")) { current += ";\n"; continue; }
+            out << t;
+            current.clear();
+        }
+        return out;
+    }
+    struct Fixture { Store* s = nullptr; qint64 acc = 0, folder = 0, feedA = 0, feedB = 0, readLaterAcc = 0, readLaterFeed = 0; };
     Fixture makeFixture(Store* s) {
         Fixture f{s};
         AccountRecord a; a.kind = "local"; a.name = "L"; f.acc = s->addAccount(a);

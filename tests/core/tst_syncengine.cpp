@@ -1,6 +1,7 @@
 #include <QtTest>
 #include <QFile>
 #include <QNetworkAccessManager>
+#include <limits>
 #include "store/Store.h"
 #include "sync/SyncEngine.h"
 #include "sources/LocalSource.h"
@@ -11,7 +12,7 @@ using namespace rill;
 
 static QByteArray fixture(const char* name) {
     QFile f(QStringLiteral(RILL_FIXTURES_DIR "/feeds/") + name);
-    f.open(QIODevice::ReadOnly);
+    if (!f.open(QIODevice::ReadOnly)) qFatal("cannot open fixture %s", qPrintable(f.fileName()));
     return f.readAll();
 }
 
@@ -110,6 +111,28 @@ private slots:
         QCOMPARE(e.backoffSeconds(20), 86400);
         e.setIntervalMinutes(0);
         QCOMPARE(e.backoffSeconds(1), 15 * 60 * 2);   // manual mode uses 15 min as the base
+    }
+    void reapplyingTheSameIntervalKeepsTheTimerRunning() {
+        // AppController re-applies every setting on any settings change: restarting the timer each
+        // time kept pushing the next tick out, so frequent toggles starved auto-refresh.
+        Store s; QVERIFY(s.open(":memory:"));
+        SyncEngine e(s);
+        e.setIntervalMinutes(1);
+        auto* timer = e.findChild<QTimer*>();
+        QVERIFY(timer);
+        QVERIFY(timer->isActive());
+        const int before = timer->remainingTime();
+        QTest::qWait(1100);
+        e.setIntervalMinutes(1);
+        QVERIFY(timer->isActive());
+        QVERIFY2(timer->remainingTime() <= before - 1000, qPrintable(QStringLiteral("%1 -> %2").arg(before).arg(timer->remainingTime())));
+        e.setIntervalMinutes(0);
+        QVERIFY(!timer->isActive());
+        e.setIntervalMinutes(40000);                    // 40000 * 60 * 1000 overflows int
+        QVERIFY(timer->isActive());
+        QCOMPARE(timer->interval(), std::numeric_limits<int>::max());
+        QCOMPARE(e.intervalMinutes(), 40000);
+        QCOMPARE(e.backoffSeconds(1), 86400);
     }
     void notModifiedKeepsArticlesAndResetsFailures() {
         FakeHttpServer srv;
@@ -241,6 +264,57 @@ private slots:
         QCOMPARE(pushed.size(), 1);                       // queue drained before fetching
         QCOMPARE(s.pendingActionCount(), 0);
     }
+    void reconcileKeepsTheRowOfAFeedWhoseUrlMoved() {
+        // Matching only by url, the moved feed was re-inserted and the old row deleted, cascading away
+        // starred and unread articles that incremental sync never brings back.
+        Store s; QVERIFY(s.open(":memory:"));
+        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; const qint64 acc = s.addAccount(a);
+        FeedRecord f; f.accountId = acc; f.remoteId = "feed/7"; f.url = "http://x/feed"; f.title = "X"; const qint64 feed = s.upsertFeed(f);
+        FeedRecord gone; gone.accountId = acc; gone.remoteId = "feed/8"; gone.url = "https://gone/feed"; gone.title = "Gone"; s.upsertFeed(gone);
+        ArticleRecord starred; starred.feedId = feed; starred.remoteId = "tag:1"; starred.guid = "tag:1"; starred.title = "kept";
+        starred.publishedAt = 1; starred.fetchedAt = 1; starred.isRead = true; starred.isStarred = true;
+        const qint64 starredId = s.insertRemoteArticle(starred);
+        SyncEngine e(s); e.setClock([] { return kNow; });
+        e.setSourceFactory([&](const AccountRecord&, QObject* parent) -> Source* {
+            auto* src = new FakeSource(parent);
+            src->subs.authoritative = true;
+            FeedRecord moved; moved.remoteId = "feed/7"; moved.url = "https://x/feed"; moved.title = "X";
+            src->subs.feeds << moved;                                       // feed/8 was unsubscribed
+            return src;
+        });
+        RUN_AND_WAIT(e, e.refreshAll(true));
+        const auto feeds = s.feeds(acc);
+        QCOMPARE(feeds.size(), 1);
+        QCOMPARE(feeds[0].id, feed);
+        QCOMPARE(feeds[0].url, "https://x/feed");
+        QVERIFY(s.article(starredId).has_value());
+        QVERIFY(s.article(starredId)->isStarred);
+    }
+    void reconcileResetsModelsOnceAndNotAtAllWhenUnchanged() {
+        // Not bulked and not change-guarded, each sync emitted feedsChanged once per folder and feed:
+        // N full sidebar, accounts and article-list resets (about 4 s of blocked GUI for 200 feeds).
+        Store s; QVERIFY(s.open(":memory:"));
+        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; const qint64 acc = s.addAccount(a);
+        SyncEngine e(s); e.setClock([] { return kNow; });
+        e.setSourceFactory([&](const AccountRecord&, QObject* parent) -> Source* {
+            auto* src = new FakeSource(parent);
+            src->subs.authoritative = true;
+            FolderRecord news; news.remoteId = "user/-/label/News"; news.title = "News";
+            src->subs.folders << news;
+            for (int i = 0; i < 50; ++i) {
+                FeedRecord f; f.remoteId = QStringLiteral("feed/%1").arg(i); f.url = QStringLiteral("https://f%1/feed").arg(i); f.title = QStringLiteral("F%1").arg(i);
+                src->subs.feeds << f;
+                if (i % 2) src->subs.feedFolderRemoteIds[f.remoteId] = news.remoteId;
+            }
+            return src;
+        });
+        QSignalSpy feeds(&s, &Store::feedsChanged);
+        RUN_AND_WAIT(e, e.refreshAll(true));
+        QCOMPARE(s.feeds(acc).size(), 50);
+        QCOMPARE(feeds.count(), 1);
+        RUN_AND_WAIT(e, e.refreshAll(true));
+        QCOMPARE(feeds.count(), 1);
+    }
     void factoryReturningNullSkipsAccount() {
         Store s; QVERIFY(s.open(":memory:"));
         AccountRecord rl; rl.kind = "readlater"; rl.name = "RL"; s.addAccount(rl);
@@ -343,6 +417,127 @@ private slots:
         const auto pending = s.pendingActions(acc);
         QCOMPARE(pending.size(), 1);
         QCOMPARE(pending[0].attempts, 0);                                 // auth failures never count as attempts
+    }
+    void networkFailureInDrainKeepsTheQueueAndFinishesAccount() {
+        Store s; QVERIFY(s.open(":memory:"));
+        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; const qint64 acc = s.addAccount(a);
+        FeedRecord f; f.accountId = acc; f.url = "https://x/feed"; f.title = "X"; const qint64 feed = s.upsertFeed(f);
+        ParsedItem it; it.guid = "g"; it.title = "g"; s.upsertArticles(feed, {it}, 1);
+        SyncEngine e(s); e.setClock([] { return kNow; });
+        e.queue().record(acc, s.articles({ViewKind::All})[0].id, "read", 1);
+        int fetches = 0;
+        e.setSourceFactory([&](const AccountRecord&, QObject* parent) -> Source* {
+            auto* src = new FakeSource(parent);
+            src->failActions.insert("read");
+            src->failureMessage = "network: Connection refused";
+            src->onFetchItems = [&] { ++fetches; };
+            return src;
+        });
+        QSignalSpy finishedAcc(&e, &SyncEngine::accountFinished);
+        for (int cycle = 0; cycle < ActionQueue::kMaxAttempts + 1; ++cycle)
+            RUN_AND_WAIT(e, e.refreshAll(false));                              // offline: not parked like a signed-out account
+        QCOMPARE(finishedAcc.count(), ActionQueue::kMaxAttempts + 1);
+        QVERIFY(finishedAcc.last()[1].toString().startsWith("network:"));
+        QVERIFY(s.account(acc)->lastError.startsWith("network:"));
+        QCOMPARE(fetches, 0);
+        const auto pending = s.pendingActions(acc);
+        QCOMPARE(pending.size(), 1);
+        QCOMPARE(pending[0].attempts, 0);
+    }
+    void poisonedActionsAreDroppedAndReported() {
+        Store s; QVERIFY(s.open(":memory:"));
+        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; const qint64 acc = s.addAccount(a);
+        PendingAction p; p.accountId = acc; p.action = "mark_all_read"; p.scope = "all|1"; p.createdAt = 1; p.attempts = ActionQueue::kMaxAttempts;
+        s.enqueueAction(p); s.enqueueAction(p);
+        SyncEngine e(s); e.setClock([] { return kNow; });
+        e.setSourceFactory([&](const AccountRecord&, QObject* parent) -> Source* { return new FakeSource(parent); });
+        QSignalSpy dropped(&e, &SyncEngine::actionsDropped);
+        RUN_AND_WAIT(e, e.refreshAll(true));
+        QCOMPARE(dropped.count(), 1);
+        QCOMPARE(dropped[0][0].toLongLong(), acc);
+        QCOMPARE(dropped[0][1].toInt(), 2);
+        QCOMPARE(s.pendingActionCount(), 0);
+        RUN_AND_WAIT(e, e.refreshAll(true));
+        QCOMPARE(dropped.count(), 1);
+    }
+    void lastSyncAtIsTakenBeforeFetchingItems() {
+        // The next incremental window is lastSyncAt - 300: stamping the finish time skipped items
+        // crawled while a slow fetch was under way.
+        Store s; QVERIFY(s.open(":memory:"));
+        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; const qint64 acc = s.addAccount(a);
+        qint64 clock = kNow;
+        SyncEngine e(s); e.setClock([&clock] { return clock; });
+        e.setSourceFactory([&](const AccountRecord&, QObject* parent) -> Source* {
+            auto* src = new FakeSource(parent);
+            src->onFetchItems = [&clock] { clock += 600; };                 // a ten-minute fetch
+            return src;
+        });
+        RUN_AND_WAIT(e, e.refreshAll(true));
+        QCOMPARE(s.account(acc)->lastSyncAt, kNow);
+    }
+    void staleAuthErrorAfterReloginIsDropped() {
+        // A forced sync still on the old token fails after the user signed in again: writing its
+        // auth error would bring the banner back and park the account.
+        Store s; QVERIFY(s.open(":memory:"));
+        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; a.authToken = "old"; a.lastError = "auth: expired"; a.lastSyncAt = 77;
+        const qint64 acc = s.addAccount(a);
+        SyncEngine e(s); e.setClock([] { return kNow; });
+        QStringList tokens;
+        e.setSourceFactory([&](const AccountRecord& account, QObject* parent) -> Source* {
+            tokens << account.authToken;
+            auto* src = new FakeSource(parent);
+            if (account.authToken == "old") {
+                src->itemsError = "auth: token expired";
+                src->onFetchItems = [&] {                                     // what AppController::reloginAccount does
+                    s.setAccountAuthToken(acc, "new");
+                    s.setAccountSyncResult(acc, s.account(acc)->lastSyncAt, QString());
+                    e.refreshAll(true);
+                };
+            }
+            return src;
+        });
+        QSignalSpy finishedAcc(&e, &SyncEngine::accountFinished);
+        RUN_AND_WAIT(e, e.refreshAll(true));
+        QCOMPARE(tokens, (QStringList{"old", "new"}));                      // the re-login's refresh ran after the stale one
+        QCOMPARE(finishedAcc.count(), 2);
+        QCOMPARE(finishedAcc[0][1].toString(), QString());
+        QCOMPARE(finishedAcc[1][1].toString(), QString());
+        QCOMPARE(s.account(acc)->lastError, QString());
+        QCOMPARE(s.account(acc)->lastSyncAt, kNow);
+    }
+    void refreshAllDuringASyncRunsAgainAfterward() {
+        // Ctrl+R, pull-to-refresh, an import or a timer tick mid-run used to be dropped silently.
+        Store s; QVERIFY(s.open(":memory:"));
+        AccountRecord parked; parked.kind = "freshrss"; parked.name = "Parked"; parked.lastError = "auth: expired";
+        const qint64 parkedId = s.addAccount(parked);
+        AccountRecord live; live.kind = "freshrss"; live.name = "Live"; const qint64 liveId = s.addAccount(live);
+        SyncEngine e(s); e.setClock([] { return kNow; });
+        QList<qint64> runs;
+        e.setSourceFactory([&](const AccountRecord& account, QObject* parent) -> Source* {
+            runs << account.id;
+            auto* src = new FakeSource(parent);
+            if (runs.size() == 1) src->onFetchItems = [&] { e.refreshAll(false); e.refreshAll(true); e.refreshAll(false); };
+            return src;
+        });
+        QSignalSpy syncing(&e, &SyncEngine::syncingChanged);
+        RUN_AND_WAIT(e, e.refreshAll(false));
+        QCOMPARE(runs, (QList<qint64>{liveId, parkedId, liveId}));           // one follow-up, forced: the parked account runs too
+        QCOMPARE(syncing.count(), 2);                                       // one busy period
+        QVERIFY(!e.isSyncing());
+        QCOMPARE(s.account(parkedId)->lastError, QString());
+    }
+    void failedStateFetchIsLogged() {
+        Store s; QVERIFY(s.open(":memory:"));
+        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; const qint64 acc = s.addAccount(a);
+        SyncEngine e(s); e.setClock([] { return kNow; });
+        e.setSourceFactory([&](const AccountRecord&, QObject* parent) -> Source* {
+            auto* src = new FakeSource(parent);
+            src->stateError = "http 500: boom";
+            return src;
+        });
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression("read/starred state for \"FR\" failed: \"http 500: boom\""));
+        RUN_AND_WAIT(e, e.refreshAll(true));
+        QCOMPARE(s.account(acc)->lastError, QString());                     // the items still landed
     }
     void refreshAllSkipsSignedOutAccountsUnlessForced() {
         Store s; QVERIFY(s.open(":memory:"));

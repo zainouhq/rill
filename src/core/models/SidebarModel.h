@@ -17,6 +17,7 @@ public:
         int unread = 0, depth = 0, viewKind = -1;
         qint64 itemId = 0, accountId = 0, folderId = 0;   // folderId: parent folder for depth-2 feeds
         bool expanded = true;
+        bool operator==(const Row&) const = default;
     };
 
     explicit SidebarModel(Store& store, QObject* parent = nullptr);
@@ -44,12 +45,14 @@ signals:
 private:
     int countFor(const Row& row, const UnreadCounts& counts) const;
     QList<Row> childRows(const QList<FeedRecord>& feeds, qint64 folderId) const;
+    QList<Row> buildRows();
     void onFeedStateChanged(qint64 feedId);
 
     Store& m_store;
     QList<Row> m_rows;
     QSet<qint64> m_collapsed;
     qint64 m_accountFilter = 0;
+    qint64 m_readLaterAccount = 0;
 };
 
 }

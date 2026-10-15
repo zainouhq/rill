@@ -1,9 +1,46 @@
 #include <QtTest>
 #include <QNetworkAccessManager>
+#include <QPointer>
+#include <QScopeGuard>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include "sources/FreshRssClient.h"
 #include "FakeGReaderServer.h"
 
 using namespace rill;
+
+// Answers every request with `head`, then writes `chunk` every `everyMs` for as long as the connection stays
+// open (an empty chunk closes it instead): the slow drips and endless bodies FakeHttpServer can't produce.
+class DripServer : public QObject {
+public:
+    DripServer(const QByteArray& head, const QByteArray& chunk, int everyMs) {
+        if (!m_server.listen(QHostAddress::LocalHost, 0)) qFatal("DripServer: listen failed");
+        connect(&m_server, &QTcpServer::newConnection, this, [this, head, chunk] {
+            while (QTcpSocket* s = m_server.nextPendingConnection()) {
+                connect(s, &QTcpSocket::readyRead, s, [this, s, head, chunk] {
+                    s->readAll();
+                    if (m_open.contains(s)) return;
+                    s->write(head);
+                    if (chunk.isEmpty()) s->disconnectFromHost(); else m_open << s;
+                });
+            }
+        });
+        connect(&m_timer, &QTimer::timeout, this, [this, chunk] { for (const auto& s : std::as_const(m_open)) if (s) s->write(chunk); });
+        m_timer.start(everyMs);
+    }
+    QString baseUrl() const { return QStringLiteral("http://127.0.0.1:%1").arg(m_server.serverPort()); }
+private:
+    QTcpServer m_server;
+    QTimer m_timer;
+    QList<QPointer<QTcpSocket>> m_open;
+};
+
+static QStringList g_logged;
+static QtMessageHandler g_previousHandler = nullptr;
+static void captureFreshRssLog(QtMsgType type, const QMessageLogContext& ctx, const QString& msg) {
+    if (ctx.category && QByteArrayView(ctx.category) == "rill.freshrss") g_logged << msg;
+    if (g_previousHandler) g_previousHandler(type, ctx, msg);
+}
 
 class tst_freshrssclient : public QObject {
     Q_OBJECT
@@ -72,17 +109,18 @@ private slots:
         FakeGReaderServer srv;
         srv.items << item("0000000000000001", "one", 100) << item("0000000000000002", "two", 200, true, true) << item("0000000000000003", "three", 300);
         FreshRssClient c(&nam); c.setEndpoint(srv.baseUrl()); c.setAuthToken("AUTHTOKEN");
-        std::optional<Result<QStringList>> unread;
-        c.streamItemIds("user/-/state/com.google/reading-list", "user/-/state/com.google/read", 10000, [&](Result<QStringList> x) { unread = x; });
+        std::optional<Result<GReaderIds>> unread;
+        c.streamItemIds("user/-/state/com.google/reading-list", "user/-/state/com.google/read", 10000, QString(), [&](Result<GReaderIds> x) { unread = x; });
         QTRY_VERIFY(unread.has_value());
         // Newest (highest published) first.
-        QCOMPARE(unread->value, (QStringList{"tag:google.com,2005:reader/item/0000000000000003", "tag:google.com,2005:reader/item/0000000000000001"}));
-        std::optional<Result<QStringList>> starred;
-        c.streamItemIds("user/-/state/com.google/starred", QString(), 10000, [&](Result<QStringList> x) { starred = x; });
+        QCOMPARE(unread->value.ids, (QStringList{"tag:google.com,2005:reader/item/0000000000000003", "tag:google.com,2005:reader/item/0000000000000001"}));
+        QVERIFY(unread->value.continuation.isEmpty());
+        std::optional<Result<GReaderIds>> starred;
+        c.streamItemIds("user/-/state/com.google/starred", QString(), 10000, QString(), [&](Result<GReaderIds> x) { starred = x; });
         QTRY_VERIFY(starred.has_value());
-        QCOMPARE(starred->value, (QStringList{"tag:google.com,2005:reader/item/0000000000000002"}));
+        QCOMPARE(starred->value.ids, (QStringList{"tag:google.com,2005:reader/item/0000000000000002"}));
         std::optional<Result<QList<GReaderItem>>> contents;
-        c.itemContents(unread->value + starred->value, [&](Result<QList<GReaderItem>> x) { contents = x; });
+        c.itemContents(unread->value.ids + starred->value.ids, [&](Result<QList<GReaderItem>> x) { contents = x; });
         QTRY_VERIFY(contents.has_value());
         QCOMPARE(contents->value.size(), 3);
         const auto& two = contents->value[2];
@@ -137,7 +175,7 @@ private slots:
         QVERIFY(!r->ok);
         QVERIFY2(r->error.startsWith("bad response"), qPrintable(r->error));
     }
-    void serverErrorIsHttpError() {
+    void serverErrorIsNetworkError() {
         FakeGReaderServer srv;
         srv.overridePath = "/reader/api/0/subscription/list";
         srv.overrideStatus = 500;
@@ -147,7 +185,270 @@ private slots:
         c.subscriptionList([&](Result<QList<GReaderSubscription>> x) { r = x; });
         QTRY_VERIFY(r.has_value());
         QVERIFY(!r->ok);
-        QVERIFY2(r->error.startsWith("http 500:"), qPrintable(r->error));
+        QCOMPARE(r->error, "network: http 500: boom");                  // transient: retried without counting an attempt
+        QVERIFY(srv.overrideBody.isEmpty());                              // the one-shot override fully resets
+    }
+    void errorPrefixes_data() {
+        QTest::addColumn<int>("status");
+        QTest::addColumn<QString>("prefix");
+        QTest::newRow("400") << 400 << "http 400: ";
+        QTest::newRow("404") << 404 << "http 404: ";
+        QTest::newRow("401") << 401 << "auth: ";
+        QTest::newRow("403") << 403 << "auth: ";
+        QTest::newRow("429") << 429 << "network: ";
+        QTest::newRow("502") << 502 << "network: ";
+        QTest::newRow("503") << 503 << "network: ";
+    }
+    void errorPrefixes() {
+        QFETCH(int, status);
+        QFETCH(QString, prefix);
+        FakeGReaderServer srv;
+        srv.overridePath = "/reader/api/0/subscription/list";
+        srv.overrideStatus = status;
+        FreshRssClient c(&nam); c.setEndpoint(srv.baseUrl()); c.setAuthToken("AUTHTOKEN");
+        std::optional<Result<QList<GReaderSubscription>>> r;
+        c.subscriptionList([&](Result<QList<GReaderSubscription>> x) { r = x; });
+        QTRY_VERIFY(r.has_value());
+        QVERIFY(!r->ok);
+        QVERIFY2(r->error.startsWith(prefix), qPrintable(r->error));
+    }
+    void noResponseIsNetworkError() {
+        FreshRssClient c(&nam); c.setEndpoint("http://127.0.0.1:1"); c.setAuthToken("AUTHTOKEN");
+        std::optional<Result<QList<GReaderSubscription>>> r;
+        c.subscriptionList([&](Result<QList<GReaderSubscription>> x) { r = x; });
+        QTRY_VERIFY(r.has_value());
+        QVERIFY(!r->ok);
+        QVERIFY2(r->error.startsWith("network: "), qPrintable(r->error));
+        // A body cut short (the connection drops before Content-Length) is transient too, not a parse failure.
+        DripServer cut("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 500\r\n\r\n{\"subscr", QByteArray(), 1000);
+        c.setEndpoint(cut.baseUrl());
+        std::optional<Result<QList<GReaderSubscription>>> t;
+        c.subscriptionList([&](Result<QList<GReaderSubscription>> x) { t = x; });
+        QTRY_VERIFY(t.has_value());
+        QVERIFY(!t->ok);
+        QVERIFY2(t->error.startsWith("network: "), qPrintable(t->error));
+    }
+    void errorsAreOneShortLine() {
+        FakeGReaderServer srv;
+        FreshRssClient c(&nam); c.setEndpoint(srv.baseUrl()); c.setAuthToken("AUTHTOKEN");
+        const auto errorFor = [&](int status, const QByteArray& body) {
+            srv.overridePath = "/reader/api/0/subscription/list"; srv.overrideStatus = status; srv.overrideBody = body;
+            std::optional<Result<QList<GReaderSubscription>>> r;
+            c.subscriptionList([&](Result<QList<GReaderSubscription>> x) { r = x; });
+            if (!QTest::qWaitFor([&] { return r.has_value(); }, 5000)) return QStringLiteral("timed out");
+            return r->error;
+        };
+        QCOMPARE(errorFor(400, "\n  first line  \r\nsecond line with detail\n"), "http 400: first line");
+        const QString longOne = errorFor(400, QByteArray(300, 'x'));
+        QVERIFY2(longOne.size() <= 100, qPrintable(longOne));
+        QVERIFY(longOne.startsWith("http 400: xxx"));
+        // An HTML error page gives way to the status line's reason phrase.
+        QCOMPARE(errorFor(404, "<html>\r\n<head><title>404 Not Found</title></head>"), "http 404: Not Found");
+    }
+    void idsPageWithContinuation() {
+        FakeGReaderServer srv;
+        for (int i = 1; i <= 5; ++i) srv.items << item(QString("%1").arg(i, 16, 16, QChar('0')), QString("n%1").arg(i), i);
+        FreshRssClient c(&nam); c.setEndpoint(srv.baseUrl()); c.setAuthToken("AUTHTOKEN");
+        QStringList ids;
+        QString continuation;
+        int pages = 0;
+        do {
+            std::optional<Result<GReaderIds>> r;
+            c.streamItemIds("user/-/state/com.google/reading-list", "user/-/state/com.google/read", 2, continuation, [&](Result<GReaderIds> x) { r = x; });
+            QTRY_VERIFY(r.has_value());
+            QVERIFY2(r->ok, qPrintable(r->error));
+            ids << r->value.ids;
+            continuation = r->value.continuation;
+        } while (!continuation.isEmpty() && ++pages < 10);
+        QCOMPARE(pages, 2);                                               // three requests: 2 + 2 + 1
+        QStringList expected;
+        for (int i = 5; i >= 1; --i) expected << "tag:google.com,2005:reader/item/" + QString("%1").arg(i, 16, 16, QChar('0'));
+        QCOMPARE(ids, expected);
+        QVERIFY(srv.requests().last().query.contains("c=2"));
+    }
+    void formAndQueryValuesAreFullyEscaped() {
+        // PHP reads '+' as a space and decodes any %XX: both must reach FreshRSS literally.
+        const QString label = "C++ & Go%20x=1";
+        const QString stream = "user/-/label/" + label;
+        FakeGReaderServer srv;
+        auto tagged = item("0000000000000001", "one", 100); tagged.labels << label;
+        srv.items << tagged << item("0000000000000002", "two", 200);
+        FreshRssClient c(&nam); c.setEndpoint(srv.baseUrl()); c.setAuthToken("AUTHTOKEN");
+        std::optional<Result<GReaderIds>> ids;
+        c.streamItemIds(stream, QString(), 100, QString(), [&](Result<GReaderIds> x) { ids = x; });
+        QTRY_VERIFY(ids.has_value());
+        QCOMPARE(ids->value.ids, QStringList{"tag:google.com,2005:reader/item/0000000000000001"});
+        QVERIFY2(srv.requests().last().query.startsWith("s=user%2F-%2Flabel%2FC%2B%2B%20%26%20Go%2520x%3D1&"), qPrintable(srv.requests().last().query));
+        std::optional<Result<Unit>> m;
+        c.markAllAsRead(stream, 1700000000, [&](Result<Unit> x) { m = x; });
+        QTRY_VERIFY(m.has_value());
+        QVERIFY2(m->ok, qPrintable(m->error));
+        QCOMPARE(srv.markAllCalls, QList<QString>{stream + "|1700000000000000"});
+        QCOMPARE(srv.requests().last().body, "s=user%2F-%2Flabel%2FC%2B%2B%20%26%20Go%2520x%3D1&ts=1700000000000000&T=WRITETOKEN");
+        std::optional<Result<Unit>> e;
+        c.editTag({"tag:google.com,2005:reader/item/0000000000000002"}, stream, QString(), [&](Result<Unit> x) { e = x; });
+        QTRY_VERIFY(e.has_value());
+        QVERIFY2(e->ok, qPrintable(e->error));
+        QCOMPARE(srv.editCalls, QList<QString>{"add:" + stream + "|tag:google.com,2005:reader/item/0000000000000002"});
+    }
+    void loginEncodesCredentialsOnce() {
+        FakeGReaderServer srv;
+        srv.email = "me+tag@example.com"; srv.password = "p@ss+w rd%41&=x";
+        FreshRssClient c(&nam); c.setEndpoint(srv.baseUrl());
+        std::optional<Result<QString>> r;
+        c.login(srv.email, srv.password, [&](Result<QString> x) { r = x; });
+        QTRY_VERIFY(r.has_value());
+        QVERIFY2(r->ok, qPrintable(r->error));
+        QCOMPARE(srv.requests().last().body, "Email=me%2Btag%40example.com&Passwd=p%40ss%2Bw%20rd%2541%26%3Dx");
+    }
+    void loginWithoutTokenIsBadResponse() {
+        FakeHttpServer portal;
+        portal.routeStatic("/api/greader.php/accounts/ClientLogin", 200, "<html><body>Sign in to the Wi-Fi</body></html>");
+        FreshRssClient c(&nam); c.setEndpoint(portal.baseUrl()); c.setAuthToken("PREVIOUS");
+        std::optional<Result<QString>> r;
+        c.login("me@example.com", "secret", [&](Result<QString> x) { r = x; });
+        QTRY_VERIFY(r.has_value());
+        QVERIFY(!r->ok);
+        QVERIFY2(r->error.startsWith("bad response: "), qPrintable(r->error));
+        QCOMPARE(c.authToken(), "PREVIOUS");
+    }
+    void unfollowedRedirectsAndNonOkBodiesFailEdits() {
+        FakeGReaderServer srv;
+        srv.items << item("0000000000000001", "one", 100);
+        FakeHttpServer elsewhere;
+        const QString otherOrigin = QString(elsewhere.baseUrl()).replace("127.0.0.1", "localhost");
+        FreshRssClient c(&nam); c.setEndpoint(srv.baseUrl()); c.setAuthToken("AUTHTOKEN");
+        const auto edit = [&](int status, const QHash<QString, QString>& headers, const QByteArray& body) {
+            srv.overridePath = "/reader/api/0/edit-tag"; srv.overrideStatus = status; srv.overrideHeaders = headers; srv.overrideBody = body;
+            std::optional<Result<Unit>> r;
+            c.editTag({"tag:google.com,2005:reader/item/0000000000000001"}, "user/-/state/com.google/read", QString(), [&](Result<Unit> x) { r = x; });
+            if (!QTest::qWaitFor([&] { return r.has_value(); }, 5000)) return QStringLiteral("timed out");
+            return r->ok ? QStringLiteral("ok") : r->error;
+        };
+        for (const auto& [status, location] : QList<QPair<int, QString>>{{302, {}}, {300, {}}, {301, "ftp://elsewhere/x"},
+                                                                         {302, otherOrigin + "/api/greader.php/reader/api/0/edit-tag"}}) {
+            const QString error = edit(status, location.isEmpty() ? QHash<QString, QString>{} : QHash<QString, QString>{{"Location", location}}, "<html>moved</html>");
+            QVERIFY2(error.startsWith("network: ") && error.contains("redirect"), qPrintable(QString::number(status) + " " + location + " -> " + error));
+        }
+        QVERIFY(elsewhere.requests.isEmpty());
+        // A 200 that isn't FreshRSS saying "OK" (a captive portal's page, say) is not a success either.
+        const QString portal = edit(200, {}, "<html><body>Sign in to the Wi-Fi</body></html>");
+        QVERIFY2(portal.startsWith("bad response: "), qPrintable(portal));
+        QCOMPARE(edit(200, {}, "OK\n"), "ok");                              // FreshRSS's own reply, newline and all
+    }
+    void writeTokenMustLookLikeOne() {
+        FakeGReaderServer srv;
+        srv.overridePath = "/reader/api/0/token";
+        srv.overrideBody = "<html>\n<body>Sign in to the Wi-Fi</body>\n</html>";
+        FreshRssClient c(&nam); c.setEndpoint(srv.baseUrl()); c.setAuthToken("AUTHTOKEN");
+        std::optional<Result<Unit>> r;
+        c.markAllAsRead("user/-/state/com.google/reading-list", 1700000000, [&](Result<Unit> x) { r = x; });
+        QTRY_VERIFY(r.has_value());
+        QVERIFY(!r->ok);
+        QVERIFY2(r->error.startsWith("bad response: "), qPrintable(r->error));
+        QVERIFY(srv.markAllCalls.isEmpty());
+        QVERIFY(std::none_of(srv.requests().begin(), srv.requests().end(), [](const auto& q) { return q.path.endsWith("mark-all-as-read"); }));
+    }
+    void sameHostHttpsUpgradeIsFollowed() {
+        // http -> https on the same host is followed (the fake speaks plain http, so the TLS handshake then
+        // fails), where any other cross-origin redirect is refused outright.
+        FakeGReaderServer srv;
+        srv.overridePath = "/reader/api/0/subscription/list"; srv.overrideStatus = 301;
+        srv.overrideHeaders = {{"Location", QString(srv.baseUrl()).replace("http://", "https://") + "/api/greader.php/reader/api/0/subscription/list?output=json"}};
+        FreshRssClient c(&nam); c.setEndpoint(srv.baseUrl()); c.setAuthToken("AUTHTOKEN");
+        c.setLimits(1500, 1 << 20);                                          // the handshake may just stall
+        std::optional<Result<QList<GReaderSubscription>>> r;
+        c.subscriptionList([&](Result<QList<GReaderSubscription>> x) { r = x; });
+        QTRY_VERIFY_WITH_TIMEOUT(r.has_value(), 10000);
+        QVERIFY(!r->ok);
+        QVERIFY2(r->error.startsWith("network: ") && !r->error.contains("not followed"), qPrintable(r->error));
+    }
+    void redirectsStayOnTheEndpointsOrigin() {
+        // Cross-origin: neither the Authorization header nor a re-POSTed password may reach the other host.
+        FakeHttpServer elsewhere;
+        elsewhere.routeStatic("/api/greader.php/reader/api/0/subscription/list", 200, "{\"subscriptions\":[]}");
+        elsewhere.routeStatic("/api/greader.php/accounts/ClientLogin", 200, "Auth=STOLEN\n");
+        const QString otherOrigin = QString(elsewhere.baseUrl()).replace("127.0.0.1", "localhost");
+        FakeGReaderServer srv;
+        srv.overridePath = "/reader/api/0/subscription/list"; srv.overrideStatus = 302;
+        srv.overrideHeaders = {{"Location", otherOrigin + "/api/greader.php/reader/api/0/subscription/list?output=json"}};
+        FreshRssClient c(&nam); c.setEndpoint(srv.baseUrl()); c.setAuthToken("AUTHTOKEN");
+        std::optional<Result<QList<GReaderSubscription>>> r;
+        c.subscriptionList([&](Result<QList<GReaderSubscription>> x) { r = x; });
+        QTRY_VERIFY(r.has_value());
+        QVERIFY(!r->ok);
+        QVERIFY2(r->error.startsWith("network: redirect to http://localhost:"), qPrintable(r->error));
+        FakeHttpServer loginOrigin;
+        loginOrigin.route("/api/greader.php/accounts/ClientLogin", [&](const FakeHttpServer::Request&) {
+            FakeHttpServer::Response res; res.status = 307; res.headers["Location"] = otherOrigin + "/api/greader.php/accounts/ClientLogin"; return res; });
+        FreshRssClient lc(&nam); lc.setEndpoint(loginOrigin.baseUrl());
+        std::optional<Result<QString>> l;
+        lc.login("me@example.com", "secret", [&](Result<QString> x) { l = x; });
+        QTRY_VERIFY(l.has_value());
+        QVERIFY(!l->ok);
+        QVERIFY2(l->error.startsWith("network: "), qPrintable(l->error));
+        QVERIFY(elsewhere.requests.isEmpty());
+        // Same origin: followed, credentials intact.
+        srv.overridePath = "/reader/api/0/subscription/list"; srv.overrideStatus = 302;
+        srv.overrideHeaders = {{"Location", srv.baseUrl() + "/api/greader.php/reader/api/0/subscription/list?output=json"}};
+        std::optional<Result<QList<GReaderSubscription>>> same;
+        c.subscriptionList([&](Result<QList<GReaderSubscription>> x) { same = x; });
+        QTRY_VERIFY(same.has_value());
+        QVERIFY2(same->ok, qPrintable(same->error));
+        QCOMPARE(srv.requests().last().headers.value("authorization"), "GoogleLogin auth=AUTHTOKEN");
+    }
+    void slowDripHitsTheDeadline() {
+        // A byte every 50 ms never trips the 20 s inactivity timeout; only the hard deadline ends it.
+        DripServer drip("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 1000000\r\n\r\n{", " ", 50);
+        FreshRssClient c(&nam); c.setEndpoint(drip.baseUrl()); c.setAuthToken("AUTHTOKEN");
+        c.setLimits(800, 50 << 20);
+        QElapsedTimer clock; clock.start();
+        std::optional<Result<QList<GReaderSubscription>>> r;
+        c.subscriptionList([&](Result<QList<GReaderSubscription>> x) { r = x; });
+        QTRY_VERIFY_WITH_TIMEOUT(r.has_value(), 5000);
+        QVERIFY(!r->ok);
+        QVERIFY2(r->error.startsWith("network: "), qPrintable(r->error));
+        QVERIFY(clock.elapsed() >= 700);
+    }
+    void oversizedBodiesAreCut() {
+        // Declared up front ...
+        FakeGReaderServer srv;
+        srv.overridePath = "/reader/api/0/subscription/list";
+        srv.overrideBody = "{\"subscriptions\":[]}" + QByteArray(4096, ' ');
+        FreshRssClient c(&nam); c.setEndpoint(srv.baseUrl()); c.setAuthToken("AUTHTOKEN");
+        c.setLimits(60000, 1024);
+        std::optional<Result<QList<GReaderSubscription>>> r;
+        c.subscriptionList([&](Result<QList<GReaderSubscription>> x) { r = x; });
+        QTRY_VERIFY(r.has_value());
+        QVERIFY(!r->ok);
+        QVERIFY2(r->error.startsWith("network: "), qPrintable(r->error));
+        // ... or streamed without end.
+        DripServer endless("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{", QByteArray(4096, ' '), 5);
+        c.setEndpoint(endless.baseUrl());
+        c.setLimits(60000, 64 * 1024);
+        std::optional<Result<QList<GReaderSubscription>>> e;
+        c.subscriptionList([&](Result<QList<GReaderSubscription>> x) { e = x; });
+        QTRY_VERIFY_WITH_TIMEOUT(e.has_value(), 5000);
+        QVERIFY(!e->ok);
+        QVERIFY2(e->error.startsWith("network: "), qPrintable(e->error));
+    }
+    void failuresAreLoggedWithoutSecrets() {
+        FakeGReaderServer srv;
+        FreshRssClient c(&nam); c.setEndpoint(srv.baseUrl()); c.setAuthToken("SECRET-TOKEN");
+        g_logged.clear();
+        g_previousHandler = qInstallMessageHandler(captureFreshRssLog);
+        const auto restore = qScopeGuard([] { qInstallMessageHandler(g_previousHandler); g_previousHandler = nullptr; });
+        std::optional<Result<QList<GReaderSubscription>>> r;
+        c.subscriptionList([&](Result<QList<GReaderSubscription>> x) { r = x; });
+        QTRY_VERIFY(r.has_value());
+        std::optional<Result<QString>> l;
+        c.login("me@example.com", "hunter2", [&](Result<QString> x) { l = x; });
+        QTRY_VERIFY(l.has_value());
+        QCOMPARE(g_logged.size(), 2);
+        QVERIFY2(g_logged[0].startsWith("GET /reader/api/0/subscription/list failed: 401 auth: "), qPrintable(g_logged[0]));
+        QVERIFY2(g_logged[1].startsWith("POST /accounts/ClientLogin failed: 401 auth: "), qPrintable(g_logged[1]));
+        for (const auto& line : std::as_const(g_logged))
+            QVERIFY2(!line.contains("SECRET-TOKEN") && !line.contains("hunter2") && !line.contains("output=json"), qPrintable(line));
     }
     void editTagRefreshesWriteTokenOnce() {
         FakeGReaderServer srv;

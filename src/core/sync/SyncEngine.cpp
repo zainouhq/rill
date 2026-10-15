@@ -2,6 +2,8 @@
 #include "Log.h"
 #include <QDateTime>
 #include <algorithm>
+#include <chrono>
+#include <limits>
 
 namespace rill {
 
@@ -12,9 +14,14 @@ SyncEngine::SyncEngine(Store& store, QObject* parent)
 }
 
 void SyncEngine::setIntervalMinutes(int minutes) {
-    m_intervalMinutes = std::max(0, minutes);
-    m_timer.stop();
-    if (m_intervalMinutes > 0) m_timer.start(m_intervalMinutes * 60 * 1000);
+    minutes = std::max(0, minutes);
+    // AppController re-applies every setting on any settings change; restarting the timer each time
+    // would keep pushing the next tick out and starve auto-refresh.
+    if (minutes == m_intervalMinutes && m_timer.isActive() == (minutes > 0)) return;
+    m_intervalMinutes = minutes;
+    if (minutes == 0) { m_timer.stop(); return; }
+    // QTimer counts int milliseconds: compute wide and clamp (~24.8 days) rather than overflow past 35,791 minutes.
+    m_timer.start(std::chrono::milliseconds(std::min<qint64>(qint64(minutes) * 60'000, std::numeric_limits<int>::max())));
 }
 
 qint64 SyncEngine::backoffSeconds(int failCount) const {
@@ -30,15 +37,25 @@ void SyncEngine::setSyncing(bool on) {
 }
 
 void SyncEngine::refreshAll(bool force) {
-    if (m_syncing) return;
+    if (m_syncing) {
+        // Ctrl+R, a timer tick, a re-login or an import arriving mid-run: run again once this run
+        // ends instead of dropping the request; forced if any of the coalesced requests was.
+        m_followUp = true;
+        m_followUpForce = m_followUpForce || force;
+        return;
+    }
+    queueAccounts(force);
+    setSyncing(true);
+    runNext();                                          // no accounts: still emits finished
+}
+
+void SyncEngine::queueAccounts(bool force) {
     for (const auto& acc : m_store.accounts()) {
         // Signed-out accounts stay quiet until re-login (or a forced refresh) clears the error:
         // otherwise every cycle re-derives the same auth failure and burns a toast for nothing.
         if (!force && acc.lastError.startsWith("auth:")) continue;
         m_jobs.append(Job{acc.id, std::nullopt, force});
     }
-    setSyncing(true);
-    runNext();                                          // no accounts: still emits finished
 }
 
 void SyncEngine::refreshFeed(qint64 feedId) {
@@ -49,6 +66,10 @@ void SyncEngine::refreshFeed(qint64 feedId) {
 }
 
 void SyncEngine::runNext() {
+    if (m_jobs.isEmpty() && m_followUp) {
+        m_followUp = false;
+        queueAccounts(std::exchange(m_followUpForce, false));   // syncing stays on: one run, as far as listeners can tell
+    }
     if (m_jobs.isEmpty()) {
         setSyncing(false);
         maybePrune();
@@ -80,6 +101,7 @@ void SyncEngine::runAccount(const Job& job) {
     });
 
     m_queue.drain(*source, account.id, [this, source, account, job, now](ActionQueue::DrainResult result) {
+        if (result.dropped > 0) emit actionsDropped(account.id, result.dropped);
         if (!result.stoppedOn.isEmpty()) { finishAccount(source, account, result.stoppedOn); return; }
         source->fetchSubscriptions(m_store.feeds(account.id), [this, source, account, job, now](Result<SubscriptionSnapshot> subs) {
             if (!subs.ok) { finishAccount(source, account, subs.error); return; }
@@ -91,58 +113,70 @@ void SyncEngine::runAccount(const Job& job) {
                 if (job.force || f.nextRefreshAt <= now) due << f;
             }
             SyncCursor cursor; cursor.lastSyncAt = account.lastSyncAt;
-            source->fetchItems(due, cursor, [this, source, account](Result<ItemBatch> batch) {
+            // The next incremental window (ot = lastSyncAt - 300) starts from here, not from when this
+            // run finishes: items crawled while the fetch is under way must fall inside it.
+            const qint64 fetchStartedAt = m_now();
+            source->fetchItems(due, cursor, [this, source, account, fetchStartedAt](Result<ItemBatch> batch) {
                 if (!batch.ok) { finishAccount(source, account, batch.error); return; }
                 applyBatch(account, batch.value);
-                source->fetchStateIds([this, source, account](Result<StateSnapshot> state) {
-                    if (state.ok && state.value.available && m_store.account(account.id)) {
+                source->fetchStateIds([this, source, account, fetchStartedAt](Result<StateSnapshot> state) {
+                    if (!state.ok) qCWarning(rillSync) << "fetching read/starred state for" << account.name << "failed:" << state.error;
+                    else if (state.value.available && m_store.account(account.id)) {
                         const auto r = m_store.applyRemoteState(account.id, state.value.unreadRemoteIds, state.value.starredRemoteIds);
                         qCInfo(rillSync) << "reconciled" << account.name << "read" << r.readChanged << "star" << r.starChanged;
                     }
-                    finishAccount(source, account, QString());
+                    finishAccount(source, account, QString(), fetchStartedAt);
                 });
             });
         });
     });
 }
 
-void SyncEngine::finishAccount(Source* source, AccountRecord account, const QString& error) {
-    if (!m_store.account(account.id)) {
+void SyncEngine::finishAccount(Source* source, AccountRecord account, const QString& error, qint64 syncedAt) {
+    const auto current = m_store.account(account.id);
+    if (!current) {
         // The account was removed while this sync was in flight: finish the chain cleanly
         // without writing a sync result to a row that no longer exists.
         qCInfo(rillSync) << "account" << account.id << "removed mid-sync; skipping result write";
         emit accountFinished(account.id, QString());
-        source->deleteLater();
-        runNext();
-        return;
+    } else if (error.startsWith("auth:") && current->authToken != account.authToken) {
+        // Signed in again while this run was still using the old token: its auth failure is stale, and
+        // writing it would bring the banner back and park the account. The re-login's own refresh,
+        // queued behind this run, syncs with the new token.
+        qCInfo(rillSync) << "account" << account.name << "re-authenticated mid-sync; dropping stale" << error;
+        emit accountFinished(account.id, QString());
+    } else {
+        if (!error.isEmpty()) qCWarning(rillSync) << "account" << account.name << "failed:" << error;
+        m_store.setAccountSyncResult(account.id, error.isEmpty() ? syncedAt : current->lastSyncAt, error);
+        emit accountFinished(account.id, error);
     }
-    if (!error.isEmpty()) qCWarning(rillSync) << "account" << account.name << "failed:" << error;
-    m_store.setAccountSyncResult(account.id, error.isEmpty() ? m_now() : account.lastSyncAt, error);
-    emit accountFinished(account.id, error);
     source->deleteLater();
     runNext();
 }
 
 void SyncEngine::reconcile(const AccountRecord& account, const SubscriptionSnapshot& snap) {
     if (!m_store.account(account.id)) return;   // account removed mid-sync: nothing to reconcile against
+    m_store.beginBulk();   // one transaction and one round of model resets per snapshot, not one per row
     QHash<QString, qint64> folderIds;
     for (auto folder : snap.folders) {
         folder.accountId = account.id;
         folderIds[folder.remoteId] = m_store.upsertFolder(folder);
     }
-    QSet<QString> seenUrls;
+    // upsertFeed matches by remote id, falling back to url for feeds without one, so the rows it
+    // returns are exactly the feeds still subscribed; a feed whose URL moved keeps its row.
+    QSet<qint64> kept;
     for (auto feed : snap.feeds) {
         feed.accountId = account.id;
         const QString folderRemote = snap.feedFolderRemoteIds.value(feed.remoteId);
         if (!folderRemote.isEmpty() && folderIds.contains(folderRemote)) feed.folderId = folderIds[folderRemote];
         else feed.folderId.reset();
-        m_store.upsertFeed(feed);
-        seenUrls.insert(feed.url);
+        if (const qint64 id = m_store.upsertFeed(feed)) kept.insert(id);
     }
     for (const auto& existing : m_store.feeds(account.id))
-        if (!seenUrls.contains(existing.url)) m_store.removeFeed(existing.id);
+        if (!kept.contains(existing.id)) m_store.removeFeed(existing.id);
     for (const auto& folder : m_store.folders(account.id))
         if (!folder.remoteId.isEmpty() && !folderIds.contains(folder.remoteId)) m_store.removeFolder(folder.id);
+    m_store.endBulk();
 }
 
 void SyncEngine::applyBatch(const AccountRecord& account, const ItemBatch& batch) {

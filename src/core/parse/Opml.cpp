@@ -4,38 +4,45 @@
 
 namespace rill {
 
+using namespace Qt::StringLiterals;
+
 namespace {
 
-OpmlFeed feedFromAttrs(const QXmlStreamAttributes& a) {
-    OpmlFeed f;
-    f.title = a.value("title").toString();
-    if (f.title.isEmpty()) f.title = a.value("text").toString();
-    f.xmlUrl = a.value("xmlUrl").toString();
-    f.htmlUrl = a.value("htmlUrl").toString();
-    return f;
+// Exporters disagree on attribute case (xmlUrl, xmlurl, XMLURL).
+QString attr(const QXmlStreamAttributes& attrs, QLatin1StringView name) {
+    for (const auto& a : attrs)
+        if (a.name().compare(name, Qt::CaseInsensitive) == 0) return a.value().toString().trimmed();
+    return {};
 }
 
-// Reads the children of the current <outline>/<body>. Feeds go to `feeds`;
-// child folders are appended to doc.folders with a path-joined title.
+QString feedUrlOf(const QXmlStreamAttributes& a) {
+    const QString xmlUrl = attr(a, "xmlUrl"_L1);
+    if (!xmlUrl.isEmpty()) return xmlUrl;
+    const QString type = attr(a, "type"_L1).toLower();
+    return type == u"rss" || type == u"atom" ? attr(a, "url"_L1) : QString();
+}
+
+// Reads the children of the current <outline>/<body>. Feeds go to `feeds`; Rill has one level of
+// folders, so nested folders become path-titled ones ("Tech / Deep"), and an outline that only
+// holds other folders is just a path prefix rather than an (empty) folder of its own.
 void readOutlines(QXmlStreamReader& r, OpmlDocument& doc, QList<OpmlFeed>& feeds, const QString& path) {
     while (r.readNextStartElement()) {
         if (r.name() != QLatin1String("outline")) { r.skipCurrentElement(); continue; }
         const auto a = r.attributes();
-        if (!a.value("xmlUrl").isEmpty()) {
-            feeds.append(feedFromAttrs(a));
+        QString title = attr(a, "title"_L1);
+        if (title.isEmpty()) title = attr(a, "text"_L1);
+        if (const QString url = feedUrlOf(a); !url.isEmpty()) {
+            feeds.append({title, url, attr(a, "htmlUrl"_L1)});
             r.skipCurrentElement();
             continue;
         }
-        QString title = a.value("title").toString();
-        if (title.isEmpty()) title = a.value("text").toString();
         const QString fullTitle = path.isEmpty() ? title : path + " / " + title;
-        OpmlFolder folder;
-        folder.title = fullTitle;
-        const int index = doc.folders.size();
-        doc.folders.append(folder);
+        const qsizetype index = doc.folders.size();
+        doc.folders.append(OpmlFolder{fullTitle, {}});
         QList<OpmlFeed> childFeeds;
         readOutlines(r, doc, childFeeds, fullTitle);
-        doc.folders[index].feeds = childFeeds;
+        if (childFeeds.isEmpty() && doc.folders.size() > index + 1) doc.folders.removeAt(index);
+        else doc.folders[index].feeds = childFeeds;
     }
 }
 

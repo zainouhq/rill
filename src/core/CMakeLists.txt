@@ -2,6 +2,7 @@ qt_add_library(rillcore STATIC
     Version.h Version.cpp
     Log.h Log.cpp
     Types.h
+    Url.h Url.cpp
     parse/HtmlText.h parse/HtmlText.cpp
     parse/FeedParser.h parse/FeedParser.cpp
     parse/Opml.h parse/Opml.cpp

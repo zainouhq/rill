@@ -12,6 +12,8 @@ const QString kRead = QStringLiteral("user/-/state/com.google/read");
 const QString kStarred = QStringLiteral("user/-/state/com.google/starred");
 constexpr int kPageSize = 500;
 constexpr int kMaxPages = 10;
+constexpr int kInitialIds = 10000;
+constexpr int kMaxIdPages = 20;
 }
 
 FreshRssSource::FreshRssSource(QNetworkAccessManager* nam, const AccountRecord& account,
@@ -47,7 +49,7 @@ void FreshRssSource::fetchSubscriptions(const QList<FeedRecord>&, Callback<Subsc
 ArticleRecord FreshRssSource::toArticle(const GReaderItem& item, qint64 now) {
     ArticleRecord a;
     a.remoteId = item.id; a.guid = item.id; a.url = item.url; a.author = item.author;
-    a.title = item.title.isEmpty() ? QStringLiteral("(untitled)") : HtmlText::toPlainText(item.title);
+    a.title = item.title.isEmpty() ? QStringLiteral("(untitled)") : HtmlText::titleText(item.title);
     a.contentHtml = item.contentHtml;
     a.summary = HtmlText::summary(item.contentHtml);
     a.publishedAt = item.published > 0 ? item.published : now;
@@ -74,13 +76,15 @@ void FreshRssSource::fetchItems(const QList<FeedRecord>& /*feeds*/, const SyncCu
 
 void FreshRssSource::fetchInitial(Callback<ItemBatch> done) {
     const qint64 now = m_now();
-    m_client.streamItemIds(kReadingList, kRead, 10000, [this, now, done](Result<QStringList> unread) {
+    // One page each: these ids only pick which contents to pull (the newest unread and starred), so a cut-off
+    // here is harmless. The authoritative state comes from fetchStateIds, which pages through everything.
+    m_client.streamItemIds(kReadingList, kRead, kInitialIds, QString(), [this, now, done](Result<GReaderIds> unread) {
         if (!unread.ok) { done(Result<ItemBatch>::failure(unread.error)); return; }
-        m_client.streamItemIds(kStarred, QString(), 10000, [this, now, done, unreadIds = unread.value](Result<QStringList> starred) {
+        m_client.streamItemIds(kStarred, QString(), kInitialIds, QString(), [this, now, done, unreadIds = unread.value.ids](Result<GReaderIds> starred) {
             if (!starred.ok) { done(Result<ItemBatch>::failure(starred.error)); return; }
             QSet<QString> seen(unreadIds.begin(), unreadIds.end());
             QStringList ids = unreadIds;
-            for (const auto& id : starred.value) if (!seen.contains(id)) { seen.insert(id); ids << id; }
+            for (const auto& id : starred.value.ids) if (!seen.contains(id)) { seen.insert(id); ids << id; }
             m_client.itemContents(ids, [this, now, done](Result<QList<GReaderItem>> contents) {
                 if (!contents.ok) { done(Result<ItemBatch>::failure(contents.error)); return; }
                 auto acc = std::make_shared<QList<GReaderItem>>(contents.value);
@@ -99,19 +103,41 @@ void FreshRssSource::fetchPages(qint64 since, const QString& continuation, int p
         if (!r.ok) { done(Result<ItemBatch>::failure(r.error)); return; }
         acc->append(r.value.items);
         if (!r.value.continuation.isEmpty() && page + 1 < kMaxPages) { fetchPages(since, r.value.continuation, page + 1, acc, std::move(done)); return; }
-        done(Result<ItemBatch>::success(batchFrom(*acc, m_now())));
+        if (!r.value.continuation.isEmpty()) qCWarning(rillFreshRss) << "stopped after" << kMaxPages << "pages of items; older ones in the window are skipped";
+        const ItemBatch batch = batchFrom(*acc, m_now());
+        qCInfo(rillFreshRss) << "fetched" << batch.remoteArticles.size() << "item(s) in" << page + 1 << "page(s)";
+        done(Result<ItemBatch>::success(batch));
+    });
+}
+
+// The result is applied as the full remote state, where a missing id reads as "read" or "unstarred": so either
+// every page arrives, or this fails (on any page, or past kMaxIdPages) and nothing is applied.
+void FreshRssSource::fetchAllIds(const QString& stream, const QString& excludeTag, const QString& continuation, int page,
+                                 std::shared_ptr<QStringList> acc, Callback<QStringList> done) {
+    m_client.streamItemIds(stream, excludeTag, m_idPageSize, continuation, [this, stream, excludeTag, page, acc, done](Result<GReaderIds> r) {
+        if (!r.ok) { done(Result<QStringList>::failure(r.error)); return; }
+        acc->append(r.value.ids);
+        if (r.value.continuation.isEmpty()) { done(Result<QStringList>::success(*acc)); return; }
+        if (page + 1 >= kMaxIdPages) {
+            const QString problem = QStringLiteral("bad response: more than %1 ids in %2").arg(acc->size()).arg(stream);
+            qCWarning(rillFreshRss).noquote() << problem << "- remote state not applied";
+            done(Result<QStringList>::failure(problem));
+            return;
+        }
+        fetchAllIds(stream, excludeTag, r.value.continuation, page + 1, acc, done);
     });
 }
 
 void FreshRssSource::fetchStateIds(Callback<StateSnapshot> done) {
-    m_client.streamItemIds(kReadingList, kRead, 10000, [this, done](Result<QStringList> unread) {
+    fetchAllIds(kReadingList, kRead, QString(), 0, std::make_shared<QStringList>(), [this, done](Result<QStringList> unread) {
         if (!unread.ok) { done(Result<StateSnapshot>::failure(unread.error)); return; }
-        m_client.streamItemIds(kStarred, QString(), 10000, [done, unreadIds = unread.value](Result<QStringList> starred) {
+        fetchAllIds(kStarred, QString(), QString(), 0, std::make_shared<QStringList>(), [done, unreadIds = unread.value](Result<QStringList> starred) {
             if (!starred.ok) { done(Result<StateSnapshot>::failure(starred.error)); return; }
             StateSnapshot s;
             s.available = true;
             for (const auto& id : unreadIds) s.unreadRemoteIds.insert(id);
             for (const auto& id : starred.value) s.starredRemoteIds.insert(id);
+            qCInfo(rillFreshRss) << "remote state:" << s.unreadRemoteIds.size() << "unread," << s.starredRemoteIds.size() << "starred";
             done(Result<StateSnapshot>::success(s));
         });
     });

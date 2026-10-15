@@ -8,7 +8,9 @@ class FakeHttpServer : public QObject {
     Q_OBJECT
 public:
     struct Request { QString method, path, query; QHash<QString, QString> headers; QByteArray body; };
-    struct Response { int status = 200; QByteArray body; QHash<QString, QString> headers; };
+    // streamIntervalMs > 0 sends no Content-Length and then repeats `body` every interval until the
+    // client hangs up: an endless stream, like internet radio behind a feed URL.
+    struct Response { int status = 200; QByteArray body; QHash<QString, QString> headers; int streamIntervalMs = 0; };
     using Handler = std::function<Response(const Request&)>;
 
     explicit FakeHttpServer(QObject* parent = nullptr);

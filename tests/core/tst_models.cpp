@@ -92,7 +92,49 @@ private slots:
         QCOMPARE(role(m, 7, "unreadCount").toInt(), 0);
         QCOMPARE(role(m, 0, "unreadCount").toInt(), 2);
         s.setStarred(rows[0].id, true);
+        QCOMPARE(role(m, 1, "unreadCount").toInt(), 0);              // Starred badge counts unread starred; this one is read
+        s.setStarred(s.articles({ViewKind::Feed, f.feedA})[0].id, true);
         QCOMPARE(role(m, 1, "unreadCount").toInt(), 1);
+        QCOMPARE(reset.count(), 0);
+    }
+    void sidebarSmartBadgesFollowAccountFilter() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const Fx f = seed(s);
+        s.setStarred(s.articles({ViewKind::Feed, f.feedA})[0].id, true);
+        const qint64 rlAcc = s.accountByKind("readlater")->id;
+        ArticleRecord saved; saved.feedId = s.feeds(rlAcc)[0].id; saved.guid = saved.url = "https://saved"; saved.title = "Saved";
+        s.insertRemoteArticle(saved);
+        AccountRecord b; b.kind = "freshrss"; b.name = "FR"; const qint64 accB = s.addAccount(b);
+        SidebarModel m(s);
+        QCOMPARE(role(m, 1, "unreadCount").toInt(), 1);              // Starred
+        QCOMPARE(role(m, 2, "unreadCount").toInt(), 1);              // Read Later
+        m.setAccountFilter(accB);
+        QCOMPARE(role(m, 1, "unreadCount").toInt(), 0);
+        QCOMPARE(role(m, 2, "unreadCount").toInt(), 0);
+        m.setAccountFilter(f.acc);
+        QCOMPARE(role(m, 1, "unreadCount").toInt(), 1);
+        QCOMPARE(role(m, 2, "unreadCount").toInt(), 0);
+        m.setAccountFilter(rlAcc);
+        QCOMPARE(role(m, 1, "unreadCount").toInt(), 0);
+        QCOMPARE(role(m, 2, "unreadCount").toInt(), 1);
+    }
+    void sidebarUnchangedStructureUpdatesInPlace() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const Fx f = seed(s);
+        SidebarModel m(s);
+        QAbstractItemModelTester tester(&m);
+        QSignalSpy reset(&m, &QAbstractItemModel::modelReset);
+        QSignalSpy changed(&m, &QAbstractItemModel::dataChanged);
+        s.setAccountSyncResult(f.acc, 123, QString());               // every sync end
+        s.setAccountMarkReadOnScroll(f.acc, true);
+        auto beta = *s.feed(f.feedB); beta.title = "Beta 2"; s.updateFeed(beta);
+        QCOMPARE(reset.count(), 0);
+        QCOMPARE(changed.count(), 1);
+        QCOMPARE(changed[0][0].toModelIndex().row(), 7);
+        QCOMPARE(role(m, 7, "title").toString(), "Beta 2");
+        auto acc = *s.account(f.acc); acc.name = "Mine"; s.updateAccount(acc);
+        QCOMPARE(reset.count(), 0);
+        QCOMPARE(role(m, 4, "title").toString(), "Mine");
     }
     void sidebarRebuildsWhenFeedsChange() {
         Store s; QVERIFY(s.open(":memory:"));
@@ -142,17 +184,47 @@ private slots:
         m.setView(int(ViewKind::Unread), 0);
         QCOMPARE(m.rowCount(), 2);
     }
-    void newArticlesResetTheModel() {
+    void backgroundChangesInsertAndRemoveRows() {
         Store s; QVERIFY(s.open(":memory:"));
         const Fx f = seed(s);
         ArticleListModel m(s);
+        QAbstractItemModelTester tester(&m);
         m.setView(int(ViewKind::All), 0);
         QSignalSpy reset(&m, &QAbstractItemModel::modelReset);
-        ParsedItem i; i.guid = "b2"; i.title = "New"; i.publishedAt = QDateTime({2025, 9, 9}, {0, 0}, QTimeZone::UTC);
-        s.upsertArticles(f.feedB, {i}, 200);
+        QSignalSpy inserted(&m, &QAbstractItemModel::rowsInserted);
+        QSignalSpy removed(&m, &QAbstractItemModel::rowsRemoved);
+        QSignalSpy count(&m, &ArticleListModel::countChanged);
+        const auto day = [](int d) { return QDateTime({2025, 9, d}, {0, 0}, QTimeZone::UTC); };
+        ParsedItem top; top.guid = "b2"; top.title = "New"; top.publishedAt = day(9);
+        ParsedItem mid; mid.guid = "b3"; mid.title = "Middle"; mid.publishedAt = day(2).addSecs(13 * 3600);   // seed rows publish at noon
+        s.upsertArticles(f.feedB, {top, mid}, 200);                  // a sync: new rows on top and in between
+        QCOMPARE(reset.count(), 0);
+        QCOMPARE(inserted.count(), 2);
+        QCOMPARE(m.rowCount(), 5);
+        QCOMPARE(count.count(), 1);
+        const QStringList order = {"New", "Gardening", "Middle", "Rust two", "Rust one"};
+        for (int i = 0; i < order.size(); ++i) QCOMPARE(role(m, i, "title").toString(), order[i]);
+        s.setRead(m.articleIdAt(1), true); s.setRead(m.articleIdAt(4), true);
+        QVERIFY(s.prune(1, QDateTime::currentSecsSinceEpoch()) == 2);   // retention drops two non-adjacent rows
+        QCOMPARE(reset.count(), 0);
+        QCOMPARE(removed.count(), 2);
+        const QStringList left = {"New", "Middle", "Rust two"};
+        QCOMPARE(m.rowCount(), 3);
+        for (int i = 0; i < left.size(); ++i) QCOMPARE(role(m, i, "title").toString(), left[i]);
+    }
+    void reorderedRowsStillReset() {
+        Store s; QVERIFY(s.open(":memory:"));
+        seed(s);
+        const qint64 rlFeed = s.feeds(s.accountByKind("readlater")->id)[0].id;
+        s.saveReadLater(rlFeed, "https://old", 1);
+        ArticleListModel m(s);
+        QAbstractItemModelTester tester(&m);
+        m.setView(int(ViewKind::All), 0);
+        QCOMPARE(role(m, 3, "url").toString(), "https://old");
+        QSignalSpy reset(&m, &QAbstractItemModel::modelReset);
+        s.saveReadLater(rlFeed, "https://old", QDateTime::currentSecsSinceEpoch());   // a re-add moves it to the top
         QCOMPARE(reset.count(), 1);
-        QCOMPARE(m.rowCount(), 4);
-        QCOMPARE(role(m, 0, "title").toString(), "New");
+        QCOMPARE(role(m, 0, "url").toString(), "https://old");
     }
     void searchFiltersWithinView() {
         Store s; QVERIFY(s.open(":memory:"));
@@ -171,7 +243,7 @@ private slots:
     }
     void searchHighlightsTitle() {
         Store s; QVERIFY(s.open(":memory:"));
-        const Fx f = seed(s);
+        seed(s);
         ArticleListModel m(s);
         m.setView(int(ViewKind::All), 0);
         // No active search: highlightedTitle is just the (escaped) title, no <b>.
@@ -182,9 +254,64 @@ private slots:
         QVERIFY2(role(m, 0, "highlightedTitle").toString().contains("<b>Rust</b>"), qPrintable(role(m, 0, "highlightedTitle").toString()));
         QVERIFY2(role(m, 1, "highlightedTitle").toString().contains("<b>Rust</b>"), qPrintable(role(m, 1, "highlightedTitle").toString()));
     }
-    void sidebarAccountFilterScopesRows() {
+    void searchHighlightEscapesEachPiece() {
+        Store s; QVERIFY(s.open(":memory:"));
+        AccountRecord a; a.kind = "local"; a.name = "L"; const qint64 acc = s.addAccount(a);
+        FeedRecord fd; fd.accountId = acc; fd.url = "https://x"; fd.title = "X"; const qint64 feed = s.upsertFeed(fd);
+        ParsedItem i; i.guid = "g"; i.title = "Say \"hi\" & <bye>"; i.contentHtml = "<p>the text</p>"; s.upsertArticles(feed, {i}, 1);
+        ArticleListModel m(s);
+        m.setView(int(ViewKind::All), 0);
+        m.setSearchQuery("t");                                       // matches the body only; must not split &quot;
+        QCOMPARE(m.rowCount(), 1);
+        QCOMPARE(role(m, 0, "highlightedTitle").toString(), "Say &quot;hi&quot; &amp; &lt;bye&gt;");
+        m.setSearchQuery("bye");
+        QCOMPARE(role(m, 0, "highlightedTitle").toString(), "Say &quot;hi&quot; &amp; &lt;<b>bye</b>&gt;");
+        m.setSearchQuery("hi say");
+        QCOMPARE(role(m, 0, "highlightedTitle").toString(), "<b>Say</b> &quot;<b>hi</b>&quot; &amp; &lt;bye&gt;");
+    }
+    void unreadSearchKeepsReadRowsSticky() {
         Store s; QVERIFY(s.open(":memory:"));
         const Fx f = seed(s);
+        s.setRead(s.articles({ViewKind::Feed, f.feedB})[0].id, true);   // read before the view opened: not sticky
+        ArticleListModel m(s);
+        QAbstractItemModelTester tester(&m);
+        m.setView(int(ViewKind::Unread), 0);
+        m.setSearchQuery("gardening");
+        QCOMPARE(m.rowCount(), 0);
+        m.setSearchQuery("rust");
+        QCOMPARE(m.rowCount(), 2);
+        const qint64 first = m.articleIdAt(0), second = m.articleIdAt(1);
+        QSignalSpy reset(&m, &QAbstractItemModel::modelReset);
+        QSignalSpy removed(&m, &QAbstractItemModel::rowsRemoved);
+        s.setRead(first, true);                                      // activating a result
+        QCOMPARE(m.rowCount(), 2);
+        QCOMPARE(reset.count(), 0);
+        QCOMPARE(removed.count(), 0);
+        QCOMPARE(m.articleIdAt(0), first);
+        QCOMPARE(m.articleIdAt(1), second);
+        QCOMPARE(role(m, 0, "isRead").toBool(), true);
+        m.setSearchQuery("");                                        // the read result stays until the view is reselected
+        QCOMPARE(m.rowCount(), 2);
+        QCOMPARE(m.articleIdAt(0), first);
+        m.setView(int(ViewKind::Unread), 0);
+        QCOMPARE(m.rowCount(), 1);
+    }
+    void renamedFeedRepaintsArticleRows() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const Fx f = seed(s);
+        ArticleListModel m(s);
+        m.setView(int(ViewKind::All), 0);
+        QCOMPARE(role(m, 0, "feedTitle").toString(), "Beta");
+        QSignalSpy changed(&m, &QAbstractItemModel::dataChanged);
+        auto beta = *s.feed(f.feedB); beta.title = "Beta 2"; s.updateFeed(beta);
+        QCOMPARE(role(m, 0, "feedTitle").toString(), "Beta 2");
+        QCOMPARE(changed.count(), 1);
+        QCOMPARE(changed[0][0].toModelIndex().row(), 0);
+        QVERIFY(changed[0][2].value<QList<int>>().contains(ArticleListModel::FeedTitleRole));
+    }
+    void sidebarAccountFilterScopesRows() {
+        Store s; QVERIFY(s.open(":memory:"));
+        seed(s);
         AccountRecord b; b.kind = "freshrss"; b.name = "FR"; const qint64 accB = s.addAccount(b);
         FeedRecord fb; fb.accountId = accB; fb.url = "https://fr/feed"; fb.title = "FR feed"; s.upsertFeed(fb);
         SidebarModel m(s);
@@ -314,6 +441,31 @@ private slots:
         QCOMPARE(role(m, 1, "unreadCount").toInt(), 2);
         AccountRecord b; b.kind = "freshrss"; b.name = "FR"; s.addAccount(b);
         QCOMPARE(m.rowCount(), 4);
+    }
+    void accountsModelUpdatesInPlace() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const Fx f = seed(s);
+        AccountsModel m(s);
+        QAbstractItemModelTester tester(&m);
+        QSignalSpy reset(&m, &QAbstractItemModel::modelReset);
+        QSignalSpy changed(&m, &QAbstractItemModel::dataChanged);
+        s.setAccountMarkReadOnScroll(f.acc, true);
+        FeedRecord g; g.accountId = f.acc; g.url = "https://g/feed"; s.upsertFeed(g);
+        QCOMPARE(reset.count(), 0);
+        QCOMPARE(changed.count(), 0);
+        s.setAccountSyncResult(f.acc, 123, "auth: expired");          // a sync end: same rows, new state
+        QCOMPARE(reset.count(), 0);
+        QCOMPARE(changed.count(), 1);
+        QCOMPARE(changed[0][0].toModelIndex().row(), 1);
+        QCOMPARE(role(m, 1, "lastSyncAt").toLongLong(), 123);
+        QCOMPARE(role(m, 1, "lastError").toString(), "auth: expired");
+        auto acc = *s.account(f.acc); acc.name = "Mine"; s.updateAccount(acc);
+        QCOMPARE(reset.count(), 0);
+        QCOMPARE(changed.count(), 2);
+        QCOMPARE(role(m, 1, "name").toString(), "Mine");
+        s.removeFeed(f.feedB);                                       // the unread count drops in place
+        QCOMPARE(reset.count(), 0);
+        QCOMPARE(role(m, 1, "unreadCount").toInt(), 2);
     }
 };
 QTEST_GUILESS_MAIN(tst_models)

@@ -1,4 +1,5 @@
 #include <QtTest>
+#include <QElapsedTimer>
 #include "parse/HtmlText.h"
 
 using namespace rill;
@@ -28,6 +29,63 @@ private slots:
     }
     void summaryReturnsWholeShortText() {
         QCOMPARE(HtmlText::summary("<p>Short</p>", 300), "Short");
+    }
+    void decodesFullEntitySet() {
+        QCOMPARE(HtmlText::toPlainText("caf&eacute; f&uuml;r Gr&uuml;&szlig;e &laquo;x&raquo; &middot; &bull; &times; &frac12; &AMP; &Omega;&hearts; &rarr;"),
+                 QString::fromUtf8("café für Grüße «x» · • × ½ & Ω♥ →"));
+        QCOMPARE(HtmlText::toPlainText("soft&shy;hyphen &unknown; AT&T"), "softhyphen &unknown; AT&T");
+        QCOMPARE(HtmlText::entity("eacute"), QString::fromUtf8("é"));
+        QCOMPARE(HtmlText::entity("Eacute"), QString::fromUtf8("É"));
+        QCOMPARE(HtmlText::entity("lang"), QString(QChar(0x27E8)));
+        QVERIFY(HtmlText::entity("nosuch").isNull());
+    }
+    void numericReferencesFollowHtml5() {
+        const QString fffd(QChar(0xFFFD));
+        QCOMPARE(HtmlText::toPlainText("a&#0;b"), "a" + fffd + "b");                       // no NUL
+        QCOMPARE(HtmlText::toPlainText("a&#xD800;b"), "a" + fffd + "b");                   // no lone surrogate
+        QCOMPARE(HtmlText::toPlainText("a&#x110000;b&#99999999999;c"), "a" + fffd + "b" + fffd + "c");
+        QCOMPARE(HtmlText::toPlainText("&#x80;&#150;&#x9F;"), QString::fromUtf8("€–Ÿ"));  // windows-1252
+        QCOMPARE(HtmlText::toPlainText("&#x1F600;"), QString::fromUtf8("\xF0\x9F\x98\x80"));
+    }
+    void unclosedScriptIsDroppedInLinearTime() {
+        QCOMPARE(HtmlText::toPlainText("<p>a</p><script>var secret = 1;"), "a");
+        QCOMPARE(HtmlText::toPlainText("a<STYLE type=x>p{}</Style >b<script src=x/>c"), "abc");
+        QString many;
+        for (int i = 0; i < 20000; ++i) many += "<script>xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx ";
+        QString lts;
+        for (int i = 0; i < 80000; ++i) lts += "<!-- ";
+        QElapsedTimer t;
+        t.start();
+        QCOMPARE(HtmlText::toPlainText(many), "");
+        QCOMPARE(HtmlText::toPlainText("x " + lts), "x");
+        QVERIFY2(t.elapsed() < 500, qPrintable(QString("took %1 ms").arg(t.elapsed())));
+    }
+    void commentsAndQuotedAttributesDontLeak() {
+        QCOMPARE(HtmlText::toPlainText("<p>a</p><!-- a > b --><p>c</p>"), "a c");
+        QCOMPARE(HtmlText::toPlainText("<!--[if mso]><style>.x{}</style><![endif]-->Hello"), "Hello");
+        QCOMPARE(HtmlText::toPlainText("<img alt=\"a > b\" title='c > d' src=\"x\">text"), "text");
+        QCOMPARE(HtmlText::toPlainText("<p class=it's>kept</p> after"), "kept after");
+        QCOMPARE(HtmlText::toPlainText("a < b and c > d"), "a < b and c > d");
+        QCOMPARE(HtmlText::toPlainText("truncated <a href=\"https://exa"), "truncated");
+    }
+    void moreBlockTagsSeparateWords() {
+        QCOMPARE(HtmlText::toPlainText("<dl><dt>Term</dt><dd>Def</dd></dl><hr>After<nav>Nav</nav><aside>Side</aside>"
+                                       "<main>Main</main><table><caption>Cap</caption></table><details>Det</details>"),
+                 "Term Def After Nav Side Main Cap Det");
+    }
+    void literalNbspCollapses() {
+        QCOMPARE(HtmlText::toPlainText(QString::fromUtf8("a\xC2\xA0\xC2\xA0 b")), "a b");
+    }
+    void titleTextOnlyStripsHtmlTags() {
+        QCOMPARE(HtmlText::titleText("Why vector<int> beats list<T>"), "Why vector<int> beats list<T>");
+        QCOMPARE(HtmlText::titleText("<b>Bold</b> and <em>em</em> &amp; 1 < 2"), "Bold and em & 1 < 2");
+        QCOMPARE(HtmlText::toPlainText("Why vector<int> beats"), "Why vector beats");     // HTML content: a tag
+    }
+    void summaryDoesNotSplitSurrogatePair() {
+        const QString emoji = QString::fromUtf8("\xF0\x9F\x98\x80");
+        const QString sum = HtmlText::summary(QString(299, 'a') + emoji + "bbb");
+        QCOMPARE(sum, QString(299, 'a') + QStringLiteral("…"));
+        QCOMPARE(QString::fromUtf8(sum.toUtf8()), sum);
     }
 };
 QTEST_GUILESS_MAIN(tst_htmltext)

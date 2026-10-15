@@ -1,4 +1,5 @@
 #include "AccountsModel.h"
+#include <algorithm>
 
 namespace rill {
 
@@ -19,12 +20,15 @@ QVariant AccountsModel::data(const QModelIndex& index, int role) const {
     case NameRole: return r.name;
     case KindRole: return r.kind;
     case UnreadCountRole: return r.unread;
+    case LastErrorRole: return r.lastError;
+    case LastSyncAtRole: return r.lastSyncAt;
     }
     return {};
 }
 
 QHash<int, QByteArray> AccountsModel::roleNames() const {
-    return {{AccountIdRole, "accountId"}, {NameRole, "name"}, {KindRole, "kind"}, {UnreadCountRole, "unreadCount"}};
+    return {{AccountIdRole, "accountId"}, {NameRole, "name"}, {KindRole, "kind"}, {UnreadCountRole, "unreadCount"},
+            {LastErrorRole, "lastError"}, {LastSyncAtRole, "lastSyncAt"}};
 }
 
 int AccountsModel::rowForAccount(qint64 accountId) const {
@@ -33,17 +37,30 @@ int AccountsModel::rowForAccount(qint64 accountId) const {
 }
 
 void AccountsModel::rebuild() {
-    beginResetModel();
-    m_rows.clear();
+    QList<Row> rows;
     Row all; all.name = "All accounts"; all.kind = "all";
-    m_rows << all;
+    rows << all;
     for (const auto& acc : m_store.accounts()) {
-        Row r; r.accountId = acc.id; r.name = acc.name; r.kind = acc.kind;
-        m_rows << r;
+        Row r; r.accountId = acc.id; r.name = acc.name; r.kind = acc.kind; r.lastError = acc.lastError; r.lastSyncAt = acc.lastSyncAt;
+        rows << r;
     }
     const auto counts = m_store.unreadCounts();
-    for (auto& r : m_rows) r.unread = r.accountId == 0 ? counts.total : counts.perAccount.value(r.accountId);
-    endResetModel();
+    for (auto& r : rows) r.unread = r.accountId == 0 ? counts.total : counts.perAccount.value(r.accountId);
+    // Sync ends and settings toggles rewrite account rows without adding or removing any: update
+    // those in place so the list doesn't flicker and its highlight stays put. A sync result still
+    // changes the row (lastError/lastSyncAt), which is what tells delegates to re-read details.
+    const auto sameId = [](const Row& a, const Row& b) { return a.accountId == b.accountId; };
+    if (rows.size() != m_rows.size() || !std::equal(rows.cbegin(), rows.cend(), m_rows.cbegin(), sameId)) {
+        beginResetModel();
+        m_rows = std::move(rows);
+        endResetModel();
+        return;
+    }
+    for (int i = 0; i < rows.size(); ++i) {
+        if (rows[i] == m_rows[i]) continue;
+        m_rows[i] = rows[i];
+        emit dataChanged(index(i), index(i));
+    }
 }
 
 void AccountsModel::refreshCounts() {

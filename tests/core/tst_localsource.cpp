@@ -1,5 +1,6 @@
 #include <QtTest>
 #include <QFile>
+#include <QLoggingCategory>
 #include <QNetworkAccessManager>
 #include "sources/LocalSource.h"
 #include "FakeHttpServer.h"
@@ -8,7 +9,7 @@ using namespace rill;
 
 static QByteArray fixture(const char* name) {
     QFile f(QStringLiteral(RILL_FIXTURES_DIR "/feeds/") + name);
-    f.open(QIODevice::ReadOnly);
+    if (!f.open(QIODevice::ReadOnly)) qFatal("cannot open fixture %s", qPrintable(f.fileName()));
     return f.readAll();
 }
 
@@ -104,6 +105,86 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(result.has_value(), 10000);
         QCOMPARE(result->value.results.size(), 6);
         QVERIFY2(peak <= 2, qPrintable(QString("peak %1").arg(peak)));
+    }
+    void hardDeadlineEndsEndlessStream() {
+        // A trickle keeps the inactivity timeout from ever firing; only a hard deadline ends it.
+        FakeHttpServer srv;
+        srv.route("/radio", [](const FakeHttpServer::Request&) {
+            FakeHttpServer::Response res; res.body = "<!-- -->"; res.streamIntervalMs = 20; return res;
+        });
+        srv.routeStatic("/ok.xml", 200, fixture("rss2.xml"));
+        LocalSource src(&nam);
+        src.setRequestTimeout(400);
+        std::optional<Result<ItemBatch>> result;
+        src.fetchItems({feedFor(1, srv.baseUrl() + "/radio"), feedFor(2, srv.baseUrl() + "/ok.xml")}, {}, [&](Result<ItemBatch> r) { result = r; });
+        QTRY_VERIFY_WITH_TIMEOUT(result.has_value(), 5000);
+        QVERIFY(result->ok);
+        QCOMPARE(result->value.results.size(), 2);
+        for (const auto& r : result->value.results) {
+            if (r.feedId == 1) QCOMPARE(r.error, "Timed out");
+            else { QVERIFY2(r.error.isEmpty(), qPrintable(r.error)); QCOMPARE(r.feed.items.size(), 3); }
+        }
+    }
+    void sizeCapEndsHugeResponse() {
+        FakeHttpServer srv;
+        srv.route("/flood", [](const FakeHttpServer::Request&) {
+            FakeHttpServer::Response res; res.body = QByteArray(64 * 1024, 'x'); res.streamIntervalMs = 1; return res;
+        });
+        srv.routeStatic("/big.xml", 200, QByteArray(300 * 1024, ' '));
+        LocalSource src(&nam);
+        src.setMaxResponseBytes(256 * 1024);
+        std::optional<Result<ItemBatch>> result;
+        src.fetchItems({feedFor(1, srv.baseUrl() + "/flood"), feedFor(2, srv.baseUrl() + "/big.xml")}, {}, [&](Result<ItemBatch> r) { result = r; });
+        QTRY_VERIFY_WITH_TIMEOUT(result.has_value(), 5000);
+        QCOMPARE(result->value.results.size(), 2);
+        for (const auto& r : result->value.results) QCOMPARE(r.error, "Response too large");
+    }
+    void errorsAndLogsOmitCredentials() {
+        static QStringList messages;
+        messages.clear();
+        QLoggingCategory::setFilterRules("rill.*=true");
+        const auto previous = qInstallMessageHandler([](QtMsgType, const QMessageLogContext&, const QString& msg) { messages << msg; });
+        FakeHttpServer srv;
+        srv.routeStatic("/broken.xml", 200, fixture("broken.xml"));
+        const QString host = srv.baseUrl().mid(7);
+        LocalSource src(&nam);
+        std::optional<Result<ItemBatch>> result;
+        src.fetchItems({feedFor(1, "http://user:hunter2@" + host + "/missing?token=s3cret"),
+                        feedFor(2, "http://user:hunter2@" + host + "/broken.xml?token=s3cret"),
+                        feedFor(3, "http://user:hunter2@127.0.0.1:1/closed?token=s3cret")},
+                       {}, [&](Result<ItemBatch> r) { result = r; });
+        QTRY_VERIFY_WITH_TIMEOUT(result.has_value(), 10000);
+        qInstallMessageHandler(previous);
+        QLoggingCategory::setFilterRules(QString());
+        QStringList errors;
+        for (const auto& r : result->value.results) errors << r.error;
+        errors.sort();
+        QCOMPARE(errors.size(), 3);
+        QCOMPARE(errors[0], "Connection refused");
+        QCOMPARE(errors[1], "HTTP 404");
+        QVERIFY(errors[2].startsWith("XML error"));
+        QVERIFY(!messages.isEmpty());
+        for (const QString& text : errors + messages)
+            QVERIFY2(!text.contains("hunter2") && !text.contains("s3cret"), qPrintable(text));
+    }
+    void resolvesAgainstRedirectTargetAndHonoursHttpCharset() {
+        FakeHttpServer srv;
+        srv.route("/old.xml", [&srv](const FakeHttpServer::Request&) {
+            FakeHttpServer::Response res; res.status = 301; res.headers["Location"] = srv.baseUrl() + "/new/feed.xml"; return res;
+        });
+        srv.routeStatic("/new/feed.xml", 200,
+                        "<rss version=\"2.0\"><channel><title>caf\xE9</title><link>./</link>"
+                        "<item><title>A</title><link>post-a</link></item></channel></rss>",
+                        {{"Content-Type", "application/rss+xml; charset=ISO-8859-1"}});
+        LocalSource src(&nam);
+        std::optional<Result<ItemBatch>> result;
+        src.fetchItems({feedFor(1, srv.baseUrl() + "/old.xml")}, {}, [&](Result<ItemBatch> r) { result = r; });
+        QTRY_VERIFY_WITH_TIMEOUT(result.has_value(), 5000);
+        const auto& r = result->value.results[0];
+        QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+        QCOMPARE(r.feed.title, QString::fromUtf8("café"));
+        QCOMPARE(r.feed.siteUrl, srv.baseUrl() + "/new/");
+        QCOMPARE(r.feed.items[0].url, srv.baseUrl() + "/new/post-a");
     }
     void pushActionSucceedsLocally() {
         LocalSource src(&nam);

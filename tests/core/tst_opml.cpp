@@ -8,7 +8,7 @@ class tst_opml : public QObject {
     Q_OBJECT
     QByteArray fixture() {
         QFile f(QStringLiteral(RILL_FIXTURES_DIR "/opml/nested.opml"));
-        f.open(QIODevice::ReadOnly);
+        if (!f.open(QIODevice::ReadOnly)) qFatal("cannot open fixture %s", qPrintable(f.fileName()));
         return f.readAll();
     }
 private slots:
@@ -45,6 +45,30 @@ private slots:
         QCOMPARE(again.folders.size(), doc.folders.size());
         QCOMPARE(again.folders[1].title, "Tech / Deep");
         QCOMPARE(again.folders[1].feeds[0].xmlUrl, "https://nested.example/feed");
+    }
+    void outlineVariantsAndFlattening() {
+        // xmlurl in any case, url= on rss/atom outlines, and folders nested deeper than Rill's one
+        // level: an outline holding only folders is a path prefix, not an empty folder.
+        const QByteArray in = "<?xml version='1.0'?><opml version='1.0'><head><title>t</title></head><body>"
+            "<outline text='A'><outline text='B'><outline text='C'><outline text='deep' xmlUrl='https://deep.example/'/></outline></outline>"
+            "<outline text='b-sibling' xmlUrl='https://bs.example/'/></outline>"
+            "<outline text='lower' xmlurl='https://lower.example/' HTMLURL='https://lower.example/home'/>"
+            "<outline text='urlattr' type='RSS' url='https://urlattr.example/'/>"
+            "<outline text='Only folders'><outline text='Inner'><outline text='f' xmlUrl='https://f.example/'/></outline></outline>"
+            "<outline text='Empty'/>"
+            "</body></opml>";
+        OpmlDocument doc; QString err;
+        QVERIFY2(Opml::parse(in, doc, &err), qPrintable(err));
+        QCOMPARE(doc.rootFeeds.size(), 2);
+        QCOMPARE(doc.rootFeeds[0].xmlUrl, "https://lower.example/");
+        QCOMPARE(doc.rootFeeds[0].htmlUrl, "https://lower.example/home");
+        QCOMPARE(doc.rootFeeds[1].xmlUrl, "https://urlattr.example/");
+        QStringList titles;
+        for (const auto& f : doc.folders) titles << f.title;
+        QCOMPARE(titles, QStringList({"A", "A / B / C", "Only folders / Inner", "Empty"}));
+        QCOMPARE(doc.folders[0].feeds[0].xmlUrl, "https://bs.example/");
+        QCOMPARE(doc.folders[1].feeds[0].xmlUrl, "https://deep.example/");
+        QCOMPARE(doc.folders[2].feeds[0].xmlUrl, "https://f.example/");
     }
     void escapesAttributes() {
         OpmlDocument doc;

@@ -1,5 +1,6 @@
 #include "FakeHttpServer.h"
 #include <QTcpSocket>
+#include <QTimer>
 
 FakeHttpServer::FakeHttpServer(QObject* parent) : QObject(parent) {
     connect(&m_server, &QTcpServer::newConnection, this, &FakeHttpServer::onNewConnection);
@@ -61,11 +62,21 @@ void FakeHttpServer::onNewConnection() {
             else { res.status = 404; res.body = "not found"; }
 
             QByteArray out = "HTTP/1.1 " + QByteArray::number(res.status) + ' ' + reason(res.status) + "\r\n";
-            out += "Content-Length: " + QByteArray::number(res.body.size()) + "\r\nConnection: close\r\n";
+            if (res.streamIntervalMs <= 0) out += "Content-Length: " + QByteArray::number(res.body.size()) + "\r\n";
+            out += "Connection: close\r\n";
             for (auto it = res.headers.cbegin(); it != res.headers.cend(); ++it)
                 out += it.key().toLatin1() + ": " + it.value().toLatin1() + "\r\n";
-            out += "\r\n" + res.body;
-            sock->write(out);
+            out += "\r\n";
+            if (res.streamIntervalMs > 0) {
+                sock->write(out);
+                auto* timer = new QTimer(sock);
+                connect(timer, &QTimer::timeout, sock, [sock, chunk = res.body] {
+                    if (sock->state() == QAbstractSocket::ConnectedState) sock->write(chunk);
+                });
+                timer->start(res.streamIntervalMs);
+                return;
+            }
+            sock->write(out + res.body);
             sock->disconnectFromHost();
         });
     }
