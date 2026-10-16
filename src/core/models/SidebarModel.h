@@ -29,6 +29,15 @@ public:
     qint64 accountFilter() const { return m_accountFilter; }
     void setAccountFilter(qint64 accountId);
 
+    // The Starred / Unread / All switch: retitles the top row, picks the badge counts and, outside
+    // All, leaves out feeds (and the folders and accounts around them) with nothing to show. Every
+    // call re-pins: rows shown are those with something to show now, and from then on any row that
+    // has had something to show, so a feed read down to zero keeps its row until the next call.
+    void setMode(ViewFilter mode);
+    ViewFilter mode() const { return m_mode; }
+    // Whether the mode shows this view's row (independent of collapsed folders and the account filter).
+    bool shows(ViewKind kind, qint64 id) const;
+
     Q_INVOKABLE int rowForView(int viewKind, qint64 itemId) const;
     Q_INVOKABLE void toggleFolder(qint64 folderId);
     Q_INVOKABLE bool isCollapsed(qint64 folderId) const { return m_collapsed.contains(folderId); }
@@ -46,6 +55,8 @@ private:
     int countFor(const Row& row, const UnreadCounts& counts) const;
     QList<Row> childRows(const QList<FeedRecord>& feeds, qint64 folderId) const;
     QList<Row> buildRows();
+    bool pin(const UnreadCounts& counts);       // adds feeds with something to show; true if any was new
+    bool feedShown(qint64 feedId) const { return m_mode == ViewFilter::All || m_pinned.contains(feedId); }
     void onFeedStateChanged(qint64 feedId);
 
     Store& m_store;
@@ -53,6 +64,9 @@ private:
     QSet<qint64> m_collapsed;
     qint64 m_accountFilter = 0;
     qint64 m_readLaterAccount = 0;
+    ViewFilter m_mode = ViewFilter::All;
+    QSet<qint64> m_pinned;                      // feeds shown outside All mode
+    QSet<qint64> m_shownFolders;                // folders with a pinned feed
 };
 
 }

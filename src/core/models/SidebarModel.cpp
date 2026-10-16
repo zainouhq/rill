@@ -47,6 +47,28 @@ void SidebarModel::setAccountFilter(qint64 accountId) {
     rebuild();
 }
 
+void SidebarModel::setMode(ViewFilter mode) {
+    m_mode = mode;
+    m_pinned.clear();
+    rebuild();
+}
+
+bool SidebarModel::shows(ViewKind kind, qint64 id) const {
+    if (m_mode == ViewFilter::All) return true;
+    if (kind == ViewKind::Feed) return m_pinned.contains(id);
+    if (kind == ViewKind::Folder) return m_shownFolders.contains(id);
+    return true;
+}
+
+bool SidebarModel::pin(const UnreadCounts& counts) {
+    if (m_mode == ViewFilter::All) return false;
+    const auto& perFeed = m_mode == ViewFilter::Starred ? counts.starredPerFeed : counts.perFeed;
+    bool grew = false;
+    for (auto it = perFeed.cbegin(); it != perFeed.cend(); ++it)
+        if (it.value() > 0 && !m_pinned.contains(it.key())) { m_pinned.insert(it.key()); grew = true; }
+    return grew;
+}
+
 int SidebarModel::rowForView(int viewKind, qint64 itemId) const {
     for (int i = 0; i < m_rows.size(); ++i)
         if (m_rows[i].viewKind == viewKind && (viewKind < int(ViewKind::Folder) || m_rows[i].itemId == itemId)) return i;
@@ -59,26 +81,31 @@ int SidebarModel::nextSelectableRow(int fromRow, int step) const {
     return -1;
 }
 
+// Starred mode badges count starred articles, read or not; Unread and All count unread.
 int SidebarModel::countFor(const Row& row, const UnreadCounts& counts) const {
+    const bool starred = m_mode == ViewFilter::Starred;
+    const auto& perAccount = starred ? counts.starredPerAccount : counts.perAccount;
     if (row.kind == "smart") {
         switch (ViewKind(row.viewKind)) {
         case ViewKind::All:
-            return m_accountFilter ? counts.perAccount.value(m_accountFilter) : counts.total;
+            return m_accountFilter ? perAccount.value(m_accountFilter) : starred ? counts.starred : counts.total;
         // Read Later rows belong to their own account, so any other filter leaves the view empty.
-        case ViewKind::ReadLater: return m_accountFilter == 0 || m_accountFilter == m_readLaterAccount ? counts.readLater : 0;
+        case ViewKind::ReadLater:
+            if (m_accountFilter != 0 && m_accountFilter != m_readLaterAccount) return 0;
+            return starred ? counts.readLaterStarred : counts.readLater;
         default: return 0;
         }
     }
-    if (row.kind == "folder") return counts.perFolder.value(row.itemId);
-    if (row.kind == "feed") return counts.perFeed.value(row.itemId);
-    if (row.kind == "account") return counts.perAccount.value(row.accountId);
+    if (row.kind == "folder") return (starred ? counts.starredPerFolder : counts.perFolder).value(row.itemId);
+    if (row.kind == "feed") return (starred ? counts.starredPerFeed : counts.perFeed).value(row.itemId);
+    if (row.kind == "account") return perAccount.value(row.accountId);
     return 0;
 }
 
 QList<SidebarModel::Row> SidebarModel::childRows(const QList<FeedRecord>& feeds, qint64 folderId) const {
     QList<Row> out;
     for (const auto& f : feeds) {
-        if (!f.folderId || *f.folderId != folderId) continue;
+        if (!f.folderId || *f.folderId != folderId || !feedShown(f.id)) continue;
         Row r; r.kind = "feed"; r.title = displayTitle(f); r.depth = 2; r.itemId = f.id; r.viewKind = int(ViewKind::Feed);
         r.iconPath = f.iconPath; r.errorText = f.lastError; r.accountId = f.accountId; r.folderId = folderId;
         out << r;
@@ -89,29 +116,38 @@ QList<SidebarModel::Row> SidebarModel::childRows(const QList<FeedRecord>& feeds,
 QList<SidebarModel::Row> SidebarModel::buildRows() {
     QList<Row> rows;
     const auto smart = [](const QString& title, ViewKind k) { Row r; r.kind = "smart"; r.title = title; r.viewKind = int(k); return r; };
-    rows << smart("All Articles", ViewKind::All) << smart("Read Later", ViewKind::ReadLater);
+    const QString top = m_mode == ViewFilter::Unread ? "All Unread" : m_mode == ViewFilter::Starred ? "All Starred" : "All Articles";
+    rows << smart(top, ViewKind::All) << smart("Read Later", ViewKind::ReadLater);
+
+    const auto counts = m_store.unreadCounts();
+    pin(counts);
+    m_shownFolders.clear();
+    for (const auto& f : m_store.feeds())
+        if (f.folderId && m_pinned.contains(f.id)) m_shownFolders.insert(*f.folderId);
 
     m_readLaterAccount = 0;
     for (const auto& acc : m_store.accounts()) {
         if (acc.kind == "readlater") { m_readLaterAccount = acc.id; continue; }
         if (m_accountFilter != 0 && acc.id != m_accountFilter) continue;
-        Row header; header.kind = "account"; header.title = acc.name; header.accountId = acc.id;
-        rows << header;
+        QList<Row> body;
         const auto feeds = m_store.feeds(acc.id);
         for (const auto& folder : m_store.folders(acc.id)) {
+            if (!shows(ViewKind::Folder, folder.id)) continue;
             Row fr; fr.kind = "folder"; fr.title = folder.title; fr.depth = 1; fr.itemId = folder.id;
             fr.viewKind = int(ViewKind::Folder); fr.accountId = acc.id; fr.expanded = !m_collapsed.contains(folder.id);
-            rows << fr;
-            if (fr.expanded) rows << childRows(feeds, folder.id);
+            body << fr;
+            if (fr.expanded) body << childRows(feeds, folder.id);
         }
         for (const auto& f : feeds) {
-            if (f.folderId) continue;
+            if (f.folderId || !feedShown(f.id)) continue;
             Row r; r.kind = "feed"; r.title = displayTitle(f); r.depth = 1; r.itemId = f.id; r.viewKind = int(ViewKind::Feed);
             r.iconPath = f.iconPath; r.errorText = f.lastError; r.accountId = f.accountId;
-            rows << r;
+            body << r;
         }
+        if (body.isEmpty() && m_mode != ViewFilter::All) continue;   // no header over nothing
+        Row header; header.kind = "account"; header.title = acc.name; header.accountId = acc.id;
+        rows << header << body;
     }
-    const auto counts = m_store.unreadCounts();
     for (auto& r : rows) r.unread = countFor(r, counts);
     return rows;
 }
@@ -138,6 +174,7 @@ void SidebarModel::rebuild() {
 
 void SidebarModel::refreshCounts() {
     const auto counts = m_store.unreadCounts();
+    if (pin(counts)) { rebuild(); return; }   // a feed has something to show again: its row comes back
     for (int i = 0; i < m_rows.size(); ++i) {
         const int n = countFor(m_rows[i], counts);
         if (n == m_rows[i].unread) continue;

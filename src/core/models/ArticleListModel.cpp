@@ -32,6 +32,10 @@ QString highlightTitle(const QString& title, const QString& query) {
 bool newestFirst(const ArticleRecord& x, const ArticleRecord& y) {
     return x.publishedAt != y.publishedAt ? x.publishedAt > y.publishedAt : x.id > y.id;
 }
+
+bool matches(ViewFilter filter, const ArticleRecord& a) {
+    return filter == ViewFilter::Unread ? !a.isRead : filter == ViewFilter::Starred ? a.isStarred : true;
+}
 }
 
 ArticleListModel::ArticleListModel(Store& store, QObject* parent) : QAbstractListModel(parent), m_store(store) {
@@ -78,7 +82,7 @@ QHash<int, QByteArray> ArticleListModel::roleNames() const {
 }
 
 void ArticleListModel::setView(int viewKind, qint64 id, qint64 accountId) {
-    ViewSelector v; v.kind = ViewKind(viewKind); v.id = id; v.accountId = accountId;
+    ViewSelector v; v.kind = ViewKind(viewKind); v.id = id; v.accountId = accountId; v.filter = m_view.filter;
     setView(v);
 }
 
@@ -135,20 +139,21 @@ void ArticleListModel::rebuildFeedTitles() {
 QList<ArticleRecord> ArticleListModel::fetch() const {
     QList<ArticleRecord> rows;
     if (!m_query.trimmed().isEmpty()) {
-        if (m_view.filter == ViewFilter::Unread) {
-            // Same stickiness as the plain Unread list: search without the unread filter, then keep
-            // unread hits plus the read rows already on screen, so reading a result doesn't shift
-            // the rows below it (mark-on-scroll would then mark rows the reader never saw).
+        if (m_view.filter != ViewFilter::All) {
+            // Same stickiness as the plain list: search without the filter, then keep matching hits
+            // plus the rows already on screen that stopped matching, so reading (or unstarring) a
+            // result doesn't shift the rows below it (mark-on-scroll would then mark rows the
+            // reader never saw).
             ViewSelector any = m_view; any.filter = ViewFilter::All;
             rows = m_store.search(any, m_query, kRowLimit);
-            rows.erase(std::remove_if(rows.begin(), rows.end(), [this](const ArticleRecord& r) { return r.isRead && !m_sticky.contains(r.id); }), rows.end());
+            rows.erase(std::remove_if(rows.begin(), rows.end(), [this](const ArticleRecord& r) { return !matches(m_view.filter, r) && !m_sticky.contains(r.id); }), rows.end());
         } else {
             rows = m_store.search(m_view, m_query);
         }
         std::sort(rows.begin(), rows.end(), newestFirst);   // search orders by date alone; ties need a stable order across reloads
     } else {
         rows = m_store.articles(m_view, kRowLimit);
-        if (m_view.filter == ViewFilter::Unread && !m_sticky.isEmpty()) {
+        if (m_view.filter != ViewFilter::All && !m_sticky.isEmpty()) {
             QSet<qint64> present;
             for (const auto& r : rows) present.insert(r.id);
             for (qint64 id : m_sticky) {
@@ -178,7 +183,7 @@ void ArticleListModel::clearRead() {
 }
 
 void ArticleListModel::reload() {
-    if (m_view.filter == ViewFilter::Unread) for (const auto& r : m_rows) m_sticky.insert(r.id);
+    if (m_view.filter != ViewFilter::All) for (const auto& r : m_rows) m_sticky.insert(r.id);
     QList<ArticleRecord> fresh = fetch();
     // A background sync mostly adds rows on top or drops pruned ones. Publish those as row
     // inserts/removes so the list keeps its scroll position and current item; only a reorder of
