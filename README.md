@@ -19,6 +19,29 @@ and AppStream metadata under `/usr`. Launch it from the Omarchy menu (Super+Spac
 `rill feed://example.com/feed.xml` (or a `feed:` link opened from the browser, which the desktop
 entry registers Rill for) subscribes to the feed.
 
+## Using Rill
+
+The window has up to four panes: Accounts, subscriptions, the article list and the article.
+Accounts stays hidden until you press `Left` on the subscriptions pane; `Right` puts it away.
+
+- **View modes.** The switch at the bottom of the article list (or `Ctrl+1` / `Ctrl+2` /
+  `Ctrl+3`) shows Starred, Unread or All. In Unread and Starred, subscriptions with nothing to
+  show are hidden. The one you have open stays until you move to another, and failing feeds
+  always show. The mode is remembered and Rill opens in it.
+- **Keyboard.** `Left` / `Right` move between panes. `J` / `K` and `Down` / `Up` step through
+  the focused pane; in the article pane, `Down` / `Up` scroll instead. `Space` pages down and moves
+  on to the next unread article at the end. Press `?` for the full list.
+- **Web page view.** Some feeds carry only a headline. `Right` on an article in the list opens its
+  real web page inside Rill: the left panes slide away, `Down` / `Up` and `Space` scroll it,
+  `J` / `K` load the next article's page, and `Left` or `Escape` close it. It is for reading: the
+  page keeps no cookies past the session, gets no camera, mic, location or notification access,
+  and can't download files. Links and videos work with the mouse, and links that want a new
+  window open in your browser. Typing into a page's forms isn't supported: Rill keeps the keys
+  for its shortcuts.
+- **Browser.** `V` opens the article in your default browser. `B` opens it in the background:
+  on macOS the browser stays behind; on Hyprland Rill takes focus back once the browser has opened
+  the link.
+
 ## FreshRSS
 
 Open Settings (`Ctrl+,`) → Accounts → "Add account…" under FreshRSS. Rill uses the Google
@@ -94,8 +117,8 @@ Useful flags:
 - `--socket <path>` — override the single-instance socket path.
 - `--width <px>` — set the initial window width (mainly a testing aid).
 
-The full keyboard map is documented inside the app: open Settings (`Ctrl+,`) and see the
-Shortcuts section.
+The full keyboard map is documented inside the app: press `?`, or open Settings (`Ctrl+,`) and
+see the Shortcuts section.
 
 ## Testing
 
