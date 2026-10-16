@@ -92,9 +92,8 @@ it. Moving around is possible with the arrow keys alone, and `?` shows every key
 
 - `SidebarModel::setMode(filter)`: retitles the top row; counts badges per mode; omits rows with
   nothing to show unless pinned. The pinned set — rows shown when the mode was set or the top row
-  was last selected — is recomputed on those two events only. Folders are shown if a child feed is
-  shown (or, when collapsed, if the folder has anything to show); an account header if anything
-  beneath it is shown.
+  was last selected — is recomputed on those two events only. A folder is shown while one of its
+  feeds is, collapsed or not; an account header if anything beneath it is shown.
 - `ArticleListModel`: generalises today's Unread stickiness to the filter — rows that stop matching
   (read in Unread mode, unstarred in Starred mode) stay until the view or filter changes.
 
@@ -111,7 +110,8 @@ it. Moving around is possible with the arrow keys alone, and `?` shows every key
 ## Edge cases
 
 - Account filter (Accounts pane) narrows the scope as today; the mode applies on top.
-- Collapsed folders: hidden children do not keep a folder visible; its own count does.
+- Collapsed folders follow their feeds: a folder stays while one of its feeds is shown, so it
+  doesn't vanish under the cursor either.
 - A view kind of `0` or `1` from an old setting or caller is mapped by the migration or rejected.
 - Selecting a feed hidden by a mode change cannot happen from the UI; programmatic selection of a
   hidden row selects the top row.
