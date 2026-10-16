@@ -7,6 +7,7 @@ Rectangle {
     color: Theme.darkBackground
     property bool paneFocused: false
     property alias currentRow: list.currentIndex
+    readonly property bool menuOpen: menu.opened             // the context menu keeps the arrow keys
     signal viewSelected(int viewKind, int itemId)
     signal renameRequested(int feedId)
 

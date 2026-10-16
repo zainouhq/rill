@@ -340,6 +340,96 @@ TestCase {
         compare(App.unreadCountInView(3, 0), 4)
         win.confirmDialog.close()
     }
+    function findItem(it, pred, prop) {
+        if (pred(it)) return it
+        const ch = it[prop || "children"] || []
+        for (let i = 0; i < ch.length; ++i) { const r = findItem(ch[i], pred, prop); if (r) return r }
+        return null
+    }
+    function texts(root, name) {
+        const out = []
+        ;(function walk(it) { if (it.objectName === name) out.push(it.text); for (let i = 0; i < it.children.length; ++i) walk(it.children[i]) })(root)
+        return out
+    }
+    // Down/Up do what J/K do in every pane.
+    function test_arrowsMoveLikeJK() {
+        const win = makeWin(1400, true)
+        activate(win)
+        const p = win.parts
+        keyClick(Qt.Key_Down); compare(win.currentArticleId, App.articles.articleIdAt(0))
+        keyClick(Qt.Key_Down); compare(win.currentArticleId, App.articles.articleIdAt(1))
+        keyClick(Qt.Key_Up);   compare(win.currentArticleId, App.articles.articleIdAt(0))
+        keyClick(Qt.Key_J);    const afterJ = win.currentArticleId
+        keyClick(Qt.Key_Up);   keyClick(Qt.Key_Down); compare(win.currentArticleId, afterJ)
+        win.focusPane(3)                                        // the article view: next / previous article
+        keyClick(Qt.Key_Down); compare(win.currentArticleId, App.articles.articleIdAt(2))
+        keyClick(Qt.Key_Up);   compare(win.currentArticleId, App.articles.articleIdAt(1))
+        win.focusPane(1)                                        // the sidebar: next / previous row
+        const start = p.sidebar.currentRow
+        keyClick(Qt.Key_Down); compare(p.sidebar.currentRow, App.sidebar.nextSelectableRow(start, 1))
+        const viaArrow = p.sidebar.currentRow
+        keyClick(Qt.Key_Up);   compare(p.sidebar.currentRow, start)
+        keyClick(Qt.Key_J);    compare(p.sidebar.currentRow, viaArrow)
+        keyClick(Qt.Key_K)
+        compare(win.focusedPane, 1)                             // three-pane: browsing keeps focus in the sidebar
+        win.toggleAccounts(); compare(win.focusedPane, 0)       // accounts: next / previous account
+        const acc = p.accounts.currentRow
+        keyClick(Qt.Key_Down); compare(p.accounts.currentRow, acc + 1)
+        keyClick(Qt.Key_Up);   compare(p.accounts.currentRow, acc)
+        win.toggleAccounts()
+    }
+    function test_arrowsAreInertWhileTypingInADialogOrAMenu() {
+        const win = makeWin(1400, true)
+        activate(win)
+        const p = win.parts
+        keyClick(Qt.Key_Down); const id = win.currentArticleId; verify(id > 0)
+        keyClick(Qt.Key_Slash); verify(win.typing)             // the search field
+        keyClick(Qt.Key_Down); keyClick(Qt.Key_Right); compare(win.currentArticleId, id); compare(win.focusedPane, 2)
+        keyClick(Qt.Key_Escape); verify(!win.typing)
+        win.confirmDialog.show()
+        keyClick(Qt.Key_Down); keyClick(Qt.Key_Left); compare(win.currentArticleId, id); compare(win.focusedPane, 2)
+        win.confirmDialog.close()
+        const menu = findItem(p.sidebar, c => c.editable !== undefined && c.isFeed !== undefined, "data")
+        menu.isFeed = true; menu.popup(10, 10); tryVerify(() => p.sidebar.menuOpen)
+        keyClick(Qt.Key_Down); keyClick(Qt.Key_Left); compare(win.currentArticleId, id); compare(win.focusedPane, 2)
+        menu.close(); tryVerify(() => !p.sidebar.menuOpen)
+        keyClick(Qt.Key_Down); compare(win.currentArticleId, App.articles.articleIdAt(1))
+    }
+    function test_questionMarkTogglesTheShortcutsPopup() {
+        const win = makeWin(1400, true)
+        activate(win)
+        const dlg = win.shortcutsDialog
+        verify(!dlg.open)
+        keyClick(Qt.Key_Question, Qt.ShiftModifier); verify(dlg.open)      // Shift+/ on most layouts
+        verify(win.modal)
+        keyClick(Qt.Key_Down); compare(win.currentArticleId, 0)            // arrows don't reach the panes behind it
+        keyClick(Qt.Key_Question, Qt.ShiftModifier); verify(!dlg.open)
+        keyClick(Qt.Key_Question); verify(dlg.open)
+        keyClick(Qt.Key_Escape); verify(!dlg.open)
+        compare(win.focusedPane, 2)
+        keyClick(Qt.Key_Question); verify(dlg.open)
+        mouseClick(win.contentItem, 5, 5); verify(!dlg.open)               // a click outside the card
+        keyClick(Qt.Key_Slash); verify(win.typing)
+        keyClick(Qt.Key_Question, Qt.ShiftModifier); verify(!dlg.open)    // typed into the search field instead
+        compare(win.parts.list.searchText, "?")
+        keyClick(Qt.Key_Escape)
+        win.parts.settings.show()
+        keyClick(Qt.Key_Question); verify(dlg.open)                       // above Settings too
+        keyClick(Qt.Key_Escape); verify(!dlg.open); verify(win.parts.settings.open)
+        win.parts.settings.close()
+    }
+    function test_shortcutsPopupAndSettingsListTheSameBindings() {
+        const win = makeWin(1400)
+        let expected = []
+        for (const g of KeyMap.groups) expected = expected.concat(g.keys.map(k => KeyMap.label(k[0])))
+        verify(expected.indexOf("?") >= 0)
+        verify(expected.indexOf(KeyMap.label("Ctrl+1 / Ctrl+2 / Ctrl+3")) >= 0)
+        verify(expected.indexOf("J / K or Down / Up") >= 0)
+        win.shortcutsDialog.show()
+        compare(texts(win.shortcutsDialog, "shortcutKey"), expected)
+        win.shortcutsDialog.close()
+        compare(texts(win.parts.settings, "shortcutKey"), expected)
+    }
     // The Starred / Unread / All switch under the list, by click and by Ctrl+1/2/3.
     function test_viewSwitchSetsTheMode() {
         App.selectView(5, App.articleDetails(App.articles.articleIdAt(0)).feedId)

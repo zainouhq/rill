@@ -24,6 +24,7 @@ ApplicationWindow {
     property int currentArticleId: 0
     property alias confirmDialog: confirm
     property alias banner: banner
+    property alias shortcutsDialog: shortcutsDlg
     readonly property var parts: ({ panes: panes, accounts: accountsPane, sidebar: sidebar, list: articleList, view: articleView, settings: settingsPage })
     readonly property bool typing: activeFocusItem !== null && activeFocusItem !== undefined
                                    && typeof activeFocusItem.cursorPosition === "number"
@@ -85,6 +86,12 @@ ApplicationWindow {
     function toggleSidebar() {
         sidebarCollapsed = !sidebarCollapsed
         ensureFocusVisible(!sidebarCollapsed ? 1 : focusedPane === 1 ? 2 : focusedPane)
+    }
+    // J/K and Down/Up: the next / previous account, sidebar row or article, by focused pane.
+    function step(d) {
+        if (focusedPane === 0) { if (d > 0) accountsPane.next(); else accountsPane.previous() }
+        else if (focusedPane === 1) browseSidebar(d)
+        else if (d > 0) articleList.next(); else articleList.previous()
     }
     function browseSidebar(step) { browsingSidebar = true; if (step > 0) sidebar.next(); else sidebar.previous(); browsingSidebar = false }
     function restoreFocus() { if (settingsPage.open) settingsPage.forceActiveFocus(); else focusPane(focusedPane) }
@@ -217,13 +224,14 @@ ApplicationWindow {
         id: dialogs
         anchors.fill: parent
         z: 50                                                  // above the Banner (40): the z values inside only order the modals
-        readonly property bool dialogOpen: addFeed.open || addUrl.open || confirm.open || renameDlg.open || freshRss.open
+        readonly property bool dialogOpen: addFeed.open || addUrl.open || confirm.open || renameDlg.open || freshRss.open || shortcutsDlg.open
         readonly property bool open: dialogOpen || settingsPage.open
         AddFeedDialog { id: addFeed; onClosed: win.restoreFocus() }
         AddUrlDialog { id: addUrl; onClosed: win.restoreFocus() }
         ConfirmDialog { id: confirm; onClosed: { win.confirmAction = ""; win.restoreFocus() } }
         RenameFeedDialog { id: renameDlg; onClosed: win.restoreFocus() }
         FreshRssDialog { id: freshRss; onClosed: win.restoreFocus() }
+        ShortcutsDialog { id: shortcutsDlg; onClosed: win.restoreFocus() }
         SettingsPage { id: settingsPage }
     }
     function markAllRead() {
@@ -258,12 +266,15 @@ ApplicationWindow {
 
     // ---- keyboard map -----------------------------------------------------------
     readonly property bool keysEnabled: !typing && !modal
-    Shortcut { sequences: ["Left"]; enabled: win.keysEnabled; onActivated: win.moveFocus(-1) }
-    Shortcut { sequences: ["Right"]; enabled: win.keysEnabled; onActivated: win.moveFocus(1) }
+    readonly property bool arrowsEnabled: keysEnabled && !sidebar.menuOpen      // an open menu walks its own items
+    Shortcut { sequences: ["Left"]; enabled: win.arrowsEnabled; onActivated: win.moveFocus(-1) }
+    Shortcut { sequences: ["Right"]; enabled: win.arrowsEnabled; onActivated: win.moveFocus(1) }
+    Shortcut { sequences: ["Down"]; enabled: win.arrowsEnabled; onActivated: win.step(1) }
+    Shortcut { sequences: ["Up"]; enabled: win.arrowsEnabled; onActivated: win.step(-1) }
     Shortcut { sequences: ["U"]; enabled: win.keysEnabled; onActivated: win.toggleAccounts() }
     Shortcut { sequences: ["Ctrl+\\"]; enabled: win.keysEnabled; onActivated: win.toggleSidebar() }
-    Shortcut { sequences: ["J"]; enabled: win.keysEnabled; onActivated: win.focusedPane === 0 ? accountsPane.next() : win.focusedPane === 1 ? win.browseSidebar(1) : articleList.next() }
-    Shortcut { sequences: ["K"]; enabled: win.keysEnabled; onActivated: win.focusedPane === 0 ? accountsPane.previous() : win.focusedPane === 1 ? win.browseSidebar(-1) : articleList.previous() }
+    Shortcut { sequences: ["J"]; enabled: win.keysEnabled; onActivated: win.step(1) }
+    Shortcut { sequences: ["K"]; enabled: win.keysEnabled; onActivated: win.step(-1) }
     // Overlay/stack modes: Enter opens what J/K selected (accounts → sidebar → the selected view's list).
     Shortcut { sequences: ["Return", "Enter"]; enabled: win.keysEnabled && win.mode !== 3 && win.focusedPane <= 1; onActivated: win.ensureFocusVisible(win.focusedPane + 1) }
     Shortcut { sequences: ["N"]; enabled: win.keysEnabled; onActivated: sidebar.next() }
@@ -290,10 +301,16 @@ ApplicationWindow {
     Shortcut { sequences: ["Ctrl+2"]; enabled: !win.modal; onActivated: App.viewMode = 1 }
     Shortcut { sequences: ["Ctrl+3"]; enabled: !win.modal; onActivated: App.viewMode = 0 }
     Shortcut { sequences: ["Ctrl+L"]; enabled: !win.modal; onActivated: addUrl.show() }
+    // Also above Settings; the popup itself is a dialog, so this is what closes it again. "?" is
+    // Shift+/ on most layouts and platforms differ in whether the event keeps the Shift, so both
+    // are bound (and a platform that matches both reports the press as ambiguous).
+    function toggleShortcuts() { if (shortcutsDlg.open) shortcutsDlg.close(); else shortcutsDlg.show() }
+    Shortcut { sequences: ["?", "Shift+?"]; enabled: !win.typing && (!dialogs.dialogOpen || shortcutsDlg.open)
+               onActivated: win.toggleShortcuts(); onActivatedAmbiguously: win.toggleShortcuts() }
     // Dialogs first: one opened from Settings sits above it and must close before Settings does.
     Shortcut { sequences: ["Ctrl+,"]; enabled: !dialogs.dialogOpen; onActivated: settingsPage.open ? settingsPage.close() : settingsPage.show() }
     Shortcut { sequences: ["Escape"]; onActivated: {
-        if (addFeed.open) addFeed.close(); else if (addUrl.open) addUrl.close(); else if (confirm.open) confirm.close(); else if (renameDlg.open) renameDlg.close(); else if (freshRss.open) freshRss.close()
+        if (shortcutsDlg.open) shortcutsDlg.close(); else if (addFeed.open) addFeed.close(); else if (addUrl.open) addUrl.close(); else if (confirm.open) confirm.close(); else if (renameDlg.open) renameDlg.close(); else if (freshRss.open) freshRss.close()
         else if (settingsPage.open) settingsPage.close()
         else if (articleList.searchOpen) { articleList.closeSearch(); win.focusPane(2) }
         else if (win.typing) win.focusPane(win.focusedPane)

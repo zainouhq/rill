@@ -6,7 +6,7 @@ qt_add_qml_module(rillqml
     STATIC
     OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/qml/Rill
     QML_FILES
-        Main.qml Style.qml Icons.qml KeyMap.qml ViewSwitch.qml
+        Main.qml Style.qml Icons.qml KeyMap.qml ViewSwitch.qml ShortcutsDialog.qml
         FocusInset.qml PaneSplitter.qml Scrim.qml Badge.qml Toast.qml
         AccountsPane.qml Sidebar.qml SidebarRow.qml ArticleList.qml ArticleView.qml
         ArticleRow.qml SearchField.qml PullIndicator.qml ArticleToolbar.qml ToolButton.qml

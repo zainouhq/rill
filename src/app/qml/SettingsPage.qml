@@ -122,13 +122,8 @@ FocusScope {
                 Column { width: parent.width; spacing: 0
                     Text { text: "SHORTCUTS"; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: 11; font.bold: true; bottomPadding: 8 }
                     Repeater {
-                        model: [["Left / Right", "focus previous / next pane"], ["U", "show / hide Accounts"], ["J / K", "next / previous item"], ["N / P", "next / previous subscription"],
-                                ["X", "expand / collapse folder"], ["M", "toggle read"], ["S", "toggle starred"], ["C", "clear read items"], ["R", "refresh all"],
-                                ["B", "open in browser (background)"], ["V", "open in browser"], ["Ctrl+N", "add subscription"], ["Space / Shift+Space", "page down (then next unread) / page up"],
-                                ["A", "mark all read"], ["T", "Reader View"], ["Shift+B", "Bionic Reading"], ["L", "save to Read Later"], ["Shift+C", "copy link"],
-                                ["/ or Ctrl+F", "search"], ["Ctrl+L", "save a URL to Read Later"], ["Ctrl+,", "settings"], ["Ctrl+\\", "collapse / expand the sidebar"], ["Escape", "close / back"]]
-                        // Qt maps Ctrl to Command on macOS, so show the key the user actually presses there.
-                        SettingRow { required property var modelData; label: Qt.platform.os === "osx" ? modelData[0].replace(/Ctrl\+/g, "⌘") : modelData[0]; hint: modelData[1]; height: 34 }
+                        model: KeyMap.groups.reduce((all, g) => all.concat(g.keys), [])      // the same list as the ? popup
+                        SettingRow { required property var modelData; labelName: "shortcutKey"; label: KeyMap.label(modelData[0]); hint: modelData[1]; height: 34 }
                     }
                 }
             }
