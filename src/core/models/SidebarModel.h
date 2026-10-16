@@ -20,7 +20,8 @@ public:
         bool operator==(const Row&) const = default;
     };
 
-    explicit SidebarModel(Store& store, QObject* parent = nullptr);
+    // Starts in mode, pinned as setMode(mode) would.
+    explicit SidebarModel(Store& store, ViewFilter mode = ViewFilter::All, QObject* parent = nullptr);
 
     int rowCount(const QModelIndex& parent = {}) const override;
     QVariant data(const QModelIndex& index, int role) const override;

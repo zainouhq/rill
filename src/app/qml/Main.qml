@@ -317,8 +317,10 @@ ApplicationWindow {
         else win.popStack() } }
 
     Component.onCompleted: {
-        App.selectView(3, 0)                                   // the top row of the remembered mode
-        sidebar.selectRow(App.sidebar.rowForView(3, 0))
+        // App starts on the top row of the remembered mode, its sidebar already built in that mode;
+        // only a window opened over another view (the tests) has to select it, which re-pins.
+        if (App.viewKind !== 3) App.selectView(3, 0)
+        sidebar.syncSelection()
         focusPane(2)
     }
 }

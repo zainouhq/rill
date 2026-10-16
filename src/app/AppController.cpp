@@ -24,7 +24,7 @@ using namespace rill;
 AppController::AppController(Store& store, SyncEngine& engine, Settings& settings, ThemeProvider& theme,
                              ReaderExtractor* extractor, QNetworkAccessManager* nam, QObject* parent)
     : QObject(parent), m_store(store), m_engine(engine), m_settings(settings), m_theme(theme), m_extractor(extractor),
-      m_nam(nam), m_sidebar(store), m_articles(store), m_accounts(store) {
+      m_nam(nam), m_sidebar(store, ViewFilter(settings.viewMode())), m_articles(store), m_accounts(store) {
     // Spec §8/§17: the footer counts only actions that outlived a sync cycle of their account, so
     // a change made a moment ago doesn't flash "1 pending" before a drain has had a go at it. The
     // engine runs account jobs back to back (the first right after syncingChanged, each next one
@@ -61,8 +61,7 @@ AppController::AppController(Store& store, SyncEngine& engine, Settings& setting
     });
     connect(&m_store, &Store::pendingActionsChanged, this, &AppController::updatePendingCount);
     connect(&m_settings, &Settings::changed, this, &AppController::applySettings);
-    m_view.filter = ViewFilter(m_settings.viewMode());
-    m_sidebar.setMode(m_view.filter);
+    m_view.filter = m_sidebar.mode();   // the sidebar was built in the remembered mode
     m_articles.setView(m_view);
     applySettings();
     updatePendingCount();
@@ -110,9 +109,10 @@ void AppController::setViewMode(int mode) {
     m_sidebar.setMode(m_view.filter);
     emit viewModeChanged();
     // A feed or folder the new mode still shows stays selected, and with it an open search and the
-    // open article; anything else goes to the top row.
+    // open article; anything else goes to the top row. setMode above has just re-pinned, so the
+    // fallback opens the top row without the re-pin selectView would do.
     if (m_sidebar.shows(m_view.kind, m_view.id)) m_articles.setFilter(m_view.filter);
-    else selectView(int(ViewKind::All), 0);
+    else openView(int(ViewKind::All), 0);
 }
 
 void AppController::selectView(int viewKind, qint64 id) {
@@ -121,6 +121,10 @@ void AppController::selectView(int viewKind, qint64 id) {
     if (!m_sidebar.shows(ViewKind(viewKind), id)) { viewKind = int(ViewKind::All); id = 0; }
     // Selecting the top row is when the sidebar drops rows read (or unstarred) down to nothing.
     if (viewKind == int(ViewKind::All)) m_sidebar.setMode(m_view.filter);
+    openView(viewKind, id);
+}
+
+void AppController::openView(int viewKind, qint64 id) {
     m_view = scoped(viewKind, id);
     m_articles.setView(m_view);
     emit viewChanged();

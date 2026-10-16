@@ -452,6 +452,17 @@ TestCase {
         keyClick(Qt.Key_3, Qt.ControlModifier); compare(App.viewMode, 0)
         compare(App.settings.viewMode, 0)
     }
+    // Startup: the top row of the remembered mode, highlighted, whether or not App was already there.
+    function test_viewSwitchOpensOnTheHighlightedTopRow() {
+        let win = makeWin(1400)
+        compare(App.viewKind, 3); compare(win.parts.sidebar.currentRow, App.sidebar.rowForView(3, 0))
+        App.viewMode = 1
+        App.selectView(5, App.articleDetails(App.articles.articleIdAt(0)).feedId)
+        win = makeWin(1400)
+        compare(App.viewKind, 3); compare(App.viewMode, 1)
+        compare(win.parts.sidebar.currentRow, App.sidebar.rowForView(3, 0))
+        compare(App.sidebar.data(App.sidebar.index(win.parts.sidebar.currentRow, 0), Qt.UserRole + 2), "All Unread")
+    }
     function test_viewSwitchKeepsAnOpenSearch() {
         const win = makeWin(1400, true)
         activate(win)
