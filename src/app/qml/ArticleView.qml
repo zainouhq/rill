@@ -224,7 +224,9 @@ Rectangle {
             id: web
             anchors { left: parent.left; right: parent.right; top: pane.articleId > 0 ? toolbar.bottom : parent.top; bottom: parent.bottom }
             visible: !pane.browserOpen               // kept loaded underneath, so closing the page is instant
-            activeFocusOnPress: false
+            // A click gives the view focus, or Chromium drops clicks in cross-site iframes (embedded
+            // players); Rill's window shortcuts still win over the focused view.
+            activeFocusOnPress: true
             backgroundColor: Theme.background
             // Spec §10: JavaScript stays on so embedded players (their own origin, in iframes) work; the
             // article document's `script-src 'none'` CSP keeps feed HTML's scripts and on* handlers inert.
@@ -289,11 +291,11 @@ Rectangle {
             active: pane.browserOpen && pane.browserUrl !== ""
             sourceComponent: WebEngineView {
                 id: page
-                // Keyboard focus stays on the pane, never the page, so Rill's single-key shortcuts
-                // (and Up/Down/Space scrolling) keep working after a click in it. The cost, accepted
-                // for now (spec non-goal): a page form or search box clicked with the mouse gets no
-                // typed keys, and J/K etc. act on Rill instead.
-                activeFocusOnPress: false
+                // A click gives the page focus: without it Chromium drops clicks in cross-site
+                // iframes, where most cookie-consent popups live. Rill's window shortcuts still win
+                // over the focused page, so single keys, arrows and Space keep acting on Rill; the
+                // cost (spec non-goal) is that a page form or search box can't be typed into.
+                activeFocusOnPress: true
                 backgroundColor: Theme.background
                 profile: pane.browserProfile
                 settings.javascriptEnabled: true

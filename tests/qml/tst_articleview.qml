@@ -4,9 +4,8 @@ import QtWebEngine
 import Rill
 
 // The view sits outside the TestCase (which is invisible) so the web view renders and grabs.
-// Synthetic mouse input does not reach the page under the offscreen platform, so link clicks are
-// scripted from the ApplicationWorld; a ctrl-click carries the same background-tab disposition as
-// a real middle click.
+// Link clicks are scripted from the ApplicationWorld (a ctrl-click carries the same background-tab
+// disposition as a real middle click); the frame tests use real synthetic mouse clicks.
 Item {
     id: root
     width: 900; height: 700
@@ -238,6 +237,33 @@ Item {
             view.toggleRead()                                  // the article's info re-read: the page stays
             wait(300)
             compare(browserJs("document.URL"), second)
+        }
+        // Embedded players in feed HTML are cross-site iframes too: a click in one has to reach it.
+        function test_renderedArticleClicksReachFrames() {
+            const next = TestSeed.servePage("<p>played</p>").replace("127.0.0.1", "localhost")
+            const frame = TestSeed.servePage('<body style="margin:0"><button style="width:300px;height:150px" onclick="location.href=\'' + next + '\'">play</button>').replace("127.0.0.1", "localhost")
+            open(fixture("Player", '<iframe src="' + frame + '" style="border:0;width:300px;height:150px"></iframe>', "https://example.test/player"))
+            tryVerify(() => TestSeed.userAgents().length > 0, 5000)
+            wait(800)                                           // the frame loads and paints
+            const before = TestSeed.userAgents().length
+            const pos = appJs("(function(){const r=document.querySelector('iframe').getBoundingClientRect();return [r.left+r.width/2, r.top+r.height/2]})()")
+            mouseClick(web(), pos[0], pos[1])
+            tryVerify(() => TestSeed.userAgents().length > before, 5000)
+        }
+        // Cookie-consent popups are often a cross-site iframe: Chromium ignores clicks in it while
+        // the page can't take focus. Here a button in a frame from localhost (another site than
+        // 127.0.0.1) reports its click to the page.
+        function test_browserClicksReachCrossSiteFrames() {
+            Style.reduceMotion = true
+            const frame = TestSeed.servePage('<button id="b" style="position:fixed;left:0;top:0;width:200px;height:120px" onclick="parent.postMessage(\'clicked\', \'*\')">OK</button>').replace("127.0.0.1", "localhost")
+            const url = TestSeed.servePage('<title>waiting</title><body style="margin:0"><iframe src="' + frame + '" style="border:0;width:300px;height:200px"></iframe>'
+                                           + '<script>addEventListener("message", e => { document.title = e.data })</script>')
+            openPage(url)
+            waitLoaded()
+            tryVerify(() => browserJs("document.querySelector('iframe').contentWindow && 1") === 1, 5000)
+            wait(500)                                           // the frame paints
+            mouseClick(view.browser, 100, 60)
+            tryVerify(() => view.browser.title === "clicked", 5000)
         }
         function test_browserFollowsTheArticleAndUnloadsOnClose() {
             const a = TestSeed.servePage("<p>a</p>"), b = TestSeed.servePage("<p>b</p>")

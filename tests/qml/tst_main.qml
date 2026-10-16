@@ -373,6 +373,7 @@ TestCase {
         for (let i = 0; i < ch.length; ++i) { const r = findItem(ch[i], pred, prop); if (r) return r }
         return null
     }
+    function within(it, ancestor) { for (; it; it = it.parent) if (it === ancestor) return true; return false }
     function texts(root, name) {
         const out = []
         ;(function walk(it) { if (it.objectName === name) out.push(it.text); for (let i = 0; i < it.children.length; ++i) walk(it.children[i]) })(root)
@@ -426,6 +427,23 @@ TestCase {
         compare(lineSpy.count, 3)
         keyClick(Qt.Key_Left); keyClick(Qt.Key_Down)                                      // back in the list: Down steps again
         compare(win.currentArticleId, App.articles.articleIdAt(3)); compare(lineSpy.count, 3)
+    }
+    // A click hands the article's web view focus (clicks in cross-site frames need it); Rill's
+    // keys must still act on Rill, not the page.
+    function test_keysStillWorkWithTheArticleViewFocused() {
+        const win = makeWin(1400, true)
+        activate(win)
+        const p = win.parts
+        keyClick(Qt.Key_Down)
+        keyClick(Qt.Key_Return); compare(win.focusedPane, 3)
+        const web = findItem(p.view, c => typeof c.loadHtml === "function", "children")
+        verify(web); verify(web.activeFocusOnPress)
+        web.forceActiveFocus(); tryVerify(() => web.activeFocus)
+        lineSpy.clear(); lineSpy.target = p.view
+        keyClick(Qt.Key_Down); compare(lineSpy.count, 1)
+        const id = win.currentArticleId
+        keyClick(Qt.Key_J); compare(win.currentArticleId, App.articles.articleIdAt(1)); verify(win.currentArticleId !== id)
+        keyClick(Qt.Key_Left); compare(win.focusedPane, 2)
     }
     function test_arrowsAreInertWhileTypingInADialogOrAMenu() {
         const win = makeWin(1400, true)
@@ -640,8 +658,8 @@ TestCase {
         verify(win.browserOpen); compare(win.focusedPane, 3)
         compare(p.view.browserUrl, App.articleDetails(App.articles.articleIdAt(2)).url)
         verify(p.view.browser !== null)
-        mouseClick(win.contentItem, 900, 400)                   // inside the page
-        verify(p.view.activeFocus)
+        mouseClick(win.contentItem, 900, 400)                   // inside the page: it takes focus,
+        verify(within(win.activeFocusItem, p.view))             // still in the article pane, and keys stay Rill's
         lineSpy.clear(); lineSpy.target = p.view
         keyClick(Qt.Key_Down); compare(lineSpy.count, 1)
         keyClick(Qt.Key_Left); verify(!win.browserOpen)
