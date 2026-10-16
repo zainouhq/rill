@@ -86,6 +86,7 @@ public:
     int unreadCount(const ViewSelector& view) const;
     QList<qint64> unreadAccountIds(const ViewSelector& view) const;      // distinct accounts with an unread article in view
     QList<ArticleRecord> search(const ViewSelector& view, const QString& query, int limit = 200) const;
+    QList<ArticleRecord> searchAmong(const QList<qint64>& ids, const QString& query) const;   // the matches among `ids`
     UnreadCounts unreadCounts() const;
     // Deletes read, unstarred articles published before the retention cutoff, except Read Later and
     // rows a pending action still refers to; leaves a tombstone so a later fetch can't re-insert them.

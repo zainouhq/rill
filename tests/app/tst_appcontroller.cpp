@@ -480,6 +480,29 @@ private slots:
         e.c.selectView(int(ViewKind::All), 0);
         QCOMPARE(e.c.sidebar()->rowForView(int(ViewKind::Feed), x), -1);
     }
+    void viewModeFlipKeepsTheSearchWhenTheViewStays() {
+        Env e;
+        const qint64 x = e.addFeedWithArticles("https://x/feed", 3);
+        e.c.setViewMode(int(ViewFilter::Unread));
+        e.c.selectView(int(ViewKind::Feed), x);
+        e.c.articles()->setSearchQuery("content");
+        QCOMPARE(e.c.articles()->rowCount(), 3);
+        e.c.setRead(e.c.articles()->articleIdAt(0), true);
+        e.c.setStarred(e.c.articles()->articleIdAt(1), true);
+        QSignalSpy viewChanged(&e.c, &AppController::viewChanged);
+        e.c.setViewMode(int(ViewFilter::Starred));                    // x has a starred article: the view stays
+        QCOMPARE(viewChanged.count(), 0);
+        QCOMPARE(e.c.articles()->searchQuery(), "content");
+        QCOMPARE(e.c.articles()->rowCount(), 1);                     // filtered again; the read row's stickiness ends
+        e.c.setViewMode(int(ViewFilter::All));
+        QCOMPARE(e.c.articles()->rowCount(), 3);
+        QCOMPARE(e.c.articles()->searchQuery(), "content");
+        e.c.setStarred(e.c.articles()->articleIdAt(1), false);
+        e.c.setViewMode(int(ViewFilter::Starred));                    // nothing starred in x now: the top row, a new view
+        QCOMPARE(e.c.viewKind(), int(ViewKind::All));
+        QCOMPARE(viewChanged.count(), 1);
+        QCOMPARE(e.c.articles()->searchQuery(), QString());
+    }
     void retiredViewKindsAreRejected() {
         Env e;
         e.c.selectView(int(ViewKind::All), 0);

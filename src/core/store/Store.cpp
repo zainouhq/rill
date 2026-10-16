@@ -823,6 +823,26 @@ QList<ArticleRecord> Store::search(const ViewSelector& view, const QString& quer
     return out;
 }
 
+QList<ArticleRecord> Store::searchAmong(const QList<qint64>& ids, const QString& query) const {
+    QList<ArticleRecord> out;
+    const QString match = ftsQuery(query);
+    if (match.isEmpty()) return out;
+    constexpr int kChunk = 500;   // stay well under SQLite's bound-parameter limit
+    for (int i = 0; i < ids.size(); i += kChunk) {
+        const QList<qint64> chunk = ids.mid(i, kChunk);
+        QStringList marks;
+        for (int j = 0; j < chunk.size(); ++j) marks << QStringLiteral("?");
+        QSqlQuery q(m_db);
+        q.prepare(QStringLiteral("SELECT %1 FROM articles_fts f JOIN articles a ON a.id = f.rowid "
+                                 "WHERE articles_fts MATCH ? AND a.id IN (%2)").arg(aliasedColumns(), marks.join(',')));
+        q.addBindValue(match);
+        for (qint64 id : chunk) q.addBindValue(id);
+        if (!q.exec()) { qCWarning(rillStore) << "searchAmong" << q.lastError().text(); return out; }
+        while (q.next()) out.append(articleFrom(q));
+    }
+    return out;
+}
+
 UnreadCounts Store::unreadCounts() const {
     UnreadCounts c;
     QHash<qint64, qint64> feedFolder;

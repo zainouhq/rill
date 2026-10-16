@@ -32,10 +32,6 @@ QString highlightTitle(const QString& title, const QString& query) {
 bool newestFirst(const ArticleRecord& x, const ArticleRecord& y) {
     return x.publishedAt != y.publishedAt ? x.publishedAt > y.publishedAt : x.id > y.id;
 }
-
-bool matches(ViewFilter filter, const ArticleRecord& a) {
-    return filter == ViewFilter::Unread ? !a.isRead : filter == ViewFilter::Starred ? a.isStarred : true;
-}
 }
 
 ArticleListModel::ArticleListModel(Store& store, QObject* parent) : QAbstractListModel(parent), m_store(store) {
@@ -98,6 +94,18 @@ void ArticleListModel::setView(const ViewSelector& view) {
     emit countChanged();
 }
 
+void ArticleListModel::setFilter(ViewFilter filter) {
+    if (filter == m_view.filter) return;
+    m_view.filter = filter;
+    m_sticky.clear();
+    m_hidden.clear();
+    emit viewChanged();
+    beginResetModel();
+    m_rows = fetch();
+    endResetModel();
+    emit countChanged();
+}
+
 void ArticleListModel::setSearchQuery(const QString& query) {
     if (query == m_query) return;
     m_query = query;
@@ -140,13 +148,15 @@ QList<ArticleRecord> ArticleListModel::fetch() const {
     QList<ArticleRecord> rows;
     if (!m_query.trimmed().isEmpty()) {
         if (m_view.filter != ViewFilter::All) {
-            // Same stickiness as the plain list: search without the filter, then keep matching hits
-            // plus the rows already on screen that stopped matching, so reading (or unstarring) a
-            // result doesn't shift the rows below it (mark-on-scroll would then mark rows the
-            // reader never saw).
-            ViewSelector any = m_view; any.filter = ViewFilter::All;
-            rows = m_store.search(any, m_query, kRowLimit);
-            rows.erase(std::remove_if(rows.begin(), rows.end(), [this](const ArticleRecord& r) { return !matches(m_view.filter, r) && !m_sticky.contains(r.id); }), rows.end());
+            // Same stickiness as the plain list: the filtered hits plus the rows already on screen
+            // that stopped matching the filter, so reading (or unstarring) a result doesn't shift
+            // the rows below it (mark-on-scroll would then mark rows the reader never saw).
+            rows = m_store.search(m_view, m_query, kRowLimit);
+            QSet<qint64> present;
+            for (const auto& r : rows) present.insert(r.id);
+            QList<qint64> stuck;
+            for (qint64 id : m_sticky) if (!present.contains(id)) stuck << id;
+            if (!stuck.isEmpty()) rows += m_store.searchAmong(stuck, m_query);
         } else {
             rows = m_store.search(m_view, m_query);
         }

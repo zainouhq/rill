@@ -452,6 +452,18 @@ TestCase {
         keyClick(Qt.Key_3, Qt.ControlModifier); compare(App.viewMode, 0)
         compare(App.settings.viewMode, 0)
     }
+    function test_viewSwitchKeepsAnOpenSearch() {
+        const win = makeWin(1400, true)
+        activate(win)
+        keyClick(Qt.Key_Slash); verify(win.parts.list.searchOpen)
+        win.parts.list.searchText = "Alpha"
+        compare(App.articles.count, 3)
+        keyClick(Qt.Key_2, Qt.ControlModifier)                 // Unread: "Alpha three" is read
+        compare(App.viewMode, 1)
+        verify(win.parts.list.searchOpen); compare(App.articles.searchQuery, "Alpha")
+        compare(App.articles.count, 2)
+        keyClick(Qt.Key_Escape)
+    }
     function test_viewSwitchFollowsTheListInEveryLayout() {
         for (const w of [1400, 900, 600]) {
             const win = makeWin(w, true)

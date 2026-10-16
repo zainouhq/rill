@@ -121,8 +121,12 @@ QList<SidebarModel::Row> SidebarModel::buildRows() {
 
     const auto counts = m_store.unreadCounts();
     pin(counts);
+    const auto allFeeds = m_store.feeds();
+    // A failing feed always shows, so its error, Retry and Remove stay reachable.
+    if (m_mode != ViewFilter::All)
+        for (const auto& f : allFeeds) if (!f.lastError.isEmpty()) m_pinned.insert(f.id);
     m_shownFolders.clear();
-    for (const auto& f : m_store.feeds())
+    for (const auto& f : allFeeds)
         if (f.folderId && m_pinned.contains(f.id)) m_shownFolders.insert(*f.folderId);
 
     m_readLaterAccount = 0;
@@ -186,6 +190,7 @@ void SidebarModel::refreshCounts() {
 void SidebarModel::onFeedStateChanged(qint64 feedId) {
     const auto feed = m_store.feed(feedId);
     if (!feed) return;
+    if (!feed->lastError.isEmpty() && !feedShown(feedId)) { rebuild(); return; }   // pins it
     for (int i = 0; i < m_rows.size(); ++i) {
         Row& r = m_rows[i];
         if (r.kind != "feed" || r.itemId != feedId) continue;

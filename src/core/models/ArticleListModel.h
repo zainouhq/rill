@@ -24,6 +24,8 @@ public:
 
     Q_INVOKABLE void setView(int viewKind, qint64 id, qint64 accountId = 0);
     void setView(const ViewSelector& view);
+    // Same view, another filter: the search stays; rows kept only by stickiness go.
+    void setFilter(ViewFilter filter);
     ViewSelector view() const { return m_view; }
     int viewKind() const { return int(m_view.kind); }
     qint64 viewId() const { return m_view.id; }

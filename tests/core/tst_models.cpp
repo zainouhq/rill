@@ -299,6 +299,29 @@ private slots:
         QCOMPARE(m.view().filter, ViewFilter::Starred);
         QCOMPARE(m.rowCount(), 0);
     }
+    void filteredSearchFindsOldHitsBehindNewerOnes() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const Fx f = seed(s);
+        QList<ParsedItem> items;
+        for (int i = 0; i < ArticleListModel::kRowLimit + 10; ++i) {
+            ParsedItem it; it.guid = "n" + QString::number(i); it.title = "Rust news " + QString::number(i);
+            it.publishedAt = QDateTime({2026, 1, 1}, {0, 0}, QTimeZone::UTC).addSecs(i);
+            items << it;
+        }
+        s.upsertArticles(f.feedB, items, 200);                       // far more newer matches than the list holds
+        const qint64 old = s.articles({ViewKind::Feed, f.feedA}).last().id;   // "Rust one", the oldest
+        s.setStarred(old, true);
+        ArticleListModel m(s);
+        m.setView(ViewSelector{ViewKind::All, 0, 0, ViewFilter::Starred});
+        m.setSearchQuery("rust");
+        QCOMPARE(m.rowCount(), 1);
+        QCOMPARE(m.articleIdAt(0), old);
+        s.setStarred(old, false);                                    // sticky, also when it is that old
+        QCOMPARE(m.rowCount(), 1);
+        m.setSearchQuery("");
+        m.setSearchQuery("rust");
+        QCOMPARE(m.rowCount(), 1);
+    }
     void unreadSearchKeepsReadRowsSticky() {
         Store s; QVERIFY(s.open(":memory:"));
         const Fx f = seed(s);
@@ -433,6 +456,22 @@ private slots:
         for (const auto& a : s.articles({ViewKind::Feed, f.feedA})) s.setRead(a.id, true);
         m.setMode(ViewFilter::Unread);
         QCOMPARE(titles(m), QStringList({"All Unread", "Read Later", "Local", "Beta"}));
+    }
+    void sidebarShowsFailingFeedsInEveryMode() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const Fx f = seed(s);
+        s.setRead(s.articles({ViewKind::Feed, f.feedB})[0].id, true);
+        SidebarModel m(s);
+        QAbstractItemModelTester tester(&m);
+        m.setMode(ViewFilter::Unread);
+        QCOMPARE(m.rowForView(int(ViewKind::Feed), f.feedB), -1);
+        auto beta = *s.feed(f.feedB); beta.lastError = "HTTP 404"; s.updateFeedState(beta);   // a fetch fails
+        const int row = m.rowForView(int(ViewKind::Feed), f.feedB);
+        QVERIFY(row >= 0);                                           // its error, Retry and Remove stay reachable
+        QCOMPARE(role(m, row, "hasError").toBool(), true);
+        m.setMode(ViewFilter::Starred);                              // nothing starred, but still failing
+        QVERIFY(m.rowForView(int(ViewKind::Feed), f.feedB) >= 0);
+        QVERIFY(m.shows(ViewKind::Feed, f.feedB));
     }
     void sidebarAccountFilterScopesRows() {
         Store s; QVERIFY(s.open(":memory:"));

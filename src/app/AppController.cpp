@@ -109,8 +109,9 @@ void AppController::setViewMode(int mode) {
     m_settings.setViewMode(mode);
     m_sidebar.setMode(m_view.filter);
     emit viewModeChanged();
-    // A feed or folder the new mode still shows stays selected; anything else goes to the top row.
-    if (m_sidebar.shows(m_view.kind, m_view.id)) selectView(int(m_view.kind), m_view.id);
+    // A feed or folder the new mode still shows stays selected, and with it an open search and the
+    // open article; anything else goes to the top row.
+    if (m_sidebar.shows(m_view.kind, m_view.id)) m_articles.setFilter(m_view.filter);
     else selectView(int(ViewKind::All), 0);
 }
 
