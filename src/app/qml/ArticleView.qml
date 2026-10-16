@@ -22,6 +22,26 @@ Rectangle {
     property bool dragging: edgeDrag.active
     signal popRequested()
 
+    // Browser view (Right from the list, Reeder-style): the article's own web page, live, in place
+    // of the rendered article. A reading surface only: no address bar, tabs or history. It follows
+    // the open article; closing unloads the page so audio and video stop. Main.qml owns the layout.
+    property bool browserOpen: false
+    property bool browserLoads: true         // test seam: false builds the view but never loads `browserUrl`
+    property bool browserFailed: false
+    readonly property string browserUrl: browserOpen && isWebUrl(info.url) ? info.url : ""
+    readonly property var browser: browserLoader.item
+    function isWebUrl(u) { return /^https?:\/\//i.test(String(u || "")) }
+    function openBrowser() { if (articleId <= 0 || !isWebUrl(info.url)) return false; browserOpen = true; return true }
+    function closeBrowser() { browserOpen = false; browserFailed = false }
+    // A link that wants a new window (target=_blank, middle click) goes to the system browser;
+    // script popups (no user gesture) and sized popup windows go nowhere.
+    function openNewWindow(url, destination, userInitiated) {
+        if (!userInitiated || destination === WebEngineNewWindowRequest.InNewDialog || !isWebUrl(url)) return
+        App.openInBrowser(url, false)
+    }
+    // Space, Shift+Space and Down/Up scroll whichever document is shown.
+    function scrollTarget() { return browserOpen ? browser : web }
+
     function reload() { info = articleId > 0 ? App.articleDetails(articleId) : ({}) }
     // Page scrolling runs as a one-off script in the ApplicationWorld, isolated from the page and
     // untouched by the document's `script-src 'none'` CSP. `step` is the JS expression for one unit
@@ -30,10 +50,14 @@ Rectangle {
         return "(function(d){const r=document.scrollingElement||document.documentElement;if(d>0&&r.scrollTop+innerHeight>=r.scrollHeight-2)return true;"
              + "scrollBy({top:d*(" + step + "),behavior:'" + (Style.reduceMotion ? "auto" : "smooth") + "'});return false})(" + dir + ")"
     }
-    function pageDown() { web.runJavaScript(scrollScript(1, "innerHeight*0.9"), WebEngineScript.ApplicationWorld, function(atEnd) { if (atEnd === true) pane.reachedEnd() }) }
-    function pageUp() { web.runJavaScript(scrollScript(-1, "innerHeight*0.9"), WebEngineScript.ApplicationWorld) }
+    // At the end of a live page Space stays put: jumping to the next article there would surprise.
+    function pageDown() {
+        const v = scrollTarget(), live = browserOpen
+        if (v) v.runJavaScript(scrollScript(1, "innerHeight*0.9"), WebEngineScript.ApplicationWorld, function(atEnd) { if (atEnd === true && !live) pane.reachedEnd() })
+    }
+    function pageUp() { const v = scrollTarget(); if (v) v.runJavaScript(scrollScript(-1, "innerHeight*0.9"), WebEngineScript.ApplicationWorld) }
     // Down/Up: `dir` lines down (> 0) or up, stopping at either end (no next article, unlike Space).
-    function scrollLines(dir) { web.runJavaScript(scrollScript(dir, lineStep), WebEngineScript.ApplicationWorld); linesScrolled(dir) }
+    function scrollLines(dir) { const v = scrollTarget(); if (v) v.runJavaScript(scrollScript(dir, lineStep), WebEngineScript.ApplicationWorld); linesScrolled(dir) }
     function openInBrowser(background) { if (info.url) App.openInBrowser(info.url, background) }
     function copyLink() { if (info.url) App.copyLink(info.url) }
     function addToReadLater() { if (info.url) App.addReadLater(info.url) }
@@ -44,6 +68,8 @@ Rectangle {
     function toggleBionic() { App.settings.bionic = !App.settings.bionic }   // re-rendered through renderKey
     function rerender() { if (articleId > 0 && renderKey !== renderedKey) crossFadeTo(readerView) }
     function toggleReader() {
+        // From the web page, T closes it and shows the Reader View (already shown: just close).
+        if (browserOpen) { closeBrowser(); if (readerView) return }
         if (articleId <= 0 || readerLoading) return
         if (readerView) { readerView = false; crossFadeTo(false); return }
         if (App.hasReaderHtml(articleId)) { readerView = true; crossFadeTo(true); return }
@@ -87,6 +113,7 @@ Rectangle {
 
     onArticleIdChanged: {
         reload()
+        if (articleId <= 0) closeBrowser()
         readerLoading = false
         snapshotFade.stop()
         snapshot.opacity = 0
@@ -107,6 +134,15 @@ Rectangle {
         target: App
         function onReaderReady(id) { if (id !== pane.articleId) return; pane.readerLoading = false; pane.readerView = true; pane.crossFadeTo(true) }
         function onReaderFailed(id, error) { if (id !== pane.articleId) return; pane.readerLoading = false; App.toast("Reader View: " + error) }
+    }
+
+    // The browser view's own profile, never the rendered article's: off the record (cookies and
+    // storage last for the session only) and Chromium's user agent minus its "QtWebEngine/x" token,
+    // so sites serve their normal page. Downloads are cancelled.
+    readonly property WebEngineProfile browserProfile: WebEngineProfile {
+        offTheRecord: true
+        Component.onCompleted: httpUserAgent = httpUserAgent.replace(/\s*QtWebEngine\/\S+/, "")
+        onDownloadRequested: function(download) { download.cancel() }
     }
 
     FocusInset { active: pane.paneFocused }
@@ -154,7 +190,7 @@ Rectangle {
             id: header
             anchors { left: parent.left; right: parent.right; top: parent.top; margins: 24 }
             spacing: 6
-            visible: pane.articleId > 0
+            visible: pane.articleId > 0 && !pane.browserOpen
             Text {
                 width: parent.width; text: pane.info.title || ""; textFormat: Text.PlainText; color: Theme.brightForeground; font.family: Theme.fontFamily; font.pixelSize: 20; font.bold: true; wrapMode: Text.WordWrap
                 TapHandler { onTapped: pane.openInBrowser(false) }
@@ -169,7 +205,8 @@ Rectangle {
         }
         ArticleToolbar {
             id: toolbar
-            anchors { left: parent.left; right: parent.right; top: header.bottom; topMargin: 12 }
+            // On the web page the header goes and the toolbar moves up, still in reach of the mouse.
+            anchors { left: parent.left; right: parent.right; top: pane.browserOpen ? parent.top : header.bottom; topMargin: pane.browserOpen ? 0 : 12 }
             visible: pane.articleId > 0
             info: pane.info
             readerView: pane.readerView
@@ -186,6 +223,7 @@ Rectangle {
         WebEngineView {
             id: web
             anchors { left: parent.left; right: parent.right; top: pane.articleId > 0 ? toolbar.bottom : parent.top; bottom: parent.bottom }
+            visible: !pane.browserOpen               // kept loaded underneath, so closing the page is instant
             activeFocusOnPress: false
             backgroundColor: Theme.background
             // Spec §10: JavaScript stays on so embedded players (their own origin, in iframes) work; the
@@ -231,15 +269,91 @@ Rectangle {
             id: snapshot
             anchors.fill: web
             opacity: 0
-            visible: opacity > 0
+            visible: opacity > 0 && !pane.browserOpen
             NumberAnimation { id: snapshotFade; target: snapshot; property: "opacity"; to: 0; duration: Style.d(200); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.almostLinear }
         }
         Text {
             anchors.centerIn: web
             width: Math.min(420, web.width - 48)
-            visible: pane.loadFailed
+            visible: pane.loadFailed && !pane.browserOpen
             horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
             text: "This article is too large to display — press V to open it in the browser"
+            color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: 13
+        }
+
+        // ---- browser view ----------------------------------------------------------------
+        // Created only while the page is shown: closing it destroys the page (audio and video stop).
+        Loader {
+            id: browserLoader
+            anchors { left: parent.left; right: parent.right; top: toolbar.bottom; bottom: parent.bottom }
+            active: pane.browserOpen && pane.browserUrl !== ""
+            sourceComponent: WebEngineView {
+                id: page
+                // Keyboard focus stays on the pane, never the page, so Rill's single-key shortcuts
+                // (and Up/Down/Space scrolling) keep working after a click in it. The cost, accepted
+                // for now (spec non-goal): a page form or search box clicked with the mouse gets no
+                // typed keys, and J/K etc. act on Rill instead.
+                activeFocusOnPress: false
+                backgroundColor: Theme.background
+                profile: pane.browserProfile
+                settings.javascriptEnabled: true
+                settings.localStorageEnabled: true
+                settings.javascriptCanOpenWindows: false
+                settings.localContentCanAccessFileUrls: false
+                settings.pluginsEnabled: false
+                settings.fullScreenSupportEnabled: false
+                settings.errorPageEnabled: false         // a failed load shows the pane's own message
+                // Without this, a click on e.g. a steam:// or xdg custom-scheme link is handed to the
+                // desktop's handler for it.
+                settings.unknownUrlSchemePolicy: WebEngineSettings.DisallowUnknownUrlSchemes
+
+                // Loads the open article's page when the article (or its link) changes, not when its
+                // info is merely re-read (M, S, a sync), which would undo in-page navigation.
+                property string loadedFor: ""
+                function follow() {
+                    const key = pane.articleId + " " + pane.browserUrl
+                    if (!pane.browserLoads || pane.browserUrl === "" || key === loadedFor) return
+                    loadedFor = key
+                    pane.browserFailed = false
+                    url = pane.browserUrl
+                }
+                Component.onCompleted: follow()
+                Connections { target: pane; function onBrowserUrlChanged() { page.follow() } function onArticleIdChanged() { page.follow() } }
+
+                // Only http(s) in the main frame; iframes (embedded players) are the page's business.
+                onNavigationRequested: function(request) { if (request.isMainFrame !== false && !pane.isWebUrl(request.url)) request.reject() }
+                onNewWindowRequested: function(request) { pane.openNewWindow(request.requestedUrl.toString(), request.destination, request.userInitiated) }
+                // Camera, mic, location, notifications, screen capture...: always no. No files go in,
+                // no full screen, no protocol handlers.
+                onPermissionRequested: function(permission) { permission.deny() }
+                onDesktopMediaRequested: function(request) { request.cancel() }
+                onFileDialogRequested: function(request) { request.accepted = true; request.dialogReject() }
+                onFullScreenRequested: function(request) { request.reject() }
+                onRegisterProtocolHandlerRequested: function(request) { request.reject() }
+                // An HTTP error page (404, a bot check) still renders the site's own page; only a load
+                // that produced nothing shows the message.
+                onLoadingChanged: function(change) {
+                    if (change.status === WebEngineView.LoadStartedStatus || change.status === WebEngineView.LoadSucceededStatus) pane.browserFailed = false
+                    else if (change.status === WebEngineView.LoadFailedStatus && change.errorDomain !== WebEngineView.HttpStatusCodeDomain) pane.browserFailed = true
+                }
+            }
+        }
+        Rectangle {
+            id: progress
+            anchors { left: browserLoader.left; top: browserLoader.top }
+            height: 2
+            z: 1
+            visible: pane.browser !== null && pane.browser.loading
+            width: pane.browser ? browserLoader.width * pane.browser.loadProgress / 100 : 0
+            color: Theme.accent
+            Behavior on width { NumberAnimation { duration: Style.d(Style.fade); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
+        }
+        Text {
+            anchors.centerIn: browserLoader
+            width: Math.min(420, browserLoader.width - 48)
+            visible: pane.browserOpen && (pane.browserFailed || pane.browserUrl === "")
+            horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
+            text: pane.browserUrl === "" ? "This article has no web page" : "This page could not be loaded — press V to open it in the browser"
             color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: 13
         }
         Text {

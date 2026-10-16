@@ -9,7 +9,7 @@ QtObject {
             ["Left / Right", "focus previous / next pane (Left from the subscriptions shows Accounts)"],
             ["J / K or Down / Up", "next / previous item in the focused pane; in the article pane, Down / Up scroll the article"],
             ["N / P", "next / previous subscription"],
-            ["Enter", "open the selected subscription (narrow windows)"],
+            ["Enter", "open the selected subscription (narrow windows); in the list, read the article in the article pane"],
             ["X", "expand / collapse folder"],
             ["U", "show / hide Accounts"],
             ["Ctrl+\\", "collapse / expand the sidebar"] ] },
@@ -29,6 +29,13 @@ QtObject {
             ["B", "open in browser (background)"],
             ["Shift+C", "copy link"],
             ["L", "save to Read Later"] ] },
+        { title: "Web page", keys: [
+            ["Right", "in the list: open the article's web page in the article pane"],
+            ["Down / Up", "scroll the web page"],
+            ["Space / Shift+Space", "page down / up on the web page (no next article)"],
+            ["J / K", "the next / previous article's web page"],
+            ["T", "close the web page and show Reader View"],
+            ["Left or Escape", "close the web page, back to the list"] ] },
         { title: "General", keys: [
             ["Ctrl+N", "add subscription"],
             ["Ctrl+L", "save a URL to Read Later"],

@@ -19,6 +19,7 @@ TestCase {
         win.overlayOpen = false
         win.currentArticleId = 0
         win.focusedPane = 2
+        win.parts.view.browserLoads = false                     // the browser view never loads the seed's example.test links
         return win
     }
     function activate(win) { win.requestActivate(); tryVerify(() => win.active, 2000) }
@@ -29,7 +30,7 @@ TestCase {
     // state and the default pane widths before every test so App.articles.articleIdAt(0)
     // always returns a real seeded row, regardless of what an earlier test left behind.
     property int bulkFeed: 0
-    function cleanup() { if (bulkFeed > 0) { App.selectView(3, 0); TestSeed.removeFeed(bulkFeed); bulkFeed = 0 } }
+    function cleanup() { if (bulkFeed > 0) { App.selectView(3, 0); TestSeed.removeFeed(bulkFeed); bulkFeed = 0 } App.settings.sidebarCollapsed = false }
     function init() {
         TestSeed.resetArticles()
         App.settings.accountsWidth = 180; App.settings.sidebarWidth = 240; App.settings.listWidth = 320
@@ -414,7 +415,8 @@ TestCase {
         keyClick(Qt.Key_Down); keyClick(Qt.Key_Down)
         const id = win.currentArticleId; compare(id, App.articles.articleIdAt(1))
         lineSpy.clear(); lineSpy.target = p.view
-        keyClick(Qt.Key_Right); compare(win.focusedPane, 3)
+        keyClick(Qt.Key_Return); compare(win.focusedPane, 3)                             // the rendered article (Right opens the web page)
+        verify(!win.browserOpen)
         keyClick(Qt.Key_Down); keyClick(Qt.Key_Down); keyClick(Qt.Key_Up)
         compare(win.currentArticleId, id); compare(p.list.currentArticleId, id)
         compare(win.focusedPane, 3); verify(p.view.paneFocused)
@@ -529,6 +531,176 @@ TestCase {
             verify(sw.visible, "width " + w)
             compare(sw.y + sw.height, win.parts.list.height)
         }
+    }
+    // ---- browser view: Right from the list opens the article's web page (Reeder-style) ---------
+    // Three-pane: the left panes slide out, the list slides to x 0 keeping its width, the article
+    // pane takes the rest; Up/Down scroll the page, J/K follow the list, Left brings it all back.
+    function test_rightOpensTheBrowserView() {
+        const win = makeWin(1400, true)
+        activate(win)
+        const p = win.parts
+        tryCompare(p.list, "x", 241)
+        keyClick(Qt.Key_Down)
+        const id = win.currentArticleId; verify(id > 0)
+        keyClick(Qt.Key_Right)
+        verify(p.view.browserOpen); verify(win.browserOpen)
+        compare(win.focusedPane, 3); verify(p.view.activeFocus)
+        compare(p.view.browserUrl, App.articleDetails(id).url)
+        compare(win.visiblePanes(), [2, 3])
+        tryCompare(p.list, "x", 0, 2000); compare(p.list.width, 320)
+        tryCompare(p.view, "x", 321, 2000); tryCompare(p.view, "width", 1400 - 321, 2000)
+        tryCompare(p.sidebar, "width", 0, 2000)
+        verify(!win.sidebarCollapsed); verify(!App.settings.sidebarCollapsed)
+        lineSpy.clear(); lineSpy.target = p.view
+        keyClick(Qt.Key_Down); keyClick(Qt.Key_Up)
+        compare(lineSpy.count, 2); compare(win.currentArticleId, id)
+        keyClick(Qt.Key_J)                                      // the next article's page, same view
+        const next = win.currentArticleId; verify(next !== id)
+        verify(p.view.browserOpen); compare(win.focusedPane, 3)
+        compare(p.view.browserUrl, App.articleDetails(next).url)
+        keyClick(Qt.Key_Left)
+        verify(!p.view.browserOpen); compare(win.focusedPane, 2); verify(p.list.activeFocus)
+        compare(win.visiblePanes(), [1, 2, 3])
+        tryCompare(p.sidebar, "width", 240, 2000); tryCompare(p.list, "x", 241, 2000)
+        compare(win.currentArticleId, next)
+    }
+    function test_browserViewIsInstantWithReduceMotion() {
+        const win = makeWin(1400, true)
+        const p = win.parts
+        tryCompare(p.list, "x", 241)
+        App.settings.reduceMotion = true
+        p.list.activate(0)
+        win.moveFocus(1)
+        verify(win.browserOpen)
+        wait(30)
+        compare(p.list.x, 0); compare(p.view.x, 321)
+        win.moveFocus(-1)
+        wait(30)
+        compare(p.list.x, 241)
+        App.settings.reduceMotion = false
+    }
+    // Opening and closing never touch the persisted sidebar/accounts state; a collapsed sidebar stays so.
+    function test_browserRestoresTheLeftPanes() {
+        const win = makeWin(1400)
+        const p = win.parts
+        win.sidebarCollapsed = true
+        p.list.activate(0)
+        win.moveFocus(1); verify(win.browserOpen)
+        compare(win.visiblePanes(), [2, 3])
+        win.moveFocus(-1); verify(!win.browserOpen)
+        verify(win.sidebarCollapsed); verify(App.settings.sidebarCollapsed)
+        compare(win.visiblePanes(), [2, 3])
+        win.sidebarCollapsed = false
+        win.moveFocus(1); verify(win.browserOpen)
+        win.moveFocus(-1)
+        verify(!win.sidebarCollapsed); verify(!App.settings.sidebarCollapsed); verify(!win.accountsVisible)
+        compare(win.visiblePanes(), [1, 2, 3])
+    }
+    // Without an article, or with one that has no web link, Right keeps focusing the article pane.
+    function test_rightWithoutAWebLinkFocusesTheArticle() {
+        const win = makeWin(1400)
+        win.moveFocus(1)
+        verify(!win.browserOpen); compare(win.focusedPane, 3)
+        win.moveFocus(-1); compare(win.focusedPane, 2)
+        const id = TestSeed.addArticle("Linkless", "<p>x</p>", "")
+        bulkFeed = App.articleDetails(id).feedId
+        win.currentArticleId = id
+        win.moveFocus(1)
+        verify(!win.browserOpen); compare(win.focusedPane, 3)
+    }
+    // Enter reaches the rendered article from the list; Right is the web page.
+    function test_returnFocusesTheRenderedArticle() {
+        const win = makeWin(1400, true)
+        activate(win)
+        keyClick(Qt.Key_Return); compare(win.focusedPane, 2)   // nothing open yet
+        keyClick(Qt.Key_Down)
+        keyClick(Qt.Key_Return)
+        compare(win.focusedPane, 3); verify(!win.browserOpen)
+        keyClick(Qt.Key_Left); compare(win.focusedPane, 2)
+    }
+    function test_escapeClosesTheBrowserAfterDialogs() {
+        const win = makeWin(1400, true)
+        activate(win)
+        keyClick(Qt.Key_Down); keyClick(Qt.Key_Right); verify(win.browserOpen)
+        keyClick(Qt.Key_Question); verify(win.shortcutsDialog.open)
+        keyClick(Qt.Key_Escape)
+        verify(!win.shortcutsDialog.open); verify(win.browserOpen); compare(win.focusedPane, 3)
+        keyClick(Qt.Key_Escape)
+        verify(!win.browserOpen); compare(win.focusedPane, 2); verify(win.parts.list.activeFocus)
+    }
+    // A list click loads that article's page; keyboard focus stays on the page, as does a click in it.
+    function test_clicksKeepTheBrowserFocused() {
+        const win = makeWin(1400, true)
+        activate(win)
+        const p = win.parts
+        keyClick(Qt.Key_Down); keyClick(Qt.Key_Right)
+        tryCompare(p.list, "x", 0, 2000); tryCompare(p.view, "x", 321, 2000)
+        mouseClick(win.contentItem, 100, 40 + 2 * Style.rowHeight)   // the third row
+        compare(win.currentArticleId, App.articles.articleIdAt(2))
+        verify(win.browserOpen); compare(win.focusedPane, 3)
+        compare(p.view.browserUrl, App.articleDetails(App.articles.articleIdAt(2)).url)
+        verify(p.view.browser !== null)
+        mouseClick(win.contentItem, 900, 400)                   // inside the page
+        verify(p.view.activeFocus)
+        lineSpy.clear(); lineSpy.target = p.view
+        keyClick(Qt.Key_Down); compare(lineSpy.count, 1)
+        keyClick(Qt.Key_Left); verify(!win.browserOpen)
+    }
+    // T closes the page into the Reader View; focus stays on the article pane.
+    function test_tClosesTheBrowserIntoReaderView() {
+        const win = makeWin(1400, true)
+        activate(win)
+        keyClick(Qt.Key_Down); keyClick(Qt.Key_Right); verify(win.browserOpen)
+        keyClick(Qt.Key_T)
+        verify(!win.browserOpen); compare(win.focusedPane, 3)
+        compare(win.visiblePanes(), [1, 2, 3])
+    }
+    function test_viewChangeClosesTheBrowser() {
+        const win = makeWin(1400)
+        win.parts.list.activate(0)
+        win.moveFocus(1); verify(win.browserOpen)
+        App.selectView(3, 0)
+        verify(!win.browserOpen); compare(win.focusedPane, 2)
+        win.parts.list.activate(0)
+        win.moveFocus(1); verify(win.browserOpen)
+        App.viewMode = 1
+        verify(!win.browserOpen); compare(win.focusedPane, 2)
+    }
+    // Overlay: the page replaces the article content in place; nothing slides.
+    function test_browserInOverlayMode() {
+        const win = makeWin(900)
+        const p = win.parts
+        p.list.activate(0)
+        win.moveFocus(1)
+        verify(win.browserOpen); compare(win.focusedPane, 3); verify(!win.overlayOpen)
+        compare(win.visiblePanes(), [2, 3])
+        compare(p.panes.paneX(2), 0); compare(p.panes.paneX(3), 321)
+        win.moveFocus(-1)
+        verify(!win.browserOpen); compare(win.focusedPane, 2); verify(!win.overlayOpen)
+    }
+    // Stack: Right from the list pushes the page, Left (or Escape, or the edge swipe) pops back.
+    function test_browserInStackMode() {
+        const win = makeWin(600)
+        win.showArticle(App.articles.articleIdAt(0))
+        verify(win.popStack()); compare(win.stackDepth, 2)
+        win.moveFocus(1)
+        verify(win.browserOpen); compare(win.stackDepth, 3); compare(win.focusedPane, 3)
+        win.moveFocus(-1)
+        verify(!win.browserOpen); compare(win.stackDepth, 2); compare(win.focusedPane, 2)
+        win.moveFocus(1); verify(win.browserOpen)
+        verify(win.popStack())
+        verify(!win.browserOpen); compare(win.stackDepth, 2)
+        win.moveFocus(1); verify(win.browserOpen)
+        win.parts.view.popRequested()
+        verify(!win.browserOpen); compare(win.stackDepth, 2); compare(win.focusedPane, 2)
+    }
+    function test_shortcutsDescribeTheBrowserView() {
+        const rows = KeyMap.groups.reduce((all, g) => all.concat(g.keys), [])
+        const hint = k => (rows.find(r => r[0] === k) || [k, ""])[1]
+        verify(hint("Right").indexOf("web page") >= 0)
+        verify(hint("Down / Up").indexOf("web page") >= 0)
+        verify(hint("Left or Escape").indexOf("web page") >= 0)
+        verify(hint("Enter").indexOf("article") >= 0)
     }
     // L4: persisted widths could squeeze the article pane below Style.articleMin (even negative).
     function test_articlePaneKeepsItsMinimumWidth() {

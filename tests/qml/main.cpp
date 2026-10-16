@@ -8,6 +8,8 @@
 #include <QtQml>
 #include <QtQml/qqmlextensionplugin.h>
 #include <QtWebEngineQuick/qtwebenginequickglobal.h>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include "store/Store.h"
 #include "sync/SyncEngine.h"
 #include "theme/ThemeProvider.h"
@@ -58,6 +60,8 @@ QList<qint64> seed(rill::Store& store) {
 //  - addArticle() seeds one article with a chosen body and link for ArticleView tests.
 //  - openedUrls()/clearOpenedUrls(): main() routes QDesktopServices::openUrl for http(s) and
 //    mailto here, so App.openInBrowser in a test records the URL instead of launching a browser.
+//  - servePage()/userAgents()/closedUrl(): a loopback HTTP server, so the article pane's browser
+//    view loads real http pages without touching the network.
 class TestSeed : public QObject {
     Q_OBJECT
 public:
@@ -101,11 +105,58 @@ public:
     }
     Q_INVOKABLE QStringList openedUrls() const { return m_opened; }
     Q_INVOKABLE void clearOpenedUrls() { m_opened.clear(); }
+    // Serves `html` at a new path on 127.0.0.1 and returns its URL.
+    Q_INVOKABLE QString servePage(const QString& html) {
+        if (!m_server.isListening()) {
+            m_server.listen(QHostAddress::LocalHost, 0);
+            connect(&m_server, &QTcpServer::newConnection, this, [this] {
+                while (QTcpSocket* s = m_server.nextPendingConnection()) {
+                    connect(s, &QTcpSocket::disconnected, s, &QObject::deleteLater);
+                    connect(s, &QTcpSocket::readyRead, s, [this, s] { respond(s); });
+                }
+            });
+        }
+        const QString path = QStringLiteral("/page%1").arg(m_pages.size());
+        m_pages.insert(path, html.toUtf8());
+        return QStringLiteral("http://127.0.0.1:%1%2").arg(m_server.serverPort()).arg(path);
+    }
+    // The User-Agent of every request the server has answered.
+    Q_INVOKABLE QStringList userAgents() const { return m_agents; }
+    // A loopback URL nothing listens on: loading it fails with "connection refused".
+    Q_INVOKABLE QString closedUrl() {
+        QTcpServer probe;
+        probe.listen(QHostAddress::LocalHost, 0);
+        const quint16 port = probe.serverPort();
+        probe.close();
+        return QStringLiteral("http://127.0.0.1:%1/").arg(port);
+    }
 
 public slots:
     void openUrl(const QUrl& url) { m_opened << url.toString(); }
 
 private:
+    void respond(QTcpSocket* s) {
+        QByteArray& buf = m_requests[s];
+        buf += s->readAll();
+        if (!buf.contains("\r\n\r\n")) return;
+        const QList<QByteArray> lines = buf.split('\n');
+        const QByteArray path = lines.value(0).trimmed().split(' ').value(1);
+        for (const QByteArray& line : lines)
+            if (line.toLower().startsWith("user-agent:")) m_agents << QString::fromUtf8(line.mid(11).trimmed());
+        m_requests.remove(s);
+        const auto page = m_pages.constFind(QString::fromUtf8(path));
+        const bool found = page != m_pages.constEnd();
+        const QByteArray body = found ? *page : QByteArray("not found");
+        s->write(QByteArray(found ? "HTTP/1.1 200 OK\r\n" : "HTTP/1.1 404 Not Found\r\n")
+                 + "Content-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: "
+                 + QByteArray::number(body.size()) + "\r\n\r\n" + body);
+        s->disconnectFromHost();
+    }
+
+    QTcpServer m_server;
+    QHash<QString, QByteArray> m_pages;
+    QHash<QTcpSocket*, QByteArray> m_requests;
+    QStringList m_agents;
     rill::Store& m_store;
     qint64 m_accountId;
     QList<qint64> m_seedIds;

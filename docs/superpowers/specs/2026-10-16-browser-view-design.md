@@ -62,9 +62,11 @@ videos only with mouse."
 
 - Trigger: `Right` when `focusedPane === 2` and an article is selected whose url is http(s).
   Without a usable url, `Right` keeps today's behaviour (focus moves to the article pane).
-- `Return`/`Enter` keep today's behaviour: they focus the article pane with the rendered
-  article, not the web page. *(My call. It gives the keyboard a way to reach the rendered
-  article.)*
+- `Return`/`Enter` focus the article pane with the rendered article, not the web page. *(My
+  call. It gives the keyboard a way to reach the rendered article.)* (Correction: before this
+  feature `Return` did nothing in the list, so this is a new binding rather than today's
+  behaviour. With an article shown, `Return` from the list focuses the article pane, pushing
+  it in stack mode.)
 - Opening marks the article read through the normal selection path. Nothing new is added.
 - Layouts:
   - **Three-pane:** described above.

@@ -34,6 +34,11 @@ ApplicationWindow {
     property int confirmAccountId: 0
     property var confirmView: [0, 0]
 
+    // The article's web page in the article pane (Right from the list). In three-pane mode it hides
+    // the accounts pane and sidebar for as long as it is open, without touching accountsVisible or
+    // the persisted sidebarCollapsed, so closing it brings back exactly what was there.
+    readonly property bool browserOpen: articleView.browserOpen
+
     onModeChanged: { overlayOpen = false; ensureFocusVisible() }
     onSidebarCollapsedChanged: App.settings.sidebarCollapsed = sidebarCollapsed
 
@@ -41,8 +46,8 @@ ApplicationWindow {
         if (mode === 1) return [stackDepth]
         if (mode === 2) return overlayOpen ? (accountsVisible ? [0, 1] : [1]) : [2, 3]
         const v = []
-        if (accountsVisible) v.push(0)
-        if (!sidebarCollapsed) v.push(1)
+        if (accountsVisible && !browserOpen) v.push(0)
+        if (!sidebarCollapsed && !browserOpen) v.push(1)
         v.push(2); v.push(3)
         return v
     }
@@ -67,7 +72,18 @@ ApplicationWindow {
         else if (p === 2) articleList.forceActiveFocus()
         else articleView.forceActiveFocus()
     }
+    // Right from the list: the shown article's web page, if it has an http(s) link. Stack mode pushes
+    // the article pane showing it; focus goes to the article pane in every layout.
+    function openBrowser() {
+        if (!articleView.openBrowser()) return false
+        ensureFocusVisible(3)
+        return true
+    }
+    function closeBrowser() { articleView.closeBrowser(); ensureFocusVisible(2) }
     function moveFocus(step) {
+        // While the web page is open, Left only closes it (focus back to the list).
+        if (step < 0 && browserOpen) { closeBrowser(); return }
+        if (step > 0 && focusedPane === 2 && openBrowser()) return
         // The accounts pane only comes in on Left from the sidebar, and Right puts it away again.
         if (step < 0 && focusedPane === 1 && !accountsVisible) { accountsVisible = true; ensureFocusVisible(0); return }
         if (step > 0 && focusedPane === 0) { accountsVisible = false; ensureFocusVisible(1); return }
@@ -101,6 +117,7 @@ ApplicationWindow {
     function browseSidebar(step) { browsingSidebar = true; if (step > 0) sidebar.next(); else sidebar.previous(); browsingSidebar = false }
     function restoreFocus() { if (settingsPage.open) settingsPage.forceActiveFocus(); else focusPane(focusedPane) }
     function popStack() {
+        if (browserOpen) { closeBrowser(); return true }        // Escape, the stack's back swipe
         if (mode === 1 && stackDepth > (accountsVisible ? 0 : 1)) { stackDepth--; focusPane(stackDepth); return true }
         if (mode === 2 && overlayOpen) { overlayOpen = false; focusPane(2); return true }
         return false
@@ -114,11 +131,17 @@ ApplicationWindow {
         // Persisted widths are capped so the article pane keeps Style.articleMin (spec §13) at any
         // window width: the list gives way first, then the sidebar, then the accounts pane. The
         // overlay (mode 2) keeps its own widths; only the list shares the row with the article there.
+        // The browser view (three-pane) sets accountsW and sidebarW to 0: they slide out, the list
+        // slides to x 0 and keeps its width (listMaxW counts the left panes as if they were there),
+        // and the article pane takes the rest.
+        readonly property bool leftHidden: win.browserOpen && win.mode === 3
         readonly property int accountsMaxW: Math.max(Style.accountsMin, width - Style.articleMin - Style.listMin - 1 - (win.sidebarCollapsed ? 0 : Style.sidebarMin + 1))
-        readonly property int sidebarMaxW: Math.max(Style.sidebarMin, width - Style.articleMin - Style.listMin - 2 - accountsW)
-        readonly property int listMaxW: Math.max(Style.listMin, width - Style.articleMin - 1 - (win.mode === 3 ? paneX(2) : 0))
-        readonly property int accountsW: !win.accountsVisible ? 0 : Math.min(accountsSplit.dragging ? accountsSplit.dragValue : App.settings.accountsWidth, win.mode === 3 ? accountsMaxW : Style.accountsMax)
-        readonly property int sidebarW: win.sidebarCollapsed ? 0 : Math.min(sidebarSplit.dragging ? sidebarSplit.dragValue : App.settings.sidebarWidth, win.mode === 3 ? sidebarMaxW : Style.sidebarMax)
+        readonly property int sidebarMaxW: Math.max(Style.sidebarMin, width - Style.articleMin - Style.listMin - 2 - shownAccountsW)
+        readonly property int listMaxW: Math.max(Style.listMin, width - Style.articleMin - 1 - (win.mode === 3 ? shownAccountsW + shownSidebarW + (shownSidebarW > 0 ? 1 : 0) : 0))
+        readonly property int shownAccountsW: !win.accountsVisible ? 0 : Math.min(accountsSplit.dragging ? accountsSplit.dragValue : App.settings.accountsWidth, win.mode === 3 ? accountsMaxW : Style.accountsMax)
+        readonly property int shownSidebarW: win.sidebarCollapsed ? 0 : Math.min(sidebarSplit.dragging ? sidebarSplit.dragValue : App.settings.sidebarWidth, win.mode === 3 ? sidebarMaxW : Style.sidebarMax)
+        readonly property int accountsW: leftHidden ? 0 : shownAccountsW
+        readonly property int sidebarW: leftHidden ? 0 : shownSidebarW
         readonly property int listW: Math.min(listSplit.dragging ? listSplit.dragValue : App.settings.listWidth, listMaxW)
         readonly property bool animate: !accountsSplit.dragging && !sidebarSplit.dragging && !listSplit.dragging && !articleList.dragging && !articleView.dragging
 
@@ -193,10 +216,10 @@ ApplicationWindow {
             Behavior on opacity { NumberAnimation { duration: Style.d(Style.fade) } }
         }
 
-        PaneSplitter { id: accountsSplit; visible: win.mode === 3 && win.accountsVisible; x: panes.paneX(1) - 1; height: parent.height; z: 3
+        PaneSplitter { id: accountsSplit; visible: win.mode === 3 && win.accountsVisible && !panes.leftHidden; x: panes.paneX(1) - 1; height: parent.height; z: 3
                        value: App.settings.accountsWidth; minimum: Style.accountsMin; maximum: Math.min(Style.accountsMax, panes.accountsMaxW)
                        onCommitted: function(v) { App.settings.accountsWidth = v } }
-        PaneSplitter { id: sidebarSplit; visible: win.mode === 3 && !win.sidebarCollapsed; x: panes.paneX(2) - 1; height: parent.height; z: 3
+        PaneSplitter { id: sidebarSplit; visible: win.mode === 3 && !win.sidebarCollapsed && !panes.leftHidden; x: panes.paneX(2) - 1; height: parent.height; z: 3
                        value: App.settings.sidebarWidth; minimum: Style.sidebarMin - 40; maximum: Math.min(Style.sidebarMax, panes.sidebarMaxW)
                        // Dragging past the minimum collapses the sidebar instead of leaving it at
                        // an unreachably tiny width; the persisted width still clamps to the real
@@ -260,6 +283,10 @@ ApplicationWindow {
         property int accountId: 0
         onActionTriggered: { freshRss.accountId = banner.accountId; freshRss.show(); banner.hide() }
     }
+    // A new view or view mode closes the web page first (a mode change can keep the view, so no viewChanged).
+    Connections { target: App
+        function onViewChanged() { if (win.browserOpen) win.closeBrowser() }
+        function onViewModeChanged() { if (win.browserOpen) win.closeBrowser() } }
     Connections { target: App; function onAuthRequired(accountId, name) { banner.accountId = accountId; banner.show("Sign-in expired for " + name, "Sign in again") } }
     Connections { target: settingsPage
         function onClosed() { if (!dialogs.dialogOpen) win.focusPane(win.focusedPane) }   // keyboard focus back to the pane
@@ -281,7 +308,10 @@ ApplicationWindow {
     Shortcut { sequences: ["J"]; enabled: win.keysEnabled; onActivated: win.step(1) }
     Shortcut { sequences: ["K"]; enabled: win.keysEnabled; onActivated: win.step(-1) }
     // Overlay/stack modes: Enter opens what J/K selected (accounts → sidebar → the selected view's list).
-    Shortcut { sequences: ["Return", "Enter"]; enabled: win.keysEnabled && win.mode !== 3 && win.focusedPane <= 1; onActivated: win.ensureFocusVisible(win.focusedPane + 1) }
+    // From the list (any mode) it goes to the rendered article, as Right would without the web page.
+    Shortcut { sequences: ["Return", "Enter"]
+               enabled: win.keysEnabled && ((win.mode !== 3 && win.focusedPane <= 1) || (win.focusedPane === 2 && articleView.articleId > 0))
+               onActivated: win.ensureFocusVisible(win.focusedPane + 1) }
     Shortcut { sequences: ["N"]; enabled: win.keysEnabled; onActivated: sidebar.next() }
     Shortcut { sequences: ["P"]; enabled: win.keysEnabled; onActivated: sidebar.previous() }
     Shortcut { sequences: ["X"]; enabled: win.keysEnabled; onActivated: sidebar.toggleFolder() }

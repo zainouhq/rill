@@ -49,6 +49,8 @@ Item {
         function initTestCase() { web().loadingChanged.connect(function(c) { tc.statuses.push(c.status) }) }
         function init() { TestSeed.resetArticles(); TestSeed.clearOpenedUrls(); toastSpy.clear(); endSpy.clear(); Style.reduceMotion = false }
         function cleanup() {
+            view.closeBrowser()
+            view.browserLoads = true
             view.articleId = 0
             web().settings.javascriptCanOpenWindows = false
             if (fixtureFeed > 0) { TestSeed.removeFeed(fixtureFeed); fixtureFeed = 0 }
@@ -155,6 +157,131 @@ Item {
             compare(opacityAtLoad, 1)
             tryCompare(snapshot(), "opacity", 0, 2000)
             compare(statuses.filter(s => s === WebEngineView.LoadStartedStatus).length, 1)
+        }
+
+        // ---- browser view (Right from the list: the article's own web page) -----------------
+        // Pages come from TestSeed's loopback server; nothing here reaches the network.
+        property var pageStatuses: []
+        function browserJs(code, world) { let r = "pending"; view.browser.runJavaScript(code, world, function(v) { r = v }); tryVerify(() => r !== "pending", 5000); return r }
+        function openPage(url) {
+            const id = fixture("Page", "", url)
+            open(id)
+            pageStatuses = []
+            verify(view.openBrowser())
+            tryVerify(() => view.browser !== null)
+            view.browser.loadingChanged.connect(function(c) { tc.pageStatuses.push(c.status) })
+            return id
+        }
+        function waitLoaded() { tryVerify(() => pageStatuses.indexOf(WebEngineView.LoadSucceededStatus) >= 0 || pageStatuses.indexOf(WebEngineView.LoadFailedStatus) >= 0, 15000) }
+        function test_browserOpensOnlyForWebLinks() {
+            open(fixture("Local", "<p>x</p>", "file:///etc/hostname"))
+            verify(!view.openBrowser()); verify(!view.browserOpen)
+            cleanup()
+            open(fixture("No link", "", ""))
+            verify(!view.openBrowser()); verify(!view.browserOpen)
+            view.articleId = 0
+            verify(!view.openBrowser())
+        }
+        // Anti-goals: a separate, off-the-record profile (not the rendered view's), a browser user
+        // agent, and nothing beyond the web.
+        function test_browserIsLockedDownAndSeparate() {
+            view.browserLoads = false
+            open(fixture("Locked", "", "https://example.test/locked"))
+            verify(view.openBrowser())
+            compare(view.browserUrl, "https://example.test/locked")
+            const b = view.browser
+            verify(b !== null); verify(b !== web())
+            verify(b.profile !== web().profile)
+            verify(b.profile.offTheRecord)
+            const ua = b.profile.httpUserAgent
+            verify(ua.indexOf("Mozilla/5.0") === 0, ua)
+            verify(ua.indexOf("Chrome/") > 0, ua)
+            verify(ua.indexOf("Rill") < 0 && ua.indexOf("QtWebEngine") < 0, ua)
+            compare(web().profile.httpUserAgent, "Rill")
+            verify(b.settings.javascriptEnabled); verify(b.settings.localStorageEnabled)
+            verify(!b.settings.javascriptCanOpenWindows); verify(!b.settings.localContentCanAccessFileUrls)
+            verify(!b.settings.pluginsEnabled); verify(!b.settings.fullScreenSupportEnabled)
+            compare(b.settings.unknownUrlSchemePolicy, WebEngineSettings.DisallowUnknownUrlSchemes)
+            compare(String(b.url), "")                         // the seam: nothing loaded
+        }
+        function test_browserLoadsTheArticlePageAndScrolls() {
+            Style.reduceMotion = true
+            const second = TestSeed.servePage("<title>two</title><p>two</p>")
+            const url = TestSeed.servePage('<title>one</title><a id="l" href="' + second + '">next</a><a id="f" href="file:///etc/hostname">file</a>' + "<p>line</p>".repeat(400))
+            openPage(url)
+            waitLoaded()
+            compare(pageStatuses.indexOf(WebEngineView.LoadFailedStatus), -1)
+            compare(browserJs("document.URL"), url)
+            verify(!web().visible)
+            const header = find(view, o => o.text === "Page" && o.font !== undefined && o.font.pixelSize === 20)
+            verify(header); verify(!header.parent.visible)     // the title/metadata header is hidden
+            const ua = TestSeed.userAgents()
+            verify(ua.length > 0)
+            const sent = ua[ua.length - 1]
+            verify(sent.indexOf("Rill") < 0 && sent.indexOf("QtWebEngine") < 0 && sent.indexOf("Chrome/") > 0, sent)
+            view.scrollLines(1)
+            tryVerify(() => browserJs("document.scrollingElement.scrollTop") === view.lineStep, 3000)
+            view.pageDown()
+            tryVerify(() => browserJs("document.scrollingElement.scrollTop") > view.lineStep, 3000)
+            browserJs("scrollTo(0, document.scrollingElement.scrollHeight); 1")
+            view.pageDown(); wait(200)
+            compare(endSpy.count, 0)                           // no next article from a live page
+            // Only http(s) main-frame navigations: a file: link and a scripted file: load go nowhere.
+            browserJs("document.getElementById('f').click(); 1", WebEngineScript.ApplicationWorld)
+            browserJs("location.href = 'file:///etc/hostname'; 1")
+            view.browser.url = "file:///etc/hostname"
+            wait(500)
+            compare(browserJs("document.URL"), url)
+            browserJs("document.getElementById('l').click(); 1", WebEngineScript.ApplicationWorld)
+            tryVerify(() => browserJs("document.URL") === second, 5000)
+            compare(TestSeed.openedUrls(), [])
+            view.toggleRead()                                  // the article's info re-read: the page stays
+            wait(300)
+            compare(browserJs("document.URL"), second)
+        }
+        function test_browserFollowsTheArticleAndUnloadsOnClose() {
+            const a = TestSeed.servePage("<p>a</p>"), b = TestSeed.servePage("<p>b</p>")
+            openPage(a)
+            waitLoaded()
+            const other = TestSeed.addArticle("Other page", "", b)
+            view.articleId = other
+            verify(view.browserOpen); compare(view.browserUrl, b)
+            tryVerify(() => browserJs("document.URL") === b, 5000)
+            const none = TestSeed.addArticle("No page", "<p>x</p>", "")
+            view.articleId = none
+            verify(view.browserOpen); compare(view.browser, null)
+            verify(find(view, o => o.text === "This article has no web page" && o.visible))
+            view.articleId = other
+            tryVerify(() => view.browser !== null)
+            view.closeBrowser()
+            verify(!view.browserOpen); compare(view.browser, null)   // unloaded, so audio and video stop
+            verify(web().visible)
+        }
+        function test_browserLoadFailureShowsAMessage() {
+            openPage(TestSeed.closedUrl())
+            tryVerify(() => view.browserFailed, 15000)
+            verify(find(view, o => typeof o.text === "string" && o.text.indexOf("press V to open it in the browser") >= 0 && o.text.indexOf("page") >= 0 && o.visible))
+            view.closeBrowser()
+            verify(!view.browserFailed)
+        }
+        // T closes the page and shows the Reader View instead.
+        function test_readerViewClosesTheBrowser() {
+            view.browserLoads = false
+            open(fixture("Reader", "<p>x</p>", "https://example.test/reader"))
+            verify(view.openBrowser())
+            view.toggleReader()
+            verify(!view.browserOpen)
+            verify(view.readerLoading || toastSpy.count > 0 || view.readerView)
+        }
+        // A target=_blank link or a middle click goes to the system browser; a scripted popup
+        // (no user gesture, or a sized popup window) goes nowhere.
+        function test_browserNewWindows() {
+            view.openNewWindow("https://example.test/tab", WebEngineNewWindowRequest.InNewTab, true)
+            view.openNewWindow("https://example.test/bg", WebEngineNewWindowRequest.InNewBackgroundTab, true)
+            view.openNewWindow("https://example.test/popup", WebEngineNewWindowRequest.InNewDialog, true)
+            view.openNewWindow("https://example.test/script", WebEngineNewWindowRequest.InNewTab, false)
+            view.openNewWindow("file:///etc/hostname", WebEngineNewWindowRequest.InNewTab, true)
+            compare(TestSeed.openedUrls(), ["https://example.test/tab", "https://example.test/bg"])
         }
     }
 }
