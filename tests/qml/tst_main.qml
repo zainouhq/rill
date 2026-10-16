@@ -351,7 +351,7 @@ TestCase {
         ;(function walk(it) { if (it.objectName === name) out.push(it.text); for (let i = 0; i < it.children.length; ++i) walk(it.children[i]) })(root)
         return out
     }
-    // Down/Up do what J/K do in every pane.
+    // Down/Up do what J/K do in the accounts, sidebar and list panes (the article pane scrolls instead).
     function test_arrowsMoveLikeJK() {
         const win = makeWin(1400, true)
         activate(win)
@@ -361,9 +361,9 @@ TestCase {
         keyClick(Qt.Key_Up);   compare(win.currentArticleId, App.articles.articleIdAt(0))
         keyClick(Qt.Key_J);    const afterJ = win.currentArticleId
         keyClick(Qt.Key_Up);   keyClick(Qt.Key_Down); compare(win.currentArticleId, afterJ)
-        win.focusPane(3)                                        // the article view: next / previous article
-        keyClick(Qt.Key_Down); compare(win.currentArticleId, App.articles.articleIdAt(2))
-        keyClick(Qt.Key_Up);   compare(win.currentArticleId, App.articles.articleIdAt(1))
+        win.focusPane(3)                                        // the article view: J/K still step articles
+        keyClick(Qt.Key_J); compare(win.currentArticleId, App.articles.articleIdAt(2))
+        keyClick(Qt.Key_K); compare(win.currentArticleId, App.articles.articleIdAt(1))
         win.focusPane(1)                                        // the sidebar: next / previous row
         const start = p.sidebar.currentRow
         keyClick(Qt.Key_Down); compare(p.sidebar.currentRow, App.sidebar.nextSelectableRow(start, 1))
@@ -377,6 +377,27 @@ TestCase {
         keyClick(Qt.Key_Down); compare(p.accounts.currentRow, acc + 1)
         keyClick(Qt.Key_Up);   compare(p.accounts.currentRow, acc)
         win.toggleAccounts()
+    }
+    // Down/Up with the article pane focused scroll the article a line; they used to step the list
+    // behind it while the article pane stayed highlighted.
+    SignalSpy { id: lineSpy; signalName: "linesScrolled" }
+    function test_arrowsScrollTheArticlePane() {
+        const win = makeWin(1400, true)
+        activate(win)
+        const p = win.parts
+        keyClick(Qt.Key_Down); keyClick(Qt.Key_Down)
+        const id = win.currentArticleId; compare(id, App.articles.articleIdAt(1))
+        lineSpy.clear(); lineSpy.target = p.view
+        keyClick(Qt.Key_Right); compare(win.focusedPane, 3)
+        keyClick(Qt.Key_Down); keyClick(Qt.Key_Down); keyClick(Qt.Key_Up)
+        compare(win.currentArticleId, id); compare(p.list.currentArticleId, id)
+        compare(win.focusedPane, 3); verify(p.view.paneFocused)
+        compare(lineSpy.count, 3)
+        compare(lineSpy.signalArguments[0][0], 1); compare(lineSpy.signalArguments[2][0], -1)
+        keyClick(Qt.Key_J); compare(win.currentArticleId, App.articles.articleIdAt(2))    // J/K still step articles
+        compare(lineSpy.count, 3)
+        keyClick(Qt.Key_Left); keyClick(Qt.Key_Down)                                      // back in the list: Down steps again
+        compare(win.currentArticleId, App.articles.articleIdAt(3)); compare(lineSpy.count, 3)
     }
     function test_arrowsAreInertWhileTypingInADialogOrAMenu() {
         const win = makeWin(1400, true)

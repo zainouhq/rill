@@ -7,7 +7,7 @@ QtObject {
     readonly property var groups: [
         { title: "Navigation", keys: [
             ["Left / Right", "focus previous / next pane"],
-            ["J / K or Down / Up", "next / previous item in the focused pane"],
+            ["J / K or Down / Up", "next / previous item in the focused pane; in the article pane, Down / Up scroll the article"],
             ["N / P", "next / previous subscription"],
             ["Enter", "open the selected subscription (narrow windows)"],
             ["X", "expand / collapse folder"],

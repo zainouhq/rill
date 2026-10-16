@@ -13,6 +13,8 @@ Rectangle {
     property bool loadFailed: false          // the article document itself failed to load (e.g. over Chromium's ~2 MB data: URL cap)
     property int fadeFor: 0                  // article whose pending load ends the snapshot cross-fade
     signal reachedEnd()
+    signal linesScrolled(int dir)            // scrollLines() asked the page to scroll
+    property int lineStep: 40                // px per Down/Up, Chromium's own arrow-key step
 
     // Stack mode: drag from the left edge to pop. Main.qml binds x: paneX + dragOffset.
     property bool stackMode: false
@@ -22,13 +24,16 @@ Rectangle {
 
     function reload() { info = articleId > 0 ? App.articleDetails(articleId) : ({}) }
     // Page scrolling runs as a one-off script in the ApplicationWorld, isolated from the page and
-    // untouched by the document's `script-src 'none'` CSP.
-    function scrollScript(dir) {
+    // untouched by the document's `script-src 'none'` CSP. `step` is the JS expression for one unit
+    // of `dir`; going down from the bottom the script returns true instead of scrolling.
+    function scrollScript(dir, step) {
         return "(function(d){const r=document.scrollingElement||document.documentElement;if(d>0&&r.scrollTop+innerHeight>=r.scrollHeight-2)return true;"
-             + "scrollBy({top:d*innerHeight*0.9,behavior:'" + (Style.reduceMotion ? "auto" : "smooth") + "'});return false})(" + dir + ")"
+             + "scrollBy({top:d*(" + step + "),behavior:'" + (Style.reduceMotion ? "auto" : "smooth") + "'});return false})(" + dir + ")"
     }
-    function pageDown() { web.runJavaScript(scrollScript(1), WebEngineScript.ApplicationWorld, function(atEnd) { if (atEnd === true) pane.reachedEnd() }) }
-    function pageUp() { web.runJavaScript(scrollScript(-1), WebEngineScript.ApplicationWorld) }
+    function pageDown() { web.runJavaScript(scrollScript(1, "innerHeight*0.9"), WebEngineScript.ApplicationWorld, function(atEnd) { if (atEnd === true) pane.reachedEnd() }) }
+    function pageUp() { web.runJavaScript(scrollScript(-1, "innerHeight*0.9"), WebEngineScript.ApplicationWorld) }
+    // Down/Up: `dir` lines down (> 0) or up, stopping at either end (no next article, unlike Space).
+    function scrollLines(dir) { web.runJavaScript(scrollScript(dir, lineStep), WebEngineScript.ApplicationWorld); linesScrolled(dir) }
     function openInBrowser(background) { if (info.url) App.openInBrowser(info.url, background) }
     function copyLink() { if (info.url) App.copyLink(info.url) }
     function addToReadLater() { if (info.url) App.addReadLater(info.url) }

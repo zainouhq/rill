@@ -90,6 +90,25 @@ Item {
             view.pageUp()
             tryVerify(() => appJs("document.scrollingElement.scrollTop + innerHeight < document.scrollingElement.scrollHeight - 2"), 3000)
         }
+        // Down/Up in the article pane: a line-sized step, like a browser's arrow keys, and nothing
+        // at the end (no reachedEnd, unlike Space).
+        function test_scrollLinesStepsALine() {
+            Style.reduceMotion = true
+            open(fixture("Lines", "<p>line</p>".repeat(400), "https://example.test/lines"))
+            const page = appJs("innerHeight")
+            view.scrollLines(1)
+            tryVerify(() => appJs("document.scrollingElement.scrollTop") > 0, 3000)
+            const one = appJs("document.scrollingElement.scrollTop")
+            compare(one, view.lineStep)
+            verify(one < page / 4)
+            view.scrollLines(2)
+            tryVerify(() => appJs("document.scrollingElement.scrollTop") === 3 * view.lineStep, 3000)
+            view.scrollLines(-1)
+            tryVerify(() => appJs("document.scrollingElement.scrollTop") === 2 * view.lineStep, 3000)
+            appJs("scrollTo(0, document.scrollingElement.scrollHeight); 1")
+            view.scrollLines(1); wait(200)
+            compare(endSpy.count, 0)
+        }
         // L10: the document only gets the article's origin for http(s) article links.
         function test_baseUrlOnlyForWebArticles() {
             open(fixture("Web", "<p>web</p>", "https://example.test/web"))

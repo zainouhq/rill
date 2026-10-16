@@ -87,12 +87,14 @@ ApplicationWindow {
         sidebarCollapsed = !sidebarCollapsed
         ensureFocusVisible(!sidebarCollapsed ? 1 : focusedPane === 1 ? 2 : focusedPane)
     }
-    // J/K and Down/Up: the next / previous account, sidebar row or article, by focused pane.
+    // J/K: the next / previous account, sidebar row or article, by focused pane.
     function step(d) {
         if (focusedPane === 0) { if (d > 0) accountsPane.next(); else accountsPane.previous() }
         else if (focusedPane === 1) browseSidebar(d)
         else if (d > 0) articleList.next(); else articleList.previous()
     }
+    // Down/Up: as J/K, except that the focused article pane scrolls the article a line instead.
+    function arrowStep(d) { if (focusedPane === 3) articleView.scrollLines(d); else step(d) }
     function browseSidebar(step) { browsingSidebar = true; if (step > 0) sidebar.next(); else sidebar.previous(); browsingSidebar = false }
     function restoreFocus() { if (settingsPage.open) settingsPage.forceActiveFocus(); else focusPane(focusedPane) }
     function popStack() {
@@ -269,8 +271,8 @@ ApplicationWindow {
     readonly property bool arrowsEnabled: keysEnabled && !sidebar.menuOpen      // an open menu walks its own items
     Shortcut { sequences: ["Left"]; enabled: win.arrowsEnabled; onActivated: win.moveFocus(-1) }
     Shortcut { sequences: ["Right"]; enabled: win.arrowsEnabled; onActivated: win.moveFocus(1) }
-    Shortcut { sequences: ["Down"]; enabled: win.arrowsEnabled; onActivated: win.step(1) }
-    Shortcut { sequences: ["Up"]; enabled: win.arrowsEnabled; onActivated: win.step(-1) }
+    Shortcut { sequences: ["Down"]; enabled: win.arrowsEnabled; onActivated: win.arrowStep(1) }
+    Shortcut { sequences: ["Up"]; enabled: win.arrowsEnabled; onActivated: win.arrowStep(-1) }
     Shortcut { sequences: ["U"]; enabled: win.keysEnabled; onActivated: win.toggleAccounts() }
     Shortcut { sequences: ["Ctrl+\\"]; enabled: win.keysEnabled; onActivated: win.toggleSidebar() }
     Shortcut { sequences: ["J"]; enabled: win.keysEnabled; onActivated: win.step(1) }
