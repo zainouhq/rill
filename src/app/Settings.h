@@ -15,7 +15,7 @@ class Settings : public QObject {
     Q_PROPERTY(int listWidth READ listWidth WRITE setListWidth NOTIFY changed)
     Q_PROPERTY(bool sidebarCollapsed READ sidebarCollapsed WRITE setSidebarCollapsed NOTIFY changed)
     Q_PROPERTY(bool accountsVisible READ accountsVisible WRITE setAccountsVisible NOTIFY changed)
-    Q_PROPERTY(int startView READ startView WRITE setStartView NOTIFY changed)
+    Q_PROPERTY(int viewMode READ viewMode WRITE setViewMode NOTIFY changed)
 public:
     explicit Settings(const QString& path, QObject* parent = nullptr);
     static QString defaultPath();
@@ -43,8 +43,8 @@ public:
     void setSidebarCollapsed(bool v) { if (v == sidebarCollapsed()) return; set("ui/sidebarCollapsed", v); }
     bool accountsVisible() const { return get("ui/accountsVisible", false).toBool(); }
     void setAccountsVisible(bool v) { if (v == accountsVisible()) return; set("ui/accountsVisible", v); }
-    int startView() const { return getInt(StartView); }
-    void setStartView(int v) { setInt(StartView, v); }
+    int viewMode() const { return getInt(ViewMode); }          // rill::ViewFilter: 0 All, 1 Unread, 2 Starred
+    void setViewMode(int v) { setInt(ViewMode, v); }
 
 signals:
     void changed();
@@ -58,7 +58,8 @@ private:
     static constexpr IntKey AccountsWidth{"ui/accountsWidth", 180, 140, 260};              // pane ranges: spec §13
     static constexpr IntKey SidebarWidth{"ui/sidebarWidth", 240, 180, 360};
     static constexpr IntKey ListWidth{"ui/listWidth", 320, 260, 480};
-    static constexpr IntKey StartView{"ui/startView", 0, 0, 3};                            // a smart view, Unread..All
+    static constexpr IntKey ViewMode{"ui/viewMode", 1, 0, 2};                              // the Starred / Unread / All switch
+    void migrate();
     int getInt(const IntKey& k) const;
     void setInt(const IntKey& k, int v);
     QVariant get(const char* key, const QVariant& fallback) const { return m_settings.value(QLatin1String(key), fallback); }

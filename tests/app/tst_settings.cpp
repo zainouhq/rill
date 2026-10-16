@@ -20,7 +20,7 @@ private slots:
         QCOMPARE(s.listWidth(), 320);
         QVERIFY(!s.sidebarCollapsed());
         QVERIFY(!s.accountsVisible());
-        QCOMPARE(s.startView(), 0);
+        QCOMPARE(s.viewMode(), 1);                // Unread
     }
     void persistsAndRestrictsPermissions() {
         QTemporaryDir dir;
@@ -59,7 +59,7 @@ private slots:
         const QString path = dir.path() + "/rill.conf";
         {
             QSettings raw(path, QSettings::IniFormat);
-            raw.setValue("ui/startView", 4);
+            raw.setValue("ui/viewMode", 7);
             raw.setValue("reading/fontSize", 0);
             raw.setValue("sync/refreshIntervalMinutes", 999999);
             raw.setValue("sync/retentionDays", -5);
@@ -68,7 +68,7 @@ private slots:
             raw.setValue("ui/listWidth", "wide");
         }
         Settings s(path);
-        QCOMPARE(s.startView(), 3);
+        QCOMPARE(s.viewMode(), 2);
         QCOMPARE(s.readingFontSize(), 10);
         QCOMPARE(s.refreshIntervalMinutes(), 1440);
         QCOMPARE(s.retentionDays(), 0);
@@ -76,11 +76,42 @@ private slots:
         QCOMPARE(s.sidebarWidth(), 360);
         QCOMPARE(s.listWidth(), 320);   // not a number: the default
     }
+    void migratesStartView_data() {
+        QTest::addColumn<QVariant>("start");
+        QTest::addColumn<int>("mode");
+        QTest::newRow("unread") << QVariant(0) << 1;
+        QTest::newRow("starred") << QVariant(1) << 2;
+        QTest::newRow("read later") << QVariant(2) << 0;
+        QTest::newRow("all") << QVariant(3) << 0;
+        QTest::newRow("out of range") << QVariant(9) << 0;
+        QTest::newRow("garbage") << QVariant("x") << 1;
+    }
+    void migratesStartView() {
+        QFETCH(QVariant, start);
+        QFETCH(int, mode);
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/rill.conf";
+        { QSettings raw(path, QSettings::IniFormat); raw.setValue("ui/startView", start); }
+        {
+            Settings s(path);
+            QCOMPARE(s.viewMode(), mode);
+        }
+        QSettings raw(path, QSettings::IniFormat);
+        QVERIFY(!raw.contains("ui/startView"));
+        QCOMPARE(Settings(path).viewMode(), mode);
+    }
+    void viewModeWinsOverStaleStartView() {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/rill.conf";
+        { QSettings raw(path, QSettings::IniFormat); raw.setValue("ui/startView", 1); raw.setValue("ui/viewMode", 0); }
+        QCOMPARE(Settings(path).viewMode(), 0);
+        QVERIFY(!QSettings(path, QSettings::IniFormat).contains("ui/startView"));
+    }
     void settersClamp() {
         QTemporaryDir dir;
         Settings s(dir.path() + "/rill.conf");
-        s.setStartView(-1);
-        QCOMPARE(s.startView(), 0);
+        s.setViewMode(-1);
+        QCOMPARE(s.viewMode(), 0);
         s.setReadingFontSize(100);
         QCOMPARE(s.readingFontSize(), 40);
         s.setRefreshIntervalMinutes(-30);

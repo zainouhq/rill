@@ -8,6 +8,21 @@
 Settings::Settings(const QString& path, QObject* parent)
     : QObject(parent), m_settings(path, QSettings::IniFormat) {
     QDir().mkpath(QFileInfo(path).absolutePath());
+    migrate();
+}
+
+// "Open on" (ui/startView: 0 Unread, 1 Starred, 2 Read Later, 3 All) became the view mode, which
+// is also what Rill opens in: Unread and Starred carry over, Read Later and All open on All.
+void Settings::migrate() {
+    const QString startView = QStringLiteral("ui/startView");
+    if (!m_settings.contains(startView)) return;
+    bool ok = false;
+    const int v = m_settings.value(startView).toInt(&ok);
+    if (ok && !m_settings.contains(QLatin1String(ViewMode.key)))
+        m_settings.setValue(QLatin1String(ViewMode.key), v <= 0 ? 1 : v == 1 ? 2 : 0);
+    m_settings.remove(startView);
+    m_settings.sync();
+    restrictPermissions();
 }
 
 QString Settings::defaultPath() {
