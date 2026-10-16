@@ -8,6 +8,7 @@ Rectangle {
     property int currentArticleId: 0
     property alias searchOpen: search.open
     property alias searchText: search.text
+    property alias viewSwitch: viewSwitch
     signal articleActivated(int id)
 
     // Stack mode: drag from the left edge to pop. Main.qml binds x: paneX + dragOffset.
@@ -101,7 +102,7 @@ Rectangle {
     }
     ListView {
         id: list
-        anchors { left: parent.left; right: parent.right; top: search.bottom; bottom: parent.bottom; topMargin: pull.spinning ? pull.height : 0 }
+        anchors { left: parent.left; right: parent.right; top: search.bottom; bottom: viewSwitch.top; topMargin: pull.spinning ? pull.height : 0 }
         Behavior on anchors.topMargin { NumberAnimation { duration: Style.d(Style.reflow); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeInOutCubic } }
         model: App.articles
         clip: true
@@ -141,8 +142,9 @@ Rectangle {
             }
         }
     }
+    ViewSwitch { id: viewSwitch; anchors { left: parent.left; right: parent.right; bottom: parent.bottom } }
     Text {
-        anchors.centerIn: parent
+        anchors.centerIn: list
         visible: list.count === 0
         text: search.open && search.text ? "No matches" : "Nothing here"
         color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: 13

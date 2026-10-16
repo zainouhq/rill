@@ -122,6 +122,7 @@ int main(int argc, char** argv) {
     if (!store.open(":memory:")) return 2;
     QTemporaryDir tmp;
     Settings settings(tmp.filePath("settings.ini"));
+    settings.setViewMode(0);                        // All: the tests count the seed's 5 rows; mode tests set and restore it
     rill::ThemeProvider theme(QStringLiteral("/nonexistent-rill-theme-dir"));
     theme.setFontResolver([](const QString&) { return QStringLiteral("monospace"); });
     rill::SyncEngine engine(store);                 // no source factory: refresh is a no-op

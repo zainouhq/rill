@@ -26,7 +26,7 @@ Item {
 
         function setTechExpanded(on) { const t = rowOf("folder", "Tech"); if (role(t, 11) !== on) App.sidebar.toggleFolder(role(t, 5)); wait(50) }
 
-        function init() { App.accountFilter = 0; setTechExpanded(true); App.selectView(3, 0) }
+        function init() { App.accountFilter = 0; App.viewMode = 0; setTechExpanded(true); App.selectView(3, 0) }
         function cleanup() { setTechExpanded(true); App.selectView(3, 0) }
 
         function test_selectionSurvivesFolderToggle() {
@@ -49,7 +49,7 @@ Item {
             compare(App.viewKind, 4); compare(App.viewId, techId)
         }
         function test_scrollSurvivesRebuild() {
-            root.height = 150; wait(50)                              // short enough for the seeded rows to scroll
+            root.height = 90; wait(50)                               // short enough for the seeded rows to scroll
             const lv = listView()
             verify(lv.contentHeight > lv.height + 60)
             lv.contentY = 60; wait(50)
@@ -57,7 +57,7 @@ Item {
             wait(50); fuzzyCompare(lv.contentY, 60, 1)
             TestSeed.removeFeed(id)
             wait(50); fuzzyCompare(lv.contentY, 60, 1)
-            compare(sb.currentRow, rowOf("smart", "All"))
+            compare(sb.currentRow, rowOf("smart", "All Articles"))
             root.height = 300
         }
         function test_localFeedMenu() {

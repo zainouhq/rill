@@ -66,10 +66,6 @@ FocusScope {
                         Row { spacing: 4
                             Repeater { model: [7, 30, 90, 365]
                                 ToolButton { required property int modelData; width: 40; glyph: modelData + "d"; active: App.settings.retentionDays === modelData; onClicked: App.settings.retentionDays = modelData } } } }
-                    SettingRow { label: "Open on"; hint: "view shown at start"
-                        Row { spacing: 4
-                            Repeater { model: ["Unread", "Starred", "Read Later", "All"]
-                                ToolButton { required property int index; required property string modelData; width: 80; glyph: modelData; active: App.settings.startView === index; onClicked: App.settings.startView = index } } } }
                     SettingRow { label: "Reduce motion"; hint: "sets every animation to 0 ms"
                         Toggle { checked: App.settings.reduceMotion; onToggled: function(c) { App.settings.reduceMotion = c } } }
                 }

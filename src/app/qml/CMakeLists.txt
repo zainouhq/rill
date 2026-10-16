@@ -1,4 +1,4 @@
-set_source_files_properties(Style.qml Icons.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
+set_source_files_properties(Style.qml Icons.qml KeyMap.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 
 qt_add_qml_module(rillqml
     URI Rill
@@ -6,7 +6,7 @@ qt_add_qml_module(rillqml
     STATIC
     OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/qml/Rill
     QML_FILES
-        Main.qml Style.qml Icons.qml
+        Main.qml Style.qml Icons.qml KeyMap.qml ViewSwitch.qml
         FocusInset.qml PaneSplitter.qml Scrim.qml Badge.qml Toast.qml
         AccountsPane.qml Sidebar.qml SidebarRow.qml ArticleList.qml ArticleView.qml
         ArticleRow.qml SearchField.qml PullIndicator.qml ArticleToolbar.qml ToolButton.qml

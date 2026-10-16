@@ -33,7 +33,7 @@ TestCase {
     function init() {
         TestSeed.resetArticles()
         App.settings.accountsWidth = 180; App.settings.sidebarWidth = 240; App.settings.listWidth = 320
-        App.selectView(3, 0); tryCompare(App.articles, "count", 5)
+        App.viewMode = 0; App.selectView(3, 0); tryCompare(App.articles, "count", 5)
     }
 
     function test_threePaneDefault() {
@@ -223,7 +223,7 @@ TestCase {
         const p = win.parts
         const id = App.articles.articleIdAt(1)
         App.setStarred(id, true)
-        App.selectView(1, 0); tryCompare(App.articles, "count", 1)      // Starred
+        App.viewMode = 2; tryCompare(App.articles, "count", 1)          // Starred
         p.list.activate(0); compare(win.currentArticleId, id)
         p.view.toggleStar()                                     // the row leaves Starred (model reset)
         verify(!App.articleDetails(id).isStarred); compare(p.view.info.isStarred, false)
@@ -339,6 +339,36 @@ TestCase {
         compare(App.unreadCountInView(5, feedId), 0)
         compare(App.unreadCountInView(3, 0), 4)
         win.confirmDialog.close()
+    }
+    // The Starred / Unread / All switch under the list, by click and by Ctrl+1/2/3.
+    function test_viewSwitchSetsTheMode() {
+        App.selectView(5, App.articleDetails(App.articles.articleIdAt(0)).feedId)
+        const win = makeWin(1400, true)
+        activate(win)
+        compare(App.viewKind, 3)                                // the app opens on the top row
+        const sw = win.parts.list.viewSwitch
+        verify(sw.visible); verify(sw.height > 0)
+        compare(sw.all.active, true)
+        const title = () => App.sidebar.data(App.sidebar.index(0, 0), Qt.UserRole + 2)
+        mouseClick(sw.unread)
+        compare(App.viewMode, 1); compare(App.articles.count, 4); compare(title(), "All Unread")
+        verify(sw.unread.active); verify(!sw.all.active)
+        mouseClick(sw.starred)
+        compare(App.viewMode, 2); compare(App.articles.count, 0); compare(title(), "All Starred")
+        mouseClick(sw.all)
+        compare(App.viewMode, 0); compare(App.articles.count, 5); compare(title(), "All Articles")
+        keyClick(Qt.Key_1, Qt.ControlModifier); compare(App.viewMode, 2)
+        keyClick(Qt.Key_2, Qt.ControlModifier); compare(App.viewMode, 1)
+        keyClick(Qt.Key_3, Qt.ControlModifier); compare(App.viewMode, 0)
+        compare(App.settings.viewMode, 0)
+    }
+    function test_viewSwitchFollowsTheListInEveryLayout() {
+        for (const w of [1400, 900, 600]) {
+            const win = makeWin(w, true)
+            const sw = win.parts.list.viewSwitch
+            verify(sw.visible, "width " + w)
+            compare(sw.y + sw.height, win.parts.list.height)
+        }
     }
     // L4: persisted widths could squeeze the article pane below Style.articleMin (even negative).
     function test_articlePaneKeepsItsMinimumWidth() {

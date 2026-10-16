@@ -21,7 +21,7 @@ TestCase {
     // permanently marks it read. Restore the fixed seed's read/starred state before every
     // test so each function's exact row/count assertions hold regardless of what earlier
     // tests (in this file or another) did.
-    function init() { TestSeed.resetArticles(); App.selectView(3, 0); tryCompare(App.articles, "count", 5) }   // All
+    function init() { TestSeed.resetArticles(); App.viewMode = 0; App.selectView(3, 0); tryCompare(App.articles, "count", 5) }   // All
     property int bulkFeed: 0
     function cleanup() { if (bulkFeed > 0) { App.selectView(3, 0); TestSeed.removeFeed(bulkFeed); bulkFeed = 0 } }
 
@@ -54,7 +54,7 @@ TestCase {
         // L1: an unqualified ViewTransition.index in the remove transition's PauseAnimation was -1,
         // so every clear warned about a negative duration (and had no stagger).
         failOnWarning(/PauseAnimation/)
-        App.selectView(0, 0)                            // Unread: 4 rows (Alpha three is read)
+        App.viewMode = 1                                // Unread: 4 rows (Alpha three is read)
         tryCompare(App.articles, "count", 4)
         const l = createTemporaryObject(comp, tc); verify(l)
         l.activate(0)                                   // sticky: still 4 rows after reading one
@@ -84,7 +84,7 @@ TestCase {
         tryCompare(App.articles, "count", 36)
         tryVerify(() => top()[0] === anchorId, 1000, "first visible row moved: " + top())
         compare(top()[1], 30)
-        App.selectView(0, 0)                            // a different view still starts at the top
+        App.viewMode = 1                                // a different view still starts at the top
         tryCompare(App.articles, "count", 35)
         compare(lv.contentY, lv.originY)
     }

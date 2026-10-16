@@ -285,6 +285,10 @@ ApplicationWindow {
     Shortcut { sequences: ["A"]; enabled: win.keysEnabled; onActivated: win.markAllRead() }
     Shortcut { sequences: ["/", "Ctrl+F"]; enabled: !win.modal; onActivated: { win.ensureFocusVisible(2); articleList.focusSearch() } }
     Shortcut { sequences: ["Ctrl+N", "Meta+N"]; enabled: !win.modal; onActivated: addFeed.show() }
+    // The view-mode switch, left to right: Starred, Unread, All.
+    Shortcut { sequences: ["Ctrl+1"]; enabled: !win.modal; onActivated: App.viewMode = 2 }
+    Shortcut { sequences: ["Ctrl+2"]; enabled: !win.modal; onActivated: App.viewMode = 1 }
+    Shortcut { sequences: ["Ctrl+3"]; enabled: !win.modal; onActivated: App.viewMode = 0 }
     Shortcut { sequences: ["Ctrl+L"]; enabled: !win.modal; onActivated: addUrl.show() }
     // Dialogs first: one opened from Settings sits above it and must close before Settings does.
     Shortcut { sequences: ["Ctrl+,"]; enabled: !dialogs.dialogOpen; onActivated: settingsPage.open ? settingsPage.close() : settingsPage.show() }
@@ -296,8 +300,8 @@ ApplicationWindow {
         else win.popStack() } }
 
     Component.onCompleted: {
-        App.selectView(App.settings.startView, 0)
-        sidebar.selectRow(App.sidebar.rowForView(App.settings.startView, 0))
+        App.selectView(3, 0)                                   // the top row of the remembered mode
+        sidebar.selectRow(App.sidebar.rowForView(3, 0))
         focusPane(2)
     }
 }
