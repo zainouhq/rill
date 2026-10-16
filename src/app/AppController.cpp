@@ -248,7 +248,17 @@ void AppController::openInBrowser(const QString& url, bool background) {
     if (!background) return;
     const QString hyprctl = QStandardPaths::findExecutable("hyprctl");
     if (hyprctl.isEmpty()) return;
-    QTimer::singleShot(300, this, [hyprctl] { QProcess::startDetached(hyprctl, {"dispatch", "focuswindow", "class:rill"}); });
+    QTimer::singleShot(300, this, [this, hyprctl] {
+        // Hyprland 0.56 reads a dispatch as Lua and rejects the classic `focuswindow class:rill`;
+        // older versions reject the Lua form with a non-zero exit, so fall back to the classic one.
+        auto* p = new QProcess(this);
+        connect(p, &QProcess::finished, p, [p, hyprctl](int code, QProcess::ExitStatus status) {
+            if (status != QProcess::NormalExit || code != 0) QProcess::startDetached(hyprctl, {"dispatch", "focuswindow", "class:rill"});
+            p->deleteLater();
+        });
+        connect(p, &QProcess::errorOccurred, p, [p](QProcess::ProcessError e) { if (e == QProcess::FailedToStart) p->deleteLater(); });
+        p->start(hyprctl, {"dispatch", R"(hl.dsp.focus({ window = "class:^(rill)$" }))"});
+    });
 }
 
 void AppController::copyLink(const QString& url) {
