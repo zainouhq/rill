@@ -166,10 +166,9 @@ QList<ArticleRecord> ArticleListModel::fetch() const {
         if (m_view.filter != ViewFilter::All && !m_sticky.isEmpty()) {
             QSet<qint64> present;
             for (const auto& r : rows) present.insert(r.id);
-            for (qint64 id : m_sticky) {
-                if (present.contains(id)) continue;
-                if (auto a = m_store.article(id)) rows.append(*a);
-            }
+            QList<qint64> stuck;
+            for (qint64 id : m_sticky) if (!present.contains(id)) stuck << id;
+            if (!stuck.isEmpty()) rows += m_store.articlesByIds(stuck);
             std::sort(rows.begin(), rows.end(), newestFirst);
         }
     }

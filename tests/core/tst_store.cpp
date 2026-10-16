@@ -395,6 +395,44 @@ private slots:
         QCOMPARE(s.markAllRead({ViewKind::All, 0, 0, ViewFilter::Unread}, 1000).changed, 1);           // dated after the cut, arrived before it
         QCOMPARE(s.unreadCount({ViewKind::All}), 0);
     }
+    void articlesByIdsSkipsMissingIds() {
+        Store s; QVERIFY(s.open(":memory:"));
+        auto f = makeFixture(&s);
+        s.upsertArticles(f.feedA, {item("a1", "One", 1), item("a2", "Two", 2)}, 1000);
+        s.upsertArticles(f.feedB, {item("b1", "Three", 3)}, 1000);
+        const auto all = s.articles({ViewKind::All});
+        QCOMPARE(all.size(), 3);
+        const qint64 three = all[0].id, two = all[1].id, never = all[2].id + 1000;
+        QVERIFY(s.articlesByIds({}).isEmpty());
+        auto got = s.articlesByIds({three, two});
+        QCOMPARE(got.size(), 2);
+        QSet<QString> titles;
+        for (const auto& a : got) titles.insert(a.title);
+        QCOMPARE(titles, (QSet<QString>{"Two", "Three"}));
+        s.removeFeed(f.feedB);                                             // deletes "Three"
+        got = s.articlesByIds({three, two, never});
+        QCOMPARE(got.size(), 1);
+        QCOMPARE(got[0].id, two);
+        QCOMPARE(got[0].guid, "a2");
+    }
+    void articlesByIdsSpansChunks() {
+        // More ids than one IN list holds (500 per query) must still all come back.
+        Store s; QVERIFY(s.open(":memory:"));
+        auto f = makeFixture(&s);
+        QList<ParsedItem> items;
+        for (int i = 0; i < 600; ++i) {
+            ParsedItem it = item(QStringLiteral("g%1").arg(i), QStringLiteral("T%1").arg(i), 1);
+            it.publishedAt = it.publishedAt.addSecs(i * 60);
+            items << it;
+        }
+        s.upsertArticles(f.feedA, items, 1000);
+        QList<qint64> ids;
+        for (const auto& a : s.articles({ViewKind::All}, 1000)) ids << a.id;
+        QCOMPARE(ids.size(), 600);
+        QSet<qint64> got;
+        for (const auto& a : s.articlesByIds(ids)) got.insert(a.id);
+        QCOMPARE(got, QSet<qint64>(ids.cbegin(), ids.cend()));
+    }
     void searchUsesPrefixMatching() {
         Store s; QVERIFY(s.open(":memory:"));
         auto f = makeFixture(&s);

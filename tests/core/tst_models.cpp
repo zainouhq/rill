@@ -190,6 +190,30 @@ private slots:
         m.setView(ViewSelector{ViewKind::All, 0, 0, ViewFilter::Unread});
         QCOMPARE(m.rowCount(), 2);
     }
+    void unreadViewKeepsManyRowsAfterMarkAllRead() {
+        // More sticky rows than one store query fetches at a time (500) all stay, in order.
+        Store s; QVERIFY(s.open(":memory:"));
+        const Fx f = seed(s);
+        QList<ParsedItem> items;
+        for (int i = 0; i < 600; ++i) {
+            ParsedItem it; it.guid = QStringLiteral("m%1").arg(i); it.title = QStringLiteral("Many %1").arg(i);
+            it.publishedAt = QDateTime({2025, 8, 1}, {0, 0}, QTimeZone::UTC).addSecs(i * 60);
+            items << it;
+        }
+        s.upsertArticles(f.feedA, items, 100);
+        ArticleListModel m(s);
+        QAbstractItemModelTester tester(&m);
+        m.setView(ViewSelector{ViewKind::All, 0, 0, ViewFilter::Unread});
+        QCOMPARE(m.rowCount(), 603);
+        QList<qint64> before;
+        for (int i = 0; i < m.rowCount(); ++i) before << m.articleIdAt(i);
+        QCOMPARE(s.markAllRead(ViewSelector{ViewKind::All, 0, 0, ViewFilter::Unread}, 100).changed, 603);
+        QCOMPARE(m.rowCount(), 603);
+        QList<qint64> after;
+        for (int i = 0; i < m.rowCount(); ++i) after << m.articleIdAt(i);
+        QCOMPARE(after, before);
+        for (int i = 0; i < m.rowCount(); ++i) QVERIFY(role(m, i, "isRead").toBool());
+    }
     void backgroundChangesInsertAndRemoveRows() {
         Store s; QVERIFY(s.open(":memory:"));
         const Fx f = seed(s);

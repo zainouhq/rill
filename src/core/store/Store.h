@@ -68,6 +68,7 @@ public:
     QList<ArticleRecord> articles(const ViewSelector& view, int limit = 500, int offset = 0) const;
     std::optional<ArticleRecord> article(qint64 id) const;
     std::optional<ArticleRecord> articleByRemoteId(const QString& remoteId) const;
+    QList<ArticleRecord> articlesByIds(const QList<qint64>& ids) const;   // the existing articles among `ids`, in no order
     void setRead(qint64 articleId, bool read);
     void setStarred(qint64 articleId, bool starred);
     void setReaderHtml(qint64 articleId, const QString& html);

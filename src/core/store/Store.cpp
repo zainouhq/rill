@@ -634,6 +634,22 @@ std::optional<ArticleRecord> Store::article(qint64 id) const {
     return std::nullopt;
 }
 
+QList<ArticleRecord> Store::articlesByIds(const QList<qint64>& ids) const {
+    QList<ArticleRecord> out;
+    constexpr int kChunk = 500;   // stay well under SQLite's bound-parameter limit
+    for (int i = 0; i < ids.size(); i += kChunk) {
+        const QList<qint64> chunk = ids.mid(i, kChunk);
+        QStringList marks;
+        for (int j = 0; j < chunk.size(); ++j) marks << QStringLiteral("?");
+        QSqlQuery q(m_db);
+        q.prepare(QStringLiteral("SELECT %1 FROM articles WHERE id IN (%2)").arg(kArticleColumns, marks.join(',')));
+        for (qint64 id : chunk) q.addBindValue(id);
+        if (!exec(q, "articlesByIds")) return out;
+        while (q.next()) out.append(articleFrom(q));
+    }
+    return out;
+}
+
 std::optional<ArticleRecord> Store::articleByRemoteId(const QString& remoteId) const {
     QSqlQuery q(m_db);
     q.prepare(QStringLiteral("SELECT %1 FROM articles WHERE remote_id = ?").arg(kArticleColumns));
