@@ -28,6 +28,7 @@ class AppController : public QObject {
     Q_PROPERTY(qint64 accountFilter READ accountFilter WRITE setAccountFilter NOTIFY accountFilterChanged)
     Q_PROPERTY(int viewKind READ viewKind NOTIFY viewChanged)
     Q_PROPERTY(qint64 viewId READ viewId NOTIFY viewChanged)
+    Q_PROPERTY(int viewMode READ viewMode WRITE setViewMode NOTIFY viewModeChanged)
 public:
     AppController(rill::Store& store, rill::SyncEngine& engine, Settings& settings, rill::ThemeProvider& theme,
                   rill::ReaderExtractor* extractor, QNetworkAccessManager* nam = nullptr, QObject* parent = nullptr);
@@ -45,6 +46,9 @@ public:
     void setAccountFilter(qint64 accountId);
     int viewKind() const { return int(m_view.kind); }
     qint64 viewId() const { return m_view.id; }
+    // The Starred / Unread / All switch (rill::ViewFilter), persisted in Settings.
+    int viewMode() const { return int(m_view.filter); }
+    void setViewMode(int mode);
 
     Q_INVOKABLE void selectView(int viewKind, qint64 id);
     Q_INVOKABLE void refresh();
@@ -82,6 +86,7 @@ signals:
     void statusMessageChanged();
     void accountFilterChanged();
     void viewChanged();
+    void viewModeChanged();
     void readerReady(qint64 articleId);
     void readerFailed(qint64 articleId, const QString& error);
     void toast(const QString& message);

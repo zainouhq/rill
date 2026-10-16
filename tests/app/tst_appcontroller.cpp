@@ -142,6 +142,7 @@ private slots:
             xml += QByteArray("<outline type=\"rss\" text=\"x\" xmlUrl=\"") + url + "\"/>";
         for (int i = 0; i < 50; ++i) xml += "<outline type=\"rss\" text=\"n\" xmlUrl=\"https://bulk.example/" + QByteArray::number(i) + "\"/>";
         out.write(xml + "</outline></body></opml>"); out.close();
+        e.c.setViewMode(int(ViewFilter::All));                       // new feeds are empty: only All mode lists them
         QSignalSpy sidebarReset(e.c.sidebar(), &QAbstractItemModel::modelReset);
         QSignalSpy accountsReset(e.c.accounts(), &QAbstractItemModel::modelReset);
         QCOMPARE(e.c.importOpml(path), "Imported 52 feeds in 1 folders (5 skipped)");
@@ -338,7 +339,8 @@ private slots:
         e.addFeedWithArticles("https://x/feed", 2);                  // local: marked, never queued
         const RemoteFixture fx = addRemoteAccounts(e.store);
         const qint64 before = QDateTime::currentSecsSinceEpoch();
-        QCOMPARE(e.c.markAllRead(int(ViewKind::Unread), 0), 7);
+        QCOMPARE(e.c.viewMode(), int(ViewFilter::Unread));
+        QCOMPARE(e.c.markAllRead(int(ViewKind::All), 0), 7);
         QCOMPARE(e.c.unreadCountInView(int(ViewKind::All), 0), 0);
         for (qint64 acc : {fx.accA, fx.accB}) {
             const auto pending = e.store.pendingActions(acc);
@@ -408,8 +410,9 @@ private slots:
         const qint64 starredA = arts[0].id, starredB = arts[1].id, unstarred = arts[2].id;
         e.c.setStarred(starredA, true);
         e.c.setStarred(starredB, true);
-        e.store.pendingActions(acc);           // drain nothing; star actions are allowed to queue too
-        QCOMPARE(e.c.markAllRead(int(ViewKind::Starred), 0), 2);
+        e.c.setViewMode(int(ViewFilter::Starred));
+        QCOMPARE(e.c.unreadCountInView(int(ViewKind::Feed), frFeed), 2);   // what the confirmation counts
+        QCOMPARE(e.c.markAllRead(int(ViewKind::Feed), frFeed), 2);         // the feed has a server stream, starred-in-feed doesn't
         const auto pending = e.store.pendingActions(acc);
         const int readActions = std::count_if(pending.begin(), pending.end(), [](const PendingAction& p) { return p.action == "read"; });
         const int markAllReadActions = std::count_if(pending.begin(), pending.end(), [](const PendingAction& p) { return p.action == "mark_all_read"; });
@@ -418,6 +421,73 @@ private slots:
         QVERIFY(!e.store.article(unstarred)->isRead);
         QVERIFY(e.store.article(starredA)->isRead);
         QVERIFY(e.store.article(starredB)->isRead);
+    }
+    void viewModePersistsAndFilters() {
+        Env e;
+        const qint64 feed = e.addFeedWithArticles("https://x/feed", 3);
+        const auto arts = e.store.articles({ViewKind::Feed, feed});
+        e.c.setRead(arts[0].id, true);
+        QCOMPARE(e.c.viewMode(), int(ViewFilter::Unread));            // the default
+        QCOMPARE(e.c.sidebar()->mode(), ViewFilter::Unread);
+        e.c.selectView(int(ViewKind::All), 0);
+        QCOMPARE(e.c.articles()->rowCount(), 2);
+        QSignalSpy modeChanged(&e.c, &AppController::viewModeChanged);
+        e.c.setViewMode(int(ViewFilter::All));
+        QCOMPARE(modeChanged.count(), 1);
+        QCOMPARE(e.settings.viewMode(), int(ViewFilter::All));
+        QCOMPARE(e.c.sidebar()->mode(), ViewFilter::All);
+        QCOMPARE(e.c.articles()->rowCount(), 3);
+        e.c.setStarred(arts[1].id, true);
+        e.c.setViewMode(int(ViewFilter::Starred));
+        QCOMPARE(e.c.articles()->rowCount(), 1);
+        QCOMPARE(e.c.unreadCountInView(int(ViewKind::All), 0), 1);
+        e.c.setViewMode(int(ViewFilter::Starred));                    // unchanged: no signal
+        e.c.setViewMode(7);                                           // out of range: ignored
+        e.c.setViewMode(-1);
+        QCOMPARE(modeChanged.count(), 2);
+        QCOMPARE(e.c.viewMode(), int(ViewFilter::Starred));
+        Settings reopened(e.dir.path() + "/rill.conf");
+        QCOMPARE(reopened.viewMode(), int(ViewFilter::Starred));
+    }
+    void viewModeKeepsAShownFeedElseFallsBackToTopRow() {
+        Env e;
+        const qint64 x = e.addFeedWithArticles("https://x/feed", 2);
+        const qint64 y = e.addFeedWithArticles("https://y/feed", 2);
+        for (const auto& a : e.store.articles({ViewKind::Feed, x})) e.c.setRead(a.id, true);
+        e.c.setStarred(e.store.articles({ViewKind::Feed, y})[0].id, true);
+        e.c.setViewMode(int(ViewFilter::All));
+        e.c.selectView(int(ViewKind::Feed), x);
+        QSignalSpy viewChanged(&e.c, &AppController::viewChanged);
+        e.c.setViewMode(int(ViewFilter::Unread));                     // x has nothing unread: the top row
+        QCOMPARE(e.c.viewKind(), int(ViewKind::All));
+        QVERIFY(viewChanged.count() >= 1);
+        e.c.selectView(int(ViewKind::Feed), y);
+        e.c.setViewMode(int(ViewFilter::Starred));                    // y has a starred article: stays
+        QCOMPARE(e.c.viewKind(), int(ViewKind::Feed));
+        QCOMPARE(e.c.viewId(), y);
+        QCOMPARE(e.c.articles()->rowCount(), 1);
+        e.c.selectView(int(ViewKind::Feed), x);                       // hidden in Starred mode: the top row instead
+        QCOMPARE(e.c.viewKind(), int(ViewKind::All));
+    }
+    void selectingTheTopRowRepinsTheSidebar() {
+        Env e;
+        const qint64 x = e.addFeedWithArticles("https://x/feed", 2);
+        e.c.selectView(int(ViewKind::Feed), x);
+        for (const auto& a : e.store.articles({ViewKind::Feed, x})) e.c.setRead(a.id, true);
+        QVERIFY(e.c.sidebar()->rowForView(int(ViewKind::Feed), x) >= 0);   // read to zero under the cursor: stays
+        e.c.selectView(int(ViewKind::Feed), x);                             // still selectable while shown
+        QCOMPARE(e.c.viewKind(), int(ViewKind::Feed));
+        e.c.selectView(int(ViewKind::All), 0);
+        QCOMPARE(e.c.sidebar()->rowForView(int(ViewKind::Feed), x), -1);
+    }
+    void retiredViewKindsAreRejected() {
+        Env e;
+        e.c.selectView(int(ViewKind::All), 0);
+        QSignalSpy viewChanged(&e.c, &AppController::viewChanged);
+        e.c.selectView(0, 0);                                         // was Unread
+        e.c.selectView(1, 0);                                         // was Starred
+        QCOMPARE(viewChanged.count(), 0);
+        QCOMPARE(e.c.markAllRead(1, 0), 0);
     }
     void accountFilterScopesModels() {
         Env e;

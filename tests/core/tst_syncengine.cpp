@@ -374,7 +374,7 @@ private slots:
         RUN_AND_WAIT(e, e.refreshAll(true));
         QVERIFY(s.article(oldId)->isRead);
         QVERIFY(s.article(oldId)->isStarred);
-        const auto arts = s.articles({ViewKind::Unread});
+        const auto arts = s.articles({ViewKind::All, 0, 0, ViewFilter::Unread});
         QCOMPARE(arts.size(), 1);
         QCOMPARE(arts[0].title, "new");
         QCOMPARE(s.account(acc)->lastSyncAt, kNow);

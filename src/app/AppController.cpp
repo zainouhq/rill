@@ -61,6 +61,9 @@ AppController::AppController(Store& store, SyncEngine& engine, Settings& setting
     });
     connect(&m_store, &Store::pendingActionsChanged, this, &AppController::updatePendingCount);
     connect(&m_settings, &Settings::changed, this, &AppController::applySettings);
+    m_view.filter = ViewFilter(m_settings.viewMode());
+    m_sidebar.setMode(m_view.filter);
+    m_articles.setView(m_view);
     applySettings();
     updatePendingCount();
 }
@@ -83,7 +86,7 @@ void AppController::ensureDefaultAccounts() {
 }
 
 ViewSelector AppController::scoped(int viewKind, qint64 id) const {
-    ViewSelector v; v.kind = ViewKind(viewKind); v.id = id; v.accountId = m_accountFilter;
+    ViewSelector v; v.kind = ViewKind(viewKind); v.id = id; v.accountId = m_accountFilter; v.filter = m_view.filter;
     return v;
 }
 
@@ -100,8 +103,23 @@ void AppController::setAccountFilter(qint64 accountId) {
     selectView(int(m_view.kind), m_view.id);
 }
 
+void AppController::setViewMode(int mode) {
+    if (mode < int(ViewFilter::All) || mode > int(ViewFilter::Starred) || mode == viewMode()) return;
+    m_view.filter = ViewFilter(mode);
+    m_settings.setViewMode(mode);
+    m_sidebar.setMode(m_view.filter);
+    emit viewModeChanged();
+    // A feed or folder the new mode still shows stays selected; anything else goes to the top row.
+    if (m_sidebar.shows(m_view.kind, m_view.id)) selectView(int(m_view.kind), m_view.id);
+    else selectView(int(ViewKind::All), 0);
+}
+
 void AppController::selectView(int viewKind, qint64 id) {
     if (!validView(viewKind, id)) return;
+    // The UI can only select rows the sidebar shows; anything else lands on the top row.
+    if (!m_sidebar.shows(ViewKind(viewKind), id)) { viewKind = int(ViewKind::All); id = 0; }
+    // Selecting the top row is when the sidebar drops rows read (or unstarred) down to nothing.
+    if (viewKind == int(ViewKind::All)) m_sidebar.setMode(m_view.filter);
     m_view = scoped(viewKind, id);
     m_articles.setView(m_view);
     emit viewChanged();
@@ -180,15 +198,18 @@ int AppController::markAllRead(int viewKind, qint64 id) {
         queueMarkedRead(idsByAccount, QString(), now);   // a search hit list has no server-side scope
         return int(listed->size());
     }
-    // The server's mark-all-as-read covers one stream of one account. Unread/All map onto each
-    // account's reading list (an account filter only leaves that account's ids), Feed/Folder onto
-    // their stream; Starred and Read Later have no such stream, so they queue per-article reads.
+    // The server's mark-all-as-read covers one stream of one account. All maps onto each account's
+    // reading list (an account filter only leaves that account's ids), Feed/Folder onto their
+    // stream. Read Later has no such stream, and neither has "starred in this feed", so those
+    // queue per-article reads.
     QString scope;
-    switch (v.kind) {
-    case ViewKind::All: scope = "all"; break;
-    case ViewKind::Feed: scope = "feed:" + QString::number(v.id); break;
-    case ViewKind::Folder: scope = "folder:" + QString::number(v.id); break;
-    case ViewKind::ReadLater: break;
+    if (v.filter != ViewFilter::Starred) {
+        switch (v.kind) {
+        case ViewKind::All: scope = "all"; break;
+        case ViewKind::Feed: scope = "feed:" + QString::number(v.id); break;
+        case ViewKind::Folder: scope = "folder:" + QString::number(v.id); break;
+        case ViewKind::ReadLater: break;
+        }
     }
     const MarkAllReadResult r = m_store.markAllRead(v, now);
     if (r.changed > 0) queueMarkedRead(r.idsByAccount, scope, now);
