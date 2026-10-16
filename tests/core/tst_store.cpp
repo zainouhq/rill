@@ -292,9 +292,9 @@ private slots:
         const auto a1 = s.articles({ViewKind::Feed, f.feedA})[1];
         s.setRead(a1.id, true);
         s.setStarred(a1.id, true);
-        QCOMPARE(s.articles({ViewKind::Unread}).size(), 3);
+        QCOMPARE(s.articles({ViewKind::All, 0, 0, ViewFilter::Unread}).size(), 3);
         QCOMPARE(s.articles({ViewKind::All}).size(), 4);
-        QCOMPARE(s.articles({ViewKind::Starred}).size(), 1);
+        QCOMPARE(s.articles({ViewKind::All, 0, 0, ViewFilter::Starred}).size(), 1);
         QCOMPARE(s.articles({ViewKind::Folder, f.folder}).size(), 2);
         QCOMPARE(s.articles({ViewKind::Feed, f.feedB}).size(), 1);
         QCOMPARE(s.articles({ViewKind::ReadLater}).size(), 1);
@@ -318,12 +318,49 @@ private slots:
         QCOMPARE(c.perFeed.value(f.feedB), 1);
         QCOMPARE(c.perFolder.value(f.folder), 1);
         QCOMPARE(c.total, 3);
-        QCOMPARE(c.starred, 2);                                           // unread starred only (spec §12)
-        QCOMPARE(c.starredPerAccount.value(f.acc), 1);
-        QCOMPARE(c.starredPerAccount.value(f.readLaterAcc), 1);
         QCOMPARE(c.readLater, 1);
+        // Starred counts are read or not: the Starred mode lists (and badges) every starred article.
+        QCOMPARE(c.starred, 3);
+        QCOMPARE(c.starredPerFeed.value(f.feedA), 1);
+        QCOMPARE(c.starredPerFeed.value(f.feedB), 1);
+        QCOMPARE(c.starredPerFolder.value(f.folder), 1);
+        QCOMPARE(c.starredPerAccount.value(f.acc), 2);
+        QCOMPARE(c.starredPerAccount.value(f.readLaterAcc), 1);
+        QCOMPARE(c.readLaterStarred, 1);
         s.setRead(s.articles({ViewKind::Feed, f.feedB})[0].id, true);
-        QCOMPARE(s.unreadCounts().starredPerAccount.value(f.acc), 0);
+        QCOMPARE(s.unreadCounts().starredPerAccount.value(f.acc), 2);
+        s.setStarred(s.articles({ViewKind::Feed, f.feedB})[0].id, false);
+        QCOMPARE(s.unreadCounts().starredPerAccount.value(f.acc), 1);
+    }
+    void viewFiltersApplyToEveryScopeAndQuery() {
+        Store s; QVERIFY(s.open(":memory:"));
+        auto f = makeFixture(&s);
+        // feed A: a1 unread, a2 read + starred, a3 unread + starred; feed B: b1 unread
+        s.upsertArticles(f.feedA, {item("a1", "Rust one", 1), item("a2", "Rust two", 2), item("a3", "Rust three", 3)}, 1000);
+        s.upsertArticles(f.feedB, {item("b1", "Rust four", 4)}, 1000);
+        const auto byGuid = [&](const QString& g) { for (const auto& a : s.articles({ViewKind::All})) if (a.guid == g) return a.id; return qint64(0); };
+        s.setRead(byGuid("a2"), true); s.setStarred(byGuid("a2"), true); s.setStarred(byGuid("a3"), true);
+        const auto sel = [](ViewKind k, qint64 id, ViewFilter fl) { ViewSelector v; v.kind = k; v.id = id; v.filter = fl; return v; };
+        struct Case { ViewKind kind; qint64 id; ViewFilter filter; int listed, unread; };
+        const QList<Case> cases = {
+            {ViewKind::All, 0, ViewFilter::All, 4, 3}, {ViewKind::All, 0, ViewFilter::Unread, 3, 3}, {ViewKind::All, 0, ViewFilter::Starred, 2, 1},
+            {ViewKind::Folder, f.folder, ViewFilter::All, 3, 2}, {ViewKind::Folder, f.folder, ViewFilter::Unread, 2, 2}, {ViewKind::Folder, f.folder, ViewFilter::Starred, 2, 1},
+            {ViewKind::Feed, f.feedB, ViewFilter::All, 1, 1}, {ViewKind::Feed, f.feedB, ViewFilter::Unread, 1, 1}, {ViewKind::Feed, f.feedB, ViewFilter::Starred, 0, 0},
+            {ViewKind::ReadLater, 0, ViewFilter::Starred, 0, 0},
+        };
+        for (const auto& c : cases) {
+            const auto v = sel(c.kind, c.id, c.filter);
+            const QByteArray what = QByteArray::number(int(c.kind)) + "/" + QByteArray::number(int(c.filter));
+            QVERIFY2(s.articles(v).size() == c.listed, what.constData());
+            QVERIFY2(s.search(v, "rust").size() == c.listed, what.constData());
+            QVERIFY2(s.unreadCount(v) == c.unread, what.constData());
+        }
+        // Mark all read in a Starred view touches the starred unread article only.
+        QCOMPARE(s.markAllRead(sel(ViewKind::Feed, f.feedA, ViewFilter::Starred), 2000).changed, 1);
+        QVERIFY(s.article(byGuid("a3"))->isRead);
+        QVERIFY(!s.article(byGuid("a1"))->isRead);
+        QCOMPARE(s.unreadAccountIds(sel(ViewKind::All, 0, ViewFilter::Starred)).size(), 0);
+        QCOMPARE(s.unreadAccountIds(sel(ViewKind::All, 0, ViewFilter::Unread)).size(), 1);
     }
     void markAllReadRespectsCutoff() {
         // The cut is arrival time (fetched_at), not published_at: it matches FreshRSS's crawl-time ts.
@@ -335,13 +372,13 @@ private slots:
         s.upsertArticles(f.feedA, {item("a2", "A2", 1)}, 2000);
         s.upsertArticles(f.feedA, {item("a3", "A3", 2)}, 3000);                // arrived after the cut
         s.upsertArticles(feedFr, {item("r1", "R1", 1)}, 1500);
-        const auto r = s.markAllRead({ViewKind::Unread}, 2000);
+        const auto r = s.markAllRead({ViewKind::All, 0, 0, ViewFilter::Unread}, 2000);
         QCOMPARE(r.changed, 3);
         QCOMPARE(r.idsByAccount.size(), 2);
         QCOMPARE(r.idsByAccount.value(f.acc).size(), 2);
         QCOMPARE(r.idsByAccount.value(accB).size(), 1);
         QCOMPARE(r.idsByAccount.value(accB)[0], s.articles({ViewKind::Feed, feedFr})[0].id);
-        const auto left = s.articles({ViewKind::Unread});
+        const auto left = s.articles({ViewKind::All, 0, 0, ViewFilter::Unread});
         QCOMPARE(left.size(), 1);
         QCOMPARE(left[0].guid, "a3");
         QCOMPARE(s.markAllRead({ViewKind::Feed, f.feedA}, 3000).changed, 1);
@@ -355,7 +392,7 @@ private slots:
         ParsedItem future = item("f1", "From the future", 1);
         future.publishedAt = QDateTime({2099, 1, 1}, {0, 0}, QTimeZone::UTC);
         s.upsertArticles(f.feedA, {future}, 1000);
-        QCOMPARE(s.markAllRead({ViewKind::Unread}, 1000).changed, 1);           // dated after the cut, arrived before it
+        QCOMPARE(s.markAllRead({ViewKind::All, 0, 0, ViewFilter::Unread}, 1000).changed, 1);           // dated after the cut, arrived before it
         QCOMPARE(s.unreadCount({ViewKind::All}), 0);
     }
     void searchUsesPrefixMatching() {
@@ -631,7 +668,7 @@ private slots:
         QCOMPARE(s.unreadCount({ViewKind::Feed, f.feedB}), 1);
         QCOMPARE(s.unreadCount({ViewKind::Folder, f.folder}), 1);
         QCOMPARE(s.unreadCount({ViewKind::All}), 3);
-        ViewSelector scoped; scoped.kind = ViewKind::Unread; scoped.accountId = accB;
+        ViewSelector scoped; scoped.kind = ViewKind::All; scoped.filter = ViewFilter::Unread; scoped.accountId = accB;
         QCOMPARE(s.unreadCount(scoped), 1);
         ViewSelector scopedLocal; scopedLocal.kind = ViewKind::All; scopedLocal.accountId = f.acc;
         QCOMPARE(s.unreadCount(scopedLocal), 2);
@@ -664,7 +701,7 @@ private slots:
         const auto c = s.unreadCounts();
         QCOMPARE(c.perAccount.value(f.acc), 2);
         QCOMPARE(c.perAccount.value(accB), 1);
-        ViewSelector scoped; scoped.kind = ViewKind::Unread; scoped.accountId = accB;
+        ViewSelector scoped; scoped.kind = ViewKind::All; scoped.filter = ViewFilter::Unread; scoped.accountId = accB;
         QCOMPARE(s.articles(scoped).size(), 1);
         QCOMPARE(s.articles(scoped)[0].title, "R1");
         ViewSelector all; all.kind = ViewKind::All; all.accountId = f.acc;

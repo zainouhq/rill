@@ -88,7 +88,7 @@ ViewSelector AppController::scoped(int viewKind, qint64 id) const {
 }
 
 bool AppController::validView(int viewKind, qint64 id) {
-    if (viewKind < int(ViewKind::Unread) || viewKind > int(ViewKind::Feed)) return false;
+    if (viewKind < int(ViewKind::ReadLater) || viewKind > int(ViewKind::Feed)) return false;
     return viewKind < int(ViewKind::Folder) || id > 0;
 }
 
@@ -185,10 +185,10 @@ int AppController::markAllRead(int viewKind, qint64 id) {
     // their stream; Starred and Read Later have no such stream, so they queue per-article reads.
     QString scope;
     switch (v.kind) {
-    case ViewKind::Unread: case ViewKind::All: scope = "all"; break;
+    case ViewKind::All: scope = "all"; break;
     case ViewKind::Feed: scope = "feed:" + QString::number(v.id); break;
     case ViewKind::Folder: scope = "folder:" + QString::number(v.id); break;
-    case ViewKind::Starred: case ViewKind::ReadLater: break;
+    case ViewKind::ReadLater: break;
     }
     const MarkAllReadResult r = m_store.markAllRead(v, now);
     if (r.changed > 0) queueMarkedRead(r.idsByAccount, scope, now);

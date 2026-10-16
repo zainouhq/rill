@@ -135,11 +135,11 @@ void ArticleListModel::rebuildFeedTitles() {
 QList<ArticleRecord> ArticleListModel::fetch() const {
     QList<ArticleRecord> rows;
     if (!m_query.trimmed().isEmpty()) {
-        if (m_view.kind == ViewKind::Unread) {
+        if (m_view.filter == ViewFilter::Unread) {
             // Same stickiness as the plain Unread list: search without the unread filter, then keep
             // unread hits plus the read rows already on screen, so reading a result doesn't shift
             // the rows below it (mark-on-scroll would then mark rows the reader never saw).
-            ViewSelector any = m_view; any.kind = ViewKind::All;
+            ViewSelector any = m_view; any.filter = ViewFilter::All;
             rows = m_store.search(any, m_query, kRowLimit);
             rows.erase(std::remove_if(rows.begin(), rows.end(), [this](const ArticleRecord& r) { return r.isRead && !m_sticky.contains(r.id); }), rows.end());
         } else {
@@ -148,7 +148,7 @@ QList<ArticleRecord> ArticleListModel::fetch() const {
         std::sort(rows.begin(), rows.end(), newestFirst);   // search orders by date alone; ties need a stable order across reloads
     } else {
         rows = m_store.articles(m_view, kRowLimit);
-        if (m_view.kind == ViewKind::Unread && !m_sticky.isEmpty()) {
+        if (m_view.filter == ViewFilter::Unread && !m_sticky.isEmpty()) {
             QSet<qint64> present;
             for (const auto& r : rows) present.insert(r.id);
             for (qint64 id : m_sticky) {
@@ -178,7 +178,7 @@ void ArticleListModel::clearRead() {
 }
 
 void ArticleListModel::reload() {
-    if (m_view.kind == ViewKind::Unread) for (const auto& r : m_rows) m_sticky.insert(r.id);
+    if (m_view.filter == ViewFilter::Unread) for (const auto& r : m_rows) m_sticky.insert(r.id);
     QList<ArticleRecord> fresh = fetch();
     // A background sync mostly adds rows on top or drops pruned ones. Publish those as row
     // inserts/removes so the list keeps its scroll position and current item; only a reorder of

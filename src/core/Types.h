@@ -57,12 +57,19 @@ struct PendingAction {
     int attempts = 0;
 };
 
-enum class ViewKind { Unread, Starred, ReadLater, All, Folder, Feed };
+// Which articles a view covers. The values are shared with QML and stored settings; 0 and 1 were
+// the Unread and Starred views, which are now filters (ViewFilter) over every scope.
+enum class ViewKind { ReadLater = 2, All = 3, Folder = 4, Feed = 5 };
+
+// Which of a view's articles are listed: the Starred / Unread / All switch. Values match the
+// ui/viewMode setting.
+enum class ViewFilter { All = 0, Unread = 1, Starred = 2 };
 
 struct ViewSelector {
-    ViewKind kind = ViewKind::Unread;
+    ViewKind kind = ViewKind::All;
     qint64 id = 0;             // folder or feed id for Folder/Feed
     qint64 accountId = 0;      // 0 = any account; otherwise restrict to that account's feeds
+    ViewFilter filter = ViewFilter::All;
 };
 
 }

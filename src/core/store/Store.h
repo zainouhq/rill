@@ -12,9 +12,13 @@ struct UnreadCounts {
     QHash<qint64, int> perFolder;
     QHash<qint64, int> perAccount;
     int total = 0;
-    int starred = 0;      // unread starred articles (spec §12: every smart-view row shows an unread badge)
-    QHash<qint64, int> starredPerAccount;   // unread starred articles per account, for account-scoped badges
     int readLater = 0;    // unread in the readlater account
+    // Starred articles, read or not: what the Starred mode lists and badges.
+    QHash<qint64, int> starredPerFeed;
+    QHash<qint64, int> starredPerFolder;
+    QHash<qint64, int> starredPerAccount;
+    int starred = 0;
+    int readLaterStarred = 0;
 };
 
 struct UpsertResult { int inserted = 0; int updated = 0; };

@@ -62,9 +62,8 @@ int SidebarModel::nextSelectableRow(int fromRow, int step) const {
 int SidebarModel::countFor(const Row& row, const UnreadCounts& counts) const {
     if (row.kind == "smart") {
         switch (ViewKind(row.viewKind)) {
-        case ViewKind::Unread: case ViewKind::All:
+        case ViewKind::All:
             return m_accountFilter ? counts.perAccount.value(m_accountFilter) : counts.total;
-        case ViewKind::Starred: return m_accountFilter ? counts.starredPerAccount.value(m_accountFilter) : counts.starred;
         // Read Later rows belong to their own account, so any other filter leaves the view empty.
         case ViewKind::ReadLater: return m_accountFilter == 0 || m_accountFilter == m_readLaterAccount ? counts.readLater : 0;
         default: return 0;
@@ -90,8 +89,7 @@ QList<SidebarModel::Row> SidebarModel::childRows(const QList<FeedRecord>& feeds,
 QList<SidebarModel::Row> SidebarModel::buildRows() {
     QList<Row> rows;
     const auto smart = [](const QString& title, ViewKind k) { Row r; r.kind = "smart"; r.title = title; r.viewKind = int(k); return r; };
-    rows << smart("Unread", ViewKind::Unread) << smart("Starred", ViewKind::Starred)
-         << smart("Read Later", ViewKind::ReadLater) << smart("All", ViewKind::All);
+    rows << smart("All Articles", ViewKind::All) << smart("Read Later", ViewKind::ReadLater);
 
     m_readLaterAccount = 0;
     for (const auto& acc : m_store.accounts()) {

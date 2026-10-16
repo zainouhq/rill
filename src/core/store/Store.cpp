@@ -514,8 +514,6 @@ QString ftsQuery(const QString& raw) {
 QString Store::viewWhere(const ViewSelector& view, QVariantList& binds) const {
     QString where;
     switch (view.kind) {
-    case ViewKind::Unread: where = "a.is_read = 0"; break;
-    case ViewKind::Starred: where = "a.is_starred = 1"; break;
     case ViewKind::All: where = "1 = 1"; break;
     case ViewKind::ReadLater:
         where = "a.feed_id IN (SELECT f.id FROM feeds f JOIN accounts ac ON ac.id = f.account_id WHERE ac.kind = 'readlater')"; break;
@@ -525,6 +523,11 @@ QString Store::viewWhere(const ViewSelector& view, QVariantList& binds) const {
     if (view.accountId != 0) {
         binds << view.accountId;
         where += " AND a.feed_id IN (SELECT id FROM feeds WHERE account_id = ?)";
+    }
+    switch (view.filter) {
+    case ViewFilter::All: break;
+    case ViewFilter::Unread: where += " AND a.is_read = 0"; break;
+    case ViewFilter::Starred: where += " AND a.is_starred = 1"; break;
     }
     return where;
 }
@@ -849,12 +852,16 @@ UnreadCounts Store::unreadCounts() const {
         c.perAccount[feedAccount.value(feedId)] += n;
     }
     QSqlQuery starredQ(m_db);
-    starredQ.prepare("SELECT feed_id, COUNT(*) FROM articles WHERE is_starred = 1 AND is_read = 0 GROUP BY feed_id");
+    starredQ.prepare("SELECT feed_id, COUNT(*) FROM articles WHERE is_starred = 1 GROUP BY feed_id");
     exec(starredQ, "unreadCounts/starred");
     while (starredQ.next()) {
+        const qint64 feedId = starredQ.value(0).toLongLong();
         const int n = starredQ.value(1).toInt();
+        c.starredPerFeed[feedId] = n;
         c.starred += n;
-        c.starredPerAccount[feedAccount.value(starredQ.value(0).toLongLong())] += n;
+        if (feedFolder.contains(feedId)) c.starredPerFolder[feedFolder[feedId]] += n;
+        if (feedIsReadLater.value(feedId)) c.readLaterStarred += n;
+        c.starredPerAccount[feedAccount.value(feedId)] += n;
     }
     return c;
 }
