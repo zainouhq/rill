@@ -469,16 +469,68 @@ private slots:
         e.c.selectView(int(ViewKind::Feed), x);                       // hidden in Starred mode: the top row instead
         QCOMPARE(e.c.viewKind(), int(ViewKind::All));
     }
-    void selectingTheTopRowRepinsTheSidebar() {
+    void leavingAReadDownFeedHidesIt() {
         Env e;
         const qint64 x = e.addFeedWithArticles("https://x/feed", 2);
+        const qint64 y = e.addFeedWithArticles("https://y/feed", 1);
+        const SidebarModel& sb = *e.c.sidebar();
         e.c.selectView(int(ViewKind::Feed), x);
         for (const auto& a : e.store.articles({ViewKind::Feed, x})) e.c.setRead(a.id, true);
-        QVERIFY(e.c.sidebar()->rowForView(int(ViewKind::Feed), x) >= 0);   // read to zero under the cursor: stays
+        QVERIFY(sb.rowForView(int(ViewKind::Feed), x) >= 0);               // read to zero under the cursor: stays
         e.c.selectView(int(ViewKind::Feed), x);                             // still selectable while shown
         QCOMPARE(e.c.viewKind(), int(ViewKind::Feed));
+        e.c.selectView(int(ViewKind::Feed), y);                             // any other view lets it go
+        QCOMPARE(sb.rowForView(int(ViewKind::Feed), x), -1);
+        QVERIFY(sb.rowForView(int(ViewKind::Feed), y) >= 0);
+        e.c.setRead(e.store.articles({ViewKind::Feed, y})[0].id, true);
+        QVERIFY(sb.rowForView(int(ViewKind::Feed), y) >= 0);
         e.c.selectView(int(ViewKind::All), 0);
+        QCOMPARE(sb.rowForView(int(ViewKind::Feed), y), -1);
+        e.c.selectView(int(ViewKind::Feed), x);                             // hidden: the top row instead
+        QCOMPARE(e.c.viewKind(), int(ViewKind::All));
+    }
+    void leavingAnUnstarredFeedHidesItInStarredMode() {
+        Env e;
+        const qint64 x = e.addFeedWithArticles("https://x/feed", 2);
+        const qint64 y = e.addFeedWithArticles("https://y/feed", 1);
+        const qint64 starX = e.store.articles({ViewKind::Feed, x})[0].id, starY = e.store.articles({ViewKind::Feed, y})[0].id;
+        e.c.setStarred(starX, true);
+        e.c.setStarred(starY, true);
+        e.c.setViewMode(int(ViewFilter::Starred));
+        const SidebarModel& sb = *e.c.sidebar();
+        e.c.selectView(int(ViewKind::Feed), x);
+        e.c.setStarred(starX, false);
+        QVERIFY(sb.rowForView(int(ViewKind::Feed), x) >= 0);
+        e.c.selectView(int(ViewKind::ReadLater), 0);
+        QCOMPARE(sb.rowForView(int(ViewKind::Feed), x), -1);
+        e.c.setStarred(starY, false);                                       // not open: hides at once
+        QCOMPARE(sb.rowForView(int(ViewKind::Feed), y), -1);
+    }
+    void viewModeFlipHoldsTheViewThatStays() {
+        Env e;
+        const qint64 x = e.addFeedWithArticles("https://x/feed", 2);
+        const qint64 y = e.addFeedWithArticles("https://y/feed", 1);
+        const qint64 star = e.store.articles({ViewKind::Feed, x})[0].id;
+        e.c.setStarred(star, true);
+        e.c.selectView(int(ViewKind::Feed), x);
+        e.c.setViewMode(int(ViewFilter::Starred));                          // x has a starred article: the view stays
+        QCOMPARE(e.c.viewId(), x);
+        e.c.setStarred(star, false);                                        // and is held: unstarred under the cursor, it stays
+        QVERIFY(e.c.sidebar()->rowForView(int(ViewKind::Feed), x) >= 0);
+        e.c.selectView(int(ViewKind::Feed), y);                             // y has nothing starred: the top row, and x goes
+        QCOMPARE(e.c.viewKind(), int(ViewKind::All));
         QCOMPARE(e.c.sidebar()->rowForView(int(ViewKind::Feed), x), -1);
+    }
+    void accountFilterKeepsTheHold() {
+        Env e;
+        const qint64 x = e.addFeedWithArticles("https://x/feed", 1);
+        e.c.selectView(int(ViewKind::Feed), x);
+        e.c.setRead(e.store.articles({ViewKind::Feed, x})[0].id, true);
+        e.c.setAccountFilter(e.local());                                    // x's account: the view and its row stay
+        QCOMPARE(e.c.viewId(), x);
+        QVERIFY(e.c.sidebar()->rowForView(int(ViewKind::Feed), x) >= 0);
+        e.c.setAccountFilter(0);
+        QVERIFY(e.c.sidebar()->rowForView(int(ViewKind::Feed), x) >= 0);
     }
     void viewModeFlipKeepsTheSearchWhenTheViewStays() {
         Env e;

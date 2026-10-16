@@ -108,7 +108,7 @@ private:
     void applySettings();
     rill::ArticleDocumentOptions documentOptions() const;
     rill::ViewSelector scoped(int viewKind, qint64 id) const;
-    void openView(int viewKind, qint64 id);     // selectView without the checks and the top row's re-pin
+    void openView(int viewKind, qint64 id);     // selectView without the checks; holds the view's sidebar row
     QNetworkAccessManager* networkManager();
 
     rill::Store& m_store;

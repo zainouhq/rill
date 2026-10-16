@@ -50,24 +50,49 @@ void SidebarModel::setAccountFilter(qint64 accountId) {
 
 void SidebarModel::setMode(ViewFilter mode) {
     m_mode = mode;
-    m_pinned.clear();
+    m_heldKind = ViewKind::All;
+    m_heldId = 0;
     rebuild();
+}
+
+void SidebarModel::setHeld(ViewKind kind, qint64 id) {
+    if (kind == m_heldKind && id == m_heldId) return;
+    m_heldKind = kind;
+    m_heldId = id;
+    if (shownSetChanged()) rebuild();
 }
 
 bool SidebarModel::shows(ViewKind kind, qint64 id) const {
     if (m_mode == ViewFilter::All) return true;
-    if (kind == ViewKind::Feed) return m_pinned.contains(id);
+    if (kind == ViewKind::Feed) return m_shownFeeds.contains(id);
     if (kind == ViewKind::Folder) return m_shownFolders.contains(id);
     return true;
 }
 
-bool SidebarModel::pin(const UnreadCounts& counts) {
-    if (m_mode == ViewFilter::All) return false;
+QSet<qint64> SidebarModel::withSomethingToShow(const UnreadCounts& counts) const {
     const auto& perFeed = m_mode == ViewFilter::Starred ? counts.starredPerFeed : counts.perFeed;
-    bool grew = false;
+    QSet<qint64> out;
     for (auto it = perFeed.cbegin(); it != perFeed.cend(); ++it)
-        if (it.value() > 0 && !m_pinned.contains(it.key())) { m_pinned.insert(it.key()); grew = true; }
-    return grew;
+        if (it.value() > 0) out.insert(it.key());
+    return out;
+}
+
+// A feed shows while it has something to show, is failing (so its error, Retry and Remove stay
+// reachable) or is held; a folder while one of its feeds shows or it is held itself.
+void SidebarModel::computeShown(QSet<qint64>& feeds, QSet<qint64>& folders) const {
+    feeds = m_nonEmpty | m_failing;
+    if (m_heldKind == ViewKind::Feed) feeds.insert(m_heldId);
+    folders.clear();
+    for (const qint64 id : std::as_const(feeds))
+        if (const auto it = m_folderOf.constFind(id); it != m_folderOf.cend()) folders.insert(*it);
+    if (m_heldKind == ViewKind::Folder) folders.insert(m_heldId);
+}
+
+bool SidebarModel::shownSetChanged() const {
+    if (m_mode == ViewFilter::All) return false;
+    QSet<qint64> feeds, folders;
+    computeShown(feeds, folders);
+    return feeds != m_shownFeeds || folders != m_shownFolders;
 }
 
 int SidebarModel::rowForView(int viewKind, qint64 itemId) const {
@@ -121,14 +146,14 @@ QList<SidebarModel::Row> SidebarModel::buildRows() {
     rows << smart(top, ViewKind::All) << smart("Read Later", ViewKind::ReadLater);
 
     const auto counts = m_store.unreadCounts();
-    pin(counts);
-    const auto allFeeds = m_store.feeds();
-    // A failing feed always shows, so its error, Retry and Remove stay reachable.
-    if (m_mode != ViewFilter::All)
-        for (const auto& f : allFeeds) if (!f.lastError.isEmpty()) m_pinned.insert(f.id);
-    m_shownFolders.clear();
-    for (const auto& f : allFeeds)
-        if (f.folderId && m_pinned.contains(f.id)) m_shownFolders.insert(*f.folderId);
+    m_nonEmpty = withSomethingToShow(counts);
+    m_failing.clear();
+    m_folderOf.clear();
+    for (const auto& f : m_store.feeds()) {
+        if (!f.lastError.isEmpty()) m_failing.insert(f.id);
+        if (f.folderId) m_folderOf.insert(f.id, *f.folderId);
+    }
+    computeShown(m_shownFeeds, m_shownFolders);
 
     m_readLaterAccount = 0;
     for (const auto& acc : m_store.accounts()) {
@@ -179,7 +204,8 @@ void SidebarModel::rebuild() {
 
 void SidebarModel::refreshCounts() {
     const auto counts = m_store.unreadCounts();
-    if (pin(counts)) { rebuild(); return; }   // a feed has something to show again: its row comes back
+    m_nonEmpty = withSomethingToShow(counts);
+    if (shownSetChanged()) { rebuild(); return; }   // a feed gained or lost its last article to show
     for (int i = 0; i < m_rows.size(); ++i) {
         const int n = countFor(m_rows[i], counts);
         if (n == m_rows[i].unread) continue;
@@ -191,7 +217,8 @@ void SidebarModel::refreshCounts() {
 void SidebarModel::onFeedStateChanged(qint64 feedId) {
     const auto feed = m_store.feed(feedId);
     if (!feed) return;
-    if (!feed->lastError.isEmpty() && !feedShown(feedId)) { rebuild(); return; }   // pins it
+    if (feed->lastError.isEmpty()) m_failing.remove(feedId); else m_failing.insert(feedId);
+    if (shownSetChanged()) { rebuild(); return; }   // failing, it shows; fixed, it may go
     for (int i = 0; i < m_rows.size(); ++i) {
         Row& r = m_rows[i];
         if (r.kind != "feed" || r.itemId != feedId) continue;

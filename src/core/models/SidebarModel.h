@@ -20,7 +20,7 @@ public:
         bool operator==(const Row&) const = default;
     };
 
-    // Starts in mode, pinned as setMode(mode) would.
+    // Starts in mode, with nothing held.
     explicit SidebarModel(Store& store, ViewFilter mode = ViewFilter::All, QObject* parent = nullptr);
 
     int rowCount(const QModelIndex& parent = {}) const override;
@@ -31,11 +31,16 @@ public:
     void setAccountFilter(qint64 accountId);
 
     // The Starred / Unread / All switch: retitles the top row, picks the badge counts and, outside
-    // All, leaves out feeds (and the folders and accounts around them) with nothing to show. Every
-    // call re-pins: rows shown are those with something to show now, and from then on any row that
-    // has had something to show, so a feed read down to zero keeps its row until the next call.
+    // All, leaves out feeds with nothing to show (no unread / no starred) unless they are failing or
+    // held, and folders and account headers with no feed shown under them. Drops the held view: the
+    // caller holds it again (setHeld) if the new mode still shows it.
     void setMode(ViewFilter mode);
     ViewFilter mode() const { return m_mode; }
+    // The view open in the article list. Its row stays while it is held, so a feed (or folder) read
+    // or unstarred down to nothing doesn't vanish under the cursor; holding another view lets it go.
+    // A held folder keeps only its own row: its feeds follow the mode. Rebuilds only when that
+    // changes which rows are shown.
+    void setHeld(ViewKind kind, qint64 id);
     // Whether the mode shows this view's row (independent of collapsed folders and the account filter).
     bool shows(ViewKind kind, qint64 id) const;
 
@@ -56,8 +61,11 @@ private:
     int countFor(const Row& row, const UnreadCounts& counts) const;
     QList<Row> childRows(const QList<FeedRecord>& feeds, qint64 folderId) const;
     QList<Row> buildRows();
-    bool pin(const UnreadCounts& counts);       // adds feeds with something to show; true if any was new
-    bool feedShown(qint64 feedId) const { return m_mode == ViewFilter::All || m_pinned.contains(feedId); }
+    QSet<qint64> withSomethingToShow(const UnreadCounts& counts) const;
+    // Feeds and folders the mode shows, from m_nonEmpty, m_failing and the held view.
+    void computeShown(QSet<qint64>& feeds, QSet<qint64>& folders) const;
+    bool shownSetChanged() const;               // whether computeShown no longer matches the rows built
+    bool feedShown(qint64 feedId) const { return m_mode == ViewFilter::All || m_shownFeeds.contains(feedId); }
     void onFeedStateChanged(qint64 feedId);
 
     Store& m_store;
@@ -66,8 +74,14 @@ private:
     qint64 m_accountFilter = 0;
     qint64 m_readLaterAccount = 0;
     ViewFilter m_mode = ViewFilter::All;
-    QSet<qint64> m_pinned;                      // feeds shown outside All mode
-    QSet<qint64> m_shownFolders;                // folders with a pinned feed
+    ViewKind m_heldKind = ViewKind::All;
+    qint64 m_heldId = 0;
+    // As of the last build, count refresh or feed state change (only consulted outside All mode):
+    QSet<qint64> m_nonEmpty;                    // feeds with unread (Unread) or starred (Starred) articles
+    QSet<qint64> m_failing;                     // feeds whose last fetch failed
+    QHash<qint64, qint64> m_folderOf;           // feed -> its folder, for feeds in one
+    QSet<qint64> m_shownFeeds;                  // what the current rows show
+    QSet<qint64> m_shownFolders;
 };
 
 }

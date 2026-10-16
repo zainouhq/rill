@@ -109,9 +109,9 @@ void AppController::setViewMode(int mode) {
     m_sidebar.setMode(m_view.filter);
     emit viewModeChanged();
     // A feed or folder the new mode still shows stays selected, and with it an open search and the
-    // open article; anything else goes to the top row. setMode above has just re-pinned, so the
-    // fallback opens the top row without the re-pin selectView would do.
-    if (m_sidebar.shows(m_view.kind, m_view.id)) m_articles.setFilter(m_view.filter);
+    // open article; anything else goes to the top row. setMode above dropped the held view, so a
+    // view that stays is held again (its row is shown already: no second rebuild).
+    if (m_sidebar.shows(m_view.kind, m_view.id)) { m_sidebar.setHeld(m_view.kind, m_view.id); m_articles.setFilter(m_view.filter); }
     else openView(int(ViewKind::All), 0);
 }
 
@@ -119,13 +119,13 @@ void AppController::selectView(int viewKind, qint64 id) {
     if (!validView(viewKind, id)) return;
     // The UI can only select rows the sidebar shows; anything else lands on the top row.
     if (!m_sidebar.shows(ViewKind(viewKind), id)) { viewKind = int(ViewKind::All); id = 0; }
-    // Selecting the top row is when the sidebar drops rows read (or unstarred) down to nothing.
-    if (viewKind == int(ViewKind::All)) m_sidebar.setMode(m_view.filter);
     openView(viewKind, id);
 }
 
 void AppController::openView(int viewKind, qint64 id) {
     m_view = scoped(viewKind, id);
+    // The open view keeps its row; the one left behind goes if it has nothing to show.
+    m_sidebar.setHeld(m_view.kind, m_view.id);
     m_articles.setView(m_view);
     emit viewChanged();
 }

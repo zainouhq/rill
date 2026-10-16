@@ -320,7 +320,7 @@ ApplicationWindow {
 
     Component.onCompleted: {
         // App starts on the top row of the remembered mode, its sidebar already built in that mode;
-        // only a window opened over another view (the tests) has to select it, which re-pins.
+        // only a window opened over another view (the tests) has to select it.
         if (App.viewKind !== 3) App.selectView(3, 0)
         sidebar.syncSelection()
         focusPane(2)

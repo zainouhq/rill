@@ -48,6 +48,28 @@ Item {
             sb.previous()                                            // lands on the folder hiding it
             compare(App.viewKind, 4); compare(App.viewId, techId)
         }
+        function test_selectionFollowsRowsHiddenOnLeavingAReadDownFeed() {
+            TestSeed.resetArticles(); App.viewMode = 1                 // Unread
+            try {
+                sb.selectRow(rowOf("feed", "Alpha"))
+                const ids = []
+                for (let i = 0; i < App.articles.rowCount(); ++i) ids.push(App.articles.articleIdAt(i))
+                verify(ids.length > 0)
+                ids.forEach(id => App.setRead(id, true))
+                wait(50)
+                verify(rowOf("feed", "Alpha") >= 0)                    // read down while open: stays, still selected
+                compare(sb.currentRow, rowOf("feed", "Alpha"))
+                const betaBefore = rowOf("feed", "Beta")
+                sb.selectRow(betaBefore)                               // leaving it drops Alpha and Tech above Beta
+                wait(50)
+                compare(rowOf("feed", "Alpha"), -1); compare(rowOf("folder", "Tech"), -1)
+                verify(rowOf("feed", "Beta") < betaBefore)
+                compare(sb.currentRow, rowOf("feed", "Beta"))
+                compare(App.viewKind, 5); compare(App.viewId, role(rowOf("feed", "Beta"), 5))
+            } finally {
+                TestSeed.resetArticles(); App.viewMode = 0
+            }
+        }
         function test_scrollSurvivesRebuild() {
             root.height = 90; wait(50)                               // short enough for the seeded rows to scroll
             const lv = listView()

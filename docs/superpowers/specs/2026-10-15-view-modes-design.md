@@ -31,9 +31,15 @@ it. Moving around is possible with the arrow keys alone, and `?` shows every key
 | All     | everything                     | everything                                           | unread                  |
 
 - The top row and Read Later are always shown. Read Later follows the mode like any feed.
-- Rows don't vanish under the cursor: which rows are shown is decided when the mode is set and
-  whenever the top row is selected. Until then a feed read (or unstarred) down to zero stays, with
-  its badge gone. A sync that gives a hidden feed something to show makes it appear.
+- Outside All, a feed's row is shown while it has something to show (an unread article in Unread
+  mode, a starred one in Starred mode), while it is failing, or while it is the view open in the
+  article list (the held view). Reading (or unstarring) a feed's last article hides it at once,
+  unless it is open: the open view keeps its row, badge gone, so it doesn't vanish under the
+  cursor; moving to any other view lets it go. A sync that gives a hidden feed something to show
+  makes it appear.
+- A folder is shown while one of its feeds is, or while it is the open view itself. An open folder
+  keeps only its own row: a feed inside it read down to zero hides like any other (unless that
+  feed is itself open).
 - Flipping the switch keeps the selected feed or folder selected if it is shown in the new mode;
   otherwise the top row is selected.
 
@@ -90,10 +96,13 @@ it. Moving around is possible with the arrow keys alone, and `?` shows every key
 
 ### Models
 
-- `SidebarModel::setMode(filter)`: retitles the top row; counts badges per mode; omits rows with
-  nothing to show unless pinned. The pinned set — rows shown when the mode was set or the top row
-  was last selected — is recomputed on those two events only. A folder is shown while one of its
-  feeds is, collapsed or not; an account header if anything beneath it is shown.
+- `SidebarModel::setMode(filter)`: retitles the top row; counts badges per mode; omits feeds with
+  nothing to show unless failing or held, and drops the held view (the caller holds it again if
+  the new mode still shows it). `SidebarModel::setHeld(kind, id)`: the view open in the article
+  list, set by `AppController` whenever the view changes. Which rows are shown is re-decided on
+  every count change, feed failure or recovery, and hold change; the model rebuilds only when that
+  set actually changes, otherwise badges update in place. A folder is shown while one of its feeds
+  is, collapsed or not, or while it is held; an account header if anything beneath it is shown.
 - `ArticleListModel`: generalises today's Unread stickiness to the filter — rows that stop matching
   (read in Unread mode, unstarred in Starred mode) stay until the view or filter changes.
 
@@ -110,8 +119,10 @@ it. Moving around is possible with the arrow keys alone, and `?` shows every key
 ## Edge cases
 
 - Account filter (Accounts pane) narrows the scope as today; the mode applies on top.
-- Collapsed folders follow their feeds: a folder stays while one of its feeds is shown, so it
-  doesn't vanish under the cursor either.
+- Collapsed folders follow their feeds: a folder stays while one of its feeds is shown, so a held
+  feed inside a collapsed folder keeps the folder too.
+- Rows that hide reset the sidebar model; the sidebar re-selects the open view's row by id, so the
+  selection follows it when rows above it go.
 - A view kind of `0` or `1` from an old setting or caller is mapped by the migration or rejected.
 - Selecting a feed hidden by a mode change cannot happen from the UI; programmatic selection of a
   hidden row selects the top row.
@@ -120,9 +131,10 @@ it. Moving around is possible with the arrow keys alone, and `?` shows every key
 
 - `tst_store`: every scope × filter for `articles`, `search`, `unreadCount`, `markAllRead`;
   starred counts.
-- `tst_models`: sidebar rows and badges per mode; pinning (read to zero stays, appears on new
-  unread, recomputed on mode change and top-row select); collapsed folders; list stickiness for
-  both filters.
+- `tst_models`: sidebar rows and badges per mode; hiding (read or unstarred to zero hides unless
+  held or failing, the held row goes once left, a held folder keeps its row but not its feeds,
+  appears on new unread, no rebuild when the shown set is unchanged); collapsed folders; list
+  stickiness for both filters.
 - `tst_settings` / `tst_appcontroller`: `viewMode` persistence and migration from `startView`;
   mark all read per mode, including server queueing.
 - QML (real key events): switch clicks and `Ctrl+1/2/3`; `Up`/`Down` equal `K`/`J` in each pane;

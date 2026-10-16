@@ -426,25 +426,120 @@ private slots:
         QCOMPARE(m.rowCount(), 6);
         QVERIFY(m.shows(ViewKind::Feed, f.feedB));
     }
-    void sidebarPinnedRowsStayUntilRepinned() {
+    void sidebarHeldFeedStaysUntilLeft() {
         Store s; QVERIFY(s.open(":memory:"));
         const Fx f = seed(s);
         SidebarModel m(s);
         QAbstractItemModelTester tester(&m);
         m.setMode(ViewFilter::Unread);
+        m.setHeld(ViewKind::Feed, f.feedA);                          // Alpha is open in the article list
         const int row = m.rowForView(int(ViewKind::Feed), f.feedA);
         QVERIFY(row >= 0);
+        QSignalSpy reset(&m, &QAbstractItemModel::modelReset);
         for (const auto& a : s.articles({ViewKind::Feed, f.feedA})) s.setRead(a.id, true);
-        QCOMPARE(m.rowForView(int(ViewKind::Feed), f.feedA), row);   // read to zero: stays, badge gone
+        QCOMPARE(m.rowForView(int(ViewKind::Feed), f.feedA), row);   // read to zero under the cursor: stays, badge gone
         QCOMPARE(role(m, row, "unreadCount").toInt(), 0);
         QVERIFY(m.shows(ViewKind::Feed, f.feedA));
-        m.setMode(ViewFilter::Unread);                               // the top row selected again re-pins
-        QCOMPARE(m.rowForView(int(ViewKind::Feed), f.feedA), -1);
+        QVERIFY(m.shows(ViewKind::Folder, f.folder));
+        QCOMPARE(reset.count(), 0);
+        m.setHeld(ViewKind::Feed, f.feedB);                          // leaving it: Alpha and its folder go
+        QCOMPARE(titles(m), QStringList({"All Unread", "Read Later", "Local", "Beta"}));
         QVERIFY(!m.shows(ViewKind::Feed, f.feedA));
+        QVERIFY(!m.shows(ViewKind::Folder, f.folder));
         ParsedItem fresh; fresh.guid = "a9"; fresh.title = "New"; fresh.publishedAt = QDateTime({2025, 9, 9}, {12, 0}, QTimeZone::UTC);
         s.upsertArticles(f.feedA, {fresh}, 200);                     // a sync brings something to show
         QVERIFY(m.rowForView(int(ViewKind::Feed), f.feedA) >= 0);
         QCOMPARE(m.rowForView(int(ViewKind::Folder), f.folder), 3);
+    }
+    void sidebarFeedReadToZeroHidesWhenNotHeld() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const Fx f = seed(s);
+        SidebarModel m(s);
+        QAbstractItemModelTester tester(&m);
+        m.setMode(ViewFilter::Unread);                               // the top row is open: nothing held
+        QSignalSpy reset(&m, &QAbstractItemModel::modelReset);
+        const auto alpha = s.articles({ViewKind::Feed, f.feedA});
+        s.setRead(alpha[0].id, true);                                // one unread left: counts change in place
+        QCOMPARE(reset.count(), 0);
+        QCOMPARE(role(m, m.rowForView(int(ViewKind::Feed), f.feedA), "unreadCount").toInt(), 1);
+        s.setRead(s.articles({ViewKind::Feed, f.feedB})[0].id, true);
+        QCOMPARE(titles(m), QStringList({"All Unread", "Read Later", "Local", "Tech", "Alpha"}));
+        QVERIFY(!m.shows(ViewKind::Feed, f.feedB));
+        s.setRead(alpha[1].id, true);                                // the folder's last shown feed: the folder and header go too
+        QCOMPARE(titles(m), QStringList({"All Unread", "Read Later"}));
+        QVERIFY(!m.shows(ViewKind::Folder, f.folder));
+    }
+    void sidebarHeldFolderKeepsItsRowNotItsFeeds() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const Fx f = seed(s);
+        FeedRecord fc; fc.accountId = f.acc; fc.folderId = f.folder; fc.url = "https://c/feed"; fc.title = "Gamma";
+        const qint64 feedC = s.upsertFeed(fc);
+        ParsedItem c1; c1.guid = "c1"; c1.title = "Gamma one"; c1.publishedAt = QDateTime({2025, 9, 4}, {12, 0}, QTimeZone::UTC);
+        s.upsertArticles(feedC, {c1}, 100);
+        SidebarModel m(s);
+        QAbstractItemModelTester tester(&m);
+        m.setMode(ViewFilter::Unread);
+        m.setHeld(ViewKind::Folder, f.folder);                       // the folder is open
+        QCOMPARE(titles(m), QStringList({"All Unread", "Read Later", "Local", "Tech", "Alpha", "Gamma", "Beta"}));
+        for (const auto& a : s.articles({ViewKind::Feed, f.feedA})) s.setRead(a.id, true);
+        QCOMPARE(titles(m), QStringList({"All Unread", "Read Later", "Local", "Tech", "Gamma", "Beta"}));   // its feeds follow the rule
+        s.setRead(s.articles({ViewKind::Feed, feedC})[0].id, true);
+        QCOMPARE(titles(m), QStringList({"All Unread", "Read Later", "Local", "Tech", "Beta"}));   // the held folder stays, empty
+        QVERIFY(m.shows(ViewKind::Folder, f.folder));
+        m.setHeld(ViewKind::All, 0);                                 // leaving it: the folder goes
+        QCOMPARE(titles(m), QStringList({"All Unread", "Read Later", "Local", "Beta"}));
+        QVERIFY(!m.shows(ViewKind::Folder, f.folder));
+    }
+    void sidebarHeldFeedInsideAFolderKeepsTheFolder() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const Fx f = seed(s);
+        SidebarModel m(s);
+        QAbstractItemModelTester tester(&m);
+        m.setMode(ViewFilter::Unread);
+        m.setHeld(ViewKind::Feed, f.feedA);
+        for (const auto& a : s.articles({ViewKind::Feed, f.feedA})) s.setRead(a.id, true);
+        QCOMPARE(titles(m), QStringList({"All Unread", "Read Later", "Local", "Tech", "Alpha", "Beta"}));
+        m.toggleFolder(f.folder);                                    // collapsed, the folder still stands for the held feed
+        QCOMPARE(titles(m), QStringList({"All Unread", "Read Later", "Local", "Tech", "Beta"}));
+        m.toggleFolder(f.folder);
+        QCOMPARE(titles(m), QStringList({"All Unread", "Read Later", "Local", "Tech", "Alpha", "Beta"}));
+        m.setHeld(ViewKind::Folder, f.folder);                       // up to the folder: Alpha goes, the folder stays
+        QCOMPARE(titles(m), QStringList({"All Unread", "Read Later", "Local", "Tech", "Beta"}));
+    }
+    void sidebarSetHeldRebuildsOnlyWhenRowsChange() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const Fx f = seed(s);
+        SidebarModel m(s);
+        QAbstractItemModelTester tester(&m);
+        m.setMode(ViewFilter::Unread);
+        QSignalSpy reset(&m, &QAbstractItemModel::modelReset);
+        QSignalSpy changed(&m, &QAbstractItemModel::dataChanged);
+        m.setHeld(ViewKind::Feed, f.feedA);                          // shown anyway: nothing to redo
+        m.setHeld(ViewKind::Folder, f.folder);
+        m.setHeld(ViewKind::Feed, f.feedB);
+        m.setHeld(ViewKind::ReadLater, 0);
+        m.setHeld(ViewKind::All, 0);
+        QCOMPARE(reset.count(), 0);
+        QCOMPARE(changed.count(), 0);
+        m.setMode(ViewFilter::All);
+        reset.clear();
+        for (const auto& a : s.articles({ViewKind::Feed, f.feedA})) s.setRead(a.id, true);
+        m.setHeld(ViewKind::Feed, f.feedA);                          // All mode shows everything: holding changes nothing
+        m.setHeld(ViewKind::All, 0);
+        QCOMPARE(reset.count(), 0);
+        QCOMPARE(m.rowCount(), 6);
+    }
+    void sidebarModeSetDropsTheHold() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const Fx f = seed(s);
+        SidebarModel m(s);
+        m.setMode(ViewFilter::Unread);
+        m.setHeld(ViewKind::Feed, f.feedB);
+        s.setRead(s.articles({ViewKind::Feed, f.feedB})[0].id, true);
+        QVERIFY(m.shows(ViewKind::Feed, f.feedB));
+        m.setMode(ViewFilter::Unread);                               // a mode set decides afresh; the caller holds again what stays
+        QVERIFY(!m.shows(ViewKind::Feed, f.feedB));
+        QCOMPARE(m.rowForView(int(ViewKind::Feed), f.feedB), -1);
     }
     void sidebarStarredModeBadgesAndRows() {
         Store s; QVERIFY(s.open(":memory:"));
@@ -458,10 +553,18 @@ private slots:
         QCOMPARE(role(m, 1, "unreadCount").toInt(), 0);
         QCOMPARE(role(m, 3, "unreadCount").toInt(), 1);
         QCOMPARE(role(m, 4, "unreadCount").toInt(), 1);
-        s.setStarred(a, false);                                     // unstarred: the row stays, its badge goes
+        m.setHeld(ViewKind::Feed, f.feedA);
+        s.setStarred(a, false);                                     // unstarred while open: the row stays, its badge goes
         QCOMPARE(m.rowCount(), 5);
         QCOMPARE(role(m, 4, "unreadCount").toInt(), 0);
         QCOMPARE(role(m, 0, "unreadCount").toInt(), 0);
+        m.setHeld(ViewKind::All, 0);                                // left: Alpha, its folder and header go
+        QCOMPARE(titles(m), QStringList({"All Starred", "Read Later"}));
+        const qint64 b = s.articles({ViewKind::Feed, f.feedB})[0].id;
+        s.setStarred(b, true);
+        QCOMPARE(titles(m), QStringList({"All Starred", "Read Later", "Local", "Beta"}));
+        s.setStarred(b, false);                                     // unstarred while not open: hides at once
+        QCOMPARE(titles(m), QStringList({"All Starred", "Read Later"}));
     }
     void sidebarCollapsedFolderInUnreadMode() {
         Store s; QVERIFY(s.open(":memory:"));
@@ -496,6 +599,13 @@ private slots:
         m.setMode(ViewFilter::Starred);                              // nothing starred, but still failing
         QVERIFY(m.rowForView(int(ViewKind::Feed), f.feedB) >= 0);
         QVERIFY(m.shows(ViewKind::Feed, f.feedB));
+        m.setMode(ViewFilter::Unread);
+        m.setHeld(ViewKind::Feed, f.feedB);
+        m.setHeld(ViewKind::All, 0);                                 // left, read down, but failing: stays
+        QVERIFY(m.rowForView(int(ViewKind::Feed), f.feedB) >= 0);
+        beta.lastError.clear(); s.updateFeedState(beta);             // fixed, and nothing unread: it goes
+        QCOMPARE(m.rowForView(int(ViewKind::Feed), f.feedB), -1);
+        QVERIFY(!m.shows(ViewKind::Feed, f.feedB));
     }
     void sidebarAccountFilterScopesRows() {
         Store s; QVERIFY(s.open(":memory:"));
