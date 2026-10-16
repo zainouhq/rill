@@ -107,6 +107,15 @@ private slots:
         QCOMPARE(Settings(path).viewMode(), 0);
         QVERIFY(!QSettings(path, QSettings::IniFormat).contains("ui/startView"));
     }
+    // QML changes the mode through App.viewMode, which keeps the sidebar and the list in step.
+    void viewModeIsReadOnlyForQml() {
+        const QMetaObject& mo = Settings::staticMetaObject;
+        const int index = mo.indexOfProperty("viewMode");
+        QVERIFY(index >= 0);
+        const QMetaProperty p = mo.property(index);
+        QVERIFY(p.isReadable());
+        QVERIFY(!p.isWritable());
+    }
     void settersClamp() {
         QTemporaryDir dir;
         Settings s(dir.path() + "/rill.conf");
