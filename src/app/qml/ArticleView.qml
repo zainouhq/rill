@@ -28,11 +28,21 @@ Rectangle {
     property bool browserOpen: false
     property bool browserLoads: true         // test seam: false builds the view but never loads `browserUrl`
     property bool browserFailed: false
+    // Chromium ends a renderer on purpose when an internal check fails (a page bug in the engine, not
+    // Rill's): the view goes blank, so the pane says so and a click reloads. Logged with the URL so a
+    // site that keeps doing it can be found and reported.
+    property bool rendererStopped: false      // the rendered article's renderer
+    property bool pageStopped: false          // the web page's renderer
+    function stopped(status, exitCode, url) {
+        if (status === WebEngineView.NormalTerminationStatus) return false
+        console.warn("web renderer stopped (status " + status + ", exit " + exitCode + ") on " + url)
+        return true
+    }
     readonly property string browserUrl: browserOpen && isWebUrl(info.url) ? info.url : ""
     readonly property var browser: browserLoader.item
     function isWebUrl(u) { return /^https?:\/\//i.test(String(u || "")) }
     function openBrowser() { if (articleId <= 0 || !isWebUrl(info.url)) return false; browserOpen = true; return true }
-    function closeBrowser() { browserOpen = false; browserFailed = false }
+    function closeBrowser() { browserOpen = false; browserFailed = false; pageStopped = false }
     // A link that wants a new window (target=_blank, middle click) goes to the system browser;
     // script popups (no user gesture) and sized popup windows go nowhere.
     function openNewWindow(url, destination, userInitiated) {
@@ -260,8 +270,9 @@ Rectangle {
                 if (request.destination === WebEngineNewWindowRequest.InNewBackgroundTab) App.copyLink(u)
                 else App.openInBrowser(u, false)
             }
+            onRenderProcessTerminated: function(status, exitCode) { if (pane.stopped(status, exitCode, pane.info.url || "article " + pane.articleId)) pane.rendererStopped = true }
             onLoadingChanged: function(change) {
-                if (change.status === WebEngineView.LoadStartedStatus) { pane.loadFailed = false; return }
+                if (change.status === WebEngineView.LoadStartedStatus) { pane.loadFailed = false; pane.rendererStopped = false; return }
                 if (change.status === WebEngineView.LoadStoppedStatus) return          // superseded by a newer load
                 pane.loadFailed = change.status === WebEngineView.LoadFailedStatus && pane.articleId > 0
                 if (pane.fadeFor > 0 && pane.fadeFor === pane.articleId) { pane.fadeFor = 0; snapshotFade.restart() }
@@ -281,6 +292,17 @@ Rectangle {
             horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
             text: "This article is too large to display — press V to open it in the browser"
             color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: 13
+        }
+        Text {
+            objectName: "rendererStopped"
+            anchors.centerIn: web
+            width: Math.min(420, web.width - 48)
+            visible: pane.rendererStopped && !pane.browserOpen
+            horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
+            text: "This article stopped displaying — click to reload"
+            color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: 13
+            TapHandler { onTapped: { pane.rendererStopped = false; pane.load(pane.readerView) } }
+            HoverHandler { cursorShape: Qt.PointingHandCursor }
         }
 
         // ---- browser view ----------------------------------------------------------------
@@ -334,7 +356,9 @@ Rectangle {
                 onRegisterProtocolHandlerRequested: function(request) { request.reject() }
                 // An HTTP error page (404, a bot check) still renders the site's own page; only a load
                 // that produced nothing shows the message.
+                onRenderProcessTerminated: function(status, exitCode) { if (pane.stopped(status, exitCode, page.url)) pane.pageStopped = true }
                 onLoadingChanged: function(change) {
+                    if (change.status === WebEngineView.LoadStartedStatus) pane.pageStopped = false
                     if (change.status === WebEngineView.LoadStartedStatus || change.status === WebEngineView.LoadSucceededStatus) pane.browserFailed = false
                     else if (change.status === WebEngineView.LoadFailedStatus && change.errorDomain !== WebEngineView.HttpStatusCodeDomain) pane.browserFailed = true
                 }
@@ -357,6 +381,17 @@ Rectangle {
             horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
             text: pane.browserUrl === "" ? "This article has no web page" : "This page could not be loaded — press V to open it in the browser"
             color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: 13
+        }
+        Text {
+            objectName: "pageStopped"
+            anchors.centerIn: browserLoader
+            width: Math.min(420, browserLoader.width - 48)
+            visible: pane.browserOpen && pane.pageStopped && pane.browser !== null
+            horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
+            text: "This page stopped unexpectedly — click to reload, or press V to open it in the browser"
+            color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: 13
+            TapHandler { onTapped: { pane.pageStopped = false; pane.browser.reload() } }
+            HoverHandler { cursorShape: Qt.PointingHandCursor }
         }
         Text {
             anchors.centerIn: parent

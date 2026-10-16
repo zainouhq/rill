@@ -238,6 +238,35 @@ Item {
             wait(300)
             compare(browserJs("document.URL"), second)
         }
+        // Chromium kills a renderer when one of its internal checks fails; the pane then says so and
+        // a click reloads, instead of sitting blank.
+        function test_rendererCrashShowsAMessageAndReloads() {
+            open(fixture("Crashy", "<p>body</p>", "https://example.test/crashy"))
+            const msg = () => find(view, o => o.objectName === "rendererStopped" && o.visible)
+            verify(!msg())
+            web().renderProcessTerminated(WebEngineView.CrashedTerminationStatus, 11)
+            tryVerify(() => msg())
+            statuses = []
+            mouseClick(msg())
+            tryVerify(() => statuses.indexOf(WebEngineView.LoadSucceededStatus) >= 0, 15000)
+            verify(!msg())
+            web().renderProcessTerminated(WebEngineView.NormalTerminationStatus, 0)   // a normal exit is not a crash
+            wait(50); verify(!msg())
+        }
+        function test_browserRendererCrashShowsAMessageAndReloads() {
+            const url = TestSeed.servePage("<title>live</title><p>live</p>")
+            openPage(url)
+            waitLoaded()
+            const msg = () => find(view, o => o.objectName === "pageStopped" && o.visible)
+            verify(!msg())
+            view.browser.renderProcessTerminated(WebEngineView.KilledTerminationStatus, 9)
+            tryVerify(() => msg())
+            pageStatuses = []
+            mouseClick(msg())
+            waitLoaded()
+            verify(!msg())
+            compare(browserJs("document.URL"), url)
+        }
         // Embedded players in feed HTML are cross-site iframes too: a click in one has to reach it.
         function test_renderedArticleClicksReachFrames() {
             const next = TestSeed.servePage("<p>played</p>").replace("127.0.0.1", "localhost")
