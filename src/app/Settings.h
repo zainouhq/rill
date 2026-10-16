@@ -14,7 +14,6 @@ class Settings : public QObject {
     Q_PROPERTY(int sidebarWidth READ sidebarWidth WRITE setSidebarWidth NOTIFY changed)
     Q_PROPERTY(int listWidth READ listWidth WRITE setListWidth NOTIFY changed)
     Q_PROPERTY(bool sidebarCollapsed READ sidebarCollapsed WRITE setSidebarCollapsed NOTIFY changed)
-    Q_PROPERTY(bool accountsVisible READ accountsVisible WRITE setAccountsVisible NOTIFY changed)
     // Read-only for QML: the mode changes through App.viewMode, which keeps the sidebar and list in step.
     Q_PROPERTY(int viewMode READ viewMode NOTIFY changed)
 public:
@@ -42,8 +41,6 @@ public:
     void setListWidth(int v) { setInt(ListWidth, v); }
     bool sidebarCollapsed() const { return get("ui/sidebarCollapsed", false).toBool(); }
     void setSidebarCollapsed(bool v) { if (v == sidebarCollapsed()) return; set("ui/sidebarCollapsed", v); }
-    bool accountsVisible() const { return get("ui/accountsVisible", false).toBool(); }
-    void setAccountsVisible(bool v) { if (v == accountsVisible()) return; set("ui/accountsVisible", v); }
     int viewMode() const { return getInt(ViewMode); }          // rill::ViewFilter: 0 All, 1 Unread, 2 Starred
     void setViewMode(int v) { setInt(ViewMode, v); }           // AppController::setViewMode only
 

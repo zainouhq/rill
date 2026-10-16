@@ -12,15 +12,18 @@ Settings::Settings(const QString& path, QObject* parent)
 }
 
 // "Open on" (ui/startView: 0 Unread, 1 Starred, 2 Read Later, 3 All) became the view mode, which
-// is also what Rill opens in: Unread and Starred carry over, Read Later and All open on All.
+// is also what Rill opens in: Unread and Starred carry over, Read Later and All open on All. The
+// accounts pane (ui/accountsVisible) stopped being remembered: it opens on Left from the sidebar.
 void Settings::migrate() {
     const QString startView = QStringLiteral("ui/startView");
-    if (!m_settings.contains(startView)) return;
+    const QString accountsVisible = QStringLiteral("ui/accountsVisible");
+    if (!m_settings.contains(startView) && !m_settings.contains(accountsVisible)) return;
     bool ok = false;
-    const int v = m_settings.value(startView).toInt(&ok);
+    const int v = m_settings.value(startView).toInt(&ok);   // false when the key is absent
     if (ok && !m_settings.contains(QLatin1String(ViewMode.key)))
         m_settings.setValue(QLatin1String(ViewMode.key), v <= 0 ? 1 : v == 1 ? 2 : 0);
     m_settings.remove(startView);
+    m_settings.remove(accountsVisible);
     m_settings.sync();
     restrictPermissions();
 }

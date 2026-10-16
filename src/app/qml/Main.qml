@@ -16,7 +16,7 @@ ApplicationWindow {
 
     // ---- state ----------------------------------------------------------------
     readonly property int mode: Style.modeFor(width)           // 3 panes, 2 overlay, 1 stack
-    property bool accountsVisible: App.settings.accountsVisible
+    property bool accountsVisible: false                     // shown on Left from the sidebar, not persisted
     property bool sidebarCollapsed: App.settings.sidebarCollapsed
     property bool overlayOpen: false
     property int stackDepth: 2                                 // 0 accounts, 1 sidebar, 2 list, 3 article
@@ -35,7 +35,6 @@ ApplicationWindow {
     property var confirmView: [0, 0]
 
     onModeChanged: { overlayOpen = false; ensureFocusVisible() }
-    onAccountsVisibleChanged: App.settings.accountsVisible = accountsVisible
     onSidebarCollapsedChanged: App.settings.sidebarCollapsed = sidebarCollapsed
 
     function visiblePanes() {
@@ -62,12 +61,16 @@ ApplicationWindow {
     }
     function focusPane(p) {
         focusedPane = p
+        if (p >= 2) accountsVisible = false                    // done picking an account
         if (p === 0) accountsPane.forceActiveFocus()
         else if (p === 1) sidebar.forceActiveFocus()
         else if (p === 2) articleList.forceActiveFocus()
         else articleView.forceActiveFocus()
     }
     function moveFocus(step) {
+        // The accounts pane only comes in on Left from the sidebar, and Right puts it away again.
+        if (step < 0 && focusedPane === 1 && !accountsVisible) { accountsVisible = true; ensureFocusVisible(0); return }
+        if (step > 0 && focusedPane === 0) { accountsVisible = false; ensureFocusVisible(1); return }
         if (mode === 1) { stackDepth = Math.max(accountsVisible ? 0 : 1, Math.min(3, stackDepth + step)); focusPane(stackDepth); return }
         if (mode === 2 && !overlayOpen && step < 0 && focusedPane === 2) { overlayOpen = true; focusPane(1); return }
         if (mode === 2 && overlayOpen && step > 0 && focusedPane === 1) { overlayOpen = false; focusPane(2); return }

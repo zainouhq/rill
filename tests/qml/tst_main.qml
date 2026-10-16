@@ -45,19 +45,46 @@ TestCase {
     function test_arrowsWalkVisiblePanesAndClamp() {
         const win = makeWin(1400)
         win.moveFocus(-1); compare(win.focusedPane, 1)
-        win.moveFocus(-1); compare(win.focusedPane, 1)            // accounts hidden: clamps at the sidebar
+        win.moveFocus(-1); compare(win.focusedPane, 0)            // the accounts pane comes in
+        win.moveFocus(-1); compare(win.focusedPane, 0)            // and clamps there
+        win.moveFocus(1); compare(win.focusedPane, 1)
         win.moveFocus(1); win.moveFocus(1); compare(win.focusedPane, 3)
         win.moveFocus(1); compare(win.focusedPane, 3)
     }
-    function test_accountsToggleShowsFirstPaneAndPersists() {
+    function test_accountsToggleShowsFirstPane() {
         const win = makeWin(1400)
         win.toggleAccounts()
         compare(win.visiblePanes(), [0, 1, 2, 3])
         compare(win.focusedPane, 0)
-        compare(App.settings.accountsVisible, true)
         win.toggleAccounts()
         compare(win.visiblePanes(), [1, 2, 3])
-        compare(App.settings.accountsVisible, false)
+    }
+    // The accounts pane is hidden at start and only comes in on Left from the sidebar; Right (or
+    // focusing the list or article) puts it away again.
+    function test_accountsPaneOpensOnLeftFromSidebar() {
+        const win = createTemporaryObject(mainComp, tc, { width: 1400, height: 700 })
+        verify(!win.accountsVisible)
+        compare(win.visiblePanes(), [1, 2, 3])
+        win.focusPane(1)
+        win.moveFocus(-1)
+        verify(win.accountsVisible); compare(win.focusedPane, 0)
+        win.moveFocus(-1)                                       // nothing further left
+        compare(win.focusedPane, 0)
+        win.moveFocus(1)
+        verify(!win.accountsVisible); compare(win.focusedPane, 1)
+        win.moveFocus(-1); verify(win.accountsVisible)
+        win.focusPane(2)
+        verify(!win.accountsVisible)
+        for (const w of [900, 600]) {
+            const n = makeWin(w)
+            n.ensureFocusVisible(1)
+            n.moveFocus(-1)
+            verify(n.accountsVisible); compare(n.focusedPane, 0)
+            if (w === 600) compare(n.stackDepth, 0); else verify(n.overlayOpen)
+            n.moveFocus(1)
+            verify(!n.accountsVisible); compare(n.focusedPane, 1)
+            if (w === 600) compare(n.stackDepth, 1); else verify(n.overlayOpen)
+        }
     }
     function test_sidebarCollapseHidesSecondPane() {
         const win = makeWin(1400)
@@ -176,7 +203,6 @@ TestCase {
         compare(stack.stackDepth, 0); compare(stack.focusedPane, 0)
         stack.toggleAccounts()                                  // hidden while it is the top of the stack
         compare(stack.stackDepth, 1); compare(stack.focusedPane, 1); verify(focusVisible(stack))
-        compare(App.settings.accountsVisible, false)
     }
     function test_sidebarCollapseMovesFocusOff() {
         const win = makeWin(1400)

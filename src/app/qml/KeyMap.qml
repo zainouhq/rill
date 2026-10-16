@@ -6,7 +6,7 @@ import QtQuick
 QtObject {
     readonly property var groups: [
         { title: "Navigation", keys: [
-            ["Left / Right", "focus previous / next pane"],
+            ["Left / Right", "focus previous / next pane (Left from the subscriptions shows Accounts)"],
             ["J / K or Down / Up", "next / previous item in the focused pane; in the article pane, Down / Up scroll the article"],
             ["N / P", "next / previous subscription"],
             ["Enter", "open the selected subscription (narrow windows)"],

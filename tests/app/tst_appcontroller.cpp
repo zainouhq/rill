@@ -641,7 +641,7 @@ private slots:
         e.engine.setIntervalMinutes(5);                              // stands in for "the timer as it is now"
         QSignalSpy restyled(&e.theme, &ThemeProvider::changed);
         e.settings.setBionic(true);
-        e.settings.setAccountsVisible(!e.settings.accountsVisible());
+        e.settings.setSidebarCollapsed(!e.settings.sidebarCollapsed());
         e.settings.setListWidth(e.settings.listWidth() + 10);
         QCOMPARE(e.engine.intervalMinutes(), 5);                     // not re-applied, so the countdown wasn't restarted
         QCOMPARE(restyled.count(), 0);

@@ -19,7 +19,6 @@ private slots:
         QCOMPARE(s.sidebarWidth(), 240);
         QCOMPARE(s.listWidth(), 320);
         QVERIFY(!s.sidebarCollapsed());
-        QVERIFY(!s.accountsVisible());
         QCOMPARE(s.viewMode(), 1);                // Unread
     }
     void persistsAndRestrictsPermissions() {
@@ -32,15 +31,13 @@ private slots:
             s.setReadingFont("Literata");
             s.setBionic(true);
             s.setListWidth(400);
-            s.setAccountsVisible(true);
-            QCOMPARE(spy.count(), 5);
+            QCOMPARE(spy.count(), 4);
         }
         Settings again(path);
         QCOMPARE(again.refreshIntervalMinutes(), 30);
         QCOMPARE(again.readingFont(), "Literata");
         QVERIFY(again.bionic());
         QCOMPARE(again.listWidth(), 400);
-        QVERIFY(again.accountsVisible());
         const auto perms = QFileInfo(path).permissions();
         QVERIFY(perms.testFlag(QFileDevice::ReadOwner));
         QVERIFY(perms.testFlag(QFileDevice::WriteOwner));
@@ -75,6 +72,15 @@ private slots:
         QCOMPARE(s.accountsWidth(), 140);
         QCOMPARE(s.sidebarWidth(), 360);
         QCOMPARE(s.listWidth(), 320);   // not a number: the default
+    }
+    void dropsTheRememberedAccountsPane() {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/rill.conf";
+        { QSettings raw(path, QSettings::IniFormat); raw.setValue("ui/accountsVisible", true); raw.setValue("ui/viewMode", 2); }
+        Settings s(path);
+        QSettings raw(path, QSettings::IniFormat);
+        QVERIFY(!raw.contains("ui/accountsVisible"));
+        QCOMPARE(s.viewMode(), 2);                // untouched without ui/startView
     }
     void migratesStartView_data() {
         QTest::addColumn<QVariant>("start");
