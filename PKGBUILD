@@ -2,8 +2,11 @@
 #
 # Builds the checkout this file sits in ($startdir) rather than a release tarball, so source=() is
 # empty. Run `makepkg -si` from the checkout; after uncommitted changes, `makepkg -sif`.
-pkgname=rill
-pkgver=0.1.0.r71.gbaa1c8f
+# Not "rill": the AUR has an unrelated rill (a River window manager), and yay -Sua treats a local
+# package of the same name as that AUR one and "upgrades" it. Both ship /usr/bin/rill, hence conflicts.
+pkgname=rill-reader
+conflicts=('rill')
+pkgver=0.1.0.r97.gc4a3a7a
 pkgrel=1
 pkgdesc="Keyboard-first RSS reader for Omarchy with FreshRSS sync"
 arch=('x86_64')
