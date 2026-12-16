@@ -1,0 +1,50 @@
+name: Linux AppImage
+
+on:
+  push:
+    branches: [master]
+    tags: ['v*']
+  workflow_dispatch:
+
+jobs:
+  # The runner exposes its engine socket but cannot bind-mount the checkout.
+  # Build from stdin, then let Forgejo start the next job in the cached image.
+  builder:
+    runs-on: linux-amd64
+    timeout-minutes: 45
+    outputs:
+      image: ${{ steps.builder.outputs.image }}
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Prepare Qt builder
+        id: builder
+        run: |
+          set -eu
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends docker.io
+          file=scripts/appimage-builder.Containerfile
+          image=localhost/rill-appimage-builder:$(sha256sum "$file" | cut -c1-16)
+          if ! docker image inspect "$image" >/dev/null 2>&1; then
+            DOCKER_BUILDKIT=0 docker build -t "$image" - < "$file"
+          fi
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+
+  appimage:
+    needs: builder
+    runs-on: linux-amd64
+    container:
+      image: ${{ needs.builder.outputs.image }}
+    timeout-minutes: 60
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Build, test and package
+        run: scripts/appimage.sh
+      - uses: https://data.forgejo.org/forgejo/upload-artifact@16871d9e8cfcf27ff31822cac382bbb5450f1e1e # v4
+        with:
+          name: Rill-linux-x86_64
+          path: build/appimage/dist/
+          if-no-files-found: error

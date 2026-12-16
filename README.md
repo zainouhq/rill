@@ -76,6 +76,36 @@ Run `scripts/check.sh [build-dir]` to validate packaging metadata, configure, bu
 the tests. On Arch the checks also need `desktop-file-utils`, `appstream` and `libxml2`.
 Install a Nerd Font for the interface icons if your desktop does not include one.
 
+### Linux AppImage (x86_64)
+
+Forgejo runs **Linux AppImage** on pushes to `master`, tags matching `v*`, and manual
+runs from Actions. Download and unpack the run’s `Rill-linux-x86_64` artifact, then run
+
+```bash
+sha256sum -c SHA256SUMS
+chmod +x Rill-*.AppImage
+./Rill-*.AppImage
+```
+
+The AppImage bundles Qt Quick, WebEngine and SQLite. It targets Linux desktops with
+glibc 2.39 or newer, Wayland or X11, and a Nerd Font for icons. Without FUSE, use
+`APPIMAGE_EXTRACT_AND_RUN=1 ./Rill-*.AppImage`.
+
+The two jobs use the same `linux-amd64` runner and container engine. The first job
+caches the Ubuntu 24.04 builder by the hash of `scripts/appimage-builder.Containerfile`.
+The second runs the test suite, packages Rill and checks both OPML import and offscreen
+startup before uploading the files. A tag build also produces a workflow artifact.
+Publishing a release is a separate step.
+
+To reproduce the build from the repository root with rootless Podman, run
+
+```bash
+podman build -t localhost/rill-appimage-builder - < scripts/appimage-builder.Containerfile
+podman run --rm -v "$PWD:/work" localhost/rill-appimage-builder scripts/appimage.sh
+```
+
+The AppImage and `SHA256SUMS` are in `build/appimage/dist/`.
+
 ### macOS
 
 Install Xcode's command line tools (`xcode-select --install`) and the dependencies from Homebrew,

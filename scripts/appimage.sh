@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Run inside scripts/appimage-builder.Containerfile, locally or on Forgejo.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+build=$PWD/build/appimage
+appdir=$build/Rill.AppDir
+dist=$build/dist
+tools=/opt/appimage
+if [[ ! -x "$tools/squashfs-root/AppRun" || ! -s "$tools/runtime" ]]; then
+    echo "Run this script in the AppImage builder as described in README.md" >&2
+    exit 1
+fi
+: "${CMAKE_BUILD_PARALLEL_LEVEL:=2}"
+export CMAKE_BUILD_PARALLEL_LEVEL
+
+cmake -S . -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DRILL_BUILD_TESTS=ON -DRILL_BUNDLE_QT=ON -DCMAKE_INSTALL_LIBDIR=lib
+cmake --build "$build"
+ctest --test-dir "$build" --output-on-failure --no-tests=error
+
+rm -rf "$appdir" "$dist"
+mkdir -p "$dist"
+cmake --install "$build" --prefix "$appdir/usr"
+
+# Qt writes an absolute staging path for the WebEngine child. Its prefix
+# relative to libexec is the same as the application's relative to bin.
+cp "$appdir/usr/bin/qt.conf" "$appdir/usr/libexec/qt.conf"
+install -Dm644 -t "$appdir/usr/share/licenses/Qt" /usr/share/common-licenses/{LGPL-3,GPL-3}
+test -x "$appdir/usr/libexec/QtWebEngineProcess"
+test -s "$appdir/usr/resources/qtwebengine_resources.pak"
+for platform in wayland xcb offscreen; do
+    test -s "$appdir/usr/plugins/platforms/libq$platform.so"
+done
+ln -s usr/bin/rill "$appdir/AppRun"
+ln -s usr/share/icons/hicolor/256x256/apps/rill.png "$appdir/rill.png"
+# A portable copy doesn't require a separate rill executable on PATH.
+sed -i '/^TryExec=/d' "$appdir/usr/share/applications/rill.desktop"
+cp "$appdir/usr/share/applications/rill.desktop" "$appdir/rill.desktop"
+desktop-file-validate "$appdir/rill.desktop"
+
+version=$(sed -n 's/^CMAKE_PROJECT_VERSION:STATIC=//p' "$build/CMakeCache.txt")
+test -n "$version"
+name=Rill-$version-x86_64.AppImage
+ARCH=x86_64 VERSION=$version "$tools/squashfs-root/AppRun" --no-appstream \
+    --runtime-file "$tools/runtime" "$appdir" "$dist/$name"
+chmod +x "$dist/$name"
+
+# Exercise the final image without FUSE or a display. Only the container's
+# offscreen smoke test needs Chromium's root-user flags.
+export APPIMAGE_EXTRACT_AND_RUN=1
+timeout 90 bash tests/app/tst_cli.sh "$dist/$name" tests/fixtures/opml/nested.opml
+rm -f "$build/preview.png"
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
+    QTWEBENGINE_CHROMIUM_FLAGS="--no-sandbox --disable-gpu" \
+    OMARCHY_LOOK_SCREENSHOT="$build/preview.png" timeout 30 "$dist/$name"
+test -s "$build/preview.png"
+(cd "$dist" && sha256sum "$name" > SHA256SUMS && sha256sum -c SHA256SUMS)

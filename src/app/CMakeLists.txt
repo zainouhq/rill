@@ -40,3 +40,13 @@ endif()
 
 include(GNUInstallDirs)
 install(TARGETS rill BUNDLE DESTINATION . RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+
+# Only the AppImage carries its own Qt, QML imports and WebEngine helpers.
+option(RILL_BUNDLE_QT "Deploy the Linux Qt runtime alongside Rill" OFF)
+if(RILL_BUNDLE_QT)
+    set_target_properties(rill PROPERTIES INSTALL_RPATH "$ORIGIN/../lib")
+    qt_generate_deploy_qml_app_script(TARGET rill OUTPUT_SCRIPT deploy_script
+        EXCLUDE_PLUGIN_TYPES sqldrivers qmltooling
+        INCLUDE_PLUGINS qsqlite qwayland qxcb qoffscreen)
+    install(SCRIPT ${deploy_script})
+endif()
