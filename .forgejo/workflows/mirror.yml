@@ -1,0 +1,39 @@
+name: Publish GitHub mirror
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Approved annotated v* tag on master (leave blank for master only)
+        required: false
+        type: string
+        default: ''
+
+jobs:
+  publish:
+    if: github.repository == 'peter/rill' && github.ref == 'refs/heads/master' && vars.RILL_MIRROR_ENABLED == 'true'
+    runs-on: linux-amd64
+    timeout-minutes: 10
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: refs/heads/master
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Publish master and any explicitly approved release
+        shell: bash
+        env:
+          MIRROR_KEY: ${{ secrets.RILL_MIRROR_KEY }}
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || '' }}
+        run: |
+          set -euo pipefail
+          umask 077
+          temp=$(mktemp -d)
+          trap 'rm -rf -- "$temp"' EXIT
+          printf '%s\n' "${MIRROR_KEY:?missing deploy key}" > "$temp/key"
+          unset MIRROR_KEY
+          # GitHub's published Ed25519 host key, pinned rather than learned on first use.
+          echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$temp/known_hosts"
+          export GIT_SSH_COMMAND="ssh -F /dev/null -i $temp/key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$temp/known_hosts"
+          scripts/mirror.sh git@github.com:zainouhq/rill.git "$RELEASE_TAG"

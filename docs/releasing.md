@@ -1,0 +1,68 @@
+# Publishing Rill
+
+Forgejo is the source of truth. Maintainers merge changes and create release
+tags there. [GitHub](https://github.com/zainouhq/rill) is the public mirror.
+Report problems or propose patches through GitHub issues or pull requests.
+A maintainer brings accepted work into Forgejo, preserves authorship, and
+closes the GitHub request with a link to the mirrored commit. Never merge
+directly on GitHub.
+
+## What gets published
+
+The Forgejo workflow **Publish GitHub mirror** is the sole publisher. A push
+to `master` publishes that branch. To approve a release, review the exact
+annotated tag, its message, author and target in Forgejo, then manually run
+the workflow on `master` with that single tag name in `release_tag`. Leaving
+the input blank retries just the branch. Creating a tag alone publishes
+nothing to GitHub. Downloads and release notes are separate.
+
+The only refspecs passed to an atomic push are
+
+- `refs/heads/master:refs/heads/master`
+- `refs/tags/<name>:refs/tags/<name>` for the one approved `v*` name, with no
+  slash, pointing to a commit reachable from `master`.
+
+The push disables automatic tag following. It never forces, prunes or deletes
+refs. Work branches, review refs and local checkpoints stay out of the
+mirror. Do not configure a second push mirror or use a blanket mirror push.
+
+## Initial setup
+
+1. Review the full history reachable from Forgejo master, including identities,
+   trailers, deleted files and any proposed tag. Confirm public author attribution.
+   Run `tests/scripts/tst_mirror.sh` to exercise temporary bare repositories.
+2. Create an empty public `zainouhq/rill` without starter files. Inspect
+   `git ls-remote --symref https://github.com/zainouhq/rill.git` first. For an
+   existing destination, require default branch `master` at the source tip
+   or an ancestor. Stop on any unexplained refs, divergent commits or tag
+   differences. Confirm that no other publisher is configured.
+3. Add a dedicated, write-enabled SSH deploy key to this one GitHub repository.
+   Save the matching private key as Forgejo repository Actions secret
+   `RILL_MIRROR_KEY`. Restrict workflow edits and repository write access to
+   trusted maintainers. The workflow pins GitHub's
+   [published host key](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints).
+4. Set Forgejo repository Actions variable `RILL_MIRROR_ENABLED` to `true`.
+   Manually run **Publish GitHub mirror** on `master` with an empty tag input.
+   The workflow checks the destination again before pushing and verifies
+   the resulting branch and tag after the push.
+
+## Verify and recover
+
+From a checkout with Forgejo as `origin`, compare both results. The public
+`HEAD` must resolve to `refs/heads/master` with the same commit as Forgejo.
+For each approved release compare both the tag object and its peeled
+`^{}` commit. A matching retry is safe.
+
+```bash
+git ls-remote --symref origin HEAD refs/heads/master 'refs/tags/v*'
+git ls-remote --symref https://github.com/zainouhq/rill.git HEAD refs/heads/master 'refs/tags/v*'
+```
+
+To pause, set `RILL_MIRROR_ENABLED` to `false` and cancel pending and active
+runs. For immediate revocation, remove the GitHub deploy key. If GitHub
+diverges, preserve its tip, inspect the difference and reconcile any intended
+work through Forgejo before resuming. Never force a retry. To undo a faulty
+change, revert it on Forgejo master, verify the fix, then re-enable and run
+the workflow. Correct a bad release with a new version. Keep published tags
+immutable. If private data was exposed, pause, revoke affected credentials
+and arrange coordinated cleanup of both hosts and any public copies.
