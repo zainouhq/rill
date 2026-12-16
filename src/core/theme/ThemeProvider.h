@@ -10,6 +10,7 @@ namespace rill {
 
 class ThemeProvider : public QObject {
     Q_OBJECT
+    Q_PROPERTY(int textSize READ textSize NOTIFY changed)
     Q_PROPERTY(bool dark READ dark NOTIFY changed)
     Q_PROPERTY(bool omarchy READ omarchy NOTIFY changed)
     Q_PROPERTY(QString themeName READ themeName NOTIFY changed)
@@ -38,6 +39,8 @@ public:
     explicit ThemeProvider(QObject* parent = nullptr);
     explicit ThemeProvider(const QString& stateDir, QObject* parent = nullptr);
 
+    ThemeProvider(const QString& stateDir, const QString& configDir, QObject* parent = nullptr);
+
     static QHash<QString, QString> parseColorsToml(const QString& text);
 
     void setFallbackDark(bool dark);
@@ -45,6 +48,7 @@ public:
     void setReadingFontOverride(const QString& family);
     void reload();
 
+    int textSize() const { return m_textSize; }
     bool dark() const { return m_dark; }
     bool omarchy() const { return m_omarchy; }
     QString themeName() const { return m_themeName; }
@@ -84,7 +88,8 @@ private:
     void watchPaths();
     QString resolveFont(const QString& alias) const;
 
-    QString m_stateDir;
+    QString m_stateDir, m_configDir;
+    int m_textSize = 12;
     QHash<QString, QString> m_colors;
     bool m_dark = true, m_fallbackDark = true, m_omarchy = false;
     QString m_themeName, m_fontFamily, m_readingFontFamily, m_readingOverride;

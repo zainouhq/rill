@@ -142,6 +142,6 @@ Rectangle {
         anchors.centerIn: list
         visible: list.count === 0
         text: search.open && search.text ? "No matches" : "Nothing here"
-        color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: 13
+        color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(13)
     }
 }

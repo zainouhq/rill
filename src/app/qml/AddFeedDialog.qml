@@ -14,7 +14,7 @@ Dialog {
     }
     TextField { id: url; width: parent.width; placeholder: "Feed URL"; onAccepted: dlg.submit(); onTextChanged: error.text = "" }
     TextField { id: name; width: parent.width; placeholder: "Title (optional)"; onAccepted: dlg.submit() }
-    Text { id: error; width: parent.width; color: Theme.red; font.family: Theme.fontFamily; font.pixelSize: 11; wrapMode: Text.WordWrap; visible: text !== "" }
+    Text { id: error; width: parent.width; color: Theme.red; font.family: Theme.fontFamily; font.pixelSize: Style.px(11); wrapMode: Text.WordWrap; visible: text !== "" }
     Row {
         spacing: 8; anchors.right: parent.right
         ToolButton { glyph: Icons.close; label: "Cancel (Esc)"; onClicked: dlg.close() }

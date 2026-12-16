@@ -38,7 +38,7 @@ Item {
         Text {
             anchors.verticalCenter: parent.verticalCenter; x: 20
             text: row.model.isRead ? Icons.circle : Icons.check
-            color: Theme.accent; font.family: Theme.fontFamily; font.pixelSize: 16
+            color: Theme.accent; font.family: Theme.fontFamily; font.pixelSize: Style.px(16)
             opacity: row.offset > 0 ? row.revealProgress : 0
             scale: row.offset > 0 ? (row.overshoot ? 1.15 : 0.6 + 0.4 * row.revealProgress) : 0.6
             Behavior on scale { NumberAnimation { duration: Style.d(40) } }
@@ -46,7 +46,7 @@ Item {
         Text {
             anchors.verticalCenter: parent.verticalCenter; anchors.right: parent.right; anchors.rightMargin: 20
             text: row.model.isStarred ? Icons.starOutline : Icons.star
-            color: Theme.yellow; font.family: Theme.fontFamily; font.pixelSize: 16
+            color: Theme.yellow; font.family: Theme.fontFamily; font.pixelSize: Style.px(16)
             opacity: row.offset < 0 ? row.revealProgress : 0
             scale: row.offset < 0 ? (row.overshoot ? 1.15 : 0.6 + 0.4 * row.revealProgress) : 0.6
             Behavior on scale { NumberAnimation { duration: Style.d(40) } }
@@ -73,19 +73,19 @@ Item {
             Behavior on scale { NumberAnimation { duration: Style.d(Style.dot); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.almostLinear } }
         }
         Column {
-            x: 28; y: 10; width: parent.width - 44; spacing: 3
+            x: 28; y: 10; width: parent.width - 40 - star.width; spacing: 3
             Row {
                 width: parent.width; spacing: 6
-                Text { text: row.model.feedTitle || ""; textFormat: Text.PlainText; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: 11; elide: Text.ElideRight; width: parent.width - stamp.width - 6 }
-                Text { id: stamp; text: Style.relativeTime(row.model.publishedAt); color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: 11 }
+                Text { text: row.model.feedTitle || ""; textFormat: Text.PlainText; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11); elide: Text.ElideRight; width: parent.width - stamp.width - 6 }
+                Text { id: stamp; text: Style.relativeTime(row.model.publishedAt); color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11) }
             }
             // highlightedTitle is escaped HTML with <b> around search matches; anything else is plain text.
             // `|| ""`: a removed row animating out (remove transition) has no role data left.
             Text { width: parent.width; text: row.model.highlightedTitle || row.model.title || ""; textFormat: row.model.highlightedTitle ? Text.StyledText : Text.PlainText
-                   color: row.model.isRead ? Theme.foreground : Theme.brightForeground; font.family: Theme.fontFamily; font.pixelSize: 13; wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight }
-            Text { width: parent.width; text: row.model.summary || ""; textFormat: Text.PlainText; color: Theme.lightForeground; font.family: Theme.fontFamily; font.pixelSize: 11; elide: Text.ElideRight }
+                   color: row.model.isRead ? Theme.foreground : Theme.brightForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(13); wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight }
+            Text { width: parent.width; text: row.model.summary || ""; textFormat: Text.PlainText; color: Theme.lightForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11); elide: Text.ElideRight }
         }
-        Text { anchors.right: parent.right; anchors.rightMargin: 10; y: 12; text: Icons.star; color: Theme.yellow; font.family: Theme.fontFamily; font.pixelSize: 11
+        Text { id: star; anchors.right: parent.right; anchors.rightMargin: 10; y: 12; text: Icons.star; color: Theme.yellow; font.family: Theme.fontFamily; font.pixelSize: Style.px(11)
                opacity: row.model.isStarred ? 1 : 0; Behavior on opacity { NumberAnimation { duration: Style.d(Style.dot) } } }
         Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.withAlpha(Theme.foreground, 0.08) }
 

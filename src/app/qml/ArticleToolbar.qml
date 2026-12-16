@@ -20,6 +20,7 @@ Rectangle {
     Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.withAlpha(Theme.foreground, Style.borderAlpha) }
 
     Row {
+        id: actions
         anchors { left: parent.left; leftMargin: 20; verticalCenter: parent.verticalCenter }
         spacing: 4
         ToolButton { glyph: Icons.reader; label: "Reader View (T)"; active: bar.readerView; enabled: !bar.readerLoading; onClicked: bar.readerToggled() }
@@ -30,15 +31,18 @@ Rectangle {
         ToolButton { glyph: Icons.bookmark; label: "Read Later (L)"; onClicked: bar.readLaterRequested() }
     }
     Row {
+        id: links
         anchors { right: parent.right; rightMargin: 20; verticalCenter: parent.verticalCenter }
         spacing: 4
         ToolButton { glyph: Icons.link; label: "Copy link (Shift+C)"; onClicked: bar.copyRequested() }
         ToolButton { glyph: Icons.external; label: "Open in browser (V) · background (B)"; onClicked: bar.openRequested(false) }
     }
     Text {
-        anchors.centerIn: parent
+        anchors { left: actions.right; right: links.left; margins: 8; verticalCenter: parent.verticalCenter }
+        horizontalAlignment: Text.AlignHCenter
+        elide: Text.ElideRight
         visible: bar.readerLoading
         text: "Loading Reader View…"
-        color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: 11
+        color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11)
     }
 }

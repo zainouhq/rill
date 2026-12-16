@@ -10,7 +10,7 @@ Item {
     readonly property bool rolling: roll.running
 
     implicitWidth: Math.max(current.implicitWidth, incoming.implicitWidth) + 8
-    implicitHeight: 16
+    implicitHeight: Style.fit(16)
     clip: true
     scale: value > 0 ? 1 : 0
     Behavior on scale { NumberAnimation { duration: Style.d(Style.badgeRoll); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
@@ -22,7 +22,7 @@ Item {
         text: badge.value > 0 ? String(badge.value) : ""
         color: badge.color
         font.family: Theme.fontFamily
-        font.pixelSize: 11
+        font.pixelSize: Style.px(11)
         verticalAlignment: Text.AlignVCenter
         height: parent.height
     }
@@ -33,7 +33,7 @@ Item {
         text: ""
         color: badge.color
         font.family: Theme.fontFamily
-        font.pixelSize: 11
+        font.pixelSize: Style.px(11)
         verticalAlignment: Text.AlignVCenter
         height: parent.height
     }

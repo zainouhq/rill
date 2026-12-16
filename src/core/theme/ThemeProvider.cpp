@@ -4,8 +4,10 @@
 #include <QFile>
 #include <QFontDatabase>
 #include <QGuiApplication>
+#include <QFileInfo>
 #include <QProcess>
 #include <QStandardPaths>
+#include <QSet>
 
 namespace rill {
 
@@ -56,7 +58,7 @@ QHash<QString, QString> themeColors(const QHash<QString, QString>& toml, bool da
         if (QColor::isValidColorName(toml.value(ansi))) colors[token] = toml.value(ansi);
     // Bright black is usually a dimmed foreground, but some palettes (Solarized) use it for a base
     // tone that would out-contrast the foreground or vanish into the background.
-    if (const QColor c8(toml.value("color8")); c8.isValid()) {
+    if (const QColor c8(toml.value("color8")); c8.isValid() && qGray(fg.rgb()) != qGray(bg.rgb())) {
         const qreal t = (qGray(c8.rgb()) - qGray(bg.rgb())) / qreal(qGray(fg.rgb()) - qGray(bg.rgb()));
         if (t > 0.25 && t < 1) set("dark_foreground", c8);
     }
@@ -67,6 +69,24 @@ QHash<QString, QString> themeColors(const QHash<QString, QString>& toml, bool da
     }
     colors["mode"] = dark ? "dark" : "light";
     return colors;
+}
+
+// Omarchy layers the user's shell.toml over the active theme. Only [font]
+// controls desktop text size. Resetting it removes the key altogether.
+int shellTextSize(const QString& path, int fallback) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) return fallback;
+    bool fontSection = false;
+    while (!file.atEnd()) {
+        const auto line = file.readLine().split('#').first().trimmed();
+        if (line.startsWith('[')) fontSection = line == "[font]";
+        if (!fontSection) continue;
+        const auto parts = line.split('=');
+        if (parts.size() != 2 || parts.first().trimmed() != "base-size") continue;
+        const int size = parts.last().trimmed().toInt();
+        return size >= 9 && size <= 20 ? size : fallback;
+    }
+    return fallback;
 }
 
 QString snakeCase(const QString& token) {
@@ -81,10 +101,14 @@ QString snakeCase(const QString& token) {
 }
 
 ThemeProvider::ThemeProvider(QObject* parent)
-    : ThemeProvider(QDir::homePath() + "/.local/state/omarchy/current", parent) {}
+    : ThemeProvider(QDir::homePath() + "/.local/state/omarchy/current",
+                    QDir::homePath() + "/.config", parent) {}
 
 ThemeProvider::ThemeProvider(const QString& stateDir, QObject* parent)
-    : QObject(parent), m_stateDir(stateDir) {
+    : ThemeProvider(stateDir, QString(), parent) {}
+
+ThemeProvider::ThemeProvider(const QString& stateDir, const QString& configDir, QObject* parent)
+    : QObject(parent), m_stateDir(stateDir), m_configDir(configDir) {
     init();
 }
 
@@ -147,6 +171,11 @@ void ThemeProvider::applyFallback() {
 }
 
 void ThemeProvider::reload() {
+    const auto oldColors = m_colors;
+    const auto oldName = m_themeName, oldMono = m_fontFamily, oldSans = m_readingFontFamily;
+    const int oldSize = m_textSize;
+    const bool wasOmarchy = m_omarchy;
+    watchPaths();
     QFile file(m_stateDir + "/theme/colors.toml");
     if (file.open(QIODevice::ReadOnly)) {
         const auto parsed = parseColorsToml(QString::fromUtf8(file.readAll()));
@@ -167,8 +196,11 @@ void ThemeProvider::reload() {
     }
     m_fontFamily = m_fontResolver("monospace");
     m_readingFontFamily = m_fontResolver("sans-serif");
-    watchPaths();
-    emit changed();
+    m_textSize = shellTextSize(m_stateDir + "/theme/shell.toml", 12);
+    if (!m_configDir.isEmpty()) m_textSize = shellTextSize(m_configDir + "/omarchy/shell.toml", m_textSize);
+    if (wasOmarchy != m_omarchy || oldName != m_themeName || oldColors != m_colors ||
+        oldMono != m_fontFamily || oldSans != m_readingFontFamily || oldSize != m_textSize)
+        emit changed();
 }
 
 void ThemeProvider::scheduleReload() {
@@ -178,8 +210,18 @@ void ThemeProvider::scheduleReload() {
 void ThemeProvider::watchPaths() {
     const QStringList current = m_watcher.files() + m_watcher.directories();
     if (!current.isEmpty()) m_watcher.removePaths(current);
-    for (const QString& p : {m_stateDir, m_stateDir + "/theme", m_stateDir + "/theme/colors.toml", m_stateDir + "/theme.name"})
-        if (QFile::exists(p)) m_watcher.addPath(p);
+    // Watch files for in-place writes and their parents for atomic replacements.
+    // If Omarchy hasn't created the tree yet, follow it from the closest ancestor.
+    QStringList files{m_stateDir + "/theme/colors.toml", m_stateDir + "/theme/shell.toml", m_stateDir + "/theme.name"};
+    if (!m_configDir.isEmpty()) files << m_configDir + "/omarchy/shell.toml" << m_configDir + "/fontconfig/fonts.conf";
+    QSet<QString> paths;
+    for (const auto& file : files) {
+        if (QFile::exists(file)) paths.insert(file);
+        QString dir = QFileInfo(file).absolutePath();
+        while (!QDir(dir).exists()) dir = QFileInfo(dir).absolutePath();
+        paths.insert(dir);
+    }
+    m_watcher.addPaths(paths.values());
 }
 
 QString ThemeProvider::resolveFont(const QString& alias) const {

@@ -27,13 +27,13 @@ Item {
 
     Rectangle {
         id: card
-        width: label.implicitWidth + 28; height: label.implicitHeight + 16
+        width: Math.min(label.implicitWidth + 28, toast.parent.width - 32); height: label.implicitHeight + 16
         color: Theme.darkBackground
         border.width: 1; border.color: Theme.withAlpha(Theme.foreground, Style.borderAlpha)
         opacity: toast.shown ? 1 : 0
         y: toast.shown ? 0 : height
         Behavior on opacity { NumberAnimation { duration: Style.d(Style.toast); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.almostLinear } }
         Behavior on y { NumberAnimation { duration: Style.d(Style.toast); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
-        Text { id: label; anchors.centerIn: parent; text: toast.text; textFormat: Text.PlainText; color: Theme.foreground; font.family: Theme.fontFamily; font.pixelSize: 12 }
+        Text { id: label; anchors.centerIn: parent; width: parent.width - 28; wrapMode: Text.Wrap; maximumLineCount: 4; elide: Text.ElideRight; text: toast.text; textFormat: Text.PlainText; color: Theme.foreground; font.family: Theme.fontFamily; font.pixelSize: Style.px(12) }
     }
 }

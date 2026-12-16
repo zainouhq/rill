@@ -93,7 +93,7 @@ Item {
             for (let i = 0; i < 12; ++i) { seen.push(t.y); wait(16) }
             verify(seen.some(y => y > 0 && y < 12), JSON.stringify(seen))
             tryCompare(t, "y", 0)
-            compare(card.y, (confirm.height - card.height) / 2)
+            verify(Math.abs(card.y - (confirm.height - card.height) / 2) <= 0.5) // anchors snap to whole pixels
         }
         function test_tabCyclesInsideDialog() {
             fresh.accountId = 0; fresh.show()

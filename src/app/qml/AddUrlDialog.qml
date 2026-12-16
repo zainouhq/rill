@@ -14,7 +14,7 @@ Dialog {
         else dlg.close()
     }
     TextField { id: url; width: parent.width; placeholder: "https://…"; onAccepted: dlg.submit(); onTextChanged: error.text = "" }
-    Text { id: error; width: parent.width; color: Theme.red; font.family: Theme.fontFamily; font.pixelSize: 11; wrapMode: Text.WordWrap; visible: text !== "" }
+    Text { id: error; width: parent.width; color: Theme.red; font.family: Theme.fontFamily; font.pixelSize: Style.px(11); wrapMode: Text.WordWrap; visible: text !== "" }
     Row {
         spacing: 8; anchors.right: parent.right
         ToolButton { glyph: Icons.close; label: "Cancel (Esc)"; onClicked: dlg.close() }

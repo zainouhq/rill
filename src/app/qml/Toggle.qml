@@ -7,9 +7,8 @@ Item {
     signal toggled(bool checked)
     width: 36; height: 18
     activeFocusOnTab: true
-    function tabStep(step) { for (let p = parent; p; p = p.parent) if (p.focusStep) return p.focusStep(step); return false }
-    Keys.onTabPressed: e => e.accepted = tabStep(e.modifiers & Qt.ShiftModifier ? -1 : 1)
-    Keys.onBacktabPressed: e => e.accepted = tabStep(-1)
+    Keys.onTabPressed: e => e.accepted = Style.tabStep(toggle, e.modifiers & Qt.ShiftModifier ? -1 : 1)
+    Keys.onBacktabPressed: e => e.accepted = Style.tabStep(toggle, -1)
     Keys.onSpacePressed: e => { if (!e.isAutoRepeat) toggle.toggled(!toggle.checked) }
     Keys.onReturnPressed: toggle.toggled(!toggle.checked)
     Keys.onEnterPressed: toggle.toggled(!toggle.checked)

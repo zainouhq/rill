@@ -17,9 +17,8 @@ Item {
     Controls.ToolTip.delay: 600
 
     // Tab inside a dialog or Settings stays there: the nearest ancestor with focusStep() owns the order.
-    function tabStep(step) { for (let p = parent; p; p = p.parent) if (p.focusStep) return p.focusStep(step); return false }
-    Keys.onTabPressed: e => e.accepted = tabStep(e.modifiers & Qt.ShiftModifier ? -1 : 1)
-    Keys.onBacktabPressed: e => e.accepted = tabStep(-1)
+    Keys.onTabPressed: e => e.accepted = Style.tabStep(button, e.modifiers & Qt.ShiftModifier ? -1 : 1)
+    Keys.onBacktabPressed: e => e.accepted = Style.tabStep(button, -1)
     Keys.onSpacePressed: e => { if (!e.isAutoRepeat) button.clicked() }
     Keys.onReturnPressed: button.clicked()
     Keys.onEnterPressed: button.clicked()
@@ -35,7 +34,7 @@ Item {
         anchors.centerIn: parent
         text: button.glyph
         color: button.active ? Theme.accent : Theme.foreground
-        font.family: Theme.fontFamily; font.pixelSize: 13
+        font.family: Theme.fontFamily; font.pixelSize: Style.px(13)
         Behavior on color { ColorAnimation { duration: Style.d(Style.hover) } }
     }
     HoverHandler { id: hover }

@@ -24,6 +24,38 @@ static void writeTheme(const QString& stateDir, const QString& colorsToml, const
 class tst_themeprovider : public QObject {
     Q_OBJECT
 private slots:
+    void picksUpLateInstallAndLiveDesktopOverrides() {
+        QTemporaryDir dir;
+        const auto state = dir.filePath("state/omarchy/current");
+        const auto config = dir.filePath("config");
+        ThemeProvider t(state, config);
+        QString family = "Original";
+        t.setFontResolver([&](const QString&) { return family; });
+        QVERIFY(!t.omarchy());
+        QCOMPARE(t.textSize(), 12);
+        writeTheme(state, fixtureText(), "osaka-jade");
+        auto write = [](const QString& path, const QByteArray& data) {
+            QDir().mkpath(QFileInfo(path).absolutePath());
+            QSaveFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            QCOMPARE(file.write(data), data.size());
+            QVERIFY(file.commit());
+        };
+        write(state + "/theme/shell.toml", "[font]\nbase-size = 14\n");
+        QTRY_VERIFY(t.omarchy());
+        QCOMPARE(t.textSize(), 14);
+        const auto shell = config + "/omarchy/shell.toml";
+        write(shell, "[bar]\nbase-size = 20\n[font] # override\nbase-size = 16 # px\n");
+        QTRY_COMPARE(t.textSize(), 16);
+        write(shell, "[font]\nbase-size = 99\n");
+        QTRY_COMPARE(t.textSize(), 14);
+        family = "Changed";
+        write(config + "/fontconfig/fonts.conf", "<fontconfig/>");
+        QTRY_COMPARE(t.fontFamily(), family);
+        QSignalSpy spy(&t, &ThemeProvider::changed);
+        t.reload();
+        QCOMPARE(spy.count(), 0);
+    }
     void parsesToml() {
         const auto map = ThemeProvider::parseColorsToml("# comment\nmode = \"dark\"\n\naccent = \"#509475\"\nbare = value\n");
         QCOMPARE(map.value("mode"), "dark");

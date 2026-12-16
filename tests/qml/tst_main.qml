@@ -174,6 +174,8 @@ TestCase {
         verify(p.list.searchOpen); verify(win.typing)
         keyClick(Qt.Key_A)
         compare(App.articles.searchQuery, "a")
+        keyClick(Qt.Key_Slash)
+        compare(App.articles.searchQuery, "a/")
         App.selectView(3, 0)                                    // e.g. a click on a sidebar row
         verify(!p.list.searchOpen)
         verify(!win.typing); verify(win.keysEnabled)

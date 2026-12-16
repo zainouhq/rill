@@ -10,7 +10,7 @@ ApplicationWindow {
     title: "Rill"
     color: Theme.background
     font.family: Theme.fontFamily
-    font.pixelSize: 13
+    font.pixelSize: Style.px(13)
 
     Binding { target: Style; property: "reduceMotion"; value: App.settings.reduceMotion }
 
@@ -27,7 +27,7 @@ ApplicationWindow {
     property alias shortcutsDialog: shortcutsDlg
     readonly property var parts: ({ panes: panes, accounts: accountsPane, sidebar: sidebar, list: articleList, view: articleView, settings: settingsPage })
     readonly property bool typing: activeFocusItem !== null && activeFocusItem !== undefined
-                                   && typeof activeFocusItem.cursorPosition === "number"
+                                   && ("cursorPosition" in activeFocusItem)
     readonly property bool modal: dialogs.open
     property bool browsingSidebar: false                      // J/K moving through the sidebar: select, don't navigate
     property string confirmAction: ""                         // what the open confirm dialog does: "markAllRead" | "removeAccount"
@@ -242,9 +242,10 @@ ApplicationWindow {
         Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: Theme.withAlpha(Theme.foreground, Style.borderAlpha) }
         Text {
             anchors.verticalCenter: parent.verticalCenter; x: 12
+            width: parent.width - 24; elide: Text.ElideRight
             text: App.syncing ? Icons.refresh + "  Refreshing…" : (App.statusMessage + (App.pendingCount > 0 ? "  ·  " + App.pendingCount + " pending" : ""))
             textFormat: Text.PlainText
-            color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: 11
+            color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11)
         }
     }
 
@@ -329,7 +330,8 @@ ApplicationWindow {
     Shortcut { sequences: ["Shift+Space"]; enabled: win.keysEnabled; onActivated: articleView.pageUp() }
     Shortcut { sequences: ["C"]; enabled: win.keysEnabled; onActivated: articleList.clearRead() }
     Shortcut { sequences: ["A"]; enabled: win.keysEnabled; onActivated: win.markAllRead() }
-    Shortcut { sequences: ["/", "Ctrl+F"]; enabled: !win.modal; onActivated: { win.ensureFocusVisible(2); articleList.focusSearch() } }
+    Shortcut { sequences: ["/"]; enabled: win.keysEnabled; onActivated: { win.ensureFocusVisible(2); articleList.focusSearch() } }
+    Shortcut { sequences: ["Ctrl+F"]; enabled: !win.modal; onActivated: { win.ensureFocusVisible(2); articleList.focusSearch() } }
     Shortcut { sequences: ["Ctrl+N", "Meta+N"]; enabled: !win.modal; onActivated: addFeed.show() }
     // The view-mode switch, left to right: Starred, Unread, All.
     Shortcut { sequences: ["Ctrl+1"]; enabled: !win.modal; onActivated: App.viewMode = 2 }

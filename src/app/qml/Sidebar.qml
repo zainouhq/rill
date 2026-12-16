@@ -7,7 +7,7 @@ Rectangle {
     color: Theme.darkBackground
     property bool paneFocused: false
     property alias currentRow: list.currentIndex
-    readonly property bool menuOpen: menu.opened             // the context menu keeps the arrow keys
+    readonly property bool menuOpen: feedMenu.opened             // the context menu keeps the arrow keys
     signal viewSelected(int viewKind, int itemId)
     signal renameRequested(int feedId)
 
@@ -71,9 +71,9 @@ Rectangle {
             onToggled: App.sidebar.toggleFolder(model.itemId)
             onMenuRequested: function(x, y) {
                 const isFeed = model.kind === "feed", d = isFeed ? App.feedDetails(model.itemId) : {}
-                menu.feedId = model.itemId; menu.isFeed = isFeed; menu.readerOn = d.alwaysReaderView === true; menu.error = d.lastError ?? ""
-                menu.editable = d.editable === true      // local feeds only: a sync would undo a rename or removal on a FreshRSS feed
-                menu.popup()
+                feedMenu.feedId = model.itemId; feedMenu.isFeed = isFeed; feedMenu.readerOn = d.alwaysReaderView === true; feedMenu.error = d.lastError ?? ""
+                feedMenu.editable = d.editable === true      // local feeds only: a sync would undo a rename or removal on a FreshRSS feed
+                feedMenu.popup()
             }
         }
     }
@@ -81,23 +81,23 @@ Rectangle {
         id: mi
         height: visible ? implicitHeight : 0
         property color textColor: highlighted ? Theme.brightForeground : Theme.foreground
-        contentItem: Text { text: mi.text; textFormat: Text.PlainText; color: mi.textColor; font.family: Theme.fontFamily; font.pixelSize: 12; verticalAlignment: Text.AlignVCenter; leftPadding: 10; elide: Text.ElideRight }
+        contentItem: Text { text: mi.text; textFormat: Text.PlainText; color: mi.textColor; font.family: Theme.fontFamily; font.pixelSize: Style.px(12); verticalAlignment: Text.AlignVCenter; leftPadding: 10; elide: Text.ElideRight }
         background: Rectangle { implicitHeight: 28; color: Theme.foreground; opacity: mi.highlighted ? Style.fillHover : 0 }
     }
     Controls.Menu {
-        id: menu
+        id: feedMenu
         property int feedId: 0
         property bool isFeed: false
         property bool readerOn: false
         property bool editable: false
         property string error: ""
         background: Rectangle { implicitWidth: 220; color: Theme.darkBackground; border.width: 1; border.color: Theme.withAlpha(Theme.foreground, Style.borderAlpha) }
-        StyledItem { text: menu.error; visible: menu.isFeed && menu.error !== ""; enabled: false; implicitWidth: 220; textColor: Theme.red }
-        StyledItem { text: menu.error !== "" ? "Retry now" : "Refresh"; visible: menu.isFeed; onTriggered: App.openFeedMenuAction(menu.feedId, "refresh") }
-        StyledItem { text: menu.readerOn ? "Stop using Reader View" : "Always use Reader View"; visible: menu.isFeed
-                     onTriggered: App.openFeedMenuAction(menu.feedId, menu.readerOn ? "reader:off" : "reader:on") }
-        StyledItem { text: "Rename…"; visible: menu.isFeed && menu.editable; onTriggered: pane.renameRequested(menu.feedId) }
-        StyledItem { text: "Remove subscription"; visible: menu.isFeed && menu.editable; onTriggered: App.openFeedMenuAction(menu.feedId, "remove") }
-        StyledItem { text: "Collapse / expand"; visible: !menu.isFeed; onTriggered: App.sidebar.toggleFolder(menu.feedId) }
+        StyledItem { text: feedMenu.error; visible: feedMenu.isFeed && feedMenu.error !== ""; enabled: false; implicitWidth: 220; textColor: Theme.red }
+        StyledItem { text: feedMenu.error !== "" ? "Retry now" : "Refresh"; visible: feedMenu.isFeed; onTriggered: App.openFeedMenuAction(feedMenu.feedId, "refresh") }
+        StyledItem { text: feedMenu.readerOn ? "Stop using Reader View" : "Always use Reader View"; visible: feedMenu.isFeed
+                     onTriggered: App.openFeedMenuAction(feedMenu.feedId, feedMenu.readerOn ? "reader:off" : "reader:on") }
+        StyledItem { text: "Rename…"; visible: feedMenu.isFeed && feedMenu.editable; onTriggered: pane.renameRequested(feedMenu.feedId) }
+        StyledItem { text: "Remove subscription"; visible: feedMenu.isFeed && feedMenu.editable; onTriggered: App.openFeedMenuAction(feedMenu.feedId, "remove") }
+        StyledItem { text: "Collapse / expand"; visible: !feedMenu.isFeed; onTriggered: App.sidebar.toggleFolder(feedMenu.feedId) }
     }
 }

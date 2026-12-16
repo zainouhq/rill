@@ -20,11 +20,11 @@ Rectangle {
     }
 
     FocusInset { active: pane.paneFocused }
-    Text { x: 12; y: 10; text: "ACCOUNTS"; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: 11; font.bold: true }
+    Text { x: 12; y: 10; text: "ACCOUNTS"; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11); font.bold: true }
     ListView {
         id: list
         anchors.fill: parent
-        anchors.topMargin: 32
+        anchors.topMargin: Style.accountHeaderHeight
         model: App.accounts
         clip: true
         currentIndex: Math.max(0, App.accounts.rowForAccount(App.accountFilter))
@@ -42,10 +42,10 @@ Rectangle {
                 text: (model.kind === "all" ? Icons.users : model.kind === "readlater" ? Icons.bookmark : model.kind === "freshrss" ? Icons.globe : Icons.rss) + "  " + model.name
                 textFormat: Text.PlainText
                 color: index === list.currentIndex ? Theme.brightForeground : Theme.foreground
-                font.family: Theme.fontFamily; font.pixelSize: 13
-                elide: Text.ElideRight; width: parent.width - 60
+                font.family: Theme.fontFamily; font.pixelSize: Style.px(13)
+                elide: Text.ElideRight; width: Math.max(0, parent.width - 32 - badge.width)
             }
-            Badge { anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter; value: model.unreadCount }
+            Badge { id: badge; anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter; value: model.unreadCount }
             TapHandler { onTapped: { list.currentIndex = index; pane.select() } }
         }
     }

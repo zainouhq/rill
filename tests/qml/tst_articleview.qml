@@ -192,6 +192,7 @@ Item {
             verify(b !== null); verify(b !== web())
             verify(b.profile !== web().profile)
             verify(b.profile.offTheRecord)
+            verify(web().profile.offTheRecord)
             const ua = b.profile.httpUserAgent
             verify(ua.indexOf("Mozilla/5.0") === 0, ua)
             verify(ua.indexOf("Chrome/") > 0, ua)

@@ -62,8 +62,8 @@ Rectangle {
     }
     // At the end of a live page Space stays put: jumping to the next article there would surprise.
     function pageDown() {
-        const v = scrollTarget(), live = browserOpen
-        if (v) v.runJavaScript(scrollScript(1, "innerHeight*0.9"), WebEngineScript.ApplicationWorld, function(atEnd) { if (atEnd === true && !live) pane.reachedEnd() })
+        const v = scrollTarget(), live = browserOpen, id = articleId
+        if (v) v.runJavaScript(scrollScript(1, "innerHeight*0.9"), WebEngineScript.ApplicationWorld, function(atEnd) { if (atEnd === true && !live && !pane.browserOpen && id === pane.articleId) pane.reachedEnd() })
     }
     function pageUp() { const v = scrollTarget(); if (v) v.runJavaScript(scrollScript(-1, "innerHeight*0.9"), WebEngineScript.ApplicationWorld) }
     // Down/Up: `dir` lines down (> 0) or up, stopping at either end (no next article, unlike Space).
@@ -149,10 +149,20 @@ Rectangle {
     // The browser view's own profile, never the rendered article's: off the record (cookies and
     // storage last for the session only) and Chromium's user agent minus its "QtWebEngine/x" token,
     // so sites serve their normal page. Downloads are cancelled.
-    readonly property WebEngineProfile browserProfile: WebEngineProfile {
-        offTheRecord: true
-        Component.onCompleted: httpUserAgent = httpUserAgent.replace(/\s*QtWebEngine\/\S+/, "")
-        onDownloadRequested: function(download) { download.cancel() }
+    WebEngineProfilePrototype { id: browserPrototype }
+    WebEngineProfilePrototype { id: articlePrototype }
+    property WebEngineProfile browserProfile
+    Component.onCompleted: {
+        // instance() is only ready after the prototype completes. Never bind a
+        // null profile into a WebEngineView while constructing the component.
+        browserProfile = browserPrototype.instance()
+        web.profile = articlePrototype.instance()
+        browserProfile.httpUserAgent = browserProfile.httpUserAgent.replace(/\s*QtWebEngine\/\S+/, "")
+        web.profile.httpUserAgent = "Rill"
+    }
+    Connections {
+        target: pane.browserProfile
+        function onDownloadRequested(download) { download.cancel() }
     }
 
     FocusInset { active: pane.paneFocused }
@@ -202,7 +212,7 @@ Rectangle {
             spacing: 6
             visible: pane.articleId > 0 && !pane.browserOpen
             Text {
-                width: parent.width; text: pane.info.title || ""; textFormat: Text.PlainText; color: Theme.brightForeground; font.family: Theme.fontFamily; font.pixelSize: 20; font.bold: true; wrapMode: Text.WordWrap
+                width: parent.width; text: pane.info.title || ""; textFormat: Text.PlainText; color: Theme.brightForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(20); font.bold: true; wrapMode: Text.Wrap; maximumLineCount: 3; elide: Text.ElideRight
                 TapHandler { onTapped: pane.openInBrowser(false) }
                 HoverHandler { cursorShape: Qt.PointingHandCursor }
             }
@@ -210,7 +220,7 @@ Rectangle {
                 width: parent.width; elide: Text.ElideRight
                 text: [pane.info.feedTitle, pane.info.author, pane.info.publishedAt ? new Date(pane.info.publishedAt * 1000).toLocaleString(Qt.locale(), Locale.ShortFormat) : ""].filter(function(s) { return !!s }).join("  ·  ")
                 textFormat: Text.PlainText
-                color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: 12
+                color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(12)
             }
         }
         ArticleToolbar {
@@ -246,13 +256,6 @@ Rectangle {
             settings.localStorageEnabled: false
             settings.pluginsEnabled: false
             settings.showScrollBars: false
-            // Qt 6.11 prints a WebEngineProfile deprecation notice suggesting WebEngineProfilePrototype,
-            // but that type (QtWebEngine 6.9) has no offTheRecord/httpUserAgent properties in this Qt
-            // version, so it is not a drop-in replacement; WebEngineProfile is kept.
-            profile: WebEngineProfile {
-                offTheRecord: true
-                httpUserAgent: "Rill"
-            }
             onNavigationRequested: function(request) {
                 // The article body is set via setHtml (a data: URL) as the one navigation we
                 // want the view to actually perform. Everything else — redirects, meta-refresh,
@@ -291,7 +294,7 @@ Rectangle {
             visible: pane.loadFailed && !pane.browserOpen
             horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
             text: "This article is too large to display — press V to open it in the browser"
-            color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: 13
+            color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(13)
         }
         Text {
             objectName: "rendererStopped"
@@ -300,7 +303,7 @@ Rectangle {
             visible: pane.rendererStopped && !pane.browserOpen
             horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
             text: "This article stopped displaying — click to reload"
-            color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: 13
+            color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(13)
             TapHandler { onTapped: { pane.rendererStopped = false; pane.load(pane.readerView) } }
             HoverHandler { cursorShape: Qt.PointingHandCursor }
         }
@@ -360,7 +363,7 @@ Rectangle {
                 onLoadingChanged: function(change) {
                     if (change.status === WebEngineView.LoadStartedStatus) pane.pageStopped = false
                     if (change.status === WebEngineView.LoadStartedStatus || change.status === WebEngineView.LoadSucceededStatus) pane.browserFailed = false
-                    else if (change.status === WebEngineView.LoadFailedStatus && change.errorDomain !== WebEngineView.HttpStatusCodeDomain) pane.browserFailed = true
+                    else if (change.status === WebEngineView.LoadFailedStatus && change.errorDomain !== WebEngineLoadingInfo.HttpStatusCodeDomain) pane.browserFailed = true
                 }
             }
         }
@@ -380,7 +383,7 @@ Rectangle {
             visible: pane.browserOpen && (pane.browserFailed || pane.browserUrl === "")
             horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
             text: pane.browserUrl === "" ? "This article has no web page" : "This page could not be loaded — press V to open it in the browser"
-            color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: 13
+            color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(13)
         }
         Text {
             objectName: "pageStopped"
@@ -389,7 +392,7 @@ Rectangle {
             visible: pane.browserOpen && pane.pageStopped && pane.browser !== null
             horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
             text: "This page stopped unexpectedly — click to reload, or press V to open it in the browser"
-            color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: 13
+            color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(13)
             TapHandler { onTapped: { pane.pageStopped = false; pane.browser.reload() } }
             HoverHandler { cursorShape: Qt.PointingHandCursor }
         }
@@ -397,7 +400,7 @@ Rectangle {
             anchors.centerIn: parent
             visible: pane.articleId <= 0
             text: "Select an article"
-            color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: 13
+            color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(13)
         }
     }
 }

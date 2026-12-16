@@ -1,5 +1,6 @@
 pragma Singleton
 import QtQuick
+import Rill
 
 QtObject {
     id: style
@@ -33,10 +34,14 @@ QtObject {
     readonly property real damping: 0.35
     readonly property real epsilon: 0.25
 
-    // Sizes.
-    readonly property int rowHeight: 84
-    readonly property int sidebarRowHeight: 28
-    readonly property int accountHeaderHeight: 32
+    // Scale text from Omarchy's 12 px default. Keep room for the original
+    // controls when shrinking text, and grow rows with larger type.
+    function px(size) { return Math.round(size * Theme.textSize / 12) }
+    function fit(size) { return Math.max(size, px(size)) }
+
+    readonly property int rowHeight: fit(84)
+    readonly property int sidebarRowHeight: fit(28)
+    readonly property int accountHeaderHeight: fit(32)
     readonly property int accountsMin: 140
     readonly property int accountsMax: 260
     readonly property int sidebarMin: 180
@@ -44,7 +49,7 @@ QtObject {
     readonly property int listMin: 260
     readonly property int listMax: 480
     readonly property int articleMin: 400
-    readonly property int footerHeight: 24
+    readonly property int footerHeight: fit(24)
     readonly property int toolbarHeight: 36
 
     // Surface alphas.
@@ -54,6 +59,12 @@ QtObject {
     readonly property real fillPressed: 0.22
     readonly property real borderAlpha: 0.25
 
+    // Dialogs and Settings keep Tab focus inside the nearest open surface.
+    function tabStep(item, step) {
+        for (let p = item.parent; p; p = p.parent)
+            if (typeof p.focusStep === "function") return p.focusStep(step)
+        return false
+    }
     function modeFor(width) { return width >= 1100 ? 3 : (width >= 700 ? 2 : 1) }
     function swipeThreshold() { return 64 }
     // Bumped once a minute; relativeTime() reads it so every binding that shows a relative

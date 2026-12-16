@@ -2,9 +2,8 @@
 
 Rill is a fast, keyboard-first RSS reader for Omarchy Linux, built with C++20 and Qt 6
 (Qt Quick / QML). It reads local feeds, syncs with FreshRSS, and ships a Read Later
-account. The UI follows the Omarchy/Hyprland look — colors, fonts and motion curves are
-pulled from the running theme. It also builds and runs on macOS (see below), where it falls back
-to the system's light/dark appearance and fonts.
+account. Rill follows Omarchy’s colors, fonts and desktop text size as they change. On macOS
+it uses the system’s light or dark appearance and fonts.
 
 ## Install (Arch / Omarchy)
 
@@ -18,6 +17,10 @@ and AppStream metadata under `/usr`. Launch it from the Omarchy menu (Super+Spac
 `rill`. `rill <file.opml>` imports subscriptions; `rill <url>` saves a page to Read Later;
 `rill feed://example.com/feed.xml` (or a `feed:` link opened from the browser, which the desktop
 entry registers Rill for) subscribes to the feed.
+
+The interface follows Omarchy’s desktop text size (9–20 px, default 12). The `base-size`
+setting under `[font]` in `~/.config/omarchy/shell.toml` overrides the active theme. To change
+the font or size of article text independently, open Settings (`Ctrl+,`) → Reading.
 
 ## Using Rill
 

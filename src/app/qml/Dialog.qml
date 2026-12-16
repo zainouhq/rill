@@ -11,7 +11,7 @@ FocusScope {
     opacity: open ? 1 : 0
     z: 60
     Behavior on opacity { NumberAnimation { duration: Style.d(Style.toast); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.almostLinear } }
-    function show() { open = true; dialog.forceActiveFocus(); opened() }
+    function show() { scroll.contentY = 0; open = true; dialog.forceActiveFocus(); opened() }
     function close() { if (!open) return; open = false; closed() }
     signal opened()
     signal closed()
@@ -22,7 +22,11 @@ FocusScope {
         ;(function walk(it) { for (let i = 0; i < it.children.length; ++i) { const c = it.children[i]; if (!c.visible || !c.enabled) continue; if (c.activeFocusOnTab) stops.push(c); walk(c) } })(card)
         if (stops.length === 0) return true
         const i = stops.findIndex(s => s.activeFocus)
-        stops[i < 0 ? (step > 0 ? 0 : stops.length - 1) : (i + step + stops.length) % stops.length].forceActiveFocus(Qt.TabFocusReason)
+        const next = stops[i < 0 ? (step > 0 ? 0 : stops.length - 1) : (i + step + stops.length) % stops.length]
+        next.forceActiveFocus(Qt.TabFocusReason)
+        const y = next.mapToItem(body, 0, 0).y
+        if (y < scroll.contentY) scroll.contentY = y
+        else if (y + next.height > scroll.contentY + scroll.height) scroll.contentY = y + next.height - scroll.height
         return true
     }
     Keys.onTabPressed: e => e.accepted = focusStep(e.modifiers & Qt.ShiftModifier ? -1 : 1)
@@ -40,17 +44,21 @@ FocusScope {
     Rectangle {
         id: card
         anchors.centerIn: parent
-        width: Math.min(460, parent.width - 48)
-        height: body.implicitHeight + 64
+        width: Math.min(Style.fit(460), parent.width - 48)
+        height: Math.min(parent.height - 24, body.implicitHeight + heading.height + 48)
         enabled: dialog.open                     // no second submit from a click during the fade-out
         color: Theme.darkBackground
         border.width: 1; border.color: Theme.withAlpha(Theme.foreground, Style.borderAlpha)
         transform: Translate { y: dialog.open ? 0 : 12; Behavior on y { NumberAnimation { duration: Style.d(Style.toast); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } } }
-        Text { x: 20; y: 16; text: dialog.title; textFormat: Text.PlainText; color: Theme.brightForeground; font.family: Theme.fontFamily; font.pixelSize: 14; font.bold: true }
-        Column {
-            id: body
-            anchors { left: parent.left; right: parent.right; top: parent.top; margins: 20; topMargin: 44 }
-            spacing: 10
+        Text { id: heading; x: 20; y: 16; width: parent.width - 40; elide: Text.ElideRight; text: dialog.title; textFormat: Text.PlainText; color: Theme.brightForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(14); font.bold: true }
+        Flickable {
+            id: scroll
+            anchors { left: parent.left; right: parent.right; top: heading.bottom; bottom: parent.bottom; margins: 20; topMargin: 12 }
+            clip: true
+            contentHeight: body.implicitHeight
+            interactive: contentHeight > height
+            boundsBehavior: Flickable.StopAtBounds
+            Column { id: body; width: scroll.width; spacing: 10 }
         }
     }
 }

@@ -35,7 +35,7 @@ Item {
         anchors.verticalCenter: parent.verticalCenter
         text: Icons.chevronRight
         color: Theme.darkForeground
-        font.family: Theme.fontFamily; font.pixelSize: 10
+        font.family: Theme.fontFamily; font.pixelSize: Style.px(10)
         rotation: model.expanded ? 90 : 0
         Behavior on rotation { NumberAnimation { duration: Style.d(180); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
         TapHandler { onTapped: row.toggled() }
@@ -59,23 +59,23 @@ Item {
             visible: !iconImage.visible
             text: model.hasError ? Icons.warning : Icons.rss
             color: model.hasError ? Theme.red : Theme.darkForeground
-            font.family: Theme.fontFamily; font.pixelSize: 11
+            font.family: Theme.fontFamily; font.pixelSize: Style.px(11)
         }
     }
     Text {
         anchors.verticalCenter: parent.verticalCenter
         x: row.isAccount ? 12 : 12 + model.depth * 14 + 18
-        width: parent.width - x - 48
+        width: Math.max(0, parent.width - x - 20 - (badge.visible ? badge.width : 0))
         elide: Text.ElideRight
         text: model.title
         textFormat: Text.PlainText                   // feed titles are untrusted: never markup
         color: row.isAccount ? Theme.darkForeground : model.hasError ? Theme.red : model.unreadCount > 0 ? Theme.brightForeground : Theme.foreground
         font.family: Theme.fontFamily
-        font.pixelSize: row.isAccount ? 11 : 13
+        font.pixelSize: Style.px(row.isAccount ? 11 : 13)
         font.bold: row.isAccount
         font.capitalization: row.isAccount ? Font.AllUppercase : Font.MixedCase
     }
-    Badge { anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter; value: model.unreadCount; visible: !row.isAccount }
+    Badge { id: badge; anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter; value: model.unreadCount; visible: !row.isAccount }
     Rectangle { visible: model.hasError; width: 6; height: 6; anchors.right: parent.right; anchors.rightMargin: 4; anchors.verticalCenter: parent.verticalCenter; color: Theme.red }
     TapHandler { acceptedButtons: Qt.LeftButton; enabled: model.viewKind >= 0; onTapped: row.activated(); onDoubleTapped: if (row.isFolder) row.toggled() }
     TapHandler { acceptedButtons: Qt.RightButton; enabled: row.isFeed || row.isFolder; onTapped: function(eventPoint) { row.menuRequested(eventPoint.position.x, eventPoint.position.y) } }

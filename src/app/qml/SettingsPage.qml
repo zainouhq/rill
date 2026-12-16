@@ -44,7 +44,7 @@ FocusScope {
         anchors.fill: parent
         anchors.margins: 0
         color: "transparent"
-        Text { x: 32; y: 24; text: "Settings"; color: Theme.brightForeground; font.family: Theme.fontFamily; font.pixelSize: 18; font.bold: true }
+        Text { x: 32; y: 24; text: "Settings"; color: Theme.brightForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(18); font.bold: true }
         Flickable {
             id: content
             anchors { fill: parent; topMargin: 64; leftMargin: 32; rightMargin: 32; bottomMargin: 24 }
@@ -57,33 +57,33 @@ FocusScope {
                 spacing: 24
 
                 Column { width: parent.width; spacing: 0
-                    Text { text: "GENERAL"; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: 11; font.bold: true; bottomPadding: 8 }
+                    Text { text: "GENERAL"; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11); font.bold: true; bottomPadding: 8 }
                     SettingRow { label: "Refresh every"; hint: "0 = manual only (R)"
                         Row { spacing: 4
                             Repeater { model: [0, 5, 15, 30, 60]
-                                ToolButton { required property int modelData; width: 36; glyph: modelData === 0 ? "off" : modelData + "m"; active: App.settings.refreshIntervalMinutes === modelData; onClicked: App.settings.refreshIntervalMinutes = modelData } } } }
+                                ToolButton { required property int modelData; width: Style.fit(36); glyph: modelData === 0 ? "off" : modelData + "m"; active: App.settings.refreshIntervalMinutes === modelData; onClicked: App.settings.refreshIntervalMinutes = modelData } } } }
                     SettingRow { label: "Keep read articles for"; hint: "days; starred articles are always kept"
                         Row { spacing: 4
                             Repeater { model: [7, 30, 90, 365]
-                                ToolButton { required property int modelData; width: 40; glyph: modelData + "d"; active: App.settings.retentionDays === modelData; onClicked: App.settings.retentionDays = modelData } } } }
+                                ToolButton { required property int modelData; width: Style.fit(40); glyph: modelData + "d"; active: App.settings.retentionDays === modelData; onClicked: App.settings.retentionDays = modelData } } } }
                     SettingRow { label: "Reduce motion"; hint: "sets every animation to 0 ms"
                         Toggle { checked: App.settings.reduceMotion; onToggled: function(c) { App.settings.reduceMotion = c } } }
                 }
 
                 Column { width: parent.width; spacing: 0
-                    Text { text: "READING"; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: 11; font.bold: true; bottomPadding: 8 }
+                    Text { text: "READING"; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11); font.bold: true; bottomPadding: 8 }
                     SettingRow { label: "Article font"; hint: "empty = system sans-serif (" + Theme.readingFontFamily + ")"
                         TextField { id: fontField; width: 220; text: App.settings.readingFont; placeholder: "Font family"; onAccepted: App.settings.readingFont = text } }
                     SettingRow { label: "Article size"
                         Row { spacing: 4
                             Repeater { model: [15, 17, 19, 21]
-                                ToolButton { required property int modelData; width: 36; glyph: modelData + ""; active: App.settings.readingFontSize === modelData; onClicked: App.settings.readingFontSize = modelData } } } }
-                    SettingRow { label: "Bionic Reading"; hint: "Shift+B toggles it per session too"
+                                ToolButton { required property int modelData; width: Style.fit(36); glyph: modelData + ""; active: App.settings.readingFontSize === modelData; onClicked: App.settings.readingFontSize = modelData } } } }
+                    SettingRow { label: "Bionic Reading"; hint: "Shift+B toggles this setting"
                         Toggle { checked: App.settings.bionic; onToggled: function(c) { App.settings.bionic = c } } }
                 }
 
                 Column { width: parent.width; spacing: 0
-                    Text { text: "ACCOUNTS"; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: 11; font.bold: true; bottomPadding: 8 }
+                    Text { text: "ACCOUNTS"; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11); font.bold: true; bottomPadding: 8 }
                     Repeater {
                         model: App.accounts
                         SettingRow {
@@ -92,7 +92,7 @@ FocusScope {
                             property bool on: App.markReadOnScroll(model.accountId)
                             property var details: App.accountDetails(model.accountId)
                             visible: model.accountId > 0
-                            height: visible ? 40 : 0
+                            height: visible ? implicitHeight : 0
                             label: model.name
                             hint: model.kind === "freshrss" ? "FreshRSS" : model.kind === "readlater" ? "Saved links" : "Local feeds"
                             Connections {
@@ -100,7 +100,7 @@ FocusScope {
                                 function onDataChanged() { accountRow.details = App.accountDetails(accountRow.model.accountId) }
                                 function onModelReset() { accountRow.details = App.accountDetails(accountRow.model.accountId) }
                             }
-                            Text { text: "mark read on scroll"; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: 11; anchors.verticalCenter: parent.verticalCenter }
+                            Text { text: "mark read on scroll"; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11); anchors.verticalCenter: parent.verticalCenter }
                             // Assign first: the App call can rebuild App.accounts and destroy this delegate.
                             Toggle { checked: accountRow.on; onToggled: function(c) { accountRow.on = c; App.setMarkReadOnScroll(accountRow.model.accountId, c) } }
                             ToolButton { visible: accountRow.model.kind === "freshrss"; glyph: Icons.trash; label: "Remove account"; onClicked: page.removeAccount(accountRow.model.accountId) }
@@ -112,7 +112,7 @@ FocusScope {
                 }
 
                 Column { width: parent.width; spacing: 0
-                    Text { text: "IMPORT / EXPORT"; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: 11; font.bold: true; bottomPadding: 8 }
+                    Text { text: "IMPORT / EXPORT"; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11); font.bold: true; bottomPadding: 8 }
                     SettingRow { label: "Import OPML"; hint: "adds subscriptions to the Local account"
                         ToolButton { glyph: Icons.plus; label: "Choose file"; onClicked: importDialog.open() } }
                     SettingRow { label: "Export OPML"; hint: "Local account subscriptions"
@@ -120,10 +120,10 @@ FocusScope {
                 }
 
                 Column { width: parent.width; spacing: 0
-                    Text { text: "SHORTCUTS"; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: 11; font.bold: true; bottomPadding: 8 }
+                    Text { text: "SHORTCUTS"; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11); font.bold: true; bottomPadding: 8 }
                     Repeater {
                         model: KeyMap.groups.reduce((all, g) => all.concat(g.keys), [])      // the same list as the ? popup
-                        SettingRow { required property var modelData; labelName: "shortcutKey"; label: KeyMap.label(modelData[0]); hint: modelData[1]; height: 34 }
+                        SettingRow { required property var modelData; labelName: "shortcutKey"; label: KeyMap.label(modelData[0]); hint: modelData[1] }
                     }
                 }
             }
