@@ -41,6 +41,8 @@ public:
     // A held folder keeps only its own row: its feeds follow the mode. Rebuilds only when that
     // changes which rows are shown.
     void setHeld(ViewKind kind, qint64 id);
+    // Whether a feed or folder belongs to the filtered account, even when collapsed.
+    bool contains(ViewKind kind, qint64 id) const;
     // Whether the mode shows this view's row (independent of collapsed folders and the account filter).
     bool shows(ViewKind kind, qint64 id) const;
 
@@ -77,6 +79,7 @@ private:
     ViewKind m_heldKind = ViewKind::All;
     qint64 m_heldId = 0;
     // As of the last build, count refresh or feed state change (only consulted outside All mode):
+    QSet<qint64> m_feedIds, m_folderIds;
     QSet<qint64> m_nonEmpty;                    // feeds with unread (Unread) or starred (Starred) articles
     QSet<qint64> m_failing;                     // feeds whose last fetch failed
     QHash<qint64, qint64> m_folderOf;           // feed -> its folder, for feeds in one

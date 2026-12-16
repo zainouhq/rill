@@ -134,12 +134,7 @@ Rectangle {
         Timer {
             id: scrollMark
             interval: 500
-            onTriggered: {
-                const passed = Math.max(0, Math.min(list.count, Math.floor((list.contentY - list.originY) / Style.rowHeight)))
-                for (let i = 0; i < passed; ++i) {
-                    if (!App.articles.isReadAt(i) && App.markReadOnScroll(App.articles.accountIdAt(i))) App.setRead(App.articles.articleIdAt(i), true)
-                }
-            }
+            onTriggered: App.markScrolledRows(Math.floor((list.contentY - list.originY) / Style.rowHeight))
         }
     }
     ViewSwitch { id: viewSwitch; anchors { left: parent.left; right: parent.right; bottom: parent.bottom } }

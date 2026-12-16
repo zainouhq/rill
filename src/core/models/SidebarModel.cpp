@@ -62,6 +62,12 @@ void SidebarModel::setHeld(ViewKind kind, qint64 id) {
     if (shownSetChanged()) rebuild();
 }
 
+bool SidebarModel::contains(ViewKind kind, qint64 id) const {
+    if (kind == ViewKind::Feed) return m_feedIds.contains(id);
+    if (kind == ViewKind::Folder) return m_folderIds.contains(id);
+    return true;
+}
+
 bool SidebarModel::shows(ViewKind kind, qint64 id) const {
     if (m_mode == ViewFilter::All) return true;
     if (kind == ViewKind::Feed) return m_shownFeeds.contains(id);
@@ -102,6 +108,7 @@ int SidebarModel::rowForView(int viewKind, qint64 itemId) const {
 }
 
 int SidebarModel::nextSelectableRow(int fromRow, int step) const {
+    if (!step) return -1;
     for (int i = fromRow + step; i >= 0 && i < m_rows.size(); i += step)
         if (m_rows[i].viewKind >= 0) return i;
     return -1;
@@ -149,7 +156,11 @@ QList<SidebarModel::Row> SidebarModel::buildRows() {
     m_nonEmpty = withSomethingToShow(counts);
     m_failing.clear();
     m_folderOf.clear();
+    QHash<qint64, QList<FeedRecord>> feedsByAccount;
+    m_feedIds.clear();
+    m_folderIds.clear();
     for (const auto& f : m_store.feeds()) {
+        feedsByAccount[f.accountId].append(f);
         if (!f.lastError.isEmpty()) m_failing.insert(f.id);
         if (f.folderId) m_folderOf.insert(f.id, *f.folderId);
     }
@@ -160,8 +171,10 @@ QList<SidebarModel::Row> SidebarModel::buildRows() {
         if (acc.kind == "readlater") { m_readLaterAccount = acc.id; continue; }
         if (m_accountFilter != 0 && acc.id != m_accountFilter) continue;
         QList<Row> body;
-        const auto feeds = m_store.feeds(acc.id);
+        const auto feeds = feedsByAccount.value(acc.id);
+        for (const auto& feed : feeds) m_feedIds.insert(feed.id);
         for (const auto& folder : m_store.folders(acc.id)) {
+            m_folderIds.insert(folder.id);
             if (!shows(ViewKind::Folder, folder.id)) continue;
             Row fr; fr.kind = "folder"; fr.title = folder.title; fr.depth = 1; fr.itemId = folder.id;
             fr.viewKind = int(ViewKind::Folder); fr.accountId = acc.id; fr.expanded = !m_collapsed.contains(folder.id);

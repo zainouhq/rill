@@ -5,6 +5,7 @@
 #include "reader/ArticleDocument.h"
 #include "sources/FreshRssClient.h"
 #include "Url.h"
+#include <algorithm>
 #include <QClipboard>
 #include <QDateTime>
 #include <QDesktopServices>
@@ -58,6 +59,9 @@ AppController::AppController(Store& store, SyncEngine& engine, Settings& setting
                        .arg(acc ? acc->name : QStringLiteral("Account"),
                             count == 1 ? QStringLiteral("1 unsynced change was dropped")
                                        : QStringLiteral("%1 unsynced changes were dropped").arg(count)));
+    });
+    connect(&m_store, &Store::feedsChanged, this, [this] {
+        if (!m_sidebar.contains(m_view.kind, m_view.id)) openView(int(ViewKind::All), 0);
     });
     connect(&m_store, &Store::pendingActionsChanged, this, &AppController::updatePendingCount);
     connect(&m_settings, &Settings::changed, this, &AppController::applySettings);
@@ -118,7 +122,7 @@ void AppController::setViewMode(int mode) {
 void AppController::selectView(int viewKind, qint64 id) {
     if (!validView(viewKind, id)) return;
     // The UI can only select rows the sidebar shows; anything else lands on the top row.
-    if (!m_sidebar.shows(ViewKind(viewKind), id)) { viewKind = int(ViewKind::All); id = 0; }
+    if (!m_sidebar.contains(ViewKind(viewKind), id) || !m_sidebar.shows(ViewKind(viewKind), id)) { viewKind = int(ViewKind::All); id = 0; }
     openView(viewKind, id);
 }
 
@@ -266,6 +270,27 @@ void AppController::openInBrowser(const QString& url, bool background) {
 void AppController::copyLink(const QString& url) {
     if (auto* clipboard = QGuiApplication::clipboard()) clipboard->setText(url);
     emit toast(QStringLiteral("Link copied"));
+}
+
+void AppController::markScrolledRows(int passed) {
+    // Take one snapshot of the account preferences and publish one model update
+    // after the entire scroll. Reloading the list inside this loop shifts rows.
+    passed = std::clamp(passed, 0, m_articles.count());
+    if (!passed) return;
+    QHash<qint64, bool> enabled;
+    for (const auto& account : m_store.accounts())
+        if (account.markReadOnScroll) enabled.insert(account.id, accountSyncsRemotely(account));
+    if (enabled.isEmpty()) return;
+    const auto now = QDateTime::currentSecsSinceEpoch();
+    m_store.beginBulk();
+    for (int i = 0; i < passed; ++i) {
+        const auto account = m_articles.accountIdAt(i);
+        if (!enabled.contains(account) || m_articles.isReadAt(i)) continue;
+        const auto id = m_articles.articleIdAt(i);
+        m_store.setRead(id, true);
+        if (enabled.value(account)) m_engine.queue().record(account, id, "read", now);
+    }
+    m_store.endBulk();
 }
 
 bool AppController::markReadOnScroll(qint64 accountId) {

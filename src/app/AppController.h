@@ -59,6 +59,7 @@ public:
     Q_INVOKABLE int markAllRead(int viewKind, qint64 id);
     Q_INVOKABLE void openInBrowser(const QString& url, bool background);
     Q_INVOKABLE void copyLink(const QString& url);
+    Q_INVOKABLE void markScrolledRows(int passed);
     Q_INVOKABLE bool markReadOnScroll(qint64 accountId);
     Q_INVOKABLE void setMarkReadOnScroll(qint64 accountId, bool on);
     Q_INVOKABLE bool addFeed(const QString& url, const QString& title = QString());

@@ -105,6 +105,23 @@ class tst_appcontroller : public QObject {
         }
     };
 private slots:
+    void switchingAccountsReleasesAnUnrelatedFeed() {
+        Env e;
+        const auto fx = addRemoteAccounts(e.store);
+        e.c.selectView(int(ViewKind::Feed), fx.feedA);
+        QCOMPARE(e.c.viewId(), fx.feedA);
+        e.c.setAccountFilter(fx.accB);
+        QCOMPARE(e.c.viewKind(), int(ViewKind::All));
+        QCOMPARE(e.c.articles()->count(), 2);
+    }
+    void deletingTheSelectedFeedReturnsToAll() {
+        Env e;
+        const auto id = e.addFeedWithArticles("https://x/feed", 1);
+        e.c.selectView(int(ViewKind::Feed), id);
+        QVERIFY(e.c.removeFeed(id));
+        QCOMPARE(e.c.viewKind(), int(ViewKind::All));
+        QCOMPARE(e.c.viewId(), 0);
+    }
     void ensuresDefaultAccountsOnce() {
         Env e; e.c.ensureDefaultAccounts();
         QCOMPARE(e.store.accounts().size(), 2);
@@ -578,6 +595,20 @@ private slots:
         e.c.setAccountFilter(0);
         QCOMPARE(e.c.articles()->rowCount(), 2);
         QCOMPARE(e.c.viewKind(), int(ViewKind::All));
+    }
+    void scrollMarksOneBatchAndRespectsEachAccount() {
+        Env e;
+        const auto fx = addRemoteAccounts(e.store);
+        e.c.setMarkReadOnScroll(fx.accA, true);
+        QSignalSpy updates(&e.store, &Store::articlesChanged);
+        e.c.markScrolledRows(-1);
+        QCOMPARE(updates.size(), 0);
+        e.c.markScrolledRows(100);
+        QCOMPARE(updates.size(), 1);
+        QCOMPARE(e.store.pendingActions(fx.accA).size(), 3);
+        QCOMPARE(e.store.unreadCount({ViewKind::Feed, fx.feedB}), 2);
+        e.c.markScrolledRows(100);
+        QCOMPARE(updates.size(), 1);
     }
     void markReadOnScrollPerAccount() {
         Env e;
