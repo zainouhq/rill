@@ -27,6 +27,10 @@ void ActionQueue::record(qint64 accountId, qint64 articleId, const QString& acti
     std::optional<PendingAction> last;   // the newest queued action on the same axis (read/unread, star/unstar)
     for (const auto& existing : m_store.pendingActionsFor(accountId, articleId))
         if (existing.action == action || existing.action == opp) last = existing;
+    // A bulk read in between changes the server state the next edit will see.
+    // Keep edits on opposite sides of it in queue order, even within the same second.
+    if (last && (action == "read" || action == "unread") && m_store.hasBulkReadAfter(accountId, last->id))
+        last.reset();
     if (last && last->action == action) return;
     // Cancelling the queued opposite nets out, unless that push is already on the wire: then the
     // server will apply it regardless, so queue this action to land after it.

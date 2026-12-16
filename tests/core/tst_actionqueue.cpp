@@ -17,6 +17,14 @@ class tst_actionqueue : public QObject {
         art1 = rows[0].id; art2 = rows[1].id;
     }
 private slots:
+    void markAllReadSeparatesIndividualEdits() {
+        Store s; QVERIFY(s.open(":memory:")); seed(s);
+        ActionQueue q(s);
+        q.record(acc, art1, "read", 1);
+        q.recordMarkAllRead(acc, "all", 2, 2);
+        q.record(acc, art1, "unread", 3);
+        QCOMPARE(s.pendingActions(acc).last().action, "unread");
+    }
     void oppositeNames() {
         QCOMPARE(ActionQueue::opposite("read"), "unread");
         QCOMPARE(ActionQueue::opposite("unread"), "read");

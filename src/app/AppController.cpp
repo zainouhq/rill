@@ -133,28 +133,30 @@ void AppController::openView(int viewKind, qint64 id) {
 void AppController::refresh() { m_engine.refreshAll(true); }
 void AppController::refreshFeed(qint64 feedId) { m_engine.refreshFeed(feedId); }
 
-void AppController::queueFor(qint64 articleId, const QString& action) {
-    const auto article = m_store.article(articleId);
-    if (!article) return;
-    const auto feed = m_store.feed(article->feedId);
+void AppController::queueFor(const ArticleRecord& article, const QString& action) {
+    const auto feed = m_store.feed(article.feedId);
     if (!feed) return;
     const auto account = m_store.account(feed->accountId);
     if (!account || !accountSyncsRemotely(*account)) return;
-    m_engine.queue().record(feed->accountId, articleId, action, QDateTime::currentSecsSinceEpoch());
+    m_engine.queue().record(feed->accountId, article.id, action, QDateTime::currentSecsSinceEpoch());
 }
 
 void AppController::setRead(qint64 articleId, bool read) {
     const auto article = m_store.article(articleId);
     if (!article || article->isRead == read) return;
+    m_store.beginBulk();
     m_store.setRead(articleId, read);
-    queueFor(articleId, read ? "read" : "unread");
+    queueFor(*article, read ? "read" : "unread");
+    m_store.endBulk();
 }
 
 void AppController::setStarred(qint64 articleId, bool starred) {
     const auto article = m_store.article(articleId);
     if (!article || article->isStarred == starred) return;
+    m_store.beginBulk();
     m_store.setStarred(articleId, starred);
-    queueFor(articleId, starred ? "star" : "unstar");
+    queueFor(*article, starred ? "star" : "unstar");
+    m_store.endBulk();
 }
 
 // With a search active on this very view, "all" means the rows the user can see, not the rows
@@ -176,7 +178,6 @@ int AppController::unreadCountInView(int viewKind, qint64 id) {
 // One server call per account where the view maps onto a server stream (`scope`), else one
 // "read" per article. Local and read-later ids queue nothing.
 void AppController::queueMarkedRead(const QHash<qint64, QList<qint64>>& idsByAccount, const QString& scope, qint64 now) {
-    m_store.beginBulk();
     for (auto it = idsByAccount.cbegin(); it != idsByAccount.cend(); ++it) {
         const auto account = m_store.account(it.key());
         if (it->isEmpty() || !account || !accountSyncsRemotely(*account)) continue;
@@ -186,7 +187,6 @@ void AppController::queueMarkedRead(const QHash<qint64, QList<qint64>>& idsByAcc
         if (!scope.isEmpty()) m_engine.queue().recordMarkAllRead(it.key(), scope, cutoff, now);
         else for (qint64 articleId : *it) m_engine.queue().record(it.key(), articleId, "read", now);
     }
-    m_store.endBulk();
 }
 
 int AppController::markAllRead(int viewKind, qint64 id) {
@@ -199,8 +199,8 @@ int AppController::markAllRead(int viewKind, qint64 id) {
         QHash<qint64, QList<qint64>> idsByAccount;
         m_store.beginBulk();
         for (const auto& a : *listed) { m_store.setRead(a.id, true); idsByAccount[accountOfFeed.value(a.feedId)] << a.id; }
-        m_store.endBulk();
         queueMarkedRead(idsByAccount, QString(), now);   // a search hit list has no server-side scope
+        m_store.endBulk();
         return int(listed->size());
     }
     // The server's mark-all-as-read covers one stream of one account. All maps onto each account's
@@ -216,8 +216,10 @@ int AppController::markAllRead(int viewKind, qint64 id) {
         case ViewKind::ReadLater: break;
         }
     }
+    m_store.beginBulk();
     const MarkAllReadResult r = m_store.markAllRead(v, now);
     if (r.changed > 0) queueMarkedRead(r.idsByAccount, scope, now);
+    m_store.endBulk();
     return r.changed;
 }
 

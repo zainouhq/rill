@@ -779,19 +779,21 @@ RemoteStateResult Store::applyRemoteState(qint64 accountId, const QSet<QString>&
     }
 
     QSqlQuery q(m_db);
-    q.prepare("SELECT a.id, a.remote_id, a.is_read, a.is_starred, a.feed_id, f.folder_id FROM articles a JOIN feeds f ON f.id = a.feed_id "
-              "WHERE f.account_id = ? AND a.remote_id IS NOT NULL "
-              "AND NOT EXISTS (SELECT 1 FROM pending_actions p WHERE p.article_id = a.id)");
+    // A queued star should not prevent a remote read from arriving, or vice versa.
+    q.prepare("SELECT a.id, a.remote_id, a.is_read, a.is_starred, a.feed_id, f.folder_id, "
+              "EXISTS (SELECT 1 FROM pending_actions p WHERE p.article_id = a.id AND p.action IN ('read','unread')), "
+              "EXISTS (SELECT 1 FROM pending_actions p WHERE p.article_id = a.id AND p.action IN ('star','unstar')) "
+              "FROM articles a JOIN feeds f ON f.id = a.feed_id WHERE f.account_id = ? AND a.remote_id IS NOT NULL");
     q.addBindValue(accountId);
     if (exec(q, "applyRemoteState/select")) {
         while (q.next()) {
             const qint64 id = q.value(0).toLongLong();
             const QString rid = q.value(1).toString();
             const bool wantRead = !unread.contains(rid), wantStar = starred.contains(rid);
-            const bool readGated = gateAll || gatedFeeds.contains(q.value(4).toLongLong())
+            const bool readGated = gateAll || q.value(6).toBool() || gatedFeeds.contains(q.value(4).toLongLong())
                                    || (!q.value(5).isNull() && gatedFolders.contains(q.value(5).toLongLong()));
             if (!readGated && q.value(2).toBool() != wantRead) { setRead(id, wantRead); ++result.readChanged; }
-            if (q.value(3).toBool() != wantStar) { setStarred(id, wantStar); ++result.starChanged; }
+            if (!q.value(7).toBool() && q.value(3).toBool() != wantStar) { setStarred(id, wantStar); ++result.starChanged; }
         }
     }
     endBulk();
@@ -980,6 +982,14 @@ std::optional<PendingAction> Store::pendingAction(qint64 id) const {
     q.addBindValue(id);
     if (exec(q, "pendingAction") && q.next()) return actionFrom(q);
     return std::nullopt;
+}
+
+bool Store::hasBulkReadAfter(qint64 accountId, qint64 actionId) const {
+    QSqlQuery q(m_db);
+    q.prepare("SELECT 1 FROM pending_actions WHERE id > ? AND account_id = ? AND action = 'mark_all_read' LIMIT 1");
+    q.addBindValue(actionId);
+    q.addBindValue(accountId);
+    return exec(q, "hasBulkReadAfter") && q.next();
 }
 
 int Store::pendingActionCount() const {

@@ -93,11 +93,12 @@ public:
     // rows a pending action still refers to; leaves a tombstone so a later fetch can't re-insert them.
     int prune(int retentionDays, qint64 now);
 
-    // pending actions (Task 6)
+    // pending actions
     qint64 enqueueAction(const PendingAction& a);
     QList<PendingAction> pendingActions(qint64 accountId) const;
     QList<PendingAction> pendingActionsFor(qint64 accountId, qint64 articleId) const;
     std::optional<PendingAction> pendingAction(qint64 id) const;
+    bool hasBulkReadAfter(qint64 accountId, qint64 actionId) const;
     int pendingActionCount() const;
     void removeAction(qint64 id);
     void bumpActionAttempts(qint64 id);

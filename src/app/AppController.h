@@ -99,7 +99,7 @@ private:
     static bool accountSyncsRemotely(const rill::AccountRecord& a) { return a.kind == "freshrss"; }
     static bool validView(int viewKind, qint64 id);
     bool isEditable(const rill::FeedRecord& feed) const;
-    void queueFor(qint64 articleId, const QString& action);
+    void queueFor(const rill::ArticleRecord& article, const QString& action);
     void queueMarkedRead(const QHash<qint64, QList<qint64>>& idsByAccount, const QString& scope, qint64 now);
     std::optional<QList<rill::ArticleRecord>> listedUnread(const rill::ViewSelector& view) const;
     QSet<qint64> pendingActionIds() const;

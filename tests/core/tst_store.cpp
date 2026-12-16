@@ -796,6 +796,25 @@ private slots:
         QCOMPARE(again.readChanged + again.starChanged, 0);
         QCOMPARE(spy.count(), 1);                                         // nothing changed → no signal
     }
+    void pendingEditsOnlyHoldBackTheirOwnFlag() {
+        Store s; QVERIFY(s.open(":memory:"));
+        AccountRecord a; a.kind = "freshrss"; a.name = "FR";
+        FeedRecord f; f.accountId = s.addAccount(a); f.url = "https://example.test";
+        ArticleRecord article; article.feedId = s.upsertFeed(f); article.title = "Article";
+        article.guid = article.remoteId = "tag:1";
+        PendingAction p; p.accountId = f.accountId; p.action = "unread";
+        p.articleId = s.insertRemoteArticle(article);
+        s.enqueueAction(p);
+        article.guid = article.remoteId = "tag:2";
+        p.action = "unstar"; p.articleId = s.insertRemoteArticle(article);
+        s.enqueueAction(p);
+        const auto changes = s.applyRemoteState(f.accountId, {}, {"tag:1", "tag:2"});
+        QCOMPARE(changes.readChanged, 1);
+        QCOMPARE(changes.starChanged, 1);
+        const auto one = s.articleByRemoteId("tag:1"), two = s.articleByRemoteId("tag:2");
+        QVERIFY(!one->isRead && one->isStarred);
+        QVERIFY(two->isRead && !two->isStarred);
+    }
     void applyRemoteStateSkipsPendingArticles() {
         Store s; QVERIFY(s.open(":memory:"));
         AccountRecord a; a.kind = "freshrss"; a.name = "FR"; const qint64 acc = s.addAccount(a);
