@@ -392,6 +392,7 @@ ParseResult FeedParser::parse(const QByteArray& data, const QUrl& feedUrl, const
     else if (isName(r, "RDF")) parseRdf(r, res.feed, feedUrl);
     else { res.error = "Unknown feed format: <" + r.name().toString() + ">"; return res; }
 
+    while (!r.atEnd()) r.readNext();
     if (r.hasError()) {
         res.error = QStringLiteral("XML error at line %1: %2").arg(r.lineNumber()).arg(r.errorString());
         qCWarning(rillParse) << feedUrl.toDisplayString(QUrl::RemoveUserInfo | QUrl::RemoveQuery) << res.error;

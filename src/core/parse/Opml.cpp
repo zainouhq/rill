@@ -25,7 +25,11 @@ QString feedUrlOf(const QXmlStreamAttributes& a) {
 // Reads the children of the current <outline>/<body>. Feeds go to `feeds`; Rill has one level of
 // folders, so nested folders become path-titled ones ("Tech / Deep"), and an outline that only
 // holds other folders is just a path prefix rather than an (empty) folder of its own.
-void readOutlines(QXmlStreamReader& r, OpmlDocument& doc, QList<OpmlFeed>& feeds, const QString& path) {
+void readOutlines(QXmlStreamReader& r, OpmlDocument& doc, QList<OpmlFeed>& feeds, const QString& path, int depth = 0) {
+    if (depth > 64) {
+        r.raiseError(QStringLiteral("OPML folders are nested too deeply"));
+        return;
+    }
     while (r.readNextStartElement()) {
         if (r.name() != QLatin1String("outline")) { r.skipCurrentElement(); continue; }
         const auto a = r.attributes();
@@ -40,7 +44,8 @@ void readOutlines(QXmlStreamReader& r, OpmlDocument& doc, QList<OpmlFeed>& feeds
         const qsizetype index = doc.folders.size();
         doc.folders.append(OpmlFolder{fullTitle, {}});
         QList<OpmlFeed> childFeeds;
-        readOutlines(r, doc, childFeeds, fullTitle);
+        readOutlines(r, doc, childFeeds, fullTitle, depth + 1);
+        if (r.hasError()) return;
         if (childFeeds.isEmpty() && doc.folders.size() > index + 1) doc.folders.removeAt(index);
         else doc.folders[index].feeds = childFeeds;
     }
@@ -67,6 +72,7 @@ bool Opml::parse(const QByteArray& data, OpmlDocument& out, QString* error) {
             r.skipCurrentElement();
         }
     }
+    while (!r.atEnd()) r.readNext();   // validate everything after </opml> too
     if (r.hasError()) {
         if (error) *error = r.errorString();
         return false;

@@ -15,6 +15,9 @@ static QByteArray fixture(const char* name) {
 class tst_feedparser : public QObject {
     Q_OBJECT
 private slots:
+    void rejectsTrailingXml() {
+        QVERIFY(!FeedParser::parse("<rss><channel/></rss><rss/>", QUrl("https://example.test/feed")).ok);
+    }
     void rss2() {
         auto r = FeedParser::parse(fixture("rss2.xml"), QUrl("https://example.com/feed.xml"));
         QVERIFY2(r.ok, qPrintable(r.error));

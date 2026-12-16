@@ -12,6 +12,13 @@ class tst_opml : public QObject {
         return f.readAll();
     }
 private slots:
+    void rejectsTrailingGarbageAndExcessiveDepth() {
+        OpmlDocument doc; QString error;
+        QVERIFY(!Opml::parse("<opml><body/></opml><opml/>", doc, &error));
+        const auto deep = "<opml><body>" + QByteArray("<outline>").repeated(256)
+                        + QByteArray("</outline>").repeated(256) + "</body></opml>";
+        QVERIFY(!Opml::parse(deep, doc, &error));
+    }
     void parsesNested() {
         OpmlDocument doc; QString err;
         QVERIFY2(Opml::parse(fixture(), doc, &err), qPrintable(err));
