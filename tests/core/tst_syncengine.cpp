@@ -36,6 +36,19 @@ class tst_syncengine : public QObject {
         e.setIntervalMinutes(15);
     }
 private slots:
+    void freshResponseClearsOldValidators() {
+        FakeHttpServer srv;
+        srv.routeStatic("/feed", 200, fixture("rss2.xml"));
+        Store s; QVERIFY(s.open(":memory:"));
+        AccountRecord a; a.kind = "local"; a.name = "L";
+        FeedRecord f; f.accountId = s.addAccount(a); f.url = srv.baseUrl() + "/feed";
+        f.id = s.upsertFeed(f);
+        f.etag = "old"; f.lastModified = "yesterday"; s.updateFeedState(f);
+        SyncEngine e(s); useLocal(e);
+        RUN_AND_WAIT(e, e.refreshAll(true));
+        QVERIFY(s.feed(f.id)->etag.isEmpty());
+        QVERIFY(s.feed(f.id)->lastModified.isEmpty());
+    }
     void refreshesDueFeedsAndStoresArticles() {
         FakeHttpServer srv;
         srv.routeStatic("/a.xml", 200, fixture("rss2.xml"), {{"ETag", "\"e1\""}});

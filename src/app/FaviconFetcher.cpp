@@ -2,8 +2,10 @@
 #include "Log.h"
 #include "Url.h"
 #include "Version.h"
+#include <QCryptographicHash>
 #include <QDir>
 #include <QImage>
+#include <QFileInfo>
 #include <QNetworkReply>
 #include <QSaveFile>
 #include <QTimer>
@@ -32,7 +34,7 @@ QUrl FaviconFetcher::faviconUrl(const QString& siteUrl) {
 
 void FaviconFetcher::fetchMissing(qint64 accountId) {
     for (const auto& feed : m_store.feeds(accountId)) {
-        if (!feed.iconPath.isEmpty() || feed.siteUrl.isEmpty() || m_attempted.contains(feed.id)) continue;
+        if ((!feed.iconPath.isEmpty() && QFileInfo::exists(feed.iconPath)) || feed.siteUrl.isEmpty() || m_attempted.contains(feed.id)) continue;
         const QUrl url = faviconUrl(feed.siteUrl);
         if (!url.isValid()) continue;
         m_attempted.insert(feed.id);
@@ -53,22 +55,29 @@ void FaviconFetcher::fetchOne(const FeedRecord& feed) {
             reply->abort();
         }
     });
-    connect(reply, &QNetworkReply::finished, this, [this, reply, feedId = feed.id] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, feedId = feed.id, url = req.url()] {
         reply->deleteLater();
         if (reply->error() != QNetworkReply::NoError) { qCInfo(rillSync) << "favicon" << reply->url().toDisplayString(QUrl::RemoveUserInfo | QUrl::RemoveQuery) << reply->errorString(); return; }
         // A soft 404 page saved as the icon would never be fetched again.
         const QByteArray data = reply->readAll();
         if (QImage image; !image.loadFromData(data)) { qCInfo(rillSync) << "favicon" << reply->url().toDisplayString(QUrl::RemoveUserInfo | QUrl::RemoveQuery) << "is not an image"; return; }
-        const QString path = m_cacheDir + "/" + QString::number(feedId) + ".ico";
+        auto record = m_store.feed(feedId);
+        if (!record || faviconUrl(record->siteUrl) != url) {
+            m_attempted.remove(feedId);
+            return;
+        }
+        // Independent --db instances share this directory and can reuse feed IDs.
+        const auto key = QCryptographicHash::hash(url.toEncoded(), QCryptographicHash::Sha256).toHex();
+        const QString path = m_cacheDir + "/" + QString::fromLatin1(key) + ".ico";
+        QDir().mkpath(m_cacheDir);
         QSaveFile file(path);
         if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit()) {
             qCWarning(rillSync) << "cannot save favicon" << path << file.errorString();
             return;
         }
-        auto record = m_store.feed(feedId);
-        if (!record) return;
         record->iconPath = path;
         m_store.updateFeedState(*record);
+        m_attempted.remove(feedId);
         emit fetched(feedId, path);
     });
 }

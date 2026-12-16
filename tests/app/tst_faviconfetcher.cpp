@@ -57,6 +57,39 @@ class tst_faviconfetcher : public QObject {
     };
 
 private slots:
+    void refetchesIconAfterCacheWasCleared() {
+        FakeHttpServer srv;
+        srv.routeStatic("/favicon.ico", 200, kPng);
+        QTemporaryDir cache;
+        Fixture f(srv.baseUrl());
+        auto feed = *f.store.feed(f.feed);
+        feed.iconPath = cache.filePath("missing.ico");
+        f.store.updateFeedState(feed);
+        FaviconFetcher fetcher(f.store, &nam, cache.path());
+        QSignalSpy spy(&fetcher, &FaviconFetcher::fetched);
+        fetcher.fetchMissing(f.account);
+        QTRY_COMPARE_WITH_TIMEOUT(spy.size(), 1, 1500);
+        QVERIFY(QFile::exists(f.store.feed(f.feed)->iconPath));
+    }
+    void independentLibrariesDoNotOverwriteIcons() {
+        FakeHttpServer first, second;
+        first.routeStatic("/favicon.ico", 200, kPng);
+        second.routeStatic("/favicon.ico", 200, kPng);
+        QTemporaryDir cache;
+        Fixture a(first.baseUrl()), b(second.baseUrl());
+        QCOMPARE(a.feed, b.feed);
+        FaviconFetcher one(a.store, &nam, cache.path()), two(b.store, &nam, cache.path());
+        QSignalSpy savedA(&one, &FaviconFetcher::fetched), savedB(&two, &FaviconFetcher::fetched);
+        one.fetchMissing(a.account);
+        two.fetchMissing(b.account);
+        QTRY_COMPARE(savedA.size(), 1);
+        QTRY_COMPARE(savedB.size(), 1);
+        const auto pathA = a.store.feed(a.feed)->iconPath;
+        const auto pathB = b.store.feed(b.feed)->iconPath;
+        QVERIFY(QFile::exists(pathA));
+        QVERIFY(QFile::exists(pathB));
+        QVERIFY(pathA != pathB);
+    }
     void faviconUrlFromSite() {
         QCOMPARE(FaviconFetcher::faviconUrl("https://example.com/blog/"), QUrl("https://example.com/favicon.ico"));
         QCOMPARE(FaviconFetcher::faviconUrl("https://example.com"), QUrl("https://example.com/favicon.ico"));
@@ -138,14 +171,16 @@ private slots:
         FakeHttpServer srv;
         srv.routeStatic("/favicon.ico", 200, kPng, {{"Content-Type", "image/png"}});
         QTemporaryDir cache;
-        QVERIFY(QFile::setPermissions(cache.path(), QFile::ReadOwner | QFile::ExeOwner));
         Fixture fx(srv.baseUrl() + "/");
-        FaviconFetcher fetcher(fx.store, &nam, cache.path());
+        // A file in place of the cache directory blocks writes even for root in CI.
+        QFile blocked(cache.filePath("icons"));
+        QVERIFY(blocked.open(QIODevice::WriteOnly));
+        blocked.close();
+        FaviconFetcher fetcher(fx.store, &nam, blocked.fileName());
         QSignalSpy spy(&fetcher, &FaviconFetcher::fetched);
         fetcher.fetchMissing(fx.account);
         QTRY_COMPARE_WITH_TIMEOUT(srv.requests.size(), 1, 5000);
         QTest::qWait(300);
-        QFile::setPermissions(cache.path(), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
         QCOMPARE(spy.count(), 0);
         QVERIFY(fx.store.feed(fx.feed)->iconPath.isEmpty());
     }

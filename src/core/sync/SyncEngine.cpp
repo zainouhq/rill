@@ -198,8 +198,9 @@ void SyncEngine::applyBatch(const AccountRecord& account, const ItemBatch& batch
         } else {
             if (!r.notModified) {
                 m_store.upsertArticles(feed.id, r.feed.items, now);
-                if (!r.etag.isEmpty()) feed.etag = r.etag;
-                if (!r.lastModified.isEmpty()) feed.lastModified = r.lastModified;
+                // Only a 304 reuses old validators. A fresh response replaces both.
+                feed.etag = r.etag;
+                feed.lastModified = r.lastModified;
                 if (feed.siteUrl.isEmpty()) feed.siteUrl = r.feed.siteUrl;
                 if (feed.title.isEmpty()) feed.title = r.feed.title;
             }
