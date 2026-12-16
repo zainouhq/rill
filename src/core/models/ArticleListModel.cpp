@@ -145,30 +145,18 @@ void ArticleListModel::rebuildFeedTitles() {
 }
 
 QList<ArticleRecord> ArticleListModel::fetch() const {
-    QList<ArticleRecord> rows;
-    if (!m_query.trimmed().isEmpty()) {
-        if (m_view.filter != ViewFilter::All) {
-            // Same stickiness as the plain list: the filtered hits plus the rows already on screen
-            // that stopped matching the filter, so reading (or unstarring) a result doesn't shift
-            // the rows below it (mark-on-scroll would then mark rows the reader never saw).
-            rows = m_store.search(m_view, m_query, kRowLimit);
-            QSet<qint64> present;
-            for (const auto& r : rows) present.insert(r.id);
-            QList<qint64> stuck;
-            for (qint64 id : m_sticky) if (!present.contains(id)) stuck << id;
-            if (!stuck.isEmpty()) rows += m_store.searchAmong(stuck, m_query);
-        } else {
-            rows = m_store.search(m_view, m_query);
-        }
-        std::sort(rows.begin(), rows.end(), newestFirst);   // search orders by date alone; ties need a stable order across reloads
-    } else {
-        rows = m_store.articles(m_view, kRowLimit);
-        if (m_view.filter != ViewFilter::All && !m_sticky.isEmpty()) {
-            QSet<qint64> present;
-            for (const auto& r : rows) present.insert(r.id);
-            QList<qint64> stuck;
-            for (qint64 id : m_sticky) if (!present.contains(id)) stuck << id;
-            if (!stuck.isEmpty()) rows += m_store.articlesByIds(stuck);
+    const bool searching = !m_query.trimmed().isEmpty();
+    constexpr auto fields = Store::Fields::List;
+    auto rows = searching ? m_store.search(m_view, m_query, kRowLimit, fields)
+                          : m_store.articles(m_view, kRowLimit, 0, fields);
+    // Keep previously visible hits in place when reading or unstarring an item.
+    // Moving the next row up would mark an unseen article read on scroll.
+    if (!m_sticky.isEmpty()) {
+        auto missing = m_sticky;
+        for (const auto& row : rows) missing.remove(row.id);
+        if (!missing.isEmpty()) {
+            const auto ids = missing.values();
+            rows += searching ? m_store.searchAmong(ids, m_query, fields) : m_store.articlesByIds(ids, fields);
             std::sort(rows.begin(), rows.end(), newestFirst);
         }
     }
@@ -234,7 +222,7 @@ void ArticleListModel::reload() {
         const ArticleRecord& a = fresh[i];
         const ArticleRecord& b = m_rows[i];
         if (a.isRead == b.isRead && a.isStarred == b.isStarred && a.title == b.title && a.summary == b.summary
-            && a.author == b.author && a.url == b.url) continue;
+            && a.author == b.author && a.url == b.url && a.publishedAt == b.publishedAt) continue;
         m_rows[i] = a;
         emit dataChanged(index(int(i)), index(int(i)));
     }

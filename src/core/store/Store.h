@@ -62,13 +62,14 @@ public:
     void updateFeedState(const FeedRecord& f);
     void removeFeed(qint64 id);
 
-    // articles (Task 6)
+    // List models need only metadata. Full records remain the default for other callers.
+    enum class Fields { Full, List };
     UpsertResult upsertArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 fetchedAt);
     qint64 insertRemoteArticle(const ArticleRecord& a);      // FreshRSS/read-later rows; upsert on (feed_id, guid)
-    QList<ArticleRecord> articles(const ViewSelector& view, int limit = 500, int offset = 0) const;
+    QList<ArticleRecord> articles(const ViewSelector& view, int limit = 500, int offset = 0, Fields fields = Fields::Full) const;
     std::optional<ArticleRecord> article(qint64 id) const;
     std::optional<ArticleRecord> articleByRemoteId(const QString& remoteId) const;
-    QList<ArticleRecord> articlesByIds(const QList<qint64>& ids) const;   // the existing articles among `ids`, in no order
+    QList<ArticleRecord> articlesByIds(const QList<qint64>& ids, Fields fields = Fields::Full) const;   // the existing articles among `ids`, in no order
     void setRead(qint64 articleId, bool read);
     void setStarred(qint64 articleId, bool starred);
     void setReaderHtml(qint64 articleId, const QString& html);
@@ -86,8 +87,8 @@ public:
     RemoteStateResult applyRemoteState(qint64 accountId, const QSet<QString>& unreadRemoteIds, const QSet<QString>& starredRemoteIds);
     int unreadCount(const ViewSelector& view) const;
     QList<qint64> unreadAccountIds(const ViewSelector& view) const;      // distinct accounts with an unread article in view
-    QList<ArticleRecord> search(const ViewSelector& view, const QString& query, int limit = 200) const;
-    QList<ArticleRecord> searchAmong(const QList<qint64>& ids, const QString& query) const;   // the matches among `ids`
+    QList<ArticleRecord> search(const ViewSelector& view, const QString& query, int limit = 200, Fields fields = Fields::Full) const;
+    QList<ArticleRecord> searchAmong(const QList<qint64>& ids, const QString& query, Fields fields = Fields::Full) const;   // the matches among `ids`
     UnreadCounts unreadCounts() const;
     // Deletes read, unstarred articles published before the retention cutoff, except Read Later and
     // rows a pending action still refers to; leaves a tombstone so a later fetch can't re-insert them.

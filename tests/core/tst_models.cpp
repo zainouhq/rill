@@ -34,6 +34,25 @@ class tst_models : public QObject {
         return {};
     }
 private slots:
+    void listAndSearchLeaveArticleBodiesInTheDatabase() {
+        Store s; QVERIFY(s.open(":memory:")); seed(s);
+        ArticleListModel model(s);
+        const auto id = model.articleIdAt(0);
+        QVERIFY(!s.article(id)->contentHtml.isEmpty());
+        QVERIFY(model.rows().first().contentHtml.isEmpty());
+        model.setSearchQuery("garden");
+        QCOMPARE(model.articleIdAt(0), id);
+        QVERIFY(model.rows().first().bodyText.isEmpty());
+    }
+    void resavingTopLinkRefreshesTimestamp() {
+        Store s; QVERIFY(s.open(":memory:")); seed(s);
+        const auto feed = s.feeds(s.accountByKind("readlater")->id).first();
+        s.saveReadLater(feed.id, "https://example.test", 100);
+        ArticleListModel model(s);
+        model.setView({ViewKind::ReadLater});
+        s.saveReadLater(feed.id, "https://example.test", 200);
+        QCOMPARE(role(model, 0, "publishedAt").toLongLong(), 200);
+    }
     void initTestCase() {
         // QAbstractItemModelTester probes Qt::DecorationRole (expects a QPixmap), which isn't
         // registered in this guiless test binary and prints a benign "invalid type" QWARN the

@@ -493,7 +493,10 @@ ArticleRecord articleFrom(const QSqlQuery& q) {
 }
 
 // "a.id, a.feed_id, ..." for queries that alias the articles table as `a`.
-QString aliasedColumns() {
+QString aliasedColumns(Store::Fields fields) {
+    if (fields == Store::Fields::List)
+        return QStringLiteral("a.id, a.feed_id, NULL, NULL, a.url, a.title, a.author, a.published_at, a.summary, "
+                              "NULL, NULL, NULL, a.is_read, a.is_starred, a.fetched_at");
     return "a." + QString::fromLatin1(kArticleColumns).replace(", ", ", a.");
 }
 
@@ -612,13 +615,13 @@ qint64 Store::insertRemoteArticle(const ArticleRecord& a) {
     return q.lastInsertId().toLongLong();
 }
 
-QList<ArticleRecord> Store::articles(const ViewSelector& view, int limit, int offset) const {
+QList<ArticleRecord> Store::articles(const ViewSelector& view, int limit, int offset, Fields fields) const {
     QList<ArticleRecord> out;
     QVariantList binds;
     const QString where = viewWhere(view, binds);
     QSqlQuery q(m_db);
     q.prepare(QStringLiteral("SELECT %1 FROM articles a WHERE %2 ORDER BY a.published_at DESC, a.id DESC LIMIT ? OFFSET ?")
-                  .arg(aliasedColumns(), where));
+                  .arg(aliasedColumns(fields), where));
     for (const auto& b : binds) q.addBindValue(b);
     q.addBindValue(limit); q.addBindValue(offset);
     if (!q.exec()) { qCWarning(rillStore) << "articles" << q.lastError().text(); return out; }
@@ -634,7 +637,7 @@ std::optional<ArticleRecord> Store::article(qint64 id) const {
     return std::nullopt;
 }
 
-QList<ArticleRecord> Store::articlesByIds(const QList<qint64>& ids) const {
+QList<ArticleRecord> Store::articlesByIds(const QList<qint64>& ids, Fields fields) const {
     QList<ArticleRecord> out;
     constexpr int kChunk = 500;   // stay well under SQLite's bound-parameter limit
     for (int i = 0; i < ids.size(); i += kChunk) {
@@ -642,7 +645,7 @@ QList<ArticleRecord> Store::articlesByIds(const QList<qint64>& ids) const {
         QStringList marks;
         for (int j = 0; j < chunk.size(); ++j) marks << QStringLiteral("?");
         QSqlQuery q(m_db);
-        q.prepare(QStringLiteral("SELECT %1 FROM articles WHERE id IN (%2)").arg(kArticleColumns, marks.join(',')));
+        q.prepare(QStringLiteral("SELECT %1 FROM articles a WHERE a.id IN (%2)").arg(aliasedColumns(fields), marks.join(',')));
         for (qint64 id : chunk) q.addBindValue(id);
         if (!exec(q, "articlesByIds")) return out;
         while (q.next()) out.append(articleFrom(q));
@@ -724,7 +727,8 @@ qint64 Store::saveReadLater(qint64 feedId, const QString& url, qint64 now) {
         QSqlQuery q(m_db);
         q.prepare("UPDATE articles SET is_read = 0, published_at = ?, fetched_at = ? WHERE id = ?");
         q.addBindValue(now); q.addBindValue(now); q.addBindValue(id);
-        if (exec(q, "saveReadLater/revive")) signalArticlesChanged();
+        if (!exec(q, "saveReadLater/revive")) return 0;
+        signalArticlesChanged();
         return id;
     }
     ArticleRecord a;
@@ -823,7 +827,7 @@ QList<qint64> Store::unreadAccountIds(const ViewSelector& view) const {
     return out;
 }
 
-QList<ArticleRecord> Store::search(const ViewSelector& view, const QString& query, int limit) const {
+QList<ArticleRecord> Store::search(const ViewSelector& view, const QString& query, int limit, Fields fields) const {
     QList<ArticleRecord> out;
     const QString match = ftsQuery(query);
     if (match.isEmpty()) return out;
@@ -831,8 +835,8 @@ QList<ArticleRecord> Store::search(const ViewSelector& view, const QString& quer
     const QString where = viewWhere(view, binds);
     QSqlQuery q(m_db);
     q.prepare(QStringLiteral("SELECT %1 FROM articles_fts f JOIN articles a ON a.id = f.rowid "
-                             "WHERE articles_fts MATCH ? AND %2 ORDER BY a.published_at DESC LIMIT ?")
-                  .arg(aliasedColumns(), where));
+                             "WHERE articles_fts MATCH ? AND %2 ORDER BY a.published_at DESC, a.id DESC LIMIT ?")
+                  .arg(aliasedColumns(fields), where));
     q.addBindValue(match);
     for (const auto& b : binds) q.addBindValue(b);
     q.addBindValue(limit);
@@ -841,7 +845,7 @@ QList<ArticleRecord> Store::search(const ViewSelector& view, const QString& quer
     return out;
 }
 
-QList<ArticleRecord> Store::searchAmong(const QList<qint64>& ids, const QString& query) const {
+QList<ArticleRecord> Store::searchAmong(const QList<qint64>& ids, const QString& query, Fields fields) const {
     QList<ArticleRecord> out;
     const QString match = ftsQuery(query);
     if (match.isEmpty()) return out;
@@ -852,7 +856,7 @@ QList<ArticleRecord> Store::searchAmong(const QList<qint64>& ids, const QString&
         for (int j = 0; j < chunk.size(); ++j) marks << QStringLiteral("?");
         QSqlQuery q(m_db);
         q.prepare(QStringLiteral("SELECT %1 FROM articles_fts f JOIN articles a ON a.id = f.rowid "
-                                 "WHERE articles_fts MATCH ? AND a.id IN (%2)").arg(aliasedColumns(), marks.join(',')));
+                                 "WHERE articles_fts MATCH ? AND a.id IN (%2)").arg(aliasedColumns(fields), marks.join(',')));
         q.addBindValue(match);
         for (qint64 id : chunk) q.addBindValue(id);
         if (!q.exec()) { qCWarning(rillStore) << "searchAmong" << q.lastError().text(); return out; }
