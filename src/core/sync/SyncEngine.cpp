@@ -120,6 +120,10 @@ void SyncEngine::runAccount(const Job& job) {
                 if (!batch.ok) { finishAccount(source, account, batch.error); return; }
                 applyBatch(account, batch.value);
                 source->fetchStateIds([this, source, account, fetchStartedAt](Result<StateSnapshot> state) {
+                    if (!state.ok && state.error.startsWith("auth:")) {
+                        finishAccount(source, account, state.error);
+                        return;
+                    }
                     if (!state.ok) qCWarning(rillSync) << "fetching read/starred state for" << account.name << "failed:" << state.error;
                     else if (state.value.available && m_store.account(account.id)) {
                         const auto r = m_store.applyRemoteState(account.id, state.value.unreadRemoteIds, state.value.starredRemoteIds);

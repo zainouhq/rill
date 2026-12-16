@@ -1,11 +1,13 @@
 #include "FreshRssClient.h"
 #include "Log.h"
+#include "Url.h"
 #include "Version.h"
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkReply>
 #include <QRegularExpression>
+#include <QSet>
 #include <QTimer>
 #include <memory>
 
@@ -26,6 +28,16 @@ QByteArray encodeParams(const QList<QPair<QString, QString>>& params) {
     return out;
 }
 
+// A missing id would turn a partial server response into an authoritative deletion.
+QString itemId(const QJsonValue& value) {
+    if (!value.isString() && !value.isDouble()) return {};
+    const QString id = FreshRssClient::longItemId(value.toVariant().toString());
+    static const QRegularExpression hex(QStringLiteral("^[0-9a-fA-F]{16}$"));
+    if (!id.startsWith(kItemPrefix) || !hex.match(id.mid(kItemPrefix.size())).hasMatch()) return {};
+    // Existing libraries use the server's long ID verbatim as the article GUID.
+    return id;
+}
+
 // Errors end up in toasts: one line, about 80 characters.
 QString shorten(const QString& s) {
     const QString line = s.trimmed().section('\n', 0, 0).trimmed();
@@ -36,12 +48,14 @@ QString shorten(const QString& s) {
 FreshRssClient::FreshRssClient(QNetworkAccessManager* nam, QObject* parent) : QObject(parent), m_nam(nam) {}
 
 void FreshRssClient::setEndpoint(const QString& endpoint) {
-    QString e = endpoint.trimmed();
-    while (e.endsWith('/')) e.chop(1);
+    const QUrl url = normalizeWebUrl(endpoint);
+    if (url.isEmpty() || url.hasQuery() || url.hasFragment()) {
+        m_endpoint.clear();
+        return;
+    }
+    QString e = url.toString(QUrl::FullyEncoded | QUrl::StripTrailingSlash);
     if (e.endsWith(kBase, Qt::CaseInsensitive)) e.chop(kBase.size());
     while (e.endsWith('/')) e.chop(1);
-    // QUrl::scheme() misparses "host:port" (dots are legal in scheme names), so test for "://" instead.
-    if (!e.isEmpty() && !e.contains(QStringLiteral("://"))) e.prepend(QStringLiteral("https://"));
     m_endpoint = e;
 }
 
@@ -94,6 +108,9 @@ QString FreshRssClient::parseJson(const QByteArray& body, const QString& require
     out = doc.object();
     if (!requiredArrayKey.isEmpty() && !out.value(requiredArrayKey).isArray())
         return QStringLiteral("bad response: missing '%1' array").arg(requiredArrayKey);
+    const auto continuation = out.value("continuation");
+    if (!continuation.isUndefined() && !continuation.isNull() && !continuation.isString() && !continuation.isDouble())
+        return QStringLiteral("bad response: invalid continuation");
     return {};
 }
 
@@ -135,7 +152,7 @@ void FreshRssClient::track(QNetworkReply* reply, const char* method, const QStri
     connect(reply, &QNetworkReply::finished, reply, &QObject::deleteLater);   // even if this client is gone by then
     connect(reply, &QNetworkReply::finished, this, [reply, method, path, cutOff, ok = std::move(ok), fail = std::move(fail)] {
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-        const QByteArray body = cutOff->isEmpty() ? reply->readAll() : QByteArray();
+        const QByteArray body = cutOff->isEmpty() && reply->isOpen() ? reply->readAll() : QByteArray();
         QString problem = cutOff->isEmpty() ? classify(reply, status, body) : *cutOff;
         if (problem.isEmpty()) problem = ok(body);
         if (problem.isEmpty()) return;
@@ -146,11 +163,21 @@ void FreshRssClient::track(QNetworkReply* reply, const char* method, const QStri
 }
 
 void FreshRssClient::login(const QString& email, const QString& password, Callback<QString> done) {
+    if (m_endpoint.isEmpty()) {
+        done(Result<QString>::failure("Enter a valid FreshRSS server URL without a query or fragment"));
+        return;
+    }
     const QString saved = m_token;
     m_token.clear();
     post("/accounts/ClientLogin", {{"Email", email}, {"Passwd", password}}, [this, done](const QByteArray& body) {
         for (const auto& line : body.split('\n')) {
-            if (line.startsWith("Auth=")) { m_token = QString::fromUtf8(line.mid(5)).trimmed(); m_writeToken.clear(); done(Result<QString>::success(m_token)); return QString(); }
+            if (!line.startsWith("Auth=")) continue;
+            const QString token = QString::fromUtf8(line.mid(5)).trimmed();
+            if (token.isEmpty()) continue;
+            m_token = token;
+            m_writeToken.clear();
+            done(Result<QString>::success(m_token));
+            return QString();
         }
         return QStringLiteral("bad response: no Auth token in the login reply");
     }, [this, saved, done](int, const QString& problem) { m_token = saved; done(Result<QString>::failure(problem)); });
@@ -161,11 +188,25 @@ void FreshRssClient::subscriptionList(Callback<QList<GReaderSubscription>> done)
         QJsonObject root;
         if (QString err = parseJson(body, "subscriptions", root); !err.isEmpty()) return err;
         QList<GReaderSubscription> out;
+        QSet<QString> ids, urls;
         for (const auto v : root.value("subscriptions").toArray()) {
             const auto o = v.toObject();
             GReaderSubscription s;
             s.id = o.value("id").toString(); s.title = o.value("title").toString(); s.url = o.value("url").toString(); s.htmlUrl = o.value("htmlUrl").toString();
-            for (const auto c : o.value("categories").toArray()) s.categories << qMakePair(c.toObject().value("id").toString(), c.toObject().value("label").toString());
+            if (!s.id.startsWith("feed/") || s.id.size() == 5 || ids.contains(s.id))
+                return QStringLiteral("bad response: invalid or duplicate subscription id");
+            ids.insert(s.id);
+            if (s.url.isEmpty()) s.url = s.id.mid(5);
+            if (urls.contains(s.url)) return QStringLiteral("bad response: duplicate subscription URL");
+            urls.insert(s.url);
+            const auto categories = o.value("categories");
+            if (!categories.isUndefined() && !categories.isArray()) return QStringLiteral("bad response: invalid categories");
+            for (const auto c : categories.toArray()) {
+                const auto category = c.toObject();
+                const QString id = category.value("id").toString();
+                if (id.isEmpty()) return QStringLiteral("bad response: missing category id");
+                s.categories << qMakePair(id, category.value("label").toString(id));
+            }
             out << s;
         }
         done(Result<QList<GReaderSubscription>>::success(out));
@@ -183,7 +224,11 @@ void FreshRssClient::streamItemIds(const QString& stream, const QString& exclude
         QJsonObject root;
         if (QString err = parseJson(body, "itemRefs", root); !err.isEmpty()) return err;
         GReaderIds out;
-        for (const auto v : root.value("itemRefs").toArray()) out.ids << longItemId(v.toObject().value("id").toVariant().toString());
+        for (const auto v : root.value("itemRefs").toArray()) {
+            const QString id = itemId(v.toObject().value("id"));
+            if (id.isEmpty()) return QStringLiteral("bad response: invalid item reference");
+            out.ids << id;
+        }
         out.continuation = root.value("continuation").toVariant().toString();
         done(Result<GReaderIds>::success(out));
         return QString();
@@ -192,7 +237,7 @@ void FreshRssClient::streamItemIds(const QString& stream, const QString& exclude
 
 GReaderItem FreshRssClient::parseItem(const QJsonObject& o) {
     GReaderItem it;
-    it.id = longItemId(o.value("id").toString());
+    it.id = itemId(o.value("id"));
     it.title = o.value("title").toString();
     it.author = o.value("author").toString();
     it.published = o.value("published").toVariant().toLongLong();
@@ -206,6 +251,15 @@ GReaderItem FreshRssClient::parseItem(const QJsonObject& o) {
     return it;
 }
 
+QString FreshRssClient::parseItems(const QJsonObject& root, QList<GReaderItem>& items) {
+    for (const auto v : root.value("items").toArray()) {
+        auto item = parseItem(v.toObject());
+        if (item.id.isEmpty() || item.feedStreamId.isEmpty()) return QStringLiteral("bad response: incomplete item");
+        items << std::move(item);
+    }
+    return {};
+}
+
 void FreshRssClient::streamContents(const QString& stream, qint64 olderThan, int n, const QString& continuation, Callback<GReaderContents> done) {
     Params q;
     if (olderThan > 0) q.append({"ot", QString::number(olderThan)});
@@ -217,8 +271,8 @@ void FreshRssClient::streamContents(const QString& stream, qint64 olderThan, int
         QJsonObject root;
         if (QString err = parseJson(body, "items", root); !err.isEmpty()) return err;
         GReaderContents out;
-        for (const auto v : root.value("items").toArray()) out.items << parseItem(v.toObject());
-        out.continuation = root.value("continuation").toString();
+        if (QString err = parseItems(root, out.items); !err.isEmpty()) return err;
+        out.continuation = root.value("continuation").toVariant().toString();
         done(Result<GReaderContents>::success(out));
         return QString();
     }, [done](int, const QString& problem) { done(Result<GReaderContents>::failure(problem)); });
@@ -237,7 +291,7 @@ void FreshRssClient::itemContentsStep(std::shared_ptr<QStringList> remaining, st
     post("/reader/api/0/stream/items/contents", form, [this, remaining, acc, done](const QByteArray& body) {
         QJsonObject root;
         if (QString err = parseJson(body, "items", root); !err.isEmpty()) return err;
-        for (const auto v : root.value("items").toArray()) acc->append(parseItem(v.toObject()));
+        if (QString err = parseItems(root, *acc); !err.isEmpty()) return err;
         itemContentsStep(remaining, acc, done);
         return QString();
     }, [done](int, const QString& problem) { done(Result<QList<GReaderItem>>::failure(problem)); }, {{"output", "json"}});

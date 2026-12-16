@@ -50,6 +50,60 @@ class tst_freshrssclient : public QObject {
         it.author = "A"; it.content = "<p>" + title + "</p>"; it.feedStreamId = "feed/https://site/feed"; it.published = published; it.read = read; it.starred = star; return it;
     }
 private slots:
+    void emptyLoginTokenFails() {
+        FakeGReaderServer srv;
+        srv.validToken = "  ";
+        FreshRssClient c(&nam); c.setEndpoint(srv.baseUrl());
+        std::optional<Result<QString>> r;
+        c.login("me@example.com", "secret", [&](Result<QString> x) { r = x; });
+        QTRY_VERIFY(r.has_value());
+        QVERIFY(!r->ok);
+    }
+    void numericItemIdsAndContinuation() {
+        FakeGReaderServer srv;
+        FreshRssClient c(&nam); c.setEndpoint(srv.baseUrl()); c.setAuthToken("AUTHTOKEN");
+        srv.overridePath = "/reader/api/0/stream/contents/user/-/state/com.google/reading-list";
+        srv.overrideBody = R"({"items":[{"id":42,"origin":{"streamId":"feed/1"}}],"continuation":42})";
+        std::optional<Result<GReaderContents>> r;
+        c.streamContents("user/-/state/com.google/reading-list", 0, 500, {}, [&](Result<GReaderContents> x) { r = x; });
+        QTRY_VERIFY(r.has_value());
+        QVERIFY(r->ok);
+        QCOMPARE(r->value.items.size(), 1);
+        QCOMPARE(r->value.items.first().id, FreshRssClient::longItemId("42"));
+        QCOMPARE(r->value.continuation, "42");
+    }
+    void longIdsKeepTheirStoredCase() {
+        FakeGReaderServer srv;
+        FreshRssClient c(&nam); c.setEndpoint(srv.baseUrl()); c.setAuthToken("AUTHTOKEN");
+        const QString stream = "user/-/state/com.google/reading-list";
+        const QString id = "tag:google.com,2005:reader/item/00000000000000AF";
+        srv.overridePath = "/reader/api/0/stream/contents/" + stream;
+        srv.overrideBody = R"({"items":[{"id":"tag:google.com,2005:reader/item/00000000000000AF","origin":{"streamId":"feed/1"}}]})";
+        std::optional<Result<GReaderContents>> page;
+        c.streamContents(stream, 0, 500, {}, [&](Result<GReaderContents> x) { page = x; });
+        QTRY_VERIFY(page.has_value());
+        QVERIFY(page->ok);
+        QCOMPARE(page->value.items.size(), 1);
+        QCOMPARE(page->value.items.first().id, id);
+
+        srv.overridePath = "/reader/api/0/stream/items/ids";
+        srv.overrideBody = R"({"itemRefs":[{"id":"tag:google.com,2005:reader/item/00000000000000AF"}]})";
+        std::optional<Result<GReaderIds>> refs;
+        c.streamItemIds(stream, {}, 500, {}, [&](Result<GReaderIds> x) { refs = x; });
+        QTRY_VERIFY(refs.has_value());
+        QVERIFY(refs->ok);
+        QCOMPARE(refs->value.ids, QStringList{id});
+    }
+    void invalidContinuationCannotEndStateSync() {
+        FakeGReaderServer srv;
+        FreshRssClient c(&nam); c.setEndpoint(srv.baseUrl()); c.setAuthToken("AUTHTOKEN");
+        srv.overridePath = "/reader/api/0/stream/items/ids";
+        srv.overrideBody = R"({"itemRefs":[],"continuation":{}})";
+        std::optional<Result<GReaderIds>> r;
+        c.streamItemIds("user/-/state/com.google/reading-list", {}, 500, {}, [&](Result<GReaderIds> x) { r = x; });
+        QTRY_VERIFY(r.has_value());
+        QVERIFY(!r->ok);
+    }
     void idConversion() {
         QCOMPARE(FreshRssClient::longItemId("12345"), "tag:google.com,2005:reader/item/0000000000003039");
         QCOMPARE(FreshRssClient::longItemId("tag:google.com,2005:reader/item/0000000000003039"), "tag:google.com,2005:reader/item/0000000000003039");
@@ -67,6 +121,17 @@ private slots:
         QCOMPARE(c.endpoint(), "http://rss.example.com");   // an explicit scheme is left alone
         c.setEndpoint("freshrss.example.com:8080");
         QCOMPARE(c.endpoint(), "https://freshrss.example.com:8080");   // host:port is not a scheme
+    }
+    void invalidServerAddressFailsBeforeLogin() {
+        FreshRssClient c(&nam);
+        for (const auto* address : {"https://", "ftp://example.com", "https://example.com/?q=test", "https://example.com/#feed"}) {
+            c.setEndpoint(address);
+            QVERIFY(c.endpoint().isEmpty());
+            std::optional<Result<QString>> r;
+            c.login("me", "password", [&](Result<QString> x) { r = x; });
+            QTRY_VERIFY(r.has_value());
+            QVERIFY(!r->ok);
+        }
     }
     void loginStoresTokenAndRejectsBadPassword() {
         FakeGReaderServer srv;

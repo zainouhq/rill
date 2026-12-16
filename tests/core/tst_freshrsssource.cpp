@@ -49,6 +49,32 @@ class tst_freshrsssource : public QObject {
                   << item("0000000000000004", "four", kNow - 300, false, false, "feed/https://other/feed");
     }
 private slots:
+    void malformedSubscriptionCannotEraseLocalData() {
+        Env e(&nam); seedServer(e.srv);
+        RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
+        e.srv.overridePath = "/reader/api/0/subscription/list";
+        e.srv.overrideBody = R"({"subscriptions":[{"id":"feed/https://site/feed"},null]})";
+        RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
+        QCOMPARE(e.store.feeds(e.acc).size(), 2);
+        QCOMPARE(e.store.articles({ViewKind::All}).size(), 3);
+        QVERIFY(e.store.account(e.acc)->lastError.startsWith("bad response:"));
+    }
+    void malformedStateCannotMarkEverythingRead() {
+        Env e(&nam); seedServer(e.srv);
+        RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
+        e.srv.overridePath = "/reader/api/0/stream/items/ids";
+        e.srv.overrideBody = R"({"itemRefs":[{}]})";
+        RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
+        QCOMPARE(e.store.unreadCounts().perAccount.value(e.acc), 2);
+    }
+    void expiredLoginDuringStateSyncRequiresSignIn() {
+        Env e(&nam); seedServer(e.srv);
+        RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
+        e.srv.overridePath = "/reader/api/0/stream/items/ids";
+        e.srv.overrideStatus = 401;
+        RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
+        QVERIFY(e.store.account(e.acc)->lastError.startsWith("auth:"));
+    }
     void firstSyncPopulatesEverything() {
         Env e(&nam); seedServer(e.srv);
         RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
@@ -103,8 +129,7 @@ private slots:
         const auto one = *e.store.articleByRemoteId("tag:google.com,2005:reader/item/0000000000000001");
         e.store.setRead(one.id, true);
         e.engine.queue().record(e.acc, one.id, "read", kNow);
-        const auto site = *std::find_if(e.store.feeds(e.acc).begin(), e.store.feeds(e.acc).end(), [](const FeedRecord& f) { return f.url == "https://site/feed"; });
-        e.engine.queue().recordMarkAllRead(e.acc, "feed:" + QString::number(site.id), kNow - 50, kNow);
+        e.engine.queue().recordMarkAllRead(e.acc, "feed:" + QString::number(one.feedId), kNow - 50, kNow);
         RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
         QVERIFY(e.srv.editCalls.contains("add:user/-/state/com.google/read|tag:google.com,2005:reader/item/0000000000000001"));
         QCOMPARE(e.srv.markAllCalls.size(), 1);

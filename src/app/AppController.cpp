@@ -476,6 +476,7 @@ void AppController::addFreshRssAccount(const QString& name, const QString& endpo
         a.endpoint = client->endpoint();   // normalised: scheme added, greader.php suffix and trailing slashes gone
         a.username = email.trimmed(); a.authToken = r.value;
         const qint64 id = m_store.addAccount(a);
+        if (!id) { emit accountSetupFailed("Could not save the account"); return; }
         emit accountSetupSucceeded(id);
         const bool plain = QUrl(a.endpoint).scheme().compare(QLatin1String("http"), Qt::CaseInsensitive) == 0;
         emit toast(plain ? QStringLiteral("Signed in to %1. Warning: plain http sends your password and token unencrypted").arg(a.name)

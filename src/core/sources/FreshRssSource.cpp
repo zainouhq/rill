@@ -34,7 +34,7 @@ void FreshRssSource::fetchSubscriptions(const QList<FeedRecord>&, Callback<Subsc
         QSet<QString> seenFolders;
         for (const auto& s : r.value) {
             FeedRecord f;
-            f.remoteId = s.id; f.url = s.url.isEmpty() ? s.id.mid(5) : s.url; f.siteUrl = s.htmlUrl; f.title = s.title;
+            f.remoteId = s.id; f.url = s.url; f.siteUrl = s.htmlUrl; f.title = s.title;
             snap.feeds << f;
             if (!s.categories.isEmpty()) {
                 const auto& cat = s.categories.first();

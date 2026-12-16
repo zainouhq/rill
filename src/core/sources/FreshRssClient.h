@@ -62,6 +62,7 @@ private:
     // Recurses (via a plain member-function call from the completion callback, not a self-referencing
     // closure) until `remaining` is drained 100 ids at a time.
     void itemContentsStep(std::shared_ptr<QStringList> remaining, std::shared_ptr<QList<GReaderItem>> acc, Callback<QList<GReaderItem>> done);
+    static QString parseItems(const QJsonObject& root, QList<GReaderItem>& items);
     static GReaderItem parseItem(const QJsonObject& o);
     static QString classify(const QNetworkReply* reply, int status, const QByteArray& body);
     // Parses `body` as a JSON object; if `requiredArrayKey` is non-empty, also requires that key to hold
