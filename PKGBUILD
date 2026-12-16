@@ -6,14 +6,16 @@
 # package of the same name as that AUR one and "upgrades" it. Both ship /usr/bin/rill, hence conflicts.
 pkgname=rill-reader
 conflicts=('rill')
-pkgver=0.1.0.r97.gc4a3a7a
+pkgver=0.1.0
 pkgrel=1
 pkgdesc="Keyboard-first RSS reader for Omarchy with FreshRSS sync"
 arch=('x86_64')
 url="https://github.com/zainou/rill"
 license=('MIT' 'Apache-2.0')    # Rill, and the bundled Readability.js
-depends=('qt6-base' 'qt6-declarative' 'qt6-webengine' 'qt6-svg' 'hicolor-icon-theme')
-makedepends=('cmake' 'ninja' 'librsvg')
+depends=('qt6-base>=6.9' 'qt6-declarative>=6.9' 'qt6-webengine>=6.9' 'qt6-svg'
+         'qt6-wayland' 'fontconfig' 'hicolor-icon-theme')
+optdepends=('ttf-font-nerd: UI icons on desktops without a Nerd Font')
+makedepends=('cmake>=3.25' 'ninja' 'librsvg' 'git')
 options=('!debug')
 source=()
 
@@ -42,4 +44,5 @@ build() {
 
 package() {
     DESTDIR="$pkgdir" cmake --install "$srcdir/build"
+    mv "$pkgdir/usr/share/licenses/rill" "$pkgdir/usr/share/licenses/$pkgname"
 }

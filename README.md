@@ -52,13 +52,14 @@ the next successful sync.
 
 ## Build
 
-Requires Qt 6.8+ (Core, Network, Sql, Gui, Quick, QuickControls2, WebEngineCore,
+Requires Qt 6.9+ (Core, Network, Sql, Gui, Quick, QuickControls2, WebEngineCore,
 WebEngineQuick) and CMake 3.25+. The tests also need Qt's QuickTest and Test modules; they are
 built by default, and `-DRILL_BUILD_TESTS=OFF` skips them. To install runtime and build
 dependencies on Arch, run:
 
 ```bash
-sudo pacman -S qt6-base qt6-declarative qt6-webengine qt6-svg cmake ninja librsvg
+sudo pacman -S --needed base-devel git cmake ninja librsvg qt6-base qt6-declarative \
+    qt6-webengine qt6-svg qt6-wayland fontconfig hicolor-icon-theme
 ```
 
 Then configure and build:
@@ -68,8 +69,9 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
 cmake --build build
 ```
 
-Alternatively, run `scripts/check.sh [build-dir]` to validate packaging metadata,
-configure, build, and run tests.
+Run `scripts/check.sh [build-dir]` to validate packaging metadata, configure, build and run
+the tests. On Arch the checks also need `desktop-file-utils`, `appstream` and `libxml2`.
+Install a Nerd Font for the interface icons if your desktop does not include one.
 
 ### macOS
 
@@ -133,8 +135,8 @@ details that automated tests don't cover, see `docs/MOTION-CHECKLIST.md`.
 ## License
 
 Rill is MIT licensed (`LICENSE`). It bundles Mozilla's Readability.js, which is Apache-2.0
-(`third_party/readability/LICENSE.md`); both licences are installed under
-`/usr/share/licenses/rill/`.
+(`third_party/readability/LICENSE.md`). The Arch package installs both licenses under
+`/usr/share/licenses/rill-reader/`.
 
 ## Design docs
 

@@ -68,7 +68,7 @@ endif
 test:
 	$(CMAKE_CONFIGURE) -B "$(TEST_DIR)" -DCMAKE_BUILD_TYPE=Debug -DRILL_BUILD_TESTS=ON
 	cmake --build "$(TEST_DIR)"
-	ctest --test-dir "$(TEST_DIR)" --output-on-failure
+	ctest --test-dir "$(TEST_DIR)" --output-on-failure --no-tests=error
 
 clean:
 	rm -rf "$(BUILD_DIR)" "$(TEST_DIR)"

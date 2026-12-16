@@ -7,8 +7,8 @@ if [ "$(uname -s)" != Darwin ]; then   # freedesktop metadata; macOS builds Rill
     desktop-file-validate data/rill.desktop
     appstreamcli validate --no-net data/org.rill.Rill.metainfo.xml
 fi
-xmllint --noout data/rill.svg 2>/dev/null || true
-cmake -S . -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Debug >/dev/null
+xmllint --noout data/rill.svg
+cmake -S . -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Debug -DRILL_BUILD_TESTS=ON
 cmake --build "$build"
-QT_FORCE_STDERR_LOGGING=1 ctest --test-dir "$build" --output-on-failure
+QT_FORCE_STDERR_LOGGING=1 ctest --test-dir "$build" --output-on-failure --no-tests=error
 echo "check: ok"
