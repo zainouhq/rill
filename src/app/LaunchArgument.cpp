@@ -13,6 +13,7 @@ LaunchArgument classifyLaunchArgument(const QString& arg) {
     const QUrl url(arg);
     if (!feedLink && (url.isLocalFile() || !arg.contains("://"))) {
         const QString path = url.isLocalFile() ? url.toLocalFile() : arg;
+        if (path.contains('\n') || path.contains('\r')) return {LaunchArgument::None, {}};
         // Absolute, because a running instance would resolve a relative path against its own cwd.
         if (path.endsWith(".opml", Qt::CaseInsensitive)) return {LaunchArgument::ImportOpml, QFileInfo(path).absoluteFilePath()};
     }

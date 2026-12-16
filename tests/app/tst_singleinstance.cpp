@@ -147,6 +147,17 @@ private slots:
         QCOMPARE(tooLong.tryListen(), SingleInstance::Error);
         QVERIFY(!tooLong.errorString().isEmpty());
     }
+    void databaseOverridesUseDistinctSockets() {
+        QTemporaryDir dir;
+        const auto primary = dir.filePath("primary.db"), other = dir.filePath("other.db");
+        QCOMPARE(SingleInstance::socketForDatabase(primary, primary), SingleInstance::defaultSocketPath());
+        const auto socket = SingleInstance::socketForDatabase(other, primary);
+        QVERIFY(socket != SingleInstance::defaultSocketPath());
+        QFile db(other);
+        QVERIFY(db.open(QIODevice::WriteOnly));
+        db.close();
+        QCOMPARE(SingleInstance::socketForDatabase(dir.filePath("./other.db"), primary), socket);
+    }
     void defaultPathAvoidsTmp() {
         const QByteArray oldXdg = qgetenv("XDG_RUNTIME_DIR");
         qunsetenv("XDG_RUNTIME_DIR");

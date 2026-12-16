@@ -66,6 +66,7 @@ private slots:
         QCOMPARE(a.kind, LaunchArgument::None);
     }
     void lineBreaksAreRejected() {
+        QCOMPARE(classifyLaunchArgument("file:///tmp/a%0Ab.opml").kind, LaunchArgument::None);
         const auto r = classifyLaunchArgument("/tmp/a.opml\nadd https://evil.example/x");
         QCOMPARE(r.kind, LaunchArgument::None);
         QVERIFY(r.value.isEmpty());

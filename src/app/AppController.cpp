@@ -363,7 +363,7 @@ void AppController::openFeedMenuAction(qint64 feedId, const QString& action) {
     if (action.startsWith("rename:")) { renameFeed(feedId, action.mid(7)); return; }
 }
 
-QString AppController::importOpml(const QString& path) {
+QString AppController::importOpml(const QString& path, bool refreshAfter) {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) return QStringLiteral("Error: cannot open %1").arg(path);
     OpmlDocument doc; QString err;
@@ -377,7 +377,7 @@ QString AppController::importOpml(const QString& path) {
         const QString url = normalizeWebUrl(of.xmlUrl).toString();   // same rules as addFeed: no file:, no garbage
         if (url.isEmpty() || existing.contains(url)) { ++skipped; return; }
         FeedRecord f; f.accountId = local->id; f.url = url; f.siteUrl = of.htmlUrl; f.title = of.title; f.folderId = folderId;
-        m_store.upsertFeed(f);
+        if (!m_store.upsertFeed(f)) { ++skipped; return; }
         existing.insert(url);
         ++imported;
     };
@@ -386,10 +386,11 @@ QString AppController::importOpml(const QString& path) {
     for (const auto& folder : doc.folders) {
         FolderRecord fr; fr.accountId = local->id; fr.title = folder.title;
         const qint64 folderId = m_store.upsertFolder(fr);
+        if (!folderId) { skipped += folder.feeds.size(); continue; }
         for (const auto& of : folder.feeds) add(of, folderId);
     }
     m_store.endBulk();
-    if (imported > 0) m_engine.refreshAll(true);
+    if (refreshAfter && imported > 0) m_engine.refreshAll(true);
     return QStringLiteral("Imported %1 feeds in %2 folders (%3 skipped)").arg(imported).arg(doc.folders.size()).arg(skipped);
 }
 

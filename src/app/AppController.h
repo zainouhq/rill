@@ -68,7 +68,7 @@ public:
     Q_INVOKABLE QVariantMap feedDetails(qint64 feedId);
     Q_INVOKABLE void setFeedAlwaysReaderView(qint64 feedId, bool on);
     Q_INVOKABLE void openFeedMenuAction(qint64 feedId, const QString& action);
-    Q_INVOKABLE QString importOpml(const QString& path);
+    Q_INVOKABLE QString importOpml(const QString& path, bool refreshAfter = true);
     Q_INVOKABLE QString exportOpml(const QString& path);
     Q_INVOKABLE QVariantMap articleDetails(qint64 id);
     Q_INVOKABLE QString articleHtml(qint64 id, bool readerView);

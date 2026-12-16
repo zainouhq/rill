@@ -1,4 +1,5 @@
 #include "SingleInstance.h"
+#include <QCryptographicHash>
 #include <QDeadlineTimer>
 #include <QDir>
 #include <QFile>
@@ -41,6 +42,20 @@ QString SingleInstance::defaultSocketPath() {
     const QString localData = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
     QDir().mkpath(localData);
     return localData + "/rill.sock";
+}
+
+QString SingleInstance::socketForDatabase(const QString& path, const QString& defaultPath) {
+    // Resolve parent symlinks even before the first launch creates the database.
+    const auto resolved = [](const QString& name) {
+        const QFileInfo file(name);
+        if (file.exists()) return file.canonicalFilePath();
+        const auto dir = file.absoluteDir().canonicalPath();
+        return dir.isEmpty() ? file.absoluteFilePath() : QDir(dir).filePath(file.fileName());
+    };
+    const auto key = resolved(path);
+    if (key == resolved(defaultPath)) return defaultSocketPath();
+    const auto hash = QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha256).toHex().left(16);
+    return defaultSocketPath() + "-" + QString::fromLatin1(hash);
 }
 
 SingleInstance::Role SingleInstance::tryListen() {

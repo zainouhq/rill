@@ -2,15 +2,20 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QKeyEvent>
+#include <QKeySequence>
 #include <QNetworkAccessManager>
 #include <QQmlApplicationEngine>
+#include <QQuickWindow>
 #include <QStandardPaths>
 #include <QStyleHints>
+#include <QTemporaryDir>
 #include <QTextStream>
 #include <QTimer>
 #include <QtQml>
 #include <QtQml/qqmlextensionplugin.h>
 #include <QtWebEngineQuick/qtwebenginequickglobal.h>
+#include <optional>
 #include "AppController.h"
 #include "FaviconFetcher.h"
 #include "LaunchArgument.h"
@@ -32,7 +37,37 @@ static int fail(const QString& message) {
     return 1;
 }
 
+// Omarchy's offscreen app preview runs with an isolated store and settings.
+// Send normal key events so the preview follows the same focus rules as a user.
+static void capturePreview(QQuickWindow* window, const QString& path) {
+    const auto size = qEnvironmentVariable("OMARCHY_LOOK_SIZE").split('x');
+    if (size.size() == 2) window->resize(size.first().toInt(), size.last().toInt());
+    const auto keys = qEnvironmentVariable("OMARCHY_LOOK_KEYS").split(' ', Qt::SkipEmptyParts);
+    int delay = 800;
+    for (const auto& text : keys) {
+        const QKeySequence key(text);
+        if (key.isEmpty()) continue;
+        QTimer::singleShot(delay, window, [window, combo = key[0]] {
+            for (const auto type : {QEvent::KeyPress, QEvent::KeyRelease}) {
+                QKeyEvent event(type, combo.key(), combo.keyboardModifiers());
+                QCoreApplication::sendEvent(window, &event);
+            }
+        });
+        delay += 300;
+    }
+    const int settle = qEnvironmentVariableIntValue("OMARCHY_LOOK_DELAY_MS");
+    QTimer::singleShot(delay + qBound(0, settle, 60000), window, [window, path] {
+        QCoreApplication::exit(window->grabWindow().save(path) ? 0 : 1);
+    });
+}
+
 int main(int argc, char* argv[]) {
+#ifdef Q_OS_LINUX
+    // Allow imports and command help over SSH without a display server.
+    const bool headless = qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM") && qEnvironmentVariableIsEmpty("DISPLAY")
+                          && qEnvironmentVariableIsEmpty("WAYLAND_DISPLAY");
+    if (headless) qputenv("QT_QPA_PLATFORM", "offscreen");
+#endif
     QtWebEngineQuick::initialize();
     QGuiApplication app(argc, argv);
     QCoreApplication::setApplicationName("rill");
@@ -55,6 +90,12 @@ int main(int argc, char* argv[]) {
     parser.process(app);
 
     const QStringList positional = parser.positionalArguments();
+    if (positional.size() + parser.values(importOpt).size() + parser.values(addOpt).size() > 1)
+        return fail("provide only one URL or OPML file per launch");
+    if (parser.isSet(importOpt) && parser.value(importOpt).isEmpty()) return fail("missing import path");
+    if (parser.isSet(dbOpt) && parser.value(dbOpt).isEmpty()) return fail("missing database path");
+    if (parser.isSet(socketOpt) && parser.value(socketOpt).isEmpty()) return fail("missing socket path");
+    if (parser.isSet(widthOpt) && parser.value(widthOpt).toInt() <= 0) return fail("width must be a positive integer");
     for (const QString& s : {parser.value(importOpt), parser.value(addOpt), positional.value(0)})
         if (s.contains('\n') || s.contains('\r')) return fail("the path or URL must not contain line breaks");   // the instance protocol is line-based
 
@@ -68,17 +109,27 @@ int main(int argc, char* argv[]) {
     if (!positional.isEmpty()) {
         const LaunchArgument launch = classifyLaunchArgument(positional.first());
         if (launch.kind == LaunchArgument::None) return fail("not an OPML file or web URL: " + positional.first());
-        if (launch.kind == LaunchArgument::ImportOpml && importPath.isEmpty()) importPath = launch.value;
-        else if (launch.kind == LaunchArgument::AddUrl && addUrl.isEmpty()) addUrl = launch.value;
+        if (launch.kind == LaunchArgument::ImportOpml) importPath = launch.value;
+        else if (launch.kind == LaunchArgument::AddUrl) addUrl = launch.value;
         else if (launch.kind == LaunchArgument::Subscribe) subscribeUrl = launch.value;
     }
+    if (importPath.contains('\n') || importPath.contains('\r')) return fail("invalid import path");
     const QByteArray message = !importPath.isEmpty()   ? "import " + importPath.toUtf8()
                              : !addUrl.isEmpty()       ? "add " + addUrl.toUtf8()
                              : !subscribeUrl.isEmpty() ? "subscribe " + subscribeUrl.toUtf8()
                                                        : QByteArray("raise");
     if (message.size() > SingleInstance::MaxMessageSize) return fail("the path or URL is too long");
 
-    const QString socketPath = parser.isSet(socketOpt) ? parser.value(socketOpt) : SingleInstance::defaultSocketPath();
+    const QString screenshot = qEnvironmentVariable("OMARCHY_LOOK_SCREENSHOT");
+    std::optional<QTemporaryDir> preview;
+    if (!screenshot.isEmpty()) {
+        preview.emplace();
+        if (!preview->isValid()) return fail("cannot create preview directory");
+    }
+    const QString defaultDb = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/rill.db";
+    const QString dbPath = preview ? QStringLiteral(":memory:") : parser.isSet(dbOpt) ? parser.value(dbOpt) : defaultDb;
+    const QString socketPath = preview ? preview->filePath("rill.sock") : parser.isSet(socketOpt) ? parser.value(socketOpt)
+                              : SingleInstance::socketForDatabase(dbPath, defaultDb);
     SingleInstance instance(socketPath);   // holds the single-instance lock until exit
     switch (instance.tryListen()) {
     case SingleInstance::Primary: break;
@@ -92,12 +143,11 @@ int main(int argc, char* argv[]) {
         return fail("cannot reach the running Rill instance at " + socketPath);
     }
 
-    QString dbPath = parser.value(dbOpt);
-    if (dbPath.isEmpty()) {
-        const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
-        QDir().mkpath(dir);
-        dbPath = dir + "/rill.db";
-    }
+#ifdef Q_OS_LINUX
+    if (headless && importPath.isEmpty() && !preview)
+        return fail("a display or running Rill instance is required");
+#endif
+    if (dbPath == defaultDb) QDir().mkpath(QFileInfo(dbPath).absolutePath());
     rill::Store store;
     QString error;
     if (!store.open(dbPath, &error)) {
@@ -112,10 +162,11 @@ int main(int argc, char* argv[]) {
         if (a.kind == "freshrss") return new rill::FreshRssSource(&nam, a, store.feeds(a.id), store.folders(a.id), parent);
         return nullptr;
     });
-    FaviconFetcher favicons(store, &nam, QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + "/icons");
+    const QString cache = preview ? preview->path() : QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+    FaviconFetcher favicons(store, &nam, cache + "/icons");
     QObject::connect(&engine, &rill::SyncEngine::accountFinished, &favicons,
                       [&favicons](qint64 accountId, const QString&) { favicons.fetchMissing(accountId); });
-    Settings settings(Settings::defaultPath());
+    Settings settings(preview ? preview->filePath("rill.conf") : Settings::defaultPath());
     rill::ThemeProvider theme;
     theme.setFallbackDark(app.styleHints()->colorScheme() != Qt::ColorScheme::Light);
     // Without an Omarchy theme (macOS, other desktops) the palette follows the system appearance live.
@@ -126,7 +177,7 @@ int main(int argc, char* argv[]) {
     controller.ensureDefaultAccounts();
 
     if (!importPath.isEmpty()) {
-        const QString result = controller.importOpml(importPath);
+        const QString result = controller.importOpml(importPath, false);
         QTextStream(stdout) << result << '\n';
         return result.startsWith("Error") ? 1 : 0;
     }
@@ -139,12 +190,17 @@ int main(int argc, char* argv[]) {
 
     QQmlApplicationEngine qml;
     qml.loadFromModule("Rill", "Main");
-    if (qml.rootObjects().isEmpty()) return 1;
-    if (parser.isSet(widthOpt)) qml.rootObjects().first()->setProperty("width", parser.value(widthOpt).toInt());
+    auto* window = qobject_cast<QQuickWindow*>(qml.rootObjects().value(0));
+    if (!window) return fail("cannot load the main window");
+    if (parser.isSet(widthOpt)) window->setWidth(parser.value(widthOpt).toInt());
 
     // An add or subscribe request is handled exactly as if it had been forwarded.
     if (message != "raise")
         QTimer::singleShot(0, &controller, [&controller, line = QString::fromUtf8(message)] { controller.handleInstanceMessage(line); });
-    QTimer::singleShot(1500, &engine, [&engine] { engine.refreshAll(false); });
+    if (preview) capturePreview(window, screenshot);
+    else if (settings.refreshIntervalMinutes() > 0)
+        QTimer::singleShot(1500, &engine, [&engine, &settings] {
+            if (settings.refreshIntervalMinutes() > 0) engine.refreshAll(false);
+        });
     return app.exec();
 }

@@ -122,6 +122,12 @@ private slots:
         QCOMPARE(e.c.viewKind(), int(ViewKind::All));
         QCOMPARE(e.c.viewId(), 0);
     }
+    void standaloneImportDoesNotStartASync() {
+        Env e;
+        QSignalSpy sync(&e.engine, &SyncEngine::syncingChanged);
+        QVERIFY(e.c.importOpml(QStringLiteral(RILL_FIXTURES_DIR "/opml/nested.opml"), false).startsWith("Imported 3"));
+        QCOMPARE(sync.size(), 0);
+    }
     void ensuresDefaultAccountsOnce() {
         Env e; e.c.ensureDefaultAccounts();
         QCOMPARE(e.store.accounts().size(), 2);

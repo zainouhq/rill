@@ -112,8 +112,10 @@ monospace font and the icons show as boxes. Shortcuts written with `Ctrl` use `�
 
 Useful flags:
 
-- `--db <path>` — use a specific SQLite database file instead of the default app-data location.
-- `--import <file.opml>` — import an OPML file into the Local account and exit.
+- `--db <path>` — use a separate SQLite database and running instance. Settings and
+  the icon cache are shared across databases.
+- `--import <file.opml>` — import into the Local account and exit. On Linux this works
+  without a display. An open instance handles the import and refreshes the new feeds.
 - `--add <url>` — save a URL to Read Later; if Rill is already running, this is forwarded to
   the running instance instead of starting a second one.
 - `--socket <path>` — override the single-instance socket path.
@@ -131,6 +133,13 @@ ctest --test-dir build --output-on-failure
 This runs the core, app, and QML test suites (QML tests are labelled `qml`; the WebEngine
 snapshot test is labelled `webengine`). For manual verification of motion and interaction
 details that automated tests don't cover, see `docs/MOTION-CHECKLIST.md`.
+
+Omarchy’s app preview can capture a clean window with a temporary database, settings
+and icon cache. For example, to inspect Settings with a light theme, run
+
+```bash
+omarchy agent look app --theme catppuccin-latte --keys 'Ctrl+,' -- ./build/src/app/rill
+```
 
 ## License
 

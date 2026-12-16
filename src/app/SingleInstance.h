@@ -16,6 +16,7 @@ public:
     QString errorString() const { return m_error; }
     static bool sendToPrimary(const QString& socketPath, const QByteArray& message, int timeoutMs = 1000);
     static QString defaultSocketPath();
+    static QString socketForDatabase(const QString& path, const QString& defaultPath);
 
 signals:
     void messageReceived(const QByteArray& line);
