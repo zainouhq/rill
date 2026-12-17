@@ -130,7 +130,7 @@ public:
     // instead of once per row.
     // Only pair a successful beginBulk with endBulk. A failed write can abort
     // the whole batch by passing false. Only a committed batch emits signals.
-    bool beginBulk();
+    bool beginBulk(bool reserveWriter = false);
     bool endBulk(bool success = true);
 
 signals:
@@ -142,6 +142,7 @@ signals:
 
 private:
     bool migrate(QString* error);
+    qint64 findOrInsertFolder(const FolderRecord& f);
     qint64 insertFolder(const FolderRecord& f);
     bool validParent(qint64 accountId, qint64 parentId, qint64 movingId, int height) const;
     QString viewWhere(const ViewSelector& view, QVariantList& binds) const;

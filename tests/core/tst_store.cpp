@@ -141,6 +141,44 @@ private slots:
         QVERIFY(!moved);
         QCOMPARE(first.subscriptions(f.acc).folders.value(0).size(), 1);
     }
+    void concurrentCreateCannotOutgrowMovedParent() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("create.db");
+        Store first; QVERIFY(first.open(path));
+        const auto f = makeFixture(&first);
+        FolderRecord folder; folder.accountId = f.acc;
+        for (int i = 1; i < kMaxFolderDepth; ++i) {
+            folder.title = QString::number(i);
+            const auto id = first.upsertFolder(folder);
+            QVERIFY(id);
+            folder.parentId = id;
+        }
+        const auto destination = folder.parentId;
+        folder.parentId = f.folder; folder.title = "Child";
+        QSemaphore ready, start;
+        bool opened = false;
+        qint64 created = 0;
+        std::unique_ptr<QThread> worker(QThread::create([&] {
+            Store second;
+            opened = second.open(path);
+            ready.release();
+            start.acquire();
+            if (opened) created = second.upsertFolder(folder);
+        }));
+        worker->start();
+        ready.acquire();
+        const bool begun = first.beginBulk();
+        const bool moved = begun && first.moveFolder(f.folder, destination);
+        start.release();
+        QTest::qWait(100);   // The old parent depth is still visible to the second connection.
+        const bool committed = begun && first.endBulk();
+        worker->wait();
+        QVERIFY(opened && moved && committed);
+        QCOMPARE(created, 0);
+        QCOMPARE(first.folders(f.acc).size(), kMaxFolderDepth);
+        QVERIFY(first.moveFolder(f.folder, std::nullopt));
+        QVERIFY(first.upsertFolder(folder));
+    }
     void rejectsForeignFeedFolderOnInsertAndUpdate() {
         Store s; QVERIFY(s.open(":memory:"));
         const auto f = makeFixture(&s);

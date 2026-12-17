@@ -137,14 +137,17 @@ bool Store::open(const QString& path, QString* error) {
 
 bool Store::isOpen() const { return m_db.isOpen(); }
 
-bool Store::beginBulk() {
+bool Store::beginBulk(bool reserveWriter) {
     // Qt's SQLite driver does not nest transaction()/commit() (a nested transaction() call fails
     // with "cannot start a transaction within a transaction"), so only the outermost beginBulk
     // opens the real transaction; inner Store methods that would otherwise run their own
     // transaction (e.g. upsertArticles) check m_bulkDepth and skip it, running inside this one.
-    if (m_bulkDepth == 0 && !m_db.transaction()) {
-        qCWarning(rillStore) << "beginBulk failed:" << m_db.lastError().text();
-        return false;
+    if (m_bulkDepth == 0) {
+        QSqlQuery begin(m_db);
+        if (!begin.exec(reserveWriter ? "BEGIN IMMEDIATE" : "BEGIN")) {
+            qCWarning(rillStore) << "beginBulk failed:" << begin.lastError().text();
+            return false;
+        }
     }
     ++m_bulkDepth;
     return true;
@@ -358,6 +361,14 @@ bool Store::validParent(qint64 accountId, qint64 parentId, qint64 movingId, int 
 }
 
 qint64 Store::upsertFolder(const FolderRecord& f) {
+    // Wait for any concurrent move before checking whether a new child fits.
+    if (!f.parentId || m_bulkDepth) return findOrInsertFolder(f);
+    if (!beginBulk(/*reserveWriter=*/true)) return 0;
+    const auto id = findOrInsertFolder(f);
+    return endBulk(id != 0) ? id : 0;
+}
+
+qint64 Store::findOrInsertFolder(const FolderRecord& f) {
     if (f.parentId && (!f.remoteId.isEmpty() || !validParent(f.accountId, *f.parentId, 0, 1))) return 0;
     QSqlQuery find(m_db);
     if (!f.remoteId.isEmpty()) {
