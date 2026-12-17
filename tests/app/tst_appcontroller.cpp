@@ -223,6 +223,43 @@ private slots:
             QCOMPARE(e.store.feeds(e.local()).size(), 2);
         }
     }
+    void reorderedBranchesWithDuplicateSubscriptions_data() {
+        QTest::addColumn<bool>("alreadyAtRoot");
+        QTest::newRow("twice-per-leaf") << false;
+        QTest::newRow("already-at-root") << true;
+    }
+    void reorderedBranchesWithDuplicateSubscriptions() {
+        QFETCH(bool, alreadyAtRoot);
+        Env e;
+        const auto path = e.dir.filePath("duplicates.opml");
+        QHash<QString, qint64> parents;
+        for (const auto& names : {QStringList{"a", "b"}, QStringList{"b", "a"}}) {
+            QFile file(path); QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write("<opml><body>");
+            for (const auto& name : names) {
+                const auto feed = QString("<outline xmlUrl='https://%1.example/feed'/>").arg(name).toUtf8();
+                if (alreadyAtRoot) file.write(feed);
+                file.write("<outline text='Same'><outline text='" + name.toUtf8() + "'>");
+                file.write(feed);
+                if (!alreadyAtRoot) file.write(feed);
+                file.write("</outline></outline>");
+            }
+            file.write("</body></opml>");
+            file.close();
+            QVERIFY(e.c.importOpml(path, false).startsWith("Imported"));
+            const auto folders = e.store.folders(e.local());
+            QCOMPARE(folders.size(), 4);
+            for (const auto& folder : folders) {
+                if (!folder.parentId) continue;
+                if (!parents.contains(folder.title)) parents.insert(folder.title, *folder.parentId);
+                QCOMPARE(*folder.parentId, parents.value(folder.title));
+            }
+            QVERIFY(parents.value("a") != parents.value("b"));
+            const auto feeds = e.store.feeds(e.local());
+            QCOMPARE(feeds.size(), 2);
+            for (const auto& feed : feeds) QCOMPARE(!feed.folderId, alreadyAtRoot);
+        }
+    }
     void reorderedEmptyBranchesStayDistinct() {
         Env e;
         const auto path = e.dir.filePath("empty.opml");

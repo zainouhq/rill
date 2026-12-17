@@ -14,12 +14,24 @@ class BranchKeys {
     using Branch = std::tuple<QString, QStringList, QList<int>>;
     std::map<Branch, int> keys;
 
-    int key(const QString& title, QStringList urls, QList<int> children) {
-        // The importer skips invalid URLs, so they cannot identify a branch on reimport.
-        urls.removeAll(QString());
-        urls.sort();
+    QHash<int, int> shapes;
+
+    int intern(const QString& title, QStringList urls, QList<int> children) {
         std::sort(children.begin(), children.end());
         return keys.try_emplace(Branch{title, std::move(urls), std::move(children)}, int(keys.size())).first->second;
+    }
+
+    int key(const QString& title, QStringList urls, const QList<int>& children) {
+        urls.removeAll(QString());
+        urls.removeDuplicates();
+        urls.sort();
+        const int id = intern(title, std::move(urls), children);
+        if (!shapes.contains(id)) {
+            QList<int> childShapes;
+            for (int child : children) childShapes << shapes.value(child);
+            shapes.insert(id, intern(title, {}, std::move(childShapes)));
+        }
+        return id;
     }
 
 public:
@@ -31,7 +43,7 @@ public:
         for (const auto& feed : tree.feeds.value(folder.id)) urls << normalizeWebUrl(feed.url).toString();
         QList<int> children;
         for (const auto& child : tree.folders.value(folder.id)) children << index(tree, child);
-        const int id = key(folder.title, std::move(urls), std::move(children));
+        const int id = key(folder.title, std::move(urls), children);
         stored.insert(folder.id, id);
         return id;
     }
@@ -46,7 +58,7 @@ public:
             if (childKey < 0) return -1;
             children << childKey;
         }
-        const int id = key(folder.title, std::move(urls), std::move(children));
+        const int id = key(folder.title, std::move(urls), children);
         incoming.insert(&folder, id);
         return id;
     }
@@ -54,15 +66,21 @@ public:
     QList<qint64> match(const QList<FolderRecord>& existing, const QList<OpmlFolder>& folders) const {
         QList<qint64> ids(folders.size(), 0);
         if (existing.isEmpty()) return ids;
-        QHash<int, QList<qint64>> byBranch;
-        for (const auto& f : existing) byBranch[stored.value(f.id)].append(f.id);
-        // Reserve exact matches before a new or edited sibling can claim one.
+        // Reserve exact matches first. A feed already subscribed elsewhere stays
+        // there, so match the remaining folder trees without URLs before using titles.
         QSet<qint64> matched;
-        for (qsizetype i = 0; i < folders.size(); ++i) {
-            auto& available = byBranch[incoming.value(&folders[i])];
-            if (!available.isEmpty()) {
-                ids[i] = available.takeFirst();
-                matched.insert(ids[i]);
+        for (bool structureOnly : {false, true}) {
+            const auto signature = [&](int id) { return structureOnly ? shapes.value(id) : id; };
+            QHash<int, QList<qint64>> byBranch;
+            for (const auto& f : existing)
+                if (!matched.contains(f.id)) byBranch[signature(stored.value(f.id))].append(f.id);
+            for (qsizetype i = 0; i < folders.size(); ++i) {
+                if (ids[i]) continue;
+                auto& available = byBranch[signature(incoming.value(&folders[i]))];
+                if (!available.isEmpty()) {
+                    ids[i] = available.takeFirst();
+                    matched.insert(ids[i]);
+                }
             }
         }
         QHash<QString, QList<qint64>> byTitle;
