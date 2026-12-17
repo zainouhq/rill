@@ -140,6 +140,57 @@ private slots:
             QVERIFY2(result->error.startsWith(prefix), qPrintable(result->error));
         }
     }
+    void legacyJsonOnlyWhenNoSpecificJson() {
+        FakeHttpServer server;
+        const QByteArray links = "<link rel='alternate' type='application/json; charset=utf-8' href='legacy'>"
+                                 "<link rel='alternate' type='application/rss+xml' href='rss'>";
+        server.routeStatic("/legacy-site", 200, links);
+        server.routeStatic("/modern-site", 200, links + "<link rel='alternate' type='application/feed+json' href='modern'>");
+        FeedDiscovery discovery(&nam);
+        for (const auto path : {QString("/legacy-site"), QString("/modern-site")}) {
+            std::optional<Candidates> result;
+            discovery.discover(QUrl(server.baseUrl() + path), [&](Candidates r) { result = r; });
+            QTRY_VERIFY(result);
+            QVERIFY(result->ok);
+            QSet<QString> urls;
+            for (const auto& candidate : result->value) urls.insert(candidate.url.path());
+            QCOMPARE(result->value.size(), 2);
+            QVERIFY(urls.contains("/rss"));
+            QVERIFY(urls.contains(path == "/legacy-site" ? "/legacy" : "/modern"));
+        }
+        QCOMPARE(server.requests.size(), 2);
+    }
+    void explicitJsonTypeOnDuplicateStillSuppressesGenericJson() {
+        FakeHttpServer server;
+        server.routeStatic("/", 200, "<link rel='alternate' type='application/json' href='/api'>"
+                                     "<link rel='alternate' type='application/rss+xml' href='/feed'>"
+                                     "<link rel='alternate' type='application/feed+json' href='/feed#json'>");
+        FeedDiscovery discovery(&nam);
+        std::optional<Candidates> result;
+        discovery.discover(QUrl(server.baseUrl() + "/"), [&](Candidates r) { result = r; });
+        QTRY_VERIFY(result);
+        QVERIFY(result->ok);
+        QCOMPARE(result->value.size(), 1);
+        QCOMPARE(result->value.first().url.path(), "/feed");
+    }
+    void limitsUniqueChoicesAfterFiltering() {
+        FakeHttpServer server;
+        QByteArray html;
+        for (int i = 0; i < 100; ++i)
+            html += "<link rel='stylesheet' href='style'><link rel='alternate' type='application/rss+xml' href='0'>";
+        for (int i = 1; i < 1000; ++i)
+            html += "<link rel='alternate' type='application/rss+xml' href='" + QByteArray::number(i) + "'>";
+        server.routeStatic("/", 200, html + "<base href='/feeds/'>");
+        FeedDiscovery discovery(&nam);
+        std::optional<Candidates> result;
+        discovery.discover(QUrl(server.baseUrl() + "/"), [&](Candidates r) { result = r; });
+        QTRY_VERIFY(result);
+        QVERIFY(result->ok);
+        QCOMPARE(result->value.size(), 50);
+        QCOMPARE(result->value.first().url.path(), "/feeds/0");
+        QCOMPARE(result->value.last().url.path(), "/feeds/49");
+        QCOMPARE(server.requests.size(), 1);
+    }
     void emptyRdfChannel() {
         FakeHttpServer server;
         server.routeStatic("/empty", 200, "<rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#' "

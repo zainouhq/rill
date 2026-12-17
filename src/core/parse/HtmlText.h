@@ -1,14 +1,16 @@
 #pragma once
 #include <QByteArray>
 #include <QString>
-#include <QList>
+#include <functional>
 
 namespace rill::HtmlText {
 struct Link { QString rel, type, href, title; };
-struct DocumentLinks { QString baseHref; QList<Link> links; };
+using LinkVisitor = std::function<bool(const Link&)>;
 QString decode(const QByteArray& bytes, const QByteArray& charset);
 // Inspect link elements without loading a page or executing its scripts.
-DocumentLinks links(const QString& html);
+QString baseHref(const QString& html);
+// Return false from the visitor to stop scanning without retaining the rest of the page's links.
+void visitLinks(const QString& html, const LinkVisitor& visit);
 // Strips tags and comments, drops <script>/<style> content, decodes HTML
 // entities and collapses whitespace. Block-level tags and <br> become single spaces.
 QString toPlainText(const QString& html);

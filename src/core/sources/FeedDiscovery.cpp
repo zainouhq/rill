@@ -8,19 +8,41 @@ namespace rill {
 
 namespace {
 QList<FeedCandidate> alternates(const QString& body, const QUrl& pageUrl) {
-    static const QSet<QString> formats{"application/rss+xml", "application/atom+xml", "application/feed+json"};
-    QList<FeedCandidate> result;
-    QSet<QUrl> seen;
-    const auto document = HtmlText::links(body);
-    const auto declared = pageUrl.resolved(QUrl(document.baseHref));
+    constexpr qsizetype maxChoices = 50;
+    const auto declared = pageUrl.resolved(QUrl(HtmlText::baseHref(body)));
     const auto base = isWebUrl(declared) ? declared : pageUrl;
-    for (const auto& link : document.links) {
-        if (!link.rel.simplified().split(' ').contains("alternate", Qt::CaseInsensitive)) continue;
-        if (!formats.contains(link.type.section(';', 0, 0).trimmed().toLower())) continue;
+    QList<FeedCandidate> result, legacy;
+    QSet<QUrl> seen, legacySeen;
+    bool hasJsonFeed = false;
+    HtmlText::visitLinks(body, [&](const HtmlText::Link& link) {
+        if (!link.rel.simplified().split(' ').contains("alternate", Qt::CaseInsensitive)) return true;
+        const auto type = link.type.section(';', 0, 0).trimmed().toLower();
+        const bool generic = type == "application/json";
+        if (!generic && type != "application/rss+xml" && type != "application/atom+xml" && type != "application/feed+json")
+            return true;
         const auto url = canonicalFeedUrl(base.resolved(QUrl(link.href)).adjusted(QUrl::NormalizePathSegments));
-        if (!isWebUrl(url) || seen.contains(url)) continue;
+        if (!isWebUrl(url)) return true;
+        if (type == "application/feed+json") hasJsonFeed = true;
+        if (seen.contains(url)) return true;
+
+        // Generic JSON can also be an API. Keep a bounded fallback for JSON Feed
+        // 1.0, used only if there is no explicit JSON Feed alternate.
+        if (generic) {
+            if (!hasJsonFeed && legacy.size() < maxChoices && !legacySeen.contains(url)) {
+                legacySeen.insert(url);
+                legacy.append({url, link.title.simplified(), std::nullopt});
+            }
+            return true;
+        }
         seen.insert(url);
         result.append({url, link.title.simplified(), std::nullopt});
+        return result.size() < maxChoices;
+    });
+    if (!hasJsonFeed) {
+        for (const auto& candidate : legacy) {
+            if (result.size() == maxChoices) break;
+            if (!seen.contains(candidate.url)) result.append(candidate);
+        }
     }
     return result;
 }

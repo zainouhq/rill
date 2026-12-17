@@ -153,8 +153,9 @@ Link linkAttributes(QStringView attributes) {
     return link;
 }
 
-// A single linear pass: regexes here went quadratic on unclosed <script> or '<' without '>'.
-void scanMarkup(const QString& html, bool titleTagsOnly, QString* out, DocumentLinks* document) {
+// Each scan is linear: regexes here went quadratic on unclosed <script> or '<' without '>'.
+void scanMarkup(const QString& html, bool titleTagsOnly, QString* out, QString* base = nullptr, const LinkVisitor* visit = nullptr) {
+    const bool document = base || visit;
     const QStringView s(html);
     qsizetype templateDepth = 0;
     qsizetype i = 0;
@@ -183,11 +184,15 @@ void scanMarkup(const QString& html, bool titleTagsOnly, QString* out, DocumentL
             if (!closing) ++templateDepth;
             else if (templateDepth) --templateDepth;
         }
-        if (document && !templateDepth && tagBoundary && !closing && (name == u"link" || name == u"base")) {
-            auto link = linkAttributes(s.mid(nameEnd, end - nameEnd - 1));
-            if (name == u"base") {
-                if (document->baseHref.isNull() && !link.href.isNull()) document->baseHref = link.href;
-            } else if (!link.href.isEmpty()) document->links.append(std::move(link));
+        if (document && !templateDepth && tagBoundary && !closing) {
+            const auto attributes = s.mid(nameEnd, end - nameEnd - 1);
+            if (base && name == u"base") {
+                *base = linkAttributes(attributes).href;
+                if (!base->isNull()) return;
+            } else if (visit && name == u"link") {
+                const auto link = linkAttributes(attributes);
+                if (!link.href.isEmpty() && !(*visit)(link)) return;
+            }
         }
         const bool rawText = name == u"script" || name == u"style" || (document && (name == u"title" || name == u"textarea"));
         if (!closing && rawText && s[end - 2] != u'/') {
@@ -205,7 +210,7 @@ void scanMarkup(const QString& html, bool titleTagsOnly, QString* out, DocumentL
 QString stripMarkup(const QString& html, bool titleTagsOnly) {
     QString out;
     out.reserve(html.size());
-    scanMarkup(html, titleTagsOnly, &out, nullptr);
+    scanMarkup(html, titleTagsOnly, &out);
     return out;
 }
 
@@ -219,10 +224,15 @@ QString decode(const QByteArray& bytes, const QByteArray& charset) {
     return decoder.isValid() ? QString(decoder.decode(bytes)) : QString::fromUtf8(bytes);
 }
 
-DocumentLinks links(const QString& html) {
-    DocumentLinks result;
-    scanMarkup(html, false, nullptr, &result);
-    return result;
+QString baseHref(const QString& html) {
+    // A base can appear after the links it affects. Skip the extra scan on pages without one.
+    QString base;
+    if (html.contains(u"<base", Qt::CaseInsensitive)) scanMarkup(html, false, nullptr, &base);
+    return base;
+}
+
+void visitLinks(const QString& html, const LinkVisitor& visit) {
+    scanMarkup(html, false, nullptr, nullptr, &visit);
 }
 
 QString entity(const QString& name) {
