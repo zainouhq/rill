@@ -1,4 +1,5 @@
 #include <QtTest>
+#include <QSqlQuery>
 #include "store/Store.h"
 #include "sync/ActionQueue.h"
 #include "FakeSource.h"
@@ -44,6 +45,254 @@ private slots:
         QCOMPARE(s.pendingActionCount(), 1);                  // duplicate ignored
         q.record(acc, art2, "read", 5);
         QCOMPARE(s.pendingActionCount(), 2);                  // different article kept
+    }
+    void readBatchRespectsPendingEditsAndAccountBoundaries() {
+        Store s; QVERIFY(s.open(":memory:")); seed(s);
+        ActionQueue q(s);
+        q.record(acc, art1, "unread", 1);
+        q.record(acc, art2, "star", 2);
+        QVERIFY(q.recordReads(acc, {art1, art2}, 3));
+        QVERIFY(s.pendingActionsFor(acc, art1).isEmpty());
+        auto actions = s.pendingActionsFor(acc, art2);
+        QCOMPARE(actions.size(), 2);
+        QCOMPARE(actions.last().action, "read");
+        q.recordMarkAllRead(acc, "all", 4, 4);
+        QVERIFY(q.recordReads(acc, {art2}, 5));
+        QCOMPARE(s.pendingActionsFor(acc, art2).size(), 3);
+        q.record(acc, art1, "unread", 6);
+        AccountRecord other; other.kind = "local"; other.name = "Other";
+        FeedRecord f; f.accountId = s.addAccount(other); f.url = "https://other/feed";
+        ArticleRecord a; a.feedId = s.upsertFeed(f); a.guid = "other"; a.title = "other";
+        const auto foreign = s.insertRemoteArticle(a);
+        QVERIFY(foreign > 0);
+        QVERIFY(!q.recordReads(acc, {art1, foreign}, 7));
+        QCOMPARE(s.pendingActionsFor(acc, art1).size(), 1);  // cancellation also rolls back
+        QVERIFY(s.pendingActionsFor(acc, foreign).isEmpty());
+    }
+    void reversalAfterUnacknowledgedPush_data() {
+        QTest::addColumn<bool>("restart");
+        QTest::addColumn<bool>("failDelete");
+        QTest::newRow("lost-reply") << false << false;
+        QTest::newRow("lost-reply-reopen") << true << false;
+        QTest::newRow("failed-local-delete") << false << true;
+    }
+    void reversalAfterUnacknowledgedPush() {
+        QFETCH(bool, restart);
+        QFETCH(bool, failDelete);
+        QTemporaryDir dir;
+        const auto path = dir.filePath("retry.db");
+        auto store = std::make_unique<Store>();
+        QVERIFY(store->open(path));
+        seed(*store);
+        const auto feed = store->article(art1)->feedId;
+        QList<qint64> ids;
+        for (const auto& name : {"first", "second"}) {
+            ArticleRecord item; item.feedId = feed; item.title = item.guid = item.remoteId = name;
+            ids << store->insertRemoteArticle(item);
+        }
+        struct Server : FakeSource {
+            QSet<QString> unread{"first", "second"};
+            bool loseReply = false;
+            int readBatchSize() const override { return 100; }
+            void finish(Callback<Unit> done) {
+                if (std::exchange(loseReply, false)) done(Result<Unit>::failure("network: lost reply"));
+                else done(Result<Unit>::success({}));
+            }
+            void pushReadBatch(const QStringList& remote, Callback<Unit> done) override {
+                for (const auto& id : remote) unread.remove(id);
+                finish(done);
+            }
+            void pushAction(const PendingAction& action, const std::optional<ArticleRecord>& item, Callback<Unit> done) override {
+                if (action.action == "unread") unread.insert(item->remoteId);
+                else unread.remove(item->remoteId);
+                finish(done);
+            }
+        } server;
+        auto queue = std::make_unique<ActionQueue>(*store);
+        QCOMPARE(store->markReadByIds(ids).changed, 2);
+        QVERIFY(queue->recordReads(acc, ids, 1));
+        server.loseReply = !failDelete;
+        ActionQueue::DrainResult result;
+        const auto drain = [&] { queue->drain(server, acc, [&](auto r) { result = r; }); };
+        if (failDelete) {
+            {
+                auto db = QSqlDatabase::addDatabase("QSQLITE", "failed-delete");
+                db.setDatabaseName(path);
+                QVERIFY(db.open());
+                QSqlQuery q(db);
+                QVERIFY(q.exec("CREATE TRIGGER reject_delete BEFORE DELETE ON pending_actions "
+                               "BEGIN SELECT RAISE(ABORT,'stop'); END"));
+                drain();
+                QVERIFY(q.exec("DROP TRIGGER reject_delete"));
+            }
+            QSqlDatabase::removeDatabase("failed-delete");
+        } else drain();
+        QVERIFY(!result.stoppedOn.isEmpty());
+        QVERIFY(server.unread.isEmpty());
+        QCOMPARE(store->pendingActionCount(), 2);
+        if (restart) {
+            queue.reset();
+            store = std::make_unique<Store>();
+            QVERIFY(store->open(path));
+            queue = std::make_unique<ActionQueue>(*store);
+        }
+        store->setRead(ids.first(), false);
+        queue->record(acc, ids.first(), "unread", 2);
+        drain();
+        store->applyRemoteState(acc, server.unread, {});
+        QVERIFY(!store->article(ids.first())->isRead);
+        QVERIFY(store->article(ids.last())->isRead);
+        QCOMPARE(store->pendingActionCount(), 0);
+
+        // A subsequent bulk read must also compensate for a lost individual unread.
+        store->setRead(ids.last(), false);
+        queue->record(acc, ids.last(), "unread", 3);
+        server.loseReply = true;
+        drain();
+        QCOMPARE(server.unread.size(), 2);
+        QCOMPARE(store->markReadByIds(ids).changed, 2);
+        QVERIFY(queue->recordReads(acc, ids, 4));
+        drain();
+        QVERIFY(server.unread.isEmpty());
+        QCOMPARE(store->pendingActionCount(), 0);
+    }
+    void rejectedEditKeepsStreamOrder_data() {
+        QTest::addColumn<bool>("streamFirst");
+        QTest::newRow("stream-then-unread") << true;
+        QTest::newRow("unread-then-stream") << false;
+    }
+    void rejectedEditKeepsStreamOrder() {
+        QFETCH(bool, streamFirst);
+        Store s; QVERIFY(s.open(":memory:")); seed(s);
+        ActionQueue queue(s);
+        const auto scope = "feed:" + QString::number(s.article(art1)->feedId);
+        if (streamFirst) QVERIFY(queue.recordMarkAllRead(acc, scope, 100, 100));
+        queue.record(acc, art1, "unread", 100);
+        if (!streamFirst) QVERIFY(queue.recordMarkAllRead(acc, scope, 100, 100));
+        queue.record(acc, art2, "star", 100);
+        FakeSource src;
+        const auto actions = s.pendingActions(acc);
+        src.failActions.insert(actions.first().action);
+        queue.drain(src, acc, [](auto) {});
+        QCOMPARE(src.pushed.size(), 1);
+        QCOMPARE(src.pushed.first().action, "star");
+        const auto left = s.pendingActions(acc);
+        QCOMPARE(left.size(), 2);
+        QCOMPARE(left[0].attempts, 1);
+        QCOMPARE(left[1].attempts, 0);
+        src.failActions.clear();
+        queue.drain(src, acc, [](auto) {});
+        QCOMPARE(src.pushed.size(), 3);
+        QCOMPARE(src.pushed[1].action, actions[0].action);
+        QCOMPARE(src.pushed[2].action, actions[1].action);
+        QCOMPARE(s.pendingActionCount(), 0);
+    }
+    void rejectedRetryCannotOutliveItsReversal() {
+        Store s; QVERIFY(s.open(":memory:")); seed(s);
+        ActionQueue queue(s);
+        FakeSource src;
+        queue.record(acc, art1, "read", 1);
+        src.failActions = {"read"};
+        src.failureMessage = "network: lost reply";
+        queue.drain(src, acc, [](auto) {});
+        queue.record(acc, art1, "unread", 2);
+        // The retry of the old edit fails permanently, the correction succeeds.
+        src.failureMessage = "invalid edit";
+        queue.drain(src, acc, [](auto) {});
+        QCOMPARE(src.pushed.size(), 1);
+        QCOMPARE(src.pushed.last().action, "unread");
+        src.failActions.clear();
+        queue.drain(src, acc, [](auto) {});
+        QCOMPARE(src.pushed.last().action, "unread");
+        QCOMPARE(s.pendingActionCount(), 0);
+    }
+    void rejectsCrossAccountEdits_data() {
+        QTest::addColumn<bool>("legacy");
+        QTest::newRow("enqueue") << false;
+        QTest::newRow("persisted") << true;
+    }
+    void rejectsCrossAccountEdits() {
+        QFETCH(bool, legacy);
+        QTemporaryDir dir;
+        const auto path = dir.filePath("actions.db");
+        Store s; QVERIFY(s.open(path));
+        AccountRecord a; a.kind = "freshrss"; a.name = "One";
+        const auto owner = s.addAccount(a);
+        a.name = "Two";
+        const auto other = s.addAccount(a);
+        const auto add = [&](qint64 account) {
+            FeedRecord f; f.accountId = account; f.url = "https://example.test/items";
+            ArticleRecord item; item.feedId = s.upsertFeed(f); item.title = "Article";
+            item.guid = item.remoteId = "shared-id";
+            return s.insertRemoteArticle(item);
+        };
+        const auto valid = add(owner), foreign = add(other);
+        QVERIFY(valid && foreign);
+        PendingAction p; p.accountId = owner; p.articleId = foreign; p.action = "read";
+        if (!legacy) {
+            QCOMPARE(s.enqueueAction(p), 0);
+        } else {
+            {
+                auto db = QSqlDatabase::addDatabase("QSQLITE", "legacy-action");
+                db.setDatabaseName(path);
+                QVERIFY(db.open());
+                QSqlQuery q(db);
+                for (const auto& action : {"read", "star"}) {
+                    q.prepare("INSERT INTO pending_actions(account_id,article_id,action,created_at) VALUES (?,?,?,1)");
+                    q.addBindValue(owner); q.addBindValue(foreign); q.addBindValue(action);
+                    QVERIFY(q.exec());
+                }
+            }
+            QSqlDatabase::removeDatabase("legacy-action");
+        }
+        // The malformed account may be signed out indefinitely. Reconcile the owner first.
+        s.applyRemoteState(other, {}, {"shared-id"});
+        QVERIFY(s.article(foreign)->isRead);
+        QVERIFY(s.article(foreign)->isStarred);
+        QVERIFY(!s.article(valid)->isRead);
+        struct BatchSource : FakeSource { int readBatchSize() const override { return 100; } } src;
+        ActionQueue queue(s);
+        queue.record(owner, valid, "star", 2);
+        queue.drain(src, owner, [](auto) {});
+        QCOMPARE(src.pushed.size(), 1);
+        QCOMPARE(src.pushed.first().articleId.value_or(0), valid);
+        QCOMPARE(s.pendingActionCount(), 0);
+    }
+    void rejectedReadBatchRetriesIndividuallyAndPreservesOrder() {
+        Store s; QVERIFY(s.open(":memory:")); seed(s);
+        const auto feed = s.article(art1)->feedId;
+        ArticleRecord a; a.feedId = feed; a.title = "Item";
+        QList<qint64> ids;
+        for (const auto& remote : {"first", "bad", "last"}) {
+            a.remoteId = a.guid = remote;
+            ids << s.insertRemoteArticle(a);
+        }
+        struct SourceWithBatch : FakeSource {
+            QStringList calls;
+            int readBatchSize() const override { return 100; }
+            void pushReadBatch(const QStringList& remote, Callback<Unit> done) override {
+                calls << remote.join("+");
+                done(Result<Unit>::failure("invalid item"));
+            }
+            void pushAction(const PendingAction& action, const std::optional<ArticleRecord>& item, Callback<Unit> done) override {
+                calls << action.action + ":" + item->remoteId;
+                done(item->remoteId == "bad" ? Result<Unit>::failure("invalid item") : Result<Unit>::success({}));
+            }
+        } src;
+        ActionQueue q(s);
+        QVERIFY(q.recordReads(acc, ids.mid(0, 2), 1));
+        q.record(acc, ids.first(), "star", 2);
+        q.record(acc, ids.last(), "read", 3);
+        std::optional<ActionQueue::DrainResult> result;
+        q.drain(src, acc, [&](auto r) { result = r; });
+        QVERIFY(result);
+        QCOMPARE(src.calls, (QStringList{"first+bad", "read:first", "read:bad", "star:first", "read:last"}));
+        QCOMPARE(result->pushed, 3);
+        QCOMPARE(result->failed, 1);
+        const auto left = s.pendingActions(acc);
+        QCOMPARE(left.size(), 1);
+        QCOMPARE(left.first().articleId.value_or(0), ids[1]);
+        QCOMPARE(left.first().attempts, 1);
     }
     void recordsMarkAllRead() {
         Store s; QVERIFY(s.open(":memory:")); seed(s);

@@ -250,7 +250,7 @@ private slots:
         c.subscriptionList([&](Result<QList<GReaderSubscription>> x) { r = x; });
         QTRY_VERIFY(r.has_value());
         QVERIFY(!r->ok);
-        QCOMPARE(r->error, "network: http 500: boom");                  // transient: retried without counting an attempt
+        QCOMPARE(r->error, "network: http 500");                  // transient: retried without counting an attempt
         QVERIFY(srv.overrideBody.isEmpty());                              // the one-shot override fully resets
     }
     void errorPrefixes_data() {
@@ -293,7 +293,7 @@ private slots:
         QVERIFY(!t->ok);
         QVERIFY2(t->error.startsWith("network: "), qPrintable(t->error));
     }
-    void errorsAreOneShortLine() {
+    void diagnosticsExcludeResponseContent() {
         FakeGReaderServer srv;
         FreshRssClient c(&nam); c.setEndpoint(srv.baseUrl()); c.setAuthToken("AUTHTOKEN");
         const auto errorFor = [&](int status, const QByteArray& body) {
@@ -303,12 +303,11 @@ private slots:
             if (!QTest::qWaitFor([&] { return r.has_value(); }, 5000)) return QStringLiteral("timed out");
             return r->error;
         };
-        QCOMPARE(errorFor(400, "\n  first line  \r\nsecond line with detail\n"), "http 400: first line");
-        const QString longOne = errorFor(400, QByteArray(300, 'x'));
-        QVERIFY2(longOne.size() <= 100, qPrintable(longOne));
-        QVERIFY(longOne.startsWith("http 400: xxx"));
-        // An HTML error page gives way to the status line's reason phrase.
-        QCOMPARE(errorFor(404, "<html>\r\n<head><title>404 Not Found</title></head>"), "http 404: Not Found");
+        for (const auto status : {400, 401, 403, 404, 429, 500}) {
+            const auto error = errorFor(status, "SYNTHETIC_RESPONSE_MARKER");
+            QVERIFY(error.contains(QString::number(status)));
+            QVERIFY(!error.contains("SYNTHETIC_RESPONSE_MARKER"));
+        }
     }
     void idsPageWithContinuation() {
         FakeGReaderServer srv;
@@ -399,6 +398,7 @@ private slots:
         // A 200 that isn't FreshRSS saying "OK" (a captive portal's page, say) is not a success either.
         const QString portal = edit(200, {}, "<html><body>Sign in to the Wi-Fi</body></html>");
         QVERIFY2(portal.startsWith("bad response: "), qPrintable(portal));
+        QVERIFY(!portal.contains("Wi-Fi"));
         QCOMPARE(edit(200, {}, "OK\n"), "ok");                              // FreshRSS's own reply, newline and all
     }
     void writeTokenMustLookLikeOne() {
@@ -442,7 +442,7 @@ private slots:
         c.subscriptionList([&](Result<QList<GReaderSubscription>> x) { r = x; });
         QTRY_VERIFY(r.has_value());
         QVERIFY(!r->ok);
-        QVERIFY2(r->error.startsWith("network: redirect to http://localhost:"), qPrintable(r->error));
+        QVERIFY2(r->error.startsWith("network: ") && r->error.contains("redirect") && !r->error.contains("localhost"), qPrintable(r->error));
         FakeHttpServer loginOrigin;
         loginOrigin.route("/api/greader.php/accounts/ClientLogin", [&](const FakeHttpServer::Request&) {
             FakeHttpServer::Response res; res.status = 307; res.headers["Location"] = otherOrigin + "/api/greader.php/accounts/ClientLogin"; return res; });

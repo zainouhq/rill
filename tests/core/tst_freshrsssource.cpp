@@ -49,6 +49,100 @@ class tst_freshrsssource : public QObject {
                   << item("0000000000000004", "four", kNow - 300, false, false, "feed/https://other/feed");
     }
 private slots:
+    void partialSubscriptionsLeaveTheLastCompleteSnapshotIntact_data() {
+        QTest::addColumn<int>("status");
+        QTest::addColumn<bool>("range");
+        QTest::newRow("continuation") << 200 << false;
+        QTest::newRow("partial-content") << 206 << false;
+        QTest::newRow("content-range") << 200 << true;
+    }
+    void partialSubscriptionsLeaveTheLastCompleteSnapshotIntact() {
+        QFETCH(int, status);
+        QFETCH(bool, range);
+        Env e(&nam); seedServer(e.srv);
+        RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
+        const auto other = e.store.articleByRemoteId("tag:google.com,2005:reader/item/0000000000000004");
+        QVERIFY(other);
+        e.srv.overridePath = "/reader/api/0/subscription/list";
+        e.srv.overrideStatus = status;
+        if (range) e.srv.overrideHeaders["Content-Range"] = "items 0-0/2";
+        e.srv.overrideBody = status == 206 || range
+            ? R"({"subscriptions":[{"id":"feed/https://site/feed"}]})"
+            : R"({"subscriptions":[{"id":"feed/https://site/feed"}],"continuation":"page2"})";
+        const auto checkpoint = e.store.account(e.acc)->lastSyncAt;
+        e.engine.setClock([] { return kNow + 60; });
+        // The drain has finished by the time the subscription response arrives.
+        e.engine.refreshAll(true);
+        e.engine.queue().record(e.acc, other->id, "star", kNow + 1);
+        QTRY_VERIFY(!e.engine.isSyncing());
+        QCOMPARE(e.store.account(e.acc)->lastSyncAt, checkpoint);
+        QCOMPARE(e.store.pendingActionsFor(e.acc, other->id).size(), 1);
+        QCOMPARE(e.store.feeds(e.acc).size(), 2);
+        QCOMPARE(e.store.folders(e.acc).size(), 1);
+        QVERIFY(e.store.article(other->id));
+        QVERIFY(e.store.account(e.acc)->lastError.startsWith("bad response:"));
+        RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
+        QCOMPARE(e.store.account(e.acc)->lastSyncAt, kNow + 60);
+        QCOMPARE(e.store.pendingActionCount(), 0);
+        QVERIFY(e.store.article(other->id));
+    }
+    void partialInitialContentsKeepCheckpoint_data() {
+        QTest::addColumn<int>("status");
+        QTest::addColumn<bool>("range");
+        QTest::newRow("partial-content") << 206 << false;
+        QTest::newRow("content-range") << 200 << true;
+        QTest::newRow("continuation") << 200 << false;
+    }
+    void partialInitialContentsKeepCheckpoint() {
+        QFETCH(int, status);
+        QFETCH(bool, range);
+        Env e(&nam); seedServer(e.srv);
+        auto& old = e.srv.items[2];
+        old.starred = true; // outside the recent window, only the initial POST retrieves it
+        e.srv.overridePath = "/reader/api/0/stream/items/contents";
+        e.srv.overrideStatus = status;
+        if (range) e.srv.overrideHeaders["Content-Range"] = "items 0-0/4";
+        e.srv.overrideBody = status == 200 && !range
+            ? R"({"items":[],"continuation":"page2"})"
+            : R"({"items":[{"id":"1","origin":{"streamId":"feed/https://site/feed"}}]})";
+        RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
+        QCOMPARE(e.store.account(e.acc)->lastSyncAt, 0);
+        QVERIFY(e.store.account(e.acc)->lastError.startsWith("bad response:"));
+        QVERIFY(e.store.articles({ViewKind::All}).isEmpty());
+        RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
+        QCOMPARE(e.store.account(e.acc)->lastSyncAt, kNow);
+        const auto retrieved = e.store.articleByRemoteId(old.longId);
+        QVERIFY(retrieved && retrieved->isStarred);
+        QCOMPARE(e.store.articles({ViewKind::All}).size(), 4);
+    }
+    void reversalAfterMalformedAcknowledgement_data() {
+        QTest::addColumn<bool>("read");
+        QTest::newRow("empty-read") << true;
+        QTest::newRow("malformed-star") << false;
+    }
+    void reversalAfterMalformedAcknowledgement() {
+        QFETCH(bool, read);
+        Env e(&nam); seedServer(e.srv);
+        RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
+        const auto id = e.store.articleByRemoteId(e.srv.items.first().longId)->id;
+        const auto edit = [&](bool on) {
+            if (read) e.store.setRead(id, on);
+            else e.store.setStarred(id, on);
+            const auto action = read ? (on ? "read" : "unread") : (on ? "star" : "unstar");
+            e.engine.queue().record(e.acc, id, action, kNow);
+        };
+        edit(true);
+        e.srv.editReply = read ? "" : "invalid";
+        RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
+        QVERIFY(read ? e.srv.items.first().read : e.srv.items.first().starred);
+        QCOMPARE(e.store.pendingActionCount(), 1);
+        edit(false);
+        e.srv.editReply = "OK";
+        RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
+        QCOMPARE(e.store.pendingActionCount(), 0);
+        QVERIFY(!(read ? e.srv.items.first().read : e.srv.items.first().starred));
+        QVERIFY(!(read ? e.store.article(id)->isRead : e.store.article(id)->isStarred));
+    }
     void malformedSubscriptionCannotEraseLocalData() {
         Env e(&nam); seedServer(e.srv);
         RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));

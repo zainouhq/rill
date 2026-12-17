@@ -21,8 +21,17 @@ struct UnreadCounts {
     int readLaterStarred = 0;
 };
 
+// One account, in display order within each parent. Key 0 holds the roots.
+struct SubscriptionTree {
+    QHash<qint64, QList<FolderRecord>> folders;
+    QHash<qint64, QList<FeedRecord>> feeds;
+};
+
+struct OpmlDocument;
+struct OpmlImportResult { int imported = 0, folders = 0, skipped = 0; };
+
 struct UpsertResult { int inserted = 0; int updated = 0; };
-struct RemoteStateResult { int readChanged = 0; int starChanged = 0; };
+struct RemoteStateResult { int readChanged = 0; int starChanged = 0; bool ok = false; };
 struct MarkAllReadResult {
     int changed = 0;
     QHash<qint64, QList<qint64>> idsByAccount;   // account id -> article ids this call marked read
@@ -45,20 +54,24 @@ public:
     std::optional<AccountRecord> accountByKind(const QString& kind) const;
     void updateAccount(const AccountRecord& a);
     void removeAccount(qint64 id);
-    void setAccountSyncResult(qint64 id, qint64 lastSyncAt, const QString& error);
+    bool setAccountSyncResult(qint64 id, qint64 lastSyncAt, const QString& error);
     void setAccountAuthToken(qint64 id, const QString& token);
     void setAccountMarkReadOnScroll(qint64 id, bool on);
 
     // folders
     qint64 upsertFolder(const FolderRecord& f);
+    std::optional<OpmlImportResult> importOpml(qint64 accountId, const OpmlDocument& doc);
+    bool moveFolder(qint64 id, std::optional<qint64> parentId);
+    QSet<qint64> folderFeedIds(qint64 folderId) const;  // includes subfolders
     QList<FolderRecord> folders(qint64 accountId) const;
+    SubscriptionTree subscriptions(qint64 accountId) const;
     void removeFolder(qint64 id);
 
     // feeds
     qint64 upsertFeed(const FeedRecord& f);
     QList<FeedRecord> feeds(std::optional<qint64> accountId = std::nullopt) const;
     std::optional<FeedRecord> feed(qint64 id) const;
-    void updateFeed(const FeedRecord& f);
+    bool updateFeed(const FeedRecord& f);
     void updateFeedState(const FeedRecord& f);
     void removeFeed(qint64 id);
 
@@ -66,13 +79,16 @@ public:
     enum class Fields { Full, List };
     UpsertResult upsertArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 fetchedAt);
     qint64 insertRemoteArticle(const ArticleRecord& a);      // FreshRSS/read-later rows; upsert on (feed_id, guid)
-    QList<ArticleRecord> articles(const ViewSelector& view, int limit = 500, int offset = 0, Fields fields = Fields::Full) const;
+    QList<ArticleRecord> articles(const ViewSelector& view, int limit = 500, int offset = 0, Fields fields = Fields::Full,
+                                  const QSet<qint64>& hidden = {}) const;
     std::optional<ArticleRecord> article(qint64 id) const;
     std::optional<ArticleRecord> articleByRemoteId(const QString& remoteId) const;
     QList<ArticleRecord> articlesByIds(const QList<qint64>& ids, Fields fields = Fields::Full) const;   // the existing articles among `ids`, in no order
     void setRead(qint64 articleId, bool read);
     void setStarred(qint64 articleId, bool starred);
     void setReaderHtml(qint64 articleId, const QString& html);
+    QList<qint64> unreadArticleIds(const ViewSelector& view, qint64 cutoffFetchedAt) const;
+    MarkAllReadResult markReadByIds(const QList<qint64>& ids);
     // Marks every unread article in `view` that arrived (fetched_at) at or before `cutoffFetchedAt`.
     // Arrival time, not published_at, so a future-dated item can still be cleared and the local
     // cut matches FreshRSS, whose mark-all-as-read `ts` compares crawl time.
@@ -87,7 +103,8 @@ public:
     RemoteStateResult applyRemoteState(qint64 accountId, const QSet<QString>& unreadRemoteIds, const QSet<QString>& starredRemoteIds);
     int unreadCount(const ViewSelector& view) const;
     QList<qint64> unreadAccountIds(const ViewSelector& view) const;      // distinct accounts with an unread article in view
-    QList<ArticleRecord> search(const ViewSelector& view, const QString& query, int limit = 200, Fields fields = Fields::Full) const;
+    QList<ArticleRecord> search(const ViewSelector& view, const QString& query, int limit = 200, Fields fields = Fields::Full,
+                                int offset = 0, const QSet<qint64>& hidden = {}) const;
     QList<ArticleRecord> searchAmong(const QList<qint64>& ids, const QString& query, Fields fields = Fields::Full) const;   // the matches among `ids`
     UnreadCounts unreadCounts() const;
     // Deletes read, unstarred articles published before the retention cutoff, except Read Later and
@@ -96,38 +113,50 @@ public:
 
     // pending actions
     qint64 enqueueAction(const PendingAction& a);
+    bool enqueueReads(qint64 accountId, const QList<qint64>& articleIds, qint64 now);
     QList<PendingAction> pendingActions(qint64 accountId) const;
+    // Consecutive read actions in queue order, paired with the remote article IDs.
+    QList<QPair<qint64, QString>> pendingReads(qint64 accountId, qint64 first, qint64 last, int limit) const;
     QList<PendingAction> pendingActionsFor(qint64 accountId, qint64 articleId) const;
     std::optional<PendingAction> pendingAction(qint64 id) const;
     bool hasBulkReadAfter(qint64 accountId, qint64 actionId) const;
+    qint64 lastPendingActionId() const;
     int pendingActionCount() const;
     void removeAction(qint64 id);
+    bool removeActions(const QList<qint64>& ids);
     void bumpActionAttempts(qint64 id);
     int dropPoisonedActions(qint64 accountId, int maxAttempts);   // deletes actions at the cap; returns how many
 
     // Wraps a run of writes in one transaction and coalesces articlesChanged/feedStateChanged/
     // feedsChanged/pendingActionsChanged into a single emission each when the outermost endBulk()
     // runs. Calls nest via m_bulkDepth (only the outermost begin/endBulk pair touches the database
-    // transaction — Qt's SQLite driver does not support nested transaction()/commit() calls), so a
-    // Store method that runs its own transaction internally (e.g. upsertArticles) skips that when
-    // already inside a bulk. Callers doing many writes in a loop (e.g. SyncEngine::applyBatch)
+    // transaction — Qt's SQLite driver does not support nested transaction()/commit() calls).
+    // Callers doing many writes in a loop (e.g. SyncEngine::applyBatch)
     // should wrap the loop in begin/endBulk so that models listening for these signals re-read once
     // instead of once per row.
-    void beginBulk();
-    void endBulk();
+    // Only pair a successful beginBulk with endBulk. SQL failures abort the batch.
+    // Pass false for other errors. Only a committed batch emits signals.
+    bool beginBulk(bool reserveWriter = false);
+    bool endBulk(bool success = true);
 
 signals:
     void feedsChanged();
-    void articlesChanged();
+    void articlesChanged(const QSet<qint64>& markedUnread);
     void feedStateChanged(qint64 feedId);
     void accountsChanged();
-    void pendingActionsChanged();   // the pending_actions row count may have changed (incl. FK cascades)
+    // A nonempty list means only those IDs were removed. Other changes,
+    // including unknown deletions by cascade, require a fresh snapshot.
+    void pendingActionsChanged(const QList<qint64>& removedIds);
 
 private:
+    bool exec(QSqlQuery& query, const char* what) const;
     bool migrate(QString* error);
+    qint64 findOrInsertFolder(const FolderRecord& f);
+    qint64 insertFolder(const FolderRecord& f);
+    bool validParent(qint64 accountId, qint64 parentId, qint64 movingId, int height) const;
     QString viewWhere(const ViewSelector& view, QVariantList& binds) const;
     void signalFeedsChanged();
-    void signalArticlesChanged();
+    void signalArticlesChanged(qint64 markedUnread = 0);
     void signalFeedStateChanged(qint64 feedId);
     void signalPendingActionsChanged();
     int removeScopedActions(const QString& scope);
@@ -135,9 +164,12 @@ private:
     QSqlDatabase m_db;
     QString m_connectionName;
     int m_bulkDepth = 0;
+    mutable bool m_bulkFailed = false;  // failed lookups also invalidate the transaction
     bool m_pendingFeedsChanged = false;
     bool m_pendingArticlesChanged = false;
     bool m_pendingQueueChanged = false;
+    QList<qint64> m_removedActions;
+    QSet<qint64> m_pendingUnread;
     QSet<qint64> m_pendingFeedStateChanged;
 };
 

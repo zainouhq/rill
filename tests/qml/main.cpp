@@ -65,8 +65,25 @@ QList<qint64> seed(rill::Store& store) {
 class TestSeed : public QObject {
     Q_OBJECT
 public:
-    TestSeed(rill::Store& store, qint64 accountId, const QList<qint64>& seedIds)
-        : m_store(store), m_accountId(accountId), m_seedIds(seedIds) {}
+    TestSeed(rill::Store& store, qint64 accountId, const QList<qint64>& seedIds,
+             rill::ThemeProvider& theme, const QString& themeDir)
+        : m_store(store), m_accountId(accountId), m_seedIds(seedIds), m_theme(theme), m_themeDir(themeDir) {}
+
+    Q_INVOKABLE bool setTheme(bool dark, int size) {
+        QFile file(m_themeDir + "/shell.toml");
+        if (!file.open(QIODevice::WriteOnly)) return false;
+        file.write("[font]\nbase-size = " + QByteArray::number(size) + "\n");
+        file.close();
+        m_theme.setFallbackDark(dark);
+        m_theme.reload();
+        return m_theme.dark() == dark && m_theme.textSize() == size;
+    }
+    Q_INVOKABLE qint64 wrapFolder(qint64 child, const QString& title) {
+        rill::FolderRecord folder; folder.accountId = m_accountId; folder.title = title;
+        const auto id = m_store.upsertFolder(folder);
+        return m_store.moveFolder(child, id) ? id : 0;
+    }
+    Q_INVOKABLE void removeFolder(qint64 id) { m_store.removeFolder(id); }
 
     Q_INVOKABLE void resetArticles() {
         for (int i = 0; i < m_seedIds.size(); ++i) {
@@ -160,6 +177,8 @@ private:
     rill::Store& m_store;
     qint64 m_accountId;
     QList<qint64> m_seedIds;
+    rill::ThemeProvider& m_theme;
+    QString m_themeDir;
     QStringList m_opened;
 };
 }
@@ -174,7 +193,8 @@ int main(int argc, char** argv) {
     QTemporaryDir tmp;
     Settings settings(tmp.filePath("settings.ini"));
     settings.setViewMode(0);                        // All: the tests count the seed's 5 rows; mode tests set and restore it
-    rill::ThemeProvider theme(QStringLiteral("/nonexistent-rill-theme-dir"));
+    if (!tmp.isValid() || !QDir(tmp.path()).mkdir("theme")) return 2;
+    rill::ThemeProvider theme(tmp.path());
     theme.setFontResolver([](const QString&) { return QStringLiteral("monospace"); });
     rill::SyncEngine engine(store);                 // no source factory: refresh is a no-op
     AppController controller(store, engine, settings, theme, nullptr);
@@ -182,7 +202,7 @@ int main(int argc, char** argv) {
     const QList<qint64> seedIds = seed(store);
 
     const qint64 localAccountId = store.accountByKind("local")->id;
-    TestSeed testSeed(store, localAccountId, seedIds);
+    TestSeed testSeed(store, localAccountId, seedIds, theme, tmp.filePath("theme"));
 
     qmlRegisterSingletonInstance("Rill", 1, 0, "Theme", &theme);
     qmlRegisterSingletonInstance("Rill", 1, 0, "App", &controller);

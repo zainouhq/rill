@@ -16,7 +16,223 @@ private slots:
         Store s; QString err;
         QVERIFY2(s.open(":memory:", &err), qPrintable(err));
         QCOMPARE(s.schemaVersion(), schema::kMigrationCount);
-        QCOMPARE(schema::kMigrationCount, 3);
+        QCOMPARE(schema::kMigrationCount, 4);
+    }
+    void upgradesFlatFoldersAtomically() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("flat.db");
+        {
+            auto db = QSqlDatabase::addDatabase("QSQLITE", "flat");
+            db.setDatabaseName(path);
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            for (int i = 0; i < 3; ++i)
+                for (const auto& stmt : migrationSql(i)) QVERIFY2(q.exec(stmt), qPrintable(q.lastError().text()));
+            QVERIFY(q.exec("UPDATE schema_version SET version=3"));
+            QVERIFY(q.exec("INSERT INTO accounts(id,kind,name) VALUES(1,'local','Local')"));
+            QVERIFY(q.exec("INSERT INTO folders(id,account_id,title) VALUES(5,1,'Tech / Deep')"));
+            QVERIFY(q.exec("INSERT INTO feeds(id,account_id,folder_id,url,title) VALUES(8,1,5,'https://a/feed','A')"));
+            QVERIFY(q.exec("INSERT INTO articles(id,feed_id,guid,title,published_at,fetched_at) VALUES(9,8,'g','Zebra',1,1)"));
+            // A legacy feed may reference a folder outside its own account. It must not leak into that view.
+            QVERIFY(q.exec("INSERT INTO accounts(id,kind,name) VALUES(2,'freshrss','Other')"));
+            QVERIFY(q.exec("INSERT INTO feeds(id,account_id,folder_id,url,title) VALUES(10,2,5,'https://a/feed','B')"));
+            QVERIFY(q.exec("INSERT INTO articles(id,feed_id,guid,title,published_at,fetched_at) VALUES(11,10,'g','Zebra',1,1)"));
+            QVERIFY(q.exec("CREATE TRIGGER fail_version BEFORE UPDATE ON schema_version BEGIN SELECT RAISE(ABORT,'stop'); END"));
+            {
+                Store failed; QString error;
+                QVERIFY(!failed.open(path, &error));
+                QVERIFY(!error.isEmpty());
+            }
+            QVERIFY(q.exec("SELECT version FROM schema_version"));
+            QVERIFY(q.next()); QCOMPARE(q.value(0).toInt(), 3);
+            QVERIFY(q.exec("SELECT * FROM pragma_table_info('folders') WHERE name='parent_id'"));
+            QVERIFY(!q.next());
+            QVERIFY(q.exec("DROP TRIGGER fail_version"));
+        }
+        QSqlDatabase::removeDatabase("flat");
+        Store s; QString error;
+        QVERIFY2(s.open(path, &error), qPrintable(error));
+        QCOMPARE(s.folders(1).size(), 1);
+        const auto folder = s.folders(1).first();
+        QCOMPARE(folder.id, 5);
+        QCOMPARE(folder.title, "Tech / Deep");
+        QVERIFY(!folder.parentId);
+        QCOMPARE(s.upsertFolder(folder), 5);
+        QCOMPARE(s.feed(8)->folderId.value_or(0), 5);
+        const auto hits = s.search({ViewKind::Folder, 5}, "zebra");
+        QCOMPARE(hits.size(), 1);
+        QCOMPARE(hits.first().id, 9);
+        QCOMPARE(s.unreadCounts().perFolder.value(5), 1);
+        QCOMPARE(s.markAllRead({ViewKind::Folder, 5}, 10).changed, 1);
+        QVERIFY(!s.article(11)->isRead);
+    }
+    void folderScopeIncludesEachDescendantOnce() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        FolderRecord folder; folder.accountId = f.acc; folder.title = "Branch"; folder.parentId = f.folder;
+        const auto branch = s.upsertFolder(folder);
+        folder.title = "Leaf"; folder.parentId = branch;
+        const auto leaf = s.upsertFolder(folder);
+        QVERIFY(leaf > 0);
+        QCOMPARE(s.upsertFolder(folder), leaf);
+        folder.parentId = f.folder;
+        QVERIFY(s.upsertFolder(folder) != leaf);
+        FeedRecord feed; feed.accountId = f.acc; feed.folderId = leaf; feed.url = "https://leaf/feed";
+        const auto nested = s.upsertFeed(feed);
+        for (auto id : {f.feedA, nested, f.feedB, f.readLaterFeed})
+            QCOMPARE(s.upsertArticles(id, {item("x", "Zebra", 1)}, 10).inserted, 1);
+        s.setStarred(s.articles({ViewKind::Feed, nested}).first().id, true);
+        const ViewSelector root{ViewKind::Folder, f.folder};
+        const auto counts = s.unreadCounts();
+        QCOMPARE(counts.perFolder.value(f.folder), 2);
+        QCOMPARE(counts.perFolder.value(branch), 1);
+        QCOMPARE(counts.starredPerFolder.value(f.folder), 1);
+        QCOMPARE(counts.perAccount.value(f.acc), 3);
+        QCOMPARE(s.folderFeedIds(f.folder), (QSet<qint64>{f.feedA, nested}));
+        QCOMPARE(s.articles(root).size(), 2);
+        QCOMPARE(s.search(root, "zebra").size(), 2);
+        QCOMPARE(s.unreadCount(root), 2);
+        QCOMPARE(s.unreadAccountIds(root), QList<qint64>{f.acc});
+        QCOMPARE(s.search({ViewKind::Folder, f.folder, f.readLaterAcc}, "zebra").size(), 0);
+        QCOMPARE(s.markAllRead(root, 9).changed, 0);
+        const auto marked = s.markAllRead(root, 10);
+        QCOMPARE(marked.changed, 2);
+        QCOMPARE(marked.idsByAccount.value(f.acc).size(), 2);
+        QCOMPARE(s.unreadCount(root), 0);
+        QCOMPARE(s.unreadCounts().total, 2);
+    }
+    void nestingIsLocalOnly() {
+        Store s; QVERIFY(s.open(":memory:"));
+        AccountRecord a; a.kind = "freshrss"; a.name = "Server";
+        FolderRecord folder; folder.accountId = s.addAccount(a); folder.title = "Root";
+        const auto root = s.upsertFolder(folder);
+        QVERIFY(root > 0);
+        folder.title = "Child"; folder.parentId = root;
+        QCOMPARE(s.upsertFolder(folder), 0);
+        QVERIFY(!s.moveFolder(root, std::nullopt));
+    }
+    void opposingMovesOnSeparateConnectionsCannotCreateCycle() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("moves.db");
+        Store first; QVERIFY(first.open(path));
+        const auto f = makeFixture(&first);
+        FolderRecord folder; folder.accountId = f.acc; folder.title = "B";
+        const auto b = first.upsertFolder(folder);
+        QSemaphore ready, start;
+        bool opened = false, moved = false;
+        std::unique_ptr<QThread> worker(QThread::create([&] {
+            Store second;
+            opened = second.open(path);
+            ready.release();
+            start.acquire();
+            if (opened) moved = second.moveFolder(b, f.folder);
+        }));
+        worker->start();
+        ready.acquire();
+        first.beginBulk();
+        const bool firstMoved = first.moveFolder(f.folder, b);
+        start.release();
+        // Give the second connection time to read the old roots while the first holds the write lock.
+        QTest::qWait(100);
+        first.endBulk();
+        worker->wait();
+        QVERIFY(opened);
+        QVERIFY(firstMoved);
+        QVERIFY(!moved);
+        QCOMPARE(first.subscriptions(f.acc).folders.value(0).size(), 1);
+    }
+    void concurrentCreateCannotOutgrowMovedParent() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("create.db");
+        Store first; QVERIFY(first.open(path));
+        const auto f = makeFixture(&first);
+        FolderRecord folder; folder.accountId = f.acc;
+        for (int i = 1; i < kMaxFolderDepth; ++i) {
+            folder.title = QString::number(i);
+            const auto id = first.upsertFolder(folder);
+            QVERIFY(id);
+            folder.parentId = id;
+        }
+        const auto destination = folder.parentId;
+        folder.parentId = f.folder; folder.title = "Child";
+        QSemaphore ready, start;
+        bool opened = false;
+        qint64 created = 0;
+        std::unique_ptr<QThread> worker(QThread::create([&] {
+            Store second;
+            opened = second.open(path);
+            ready.release();
+            start.acquire();
+            if (opened) created = second.upsertFolder(folder);
+        }));
+        worker->start();
+        ready.acquire();
+        const bool begun = first.beginBulk();
+        const bool moved = begun && first.moveFolder(f.folder, destination);
+        start.release();
+        QTest::qWait(100);   // The old parent depth is still visible to the second connection.
+        const bool committed = begun && first.endBulk();
+        worker->wait();
+        QVERIFY(opened && moved && committed);
+        QCOMPARE(created, 0);
+        QCOMPARE(first.folders(f.acc).size(), kMaxFolderDepth);
+        QVERIFY(first.moveFolder(f.folder, std::nullopt));
+        QVERIFY(first.upsertFolder(folder));
+    }
+    void rejectsForeignFeedFolderOnInsertAndUpdate() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        AccountRecord a; a.kind = "local"; a.name = "Other";
+        FolderRecord folder; folder.accountId = s.addAccount(a); folder.title = "Other";
+        const auto foreign = s.upsertFolder(folder);
+        auto feed = *s.feed(f.feedA);
+        feed.folderId = foreign;
+        QSignalSpy changed(&s, &Store::feedsChanged);
+        s.updateFeed(feed);
+        QCOMPARE(s.feed(f.feedA)->folderId.value_or(0), f.folder);
+        QCOMPARE(s.upsertFeed(feed), 0);
+        feed.url = "https://new.example/feed";
+        QCOMPARE(s.upsertFeed(feed), 0);
+        feed.accountId = folder.accountId;
+        s.updateFeed(feed);  // the supplied account must also own the existing feed
+        QCOMPARE(s.feed(f.feedA)->folderId.value_or(0), f.folder);
+        QCOMPARE(s.feeds(f.acc).size(), 2);
+        QCOMPARE(changed.count(), 0);
+    }
+    void movesValidateTheWholeLocalSubtree() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        AccountRecord a; a.kind = "local"; a.name = "Other";
+        FolderRecord folder; folder.accountId = s.addAccount(a); folder.title = "Other";
+        const auto other = s.upsertFolder(folder);
+        folder.accountId = f.acc; folder.parentId = other;
+        QCOMPARE(s.upsertFolder(folder), 0);
+        folder.parentId = f.folder; folder.title = "Child";
+        const auto child = s.upsertFolder(folder);
+        QVERIFY(child > 0);
+        QSignalSpy changed(&s, &Store::feedsChanged);
+        QVERIFY(!s.moveFolder(f.folder, child));
+        QVERIFY(!s.moveFolder(child, child));
+        QVERIFY(!s.moveFolder(child, other));
+        QVERIFY(!s.moveFolder(other, f.folder));
+        QVERIFY(!s.moveFolder(child, 99999));
+        QVERIFY(!s.moveFolder(99999, std::nullopt));
+        QCOMPARE(changed.count(), 0);
+        folder.parentId.reset();
+        folder.title = "Deep";
+        for (int i = 1; i <= 64; ++i) {
+            const auto next = s.upsertFolder(folder);
+            QVERIFY(next > 0);
+            if (i == 63) QVERIFY(!s.moveFolder(f.folder, next));  // child would land at 65
+            folder.parentId = next;
+        }
+        QCOMPARE(s.upsertFolder(folder), 0);
+        QVERIFY(!s.moveFolder(child, folder.parentId));
+        QVERIFY(s.moveFolder(child, std::nullopt));
+        QVERIFY(!s.folders(f.acc)[1].parentId);
+        QVERIFY(s.moveFolder(f.folder, child));
+        QCOMPARE(s.folders(f.acc).first().parentId.value_or(0), child);
+        QVERIFY(!s.moveFolder(child, f.folder));
     }
     void migratesV1DatabaseToAutoincrementIds() {
         // A file written by schema v1 (plain INTEGER PRIMARY KEY, so SQLite reuses the highest
@@ -43,7 +259,7 @@ private slots:
                 "(20, 2, 11, 'star', NULL, 5, 2), (21, 2, NULL, 'mark_all_read', 'feed:8|9', 6, 0), (22, 2, NULL, 'mark_all_read', 'feed:99|9', 6, 0)",
                 "DELETE FROM articles WHERE id = 12",
             };
-            for (const QString& stmt : v1Schema() + seed) QVERIFY2(q.exec(stmt), qPrintable(q.lastError().text() + " in " + stmt));
+            for (const QString& stmt : migrationSql(0) + seed) QVERIFY2(q.exec(stmt), qPrintable(q.lastError().text() + " in " + stmt));
         }
         QSqlDatabase::removeDatabase("v1");
 
@@ -887,11 +1103,11 @@ private slots:
     }
 
 private:
-    // Schema v1 as Store::migrate runs it: split on ";\n", keeping CREATE TRIGGER bodies whole.
-    static QStringList v1Schema() {
+    // Schema as Store::migrate runs it: split on ";\n", keeping CREATE TRIGGER bodies whole.
+    static QStringList migrationSql(int index) {
         QStringList out;
         QString current;
-        for (const QString& piece : QString::fromUtf8(schema::kMigrations[0]).split(";\n")) {
+        for (const QString& piece : QString::fromUtf8(schema::kMigrations[index]).split(";\n")) {
             current += piece;
             const QString t = current.trimmed();
             if (t.isEmpty()) { current.clear(); continue; }

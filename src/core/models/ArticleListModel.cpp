@@ -35,7 +35,11 @@ bool newestFirst(const ArticleRecord& x, const ArticleRecord& y) {
 }
 
 ArticleListModel::ArticleListModel(Store& store, QObject* parent) : QAbstractListModel(parent), m_store(store) {
-    connect(&m_store, &Store::articlesChanged, this, &ArticleListModel::reload);
+    connect(&m_store, &Store::articlesChanged, this, [this](const QSet<qint64>& markedUnread) {
+        // A cleared row may be revived even while it is outside this page or search.
+        m_hidden.subtract(markedUnread);
+        reload();
+    });
     connect(&m_store, &Store::feedsChanged, this, [this] {
         const auto oldTitles = m_feedTitles;
         rebuildFeedTitles();
@@ -147,8 +151,8 @@ void ArticleListModel::rebuildFeedTitles() {
 QList<ArticleRecord> ArticleListModel::fetch() const {
     const bool searching = !m_query.trimmed().isEmpty();
     constexpr auto fields = Store::Fields::List;
-    auto rows = searching ? m_store.search(m_view, m_query, kRowLimit, fields)
-                          : m_store.articles(m_view, kRowLimit, 0, fields);
+    auto rows = searching ? m_store.search(m_view, m_query, kRowLimit, fields, 0, m_hidden)
+                          : m_store.articles(m_view, kRowLimit, 0, fields, m_hidden);
     // Keep previously visible hits in place when reading or unstarring an item.
     // Moving the next row up would mark an unseen article read on scroll.
     if (!m_sticky.isEmpty()) {
@@ -156,31 +160,32 @@ QList<ArticleRecord> ArticleListModel::fetch() const {
         for (const auto& row : rows) missing.remove(row.id);
         if (!missing.isEmpty()) {
             const auto ids = missing.values();
-            rows += searching ? m_store.searchAmong(ids, m_query, fields) : m_store.articlesByIds(ids, fields);
+            auto kept = searching ? m_store.searchAmong(ids, m_query, fields) : m_store.articlesByIds(ids, fields);
+            // Reading an article may keep it visible, but moving its branch out of this folder cannot.
+            if (m_view.kind == ViewKind::Folder) {
+                const auto feeds = m_store.folderFeedIds(m_view.id);
+                kept.removeIf([&](const auto& article) { return !feeds.contains(article.feedId); });
+            }
+            rows += kept;
             std::sort(rows.begin(), rows.end(), newestFirst);
         }
     }
-    rows.erase(std::remove_if(rows.begin(), rows.end(), [this](const ArticleRecord& r) { return m_hidden.contains(r.id); }), rows.end());
     return rows;
 }
 
 void ArticleListModel::clearRead() {
-    int i = m_rows.size() - 1;
-    while (i >= 0) {
-        if (!m_rows[i].isRead) { --i; continue; }
-        int first = i;
-        while (first - 1 >= 0 && m_rows[first - 1].isRead) --first;
-        beginRemoveRows({}, first, i);
-        for (int k = first; k <= i; ++k) { m_hidden.insert(m_rows[k].id); m_sticky.remove(m_rows[k].id); }
-        m_rows.remove(first, i - first + 1);
-        endRemoveRows();
-        i = first - 1;
+    for (const auto& row : std::as_const(m_rows)) {
+        if (!row.isRead) continue;
+        m_hidden.insert(row.id);
+        m_sticky.remove(row.id);
     }
-    emit countChanged();
+    reload();
 }
 
 void ArticleListModel::reload() {
-    if (m_view.filter != ViewFilter::All) for (const auto& r : m_rows) m_sticky.insert(r.id);
+    if (m_view.filter != ViewFilter::All)
+        for (const auto& r : std::as_const(m_rows))
+            if (!m_hidden.contains(r.id)) m_sticky.insert(r.id);
     QList<ArticleRecord> fresh = fetch();
     // A background sync mostly adds rows on top or drops pruned ones. Publish those as row
     // inserts/removes so the list keeps its scroll position and current item; only a reorder of

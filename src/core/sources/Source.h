@@ -69,6 +69,12 @@ public:
     virtual void fetchItems(const QList<FeedRecord>& feeds, const SyncCursor& cursor, Callback<ItemBatch> done) = 0;
     virtual void fetchStateIds(Callback<StateSnapshot> done) = 0;
     virtual void pushAction(const PendingAction& action, const std::optional<ArticleRecord>& article, Callback<Unit> done) = 0;
+    // Sources that accept multiple explicit read IDs can opt in. Never widen
+    // these edits to a whole stream, which could include newer arrivals.
+    virtual int readBatchSize() const { return 1; }
+    virtual void pushReadBatch(const QStringList&, Callback<Unit> done) {
+        done(Result<Unit>::failure("Read batches unsupported"));
+    }
     virtual bool supportsMarkAllRead() const = 0;
 
 signals:

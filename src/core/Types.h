@@ -24,10 +24,13 @@ struct AccountRecord {
     qint64 lastSyncAt = 0;
 };
 
+inline constexpr int kMaxFolderDepth = 64;
+
 struct FolderRecord {
     qint64 id = 0, accountId = 0;
     QString remoteId, title;
     int sortOrder = 0;
+    std::optional<qint64> parentId;
 };
 
 struct FeedRecord {

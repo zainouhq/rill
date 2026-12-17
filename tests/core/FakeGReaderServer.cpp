@@ -129,7 +129,7 @@ FakeHttpServer::Response FakeGReaderServer::handle(const FakeHttpServer::Request
             markAllCalls << s + "|" + form.value("ts").value(0);
             for (auto& it : items) if (inStream(it, s) && crawlTime(it) * 1000000 <= ts) it.read = true;   // like FreshRSS: entry id <= ts
         }
-        res.body = "OK"; return res;
+        res.body = editReply; return res;
     }
     res.status = 404; return res;
 }
