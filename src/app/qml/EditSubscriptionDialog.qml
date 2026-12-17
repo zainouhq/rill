@@ -46,6 +46,10 @@ Dialog {
         if (!open || busy) return
         error.text = ""
         if (removing) {
+            if (feed ? App.removeFeed(itemId, counts.articles, counts.starred) : App.removeFolder(itemId)) {
+                finish()
+                return
+            }
             if (feed) {
                 const latest = App.removalCounts(itemId)
                 if (latest.articles === undefined) { close(); return }
@@ -55,8 +59,7 @@ Dialog {
                     return
                 }
             }
-            if (feed ? App.removeFeed(itemId) : App.removeFolder(itemId)) finish()
-            else error.text = "Could not remove this item."
+            error.text = "Could not remove this item."
             return
         }
         if (folders.currentIndex < 0) { error.text = "Choose a destination."; return }
@@ -69,7 +72,7 @@ Dialog {
         if (!name.text.trim()) { error.text = "Enter a folder name."; return }
         const saved = App.saveFolder(itemId, name.text, parentId)
         if (!saved) { error.text = "Choose a different name or destination. Check for duplicate names and folder depth."; return }
-        if (!itemId && App.sidebar.rowForView(4, saved) >= 0) App.selectView(4, saved)
+        if (!itemId) App.revealCreatedFolder(saved)
         finish()
     }
     onClosed: {

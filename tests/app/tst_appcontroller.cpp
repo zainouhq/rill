@@ -7,6 +7,7 @@
 #include <QTimer>
 #include <QSqlQuery>
 #include <algorithm>
+#include <thread>
 #include "AppController.h"
 #include "Settings.h"
 #include "reader/ReaderExtractor.h"
@@ -274,6 +275,50 @@ private slots:
         QCOMPARE(e.store.feed(id)->url, old);
         QCOMPARE(e.store.articles({ViewKind::Feed, id}).size(), 1);
     }
+    void createdFolderRevealsCollapsedPathAndRespectsAccountFilter() {
+        Env e;
+        const auto parent = e.c.saveFolder(0, "Parent", 0);
+        const auto child = e.c.saveFolder(0, "Child", parent);
+        auto* sidebar = e.c.sidebar();
+        e.c.setViewMode(0);
+        sidebar->toggleFolder(child);
+        sidebar->toggleFolder(parent);
+        e.c.setViewMode(1);
+        const auto leaf = e.c.saveFolder(0, "Leaf", child);
+        e.c.revealCreatedFolder(leaf);
+        QCOMPARE(e.c.viewId(), leaf);
+        QVERIFY(sidebar->rowForView(int(ViewKind::Folder), leaf) >= 0);
+        const auto other = addRemoteAccounts(e.store).accA;
+        e.c.setAccountFilter(other);
+        QSignalSpy toast(&e.c, &AppController::toast);
+        e.c.revealCreatedFolder(e.c.saveFolder(0, "Local only", 0));
+        QCOMPARE(toast.size(), 1);
+        QCOMPARE(sidebar->accountFilter(), other);
+        QCOMPARE(e.c.viewKind(), int(ViewKind::All));
+    }
+    void concurrentMovesCannotCreateDuplicateSiblings() {
+        QTemporaryDir tmp;
+        const auto path = tmp.filePath("folders.db");
+        Env e(path);
+        const auto parent = e.c.saveFolder(0, "Parent", 0);
+        const auto first = e.c.saveFolder(0, "First", 0);
+        const auto second = e.c.saveFolder(0, "Second", 0);
+        QSemaphore ready;
+        bool committed = false;
+        std::thread writer([&] {
+            Store other;
+            const bool moved = other.open(path) && other.beginBulk(true) && other.moveFolder(first, parent, "Renamed");
+            ready.release();
+            QThread::msleep(100);
+            committed = moved && other.endBulk();
+        });
+        ready.acquire();
+        const auto moved = e.c.saveFolder(second, "Renamed", parent);
+        writer.join();
+        QVERIFY(committed);
+        QCOMPARE(moved, 0);
+        QCOMPARE(e.store.subscriptions(e.local()).folders.value(parent).size(), 1);
+    }
     void correctLocalAddressInPlace() {
         Env e;
         FakeHttpServer server;
@@ -338,11 +383,35 @@ private slots:
         QCOMPARE(e.c.viewKind(), int(ViewKind::All));
         QCOMPARE(e.c.articles()->count(), 2);
     }
+    void removalRechecksCountsUnderWriteLock() {
+        QTemporaryDir tmp;
+        const auto path = tmp.filePath("removal.db");
+        Env e(path);
+        const auto id = e.addFeedWithArticles("https://x/feed", 1);
+        const auto counts = e.c.removalCounts(id);
+        QSemaphore ready;
+        bool committed = false;
+        std::thread writer([&] {
+            Store other;
+            ParsedItem item; item.guid = "new"; item.title = "Arrived during confirmation";
+            const bool inserted = other.open(path) && other.beginBulk(true) && other.upsertArticles(id, {item}, 2).ok;
+            ready.release();
+            QThread::msleep(100);
+            committed = inserted && other.endBulk();
+        });
+        ready.acquire();
+        const bool deleted = e.c.removeFeed(id, counts["articles"].toInt(), counts["starred"].toInt());
+        writer.join();
+        QVERIFY(committed);
+        QVERIFY(!deleted);
+        QCOMPARE(e.c.removalCounts(id)["articles"].toInt(), 2);
+        QVERIFY(e.c.removeFeed(id, 2, 0));
+    }
     void deletingTheSelectedFeedReturnsToAll() {
         Env e;
         const auto id = e.addFeedWithArticles("https://x/feed", 1);
         e.c.selectView(int(ViewKind::Feed), id);
-        QVERIFY(e.c.removeFeed(id));
+        QVERIFY(e.c.removeFeed(id, 1, 0));
         QCOMPARE(e.c.viewKind(), int(ViewKind::All));
         QCOMPARE(e.c.viewId(), 0);
     }
@@ -694,7 +763,7 @@ private slots:
         QCOMPARE(e.c.feedDetails(frFeed).value("editable"), QVariant(false));
         QSignalSpy toast(&e.c, &AppController::toast);
         QVERIFY(!e.c.renameFeed(frFeed, "Mine"));
-        QVERIFY(!e.c.removeFeed(frFeed));
+        QVERIFY(!e.c.removeFeed(frFeed, 0, 0));
         e.c.openFeedMenuAction(frFeed, "remove");
         e.c.openFeedMenuAction(frFeed, "rename:Mine");
         QCOMPARE(e.store.feed(frFeed)->title, "FR feed");
@@ -759,9 +828,9 @@ private slots:
         QCOMPARE(e.c.feedDetails(id).value("title").toString(), "Renamed");
         e.c.setFeedAlwaysReaderView(id, true);
         QVERIFY(e.c.feedDetails(id).value("alwaysReaderView").toBool());
-        QVERIFY(e.c.removeFeed(id));
+        QVERIFY(e.c.removeFeed(id, 0, 0));
         QVERIFY(e.store.feeds(e.local()).isEmpty());
-        QVERIFY(!e.c.removeFeed(id));
+        QVERIFY(!e.c.removeFeed(id, 0, 0));
     }
     void legacyForeignFolderDoesNotPreventEditingFeed() {
         QTemporaryDir dir;

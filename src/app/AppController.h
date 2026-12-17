@@ -79,7 +79,8 @@ public:
     Q_INVOKABLE void editFeed(const QVariant& idValue, const QString& title, const QString& url, const QVariant& folderIdValue);
     Q_INVOKABLE void cancelFeedEdit() { m_editDiscovery.cancel(); }
     Q_INVOKABLE QVariantMap removalCounts(const QVariant& feedIdValue);
-    Q_INVOKABLE bool removeFeed(const QVariant& feedIdValue);
+    Q_INVOKABLE bool removeFeed(const QVariant& feedIdValue, int articles, int starred);
+    Q_INVOKABLE void revealCreatedFolder(const QVariant& folderId);
     Q_INVOKABLE bool renameFeed(qint64 feedId, const QString& title);
     Q_INVOKABLE QVariantMap feedDetails(const QVariant& feedIdValue);
     Q_INVOKABLE void setFeedAlwaysReaderView(qint64 feedId, bool on);
@@ -123,6 +124,7 @@ private:
     static bool accountSyncsRemotely(const rill::AccountRecord& a) { return a.kind == "freshrss"; }
     static bool validView(int viewKind, qint64 id);
     bool subscribed(qint64 accountId, const QUrl& url, qint64 exceptId = 0) const;
+    qint64 saveFolderInTransaction(qint64 id, const QString& title, qint64 parentId);
     bool validDestination(qint64 accountId, qint64 folderId) const;
     bool isEditable(const rill::FeedRecord& feed) const;
     void queueFor(const rill::ArticleRecord& article, const QString& action);

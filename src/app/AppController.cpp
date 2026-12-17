@@ -421,7 +421,27 @@ QVariantList AppController::folderChoices(const QVariant& excludeIdValue) {
     return choices;
 }
 
+void AppController::revealCreatedFolder(const QVariant& folderId) {
+    const auto id = folderId.toLongLong();
+    if (!m_sidebar.contains(ViewKind::Folder, id)) {
+        emit toast("Folder created in Local. Switch accounts to see it.");
+        return;
+    }
+    // Hold even an empty folder in Unread or Starred, then reveal any collapsed path.
+    const int kind = int(ViewKind::Folder);
+    openView(kind, id);
+    for (int row = m_sidebar.hiddenParentRow(kind, id); row >= 0; row = m_sidebar.hiddenParentRow(kind, id))
+        m_sidebar.toggleFolder(m_sidebar.rows().at(row).itemId);
+}
+
 qint64 AppController::saveFolder(qint64 id, const QString& title, qint64 parentId) {
+    // Reserve the writer before checking siblings, including for root-level creations.
+    if (!m_store.beginBulk(/*reserveWriter=*/true)) return 0;
+    const auto saved = saveFolderInTransaction(id, title, parentId);
+    return m_store.endBulk(saved != 0) ? saved : 0;
+}
+
+qint64 AppController::saveFolderInTransaction(qint64 id, const QString& title, qint64 parentId) {
     const auto local = m_store.accountByKind("local");
     const auto name = title.trimmed();
     if (!local || name.isEmpty() || !validDestination(local->id, parentId)) return 0;
@@ -514,12 +534,18 @@ QVariantMap AppController::removalCounts(const QVariant& feedIdValue) {
     return {{"articles", counts->articles}, {"starred", counts->starred}};
 }
 
-bool AppController::removeFeed(const QVariant& feedIdValue) {
+bool AppController::removeFeed(const QVariant& feedIdValue, int articles, int starred) {
     const auto feedId = feedIdValue.toLongLong();
+    if (!m_store.beginBulk(/*reserveWriter=*/true)) return false;
     const auto feed = m_store.feed(feedId);
-    if (!feed) return false;
-    if (!isEditable(*feed)) { emit toast(QStringLiteral("Only local feeds can be renamed or removed")); return false; }
-    return m_store.removeFeed(feedId);
+    if (!feed || !isEditable(*feed)) {
+        m_store.endBulk(false);
+        if (feed) emit toast(QStringLiteral("Only local feeds can be renamed or removed"));
+        return false;
+    }
+    const auto counts = m_store.feedCounts(feedId);
+    return m_store.endBulk(counts && counts->articles == articles && counts->starred == starred
+                           && m_store.removeFeed(feedId));
 }
 
 bool AppController::renameFeed(qint64 feedId, const QString& title) {

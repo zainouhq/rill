@@ -1,5 +1,7 @@
 #include <QtQuickTest/quicktest.h>
 #include <QGuiApplication>
+#include <QKeyEvent>
+#include <QWindow>
 #include <QSqlQuery>
 #include <QTemporaryDir>
 #include <QDateTime>
@@ -91,6 +93,10 @@ public:
             m_store.setStarred(m_seedIds[i], false);
             m_store.setRead(m_seedIds[i], i == 2);   // only "Alpha three" starts read
         }
+    }
+    Q_INVOKABLE void repeatKey(int key) {
+        QKeyEvent event(QEvent::KeyPress, key, Qt::NoModifier, {}, true);
+        QCoreApplication::sendEvent(QGuiApplication::focusWindow(), &event);
     }
     Q_INVOKABLE bool seedLargeFeedId() {
         QSqlQuery q(QSqlDatabase::database(QSqlDatabase::connectionNames().first()));

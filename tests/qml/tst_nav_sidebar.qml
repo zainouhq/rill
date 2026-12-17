@@ -37,6 +37,32 @@ Item {
             win.ensureFocusVisible(1)
             return win
         }
+        function test_createInFilteredMode_data() {
+            return [{tag: "unread", mode: 1}, {tag: "starred", mode: 2}]
+        }
+        function test_createInFilteredMode(data) {
+            App.viewMode = data.mode
+            const win = activeWindow()
+            const name = "Empty " + data.tag
+            try {
+                keyClick(Qt.Key_N, Qt.ControlModifier | Qt.ShiftModifier)
+                const title = findChild(win.contentItem, "subscriptionTitle")
+                title.text = name
+                keyClick(Qt.Key_Return)
+                tryVerify(() => !win.modal && win.parts.sidebar.activeFocus)
+                compare(App.viewKind, 4)
+                verify(rowOf("folder", name) >= 0)
+                compare(win.parts.sidebar.currentRow, rowOf("folder", name))
+                keyClick(Qt.Key_F2)
+                verify(win.modal)
+                compare(title.text, name)
+                keyClick(Qt.Key_Escape)
+            } finally {
+                App.viewMode = 0
+                const row = rowOf("folder", name)
+                if (row >= 0) TestSeed.removeFolder(role(row, 5))
+            }
+        }
         function test_cancelNewFolderKeepsHiddenFeed() {
             const win = activeWindow()
             const id = role(rowOf("feed", "Alpha"), 5)
@@ -212,6 +238,9 @@ Item {
                 verify(win.modal)
                 App.setStarred(App.articles.articleIdAt(1), true)
                 keyClick(Qt.Key_Return)
+                verify(win.modal && prompt.text.includes("2 starred"))
+                TestSeed.repeatKey(Qt.Key_Return)
+                TestSeed.repeatKey(Qt.Key_Enter)
                 verify(win.modal && prompt.text.includes("2 starred"))
                 keyClick(Qt.Key_Return)
                 tryVerify(() => !win.modal && sidebar.activeFocus && sidebar.currentRow >= 0)
