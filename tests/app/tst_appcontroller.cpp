@@ -12,6 +12,8 @@
 #include "sync/SyncEngine.h"
 #include "theme/ThemeProvider.h"
 #include "../core/FakeGReaderServer.h"
+#include "../core/FakeHttpServer.h"
+#include "Url.h"
 #include "../core/FakeSource.h"
 
 using namespace rill;
@@ -70,9 +72,8 @@ class tst_appcontroller : public QObject {
         Env() { Q_ASSERT(opened); theme.setFontResolver([](const QString&) { return "T"; }); c.ensureDefaultAccounts(); }
         qint64 local() { return store.accountByKind("local")->id; }
         qint64 addFeedWithArticles(const QString& url, int n) {
-            c.addFeed(url, url);
-            const auto feeds = store.feeds(local());
-            const qint64 feedId = feeds.last().id;
+            FeedRecord feed; feed.accountId = local(); feed.url = url; feed.title = url;
+            const qint64 feedId = store.upsertFeed(feed);
             QList<ParsedItem> items;
             for (int i = 0; i < n; ++i) { ParsedItem it; it.guid = url + QString::number(i); it.title = "T" + QString::number(i);
                 it.contentHtml = "<p>content " + QString::number(i) + "</p>"; it.publishedAt = QDateTime({2025, 9, 1 + i}, {0, 0}, QTimeZone::UTC); items << it; }
@@ -93,9 +94,8 @@ class tst_appcontroller : public QObject {
         FakeEnv() { Q_ASSERT(opened); theme.setFontResolver([](const QString&) { return "T"; }); c.ensureDefaultAccounts(); }
         qint64 local() { return store.accountByKind("local")->id; }
         qint64 addFeedWithArticles(const QString& url, int n) {
-            c.addFeed(url, url);
-            const auto feeds = store.feeds(local());
-            const qint64 feedId = feeds.last().id;
+            FeedRecord feed; feed.accountId = local(); feed.url = url; feed.title = url;
+            const qint64 feedId = store.upsertFeed(feed);
             QList<ParsedItem> items;
             for (int i = 0; i < n; ++i) { ParsedItem it; it.guid = url + QString::number(i); it.title = "T" + QString::number(i);
                 it.url = url + "/" + QString::number(i);      // requestReader() needs a non-empty article url to invoke the extractor
@@ -156,7 +156,7 @@ private slots:
     }
     void importOpmlNormalisesSkipsInvalidAndCoalescesSignals() {
         Env e;
-        QVERIFY(e.c.addFeed("https://known.example/feed"));
+        QVERIFY(e.addFeedWithArticles("https://known.example/feed", 0));
         const QString path = e.dir.path() + "/mixed.opml";
         QFile out(path); QVERIFY(out.open(QIODevice::WriteOnly));
         QByteArray xml = "<?xml version=\"1.0\"?><opml version=\"2.0\"><head><title>t</title></head><body><outline text=\"F\">";
@@ -179,18 +179,53 @@ private slots:
     }
     void addFeedNormalisesAndRejects() {
         Env e;
-        QVERIFY(e.c.addFeed("feed://example.com/rss"));
-        QVERIFY(e.c.addFeed("feed:https://example.com/rss2"));
-        QVERIFY(e.c.addFeed("  example.com/rss3 "));
-        QVERIFY(!e.c.addFeed("not a url"));
-        QVERIFY(!e.c.addFeed("javascript:alert(1)"));
-        QVERIFY(!e.c.addFeed("file:///etc/passwd"));
-        QVERIFY(!e.c.addFeed("https://"));
-        QVERIFY(!e.c.addFeed("HTTPS://EXAMPLE.COM/rss"));            // the same feed as feed://example.com/rss
-        QStringList urls;
-        for (const auto& f : e.store.feeds(e.local())) urls << f.url;
-        urls.sort();
-        QCOMPARE(urls, QStringList({"https://example.com/rss", "https://example.com/rss2", "https://example.com/rss3"}));
+        QCOMPARE(normalizeWebUrl("feed://example.com/rss").toString(), "https://example.com/rss");
+        QCOMPARE(normalizeWebUrl("feed:https://example.com/rss2").toString(), "https://example.com/rss2");
+        QCOMPARE(normalizeWebUrl("  example.com/rss3 ").toString(), "https://example.com/rss3");
+        e.addFeedWithArticles("https://example.com/rss", 0);
+        QSignalSpy failed(&e.c, &AppController::feedSubscriptionFailed);
+        for (const auto* url : {"not a url", "javascript:alert(1)", "file:///etc/passwd", "https://",
+                                "HTTPS://EXAMPLE.COM/rss", "feed://example.com/rss#fragment"}) {
+            e.c.addFeed(url);
+            QCOMPARE(failed.size(), 1);
+            failed.clear();
+        }
+        QCOMPARE(e.store.feeds(e.local()).size(), 1);
+    }
+    void onlyStoreSelectedValidatedFeed() {
+        Env e;
+        FakeHttpServer server;
+        server.routeStatic("/site", 200, "<link rel='alternate' type='application/rss+xml' href='/bad'>"
+                                         "<link rel='alternate' type='application/atom+xml' href='/good'>");
+        server.routeStatic("/bad", 200, "<link rel='alternate' type='application/rss+xml' href='/good'>");
+        server.routeStatic("/good", 200, "<feed xmlns='http://www.w3.org/2005/Atom'><title>Site</title>"
+                                         "<entry><title>First</title><id>one</id></entry></feed>", {{"ETag", "one"}});
+        server.routeStatic("/alias", 302, {}, {{"Location", "/good"}});
+        QSignalSpy choices(&e.c, &AppController::feedChoicesReady);
+        QSignalSpy failed(&e.c, &AppController::feedSubscriptionFailed);
+        QSignalSpy added(&e.c, &AppController::feedSubscribed);
+        e.c.addFeed(server.baseUrl() + "/site");
+        QTRY_COMPARE(choices.size(), 1);
+        const auto links = choices.first().first().toList();
+        QCOMPARE(links.size(), 2);
+        QCOMPARE(server.requests.size(), 1);
+        QVERIFY(e.store.feeds(e.local()).isEmpty());
+        e.c.addFeed(links[0].toMap()["url"].toString(), {}, true);
+        QTRY_COMPARE(failed.size(), 1);
+        QVERIFY(e.store.feeds(e.local()).isEmpty());
+        e.c.addFeed(links[1].toMap()["url"].toString(), " My title ", true);
+        QTRY_COMPARE(added.size(), 1);
+        QCOMPARE(server.requests.size(), 3);
+        const auto feeds = e.store.feeds(e.local());
+        QCOMPARE(feeds.size(), 1);
+        QCOMPARE(feeds.first().url, server.baseUrl() + "/good");
+        QCOMPARE(feeds.first().title, "My title");
+        QCOMPARE(feeds.first().etag, "one");
+        QCOMPARE(e.store.articles({ViewKind::Feed, feeds.first().id}).size(), 1);
+        e.c.addFeed(server.baseUrl() + "/alias");
+        QTRY_COMPARE(failed.size(), 2);
+        QCOMPARE(e.store.feeds(e.local()).first().title, "My title");
+        QCOMPARE(added.size(), 1);
     }
     void freshRssFeedsAreNotEditable() {
         Env e;
@@ -248,8 +283,14 @@ private slots:
     }
     void addRenameRemoveFeed() {
         Env e;
-        QVERIFY(e.c.addFeed("https://x/feed"));
-        QVERIFY(!e.c.addFeed("https://x/feed"));
+        FakeHttpServer server;
+        server.routeStatic("/feed", 200, "<rss><channel/></rss>");
+        const auto url = server.baseUrl() + "/feed";
+        e.c.addFeed("feed:" + url);
+        QTRY_COMPARE(e.store.feeds(e.local()).size(), 1);
+        QSignalSpy failed(&e.c, &AppController::feedSubscriptionFailed);
+        e.c.addFeed(url);
+        QCOMPARE(failed.size(), 1);
         const qint64 id = e.store.feeds(e.local())[0].id;
         QCOMPARE(e.c.feedDetails(id).value("title").toString(), QString());
         QVERIFY(e.c.renameFeed(id, "Renamed"));
@@ -710,20 +751,12 @@ private slots:
     void instanceMessageSubscribes() {
         Env e;
         QSignalSpy raise(&e.c, &AppController::raiseRequested);
-        QSignalSpy toast(&e.c, &AppController::toast);
+        QSignalSpy requested(&e.c, &AppController::subscriptionRequested);
         e.c.handleInstanceMessage("subscribe feed://example.com/rss");
         QCOMPARE(raise.count(), 1);
-        QCOMPARE(toast.count(), 1);
-        QCOMPARE(toast[0][0].toString(), "Subscribed to https://example.com/rss");
-        QCOMPARE(e.store.feeds(e.local()).size(), 1);
-        QCOMPARE(e.store.feeds(e.local())[0].url, "https://example.com/rss");
-        e.c.handleInstanceMessage("subscribe https://example.com/rss");
-        e.c.handleInstanceMessage("subscribe javascript:alert(1)");
-        QCOMPARE(raise.count(), 3);
-        QCOMPARE(toast.count(), 3);
-        QCOMPARE(toast[1][0].toString(), "Already subscribed or invalid URL");
-        QCOMPARE(toast[2][0].toString(), "Already subscribed or invalid URL");
-        QCOMPARE(e.store.feeds(e.local()).size(), 1);
+        QCOMPARE(requested.count(), 1);
+        QCOMPARE(requested.first().first().toString(), "feed://example.com/rss");
+        QVERIFY(e.store.feeds(e.local()).isEmpty()); // The dialog validates before saving.
     }
     void droppedActionsAreToasted() {
         Env e;

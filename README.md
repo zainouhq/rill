@@ -27,6 +27,10 @@ the font or size of article text independently, open Settings (`Ctrl+,`) → Rea
 The window has up to four panes: Accounts, subscriptions, the article list and the article.
 Accounts stays hidden until you press `Left` on the subscriptions pane; `Right` puts it away.
 
+- **Subscribe.** Press `Ctrl+N` (`⌘N` on macOS), paste a website or a direct feed URL,
+  and press Enter. Rill adds a valid direct feed to Local immediately. If a website
+  advertises RSS, Atom or JSON feeds, choose one with the arrow keys and press Enter.
+  If the site lists none, paste the feed URL into the same field. Esc cancels the request.
 - **View modes.** The switch at the bottom of the article list (or `Ctrl+1` / `Ctrl+2` /
   `Ctrl+3`) shows Starred, Unread or All. In Unread and Starred, subscriptions with nothing to
   show are hidden. The one you have open stays until you move to another, and failing feeds

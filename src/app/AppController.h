@@ -10,6 +10,7 @@
 #include "models/SidebarModel.h"
 #include "reader/ArticleDocument.h"
 #include "reader/ReaderExtractor.h"
+#include "sources/FeedDiscovery.h"
 #include "store/Store.h"
 #include "sync/SyncEngine.h"
 #include "theme/ThemeProvider.h"
@@ -62,7 +63,8 @@ public:
     Q_INVOKABLE void markScrolledRows(int passed);
     Q_INVOKABLE bool markReadOnScroll(qint64 accountId);
     Q_INVOKABLE void setMarkReadOnScroll(qint64 accountId, bool on);
-    Q_INVOKABLE bool addFeed(const QString& url, const QString& title = QString());
+    Q_INVOKABLE void addFeed(const QString& url, const QString& title = {}, bool selected = false);
+    Q_INVOKABLE void cancelFeedDiscovery() { m_discovery.cancel(); }
     Q_INVOKABLE bool removeFeed(qint64 feedId);
     Q_INVOKABLE bool renameFeed(qint64 feedId, const QString& title);
     Q_INVOKABLE QVariantMap feedDetails(qint64 feedId);
@@ -92,6 +94,10 @@ signals:
     void readerFailed(qint64 articleId, const QString& error);
     void toast(const QString& message);
     void raiseRequested();
+    void subscriptionRequested(const QString& url);
+    void feedChoicesReady(const QVariantList& choices);
+    void feedSubscriptionFailed(const QString& error);
+    void feedSubscribed(qint64 accountId);
     void accountSetupFailed(const QString& message);
     void accountSetupSucceeded(qint64 accountId);
     void authRequired(qint64 accountId, const QString& name);
@@ -99,6 +105,7 @@ signals:
 private:
     static bool accountSyncsRemotely(const rill::AccountRecord& a) { return a.kind == "freshrss"; }
     static bool validView(int viewKind, qint64 id);
+    bool subscribed(qint64 accountId, const QUrl& url) const;
     bool isEditable(const rill::FeedRecord& feed) const;
     void queueFor(const rill::ArticleRecord& article, const QString& action);
     void queueMarkedRead(const QHash<qint64, QList<qint64>>& idsByAccount, const QString& scope, qint64 now);
@@ -118,6 +125,7 @@ private:
     rill::ThemeProvider& m_theme;
     rill::ReaderExtractor* m_extractor;
     QNetworkAccessManager* m_nam = nullptr;
+    rill::FeedDiscovery m_discovery;
     rill::SidebarModel m_sidebar;
     rill::ArticleListModel m_articles;
     rill::AccountsModel m_accounts;

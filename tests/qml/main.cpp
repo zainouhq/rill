@@ -87,6 +87,11 @@ public:
         m_store.upsertArticles(feedId, items, 1600001000);
         return feedId;
     }
+    Q_INVOKABLE qint64 localFeedId(const QString& url) const {
+        for (const auto& feed : m_store.feeds(m_accountId))
+            if (feed.url == url) return feed.id;
+        return 0;
+    }
     Q_INVOKABLE void removeFeed(qint64 feedId) { m_store.removeFeed(feedId); }
     // One article with the given body and link in a "Fixture" feed; returns the article id
     // (App.articleDetails(id).feedId is what to pass to removeFeed() afterwards).

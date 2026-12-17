@@ -5,6 +5,8 @@ FocusScope {
     id: dialog
     property string title: ""
     property bool open: false
+    readonly property real maxBodyHeight: height - 24 - heading.height - 48
+    readonly property real bodySpacing: body.spacing
     default property alias content: body.data
     anchors.fill: parent
     visible: open || opacity > 0             // visible from the first frame, so Tab finds its stops at once
@@ -45,7 +47,7 @@ FocusScope {
         id: card
         anchors.centerIn: parent
         width: Math.min(Style.fit(460), parent.width - 48)
-        height: Math.min(parent.height - 24, body.implicitHeight + heading.height + 48)
+        height: Math.min(dialog.maxBodyHeight, body.implicitHeight) + heading.height + 48
         enabled: dialog.open                     // no second submit from a click during the fade-out
         color: Theme.darkBackground
         border.width: 1; border.color: Theme.withAlpha(Theme.foreground, Style.borderAlpha)

@@ -25,7 +25,7 @@ using namespace rill;
 AppController::AppController(Store& store, SyncEngine& engine, Settings& settings, ThemeProvider& theme,
                              ReaderExtractor* extractor, QNetworkAccessManager* nam, QObject* parent)
     : QObject(parent), m_store(store), m_engine(engine), m_settings(settings), m_theme(theme), m_extractor(extractor),
-      m_nam(nam), m_sidebar(store, ViewFilter(settings.viewMode())), m_articles(store), m_accounts(store) {
+      m_nam(nam), m_discovery(networkManager()), m_sidebar(store, ViewFilter(settings.viewMode())), m_articles(store), m_accounts(store) {
     // Spec §8/§17: the footer counts only actions that outlived a sync cycle of their account, so
     // a change made a moment ago doesn't flash "1 pending" before a drain has had a go at it. The
     // engine runs account jobs back to back (the first right after syncingChanged, each next one
@@ -304,15 +304,60 @@ void AppController::setMarkReadOnScroll(qint64 accountId, bool on) {
     m_store.setAccountMarkReadOnScroll(accountId, on);
 }
 
-bool AppController::addFeed(const QString& url, const QString& title) {
+bool AppController::subscribed(qint64 accountId, const QUrl& url) const {
+    for (const auto& feed : m_store.feeds(accountId))
+        if (normalizeWebUrl(feed.url).adjusted(QUrl::RemoveFragment) == url) return true;
+    return false;
+}
+
+void AppController::addFeed(const QString& input, const QString& title, bool selected) {
+    m_discovery.cancel();
     const auto local = m_store.accountByKind("local");
-    const QString normalized = normalizeWebUrl(url).toString();
-    if (!local || normalized.isEmpty()) return false;
-    for (const auto& f : m_store.feeds(local->id)) if (normalizeWebUrl(f.url).toString() == normalized) return false;
-    FeedRecord f; f.accountId = local->id; f.url = normalized; f.title = title;
-    const qint64 id = m_store.upsertFeed(f);
-    if (id > 0) m_engine.refreshFeed(id);
-    return id > 0;
+    const auto url = normalizeWebUrl(input).adjusted(QUrl::RemoveFragment);
+    if (!local || url.isEmpty() || subscribed(local->id, url)) {
+        emit feedSubscriptionFailed("Already subscribed or invalid URL");
+        return;
+    }
+    m_discovery.discover(url, [this, accountId = local->id, title, selected](Result<QList<FeedCandidate>> result) {
+        if (!result.ok) { emit feedSubscriptionFailed(result.error); return; }
+        const auto& candidate = result.value.first();
+        if (!candidate.validated) {
+            if (selected) {
+                emit feedSubscriptionFailed("That link is a website. Choose another feed or enter a direct feed URL.");
+                return;
+            }
+            QVariantList choices;
+            for (const auto& item : result.value)
+                choices << QVariantMap{{"url", item.url.toString()}, {"title", item.title}};
+            emit feedChoicesReady(choices);
+            return;
+        }
+
+        // Recheck the final URL after redirects and any imports during the request.
+        if (!m_store.account(accountId) || subscribed(accountId, candidate.url)) {
+            emit feedSubscriptionFailed("Already subscribed or invalid URL");
+            return;
+        }
+        // Keep the response we validated, including the first articles and cache
+        // headers. A second request could return a different document.
+        const auto& response = *candidate.validated;
+        FeedRecord feed;
+        feed.accountId = accountId;
+        feed.url = candidate.url.toString();
+        feed.title = title.trimmed().isEmpty() ? candidate.title : title.trimmed();
+        feed.siteUrl = response.feed.siteUrl;
+        feed.etag = response.etag;
+        feed.lastModified = response.lastModified;
+        m_store.beginBulk();
+        feed.id = m_store.upsertFeed(feed);
+        if (feed.id) {
+            m_store.updateFeedState(feed);
+            m_store.upsertArticles(feed.id, response.feed.items, QDateTime::currentSecsSinceEpoch());
+        }
+        m_store.endBulk();
+        if (feed.id) emit feedSubscribed(accountId);
+        else emit feedSubscriptionFailed("Could not save this subscription");
+    });
 }
 
 // Only the local account's subscriptions are Rill's to change. A FreshRSS feed removed here comes
@@ -550,9 +595,7 @@ void AppController::handleInstanceMessage(const QString& line) {
     if (line == "raise") { emit raiseRequested(); return; }
     if (line.startsWith("add ")) { addReadLater(line.mid(4).trimmed()); emit raiseRequested(); return; }
     if (line.startsWith("subscribe ")) {
-        const QString url = line.mid(10).trimmed();
-        emit toast(addFeed(url) ? QStringLiteral("Subscribed to %1").arg(normalizeWebUrl(url).toString())
-                                : QStringLiteral("Already subscribed or invalid URL"));
+        emit subscriptionRequested(line.mid(10).trimmed());
         emit raiseRequested();
         return;
     }

@@ -153,9 +153,96 @@ Item {
             keyClick("x"); compare(errorText(addUrl), "")
             addUrl.close(); addUrl.show(); compare(u.text, ""); compare(errorText(addUrl), "")
         }
+        function test_websiteWithoutFeedsAllowsManualRetry() {
+            addFeed.show()
+            const u = field(addFeed, "Website or feed URL")
+            const page = TestSeed.servePage("<html><head><title>News</title></head></html>")
+            u.text = page
+            keyClick(Qt.Key_Return)
+            tryVerify(() => !addFeed.open || errorText(addFeed) !== "")
+            compare(addFeed.open, true)
+            compare(u.text, page)
+            verify(errorText(addFeed).includes("feed URL"))
+            compare(TestSeed.localFeedId(page), 0)
+            const rss = TestSeed.servePage("<rss><channel><title>Daily</title></channel></rss>")
+            u.text = rss
+            keyClick(Qt.Key_Return)
+            tryCompare(addFeed, "open", false)
+            const id = TestSeed.localFeedId(rss)
+            verify(id > 0)
+            TestSeed.removeFeed(id)
+            compare(TestSeed.localFeedId(rss), 0)
+        }
+        function test_chooseOnlyAValidFeed() {
+            const bad = TestSeed.servePage("<html>Not a feed</html>")
+            const good = TestSeed.servePage('{"version":"https://jsonfeed.org/version/1.1","title":"Weekly","items":[]}')
+            const site = TestSeed.servePage('<link rel="alternate" type="application/rss+xml" href="' + bad +
+                                            '"><link rel="alternate" type="application/feed+json" href="' + good + '">')
+            App.handleInstanceMessage("subscribe " + site)
+            const list = findChild(addFeed, "feedChoices")
+            tryCompare(list, "count", 2)
+            tryCompare(list, "activeFocus", true)
+            compare(TestSeed.localFeedId(site), 0)
+            compare(TestSeed.localFeedId(good), 0)
+            keyClick(Qt.Key_Return)
+            tryVerify(() => errorText(addFeed) !== "")
+            compare(TestSeed.localFeedId(bad), 0)
+            compare(addFeed.open, true)
+            keyClick(Qt.Key_Down)
+            compare(list.currentIndex, 1)
+            keyClick(Qt.Key_Return)
+            tryCompare(addFeed, "open", false)
+            const id = TestSeed.localFeedId(good)
+            verify(id > 0)
+            TestSeed.removeFeed(id)
+            compare(TestSeed.localFeedId(bad), 0)
+        }
+        function test_compactChooserFollowsSelectionAndCancelsOnEdit() {
+            const links = []
+            for (let i = 0; i < 6; ++i)
+                links.push('<link rel="alternate" type="application/rss+xml" href="/rss' + i + '">')
+            const site = TestSeed.servePage(links.join(""))
+            const originalHeight = root.height
+            try {
+                root.height = 320
+                addFeed.show()
+                const u = field(addFeed, "Website or feed URL")
+                u.text = site
+                addFeed.submit()
+                const list = findChild(addFeed, "feedChoices")
+                tryCompare(list, "count", 6)
+                tryCompare(list, "activeFocus", true)
+                keyClick(Qt.Key_Up)
+                tryCompare(list, "currentIndex", 5)
+                tryVerify(() => list.currentItem.mapToItem(list, 0, list.currentItem.height).y <= list.height)
+                const card = cardOf(addFeed)
+                verify(list.mapToItem(card, 0, list.height).y <= card.height)
+                u.text = site + "/new"
+                tryCompare(list, "count", 0)
+                compare(TestSeed.localFeedId(site), 0)
+            } finally {
+                root.height = originalHeight
+            }
+        }
+        function test_cancelAndReopenDropsTheFirstResponse() {
+            const feed = TestSeed.servePage("<rss><channel><title>Old</title></channel></rss>")
+            addFeed.show()
+            const u = field(addFeed, "Website or feed URL")
+            u.text = feed
+            addFeed.submit()
+            verify(addFeed.busy)
+            keyClick(Qt.Key_Escape)
+            compare(addFeed.open, false)
+            addFeed.show()
+            u.text = TestSeed.servePage("<html>No links</html>")
+            addFeed.submit()
+            tryVerify(() => errorText(addFeed) !== "")
+            compare(TestSeed.localFeedId(feed), 0)
+            compare(addFeed.open, true)
+        }
         function test_duplicateFeedKeepsDialogOpen() {
             addFeed.show()
-            const u = field(addFeed, "Feed URL")
+            const u = field(addFeed, "Website or feed URL")
             for (const url of ["https://alpha.example/feed", "alpha.example/feed"]) {   // the second one only matches once normalised
                 u.text = url; addFeed.submit()
                 verify(addFeed.open, url); compare(errorText(addFeed), "Already subscribed or invalid URL")
