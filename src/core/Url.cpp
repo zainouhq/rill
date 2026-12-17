@@ -25,8 +25,15 @@ QUrl normalizeWebUrl(const QString& input) {
     return isWebUrl(url) ? url : QUrl();
 }
 
+QUrl canonicalFeedUrl(QUrl url) {
+    url.setFragment({});
+    if ((url.scheme() == u"https" && url.port() == 443) || (url.scheme() == u"http" && url.port() == 80))
+        url.setPort(-1);
+    return url;
+}
+
 QUrl normalizeFeedUrl(const QString& input) {
-    return normalizeWebUrl(input).adjusted(QUrl::RemoveFragment);
+    return canonicalFeedUrl(normalizeWebUrl(input));
 }
 
 }

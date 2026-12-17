@@ -394,12 +394,12 @@ private slots:
     }
     void importOpmlNormalisesSkipsInvalidAndCoalescesSignals() {
         Env e;
-        QVERIFY(e.addFeedWithArticles("https://known.example/feed#legacy", 0));
+        QVERIFY(e.addFeedWithArticles("https://known.example:443/feed#legacy", 0));
         const QString path = e.dir.path() + "/mixed.opml";
         QFile out(path); QVERIFY(out.open(QIODevice::WriteOnly));
         QByteArray xml = "<?xml version=\"1.0\"?><opml version=\"2.0\"><head><title>t</title></head><body><outline text=\"F\">";
         for (const char* url : {"feed://a.example/rss#new", "b.example/rss", "file:///etc/passwd", "javascript:alert(1)", "not a url",
-                                "HTTPS://known.example/feed", "https://a.example/rss#other"})
+                                "HTTPS://known.example/feed", "https://a.example:443/rss#other"})
             xml += QByteArray("<outline type=\"rss\" text=\"x\" xmlUrl=\"") + url + "\"/>";
         for (int i = 0; i < 50; ++i) xml += "<outline type=\"rss\" text=\"n\" xmlUrl=\"https://bulk.example/" + QByteArray::number(i) + "\"/>";
         out.write(xml + "</outline></body></opml>"); out.close();
@@ -471,6 +471,13 @@ private slots:
         QTest::newRow("missing-channel") << QByteArray("<rss/>");
         QTest::newRow("missing-items") << QByteArray("{\"version\":\"https://jsonfeed.org/version/1.1\",\"title\":\"No items\"}");
         QTest::newRow("wrong-items") << QByteArray("{\"version\":\"https://jsonfeed.org/version/1\",\"items\":{}}");
+        const QByteArray json = "{\"version\":\"https://jsonfeed.org/version/1.1\",\"title\":\"Test\",\"items\":[";
+        QTest::newRow("null-item") << json + "null]}";
+        QTest::newRow("empty-object") << json + "{}]}";
+        QTest::newRow("blank-id") << json + "{\"id\":\" \",\"content_text\":\"Body\"}]}";
+        QTest::newRow("bad-content") << json + "{\"id\":\"1\",\"content_html\":false}]}";
+        QTest::newRow("malformed-with-title") << json + "{\"id\":\"1\",\"title\":\"Post\",\"content_text\":{}}]}";
+        QTest::newRow("mixed-items") << json + "{\"id\":\"1\",\"title\":\"Good\"},42]}";
     }
     void invalidFeedStructure() {
         QFETCH(QByteArray, body);
@@ -483,6 +490,7 @@ private slots:
         QTRY_COMPARE(failed.size() + added.size(), 1);
         QCOMPARE(failed.size(), 1);
         QVERIFY(e.store.feeds(e.local()).isEmpty());
+        QVERIFY(e.store.articles({ViewKind::All}).isEmpty());
     }
     void redirectRefreshAndExport() {
         Env e;

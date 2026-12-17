@@ -156,6 +156,7 @@ Link linkAttributes(QStringView attributes) {
 // A single linear pass: regexes here went quadratic on unclosed <script> or '<' without '>'.
 void scanMarkup(const QString& html, bool titleTagsOnly, QString* out, DocumentLinks* document) {
     const QStringView s(html);
+    qsizetype templateDepth = 0;
     qsizetype i = 0;
     while (i < s.size()) {
         const qsizetype lt = s.indexOf(u'<', i);
@@ -177,7 +178,12 @@ void scanMarkup(const QString& html, bool titleTagsOnly, QString* out, DocumentL
         if (!tag) { if (out) *out += u'<'; i = lt + 1; continue; }   // a literal '<', as in "a < b"
         const qsizetype end = tagEnd(s, nameEnd);
         if (end < 0) break;                                // e.g. a description truncated mid-tag
-        if (document && !closing && (name == u"link" || name == u"base") && (s[nameEnd].isSpace() || s[nameEnd] == u'/')) {
+        const bool tagBoundary = s[nameEnd].isSpace() || s[nameEnd] == u'/' || s[nameEnd] == u'>';
+        if (document && tagBoundary && name == u"template") {
+            if (!closing) ++templateDepth;
+            else if (templateDepth) --templateDepth;
+        }
+        if (document && !templateDepth && tagBoundary && !closing && (name == u"link" || name == u"base")) {
             auto link = linkAttributes(s.mid(nameEnd, end - nameEnd - 1));
             if (name == u"base") {
                 if (document->baseHref.isNull() && !link.href.isNull()) document->baseHref = link.href;

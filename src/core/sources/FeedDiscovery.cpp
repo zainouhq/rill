@@ -17,7 +17,7 @@ QList<FeedCandidate> alternates(const QString& body, const QUrl& pageUrl) {
     for (const auto& link : document.links) {
         if (!link.rel.simplified().split(' ').contains("alternate", Qt::CaseInsensitive)) continue;
         if (!formats.contains(link.type.section(';', 0, 0).trimmed().toLower())) continue;
-        const auto url = base.resolved(QUrl(link.href)).adjusted(QUrl::RemoveFragment | QUrl::NormalizePathSegments);
+        const auto url = canonicalFeedUrl(base.resolved(QUrl(link.href)).adjusted(QUrl::NormalizePathSegments));
         if (!isWebUrl(url) || seen.contains(url)) continue;
         seen.insert(url);
         result.append({url, link.title.simplified(), std::nullopt});
@@ -53,7 +53,7 @@ void FeedDiscovery::discover(const QUrl& url, Callback<QList<FeedCandidate>> don
         m_reply.clear();
         std::optional<QString> body;
         auto fetched = FeedRequest::read(reply, &body);
-        const auto finalUrl = reply->url().adjusted(QUrl::RemoveFragment);
+        const auto finalUrl = canonicalFeedUrl(reply->url());
         if (fetched.error.isEmpty() && !fetched.notModified) {
             done(Outcome::success({{finalUrl, fetched.feed.title, std::move(fetched)}}));
             return;

@@ -66,6 +66,38 @@ private slots:
         QCOMPARE(result->value.first().title, "Café");
         QCOMPARE(result->value.first().url, QUrl(server.baseUrl() + "/news/feeds/café"));
     }
+    void ignoresInertTemplates() {
+        FakeHttpServer server;
+        server.routeStatic("/news/home", 200,
+                           "<TEMPLATE id='x'><base href='/wrong/'><template></template>"
+                           "<script>const text = '</template>'</script>"
+                           "<link rel='alternate' type='application/rss+xml' href='fake'></TEMPLATE>"
+                           "<template-card><link rel='alternate' type='application/rss+xml' href='real'></template-card>");
+        FeedDiscovery discovery(&nam);
+        std::optional<Candidates> result;
+        discovery.discover(QUrl(server.baseUrl() + "/news/home"), [&](Candidates r) { result = r; });
+        QTRY_VERIFY(result);
+        QVERIFY(result->ok);
+        QCOMPARE(result->value.size(), 1);
+        QCOMPARE(result->value.first().url, QUrl(server.baseUrl() + "/news/real"));
+    }
+    void defaultPortsAreEquivalent() {
+        FakeHttpServer server;
+        QByteArray html;
+        for (const auto url : {"https://site.test:443/rss", "https://site.test/rss#other", "http://site.test/rss",
+                               "http://site.test:80/rss", "https://site.test:80/rss"})
+            html += QByteArray("<link rel='alternate' type='application/rss+xml' href='") + url + "'>";
+        server.routeStatic("/", 200, html);
+        FeedDiscovery discovery(&nam);
+        std::optional<Candidates> result;
+        discovery.discover(QUrl(server.baseUrl() + "/"), [&](Candidates r) { result = r; });
+        QTRY_VERIFY(result);
+        QVERIFY(result->ok);
+        QCOMPARE(result->value.size(), 3);
+        QCOMPARE(result->value[0].url, QUrl("https://site.test/rss"));
+        QCOMPARE(result->value[1].url, QUrl("http://site.test/rss"));
+        QCOMPARE(result->value[2].url, QUrl("https://site.test:80/rss"));
+    }
     void emptyRdfChannel() {
         FakeHttpServer server;
         server.routeStatic("/empty", 200, "<rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#' "

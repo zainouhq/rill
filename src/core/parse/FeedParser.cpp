@@ -230,9 +230,21 @@ ParseResult parseJsonFeed(const QJsonObject& root) {
     res.feed.title = root.value("title").toString();
     res.feed.siteUrl = root.value("home_page_url").toString();
     for (const auto v : root.value("items").toArray()) {
+        // Reject the whole response before finalization can invent an article
+        // for an invalid entry. Some publishers provide only an id and title.
+        if (!v.isObject()) return {false, {}, "Invalid JSON Feed item"};
         const QJsonObject o = v.toObject();
         ParsedItem it;
-        it.guid = o.value("id").toVariant().toString();
+        it.guid = o.value("id").toString();
+        if (it.guid.trimmed().isEmpty()) return {false, {}, "Invalid JSON Feed item id"};
+        bool hasText = false;
+        for (const auto key : {"title", "content_html", "content_text", "summary"}) {
+            const auto field = o.value(key);
+            if (field.isUndefined()) continue;
+            if (!field.isString()) return {false, {}, "Invalid JSON Feed item text"};
+            if (!field.toString().trimmed().isEmpty()) hasText = true;
+        }
+        if (!hasText) return {false, {}, "Missing JSON Feed item content"};
         it.url = o.value("url").toString();
         it.title = o.value("title").toString();
         it.contentHtml = o.value("content_html").toString();
@@ -379,7 +391,7 @@ ParseResult FeedParser::parse(const QByteArray& data, const QUrl& feedUrl, const
             return res;
         }
         res = parseJsonFeed(root);
-        finalizeItems(res.feed, feedUrl);
+        if (res.ok) finalizeItems(res.feed, feedUrl);
         return res;
     }
 
@@ -402,7 +414,8 @@ ParseResult FeedParser::parse(const QByteArray& data, const QUrl& feedUrl, const
     while (!r.atEnd()) r.readNext();
     if (r.hasError()) {
         res.error = QStringLiteral("XML error at line %1: %2").arg(r.lineNumber()).arg(r.errorString());
-        qCWarning(rillParse) << feedUrl.toDisplayString(QUrl::RemoveUserInfo | QUrl::RemoveQuery) << res.error;
+        qCWarning(rillParse) << feedUrl.toDisplayString(QUrl::RemoveUserInfo | QUrl::RemovePath |
+                                                       QUrl::RemoveQuery | QUrl::RemoveFragment) << res.error;
         return res;
     }
     finalizeItems(res.feed, feedUrl);
