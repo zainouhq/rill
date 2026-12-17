@@ -15,4 +15,7 @@ bool isWebUrl(const QUrl& url);
 // the result is a web URL (see isWebUrl).
 QUrl normalizeWebUrl(const QString& input);
 
+// Fragments never reach the feed server. Use the same key for old rows, discovery and OPML.
+QUrl normalizeFeedUrl(const QString& input);
+
 }

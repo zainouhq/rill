@@ -322,21 +322,15 @@ void AppController::setMarkReadOnScroll(qint64 accountId, bool on) {
     m_store.setAccountMarkReadOnScroll(accountId, on);
 }
 
-bool AppController::subscribed(qint64 accountId, const QUrl& url) const {
-    for (const auto& feed : m_store.feeds(accountId))
-        if (normalizeWebUrl(feed.url).adjusted(QUrl::RemoveFragment) == url) return true;
-    return false;
-}
-
 void AppController::addFeed(const QString& input, const QString& title, bool selected) {
     m_discovery.cancel();
     const auto local = m_store.accountByKind("local");
-    const auto url = normalizeWebUrl(input).adjusted(QUrl::RemoveFragment);
-    if (!local || url.isEmpty() || subscribed(local->id, url)) {
+    const auto url = normalizeFeedUrl(input);
+    if (!local || url.isEmpty() || m_store.hasSubscription(local->id, url)) {
         emit feedSubscriptionFailed("Already subscribed or invalid URL");
         return;
     }
-    m_discovery.discover(url, [this, accountId = local->id, title, selected](Result<QList<FeedCandidate>> result) {
+    m_discovery.discover(url, [this, accountId = local->id, url, title, selected](Result<QList<FeedCandidate>> result) {
         if (!result.ok) { emit feedSubscriptionFailed(result.error); return; }
         const auto& candidate = result.value.first();
         if (!candidate.validated) {
@@ -351,29 +345,19 @@ void AppController::addFeed(const QString& input, const QString& title, bool sel
             return;
         }
 
-        // Recheck the final URL after redirects and any imports during the request.
-        if (!m_store.account(accountId) || subscribed(accountId, candidate.url)) {
-            emit feedSubscriptionFailed("Already subscribed or invalid URL");
-            return;
-        }
         // Keep the response we validated, including the first articles and cache
         // headers. A second request could return a different document.
         const auto& response = *candidate.validated;
         FeedRecord feed;
         feed.accountId = accountId;
-        feed.url = candidate.url.toString();
+        feed.url = url.toString();  // Redirect targets may expire. Refresh and export the selected address.
         feed.title = title.trimmed().isEmpty() ? candidate.title : title.trimmed();
         feed.siteUrl = response.feed.siteUrl;
         feed.etag = response.etag;
         feed.lastModified = response.lastModified;
-        m_store.beginBulk();
-        feed.id = m_store.upsertFeed(feed);
-        if (feed.id) {
-            m_store.updateFeedState(feed);
-            m_store.upsertArticles(feed.id, response.feed.items, QDateTime::currentSecsSinceEpoch());
-        }
-        m_store.endBulk();
-        if (feed.id) emit feedSubscribed(accountId);
+        const auto resultCode = m_store.subscribeLocal(feed, candidate.url, response.feed.items, QDateTime::currentSecsSinceEpoch());
+        if (resultCode == Store::SubscribeResult::Added) emit feedSubscribed(accountId);
+        else if (resultCode == Store::SubscribeResult::Duplicate) emit feedSubscriptionFailed("Already subscribed or invalid URL");
         else emit feedSubscriptionFailed("Could not save this subscription");
     });
 }

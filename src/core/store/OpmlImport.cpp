@@ -93,7 +93,7 @@ public:
 
     int index(const SubscriptionTree& tree, const FolderRecord& folder) {
         QStringList urls;
-        for (const auto& feed : tree.feeds.value(folder.id)) urls << normalizeWebUrl(feed.url).toString();
+        for (const auto& feed : tree.feeds.value(folder.id)) urls << normalizeFeedUrl(feed.url).toString();
         QList<int> children;
         for (const auto& child : tree.folders.value(folder.id)) children << index(tree, child);
         const int id = key(folder.title, std::move(urls), children);
@@ -104,7 +104,7 @@ public:
     int index(const OpmlFolder& folder, int depth = 1) {
         if (depth > kMaxFolderDepth) return -1;
         QStringList urls;
-        for (const auto& feed : folder.feeds) urls << normalizeWebUrl(feed.xmlUrl).toString();
+        for (const auto& feed : folder.feeds) urls << normalizeFeedUrl(feed.xmlUrl).toString();
         QList<int> children;
         for (const auto& child : folder.children) {
             const int childKey = index(child, depth + 1);
@@ -172,7 +172,7 @@ std::optional<OpmlImportResult> Store::importOpml(qint64 accountId, const OpmlDo
     const auto tree = subscriptions(accountId);
     QSet<QString> existing;
     for (const auto& feeds : tree.feeds)
-        for (const auto& f : feeds) existing.insert(normalizeWebUrl(f.url).toString());
+        for (const auto& f : feeds) existing.insert(normalizeFeedUrl(f.url).toString());
 
     for (const auto& folder : tree.folders.value(0)) keys.index(tree, folder);
 
@@ -180,7 +180,7 @@ std::optional<OpmlImportResult> Store::importOpml(qint64 accountId, const OpmlDo
     const auto add = [&](auto& self, qint64 parent, const QList<OpmlFeed>& feeds,
                          const QList<OpmlFolder>& folders) -> bool {
         for (const auto& feed : feeds) {
-            const QString url = normalizeWebUrl(feed.xmlUrl).toString();
+            const QString url = normalizeFeedUrl(feed.xmlUrl).toString();
             if (url.isEmpty() || existing.contains(url)) { ++result.skipped; continue; }
             FeedRecord f; f.accountId = accountId; f.url = url; f.siteUrl = feed.htmlUrl; f.title = feed.title;
             if (parent) f.folderId = parent;

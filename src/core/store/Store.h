@@ -1,6 +1,7 @@
 #pragma once
 #include <QObject>
 #include <QSet>
+#include <QUrl>
 #include <QSqlDatabase>
 #include <QHash>
 #include "Types.h"
@@ -68,6 +69,9 @@ public:
     void removeFolder(qint64 id);
 
     // feeds
+    enum class SubscribeResult { Added, Duplicate, Failed };
+    bool hasSubscription(qint64 accountId, const QUrl& url, const QUrl& destination = {}) const;
+    SubscribeResult subscribeLocal(FeedRecord feed, const QUrl& destination, const QList<ParsedItem>& items, qint64 fetchedAt);
     qint64 upsertFeed(const FeedRecord& f);
     QList<FeedRecord> feeds(std::optional<qint64> accountId = std::nullopt) const;
     std::optional<FeedRecord> feed(qint64 id) const;

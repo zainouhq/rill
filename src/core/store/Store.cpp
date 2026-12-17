@@ -1,6 +1,7 @@
 #include "Store.h"
 #include "Schema.h"
 #include "Log.h"
+#include "Url.h"
 #include "parse/HtmlText.h"
 #include <QSqlError>
 #include <QSqlQuery>
@@ -513,6 +514,42 @@ static bool ownsFolder(const QSqlDatabase& db, const FeedRecord& feed) {
     q.prepare("SELECT 1 FROM folders WHERE id = ? AND account_id = ?");
     q.addBindValue(*feed.folderId); q.addBindValue(feed.accountId);
     return runQuery(q, "ownsFolder") && q.next();
+}
+
+bool Store::hasSubscription(qint64 accountId, const QUrl& url, const QUrl& destination) const {
+    QSqlQuery q(m_db);
+    q.prepare("SELECT url FROM feeds WHERE account_id = ?");
+    q.addBindValue(accountId);
+    if (!exec(q, "hasSubscription")) return false;
+    while (q.next()) {
+        const auto existing = normalizeFeedUrl(q.value(0).toString());
+        if (existing == url || (!destination.isEmpty() && existing == destination)) return true;
+    }
+    return false;
+}
+
+Store::SubscribeResult Store::subscribeLocal(FeedRecord feed, const QUrl& destination,
+                                             const QList<ParsedItem>& items, qint64 fetchedAt) {
+    // An import can win the race while discovery is fetching. Recheck both
+    // addresses under the write lock and report success only after our own commit.
+    const auto url = normalizeFeedUrl(feed.url);
+    if (url.isEmpty() || m_bulkDepth || !beginBulk(true)) return SubscribeResult::Failed;
+    const auto owner = account(feed.accountId);
+    if (!owner || owner->kind != "local") {
+        endBulk(false);
+        return SubscribeResult::Failed;
+    }
+    if (hasSubscription(feed.accountId, url, destination)) {
+        endBulk(false);
+        return SubscribeResult::Duplicate;
+    }
+    feed.url = url.toString();
+    feed.id = upsertFeed(feed);
+    if (feed.id) {
+        updateFeedState(feed);
+        upsertArticles(feed.id, items, fetchedAt);
+    }
+    return endBulk(feed.id != 0) ? SubscribeResult::Added : SubscribeResult::Failed;
 }
 
 qint64 Store::upsertFeed(const FeedRecord& f) {

@@ -10,6 +10,7 @@
 #include "Settings.h"
 #include "reader/ReaderExtractor.h"
 #include "sources/FreshRssSource.h"
+#include "sources/LocalSource.h"
 #include "sources/Source.h"
 #include "store/Store.h"
 #include "sync/SyncEngine.h"
@@ -393,12 +394,12 @@ private slots:
     }
     void importOpmlNormalisesSkipsInvalidAndCoalescesSignals() {
         Env e;
-        QVERIFY(e.addFeedWithArticles("https://known.example/feed", 0));
+        QVERIFY(e.addFeedWithArticles("https://known.example/feed#legacy", 0));
         const QString path = e.dir.path() + "/mixed.opml";
         QFile out(path); QVERIFY(out.open(QIODevice::WriteOnly));
         QByteArray xml = "<?xml version=\"1.0\"?><opml version=\"2.0\"><head><title>t</title></head><body><outline text=\"F\">";
-        for (const char* url : {"feed://a.example/rss", "b.example/rss", "file:///etc/passwd", "javascript:alert(1)", "not a url",
-                                "HTTPS://known.example/feed", "https://a.example/rss"})
+        for (const char* url : {"feed://a.example/rss#new", "b.example/rss", "file:///etc/passwd", "javascript:alert(1)", "not a url",
+                                "HTTPS://known.example/feed", "https://a.example/rss#other"})
             xml += QByteArray("<outline type=\"rss\" text=\"x\" xmlUrl=\"") + url + "\"/>";
         for (int i = 0; i < 50; ++i) xml += "<outline type=\"rss\" text=\"n\" xmlUrl=\"https://bulk.example/" + QByteArray::number(i) + "\"/>";
         out.write(xml + "</outline></body></opml>"); out.close();
@@ -482,6 +483,100 @@ private slots:
         QTRY_COMPARE(failed.size() + added.size(), 1);
         QCOMPARE(failed.size(), 1);
         QVERIFY(e.store.feeds(e.local()).isEmpty());
+    }
+    void redirectRefreshAndExport() {
+        Env e;
+        FakeHttpServer server;
+        QNetworkAccessManager nam;
+        e.engine.setSourceFactory([&](const AccountRecord&, QObject* parent) { return new LocalSource(&nam, parent); });
+        const auto url = server.baseUrl() + "/stable";
+        server.routeStatic("/stable", 302, {}, {{"Location", "/one/rss"}});
+        server.routeStatic("/one/rss", 200, "<rss><channel><item><guid>one</guid><link>story</link></item></channel></rss>");
+        e.c.addFeed(url + "#part", {}, true);
+        QTRY_COMPARE(e.store.feeds(e.local()).size(), 1);
+        const auto feed = e.store.feeds(e.local()).first();
+        QCOMPARE(e.store.articles({ViewKind::Feed, feed.id}).first().url, server.baseUrl() + "/one/story");
+        server.routeStatic("/one/rss", 404, {});
+        server.routeStatic("/stable", 302, {}, {{"Location", "/two/rss"}});
+        server.routeStatic("/two/rss", 200, "<rss><channel><item><guid>two</guid></item></channel></rss>");
+        e.engine.refreshFeed(feed.id);
+        QTRY_VERIFY(!e.engine.isSyncing());
+        QCOMPARE(e.store.feed(feed.id)->lastError, QString());
+        QCOMPARE(e.store.articles({ViewKind::Feed, feed.id}).size(), 2);
+        QCOMPARE(feed.url, url);
+        QFile out(e.dir.filePath("export.opml"));
+        QCOMPARE(e.c.exportOpml(out.fileName()), "Exported 1 feeds");
+        QVERIFY(out.open(QIODevice::ReadOnly));
+        QVERIFY(out.readAll().contains(url.toUtf8()));
+    }
+    void importWhileRedirecting() {
+        Env e;
+        FakeHttpServer server;
+        const auto url = server.baseUrl() + "/stable";
+        QFile file(e.dir.filePath("import.opml"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("<opml><body><outline text='Imported' xmlUrl='" + url.toUtf8() + "'/></body></opml>");
+        file.close();
+        server.routeStatic("/stable", 302, {}, {{"Location", "/destination"}});
+        server.route("/destination", [&](const auto&) {
+            e.c.importOpml(file.fileName(), false);
+            return FakeHttpServer::Response{200, "<rss><channel/></rss>", {}};
+        });
+        QSignalSpy failed(&e.c, &AppController::feedSubscriptionFailed);
+        QSignalSpy added(&e.c, &AppController::feedSubscribed);
+        e.c.addFeed(url);
+        QTRY_COMPARE(failed.size() + added.size(), 1);
+        QCOMPARE(e.store.feeds(e.local()).size(), 1);
+        QCOMPARE(e.store.feeds(e.local()).first().title, "Imported");
+        QCOMPARE(failed.size(), 1);
+    }
+    void failedSubscriptionRollsBack_data() {
+        QTest::addColumn<QString>("statement");
+        QTest::addColumn<QString>("trigger");
+        QTest::newRow("validators") << QString("UPDATE OF etag ON feeds") << QString("SELECT RAISE(FAIL, 'state failed');");
+        const QString second = "INSERT ON articles WHEN NEW.guid='two'";
+        QTest::newRow("article") << second << QString("SELECT RAISE(FAIL, 'article failed');");
+        QTest::newRow("commit") << second << QString("INSERT INTO deferred_check VALUES (-1);");
+    }
+    void failedSubscriptionRollsBack() {
+        QFETCH(QString, statement);
+        QFETCH(QString, trigger);
+        QTemporaryDir dir;
+        const auto path = dir.filePath("test.db");
+        Env e(path);
+        QSqlDatabase db;
+        for (const auto& name : QSqlDatabase::connectionNames())
+            if (QSqlDatabase::database(name).databaseName() == path) db = QSqlDatabase::database(name);
+        QVERIFY(db.isOpen());
+        QSqlQuery sql(db);
+        QVERIFY(sql.exec("CREATE TABLE deferred_check(id INTEGER REFERENCES feeds(id) DEFERRABLE INITIALLY DEFERRED)"));
+        QVERIFY(sql.exec("CREATE TRIGGER reject_write BEFORE " + statement + " BEGIN " + trigger + " END"));
+        FakeHttpServer server;
+        server.routeStatic("/feed", 200, "<rss><channel><item><guid>one</guid></item><item><guid>two</guid></item></channel></rss>",
+                           {{"ETag", "v1"}, {"Last-Modified", "yesterday"}});
+        QSignalSpy failed(&e.c, &AppController::feedSubscriptionFailed);
+        QSignalSpy added(&e.c, &AppController::feedSubscribed);
+        QSignalSpy changed(&e.store, &Store::feedsChanged);
+        QSignalSpy articles(&e.store, &Store::articlesChanged);
+        e.c.addFeed(server.baseUrl() + "/feed");
+        QTRY_COMPARE(failed.size() + added.size(), 1);
+        QCOMPARE(failed.size(), 1);
+        QCOMPARE(changed.size(), 0);
+        QCOMPARE(articles.size(), 0);
+        QVERIFY(e.store.feeds(e.local()).isEmpty());
+        QVERIFY(sql.exec("DROP TRIGGER reject_write"));
+        Store reopened;
+        QVERIFY(reopened.open(path));
+        QVERIFY(reopened.feeds(e.local()).isEmpty());
+        e.c.addFeed(server.baseUrl() + "/feed");
+        QTRY_COMPARE(added.size(), 1);
+        QCOMPARE(changed.size(), 1);
+        QCOMPARE(articles.size(), 1);
+        const auto feeds = reopened.feeds(e.local());
+        QCOMPARE(feeds.size(), 1);
+        QCOMPARE(feeds.first().etag, "v1");
+        QCOMPARE(feeds.first().lastModified, "yesterday");
+        QCOMPARE(reopened.articles({ViewKind::Feed, feeds.first().id}).size(), 2);
     }
     void freshRssFeedsAreNotEditable() {
         Env e;
