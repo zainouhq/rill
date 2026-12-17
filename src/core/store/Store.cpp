@@ -946,8 +946,8 @@ RemoteStateResult Store::applyRemoteState(qint64 accountId, const QSet<QString>&
     QSqlQuery q(m_db);
     // A queued star should not prevent a remote read from arriving, or vice versa.
     q.prepare("SELECT a.id, a.remote_id, a.is_read, a.is_starred, a.feed_id, f.folder_id, "
-              "EXISTS (SELECT 1 FROM pending_actions p WHERE p.article_id = a.id AND p.action IN ('read','unread')), "
-              "EXISTS (SELECT 1 FROM pending_actions p WHERE p.article_id = a.id AND p.action IN ('star','unstar')) "
+              "EXISTS (SELECT 1 FROM pending_actions p WHERE p.article_id = a.id AND p.account_id = f.account_id AND p.action IN ('read','unread')), "
+              "EXISTS (SELECT 1 FROM pending_actions p WHERE p.article_id = a.id AND p.account_id = f.account_id AND p.action IN ('star','unstar')) "
               "FROM articles a JOIN feeds f ON f.id = a.feed_id WHERE f.account_id = ? AND a.remote_id IS NOT NULL");
     q.addBindValue(accountId);
     if (exec(q, "applyRemoteState/select")) {

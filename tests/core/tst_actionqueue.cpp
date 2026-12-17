@@ -206,12 +206,19 @@ private slots:
                 db.setDatabaseName(path);
                 QVERIFY(db.open());
                 QSqlQuery q(db);
-                q.prepare("INSERT INTO pending_actions(account_id,article_id,action,created_at) VALUES (?,?,'read',1)");
-                q.addBindValue(owner); q.addBindValue(foreign);
-                QVERIFY(q.exec());
+                for (const auto& action : {"read", "star"}) {
+                    q.prepare("INSERT INTO pending_actions(account_id,article_id,action,created_at) VALUES (?,?,?,1)");
+                    q.addBindValue(owner); q.addBindValue(foreign); q.addBindValue(action);
+                    QVERIFY(q.exec());
+                }
             }
             QSqlDatabase::removeDatabase("legacy-action");
         }
+        // The malformed account may be signed out indefinitely. Reconcile the owner first.
+        s.applyRemoteState(other, {}, {"shared-id"});
+        QVERIFY(s.article(foreign)->isRead);
+        QVERIFY(s.article(foreign)->isStarred);
+        QVERIFY(!s.article(valid)->isRead);
         struct BatchSource : FakeSource { int readBatchSize() const override { return 100; } } src;
         ActionQueue queue(s);
         queue.record(owner, valid, "star", 2);
