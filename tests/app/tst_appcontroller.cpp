@@ -624,6 +624,30 @@ private slots:
         QCOMPARE(e.c.pendingCount(), 0);
         QCOMPARE(changed.count(), 1);
     }
+    void confirmedReadsQueueOnlyTheSnapshot() {
+        Env e;
+        const auto fx = addRemoteAccounts(e.store);
+        e.c.selectView(int(ViewKind::Feed), fx.feedA);
+        QCOMPARE(e.c.prepareMarkAllRead(), 3);
+        ParsedItem late; late.guid = "late"; late.title = "Arrived while confirming";
+        e.store.upsertArticles(fx.feedA, {late}, 1);
+        e.c.selectView(int(ViewKind::Feed), fx.feedB);
+        QCOMPARE(e.c.confirmMarkAllRead(), 3);
+        QCOMPARE(e.c.confirmMarkAllRead(), 0);
+        const auto pending = e.store.pendingActions(fx.accA);
+        QCOMPARE(pending.size(), 3);
+        for (const auto& action : pending) {
+            QCOMPARE(action.action, "read");
+            QVERIFY(action.articleId);
+            QVERIFY(e.store.article(*action.articleId)->guid != "late");
+        }
+        QCOMPARE(e.c.unreadCountInView(int(ViewKind::Feed), fx.feedA), 1);
+        QCOMPARE(e.c.unreadCountInView(int(ViewKind::Feed), fx.feedB), 2);
+        QCOMPARE(e.c.prepareMarkAllRead(), 2);
+        e.c.cancelMarkAllRead();
+        QCOMPARE(e.c.confirmMarkAllRead(), 0);
+        QVERIFY(e.store.pendingActions(fx.accB).isEmpty());
+    }
     void markAllReadCountsAndQueues() {
         Env e;
         const qint64 feed = e.addFeedWithArticles("https://x/feed", 3);

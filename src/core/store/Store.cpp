@@ -851,38 +851,50 @@ void Store::setReaderHtml(qint64 articleId, const QString& html) {
     if (exec(q, "setReaderHtml")) signalArticlesChanged();
 }
 
-MarkAllReadResult Store::markAllRead(const ViewSelector& view, qint64 cutoffFetchedAt) {
-    MarkAllReadResult result;
+QList<qint64> Store::unreadArticleIds(const ViewSelector& view, qint64 cutoffFetchedAt) const {
     QVariantList binds;
     const QString where = viewWhere(view, binds);
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT a.id FROM articles a WHERE a.is_read = 0 AND a.fetched_at <= ? AND %1").arg(where));
+    q.addBindValue(cutoffFetchedAt);
+    for (const auto& b : binds) q.addBindValue(b);
+    if (!exec(q, "unreadArticleIds")) return {};
     QList<qint64> ids;
-    {
-        QSqlQuery sel(m_db);
-        sel.prepare(QStringLiteral("SELECT a.id, f.account_id FROM articles a JOIN feeds f ON f.id = a.feed_id "
-                                   "WHERE a.is_read = 0 AND a.fetched_at <= ? AND %1").arg(where));
-        sel.addBindValue(cutoffFetchedAt);
-        for (const auto& b : binds) sel.addBindValue(b);
-        if (!exec(sel, "markAllRead/select")) return result;
-        while (sel.next()) {
-            const qint64 id = sel.value(0).toLongLong();
-            ids << id;
-            result.idsByAccount[sel.value(1).toLongLong()] << id;
-        }
-    }
+    while (q.next()) ids << q.value(0).toLongLong();
+    if (q.lastError().isValid()) return {};
+    return ids;
+}
+
+MarkAllReadResult Store::markAllRead(const ViewSelector& view, qint64 cutoffFetchedAt) {
+    return markReadIds(unreadArticleIds(view, cutoffFetchedAt));
+}
+
+MarkAllReadResult Store::markReadIds(const QList<qint64>& ids) {
+    MarkAllReadResult result;
     if (ids.isEmpty()) return result;
-    beginBulk();
-    constexpr int kChunk = 500;   // stay well under SQLite's bound-parameter limit
-    for (int i = 0; i < ids.size(); i += kChunk) {
-        const QList<qint64> chunk = ids.mid(i, kChunk);
-        QStringList marks;
-        for (int j = 0; j < chunk.size(); ++j) marks << QStringLiteral("?");
-        QSqlQuery q(m_db);
-        q.prepare(QStringLiteral("UPDATE articles SET is_read = 1 WHERE id IN (%1)").arg(marks.join(',')));
-        for (qint64 id : chunk) q.addBindValue(id);
-        if (exec(q, "markAllRead/update")) result.changed += q.numRowsAffected();
-    }
+    const bool saved = atomicWrite(m_db, [&] {
+        constexpr int kChunk = 500;
+        for (int i = 0; i < ids.size(); i += kChunk) {
+            const auto chunk = ids.mid(i, kChunk);
+            const auto marks = QStringList(chunk.size(), QStringLiteral("?")).join(',');
+            // A confirmation can outlive a sync. Queue only surviving, still unread IDs.
+            QSqlQuery select(m_db);
+            select.prepare(QStringLiteral("SELECT a.id, f.account_id FROM articles a JOIN feeds f ON f.id = a.feed_id "
+                                          "WHERE a.is_read = 0 AND a.id IN (%1)").arg(marks));
+            for (auto id : chunk) select.addBindValue(id);
+            if (!exec(select, "markReadIds/select")) return false;
+            while (select.next()) result.idsByAccount[select.value(1).toLongLong()] << select.value(0).toLongLong();
+            if (select.lastError().isValid()) return false;
+            QSqlQuery update(m_db);
+            update.prepare(QStringLiteral("UPDATE articles SET is_read = 1 WHERE is_read = 0 AND id IN (%1)").arg(marks));
+            for (auto id : chunk) update.addBindValue(id);
+            if (!exec(update, "markReadIds/update")) return false;
+            result.changed += update.numRowsAffected();
+        }
+        return true;
+    });
+    if (!saved) return {};
     if (result.changed > 0) signalArticlesChanged();
-    endBulk();
     return result;
 }
 

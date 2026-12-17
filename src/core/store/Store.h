@@ -91,6 +91,8 @@ public:
     // Marks every unread article in `view` that arrived (fetched_at) at or before `cutoffFetchedAt`.
     // Arrival time, not published_at, so a future-dated item can still be cleared and the local
     // cut matches FreshRSS, whose mark-all-as-read `ts` compares crawl time.
+    QList<qint64> unreadArticleIds(const ViewSelector& view, qint64 cutoffFetchedAt) const;
+    MarkAllReadResult markReadIds(const QList<qint64>& ids);
     MarkAllReadResult markAllRead(const ViewSelector& view, qint64 cutoffFetchedAt);
     // Read Later, store-first: saveReadLater() writes (or revives as unread, dated `now`) a
     // link-only row for `url` before any network fetch and returns its id; once extraction

@@ -32,7 +32,6 @@ ApplicationWindow {
     property bool browsingSidebar: false                      // J/K moving through the sidebar: select, don't navigate
     property string confirmAction: ""                         // what the open confirm dialog does: "markAllRead" | "removeAccount"
     property int confirmAccountId: 0
-    property var confirmView: [0, 0]
 
     // The article's web page in the article pane (Right from the list). In three-pane mode it hides
     // the accounts pane and sidebar for as long as it is open, without touching accountsVisible or
@@ -261,7 +260,14 @@ ApplicationWindow {
             onClosed: win.restoreFocus()
         }
         AddUrlDialog { id: addUrl; onClosed: win.restoreFocus() }
-        ConfirmDialog { id: confirm; onClosed: { win.confirmAction = ""; win.restoreFocus() } }
+        ConfirmDialog {
+            id: confirm
+            onClosed: {
+                if (win.confirmAction === "markAllRead") App.cancelMarkAllRead()
+                win.confirmAction = ""
+                win.restoreFocus()
+            }
+        }
         EditSubscriptionDialog {
             id: editor
             onClosed: {
@@ -277,7 +283,14 @@ ApplicationWindow {
     function markAllRead() {
         const n = App.unreadCountInView(App.viewKind, App.viewId)
         if (n === 0) return
-        if (n > 50) { confirmAction = "markAllRead"; confirmView = [App.viewKind, App.viewId]; confirm.message = "Mark all " + n + " unread articles in this view as read?"; confirm.show(); return }
+        if (n > 50) {
+            const count = App.prepareMarkAllRead()
+            if (!count) return
+            confirmAction = "markAllRead"
+            confirm.message = "Mark all " + count + " unread articles in this view as read?"
+            confirm.show()
+            return
+        }
         App.markAllRead(App.viewKind, App.viewId)
     }
     // One action per open dialog: it is cleared on the first accept (and on close), so a second
@@ -287,7 +300,7 @@ ApplicationWindow {
             const action = win.confirmAction
             win.confirmAction = ""
             if (action === "removeAccount") App.removeAccount(win.confirmAccountId)
-            else if (action === "markAllRead") App.markAllRead(win.confirmView[0], win.confirmView[1])
+            else if (action === "markAllRead") App.confirmMarkAllRead()
         } }
     Banner {
         id: banner

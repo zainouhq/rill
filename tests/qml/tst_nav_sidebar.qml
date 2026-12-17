@@ -86,6 +86,30 @@ Item {
             keyClick(Qt.Key_Return)
             tryVerify(() => rowOf("feed", "Renamed large ID") < 0)
         }
+        function test_confirmOnlyOriginalDescendantArticles() {
+            const win = activeWindow()
+            const parent = App.saveFolder(0, "Parent", 0)
+            const child = App.saveFolder(0, "Child", parent)
+            const id = TestSeed.addFeedWithUnread(51)
+            try {
+                App.editFeed(id, "Bulk", App.feedDetails(id).url, child)
+                App.selectView(4, parent)
+                win.markAllRead()
+                verify(win.confirmDialog.open)
+                verify(win.confirmDialog.message.includes("51"))
+                TestSeed.addFeedWithUnread(52)
+                App.editFeed(id, "Bulk", App.feedDetails(id).url, child)
+                compare(App.unreadCountInView(4, parent), 52)
+                win.confirmDialog.accept()
+                compare(App.unreadCountInView(4, parent), 1)
+                compare(App.articleDetails(App.articles.articleIdAt(0)).isRead, false)
+            } finally {
+                App.selectView(3, 0)
+                TestSeed.removeFeed(id)
+                TestSeed.removeFolder(child)
+                TestSeed.removeFolder(parent)
+            }
+        }
         function test_createRenameAndMoveFolder() {
             const win = createTemporaryObject(windowComponent, root)
             verify(win)
