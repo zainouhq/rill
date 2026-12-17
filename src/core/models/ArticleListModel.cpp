@@ -147,18 +147,8 @@ void ArticleListModel::rebuildFeedTitles() {
 QList<ArticleRecord> ArticleListModel::fetch() const {
     const bool searching = !m_query.trimmed().isEmpty();
     constexpr auto fields = Store::Fields::List;
-    // Cleared rows still match the store query. Keep scanning bounded pages until
-    // the visible list is full, even when a whole page has been cleared.
-    QList<ArticleRecord> rows;
-    for (int offset = 0; rows.size() < kRowLimit; offset += kRowLimit) {
-        const auto page = searching ? m_store.search(m_view, m_query, kRowLimit, fields, offset)
-                                    : m_store.articles(m_view, kRowLimit, offset, fields);
-        for (const auto& row : page) {
-            if (!m_hidden.contains(row.id)) rows.append(row);
-            if (rows.size() == kRowLimit) break;
-        }
-        if (page.size() < kRowLimit) break;
-    }
+    auto rows = searching ? m_store.search(m_view, m_query, kRowLimit, fields, 0, m_hidden)
+                          : m_store.articles(m_view, kRowLimit, 0, fields, m_hidden);
     // Keep previously visible hits in place when reading or unstarring an item.
     // Moving the next row up would mark an unseen article read on scroll.
     if (!m_sticky.isEmpty()) {

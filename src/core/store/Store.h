@@ -79,7 +79,8 @@ public:
     enum class Fields { Full, List };
     UpsertResult upsertArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 fetchedAt);
     qint64 insertRemoteArticle(const ArticleRecord& a);      // FreshRSS/read-later rows; upsert on (feed_id, guid)
-    QList<ArticleRecord> articles(const ViewSelector& view, int limit = 500, int offset = 0, Fields fields = Fields::Full) const;
+    QList<ArticleRecord> articles(const ViewSelector& view, int limit = 500, int offset = 0, Fields fields = Fields::Full,
+                                  const QSet<qint64>& hidden = {}) const;
     std::optional<ArticleRecord> article(qint64 id) const;
     std::optional<ArticleRecord> articleByRemoteId(const QString& remoteId) const;
     QList<ArticleRecord> articlesByIds(const QList<qint64>& ids, Fields fields = Fields::Full) const;   // the existing articles among `ids`, in no order
@@ -102,7 +103,8 @@ public:
     RemoteStateResult applyRemoteState(qint64 accountId, const QSet<QString>& unreadRemoteIds, const QSet<QString>& starredRemoteIds);
     int unreadCount(const ViewSelector& view) const;
     QList<qint64> unreadAccountIds(const ViewSelector& view) const;      // distinct accounts with an unread article in view
-    QList<ArticleRecord> search(const ViewSelector& view, const QString& query, int limit = 200, Fields fields = Fields::Full, int offset = 0) const;
+    QList<ArticleRecord> search(const ViewSelector& view, const QString& query, int limit = 200, Fields fields = Fields::Full,
+                                int offset = 0, const QSet<qint64>& hidden = {}) const;
     QList<ArticleRecord> searchAmong(const QList<qint64>& ids, const QString& query, Fields fields = Fields::Full) const;   // the matches among `ids`
     UnreadCounts unreadCounts() const;
     // Deletes read, unstarred articles published before the retention cutoff, except Read Later and

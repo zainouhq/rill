@@ -1,4 +1,5 @@
 #include <QtTest>
+#include <limits>
 #include <QAbstractItemModelTester>
 #include <QRegularExpression>
 #include "store/Store.h"
@@ -768,33 +769,53 @@ private slots:
         QCOMPARE(m.isReadAt(99), true);
         QCOMPARE(m.accountIdAt(99), qint64(0));
     }
+    void clearReadRefillsParentFromOlderDescendants_data() {
+        QTest::addColumn<QString>("query");
+        QTest::newRow("list") << QString();
+        QTest::newRow("search") << QString("rust");
+    }
     void clearReadRefillsParentFromOlderDescendants() {
+        QFETCH(QString, query);
         Store s; QVERIFY(s.open(":memory:"));
         const auto f = seed(s);
         FolderRecord folder; folder.accountId = f.acc; folder.title = "Parent";
         const auto parent = s.upsertFolder(folder);
         QVERIFY(s.moveFolder(f.folder, parent));
+        constexpr int pages = 3;
         QList<ParsedItem> items;
-        for (int i = 0; i < ArticleListModel::kRowLimit; ++i) {
+        for (int i = 0; i < pages * ArticleListModel::kRowLimit; ++i) {
             ParsedItem it; it.guid = QString::number(i); it.title = "Rust";
-            it.publishedAt = QDateTime::fromSecsSinceEpoch(1800000000 + i, QTimeZone::UTC);
+            it.publishedAt = QDateTime::fromSecsSinceEpoch(1800000000, QTimeZone::UTC);
             items << it;
         }
         s.upsertArticles(f.feedA, items, 50);
         const ViewSelector root{ViewKind::Folder, parent};
-        QCOMPARE(s.markAllRead(root, 50).changed, ArticleListModel::kRowLimit);
+        QCOMPARE(s.markAllRead(root, 50).changed, pages * ArticleListModel::kRowLimit);
         QCOMPARE(s.unreadCount(root), 2);
         ArticleListModel m(s);
-        for (const auto& query : {QString(), QString("rust")}) {
-            m.setView(root);
-            m.setSearchQuery(query);
+        m.setView(root);
+        m.setSearchQuery(query);
+        qint64 previous = std::numeric_limits<qint64>::max();
+        for (int page = 0; page < pages; ++page) {
             QCOMPARE(m.count(), ArticleListModel::kRowLimit);
+            for (const auto& row : m.rows()) {
+                QVERIFY(row.id < previous);   // identical publication times across pages
+                previous = row.id;
+            }
             m.clearRead();
-            QCOMPARE(m.count(), 2);
-            QVERIFY(!m.isReadAt(0));
-            m.reload();
-            QCOMPARE(m.count(), 2);
         }
+        QCOMPARE(m.count(), 2);
+        QVERIFY(!m.isReadAt(0));
+        m.reload();
+        QCOMPARE(m.count(), 2);
+        ParsedItem arrival; arrival.guid = "new-" + query; arrival.title = "Rust";
+        arrival.publishedAt = QDateTime::fromSecsSinceEpoch(1900000000, QTimeZone::UTC);
+        s.upsertArticles(f.feedA, {arrival}, 200);
+        QCOMPARE(m.count(), 3);
+        QCOMPARE(s.article(m.articleIdAt(0))->guid, arrival.guid);
+        s.setRead(m.articleIdAt(0), true);
+        m.clearRead();
+        QCOMPARE(m.count(), 2);
     }
     void articleModelClearReadRemovesRowsUntilViewChanges() {
         Store s; QVERIFY(s.open(":memory:"));

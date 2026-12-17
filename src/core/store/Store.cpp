@@ -627,6 +627,19 @@ ArticleRecord articleFrom(const QSqlQuery& q) {
     return a;
 }
 
+// Stream a single ordered result. At most hidden.size() matches can be skipped,
+// and a cleared page never forces another FTS sort or OFFSET scan.
+QList<ArticleRecord> readPage(QSqlQuery& q, int limit, int offset, const QSet<qint64>& hidden) {
+    QList<ArticleRecord> out;
+    q.addBindValue(limit < 0 ? -1 : qint64(limit) + hidden.size());
+    q.addBindValue(offset);
+    if (!exec(q, "readPage")) return out;
+    while ((limit < 0 || out.size() < limit) && q.next()) {
+        if (!hidden.contains(q.value(0).toLongLong())) out.append(articleFrom(q));
+    }
+    return out;
+}
+
 // "a.id, a.feed_id, ..." for queries that alias the articles table as `a`.
 QString aliasedColumns(Store::Fields fields) {
     if (fields == Store::Fields::List)
@@ -750,18 +763,16 @@ qint64 Store::insertRemoteArticle(const ArticleRecord& a) {
     return q.lastInsertId().toLongLong();
 }
 
-QList<ArticleRecord> Store::articles(const ViewSelector& view, int limit, int offset, Fields fields) const {
-    QList<ArticleRecord> out;
+QList<ArticleRecord> Store::articles(const ViewSelector& view, int limit, int offset, Fields fields,
+                                     const QSet<qint64>& hidden) const {
     QVariantList binds;
     const QString where = viewWhere(view, binds);
     QSqlQuery q(m_db);
+    q.setForwardOnly(true);
     q.prepare(QStringLiteral("SELECT %1 FROM articles a WHERE %2 ORDER BY a.published_at DESC, a.id DESC LIMIT ? OFFSET ?")
                   .arg(aliasedColumns(fields), where));
     for (const auto& b : binds) q.addBindValue(b);
-    q.addBindValue(limit); q.addBindValue(offset);
-    if (!q.exec()) { qCWarning(rillStore) << "articles" << q.lastError().text(); return out; }
-    while (q.next()) out.append(articleFrom(q));
-    return out;
+    return readPage(q, limit, offset, hidden);
 }
 
 std::optional<ArticleRecord> Store::article(qint64 id) const {
@@ -973,22 +984,20 @@ QList<qint64> Store::unreadAccountIds(const ViewSelector& view) const {
     return out;
 }
 
-QList<ArticleRecord> Store::search(const ViewSelector& view, const QString& query, int limit, Fields fields, int offset) const {
-    QList<ArticleRecord> out;
+QList<ArticleRecord> Store::search(const ViewSelector& view, const QString& query, int limit, Fields fields, int offset,
+                                   const QSet<qint64>& hidden) const {
     const QString match = ftsQuery(query);
-    if (match.isEmpty()) return out;
+    if (match.isEmpty()) return {};
     QVariantList binds;
     const QString where = viewWhere(view, binds);
     QSqlQuery q(m_db);
+    q.setForwardOnly(true);
     q.prepare(QStringLiteral("SELECT %1 FROM articles_fts f JOIN articles a ON a.id = f.rowid "
                              "WHERE articles_fts MATCH ? AND %2 ORDER BY a.published_at DESC, a.id DESC LIMIT ? OFFSET ?")
                   .arg(aliasedColumns(fields), where));
     q.addBindValue(match);
     for (const auto& b : binds) q.addBindValue(b);
-    q.addBindValue(limit); q.addBindValue(offset);
-    if (!q.exec()) { qCWarning(rillStore) << "search" << q.lastError().text(); return out; }
-    while (q.next()) out.append(articleFrom(q));
-    return out;
+    return readPage(q, limit, offset, hidden);
 }
 
 QList<ArticleRecord> Store::searchAmong(const QList<qint64>& ids, const QString& query, Fields fields) const {
