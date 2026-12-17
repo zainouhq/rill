@@ -110,6 +110,20 @@ class tst_appcontroller : public QObject {
         }
     };
 private slots:
+    void confirmationRespectsUnreadFromAnotherConnection() {
+        QTemporaryDir tmp;
+        const auto path = tmp.filePath("unread.db");
+        Env e(path);
+        const auto id = e.addFeedWithArticles("https://x/feed", 51);
+        e.c.selectView(int(ViewKind::Feed), id);
+        QCOMPARE(e.c.prepareMarkAllRead(), 51);
+        Store other; QVERIFY(other.open(path));
+        const auto article = other.articles({ViewKind::Feed, id}).first().id;
+        other.setRead(article, true);
+        other.setRead(article, false);
+        QCOMPARE(e.c.confirmMarkAllRead(), 50);
+        QVERIFY(!other.article(article)->isRead);
+    }
     void subscriptionKeepsStableAddressAcrossRefreshAndEdit() {
         Env e;
         FakeHttpServer server;

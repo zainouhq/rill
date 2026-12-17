@@ -65,12 +65,6 @@ AppController::AppController(Store& store, SyncEngine& engine, Settings& setting
     connect(&m_store, &Store::feedsChanged, this, [this] {
         if (!m_sidebar.contains(m_view.kind, m_view.id)) openView(int(ViewKind::All), 0);
     });
-    // A re-save or a later unread edit supersedes an open confirmation, even
-    // within the same second. The store reports these IDs only after commit.
-    connect(&m_store, &Store::articlesChanged, this, [this](const QSet<qint64>& markedUnread) {
-        if (!markedUnread.isEmpty())
-            m_confirmReadIds.removeIf([&](qint64 id) { return markedUnread.contains(id); });
-    });
     connect(&m_store, &Store::pendingActionsChanged, this, &AppController::updatePendingCount);
     connect(&m_settings, &Settings::changed, this, &AppController::applySettings);
     m_view.filter = m_sidebar.mode();   // the sidebar was built in the remembered mode
@@ -207,18 +201,18 @@ bool AppController::queueMarkedRead(const QHash<qint64, QList<qint64>>& idsByAcc
 }
 
 int AppController::prepareMarkAllRead() {
-    if (const auto listed = listedUnread(m_view)) m_confirmReadIds = *listed;
-    else m_confirmReadIds = m_store.unreadArticleIds(m_view, QDateTime::currentSecsSinceEpoch());
+    m_confirmReadIds = m_store.unreadSnapshot(m_view, QDateTime::currentSecsSinceEpoch(), listedUnread(m_view));
     return int(m_confirmReadIds.size());
 }
 
 int AppController::confirmMarkAllRead() {
-    return markReadByIds(std::exchange(m_confirmReadIds, {}));
+    const auto snapshot = std::exchange(m_confirmReadIds, {});
+    return markReadByIds(snapshot.keys(), snapshot);
 }
 
-int AppController::markReadByIds(const QList<qint64>& ids) {
-    if (ids.isEmpty() || !m_store.beginBulk()) return 0;
-    const auto result = m_store.markReadByIds(ids);
+int AppController::markReadByIds(const QList<qint64>& ids, const QHash<qint64, qint64>& revisions) {
+    if (ids.isEmpty() || !m_store.beginBulk(/*reserveWriter=*/true)) return 0;
+    const auto result = m_store.markReadByIds(ids, revisions);
     // A server stream could now include arrivals outside the confirmed or searched set.
     const bool queued = queueMarkedRead(result.idsByAccount, QString(), QDateTime::currentSecsSinceEpoch());
     return m_store.endBulk(queued) ? result.changed : 0;

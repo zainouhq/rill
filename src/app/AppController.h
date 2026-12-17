@@ -128,7 +128,7 @@ private:
     bool isEditable(const rill::FeedRecord& feed) const;
     void queueFor(const rill::ArticleRecord& article, const QString& action);
     bool queueMarkedRead(const QHash<qint64, QList<qint64>>& idsByAccount, const QString& scope, qint64 now);
-    int markReadByIds(const QList<qint64>& ids);
+    int markReadByIds(const QList<qint64>& ids, const QHash<qint64, qint64>& revisions = {});
     std::optional<QList<qint64>> listedUnread(const rill::ViewSelector& view) const;
     void updatePendingCount(const QList<qint64>& removedIds = {});
     void setStatus(const QString& s);
@@ -149,7 +149,7 @@ private:
     rill::ArticleListModel m_articles;
     rill::AccountsModel m_accounts;
     rill::ViewSelector m_view;
-    QList<qint64> m_confirmReadIds;
+    QHash<qint64, qint64> m_confirmReadIds;
     qint64 m_accountFilter = 0;
     int m_pendingCount = 0;
     qint64 m_pendingAtJobStart = 0;               // largest pending ID when the current account job began

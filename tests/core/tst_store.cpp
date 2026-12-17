@@ -388,7 +388,7 @@ private slots:
             QVERIFY(s.addAccount(a) > 2);
         }
 
-        QSqlDatabase db = QSqlDatabase::addDatabase("QSQLITE", "v3");
+        QSqlDatabase db = QSqlDatabase::addDatabase("QSQLITE", "reopened");
         db.setDatabaseName(path);
         QVERIFY(db.open());
         {
@@ -411,7 +411,7 @@ private slots:
         }
         db.close();
         db = QSqlDatabase();
-        QSqlDatabase::removeDatabase("v3");
+        QSqlDatabase::removeDatabase("reopened");
     }
     void idsAreNeverReused() {
         // In-flight async work keyed by a removed row's id (a sync, a feed fetch, a Reader View
