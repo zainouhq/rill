@@ -49,6 +49,19 @@ class tst_freshrsssource : public QObject {
                   << item("0000000000000004", "four", kNow - 300, false, false, "feed/https://other/feed");
     }
 private slots:
+    void partialSubscriptionsLeaveTheLastCompleteSnapshotIntact() {
+        Env e(&nam); seedServer(e.srv);
+        RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
+        const auto other = e.store.articleByRemoteId("tag:google.com,2005:reader/item/0000000000000004");
+        QVERIFY(other);
+        e.srv.overridePath = "/reader/api/0/subscription/list";
+        e.srv.overrideBody = R"({"subscriptions":[{"id":"feed/https://site/feed"}],"continuation":"page2"})";
+        RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
+        QCOMPARE(e.store.feeds(e.acc).size(), 2);
+        QCOMPARE(e.store.folders(e.acc).size(), 1);
+        QVERIFY(e.store.article(other->id));
+        QVERIFY(e.store.account(e.acc)->lastError.startsWith("bad response:"));
+    }
     void malformedSubscriptionCannotEraseLocalData() {
         Env e(&nam); seedServer(e.srv);
         RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
