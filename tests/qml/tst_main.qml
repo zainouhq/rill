@@ -290,6 +290,28 @@ TestCase {
         keyClick(Qt.Key_Escape)
         verify(!win.parts.list.searchOpen); verify(!win.typing)
     }
+    function test_forwardedFeedsWaitForModalAndEachOther() {
+        const win = makeWin(900, true)
+        activate(win)
+        win.confirmDialog.show()
+        tryVerify(() => win.confirmDialog.activeFocus)
+        const first = TestSeed.servePage("<rss><channel><title>First</title></channel></rss>")
+        const second = TestSeed.servePage("<rss><channel><title>Second</title></channel></rss>")
+        try {
+            App.handleInstanceMessage("subscribe " + first)
+            App.handleInstanceMessage("subscribe " + second)
+            verify(win.confirmDialog.activeFocus)
+            keyClick(Qt.Key_Escape)
+            verify(!win.confirmDialog.open)
+            tryVerify(() => TestSeed.localFeedId(first) > 0 && TestSeed.localFeedId(second) > 0)
+            tryVerify(() => !win.modal && win.parts.list.activeFocus)
+        } finally {
+            for (const url of [first, second]) {
+                const id = TestSeed.localFeedId(url)
+                if (id) TestSeed.removeFeed(id)
+            }
+        }
+    }
     // L2 (+ QD-14): Escape and Ctrl+, close a dialog opened from Settings before Settings itself,
     // and keyboard focus returns to Settings, then to the focused pane.
     function test_escapeClosesTheDialogBeforeSettings() {

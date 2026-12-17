@@ -224,6 +224,20 @@ Item {
                 root.height = originalHeight
             }
         }
+        function test_forwardedFeedSurvivesCancellingChooser() {
+            Style.reduceMotion = true
+            const feed = TestSeed.servePage("<rss><channel><title>Next</title></channel></rss>")
+            const page = TestSeed.servePage('<link rel="alternate" type="application/rss+xml" href="/other">')
+            const list = findChild(addFeed, "feedChoices")
+            App.handleInstanceMessage("subscribe " + page)
+            tryCompare(list, "activeFocus", true)
+            App.handleInstanceMessage("subscribe " + feed)
+            verify(list.activeFocus)
+            keyClick(Qt.Key_Escape)
+            tryVerify(() => TestSeed.localFeedId(feed) > 0)
+            compare(TestSeed.localFeedId(page), 0)
+            TestSeed.removeFeed(TestSeed.localFeedId(feed))
+        }
         function test_cancelAndReopenDropsTheFirstResponse() {
             const feed = TestSeed.servePage("<rss><channel><title>Old</title></channel></rss>")
             addFeed.show()

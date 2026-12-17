@@ -254,7 +254,12 @@ ApplicationWindow {
         z: 50                                                  // above the Banner (40): the z values inside only order the modals
         readonly property bool dialogOpen: addFeed.open || addUrl.open || confirm.open || renameDlg.open || freshRss.open || shortcutsDlg.open
         readonly property bool open: dialogOpen || settingsPage.open
-        AddFeedDialog { id: addFeed; onClosed: win.restoreFocus() }
+        AddFeedDialog {
+            id: addFeed
+            otherModalVisible: addUrl.visible || confirm.visible || renameDlg.visible || freshRss.visible
+                               || shortcutsDlg.visible || settingsPage.visible
+            onClosed: win.restoreFocus()
+        }
         AddUrlDialog { id: addUrl; onClosed: win.restoreFocus() }
         ConfirmDialog {
             id: confirm

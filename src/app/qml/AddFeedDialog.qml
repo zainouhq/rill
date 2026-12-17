@@ -5,6 +5,20 @@ Dialog {
     id: dlg
     property bool busy: false
     property var choices: []
+    property bool otherModalVisible: false
+    readonly property bool occupied: open || visible || otherModalVisible
+    readonly property var pendingRequests: []
+    onOccupiedChanged: if (!occupied) Qt.callLater(showNextRequest)
+
+    // A desktop launch is a separate request. Wait through any modal fade-out
+    // and finish restoring pane focus before showing the next subscription.
+    function showNextRequest() {
+        if (occupied || !pendingRequests.length) return
+        show()
+        url.text = pendingRequests.shift()
+        submit()
+    }
+
     title: "Add subscription"
     onOpened: { reset(); url.text = ""; name.text = ""; url.focusInput() }
     onClosed: reset()
@@ -25,9 +39,8 @@ Dialog {
     Connections {
         target: App
         function onSubscriptionRequested(address) {
-            dlg.show()
-            url.text = address
-            dlg.submit()
+            dlg.pendingRequests.push(address)
+            dlg.showNextRequest()
         }
         function onFeedChoicesReady(items) {
             if (!dlg.busy) return
