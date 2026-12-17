@@ -1,3 +1,4 @@
+#include "sources/LocalSource.h"
 #include <QtTest>
 #include <QAbstractItemModelTester>
 #include <QDesktopServices>
@@ -105,6 +106,56 @@ class tst_appcontroller : public QObject {
         }
     };
 private slots:
+    void subscriptionKeepsStableAddressAcrossRefreshAndEdit() {
+        Env e;
+        FakeHttpServer server;
+        const auto base = server.baseUrl();
+        const QByteArray rss = "<rss><channel><item><title>First</title><link>story</link></item></channel></rss>";
+        server.routeStatic("/stable", 302, {}, {{"Location", "/one/rss"}});
+        server.routeStatic("/one/rss", 200, rss);
+        QSignalSpy added(&e.c, &AppController::feedSubscribed);
+        e.c.addFeed(base + "/stable");
+        QTRY_COMPARE(added.size(), 1);
+        const auto feed = e.store.feeds(e.local()).first();
+        QCOMPARE(feed.url, base + "/stable");
+        QCOMPARE(e.store.articles({ViewKind::Feed, feed.id}).first().url, base + "/one/story");
+        server.routeStatic("/stable", 302, {}, {{"Location", "/two/rss"}});
+        server.routeStatic("/two/rss", 200, rss);
+        server.routeStatic("/one/rss", 410, {});
+        QNetworkAccessManager nam;
+        e.engine.setSourceFactory([&](const AccountRecord&, QObject* parent) { return new LocalSource(&nam, parent); });
+        QSignalSpy finished(&e.engine, &SyncEngine::finished);
+        e.c.refreshFeed(feed.id);
+        QTRY_COMPARE(finished.size(), 1);
+        QCOMPARE(e.store.articles({ViewKind::Feed, feed.id}).first().url, base + "/two/story");
+        server.routeStatic("/corrected", 302, {}, {{"Location", "/two/rss"}});
+        QSignalSpy edited(&e.c, &AppController::feedEditFinished);
+        e.c.editFeed(feed.id, "New", base + "/corrected", 0);
+        QTRY_COMPARE(edited.size(), 1);
+        QCOMPARE(e.store.feed(feed.id)->url, base + "/corrected");
+    }
+    void importAndEditUseSubscriptionIdentity() {
+        Env e;
+        FakeHttpServer server;
+        server.routeStatic("/feed", 200, "<rss><channel/></rss>");
+        const auto url = server.baseUrl() + "/feed";
+        QSignalSpy added(&e.c, &AppController::feedSubscribed);
+        e.c.addFeed(url);
+        QTRY_COMPARE(added.size(), 1);
+        const auto id = e.store.feeds(e.local()).first().id;
+        QFile file(e.dir.filePath("fragments.opml")); QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("<opml><body><outline type='rss' xmlUrl='" + url.toUtf8() + "#posts'/></body></opml>");
+        file.close();
+        QVERIFY(e.c.importOpml(file.fileName(), false).startsWith("Imported 0"));
+        QCOMPARE(e.store.feeds(e.local()).size(), 1);
+        const auto legacy = e.addFeedWithArticles(url + "#legacy", 1);
+        e.c.editFeed(id, "New name", url, 0);
+        QCOMPARE(e.store.feed(id)->title, "New name");
+        e.c.editFeed(legacy, "Legacy", url + "#legacy", 0);
+        QCOMPARE(e.store.feed(legacy)->title, "Legacy");
+        QCOMPARE(e.store.feed(legacy)->url, url + "#legacy");
+        QCOMPARE(e.store.feedCounts(legacy)->articles, 1);
+    }
     void removingMiddleFolderPromotesChildren() {
         Env e;
         FolderRecord folder;

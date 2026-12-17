@@ -305,16 +305,20 @@ void AppController::setMarkReadOnScroll(qint64 accountId, bool on) {
     m_store.setAccountMarkReadOnScroll(accountId, on);
 }
 
+static QUrl subscriptionUrl(const QString& input) {
+    return normalizeWebUrl(input).adjusted(QUrl::RemoveFragment);
+}
+
 bool AppController::subscribed(qint64 accountId, const QUrl& url, qint64 exceptId) const {
     for (const auto& feed : m_store.feeds(accountId))
-        if (feed.id != exceptId && normalizeWebUrl(feed.url).adjusted(QUrl::RemoveFragment) == url) return true;
+        if (feed.id != exceptId && subscriptionUrl(feed.url) == url) return true;
     return false;
 }
 
 void AppController::addFeed(const QString& input, const QString& title, bool selected) {
     m_discovery.cancel();
     const auto local = m_store.accountByKind("local");
-    const auto url = normalizeWebUrl(input).adjusted(QUrl::RemoveFragment);
+    const auto url = subscriptionUrl(input);
     if (!local || url.isEmpty() || subscribed(local->id, url)) {
         emit feedSubscriptionFailed("Already subscribed or invalid URL");
         return;
@@ -335,7 +339,8 @@ void AppController::addFeed(const QString& input, const QString& title, bool sel
         }
 
         // Recheck the final URL after redirects and any imports during the request.
-        if (!m_store.account(accountId) || subscribed(accountId, candidate.url)) {
+        if (!m_store.account(accountId) || subscribed(accountId, candidate.url)
+            || subscribed(accountId, QUrl(candidate.validated->requestedUrl))) {
             emit feedSubscriptionFailed("Already subscribed or invalid URL");
             return;
         }
@@ -344,7 +349,7 @@ void AppController::addFeed(const QString& input, const QString& title, bool sel
         const auto& response = *candidate.validated;
         FeedRecord feed;
         feed.accountId = accountId;
-        feed.url = candidate.url.toString();
+        feed.url = response.requestedUrl;
         feed.title = title.trimmed().isEmpty() ? candidate.title : title.trimmed();
         feed.siteUrl = response.feed.siteUrl;
         feed.etag = response.etag;
@@ -430,12 +435,13 @@ bool AppController::removeFolder(qint64 id) {
 void AppController::editFeed(qint64 id, const QString& title, const QString& input, qint64 folderId) {
     m_editDiscovery.cancel();
     const auto original = m_store.feed(id);
-    const auto url = normalizeWebUrl(input).adjusted(QUrl::RemoveFragment);
+    const auto url = subscriptionUrl(input);
     if (!original || !isEditable(*original) || !validDestination(original->accountId, folderId)) {
         emit feedEditFinished("Choose a local subscription and folder.");
         return;
     }
-    if (url.isEmpty() || subscribed(original->accountId, url, id)) {
+    const bool changed = url != subscriptionUrl(original->url);
+    if (url.isEmpty() || (changed && subscribed(original->accountId, url, id))) {
         emit feedEditFinished("Invalid URL or already subscribed.");
         return;
     }
@@ -450,12 +456,13 @@ void AppController::editFeed(qint64 id, const QString& title, const QString& inp
         feed->title = name;
         feed->folderId = folderId ? std::optional(folderId) : std::nullopt;
         if (candidate) {
-            if (subscribed(feed->accountId, candidate->url, feed->id)) {
+            if (subscribed(feed->accountId, candidate->url, feed->id)
+                || subscribed(feed->accountId, QUrl(candidate->validated->requestedUrl), feed->id)) {
                 emit feedEditFinished("Already subscribed to this feed.");
                 return;
             }
             const auto& response = *candidate->validated;
-            feed->url = candidate->url.toString();
+            feed->url = response.requestedUrl;
             feed->siteUrl = response.feed.siteUrl;
             feed->iconPath.clear();
             feed->etag = response.etag;
@@ -472,7 +479,7 @@ void AppController::editFeed(qint64 id, const QString& title, const QString& inp
         if (ok && candidate) emit feedAddressChanged(feed->accountId);
         emit feedEditFinished(ok ? QString() : QStringLiteral("Could not save subscription."));
     };
-    if (url == normalizeWebUrl(original->url).adjusted(QUrl::RemoveFragment)) {
+    if (!changed) {
         save(nullptr);
         return;
     }
@@ -543,10 +550,10 @@ QString AppController::importOpml(const QString& path, bool refreshAfter) {
     const auto local = m_store.accountByKind("local");
     if (!local) return QStringLiteral("Error: no local account");
     QSet<QString> existing;
-    for (const auto& f : m_store.feeds(local->id)) existing.insert(normalizeWebUrl(f.url).toString());
+    for (const auto& f : m_store.feeds(local->id)) existing.insert(subscriptionUrl(f.url).toString());
     int imported = 0, skipped = 0;
     const auto add = [&](const OpmlFeed& of, std::optional<qint64> folderId) {
-        const QString url = normalizeWebUrl(of.xmlUrl).toString();   // same rules as addFeed: no file:, no garbage
+        const QString url = subscriptionUrl(of.xmlUrl).toString();
         if (url.isEmpty() || existing.contains(url)) { ++skipped; return; }
         FeedRecord f; f.accountId = local->id; f.url = url; f.siteUrl = of.htmlUrl; f.title = of.title; f.folderId = folderId;
         if (!m_store.upsertFeed(f)) { ++skipped; return; }
