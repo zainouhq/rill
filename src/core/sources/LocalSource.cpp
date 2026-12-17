@@ -42,7 +42,7 @@ void LocalSource::startNext() {
             r.requestedUrl = feed.url;
             r.addressRevision = feed.addressRevision;
             if (!r.error.isEmpty())
-                qCInfo(rillSync) << "feed" << QUrl(feed.url).toDisplayString(QUrl::RemoveUserInfo | QUrl::RemoveQuery) << "failed:" << r.error;
+                qCInfo(rillSync) << "feed" << feed.id << "failed";
             finishOne(std::move(r));
         });
     }

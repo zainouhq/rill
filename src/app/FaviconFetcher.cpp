@@ -51,7 +51,7 @@ void FaviconFetcher::fetchOne(const FeedRecord& feed) {
     QTimer::singleShot(m_deadlineMs, reply, &QNetworkReply::abort);
     connect(reply, &QNetworkReply::readyRead, reply, [reply] {
         if (reply->header(QNetworkRequest::ContentLengthHeader).toLongLong() > kMaxIconBytes || reply->bytesAvailable() > kMaxIconBytes) {
-            qCInfo(rillSync) << "favicon" << reply->url().toDisplayString(QUrl::RemoveUserInfo | QUrl::RemoveQuery | QUrl::RemoveFragment) << "is too large";
+            qCInfo(rillSync) << "favicon is too large";
             reply->abort();
         }
     });
@@ -64,7 +64,7 @@ void FaviconFetcher::fetchOne(const FeedRecord& feed) {
         }
         // A soft 404 page saved as the icon would never be fetched again.
         const QByteArray data = reply->readAll();
-        if (QImage image; !image.loadFromData(data)) { qCInfo(rillSync) << "favicon" << reply->url().toDisplayString(QUrl::RemoveUserInfo | QUrl::RemoveQuery | QUrl::RemoveFragment) << "is not an image"; return; }
+        if (QImage image; !image.loadFromData(data)) { qCInfo(rillSync) << "favicon is not an image"; return; }
         auto record = m_store.feed(feedId);
         if (m_attempted.value(feedId) != url) return;
         if (!record || faviconUrl(record->siteUrl) != url) {

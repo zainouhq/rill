@@ -68,6 +68,18 @@ private slots:
         fetcher.fetchMissing(f.account);
         QTRY_COMPARE(finished.size(), 1);
     }
+    void redirectedInvalidImageHidesPath() {
+        FakeHttpServer site;
+        site.routeStatic("/favicon.ico", 302, {}, {{"Location", "/private-token/icon"}});
+        site.routeStatic("/private-token/icon", 200, "not an image");
+        QTemporaryDir cache;
+        Fixture f(site.baseUrl());
+        FaviconFetcher fetcher(f.store, &nam, cache.path());
+        QSignalSpy finished(&nam, &QNetworkAccessManager::finished);
+        QTest::ignoreMessage(QtInfoMsg, "favicon is not an image");
+        fetcher.fetchMissing(f.account);
+        QTRY_COMPARE(finished.size(), 1);
+    }
     void correctedSiteRetriesAfterFailure() {
         FakeHttpServer oldSite, newSite;
         newSite.routeStatic("/favicon.ico", 200, kPng);
