@@ -1,5 +1,7 @@
 #include <QtQuickTest/quicktest.h>
 #include <QGuiApplication>
+#include <QKeyEvent>
+#include <QWindow>
 #include <QTemporaryDir>
 #include <QDateTime>
 #include <QDesktopServices>
@@ -103,6 +105,15 @@ public:
             items << item(QStringLiteral("Bulk %1").arg(i), 1600000000 + i);
         m_store.upsertArticles(feedId, items, 1600001000);
         return feedId;
+    }
+    Q_INVOKABLE bool repeatEnter(int key) {
+        auto* window = QGuiApplication::focusWindow();
+        if (!window) return false;
+        QKeyEvent event(QEvent::KeyPress, key, Qt::NoModifier, "\r", true);
+        return QCoreApplication::sendEvent(window, &event);
+    }
+    Q_INVOKABLE QString feedTitle(qint64 id) const {
+        return m_store.feed(id).value_or(rill::FeedRecord{}).title;
     }
     Q_INVOKABLE qint64 localFeedId(const QString& url) const {
         for (const auto& feed : m_store.feeds(m_accountId))

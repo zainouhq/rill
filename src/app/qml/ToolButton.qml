@@ -20,8 +20,8 @@ Item {
     Keys.onTabPressed: e => e.accepted = Style.tabStep(button, e.modifiers & Qt.ShiftModifier ? -1 : 1)
     Keys.onBacktabPressed: e => e.accepted = Style.tabStep(button, -1)
     Keys.onSpacePressed: e => { if (!e.isAutoRepeat) button.clicked() }
-    Keys.onReturnPressed: button.clicked()
-    Keys.onEnterPressed: button.clicked()
+    Keys.onReturnPressed: e => { if (!e.isAutoRepeat) button.clicked() }
+    Keys.onEnterPressed: e => { if (!e.isAutoRepeat) button.clicked() }
 
     Rectangle {
         anchors.fill: parent

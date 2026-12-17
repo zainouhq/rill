@@ -322,7 +322,7 @@ void AppController::setMarkReadOnScroll(qint64 accountId, bool on) {
     m_store.setAccountMarkReadOnScroll(accountId, on);
 }
 
-void AppController::addFeed(const QString& input, const QString& title, bool selected) {
+void AppController::addFeed(const QString& input, const QString& title, bool selected, const QString& advertisedTitle) {
     m_discovery.cancel();
     const auto local = m_store.accountByKind("local");
     const auto url = normalizeFeedUrl(input);
@@ -330,7 +330,7 @@ void AppController::addFeed(const QString& input, const QString& title, bool sel
         emit feedSubscriptionFailed("Already subscribed or invalid URL");
         return;
     }
-    m_discovery.discover(url, [this, accountId = local->id, url, title, selected](Result<QList<FeedCandidate>> result) {
+    m_discovery.discover(url, [this, accountId = local->id, url, title, selected, advertisedTitle](Result<QList<FeedCandidate>> result) {
         if (!result.ok) { emit feedSubscriptionFailed(result.error); return; }
         const auto& candidate = result.value.first();
         if (!candidate.validated) {
@@ -340,7 +340,8 @@ void AppController::addFeed(const QString& input, const QString& title, bool sel
             }
             QVariantList choices;
             for (const auto& item : result.value)
-                choices << QVariantMap{{"url", item.url.toString()}, {"title", item.title}};
+                choices << QVariantMap{{"url", item.url.toString()}, {"title", item.title},
+                                       {"displayUrl", item.url.toDisplayString(QUrl::RemoveUserInfo)}};
             emit feedChoicesReady(choices);
             return;
         }
@@ -351,7 +352,9 @@ void AppController::addFeed(const QString& input, const QString& title, bool sel
         FeedRecord feed;
         feed.accountId = accountId;
         feed.url = url.toString();  // Redirect targets may expire. Refresh and export the selected address.
-        feed.title = title.trimmed().isEmpty() ? candidate.title : title.trimmed();
+        feed.title = title.trimmed();
+        if (feed.title.isEmpty()) feed.title = candidate.title.trimmed();
+        if (feed.title.isEmpty() && selected) feed.title = advertisedTitle.trimmed();
         feed.siteUrl = response.feed.siteUrl;
         feed.etag = response.etag;
         feed.lastModified = response.lastModified;

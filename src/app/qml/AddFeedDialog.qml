@@ -31,10 +31,10 @@ Dialog {
     }
     function submit() {
         if (!open || busy || !url.text.trim()) return
-        const selected = feeds.currentIndex >= 0 && choices.length > 0
+        const choice = choices[feeds.currentIndex]
         busy = true
         error.text = ""
-        App.addFeed(selected ? choices[feeds.currentIndex].url : url.text.trim(), name.text.trim(), selected)
+        App.addFeed(choice ? choice.url : url.text.trim(), name.text.trim(), !!choice, choice ? choice.title : "")
     }
     Connections {
         target: App
@@ -114,7 +114,7 @@ Dialog {
                 anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; margins: 8 }
                 Text {
                     width: parent.width
-                    text: row.modelData.title || row.modelData.url
+                    text: row.modelData.title || row.modelData.displayUrl
                     textFormat: Text.PlainText
                     color: Theme.brightForeground
                     font.family: Theme.fontFamily; font.pixelSize: Style.px(13)
@@ -123,7 +123,7 @@ Dialog {
                 Text {
                     width: parent.width
                     visible: row.modelData.title !== ""
-                    text: row.modelData.url
+                    text: row.modelData.displayUrl
                     textFormat: Text.PlainText
                     color: Theme.foreground
                     font.family: Theme.fontFamily; font.pixelSize: Style.px(11)
