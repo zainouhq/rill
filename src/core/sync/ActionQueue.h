@@ -27,7 +27,10 @@ public:
 private:
     struct Drain;
     void drainNext(const std::shared_ptr<Drain>& d);
+    bool mayHaveReachedServer(const PendingAction& action) const;
     Store& m_store;
+    const qint64 m_recoveredThrough;
+    QHash<qint64, qint64> m_uncertainThrough; // account -> last action with an ambiguous outcome
     QList<qint64> m_inFlight;   // record() cannot cancel actions already on the wire
 };
 

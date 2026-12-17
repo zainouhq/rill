@@ -69,6 +69,93 @@ private slots:
         QCOMPARE(s.pendingActionsFor(acc, art1).size(), 1);  // cancellation also rolls back
         QVERIFY(s.pendingActionsFor(acc, foreign).isEmpty());
     }
+    void reversalAfterUnacknowledgedPush_data() {
+        QTest::addColumn<bool>("restart");
+        QTest::addColumn<bool>("failDelete");
+        QTest::newRow("lost-reply") << false << false;
+        QTest::newRow("lost-reply-reopen") << true << false;
+        QTest::newRow("failed-local-delete") << false << true;
+    }
+    void reversalAfterUnacknowledgedPush() {
+        QFETCH(bool, restart);
+        QFETCH(bool, failDelete);
+        QTemporaryDir dir;
+        const auto path = dir.filePath("retry.db");
+        auto store = std::make_unique<Store>();
+        QVERIFY(store->open(path));
+        seed(*store);
+        const auto feed = store->article(art1)->feedId;
+        QList<qint64> ids;
+        for (const auto& name : {"first", "second"}) {
+            ArticleRecord item; item.feedId = feed; item.title = item.guid = item.remoteId = name;
+            ids << store->insertRemoteArticle(item);
+        }
+        struct Server : FakeSource {
+            QSet<QString> unread{"first", "second"};
+            bool loseReply = false;
+            int readBatchSize() const override { return 100; }
+            void finish(Callback<Unit> done) {
+                if (std::exchange(loseReply, false)) done(Result<Unit>::failure("network: lost reply"));
+                else done(Result<Unit>::success({}));
+            }
+            void pushReadBatch(const QStringList& remote, Callback<Unit> done) override {
+                for (const auto& id : remote) unread.remove(id);
+                finish(done);
+            }
+            void pushAction(const PendingAction& action, const std::optional<ArticleRecord>& item, Callback<Unit> done) override {
+                if (action.action == "unread") unread.insert(item->remoteId);
+                else unread.remove(item->remoteId);
+                finish(done);
+            }
+        } server;
+        auto queue = std::make_unique<ActionQueue>(*store);
+        QCOMPARE(store->markReadByIds(ids).changed, 2);
+        QVERIFY(queue->recordReads(acc, ids, 1));
+        server.loseReply = !failDelete;
+        ActionQueue::DrainResult result;
+        const auto drain = [&] { queue->drain(server, acc, [&](auto r) { result = r; }); };
+        if (failDelete) {
+            {
+                auto db = QSqlDatabase::addDatabase("QSQLITE", "failed-delete");
+                db.setDatabaseName(path);
+                QVERIFY(db.open());
+                QSqlQuery q(db);
+                QVERIFY(q.exec("CREATE TRIGGER reject_delete BEFORE DELETE ON pending_actions "
+                               "BEGIN SELECT RAISE(ABORT,'stop'); END"));
+                drain();
+                QVERIFY(q.exec("DROP TRIGGER reject_delete"));
+            }
+            QSqlDatabase::removeDatabase("failed-delete");
+        } else drain();
+        QVERIFY(!result.stoppedOn.isEmpty());
+        QVERIFY(server.unread.isEmpty());
+        QCOMPARE(store->pendingActionCount(), 2);
+        if (restart) {
+            queue.reset();
+            store = std::make_unique<Store>();
+            QVERIFY(store->open(path));
+            queue = std::make_unique<ActionQueue>(*store);
+        }
+        store->setRead(ids.first(), false);
+        queue->record(acc, ids.first(), "unread", 2);
+        drain();
+        store->applyRemoteState(acc, server.unread, {});
+        QVERIFY(!store->article(ids.first())->isRead);
+        QVERIFY(store->article(ids.last())->isRead);
+        QCOMPARE(store->pendingActionCount(), 0);
+
+        // A subsequent bulk read must also compensate for a lost individual unread.
+        store->setRead(ids.last(), false);
+        queue->record(acc, ids.last(), "unread", 3);
+        server.loseReply = true;
+        drain();
+        QCOMPARE(server.unread.size(), 2);
+        QCOMPARE(store->markReadByIds(ids).changed, 2);
+        QVERIFY(queue->recordReads(acc, ids, 4));
+        drain();
+        QVERIFY(server.unread.isEmpty());
+        QCOMPARE(store->pendingActionCount(), 0);
+    }
     void rejectsCrossAccountEdits_data() {
         QTest::addColumn<bool>("legacy");
         QTest::newRow("enqueue") << false;

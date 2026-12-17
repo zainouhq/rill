@@ -120,6 +120,7 @@ public:
     QList<PendingAction> pendingActionsFor(qint64 accountId, qint64 articleId) const;
     std::optional<PendingAction> pendingAction(qint64 id) const;
     bool hasBulkReadAfter(qint64 accountId, qint64 actionId) const;
+    qint64 lastPendingActionId() const;
     int pendingActionCount() const;
     void removeAction(qint64 id);
     bool removeActions(const QList<qint64>& ids);

@@ -1207,6 +1207,12 @@ bool Store::hasBulkReadAfter(qint64 accountId, qint64 actionId) const {
     return exec(q, "hasBulkReadAfter") && q.next();
 }
 
+qint64 Store::lastPendingActionId() const {
+    QSqlQuery q(m_db);
+    q.prepare("SELECT MAX(id) FROM pending_actions");
+    return exec(q, "lastPendingActionId") && q.next() ? q.value(0).toLongLong() : 0;
+}
+
 int Store::pendingActionCount() const {
     QSqlQuery q(m_db);
     q.prepare("SELECT COUNT(*) FROM pending_actions");

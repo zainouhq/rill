@@ -13,7 +13,15 @@ struct ActionQueue::Drain {
     bool pushing = false, completedInPush = false;
 };
 
-ActionQueue::ActionQueue(Store& store, QObject* parent) : QObject(parent), m_store(store) {}
+ActionQueue::ActionQueue(Store& store, QObject* parent)
+    : QObject(parent), m_store(store), m_recoveredThrough(store.lastPendingActionId()) {}
+
+bool ActionQueue::mayHaveReachedServer(const PendingAction& action) const {
+    // IDs are monotonic and each account drains in order. A crash can happen
+    // after delivery but before local deletion, so treat recovered rows as sent.
+    return action.id <= m_recoveredThrough || action.id <= m_uncertainThrough.value(action.accountId)
+           || m_inFlight.contains(action.id);
+}
 
 QString ActionQueue::opposite(const QString& action) {
     if (action == "read") return "unread";
@@ -33,9 +41,8 @@ void ActionQueue::record(qint64 accountId, qint64 articleId, const QString& acti
     if (last && (action == "read" || action == "unread") && m_store.hasBulkReadAfter(accountId, last->id))
         last.reset();
     if (last && last->action == action) return;
-    // Cancelling the queued opposite nets out, unless that push is already on the wire: then the
-    // server will apply it regardless, so queue this action to land after it.
-    if (last && !m_inFlight.contains(last->id)) { m_store.removeAction(last->id); return; }
+    // Only an unsent pair cancels out. Otherwise queue the new intent after the old one.
+    if (last && !mayHaveReachedServer(*last)) { m_store.removeAction(last->id); return; }
     PendingAction p;
     p.accountId = accountId; p.articleId = articleId; p.action = action; p.createdAt = now;
     m_store.enqueueAction(p);
@@ -55,7 +62,7 @@ bool ActionQueue::recordReads(qint64 accountId, const QList<qint64>& ids, qint64
         const auto last = latest.constFind(id);
         if (last == latest.cend()) fresh << id;
         else if (last->action == "unread") {
-            if (m_inFlight.contains(last->id)) fresh << id;
+            if (mayHaveReachedServer(*last)) fresh << id;
             else cancel << last->id;
         }
     }
@@ -130,18 +137,25 @@ void ActionQueue::drainNext(const std::shared_ptr<Drain>& d) {
         d->completedInPush = false;
         auto complete = [this, d, ids, start, action = next->action](Result<Unit> r) {
             m_inFlight.clear();
+            const auto uncertain = [&] {
+                auto& through = m_uncertainThrough[d->accountId];
+                through = std::max(through, ids.last());
+            };
             if (r.ok) {
                 if (m_store.removeActions(ids)) d->result.pushed += int(ids.size());
                 else {
+                    uncertain();
                     d->result.stoppedOn = "Cannot save sync progress";
                     d->next = d->ids.size();
                 }
             } else if (r.error.startsWith("auth:") || r.error.startsWith("network:")) {
+                if (r.error.startsWith("network:")) uncertain();
                 // Leave the entire batch intact for a retry without charging attempts.
                 d->result.failed += int(ids.size());
                 d->result.stoppedOn = r.error;
                 d->next = d->ids.size();
             } else if (ids.size() > 1) {
+                uncertain(); // a failed batch may have applied some edits
                 // Isolate permanent failures so one bad ID cannot poison its neighbours.
                 d->singleUntil = d->next;
                 d->next = start;
