@@ -1,5 +1,6 @@
 #include "SyncEngine.h"
 #include "Log.h"
+#include "Url.h"
 #include <QDateTime>
 #include <algorithm>
 #include <chrono>
@@ -222,8 +223,17 @@ bool SyncEngine::reconcile(const AccountRecord& account, const SubscriptionSnaps
 
 bool SyncEngine::applyBatch(const AccountRecord& account, const ItemBatch& batch) {
     if (!m_store.account(account.id)) return true;   // account removed mid-sync: nothing to write
-    if (!m_store.beginBulk()) return false;
+    if (!m_store.beginBulk(/*reserveWriter=*/true)) return false;
     const qint64 now = m_now();
+    // Import knows only requested URLs. Reserve those before processing any
+    // redirects so network completion order cannot displace a direct owner.
+    QHash<QByteArray, qint64> requested, resolved;
+    if (account.kind == "local" && !batch.results.isEmpty()) {
+        for (const auto& f : m_store.feeds(account.id)) {
+            requested.insert(subscriptionHash(subscriptionUrl(f.url)), f.id);
+            if (!f.resolvedUrlHash.isEmpty()) resolved.insert(f.resolvedUrlHash, f.id);
+        }
+    }
     for (const auto& r : batch.results) {
         auto feedOpt = m_store.feed(r.feedId);
         // A correction keeps the feed ID. Never apply the old URL's response
@@ -231,30 +241,48 @@ bool SyncEngine::applyBatch(const AccountRecord& account, const ItemBatch& batch
         if (!feedOpt || feedOpt->accountId != account.id || feedOpt->url != r.requestedUrl
             || feedOpt->addressRevision != r.addressRevision) continue;
         FeedRecord feed = *feedOpt;
-        if (!r.error.isEmpty()) {
-            feed.failCount += 1;
-            feed.lastError = r.error;
-            feed.nextRefreshAt = now + backoffSeconds(feed.failCount);
-        } else {
-            if (!r.resolvedUrlHash.isEmpty()) feed.resolvedUrlHash = r.resolvedUrlHash;
-            if (!r.notModified) {
-                if (!m_store.upsertArticles(feed.id, r.feed.items, now).ok) return m_store.endBulk(false);
-                // Only a 304 reuses old validators. A fresh response replaces both.
-                feed.etag = r.etag;
-                feed.lastModified = r.lastModified;
-                if (feed.siteUrl.isEmpty()) feed.siteUrl = r.feed.siteUrl;
-                if (feed.title.isEmpty()) feed.title = r.feed.title;
+        QString error = r.error;
+        const auto& target = r.resolvedUrlHash;
+        const bool changed = !target.isEmpty() && target != feed.resolvedUrlHash;
+        if (error.isEmpty() && !target.isEmpty()) {
+            const auto owner = requested.value(target, resolved.value(target));
+            if (owner && owner != feed.id) {
+                error = QStringLiteral("Another subscription already uses this feed destination.");
+            } else if (changed && r.notModified && !feed.resolvedUrlHash.isEmpty()) {
+                // A validator for a previous destination cannot validate this one.
+                feed.etag.clear();
+                feed.lastModified.clear();
+                error = QStringLiteral("Feed destination changed. Retry to fetch the full feed.");
             }
-            feed.failCount = 0;
-            feed.lastError.clear();
-            // Due at the very next tick, not one interval from now: the timer already fires
-            // every `interval`, so adding another interval here doubles the effective cadence.
-            feed.nextRefreshAt = now;
         }
-        const bool structural = feed.title != feedOpt->title || feed.siteUrl != feedOpt->siteUrl;
-        if (structural) {
+        if (!error.isEmpty()) {
+            feed.failCount += 1;
+            feed.lastError = error;
+            feed.nextRefreshAt = now + backoffSeconds(feed.failCount);
+            m_store.updateFeedState(feed);
+            continue;
+        }
+        if (changed) {
+            if (resolved.value(feed.resolvedUrlHash) == feed.id) resolved.remove(feed.resolvedUrlHash);
+            resolved.insert(target, feed.id);
+            feed.resolvedUrlHash = target;
+        }
+        if (!r.notModified) {
+            feed.etag = r.etag;
+            feed.lastModified = r.lastModified;
+            if (feed.siteUrl.isEmpty()) feed.siteUrl = r.feed.siteUrl;
+            if (feed.title.isEmpty()) feed.title = r.feed.title;
+        }
+        feed.failCount = 0;
+        feed.lastError.clear();
+        feed.nextRefreshAt = now; // the timer already supplies the interval
+        // Advance the publisher revision before matching GUIDs. Both the
+        // metadata and all article writes roll back if any operation fails.
+        const bool newPublisher = changed && !feedOpt->resolvedUrlHash.isEmpty();
+        if (newPublisher || feed.title != feedOpt->title || feed.siteUrl != feedOpt->siteUrl) {
             if (!m_store.updateFeed(feed)) return m_store.endBulk(false);
         } else m_store.updateFeedState(feed);
+        if (!r.notModified && !m_store.upsertArticles(feed.id, r.feed.items, now).ok) return m_store.endBulk(false);
     }
     if (!batch.remoteArticles.isEmpty()) {
         QHash<QString, qint64> feedByRemote;

@@ -579,7 +579,8 @@ bool Store::updateFeed(const FeedRecord& f) {
     q.prepare("WITH destination AS (SELECT id FROM folders WHERE id=? AND account_id=?) "
               "UPDATE feeds SET folder_id=(SELECT id FROM destination), remote_id=?, url=?, site_url=?, title=?, icon_path=?, "
               "etag=?, last_modified=?, always_reader_view=?, fail_count=?, last_error=?, next_refresh_at=?, sort_order=?, "
-              "address_revision=address_revision+(url<>?), resolved_url_hash=? "
+              "address_revision=address_revision+(url<>? OR (COALESCE(length(resolved_url_hash),0)>0 "
+              "AND resolved_url_hash IS NOT ?)), resolved_url_hash=? "
               "WHERE id=? AND account_id=? AND address_revision=? AND (? IS NULL OR folder_id=? OR EXISTS (SELECT 1 FROM destination))");
     q.addBindValue(optId(f.folderId)); q.addBindValue(f.accountId);
     q.addBindValue(nullIfEmpty(f.remoteId)); q.addBindValue(f.url);
@@ -587,7 +588,7 @@ bool Store::updateFeed(const FeedRecord& f) {
     q.addBindValue(nullIfEmpty(f.etag)); q.addBindValue(nullIfEmpty(f.lastModified));
     q.addBindValue(f.alwaysReaderView ? 1 : 0); q.addBindValue(f.failCount); q.addBindValue(nullIfEmpty(f.lastError));
     q.addBindValue(f.nextRefreshAt); q.addBindValue(f.sortOrder);
-    q.addBindValue(f.url); q.addBindValue(f.resolvedUrlHash);
+    q.addBindValue(f.url); q.addBindValue(f.resolvedUrlHash); q.addBindValue(f.resolvedUrlHash);
     q.addBindValue(f.id); q.addBindValue(f.accountId); q.addBindValue(f.addressRevision);
     q.addBindValue(optId(f.folderId)); q.addBindValue(optId(f.folderId));
     if (!exec(q, "updateFeed") || q.numRowsAffected() != 1) return false;
@@ -613,7 +614,24 @@ bool Store::saveValidatedFeed(const FeedRecord& f, const QList<ParsedItem>& item
     if (subscribed(f.accountId, subscriptionUrl(f.url), f.id, f.resolvedUrlHash)) return endBulk(false);
     qint64 id = f.id;
     if (id) {
-        if (!updateFeed(f)) return endBulk(false);
+        const auto current = feed(id);
+        if (!current || current->accountId != f.accountId || current->addressRevision != f.addressRevision
+            || !ownsFolder(m_db, f)) return endBulk(false);
+        auto edited = f;
+        edited.alwaysReaderView = current->alwaysReaderView;
+        edited.sortOrder = current->sortOrder;
+        edited.remoteId = current->remoteId;
+        if (!updateFeed(edited)) return endBulk(false);
+        // Changing the requested alias invalidates in-flight requests, but the
+        // same verified publisher still owns its history and pruning records.
+        if (current->url != f.url && !f.resolvedUrlHash.isEmpty() && current->resolvedUrlHash == f.resolvedUrlHash) {
+            for (const auto& table : {QStringLiteral("articles"), QStringLiteral("pruned_articles")}) {
+                QSqlQuery q(m_db);
+                q.prepare("UPDATE " + table + " SET address_revision=address_revision+1 WHERE feed_id=? AND address_revision=?");
+                q.addBindValue(id); q.addBindValue(current->addressRevision);
+                if (!exec(q, "retainPublisherHistory")) return endBulk(false);
+            }
+        }
     } else {
         if (!ownsFolder(m_db, f)) return endBulk(false);
         id = insertFeedRow(f);

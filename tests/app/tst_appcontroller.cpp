@@ -110,6 +110,104 @@ class tst_appcontroller : public QObject {
         }
     };
 private slots:
+    void refreshReservesDirectDestinationBeforeAliases_data() {
+        QTest::addColumn<bool>("aliasFirst");
+        QTest::newRow("alias first") << true;
+        QTest::newRow("direct first") << false;
+    }
+    void refreshReservesDirectDestinationBeforeAliases() {
+        QFETCH(bool, aliasFirst);
+        Env e;
+        FakeHttpServer server;
+        const auto base = server.baseUrl();
+        const QByteArray rss = "<rss><channel><item><guid>42</guid><title>First</title><link>story</link></item></channel></rss>";
+        server.routeStatic("/good", 200, rss, {{"ETag", "direct"}});
+        server.routeStatic("/alias", 302, {}, {{"Location", "/good"}});
+        const auto outline = [&](const QString& path) {
+            return "<outline type='rss' xmlUrl='" + (base + path).toUtf8() + "'/>";
+        };
+        QFile file(e.dir.filePath("aliases.opml")); QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("<opml><body>" + (aliasFirst ? outline("/alias") + outline("/good")
+                                              : outline("/good") + outline("/alias")) + "</body></opml>");
+        file.close();
+        QVERIFY(e.c.importOpml(file.fileName(), false).startsWith("Imported 2"));
+        QNetworkAccessManager nam;
+        e.engine.setSourceFactory([&](const AccountRecord&, QObject* parent) { return new LocalSource(&nam, parent); });
+        QSignalSpy finished(&e.engine, &SyncEngine::finished);
+        e.engine.refreshAll(true);
+        QTRY_VERIFY(!finished.isEmpty());
+        QCOMPARE(e.store.feeds(e.local()).size(), 2);
+        qint64 alias = 0;
+        for (const auto& f : e.store.feeds(e.local())) {
+            if (f.url == base + "/alias") alias = f.id;
+            else QCOMPARE(e.store.feedCounts(f.id)->articles, 1);
+        }
+        QVERIFY(alias);
+        QCOMPARE(e.store.feedCounts(alias)->articles, 0);
+        QVERIFY(!e.store.feed(alias)->lastError.isEmpty());
+        QVERIFY(e.store.feed(alias)->etag.isEmpty());
+        QVERIFY(e.store.feed(alias)->resolvedUrlHash.isEmpty());
+        server.routeStatic("/alias", 302, {}, {{"Location", "/new/rss"}});
+        server.routeStatic("/new/rss", 200, rss, {{"ETag", "mine"}});
+        finished.clear();
+        e.c.refreshFeed(alias);
+        QTRY_VERIFY(!finished.isEmpty());
+        QVERIFY(e.store.feed(alias)->lastError.isEmpty());
+        QCOMPARE(e.store.feedCounts(alias)->articles, 1);
+        const auto saved = *e.store.feed(alias);
+        QCOMPARE(saved.etag, "mine");
+        server.routeStatic("/alias", 302, {}, {{"Location", "/good"}});
+        finished.clear();
+        e.c.refreshFeed(alias);
+        QTRY_VERIFY(!finished.isEmpty());
+        QVERIFY(!e.store.feed(alias)->lastError.isEmpty());
+        QCOMPARE(e.store.feed(alias)->etag, saved.etag);
+        QCOMPARE(e.store.feed(alias)->resolvedUrlHash, saved.resolvedUrlHash);
+        QCOMPARE(e.store.articles({ViewKind::Feed, alias}).first().url, base + "/new/story");
+    }
+    void changedRedirectPreservesStarsAndSameDestinationPruning() {
+        Env e;
+        FakeHttpServer server;
+        const auto base = server.baseUrl();
+        const QByteArray rss = "<rss><channel><item><guid>42</guid><title>First</title><link>story</link></item></channel></rss>";
+        server.routeStatic("/stable", 302, {}, {{"Location", "/one/rss"}});
+        server.routeStatic("/one/rss", 200, rss, {{"ETag", "one"}});
+        QSignalSpy added(&e.c, &AppController::feedSubscribed);
+        e.c.addFeed(base + "/stable");
+        QTRY_COMPARE(added.size(), 1);
+        const auto id = e.store.feeds(e.local()).first().id;
+        const auto old = e.store.articles({ViewKind::Feed, id}).first().id;
+        e.store.setStarred(old, true);
+        server.routeStatic("/stable", 302, {}, {{"Location", "/two/rss"}});
+        server.routeStatic("/two/rss", 304, {});
+        QNetworkAccessManager nam;
+        e.engine.setSourceFactory([&](const AccountRecord&, QObject* parent) { return new LocalSource(&nam, parent); });
+        QSignalSpy finished(&e.engine, &SyncEngine::finished);
+        const auto publisher = e.store.feed(id)->resolvedUrlHash;
+        QCOMPARE(e.store.feed(id)->etag, "one");
+        e.c.refreshFeed(id);
+        QTRY_COMPARE(finished.size(), 1);
+        QVERIFY(!e.store.feed(id)->lastError.isEmpty());
+        QVERIFY(e.store.feed(id)->etag.isEmpty());
+        QCOMPARE(e.store.feed(id)->resolvedUrlHash, publisher);
+        server.routeStatic("/two/rss", 200, rss);
+        finished.clear();
+        for (int i = 1; i <= 2; ++i) {
+            e.c.refreshFeed(id);
+            QTRY_COMPARE(finished.size(), i);
+            QCOMPARE(e.store.article(old)->url, base + "/one/story");
+            QVERIFY(e.store.article(old)->isStarred);
+            QCOMPARE(e.store.feedCounts(id)->articles, 2);
+        }
+        for (const auto& item : e.store.articles({ViewKind::Feed, id})) e.store.setRead(item.id, true);
+        QCOMPARE(e.store.prune(30, QDateTime::currentSecsSinceEpoch() + 32*86400), 1);
+        QSignalSpy edited(&e.c, &AppController::feedEditFinished);
+        e.c.editFeed(id, "Direct", base + "/two/rss", 0);
+        QTRY_COMPARE(edited.size(), 1);
+        QCOMPARE(edited.first().first().toString(), QString());
+        QCOMPARE(e.store.feedCounts(id)->articles, 1);
+        QCOMPARE(e.store.unreadCount({ViewKind::Feed, id}), 0);
+    }
     void confirmationRespectsUnreadFromAnotherConnection() {
         QTemporaryDir tmp;
         const auto path = tmp.filePath("unread.db");
