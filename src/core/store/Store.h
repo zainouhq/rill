@@ -27,7 +27,7 @@ struct SubscriptionTree {
     QHash<qint64, QList<FeedRecord>> feeds;
 };
 
-struct UpsertResult { int inserted = 0; int updated = 0; };
+struct UpsertResult { int inserted = 0; int updated = 0; bool ok = false; };
 struct RemoteStateResult { int readChanged = 0; int starChanged = 0; };
 struct MarkAllReadResult {
     int changed = 0;
@@ -70,6 +70,8 @@ public:
     QList<FeedRecord> feeds(std::optional<qint64> accountId = std::nullopt) const;
     std::optional<FeedRecord> feed(qint64 id) const;
     bool updateFeed(const FeedRecord& f);
+    // Persist the validated response and its cache headers as one unit. Zero id creates a feed.
+    bool saveValidatedFeed(const FeedRecord& f, const QList<ParsedItem>& items, qint64 fetchedAt);
     void updateFeedState(const FeedRecord& f);
     bool removeFeed(qint64 id);
     struct FeedCounts { int articles, starred; };
@@ -122,7 +124,7 @@ public:
     // feedsChanged/pendingActionsChanged into a single emission each when the outermost endBulk()
     // runs. Calls nest via m_bulkDepth (only the outermost begin/endBulk pair touches the database
     // transaction — Qt's SQLite driver does not support nested transaction()/commit() calls), so a
-    // Store method that runs its own transaction internally (e.g. upsertArticles) skips that when
+    // Store method that needs its own rollback boundary (e.g. upsertArticles) uses a savepoint when
     // already inside a bulk. Callers doing many writes in a loop (e.g. SyncEngine::applyBatch)
     // should wrap the loop in begin/endBulk so that models listening for these signals re-read once
     // instead of once per row.
@@ -138,6 +140,9 @@ signals:
 
 private:
     bool migrate(QString* error);
+    qint64 insertFeedRow(const FeedRecord& f);
+    bool updateFeedRow(const FeedRecord& f);
+    bool writeArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 fetchedAt, UpsertResult& result);
     bool validParent(qint64 accountId, qint64 parentId, qint64 movingId, int height) const;
     QString viewWhere(const ViewSelector& view, QVariantList& binds) const;
     void signalFeedsChanged();

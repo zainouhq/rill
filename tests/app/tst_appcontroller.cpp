@@ -1,3 +1,4 @@
+#include <QSqlQuery>
 #include "sources/LocalSource.h"
 #include <QtTest>
 #include <QAbstractItemModelTester>
@@ -155,6 +156,43 @@ private slots:
         QCOMPARE(e.store.feed(legacy)->title, "Legacy");
         QCOMPARE(e.store.feed(legacy)->url, url + "#legacy");
         QCOMPARE(e.store.feedCounts(legacy)->articles, 1);
+    }
+    void validatedWriteRollsBackOnFailure_data() {
+        QTest::addColumn<bool>("commitFailure");
+        QTest::newRow("insert") << false;
+        QTest::newRow("commit") << true;
+    }
+    void validatedWriteRollsBackOnFailure() {
+        QFETCH(bool, commitFailure);
+        Env e;
+        FakeHttpServer server;
+        const auto oldId = e.addFeedWithArticles("https://old.example/feed", 1);
+        server.routeStatic("/feed", 200, "<rss><channel><item><title>First</title><guid>new</guid></item></channel></rss>", {{"ETag", "new"}});
+        QSqlQuery q(QSqlDatabase::database(QSqlDatabase::connectionNames().first()));
+        if (commitFailure) {
+            QVERIFY(q.exec("CREATE TABLE invalid_ref(id REFERENCES feeds(id) DEFERRABLE INITIALLY DEFERRED)"));
+            QVERIFY(q.exec("CREATE TRIGGER fail AFTER INSERT ON articles BEGIN INSERT INTO invalid_ref VALUES(-1); END"));
+        } else {
+            QVERIFY(q.exec("CREATE TRIGGER fail BEFORE INSERT ON articles BEGIN SELECT RAISE(ABORT, 'test failure'); END"));
+        }
+        QSignalSpy added(&e.c, &AppController::feedSubscribed), failed(&e.c, &AppController::feedSubscriptionFailed);
+        QSignalSpy edited(&e.c, &AppController::feedEditFinished), changed(&e.store, &Store::feedsChanged);
+        e.c.addFeed(server.baseUrl() + "/feed");
+        QTRY_COMPARE(added.size() + failed.size(), 1);
+        QCOMPARE(added.size(), 0);
+        QCOMPARE(e.store.feeds(e.local()).size(), 1);
+        e.c.editFeed(oldId, "New", server.baseUrl() + "/feed", 0);
+        QTRY_COMPARE(edited.size(), 1);
+        QVERIFY(!edited.first().first().toString().isEmpty());
+        QCOMPARE(changed.size(), 0);
+        QCOMPARE(e.store.feed(oldId)->url, "https://old.example/feed");
+        QVERIFY(e.store.feed(oldId)->etag.isEmpty());
+        QCOMPARE(e.store.feedCounts(oldId)->articles, 1);
+        QVERIFY(q.exec("DROP TRIGGER fail"));
+        e.c.editFeed(oldId, "New", server.baseUrl() + "/feed", 0);
+        QTRY_COMPARE(edited.size(), 2);
+        QVERIFY(edited.last().first().toString().isEmpty());
+        QCOMPARE(e.store.feedCounts(oldId)->articles, 2);
     }
     void removingMiddleFolderPromotesChildren() {
         Env e;

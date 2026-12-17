@@ -354,14 +354,8 @@ void AppController::addFeed(const QString& input, const QString& title, bool sel
         feed.siteUrl = response.feed.siteUrl;
         feed.etag = response.etag;
         feed.lastModified = response.lastModified;
-        m_store.beginBulk();
-        feed.id = m_store.upsertFeed(feed);
-        if (feed.id) {
-            m_store.updateFeedState(feed);
-            m_store.upsertArticles(feed.id, response.feed.items, QDateTime::currentSecsSinceEpoch());
-        }
-        m_store.endBulk();
-        if (feed.id) emit feedSubscribed(accountId);
+        if (m_store.saveValidatedFeed(feed, response.feed.items, QDateTime::currentSecsSinceEpoch()))
+            emit feedSubscribed(accountId);
         else emit feedSubscriptionFailed("Could not save this subscription");
     });
 }
@@ -471,11 +465,9 @@ void AppController::editFeed(qint64 id, const QString& title, const QString& inp
             feed->lastError.clear();
             feed->nextRefreshAt = 0;
         }
-        m_store.beginBulk();
-        const bool ok = m_store.updateFeed(*feed);
-        if (ok && candidate)
-            m_store.upsertArticles(feed->id, candidate->validated->feed.items, QDateTime::currentSecsSinceEpoch());
-        m_store.endBulk();
+        const bool ok = candidate
+            ? m_store.saveValidatedFeed(*feed, candidate->validated->feed.items, QDateTime::currentSecsSinceEpoch())
+            : m_store.updateFeed(*feed);
         if (ok && candidate) emit feedAddressChanged(feed->accountId);
         emit feedEditFinished(ok ? QString() : QStringLiteral("Could not save subscription."));
     };

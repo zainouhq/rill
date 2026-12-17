@@ -153,7 +153,7 @@ void Store::beginBulk() {
     // Qt's SQLite driver does not nest transaction()/commit() (a nested transaction() call fails
     // with "cannot start a transaction within a transaction"), so only the outermost beginBulk
     // opens the real transaction; inner Store methods that would otherwise run their own
-    // transaction (e.g. upsertArticles) check m_bulkDepth and skip it, running inside this one.
+    // transaction use a savepoint inside this one.
     if (m_bulkDepth == 0) m_db.transaction();
     ++m_bulkDepth;
 }
@@ -528,14 +528,20 @@ qint64 Store::upsertFeed(const FeedRecord& f) {
         if (exec(q, "upsertFeed/update") && q.numRowsAffected() > 0) signalFeedsChanged();
         return id;
     }
+    id = insertFeedRow(f);
+    if (id) signalFeedsChanged();
+    return id;
+}
+
+qint64 Store::insertFeedRow(const FeedRecord& f) {
     QSqlQuery q(m_db);
-    q.prepare("INSERT INTO feeds(account_id, folder_id, remote_id, url, site_url, title, icon_path, always_reader_view, sort_order) "
-              "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
+    q.prepare("INSERT INTO feeds(account_id, folder_id, remote_id, url, site_url, title, icon_path, always_reader_view, sort_order, etag, last_modified) "
+              "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
     q.addBindValue(f.accountId); q.addBindValue(optId(f.folderId)); q.addBindValue(nullIfEmpty(f.remoteId));
     q.addBindValue(f.url); q.addBindValue(nullIfEmpty(f.siteUrl)); q.addBindValue(notNullText(f.title));
     q.addBindValue(nullIfEmpty(f.iconPath)); q.addBindValue(f.alwaysReaderView ? 1 : 0); q.addBindValue(f.sortOrder);
-    if (!exec(q, "upsertFeed/insert")) return 0;
-    signalFeedsChanged();
+    q.addBindValue(nullIfEmpty(f.etag)); q.addBindValue(nullIfEmpty(f.lastModified));
+    if (!exec(q, "upsertFeed/insert") || q.numRowsAffected() != 1) return 0;
     return q.lastInsertId().toLongLong();
 }
 
@@ -561,7 +567,7 @@ std::optional<FeedRecord> Store::feed(qint64 id) const {
     return std::nullopt;
 }
 
-bool Store::updateFeed(const FeedRecord& f) {
+bool Store::updateFeedRow(const FeedRecord& f) {
     QSqlQuery q(m_db);
     q.prepare("UPDATE feeds SET folder_id=?, remote_id=?, url=?, site_url=?, title=?, icon_path=?, etag=?, last_modified=?, "
               "always_reader_view=?, fail_count=?, last_error=?, next_refresh_at=?, sort_order=? WHERE id=?");
@@ -570,8 +576,27 @@ bool Store::updateFeed(const FeedRecord& f) {
     q.addBindValue(nullIfEmpty(f.etag)); q.addBindValue(nullIfEmpty(f.lastModified));
     q.addBindValue(f.alwaysReaderView ? 1 : 0); q.addBindValue(f.failCount); q.addBindValue(nullIfEmpty(f.lastError));
     q.addBindValue(f.nextRefreshAt); q.addBindValue(f.sortOrder); q.addBindValue(f.id);
-    if (!exec(q, "updateFeed") || q.numRowsAffected() != 1) return false;
+    return exec(q, "updateFeed") && q.numRowsAffected() == 1;
+}
+
+bool Store::updateFeed(const FeedRecord& f) {
+    if (!updateFeedRow(f)) return false;
     signalFeedsChanged();
+    return true;
+}
+
+bool Store::saveValidatedFeed(const FeedRecord& f, const QList<ParsedItem>& items, qint64 fetchedAt) {
+    // The editor needs the final commit result before it can report success.
+    if (m_bulkDepth) return false;
+    UpsertResult result;
+    const bool saved = atomicWrite(m_db, [&] {
+        if (f.id && !updateFeedRow(f)) return false;
+        const auto id = f.id ? f.id : insertFeedRow(f);
+        return id && writeArticles(id, items, fetchedAt, result);
+    });
+    if (!saved) return false;
+    signalFeedsChanged();
+    if (result.inserted || result.updated) signalArticlesChanged();
     return true;
 }
 
@@ -675,10 +700,13 @@ QString Store::viewWhere(const ViewSelector& view, QVariantList& binds) const {
 
 UpsertResult Store::upsertArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 fetchedAt) {
     UpsertResult result;
-    // Inside a beginBulk()/endBulk() span the outer call already owns the one real transaction;
-    // starting another here would fail (Qt's SQLite driver does not nest transaction()/commit()).
-    const bool ownTransaction = m_bulkDepth == 0;
-    if (ownTransaction && !m_db.transaction()) qCWarning(rillStore) << "upsertArticles: transaction failed" << m_db.lastError().text();
+    if (!atomicWrite(m_db, [&] { return writeArticles(feedId, items, fetchedAt, result); })) return {};
+    result.ok = true;
+    if (result.inserted || result.updated) signalArticlesChanged();
+    return result;
+}
+
+bool Store::writeArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 fetchedAt, UpsertResult& result) {
     for (const auto& it : items) {
         const qint64 published = it.publishedAt.isValid() ? it.publishedAt.toSecsSinceEpoch() : fetchedAt;
         const QString body = HtmlText::toPlainText(it.contentHtml);
@@ -686,30 +714,35 @@ UpsertResult Store::upsertArticles(qint64 feedId, const QList<ParsedItem>& items
         QSqlQuery find(m_db);
         find.prepare("SELECT id FROM articles WHERE feed_id = ? AND guid = ?");
         find.addBindValue(feedId); find.addBindValue(it.guid);
-        if (exec(find, "upsertArticles/find") && find.next()) {
+        if (!exec(find, "upsertArticles/find")) return false;
+        if (find.next()) {
             QSqlQuery q(m_db);
             q.prepare("UPDATE articles SET url=?, title=?, author=?, summary=?, content_html=?, body_text=? WHERE id=? "
                       "AND (url IS NOT ? OR title IS NOT ? OR author IS NOT ? OR content_html IS NOT ?)");
             q.addBindValue(url); q.addBindValue(it.title); q.addBindValue(author); q.addBindValue(it.summary);
             q.addBindValue(it.contentHtml); q.addBindValue(body); q.addBindValue(find.value(0).toLongLong());
             q.addBindValue(url); q.addBindValue(it.title); q.addBindValue(author); q.addBindValue(it.contentHtml);
-            if (exec(q, "upsertArticles/update") && q.numRowsAffected() > 0) ++result.updated;
+            if (!exec(q, "upsertArticles/update")) return false;
+            if (q.numRowsAffected() > 0) ++result.updated;
             continue;
         }
+        if (find.lastError().isValid()) return false;
         // prune() left a tombstone: the feed still serves an article it deleted as old and read, and
         // re-inserting it would bring it back as unread on every fetch. Touching seen_at keeps the
         // tombstone alive for as long as the feed carries the item.
         QSqlQuery pruned(m_db);
         pruned.prepare("UPDATE pruned_articles SET seen_at = ? WHERE feed_id = ? AND guid = ?");
         pruned.addBindValue(fetchedAt); pruned.addBindValue(feedId); pruned.addBindValue(it.guid);
-        if (exec(pruned, "upsertArticles/pruned") && pruned.numRowsAffected() > 0) continue;
+        if (!exec(pruned, "upsertArticles/pruned")) return false;
+        if (pruned.numRowsAffected() > 0) continue;
         QSqlQuery q(m_db);
         q.prepare("INSERT INTO articles(feed_id, guid, url, title, author, published_at, summary, content_html, body_text, fetched_at) "
                   "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
         q.addBindValue(feedId); q.addBindValue(it.guid); q.addBindValue(url); q.addBindValue(it.title);
         q.addBindValue(author); q.addBindValue(published); q.addBindValue(it.summary);
         q.addBindValue(it.contentHtml); q.addBindValue(body); q.addBindValue(fetchedAt);
-        if (exec(q, "upsertArticles/insert")) ++result.inserted;
+        if (!exec(q, "upsertArticles/insert") || q.numRowsAffected() != 1) return false;
+        ++result.inserted;
     }
     // Tombstones this fetch didn't touch belong to items the feed has dropped, so nothing can bring
     // them back: expire them here, not on a timer that a feed answering 304 for weeks would outlive.
@@ -717,11 +750,9 @@ UpsertResult Store::upsertArticles(qint64 feedId, const QList<ParsedItem>& items
         QSqlQuery expire(m_db);
         expire.prepare("DELETE FROM pruned_articles WHERE feed_id = ? AND seen_at < ?");
         expire.addBindValue(feedId); expire.addBindValue(fetchedAt);
-        exec(expire, "upsertArticles/expirePruned");
+        if (!exec(expire, "upsertArticles/expirePruned")) return false;
     }
-    if (ownTransaction && !m_db.commit()) qCWarning(rillStore) << "upsertArticles: commit failed" << m_db.lastError().text();
-    if (result.inserted + result.updated > 0) signalArticlesChanged();
-    return result;
+    return true;
 }
 
 qint64 Store::insertRemoteArticle(const ArticleRecord& a) {

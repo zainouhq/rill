@@ -199,7 +199,7 @@ void SyncEngine::applyBatch(const AccountRecord& account, const ItemBatch& batch
             feed.nextRefreshAt = now + backoffSeconds(feed.failCount);
         } else {
             if (!r.notModified) {
-                m_store.upsertArticles(feed.id, r.feed.items, now);
+                if (!m_store.upsertArticles(feed.id, r.feed.items, now).ok) continue;
                 // Only a 304 reuses old validators. A fresh response replaces both.
                 feed.etag = r.etag;
                 feed.lastModified = r.lastModified;
