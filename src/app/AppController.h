@@ -123,7 +123,6 @@ signals:
 private:
     static bool accountSyncsRemotely(const rill::AccountRecord& a) { return a.kind == "freshrss"; }
     static bool validView(int viewKind, qint64 id);
-    bool subscribed(qint64 accountId, const QUrl& url, qint64 exceptId = 0) const;
     qint64 saveFolderInTransaction(qint64 id, const QString& title, qint64 parentId);
     bool validDestination(qint64 accountId, qint64 folderId) const;
     bool isEditable(const rill::FeedRecord& feed) const;

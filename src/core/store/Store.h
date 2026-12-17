@@ -73,6 +73,7 @@ public:
     QList<FeedRecord> feeds(std::optional<qint64> accountId = std::nullopt) const;
     std::optional<FeedRecord> feed(qint64 id) const;
     bool updateFeed(const FeedRecord& f);
+    bool subscribed(qint64 accountId, const QUrl& url, qint64 exceptId = 0, const QByteArray& resolved = {}) const;
     // Persist the validated response and its cache headers as one unit. Zero id creates a feed.
     bool saveValidatedFeed(const FeedRecord& f, const QList<ParsedItem>& items, qint64 fetchedAt);
     void updateFeedState(const FeedRecord& f);
@@ -91,7 +92,7 @@ public:
     QList<ArticleRecord> articlesByIds(const QList<qint64>& ids, Fields fields = Fields::Full) const;   // the existing articles among `ids`, in no order
     void setRead(qint64 articleId, bool read);
     void setStarred(qint64 articleId, bool starred);
-    void setReaderHtml(qint64 articleId, const QString& html);
+    bool setReaderHtml(qint64 articleId, const QString& url, const QString& html);
     QList<qint64> unreadArticleIds(const ViewSelector& view, qint64 cutoffFetchedAt) const;
     MarkAllReadResult markReadByIds(const QList<qint64>& ids);
     // Marks every unread article in `view` that arrived (fetched_at) at or before `cutoffFetchedAt`.

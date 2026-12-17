@@ -171,6 +171,10 @@ see the Shortcuts section.
 
 Local folders can be nested up to 64 levels. Existing names such as `Tech / Deep`
 remain single folder names. OPML import and export preserve folder nesting.
+Schema version 5 tracks address changes and stores a digest of the latest validated
+feed destination. Existing subscriptions learn their destination on refresh.
+Correcting a subscription preserves older articles when a publisher reuses a GUID
+for a different link.
 
 Before upgrading, quit Rill and privately back up `rill.db` together with any
 `rill.db-wal` and `rill.db-shm` files. The default directory on Linux is

@@ -54,6 +54,26 @@ private slots:
         QCOMPARE(store.feed(feed.id)->etag, "corrected");
         QVERIFY(store.articles({ViewKind::Feed, feed.id}).isEmpty());
     }
+    void refreshBeforeRoundTripCorrectionIsStale() {
+        FakeHttpServer server;
+        Store store; QVERIFY(store.open(":memory:"));
+        AccountRecord local; local.kind = "local"; local.name = "Local";
+        FeedRecord feed; feed.accountId = store.addAccount(local); feed.url = server.baseUrl() + "/a";
+        feed.id = store.upsertFeed(feed);
+        server.route("/a", [&](const FakeHttpServer::Request&) {
+            feed.url = server.baseUrl() + "/b";
+            store.updateFeed(feed);
+            feed = *store.feed(feed.id);
+            feed.url = server.baseUrl() + "/a";
+            feed.etag = "current";
+            store.updateFeed(feed);
+            return FakeHttpServer::Response{200, fixture("rss2.xml"), {{"ETag", "obsolete"}}};
+        });
+        SyncEngine engine(store); useLocal(engine);
+        RUN_AND_WAIT(engine, engine.refreshAll(true));
+        QCOMPARE(store.feed(feed.id)->etag, "current");
+        QVERIFY(store.articles({ViewKind::Feed, feed.id}).isEmpty());
+    }
     void partialResponsesNeverReplaceValidators() {
         FakeHttpServer server;
         server.routeStatic("/partial", 206, fixture("rss2.xml"), {{"ETag", "partial"}});

@@ -228,13 +228,15 @@ bool SyncEngine::applyBatch(const AccountRecord& account, const ItemBatch& batch
         auto feedOpt = m_store.feed(r.feedId);
         // A correction keeps the feed ID. Never apply the old URL's response
         // (including validators and backoff) to its replacement.
-        if (!feedOpt || feedOpt->accountId != account.id || feedOpt->url != r.requestedUrl) continue;
+        if (!feedOpt || feedOpt->accountId != account.id || feedOpt->url != r.requestedUrl
+            || feedOpt->addressRevision != r.addressRevision) continue;
         FeedRecord feed = *feedOpt;
         if (!r.error.isEmpty()) {
             feed.failCount += 1;
             feed.lastError = r.error;
             feed.nextRefreshAt = now + backoffSeconds(feed.failCount);
         } else {
+            if (!r.resolvedUrlHash.isEmpty()) feed.resolvedUrlHash = r.resolvedUrlHash;
             if (!r.notModified) {
                 if (!m_store.upsertArticles(feed.id, r.feed.items, now).ok) return m_store.endBulk(false);
                 // Only a 304 reuses old validators. A fresh response replaces both.

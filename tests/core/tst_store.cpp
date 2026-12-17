@@ -47,7 +47,46 @@ private slots:
         Store s; QString err;
         QVERIFY2(s.open(":memory:", &err), qPrintable(err));
         QCOMPARE(s.schemaVersion(), schema::kMigrationCount);
-        QCOMPARE(schema::kMigrationCount, 4);
+        QCOMPARE(schema::kMigrationCount, 5);
+    }
+    void upgradesSubscriptionIdentityAtomically() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("subscriptions.db");
+        {
+            auto db = QSqlDatabase::addDatabase("QSQLITE", "subscriptions");
+            db.setDatabaseName(path);
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            for (int i = 0; i < 4; ++i)
+                for (const auto& stmt : migrationSql(i)) QVERIFY2(q.exec(stmt), qPrintable(q.lastError().text()));
+            QVERIFY(q.exec("UPDATE schema_version SET version=4"));
+            QVERIFY(q.exec("INSERT INTO accounts(id,kind,name) VALUES(1,'local','Local')"));
+            QVERIFY(q.exec("INSERT INTO feeds(id,account_id,url,title) VALUES(8,1,'https://a/feed','A')"));
+            QVERIFY(q.exec("INSERT INTO articles(id,feed_id,guid,title,published_at,fetched_at,is_starred,reader_html) "
+                           "VALUES(9,8,'g','Zebra',1,1,1,'cached')"));
+            QVERIFY(q.exec("CREATE TRIGGER fail_version BEFORE UPDATE ON schema_version BEGIN SELECT RAISE(ABORT,'stop'); END"));
+            { Store failed; QVERIFY(!failed.open(path)); }
+            QVERIFY(q.exec("SELECT version FROM schema_version"));
+            QVERIFY(q.next()); QCOMPARE(q.value(0).toInt(), 4);
+            QVERIFY(q.exec("SELECT * FROM pragma_table_info('feeds') WHERE name='address_revision'"));
+            QVERIFY(!q.next());
+            QVERIFY(q.exec("DROP TRIGGER fail_version"));
+        }
+        QSqlDatabase::removeDatabase("subscriptions");
+        {
+            Store s; QVERIFY(s.open(path));
+            QCOMPARE(s.feed(8)->addressRevision, 0);
+            QVERIFY(s.feed(8)->resolvedUrlHash.isEmpty());
+            auto feed = *s.feed(8);
+            feed.url = "https://b/feed";
+            feed.resolvedUrlHash = "digest";
+            QVERIFY(s.saveValidatedFeed(feed, {}, 2));
+        }
+        Store reopened; QVERIFY(reopened.open(path));
+        QCOMPARE(reopened.feed(8)->addressRevision, 1);
+        QCOMPARE(reopened.feed(8)->resolvedUrlHash, QByteArray("digest"));
+        QVERIFY(reopened.article(9)->isStarred);
+        QCOMPARE(reopened.article(9)->readerHtml, "cached");
     }
     void upgradesFlatFoldersAtomically() {
         QTemporaryDir dir;
@@ -746,6 +785,27 @@ private slots:
         s.removeAction(s.pendingActions(f.acc)[0].id);
         QCOMPARE(s.prune(30, now), 1);                                    // pushed: now it can go
     }
+    void prunedGuidDoesNotHideAnotherPublishersArticle() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        const qint64 now = QDateTime({2025, 12, 1}, {0, 0}, QTimeZone::UTC).toSecsSinceEpoch();
+        auto story = item("42", "Old", 1);
+        QVERIFY(s.upsertArticles(f.feedA, {story}, 1).ok);
+        s.setRead(s.articles({ViewKind::Feed, f.feedA}).first().id, true);
+        QCOMPARE(s.prune(30, now), 1);
+        auto feed = *s.feed(f.feedA);
+        feed.url = "https://other.example/feed";
+        story.url = "https://other.example/post";
+        story.title = "New";
+        QVERIFY(s.saveValidatedFeed(feed, {story}, now + 1));
+        QCOMPARE(s.feedCounts(f.feedA)->articles, 1);
+        const auto replacement = s.articles({ViewKind::Feed, f.feedA}).first();
+        QCOMPARE(replacement.title, "New");
+        s.setRead(replacement.id, true);
+        QCOMPARE(s.prune(30, now + 2), 1);
+        QCOMPARE(s.upsertArticles(f.feedA, {story}, now + 3).inserted, 0);
+        QCOMPARE(s.feedCounts(f.feedA)->articles, 0);
+    }
     void prunedArticlesStayGoneWhileTheFeedStillCarriesThem() {
         Store s; QVERIFY(s.open(":memory:"));
         auto f = makeFixture(&s);
@@ -935,7 +995,7 @@ private slots:
         s.upsertArticles(f.feedA, {item("a1", "A1", 1)}, 1000);
         const auto art = s.articles({ViewKind::All})[0];
         QSignalSpy spy(&s, &Store::articlesChanged);
-        s.setReaderHtml(art.id, "<p>reader</p>");
+        QVERIFY(s.setReaderHtml(art.id, art.url, "<p>reader</p>"));
         QCOMPARE(spy.count(), 1);
         QCOMPARE(s.article(art.id)->readerHtml, "<p>reader</p>");
     }

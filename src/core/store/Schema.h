@@ -219,6 +219,16 @@ ALTER TABLE folders ADD COLUMN parent_id INTEGER REFERENCES folders(id) ON DELET
 CREATE INDEX folders_children ON folders(account_id, parent_id, title);
 CREATE INDEX feeds_folder ON feeds(account_id, folder_id);
 )SQL",
+    // 5: detect superseded requests even when the URL has changed back. Retain the
+    // publisher GUID separately only where two addresses used it for different items.
+    R"SQL(
+ALTER TABLE feeds ADD COLUMN address_revision INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE feeds ADD COLUMN resolved_url_hash BLOB;
+ALTER TABLE articles ADD COLUMN address_revision INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE articles ADD COLUMN source_guid TEXT;
+ALTER TABLE pruned_articles ADD COLUMN address_revision INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX articles_source_guid ON articles(feed_id, source_guid) WHERE source_guid IS NOT NULL;
+)SQL",
 };
 
 inline constexpr int kMigrationCount = sizeof(kMigrations) / sizeof(kMigrations[0]);

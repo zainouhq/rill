@@ -326,17 +326,11 @@ void AppController::setMarkReadOnScroll(qint64 accountId, bool on) {
     m_store.setAccountMarkReadOnScroll(accountId, on);
 }
 
-bool AppController::subscribed(qint64 accountId, const QUrl& url, qint64 exceptId) const {
-    for (const auto& feed : m_store.feeds(accountId))
-        if (feed.id != exceptId && subscriptionUrl(feed.url) == url) return true;
-    return false;
-}
-
 void AppController::addFeed(const QString& input, const QString& title, bool selected) {
     m_discovery.cancel();
     const auto local = m_store.accountByKind("local");
     const auto url = subscriptionUrl(input);
-    if (!local || url.isEmpty() || subscribed(local->id, url)) {
+    if (!local || url.isEmpty() || m_store.subscribed(local->id, url)) {
         emit feedSubscriptionFailed("Already subscribed or invalid URL");
         return;
     }
@@ -356,17 +350,18 @@ void AppController::addFeed(const QString& input, const QString& title, bool sel
         }
 
         // Recheck the final URL after redirects and any imports during the request.
-        if (!m_store.account(accountId) || subscribed(accountId, candidate.url)
-            || subscribed(accountId, QUrl(candidate.validated->requestedUrl))) {
+        const auto& response = *candidate.validated;
+        if (!m_store.account(accountId)
+            || m_store.subscribed(accountId, QUrl(response.requestedUrl), 0, response.resolvedUrlHash)) {
             emit feedSubscriptionFailed("Already subscribed or invalid URL");
             return;
         }
         // Keep the response we validated, including the first articles and cache
         // headers. A second request could return a different document.
-        const auto& response = *candidate.validated;
         FeedRecord feed;
         feed.accountId = accountId;
         feed.url = response.requestedUrl;
+        feed.resolvedUrlHash = response.resolvedUrlHash;
         feed.title = title.trimmed().isEmpty() ? candidate.title : title.trimmed();
         feed.siteUrl = response.feed.siteUrl;
         feed.etag = response.etag;
@@ -477,7 +472,7 @@ void AppController::editFeed(const QVariant& idValue, const QString& title, cons
         return;
     }
     const bool changed = url != subscriptionUrl(original->url);
-    if (url.isEmpty() || (changed && subscribed(original->accountId, url, id))) {
+    if (url.isEmpty() || (changed && m_store.subscribed(original->accountId, url, id))) {
         emit feedEditFinished("Invalid URL or already subscribed.");
         return;
     }
@@ -485,6 +480,7 @@ void AppController::editFeed(const QVariant& idValue, const QString& title, cons
         // Read again after the network round trip to retain newer reading preferences.
         auto feed = m_store.feed(original.id);
         if (!feed || feed->accountId != original.accountId || !isEditable(*feed) || feed->url != original.url
+            || feed->addressRevision != original.addressRevision
             || !validDestination(feed->accountId, folderId)) {
             emit feedEditFinished("Subscription or folder changed. Reopen the editor.");
             return;
@@ -492,13 +488,13 @@ void AppController::editFeed(const QVariant& idValue, const QString& title, cons
         feed->title = name;
         feed->folderId = folderId ? std::optional(folderId) : std::nullopt;
         if (candidate) {
-            if (subscribed(feed->accountId, candidate->url, feed->id)
-                || subscribed(feed->accountId, QUrl(candidate->validated->requestedUrl), feed->id)) {
+            const auto& response = *candidate->validated;
+            if (m_store.subscribed(feed->accountId, QUrl(response.requestedUrl), feed->id, response.resolvedUrlHash)) {
                 emit feedEditFinished("Already subscribed to this feed.");
                 return;
             }
-            const auto& response = *candidate->validated;
             feed->url = response.requestedUrl;
+            feed->resolvedUrlHash = response.resolvedUrlHash;
             feed->siteUrl = response.feed.siteUrl;
             feed->iconPath.clear();
             feed->etag = response.etag;
@@ -669,10 +665,13 @@ void AppController::requestReader(qint64 id) {
         return;
     }
     m_readerPending.insert(id);
-    m_extractor->extract(QUrl(a->url), [this, id](ExtractResult r) {
+    m_extractor->extract(QUrl(a->url), [this, id, url = a->url](ExtractResult r) {
         m_readerPending.remove(id);
         if (!r.ok) { emit readerFailed(id, r.error); return; }
-        m_store.setReaderHtml(id, r.contentHtml);
+        if (!m_store.setReaderHtml(id, url, r.contentHtml)) {
+            emit readerFailed(id, "Could not save Reader View for this article");
+            return;
+        }
         emit readerReady(id);
     });
 }

@@ -275,6 +275,101 @@ private slots:
         QCOMPARE(e.store.feed(id)->url, old);
         QCOMPARE(e.store.articles({ViewKind::Feed, id}).size(), 1);
     }
+    void correctionPreservesReusedGuidAcrossRefresh() {
+        Env e;
+        FakeHttpServer server;
+        const auto base = server.baseUrl();
+        const auto id = e.addFeedWithArticles(base + "/old", 0);
+        ParsedItem item;
+        item.guid = "42"; item.url = "https://first.example/a"; item.title = "Original";
+        QVERIFY(e.store.upsertArticles(id, {item}, 1).ok);
+        const auto original = e.store.articles({ViewKind::Feed, id}).first().id;
+        e.c.setStarred(original, true);
+        e.c.setRead(original, true);
+        QVERIFY(e.store.setReaderHtml(original, item.url, "Original cache"));
+        server.routeStatic("/new", 200, "<rss><channel><item><guid>42</guid><title>New</title>"
+                                        "<link>https://second.example/b</link></item></channel></rss>");
+        QSignalSpy result(&e.c, &AppController::feedEditFinished);
+        e.c.editFeed(id, "Change", base + "/new", 0);
+        QTRY_COMPARE(result.size(), 1);
+        QCOMPARE(result.first().first().toString(), QString());
+        QCOMPARE(e.store.article(original)->url, item.url);
+        item.url = "https://second.example/b"; item.title = "Updated";
+        QVERIFY(e.store.upsertArticles(id, {item}, 2).ok);
+        const auto rows = e.store.articles({ViewKind::Feed, id});
+        QCOMPARE(rows.size(), 2);
+        for (const auto& row : rows) {
+            if (row.id == original) {
+                QCOMPARE(row.title, "Original");
+                QVERIFY(row.isStarred && row.isRead);
+                QCOMPARE(row.readerHtml, "Original cache");
+            } else {
+                QCOMPARE(row.title, "Updated");
+                QVERIFY(!row.isStarred && !row.isRead && row.readerHtml.isEmpty());
+            }
+        }
+        // Returning to the original publisher must recover the same starred row.
+        server.routeStatic("/old", 200, "<rss><channel><item><guid>42</guid><title>Back</title>"
+                                        "<link>https://first.example/a</link></item></channel></rss>");
+        e.c.editFeed(id, "Back", base + "/old", 0);
+        QTRY_COMPARE(result.size(), 2);
+        QCOMPARE(result.last().first().toString(), QString());
+        QCOMPARE(e.store.feedCounts(id)->articles, 2);
+        QCOMPARE(e.store.article(original)->title, "Back");
+        QCOMPARE(e.store.article(original)->readerHtml, "Original cache");
+        QVERIFY(e.store.article(original)->isStarred);
+    }
+    void readerResultRequiresOriginalUrl() {
+        FakeEnv e;
+        const QString url = "https://site.test/feed";
+        const auto feed = e.addFeedWithArticles(url, 1);
+        const auto id = e.store.articles({ViewKind::Feed, feed}).first().id;
+        e.extractor.result = ExtractResult{true, "Title", "By", "<p>old</p>", {}};
+        QSignalSpy failed(&e.c, &AppController::readerFailed);
+        e.c.requestReader(id);
+        ParsedItem item; item.guid = url + "0"; item.url = url + "/changed"; item.title = "Edited";
+        QVERIFY(e.store.upsertArticles(feed, {item}, 1).ok);
+        QTRY_COMPARE_WITH_TIMEOUT(failed.size(), 1, 1000);
+        QVERIFY(e.store.article(id)->readerHtml.isEmpty());
+        QVERIFY(e.store.setReaderHtml(id, item.url, "Cache"));
+        item.url += "/again";
+        QVERIFY(e.store.upsertArticles(feed, {item}, 2).ok);
+        QVERIFY(e.store.article(id)->readerHtml.isEmpty());
+    }
+    void redirectsDeduplicateInBothOrders() {
+        Env e;
+        FakeHttpServer server;
+        const auto base = server.baseUrl();
+        for (const auto& path : {"/alias", "/alias2"})
+            server.routeStatic(path, 302, {}, {{"Location", "/feed"}});
+        server.routeStatic("/feed", 200, "<rss><channel/></rss>");
+        QSignalSpy added(&e.c, &AppController::feedSubscribed);
+        QSignalSpy failed(&e.c, &AppController::feedSubscriptionFailed);
+        e.c.addFeed(base + "/alias");
+        QTRY_COMPARE(added.size(), 1);
+        QCOMPARE(e.store.feeds(e.local()).first().url, base + "/alias");
+        for (const auto& path : {"/alias2", "/feed#latest"}) {
+            e.c.addFeed(base + path);
+            QTRY_COMPARE_WITH_TIMEOUT(failed.size(), 1, 1000);
+            failed.clear();
+        }
+        QFile file(e.dir.filePath("redirect.opml")); QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("<opml><body><outline type='rss' xmlUrl='" + base.toUtf8() + "/feed'/></body></opml>");
+        file.close();
+        QVERIFY(e.c.importOpml(file.fileName(), false).startsWith("Imported 0"));
+        const auto other = e.addFeedWithArticles(base + "/other", 0);
+        QSignalSpy result(&e.c, &AppController::feedEditFinished);
+        e.c.editFeed(other, "Change", base + "/feed", 0);
+        QTRY_COMPARE(result.size(), 1);
+        QVERIFY(!result.first().first().toString().isEmpty());
+        QCOMPARE(e.store.feed(other)->url, base + "/other");
+        Env reverse;
+        reverse.addFeedWithArticles(base + "/feed", 0);
+        QSignalSpy duplicate(&reverse.c, &AppController::feedSubscriptionFailed);
+        reverse.c.addFeed(base + "/alias");
+        QTRY_COMPARE(duplicate.size(), 1);
+        QCOMPARE(reverse.store.feeds(reverse.local()).size(), 1);
+    }
     void createdFolderRevealsCollapsedPathAndRespectsAccountFilter() {
         Env e;
         const auto parent = e.c.saveFolder(0, "Parent", 0);
@@ -1452,7 +1547,7 @@ private slots:
         QVERIFY(!e.c.hasReaderHtml(id));
         QVERIFY(e.c.articleHtml(id, false).contains("<p>content 0</p>"));
         QVERIFY(e.c.articleHtml(id, true).contains("<p>content 0</p>"));      // falls back
-        e.store.setReaderHtml(id, "<p>clean</p>");
+        QVERIFY(e.store.setReaderHtml(id, e.store.article(id)->url, "<p>clean</p>"));
         QVERIFY(e.c.hasReaderHtml(id));
         QVERIFY(e.c.articleHtml(id, true).contains("<p>clean</p>"));
         QVERIFY(!e.c.articleHtml(id, true).contains("content 0"));

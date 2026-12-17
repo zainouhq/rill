@@ -1,7 +1,9 @@
 #include "Store.h"
 #include "Schema.h"
+#include "Url.h"
 #include "Log.h"
 #include "parse/HtmlText.h"
+#include <QUuid>
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QVariant>
@@ -90,6 +92,8 @@ FeedRecord feedFrom(const QSqlQuery& q) {
     f.iconPath = q.value("icon_path").toString();
     f.etag = q.value("etag").toString();
     f.lastModified = q.value("last_modified").toString();
+    f.addressRevision = q.value("address_revision").toLongLong();
+    f.resolvedUrlHash = q.value("resolved_url_hash").toByteArray();
     f.alwaysReaderView = q.value("always_reader_view").toBool();
     f.failCount = q.value("fail_count").toInt();
     f.lastError = q.value("last_error").toString();
@@ -568,12 +572,13 @@ qint64 Store::upsertFeed(const FeedRecord& f) {
 
 qint64 Store::insertFeedRow(const FeedRecord& f) {
     QSqlQuery q(m_db);
-    q.prepare("INSERT INTO feeds(account_id, folder_id, remote_id, url, site_url, title, icon_path, always_reader_view, sort_order, etag, last_modified) "
-              "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+    q.prepare("INSERT INTO feeds(account_id, folder_id, remote_id, url, site_url, title, icon_path, always_reader_view, sort_order, etag, last_modified, resolved_url_hash) "
+              "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
     q.addBindValue(f.accountId); q.addBindValue(optId(f.folderId)); q.addBindValue(nullIfEmpty(f.remoteId));
     q.addBindValue(f.url); q.addBindValue(nullIfEmpty(f.siteUrl)); q.addBindValue(notNullText(f.title));
     q.addBindValue(nullIfEmpty(f.iconPath)); q.addBindValue(f.alwaysReaderView ? 1 : 0); q.addBindValue(f.sortOrder);
     q.addBindValue(nullIfEmpty(f.etag)); q.addBindValue(nullIfEmpty(f.lastModified));
+    q.addBindValue(f.resolvedUrlHash);
     if (!exec(q, "upsertFeed/insert") || q.numRowsAffected() != 1) return 0;
     return q.lastInsertId().toLongLong();
 }
@@ -606,24 +611,39 @@ bool Store::updateFeed(const FeedRecord& f) {
     QSqlQuery q(m_db);
     q.prepare("WITH destination AS (SELECT id FROM folders WHERE id=? AND account_id=?) "
               "UPDATE feeds SET folder_id=(SELECT id FROM destination), remote_id=?, url=?, site_url=?, title=?, icon_path=?, "
-              "etag=?, last_modified=?, always_reader_view=?, fail_count=?, last_error=?, next_refresh_at=?, sort_order=? "
-              "WHERE id=? AND account_id=? AND (? IS NULL OR folder_id=? OR EXISTS (SELECT 1 FROM destination))");
+              "etag=?, last_modified=?, always_reader_view=?, fail_count=?, last_error=?, next_refresh_at=?, sort_order=?, "
+              "address_revision=address_revision+(url<>?), resolved_url_hash=? "
+              "WHERE id=? AND account_id=? AND address_revision=? AND (? IS NULL OR folder_id=? OR EXISTS (SELECT 1 FROM destination))");
     q.addBindValue(optId(f.folderId)); q.addBindValue(f.accountId);
     q.addBindValue(nullIfEmpty(f.remoteId)); q.addBindValue(f.url);
     q.addBindValue(nullIfEmpty(f.siteUrl)); q.addBindValue(notNullText(f.title)); q.addBindValue(nullIfEmpty(f.iconPath));
     q.addBindValue(nullIfEmpty(f.etag)); q.addBindValue(nullIfEmpty(f.lastModified));
     q.addBindValue(f.alwaysReaderView ? 1 : 0); q.addBindValue(f.failCount); q.addBindValue(nullIfEmpty(f.lastError));
-    q.addBindValue(f.nextRefreshAt); q.addBindValue(f.sortOrder); q.addBindValue(f.id); q.addBindValue(f.accountId);
+    q.addBindValue(f.nextRefreshAt); q.addBindValue(f.sortOrder);
+    q.addBindValue(f.url); q.addBindValue(f.resolvedUrlHash);
+    q.addBindValue(f.id); q.addBindValue(f.accountId); q.addBindValue(f.addressRevision);
     q.addBindValue(optId(f.folderId)); q.addBindValue(optId(f.folderId));
     if (!exec(q, "updateFeed") || q.numRowsAffected() != 1) return false;
     signalFeedsChanged();
     return true;
 }
 
+bool Store::subscribed(qint64 accountId, const QUrl& url, qint64 exceptId, const QByteArray& resolved) const {
+    const auto requested = subscriptionHash(url);
+    for (const auto& f : feeds(accountId)) {
+        if (f.id == exceptId) continue;
+        const auto stored = subscriptionHash(subscriptionUrl(f.url));
+        if (stored == requested || f.resolvedUrlHash == requested
+            || (!resolved.isEmpty() && (stored == resolved || f.resolvedUrlHash == resolved))) return true;
+    }
+    return false;
+}
+
 bool Store::saveValidatedFeed(const FeedRecord& f, const QList<ParsedItem>& items, qint64 fetchedAt) {
     // The editor needs the final commit result. Reserve the writer before checking
     // ownership so the destination cannot change between validation and insertion.
     if (m_bulkDepth || !beginBulk(/*reserveWriter=*/true)) return false;
+    if (subscribed(f.accountId, subscriptionUrl(f.url), f.id, f.resolvedUrlHash)) return endBulk(false);
     qint64 id = f.id;
     if (id) {
         if (!updateFeed(f)) return endBulk(false);
@@ -638,10 +658,11 @@ bool Store::saveValidatedFeed(const FeedRecord& f, const QList<ParsedItem>& item
 
 void Store::updateFeedState(const FeedRecord& f) {
     QSqlQuery q(m_db);
-    q.prepare("UPDATE feeds SET icon_path=?, etag=?, last_modified=?, fail_count=?, last_error=?, next_refresh_at=? WHERE id=?");
+    q.prepare("UPDATE feeds SET icon_path=?, etag=?, last_modified=?, fail_count=?, last_error=?, next_refresh_at=?, resolved_url_hash=? WHERE id=? AND address_revision=?");
     q.addBindValue(nullIfEmpty(f.iconPath)); q.addBindValue(nullIfEmpty(f.etag)); q.addBindValue(nullIfEmpty(f.lastModified));
-    q.addBindValue(f.failCount); q.addBindValue(nullIfEmpty(f.lastError)); q.addBindValue(f.nextRefreshAt); q.addBindValue(f.id);
-    if (exec(q, "updateFeedState")) signalFeedStateChanged(f.id);
+    q.addBindValue(f.failCount); q.addBindValue(nullIfEmpty(f.lastError)); q.addBindValue(f.nextRefreshAt);
+    q.addBindValue(f.resolvedUrlHash); q.addBindValue(f.id); q.addBindValue(f.addressRevision);
+    if (exec(q, "updateFeedState") && q.numRowsAffected() == 1) signalFeedStateChanged(f.id);
 }
 
 std::optional<Store::FeedCounts> Store::feedCounts(qint64 id) const {
@@ -760,40 +781,66 @@ UpsertResult Store::upsertArticles(qint64 feedId, const QList<ParsedItem>& items
 }
 
 bool Store::writeArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 fetchedAt, UpsertResult& result) {
+    const auto subscription = feed(feedId);
+    if (!subscription) return false;
+    const auto revision = subscription->addressRevision;
     for (const auto& it : items) {
         const qint64 published = it.publishedAt.isValid() ? it.publishedAt.toSecsSinceEpoch() : fetchedAt;
         const QString body = HtmlText::toPlainText(it.contentHtml);
         const QVariant url = nullIfEmpty(it.url), author = nullIfEmpty(it.author);
         QSqlQuery find(m_db);
-        find.prepare("SELECT id FROM articles WHERE feed_id = ? AND guid = ?");
+        // GUIDs belong to publishers. Across address changes match the link as
+        // well. Within one revision a publisher may edit the link of an item.
+        find.prepare("SELECT id, url, title, address_revision FROM articles "
+                     "WHERE feed_id=? AND guid=? AND source_guid IS NULL "
+                     "UNION ALL SELECT id, url, title, address_revision FROM articles "
+                     "WHERE feed_id=? AND source_guid=?");
+        find.addBindValue(feedId); find.addBindValue(it.guid);
         find.addBindValue(feedId); find.addBindValue(it.guid);
         if (!exec(find, "upsertArticles/find")) return false;
-        if (find.next()) {
+        qint64 match = 0;
+        bool conflict = false;
+        while (find.next()) {
+            const bool sameLink = find.value(1).toString() == it.url
+                && (!it.url.isEmpty() || find.value(2).toString() == it.title);
+            if (sameLink || find.value(3).toLongLong() == revision) match = find.value(0).toLongLong();
+            if (sameLink) break;
+            conflict = true;
+        }
+        if (find.lastError().isValid()) return false;
+        find.finish();
+        if (match) {
             QSqlQuery q(m_db);
-            q.prepare("UPDATE articles SET url=?, title=?, author=?, summary=?, content_html=?, body_text=? WHERE id=? "
-                      "AND (url IS NOT ? OR title IS NOT ? OR author IS NOT ? OR content_html IS NOT ?)");
+            q.prepare("UPDATE articles SET reader_html=CASE WHEN url IS ? THEN reader_html END, "
+                      "url=?, title=?, author=?, summary=?, content_html=?, body_text=?, address_revision=? WHERE id=? "
+                      "AND (url IS NOT ? OR title IS NOT ? OR author IS NOT ? OR content_html IS NOT ? OR address_revision<>?)");
+            q.addBindValue(url);
             q.addBindValue(url); q.addBindValue(it.title); q.addBindValue(author); q.addBindValue(it.summary);
-            q.addBindValue(it.contentHtml); q.addBindValue(body); q.addBindValue(find.value(0).toLongLong());
+            q.addBindValue(it.contentHtml); q.addBindValue(body); q.addBindValue(revision); q.addBindValue(match);
             q.addBindValue(url); q.addBindValue(it.title); q.addBindValue(author); q.addBindValue(it.contentHtml);
+            q.addBindValue(revision);
             if (!exec(q, "upsertArticles/update")) return false;
             if (q.numRowsAffected() > 0) ++result.updated;
             continue;
         }
-        if (find.lastError().isValid()) return false;
         // prune() left a tombstone: the feed still serves an article it deleted as old and read, and
         // re-inserting it would bring it back as unread on every fetch. Touching seen_at keeps the
         // tombstone alive for as long as the feed carries the item.
         QSqlQuery pruned(m_db);
-        pruned.prepare("UPDATE pruned_articles SET seen_at = ? WHERE feed_id = ? AND guid = ?");
-        pruned.addBindValue(fetchedAt); pruned.addBindValue(feedId); pruned.addBindValue(it.guid);
+        pruned.prepare("UPDATE pruned_articles SET seen_at = ? WHERE feed_id = ? AND guid = ? AND address_revision = ?");
+        pruned.addBindValue(fetchedAt); pruned.addBindValue(feedId); pruned.addBindValue(it.guid); pruned.addBindValue(revision);
         if (!exec(pruned, "upsertArticles/pruned")) return false;
         if (pruned.numRowsAffected() > 0) continue;
+        // Leave the original row intact. Only conflicting rows need a separate
+        // storage key for UNIQUE(feed_id, guid). Look them up by source_guid.
+        const auto guid = conflict ? QUuid::createUuid().toString(QUuid::WithoutBraces) : it.guid;
         QSqlQuery q(m_db);
-        q.prepare("INSERT INTO articles(feed_id, guid, url, title, author, published_at, summary, content_html, body_text, fetched_at) "
-                  "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
-        q.addBindValue(feedId); q.addBindValue(it.guid); q.addBindValue(url); q.addBindValue(it.title);
+        q.prepare("INSERT INTO articles(feed_id, guid, url, title, author, published_at, summary, content_html, body_text, "
+                  "fetched_at, address_revision, source_guid) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+        q.addBindValue(feedId); q.addBindValue(guid); q.addBindValue(url); q.addBindValue(it.title);
         q.addBindValue(author); q.addBindValue(published); q.addBindValue(it.summary);
         q.addBindValue(it.contentHtml); q.addBindValue(body); q.addBindValue(fetchedAt);
+        q.addBindValue(revision); q.addBindValue(conflict ? QVariant(it.guid) : QVariant());
         if (!exec(q, "upsertArticles/insert") || q.numRowsAffected() != 1) return false;
         ++result.inserted;
     }
@@ -817,10 +864,10 @@ qint64 Store::insertRemoteArticle(const ArticleRecord& a) {
         const qint64 id = find.value(0).toLongLong();
         QSqlQuery q(m_db);
         q.prepare("UPDATE articles SET remote_id=?, url=?, title=?, author=?, summary=?, content_html=?, body_text=?, "
-                  "reader_html=COALESCE(?, reader_html) WHERE id=?");
+                  "reader_html=COALESCE(?, CASE WHEN url IS ? THEN reader_html END) WHERE id=?");
         q.addBindValue(nullIfEmpty(a.remoteId)); q.addBindValue(nullIfEmpty(a.url)); q.addBindValue(a.title);
         q.addBindValue(nullIfEmpty(a.author)); q.addBindValue(a.summary); q.addBindValue(a.contentHtml); q.addBindValue(body);
-        q.addBindValue(nullIfEmpty(a.readerHtml)); q.addBindValue(id);
+        q.addBindValue(nullIfEmpty(a.readerHtml)); q.addBindValue(nullIfEmpty(a.url)); q.addBindValue(id);
         if (!exec(q, "insertRemoteArticle/update")) return 0;
         signalArticlesChanged();
         return id;
@@ -895,11 +942,13 @@ void Store::setStarred(qint64 articleId, bool starred) {
     if (exec(q, "setStarred")) signalArticlesChanged();
 }
 
-void Store::setReaderHtml(qint64 articleId, const QString& html) {
+bool Store::setReaderHtml(qint64 articleId, const QString& url, const QString& html) {
     QSqlQuery q(m_db);
-    q.prepare("UPDATE articles SET reader_html = ? WHERE id = ?");
-    q.addBindValue(html); q.addBindValue(articleId);
-    if (exec(q, "setReaderHtml")) signalArticlesChanged();
+    q.prepare("UPDATE articles SET reader_html = ? WHERE id = ? AND url IS ?");
+    q.addBindValue(html); q.addBindValue(articleId); q.addBindValue(nullIfEmpty(url));
+    if (!exec(q, "setReaderHtml") || q.numRowsAffected() != 1) return false;
+    signalArticlesChanged();
+    return true;
 }
 
 QList<qint64> Store::unreadArticleIds(const ViewSelector& view, qint64 cutoffFetchedAt) const {
@@ -1164,8 +1213,10 @@ int Store::prune(int retentionDays, qint64 now) {
     // Locally fetched rows (no remote id) leave a tombstone so the next fetch of a feed that still
     // carries them can't re-insert them as unread; a FreshRSS row only returns with the server's flags.
     QSqlQuery mark(m_db);
-    mark.prepare("INSERT OR REPLACE INTO pruned_articles(feed_id, guid, seen_at) "
-                 "SELECT feed_id, guid, ? FROM articles WHERE remote_id IS NULL AND " + where);
+    // Historical rows cannot suppress a different publisher's current items.
+    mark.prepare("INSERT OR REPLACE INTO pruned_articles(feed_id, guid, seen_at, address_revision) "
+                 "SELECT feed_id, COALESCE(source_guid, guid), ?, address_revision FROM articles WHERE remote_id IS NULL "
+                 "AND address_revision = (SELECT address_revision FROM feeds WHERE id = articles.feed_id) AND " + where);
     mark.addBindValue(now); mark.addBindValue(cutoff);
     int n = 0;
     if (exec(mark, "prune/tombstones")) {

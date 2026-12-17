@@ -1,5 +1,6 @@
 #include "FeedRequest.h"
 #include "Version.h"
+#include "Url.h"
 #include "parse/FeedParser.h"
 #include <QMetaEnum>
 #include <QNetworkReply>
@@ -94,6 +95,7 @@ FeedFetchResult read(QNetworkReply* reply, std::optional<QString>* nonFeed) {
             r.error = parsed.error;
         }
     }
+    if (r.error.isEmpty()) r.resolvedUrlHash = subscriptionHash(reply->url());
     return r;
 }
 

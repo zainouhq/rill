@@ -40,6 +40,7 @@ void LocalSource::startNext() {
             auto r = FeedRequest::read(reply);
             r.feedId = feed.id;
             r.requestedUrl = feed.url;
+            r.addressRevision = feed.addressRevision;
             if (!r.error.isEmpty())
                 qCInfo(rillSync) << "feed" << QUrl(feed.url).toDisplayString(QUrl::RemoveUserInfo | QUrl::RemoveQuery) << "failed:" << r.error;
             finishOne(std::move(r));

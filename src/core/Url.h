@@ -17,5 +17,7 @@ QUrl normalizeWebUrl(const QString& input);
 
 // A fragment selects a position in a document, not a separate subscription.
 QUrl subscriptionUrl(const QString& input);
+// Compare redirect destinations without retaining temporary signed URLs.
+QByteArray subscriptionHash(const QUrl& url);
 
 }
