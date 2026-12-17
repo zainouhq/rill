@@ -72,6 +72,7 @@ FolderRecord folderFrom(const QSqlQuery& q) {
     f.id = q.value("id").toLongLong();
     f.accountId = q.value("account_id").toLongLong();
     f.remoteId = q.value("remote_id").toString();
+    if (!q.value("parent_id").isNull()) f.parentId = q.value("parent_id").toLongLong();
     f.title = q.value("title").toString();
     f.sortOrder = q.value("sort_order").toInt();
     return f;
@@ -206,7 +207,10 @@ bool Store::migrate(QString* error) {
         if (QSqlQuery q(m_db); !q.exec("PRAGMA foreign_keys = ON")) qCWarning(rillStore) << "PRAGMA foreign_keys failed:" << q.lastError().text();
     });
     for (int i = version; i < schema::kMigrationCount; ++i) {
-        m_db.transaction();
+        if (!m_db.transaction()) {
+            if (error) *error = QStringLiteral("cannot start migration %1: %2").arg(i + 1).arg(m_db.lastError().text());
+            return false;
+        }
         for (const QString& stmt : splitStatements(QString::fromUtf8(schema::kMigrations[i]))) {
             QSqlQuery q(m_db);
             if (!q.exec(stmt)) {
@@ -231,10 +235,15 @@ bool Store::migrate(QString* error) {
             QSqlQuery q(m_db);
             q.prepare("UPDATE schema_version SET version = ?");
             q.addBindValue(i + 1);
-            exec(q, "updateSchemaVersion");
+            if (!q.exec() || q.numRowsAffected() != 1) {
+                if (error) *error = QStringLiteral("cannot record migration %1: %2").arg(i + 1).arg(q.lastError().text());
+                m_db.rollback();
+                return false;
+            }
         }
         if (!m_db.commit()) {
             if (error) *error = QStringLiteral("migration %1 commit failed: %2").arg(i + 1).arg(m_db.lastError().text());
+            m_db.rollback();
             return false;
         }
     }
@@ -321,32 +330,91 @@ void Store::removeAccount(qint64 id) {
 
 // ---- folders -----------------------------------------------------------
 
-qint64 Store::upsertFolder(const FolderRecord& f) {
+// Follow only local ancestors in this account. A legal destination must reach a root
+// without passing through the moved folder, leaving room for its deepest child.
+bool Store::validParent(qint64 accountId, qint64 parentId, qint64 movingId, int height) const {
+    QSqlQuery q(m_db);
+    q.prepare("WITH RECURSIVE ancestors(id, account_id, depth) AS ("
+              " SELECT ?, id, 1 FROM accounts WHERE id = ? AND kind = 'local'"
+              " UNION ALL SELECT f.parent_id, f.account_id, a.depth + 1 FROM ancestors a"
+              " JOIN folders f ON f.id = a.id AND f.account_id = a.account_id"
+              " WHERE f.remote_id IS NULL AND f.id != ? AND a.depth <= ?)"
+              " SELECT 1 FROM ancestors WHERE id IS NULL");
+    q.addBindValue(parentId); q.addBindValue(accountId); q.addBindValue(movingId); q.addBindValue(kMaxFolderDepth - height);
+    return exec(q, "validParent") && q.next();
+}
+
+qint64 Store::upsertFolder(const FolderRecord& f, int occurrence) {
+    if (f.parentId && (!f.remoteId.isEmpty() || !validParent(f.accountId, *f.parentId, 0, 1))) return 0;
     QSqlQuery find(m_db);
     if (!f.remoteId.isEmpty()) {
         find.prepare("SELECT id FROM folders WHERE account_id = ? AND remote_id = ?");
         find.addBindValue(f.accountId); find.addBindValue(f.remoteId);
     } else {
-        find.prepare("SELECT id FROM folders WHERE account_id = ? AND remote_id IS NULL AND title = ?");
-        find.addBindValue(f.accountId); find.addBindValue(f.title);
+        find.prepare("SELECT id FROM folders WHERE account_id = ? AND parent_id IS ? AND remote_id IS NULL AND title = ? "
+                     "ORDER BY id LIMIT 1 OFFSET ?");
+        find.addBindValue(f.accountId); find.addBindValue(optId(f.parentId)); find.addBindValue(notNullText(f.title));
+        find.addBindValue(occurrence);
     }
-    if (exec(find, "upsertFolder/find") && find.next()) {
+    if (!exec(find, "upsertFolder/find")) return 0;
+    if (find.next()) {
         const qint64 id = find.value(0).toLongLong();
         find.finish();
         // Unchanged rows stay quiet: reconcile upserts every folder on every sync, and each
         // feedsChanged resets the sidebar, accounts and article list models.
         QSqlQuery q(m_db);
         q.prepare("UPDATE folders SET title = ?, sort_order = ? WHERE id = ? AND (title IS NOT ? OR sort_order IS NOT ?)");
-        q.addBindValue(f.title); q.addBindValue(f.sortOrder); q.addBindValue(id); q.addBindValue(f.title); q.addBindValue(f.sortOrder);
+        q.addBindValue(notNullText(f.title)); q.addBindValue(f.sortOrder); q.addBindValue(id);
+        q.addBindValue(notNullText(f.title)); q.addBindValue(f.sortOrder);
         if (exec(q, "updateFolder") && q.numRowsAffected() > 0) signalFeedsChanged();
         return id;
     }
     QSqlQuery q(m_db);
-    q.prepare("INSERT INTO folders(account_id, remote_id, title, sort_order) VALUES (?, ?, ?, ?)");
-    q.addBindValue(f.accountId); q.addBindValue(nullIfEmpty(f.remoteId)); q.addBindValue(f.title); q.addBindValue(f.sortOrder);
+    q.prepare("INSERT INTO folders(account_id, remote_id, title, sort_order, parent_id) VALUES (?, ?, ?, ?, ?)");
+    q.addBindValue(f.accountId); q.addBindValue(nullIfEmpty(f.remoteId)); q.addBindValue(notNullText(f.title));
+    q.addBindValue(f.sortOrder); q.addBindValue(optId(f.parentId));
     if (!exec(q, "insertFolder")) return 0;
     signalFeedsChanged();
     return q.lastInsertId().toLongLong();
+}
+
+// Keep the account in both joins, including for databases with a stale feed assignment.
+static const QString folderTree = QStringLiteral(
+    "WITH RECURSIVE tree(id, account_id, depth) AS ("
+    " SELECT id, account_id, 1 FROM folders WHERE id = ?"
+    " UNION ALL SELECT f.id, f.account_id, t.depth + 1 FROM tree t"
+    " JOIN folders f ON f.account_id = t.account_id AND f.parent_id = t.id"
+    " WHERE t.depth < %1) ").arg(kMaxFolderDepth);
+static const QString folderFeeds = folderTree + QStringLiteral(
+    "SELECT f.id FROM tree t JOIN feeds f ON f.account_id = t.account_id AND f.folder_id = t.id");
+
+QSet<qint64> Store::folderFeedIds(qint64 folderId) const {
+    QSet<qint64> ids;
+    QSqlQuery q(m_db);
+    q.prepare(folderFeeds);
+    q.addBindValue(folderId);
+    if (exec(q, "folderFeedIds")) while (q.next()) ids.insert(q.value(0).toLongLong());
+    return ids;
+}
+
+bool Store::moveFolder(qint64 id, std::optional<qint64> parentId) {
+    QSqlQuery q(m_db);
+    q.prepare(folderTree + "SELECT f.account_id, f.parent_id, (SELECT MAX(depth) FROM tree) "
+              "FROM folders f JOIN accounts a ON a.id = f.account_id "
+              "WHERE f.id = ? AND f.remote_id IS NULL AND a.kind = 'local'");
+    q.addBindValue(id); q.addBindValue(id);
+    if (!exec(q, "moveFolder/find") || !q.next()) return false;
+    const auto accountId = q.value(0).toLongLong();
+    const auto oldParent = q.value(1);
+    const int height = q.value(2).toInt();
+    q.finish();
+    if (parentId && !validParent(accountId, *parentId, id, height)) return false;
+    if (parentId ? oldParent.toLongLong() == *parentId : oldParent.isNull()) return true;
+    q.prepare("UPDATE folders SET parent_id = ? WHERE id = ? AND account_id = ?");
+    q.addBindValue(optId(parentId)); q.addBindValue(id); q.addBindValue(accountId);
+    if (!exec(q, "moveFolder") || q.numRowsAffected() != 1) return false;
+    signalFeedsChanged();
+    return true;
 }
 
 QList<FolderRecord> Store::folders(qint64 accountId) const {
@@ -357,6 +425,20 @@ QList<FolderRecord> Store::folders(qint64 accountId) const {
     exec(q, "folders");
     while (q.next()) out.append(folderFrom(q));
     return out;
+}
+
+SubscriptionTree Store::subscriptions(qint64 accountId) const {
+    SubscriptionTree tree;
+    QSet<qint64> ids;
+    for (const auto& folder : folders(accountId)) {
+        tree.folders[folder.parentId.value_or(0)].append(folder);
+        ids.insert(folder.id);
+    }
+    for (const auto& feed : feeds(accountId)) {
+        const auto parent = feed.folderId.value_or(0);
+        tree.feeds[ids.contains(parent) ? parent : 0].append(feed);
+    }
+    return tree;
 }
 
 // A mark_all_read scope names its feed or folder by id ("feed:<id>|<cutoff>"). Once that row is gone the
@@ -520,7 +602,7 @@ QString Store::viewWhere(const ViewSelector& view, QVariantList& binds) const {
     case ViewKind::All: where = "1 = 1"; break;
     case ViewKind::ReadLater:
         where = "a.feed_id IN (SELECT f.id FROM feeds f JOIN accounts ac ON ac.id = f.account_id WHERE ac.kind = 'readlater')"; break;
-    case ViewKind::Folder: binds << view.id; where = "a.feed_id IN (SELECT id FROM feeds WHERE folder_id = ?)"; break;
+    case ViewKind::Folder: binds << view.id; where = "a.feed_id IN (" + folderFeeds + ")"; break;
     case ViewKind::Feed: binds << view.id; where = "a.feed_id = ?"; break;
     }
     if (view.accountId != 0) {
@@ -867,12 +949,20 @@ QList<ArticleRecord> Store::searchAmong(const QList<qint64>& ids, const QString&
 
 UnreadCounts Store::unreadCounts() const {
     UnreadCounts c;
+    QHash<qint64, qint64> parents;
+    {
+        QSqlQuery q(m_db);
+        q.prepare("SELECT f.id, p.id FROM folders f JOIN folders p ON p.id = f.parent_id AND p.account_id = f.account_id");
+        exec(q, "unreadCounts/parents");
+        while (q.next()) parents.insert(q.value(0).toLongLong(), q.value(1).toLongLong());
+    }
     QHash<qint64, qint64> feedFolder;
     QHash<qint64, bool> feedIsReadLater;
     QHash<qint64, qint64> feedAccount;
     {
         QSqlQuery q(m_db);
-        q.prepare("SELECT f.id, f.folder_id, f.account_id, ac.kind FROM feeds f JOIN accounts ac ON ac.id = f.account_id");
+        q.prepare("SELECT f.id, d.id, f.account_id, ac.kind FROM feeds f JOIN accounts ac ON ac.id = f.account_id "
+                  "LEFT JOIN folders d ON d.id = f.folder_id AND d.account_id = f.account_id");
         exec(q, "unreadCounts/feeds");
         while (q.next()) {
             const qint64 id = q.value(0).toLongLong();
@@ -881,6 +971,13 @@ UnreadCounts Store::unreadCounts() const {
             feedIsReadLater[id] = q.value(3).toString() == "readlater";
         }
     }
+    const auto addToFolders = [&](QHash<qint64, int>& counts, qint64 feedId, int n) {
+        auto id = feedFolder.value(feedId);
+        for (int depth = 0; id && depth < kMaxFolderDepth; ++depth) {
+            counts[id] += n;
+            id = parents.value(id);
+        }
+    };
     QSqlQuery q(m_db);
     q.prepare("SELECT feed_id, COUNT(*) FROM articles WHERE is_read = 0 GROUP BY feed_id");
     exec(q, "unreadCounts/perFeed");
@@ -889,7 +986,7 @@ UnreadCounts Store::unreadCounts() const {
         const int n = q.value(1).toInt();
         c.perFeed[feedId] = n;
         c.total += n;
-        if (feedFolder.contains(feedId)) c.perFolder[feedFolder[feedId]] += n;
+        addToFolders(c.perFolder, feedId, n);
         if (feedIsReadLater.value(feedId)) c.readLater += n;
         c.perAccount[feedAccount.value(feedId)] += n;
     }
@@ -901,7 +998,7 @@ UnreadCounts Store::unreadCounts() const {
         const int n = starredQ.value(1).toInt();
         c.starredPerFeed[feedId] = n;
         c.starred += n;
-        if (feedFolder.contains(feedId)) c.starredPerFolder[feedFolder[feedId]] += n;
+        addToFolders(c.starredPerFolder, feedId, n);
         if (feedIsReadLater.value(feedId)) c.readLaterStarred += n;
         c.starredPerAccount[feedAccount.value(feedId)] += n;
     }

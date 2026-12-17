@@ -15,7 +15,7 @@ public:
     struct Row {
         QString kind, title, iconPath, errorText;
         int unread = 0, depth = 0, viewKind = -1;
-        qint64 itemId = 0, accountId = 0, folderId = 0;   // folderId: parent folder for depth-2 feeds
+        qint64 itemId = 0, accountId = 0, folderId = 0;   // folderId: immediate parent, or 0 at the root
         bool expanded = true;
         bool operator==(const Row&) const = default;
     };
@@ -47,6 +47,7 @@ public:
     bool shows(ViewKind kind, qint64 id) const;
 
     Q_INVOKABLE int rowForView(int viewKind, qint64 itemId) const;
+    Q_INVOKABLE int hiddenParentRow(int viewKind, qint64 itemId) const;
     Q_INVOKABLE void toggleFolder(qint64 folderId);
     Q_INVOKABLE bool isCollapsed(qint64 folderId) const { return m_collapsed.contains(folderId); }
     Q_INVOKABLE int nextSelectableRow(int fromRow, int step) const;
@@ -61,7 +62,7 @@ signals:
 
 private:
     int countFor(const Row& row, const UnreadCounts& counts) const;
-    QList<Row> childRows(const QList<FeedRecord>& feeds, qint64 folderId) const;
+    void appendChildren(QList<Row>& rows, const SubscriptionTree& tree, qint64 parent, int depth) const;
     QList<Row> buildRows();
     QSet<qint64> withSomethingToShow(const UnreadCounts& counts) const;
     // Feeds and folders the mode shows, from m_nonEmpty, m_failing and the held view.
@@ -83,6 +84,7 @@ private:
     QSet<qint64> m_nonEmpty;                    // feeds with unread (Unread) or starred (Starred) articles
     QSet<qint64> m_failing;                     // feeds whose last fetch failed
     QHash<qint64, qint64> m_folderOf;           // feed -> its folder, for feeds in one
+    QHash<qint64, qint64> m_parentOf;           // folder -> parent folder
     QSet<qint64> m_shownFeeds;                  // what the current rows show
     QSet<qint64> m_shownFolders;
 };

@@ -381,17 +381,28 @@ QString AppController::importOpml(const QString& path, bool refreshAfter) {
         existing.insert(url);
         ++imported;
     };
+    int folderCount = 0;
+    const auto importFolders = [&](auto& self, const QList<OpmlFolder>& folders, std::optional<qint64> parent) -> void {
+        QHash<QString, int> occurrences;
+        for (const auto& folder : folders) {
+            FolderRecord fr; fr.accountId = local->id; fr.title = folder.title; fr.parentId = parent;
+            // Zero propagates a failed parent so we count skipped feeds without creating orphan branches.
+            const auto id = parent == 0 ? 0 : m_store.upsertFolder(fr, occurrences[folder.title]++);
+            if (id) {
+                ++folderCount;
+                for (const auto& feed : folder.feeds) add(feed, id);
+            } else {
+                skipped += folder.feeds.size();
+            }
+            self(self, folder.children, id);
+        }
+    };
     m_store.beginBulk();   // one transaction and one model rebuild, not one per feed
     for (const auto& of : doc.rootFeeds) add(of, std::nullopt);
-    for (const auto& folder : doc.folders) {
-        FolderRecord fr; fr.accountId = local->id; fr.title = folder.title;
-        const qint64 folderId = m_store.upsertFolder(fr);
-        if (!folderId) { skipped += folder.feeds.size(); continue; }
-        for (const auto& of : folder.feeds) add(of, folderId);
-    }
+    importFolders(importFolders, doc.folders, std::nullopt);
     m_store.endBulk();
     if (refreshAfter && imported > 0) m_engine.refreshAll(true);
-    return QStringLiteral("Imported %1 feeds in %2 folders (%3 skipped)").arg(imported).arg(doc.folders.size()).arg(skipped);
+    return QStringLiteral("Imported %1 feeds in %2 folders (%3 skipped)").arg(imported).arg(folderCount).arg(skipped);
 }
 
 QString AppController::exportOpml(const QString& path) {
@@ -399,19 +410,20 @@ QString AppController::exportOpml(const QString& path) {
     if (!local) return QStringLiteral("Error: no local account");
     OpmlDocument doc;
     doc.title = "Rill subscriptions";
-    QHash<qint64, int> folderIndex;
-    for (const auto& folder : m_store.folders(local->id)) {
-        OpmlFolder of; of.title = folder.title;
-        folderIndex[folder.id] = doc.folders.size();
-        doc.folders << of;
-    }
+    const auto tree = m_store.subscriptions(local->id);
     int count = 0;
-    for (const auto& f : m_store.feeds(local->id)) {
-        OpmlFeed of; of.title = displayTitle(f); of.xmlUrl = f.url; of.htmlUrl = f.siteUrl;
-        if (f.folderId && folderIndex.contains(*f.folderId)) doc.folders[folderIndex[*f.folderId]].feeds << of;
-        else doc.rootFeeds << of;
-        ++count;
-    }
+    const auto exportChildren = [&](auto& self, qint64 parent, QList<OpmlFeed>& feeds, QList<OpmlFolder>& folders) -> void {
+        for (const auto& f : tree.feeds.value(parent)) {
+            feeds.append({displayTitle(f), f.url, f.siteUrl});
+            ++count;
+        }
+        for (const auto& folder : tree.folders.value(parent)) {
+            OpmlFolder child; child.title = folder.title;
+            self(self, folder.id, child.feeds, child.children);
+            folders.append(std::move(child));
+        }
+    };
+    exportChildren(exportChildren, 0, doc.rootFeeds, doc.folders);
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly)) return QStringLiteral("Error: cannot write %1").arg(path);
     const QByteArray xml = Opml::write(doc);

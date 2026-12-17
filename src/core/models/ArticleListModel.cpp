@@ -156,7 +156,13 @@ QList<ArticleRecord> ArticleListModel::fetch() const {
         for (const auto& row : rows) missing.remove(row.id);
         if (!missing.isEmpty()) {
             const auto ids = missing.values();
-            rows += searching ? m_store.searchAmong(ids, m_query, fields) : m_store.articlesByIds(ids, fields);
+            auto kept = searching ? m_store.searchAmong(ids, m_query, fields) : m_store.articlesByIds(ids, fields);
+            // Reading an article may keep it visible, but moving its branch out of this folder cannot.
+            if (m_view.kind == ViewKind::Folder) {
+                const auto feeds = m_store.folderFeedIds(m_view.id);
+                kept.removeIf([&](const auto& article) { return !feeds.contains(article.feedId); });
+            }
+            rows += kept;
             std::sort(rows.begin(), rows.end(), newestFirst);
         }
     }
