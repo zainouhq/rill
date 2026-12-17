@@ -15,4 +15,7 @@ bool isWebUrl(const QUrl& url);
 // the result is a web URL (see isWebUrl).
 QUrl normalizeWebUrl(const QString& input);
 
+// A fragment selects a position in a document, not a separate subscription.
+QUrl subscriptionUrl(const QString& input);
+
 }

@@ -142,6 +142,98 @@ private slots:
         QCOMPARE(s.upsertFolder(folder), 0);
         QVERIFY(!s.moveFolder(root, std::nullopt));
     }
+    void opposingMovesOnSeparateConnectionsCannotCreateCycle() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("moves.db");
+        Store first; QVERIFY(first.open(path));
+        const auto f = makeFixture(&first);
+        FolderRecord folder; folder.accountId = f.acc; folder.title = "B";
+        const auto b = first.upsertFolder(folder);
+        QSemaphore ready, start;
+        bool opened = false, moved = false;
+        std::unique_ptr<QThread> worker(QThread::create([&] {
+            Store second;
+            opened = second.open(path);
+            ready.release();
+            start.acquire();
+            if (opened) moved = second.moveFolder(b, f.folder);
+        }));
+        worker->start();
+        ready.acquire();
+        first.beginBulk();
+        const bool firstMoved = first.moveFolder(f.folder, b);
+        start.release();
+        // Give the second connection time to read the old roots while the first holds the write lock.
+        QTest::qWait(100);
+        first.endBulk();
+        worker->wait();
+        QVERIFY(opened);
+        QVERIFY(firstMoved);
+        QVERIFY(!moved);
+        QCOMPARE(first.subscriptions(f.acc).folders.value(0).size(), 1);
+    }
+    void concurrentCreateCannotOutgrowMovedParent() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("create.db");
+        Store first; QVERIFY(first.open(path));
+        const auto f = makeFixture(&first);
+        FolderRecord folder; folder.accountId = f.acc;
+        for (int i = 1; i < kMaxFolderDepth; ++i) {
+            folder.title = QString::number(i);
+            const auto id = first.upsertFolder(folder);
+            QVERIFY(id);
+            folder.parentId = id;
+        }
+        const auto destination = folder.parentId;
+        folder.parentId = f.folder; folder.title = "Child";
+        QSemaphore ready, start;
+        bool opened = false;
+        qint64 created = 0;
+        std::unique_ptr<QThread> worker(QThread::create([&] {
+            Store second;
+            opened = second.open(path);
+            ready.release();
+            start.acquire();
+            if (opened) created = second.upsertFolder(folder);
+        }));
+        worker->start();
+        ready.acquire();
+        const bool begun = first.beginBulk();
+        const bool moved = begun && first.moveFolder(f.folder, destination);
+        start.release();
+        QTest::qWait(100);   // The old parent depth is still visible to the second connection.
+        const bool committed = begun && first.endBulk();
+        worker->wait();
+        QVERIFY(opened && moved && committed);
+        QCOMPARE(created, 0);
+        QCOMPARE(first.folders(f.acc).size(), kMaxFolderDepth);
+        QVERIFY(first.moveFolder(f.folder, std::nullopt));
+        QVERIFY(first.upsertFolder(folder));
+    }
+    void rejectsForeignFeedFolderOnInsertAndUpdate() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        AccountRecord a; a.kind = "local"; a.name = "Other";
+        FolderRecord folder; folder.accountId = s.addAccount(a); folder.title = "Other";
+        const auto foreign = s.upsertFolder(folder);
+        auto feed = *s.feed(f.feedA);
+        feed.folderId = foreign;
+        QSignalSpy changed(&s, &Store::feedsChanged);
+        s.updateFeed(feed);
+        QCOMPARE(s.feed(f.feedA)->folderId.value_or(0), f.folder);
+        QCOMPARE(s.upsertFeed(feed), 0);
+        feed.url = "https://new.example/feed";
+        QCOMPARE(s.upsertFeed(feed), 0);
+        QVERIFY(!s.saveValidatedFeed(feed, {}, 123));
+        auto added = feed;
+        added.id = 0;
+        QVERIFY(!s.saveValidatedFeed(added, {}, 123));
+        feed.accountId = folder.accountId;
+        s.updateFeed(feed);  // the supplied account must also own the existing feed
+        QCOMPARE(s.feed(f.feedA)->folderId.value_or(0), f.folder);
+        QCOMPARE(s.feeds(f.acc).size(), 2);
+        QCOMPARE(changed.count(), 0);
+    }
     void movesValidateTheWholeLocalSubtree() {
         Store s; QVERIFY(s.open(":memory:"));
         const auto f = makeFixture(&s);
@@ -710,6 +802,39 @@ private slots:
         QCOMPARE(s.pendingActionCount(), 2);                              // the other account's are its own business
         QCOMPARE(s.dropPoisonedActions(f.acc, 10), 0);
         QCOMPARE(spy.count(), 1);
+    }
+    void removalFailureKeepsSubscriptionAndQueue_data() {
+        QTest::addColumn<bool>("folder");
+        QTest::newRow("feed-delete") << false;
+        QTest::newRow("folder-action-cleanup") << true;
+    }
+    void removalFailureKeepsSubscriptionAndQueue() {
+        QFETCH(bool, folder);
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        PendingAction action; action.accountId = f.acc; action.action = "mark_all_read";
+        action.scope = folder ? QStringLiteral("folder:%1|100").arg(f.folder)
+                              : QStringLiteral("feed:%1|100").arg(f.feedA);
+        const auto queued = s.enqueueAction(action);
+        QVERIFY(queued);
+        QSqlQuery q(QSqlDatabase::database(QSqlDatabase::connectionNames().first()));
+        const auto table = folder ? QStringLiteral("pending_actions") : QStringLiteral("feeds");
+        QVERIFY(q.exec(QStringLiteral("CREATE TRIGGER reject_delete BEFORE DELETE ON %1 "
+                                      "BEGIN SELECT RAISE(ABORT,'stop'); END").arg(table)));
+        QSignalSpy feeds(&s, &Store::feedsChanged), actions(&s, &Store::pendingActionsChanged);
+        const auto remove = [&] { return folder ? s.removeFolder(f.folder) : s.removeFeed(f.feedA); };
+        QVERIFY(!remove());
+        QVERIFY(s.pendingAction(queued));
+        QVERIFY(s.folder(f.folder));
+        QVERIFY(s.feed(f.feedA));
+        QCOMPARE(s.feed(f.feedA)->folderId.value_or(0), f.folder);
+        QCOMPARE(feeds.count(), 0);
+        QCOMPARE(actions.count(), 0);
+        QVERIFY(q.exec("DROP TRIGGER reject_delete"));
+        QVERIFY(remove());
+        QVERIFY(!s.pendingAction(queued));
+        QCOMPARE(feeds.count(), 1);
+        QCOMPARE(actions.count(), 1);
     }
     void removingFeedOrFolderDropsItsMarkAllRead() {
         // A mark_all_read scoped to a deleted feed or folder can never be pushed, and while queued

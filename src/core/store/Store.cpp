@@ -22,24 +22,12 @@ void restrictPermissions(const QString& path) {
     }
 }
 
-bool exec(QSqlQuery& q, const char* what) {
+bool runQuery(QSqlQuery& q, const char* what) {
     if (!q.exec()) {
         qCWarning(rillStore) << what << "failed:" << q.lastError().text() << q.lastQuery();
         return false;
     }
     return true;
-}
-
-// A savepoint also works inside a bulk transaction. With WAL, a competing
-// commit invalidates the read snapshot, so the subsequent write fails safely.
-template<typename Write>
-bool atomicWrite(QSqlDatabase db, Write write) {
-    QSqlQuery q(db);
-    if (!q.exec("SAVEPOINT rill_write")) return false;
-    if (write() && q.exec("RELEASE rill_write")) return true;
-    q.exec("ROLLBACK TO rill_write");
-    q.exec("RELEASE rill_write");
-    return false;
 }
 
 QVariant optId(const std::optional<qint64>& v) { return v ? QVariant(*v) : QVariant(); }
@@ -149,26 +137,51 @@ bool Store::open(const QString& path, QString* error) {
 
 bool Store::isOpen() const { return m_db.isOpen(); }
 
-void Store::beginBulk() {
-    // Qt's SQLite driver does not nest transaction()/commit() (a nested transaction() call fails
-    // with "cannot start a transaction within a transaction"), so only the outermost beginBulk
-    // opens the real transaction; inner Store methods that would otherwise run their own
-    // transaction use a savepoint inside this one.
-    if (m_bulkDepth == 0) m_db.transaction();
-    ++m_bulkDepth;
+bool Store::exec(QSqlQuery& query, const char* what) const {
+    // SQLite can abort just one statement, leaving earlier writes committable.
+    // Some errors can also end the transaction, so issue no further statements.
+    if (m_bulkFailed) return false;
+    if (runQuery(query, what)) return true;
+    if (m_bulkDepth) m_bulkFailed = true;
+    return false;
 }
 
-void Store::endBulk() {
-    if (--m_bulkDepth > 0) return;
-    m_db.commit();
+bool Store::beginBulk(bool reserveWriter) {
+    if (m_bulkFailed) return false;
+    if (m_bulkDepth == 0) {
+        QSqlQuery begin(m_db);
+        if (!begin.exec(reserveWriter ? "BEGIN IMMEDIATE" : "BEGIN")) {
+            qCWarning(rillStore) << "beginBulk failed:" << begin.lastError().text();
+            return false;
+        }
+    }
+    ++m_bulkDepth;
+    return true;
+}
+
+bool Store::endBulk(bool success) {
+    Q_ASSERT(m_bulkDepth > 0);
+    if (!success) m_bulkFailed = true;
+    if (--m_bulkDepth > 0) return !m_bulkFailed;
+    const bool abort = std::exchange(m_bulkFailed, false);
+    const bool committed = !abort && m_db.commit();
+    if (!committed) {
+        if (!abort) qCWarning(rillStore) << "commit failed:" << m_db.lastError().text();
+        m_db.rollback();
+    }
     const bool feeds = std::exchange(m_pendingFeedsChanged, false);
     const bool articles = std::exchange(m_pendingArticlesChanged, false);
+    const auto markedUnread = std::exchange(m_pendingUnread, {});
     const bool queue = std::exchange(m_pendingQueueChanged, false);
+    const auto removedActions = std::exchange(m_removedActions, {});
     const QSet<qint64> feedStates = std::exchange(m_pendingFeedStateChanged, {});
+    if (!committed) return false;
     if (feeds) emit feedsChanged();
-    if (articles) emit articlesChanged();
+    if (articles) emit articlesChanged(markedUnread);
     for (qint64 feedId : feedStates) emit feedStateChanged(feedId);
-    if (queue) emit pendingActionsChanged();
+    if (queue) emit pendingActionsChanged({});
+    else if (!removedActions.isEmpty()) emit pendingActionsChanged(removedActions);
+    return true;
 }
 
 void Store::signalFeedsChanged() {
@@ -176,9 +189,10 @@ void Store::signalFeedsChanged() {
     emit feedsChanged();
 }
 
-void Store::signalArticlesChanged() {
+void Store::signalArticlesChanged(qint64 markedUnread) {
+    if (markedUnread) m_pendingUnread.insert(markedUnread);
     if (m_bulkDepth > 0) { m_pendingArticlesChanged = true; return; }
-    emit articlesChanged();
+    emit articlesChanged(std::exchange(m_pendingUnread, {}));
 }
 
 void Store::signalFeedStateChanged(qint64 feedId) {
@@ -188,7 +202,7 @@ void Store::signalFeedStateChanged(qint64 feedId) {
 
 void Store::signalPendingActionsChanged() {
     if (m_bulkDepth > 0) { m_pendingQueueChanged = true; return; }
-    emit pendingActionsChanged();
+    emit pendingActionsChanged({});
 }
 
 int Store::schemaVersion() const {
@@ -312,11 +326,13 @@ void Store::updateAccount(const AccountRecord& a) {
     if (exec(q, "updateAccount")) emit accountsChanged();
 }
 
-void Store::setAccountSyncResult(qint64 id, qint64 lastSyncAt, const QString& error) {
+bool Store::setAccountSyncResult(qint64 id, qint64 lastSyncAt, const QString& error) {
     QSqlQuery q(m_db);
     q.prepare("UPDATE accounts SET last_sync_at = ?, last_error = ? WHERE id = ?");
     q.addBindValue(lastSyncAt); q.addBindValue(nullIfEmpty(error)); q.addBindValue(id);
-    if (exec(q, "setAccountSyncResult")) emit accountsChanged();
+    if (!exec(q, "setAccountSyncResult") || q.numRowsAffected() != 1) return false;
+    emit accountsChanged();
+    return true;
 }
 
 void Store::setAccountAuthToken(qint64 id, const QString& token) {
@@ -356,7 +372,15 @@ bool Store::validParent(qint64 accountId, qint64 parentId, qint64 movingId, int 
     return exec(q, "validParent") && q.next();
 }
 
-qint64 Store::upsertFolder(const FolderRecord& f, int occurrence) {
+qint64 Store::upsertFolder(const FolderRecord& f) {
+    // Wait for any concurrent move before checking whether a new child fits.
+    if (!f.parentId || m_bulkDepth) return findOrInsertFolder(f);
+    if (!beginBulk(/*reserveWriter=*/true)) return 0;
+    const auto id = findOrInsertFolder(f);
+    return endBulk(id != 0) ? id : 0;
+}
+
+qint64 Store::findOrInsertFolder(const FolderRecord& f) {
     if (f.parentId && (!f.remoteId.isEmpty() || !validParent(f.accountId, *f.parentId, 0, 1))) return 0;
     QSqlQuery find(m_db);
     if (!f.remoteId.isEmpty()) {
@@ -364,9 +388,8 @@ qint64 Store::upsertFolder(const FolderRecord& f, int occurrence) {
         find.addBindValue(f.accountId); find.addBindValue(f.remoteId);
     } else {
         find.prepare("SELECT id FROM folders WHERE account_id = ? AND parent_id IS ? AND remote_id IS NULL AND title = ? "
-                     "ORDER BY id LIMIT 1 OFFSET ?");
+                     "ORDER BY id LIMIT 1");
         find.addBindValue(f.accountId); find.addBindValue(optId(f.parentId)); find.addBindValue(notNullText(f.title));
-        find.addBindValue(occurrence);
     }
     if (!exec(find, "upsertFolder/find")) return 0;
     if (find.next()) {
@@ -378,9 +401,14 @@ qint64 Store::upsertFolder(const FolderRecord& f, int occurrence) {
         q.prepare("UPDATE folders SET title = ?, sort_order = ? WHERE id = ? AND (title IS NOT ? OR sort_order IS NOT ?)");
         q.addBindValue(notNullText(f.title)); q.addBindValue(f.sortOrder); q.addBindValue(id);
         q.addBindValue(notNullText(f.title)); q.addBindValue(f.sortOrder);
-        if (exec(q, "updateFolder") && q.numRowsAffected() > 0) signalFeedsChanged();
+        if (!exec(q, "updateFolder")) return 0;
+        if (q.numRowsAffected() > 0) signalFeedsChanged();
         return id;
     }
+    return insertFolder(f);
+}
+
+qint64 Store::insertFolder(const FolderRecord& f) {
     QSqlQuery q(m_db);
     q.prepare("INSERT INTO folders(account_id, remote_id, title, sort_order, parent_id) VALUES (?, ?, ?, ?, ?)");
     q.addBindValue(f.accountId); q.addBindValue(nullIfEmpty(f.remoteId)); q.addBindValue(notNullText(f.title));
@@ -418,28 +446,30 @@ std::optional<FolderRecord> Store::folder(qint64 id) const {
 }
 
 bool Store::moveFolder(qint64 id, std::optional<qint64> parentId, const QString& newTitle) {
-    bool changed = false;
-    const bool ok = atomicWrite(m_db, [&] {
-        QSqlQuery q(m_db);
-        q.prepare(folderTree + "SELECT f.account_id, f.parent_id, (SELECT MAX(depth) FROM tree) "
-                  "FROM folders f JOIN accounts a ON a.id = f.account_id "
-                  "WHERE f.id = ? AND f.remote_id IS NULL AND a.kind = 'local'");
-        q.addBindValue(id); q.addBindValue(id);
-        if (!exec(q, "moveFolder/find") || !q.next()) return false;
-        const auto accountId = q.value(0).toLongLong();
-        const auto oldParent = q.value(1);
-        const int height = q.value(2).toInt();
-        q.finish();
-        if (parentId && !validParent(accountId, *parentId, id, height)) return false;
-        if (newTitle.isNull() && (parentId ? oldParent.toLongLong() == *parentId : oldParent.isNull())) return true;
-        q.prepare("UPDATE folders SET parent_id = ?, title = COALESCE(?, title) WHERE id = ? AND account_id = ?");
-        q.addBindValue(optId(parentId)); q.addBindValue(newTitle); q.addBindValue(id); q.addBindValue(accountId);
-        if (!exec(q, "moveFolder") || q.numRowsAffected() != 1) return false;
-        changed = true;
-        return true;
-    });
-    if (ok && changed) signalFeedsChanged();
-    return ok;
+    // Reserve the writer before reading either side of the move. An enclosing bulk
+    // transaction already keeps the reads and the update in the same snapshot.
+    const bool ownTransaction = m_bulkDepth == 0;
+    QSqlQuery q(m_db);
+    if (ownTransaction && !q.exec("BEGIN IMMEDIATE")) return false;
+    auto rollback = qScopeGuard([&] { if (ownTransaction) m_db.rollback(); });
+    q.prepare(folderTree + "SELECT f.account_id, f.parent_id, (SELECT MAX(depth) FROM tree) "
+              "FROM folders f JOIN accounts a ON a.id = f.account_id "
+              "WHERE f.id = ? AND f.remote_id IS NULL AND a.kind = 'local'");
+    q.addBindValue(id); q.addBindValue(id);
+    if (!exec(q, "moveFolder/find") || !q.next()) return false;
+    const auto accountId = q.value(0).toLongLong();
+    const auto oldParent = q.value(1);
+    const int height = q.value(2).toInt();
+    q.finish();
+    if (parentId && !validParent(accountId, *parentId, id, height)) return false;
+    if (newTitle.isNull() && (parentId ? oldParent.toLongLong() == *parentId : oldParent.isNull())) return true;
+    q.prepare("UPDATE folders SET parent_id = ?, title = COALESCE(?, title) WHERE id = ? AND account_id = ?");
+    q.addBindValue(optId(parentId)); q.addBindValue(newTitle); q.addBindValue(id); q.addBindValue(accountId);
+    if (!exec(q, "moveFolder") || q.numRowsAffected() != 1) return false;
+    if (ownTransaction && !m_db.commit()) return false;
+    rollback.dismiss();
+    signalFeedsChanged();
+    return true;
 }
 
 QList<FolderRecord> Store::folders(qint64 accountId) const {
@@ -476,36 +506,38 @@ int Store::removeScopedActions(const QString& scope) {
 }
 
 bool Store::removeFolder(qint64 id) {
-    // Reconciliation can already own a bulk transaction. Keep promotion and
-    // deletion atomic in either case, and notify models only after success.
-    QSqlQuery q(m_db);
-    if (!q.exec("SAVEPOINT remove_folder")) return false;
-    auto rollback = qScopeGuard([&] {
-        q.exec("ROLLBACK TO remove_folder");
-        q.exec("RELEASE remove_folder");
-    });
+    // Promotion, deletion and cleanup must also roll back together when this
+    // is a standalone editor action outside a sync transaction.
+    if (!beginBulk(/*reserveWriter=*/true)) return false;
     const auto f = folder(id);
-    if (!f) return false;
+    if (!f) return endBulk(false);
+    QSqlQuery q(m_db);
     for (const auto* sql : {"UPDATE folders SET parent_id = ? WHERE account_id = ? AND parent_id = ?",
                             "UPDATE feeds SET folder_id = ? WHERE account_id = ? AND folder_id = ?"}) {
         q.prepare(sql);
         q.addBindValue(optId(f->parentId)); q.addBindValue(f->accountId); q.addBindValue(id);
-        if (!exec(q, "removeFolder/promote")) return false;
+        if (!exec(q, "removeFolder/promote")) return endBulk(false);
     }
     q.prepare("DELETE FROM folders WHERE id = ?");
     q.addBindValue(id);
-    if (!exec(q, "removeFolder") || q.numRowsAffected() != 1) return false;
-    const int scoped = removeScopedActions(QStringLiteral("folder:%1").arg(id));
-    if (!q.exec("RELEASE remove_folder")) return false;
-    rollback.dismiss();
-    if (scoped > 0) signalPendingActionsChanged();
+    if (!exec(q, "removeFolder") || q.numRowsAffected() != 1) return endBulk(false);
+    if (removeScopedActions(QStringLiteral("folder:%1").arg(id)) > 0) signalPendingActionsChanged();
     signalFeedsChanged();
-    return true;
+    return endBulk();
 }
 
 // ---- feeds -------------------------------------------------------------
 
+static bool ownsFolder(const QSqlDatabase& db, const FeedRecord& feed) {
+    if (!feed.folderId) return true;
+    QSqlQuery q(db);
+    q.prepare("SELECT 1 FROM folders WHERE id = ? AND account_id = ?");
+    q.addBindValue(*feed.folderId); q.addBindValue(feed.accountId);
+    return runQuery(q, "ownsFolder") && q.next();
+}
+
 qint64 Store::upsertFeed(const FeedRecord& f) {
+    if (!ownsFolder(m_db, f)) return 0;
     const auto findId = [this](const char* sql, qint64 accountId, const QString& key) -> qint64 {
         QSqlQuery q(m_db);
         q.prepare(sql);
@@ -525,7 +557,8 @@ qint64 Store::upsertFeed(const FeedRecord& f) {
         for (const auto& v : values) q.addBindValue(v);
         q.addBindValue(id);
         for (const auto& v : values) q.addBindValue(v);
-        if (exec(q, "upsertFeed/update") && q.numRowsAffected() > 0) signalFeedsChanged();
+        if (!exec(q, "upsertFeed/update")) return 0;
+        if (q.numRowsAffected() > 0) signalFeedsChanged();
         return id;
     }
     id = insertFeedRow(f);
@@ -567,37 +600,40 @@ std::optional<FeedRecord> Store::feed(qint64 id) const {
     return std::nullopt;
 }
 
-bool Store::updateFeedRow(const FeedRecord& f) {
+bool Store::updateFeed(const FeedRecord& f) {
+    // A legacy foreign assignment appears at the account root. Save it there on
+    // the next edit, but refuse any attempt to assign a different foreign folder.
     QSqlQuery q(m_db);
-    q.prepare("UPDATE feeds SET folder_id=?, remote_id=?, url=?, site_url=?, title=?, icon_path=?, etag=?, last_modified=?, "
-              "always_reader_view=?, fail_count=?, last_error=?, next_refresh_at=?, sort_order=? WHERE id=?");
-    q.addBindValue(optId(f.folderId)); q.addBindValue(nullIfEmpty(f.remoteId)); q.addBindValue(f.url);
+    q.prepare("WITH destination AS (SELECT id FROM folders WHERE id=? AND account_id=?) "
+              "UPDATE feeds SET folder_id=(SELECT id FROM destination), remote_id=?, url=?, site_url=?, title=?, icon_path=?, "
+              "etag=?, last_modified=?, always_reader_view=?, fail_count=?, last_error=?, next_refresh_at=?, sort_order=? "
+              "WHERE id=? AND account_id=? AND (? IS NULL OR folder_id=? OR EXISTS (SELECT 1 FROM destination))");
+    q.addBindValue(optId(f.folderId)); q.addBindValue(f.accountId);
+    q.addBindValue(nullIfEmpty(f.remoteId)); q.addBindValue(f.url);
     q.addBindValue(nullIfEmpty(f.siteUrl)); q.addBindValue(notNullText(f.title)); q.addBindValue(nullIfEmpty(f.iconPath));
     q.addBindValue(nullIfEmpty(f.etag)); q.addBindValue(nullIfEmpty(f.lastModified));
     q.addBindValue(f.alwaysReaderView ? 1 : 0); q.addBindValue(f.failCount); q.addBindValue(nullIfEmpty(f.lastError));
-    q.addBindValue(f.nextRefreshAt); q.addBindValue(f.sortOrder); q.addBindValue(f.id);
-    return exec(q, "updateFeed") && q.numRowsAffected() == 1;
-}
-
-bool Store::updateFeed(const FeedRecord& f) {
-    if (!updateFeedRow(f)) return false;
+    q.addBindValue(f.nextRefreshAt); q.addBindValue(f.sortOrder); q.addBindValue(f.id); q.addBindValue(f.accountId);
+    q.addBindValue(optId(f.folderId)); q.addBindValue(optId(f.folderId));
+    if (!exec(q, "updateFeed") || q.numRowsAffected() != 1) return false;
     signalFeedsChanged();
     return true;
 }
 
 bool Store::saveValidatedFeed(const FeedRecord& f, const QList<ParsedItem>& items, qint64 fetchedAt) {
-    // The editor needs the final commit result before it can report success.
-    if (m_bulkDepth) return false;
-    UpsertResult result;
-    const bool saved = atomicWrite(m_db, [&] {
-        if (f.id && !updateFeedRow(f)) return false;
-        const auto id = f.id ? f.id : insertFeedRow(f);
-        return id && writeArticles(id, items, fetchedAt, result);
-    });
-    if (!saved) return false;
-    signalFeedsChanged();
-    if (result.inserted || result.updated) signalArticlesChanged();
-    return true;
+    // The editor needs the final commit result. Reserve the writer before checking
+    // ownership so the destination cannot change between validation and insertion.
+    if (m_bulkDepth || !beginBulk(/*reserveWriter=*/true)) return false;
+    qint64 id = f.id;
+    if (id) {
+        if (!updateFeed(f)) return endBulk(false);
+    } else {
+        if (!ownsFolder(m_db, f)) return endBulk(false);
+        id = insertFeedRow(f);
+        if (!id) return endBulk(false);
+        signalFeedsChanged();
+    }
+    return endBulk(upsertArticles(id, items, fetchedAt).ok);
 }
 
 void Store::updateFeedState(const FeedRecord& f) {
@@ -617,14 +653,16 @@ std::optional<Store::FeedCounts> Store::feedCounts(qint64 id) const {
 }
 
 bool Store::removeFeed(qint64 id) {
-    const int scoped = removeScopedActions(QStringLiteral("feed:%1").arg(id));
+    if (!beginBulk()) return false;
     QSqlQuery q(m_db);
     q.prepare("DELETE FROM feeds WHERE id = ?");
     q.addBindValue(id);
-    const bool removed = exec(q, "removeFeed") && q.numRowsAffected() > 0;
-    if (removed) { signalFeedsChanged(); signalArticlesChanged(); }
-    if (removed || scoped > 0) signalPendingActionsChanged();   // removed: the cascade may have taken article actions
-    return removed;
+    if (!exec(q, "removeFeed") || q.numRowsAffected() != 1) return endBulk(false);
+    removeScopedActions(QStringLiteral("feed:%1").arg(id));
+    signalFeedsChanged();
+    signalArticlesChanged();
+    signalPendingActionsChanged();   // the cascade may also have taken article actions
+    return endBulk();
 }
 
 // ---- articles ----------------------------------------------------------
@@ -653,6 +691,19 @@ ArticleRecord articleFrom(const QSqlQuery& q) {
     a.isStarred = q.value(13).toBool();
     a.fetchedAt = q.value(14).toLongLong();
     return a;
+}
+
+// Stream a single ordered result. At most hidden.size() matches can be skipped,
+// and a cleared page never forces another FTS sort or OFFSET scan.
+QList<ArticleRecord> readPage(QSqlQuery& q, int limit, int offset, const QSet<qint64>& hidden) {
+    QList<ArticleRecord> out;
+    q.addBindValue(limit < 0 ? -1 : qint64(limit) + hidden.size());
+    q.addBindValue(offset);
+    if (!runQuery(q, "readPage")) return out;
+    while ((limit < 0 || out.size() < limit) && q.next()) {
+        if (!hidden.contains(q.value(0).toLongLong())) out.append(articleFrom(q));
+    }
+    return out;
 }
 
 // "a.id, a.feed_id, ..." for queries that alias the articles table as `a`.
@@ -700,9 +751,11 @@ QString Store::viewWhere(const ViewSelector& view, QVariantList& binds) const {
 
 UpsertResult Store::upsertArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 fetchedAt) {
     UpsertResult result;
-    if (!atomicWrite(m_db, [&] { return writeArticles(feedId, items, fetchedAt, result); })) return {};
+    if (!beginBulk()) return {};
+    const bool saved = writeArticles(feedId, items, fetchedAt, result);
+    if (saved && (result.inserted || result.updated)) signalArticlesChanged();
+    if (!endBulk(saved)) return {};
     result.ok = true;
-    if (result.inserted || result.updated) signalArticlesChanged();
     return result;
 }
 
@@ -784,18 +837,16 @@ qint64 Store::insertRemoteArticle(const ArticleRecord& a) {
     return q.lastInsertId().toLongLong();
 }
 
-QList<ArticleRecord> Store::articles(const ViewSelector& view, int limit, int offset, Fields fields) const {
-    QList<ArticleRecord> out;
+QList<ArticleRecord> Store::articles(const ViewSelector& view, int limit, int offset, Fields fields,
+                                     const QSet<qint64>& hidden) const {
     QVariantList binds;
     const QString where = viewWhere(view, binds);
     QSqlQuery q(m_db);
+    q.setForwardOnly(true);
     q.prepare(QStringLiteral("SELECT %1 FROM articles a WHERE %2 ORDER BY a.published_at DESC, a.id DESC LIMIT ? OFFSET ?")
                   .arg(aliasedColumns(fields), where));
     for (const auto& b : binds) q.addBindValue(b);
-    q.addBindValue(limit); q.addBindValue(offset);
-    if (!q.exec()) { qCWarning(rillStore) << "articles" << q.lastError().text(); return out; }
-    while (q.next()) out.append(articleFrom(q));
-    return out;
+    return readPage(q, limit, offset, hidden);
 }
 
 std::optional<ArticleRecord> Store::article(qint64 id) const {
@@ -834,7 +885,7 @@ void Store::setRead(qint64 articleId, bool read) {
     QSqlQuery q(m_db);
     q.prepare("UPDATE articles SET is_read = ? WHERE id = ?");
     q.addBindValue(read ? 1 : 0); q.addBindValue(articleId);
-    if (exec(q, "setRead")) signalArticlesChanged();
+    if (exec(q, "setRead")) signalArticlesChanged(read ? 0 : articleId);
 }
 
 void Store::setStarred(qint64 articleId, bool starred) {
@@ -855,7 +906,8 @@ QList<qint64> Store::unreadArticleIds(const ViewSelector& view, qint64 cutoffFet
     QVariantList binds;
     const QString where = viewWhere(view, binds);
     QSqlQuery q(m_db);
-    q.prepare(QStringLiteral("SELECT a.id FROM articles a WHERE a.is_read = 0 AND a.fetched_at <= ? AND %1").arg(where));
+    q.prepare(QStringLiteral("SELECT a.id FROM articles a JOIN feeds f ON f.id = a.feed_id "
+                             "WHERE a.is_read = 0 AND a.fetched_at <= ? AND %1").arg(where));
     q.addBindValue(cutoffFetchedAt);
     for (const auto& b : binds) q.addBindValue(b);
     if (!exec(q, "unreadArticleIds")) return {};
@@ -866,35 +918,33 @@ QList<qint64> Store::unreadArticleIds(const ViewSelector& view, qint64 cutoffFet
 }
 
 MarkAllReadResult Store::markAllRead(const ViewSelector& view, qint64 cutoffFetchedAt) {
-    return markReadIds(unreadArticleIds(view, cutoffFetchedAt));
+    return markReadByIds(unreadArticleIds(view, cutoffFetchedAt));
 }
 
-MarkAllReadResult Store::markReadIds(const QList<qint64>& ids) {
+MarkAllReadResult Store::markReadByIds(const QList<qint64>& ids) {
     MarkAllReadResult result;
-    if (ids.isEmpty()) return result;
-    const bool saved = atomicWrite(m_db, [&] {
-        constexpr int kChunk = 500;
-        for (int i = 0; i < ids.size(); i += kChunk) {
-            const auto chunk = ids.mid(i, kChunk);
-            const auto marks = QStringList(chunk.size(), QStringLiteral("?")).join(',');
-            // A confirmation can outlive a sync. Queue only surviving, still unread IDs.
-            QSqlQuery select(m_db);
-            select.prepare(QStringLiteral("SELECT a.id, f.account_id FROM articles a JOIN feeds f ON f.id = a.feed_id "
-                                          "WHERE a.is_read = 0 AND a.id IN (%1)").arg(marks));
-            for (auto id : chunk) select.addBindValue(id);
-            if (!exec(select, "markReadIds/select")) return false;
-            while (select.next()) result.idsByAccount[select.value(1).toLongLong()] << select.value(0).toLongLong();
-            if (select.lastError().isValid()) return false;
-            QSqlQuery update(m_db);
-            update.prepare(QStringLiteral("UPDATE articles SET is_read = 1 WHERE is_read = 0 AND id IN (%1)").arg(marks));
-            for (auto id : chunk) update.addBindValue(id);
-            if (!exec(update, "markReadIds/update")) return false;
-            result.changed += update.numRowsAffected();
-        }
-        return true;
-    });
-    if (!saved) return {};
+    if (ids.isEmpty() || !beginBulk()) return {};
+    constexpr int kChunk = 500;
+    for (qsizetype i = 0; i < ids.size(); i += kChunk) {
+        const auto chunk = ids.mid(i, kChunk);
+        const auto marks = QStringList(chunk.size(), QStringLiteral("?")).join(',');
+        // A refresh may have deleted or read some rows since the confirmation opened.
+        // Recheck inside the write transaction so only changed rows queue a remote read.
+        QSqlQuery sel(m_db);
+        sel.prepare(QStringLiteral("SELECT a.id, f.account_id FROM articles a JOIN feeds f ON f.id = a.feed_id "
+                                   "WHERE a.is_read = 0 AND a.id IN (%1)").arg(marks));
+        for (qint64 id : chunk) sel.addBindValue(id);
+        if (!exec(sel, "markReadByIds/select")) { endBulk(false); return {}; }
+        while (sel.next()) result.idsByAccount[sel.value(1).toLongLong()] << sel.value(0).toLongLong();
+        if (sel.lastError().isValid()) { endBulk(false); return {}; }
+        QSqlQuery q(m_db);
+        q.prepare(QStringLiteral("UPDATE articles SET is_read = 1 WHERE is_read = 0 AND id IN (%1)").arg(marks));
+        for (qint64 id : chunk) q.addBindValue(id);
+        if (!exec(q, "markReadByIds/update")) { endBulk(false); return {}; }
+        result.changed += q.numRowsAffected();
+    }
     if (result.changed > 0) signalArticlesChanged();
+    if (!endBulk()) return {};
     return result;
 }
 
@@ -909,7 +959,7 @@ qint64 Store::saveReadLater(qint64 feedId, const QString& url, qint64 now) {
         q.prepare("UPDATE articles SET is_read = 0, published_at = ?, fetched_at = ? WHERE id = ?");
         q.addBindValue(now); q.addBindValue(now); q.addBindValue(id);
         if (!exec(q, "saveReadLater/revive")) return 0;
-        signalArticlesChanged();
+        signalArticlesChanged(id);
         return id;
     }
     ArticleRecord a;
@@ -942,7 +992,7 @@ QSet<QString> Store::remoteIdsForAccount(qint64 accountId) const {
 
 RemoteStateResult Store::applyRemoteState(qint64 accountId, const QSet<QString>& unread, const QSet<QString>& starred) {
     RemoteStateResult result;
-    beginBulk();
+    if (!beginBulk()) return {};
 
     // A pending mark_all_read means the user's bulk "read" intent hasn't reached the server yet:
     // applying the server's still-stale unread list would flip those articles back to unread now,
@@ -966,8 +1016,8 @@ RemoteStateResult Store::applyRemoteState(qint64 accountId, const QSet<QString>&
     QSqlQuery q(m_db);
     // A queued star should not prevent a remote read from arriving, or vice versa.
     q.prepare("SELECT a.id, a.remote_id, a.is_read, a.is_starred, a.feed_id, f.folder_id, "
-              "EXISTS (SELECT 1 FROM pending_actions p WHERE p.article_id = a.id AND p.action IN ('read','unread')), "
-              "EXISTS (SELECT 1 FROM pending_actions p WHERE p.article_id = a.id AND p.action IN ('star','unstar')) "
+              "EXISTS (SELECT 1 FROM pending_actions p WHERE p.article_id = a.id AND p.account_id = f.account_id AND p.action IN ('read','unread')), "
+              "EXISTS (SELECT 1 FROM pending_actions p WHERE p.article_id = a.id AND p.account_id = f.account_id AND p.action IN ('star','unstar')) "
               "FROM articles a JOIN feeds f ON f.id = a.feed_id WHERE f.account_id = ? AND a.remote_id IS NOT NULL");
     q.addBindValue(accountId);
     if (exec(q, "applyRemoteState/select")) {
@@ -981,7 +1031,8 @@ RemoteStateResult Store::applyRemoteState(qint64 accountId, const QSet<QString>&
             if (!q.value(7).toBool() && q.value(3).toBool() != wantStar) { setStarred(id, wantStar); ++result.starChanged; }
         }
     }
-    endBulk();
+    if (!endBulk()) return {};
+    result.ok = true;
     return result;
 }
 
@@ -1008,22 +1059,20 @@ QList<qint64> Store::unreadAccountIds(const ViewSelector& view) const {
     return out;
 }
 
-QList<ArticleRecord> Store::search(const ViewSelector& view, const QString& query, int limit, Fields fields) const {
-    QList<ArticleRecord> out;
+QList<ArticleRecord> Store::search(const ViewSelector& view, const QString& query, int limit, Fields fields, int offset,
+                                   const QSet<qint64>& hidden) const {
     const QString match = ftsQuery(query);
-    if (match.isEmpty()) return out;
+    if (match.isEmpty()) return {};
     QVariantList binds;
     const QString where = viewWhere(view, binds);
     QSqlQuery q(m_db);
+    q.setForwardOnly(true);
     q.prepare(QStringLiteral("SELECT %1 FROM articles_fts f JOIN articles a ON a.id = f.rowid "
-                             "WHERE articles_fts MATCH ? AND %2 ORDER BY a.published_at DESC, a.id DESC LIMIT ?")
+                             "WHERE articles_fts MATCH ? AND %2 ORDER BY a.published_at DESC, a.id DESC LIMIT ? OFFSET ?")
                   .arg(aliasedColumns(fields), where));
     q.addBindValue(match);
     for (const auto& b : binds) q.addBindValue(b);
-    q.addBindValue(limit);
-    if (!q.exec()) { qCWarning(rillStore) << "search" << q.lastError().text(); return out; }
-    while (q.next()) out.append(articleFrom(q));
-    return out;
+    return readPage(q, limit, offset, hidden);
 }
 
 QList<ArticleRecord> Store::searchAmong(const QList<qint64>& ids, const QString& query, Fields fields) const {
@@ -1111,7 +1160,7 @@ int Store::prune(int retentionDays, qint64 now) {
         "(SELECT f.id FROM feeds f JOIN accounts ac ON ac.id = f.account_id WHERE ac.kind = 'readlater') "
         "AND NOT EXISTS (SELECT 1 FROM pending_actions p WHERE p.article_id = articles.id)");
     const qint64 cutoff = now - qint64(retentionDays) * 86400;
-    beginBulk();
+    if (!beginBulk()) return 0;
     // Locally fetched rows (no remote id) leave a tombstone so the next fetch of a feed that still
     // carries them can't re-insert them as unread; a FreshRSS row only returns with the server's flags.
     QSqlQuery mark(m_db);
@@ -1126,8 +1175,7 @@ int Store::prune(int retentionDays, qint64 now) {
         if (exec(q, "prune")) n = q.numRowsAffected();
     }
     if (n > 0) signalArticlesChanged();
-    endBulk();
-    return n;
+    return endBulk() ? n : 0;
 }
 
 // ---- pending actions ---------------------------------------------------
@@ -1148,12 +1196,52 @@ PendingAction actionFrom(const QSqlQuery& q) {
 
 qint64 Store::enqueueAction(const PendingAction& a) {
     QSqlQuery q(m_db);
-    q.prepare("INSERT INTO pending_actions(account_id, article_id, action, scope, created_at, attempts) VALUES (?, ?, ?, ?, ?, ?)");
+    q.prepare("INSERT INTO pending_actions(account_id, article_id, action, scope, created_at, attempts) "
+              "SELECT ?, ?, ?, ?, ?, ? WHERE ? IS NULL OR EXISTS ("
+              "SELECT 1 FROM articles a JOIN feeds f ON f.id = a.feed_id WHERE a.id = ? AND f.account_id = ?)");
     q.addBindValue(a.accountId); q.addBindValue(optId(a.articleId)); q.addBindValue(a.action);
     q.addBindValue(nullIfEmpty(a.scope)); q.addBindValue(a.createdAt); q.addBindValue(a.attempts);
-    if (!exec(q, "enqueueAction")) return 0;
+    q.addBindValue(optId(a.articleId)); q.addBindValue(optId(a.articleId)); q.addBindValue(a.accountId);
+    if (!exec(q, "enqueueAction") || q.numRowsAffected() != 1) return 0;
     signalPendingActionsChanged();
     return q.lastInsertId().toLongLong();
+}
+
+bool Store::enqueueReads(qint64 accountId, const QList<qint64>& articleIds, qint64 now) {
+    if (articleIds.isEmpty()) return true;
+    if (!beginBulk()) return false;
+    constexpr int chunkSize = 500;
+    for (qsizetype i = 0; i < articleIds.size(); i += chunkSize) {
+        const auto chunk = articleIds.mid(i, chunkSize);
+        QSqlQuery q(m_db);
+        q.prepare(QStringLiteral("INSERT INTO pending_actions(account_id, article_id, action, created_at) "
+                                 "SELECT f.account_id, a.id, 'read', ? FROM articles a JOIN feeds f ON f.id=a.feed_id "
+                                 "WHERE f.account_id=? AND a.id IN (%1) ORDER BY a.id")
+                      .arg(QStringList(chunk.size(), QStringLiteral("?")).join(',')));
+        q.addBindValue(now); q.addBindValue(accountId);
+        for (auto id : chunk) q.addBindValue(id);
+        if (!exec(q, "enqueueReads") || q.numRowsAffected() != chunk.size()) return endBulk(false);
+    }
+    signalPendingActionsChanged();
+    return endBulk();
+}
+
+QList<QPair<qint64, QString>> Store::pendingReads(qint64 accountId, qint64 first, qint64 last, int limit) const {
+    // Limit before checking the action type. An intervening edit is an ordering
+    // barrier, even if a later read targets another article.
+    QSqlQuery q(m_db);
+    q.prepare("SELECT p.id, p.action, a.remote_id, f.account_id FROM pending_actions p "
+              "LEFT JOIN articles a ON a.id=p.article_id LEFT JOIN feeds f ON f.id=a.feed_id "
+              "WHERE p.account_id=? AND p.id BETWEEN ? AND ? ORDER BY p.id LIMIT ?");
+    q.addBindValue(accountId); q.addBindValue(first); q.addBindValue(last); q.addBindValue(limit);
+    if (!exec(q, "pendingReads")) return {};
+    QList<QPair<qint64, QString>> out;
+    while (q.next()) {
+        const auto remoteId = q.value(2).toString();
+        if (q.value(1).toString() != "read" || remoteId.isEmpty() || q.value(3).toLongLong() != accountId) break;
+        out.append({q.value(0).toLongLong(), remoteId});
+    }
+    return out;
 }
 
 QList<PendingAction> Store::pendingActions(qint64 accountId) const {
@@ -1192,6 +1280,12 @@ bool Store::hasBulkReadAfter(qint64 accountId, qint64 actionId) const {
     return exec(q, "hasBulkReadAfter") && q.next();
 }
 
+qint64 Store::lastPendingActionId() const {
+    QSqlQuery q(m_db);
+    q.prepare("SELECT MAX(id) FROM pending_actions");
+    return exec(q, "lastPendingActionId") && q.next() ? q.value(0).toLongLong() : 0;
+}
+
 int Store::pendingActionCount() const {
     QSqlQuery q(m_db);
     q.prepare("SELECT COUNT(*) FROM pending_actions");
@@ -1200,10 +1294,23 @@ int Store::pendingActionCount() const {
 }
 
 void Store::removeAction(qint64 id) {
-    QSqlQuery q(m_db);
-    q.prepare("DELETE FROM pending_actions WHERE id = ?");
-    q.addBindValue(id);
-    if (exec(q, "removeAction") && q.numRowsAffected() > 0) signalPendingActionsChanged();
+    removeActions({id});
+}
+
+bool Store::removeActions(const QList<qint64>& ids) {
+    if (ids.isEmpty()) return true;
+    if (!beginBulk()) return false;
+    constexpr int chunkSize = 500;
+    for (qsizetype i = 0; i < ids.size(); i += chunkSize) {
+        const auto chunk = ids.mid(i, chunkSize);
+        QSqlQuery q(m_db);
+        q.prepare(QStringLiteral("DELETE FROM pending_actions WHERE id IN (%1)")
+                      .arg(QStringList(chunk.size(), QStringLiteral("?")).join(',')));
+        for (auto id : chunk) q.addBindValue(id);
+        if (!exec(q, "removeActions")) return endBulk(false);
+        if (q.numRowsAffected() > 0) m_removedActions.append(chunk);
+    }
+    return endBulk();
 }
 
 void Store::bumpActionAttempts(qint64 id) {

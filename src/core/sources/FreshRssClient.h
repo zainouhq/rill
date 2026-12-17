@@ -64,7 +64,7 @@ private:
     void itemContentsStep(std::shared_ptr<QStringList> remaining, std::shared_ptr<QList<GReaderItem>> acc, Callback<QList<GReaderItem>> done);
     static QString parseItems(const QJsonObject& root, QList<GReaderItem>& items);
     static GReaderItem parseItem(const QJsonObject& o);
-    static QString classify(const QNetworkReply* reply, int status, const QByteArray& body);
+    static QString classify(const QNetworkReply* reply, int status);
     // Parses `body` as a JSON object; if `requiredArrayKey` is non-empty, also requires that key to hold
     // a JSON array. Returns an empty string on success (with `out` populated) or a "bad response: ..." error.
     static QString parseJson(const QByteArray& body, const QString& requiredArrayKey, QJsonObject& out);

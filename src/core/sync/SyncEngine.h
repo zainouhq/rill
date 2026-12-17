@@ -45,8 +45,8 @@ private:
     void runNext();
     void runAccount(const Job& job);
     void finishAccount(Source* source, AccountRecord account, const QString& error, qint64 syncedAt = 0);
-    void reconcile(const AccountRecord& account, const SubscriptionSnapshot& snap);
-    void applyBatch(const AccountRecord& account, const ItemBatch& batch);
+    bool reconcile(const AccountRecord& account, const SubscriptionSnapshot& snap);
+    bool applyBatch(const AccountRecord& account, const ItemBatch& batch);
     void setSyncing(bool on);
     void maybePrune();
 

@@ -35,7 +35,11 @@ bool newestFirst(const ArticleRecord& x, const ArticleRecord& y) {
 }
 
 ArticleListModel::ArticleListModel(Store& store, QObject* parent) : QAbstractListModel(parent), m_store(store) {
-    connect(&m_store, &Store::articlesChanged, this, &ArticleListModel::reload);
+    connect(&m_store, &Store::articlesChanged, this, [this](const QSet<qint64>& markedUnread) {
+        // A cleared row may be revived even while it is outside this page or search.
+        m_hidden.subtract(markedUnread);
+        reload();
+    });
     connect(&m_store, &Store::feedsChanged, this, [this] {
         const auto oldTitles = m_feedTitles;
         rebuildFeedTitles();
@@ -147,12 +151,8 @@ void ArticleListModel::rebuildFeedTitles() {
 QList<ArticleRecord> ArticleListModel::fetch() const {
     const bool searching = !m_query.trimmed().isEmpty();
     constexpr auto fields = Store::Fields::List;
-    // Cleared rows must not consume the visible page, including on later reloads.
-    const int limit = kRowLimit + int(m_hidden.size());
-    auto rows = searching ? m_store.search(m_view, m_query, limit, fields)
-                          : m_store.articles(m_view, limit, 0, fields);
-    rows.removeIf([this](const ArticleRecord& row) { return m_hidden.contains(row.id); });
-    if (rows.size() > kRowLimit) rows.resize(kRowLimit);
+    auto rows = searching ? m_store.search(m_view, m_query, kRowLimit, fields, 0, m_hidden)
+                          : m_store.articles(m_view, kRowLimit, 0, fields, m_hidden);
     // Keep previously visible hits in place when reading or unstarring an item.
     // Moving the next row up would mark an unseen article read on scroll.
     if (!m_sticky.isEmpty()) {
@@ -174,24 +174,18 @@ QList<ArticleRecord> ArticleListModel::fetch() const {
 }
 
 void ArticleListModel::clearRead() {
-    const bool fullPage = m_rows.size() >= kRowLimit;
-    int i = m_rows.size() - 1;
-    while (i >= 0) {
-        if (!m_rows[i].isRead) { --i; continue; }
-        int first = i;
-        while (first - 1 >= 0 && m_rows[first - 1].isRead) --first;
-        beginRemoveRows({}, first, i);
-        for (int k = first; k <= i; ++k) { m_hidden.insert(m_rows[k].id); m_sticky.remove(m_rows[k].id); }
-        m_rows.remove(first, i - first + 1);
-        endRemoveRows();
-        i = first - 1;
+    for (const auto& row : std::as_const(m_rows)) {
+        if (!row.isRead) continue;
+        m_hidden.insert(row.id);
+        m_sticky.remove(row.id);
     }
-    emit countChanged();
-    if (fullPage && m_rows.size() < kRowLimit) reload();
+    reload();
 }
 
 void ArticleListModel::reload() {
-    if (m_view.filter != ViewFilter::All) for (const auto& r : m_rows) m_sticky.insert(r.id);
+    if (m_view.filter != ViewFilter::All)
+        for (const auto& r : std::as_const(m_rows))
+            if (!m_hidden.contains(r.id)) m_sticky.insert(r.id);
     QList<ArticleRecord> fresh = fetch();
     // A background sync mostly adds rows on top or drops pruned ones. Publish those as row
     // inserts/removes so the list keeps its scroll position and current item; only a reorder of

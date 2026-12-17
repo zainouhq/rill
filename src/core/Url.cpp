@@ -25,4 +25,8 @@ QUrl normalizeWebUrl(const QString& input) {
     return isWebUrl(url) ? url : QUrl();
 }
 
+QUrl subscriptionUrl(const QString& input) {
+    return normalizeWebUrl(input).adjusted(QUrl::RemoveFragment);
+}
+
 }

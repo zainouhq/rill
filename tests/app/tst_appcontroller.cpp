@@ -1,14 +1,16 @@
-#include <QSqlQuery>
 #include "sources/LocalSource.h"
 #include <QtTest>
 #include <QAbstractItemModelTester>
 #include <QDesktopServices>
+#include <QNetworkAccessManager>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QSqlQuery>
 #include <algorithm>
 #include "AppController.h"
 #include "Settings.h"
 #include "reader/ReaderExtractor.h"
+#include "sources/FreshRssSource.h"
 #include "sources/Source.h"
 #include "store/Store.h"
 #include "sync/SyncEngine.h"
@@ -66,12 +68,12 @@ class tst_appcontroller : public QObject {
     struct Env {
         QTemporaryDir dir;
         Store store;
-        bool opened = store.open(":memory:");           // members initialise in order: the store is open before the models exist
+        bool opened;           // members initialise in order: the store is open before the models exist
         SyncEngine engine{store};
         Settings settings{dir.path() + "/rill.conf"};
         ThemeProvider theme{dir.path()};
         AppController c{store, engine, settings, theme, nullptr};
-        Env() { Q_ASSERT(opened); theme.setFontResolver([](const QString&) { return "T"; }); c.ensureDefaultAccounts(); }
+        explicit Env(const QString& path = ":memory:") : opened(store.open(path)) { Q_ASSERT(opened); theme.setFontResolver([](const QString&) { return "T"; }); c.ensureDefaultAccounts(); }
         qint64 local() { return store.accountByKind("local")->id; }
         qint64 addFeedWithArticles(const QString& url, int n) {
             FeedRecord feed; feed.accountId = local(); feed.url = url; feed.title = url;
@@ -361,6 +363,203 @@ private slots:
         QCOMPARE(e.c.importOpml(path), "Imported 0 feeds in 3 folders (3 skipped)");
         QVERIFY(e.c.importOpml("/nonexistent.opml").startsWith("Error:"));
     }
+    void failedOpmlCommitRollsBackBeforeSignalsOrRefresh() {
+        QTemporaryDir dir;
+        const auto dbPath = dir.filePath("opml.db");
+        Env e(dbPath);
+        const auto path = QStringLiteral(RILL_FIXTURES_DIR "/opml/nested.opml");
+        const auto connection = QStringLiteral("deferred_import");
+        {
+            auto db = QSqlDatabase::addDatabase("QSQLITE", connection);
+            db.setDatabaseName(dbPath);
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            // A deferred constraint lets every write succeed but the commit fail.
+            QVERIFY(q.exec("CREATE TABLE deferred_failure (id INTEGER REFERENCES accounts(id) DEFERRABLE INITIALLY DEFERRED)"));
+            QVERIFY(q.exec("CREATE TRIGGER fail_import AFTER INSERT ON feeds BEGIN INSERT INTO deferred_failure VALUES(-1); END"));
+            QSignalSpy feeds(&e.store, &Store::feedsChanged);
+            QSignalSpy sync(&e.engine, &SyncEngine::syncingChanged);
+            QVERIFY(e.c.importOpml(path).startsWith("Error:"));
+            QCOMPARE(feeds.count(), 0);
+            QCOMPARE(sync.count(), 0);
+            QVERIFY(e.store.feeds(e.local()).isEmpty());
+            QVERIFY(e.store.folders(e.local()).isEmpty());
+            QVERIFY(q.exec("DROP TRIGGER fail_import"));
+        }
+        QSqlDatabase::removeDatabase(connection);
+        QCOMPARE(e.c.importOpml(path, false), "Imported 3 feeds in 3 folders (0 skipped)");
+    }
+    void reorderedSiblingsKeepTheirDescendants() {
+        Env e;
+        const auto path = e.dir.filePath("reordered.opml");
+        const auto write = [&](const QStringList& names) {
+            QFile file(path); QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write("<opml><body><outline text='Root'>");
+            for (const auto& name : names) {
+                file.write(QString("<outline text='Same'><outline text='Middle'><outline text='%1'>"
+                                   "<outline xmlUrl='https://%1.example/feed'/></outline></outline></outline>")
+                               .arg(name).toUtf8());
+            }
+            file.write("</outline></body></opml>");
+        };
+        write({"one", "two"});
+        QCOMPARE(e.c.importOpml(path, false), "Imported 2 feeds in 7 folders (0 skipped)");
+        write({"two", "one"});
+        QCOMPARE(e.c.importOpml(path, false), "Imported 0 feeds in 7 folders (2 skipped)");
+        QCOMPARE(e.store.folders(e.local()).size(), 7);
+        write({"three", "two", "one"});
+        QCOMPARE(e.c.importOpml(path, false), "Imported 1 feeds in 10 folders (2 skipped)");
+        QCOMPARE(e.store.folders(e.local()).size(), 10);
+        QCOMPARE(e.store.feeds(e.local()).size(), 3);
+    }
+    void reimportManyIdenticalSiblingsReusesEveryFolder() {
+        Env e;
+        const auto path = e.dir.filePath("many.opml");
+        QFile file(path); QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("<opml><body>" + QByteArray("<outline text='Same'/>").repeated(2000) + "</body></opml>");
+        file.close();
+        QCOMPARE(e.c.importOpml(path, false), "Imported 0 feeds in 2000 folders (0 skipped)");
+        QSignalSpy changed(&e.store, &Store::feedsChanged);
+        QCOMPARE(e.c.importOpml(path, false), "Imported 0 feeds in 2000 folders (0 skipped)");
+        QCOMPARE(changed.count(), 0);
+        QCOMPARE(e.store.folders(e.local()).size(), 2000);
+    }
+    void reorderedBranchesIgnoreSkippedUrls() {
+        Env e;
+        const auto path = e.dir.filePath("skipped.opml");
+        for (const auto& names : {QStringList{"a", "b"}, QStringList{"b", "a"}}) {
+            QFile file(path); QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write("<opml><body>");
+            for (const auto& name : names)
+                file.write(QString("<outline text='Same'><outline xmlUrl='file:///invalid'/>"
+                                   "<outline text='%1'><outline xmlUrl='https://%1.example/feed'/>"
+                                   "</outline></outline>").arg(name).toUtf8());
+            file.write("</body></opml>");
+            file.close();
+            QVERIFY(e.c.importOpml(path, false).startsWith("Imported"));
+            QCOMPARE(e.store.folders(e.local()).size(), 4);
+            QCOMPARE(e.store.feeds(e.local()).size(), 2);
+        }
+    }
+    void reorderedBranchesWithDuplicateSubscriptions_data() {
+        QTest::addColumn<bool>("alreadyAtRoot");
+        QTest::newRow("twice-per-leaf") << false;
+        QTest::newRow("already-at-root") << true;
+    }
+    void reorderedBranchesWithDuplicateSubscriptions() {
+        QFETCH(bool, alreadyAtRoot);
+        Env e;
+        const auto path = e.dir.filePath("duplicates.opml");
+        QHash<QString, qint64> parents;
+        for (const auto& names : {QStringList{"a", "b"}, QStringList{"b", "a"}}) {
+            QFile file(path); QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write("<opml><body>");
+            for (const auto& name : names) {
+                const auto feed = QString("<outline xmlUrl='https://%1.example/feed'/>").arg(name).toUtf8();
+                if (alreadyAtRoot) file.write(feed);
+                file.write("<outline text='Same'><outline text='" + name.toUtf8() + "'>");
+                file.write(feed);
+                if (!alreadyAtRoot) file.write(feed);
+                file.write("</outline></outline>");
+            }
+            file.write("</body></opml>");
+            file.close();
+            QVERIFY(e.c.importOpml(path, false).startsWith("Imported"));
+            const auto folders = e.store.folders(e.local());
+            QCOMPARE(folders.size(), 4);
+            for (const auto& folder : folders) {
+                if (!folder.parentId) continue;
+                if (!parents.contains(folder.title)) parents.insert(folder.title, *folder.parentId);
+                QCOMPARE(*folder.parentId, parents.value(folder.title));
+            }
+            QVERIFY(parents.value("a") != parents.value("b"));
+            const auto feeds = e.store.feeds(e.local());
+            QCOMPARE(feeds.size(), 2);
+            for (const auto& feed : feeds) QCOMPARE(!feed.folderId, alreadyAtRoot);
+        }
+    }
+    void reorderedBranchesRetainFeedMembershipAfterEdits_data() {
+        QTest::addColumn<bool>("shared");
+        QTest::newRow("distinct") << false;
+        QTest::newRow("also-shared") << true;
+    }
+    void reorderedBranchesRetainFeedMembershipAfterEdits() {
+        QFETCH(bool, shared);
+        Env e;
+        const auto path = e.dir.filePath("edited.opml");
+        QHash<QString, qint64> leaves;
+        for (const auto& groups : {QStringList{"a", "b"}, QStringList{"bc", "ad"}, QStringList{"ad", "bc"}}) {
+            QFile file(path); QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write("<opml><body>");
+            for (const auto& group : groups) {
+                file.write("<outline text='Same'><outline text='Child'>");
+                if (shared) file.write("<outline xmlUrl='https://example.test/x'/>");
+                for (const auto name : group)
+                    file.write(QString("<outline xmlUrl='https://example.test/%1'/>").arg(name).toUtf8());
+                file.write("</outline></outline>");
+            }
+            file.write("</body></opml>");
+            file.close();
+            QVERIFY(e.c.importOpml(path, false).startsWith("Imported"));
+            QCOMPARE(e.store.folders(e.local()).size(), 4);
+            const auto feeds = e.store.feeds(e.local());
+            QCOMPARE(feeds.size(), groups.join("").size() + int(shared));
+            for (const auto& feed : feeds) {
+                const auto name = feed.url.right(1);
+                QVERIFY(feed.folderId.has_value());
+                if (leaves.contains(name)) QCOMPARE(*feed.folderId, leaves.value(name));
+                leaves.insert(name, *feed.folderId);
+            }
+            QVERIFY(leaves.value("a") != leaves.value("b"));
+            if (leaves.contains("c")) {
+                QCOMPARE(leaves.value("c"), leaves.value("b"));
+                QCOMPARE(leaves.value("d"), leaves.value("a"));
+            }
+        }
+    }
+    void removingDuplicateUrlKeepsDistinctChildBranches() {
+        Env e;
+        const auto path = e.dir.filePath("removed-duplicate.opml");
+        QHash<QString, qint64> parents;
+        for (const bool edited : {false, true, true}) {
+            QFile file(path); QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write("<opml><body><outline text='Same'><outline text='A'>");
+            if (!edited) file.write("<outline xmlUrl='https://example.test/x'/>");
+            file.write("</outline></outline><outline text='Same'><outline text='B'>"
+                       "<outline xmlUrl='https://example.test/x'/>");
+            if (edited) file.write("<outline xmlUrl='https://example.test/y'/>");
+            file.write("</outline></outline></body></opml>");
+            file.close();
+            QVERIFY(e.c.importOpml(path, false).startsWith("Imported"));
+            const auto folders = e.store.folders(e.local());
+            QCOMPARE(folders.size(), 4);
+            QHash<qint64, QString> children;
+            for (const auto& folder : folders) {
+                if (!folder.parentId) continue;
+                if (!edited) parents.insert(folder.title, *folder.parentId);
+                QCOMPARE(*folder.parentId, parents.value(folder.title));
+                children.insert(folder.id, folder.title);
+            }
+            const auto feeds = e.store.feeds(e.local());
+            QCOMPARE(feeds.size(), edited ? 2 : 1);
+            for (const auto& feed : feeds)
+                QCOMPARE(children.value(feed.folderId.value_or(0)), feed.url.endsWith("/x") ? "A" : "B");
+        }
+    }
+    void reorderedEmptyBranchesStayDistinct() {
+        Env e;
+        const auto path = e.dir.filePath("empty.opml");
+        for (const auto& names : {QStringList{"a", "b"}, QStringList{"b", "a"}}) {
+            QFile file(path); QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write("<opml><body>");
+            for (const auto& name : names)
+                file.write(QString("<outline text='Same'><outline text='%1'/></outline>").arg(name).toUtf8());
+            file.write("</body></opml>");
+            file.close();
+            QCOMPARE(e.c.importOpml(path, false), "Imported 0 feeds in 4 folders (0 skipped)");
+            QCOMPARE(e.store.folders(e.local()).size(), 4);
+        }
+    }
     void exportsOpml() {
         Env e;
         e.c.importOpml(QStringLiteral(RILL_FIXTURES_DIR "/opml/nested.opml"));
@@ -561,6 +760,31 @@ private slots:
         QVERIFY(e.store.feeds(e.local()).isEmpty());
         QVERIFY(!e.c.removeFeed(id));
     }
+    void legacyForeignFolderDoesNotPreventEditingFeed() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("legacy.db");
+        Env e(path);
+        const auto fx = addRemoteAccounts(e.store);
+        FolderRecord folder; folder.accountId = fx.accA; folder.title = "Other";
+        const auto foreign = e.store.upsertFolder(folder);
+        const auto feed = e.addFeedWithArticles("https://local/feed", 1);
+        {
+            auto db = QSqlDatabase::addDatabase("QSQLITE", "legacy");
+            db.setDatabaseName(path);
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            QVERIFY(q.exec(QString("UPDATE feeds SET folder_id=%1 WHERE id=%2").arg(foreign).arg(feed)));
+            QVERIFY(e.c.renameFeed(feed, "Renamed"));
+            QCOMPARE(e.store.feed(feed)->title, "Renamed");
+            QVERIFY(!e.store.feed(feed)->folderId);
+            e.c.setFeedAlwaysReaderView(feed, true);
+            QVERIFY(e.store.feed(feed)->alwaysReaderView);
+            QVERIFY(q.exec("CREATE TRIGGER reject_update BEFORE UPDATE ON feeds BEGIN SELECT RAISE(ABORT,'stop'); END"));
+            QVERIFY(!e.c.renameFeed(feed, "Failed"));
+            QCOMPARE(e.store.feed(feed)->title, "Renamed");
+        }
+        QSqlDatabase::removeDatabase("legacy");
+    }
     void readStarQueueOnlyForRemoteAccounts() {
         Env e;
         const qint64 feed = e.addFeedWithArticles("https://x/feed", 1);
@@ -609,6 +833,51 @@ private slots:
         QTRY_COMPARE(done.count(), 3);
         QCOMPARE(e.store.pendingActionCount(), 0);
         QCOMPARE(e.c.pendingCount(), 0);
+    }
+    void retryUpdatesPendingCountFromBatchRemovals() {
+        Env e;
+        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; a.id = e.store.addAccount(a);
+        FeedRecord f; f.accountId = a.id; f.title = "F"; f.url = "https://example.test/items";
+        f.id = e.store.upsertFeed(f);
+        QVERIFY(e.store.beginBulk());
+        for (int i = 1; i <= 1000; ++i) {
+            ArticleRecord item; item.feedId = f.id; item.title = item.guid = item.remoteId = QString::number(i);
+            QVERIFY(e.store.insertRemoteArticle(item));
+        }
+        QVERIFY(e.store.endBulk());
+        struct BatchSource : FakeSource {
+            using FakeSource::FakeSource;
+            bool offline = true;
+            int readBatchSize() const override { return 100; }
+            void pushReadBatch(const QStringList&, Callback<Unit> done) override {
+                done(offline ? Result<Unit>::failure("network: offline") : Result<Unit>::success({}));
+            }
+        };
+        bool offline = true;
+        e.engine.setSourceFactory([&](const AccountRecord& account, QObject* parent) -> Source* {
+            if (account.id != a.id) return nullptr;
+            auto* src = new BatchSource(parent);
+            src->offline = offline;
+            return src;
+        });
+        e.c.selectView(int(ViewKind::Feed), f.id);
+        QCOMPARE(e.c.prepareMarkAllRead(), 1000);
+        QCOMPARE(e.c.confirmMarkAllRead(), 1000);
+        e.engine.refreshAll(true);
+        QCOMPARE(e.c.pendingCount(), 1000);
+        offline = false;
+        QSignalSpy changes(&e.store, &Store::pendingActionsChanged);
+        QList<int> counts;
+        connect(&e.c, &AppController::pendingCountChanged, this, [&] { counts << e.c.pendingCount(); });
+        e.engine.refreshAll(true);
+        QCOMPARE(counts, QList<int>({900,800,700,600,500,400,300,200,100,0}));
+        QCOMPARE(changes.size(), 10);
+        for (const auto& change : changes) {
+            // Each committed deletion identifies only the affected rows, so the
+            // footer can update without reloading the remaining queue.
+            QCOMPARE(change.size(), 1);
+            QCOMPARE(change.first().value<QList<qint64>>().size(), 100);
+        }
     }
     void pendingCountFollowsCascades() {
         Env e;
@@ -710,6 +979,162 @@ private slots:
         QCOMPARE(e.store.pendingActions(fx.accA)[0].scope.section('|', 0, 0), "all");
         QVERIFY(e.store.pendingActions(fx.accB).isEmpty());
         QCOMPARE(e.store.unreadCount({ViewKind::Feed, fx.feedB}), 2);
+    }
+    void failedQueueWriteRollsBackConfirmedReads() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("reads.db");
+        qint64 accountId = 0;
+        {
+            Env e(path);
+            const auto fx = addRemoteAccounts(e.store);
+            accountId = fx.accA;
+            QList<ParsedItem> items;
+            for (int i = 0; i < 498; ++i) {
+                ParsedItem item; item.guid = QString::number(i); item.title = item.guid;
+                items << item;
+            }
+            e.store.upsertArticles(fx.feedA, items, 1);
+            e.c.selectView(int(ViewKind::Feed), fx.feedA);
+            QCOMPARE(e.c.prepareMarkAllRead(), 501);
+            {
+                auto db = QSqlDatabase::addDatabase("QSQLITE", "queue_failure");
+                db.setDatabaseName(path);
+                QVERIFY(db.open());
+                QSqlQuery q(db);
+                QVERIFY(q.exec("CREATE TRIGGER reject_late BEFORE INSERT ON pending_actions "
+                               "WHEN (SELECT COUNT(*) FROM pending_actions) >= 500 BEGIN SELECT RAISE(ABORT,'stop'); END"));
+                QSignalSpy changed(&e.store, &Store::articlesChanged);
+                QCOMPARE(e.c.confirmMarkAllRead(), 0);
+                QCOMPARE(changed.count(), 0);
+                QCOMPARE(e.store.pendingActionCount(), 0);
+                QCOMPARE(e.store.unreadCount({ViewKind::Feed, fx.feedA}), 501);
+                QVERIFY(q.exec("DROP TRIGGER reject_late"));
+            }
+            QSqlDatabase::removeDatabase("queue_failure");
+            QCOMPARE(e.c.prepareMarkAllRead(), 501);
+            QCOMPARE(e.c.confirmMarkAllRead(), 501);
+        }
+        Store reopened; QVERIFY(reopened.open(path));
+        QCOMPARE(reopened.pendingActions(accountId).size(), 501);
+        QCOMPARE(reopened.unreadCounts().perAccount.value(accountId), 0);
+    }
+    void confirmedRemoteReadsBatchOnlyCapturedItems() {
+        Env e;
+        FakeGReaderServer srv;
+        QNetworkAccessManager nam;
+        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; a.endpoint = srv.baseUrl(); a.authToken = srv.validToken;
+        a.id = e.store.addAccount(a);
+        FeedRecord f; f.accountId = a.id; f.title = "Feed"; f.url = "https://example.test/items";
+        f.remoteId = "feed/" + f.url;
+        f.id = e.store.upsertFeed(f);
+        const auto add = [&](int i) {
+            ArticleRecord item; item.feedId = f.id; item.title = QString::number(i);
+            item.guid = item.remoteId = QString("tag:google.com,2005:reader/item/%1").arg(i, 16, 16, QChar('0'));
+            item.fetchedAt = item.publishedAt = 1;
+            FakeGReaderServer::Item remote; remote.longId = item.remoteId; remote.feedStreamId = f.remoteId;
+            srv.items << remote;
+            return e.store.insertRemoteArticle(item);
+        };
+        QVERIFY(e.store.beginBulk());
+        QList<qint64> ids;
+        for (int i = 1; i <= 151; ++i) ids << add(i);
+        QVERIFY(e.store.endBulk());
+        e.c.selectView(int(ViewKind::Feed), f.id);
+        QCOMPARE(e.c.prepareMarkAllRead(), 151);
+        const auto arrival = add(152);
+        QCOMPARE(e.c.confirmMarkAllRead(), 151);
+        FreshRssSource source(&nam, *e.store.account(a.id), e.store.feeds(a.id), {});
+        auto& queue = e.engine.queue();
+        std::optional<ActionQueue::DrainResult> result;
+        const auto drain = [&] {
+            result.reset();
+            queue.drain(source, a.id, [&](auto r) { result = r; });
+        };
+        srv.overridePath = "/reader/api/0/edit-tag"; srv.overrideStatus = 429; srv.overrideSkip = 1;
+        drain();
+        QTRY_VERIFY(result);
+        QVERIFY(result->stoppedOn.startsWith("network:"));
+        QCOMPARE(result->pushed, 100);
+        QCOMPARE(e.store.pendingActions(a.id).size(), 51);
+        for (const auto& action : e.store.pendingActions(a.id)) QCOMPARE(action.attempts, 0);
+        drain();
+        e.c.setRead(ids.last(), false); // compensate for an in-flight edit in the second batch
+        QTRY_VERIFY(result);
+        QCOMPARE(result->pushed, 51);
+        QCOMPARE(srv.editCalls.size(), 2);
+        QVERIFY(srv.markAllCalls.isEmpty());
+        QCOMPARE(e.store.pendingActions(a.id).size(), 1);
+        drain();
+        QTRY_VERIFY(result);
+        QCOMPARE(srv.editCalls.size(), 3);
+        QVERIFY(e.store.pendingActions(a.id).isEmpty());
+        for (int i = 0; i < srv.items.size(); ++i) QCOMPARE(srv.items[i].read, i < 150);
+        QVERIFY(!e.store.article(arrival)->isRead);
+    }
+    void confirmMarkReadKeepsDescendantSnapshotAcrossRefresh() {
+        Env e;
+        FolderRecord folder; folder.accountId = e.local(); folder.title = "Root";
+        const auto root = e.store.upsertFolder(folder);
+        folder.title = "Child"; folder.parentId = root;
+        FeedRecord feed; feed.accountId = e.local(); feed.folderId = e.store.upsertFolder(folder);
+        feed.url = "https://example.org/items"; feed.title = "Items";
+        const auto id = e.store.upsertFeed(feed);
+        QList<ParsedItem> items;
+        for (int i = 0; i < 1001; ++i) {
+            ParsedItem item; item.guid = QString::number(i); item.title = item.guid;
+            items << item;
+        }
+        e.store.upsertArticles(id, items, 1);
+        e.c.selectView(int(ViewKind::Folder), root);
+        QCOMPARE(e.c.prepareMarkAllRead(), 1001);
+        ParsedItem arrival; arrival.guid = "new"; arrival.title = "new";
+        e.store.upsertArticles(id, {arrival}, 1);
+        e.c.selectView(int(ViewKind::All), 0);
+        QCOMPARE(e.c.confirmMarkAllRead(), 1001);
+        QCOMPARE(e.c.confirmMarkAllRead(), 0);
+        QCOMPARE(e.store.unreadCount({ViewKind::Folder, root}), 1);
+        QVERIFY(e.store.pendingActions(e.local()).isEmpty());
+    }
+    void confirmPreservesLaterUnreadIntent() {
+        Env e;
+        const auto feed = e.store.feeds(e.store.accountByKind("readlater")->id).first().id;
+        const auto now = QDateTime::currentSecsSinceEpoch();
+        QList<qint64> ids;
+        for (int i = 0; i < 51; ++i)
+            ids << e.store.saveReadLater(feed, "https://example.test/" + QString::number(i), now);
+        e.c.selectView(int(ViewKind::ReadLater), 0);
+        QCOMPARE(e.c.prepareMarkAllRead(), 51);
+        QCOMPARE(e.store.saveReadLater(feed, "https://example.test/0", now), ids[0]);
+        e.c.handleInstanceMessage("add https://example.test/1");
+        e.c.setRead(ids[2], true);
+        e.c.setRead(ids[2], false);
+        QVERIFY(e.store.beginBulk());
+        e.store.setRead(ids[3], false);
+        QVERIFY(!e.store.endBulk(false));
+        QCOMPARE(e.c.confirmMarkAllRead(), 48);
+        for (int i = 0; i < 4; ++i) QCOMPARE(e.store.article(ids[i])->isRead, i == 3);
+        QCOMPARE(e.c.prepareMarkAllRead(), 3);
+        QCOMPARE(e.c.confirmMarkAllRead(), 3);
+    }
+    void confirmMarkReadSkipsReadRowsAndQueuesOnlyConfirmedSearchHits() {
+        Env e;
+        const auto fx = addRemoteAccounts(e.store);
+        e.c.selectView(int(ViewKind::Feed), fx.feedA);
+        QCOMPARE(e.c.prepareMarkAllRead(), 3);
+        e.c.cancelMarkAllRead();
+        QCOMPARE(e.c.confirmMarkAllRead(), 0);
+        e.c.articles()->setSearchQuery("garden");
+        QCOMPARE(e.c.prepareMarkAllRead(), 2);
+        const auto stillUnread = e.c.articles()->articleIdAt(1);
+        e.store.setRead(e.c.articles()->articleIdAt(0), true);
+        e.c.articles()->setSearchQuery("");
+        QCOMPARE(e.c.confirmMarkAllRead(), 1);
+        const auto actions = e.store.pendingActions(fx.accA);
+        QCOMPARE(actions.size(), 1);
+        QCOMPARE(actions.first().action, "read");
+        QCOMPARE(actions.first().articleId.value_or(0), stillUnread);
+        QCOMPARE(e.store.unreadCount({ViewKind::Feed, fx.feedA}), 1);
+        QVERIFY(e.store.pendingActions(fx.accB).isEmpty());
     }
     void markAllReadDuringSearchMarksOnlyListedRows() {
         Env e;
@@ -1049,8 +1474,8 @@ private slots:
         emit e.engine.actionsDropped(acc, 3);
         emit e.engine.actionsDropped(acc, 1);
         QCOMPARE(toast.count(), 2);
-        QCOMPARE(toast[0][0].toString(), "FR: 3 unsynced changes were dropped after repeated failures");
-        QCOMPARE(toast[1][0].toString(), "FR: 1 unsynced change was dropped after repeated failures");
+        QCOMPARE(toast[0][0].toString(), "FR: 3 unsynced changes were dropped");
+        QCOMPARE(toast[1][0].toString(), "FR: 1 unsynced change was dropped");
     }
     void offlineIsToastedOncePerSpell() {
         Env e;
