@@ -596,6 +596,41 @@ bool Store::updateFeed(const FeedRecord& f) {
     return true;
 }
 
+bool Store::editFeedDetails(const FeedRecord& f, bool move) {
+    // A rename keeps the current folder, including moves made by another writer.
+    // As in updateFeed, a legacy cross-account assignment becomes a root feed.
+    QSqlQuery q(m_db);
+    q.prepare("UPDATE feeds SET title=?, folder_id=(SELECT id FROM folders WHERE account_id=feeds.account_id "
+              "AND id=CASE WHEN ? THEN ? ELSE feeds.folder_id END) "
+              "WHERE id=? AND account_id=? AND address_revision=? AND "
+              "(? IS NULL OR EXISTS (SELECT 1 FROM folders WHERE id=? AND account_id=feeds.account_id))");
+    const auto destination = move ? optId(f.folderId) : QVariant();
+    q.addBindValue(notNullText(f.title)); q.addBindValue(move); q.addBindValue(destination);
+    q.addBindValue(f.id); q.addBindValue(f.accountId); q.addBindValue(f.addressRevision);
+    q.addBindValue(destination); q.addBindValue(destination);
+    if (!exec(q, "editFeedDetails") || q.numRowsAffected() != 1) return false;
+    signalFeedsChanged();
+    return true;
+}
+
+bool Store::setFeedReaderPreference(qint64 id, bool enabled) {
+    QSqlQuery q(m_db);
+    q.prepare("UPDATE feeds SET always_reader_view=? WHERE id=? AND always_reader_view<>?");
+    q.addBindValue(enabled); q.addBindValue(id); q.addBindValue(enabled);
+    if (!exec(q, "setFeedReaderPreference")) return false;
+    if (q.numRowsAffected()) signalFeedsChanged();
+    return true;
+}
+
+bool Store::setFeedIcon(const FeedRecord& f, const QString& path) {
+    QSqlQuery q(m_db);
+    q.prepare("UPDATE feeds SET icon_path=? WHERE id=? AND address_revision=? AND site_url=?");
+    q.addBindValue(path); q.addBindValue(f.id); q.addBindValue(f.addressRevision); q.addBindValue(f.siteUrl);
+    if (!exec(q, "setFeedIcon") || q.numRowsAffected() != 1) return false;
+    signalFeedStateChanged(f.id);
+    return true;
+}
+
 bool Store::subscribed(qint64 accountId, const QUrl& url, qint64 exceptId, const QByteArray& resolved) const {
     const auto requested = subscriptionHash(url);
     for (const auto& f : feeds(accountId)) {

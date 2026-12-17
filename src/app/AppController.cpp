@@ -471,7 +471,7 @@ void AppController::editFeed(const QVariant& idValue, const QString& title, cons
         return;
     }
     const auto save = [this, original = *original, name = title.trimmed(), folderId](const FeedCandidate* candidate) {
-        // Read again after the network round trip to retain newer reading preferences.
+        // Recheck the target after discovery. The store merges preferences under its writer lock.
         auto feed = m_store.feed(original.id);
         if (!feed || feed->accountId != original.accountId || !isEditable(*feed) || feed->url != original.url
             || feed->addressRevision != original.addressRevision
@@ -480,7 +480,8 @@ void AppController::editFeed(const QVariant& idValue, const QString& title, cons
             return;
         }
         feed->title = name;
-        feed->folderId = folderId ? std::optional(folderId) : std::nullopt;
+        const bool move = folderId != original.folderId.value_or(0);
+        if (move) feed->folderId = folderId ? std::optional(folderId) : std::nullopt;
         if (candidate) {
             const auto& response = *candidate->validated;
             if (m_store.subscribed(feed->accountId, QUrl(response.requestedUrl), feed->id, response.resolvedUrlHash)) {
@@ -499,7 +500,7 @@ void AppController::editFeed(const QVariant& idValue, const QString& title, cons
         }
         const bool ok = candidate
             ? m_store.saveValidatedFeed(*feed, candidate->validated->feed.items, QDateTime::currentSecsSinceEpoch())
-            : m_store.updateFeed(*feed);
+            : m_store.editFeedDetails(*feed, move);
         if (ok && candidate) emit feedAddressChanged(feed->accountId);
         emit feedEditFinished(ok ? QString() : QStringLiteral("Could not save subscription."));
     };
@@ -543,7 +544,7 @@ bool AppController::renameFeed(qint64 feedId, const QString& title) {
     if (!feed) return false;
     if (!isEditable(*feed)) { emit toast(QStringLiteral("Only local feeds can be renamed or removed")); return false; }
     feed->title = title;
-    if (m_store.updateFeed(*feed)) return true;
+    if (m_store.editFeedDetails(*feed, /*move=*/false)) return true;
     emit toast(QStringLiteral("Could not rename feed"));
     return false;
 }
@@ -558,10 +559,7 @@ QVariantMap AppController::feedDetails(const QVariant& feedIdValue) {
 }
 
 void AppController::setFeedAlwaysReaderView(qint64 feedId, bool on) {
-    auto feed = m_store.feed(feedId);
-    if (!feed || feed->alwaysReaderView == on) return;
-    feed->alwaysReaderView = on;
-    if (!m_store.updateFeed(*feed)) emit toast(QStringLiteral("Could not save Reader View preference"));
+    if (!m_store.setFeedReaderPreference(feedId, on)) emit toast(QStringLiteral("Could not save Reader View preference"));
 }
 
 void AppController::openFeedMenuAction(const QVariant& feedIdValue, const QString& action) {

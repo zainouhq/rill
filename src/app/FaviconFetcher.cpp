@@ -80,8 +80,7 @@ void FaviconFetcher::fetchOne(const FeedRecord& feed) {
             qCWarning(rillSync) << "cannot save favicon" << path << file.errorString();
             return;
         }
-        record->iconPath = path;
-        m_store.updateFeedState(*record);
+        if (!m_store.setFeedIcon(*record, path)) return;
         m_attempted.remove(feedId);
         emit fetched(feedId, path);
     });

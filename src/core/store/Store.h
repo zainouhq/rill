@@ -73,6 +73,9 @@ public:
     QList<FeedRecord> feeds(std::optional<qint64> accountId = std::nullopt) const;
     std::optional<FeedRecord> feed(qint64 id) const;
     bool updateFeed(const FeedRecord& f);
+    bool editFeedDetails(const FeedRecord& f, bool move);
+    bool setFeedReaderPreference(qint64 id, bool enabled);
+    bool setFeedIcon(const FeedRecord& feed, const QString& path);
     bool subscribed(qint64 accountId, const QUrl& url, qint64 exceptId = 0, const QByteArray& resolved = {}) const;
     // Persist the validated response and its cache headers as one unit. Zero id creates a feed.
     bool saveValidatedFeed(const FeedRecord& f, const QList<ParsedItem>& items, qint64 fetchedAt);

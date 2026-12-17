@@ -208,6 +208,41 @@ private slots:
         QCOMPARE(e.store.feedCounts(id)->articles, 1);
         QCOMPARE(e.store.unreadCount({ViewKind::Feed, id}), 0);
     }
+    void concurrentEditPreservesReaderAndValidators() {
+        QTemporaryDir tmp;
+        const auto path = tmp.filePath("rename.db");
+        Env e(path);
+        const auto id = e.addFeedWithArticles("https://x/feed", 1);
+        auto stale = *e.store.feed(id);
+        stale.siteUrl = "https://x/";
+        QVERIFY(e.store.updateFeed(stale));
+        QSemaphore ready;
+        bool committed = false;
+        std::thread writer([&] {
+            Store other;
+            auto current = stale;
+            current.alwaysReaderView = true;
+            current.etag = "newer";
+            const bool saved = other.open(path) && other.beginBulk(true) && other.updateFeed(current);
+            ready.release();
+            QThread::msleep(100);
+            committed = saved && other.endBulk();
+        });
+        ready.acquire();
+        e.c.editFeed(id, "Rename", stale.url, 0);
+        writer.join();
+        QVERIFY(committed);
+        QCOMPARE(e.store.feed(id)->title, "Rename");
+        QVERIFY(e.store.feed(id)->alwaysReaderView);
+        QCOMPARE(e.store.feed(id)->etag, "newer");
+        QVERIFY(e.store.setFeedIcon(stale, "cached.ico"));
+        QCOMPARE(e.store.feed(id)->etag, "newer");
+        QCOMPARE(e.store.feed(id)->title, "Rename");
+        stale.url = "https://x/changed";
+        QVERIFY(e.store.saveValidatedFeed(stale, {}, 2));
+        QVERIFY(e.store.feed(id)->alwaysReaderView);
+        QVERIFY(!e.store.setFeedIcon(stale, "obsolete.ico"));
+    }
     void confirmationRespectsUnreadFromAnotherConnection() {
         QTemporaryDir tmp;
         const auto path = tmp.filePath("unread.db");
