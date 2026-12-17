@@ -148,7 +148,7 @@ void AppController::queueFor(const ArticleRecord& article, const QString& action
 void AppController::setRead(qint64 articleId, bool read) {
     const auto article = m_store.article(articleId);
     if (!article || article->isRead == read) return;
-    m_store.beginBulk();
+    if (!m_store.beginBulk()) return;
     m_store.setRead(articleId, read);
     queueFor(*article, read ? "read" : "unread");
     m_store.endBulk();
@@ -157,7 +157,7 @@ void AppController::setRead(qint64 articleId, bool read) {
 void AppController::setStarred(qint64 articleId, bool starred) {
     const auto article = m_store.article(articleId);
     if (!article || article->isStarred == starred) return;
-    m_store.beginBulk();
+    if (!m_store.beginBulk()) return;
     m_store.setStarred(articleId, starred);
     queueFor(*article, starred ? "star" : "unstar");
     m_store.endBulk();
@@ -201,11 +201,10 @@ int AppController::markAllRead(int viewKind, qint64 id) {
         QHash<qint64, qint64> accountOfFeed;
         for (const auto& f : m_store.feeds()) accountOfFeed.insert(f.id, f.accountId);
         QHash<qint64, QList<qint64>> idsByAccount;
-        m_store.beginBulk();
+        if (!m_store.beginBulk()) return 0;
         for (const auto& a : *listed) { m_store.setRead(a.id, true); idsByAccount[accountOfFeed.value(a.feedId)] << a.id; }
         queueMarkedRead(idsByAccount, QString(), now);   // a search hit list has no server-side scope
-        m_store.endBulk();
-        return int(listed->size());
+        return m_store.endBulk() ? int(listed->size()) : 0;
     }
     // The server's mark-all-as-read covers one stream of one account. All maps onto each account's
     // reading list (an account filter only leaves that account's ids), Feed/Folder onto their
@@ -220,11 +219,10 @@ int AppController::markAllRead(int viewKind, qint64 id) {
         case ViewKind::ReadLater: break;
         }
     }
-    m_store.beginBulk();
+    if (!m_store.beginBulk()) return 0;
     const MarkAllReadResult r = m_store.markAllRead(v, now);
     if (r.changed > 0) queueMarkedRead(r.idsByAccount, scope, now);
-    m_store.endBulk();
-    return r.changed;
+    return m_store.endBulk() ? r.changed : 0;
 }
 
 void AppController::openInBrowser(const QString& url, bool background) {
@@ -282,7 +280,7 @@ void AppController::markScrolledRows(int passed) {
         if (account.markReadOnScroll) enabled.insert(account.id, accountSyncsRemotely(account));
     if (enabled.isEmpty()) return;
     const auto now = QDateTime::currentSecsSinceEpoch();
-    m_store.beginBulk();
+    if (!m_store.beginBulk()) return;
     for (int i = 0; i < passed; ++i) {
         const auto account = m_articles.accountIdAt(i);
         if (!enabled.contains(account) || m_articles.isReadAt(i)) continue;
@@ -370,39 +368,11 @@ QString AppController::importOpml(const QString& path, bool refreshAfter) {
     if (!Opml::parse(file.readAll(), doc, &err)) return QStringLiteral("Error: %1").arg(err);
     const auto local = m_store.accountByKind("local");
     if (!local) return QStringLiteral("Error: no local account");
-    QSet<QString> existing;
-    for (const auto& f : m_store.feeds(local->id)) existing.insert(normalizeWebUrl(f.url).toString());
-    int imported = 0, skipped = 0;
-    const auto add = [&](const OpmlFeed& of, std::optional<qint64> folderId) {
-        const QString url = normalizeWebUrl(of.xmlUrl).toString();   // same rules as addFeed: no file:, no garbage
-        if (url.isEmpty() || existing.contains(url)) { ++skipped; return; }
-        FeedRecord f; f.accountId = local->id; f.url = url; f.siteUrl = of.htmlUrl; f.title = of.title; f.folderId = folderId;
-        if (!m_store.upsertFeed(f)) { ++skipped; return; }
-        existing.insert(url);
-        ++imported;
-    };
-    int folderCount = 0;
-    const auto importFolders = [&](auto& self, const QList<OpmlFolder>& folders, std::optional<qint64> parent) -> void {
-        QHash<QString, int> occurrences;
-        for (const auto& folder : folders) {
-            FolderRecord fr; fr.accountId = local->id; fr.title = folder.title; fr.parentId = parent;
-            // Zero propagates a failed parent so we count skipped feeds without creating orphan branches.
-            const auto id = parent == 0 ? 0 : m_store.upsertFolder(fr, occurrences[folder.title]++);
-            if (id) {
-                ++folderCount;
-                for (const auto& feed : folder.feeds) add(feed, id);
-            } else {
-                skipped += folder.feeds.size();
-            }
-            self(self, folder.children, id);
-        }
-    };
-    m_store.beginBulk();   // one transaction and one model rebuild, not one per feed
-    for (const auto& of : doc.rootFeeds) add(of, std::nullopt);
-    importFolders(importFolders, doc.folders, std::nullopt);
-    m_store.endBulk();
-    if (refreshAfter && imported > 0) m_engine.refreshAll(true);
-    return QStringLiteral("Imported %1 feeds in %2 folders (%3 skipped)").arg(imported).arg(folderCount).arg(skipped);
+    const auto result = m_store.importOpml(local->id, doc);
+    if (!result) return QStringLiteral("Error: could not save OPML subscriptions");
+    if (refreshAfter && result->imported > 0) m_engine.refreshAll(true);
+    return QStringLiteral("Imported %1 feeds in %2 folders (%3 skipped)")
+        .arg(result->imported).arg(result->folders).arg(result->skipped);
 }
 
 QString AppController::exportOpml(const QString& path) {

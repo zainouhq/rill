@@ -3,6 +3,7 @@
 #include <QDesktopServices>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QSqlQuery>
 #include <algorithm>
 #include "AppController.h"
 #include "Settings.h"
@@ -62,12 +63,12 @@ class tst_appcontroller : public QObject {
     struct Env {
         QTemporaryDir dir;
         Store store;
-        bool opened = store.open(":memory:");           // members initialise in order: the store is open before the models exist
+        bool opened;           // members initialise in order: the store is open before the models exist
         SyncEngine engine{store};
         Settings settings{dir.path() + "/rill.conf"};
         ThemeProvider theme{dir.path()};
         AppController c{store, engine, settings, theme, nullptr};
-        Env() { Q_ASSERT(opened); theme.setFontResolver([](const QString&) { return "T"; }); c.ensureDefaultAccounts(); }
+        explicit Env(const QString& path = ":memory:") : opened(store.open(path)) { Q_ASSERT(opened); theme.setFontResolver([](const QString&) { return "T"; }); c.ensureDefaultAccounts(); }
         qint64 local() { return store.accountByKind("local")->id; }
         qint64 addFeedWithArticles(const QString& url, int n) {
             c.addFeed(url, url);
@@ -141,6 +142,81 @@ private slots:
         QCOMPARE(e.c.importOpml(path), "Imported 3 feeds in 3 folders (0 skipped)");
         QCOMPARE(e.c.importOpml(path), "Imported 0 feeds in 3 folders (3 skipped)");
         QVERIFY(e.c.importOpml("/nonexistent.opml").startsWith("Error:"));
+    }
+    void failedOpmlCommitRollsBackBeforeSignalsOrRefresh() {
+        QTemporaryDir dir;
+        const auto dbPath = dir.filePath("opml.db");
+        Env e(dbPath);
+        const auto path = QStringLiteral(RILL_FIXTURES_DIR "/opml/nested.opml");
+        const auto connection = QStringLiteral("deferred_import");
+        {
+            auto db = QSqlDatabase::addDatabase("QSQLITE", connection);
+            db.setDatabaseName(dbPath);
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            // A deferred constraint lets every write succeed but the commit fail.
+            QVERIFY(q.exec("CREATE TABLE deferred_failure (id INTEGER REFERENCES accounts(id) DEFERRABLE INITIALLY DEFERRED)"));
+            QVERIFY(q.exec("CREATE TRIGGER fail_import AFTER INSERT ON feeds BEGIN INSERT INTO deferred_failure VALUES(-1); END"));
+            QSignalSpy feeds(&e.store, &Store::feedsChanged);
+            QSignalSpy sync(&e.engine, &SyncEngine::syncingChanged);
+            QVERIFY(e.c.importOpml(path).startsWith("Error:"));
+            QCOMPARE(feeds.count(), 0);
+            QCOMPARE(sync.count(), 0);
+            QVERIFY(e.store.feeds(e.local()).isEmpty());
+            QVERIFY(e.store.folders(e.local()).isEmpty());
+            QVERIFY(q.exec("DROP TRIGGER fail_import"));
+        }
+        QSqlDatabase::removeDatabase(connection);
+        QCOMPARE(e.c.importOpml(path, false), "Imported 3 feeds in 3 folders (0 skipped)");
+    }
+    void reorderedSiblingsKeepTheirDescendants() {
+        Env e;
+        const auto path = e.dir.filePath("reordered.opml");
+        const auto write = [&](const QStringList& names) {
+            QFile file(path); QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write("<opml><body><outline text='Root'>");
+            for (const auto& name : names) {
+                file.write(QString("<outline text='Same'><outline text='Middle'><outline text='%1'>"
+                                   "<outline xmlUrl='https://%1.example/feed'/></outline></outline></outline>")
+                               .arg(name).toUtf8());
+            }
+            file.write("</outline></body></opml>");
+        };
+        write({"one", "two"});
+        QCOMPARE(e.c.importOpml(path, false), "Imported 2 feeds in 7 folders (0 skipped)");
+        write({"two", "one"});
+        QCOMPARE(e.c.importOpml(path, false), "Imported 0 feeds in 7 folders (2 skipped)");
+        QCOMPARE(e.store.folders(e.local()).size(), 7);
+        write({"three", "two", "one"});
+        QCOMPARE(e.c.importOpml(path, false), "Imported 1 feeds in 10 folders (2 skipped)");
+        QCOMPARE(e.store.folders(e.local()).size(), 10);
+        QCOMPARE(e.store.feeds(e.local()).size(), 3);
+    }
+    void reimportManyIdenticalSiblingsReusesEveryFolder() {
+        Env e;
+        const auto path = e.dir.filePath("many.opml");
+        QFile file(path); QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("<opml><body>" + QByteArray("<outline text='Same'/>").repeated(2000) + "</body></opml>");
+        file.close();
+        QCOMPARE(e.c.importOpml(path, false), "Imported 0 feeds in 2000 folders (0 skipped)");
+        QSignalSpy changed(&e.store, &Store::feedsChanged);
+        QCOMPARE(e.c.importOpml(path, false), "Imported 0 feeds in 2000 folders (0 skipped)");
+        QCOMPARE(changed.count(), 0);
+        QCOMPARE(e.store.folders(e.local()).size(), 2000);
+    }
+    void reorderedEmptyBranchesStayDistinct() {
+        Env e;
+        const auto path = e.dir.filePath("empty.opml");
+        for (const auto& names : {QStringList{"a", "b"}, QStringList{"b", "a"}}) {
+            QFile file(path); QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write("<opml><body>");
+            for (const auto& name : names)
+                file.write(QString("<outline text='Same'><outline text='%1'/></outline>").arg(name).toUtf8());
+            file.write("</body></opml>");
+            file.close();
+            QCOMPARE(e.c.importOpml(path, false), "Imported 0 feeds in 4 folders (0 skipped)");
+            QCOMPARE(e.store.folders(e.local()).size(), 4);
+        }
     }
     void exportsOpml() {
         Env e;

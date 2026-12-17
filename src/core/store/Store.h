@@ -27,6 +27,9 @@ struct SubscriptionTree {
     QHash<qint64, QList<FeedRecord>> feeds;
 };
 
+struct OpmlDocument;
+struct OpmlImportResult { int imported = 0, folders = 0, skipped = 0; };
+
 struct UpsertResult { int inserted = 0; int updated = 0; };
 struct RemoteStateResult { int readChanged = 0; int starChanged = 0; };
 struct MarkAllReadResult {
@@ -56,8 +59,8 @@ public:
     void setAccountMarkReadOnScroll(qint64 id, bool on);
 
     // folders
-    // OPML can have multiple identically named siblings. Match them in occurrence order.
-    qint64 upsertFolder(const FolderRecord& f, int occurrence = 0);
+    qint64 upsertFolder(const FolderRecord& f);
+    std::optional<OpmlImportResult> importOpml(qint64 accountId, const OpmlDocument& doc);
     bool moveFolder(qint64 id, std::optional<qint64> parentId);
     QSet<qint64> folderFeedIds(qint64 folderId) const;  // includes subfolders
     QList<FolderRecord> folders(qint64 accountId) const;
@@ -123,8 +126,10 @@ public:
     // already inside a bulk. Callers doing many writes in a loop (e.g. SyncEngine::applyBatch)
     // should wrap the loop in begin/endBulk so that models listening for these signals re-read once
     // instead of once per row.
-    void beginBulk();
-    void endBulk();
+    // Only pair a successful beginBulk with endBulk. A failed write can abort
+    // the whole batch by passing false. Only a committed batch emits signals.
+    bool beginBulk();
+    bool endBulk(bool success = true);
 
 signals:
     void feedsChanged();
@@ -135,6 +140,7 @@ signals:
 
 private:
     bool migrate(QString* error);
+    qint64 insertFolder(const FolderRecord& f);
     bool validParent(qint64 accountId, qint64 parentId, qint64 movingId, int height) const;
     QString viewWhere(const ViewSelector& view, QVariantList& binds) const;
     void signalFeedsChanged();
@@ -146,6 +152,7 @@ private:
     QSqlDatabase m_db;
     QString m_connectionName;
     int m_bulkDepth = 0;
+    bool m_bulkFailed = false;
     bool m_pendingFeedsChanged = false;
     bool m_pendingArticlesChanged = false;
     bool m_pendingQueueChanged = false;

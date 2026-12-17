@@ -6,7 +6,7 @@ qt_add_library(rillcore STATIC
     parse/HtmlText.h parse/HtmlText.cpp
     parse/FeedParser.h parse/FeedParser.cpp
     parse/Opml.h parse/Opml.cpp
-    store/Schema.h store/Store.h store/Store.cpp
+    store/Schema.h store/Store.h store/Store.cpp store/OpmlImport.cpp
     sources/Source.h sources/LocalSource.h sources/LocalSource.cpp
     sources/FreshRssClient.h sources/FreshRssClient.cpp
     sources/FreshRssSource.h sources/FreshRssSource.cpp

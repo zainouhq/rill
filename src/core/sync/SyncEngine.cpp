@@ -105,7 +105,10 @@ void SyncEngine::runAccount(const Job& job) {
         if (!result.stoppedOn.isEmpty()) { finishAccount(source, account, result.stoppedOn); return; }
         source->fetchSubscriptions(m_store.feeds(account.id), [this, source, account, job, now](Result<SubscriptionSnapshot> subs) {
             if (!subs.ok) { finishAccount(source, account, subs.error); return; }
-            if (subs.value.authoritative) reconcile(account, subs.value);
+            if (subs.value.authoritative && !reconcile(account, subs.value)) {
+                finishAccount(source, account, "Cannot save subscriptions");
+                return;
+            }
 
             QList<FeedRecord> due;
             for (const auto& f : m_store.feeds(account.id)) {
@@ -118,7 +121,10 @@ void SyncEngine::runAccount(const Job& job) {
             const qint64 fetchStartedAt = m_now();
             source->fetchItems(due, cursor, [this, source, account, fetchStartedAt](Result<ItemBatch> batch) {
                 if (!batch.ok) { finishAccount(source, account, batch.error); return; }
-                applyBatch(account, batch.value);
+                if (!applyBatch(account, batch.value)) {
+                    finishAccount(source, account, "Cannot save articles");
+                    return;
+                }
                 source->fetchStateIds([this, source, account, fetchStartedAt](Result<StateSnapshot> state) {
                     if (!state.ok && state.error.startsWith("auth:")) {
                         finishAccount(source, account, state.error);
@@ -158,13 +164,15 @@ void SyncEngine::finishAccount(Source* source, AccountRecord account, const QStr
     runNext();
 }
 
-void SyncEngine::reconcile(const AccountRecord& account, const SubscriptionSnapshot& snap) {
-    if (!m_store.account(account.id)) return;   // account removed mid-sync: nothing to reconcile against
-    m_store.beginBulk();   // one transaction and one round of model resets per snapshot, not one per row
+bool SyncEngine::reconcile(const AccountRecord& account, const SubscriptionSnapshot& snap) {
+    if (!m_store.account(account.id)) return true;   // account removed mid-sync: nothing to reconcile against
+    if (!m_store.beginBulk()) return false;   // one transaction and one round of model resets per snapshot, not one per row
     QHash<QString, qint64> folderIds;
     for (auto folder : snap.folders) {
         folder.accountId = account.id;
-        folderIds[folder.remoteId] = m_store.upsertFolder(folder);
+        const auto id = m_store.upsertFolder(folder);
+        if (!id) return m_store.endBulk(false);
+        folderIds[folder.remoteId] = id;
     }
     // upsertFeed matches by remote id, falling back to url for feeds without one, so the rows it
     // returns are exactly the feeds still subscribed; a feed whose URL moved keeps its row.
@@ -174,18 +182,20 @@ void SyncEngine::reconcile(const AccountRecord& account, const SubscriptionSnaps
         const QString folderRemote = snap.feedFolderRemoteIds.value(feed.remoteId);
         if (!folderRemote.isEmpty() && folderIds.contains(folderRemote)) feed.folderId = folderIds[folderRemote];
         else feed.folderId.reset();
-        if (const qint64 id = m_store.upsertFeed(feed)) kept.insert(id);
+        const auto id = m_store.upsertFeed(feed);
+        if (!id) return m_store.endBulk(false);
+        kept.insert(id);
     }
     for (const auto& existing : m_store.feeds(account.id))
         if (!kept.contains(existing.id)) m_store.removeFeed(existing.id);
     for (const auto& folder : m_store.folders(account.id))
         if (!folder.remoteId.isEmpty() && !folderIds.contains(folder.remoteId)) m_store.removeFolder(folder.id);
-    m_store.endBulk();
+    return m_store.endBulk();
 }
 
-void SyncEngine::applyBatch(const AccountRecord& account, const ItemBatch& batch) {
-    if (!m_store.account(account.id)) return;   // account removed mid-sync: nothing to write
-    m_store.beginBulk();
+bool SyncEngine::applyBatch(const AccountRecord& account, const ItemBatch& batch) {
+    if (!m_store.account(account.id)) return true;   // account removed mid-sync: nothing to write
+    if (!m_store.beginBulk()) return false;
     const qint64 now = m_now();
     for (const auto& r : batch.results) {
         auto feedOpt = m_store.feed(r.feedId);
@@ -224,7 +234,7 @@ void SyncEngine::applyBatch(const AccountRecord& account, const ItemBatch& batch
             m_store.insertRemoteArticle(art);
         }
     }
-    m_store.endBulk();
+    return m_store.endBulk();
 }
 
 }

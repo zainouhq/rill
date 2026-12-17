@@ -137,26 +137,39 @@ bool Store::open(const QString& path, QString* error) {
 
 bool Store::isOpen() const { return m_db.isOpen(); }
 
-void Store::beginBulk() {
+bool Store::beginBulk() {
     // Qt's SQLite driver does not nest transaction()/commit() (a nested transaction() call fails
     // with "cannot start a transaction within a transaction"), so only the outermost beginBulk
     // opens the real transaction; inner Store methods that would otherwise run their own
     // transaction (e.g. upsertArticles) check m_bulkDepth and skip it, running inside this one.
-    if (m_bulkDepth == 0) m_db.transaction();
+    if (m_bulkDepth == 0 && !m_db.transaction()) {
+        qCWarning(rillStore) << "beginBulk failed:" << m_db.lastError().text();
+        return false;
+    }
     ++m_bulkDepth;
+    return true;
 }
 
-void Store::endBulk() {
-    if (--m_bulkDepth > 0) return;
-    m_db.commit();
+bool Store::endBulk(bool success) {
+    Q_ASSERT(m_bulkDepth > 0);
+    if (!success) m_bulkFailed = true;
+    if (--m_bulkDepth > 0) return !m_bulkFailed;
+    const bool abort = std::exchange(m_bulkFailed, false);
+    const bool committed = !abort && m_db.commit();
+    if (!committed) {
+        if (!abort) qCWarning(rillStore) << "commit failed:" << m_db.lastError().text();
+        m_db.rollback();
+    }
     const bool feeds = std::exchange(m_pendingFeedsChanged, false);
     const bool articles = std::exchange(m_pendingArticlesChanged, false);
     const bool queue = std::exchange(m_pendingQueueChanged, false);
     const QSet<qint64> feedStates = std::exchange(m_pendingFeedStateChanged, {});
+    if (!committed) return false;
     if (feeds) emit feedsChanged();
     if (articles) emit articlesChanged();
     for (qint64 feedId : feedStates) emit feedStateChanged(feedId);
     if (queue) emit pendingActionsChanged();
+    return true;
 }
 
 void Store::signalFeedsChanged() {
@@ -344,7 +357,7 @@ bool Store::validParent(qint64 accountId, qint64 parentId, qint64 movingId, int 
     return exec(q, "validParent") && q.next();
 }
 
-qint64 Store::upsertFolder(const FolderRecord& f, int occurrence) {
+qint64 Store::upsertFolder(const FolderRecord& f) {
     if (f.parentId && (!f.remoteId.isEmpty() || !validParent(f.accountId, *f.parentId, 0, 1))) return 0;
     QSqlQuery find(m_db);
     if (!f.remoteId.isEmpty()) {
@@ -352,9 +365,8 @@ qint64 Store::upsertFolder(const FolderRecord& f, int occurrence) {
         find.addBindValue(f.accountId); find.addBindValue(f.remoteId);
     } else {
         find.prepare("SELECT id FROM folders WHERE account_id = ? AND parent_id IS ? AND remote_id IS NULL AND title = ? "
-                     "ORDER BY id LIMIT 1 OFFSET ?");
+                     "ORDER BY id LIMIT 1");
         find.addBindValue(f.accountId); find.addBindValue(optId(f.parentId)); find.addBindValue(notNullText(f.title));
-        find.addBindValue(occurrence);
     }
     if (!exec(find, "upsertFolder/find")) return 0;
     if (find.next()) {
@@ -366,9 +378,14 @@ qint64 Store::upsertFolder(const FolderRecord& f, int occurrence) {
         q.prepare("UPDATE folders SET title = ?, sort_order = ? WHERE id = ? AND (title IS NOT ? OR sort_order IS NOT ?)");
         q.addBindValue(notNullText(f.title)); q.addBindValue(f.sortOrder); q.addBindValue(id);
         q.addBindValue(notNullText(f.title)); q.addBindValue(f.sortOrder);
-        if (exec(q, "updateFolder") && q.numRowsAffected() > 0) signalFeedsChanged();
+        if (!exec(q, "updateFolder")) return 0;
+        if (q.numRowsAffected() > 0) signalFeedsChanged();
         return id;
     }
+    return insertFolder(f);
+}
+
+qint64 Store::insertFolder(const FolderRecord& f) {
     QSqlQuery q(m_db);
     q.prepare("INSERT INTO folders(account_id, remote_id, title, sort_order, parent_id) VALUES (?, ?, ?, ?, ?)");
     q.addBindValue(f.accountId); q.addBindValue(nullIfEmpty(f.remoteId)); q.addBindValue(notNullText(f.title));
@@ -496,7 +513,8 @@ qint64 Store::upsertFeed(const FeedRecord& f) {
         for (const auto& v : values) q.addBindValue(v);
         q.addBindValue(id);
         for (const auto& v : values) q.addBindValue(v);
-        if (exec(q, "upsertFeed/update") && q.numRowsAffected() > 0) signalFeedsChanged();
+        if (!exec(q, "upsertFeed/update")) return 0;
+        if (q.numRowsAffected() > 0) signalFeedsChanged();
         return id;
     }
     QSqlQuery q(m_db);
@@ -800,7 +818,7 @@ MarkAllReadResult Store::markAllRead(const ViewSelector& view, qint64 cutoffFetc
         }
     }
     if (ids.isEmpty()) return result;
-    beginBulk();
+    if (!beginBulk()) return {};
     constexpr int kChunk = 500;   // stay well under SQLite's bound-parameter limit
     for (int i = 0; i < ids.size(); i += kChunk) {
         const QList<qint64> chunk = ids.mid(i, kChunk);
@@ -812,7 +830,7 @@ MarkAllReadResult Store::markAllRead(const ViewSelector& view, qint64 cutoffFetc
         if (exec(q, "markAllRead/update")) result.changed += q.numRowsAffected();
     }
     if (result.changed > 0) signalArticlesChanged();
-    endBulk();
+    if (!endBulk()) return {};
     return result;
 }
 
@@ -860,7 +878,7 @@ QSet<QString> Store::remoteIdsForAccount(qint64 accountId) const {
 
 RemoteStateResult Store::applyRemoteState(qint64 accountId, const QSet<QString>& unread, const QSet<QString>& starred) {
     RemoteStateResult result;
-    beginBulk();
+    if (!beginBulk()) return {};
 
     // A pending mark_all_read means the user's bulk "read" intent hasn't reached the server yet:
     // applying the server's still-stale unread list would flip those articles back to unread now,
@@ -899,7 +917,7 @@ RemoteStateResult Store::applyRemoteState(qint64 accountId, const QSet<QString>&
             if (!q.value(7).toBool() && q.value(3).toBool() != wantStar) { setStarred(id, wantStar); ++result.starChanged; }
         }
     }
-    endBulk();
+    if (!endBulk()) return {};
     return result;
 }
 
@@ -1029,7 +1047,7 @@ int Store::prune(int retentionDays, qint64 now) {
         "(SELECT f.id FROM feeds f JOIN accounts ac ON ac.id = f.account_id WHERE ac.kind = 'readlater') "
         "AND NOT EXISTS (SELECT 1 FROM pending_actions p WHERE p.article_id = articles.id)");
     const qint64 cutoff = now - qint64(retentionDays) * 86400;
-    beginBulk();
+    if (!beginBulk()) return 0;
     // Locally fetched rows (no remote id) leave a tombstone so the next fetch of a feed that still
     // carries them can't re-insert them as unread; a FreshRSS row only returns with the server's flags.
     QSqlQuery mark(m_db);
@@ -1044,8 +1062,7 @@ int Store::prune(int retentionDays, qint64 now) {
         if (exec(q, "prune")) n = q.numRowsAffected();
     }
     if (n > 0) signalArticlesChanged();
-    endBulk();
-    return n;
+    return endBulk() ? n : 0;
 }
 
 // ---- pending actions ---------------------------------------------------
