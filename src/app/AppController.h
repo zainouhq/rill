@@ -104,7 +104,7 @@ private:
     static bool validView(int viewKind, qint64 id);
     bool isEditable(const rill::FeedRecord& feed) const;
     void queueFor(const rill::ArticleRecord& article, const QString& action);
-    void queueMarkedRead(const QHash<qint64, QList<qint64>>& idsByAccount, const QString& scope, qint64 now);
+    bool queueMarkedRead(const QHash<qint64, QList<qint64>>& idsByAccount, const QString& scope, qint64 now);
     int markReadByIds(const QList<qint64>& ids);
     std::optional<QList<qint64>> listedUnread(const rill::ViewSelector& view) const;
     QSet<qint64> pendingActionIds() const;

@@ -1129,6 +1129,43 @@ qint64 Store::enqueueAction(const PendingAction& a) {
     return q.lastInsertId().toLongLong();
 }
 
+bool Store::enqueueReads(qint64 accountId, const QList<qint64>& articleIds, qint64 now) {
+    if (articleIds.isEmpty()) return true;
+    if (!beginBulk()) return false;
+    constexpr int chunkSize = 500;
+    for (qsizetype i = 0; i < articleIds.size(); i += chunkSize) {
+        const auto chunk = articleIds.mid(i, chunkSize);
+        QSqlQuery q(m_db);
+        q.prepare(QStringLiteral("INSERT INTO pending_actions(account_id, article_id, action, created_at) "
+                                 "SELECT f.account_id, a.id, 'read', ? FROM articles a JOIN feeds f ON f.id=a.feed_id "
+                                 "WHERE f.account_id=? AND a.id IN (%1) ORDER BY a.id")
+                      .arg(QStringList(chunk.size(), QStringLiteral("?")).join(',')));
+        q.addBindValue(now); q.addBindValue(accountId);
+        for (auto id : chunk) q.addBindValue(id);
+        if (!exec(q, "enqueueReads") || q.numRowsAffected() != chunk.size()) return endBulk(false);
+    }
+    signalPendingActionsChanged();
+    return endBulk();
+}
+
+QList<QPair<qint64, QString>> Store::pendingReads(qint64 accountId, qint64 first, qint64 last, int limit) const {
+    // Limit before checking the action type. An intervening edit is an ordering
+    // barrier, even if a later read targets another article.
+    QSqlQuery q(m_db);
+    q.prepare("SELECT p.id, p.action, a.remote_id, f.account_id FROM pending_actions p "
+              "LEFT JOIN articles a ON a.id=p.article_id LEFT JOIN feeds f ON f.id=a.feed_id "
+              "WHERE p.account_id=? AND p.id BETWEEN ? AND ? ORDER BY p.id LIMIT ?");
+    q.addBindValue(accountId); q.addBindValue(first); q.addBindValue(last); q.addBindValue(limit);
+    if (!exec(q, "pendingReads")) return {};
+    QList<QPair<qint64, QString>> out;
+    while (q.next()) {
+        const auto remoteId = q.value(2).toString();
+        if (q.value(1).toString() != "read" || remoteId.isEmpty() || q.value(3).toLongLong() != accountId) break;
+        out.append({q.value(0).toLongLong(), remoteId});
+    }
+    return out;
+}
+
 QList<PendingAction> Store::pendingActions(qint64 accountId) const {
     QList<PendingAction> out;
     QSqlQuery q(m_db);
@@ -1173,10 +1210,23 @@ int Store::pendingActionCount() const {
 }
 
 void Store::removeAction(qint64 id) {
-    QSqlQuery q(m_db);
-    q.prepare("DELETE FROM pending_actions WHERE id = ?");
-    q.addBindValue(id);
-    if (exec(q, "removeAction") && q.numRowsAffected() > 0) signalPendingActionsChanged();
+    removeActions({id});
+}
+
+bool Store::removeActions(const QList<qint64>& ids) {
+    if (ids.isEmpty()) return true;
+    if (!beginBulk()) return false;
+    constexpr int chunkSize = 500;
+    for (qsizetype i = 0; i < ids.size(); i += chunkSize) {
+        const auto chunk = ids.mid(i, chunkSize);
+        QSqlQuery q(m_db);
+        q.prepare(QStringLiteral("DELETE FROM pending_actions WHERE id IN (%1)")
+                      .arg(QStringList(chunk.size(), QStringLiteral("?")).join(',')));
+        for (auto id : chunk) q.addBindValue(id);
+        if (!exec(q, "removeActions")) return endBulk(false);
+        if (q.numRowsAffected() > 0) signalPendingActionsChanged();
+    }
+    return endBulk();
 }
 
 void Store::bumpActionAttempts(qint64 id) {

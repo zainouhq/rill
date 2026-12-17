@@ -113,12 +113,16 @@ public:
 
     // pending actions
     qint64 enqueueAction(const PendingAction& a);
+    bool enqueueReads(qint64 accountId, const QList<qint64>& articleIds, qint64 now);
     QList<PendingAction> pendingActions(qint64 accountId) const;
+    // Consecutive read actions in queue order, paired with the remote article IDs.
+    QList<QPair<qint64, QString>> pendingReads(qint64 accountId, qint64 first, qint64 last, int limit) const;
     QList<PendingAction> pendingActionsFor(qint64 accountId, qint64 articleId) const;
     std::optional<PendingAction> pendingAction(qint64 id) const;
     bool hasBulkReadAfter(qint64 accountId, qint64 actionId) const;
     int pendingActionCount() const;
     void removeAction(qint64 id);
+    bool removeActions(const QList<qint64>& ids);
     void bumpActionAttempts(qint64 id);
     int dropPoisonedActions(qint64 accountId, int maxAttempts);   // deletes actions at the cap; returns how many
 

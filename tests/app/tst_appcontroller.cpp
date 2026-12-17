@@ -1,6 +1,7 @@
 #include <QtTest>
 #include <QAbstractItemModelTester>
 #include <QDesktopServices>
+#include <QNetworkAccessManager>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QSqlQuery>
@@ -8,6 +9,7 @@
 #include "AppController.h"
 #include "Settings.h"
 #include "reader/ReaderExtractor.h"
+#include "sources/FreshRssSource.h"
 #include "sources/Source.h"
 #include "store/Store.h"
 #include "sync/SyncEngine.h"
@@ -540,6 +542,97 @@ private slots:
         QCOMPARE(e.store.pendingActions(fx.accA)[0].scope.section('|', 0, 0), "all");
         QVERIFY(e.store.pendingActions(fx.accB).isEmpty());
         QCOMPARE(e.store.unreadCount({ViewKind::Feed, fx.feedB}), 2);
+    }
+    void failedQueueWriteRollsBackConfirmedReads() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("reads.db");
+        qint64 accountId = 0;
+        {
+            Env e(path);
+            const auto fx = addRemoteAccounts(e.store);
+            accountId = fx.accA;
+            QList<ParsedItem> items;
+            for (int i = 0; i < 498; ++i) {
+                ParsedItem item; item.guid = QString::number(i); item.title = item.guid;
+                items << item;
+            }
+            e.store.upsertArticles(fx.feedA, items, 1);
+            e.c.selectView(int(ViewKind::Feed), fx.feedA);
+            QCOMPARE(e.c.prepareMarkAllRead(), 501);
+            {
+                auto db = QSqlDatabase::addDatabase("QSQLITE", "queue_failure");
+                db.setDatabaseName(path);
+                QVERIFY(db.open());
+                QSqlQuery q(db);
+                QVERIFY(q.exec("CREATE TRIGGER reject_late BEFORE INSERT ON pending_actions "
+                               "WHEN (SELECT COUNT(*) FROM pending_actions) >= 500 BEGIN SELECT RAISE(ABORT,'stop'); END"));
+                QSignalSpy changed(&e.store, &Store::articlesChanged);
+                QCOMPARE(e.c.confirmMarkAllRead(), 0);
+                QCOMPARE(changed.count(), 0);
+                QCOMPARE(e.store.pendingActionCount(), 0);
+                QCOMPARE(e.store.unreadCount({ViewKind::Feed, fx.feedA}), 501);
+                QVERIFY(q.exec("DROP TRIGGER reject_late"));
+            }
+            QSqlDatabase::removeDatabase("queue_failure");
+            QCOMPARE(e.c.prepareMarkAllRead(), 501);
+            QCOMPARE(e.c.confirmMarkAllRead(), 501);
+        }
+        Store reopened; QVERIFY(reopened.open(path));
+        QCOMPARE(reopened.pendingActions(accountId).size(), 501);
+        QCOMPARE(reopened.unreadCounts().perAccount.value(accountId), 0);
+    }
+    void confirmedRemoteReadsBatchOnlyCapturedItems() {
+        Env e;
+        FakeGReaderServer srv;
+        QNetworkAccessManager nam;
+        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; a.endpoint = srv.baseUrl(); a.authToken = srv.validToken;
+        a.id = e.store.addAccount(a);
+        FeedRecord f; f.accountId = a.id; f.title = "Feed"; f.url = "https://example.test/items";
+        f.remoteId = "feed/" + f.url;
+        f.id = e.store.upsertFeed(f);
+        const auto add = [&](int i) {
+            ArticleRecord item; item.feedId = f.id; item.title = QString::number(i);
+            item.guid = item.remoteId = QString("tag:google.com,2005:reader/item/%1").arg(i, 16, 16, QChar('0'));
+            item.fetchedAt = item.publishedAt = 1;
+            FakeGReaderServer::Item remote; remote.longId = item.remoteId; remote.feedStreamId = f.remoteId;
+            srv.items << remote;
+            return e.store.insertRemoteArticle(item);
+        };
+        QVERIFY(e.store.beginBulk());
+        QList<qint64> ids;
+        for (int i = 1; i <= 151; ++i) ids << add(i);
+        QVERIFY(e.store.endBulk());
+        e.c.selectView(int(ViewKind::Feed), f.id);
+        QCOMPARE(e.c.prepareMarkAllRead(), 151);
+        const auto arrival = add(152);
+        QCOMPARE(e.c.confirmMarkAllRead(), 151);
+        FreshRssSource source(&nam, *e.store.account(a.id), e.store.feeds(a.id), {});
+        auto& queue = e.engine.queue();
+        std::optional<ActionQueue::DrainResult> result;
+        const auto drain = [&] {
+            result.reset();
+            queue.drain(source, a.id, [&](auto r) { result = r; });
+        };
+        srv.overridePath = "/reader/api/0/edit-tag"; srv.overrideStatus = 429; srv.overrideSkip = 1;
+        drain();
+        QTRY_VERIFY(result);
+        QVERIFY(result->stoppedOn.startsWith("network:"));
+        QCOMPARE(result->pushed, 100);
+        QCOMPARE(e.store.pendingActions(a.id).size(), 51);
+        for (const auto& action : e.store.pendingActions(a.id)) QCOMPARE(action.attempts, 0);
+        drain();
+        e.c.setRead(ids.last(), false); // compensate for an in-flight edit in the second batch
+        QTRY_VERIFY(result);
+        QCOMPARE(result->pushed, 51);
+        QCOMPARE(srv.editCalls.size(), 2);
+        QVERIFY(srv.markAllCalls.isEmpty());
+        QCOMPARE(e.store.pendingActions(a.id).size(), 1);
+        drain();
+        QTRY_VERIFY(result);
+        QCOMPARE(srv.editCalls.size(), 3);
+        QVERIFY(e.store.pendingActions(a.id).isEmpty());
+        for (int i = 0; i < srv.items.size(); ++i) QCOMPARE(srv.items[i].read, i < 150);
+        QVERIFY(!e.store.article(arrival)->isRead);
     }
     void confirmMarkReadKeepsDescendantSnapshotAcrossRefresh() {
         Env e;

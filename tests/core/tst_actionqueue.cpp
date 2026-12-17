@@ -45,6 +45,65 @@ private slots:
         q.record(acc, art2, "read", 5);
         QCOMPARE(s.pendingActionCount(), 2);                  // different article kept
     }
+    void readBatchRespectsPendingEditsAndAccountBoundaries() {
+        Store s; QVERIFY(s.open(":memory:")); seed(s);
+        ActionQueue q(s);
+        q.record(acc, art1, "unread", 1);
+        q.record(acc, art2, "star", 2);
+        QVERIFY(q.recordReads(acc, {art1, art2}, 3));
+        QVERIFY(s.pendingActionsFor(acc, art1).isEmpty());
+        auto actions = s.pendingActionsFor(acc, art2);
+        QCOMPARE(actions.size(), 2);
+        QCOMPARE(actions.last().action, "read");
+        q.recordMarkAllRead(acc, "all", 4, 4);
+        QVERIFY(q.recordReads(acc, {art2}, 5));
+        QCOMPARE(s.pendingActionsFor(acc, art2).size(), 3);
+        q.record(acc, art1, "unread", 6);
+        AccountRecord other; other.kind = "local"; other.name = "Other";
+        FeedRecord f; f.accountId = s.addAccount(other); f.url = "https://other/feed";
+        ArticleRecord a; a.feedId = s.upsertFeed(f); a.guid = "other"; a.title = "other";
+        const auto foreign = s.insertRemoteArticle(a);
+        QVERIFY(foreign > 0);
+        QVERIFY(!q.recordReads(acc, {art1, foreign}, 7));
+        QCOMPARE(s.pendingActionsFor(acc, art1).size(), 1);  // cancellation also rolls back
+        QVERIFY(s.pendingActionsFor(acc, foreign).isEmpty());
+    }
+    void rejectedReadBatchRetriesIndividuallyAndPreservesOrder() {
+        Store s; QVERIFY(s.open(":memory:")); seed(s);
+        const auto feed = s.article(art1)->feedId;
+        ArticleRecord a; a.feedId = feed; a.title = "Item";
+        QList<qint64> ids;
+        for (const auto& remote : {"first", "bad", "last"}) {
+            a.remoteId = a.guid = remote;
+            ids << s.insertRemoteArticle(a);
+        }
+        struct SourceWithBatch : FakeSource {
+            QStringList calls;
+            int readBatchSize() const override { return 100; }
+            void pushReadBatch(const QStringList& remote, Callback<Unit> done) override {
+                calls << remote.join("+");
+                done(Result<Unit>::failure("invalid item"));
+            }
+            void pushAction(const PendingAction& action, const std::optional<ArticleRecord>& item, Callback<Unit> done) override {
+                calls << action.action + ":" + item->remoteId;
+                done(item->remoteId == "bad" ? Result<Unit>::failure("invalid item") : Result<Unit>::success({}));
+            }
+        } src;
+        ActionQueue q(s);
+        QVERIFY(q.recordReads(acc, ids.mid(0, 2), 1));
+        q.record(acc, ids.first(), "star", 2);
+        q.record(acc, ids.last(), "read", 3);
+        std::optional<ActionQueue::DrainResult> result;
+        q.drain(src, acc, [&](auto r) { result = r; });
+        QVERIFY(result);
+        QCOMPARE(src.calls, (QStringList{"first+bad", "read:first", "read:bad", "star:first", "read:last"}));
+        QCOMPARE(result->pushed, 3);
+        QCOMPARE(result->failed, 1);
+        const auto left = s.pendingActions(acc);
+        QCOMPARE(left.size(), 1);
+        QCOMPARE(left.first().articleId.value_or(0), ids[1]);
+        QCOMPARE(left.first().attempts, 1);
+    }
     void recordsMarkAllRead() {
         Store s; QVERIFY(s.open(":memory:")); seed(s);
         ActionQueue q(s);

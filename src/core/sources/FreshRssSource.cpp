@@ -143,6 +143,10 @@ void FreshRssSource::fetchStateIds(Callback<StateSnapshot> done) {
     });
 }
 
+void FreshRssSource::pushReadBatch(const QStringList& remoteIds, Callback<Unit> done) {
+    m_client.editTag(remoteIds, kRead, {}, std::move(done));
+}
+
 void FreshRssSource::pushAction(const PendingAction& action, const std::optional<ArticleRecord>& article, Callback<Unit> done) {
     if (action.action == "mark_all_read") {
         const QStringList parts = action.scope.split('|');

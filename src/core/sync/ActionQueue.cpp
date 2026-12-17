@@ -6,7 +6,7 @@ namespace rill {
 struct ActionQueue::Drain {
     Source* source = nullptr;
     QList<qint64> ids;   // snapshot at drain start; each row is re-read before its push
-    qsizetype next = 0;
+    qsizetype next = 0, singleUntil = 0;
     DrainResult result;
     std::function<void(DrainResult)> done;
     bool pushing = false, completedInPush = false;
@@ -34,17 +34,39 @@ void ActionQueue::record(qint64 accountId, qint64 articleId, const QString& acti
     if (last && last->action == action) return;
     // Cancelling the queued opposite nets out, unless that push is already on the wire: then the
     // server will apply it regardless, so queue this action to land after it.
-    if (last && last->id != m_inFlight) { m_store.removeAction(last->id); return; }
+    if (last && !m_inFlight.contains(last->id)) { m_store.removeAction(last->id); return; }
     PendingAction p;
     p.accountId = accountId; p.articleId = articleId; p.action = action; p.createdAt = now;
     m_store.enqueueAction(p);
 }
 
-void ActionQueue::recordMarkAllRead(qint64 accountId, const QString& scope, qint64 cutoff, qint64 now) {
+bool ActionQueue::recordReads(qint64 accountId, const QList<qint64>& ids, qint64 now) {
+    if (!m_store.beginBulk()) return false;
+    // Apply record()'s coalescing rules in one pass. A stream edit separates
+    // earlier actions from these reads, even when timestamps are identical.
+    QHash<qint64, PendingAction> latest;
+    for (const auto& a : m_store.pendingActions(accountId)) {
+        if (a.action == "mark_all_read") latest.clear();
+        else if (a.articleId && (a.action == "read" || a.action == "unread")) latest.insert(*a.articleId, a);
+    }
+    QList<qint64> fresh, cancel;
+    for (auto id : ids) {
+        const auto last = latest.constFind(id);
+        if (last == latest.cend()) fresh << id;
+        else if (last->action == "unread") {
+            if (m_inFlight.contains(last->id)) fresh << id;
+            else cancel << last->id;
+        }
+    }
+    const bool saved = m_store.removeActions(cancel) && m_store.enqueueReads(accountId, fresh, now);
+    return m_store.endBulk(saved);
+}
+
+bool ActionQueue::recordMarkAllRead(qint64 accountId, const QString& scope, qint64 cutoff, qint64 now) {
     PendingAction p;
     p.accountId = accountId; p.action = "mark_all_read";
     p.scope = scope + '|' + QString::number(cutoff); p.createdAt = now;
-    m_store.enqueueAction(p);
+    return m_store.enqueueAction(p) != 0;
 }
 
 void ActionQueue::drain(Source& source, qint64 accountId, std::function<void(DrainResult)> done) {
@@ -54,7 +76,7 @@ void ActionQueue::drain(Source& source, qint64 accountId, std::function<void(Dra
     d->result.dropped = m_store.dropPoisonedActions(accountId, kMaxAttempts);
     if (d->result.dropped > 0) qCWarning(rillSync) << "dropped" << d->result.dropped << "action(s) after" << kMaxAttempts << "failed attempts";
     for (const auto& a : m_store.pendingActions(accountId)) d->ids << a.id;
-    m_inFlight = 0;
+    m_inFlight.clear();
     drainNext(d);
 }
 
@@ -64,26 +86,57 @@ void ActionQueue::drainNext(const std::shared_ptr<Drain>& d) {
     while (d->next < d->ids.size()) {
         // record() may have coalesced this row away since the snapshot; pushing it anyway would
         // leave the server diverged from local state with nothing left pending.
-        const std::optional<PendingAction> next = m_store.pendingAction(d->ids[d->next++]);
+        const auto start = d->next;
+        const auto next = m_store.pendingAction(d->ids[d->next++]);
         if (!next) continue;
-        const std::optional<ArticleRecord> article = next->articleId ? m_store.article(*next->articleId) : std::nullopt;
-        m_inFlight = next->id;
+        QList<qint64> ids;
+        QStringList remoteIds;
+        const int limit = d->source->readBatchSize();
+        if (next->action == "read" && limit > 1 && start >= d->singleUntil) {
+            const auto reads = m_store.pendingReads(next->accountId, next->id, d->ids.last(), limit);
+            if (!reads.isEmpty() && reads.first().first != next->id) continue;
+            for (const auto& [id, remoteId] : reads) {
+                ids << id;
+                remoteIds << remoteId;
+            }
+            // Some snapshot rows may already have been cancelled.
+            while (!ids.isEmpty() && d->next < d->ids.size() && d->ids[d->next] <= ids.last()) ++d->next;
+        }
+        if (ids.isEmpty()) ids << next->id;
+        m_inFlight = ids;
         d->pushing = true;
         d->completedInPush = false;
-        d->source->pushAction(*next, article, [this, d, id = next->id, action = next->action](Result<Unit> r) {
-            m_inFlight = 0;
-            if (r.ok) { m_store.removeAction(id); ++d->result.pushed; }
-            else {
+        auto complete = [this, d, ids, start, action = next->action](Result<Unit> r) {
+            m_inFlight.clear();
+            if (r.ok) {
+                if (m_store.removeActions(ids)) d->result.pushed += int(ids.size());
+                else {
+                    d->result.stoppedOn = "Cannot save sync progress";
+                    d->next = d->ids.size();
+                }
+            } else if (r.error.startsWith("auth:") || r.error.startsWith("network:")) {
+                // Leave the entire batch intact for a retry without charging attempts.
+                d->result.failed += int(ids.size());
+                d->result.stoppedOn = r.error;
+                d->next = d->ids.size();
+            } else if (ids.size() > 1) {
+                // Isolate permanent failures so one bad ID cannot poison its neighbours.
+                d->singleUntil = d->next;
+                d->next = start;
+            } else {
                 ++d->result.failed;
                 qCWarning(rillSync) << "push failed" << action << r.error;
-                // Rejected credentials or no connectivity say nothing about this action: don't count
-                // them against the poison cap, and stop before pushing anything else.
-                if (r.error.startsWith("auth:") || r.error.startsWith("network:")) { d->result.stoppedOn = r.error; d->next = d->ids.size(); }
-                else m_store.bumpActionAttempts(id);
+                m_store.bumpActionAttempts(ids.first());
             }
             if (d->pushing) d->completedInPush = true;
             else drainNext(d);
-        });
+        };
+        if (remoteIds.size() > 1) {
+            d->source->pushReadBatch(remoteIds, std::move(complete));
+        } else {
+            const auto article = next->articleId ? m_store.article(*next->articleId) : std::nullopt;
+            d->source->pushAction(*next, article, std::move(complete));
+        }
         d->pushing = false;
         if (!d->completedInPush) return;   // still on the wire: its callback resumes the drain
     }
