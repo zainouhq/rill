@@ -86,6 +86,35 @@ private slots:
         QCOMPARE(e.store.pendingActionCount(), 0);
         QVERIFY(e.store.article(other->id));
     }
+    void partialInitialContentsKeepCheckpoint_data() {
+        QTest::addColumn<int>("status");
+        QTest::addColumn<bool>("range");
+        QTest::newRow("partial-content") << 206 << false;
+        QTest::newRow("content-range") << 200 << true;
+        QTest::newRow("continuation") << 200 << false;
+    }
+    void partialInitialContentsKeepCheckpoint() {
+        QFETCH(int, status);
+        QFETCH(bool, range);
+        Env e(&nam); seedServer(e.srv);
+        auto& old = e.srv.items[2];
+        old.starred = true; // outside the recent window, only the initial POST retrieves it
+        e.srv.overridePath = "/reader/api/0/stream/items/contents";
+        e.srv.overrideStatus = status;
+        if (range) e.srv.overrideHeaders["Content-Range"] = "items 0-0/4";
+        e.srv.overrideBody = status == 200 && !range
+            ? R"({"items":[],"continuation":"page2"})"
+            : R"({"items":[{"id":"1","origin":{"streamId":"feed/https://site/feed"}}]})";
+        RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
+        QCOMPARE(e.store.account(e.acc)->lastSyncAt, 0);
+        QVERIFY(e.store.account(e.acc)->lastError.startsWith("bad response:"));
+        QVERIFY(e.store.articles({ViewKind::All}).isEmpty());
+        RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
+        QCOMPARE(e.store.account(e.acc)->lastSyncAt, kNow);
+        const auto retrieved = e.store.articleByRemoteId(old.longId);
+        QVERIFY(retrieved && retrieved->isStarred);
+        QCOMPARE(e.store.articles({ViewKind::All}).size(), 4);
+    }
     void malformedSubscriptionCannotEraseLocalData() {
         Env e(&nam); seedServer(e.srv);
         RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));

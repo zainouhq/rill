@@ -85,9 +85,9 @@ QString FreshRssClient::classify(const QNetworkReply* reply, int status) {
     if (status == 429 || status >= 500) return QStringLiteral("network: http %1").arg(status);
     if (status >= 400) return QStringLiteral("http %1: request rejected").arg(status);
     if (status >= 300) return QStringLiteral("network: http %1 redirect not followed").arg(status);
-    // We never request a range. Even a parseable fragment can omit subscriptions
-    // or state IDs that reconciliation would otherwise treat as deleted.
-    if (reply->operation() == QNetworkAccessManager::GetOperation && (status == 206 || reply->hasRawHeader("Content-Range")))
+    // We never request a range. The initial fetch uses POST to retrieve old
+    // unread and starred items that incremental GETs may never return.
+    if (status == 206 || reply->hasRawHeader("Content-Range"))
         return QStringLiteral("bad response: partial content");
     if (status == 0 || reply->error() != QNetworkReply::NoError) return QStringLiteral("network: request failed (error %1)").arg(int(reply->error()));
     return {};
@@ -287,6 +287,9 @@ void FreshRssClient::itemContentsStep(std::shared_ptr<QStringList> remaining, st
     post("/reader/api/0/stream/items/contents", form, [this, remaining, acc, done](const QByteArray& body) {
         QJsonObject root;
         if (QString err = parseJson(body, "items", root); !err.isEmpty()) return err;
+        // Each POST asks for one explicit batch, with no follow-up cursor.
+        if (!root.value("continuation").toVariant().toString().isEmpty())
+            return QStringLiteral("bad response: incomplete item contents");
         if (QString err = parseItems(root, *acc); !err.isEmpty()) return err;
         itemContentsStep(remaining, acc, done);
         return QString();
