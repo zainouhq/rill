@@ -740,6 +740,27 @@ private slots:
         QCOMPARE(e.store.unreadCount({ViewKind::Folder, root}), 1);
         QVERIFY(e.store.pendingActions(e.local()).isEmpty());
     }
+    void confirmPreservesLaterUnreadIntent() {
+        Env e;
+        const auto feed = e.store.feeds(e.store.accountByKind("readlater")->id).first().id;
+        const auto now = QDateTime::currentSecsSinceEpoch();
+        QList<qint64> ids;
+        for (int i = 0; i < 51; ++i)
+            ids << e.store.saveReadLater(feed, "https://example.test/" + QString::number(i), now);
+        e.c.selectView(int(ViewKind::ReadLater), 0);
+        QCOMPARE(e.c.prepareMarkAllRead(), 51);
+        QCOMPARE(e.store.saveReadLater(feed, "https://example.test/0", now), ids[0]);
+        e.c.handleInstanceMessage("add https://example.test/1");
+        e.c.setRead(ids[2], true);
+        e.c.setRead(ids[2], false);
+        QVERIFY(e.store.beginBulk());
+        e.store.setRead(ids[3], false);
+        QVERIFY(!e.store.endBulk(false));
+        QCOMPARE(e.c.confirmMarkAllRead(), 48);
+        for (int i = 0; i < 4; ++i) QCOMPARE(e.store.article(ids[i])->isRead, i == 3);
+        QCOMPARE(e.c.prepareMarkAllRead(), 3);
+        QCOMPARE(e.c.confirmMarkAllRead(), 3);
+    }
     void confirmMarkReadSkipsReadRowsAndQueuesOnlyConfirmedSearchHits() {
         Env e;
         const auto fx = addRemoteAccounts(e.store);

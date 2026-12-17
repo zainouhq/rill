@@ -64,6 +64,12 @@ AppController::AppController(Store& store, SyncEngine& engine, Settings& setting
     connect(&m_store, &Store::feedsChanged, this, [this] {
         if (!m_sidebar.contains(m_view.kind, m_view.id)) openView(int(ViewKind::All), 0);
     });
+    // A re-save or a later unread edit supersedes an open confirmation, even
+    // within the same second. The store reports these IDs only after commit.
+    connect(&m_store, &Store::articlesChanged, this, [this](const QSet<qint64>& markedUnread) {
+        if (!markedUnread.isEmpty())
+            m_confirmReadIds.removeIf([&](qint64 id) { return markedUnread.contains(id); });
+    });
     connect(&m_store, &Store::pendingActionsChanged, this, &AppController::updatePendingCount);
     connect(&m_settings, &Settings::changed, this, &AppController::applySettings);
     m_view.filter = m_sidebar.mode();   // the sidebar was built in the remembered mode
