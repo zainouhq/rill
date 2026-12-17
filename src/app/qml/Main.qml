@@ -256,7 +256,8 @@ ApplicationWindow {
         readonly property bool open: dialogOpen || settingsPage.open
         AddFeedDialog {
             id: addFeed
-            blocked: dialogs.open || sidebar.menuOpen
+            otherModalVisible: addUrl.visible || confirm.visible || editor.visible || freshRss.visible
+                               || shortcutsDlg.visible || settingsPage.visible || sidebar.menuOpen
             onClosed: win.restoreFocus()
         }
         AddUrlDialog { id: addUrl; onClosed: win.restoreFocus() }

@@ -322,7 +322,7 @@ void AppController::setMarkReadOnScroll(qint64 accountId, bool on) {
     m_store.setAccountMarkReadOnScroll(accountId, on);
 }
 
-void AppController::addFeed(const QString& input, const QString& title, bool selected) {
+void AppController::addFeed(const QString& input, const QString& title, bool selected, const QString& advertisedTitle) {
     m_discovery.cancel();
     const auto local = m_store.accountByKind("local");
     const auto url = subscriptionUrl(input);
@@ -330,7 +330,7 @@ void AppController::addFeed(const QString& input, const QString& title, bool sel
         emit feedSubscriptionFailed("Already subscribed or invalid URL");
         return;
     }
-    m_discovery.discover(url, [this, accountId = local->id, title, selected](Result<QList<FeedCandidate>> result) {
+    m_discovery.discover(url, [this, accountId = local->id, title, selected, advertisedTitle](Result<QList<FeedCandidate>> result) {
         if (!result.ok) { emit feedSubscriptionFailed(result.error); return; }
         const auto& candidate = result.value.first();
         if (!candidate.validated) {
@@ -340,7 +340,8 @@ void AppController::addFeed(const QString& input, const QString& title, bool sel
             }
             QVariantList choices;
             for (const auto& item : result.value)
-                choices << QVariantMap{{"url", item.url.toString()}, {"title", item.title}};
+                choices << QVariantMap{{"url", item.url.toString()}, {"title", item.title},
+                                       {"displayUrl", item.url.toDisplayString(QUrl::RemoveUserInfo)}};
             emit feedChoicesReady(choices);
             return;
         }
@@ -358,7 +359,9 @@ void AppController::addFeed(const QString& input, const QString& title, bool sel
         feed.accountId = accountId;
         feed.url = response.requestedUrl;
         feed.resolvedUrlHash = response.resolvedUrlHash;
-        feed.title = title.trimmed().isEmpty() ? candidate.title : title.trimmed();
+        feed.title = title.trimmed();
+        if (feed.title.isEmpty()) feed.title = candidate.title.trimmed();
+        if (feed.title.isEmpty() && selected) feed.title = advertisedTitle.trimmed();
         feed.siteUrl = response.feed.siteUrl;
         feed.etag = response.etag;
         feed.lastModified = response.lastModified;
@@ -529,7 +532,7 @@ QVariantMap AppController::removalCounts(const QVariant& feedIdValue) {
     out << feedId << feed->title << feed->url << feed->addressRevision << counts->fingerprint;
     const auto token = QCryptographicHash::hash(identity, QCryptographicHash::Sha256).toHex();
     return {{"articles", counts->articles}, {"starred", counts->starred}, {"title", feed->title},
-            {"url", feed->url}, {"token", QString::fromLatin1(token)}};
+            {"url", QUrl(feed->url).toDisplayString(QUrl::RemoveUserInfo)}, {"token", QString::fromLatin1(token)}};
 }
 
 bool AppController::removeFeed(const QVariant& feedIdValue, const QVariantMap& expected) {

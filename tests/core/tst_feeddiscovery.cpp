@@ -63,6 +63,156 @@ private slots:
         QCOMPARE(server.requests.size(), 2);
     }
 
+    void htmlBaseAndCharset() {
+        FakeHttpServer server;
+        server.routeStatic("/start", 302, {}, {{"Location", "/news/home"}});
+        server.routeStatic("/news/home", 200,
+                           "<base target='_blank'><base href='feeds/'><base href='/ignored/'>"
+                           "<link rel='alternate' type='application/rss+xml' title='Caf\xe9' href='caf\xe9'>",
+                           {{"Content-Type", "text/html; charset=windows-1252"}});
+        FeedDiscovery discovery(&nam);
+        std::optional<Candidates> result;
+        discovery.discover(QUrl(server.baseUrl() + "/start"), [&](Candidates r) { result = r; });
+        QTRY_VERIFY(result);
+        QVERIFY(result->ok);
+        QCOMPARE(result->value.first().title, "Café");
+        QCOMPARE(result->value.first().url, QUrl(server.baseUrl() + "/news/feeds/café"));
+    }
+    void ignoresInertTemplates() {
+        FakeHttpServer server;
+        server.routeStatic("/news/home", 200,
+                           "<TEMPLATE id='x'><base href='/wrong/'><template></template>"
+                           "<script>const text = '</template>'</script>"
+                           "<link rel='alternate' type='application/rss+xml' href='fake'></TEMPLATE>"
+                           "<template-card><link rel='alternate' type='application/rss+xml' href='real'></template-card>");
+        FeedDiscovery discovery(&nam);
+        std::optional<Candidates> result;
+        discovery.discover(QUrl(server.baseUrl() + "/news/home"), [&](Candidates r) { result = r; });
+        QTRY_VERIFY(result);
+        QVERIFY(result->ok);
+        QCOMPARE(result->value.size(), 1);
+        QCOMPARE(result->value.first().url, QUrl(server.baseUrl() + "/news/real"));
+    }
+    void defaultPortsAreEquivalent() {
+        FakeHttpServer server;
+        QByteArray html;
+        for (const auto url : {"https://site.test:443/rss", "https://site.test/rss#other", "http://site.test/rss",
+                               "http://site.test:80/rss", "https://site.test:80/rss"})
+            html += QByteArray("<link rel='alternate' type='application/rss+xml' href='") + url + "'>";
+        server.routeStatic("/", 200, html);
+        FeedDiscovery discovery(&nam);
+        std::optional<Candidates> result;
+        discovery.discover(QUrl(server.baseUrl() + "/"), [&](Candidates r) { result = r; });
+        QTRY_VERIFY(result);
+        QVERIFY(result->ok);
+        QCOMPARE(result->value.size(), 3);
+        QCOMPARE(result->value[0].url, QUrl("https://site.test/rss"));
+        QCOMPARE(result->value[1].url, QUrl("http://site.test/rss"));
+        QCOMPARE(result->value[2].url, QUrl("https://site.test:80/rss"));
+    }
+    void templateOnlyPageOffersNoFeeds() {
+        FakeHttpServer server;
+        server.routeStatic("/page", 200, "<template><link rel='alternate' type='application/atom+xml' href='/draft'></template>");
+        FeedDiscovery discovery(&nam);
+        std::optional<Candidates> result;
+        discovery.discover(QUrl(server.baseUrl() + "/page"), [&](Candidates r) { result = r; });
+        QTRY_VERIFY(result);
+        QVERIFY(!result->ok);
+        QVERIFY(result->value.isEmpty());
+        QCOMPARE(server.requests.size(), 1);
+    }
+    void failedDiscoveryLogsOnlyRedirectOrigin() {
+        FakeHttpServer server;
+        server.routeStatic("/start", 302, {}, {{"Location", "/private/subscriber-42/rss?key=secret"}});
+        server.routeStatic("/private/subscriber-42/rss", 200, "<rss><channel>");
+        FeedDiscovery discovery(&nam);
+        std::optional<Candidates> result;
+        // Expect the real warning, including the port, with no private URL components.
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression("^\"" + QRegularExpression::escape(server.baseUrl())
+                                                            + "\" \"XML error at line [0-9]+: "));
+        discovery.discover(QUrl(server.baseUrl() + "/start"), [&](Candidates r) { result = r; });
+        QTRY_VERIFY(result);
+        QVERIFY(!result->ok);
+        QVERIFY(!result->error.contains("subscriber-42"));
+        QVERIFY(!result->error.contains("secret"));
+        QCOMPARE(server.requests.size(), 2);
+    }
+    void reportsRecognizedFeedErrors() {
+        FakeHttpServer server;
+        server.routeStatic("/rss", 200, "<rss><channel>");
+        server.routeStatic("/json", 200, "{\"version\":\"https://jsonfeed.org/version/1.1\",\"items\":[null]}");
+        server.routeStatic("/site", 200, "<html><head></head></html>");
+        FeedDiscovery discovery(&nam);
+        for (const auto& path : {QString("/rss"), QString("/json"), QString("/site")}) {
+            std::optional<Candidates> result;
+            discovery.discover(QUrl(server.baseUrl() + path), [&](Candidates r) { result = r; });
+            QTRY_VERIFY(result);
+            QVERIFY(!result->ok);
+            const auto prefix = path == "/rss" ? "XML error" : path == "/json" ? "Invalid JSON Feed" : "No feeds found";
+            QVERIFY2(result->error.startsWith(prefix), qPrintable(result->error));
+        }
+    }
+    void legacyJsonOnlyWhenNoSpecificJson() {
+        FakeHttpServer server;
+        const QByteArray links = "<link rel='alternate' type='application/json; charset=utf-8' href='legacy'>"
+                                 "<link rel='alternate' type='application/rss+xml' href='rss'>";
+        server.routeStatic("/legacy-site", 200, links);
+        server.routeStatic("/modern-site", 200, links + "<link rel='alternate' type='application/feed+json' href='modern'>");
+        FeedDiscovery discovery(&nam);
+        for (const auto& path : {QString("/legacy-site"), QString("/modern-site")}) {
+            std::optional<Candidates> result;
+            discovery.discover(QUrl(server.baseUrl() + path), [&](Candidates r) { result = r; });
+            QTRY_VERIFY(result);
+            QVERIFY(result->ok);
+            QSet<QString> urls;
+            for (const auto& candidate : result->value) urls.insert(candidate.url.path());
+            QCOMPARE(result->value.size(), 2);
+            QVERIFY(urls.contains("/rss"));
+            QVERIFY(urls.contains(path == "/legacy-site" ? "/legacy" : "/modern"));
+        }
+        QCOMPARE(server.requests.size(), 2);
+    }
+    void explicitJsonTypeOnDuplicateStillSuppressesGenericJson() {
+        FakeHttpServer server;
+        server.routeStatic("/", 200, "<link rel='alternate' type='application/json' href='/api'>"
+                                     "<link rel='alternate' type='application/rss+xml' href='/feed'>"
+                                     "<link rel='alternate' type='application/feed+json' href='/feed#json'>");
+        FeedDiscovery discovery(&nam);
+        std::optional<Candidates> result;
+        discovery.discover(QUrl(server.baseUrl() + "/"), [&](Candidates r) { result = r; });
+        QTRY_VERIFY(result);
+        QVERIFY(result->ok);
+        QCOMPARE(result->value.size(), 1);
+        QCOMPARE(result->value.first().url.path(), "/feed");
+    }
+    void limitsUniqueChoicesAfterFiltering() {
+        FakeHttpServer server;
+        QByteArray html;
+        for (int i = 0; i < 100; ++i)
+            html += "<link rel='stylesheet' href='style'><link rel='alternate' type='application/rss+xml' href='0'>";
+        for (int i = 1; i < 1000; ++i)
+            html += "<link rel='alternate' type='application/rss+xml' href='" + QByteArray::number(i) + "'>";
+        server.routeStatic("/", 200, html + "<base href='/feeds/'>");
+        FeedDiscovery discovery(&nam);
+        std::optional<Candidates> result;
+        discovery.discover(QUrl(server.baseUrl() + "/"), [&](Candidates r) { result = r; });
+        QTRY_VERIFY(result);
+        QVERIFY(result->ok);
+        QCOMPARE(result->value.size(), 50);
+        QCOMPARE(result->value.first().url.path(), "/feeds/0");
+        QCOMPARE(result->value.last().url.path(), "/feeds/49");
+        QCOMPARE(server.requests.size(), 1);
+    }
+    void emptyRdfChannel() {
+        FakeHttpServer server;
+        server.routeStatic("/empty", 200, "<rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#' "
+                                          "xmlns='http://purl.org/rss/1.0/'><channel/></rdf:RDF>");
+        FeedDiscovery discovery(&nam);
+        std::optional<Candidates> result;
+        discovery.discover(QUrl(server.baseUrl() + "/empty"), [&](Candidates r) { result = r; });
+        QTRY_VERIFY(result);
+        QVERIFY(result->ok && result->value.first().validated);
+    }
     void noFeedOrHttpFailure() {
         FakeHttpServer server;
         server.routeStatic("/empty", 200, "<html>No feeds</html>");

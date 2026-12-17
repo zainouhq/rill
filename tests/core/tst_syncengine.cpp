@@ -4,6 +4,7 @@
 #include <QNetworkAccessManager>
 #include <limits>
 #include "store/Store.h"
+#include "Url.h"
 #include "sync/SyncEngine.h"
 #include "sources/LocalSource.h"
 #include "FakeHttpServer.h"
@@ -46,11 +47,13 @@ private slots:
         server.route("/old", [&](const FakeHttpServer::Request&) {
             feed.url = server.baseUrl() + "/corrected";
             feed.etag = "corrected";
-            store.updateFeed(feed);
+            feed.resolvedUrlHash = subscriptionHash(QUrl(feed.url));
+            store.saveValidatedFeed(feed, {}, kNow);
             return FakeHttpServer::Response{200, fixture("rss2.xml"), {{"ETag", "obsolete"}}};
         });
         SyncEngine engine(store); useLocal(engine);
         RUN_AND_WAIT(engine, engine.refreshAll(true));
+        QCOMPARE(store.feed(feed.id)->addressRevision, 1);
         QCOMPARE(store.feed(feed.id)->etag, "corrected");
         QVERIFY(store.articles({ViewKind::Feed, feed.id}).isEmpty());
     }
@@ -62,15 +65,18 @@ private slots:
         feed.id = store.upsertFeed(feed);
         server.route("/a", [&](const FakeHttpServer::Request&) {
             feed.url = server.baseUrl() + "/b";
-            store.updateFeed(feed);
+            feed.resolvedUrlHash = subscriptionHash(QUrl(feed.url));
+            store.saveValidatedFeed(feed, {}, kNow);
             feed = *store.feed(feed.id);
             feed.url = server.baseUrl() + "/a";
             feed.etag = "current";
-            store.updateFeed(feed);
+            feed.resolvedUrlHash = subscriptionHash(QUrl(feed.url));
+            store.saveValidatedFeed(feed, {}, kNow);
             return FakeHttpServer::Response{200, fixture("rss2.xml"), {{"ETag", "obsolete"}}};
         });
         SyncEngine engine(store); useLocal(engine);
         RUN_AND_WAIT(engine, engine.refreshAll(true));
+        QCOMPARE(store.feed(feed.id)->addressRevision, 2);
         QCOMPARE(store.feed(feed.id)->etag, "current");
         QVERIFY(store.articles({ViewKind::Feed, feed.id}).isEmpty());
     }

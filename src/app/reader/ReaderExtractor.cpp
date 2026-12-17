@@ -2,6 +2,7 @@
 #include "Log.h"
 #include "Url.h"
 #include "Version.h"
+#include "parse/HtmlText.h"
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -9,7 +10,6 @@
 #include <QMimeDatabase>
 #include <QNetworkReply>
 #include <QRegularExpression>
-#include <QStringDecoder>
 #include <QTimer>
 #include <QWebEnginePage>
 #include <QWebEngineProfile>
@@ -94,14 +94,6 @@ QString unsuitable(QNetworkReply* reply) {
     }
     if (type == "text/html" || type == "application/xhtml+xml") return {};
     return QStringLiteral("not an HTML page (%1)").arg(QString::fromLatin1(type));
-}
-
-// Browsers' order: a byte order mark, then the Content-Type charset, then a <meta> declaration.
-QString decodeHtml(const QByteArray& bytes, const QByteArray& charset) {
-    if (!charset.isEmpty() && !QStringConverter::encodingForData(bytes))
-        if (QStringDecoder decoder(charset); decoder.isValid()) return decoder.decode(bytes);
-    QStringDecoder decoder = QStringDecoder::decoderForHtml(bytes);
-    return decoder.isValid() ? QString(decoder.decode(bytes)) : QString::fromUtf8(bytes);
 }
 
 ExtractResult parseResult(const QVariant& value) {
@@ -215,7 +207,7 @@ void ReaderExtractor::start(const JobPtr& job) {
                                                      : QStringLiteral("Network error %1").arg(int(reply->error()))));
         }
         if (const QString why = unsuitable(reply); !why.isEmpty()) return finish(job, failure(why));
-        job->html = decodeHtml(reply->readAll(), contentType(reply).second);
+        job->html = HtmlText::decode(reply->readAll(), contentType(reply).second);
         job->baseUrl = reply->url();
         job->deadline->start(m_deadlineMs);
         parse(job);

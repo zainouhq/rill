@@ -1,5 +1,6 @@
 #include "LocalSource.h"
 #include "Log.h"
+#include "Url.h"
 #include <QNetworkReply>
 
 namespace rill {
@@ -35,17 +36,38 @@ void LocalSource::startNext() {
     while (m_inFlight < m_maxConcurrent && !m_queue.isEmpty()) {
         const FeedRecord feed = m_queue.takeFirst();
         ++m_inFlight;
-        auto* reply = FeedRequest::get(m_nam, feed, m_requestTimeoutMs, m_maxResponseBytes);
-        connect(reply, &QNetworkReply::finished, this, [this, reply, feed] {
-            auto r = FeedRequest::read(reply);
-            r.feedId = feed.id;
-            r.requestedUrl = feed.url;
-            r.addressRevision = feed.addressRevision;
-            if (!r.error.isEmpty())
-                qCInfo(rillSync) << "feed" << feed.id << "failed";
-            finishOne(std::move(r));
-        });
+        fetchOne(feed, QUrl(feed.url), QDeadlineTimer(m_requestTimeoutMs));
     }
+}
+
+void LocalSource::fetchOne(const FeedRecord& feed, const QUrl& url, QDeadlineTimer deadline, int hops) {
+    auto* reply = FeedRequest::get(m_nam, url, int(deadline.remainingTime()), m_maxResponseBytes, &feed);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, feed, deadline, hops] {
+        // Qt forwards conditional headers automatically. Rebuild the request
+        // at each hop so only the last successful resource can receive them.
+        const auto redirect = reply->attribute(QNetworkRequest::RedirectionTargetAttribute).toUrl();
+        FeedFetchResult r;
+        if (!redirect.isEmpty() && reply->error() == QNetworkReply::NoError) {
+            const auto target = reply->url().resolved(redirect);
+            if (deadline.hasExpired()) r.error = "Timed out";
+            else if (hops >= reply->request().maximumRedirectsAllowed()) r.error = "Too many redirects";
+            else if (!isWebUrl(target) || (reply->url().scheme() == u"https" && target.scheme() != u"https"))
+                r.error = "Insecure redirect";
+            else {
+                fetchOne(feed, target, deadline, hops + 1);
+                return;
+            }
+        } else {
+            r = FeedRequest::read(reply);
+        }
+        r.feedId = feed.id;
+        // Even a failed or interrupted redirect must be matched to the exact
+        // subscription that started it, including legacy URL spellings.
+        r.requestedUrl = feed.url;
+        r.addressRevision = feed.addressRevision;
+        if (!r.error.isEmpty()) qCInfo(rillSync) << "feed" << feed.id << "failed";
+        finishOne(std::move(r));
+    });
 }
 
 void LocalSource::finishOne(FeedFetchResult result) {

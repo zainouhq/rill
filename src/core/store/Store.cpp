@@ -574,6 +574,19 @@ std::optional<FeedRecord> Store::feed(qint64 id) const {
 }
 
 bool Store::updateFeed(const FeedRecord& f) {
+    // An unvalidated URL change cannot carry the old publisher's destination
+    // or validators. writeFeed guards the revision observed by the caller.
+    const auto current = feed(f.id);
+    if (!current || current->addressRevision != f.addressRevision) return false;
+    if (current->url == f.url) return writeFeed(f);
+    auto changed = f;
+    changed.resolvedUrlHash.clear();
+    changed.etag.clear();
+    changed.lastModified.clear();
+    return writeFeed(changed);
+}
+
+bool Store::writeFeed(const FeedRecord& f) {
     // A legacy foreign assignment appears at the account root. Save it there on
     // the next edit, but refuse any attempt to assign a different foreign folder.
     QSqlQuery q(m_db);
@@ -647,7 +660,10 @@ bool Store::saveValidatedFeed(const FeedRecord& f, const QList<ParsedItem>& item
     // The editor needs the final commit result. Reserve the writer before checking
     // ownership so the destination cannot change between validation and insertion.
     if (m_bulkDepth || !beginBulk(/*reserveWriter=*/true)) return false;
-    if (subscribed(f.accountId, subscriptionUrl(f.url), f.id, f.resolvedUrlHash)) return endBulk(false);
+    const auto owner = account(f.accountId);
+    const auto url = subscriptionUrl(f.url);
+    if (!owner || owner->kind != "local" || url.isEmpty()
+        || subscribed(f.accountId, url, f.id, f.resolvedUrlHash)) return endBulk(false);
     qint64 id = f.id;
     if (id) {
         const auto current = feed(id);
@@ -657,7 +673,7 @@ bool Store::saveValidatedFeed(const FeedRecord& f, const QList<ParsedItem>& item
         edited.alwaysReaderView = current->alwaysReaderView;
         edited.sortOrder = current->sortOrder;
         edited.remoteId = current->remoteId;
-        if (!updateFeed(edited)) return endBulk(false);
+        if (!writeFeed(edited)) return endBulk(false);
         // Changing the requested alias invalidates in-flight requests, but the
         // same verified publisher still owns its history and pruning records.
         if (current->url != f.url && !f.resolvedUrlHash.isEmpty() && current->resolvedUrlHash == f.resolvedUrlHash) {

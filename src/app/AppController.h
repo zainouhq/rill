@@ -67,7 +67,8 @@ public:
     Q_INVOKABLE void markScrolledRows(int passed);
     Q_INVOKABLE bool markReadOnScroll(qint64 accountId);
     Q_INVOKABLE void setMarkReadOnScroll(qint64 accountId, bool on);
-    Q_INVOKABLE void addFeed(const QString& url, const QString& title = {}, bool selected = false);
+    Q_INVOKABLE void addFeed(const QString& url, const QString& title = {}, bool selected = false,
+                             const QString& advertisedTitle = {});
     Q_INVOKABLE void cancelFeedDiscovery() { m_discovery.cancel(); }
     Q_INVOKABLE QVariantList folderChoices(const QVariant& excludeIdValue = 0);
     Q_INVOKABLE QVariantMap folderDetails(const QVariant& idValue);

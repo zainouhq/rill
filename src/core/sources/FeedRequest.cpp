@@ -1,13 +1,13 @@
 #include "FeedRequest.h"
-#include "Version.h"
 #include "Url.h"
+#include "Version.h"
 #include "parse/FeedParser.h"
+#include "parse/HtmlText.h"
 #include <QMetaEnum>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QRegularExpression>
 #include <QTimer>
-#include <QStringDecoder>
 
 namespace rill::FeedRequest {
 
@@ -48,13 +48,21 @@ void abortWith(QNetworkReply* reply, const QString& reason) {
 
 }
 
-QNetworkReply* get(QNetworkAccessManager* nam, const FeedRecord& feed, int timeoutMs, qint64 limit) {
-    QNetworkRequest req{QUrl(feed.url)};
+QNetworkReply* get(QNetworkAccessManager* nam, const QUrl& url, int timeoutMs, qint64 limit, const FeedRecord* cached) {
+    QNetworkRequest req{url};
     req.setTransferTimeout(20000);
-    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, cached ? QNetworkRequest::ManualRedirectPolicy
+                                                                   : QNetworkRequest::NoLessSafeRedirectPolicy);
     req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Rill/%1").arg(version()));
-    if (!feed.etag.isEmpty()) req.setRawHeader("If-None-Match", feed.etag.toLatin1());
-    if (!feed.lastModified.isEmpty()) req.setRawHeader("If-Modified-Since", feed.lastModified.toLatin1());
+    if (cached) {
+        const bool sameResource = cached->resolvedUrlHash.isEmpty()
+            ? canonicalFeedUrl(url) == subscriptionUrl(cached->url)
+            : subscriptionHash(url) == cached->resolvedUrlHash;
+        if (sameResource) {
+            if (!cached->etag.isEmpty()) req.setRawHeader("If-None-Match", cached->etag.toLatin1());
+            if (!cached->lastModified.isEmpty()) req.setRawHeader("If-Modified-Since", cached->lastModified.toLatin1());
+        }
+    }
 
     QNetworkReply* reply = nam->get(req);
     // The transfer timeout only fires on inactivity and replies are buffered whole, so a URL
@@ -75,7 +83,12 @@ FeedFetchResult read(QNetworkReply* reply, std::optional<QString>* nonFeed) {
     if (status == 206 || reply->hasRawHeader("Content-Range")) {
         r.error = QStringLiteral("Unexpected partial feed response");
     } else if (status == 304) {
-        r.notModified = true;
+        if (reply->request().hasRawHeader("If-None-Match") || reply->request().hasRawHeader("If-Modified-Since")) {
+            r.notModified = true;
+        } else {
+            r.error = QStringLiteral("HTTP 304");
+            r.resetValidators = true;
+        }
     } else if (status >= 300 || reply->error() != QNetworkReply::NoError || !reply->property(kAbortReason).isNull()) {
         r.error = fetchError(reply);
     } else {
@@ -84,14 +97,11 @@ FeedFetchResult read(QNetworkReply* reply, std::optional<QString>* nonFeed) {
         // Relative links resolve against where the feed ended up, after redirects.
         const QByteArray body = reply->readAll();
         const auto charset = charsetOf(reply);
-        auto parsed = FeedParser::parse(body, reply->url(), charset);
+        const auto mode = nonFeed ? FeedParser::Mode::Validate : FeedParser::Mode::Refresh;
+        auto parsed = FeedParser::parse(body, reply->url(), charset, mode);
         if (parsed.ok) r.feed = std::move(parsed.feed);
         else {
-            if (nonFeed) {
-                QStringDecoder decoder(charset.constData());
-                *nonFeed = decoder.isValid() && !body.startsWith("\xEF\xBB\xBF")
-                    ? QString(decoder(body)) : QString::fromUtf8(body);
-            }
+            if (nonFeed && parsed.mayBeHtml) *nonFeed = HtmlText::decode(body, charset);
             r.error = parsed.error;
         }
     }

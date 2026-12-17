@@ -25,6 +25,10 @@ Rectangle {
         selectionColor: Theme.selection; selectedTextColor: Theme.brightForeground
         clip: true
         onAccepted: field.accepted()
+        Keys.onPressed: event => {
+            if (event.isAutoRepeat && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter))
+                event.accepted = true
+        }
         Keys.onTabPressed: e => e.accepted = Style.tabStep(field, e.modifiers & Qt.ShiftModifier ? -1 : 1)
         Keys.onBacktabPressed: e => e.accepted = Style.tabStep(field, -1)
         Text { anchors.fill: parent; verticalAlignment: Text.AlignVCenter; text: field.placeholder; color: Theme.darkForeground; font: input.font; visible: !input.text }

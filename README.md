@@ -30,7 +30,8 @@ Accounts stays hidden until you press `Left` on the subscriptions pane; `Right` 
 - **Subscribe.** Press `Ctrl+N` (`⌘N` on macOS), paste a website or a direct feed URL,
   and press Enter. Rill adds a valid direct feed to Local immediately. If a website
   advertises RSS, Atom or JSON feeds, choose one with the arrow keys and press Enter.
-  If the site lists none, paste the feed URL into the same field. Esc cancels the request.
+  The chooser lists up to 50 distinct feeds. If yours is missing, paste its URL into
+  the same field. Esc cancels the request.
 - **Organize Local.** Use `Ctrl+Shift+N` to create a folder. In the sidebar, press `F2`
   to rename or move a feed or folder. Tab to the destination list and use the arrow keys
   to choose a parent. You can also correct a direct feed URL here. Rill checks the new
@@ -171,6 +172,10 @@ see the Shortcuts section.
 
 Local folders can be nested up to 64 levels. Existing names such as `Tech / Deep`
 remain single folder names. OPML import and export preserve folder nesting.
+
+Redirected feeds keep the address you chose for refresh and OPML export.
+Rill stores a fingerprint of the last successful destination to detect duplicates
+and sends conditional request headers only to the address that supplied them.
 
 Until the first release, Rill creates a single version 1 schema shared by
 subscription editing and reordering. Incompatible development databases are

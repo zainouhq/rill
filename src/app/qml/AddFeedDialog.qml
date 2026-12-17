@@ -4,18 +4,21 @@ import Rill
 Dialog {
     id: dlg
     property bool busy: false
-    property bool blocked: false
-    property var pending: []
-    readonly property bool available: !blocked && !open
-    onAvailableChanged: if (available && pending.length) Qt.callLater(openNext)
+    property var choices: []
+    property bool otherModalVisible: false
+    readonly property bool occupied: open || visible || otherModalVisible
+    readonly property var pendingRequests: []
+    onOccupiedChanged: if (!occupied) Qt.callLater(showNextRequest)
 
-    function openNext() {
-        if (!available || !pending.length) return
+    // A desktop launch is a separate request. Wait through any modal fade-out
+    // and finish restoring pane focus before showing the next subscription.
+    function showNextRequest() {
+        if (occupied || !pendingRequests.length) return
         show()
-        url.text = pending.shift()
+        url.text = pendingRequests.shift()
         submit()
     }
-    property var choices: []
+
     title: "Add subscription"
     onOpened: { reset(); url.text = ""; name.text = ""; url.focusInput() }
     onClosed: reset()
@@ -28,16 +31,16 @@ Dialog {
     }
     function submit() {
         if (!open || busy || !url.text.trim()) return
-        const selected = feeds.currentIndex >= 0 && choices.length > 0
+        const choice = choices[feeds.currentIndex]
         busy = true
         error.text = ""
-        App.addFeed(selected ? choices[feeds.currentIndex].url : url.text.trim(), name.text.trim(), selected)
+        App.addFeed(choice ? choice.url : url.text.trim(), name.text.trim(), !!choice, choice ? choice.title : "")
     }
     Connections {
         target: App
         function onSubscriptionRequested(address) {
-            dlg.pending.push(address)
-            dlg.openNext()
+            dlg.pendingRequests.push(address)
+            dlg.showNextRequest()
         }
         function onFeedChoicesReady(items) {
             if (!dlg.busy) return
@@ -111,7 +114,7 @@ Dialog {
                 anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; margins: 8 }
                 Text {
                     width: parent.width
-                    text: row.modelData.title || row.modelData.url
+                    text: row.modelData.title || row.modelData.displayUrl
                     textFormat: Text.PlainText
                     color: Theme.brightForeground
                     font.family: Theme.fontFamily; font.pixelSize: Style.px(13)
@@ -120,7 +123,7 @@ Dialog {
                 Text {
                     width: parent.width
                     visible: row.modelData.title !== ""
-                    text: row.modelData.url
+                    text: row.modelData.displayUrl
                     textFormat: Text.PlainText
                     color: Theme.foreground
                     font.family: Theme.fontFamily; font.pixelSize: Style.px(11)

@@ -117,12 +117,12 @@ void parseRssItem(QXmlStreamReader& r, ParsedItem& item, bool rdf, const QString
     item.publishedAt = FeedParser::parseDate(date);
 }
 
-bool parseRss(QXmlStreamReader& r, ParsedFeed& feed, const QString& rootNs, const QUrl& parentBase) {
-    bool channel = false;
+void parseRss(QXmlStreamReader& r, ParsedFeed& feed, const QString& rootNs, const QUrl& parentBase) {
+    bool hasChannel = false;
     const QUrl rssBase = baseOf(r, parentBase);
     while (r.readNextStartElement()) {
         if (!isRss2(r, "channel", rootNs)) { r.skipCurrentElement(); continue; }
-        channel = true;
+        hasChannel = true;
         const QUrl base = baseOf(r, rssBase);
         while (r.readNextStartElement()) {
             if (isRss2(r, "title", rootNs)) feed.title = HtmlText::titleText(textOf(r));
@@ -131,15 +131,15 @@ bool parseRss(QXmlStreamReader& r, ParsedFeed& feed, const QString& rootNs, cons
             else r.skipCurrentElement();
         }
     }
-    return channel;
+    if (!r.hasError() && !hasChannel) r.raiseError("Missing RSS channel");
 }
 
-bool parseRdf(QXmlStreamReader& r, ParsedFeed& feed, const QUrl& parentBase) {
-    bool channel = false;
+void parseRdf(QXmlStreamReader& r, ParsedFeed& feed, const QUrl& parentBase) {
+    bool hasChannel = false;
     const QUrl base = baseOf(r, parentBase);
     while (r.readNextStartElement()) {
         if (isRdf(r, "channel")) {
-            channel = true;
+            hasChannel = true;
             const QUrl channelBase = baseOf(r, base);
             while (r.readNextStartElement()) {
                 if (isRdf(r, "title")) feed.title = HtmlText::titleText(textOf(r));
@@ -154,7 +154,7 @@ bool parseRdf(QXmlStreamReader& r, ParsedFeed& feed, const QUrl& parentBase) {
             r.skipCurrentElement();
         }
     }
-    return channel || !feed.items.isEmpty();
+    if (!r.hasError() && !hasChannel && feed.items.isEmpty()) r.raiseError("No RSS content in RDF document");
 }
 
 // Atom text constructs default to type="text": plain text, where "<" is a literal character.
@@ -225,35 +225,59 @@ void parseAtom(QXmlStreamReader& r, ParsedFeed& feed, const QString& ns, const Q
         if (feed.items[i].author.isEmpty()) feed.items[i].author = feedAuthor;
 }
 
-ParseResult parseJsonFeed(const QJsonObject& root, const QUrl& baseUrl) {
-    ParseResult res;
-    if (!root.value("items").isArray()) {
-        res.error = "Missing or invalid JSON Feed items";
-        return res;
+std::optional<ParsedItem> jsonItem(const QJsonObject& o, const QUrl& base) {
+    ParsedItem it;
+    const auto id = o.value("id");
+    // Preserve integer precision and the key used by earlier Rill versions.
+    it.guid = id.isDouble() ? id.toVariant().toString() : id.toString();
+    if (it.guid.trimmed().isEmpty()) return std::nullopt;
+    bool hasText = false;
+    for (const auto key : {"title", "content_html", "content_text", "summary"}) {
+        const auto field = o.value(key);
+        if (field.isUndefined() || field.isNull()) continue;
+        if (!field.isString()) return std::nullopt;
+        if (!field.toString().trimmed().isEmpty()) hasText = true;
     }
+    it.url = o.value("url").toString();
+    it.title = o.value("title").toString();
+    if (!hasText) {
+        // Link posts and media feeds sometimes omit the text entirely.
+        const auto usable = [&base](const QString& link) {
+            return !link.trimmed().isEmpty() && isWebUrl(base.resolved(QUrl(link)));
+        };
+        if (!usable(it.url)) it.url = o.value("image").toString();
+        if (!usable(it.url)) {
+            for (const auto attachment : o.value("attachments").toArray()) {
+                it.url = attachment.toObject().value("url").toString();
+                if (usable(it.url)) break;
+            }
+        }
+        if (!usable(it.url)) return std::nullopt;
+        it.title = base.resolved(QUrl(it.url)).fileName();
+    }
+    it.contentHtml = o.value("content_html").toString();
+    if (it.contentHtml.isEmpty()) it.contentHtml = textToHtml(o.value("content_text").toString());
+    if (it.contentHtml.isEmpty()) it.contentHtml = o.value("summary").toString();
+    it.publishedAt = FeedParser::parseDate(o.value("date_published").toString());
+    if (!it.publishedAt.isValid()) it.publishedAt = FeedParser::parseDate(o.value("date_modified").toString());
+    const auto authors = o.value("authors").toArray();
+    if (!authors.isEmpty()) it.author = authors.first().toObject().value("name").toString();
+    else it.author = o.value("author").toObject().value("name").toString();
+    return it;
+}
+
+ParseResult parseJsonFeed(const QJsonObject& root, const QUrl& base, FeedParser::Mode mode) {
+    ParseResult res;
     res.feed.title = root.value("title").toString();
     res.feed.siteUrl = root.value("home_page_url").toString();
-    for (const auto v : root.value("items").toArray()) {
-        const QJsonObject o = v.toObject();
-        ParsedItem it;
-        it.guid = o.value("id").toVariant().toString();
-        it.url = o.value("url").toString();
-        it.title = o.value("title").toString();
-        it.contentHtml = o.value("content_html").toString();
-        if (it.contentHtml.isEmpty()) it.contentHtml = textToHtml(o.value("content_text").toString());
-        if (it.contentHtml.isEmpty()) it.contentHtml = o.value("summary").toString();
-        if (it.title.trimmed().isEmpty() && it.contentHtml.trimmed().isEmpty()
-            && (it.url.trimmed().isEmpty() || !isWebUrl(baseUrl.resolved(QUrl(it.url))))) {
-            res.error = "Invalid JSON Feed item";
-            return res;
-        }
-        it.publishedAt = FeedParser::parseDate(o.value("date_published").toString());
-        if (!it.publishedAt.isValid()) it.publishedAt = FeedParser::parseDate(o.value("date_modified").toString());
-        const auto authors = o.value("authors").toArray();
-        if (!authors.isEmpty()) it.author = authors.first().toObject().value("name").toString();
-        else it.author = o.value("author").toObject().value("name").toString();
-        res.feed.items.append(it);
+    const auto items = root.value("items").toArray();
+    for (qsizetype i = 0; i < items.size(); ++i) {
+        const auto item = jsonItem(items.at(i).toObject(), base);
+        if (item) res.feed.items.append(*item);
+        else if (mode == FeedParser::Mode::Validate)
+            return {false, {}, QStringLiteral("Invalid JSON Feed item %1").arg(i + 1)};
     }
+    if (!items.isEmpty() && res.feed.items.isEmpty()) return {false, {}, "No usable JSON Feed items"};
     res.ok = true;
     return res;
 }
@@ -363,7 +387,7 @@ QDateTime parseRfc822(const QString& text) {
 
 } // namespace
 
-ParseResult FeedParser::parse(const QByteArray& data, const QUrl& feedUrl, const QByteArray& charset) {
+ParseResult FeedParser::parse(const QByteArray& data, const QUrl& feedUrl, const QByteArray& charset, Mode mode) {
     ParseResult res;
     // A UTF-8 BOM or leading whitespace (common from misbehaving CMSs) defeats the JSON sniff, and
     // whitespace before "<?xml" is fatal to the XML parser. UTF-16 input starts with its BOM and is
@@ -382,12 +406,12 @@ ParseResult FeedParser::parse(const QByteArray& data, const QUrl& feedUrl, const
         }
         const auto root = doc.object();
         const QString version = root.value("version").toString();
-        static const QRegularExpression jsonFeedVersion(QStringLiteral(R"(^https?://jsonfeed\.org/version/[0-9]+(?:\.[0-9]+)?$)"));
-        if (!jsonFeedVersion.match(version).hasMatch()) {
+        static const QRegularExpression feedVersion(R"(^https?://jsonfeed[.]org/version/[0-9]+([.][0-9]+)*$)");
+        if (!feedVersion.match(version).hasMatch() || !root.value("items").isArray()) {
             res.error = "Not a JSON Feed document";
             return res;
         }
-        res = parseJsonFeed(root, feedUrl);
+        res = parseJsonFeed(root, feedUrl, mode);
         if (res.ok) finalizeItems(res.feed, feedUrl);
         return res;
     }
@@ -399,23 +423,27 @@ ParseResult FeedParser::parse(const QByteArray& data, const QUrl& feedUrl, const
     else if (const auto decoded = decodeWithCharset(body, charset)) r.addData(*decoded);
     else r.addData(body);
     if (!r.readNextStartElement()) {
+        res.mayBeHtml = true;
         res.error = r.hasError() ? r.errorString() : QStringLiteral("Empty document");
         return res;
     }
-    bool recognized = true;
-    if (isName(r, "rss")) recognized = parseRss(r, res.feed, r.namespaceUri().toString(), feedUrl);
+    if (isName(r, "rss")) parseRss(r, res.feed, r.namespaceUri().toString(), feedUrl);
     else if (isName(r, "feed") && (r.namespaceUri() == kAtomNs || r.namespaceUri() == kAtom03Ns))
         parseAtom(r, res.feed, r.namespaceUri().toString(), feedUrl);
-    else if (isName(r, "RDF")) recognized = parseRdf(r, res.feed, feedUrl);
-    else { res.error = "Unknown feed format: <" + r.name().toString() + ">"; return res; }
+    else if (isName(r, "RDF")) parseRdf(r, res.feed, feedUrl);
+    else {
+        res.mayBeHtml = !isName(r, "feed");
+        res.error = "Unknown feed format: <" + r.name().toString() + ">";
+        return res;
+    }
 
     while (!r.atEnd()) r.readNext();
     if (r.hasError()) {
         res.error = QStringLiteral("XML error at line %1: %2").arg(r.lineNumber()).arg(r.errorString());
-        qCWarning(rillParse) << feedUrl.toDisplayString(QUrl::RemoveUserInfo | QUrl::RemoveQuery) << res.error;
+        qCWarning(rillParse) << feedUrl.toDisplayString(QUrl::RemoveUserInfo | QUrl::RemovePath |
+                                                       QUrl::RemoveQuery | QUrl::RemoveFragment) << res.error;
         return res;
     }
-    if (!recognized) { res.error = "Missing RSS channel or items"; return res; }
     finalizeItems(res.feed, feedUrl);
     res.ok = true;
     return res;

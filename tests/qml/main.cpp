@@ -94,10 +94,6 @@ public:
             m_store.setRead(m_seedIds[i], i == 2);   // only "Alpha three" starts read
         }
     }
-    Q_INVOKABLE void repeatKey(int key) {
-        QKeyEvent event(QEvent::KeyPress, key, Qt::NoModifier, {}, true);
-        QCoreApplication::sendEvent(QGuiApplication::focusWindow(), &event);
-    }
     Q_INVOKABLE bool seedLargeFeedId() {
         QSqlQuery q(QSqlDatabase::database(QSqlDatabase::connectionNames().first()));
         // Change the key after insertion so later fixtures keep their usual AUTOINCREMENT range.
@@ -123,6 +119,15 @@ public:
             items << item(QStringLiteral("Bulk %1").arg(i), 1600000000 + i);
         m_store.upsertArticles(feedId, items, 1600001000);
         return feedId;
+    }
+    Q_INVOKABLE bool repeatKey(int key) {
+        auto* window = QGuiApplication::focusWindow();
+        if (!window) return false;
+        QKeyEvent event(QEvent::KeyPress, key, Qt::NoModifier, "\r", true);
+        return QCoreApplication::sendEvent(window, &event);
+    }
+    Q_INVOKABLE QString feedTitle(qint64 id) const {
+        return m_store.feed(id).value_or(rill::FeedRecord{}).title;
     }
     Q_INVOKABLE qint64 localFeedId(const QString& url) const {
         for (const auto& feed : m_store.feeds(m_accountId))

@@ -109,6 +109,45 @@ private slots:
         QCOMPARE(r.feed.items[1].author, "Legacy");
         QCOMPARE(r.feed.items[1].contentHtml, "Plain text body");
     }
+    void jsonLegacyItems_data() {
+        QTest::addColumn<QByteArray>("item");
+        QTest::addColumn<QString>("id");
+        QTest::addColumn<QString>("url");
+        QTest::newRow("numeric-id") << QByteArray(R"({"id":9007199254740993,"content_text":"post"})")
+                                    << QString("9007199254740993") << QString();
+        QTest::newRow("nullable-text") << QByteArray(R"({"id":"1","title":null,"summary":null,"content_html":null,"content_text":"post"})")
+                                       << QString("1") << QString();
+        QTest::newRow("url-only") << QByteArray(R"({"id":"2","url":"/post"})") << QString("2") << QString("https://site.test/post");
+        QTest::newRow("image-only") << QByteArray(R"({"id":"3","image":"image.png"})") << QString("3") << QString("https://site.test/image.png");
+        QTest::newRow("attachment-only") << QByteArray(R"({"id":"4","attachments":[{"url":"audio.mp3"}]})")
+                                         << QString("4") << QString("https://site.test/audio.mp3");
+    }
+    void jsonLegacyItems() {
+        QFETCH(QByteArray, item);
+        QFETCH(QString, id);
+        QFETCH(QString, url);
+        const QByteArray json = "{\"version\":\"https://jsonfeed.org/version/1.1\",\"title\":\"News\",\"items\":[";
+        const auto result = FeedParser::parse(json + item + "]}", QUrl("https://site.test/feed"));
+        QVERIFY2(result.ok, qPrintable(result.error));
+        QCOMPARE(result.feed.items.size(), 1);
+        QCOMPARE(result.feed.items.first().guid, id);
+        QCOMPARE(result.feed.items.first().url, url);
+        if (url.isEmpty()) QCOMPARE(result.feed.items.first().contentHtml, "post");
+    }
+    void malformedJsonItemDiscardsEarlierItems() {
+        const QUrl url("https://example.test/feed");
+        const QByteArray first = "{\"version\":\"https://jsonfeed.org/version/1.1\",\"title\":\"News\","
+                                 "\"items\":[{\"id\":\"1\",\"content_text\":\"First\"}";
+        const auto broken = FeedParser::parse(first + ",null]}", url);
+        QVERIFY(!broken.ok);
+        QVERIFY(!broken.error.isEmpty());
+        QVERIFY(broken.feed.items.isEmpty());
+
+        const auto retry = FeedParser::parse(first + "]}", url);
+        QVERIFY2(retry.ok, qPrintable(retry.error));
+        QCOMPARE(retry.feed.items.size(), 1);
+        QCOMPARE(retry.feed.items.first().guid, "1");
+    }
     void brokenXmlFails() {
         auto r = FeedParser::parse(fixture("broken.xml"), QUrl("https://x/"));
         QVERIFY(!r.ok);

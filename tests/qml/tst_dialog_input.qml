@@ -23,6 +23,7 @@ Item {
     AddFeedDialog { id: addFeed }
     SignalSpy { id: acceptedSpy; target: confirm; signalName: "accepted" }
     SignalSpy { id: closedSpy; target: confirm; signalName: "closed" }
+    SignalSpy { id: subscriptionFailures; target: App; signalName: "feedSubscriptionFailed" }
     SignalSpy { id: toastSpy; target: App; signalName: "toast" }
     SignalSpy { id: failedSpy; target: App; signalName: "accountSetupFailed" }
 
@@ -173,6 +174,66 @@ Item {
             TestSeed.removeFeed(id)
             compare(TestSeed.localFeedId(rss), 0)
         }
+        function test_heldEnterDoesNotRepeatSubmission() {
+            addFeed.show()
+            const input = field(addFeed, "Website or feed URL")
+            input.text = "javascript:void(0)"
+            subscriptionFailures.clear()
+            keyClick(Qt.Key_Return)
+            compare(subscriptionFailures.count, 1)
+            for (const control of [input, field(addFeed, "Title (optional)"), button(addFeed, "Add (Enter)")]) {
+                if (control.focusInput) control.focusInput()
+                else control.forceActiveFocus()
+                verify(TestSeed.repeatKey(Qt.Key_Return))
+                verify(TestSeed.repeatKey(Qt.Key_Enter))
+                compare(subscriptionFailures.count, 1)
+            }
+            keyClick(Qt.Key_Return)
+            compare(subscriptionFailures.count, 2)
+        }
+        function test_choiceTitleFallback_data() {
+            return [{tag: "advertised", feed: "", manual: "", expected: "Daily & more"},
+                    {tag: "published", feed: "Published", manual: "", expected: "Published"},
+                    {tag: "manual", feed: "Published", manual: " Custom ", expected: "Custom"}]
+        }
+        function test_choiceTitleFallback(data) {
+            const feed = TestSeed.servePage("<rss><channel><title>" + data.feed + "</title></channel></rss>")
+            const site = TestSeed.servePage('<link rel="alternate" type="application/rss+xml" title="Daily &amp; more" href="' + feed + '">')
+            App.handleInstanceMessage("subscribe " + site)
+            const list = findChild(addFeed, "feedChoices")
+            tryCompare(list, "activeFocus", true)
+            const name = field(addFeed, "Title (optional)")
+            keyClick(Qt.Key_Backtab)
+            tryCompare(name, "inputFocused", true)
+            name.text = data.manual
+            keyClick(Qt.Key_Tab)
+            tryCompare(list, "activeFocus", true)
+            keyClick(Qt.Key_Return)
+            tryCompare(addFeed, "open", false)
+            const id = TestSeed.localFeedId(feed)
+            verify(id > 0)
+            try { compare(TestSeed.feedTitle(id), data.expected) }
+            finally { TestSeed.removeFeed(id) }
+        }
+        function test_choiceHidesUserInfoButKeepsRequestUrl_data() {
+            return [{tag: "untitled", title: ""}, {tag: "titled", title: "News"}]
+        }
+        function test_choiceHidesUserInfoButKeepsRequestUrl(data) {
+            const feed = TestSeed.servePage("<rss><channel/></rss>")
+            const privateUrl = feed.replace("://", "://demo:sample@")
+            const site = TestSeed.servePage('<link rel="alternate" type="application/rss+xml" title="' + data.title + '" href="' + privateUrl + '">')
+            App.handleInstanceMessage("subscribe " + site)
+            const list = findChild(addFeed, "feedChoices")
+            tryCompare(list, "activeFocus", true)
+            tryVerify(() => list.currentItem !== null)
+            verify(!find(list.currentItem, c => typeof c.text === "string" && c.text.includes("demo:sample")))
+            verify(!!find(list.currentItem, c => c.text === feed))
+            keyClick(Qt.Key_Return)
+            tryCompare(addFeed, "open", false)
+            const id = TestSeed.localFeedId(privateUrl)
+            verify(id > 0)
+            TestSeed.removeFeed(id)
+        }
         function test_chooseOnlyAValidFeed() {
             const bad = TestSeed.servePage("<html>Not a feed</html>")
             const good = TestSeed.servePage('{"version":"https://jsonfeed.org/version/1.1","title":"Weekly","items":[]}')
@@ -197,13 +258,18 @@ Item {
             TestSeed.removeFeed(id)
             compare(TestSeed.localFeedId(bad), 0)
         }
-        function test_compactChooserFollowsSelectionAndCancelsOnEdit() {
+        function test_compactChooserFollowsSelectionAndCancelsOnEdit_data() {
+            return [{tag: "dark-small", dark: true, size: 12}, {tag: "dark-large", dark: true, size: 20},
+                    {tag: "light-small", dark: false, size: 12}, {tag: "light-large", dark: false, size: 20}]
+        }
+        function test_compactChooserFollowsSelectionAndCancelsOnEdit(data) {
             const links = []
             for (let i = 0; i < 6; ++i)
                 links.push('<link rel="alternate" type="application/rss+xml" href="/rss' + i + '">')
             const site = TestSeed.servePage(links.join(""))
             const originalHeight = root.height
             try {
+                verify(TestSeed.setTheme(data.dark, data.size))
                 root.height = 320
                 addFeed.show()
                 const u = field(addFeed, "Website or feed URL")
@@ -222,7 +288,22 @@ Item {
                 compare(TestSeed.localFeedId(site), 0)
             } finally {
                 root.height = originalHeight
+                TestSeed.setTheme(true, 12)
             }
+        }
+        function test_forwardedFeedSurvivesCancellingChooser() {
+            Style.reduceMotion = true
+            const feed = TestSeed.servePage("<rss><channel><title>Next</title></channel></rss>")
+            const page = TestSeed.servePage('<link rel="alternate" type="application/rss+xml" href="/other">')
+            const list = findChild(addFeed, "feedChoices")
+            App.handleInstanceMessage("subscribe " + page)
+            tryCompare(list, "activeFocus", true)
+            App.handleInstanceMessage("subscribe " + feed)
+            verify(list.activeFocus)
+            keyClick(Qt.Key_Escape)
+            tryVerify(() => TestSeed.localFeedId(feed) > 0)
+            compare(TestSeed.localFeedId(page), 0)
+            TestSeed.removeFeed(TestSeed.localFeedId(feed))
         }
         function test_cancelAndReopenDropsTheFirstResponse() {
             const feed = TestSeed.servePage("<rss><channel><title>Old</title></channel></rss>")

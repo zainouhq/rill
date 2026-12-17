@@ -26,12 +26,20 @@ QUrl normalizeWebUrl(const QString& input) {
     return isWebUrl(url) ? url : QUrl();
 }
 
-QByteArray subscriptionHash(const QUrl& url) {
-    return QCryptographicHash::hash(url.toEncoded(QUrl::RemoveFragment), QCryptographicHash::Sha256);
+QUrl canonicalFeedUrl(QUrl url) {
+    url.setFragment({});
+    if ((url.scheme() == u"https" && url.port() == 443) || (url.scheme() == u"http" && url.port() == 80))
+        url.setPort(-1);
+    return url;
 }
 
 QUrl subscriptionUrl(const QString& input) {
-    return normalizeWebUrl(input).adjusted(QUrl::RemoveFragment);
+    return canonicalFeedUrl(normalizeWebUrl(input));
+}
+
+QByteArray subscriptionHash(const QUrl& url) {
+    if (url.isEmpty()) return {};
+    return QCryptographicHash::hash(canonicalFeedUrl(url).toEncoded(), QCryptographicHash::Sha256);
 }
 
 }

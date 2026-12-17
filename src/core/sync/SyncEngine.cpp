@@ -250,12 +250,14 @@ bool SyncEngine::applyBatch(const AccountRecord& account, const ItemBatch& batch
                 error = QStringLiteral("Another subscription already uses this feed destination.");
             } else if (changed && r.notModified && !feed.resolvedUrlHash.isEmpty()) {
                 // A validator for a previous destination cannot validate this one.
-                feed.etag.clear();
-                feed.lastModified.clear();
                 error = QStringLiteral("Feed destination changed. Retry to fetch the full feed.");
             }
         }
         if (!error.isEmpty()) {
+            if (r.resetValidators || (changed && r.notModified)) {
+                feed.etag.clear();
+                feed.lastModified.clear();
+            }
             feed.failCount += 1;
             feed.lastError = error;
             feed.nextRefreshAt = now + backoffSeconds(feed.failCount);

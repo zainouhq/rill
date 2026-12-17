@@ -7,18 +7,42 @@
 namespace rill {
 
 namespace {
-QList<FeedCandidate> alternates(const QString& body, const QUrl& base) {
-    static const QSet<QString> formats{"application/rss+xml", "application/atom+xml", "application/feed+json"};
-    QList<FeedCandidate> result;
-    QSet<QUrl> seen;
-    const auto links = HtmlText::links(body);
-    for (const auto& link : links) {
-        if (!link.rel.simplified().split(' ').contains("alternate", Qt::CaseInsensitive)) continue;
-        if (!formats.contains(link.type.section(';', 0, 0).trimmed().toLower())) continue;
-        const auto url = base.resolved(QUrl(link.href)).adjusted(QUrl::RemoveFragment | QUrl::NormalizePathSegments);
-        if (!isWebUrl(url) || seen.contains(url)) continue;
+QList<FeedCandidate> alternates(const QString& body, const QUrl& pageUrl) {
+    constexpr qsizetype maxChoices = 50;
+    const auto declared = pageUrl.resolved(QUrl(HtmlText::baseHref(body)));
+    const auto base = isWebUrl(declared) ? declared : pageUrl;
+    QList<FeedCandidate> result, legacy;
+    QSet<QUrl> seen, legacySeen;
+    bool hasJsonFeed = false;
+    HtmlText::visitLinks(body, [&](const HtmlText::Link& link) {
+        if (!link.rel.simplified().split(' ').contains("alternate", Qt::CaseInsensitive)) return true;
+        const auto type = link.type.section(';', 0, 0).trimmed().toLower();
+        const bool generic = type == "application/json";
+        if (!generic && type != "application/rss+xml" && type != "application/atom+xml" && type != "application/feed+json")
+            return true;
+        const auto url = canonicalFeedUrl(base.resolved(QUrl(link.href)).adjusted(QUrl::NormalizePathSegments));
+        if (!isWebUrl(url)) return true;
+        if (type == "application/feed+json") hasJsonFeed = true;
+        if (seen.contains(url)) return true;
+
+        // Generic JSON can also be an API. Keep a bounded fallback for JSON Feed
+        // 1.0, used only if there is no explicit JSON Feed alternate.
+        if (generic) {
+            if (!hasJsonFeed && legacy.size() < maxChoices && !legacySeen.contains(url)) {
+                legacySeen.insert(url);
+                legacy.append({url, link.title.simplified(), std::nullopt});
+            }
+            return true;
+        }
         seen.insert(url);
         result.append({url, link.title.simplified(), std::nullopt});
+        return result.size() < maxChoices;
+    });
+    if (!hasJsonFeed) {
+        for (const auto& candidate : legacy) {
+            if (result.size() == maxChoices) break;
+            if (!seen.contains(candidate.url)) result.append(candidate);
+        }
     }
     return result;
 }
@@ -42,18 +66,17 @@ void FeedDiscovery::discover(const QUrl& url, Callback<QList<FeedCandidate>> don
         done(Outcome::failure("Enter a website or feed URL"));
         return;
     }
-    FeedRecord feed;
-    feed.url = url.toString(QUrl::RemoveFragment);
-    auto* reply = FeedRequest::get(m_nam, feed, m_timeoutMs);
+    const auto requested = canonicalFeedUrl(url);
+    auto* reply = FeedRequest::get(m_nam, requested, m_timeoutMs);
     m_reply = reply;
-    connect(reply, &QNetworkReply::finished, this, [this, reply, requested = feed.url, done = std::move(done)] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, requested, done = std::move(done)] {
         if (reply != m_reply) return;
         m_reply.clear();
         std::optional<QString> body;
         auto fetched = FeedRequest::read(reply, &body);
-        const auto finalUrl = reply->url().adjusted(QUrl::RemoveFragment);
+        const auto finalUrl = canonicalFeedUrl(reply->url());
         if (fetched.error.isEmpty() && !fetched.notModified) {
-            fetched.requestedUrl = requested;
+            fetched.requestedUrl = requested.toString();
             done(Outcome::success({{finalUrl, fetched.feed.title, std::move(fetched)}}));
             return;
         }

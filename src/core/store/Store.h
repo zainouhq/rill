@@ -161,6 +161,7 @@ signals:
 private:
     bool exec(QSqlQuery& query, const char* what) const;
     bool initializeSchema(QString* error);
+    bool writeFeed(const FeedRecord& f);
     qint64 insertFeedRow(const FeedRecord& f);
     bool writeArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 fetchedAt, UpsertResult& result);
     qint64 findOrInsertFolder(const FolderRecord& f);

@@ -37,6 +37,7 @@ struct FeedFetchResult {
     QString requestedUrl;   // initial subscription URL, before redirects
     qint64 addressRevision = 0;
     QByteArray resolvedUrlHash;
+    bool resetValidators = false;  // Retry unconditionally after an unsolicited 304.
 };
 
 struct SyncCursor {
