@@ -156,6 +156,25 @@ private slots:
         QVERIFY(server.unread.isEmpty());
         QCOMPARE(store->pendingActionCount(), 0);
     }
+    void rejectedRetryCannotOutliveItsReversal() {
+        Store s; QVERIFY(s.open(":memory:")); seed(s);
+        ActionQueue queue(s);
+        FakeSource src;
+        queue.record(acc, art1, "read", 1);
+        src.failActions = {"read"};
+        src.failureMessage = "network: lost reply";
+        queue.drain(src, acc, [](auto) {});
+        queue.record(acc, art1, "unread", 2);
+        // The retry of the old edit fails permanently, the correction succeeds.
+        src.failureMessage = "invalid edit";
+        queue.drain(src, acc, [](auto) {});
+        QCOMPARE(src.pushed.size(), 1);
+        QCOMPARE(src.pushed.last().action, "unread");
+        src.failActions.clear();
+        queue.drain(src, acc, [](auto) {});
+        QCOMPARE(src.pushed.last().action, "unread");
+        QCOMPARE(s.pendingActionCount(), 0);
+    }
     void rejectsCrossAccountEdits_data() {
         QTest::addColumn<bool>("legacy");
         QTest::newRow("enqueue") << false;

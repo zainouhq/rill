@@ -27,6 +27,7 @@ public:
 private:
     struct Drain;
     void drainNext(const std::shared_ptr<Drain>& d);
+    bool recordRejection(const PendingAction& rejected);
     bool mayHaveReachedServer(const PendingAction& action) const;
     Store& m_store;
     const qint64 m_recoveredThrough;

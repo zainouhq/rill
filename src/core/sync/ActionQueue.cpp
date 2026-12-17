@@ -1,5 +1,6 @@
 #include "ActionQueue.h"
 #include "Log.h"
+#include <algorithm>
 
 namespace rill {
 
@@ -89,6 +90,22 @@ void ActionQueue::drain(Source& source, qint64 accountId, std::function<void(Dra
     drainNext(d);
 }
 
+bool ActionQueue::recordRejection(const PendingAction& rejected) {
+    // A retry can fail after the server applied the original request. If a
+    // correction is queued, never retry the rejected edit after that correction.
+    if (rejected.articleId) {
+        const auto inverse = opposite(rejected.action);
+        for (const auto& later : m_store.pendingActionsFor(rejected.accountId, *rejected.articleId)) {
+            if (later.id <= rejected.id || later.action != inverse) continue;
+            auto& through = m_uncertainThrough[rejected.accountId];
+            through = std::max(through, later.id);
+            return m_store.removeActions({rejected.id});
+        }
+    }
+    m_store.bumpActionAttempts(rejected.id);
+    return true;
+}
+
 void ActionQueue::drainNext(const std::shared_ptr<Drain>& d) {
     // A loop rather than recursion: a push that completes synchronously (the Source contract allows
     // it) lets this loop carry on, and only a push completing later re-enters from its callback.
@@ -135,7 +152,7 @@ void ActionQueue::drainNext(const std::shared_ptr<Drain>& d) {
         m_inFlight = ids;
         d->pushing = true;
         d->completedInPush = false;
-        auto complete = [this, d, ids, start, action = next->action](Result<Unit> r) {
+        auto complete = [this, d, ids, start, pending = *next](Result<Unit> r) {
             m_inFlight.clear();
             const auto uncertain = [&] {
                 auto& through = m_uncertainThrough[d->accountId];
@@ -161,8 +178,11 @@ void ActionQueue::drainNext(const std::shared_ptr<Drain>& d) {
                 d->next = start;
             } else {
                 ++d->result.failed;
-                qCWarning(rillSync) << "push failed" << action << r.error;
-                m_store.bumpActionAttempts(ids.first());
+                qCWarning(rillSync) << "push failed" << pending.action << r.error;
+                if (!recordRejection(pending)) {
+                    d->result.stoppedOn = "Cannot save sync progress";
+                    d->next = d->ids.size();
+                }
             }
             if (d->pushing) d->completedInPush = true;
             else drainNext(d);
