@@ -15,6 +15,24 @@ static QByteArray fixture(const char* name) {
 class tst_feedparser : public QObject {
     Q_OBJECT
 private slots:
+    void invalidJsonFeedShapes() {
+        const QUrl url("https://site.example/feed");
+        for (const auto& items : {"null", "false", "{}", "[null]", "[{}]", "[42]", "[{\"id\":\"1\"}]",
+                                  "[{\"url\":\"file:///local\"}]", "[{\"title\":\"valid\"}, null]"}) {
+            const QByteArray json = QByteArray("{\"version\":\"https://jsonfeed.org/version/1.1\",\"items\":") + items + "}";
+            QVERIFY2(!FeedParser::parse(json, url).ok, items);
+        }
+        QVERIFY(!FeedParser::parse("{\"version\":\"https://jsonfeed.org/version/1.1\"}", url).ok);
+        QVERIFY(!FeedParser::parse("{\"version\":\"https://jsonfeed.org/docs\",\"items\":[]}", url).ok);
+        QVERIFY(FeedParser::parse("{\"version\":\"https://jsonfeed.org/version/1.1\",\"items\":[]}", url).ok);
+    }
+    void requireRssStructure() {
+        const QUrl url("https://example.test/feed");
+        QVERIFY(!FeedParser::parse("<rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'><rdf:Description/></rdf:RDF>", url).ok);
+        QVERIFY(!FeedParser::parse("<rss><description>Metadata</description></rss>", url).ok);
+        QVERIFY(FeedParser::parse("<rss><channel/></rss>", url).ok);
+        QVERIFY(FeedParser::parse("<rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#' xmlns='http://purl.org/rss/1.0/'><channel/></rdf:RDF>", url).ok);
+    }
     void rejectsTrailingXml() {
         QVERIFY(!FeedParser::parse("<rss><channel/></rss><rss/>", QUrl("https://example.test/feed")).ok);
     }

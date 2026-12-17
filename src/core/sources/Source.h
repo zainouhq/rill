@@ -34,6 +34,9 @@ struct FeedFetchResult {
     bool notModified = false;
     QString etag, lastModified, error;
     ParsedFeed feed;
+    QString requestedUrl;   // initial subscription URL, before redirects
+    qint64 addressRevision = 0;
+    QByteArray resolvedUrlHash;
 };
 
 struct SyncCursor {

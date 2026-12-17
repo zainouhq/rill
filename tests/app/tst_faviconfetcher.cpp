@@ -57,6 +57,47 @@ class tst_faviconfetcher : public QObject {
     };
 
 private slots:
+    void redirectedFailureLogsOnlyStatus() {
+        FakeHttpServer site;
+        site.routeStatic("/favicon.ico", 302, {}, {{"Location", "/missing?demo=synthetic"}});
+        QTemporaryDir cache;
+        Fixture f(site.baseUrl());
+        FaviconFetcher fetcher(f.store, &nam, cache.path());
+        QSignalSpy finished(&nam, &QNetworkAccessManager::finished);
+        QTest::ignoreMessage(QtInfoMsg, "favicon request failed, HTTP status 404");
+        fetcher.fetchMissing(f.account);
+        QTRY_COMPARE(finished.size(), 1);
+    }
+    void redirectedInvalidImageHidesPath() {
+        FakeHttpServer site;
+        site.routeStatic("/favicon.ico", 302, {}, {{"Location", "/private-token/icon"}});
+        site.routeStatic("/private-token/icon", 200, "not an image");
+        QTemporaryDir cache;
+        Fixture f(site.baseUrl());
+        FaviconFetcher fetcher(f.store, &nam, cache.path());
+        QSignalSpy finished(&nam, &QNetworkAccessManager::finished);
+        QTest::ignoreMessage(QtInfoMsg, "favicon is not an image");
+        fetcher.fetchMissing(f.account);
+        QTRY_COMPARE(finished.size(), 1);
+    }
+    void correctedSiteRetriesAfterFailure() {
+        FakeHttpServer oldSite, newSite;
+        newSite.routeStatic("/favicon.ico", 200, kPng);
+        QTemporaryDir cache;
+        Fixture f(oldSite.baseUrl());
+        FaviconFetcher fetcher(f.store, &nam, cache.path());
+        QSignalSpy finished(&nam, &QNetworkAccessManager::finished);
+        QSignalSpy saved(&fetcher, &FaviconFetcher::fetched);
+        fetcher.fetchMissing(f.account);
+        QTRY_COMPARE(finished.size(), 1);
+        QCOMPARE(saved.size(), 0);
+        auto feed = *f.store.feed(f.feed);
+        feed.siteUrl = newSite.baseUrl();
+        QVERIFY(f.store.updateFeed(feed));
+        fetcher.fetchMissing(f.account);
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 1, 1500);
+        QCOMPARE(newSite.requests.size(), 1);
+    }
     void refetchesIconAfterCacheWasCleared() {
         FakeHttpServer srv;
         srv.routeStatic("/favicon.ico", 200, kPng);

@@ -183,7 +183,7 @@ ApplicationWindow {
             // A click (or N/P) opens the selected view: closes the overlay or pushes the list. J/K only
             // move the selection, so subscriptions can be browsed; Enter then opens the list.
             onViewSelected: function(kind, id) { if (!win.browsingSidebar && win.mode !== 3) win.ensureFocusVisible(2) }
-            onRenameRequested: function(feedId) { win.renameFeed(feedId) }
+            onManageRequested: function(kind, itemId, removing, parentId) { editor.begin(kind, itemId, removing, parentId) }
             Behavior on x { enabled: panes.animate; NumberAnimation { duration: Style.d(win.mode === 1 ? Style.stackPush : win.mode === 2 ? Style.overlaySlide : Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
             Behavior on width { enabled: panes.animate; NumberAnimation { duration: Style.d(Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
             Behavior on opacity { NumberAnimation { duration: Style.d(Style.fade) } }
@@ -252,9 +252,13 @@ ApplicationWindow {
         id: dialogs
         anchors.fill: parent
         z: 50                                                  // above the Banner (40): the z values inside only order the modals
-        readonly property bool dialogOpen: addFeed.open || addUrl.open || confirm.open || renameDlg.open || freshRss.open || shortcutsDlg.open
+        readonly property bool dialogOpen: addFeed.open || addUrl.open || confirm.open || editor.open || freshRss.open || shortcutsDlg.open
         readonly property bool open: dialogOpen || settingsPage.open
-        AddFeedDialog { id: addFeed; onClosed: win.restoreFocus() }
+        AddFeedDialog {
+            id: addFeed
+            blocked: dialogs.open || sidebar.menuOpen
+            onClosed: win.restoreFocus()
+        }
         AddUrlDialog { id: addUrl; onClosed: win.restoreFocus() }
         ConfirmDialog {
             id: confirm
@@ -264,7 +268,15 @@ ApplicationWindow {
                 win.restoreFocus()
             }
         }
-        RenameFeedDialog { id: renameDlg; onClosed: win.restoreFocus() }
+        EditSubscriptionDialog {
+            id: editor
+            onClosed: {
+                if (!committed) { win.restoreFocus(); return }
+                if (!feed && !itemId && win.mode === 3) win.sidebarCollapsed = false
+                win.ensureFocusVisible(1)
+                Qt.callLater(sidebar.revealSelection)
+            }
+        }
         FreshRssDialog { id: freshRss; onClosed: win.restoreFocus() }
         ShortcutsDialog { id: shortcutsDlg; onClosed: win.restoreFocus() }
         SettingsPage { id: settingsPage }
@@ -282,7 +294,6 @@ ApplicationWindow {
         }
         App.markAllRead(App.viewKind, App.viewId)
     }
-    function renameFeed(feedId) { renameDlg.feedId = feedId; renameDlg.show() }
     // One action per open dialog: it is cleared on the first accept (and on close), so a second
     // accept from a double click does nothing instead of falling through to another action.
     Connections { target: confirm
@@ -299,6 +310,7 @@ ApplicationWindow {
     }
     // A new view or view mode closes the web page first (a mode change can keep the view, so no viewChanged).
     Connections { target: App
+        function onFeedRemovalRequested(feedId) { editor.begin(5, feedId, true, 0) }
         function onViewChanged() { if (win.browserOpen) win.closeBrowser() }
         function onViewModeChanged() { if (win.browserOpen) win.closeBrowser() } }
     Connections { target: App; function onAuthRequired(accountId, name) { banner.accountId = accountId; banner.show("Sign-in expired for " + name, "Sign in again") } }
@@ -345,6 +357,9 @@ ApplicationWindow {
     Shortcut { sequences: ["A"]; enabled: win.keysEnabled; onActivated: win.markAllRead() }
     Shortcut { sequences: ["/"]; enabled: win.keysEnabled; onActivated: { win.ensureFocusVisible(2); articleList.focusSearch() } }
     Shortcut { sequences: ["Ctrl+F"]; enabled: !win.modal; onActivated: { win.ensureFocusVisible(2); articleList.focusSearch() } }
+    Shortcut { sequence: "Ctrl+Shift+N"; enabled: win.keysEnabled; onActivated: editor.begin(4, 0, false, 0) }
+    Shortcut { sequence: "F2"; enabled: win.arrowsEnabled && win.focusedPane === 1; onActivated: sidebar.manageCurrent(false) }
+    Shortcut { sequence: "Delete"; enabled: win.arrowsEnabled && win.focusedPane === 1; onActivated: sidebar.manageCurrent(true) }
     Shortcut { sequences: ["Ctrl+N", "Meta+N"]; enabled: !win.modal; onActivated: addFeed.show() }
     // The view-mode switch, left to right: Starred, Unread, All.
     Shortcut { sequences: ["Ctrl+1"]; enabled: !win.modal; onActivated: App.viewMode = 2 }
@@ -360,7 +375,7 @@ ApplicationWindow {
     // Dialogs first: one opened from Settings sits above it and must close before Settings does.
     Shortcut { sequences: ["Ctrl+,"]; enabled: !dialogs.dialogOpen; onActivated: settingsPage.open ? settingsPage.close() : settingsPage.show() }
     Shortcut { sequences: ["Escape"]; onActivated: {
-        if (shortcutsDlg.open) shortcutsDlg.close(); else if (addFeed.open) addFeed.close(); else if (addUrl.open) addUrl.close(); else if (confirm.open) confirm.close(); else if (renameDlg.open) renameDlg.close(); else if (freshRss.open) freshRss.close()
+        if (shortcutsDlg.open) shortcutsDlg.close(); else if (addFeed.open) addFeed.close(); else if (addUrl.open) addUrl.close(); else if (confirm.open) confirm.close(); else if (editor.open) editor.close(); else if (freshRss.open) freshRss.close()
         else if (settingsPage.open) settingsPage.close()
         else if (articleList.searchOpen) { articleList.closeSearch(); win.focusPane(2) }
         else if (win.typing) win.focusPane(win.focusedPane)

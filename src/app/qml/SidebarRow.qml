@@ -80,5 +80,5 @@ Item {
     Badge { id: badge; anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter; value: model.unreadCount; visible: !row.isAccount }
     Rectangle { visible: model.hasError; width: 6; height: 6; anchors.right: parent.right; anchors.rightMargin: 4; anchors.verticalCenter: parent.verticalCenter; color: Theme.red }
     TapHandler { acceptedButtons: Qt.LeftButton; enabled: model.viewKind >= 0; onTapped: row.activated(); onDoubleTapped: if (row.isFolder) row.toggled() }
-    TapHandler { acceptedButtons: Qt.RightButton; enabled: row.isFeed || row.isFolder; onTapped: function(eventPoint) { row.menuRequested(eventPoint.position.x, eventPoint.position.y) } }
+    TapHandler { acceptedButtons: Qt.RightButton; enabled: row.isFeed || row.isFolder || row.model.viewKind === 3; onTapped: function(eventPoint) { row.menuRequested(eventPoint.position.x, eventPoint.position.y) } }
 }

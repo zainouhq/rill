@@ -27,6 +27,16 @@ the font or size of article text independently, open Settings (`Ctrl+,`) → Rea
 The window has up to four panes: Accounts, subscriptions, the article list and the article.
 Accounts stays hidden until you press `Left` on the subscriptions pane; `Right` puts it away.
 
+- **Subscribe.** Press `Ctrl+N` (`⌘N` on macOS), paste a website or a direct feed URL,
+  and press Enter. Rill adds a valid direct feed to Local immediately. If a website
+  advertises RSS, Atom or JSON feeds, choose one with the arrow keys and press Enter.
+  If the site lists none, paste the feed URL into the same field. Esc cancels the request.
+- **Organize Local.** Use `Ctrl+Shift+N` to create a folder. In the sidebar, press `F2`
+  to rename or move a feed or folder. Tab to the destination list and use the arrow keys
+  to choose a parent. You can also correct a direct feed URL here. Rill checks the new
+  address and keeps your articles, stars and Reader View preference. Press `Delete` in
+  the sidebar to review a removal or `Esc` to cancel. Removing a folder moves its
+  contents up one level. Removing a feed deletes its articles, including starred ones.
 - **View modes.** The switch at the bottom of the article list (or `Ctrl+1` / `Ctrl+2` /
   `Ctrl+3`) shows Starred, Unread or All. In Unread and Starred, subscriptions with nothing to
   show are hidden. The one you have open stays until you move to another, and failing feeds
@@ -157,10 +167,16 @@ Useful flags:
 The full keyboard map is documented inside the app: press `?`, or open Settings (`Ctrl+,`) and
 see the Shortcuts section.
 
-### Upgrading a local library
+### Pre-release databases
 
 Local folders can be nested up to 64 levels. Existing names such as `Tech / Deep`
 remain single folder names. OPML import and export preserve folder nesting.
+
+Until the first release, Rill creates a single version 1 schema shared by
+subscription editing and reordering. Incompatible development databases are
+left intact. Use a fresh path with `--db` to try this build. You can export
+subscriptions as OPML from the original build and import them into the new
+database. OPML does not include articles, read status or stars.
 
 Before upgrading, quit Rill and privately back up `rill.db` together with any
 `rill.db-wal` and `rill.db-shm` files. The default directory on Linux is

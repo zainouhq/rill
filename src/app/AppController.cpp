@@ -8,6 +8,8 @@
 #include <algorithm>
 #include <utility>
 #include <QClipboard>
+#include <QCryptographicHash>
+#include <QDataStream>
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QFile>
@@ -26,7 +28,8 @@ using namespace rill;
 AppController::AppController(Store& store, SyncEngine& engine, Settings& settings, ThemeProvider& theme,
                              ReaderExtractor* extractor, QNetworkAccessManager* nam, QObject* parent)
     : QObject(parent), m_store(store), m_engine(engine), m_settings(settings), m_theme(theme), m_extractor(extractor),
-      m_nam(nam), m_sidebar(store, ViewFilter(settings.viewMode())), m_articles(store), m_accounts(store) {
+      m_nam(nam), m_discovery(networkManager()), m_editDiscovery(networkManager()),
+      m_sidebar(store, ViewFilter(settings.viewMode())), m_articles(store), m_accounts(store) {
     // Spec §8/§17: the footer counts only actions that outlived a sync cycle of their account, so
     // a change made a moment ago doesn't flash "1 pending" before a drain has had a go at it. The
     // engine runs account jobs back to back (the first right after syncingChanged, each next one
@@ -63,12 +66,6 @@ AppController::AppController(Store& store, SyncEngine& engine, Settings& setting
     });
     connect(&m_store, &Store::feedsChanged, this, [this] {
         if (!m_sidebar.contains(m_view.kind, m_view.id)) openView(int(ViewKind::All), 0);
-    });
-    // A re-save or a later unread edit supersedes an open confirmation, even
-    // within the same second. The store reports these IDs only after commit.
-    connect(&m_store, &Store::articlesChanged, this, [this](const QSet<qint64>& markedUnread) {
-        if (!markedUnread.isEmpty())
-            m_confirmReadIds.removeIf([&](qint64 id) { return markedUnread.contains(id); });
     });
     connect(&m_store, &Store::pendingActionsChanged, this, &AppController::updatePendingCount);
     connect(&m_settings, &Settings::changed, this, &AppController::applySettings);
@@ -126,7 +123,8 @@ void AppController::setViewMode(int mode) {
     else openView(int(ViewKind::All), 0);
 }
 
-void AppController::selectView(int viewKind, qint64 id) {
+void AppController::selectView(int viewKind, const QVariant& idValue) {
+    auto id = idValue.toLongLong();
     if (!validView(viewKind, id)) return;
     // The UI can only select rows the sidebar shows; anything else lands on the top row.
     if (!m_sidebar.contains(ViewKind(viewKind), id) || !m_sidebar.shows(ViewKind(viewKind), id)) { viewKind = int(ViewKind::All); id = 0; }
@@ -179,7 +177,8 @@ std::optional<QList<qint64>> AppController::listedUnread(const ViewSelector& vie
     return out;
 }
 
-int AppController::unreadCountInView(int viewKind, qint64 id) {
+int AppController::unreadCountInView(int viewKind, const QVariant& idValue) {
+    const auto id = idValue.toLongLong();
     if (!validView(viewKind, id)) return 0;
     const ViewSelector v = scoped(viewKind, id);
     if (const auto listed = listedUnread(v)) return int(listed->size());
@@ -204,24 +203,25 @@ bool AppController::queueMarkedRead(const QHash<qint64, QList<qint64>>& idsByAcc
 }
 
 int AppController::prepareMarkAllRead() {
-    if (const auto listed = listedUnread(m_view)) m_confirmReadIds = *listed;
-    else m_confirmReadIds = m_store.unreadArticleIds(m_view, QDateTime::currentSecsSinceEpoch());
+    m_confirmReadIds = m_store.unreadSnapshot(m_view, QDateTime::currentSecsSinceEpoch(), listedUnread(m_view));
     return int(m_confirmReadIds.size());
 }
 
 int AppController::confirmMarkAllRead() {
-    return markReadByIds(std::exchange(m_confirmReadIds, {}));
+    const auto snapshot = std::exchange(m_confirmReadIds, {});
+    return markReadByIds(snapshot.keys(), snapshot);
 }
 
-int AppController::markReadByIds(const QList<qint64>& ids) {
-    if (ids.isEmpty() || !m_store.beginBulk()) return 0;
-    const auto result = m_store.markReadByIds(ids);
+int AppController::markReadByIds(const QList<qint64>& ids, const QHash<qint64, qint64>& revisions) {
+    if (ids.isEmpty() || !m_store.beginBulk(/*reserveWriter=*/true)) return 0;
+    const auto result = m_store.markReadByIds(ids, revisions);
     // A server stream could now include arrivals outside the confirmed or searched set.
     const bool queued = queueMarkedRead(result.idsByAccount, QString(), QDateTime::currentSecsSinceEpoch());
     return m_store.endBulk(queued) ? result.changed : 0;
 }
 
-int AppController::markAllRead(int viewKind, qint64 id) {
+int AppController::markAllRead(int viewKind, const QVariant& idValue) {
+    const auto id = idValue.toLongLong();
     if (!validView(viewKind, id)) return 0;
     const ViewSelector v = scoped(viewKind, id);
     const qint64 now = QDateTime::currentSecsSinceEpoch();   // one cutoff for the local mark and the queued server call
@@ -322,15 +322,50 @@ void AppController::setMarkReadOnScroll(qint64 accountId, bool on) {
     m_store.setAccountMarkReadOnScroll(accountId, on);
 }
 
-bool AppController::addFeed(const QString& url, const QString& title) {
+void AppController::addFeed(const QString& input, const QString& title, bool selected) {
+    m_discovery.cancel();
     const auto local = m_store.accountByKind("local");
-    const QString normalized = normalizeWebUrl(url).toString();
-    if (!local || normalized.isEmpty()) return false;
-    for (const auto& f : m_store.feeds(local->id)) if (normalizeWebUrl(f.url).toString() == normalized) return false;
-    FeedRecord f; f.accountId = local->id; f.url = normalized; f.title = title;
-    const qint64 id = m_store.upsertFeed(f);
-    if (id > 0) m_engine.refreshFeed(id);
-    return id > 0;
+    const auto url = subscriptionUrl(input);
+    if (!local || url.isEmpty() || m_store.subscribed(local->id, url)) {
+        emit feedSubscriptionFailed("Already subscribed or invalid URL");
+        return;
+    }
+    m_discovery.discover(url, [this, accountId = local->id, title, selected](Result<QList<FeedCandidate>> result) {
+        if (!result.ok) { emit feedSubscriptionFailed(result.error); return; }
+        const auto& candidate = result.value.first();
+        if (!candidate.validated) {
+            if (selected) {
+                emit feedSubscriptionFailed("That link is a website. Choose another feed or enter a direct feed URL.");
+                return;
+            }
+            QVariantList choices;
+            for (const auto& item : result.value)
+                choices << QVariantMap{{"url", item.url.toString()}, {"title", item.title}};
+            emit feedChoicesReady(choices);
+            return;
+        }
+
+        // Recheck the final URL after redirects and any imports during the request.
+        const auto& response = *candidate.validated;
+        if (!m_store.account(accountId)
+            || m_store.subscribed(accountId, QUrl(response.requestedUrl), 0, response.resolvedUrlHash)) {
+            emit feedSubscriptionFailed("Already subscribed or invalid URL");
+            return;
+        }
+        // Keep the response we validated, including the first articles and cache
+        // headers. A second request could return a different document.
+        FeedRecord feed;
+        feed.accountId = accountId;
+        feed.url = response.requestedUrl;
+        feed.resolvedUrlHash = response.resolvedUrlHash;
+        feed.title = title.trimmed().isEmpty() ? candidate.title : title.trimmed();
+        feed.siteUrl = response.feed.siteUrl;
+        feed.etag = response.etag;
+        feed.lastModified = response.lastModified;
+        if (m_store.saveValidatedFeed(feed, response.feed.items, QDateTime::currentSecsSinceEpoch()))
+            emit feedSubscribed(accountId);
+        else emit feedSubscriptionFailed("Could not save this subscription");
+    });
 }
 
 // Only the local account's subscriptions are Rill's to change. A FreshRSS feed removed here comes
@@ -341,12 +376,173 @@ bool AppController::isEditable(const FeedRecord& feed) const {
     return acc && acc->kind == "local";
 }
 
-bool AppController::removeFeed(qint64 feedId) {
+bool AppController::validDestination(qint64 accountId, qint64 folderId) const {
+    if (!folderId) return true;
+    const auto folder = m_store.folder(folderId);
+    return folder && folder->accountId == accountId && folder->remoteId.isEmpty();
+}
+
+QVariantMap AppController::folderDetails(const QVariant& idValue) {
+    const auto id = idValue.toLongLong();
+    const auto f = m_store.folder(id);
+    if (!f || !f->remoteId.isEmpty()) return {};
+    const auto account = m_store.account(f->accountId);
+    if (!account || account->kind != "local") return {};
+    return {{"id", SidebarModel::itemKey(id)}, {"title", f->title}, {"parentId", SidebarModel::itemKey(f->parentId.value_or(0))}};
+}
+
+QVariantList AppController::folderChoices(const QVariant& excludeIdValue) {
+    const auto excludeId = excludeIdValue.toLongLong();
+    const auto local = m_store.accountByKind("local");
+    if (!local) return {};
+    QVariantList choices{QVariantMap{{"id", 0}, {"path", "Local (top level)"}}};
+    QHash<qint64, QList<FolderRecord>> children;
+    for (const auto& f : m_store.folders(local->id))
+        if (f.id != excludeId && f.remoteId.isEmpty()) children[f.parentId.value_or(0)].append(f);
+    const auto append = [&](auto& self, qint64 parent, const QString& prefix) -> void {
+        QHash<QString, int> occurrences;
+        for (const auto& f : children.value(parent)) {
+            const int n = ++occurrences[f.title];
+            const QString path = prefix + f.title + (n > 1 ? QStringLiteral(" (%1)").arg(n) : QString());
+            choices << QVariantMap{{"id", SidebarModel::itemKey(f.id)}, {"path", path}};
+            self(self, f.id, path + " › ");
+        }
+    };
+    append(append, 0, {});
+    return choices;
+}
+
+void AppController::revealCreatedFolder(const QVariant& folderId) {
+    const auto id = folderId.toLongLong();
+    if (!m_sidebar.contains(ViewKind::Folder, id)) {
+        emit toast("Folder created in Local. Switch accounts to see it.");
+        return;
+    }
+    // Hold even an empty folder in Unread or Starred, then reveal any collapsed path.
+    const int kind = int(ViewKind::Folder);
+    openView(kind, id);
+    for (int row = m_sidebar.hiddenParentRow(kind, id); row >= 0; row = m_sidebar.hiddenParentRow(kind, id))
+        m_sidebar.toggleFolder(m_sidebar.rows().at(row).itemId);
+}
+
+qint64 AppController::saveFolder(qint64 id, const QString& title, qint64 parentId) {
+    // Reserve the writer before checking siblings, including for root-level creations.
+    if (!m_store.beginBulk(/*reserveWriter=*/true)) return 0;
+    const auto saved = saveFolderInTransaction(id, title, parentId);
+    return m_store.endBulk(saved != 0) ? saved : 0;
+}
+
+qint64 AppController::saveFolderInTransaction(qint64 id, const QString& title, qint64 parentId) {
+    const auto local = m_store.accountByKind("local");
+    const auto name = title.trimmed();
+    if (!local || name.isEmpty() || !validDestination(local->id, parentId)) return 0;
+    FolderRecord folder;
+    folder.accountId = local->id;
+    folder.title = name;
+    if (parentId) folder.parentId = parentId;
+    if (id) {
+        const auto old = m_store.folder(id);
+        if (!old || old->accountId != local->id || !old->remoteId.isEmpty()) return 0;
+        if (old->parentId == folder.parentId && old->title == name) return id;
+    }
+    // Import may preserve identical siblings. Never merge an interactive edit into one.
+    for (const auto& sibling : m_store.folders(local->id))
+        if (sibling.id != id && sibling.parentId == folder.parentId && sibling.title == name) return 0;
+    if (!id) return m_store.upsertFolder(folder);
+    return m_store.moveFolder(id, folder.parentId, name) ? id : 0;
+}
+
+bool AppController::removeFolder(const QVariant& idValue) {
+    const auto id = idValue.toLongLong();
+    return !folderDetails(id).isEmpty() && m_store.removeFolder(id);
+}
+
+void AppController::editFeed(const QVariant& idValue, const QString& title, const QString& input, const QVariant& folderIdValue) {
+    const auto id = idValue.toLongLong();
+    const auto folderId = folderIdValue.toLongLong();
+    m_editDiscovery.cancel();
+    const auto original = m_store.feed(id);
+    const auto url = subscriptionUrl(input);
+    if (!original || !isEditable(*original) || !validDestination(original->accountId, folderId)) {
+        emit feedEditFinished("Choose a local subscription and folder.");
+        return;
+    }
+    const bool changed = url != subscriptionUrl(original->url);
+    if (url.isEmpty() || (changed && m_store.subscribed(original->accountId, url, id))) {
+        emit feedEditFinished("Invalid URL or already subscribed.");
+        return;
+    }
+    const auto save = [this, original = *original, name = title.trimmed(), folderId](const FeedCandidate* candidate) {
+        // Recheck the target after discovery. The store merges preferences under its writer lock.
+        auto feed = m_store.feed(original.id);
+        if (!feed || feed->accountId != original.accountId || !isEditable(*feed) || feed->url != original.url
+            || feed->addressRevision != original.addressRevision
+            || !validDestination(feed->accountId, folderId)) {
+            emit feedEditFinished("Subscription or folder changed. Reopen the editor.");
+            return;
+        }
+        feed->title = name;
+        const bool move = folderId != original.folderId.value_or(0);
+        if (move) feed->folderId = folderId ? std::optional(folderId) : std::nullopt;
+        if (candidate) {
+            const auto& response = *candidate->validated;
+            if (m_store.subscribed(feed->accountId, QUrl(response.requestedUrl), feed->id, response.resolvedUrlHash)) {
+                emit feedEditFinished("Already subscribed to this feed.");
+                return;
+            }
+            feed->url = response.requestedUrl;
+            feed->resolvedUrlHash = response.resolvedUrlHash;
+            feed->siteUrl = response.feed.siteUrl;
+            feed->iconPath.clear();
+            feed->etag = response.etag;
+            feed->lastModified = response.lastModified;
+            feed->failCount = 0;
+            feed->lastError.clear();
+            feed->nextRefreshAt = 0;
+        }
+        const bool ok = candidate
+            ? m_store.saveValidatedFeed(*feed, candidate->validated->feed.items, QDateTime::currentSecsSinceEpoch())
+            : m_store.editFeedDetails(*feed, move);
+        if (ok && candidate) emit feedAddressChanged(feed->accountId);
+        emit feedEditFinished(ok ? QString() : QStringLiteral("Could not save subscription."));
+    };
+    if (!changed) {
+        save(nullptr);
+        return;
+    }
+    m_editDiscovery.discover(url, [this, save](Result<QList<FeedCandidate>> result) {
+        if (!result.ok) { emit feedEditFinished(result.error); return; }
+        const auto& candidate = result.value.first();
+        if (!candidate.validated) { emit feedEditFinished("Enter a direct feed URL."); return; }
+        save(&candidate);
+    });
+}
+
+QVariantMap AppController::removalCounts(const QVariant& feedIdValue) {
+    const auto feedId = feedIdValue.toLongLong();
+    if (!m_store.beginBulk()) return {};
     const auto feed = m_store.feed(feedId);
-    if (!feed) return false;
-    if (!isEditable(*feed)) { emit toast(QStringLiteral("Only local feeds can be renamed or removed")); return false; }
-    m_store.removeFeed(feedId);
-    return true;
+    const auto counts = feed && isEditable(*feed) ? m_store.feedCounts(feedId) : std::nullopt;
+    if (!m_store.endBulk() || !counts) return {};
+    QByteArray identity;
+    QDataStream out(&identity, QIODevice::WriteOnly);
+    out << feedId << feed->title << feed->url << feed->addressRevision << counts->fingerprint;
+    const auto token = QCryptographicHash::hash(identity, QCryptographicHash::Sha256).toHex();
+    return {{"articles", counts->articles}, {"starred", counts->starred}, {"title", feed->title},
+            {"url", feed->url}, {"token", QString::fromLatin1(token)}};
+}
+
+bool AppController::removeFeed(const QVariant& feedIdValue, const QVariantMap& expected) {
+    const auto feedId = feedIdValue.toLongLong();
+    if (!m_store.beginBulk(/*reserveWriter=*/true)) return false;
+    const auto current = removalCounts(feedId);
+    if (current.isEmpty()) {
+        const auto feed = m_store.feed(feedId);
+        m_store.endBulk(false);
+        if (feed && !isEditable(*feed)) emit toast(QStringLiteral("Only local feeds can be renamed or removed"));
+        return false;
+    }
+    return m_store.endBulk(current == expected && m_store.removeFeed(feedId));
 }
 
 bool AppController::renameFeed(qint64 feedId, const QString& title) {
@@ -354,29 +550,33 @@ bool AppController::renameFeed(qint64 feedId, const QString& title) {
     if (!feed) return false;
     if (!isEditable(*feed)) { emit toast(QStringLiteral("Only local feeds can be renamed or removed")); return false; }
     feed->title = title;
-    if (m_store.updateFeed(*feed)) return true;
+    if (m_store.editFeedDetails(*feed, /*move=*/false)) return true;
     emit toast(QStringLiteral("Could not rename feed"));
     return false;
 }
 
-QVariantMap AppController::feedDetails(qint64 feedId) {
+QVariantMap AppController::feedDetails(const QVariant& feedIdValue) {
+    const auto feedId = feedIdValue.toLongLong();
     const auto f = m_store.feed(feedId);
     if (!f) return {};
-    return {{"id", f->id}, {"title", f->title}, {"url", f->url}, {"siteUrl", f->siteUrl}, {"alwaysReaderView", f->alwaysReaderView},
+    return {{"id", SidebarModel::itemKey(f->id)}, {"title", f->title}, {"url", f->url}, {"siteUrl", f->siteUrl}, {"alwaysReaderView", f->alwaysReaderView},
             {"lastError", f->lastError}, {"accountId", f->accountId}, {"editable", isEditable(*f)},
-            {"folderId", f->folderId.value_or(0)}};
+            {"folderId", SidebarModel::itemKey(f->folderId.value_or(0))}};
 }
 
 void AppController::setFeedAlwaysReaderView(qint64 feedId, bool on) {
-    auto feed = m_store.feed(feedId);
-    if (!feed || feed->alwaysReaderView == on) return;
-    feed->alwaysReaderView = on;
-    if (!m_store.updateFeed(*feed)) emit toast(QStringLiteral("Could not save Reader View preference"));
+    if (!m_store.setFeedReaderPreference(feedId, on)) emit toast(QStringLiteral("Could not save Reader View preference"));
 }
 
-void AppController::openFeedMenuAction(qint64 feedId, const QString& action) {
+void AppController::openFeedMenuAction(const QVariant& feedIdValue, const QString& action) {
+    const auto feedId = feedIdValue.toLongLong();
     if (action == "refresh") { refreshFeed(feedId); return; }
-    if (action == "remove") { removeFeed(feedId); return; }
+    if (action == "remove") {
+        const auto feed = m_store.feed(feedId);
+        if (feed && isEditable(*feed)) emit feedRemovalRequested(SidebarModel::itemKey(feedId));
+        else emit toast("Only local subscriptions can be removed.");
+        return;
+    }
     if (action == "reader:on") { setFeedAlwaysReaderView(feedId, true); return; }
     if (action == "reader:off") { setFeedAlwaysReaderView(feedId, false); return; }
     if (action.startsWith("rename:")) { renameFeed(feedId, action.mid(7)); return; }
@@ -463,10 +663,13 @@ void AppController::requestReader(qint64 id) {
         return;
     }
     m_readerPending.insert(id);
-    m_extractor->extract(QUrl(a->url), [this, id](ExtractResult r) {
+    m_extractor->extract(QUrl(a->url), [this, id, url = a->url](ExtractResult r) {
         m_readerPending.remove(id);
         if (!r.ok) { emit readerFailed(id, r.error); return; }
-        m_store.setReaderHtml(id, r.contentHtml);
+        if (!m_store.setReaderHtml(id, url, r.contentHtml)) {
+            emit readerFailed(id, "Could not save Reader View for this article");
+            return;
+        }
         emit readerReady(id);
     });
 }
@@ -553,9 +756,7 @@ void AppController::handleInstanceMessage(const QString& line) {
     if (line == "raise") { emit raiseRequested(); return; }
     if (line.startsWith("add ")) { addReadLater(line.mid(4).trimmed()); emit raiseRequested(); return; }
     if (line.startsWith("subscribe ")) {
-        const QString url = line.mid(10).trimmed();
-        emit toast(addFeed(url) ? QStringLiteral("Subscribed to %1").arg(normalizeWebUrl(url).toString())
-                                : QStringLiteral("Already subscribed or invalid URL"));
+        emit subscriptionRequested(line.mid(10).trimmed());
         emit raiseRequested();
         return;
     }

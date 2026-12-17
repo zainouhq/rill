@@ -30,7 +30,7 @@ struct SubscriptionTree {
 struct OpmlDocument;
 struct OpmlImportResult { int imported = 0, folders = 0, skipped = 0; };
 
-struct UpsertResult { int inserted = 0; int updated = 0; };
+struct UpsertResult { int inserted = 0; int updated = 0; bool ok = false; };
 struct RemoteStateResult { int readChanged = 0; int starChanged = 0; bool ok = false; };
 struct MarkAllReadResult {
     int changed = 0;
@@ -61,19 +61,28 @@ public:
     // folders
     qint64 upsertFolder(const FolderRecord& f);
     std::optional<OpmlImportResult> importOpml(qint64 accountId, const OpmlDocument& doc);
-    bool moveFolder(qint64 id, std::optional<qint64> parentId);
+    std::optional<FolderRecord> folder(qint64 id) const;
+    bool moveFolder(qint64 id, std::optional<qint64> parentId, const QString& newTitle = {});
     QSet<qint64> folderFeedIds(qint64 folderId) const;  // includes subfolders
     QList<FolderRecord> folders(qint64 accountId) const;
     SubscriptionTree subscriptions(qint64 accountId) const;
-    void removeFolder(qint64 id);
+    bool removeFolder(qint64 id);
 
     // feeds
     qint64 upsertFeed(const FeedRecord& f);
     QList<FeedRecord> feeds(std::optional<qint64> accountId = std::nullopt) const;
     std::optional<FeedRecord> feed(qint64 id) const;
     bool updateFeed(const FeedRecord& f);
+    bool editFeedDetails(const FeedRecord& f, bool move);
+    bool setFeedReaderPreference(qint64 id, bool enabled);
+    bool setFeedIcon(const FeedRecord& feed, const QString& path);
+    bool subscribed(qint64 accountId, const QUrl& url, qint64 exceptId = 0, const QByteArray& resolved = {}) const;
+    // Persist the validated response and its cache headers as one unit. Zero id creates a feed.
+    bool saveValidatedFeed(const FeedRecord& f, const QList<ParsedItem>& items, qint64 fetchedAt);
     void updateFeedState(const FeedRecord& f);
-    void removeFeed(qint64 id);
+    bool removeFeed(qint64 id);
+    struct FeedCounts { int articles = 0, starred = 0; QByteArray fingerprint; };
+    std::optional<FeedCounts> feedCounts(qint64 id) const;
 
     // List models need only metadata. Full records remain the default for other callers.
     enum class Fields { Full, List };
@@ -86,9 +95,10 @@ public:
     QList<ArticleRecord> articlesByIds(const QList<qint64>& ids, Fields fields = Fields::Full) const;   // the existing articles among `ids`, in no order
     void setRead(qint64 articleId, bool read);
     void setStarred(qint64 articleId, bool starred);
-    void setReaderHtml(qint64 articleId, const QString& html);
-    QList<qint64> unreadArticleIds(const ViewSelector& view, qint64 cutoffFetchedAt) const;
-    MarkAllReadResult markReadByIds(const QList<qint64>& ids);
+    bool setReaderHtml(qint64 articleId, const QString& url, const QString& html);
+    QHash<qint64, qint64> unreadSnapshot(const ViewSelector& view, qint64 cutoffFetchedAt,
+                                        const std::optional<QList<qint64>>& listed = std::nullopt) const;
+    MarkAllReadResult markReadByIds(const QList<qint64>& ids, const QHash<qint64, qint64>& revisions = {});
     // Marks every unread article in `view` that arrived (fetched_at) at or before `cutoffFetchedAt`.
     // Arrival time, not published_at, so a future-dated item can still be cleared and the local
     // cut matches FreshRSS, whose mark-all-as-read `ts` compares crawl time.
@@ -150,7 +160,9 @@ signals:
 
 private:
     bool exec(QSqlQuery& query, const char* what) const;
-    bool migrate(QString* error);
+    bool initializeSchema(QString* error);
+    qint64 insertFeedRow(const FeedRecord& f);
+    bool writeArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 fetchedAt, UpsertResult& result);
     qint64 findOrInsertFolder(const FolderRecord& f);
     qint64 insertFolder(const FolderRecord& f);
     bool validParent(qint64 accountId, qint64 parentId, qint64 movingId, int height) const;

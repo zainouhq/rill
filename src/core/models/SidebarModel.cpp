@@ -23,7 +23,7 @@ QVariant SidebarModel::data(const QModelIndex& index, int role) const {
     case TitleRole: return r.title;
     case UnreadCountRole: return r.unread;
     case DepthRole: return r.depth;
-    case ItemIdRole: return r.itemId;
+    case ItemIdRole: return itemKey(r.itemId);
     case ViewKindRole: return r.viewKind;
     case IconPathRole: return r.iconPath;
     case HasErrorRole: return !r.errorText.isEmpty();
@@ -106,13 +106,15 @@ bool SidebarModel::shownSetChanged() const {
     return feeds != m_shownFeeds || folders != m_shownFolders;
 }
 
-int SidebarModel::rowForView(int viewKind, qint64 itemId) const {
+int SidebarModel::rowForView(int viewKind, const QVariant& itemIdValue) const {
+    const auto itemId = itemIdValue.toLongLong();
     for (int i = 0; i < m_rows.size(); ++i)
         if (m_rows[i].viewKind == viewKind && (viewKind < int(ViewKind::Folder) || m_rows[i].itemId == itemId)) return i;
     return -1;
 }
 
-int SidebarModel::hiddenParentRow(int viewKind, qint64 itemId) const {
+int SidebarModel::hiddenParentRow(int viewKind, const QVariant& itemIdValue) const {
+    const auto itemId = itemIdValue.toLongLong();
     if (viewKind != int(ViewKind::Feed) && viewKind != int(ViewKind::Folder)) return -1;
     auto id = viewKind == int(ViewKind::Feed) ? m_folderOf.value(itemId) : m_parentOf.value(itemId);
     // Several collapsed ancestors can be hiding the selection. Only the outermost is visible.
@@ -267,7 +269,8 @@ void SidebarModel::onFeedStateChanged(qint64 feedId) {
     }
 }
 
-void SidebarModel::toggleFolder(qint64 folderId) {
+void SidebarModel::toggleFolder(const QVariant& folderIdValue) {
+    const auto folderId = folderIdValue.toLongLong();
     int folderRow = -1;
     for (int i = 0; i < m_rows.size(); ++i)
         if (m_rows[i].kind == "folder" && m_rows[i].itemId == folderId) { folderRow = i; break; }

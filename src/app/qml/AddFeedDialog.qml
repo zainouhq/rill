@@ -3,21 +3,149 @@ import Rill
 
 Dialog {
     id: dlg
-    title: "Add subscription"
-    onOpened: { url.text = ""; name.text = ""; error.text = ""; url.focusInput() }
-    function submit() {
-        const u = url.text.trim()
-        if (!dlg.open || !u) return
-        // App.addFeed normalises the address (feed://, missing scheme) and refuses duplicates.
-        if (App.addFeed(u, name.text.trim())) { App.toast("Subscribed"); dlg.close() }
-        else error.text = "Already subscribed or invalid URL"
+    property bool busy: false
+    property bool blocked: false
+    property var pending: []
+    readonly property bool available: !blocked && !open
+    onAvailableChanged: if (available && pending.length) Qt.callLater(openNext)
+
+    function openNext() {
+        if (!available || !pending.length) return
+        show()
+        url.text = pending.shift()
+        submit()
     }
-    TextField { id: url; width: parent.width; placeholder: "Feed URL"; onAccepted: dlg.submit(); onTextChanged: error.text = "" }
-    TextField { id: name; width: parent.width; placeholder: "Title (optional)"; onAccepted: dlg.submit() }
-    Text { id: error; width: parent.width; color: Theme.red; font.family: Theme.fontFamily; font.pixelSize: Style.px(11); wrapMode: Text.WordWrap; visible: text !== "" }
+    property var choices: []
+    title: "Add subscription"
+    onOpened: { reset(); url.text = ""; name.text = ""; url.focusInput() }
+    onClosed: reset()
+
+    function reset() {
+        if (busy) App.cancelFeedDiscovery()
+        busy = false
+        choices = []
+        error.text = ""
+    }
+    function submit() {
+        if (!open || busy || !url.text.trim()) return
+        const selected = feeds.currentIndex >= 0 && choices.length > 0
+        busy = true
+        error.text = ""
+        App.addFeed(selected ? choices[feeds.currentIndex].url : url.text.trim(), name.text.trim(), selected)
+    }
+    Connections {
+        target: App
+        function onSubscriptionRequested(address) {
+            dlg.pending.push(address)
+            dlg.openNext()
+        }
+        function onFeedChoicesReady(items) {
+            if (!dlg.busy) return
+            dlg.busy = false
+            dlg.choices = items
+            feeds.currentIndex = 0
+            feeds.forceActiveFocus()
+        }
+        function onFeedSubscriptionFailed(message) {
+            if (!dlg.busy) return
+            dlg.busy = false
+            error.text = message
+            if (feeds.visible) { feeds.forceActiveFocus(); feeds.positionViewAtIndex(feeds.currentIndex, ListView.Contain) }
+            else url.focusInput()
+        }
+        function onFeedSubscribed() {
+            if (!dlg.busy) return
+            dlg.busy = false
+            dlg.close()
+            App.toast("Subscribed")
+        }
+    }
+
+    TextField {
+        id: url
+        width: parent.width
+        placeholder: "Website or feed URL"
+        onAccepted: dlg.submit()
+        onTextChanged: dlg.reset()
+    }
+    TextField { id: name; width: parent.width; placeholder: "Title (optional)"; enabled: !dlg.busy; onAccepted: dlg.submit() }
+    Text {
+        id: hint
+        width: parent.width
+        visible: !error.visible && (dlg.busy || feeds.visible)
+        text: dlg.busy ? "Checking feed…" : "Feed " + (feeds.currentIndex + 1) + " of " + feeds.count + " · Enter to subscribe"
+        font.family: Theme.fontFamily; font.pixelSize: Style.px(12)
+        color: Theme.foreground
+        wrapMode: Text.WordWrap
+    }
+    ListView {
+        id: feeds
+        objectName: "feedChoices"
+        width: parent.width
+        // Fit whole rows between the inputs and actions. The list scrolls
+        // independently so an arrow-key selection stays visible at large sizes.
+        readonly property int rowHeight: Style.fit(42)
+        readonly property real room: dlg.maxBodyHeight - url.height - name.height - actions.height
+                                     - (error.visible ? error.height : hint.height) - 4 * dlg.bodySpacing
+        height: rowHeight * Math.min(count, 4, Math.max(1, Math.floor(room / rowHeight)))
+        onCurrentIndexChanged: error.text = ""
+        visible: count > 0
+        enabled: !dlg.busy
+        activeFocusOnTab: true
+        clip: true
+        model: dlg.choices
+        boundsBehavior: Flickable.StopAtBounds
+        keyNavigationWraps: true
+        highlightMoveDuration: Style.d(Style.selectionMove)
+        Keys.onReturnPressed: event => { if (!event.isAutoRepeat) dlg.submit() }
+        Keys.onEnterPressed: event => { if (!event.isAutoRepeat) dlg.submit() }
+        delegate: Rectangle {
+            id: row
+            required property int index
+            required property var modelData
+            width: feeds.width
+            height: feeds.rowHeight
+            color: ListView.isCurrentItem ? Theme.selection : hover.hovered ? Theme.lighterBackground : Theme.darkerBackground
+            border.color: ListView.isCurrentItem && feeds.activeFocus ? Theme.accent : "transparent"
+            Column {
+                anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; margins: 8 }
+                Text {
+                    width: parent.width
+                    text: row.modelData.title || row.modelData.url
+                    textFormat: Text.PlainText
+                    color: Theme.brightForeground
+                    font.family: Theme.fontFamily; font.pixelSize: Style.px(13)
+                    elide: row.modelData.title ? Text.ElideRight : Text.ElideMiddle
+                }
+                Text {
+                    width: parent.width
+                    visible: row.modelData.title !== ""
+                    text: row.modelData.url
+                    textFormat: Text.PlainText
+                    color: Theme.foreground
+                    font.family: Theme.fontFamily; font.pixelSize: Style.px(11)
+                    elide: Text.ElideMiddle
+                }
+            }
+            HoverHandler { id: hover }
+            TapHandler { onTapped: { feeds.currentIndex = row.index; feeds.forceActiveFocus() } }
+        }
+    }
+    Text {
+        id: error
+        width: parent.width; visible: text !== ""
+        color: Theme.red; font.family: Theme.fontFamily; font.pixelSize: Style.px(11)
+        textFormat: Text.PlainText; wrapMode: Text.WordWrap
+    }
     Row {
+        id: actions
         spacing: 8; anchors.right: parent.right
         ToolButton { glyph: Icons.close; label: "Cancel (Esc)"; onClicked: dlg.close() }
-        ToolButton { glyph: Icons.plus; label: "Add (Enter)"; active: true; onClicked: dlg.submit() }
+        ToolButton {
+            glyph: dlg.busy ? Icons.refresh : Icons.plus
+            label: "Add (Enter)"; active: true
+            enabled: !dlg.busy && url.text.trim() !== ""
+            onClicked: dlg.submit()
+        }
     }
 }

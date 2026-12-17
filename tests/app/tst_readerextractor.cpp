@@ -95,10 +95,10 @@ private slots:
     void reportsHttpFailure() {
         FakeHttpServer srv;
         ReaderExtractor ex(&nam);
-        const auto result = run(ex, QUrl(srv.baseUrl() + "/missing"), 10000);
+        const auto result = run(ex, QUrl(srv.baseUrl() + "/private-token/missing?secret=test"), 10000);
         QVERIFY(result);
         QVERIFY(!result->ok);
-        QVERIFY(!result->error.isEmpty());
+        QCOMPARE(result->error, "HTTP 404");
     }
     void reportsNoArticle() {
         ReaderExtractor ex(&nam);

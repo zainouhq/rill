@@ -37,6 +37,63 @@ class tst_syncengine : public QObject {
         e.setIntervalMinutes(15);
     }
 private slots:
+    void refreshFromOldAddressCannotOverwriteCorrection() {
+        FakeHttpServer server;
+        Store store; QVERIFY(store.open(":memory:"));
+        AccountRecord local; local.kind = "local"; local.name = "Local";
+        FeedRecord feed; feed.accountId = store.addAccount(local); feed.url = server.baseUrl() + "/old";
+        feed.id = store.upsertFeed(feed);
+        server.route("/old", [&](const FakeHttpServer::Request&) {
+            feed.url = server.baseUrl() + "/corrected";
+            feed.etag = "corrected";
+            store.updateFeed(feed);
+            return FakeHttpServer::Response{200, fixture("rss2.xml"), {{"ETag", "obsolete"}}};
+        });
+        SyncEngine engine(store); useLocal(engine);
+        RUN_AND_WAIT(engine, engine.refreshAll(true));
+        QCOMPARE(store.feed(feed.id)->etag, "corrected");
+        QVERIFY(store.articles({ViewKind::Feed, feed.id}).isEmpty());
+    }
+    void refreshBeforeRoundTripCorrectionIsStale() {
+        FakeHttpServer server;
+        Store store; QVERIFY(store.open(":memory:"));
+        AccountRecord local; local.kind = "local"; local.name = "Local";
+        FeedRecord feed; feed.accountId = store.addAccount(local); feed.url = server.baseUrl() + "/a";
+        feed.id = store.upsertFeed(feed);
+        server.route("/a", [&](const FakeHttpServer::Request&) {
+            feed.url = server.baseUrl() + "/b";
+            store.updateFeed(feed);
+            feed = *store.feed(feed.id);
+            feed.url = server.baseUrl() + "/a";
+            feed.etag = "current";
+            store.updateFeed(feed);
+            return FakeHttpServer::Response{200, fixture("rss2.xml"), {{"ETag", "obsolete"}}};
+        });
+        SyncEngine engine(store); useLocal(engine);
+        RUN_AND_WAIT(engine, engine.refreshAll(true));
+        QCOMPARE(store.feed(feed.id)->etag, "current");
+        QVERIFY(store.articles({ViewKind::Feed, feed.id}).isEmpty());
+    }
+    void partialResponsesNeverReplaceValidators() {
+        FakeHttpServer server;
+        server.routeStatic("/partial", 206, fixture("rss2.xml"), {{"ETag", "partial"}});
+        server.routeStatic("/range", 200, fixture("rss2.xml"), {{"Content-Range", "bytes 0-100/500"}});
+        Store store; QVERIFY(store.open(":memory:"));
+        AccountRecord local; local.kind = "local"; local.name = "Local";
+        FeedRecord feed; feed.accountId = store.addAccount(local);
+        for (const auto& path : {"/partial", "/range"}) {
+            feed.url = server.baseUrl() + path;
+            feed.id = store.upsertFeed(feed);
+            feed.etag = "previous"; store.updateFeedState(feed);
+        }
+        SyncEngine engine(store); useLocal(engine);
+        RUN_AND_WAIT(engine, engine.refreshAll(true));
+        for (const auto& row : store.feeds(feed.accountId)) {
+            QCOMPARE(row.etag, "previous");
+            QVERIFY(!row.lastError.isEmpty());
+            QVERIFY(store.articles({ViewKind::Feed, row.id}).isEmpty());
+        }
+    }
     void freshResponseClearsOldValidators() {
         FakeHttpServer srv;
         srv.routeStatic("/feed", 200, fixture("rss2.xml"));
@@ -276,7 +333,7 @@ private slots:
                 moved.url = f.url; // the outgoing subscription still owns the URL
                 src->subs.feeds << moved;
             } else if (phase == "local") {
-                FeedFetchResult result; result.feedId = f.id; result.etag = "new";
+                FeedFetchResult result; result.feedId = f.id; result.requestedUrl = f.url; result.etag = "new";
                 for (const auto name : {"first", "second"}) {
                     ParsedItem item; item.guid = item.title = name;
                     result.feed.items << item;

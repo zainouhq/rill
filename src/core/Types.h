@@ -41,6 +41,8 @@ struct FeedRecord {
     int failCount = 0;
     qint64 nextRefreshAt = 0;
     int sortOrder = 0;
+    qint64 addressRevision = 0;
+    QByteArray resolvedUrlHash;
 };
 
 struct ArticleRecord {

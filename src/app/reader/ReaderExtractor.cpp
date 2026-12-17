@@ -208,7 +208,12 @@ void ReaderExtractor::start(const JobPtr& job) {
     connect(job->reply, &QNetworkReply::finished, this, [this, job] {
         QNetworkReply* reply = std::exchange(job->reply, nullptr);
         reply->deleteLater();
-        if (reply->error() != QNetworkReply::NoError) return finish(job, failure(reply->errorString()));
+        if (reply->error() != QNetworkReply::NoError) {
+            // Qt's error text includes the requested URL, including private paths and queries.
+            const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            return finish(job, failure(status >= 300 ? QStringLiteral("HTTP %1").arg(status)
+                                                     : QStringLiteral("Network error %1").arg(int(reply->error()))));
+        }
         if (const QString why = unsuitable(reply); !why.isEmpty()) return finish(job, failure(why));
         job->html = decodeHtml(reply->readAll(), contentType(reply).second);
         job->baseUrl = reply->url();
@@ -236,7 +241,7 @@ void ReaderExtractor::finish(JobPtr job, const ExtractResult& result) {
     job->done = true;
     m_jobs.removeOne(job);
     release(*job);
-    if (!result.ok) qCInfo(rillReader) << "extraction failed:" << job->url.toDisplayString(QUrl::RemoveUserInfo | QUrl::RemoveQuery | QUrl::RemoveFragment) << result.error;
+    if (!result.ok) qCInfo(rillReader) << "Reader extraction failed";
     pump();                                 // first: a callback may destroy the extractor
     for (const auto& done : std::as_const(job->waiters)) done(result);
 }

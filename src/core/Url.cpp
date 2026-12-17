@@ -1,4 +1,5 @@
 #include "Url.h"
+#include <QCryptographicHash>
 #include <QRegularExpression>
 
 namespace rill {
@@ -23,6 +24,14 @@ QUrl normalizeWebUrl(const QString& input) {
     }
     const QUrl url(s, QUrl::TolerantMode);
     return isWebUrl(url) ? url : QUrl();
+}
+
+QByteArray subscriptionHash(const QUrl& url) {
+    return QCryptographicHash::hash(url.toEncoded(QUrl::RemoveFragment), QCryptographicHash::Sha256);
+}
+
+QUrl subscriptionUrl(const QString& input) {
+    return normalizeWebUrl(input).adjusted(QUrl::RemoveFragment);
 }
 
 }

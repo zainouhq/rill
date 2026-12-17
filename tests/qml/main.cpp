@@ -1,5 +1,8 @@
 #include <QtQuickTest/quicktest.h>
 #include <QGuiApplication>
+#include <QKeyEvent>
+#include <QWindow>
+#include <QSqlQuery>
 #include <QTemporaryDir>
 #include <QDateTime>
 #include <QDesktopServices>
@@ -91,6 +94,23 @@ public:
             m_store.setRead(m_seedIds[i], i == 2);   // only "Alpha three" starts read
         }
     }
+    Q_INVOKABLE void repeatKey(int key) {
+        QKeyEvent event(QEvent::KeyPress, key, Qt::NoModifier, {}, true);
+        QCoreApplication::sendEvent(QGuiApplication::focusWindow(), &event);
+    }
+    Q_INVOKABLE bool seedLargeFeedId() {
+        QSqlQuery q(QSqlDatabase::database(QSqlDatabase::connectionNames().first()));
+        // Change the key after insertion so later fixtures keep their usual AUTOINCREMENT range.
+        q.prepare("INSERT INTO feeds(account_id,url,title) VALUES(?,'https://large.test/feed','Large ID')");
+        q.addBindValue(m_accountId);
+        if (!q.exec()) return false;
+        const auto id = q.lastInsertId();
+        q.prepare("UPDATE feeds SET id=9007199254740993 WHERE id=?");
+        q.addBindValue(id);
+        if (!q.exec() || q.numRowsAffected() != 1) return false;
+        emit m_store.feedsChanged();
+        return true;
+    }
     Q_INVOKABLE qint64 addFeedWithUnread(int count) {
         rill::FeedRecord f;
         f.accountId = m_accountId;
@@ -103,6 +123,11 @@ public:
             items << item(QStringLiteral("Bulk %1").arg(i), 1600000000 + i);
         m_store.upsertArticles(feedId, items, 1600001000);
         return feedId;
+    }
+    Q_INVOKABLE qint64 localFeedId(const QString& url) const {
+        for (const auto& feed : m_store.feeds(m_accountId))
+            if (feed.url == url) return feed.id;
+        return 0;
     }
     Q_INVOKABLE void removeFeed(qint64 feedId) { m_store.removeFeed(feedId); }
     // One article with the given body and link in a "Fixture" feed; returns the article id

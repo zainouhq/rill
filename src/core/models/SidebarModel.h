@@ -9,6 +9,12 @@ class SidebarModel : public QAbstractListModel {
     Q_OBJECT
     Q_PROPERTY(qint64 accountFilter READ accountFilter WRITE setAccountFilter NOTIFY accountFilterChanged)
 public:
+    // QML numbers lose integer precision above 2^53. Carry larger SQLite
+    // keys as decimal strings and convert QVariant directly back to qint64.
+    static QVariant itemKey(qint64 id) {
+        return id > 9007199254740991LL ? QVariant(QString::number(id)) : QVariant(id);
+    }
+
     enum Roles { KindRole = Qt::UserRole + 1, TitleRole, UnreadCountRole, DepthRole, ItemIdRole, ViewKindRole,
                  IconPathRole, HasErrorRole, ErrorTextRole, AccountIdRole, ExpandedRole };
 
@@ -46,9 +52,9 @@ public:
     // Whether the mode shows this view's row (independent of collapsed folders and the account filter).
     bool shows(ViewKind kind, qint64 id) const;
 
-    Q_INVOKABLE int rowForView(int viewKind, qint64 itemId) const;
-    Q_INVOKABLE int hiddenParentRow(int viewKind, qint64 itemId) const;
-    Q_INVOKABLE void toggleFolder(qint64 folderId);
+    Q_INVOKABLE int rowForView(int viewKind, const QVariant& itemIdValue) const;
+    Q_INVOKABLE int hiddenParentRow(int viewKind, const QVariant& itemIdValue) const;
+    Q_INVOKABLE void toggleFolder(const QVariant& folderIdValue);
     Q_INVOKABLE bool isCollapsed(qint64 folderId) const { return m_collapsed.contains(folderId); }
     Q_INVOKABLE int nextSelectableRow(int fromRow, int step) const;
     const QList<Row>& rows() const { return m_rows; }

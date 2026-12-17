@@ -34,10 +34,10 @@ QUrl FaviconFetcher::faviconUrl(const QString& siteUrl) {
 
 void FaviconFetcher::fetchMissing(qint64 accountId) {
     for (const auto& feed : m_store.feeds(accountId)) {
-        if ((!feed.iconPath.isEmpty() && QFileInfo::exists(feed.iconPath)) || feed.siteUrl.isEmpty() || m_attempted.contains(feed.id)) continue;
+        if ((!feed.iconPath.isEmpty() && QFileInfo::exists(feed.iconPath)) || feed.siteUrl.isEmpty()) continue;
         const QUrl url = faviconUrl(feed.siteUrl);
-        if (!url.isValid()) continue;
-        m_attempted.insert(feed.id);
+        if (!url.isValid() || m_attempted.value(feed.id) == url) continue;
+        m_attempted.insert(feed.id, url);
         fetchOne(feed);
     }
 }
@@ -51,17 +51,22 @@ void FaviconFetcher::fetchOne(const FeedRecord& feed) {
     QTimer::singleShot(m_deadlineMs, reply, &QNetworkReply::abort);
     connect(reply, &QNetworkReply::readyRead, reply, [reply] {
         if (reply->header(QNetworkRequest::ContentLengthHeader).toLongLong() > kMaxIconBytes || reply->bytesAvailable() > kMaxIconBytes) {
-            qCInfo(rillSync) << "favicon" << reply->url().toDisplayString(QUrl::RemoveUserInfo | QUrl::RemoveQuery) << "is too large";
+            qCInfo(rillSync) << "favicon is too large";
             reply->abort();
         }
     });
     connect(reply, &QNetworkReply::finished, this, [this, reply, feedId = feed.id, url = req.url()] {
         reply->deleteLater();
-        if (reply->error() != QNetworkReply::NoError) { qCInfo(rillSync) << "favicon" << reply->url().toDisplayString(QUrl::RemoveUserInfo | QUrl::RemoveQuery) << reply->errorString(); return; }
+        if (reply->error() != QNetworkReply::NoError) {
+            // Qt's errorString can contain the complete redirect URL, including signed queries.
+            qCInfo(rillSync) << "favicon request failed, HTTP status" << reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            return;
+        }
         // A soft 404 page saved as the icon would never be fetched again.
         const QByteArray data = reply->readAll();
-        if (QImage image; !image.loadFromData(data)) { qCInfo(rillSync) << "favicon" << reply->url().toDisplayString(QUrl::RemoveUserInfo | QUrl::RemoveQuery) << "is not an image"; return; }
+        if (QImage image; !image.loadFromData(data)) { qCInfo(rillSync) << "favicon is not an image"; return; }
         auto record = m_store.feed(feedId);
+        if (m_attempted.value(feedId) != url) return;
         if (!record || faviconUrl(record->siteUrl) != url) {
             m_attempted.remove(feedId);
             return;
@@ -75,8 +80,7 @@ void FaviconFetcher::fetchOne(const FeedRecord& feed) {
             qCWarning(rillSync) << "cannot save favicon" << path << file.errorString();
             return;
         }
-        record->iconPath = path;
-        m_store.updateFeedState(*record);
+        if (!m_store.setFeedIcon(*record, path)) return;
         m_attempted.remove(feedId);
         emit fetched(feedId, path);
     });
