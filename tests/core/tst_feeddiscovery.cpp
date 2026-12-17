@@ -98,6 +98,33 @@ private slots:
         QCOMPARE(result->value[1].url, QUrl("http://site.test/rss"));
         QCOMPARE(result->value[2].url, QUrl("https://site.test:80/rss"));
     }
+    void templateOnlyPageOffersNoFeeds() {
+        FakeHttpServer server;
+        server.routeStatic("/page", 200, "<template><link rel='alternate' type='application/atom+xml' href='/draft'></template>");
+        FeedDiscovery discovery(&nam);
+        std::optional<Candidates> result;
+        discovery.discover(QUrl(server.baseUrl() + "/page"), [&](Candidates r) { result = r; });
+        QTRY_VERIFY(result);
+        QVERIFY(!result->ok);
+        QVERIFY(result->value.isEmpty());
+        QCOMPARE(server.requests.size(), 1);
+    }
+    void failedDiscoveryLogsOnlyRedirectOrigin() {
+        FakeHttpServer server;
+        server.routeStatic("/start", 302, {}, {{"Location", "/private/subscriber-42/rss?key=secret"}});
+        server.routeStatic("/private/subscriber-42/rss", 200, "<rss><channel>");
+        FeedDiscovery discovery(&nam);
+        std::optional<Candidates> result;
+        // Expect the real warning, including the port, with no private URL components.
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression("^\"" + QRegularExpression::escape(server.baseUrl())
+                                                            + "\" \"XML error at line [0-9]+: "));
+        discovery.discover(QUrl(server.baseUrl() + "/start"), [&](Candidates r) { result = r; });
+        QTRY_VERIFY(result);
+        QVERIFY(!result->ok);
+        QVERIFY(!result->error.contains("subscriber-42"));
+        QVERIFY(!result->error.contains("secret"));
+        QCOMPARE(server.requests.size(), 2);
+    }
     void emptyRdfChannel() {
         FakeHttpServer server;
         server.routeStatic("/empty", 200, "<rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#' "

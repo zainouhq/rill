@@ -91,6 +91,20 @@ private slots:
         QCOMPARE(r.feed.items[1].author, "Legacy");
         QCOMPARE(r.feed.items[1].contentHtml, "Plain text body");
     }
+    void malformedJsonItemDiscardsEarlierItems() {
+        const QUrl url("https://example.test/feed");
+        const QByteArray first = "{\"version\":\"https://jsonfeed.org/version/1.1\",\"title\":\"News\","
+                                 "\"items\":[{\"id\":\"1\",\"content_text\":\"First\"}";
+        const auto broken = FeedParser::parse(first + ",null]}", url);
+        QVERIFY(!broken.ok);
+        QVERIFY(!broken.error.isEmpty());
+        QVERIFY(broken.feed.items.isEmpty());
+
+        const auto retry = FeedParser::parse(first + "]}", url);
+        QVERIFY2(retry.ok, qPrintable(retry.error));
+        QCOMPARE(retry.feed.items.size(), 1);
+        QCOMPARE(retry.feed.items.first().guid, "1");
+    }
     void brokenXmlFails() {
         auto r = FeedParser::parse(fixture("broken.xml"), QUrl("https://x/"));
         QVERIFY(!r.ok);
