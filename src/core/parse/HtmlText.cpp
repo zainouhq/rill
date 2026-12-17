@@ -132,16 +132,34 @@ qsizetype tagEnd(QStringView s, qsizetype from) {
     return -1;
 }
 
+Link linkAttributes(QStringView attributes) {
+    // Match a whole value, even for attributes we ignore, so text inside a
+    // quoted attribute cannot become a separate href or type.
+    static const QRegularExpression attr(
+        R"re(([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?)re");
+    Link link;
+    auto matches = attr.globalMatchView(attributes);
+    while (matches.hasNext()) {
+        const auto m = matches.next();
+        const auto key = m.captured(1).toLower();
+        if (m.lastCapturedIndex() < 2) continue;
+        const auto value = decodeEntities(m.captured(m.lastCapturedIndex())).trimmed();
+        if (key == u"rel") link.rel = value;
+        else if (key == u"type") link.type = value;
+        else if (key == u"href") link.href = value;
+        else if (key == u"title") link.title = value;
+    }
+    return link;
+}
+
 // A single linear pass: regexes here went quadratic on unclosed <script> or '<' without '>'.
-QString stripMarkup(const QString& html, bool titleTagsOnly) {
+void scanMarkup(const QString& html, bool titleTagsOnly, QString* out, QList<Link>* links) {
     const QStringView s(html);
-    QString out;
-    out.reserve(s.size());
     qsizetype i = 0;
     while (i < s.size()) {
         const qsizetype lt = s.indexOf(u'<', i);
-        if (lt < 0) { out += s.mid(i); break; }
-        out += s.mid(i, lt - i);
+        if (lt < 0) { if (out) *out += s.mid(i); break; }
+        if (out) *out += s.mid(i, lt - i);
         if (s.mid(lt, 4) == u"<!--") {
             const qsizetype end = s.indexOf(u"-->", lt + 4);
             if (end < 0) break;                            // unterminated comments run to the end
@@ -155,23 +173,40 @@ QString stripMarkup(const QString& html, bool titleTagsOnly) {
         const QString name = s.mid(nameStart, nameEnd - nameStart).toString().toLower();
         const bool declaration = !closing && nameEnd == nameStart && nameEnd < s.size() && (s[nameEnd] == u'!' || s[nameEnd] == u'?');
         const bool tag = titleTagsOnly ? kTitleTags.contains(name) : (!name.isEmpty() && isAsciiAlpha(name[0])) || declaration;
-        if (!tag) { out += u'<'; i = lt + 1; continue; }   // a literal '<', as in "a < b"
+        if (!tag) { if (out) *out += u'<'; i = lt + 1; continue; }   // a literal '<', as in "a < b"
         const qsizetype end = tagEnd(s, nameEnd);
         if (end < 0) break;                                // e.g. a description truncated mid-tag
-        if (!closing && (name == u"script" || name == u"style") && s[end - 2] != u'/') {
+        if (links && !closing && name == u"link" && (s[nameEnd].isSpace() || s[nameEnd] == u'/')) {
+            auto link = linkAttributes(s.mid(nameEnd, end - nameEnd - 1));
+            if (!link.href.isEmpty()) links->append(std::move(link));
+        }
+        const bool rawText = name == u"script" || name == u"style" || (links && (name == u"title" || name == u"textarea"));
+        if (!closing && rawText && s[end - 2] != u'/') {
             const qsizetype close = s.indexOf(QStringLiteral("</") + name, end, Qt::CaseInsensitive);
             const qsizetype closeEnd = close < 0 ? -1 : s.indexOf(u'>', close);
             if (closeEnd < 0) break;                       // unclosed: the rest is script, not text
             i = closeEnd + 1;
             continue;
         }
-        if (kBlockTags.contains(name)) out += u' ';
+        if (out && kBlockTags.contains(name)) *out += u' ';
         i = end;
     }
+}
+
+QString stripMarkup(const QString& html, bool titleTagsOnly) {
+    QString out;
+    out.reserve(html.size());
+    scanMarkup(html, titleTagsOnly, &out, nullptr);
     return out;
 }
 
 } // namespace
+
+QList<Link> links(const QString& html) {
+    QList<Link> result;
+    scanMarkup(html, false, nullptr, &result);
+    return result;
+}
 
 QString entity(const QString& name) {
     const auto& table = entityTable();

@@ -1,6 +1,6 @@
 #pragma once
 #include <QNetworkAccessManager>
-#include "Source.h"
+#include "FeedRequest.h"
 
 namespace rill {
 
@@ -26,7 +26,7 @@ private:
     QNetworkAccessManager* m_nam;
     int m_maxConcurrent = 6;
     int m_requestTimeoutMs = 30000;
-    qint64 m_maxResponseBytes = 20 * 1024 * 1024;
+    qint64 m_maxResponseBytes = FeedRequest::maxBytes;
     QList<FeedRecord> m_queue;
     int m_inFlight = 0, m_total = 0, m_done = 0;
     ItemBatch m_batch;

@@ -1,7 +1,11 @@
 #pragma once
 #include <QString>
+#include <QList>
 
 namespace rill::HtmlText {
+struct Link { QString rel, type, href, title; };
+// Inspect link elements without loading a page or executing its scripts.
+QList<Link> links(const QString& html);
 // Strips tags and comments, drops <script>/<style> content, decodes HTML
 // entities and collapses whitespace. Block-level tags and <br> become single spaces.
 QString toPlainText(const QString& html);
