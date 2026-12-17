@@ -7,12 +7,14 @@
 namespace rill {
 
 namespace {
-QList<FeedCandidate> alternates(const QByteArray& body, const QUrl& base) {
+QList<FeedCandidate> alternates(const QString& body, const QUrl& pageUrl) {
     static const QSet<QString> formats{"application/rss+xml", "application/atom+xml", "application/feed+json"};
     QList<FeedCandidate> result;
     QSet<QUrl> seen;
-    const auto links = HtmlText::links(QString::fromUtf8(body));
-    for (const auto& link : links) {
+    const auto document = HtmlText::links(body);
+    const auto declared = pageUrl.resolved(QUrl(document.baseHref));
+    const auto base = isWebUrl(declared) ? declared : pageUrl;
+    for (const auto& link : document.links) {
         if (!link.rel.simplified().split(' ').contains("alternate", Qt::CaseInsensitive)) continue;
         if (!formats.contains(link.type.section(';', 0, 0).trimmed().toLower())) continue;
         const auto url = base.resolved(QUrl(link.href)).adjusted(QUrl::RemoveFragment | QUrl::NormalizePathSegments);
@@ -49,7 +51,7 @@ void FeedDiscovery::discover(const QUrl& url, Callback<QList<FeedCandidate>> don
     connect(reply, &QNetworkReply::finished, this, [this, reply, done = std::move(done)] {
         if (reply != m_reply) return;
         m_reply.clear();
-        std::optional<QByteArray> body;
+        std::optional<QString> body;
         auto fetched = FeedRequest::read(reply, &body);
         const auto finalUrl = reply->url().adjusted(QUrl::RemoveFragment);
         if (fetched.error.isEmpty() && !fetched.notModified) {

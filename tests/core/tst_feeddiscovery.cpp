@@ -51,6 +51,31 @@ private slots:
         QCOMPARE(server.requests.size(), 2);
     }
 
+    void htmlBaseAndCharset() {
+        FakeHttpServer server;
+        server.routeStatic("/start", 302, {}, {{"Location", "/news/home"}});
+        server.routeStatic("/news/home", 200,
+                           "<base target='_blank'><base href='feeds/'><base href='/ignored/'>"
+                           "<link rel='alternate' type='application/rss+xml' title='Caf\xe9' href='caf\xe9'>",
+                           {{"Content-Type", "text/html; charset=windows-1252"}});
+        FeedDiscovery discovery(&nam);
+        std::optional<Candidates> result;
+        discovery.discover(QUrl(server.baseUrl() + "/start"), [&](Candidates r) { result = r; });
+        QTRY_VERIFY(result);
+        QVERIFY(result->ok);
+        QCOMPARE(result->value.first().title, "Café");
+        QCOMPARE(result->value.first().url, QUrl(server.baseUrl() + "/news/feeds/café"));
+    }
+    void emptyRdfChannel() {
+        FakeHttpServer server;
+        server.routeStatic("/empty", 200, "<rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#' "
+                                          "xmlns='http://purl.org/rss/1.0/'><channel/></rdf:RDF>");
+        FeedDiscovery discovery(&nam);
+        std::optional<Candidates> result;
+        discovery.discover(QUrl(server.baseUrl() + "/empty"), [&](Candidates r) { result = r; });
+        QTRY_VERIFY(result);
+        QVERIFY(result->ok && result->value.first().validated);
+    }
     void noFeedOrHttpFailure() {
         FakeHttpServer server;
         server.routeStatic("/empty", 200, "<html>No feeds</html>");

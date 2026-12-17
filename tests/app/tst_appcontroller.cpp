@@ -464,6 +464,25 @@ private slots:
         QCOMPARE(e.store.feeds(e.local()).first().title, "My title");
         QCOMPARE(added.size(), 1);
     }
+    void invalidFeedStructure_data() {
+        QTest::addColumn<QByteArray>("body");
+        QTest::newRow("metadata") << QByteArray("<rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'><rdf:Description/></rdf:RDF>");
+        QTest::newRow("missing-channel") << QByteArray("<rss/>");
+        QTest::newRow("missing-items") << QByteArray("{\"version\":\"https://jsonfeed.org/version/1.1\",\"title\":\"No items\"}");
+        QTest::newRow("wrong-items") << QByteArray("{\"version\":\"https://jsonfeed.org/version/1\",\"items\":{}}");
+    }
+    void invalidFeedStructure() {
+        QFETCH(QByteArray, body);
+        Env e;
+        FakeHttpServer server;
+        server.routeStatic("/bad", 200, body);
+        QSignalSpy failed(&e.c, &AppController::feedSubscriptionFailed);
+        QSignalSpy added(&e.c, &AppController::feedSubscribed);
+        e.c.addFeed(server.baseUrl() + "/bad", {}, true);
+        QTRY_COMPARE(failed.size() + added.size(), 1);
+        QCOMPARE(failed.size(), 1);
+        QVERIFY(e.store.feeds(e.local()).isEmpty());
+    }
     void freshRssFeedsAreNotEditable() {
         Env e;
         const qint64 localFeed = e.addFeedWithArticles("https://x/feed", 1);

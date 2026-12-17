@@ -2,6 +2,7 @@
 #include <QRegularExpression>
 #include <QHash>
 #include <QSet>
+#include <QStringDecoder>
 
 namespace rill::HtmlText {
 
@@ -153,7 +154,7 @@ Link linkAttributes(QStringView attributes) {
 }
 
 // A single linear pass: regexes here went quadratic on unclosed <script> or '<' without '>'.
-void scanMarkup(const QString& html, bool titleTagsOnly, QString* out, QList<Link>* links) {
+void scanMarkup(const QString& html, bool titleTagsOnly, QString* out, DocumentLinks* document) {
     const QStringView s(html);
     qsizetype i = 0;
     while (i < s.size()) {
@@ -176,11 +177,13 @@ void scanMarkup(const QString& html, bool titleTagsOnly, QString* out, QList<Lin
         if (!tag) { if (out) *out += u'<'; i = lt + 1; continue; }   // a literal '<', as in "a < b"
         const qsizetype end = tagEnd(s, nameEnd);
         if (end < 0) break;                                // e.g. a description truncated mid-tag
-        if (links && !closing && name == u"link" && (s[nameEnd].isSpace() || s[nameEnd] == u'/')) {
+        if (document && !closing && (name == u"link" || name == u"base") && (s[nameEnd].isSpace() || s[nameEnd] == u'/')) {
             auto link = linkAttributes(s.mid(nameEnd, end - nameEnd - 1));
-            if (!link.href.isEmpty()) links->append(std::move(link));
+            if (name == u"base") {
+                if (document->baseHref.isNull() && !link.href.isNull()) document->baseHref = link.href;
+            } else if (!link.href.isEmpty()) document->links.append(std::move(link));
         }
-        const bool rawText = name == u"script" || name == u"style" || (links && (name == u"title" || name == u"textarea"));
+        const bool rawText = name == u"script" || name == u"style" || (document && (name == u"title" || name == u"textarea"));
         if (!closing && rawText && s[end - 2] != u'/') {
             const qsizetype close = s.indexOf(QStringLiteral("</") + name, end, Qt::CaseInsensitive);
             const qsizetype closeEnd = close < 0 ? -1 : s.indexOf(u'>', close);
@@ -202,8 +205,16 @@ QString stripMarkup(const QString& html, bool titleTagsOnly) {
 
 } // namespace
 
-QList<Link> links(const QString& html) {
-    QList<Link> result;
+// Browsers' order: a byte order mark, then the Content-Type charset, then a <meta> declaration.
+QString decode(const QByteArray& bytes, const QByteArray& charset) {
+    if (!charset.isEmpty() && !QStringConverter::encodingForData(bytes))
+        if (QStringDecoder decoder(charset); decoder.isValid()) return decoder.decode(bytes);
+    QStringDecoder decoder = QStringDecoder::decoderForHtml(bytes);
+    return decoder.isValid() ? QString(decoder.decode(bytes)) : QString::fromUtf8(bytes);
+}
+
+DocumentLinks links(const QString& html) {
+    DocumentLinks result;
     scanMarkup(html, false, nullptr, &result);
     return result;
 }

@@ -118,9 +118,11 @@ void parseRssItem(QXmlStreamReader& r, ParsedItem& item, bool rdf, const QString
 }
 
 void parseRss(QXmlStreamReader& r, ParsedFeed& feed, const QString& rootNs, const QUrl& parentBase) {
+    bool hasChannel = false;
     const QUrl rssBase = baseOf(r, parentBase);
     while (r.readNextStartElement()) {
         if (!isRss2(r, "channel", rootNs)) { r.skipCurrentElement(); continue; }
+        hasChannel = true;
         const QUrl base = baseOf(r, rssBase);
         while (r.readNextStartElement()) {
             if (isRss2(r, "title", rootNs)) feed.title = HtmlText::titleText(textOf(r));
@@ -129,12 +131,15 @@ void parseRss(QXmlStreamReader& r, ParsedFeed& feed, const QString& rootNs, cons
             else r.skipCurrentElement();
         }
     }
+    if (!r.hasError() && !hasChannel) r.raiseError("Missing RSS channel");
 }
 
 void parseRdf(QXmlStreamReader& r, ParsedFeed& feed, const QUrl& parentBase) {
+    bool hasChannel = false;
     const QUrl base = baseOf(r, parentBase);
     while (r.readNextStartElement()) {
         if (isRdf(r, "channel")) {
+            hasChannel = true;
             const QUrl channelBase = baseOf(r, base);
             while (r.readNextStartElement()) {
                 if (isRdf(r, "title")) feed.title = HtmlText::titleText(textOf(r));
@@ -149,6 +154,7 @@ void parseRdf(QXmlStreamReader& r, ParsedFeed& feed, const QUrl& parentBase) {
             r.skipCurrentElement();
         }
     }
+    if (!r.hasError() && !hasChannel && feed.items.isEmpty()) r.raiseError("No RSS content in RDF document");
 }
 
 // Atom text constructs default to type="text": plain text, where "<" is a literal character.
@@ -367,7 +373,8 @@ ParseResult FeedParser::parse(const QByteArray& data, const QUrl& feedUrl, const
         }
         const auto root = doc.object();
         const QString version = root.value("version").toString();
-        if (!version.startsWith("https://jsonfeed.org/") && !version.startsWith("http://jsonfeed.org/")) {
+        static const QRegularExpression feedVersion(R"(^https?://jsonfeed[.]org/version/[0-9]+([.][0-9]+)*$)");
+        if (!feedVersion.match(version).hasMatch() || !root.value("items").isArray()) {
             res.error = "Not a JSON Feed document";
             return res;
         }

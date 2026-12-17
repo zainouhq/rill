@@ -1,6 +1,7 @@
 #include "FeedRequest.h"
 #include "Version.h"
 #include "parse/FeedParser.h"
+#include "parse/HtmlText.h"
 #include <QMetaEnum>
 #include <QNetworkReply>
 #include <QNetworkRequest>
@@ -67,7 +68,7 @@ QNetworkReply* get(QNetworkAccessManager* nam, const FeedRecord& feed, int timeo
     return reply;
 }
 
-FeedFetchResult read(QNetworkReply* reply, std::optional<QByteArray>* nonFeed) {
+FeedFetchResult read(QNetworkReply* reply, std::optional<QString>* nonFeed) {
     FeedFetchResult r;
     const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     if (status == 304) {
@@ -79,10 +80,11 @@ FeedFetchResult read(QNetworkReply* reply, std::optional<QByteArray>* nonFeed) {
         r.lastModified = QString::fromLatin1(reply->rawHeader("Last-Modified"));
         // Relative links resolve against where the feed ended up, after redirects.
         const QByteArray body = reply->readAll();
-        auto parsed = FeedParser::parse(body, reply->url(), charsetOf(reply));
+        const auto charset = charsetOf(reply);
+        auto parsed = FeedParser::parse(body, reply->url(), charset);
         if (parsed.ok) r.feed = std::move(parsed.feed);
         else {
-            if (nonFeed) *nonFeed = body;
+            if (nonFeed) *nonFeed = HtmlText::decode(body, charset);
             r.error = parsed.error;
         }
     }
