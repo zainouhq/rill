@@ -119,24 +119,35 @@ public:
     QList<qint64> match(const QList<FolderRecord>& existing, const QList<OpmlFolder>& folders) const {
         QList<qint64> ids(folders.size(), 0);
         if (existing.isEmpty()) return ids;
-        // Reserve exact matches, then edited branches. Feeds already subscribed
-        // elsewhere stay there, so use structure and finally titles as fallbacks.
         QSet<qint64> matched;
-        for (bool structureOnly : {false, true}) {
-            if (structureOnly) matchEdited(existing, folders, ids, matched);
-            const auto signature = [&](int id) { return structureOnly ? shapes.value(id) : id; };
+        enum class Pass { Exact, UniqueShape, Shape };
+        const auto matchBranches = [&](Pass pass) {
+            const auto signature = [&](int id) { return pass == Pass::Exact ? id : shapes.value(id); };
+            QHash<int, int> counts;
+            if (pass == Pass::UniqueShape) {
+                for (qsizetype i = 0; i < folders.size(); ++i)
+                    if (!ids[i]) ++counts[signature(incoming.value(&folders[i]))];
+            }
             QHash<int, QList<qint64>> byBranch;
             for (const auto& f : existing)
                 if (!matched.contains(f.id)) byBranch[signature(stored.value(f.id))].append(f.id);
             for (qsizetype i = 0; i < folders.size(); ++i) {
                 if (ids[i]) continue;
-                auto& available = byBranch[signature(incoming.value(&folders[i]))];
+                const auto key = signature(incoming.value(&folders[i]));
+                auto& available = byBranch[key];
+                if (pass == Pass::UniqueShape && (counts.value(key) != 1 || available.size() != 1)) continue;
                 if (!available.isEmpty()) {
                     ids[i] = available.takeFirst();
                     matched.insert(ids[i]);
                 }
             }
-        }
+        };
+        matchBranches(Pass::Exact);
+        // A shared URL may have been stored under only one sibling. Preserve
+        // distinct child trees before using URLs to tell similar trees apart.
+        matchBranches(Pass::UniqueShape);
+        matchEdited(existing, folders, ids, matched);
+        matchBranches(Pass::Shape);
         QHash<QString, QList<qint64>> byTitle;
         for (const auto& f : existing)
             if (!matched.contains(f.id)) byTitle[f.title].append(f.id);

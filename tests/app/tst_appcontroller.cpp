@@ -299,6 +299,35 @@ private slots:
             }
         }
     }
+    void removingDuplicateUrlKeepsDistinctChildBranches() {
+        Env e;
+        const auto path = e.dir.filePath("removed-duplicate.opml");
+        QHash<QString, qint64> parents;
+        for (const bool edited : {false, true, true}) {
+            QFile file(path); QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write("<opml><body><outline text='Same'><outline text='A'>");
+            if (!edited) file.write("<outline xmlUrl='https://example.test/x'/>");
+            file.write("</outline></outline><outline text='Same'><outline text='B'>"
+                       "<outline xmlUrl='https://example.test/x'/>");
+            if (edited) file.write("<outline xmlUrl='https://example.test/y'/>");
+            file.write("</outline></outline></body></opml>");
+            file.close();
+            QVERIFY(e.c.importOpml(path, false).startsWith("Imported"));
+            const auto folders = e.store.folders(e.local());
+            QCOMPARE(folders.size(), 4);
+            QHash<qint64, QString> children;
+            for (const auto& folder : folders) {
+                if (!folder.parentId) continue;
+                if (!edited) parents.insert(folder.title, *folder.parentId);
+                QCOMPARE(*folder.parentId, parents.value(folder.title));
+                children.insert(folder.id, folder.title);
+            }
+            const auto feeds = e.store.feeds(e.local());
+            QCOMPARE(feeds.size(), edited ? 2 : 1);
+            for (const auto& feed : feeds)
+                QCOMPARE(children.value(feed.folderId.value_or(0)), feed.url.endsWith("/x") ? "A" : "B");
+        }
+    }
     void reorderedEmptyBranchesStayDistinct() {
         Env e;
         const auto path = e.dir.filePath("empty.opml");
