@@ -49,18 +49,42 @@ class tst_freshrsssource : public QObject {
                   << item("0000000000000004", "four", kNow - 300, false, false, "feed/https://other/feed");
     }
 private slots:
+    void partialSubscriptionsLeaveTheLastCompleteSnapshotIntact_data() {
+        QTest::addColumn<int>("status");
+        QTest::addColumn<bool>("range");
+        QTest::newRow("continuation") << 200 << false;
+        QTest::newRow("partial-content") << 206 << false;
+        QTest::newRow("content-range") << 200 << true;
+    }
     void partialSubscriptionsLeaveTheLastCompleteSnapshotIntact() {
+        QFETCH(int, status);
+        QFETCH(bool, range);
         Env e(&nam); seedServer(e.srv);
         RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
         const auto other = e.store.articleByRemoteId("tag:google.com,2005:reader/item/0000000000000004");
         QVERIFY(other);
         e.srv.overridePath = "/reader/api/0/subscription/list";
-        e.srv.overrideBody = R"({"subscriptions":[{"id":"feed/https://site/feed"}],"continuation":"page2"})";
-        RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
+        e.srv.overrideStatus = status;
+        if (range) e.srv.overrideHeaders["Content-Range"] = "items 0-0/2";
+        e.srv.overrideBody = status == 206 || range
+            ? R"({"subscriptions":[{"id":"feed/https://site/feed"}]})"
+            : R"({"subscriptions":[{"id":"feed/https://site/feed"}],"continuation":"page2"})";
+        const auto checkpoint = e.store.account(e.acc)->lastSyncAt;
+        e.engine.setClock([] { return kNow + 60; });
+        // The drain has finished by the time the subscription response arrives.
+        e.engine.refreshAll(true);
+        e.engine.queue().record(e.acc, other->id, "star", kNow + 1);
+        QTRY_VERIFY(!e.engine.isSyncing());
+        QCOMPARE(e.store.account(e.acc)->lastSyncAt, checkpoint);
+        QCOMPARE(e.store.pendingActionsFor(e.acc, other->id).size(), 1);
         QCOMPARE(e.store.feeds(e.acc).size(), 2);
         QCOMPARE(e.store.folders(e.acc).size(), 1);
         QVERIFY(e.store.article(other->id));
         QVERIFY(e.store.account(e.acc)->lastError.startsWith("bad response:"));
+        RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
+        QCOMPARE(e.store.account(e.acc)->lastSyncAt, kNow + 60);
+        QCOMPARE(e.store.pendingActionCount(), 0);
+        QVERIFY(e.store.article(other->id));
     }
     void malformedSubscriptionCannotEraseLocalData() {
         Env e(&nam); seedServer(e.srv);

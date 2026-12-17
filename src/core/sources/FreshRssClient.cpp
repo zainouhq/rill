@@ -96,6 +96,10 @@ QString FreshRssClient::classify(const QNetworkReply* reply, int status, const Q
         return origin.isEmpty() ? QStringLiteral("network: http %1 redirect not followed").arg(status)
                                 : QStringLiteral("network: redirect to %1 not followed").arg(shorten(origin));
     }
+    // We never request a range. Even a parseable fragment can omit subscriptions
+    // or state IDs that reconciliation would otherwise treat as deleted.
+    if (reply->operation() == QNetworkAccessManager::GetOperation && (status == 206 || reply->hasRawHeader("Content-Range")))
+        return QStringLiteral("bad response: partial content");
     if (status == 0 || reply->error() != QNetworkReply::NoError) return "network: " + shorten(reply->errorString());
     return {};
 }
