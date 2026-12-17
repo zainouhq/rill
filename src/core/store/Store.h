@@ -21,6 +21,12 @@ struct UnreadCounts {
     int readLaterStarred = 0;
 };
 
+// One account, in display order within each parent. Key 0 holds the roots.
+struct SubscriptionTree {
+    QHash<qint64, QList<FolderRecord>> folders;
+    QHash<qint64, QList<FeedRecord>> feeds;
+};
+
 struct UpsertResult { int inserted = 0; int updated = 0; };
 struct RemoteStateResult { int readChanged = 0; int starChanged = 0; };
 struct MarkAllReadResult {
@@ -50,8 +56,12 @@ public:
     void setAccountMarkReadOnScroll(qint64 id, bool on);
 
     // folders
-    qint64 upsertFolder(const FolderRecord& f);
+    // OPML can have multiple identically named siblings. Match them in occurrence order.
+    qint64 upsertFolder(const FolderRecord& f, int occurrence = 0);
+    bool moveFolder(qint64 id, std::optional<qint64> parentId);
+    QSet<qint64> folderFeedIds(qint64 folderId) const;  // includes subfolders
     QList<FolderRecord> folders(qint64 accountId) const;
+    SubscriptionTree subscriptions(qint64 accountId) const;
     void removeFolder(qint64 id);
 
     // feeds
@@ -125,6 +135,7 @@ signals:
 
 private:
     bool migrate(QString* error);
+    bool validParent(qint64 accountId, qint64 parentId, qint64 movingId, int height) const;
     QString viewWhere(const ViewSelector& view, QVariantList& binds) const;
     void signalFeedsChanged();
     void signalArticlesChanged();

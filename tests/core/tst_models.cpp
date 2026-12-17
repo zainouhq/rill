@@ -63,6 +63,54 @@ private slots:
         SidebarModel dummy(s);
         QAbstractItemModelTester tester(&dummy);
     }
+    void nestedSidebarRetainsAncestorsAndCollapsedChildren() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = seed(s);
+        FolderRecord folder; folder.accountId = f.acc; folder.title = "Top";
+        const auto top = s.upsertFolder(folder);
+        folder.title = "Middle"; folder.parentId = top;
+        const auto middle = s.upsertFolder(folder);
+        QVERIFY(s.moveFolder(f.folder, middle));  // parent inserted after its child
+        SidebarModel m(s, ViewFilter::Unread);
+        QAbstractItemModelTester tester(&m);
+        QCOMPARE(m.rows()[3].itemId, top);
+        QCOMPARE(m.rows()[3].unread, 2);
+        QCOMPARE(m.rows()[5].depth, 3);
+        QCOMPARE(m.rows()[6].depth, 4);
+        m.toggleFolder(middle);
+        m.toggleFolder(top);
+        QCOMPARE(m.rowCount(), 5);
+        QCOMPARE(m.rows()[4].title, "Beta");
+        m.rebuild();
+        m.toggleFolder(top);
+        QCOMPARE(m.rowCount(), 6);
+        QVERIFY(!m.rows()[4].expanded);
+        m.toggleFolder(middle);
+        QCOMPARE(m.rows()[6].title, "Alpha");
+        const auto id = s.articles({ViewKind::Feed, f.feedA}).first().id;
+        s.setStarred(id, true);
+        m.setMode(ViewFilter::Starred);
+        QCOMPARE(m.rows()[3].unread, 1);
+        m.setHeld(ViewKind::Folder, f.folder);
+        s.setStarred(id, false);
+        QCOMPARE(m.rowCount(), 6);
+        QCOMPARE(m.rows().last().itemId, f.folder);
+        m.setHeld(ViewKind::All, 0);
+        QCOMPARE(m.rowCount(), 2);
+    }
+    void movedBranchLeavesFilteredSearch() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = seed(s);
+        FolderRecord folder; folder.accountId = f.acc; folder.title = "Top";
+        const auto top = s.upsertFolder(folder);
+        QVERIFY(s.moveFolder(f.folder, top));
+        ArticleListModel list(s);
+        list.setView({ViewKind::Folder, top, f.acc, ViewFilter::Unread});
+        list.setSearchQuery("rust");
+        QCOMPARE(list.count(), 2);
+        QVERIFY(s.moveFolder(f.folder, std::nullopt));
+        QCOMPARE(list.count(), 0);
+    }
     void sidebarStructureAndCounts() {
         Store s; QVERIFY(s.open(":memory:"));
         const Fx f = seed(s);

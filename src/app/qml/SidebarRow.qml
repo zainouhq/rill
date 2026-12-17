@@ -14,6 +14,8 @@ Item {
     readonly property bool isAccount: model.kind === "account"
     readonly property bool isFolder: model.kind === "folder"
     readonly property bool isFeed: model.kind === "feed"
+    // Leave space for the label and badge even at the deepest supported level.
+    readonly property real indent: Math.min(model.depth * 14, Math.max(0, width - badge.width - 50 - Style.px(36)))
     height: isAccount ? Style.accountHeaderHeight : Style.sidebarRowHeight
 
     Controls.ToolTip.visible: model.hasError && hover.hovered
@@ -31,7 +33,7 @@ Item {
     // Folder chevron rotates 90 degrees when expanded.
     Text {
         visible: row.isFolder
-        x: 12 + model.depth * 14 - 2
+        x: 12 + row.indent - 2
         anchors.verticalCenter: parent.verticalCenter
         text: Icons.chevronRight
         color: Theme.darkForeground
@@ -43,7 +45,7 @@ Item {
     // Favicon with glyph fallback.
     Item {
         visible: row.isFeed
-        x: 12 + model.depth * 14 - 2
+        x: 12 + row.indent - 2
         width: 14; height: 14
         anchors.verticalCenter: parent.verticalCenter
         Image {
@@ -64,7 +66,7 @@ Item {
     }
     Text {
         anchors.verticalCenter: parent.verticalCenter
-        x: row.isAccount ? 12 : 12 + model.depth * 14 + 18
+        x: row.isAccount ? 12 : 12 + row.indent + 18
         width: Math.max(0, parent.width - x - 20 - (badge.visible ? badge.width : 0))
         elide: Text.ElideRight
         text: model.title

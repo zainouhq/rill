@@ -48,6 +48,45 @@ Item {
             sb.previous()                                            // lands on the folder hiding it
             compare(App.viewKind, 4); compare(App.viewId, techId)
         }
+        function test_nestedNavigation_data() {
+            return [{tag: "dark", dark: true, size: 12}, {tag: "light", dark: false, size: 20}]
+        }
+        function test_nestedNavigation(data) {
+            const middle = TestSeed.wrapFolder(role(rowOf("folder", "Tech"), 5), "Middle")
+            const top = TestSeed.wrapFolder(middle, "Top")
+            const motion = Style.reduceMotion
+            try {
+                verify(top > 0 && middle > 0)
+                verify(TestSeed.setTheme(data.dark, data.size))
+                Style.reduceMotion = true
+                root.width = Style.sidebarMin
+                sb.forceActiveFocus()
+                sb.selectRow(rowOf("feed", "Alpha"))
+                compare(role(sb.currentRow, 4), 4)
+                App.sidebar.toggleFolder(middle)
+                App.sidebar.toggleFolder(top)
+                tryCompare(sb, "currentRow", -1)
+                sb.next()
+                compare(sb.currentRow, rowOf("feed", "Beta"))
+                App.sidebar.toggleFolder(top)
+                compare(rowOf("folder", "Tech"), -1)
+                App.sidebar.toggleFolder(middle)
+                sb.selectRow(rowOf("folder", "Tech"))
+                App.sidebar.toggleFolder(top)
+                tryCompare(sb, "currentRow", -1)
+                sb.previous()
+                compare(App.viewKind, 4)
+                compare(App.viewId, top)
+                verify(sb.activeFocus)
+            } finally {
+                App.selectView(3, 0)
+                TestSeed.removeFolder(top)
+                TestSeed.removeFolder(middle)
+                root.width = 300
+                Style.reduceMotion = motion
+                TestSeed.setTheme(true, 12)
+            }
+        }
         function test_selectionFollowsRowsHiddenOnLeavingAReadDownFeed() {
             TestSeed.resetArticles(); App.viewMode = 1                 // Unread
             try {

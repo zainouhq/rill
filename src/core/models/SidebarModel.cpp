@@ -89,9 +89,14 @@ void SidebarModel::computeShown(QSet<qint64>& feeds, QSet<qint64>& folders) cons
     feeds = m_nonEmpty | m_failing;
     if (m_heldKind == ViewKind::Feed) feeds.insert(m_heldId);
     folders.clear();
-    for (const qint64 id : std::as_const(feeds))
-        if (const auto it = m_folderOf.constFind(id); it != m_folderOf.cend()) folders.insert(*it);
-    if (m_heldKind == ViewKind::Folder) folders.insert(m_heldId);
+    const auto showPath = [&](qint64 id) {
+        while (id && !folders.contains(id)) {
+            folders.insert(id);
+            id = m_parentOf.value(id);
+        }
+    };
+    for (const qint64 id : std::as_const(feeds)) showPath(m_folderOf.value(id));
+    if (m_heldKind == ViewKind::Folder) showPath(m_heldId);
 }
 
 bool SidebarModel::shownSetChanged() const {
@@ -105,6 +110,18 @@ int SidebarModel::rowForView(int viewKind, qint64 itemId) const {
     for (int i = 0; i < m_rows.size(); ++i)
         if (m_rows[i].viewKind == viewKind && (viewKind < int(ViewKind::Folder) || m_rows[i].itemId == itemId)) return i;
     return -1;
+}
+
+int SidebarModel::hiddenParentRow(int viewKind, qint64 itemId) const {
+    if (viewKind != int(ViewKind::Feed) && viewKind != int(ViewKind::Folder)) return -1;
+    auto id = viewKind == int(ViewKind::Feed) ? m_folderOf.value(itemId) : m_parentOf.value(itemId);
+    // Several collapsed ancestors can be hiding the selection. Only the outermost is visible.
+    qint64 visible = 0;
+    for (int depth = 0; id && depth < kMaxFolderDepth; ++depth) {
+        if (m_collapsed.contains(id)) visible = id;
+        id = m_parentOf.value(id);
+    }
+    return visible ? rowForView(int(ViewKind::Folder), visible) : -1;
 }
 
 int SidebarModel::nextSelectableRow(int fromRow, int step) const {
@@ -135,15 +152,21 @@ int SidebarModel::countFor(const Row& row, const UnreadCounts& counts) const {
     return 0;
 }
 
-QList<SidebarModel::Row> SidebarModel::childRows(const QList<FeedRecord>& feeds, qint64 folderId) const {
-    QList<Row> out;
-    for (const auto& f : feeds) {
-        if (!f.folderId || *f.folderId != folderId || !feedShown(f.id)) continue;
-        Row r; r.kind = "feed"; r.title = displayTitle(f); r.depth = 2; r.itemId = f.id; r.viewKind = int(ViewKind::Feed);
-        r.iconPath = f.iconPath; r.errorText = f.lastError; r.accountId = f.accountId; r.folderId = folderId;
-        out << r;
+void SidebarModel::appendChildren(QList<Row>& rows, const SubscriptionTree& tree, qint64 parent, int depth) const {
+    for (const auto& folder : tree.folders.value(parent)) {
+        if (!shows(ViewKind::Folder, folder.id)) continue;
+        Row r; r.kind = "folder"; r.title = folder.title; r.depth = depth; r.itemId = folder.id;
+        r.viewKind = int(ViewKind::Folder); r.accountId = folder.accountId; r.folderId = parent;
+        r.expanded = !m_collapsed.contains(folder.id);
+        rows << r;
+        if (r.expanded) appendChildren(rows, tree, folder.id, depth + 1);
     }
-    return out;
+    for (const auto& f : tree.feeds.value(parent)) {
+        if (!feedShown(f.id)) continue;
+        Row r; r.kind = "feed"; r.title = displayTitle(f); r.depth = depth; r.itemId = f.id; r.viewKind = int(ViewKind::Feed);
+        r.iconPath = f.iconPath; r.errorText = f.lastError; r.accountId = f.accountId; r.folderId = parent;
+        rows << r;
+    }
 }
 
 QList<SidebarModel::Row> SidebarModel::buildRows() {
@@ -156,37 +179,38 @@ QList<SidebarModel::Row> SidebarModel::buildRows() {
     m_nonEmpty = withSomethingToShow(counts);
     m_failing.clear();
     m_folderOf.clear();
-    QHash<qint64, QList<FeedRecord>> feedsByAccount;
+    m_parentOf.clear();
     m_feedIds.clear();
     m_folderIds.clear();
-    for (const auto& f : m_store.feeds()) {
-        feedsByAccount[f.accountId].append(f);
-        if (!f.lastError.isEmpty()) m_failing.insert(f.id);
-        if (f.folderId) m_folderOf.insert(f.id, *f.folderId);
+    m_readLaterAccount = 0;
+    const auto accounts = m_store.accounts();
+    QHash<qint64, SubscriptionTree> trees;
+    for (const auto& acc : accounts) {
+        if (acc.kind == "readlater") { m_readLaterAccount = acc.id; continue; }
+        const bool included = !m_accountFilter || acc.id == m_accountFilter;
+        const auto tree = m_store.subscriptions(acc.id);
+        for (auto [parent, children] : tree.folders.asKeyValueRange()) {
+            for (const auto& folder : children) {
+                if (included) m_folderIds.insert(folder.id);
+                if (parent) m_parentOf.insert(folder.id, parent);
+            }
+        }
+        for (auto [parent, feeds] : tree.feeds.asKeyValueRange()) {
+            for (const auto& f : feeds) {
+                if (included) m_feedIds.insert(f.id);
+                if (!f.lastError.isEmpty()) m_failing.insert(f.id);
+                if (parent) m_folderOf.insert(f.id, parent);
+            }
+        }
+        if (included) trees.insert(acc.id, tree);
     }
     computeShown(m_shownFeeds, m_shownFolders);
 
-    m_readLaterAccount = 0;
-    for (const auto& acc : m_store.accounts()) {
-        if (acc.kind == "readlater") { m_readLaterAccount = acc.id; continue; }
-        if (m_accountFilter != 0 && acc.id != m_accountFilter) continue;
+    for (const auto& acc : accounts) {
+        const auto tree = trees.constFind(acc.id);
+        if (tree == trees.cend()) continue;
         QList<Row> body;
-        const auto feeds = feedsByAccount.value(acc.id);
-        for (const auto& feed : feeds) m_feedIds.insert(feed.id);
-        for (const auto& folder : m_store.folders(acc.id)) {
-            m_folderIds.insert(folder.id);
-            if (!shows(ViewKind::Folder, folder.id)) continue;
-            Row fr; fr.kind = "folder"; fr.title = folder.title; fr.depth = 1; fr.itemId = folder.id;
-            fr.viewKind = int(ViewKind::Folder); fr.accountId = acc.id; fr.expanded = !m_collapsed.contains(folder.id);
-            body << fr;
-            if (fr.expanded) body << childRows(feeds, folder.id);
-        }
-        for (const auto& f : feeds) {
-            if (f.folderId || !feedShown(f.id)) continue;
-            Row r; r.kind = "feed"; r.title = displayTitle(f); r.depth = 1; r.itemId = f.id; r.viewKind = int(ViewKind::Feed);
-            r.iconPath = f.iconPath; r.errorText = f.lastError; r.accountId = f.accountId;
-            body << r;
-        }
+        appendChildren(body, *tree, 0, 1);
         if (body.isEmpty() && m_mode != ViewFilter::All) continue;   // no header over nothing
         Row header; header.kind = "account"; header.title = acc.name; header.accountId = acc.id;
         rows << header << body;
@@ -251,7 +275,7 @@ void SidebarModel::toggleFolder(qint64 folderId) {
     Row& folder = m_rows[folderRow];
     if (folder.expanded) {
         int last = folderRow;
-        while (last + 1 < m_rows.size() && m_rows[last + 1].kind == "feed" && m_rows[last + 1].folderId == folderId) ++last;
+        while (last + 1 < m_rows.size() && m_rows[last + 1].depth > folder.depth) ++last;
         if (last > folderRow) {
             beginRemoveRows({}, folderRow + 1, last);
             m_rows.remove(folderRow + 1, last - folderRow);
@@ -260,7 +284,8 @@ void SidebarModel::toggleFolder(qint64 folderId) {
         m_collapsed.insert(folderId);
         m_rows[folderRow].expanded = false;
     } else {
-        QList<Row> children = childRows(m_store.feeds(folder.accountId), folderId);
+        QList<Row> children;
+        appendChildren(children, m_store.subscriptions(folder.accountId), folderId, folder.depth + 1);
         const auto counts = m_store.unreadCounts();
         for (auto& r : children) r.unread = countFor(r, counts);
         if (!children.isEmpty()) {

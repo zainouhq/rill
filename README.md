@@ -161,6 +161,21 @@ Useful flags:
 The full keyboard map is documented inside the app: press `?`, or open Settings (`Ctrl+,`) and
 see the Shortcuts section.
 
+### Upgrading a local library
+
+Local folders can be nested up to 64 levels. Existing names such as `Tech / Deep`
+remain single folder names. OPML import and export preserve folder nesting.
+
+Before upgrading, quit Rill and privately back up `rill.db` together with any
+`rill.db-wal` and `rill.db-shm` files. The default directory on Linux is
+`${XDG_DATA_HOME:-$HOME/.local/share}/rill/`. If you use `--db`, back up that file
+and its matching companions instead. The database can contain account tokens.
+
+If you need to restore the previous version, quit Rill, move the current database
+and its companion files aside, and copy the complete backup set back to its
+original location. Start the previous Rill version with that database. Changes
+made after the backup will remain in the files you set aside.
+
 ## Testing
 
 ```bash

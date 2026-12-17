@@ -150,9 +150,46 @@ private slots:
         QFile f(out); QVERIFY(f.open(QIODevice::ReadOnly));
         const QByteArray xml = f.readAll();
         QVERIFY(xml.contains("https://nested.example/feed"));
-        QVERIFY(xml.contains("Tech / Deep"));
+        QVERIFY(xml.contains("text=\"Deep\""));
+        QVERIFY(!xml.contains("Tech / Deep"));
         QVERIFY(e.c.exportOpml("/proc/nope/x.opml").startsWith("Error:"));
         if (QFile::exists("/dev/full")) QVERIFY2(e.c.exportOpml("/dev/full").startsWith("Error:"), "a failed write must not report success");
+    }
+    void preservesRepeatedSiblingBranchesAcrossImportExportAndReimport() {
+        Env e;
+        const auto input = e.dir.filePath("branches.opml");
+        QFile file(input); QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("<opml><body><outline text='A / B'>"
+                   "<outline text='Shared'><outline text='Leaf'><outline xmlUrl='https://one.example/feed'/></outline></outline>"
+                   "<outline text='Shared'><outline text='Leaf'><outline xmlUrl='https://two.example/feed'/></outline></outline>"
+                   "</outline></body></opml>");
+        file.close();
+        QCOMPARE(e.c.importOpml(input, false), "Imported 2 feeds in 5 folders (0 skipped)");
+        const auto output = e.dir.filePath("out.opml");
+        QCOMPARE(e.c.exportOpml(output), "Exported 2 feeds");
+        Env copy;
+        QCOMPARE(copy.c.importOpml(output, false), "Imported 2 feeds in 5 folders (0 skipped)");
+        const auto feeds = copy.store.feeds(copy.local());
+        QCOMPARE(feeds.size(), 2);
+        QVERIFY(feeds[0].folderId != feeds[1].folderId);
+        const auto tree = copy.store.subscriptions(copy.local());
+        const auto roots = tree.folders.value(0);
+        QCOMPARE(roots.size(), 1);
+        QCOMPARE(roots.first().title, "A / B");
+        const auto branches = tree.folders.value(roots.first().id);
+        QCOMPARE(branches.size(), 2);
+        for (int i = 0; i < 2; ++i) {
+            QCOMPARE(branches[i].title, "Shared");
+            const auto children = tree.folders.value(branches[i].id);
+            QCOMPARE(children.size(), 1);
+            QCOMPARE(children.first().title, "Leaf");
+            const auto members = tree.feeds.value(children.first().id);
+            QCOMPARE(members.size(), 1);
+            QCOMPARE(members.first().url, i ? "https://two.example/feed" : "https://one.example/feed");
+        }
+        QCOMPARE(copy.c.importOpml(output, false), "Imported 0 feeds in 5 folders (2 skipped)");
+        QCOMPARE(copy.store.feeds(copy.local()).size(), 2);
+        QCOMPARE(copy.store.folders(copy.local()).size(), 5);
     }
     void importOpmlNormalisesSkipsInvalidAndCoalescesSignals() {
         Env e;
