@@ -5,6 +5,7 @@ namespace rill {
 
 struct ActionQueue::Drain {
     Source* source = nullptr;
+    qint64 accountId = 0;
     QList<qint64> ids;   // snapshot at drain start; each row is re-read before its push
     qsizetype next = 0, singleUntil = 0;
     DrainResult result;
@@ -72,6 +73,7 @@ bool ActionQueue::recordMarkAllRead(qint64 accountId, const QString& scope, qint
 void ActionQueue::drain(Source& source, qint64 accountId, std::function<void(DrainResult)> done) {
     auto d = std::make_shared<Drain>();
     d->source = &source;   // the callbacks may run after this frame is gone, so keep a pointer, not the reference
+    d->accountId = accountId;
     d->done = std::move(done);
     d->result.dropped = m_store.dropPoisonedActions(accountId, kMaxAttempts);
     if (d->result.dropped > 0) qCWarning(rillSync) << "dropped" << d->result.dropped << "action(s) after" << kMaxAttempts << "failed attempts";
@@ -88,7 +90,7 @@ void ActionQueue::drainNext(const std::shared_ptr<Drain>& d) {
         // leave the server diverged from local state with nothing left pending.
         const auto start = d->next;
         const auto next = m_store.pendingAction(d->ids[d->next++]);
-        if (!next) continue;
+        if (!next || next->accountId != d->accountId) continue;
         QList<qint64> ids;
         QStringList remoteIds;
         const int limit = d->source->readBatchSize();
@@ -103,6 +105,26 @@ void ActionQueue::drainNext(const std::shared_ptr<Drain>& d) {
             while (!ids.isEmpty() && d->next < d->ids.size() && d->ids[d->next] <= ids.last()) ++d->next;
         }
         if (ids.isEmpty()) ids << next->id;
+        std::optional<ArticleRecord> article;
+        if (remoteIds.size() <= 1 && next->articleId) {
+            // Older databases may link a pending action to another account's
+            // article. Never send its remote ID via the single-item fallback.
+            article = m_store.article(*next->articleId);
+            const auto feed = article ? m_store.feed(article->feedId) : std::nullopt;
+            if (!feed) {
+                d->result.stoppedOn = "Cannot load queued article";
+                break;
+            }
+            if (feed->accountId != d->accountId) {
+                if (!m_store.removeActions(ids)) {
+                    d->result.stoppedOn = "Cannot discard invalid action";
+                    break;
+                }
+                qCWarning(rillSync) << "discarded queued action with mismatched account";
+                ++d->result.dropped;
+                continue;
+            }
+        }
         m_inFlight = ids;
         d->pushing = true;
         d->completedInPush = false;
@@ -134,7 +156,6 @@ void ActionQueue::drainNext(const std::shared_ptr<Drain>& d) {
         if (remoteIds.size() > 1) {
             d->source->pushReadBatch(remoteIds, std::move(complete));
         } else {
-            const auto article = next->articleId ? m_store.article(*next->articleId) : std::nullopt;
             d->source->pushAction(*next, article, std::move(complete));
         }
         d->pushing = false;

@@ -17,7 +17,7 @@ public:
     bool recordMarkAllRead(qint64 accountId, const QString& scope, qint64 cutoff, qint64 now);
 
     // stoppedOn: an auth, network or storage error ended the drain early. The rest stays queued
-    // with its attempts untouched. dropped: actions discarded up front for reaching the poison cap.
+    // with its attempts untouched. dropped: actions discarded for repeated failures or invalid ownership.
     struct DrainResult { int pushed = 0; int failed = 0; int dropped = 0; QString stoppedOn; };
     void drain(Source& source, qint64 accountId, std::function<void(DrainResult)> done);
 

@@ -1061,8 +1061,8 @@ private slots:
         emit e.engine.actionsDropped(acc, 3);
         emit e.engine.actionsDropped(acc, 1);
         QCOMPARE(toast.count(), 2);
-        QCOMPARE(toast[0][0].toString(), "FR: 3 unsynced changes were dropped after repeated failures");
-        QCOMPARE(toast[1][0].toString(), "FR: 1 unsynced change was dropped after repeated failures");
+        QCOMPARE(toast[0][0].toString(), "FR: 3 unsynced changes were dropped");
+        QCOMPARE(toast[1][0].toString(), "FR: 1 unsynced change was dropped");
     }
     void offlineIsToastedOncePerSpell() {
         Env e;

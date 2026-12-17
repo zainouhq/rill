@@ -1,4 +1,5 @@
 #include <QtTest>
+#include <QSqlQuery>
 #include "store/Store.h"
 #include "sync/ActionQueue.h"
 #include "FakeSource.h"
@@ -67,6 +68,51 @@ private slots:
         QVERIFY(!q.recordReads(acc, {art1, foreign}, 7));
         QCOMPARE(s.pendingActionsFor(acc, art1).size(), 1);  // cancellation also rolls back
         QVERIFY(s.pendingActionsFor(acc, foreign).isEmpty());
+    }
+    void rejectsCrossAccountEdits_data() {
+        QTest::addColumn<bool>("legacy");
+        QTest::newRow("enqueue") << false;
+        QTest::newRow("persisted") << true;
+    }
+    void rejectsCrossAccountEdits() {
+        QFETCH(bool, legacy);
+        QTemporaryDir dir;
+        const auto path = dir.filePath("actions.db");
+        Store s; QVERIFY(s.open(path));
+        AccountRecord a; a.kind = "freshrss"; a.name = "One";
+        const auto owner = s.addAccount(a);
+        a.name = "Two";
+        const auto other = s.addAccount(a);
+        const auto add = [&](qint64 account) {
+            FeedRecord f; f.accountId = account; f.url = "https://example.test/items";
+            ArticleRecord item; item.feedId = s.upsertFeed(f); item.title = "Article";
+            item.guid = item.remoteId = "shared-id";
+            return s.insertRemoteArticle(item);
+        };
+        const auto valid = add(owner), foreign = add(other);
+        QVERIFY(valid && foreign);
+        PendingAction p; p.accountId = owner; p.articleId = foreign; p.action = "read";
+        if (!legacy) {
+            QCOMPARE(s.enqueueAction(p), 0);
+        } else {
+            {
+                auto db = QSqlDatabase::addDatabase("QSQLITE", "legacy-action");
+                db.setDatabaseName(path);
+                QVERIFY(db.open());
+                QSqlQuery q(db);
+                q.prepare("INSERT INTO pending_actions(account_id,article_id,action,created_at) VALUES (?,?,'read',1)");
+                q.addBindValue(owner); q.addBindValue(foreign);
+                QVERIFY(q.exec());
+            }
+            QSqlDatabase::removeDatabase("legacy-action");
+        }
+        struct BatchSource : FakeSource { int readBatchSize() const override { return 100; } } src;
+        ActionQueue queue(s);
+        queue.record(owner, valid, "star", 2);
+        queue.drain(src, owner, [](auto) {});
+        QCOMPARE(src.pushed.size(), 1);
+        QCOMPARE(src.pushed.first().articleId.value_or(0), valid);
+        QCOMPARE(s.pendingActionCount(), 0);
     }
     void rejectedReadBatchRetriesIndividuallyAndPreservesOrder() {
         Store s; QVERIFY(s.open(":memory:")); seed(s);

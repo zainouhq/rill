@@ -56,7 +56,7 @@ AppController::AppController(Store& store, SyncEngine& engine, Settings& setting
     });
     connect(&m_engine, &SyncEngine::actionsDropped, this, [this](qint64 accountId, int count) {
         const auto acc = m_store.account(accountId);
-        emit toast(QStringLiteral("%1: %2 after repeated failures")
+        emit toast(QStringLiteral("%1: %2")
                        .arg(acc ? acc->name : QStringLiteral("Account"),
                             count == 1 ? QStringLiteral("1 unsynced change was dropped")
                                        : QStringLiteral("%1 unsynced changes were dropped").arg(count)));

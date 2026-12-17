@@ -1123,10 +1123,13 @@ PendingAction actionFrom(const QSqlQuery& q) {
 
 qint64 Store::enqueueAction(const PendingAction& a) {
     QSqlQuery q(m_db);
-    q.prepare("INSERT INTO pending_actions(account_id, article_id, action, scope, created_at, attempts) VALUES (?, ?, ?, ?, ?, ?)");
+    q.prepare("INSERT INTO pending_actions(account_id, article_id, action, scope, created_at, attempts) "
+              "SELECT ?, ?, ?, ?, ?, ? WHERE ? IS NULL OR EXISTS ("
+              "SELECT 1 FROM articles a JOIN feeds f ON f.id = a.feed_id WHERE a.id = ? AND f.account_id = ?)");
     q.addBindValue(a.accountId); q.addBindValue(optId(a.articleId)); q.addBindValue(a.action);
     q.addBindValue(nullIfEmpty(a.scope)); q.addBindValue(a.createdAt); q.addBindValue(a.attempts);
-    if (!exec(q, "enqueueAction")) return 0;
+    q.addBindValue(optId(a.articleId)); q.addBindValue(optId(a.articleId)); q.addBindValue(a.accountId);
+    if (!exec(q, "enqueueAction") || q.numRowsAffected() != 1) return 0;
     signalPendingActionsChanged();
     return q.lastInsertId().toLongLong();
 }
