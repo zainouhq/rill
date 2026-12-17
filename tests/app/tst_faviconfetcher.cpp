@@ -57,6 +57,24 @@ class tst_faviconfetcher : public QObject {
     };
 
 private slots:
+    void correctedSiteRetriesAfterFailure() {
+        FakeHttpServer oldSite, newSite;
+        newSite.routeStatic("/favicon.ico", 200, kPng);
+        QTemporaryDir cache;
+        Fixture f(oldSite.baseUrl());
+        FaviconFetcher fetcher(f.store, &nam, cache.path());
+        QSignalSpy finished(&nam, &QNetworkAccessManager::finished);
+        QSignalSpy saved(&fetcher, &FaviconFetcher::fetched);
+        fetcher.fetchMissing(f.account);
+        QTRY_COMPARE(finished.size(), 1);
+        QCOMPARE(saved.size(), 0);
+        auto feed = *f.store.feed(f.feed);
+        feed.siteUrl = newSite.baseUrl();
+        QVERIFY(f.store.updateFeed(feed));
+        fetcher.fetchMissing(f.account);
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 1, 1500);
+        QCOMPARE(newSite.requests.size(), 1);
+    }
     void refetchesIconAfterCacheWasCleared() {
         FakeHttpServer srv;
         srv.routeStatic("/favicon.ico", 200, kPng);

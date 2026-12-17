@@ -176,6 +176,7 @@ int main(int argc, char* argv[]) {
     AppController controller(store, engine, settings, theme, &extractor, &nam);
     controller.ensureDefaultAccounts();
     QObject::connect(&controller, &AppController::feedSubscribed, &favicons, &FaviconFetcher::fetchMissing);
+    QObject::connect(&controller, &AppController::feedAddressChanged, &favicons, &FaviconFetcher::fetchMissing);
 
     if (!importPath.isEmpty()) {
         const QString result = controller.importOpml(importPath, false);

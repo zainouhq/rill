@@ -105,6 +105,7 @@ signals:
     void feedChoicesReady(const QVariantList& choices);
     void feedSubscriptionFailed(const QString& error);
     void feedSubscribed(qint64 accountId);
+    void feedAddressChanged(qint64 accountId);
     void feedEditFinished(const QString& error);
     void feedRemovalRequested(qint64 feedId);
     void accountSetupFailed(const QString& message);

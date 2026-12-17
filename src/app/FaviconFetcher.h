@@ -1,7 +1,7 @@
 #pragma once
 #include <QNetworkAccessManager>
 #include <QObject>
-#include <QSet>
+#include <QHash>
 #include <QUrl>
 #include "store/Store.h"
 
@@ -24,6 +24,6 @@ private:
     rill::Store& m_store;
     QNetworkAccessManager* m_nam;
     QString m_cacheDir;
-    QSet<qint64> m_attempted;
+    QHash<qint64, QUrl> m_attempted;
     int m_deadlineMs = 30000;
 };

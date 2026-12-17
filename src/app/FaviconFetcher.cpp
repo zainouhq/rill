@@ -34,10 +34,10 @@ QUrl FaviconFetcher::faviconUrl(const QString& siteUrl) {
 
 void FaviconFetcher::fetchMissing(qint64 accountId) {
     for (const auto& feed : m_store.feeds(accountId)) {
-        if ((!feed.iconPath.isEmpty() && QFileInfo::exists(feed.iconPath)) || feed.siteUrl.isEmpty() || m_attempted.contains(feed.id)) continue;
+        if ((!feed.iconPath.isEmpty() && QFileInfo::exists(feed.iconPath)) || feed.siteUrl.isEmpty()) continue;
         const QUrl url = faviconUrl(feed.siteUrl);
-        if (!url.isValid()) continue;
-        m_attempted.insert(feed.id);
+        if (!url.isValid() || m_attempted.value(feed.id) == url) continue;
+        m_attempted.insert(feed.id, url);
         fetchOne(feed);
     }
 }
@@ -62,6 +62,7 @@ void FaviconFetcher::fetchOne(const FeedRecord& feed) {
         const QByteArray data = reply->readAll();
         if (QImage image; !image.loadFromData(data)) { qCInfo(rillSync) << "favicon" << reply->url().toDisplayString(QUrl::RemoveUserInfo | QUrl::RemoveQuery) << "is not an image"; return; }
         auto record = m_store.feed(feedId);
+        if (m_attempted.value(feedId) != url) return;
         if (!record || faviconUrl(record->siteUrl) != url) {
             m_attempted.remove(feedId);
             return;

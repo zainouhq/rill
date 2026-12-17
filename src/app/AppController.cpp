@@ -469,6 +469,7 @@ void AppController::editFeed(qint64 id, const QString& title, const QString& inp
         if (ok && candidate)
             m_store.upsertArticles(feed->id, candidate->validated->feed.items, QDateTime::currentSecsSinceEpoch());
         m_store.endBulk();
+        if (ok && candidate) emit feedAddressChanged(feed->accountId);
         emit feedEditFinished(ok ? QString() : QStringLiteral("Could not save subscription."));
     };
     if (url == normalizeWebUrl(original->url).adjusted(QUrl::RemoveFragment)) {
