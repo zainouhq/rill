@@ -178,8 +178,30 @@ bool SyncEngine::reconcile(const AccountRecord& account, const SubscriptionSnaps
         if (!id) return m_store.endBulk(false);
         folderIds[folder.remoteId] = id;
     }
-    // upsertFeed matches by remote id, falling back to url for feeds without one, so the rows it
-    // returns are exactly the feeds still subscribed; a feed whose URL moved keeps its row.
+    // Reserve existing feed identities before upsertFeed can fall back to a
+    // URL that is changing hands. A move can form a cycle (e.g. two URLs
+    // swapping), so vacate conflicting URLs inside this transaction first.
+    const auto current = m_store.feeds(account.id);
+    QSet<QString> existingIds, incomingIds, occupied;
+    QHash<QString, QString> destination;
+    for (const auto& feed : current) {
+        if (!feed.remoteId.isEmpty()) existingIds.insert(feed.remoteId);
+        occupied.insert(feed.url);
+    }
+    for (const auto& feed : snap.feeds) {
+        if (!feed.remoteId.isEmpty()) incomingIds.insert(feed.remoteId);
+        destination.insert(feed.url, feed.remoteId);
+        occupied.insert(feed.url);
+    }
+    for (auto feed : current) {
+        const auto next = destination.constFind(feed.url);
+        if (next == destination.cend() || *next == feed.remoteId) continue;
+        // If neither ID survives, retain the usual URL fallback.
+        if (!incomingIds.contains(feed.remoteId) && !existingIds.contains(*next)) continue;
+        feed.url = QStringLiteral("rill:staging/%1").arg(feed.id);
+        while (occupied.contains(feed.url)) feed.url += '_';
+        if (!m_store.updateFeed(feed)) return m_store.endBulk(false);
+    }
     QSet<qint64> kept;
     for (auto feed : snap.feeds) {
         feed.accountId = account.id;
@@ -190,7 +212,7 @@ bool SyncEngine::reconcile(const AccountRecord& account, const SubscriptionSnaps
         if (!id) return m_store.endBulk(false);
         kept.insert(id);
     }
-    for (const auto& existing : m_store.feeds(account.id))
+    for (const auto& existing : current)
         if (!kept.contains(existing.id)) m_store.removeFeed(existing.id);
     for (const auto& folder : m_store.folders(account.id))
         if (!folder.remoteId.isEmpty() && !folderIds.contains(folder.remoteId)) m_store.removeFolder(folder.id);

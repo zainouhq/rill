@@ -258,7 +258,10 @@ private slots:
         s.setAccountSyncResult(account, 123, {});
         FeedRecord f; f.accountId = account; f.url = "https://x/feed"; f.title = "Old"; f.remoteId = "feed/1";
         f.id = s.upsertFeed(f);
+        FeedRecord survivor; survivor.accountId = account; survivor.remoteId = "feed/2";
+        survivor.url = "https://y/feed"; survivor.title = "New";
         if (phase == "subscriptions") {
+            survivor.id = s.upsertFeed(survivor);
             FolderRecord folder; folder.accountId = account; folder.title = "Old"; folder.remoteId = "label/1";
             QVERIFY(s.upsertFolder(folder));
         }
@@ -269,8 +272,9 @@ private slots:
             auto* src = new FakeSource(parent);
             if (phase == "subscriptions") {
                 src->subs.authoritative = true;
-                FeedRecord fresh; fresh.remoteId = "feed/2"; fresh.url = "https://y/feed"; fresh.title = "New";
-                src->subs.feeds << fresh;
+                auto moved = survivor;
+                moved.url = f.url; // the outgoing subscription still owns the URL
+                src->subs.feeds << moved;
             } else if (phase == "local") {
                 FeedFetchResult result; result.feedId = f.id; result.etag = "new";
                 for (const auto name : {"first", "second"}) {
@@ -306,7 +310,12 @@ private slots:
         QCOMPARE(feeds.size(), 0);
         QVERIFY(s.feed(f.id));
         QVERIFY(s.feed(f.id)->etag.isEmpty());
-        QCOMPARE(s.feeds(account).size(), 1);
+        QCOMPARE(s.feed(f.id)->url, f.url);
+        if (phase == "subscriptions") {
+            QVERIFY(s.feed(survivor.id));
+            QCOMPARE(s.feed(survivor.id)->url, survivor.url);
+        }
+        QCOMPARE(s.feeds(account).size(), phase == "subscriptions" ? 2 : 1);
         QCOMPARE(s.articles({ViewKind::All}).size(), phase == "state" ? 1 : 0);
         if (phase == "state") QVERIFY(!s.articles({ViewKind::All}).first().isRead);
         if (phase == "subscriptions") QCOMPARE(s.folders(account).size(), 1);
@@ -315,6 +324,8 @@ private slots:
         QCOMPARE(s.account(account)->lastSyncAt, kNow);
         if (phase == "subscriptions") {
             QCOMPARE(s.feeds(account).size(), 1);
+            QCOMPARE(s.feeds(account).first().id, survivor.id);
+            QCOMPARE(s.feeds(account).first().url, f.url);
             QCOMPARE(s.feeds(account).first().title, "New");
             QVERIFY(s.folders(account).isEmpty());
         } else if (phase == "state") {
@@ -367,31 +378,57 @@ private slots:
         QCOMPARE(pushed.size(), 1);                       // queue drained before fetching
         QCOMPARE(s.pendingActionCount(), 0);
     }
+    void reconcileKeepsTheRowOfAFeedWhoseUrlMoved_data() {
+        QTest::addColumn<QString>("change");
+        QTest::newRow("move") << "move";
+        QTest::newRow("reuse-unsubscribed") << "reuse";
+        QTest::newRow("swap") << "swap";
+        QTest::newRow("replacement-first") << "replacement";
+    }
     void reconcileKeepsTheRowOfAFeedWhoseUrlMoved() {
+        QFETCH(QString, change);
         // Matching only by url, the moved feed was re-inserted and the old row deleted, cascading away
         // starred and unread articles that incremental sync never brings back.
         Store s; QVERIFY(s.open(":memory:"));
         AccountRecord a; a.kind = "freshrss"; a.name = "FR"; const qint64 acc = s.addAccount(a);
         FeedRecord f; f.accountId = acc; f.remoteId = "feed/7"; f.url = "http://x/feed"; f.title = "X"; const qint64 feed = s.upsertFeed(f);
-        FeedRecord gone; gone.accountId = acc; gone.remoteId = "feed/8"; gone.url = "https://gone/feed"; gone.title = "Gone"; s.upsertFeed(gone);
+        FeedRecord gone; gone.accountId = acc; gone.remoteId = "feed/8"; gone.url = "https://gone/feed"; gone.title = "Gone"; gone.id = s.upsertFeed(gone);
         ArticleRecord starred; starred.feedId = feed; starred.remoteId = "tag:1"; starred.guid = "tag:1"; starred.title = "kept";
         starred.publishedAt = 1; starred.fetchedAt = 1; starred.isRead = true; starred.isStarred = true;
         const qint64 starredId = s.insertRemoteArticle(starred);
+        starred.feedId = gone.id; starred.guid = starred.remoteId = "tag:2";
+        const auto second = s.insertRemoteArticle(starred);
+        const QString target = change == "move" ? "https://x/feed" : gone.url;
         SyncEngine e(s); e.setClock([] { return kNow; });
         e.setSourceFactory([&](const AccountRecord&, QObject* parent) -> Source* {
             auto* src = new FakeSource(parent);
             src->subs.authoritative = true;
-            FeedRecord moved; moved.remoteId = "feed/7"; moved.url = "https://x/feed"; moved.title = "X";
-            src->subs.feeds << moved;                                       // feed/8 was unsubscribed
+            if (change == "replacement" || change == "swap") {
+                FeedRecord incoming = gone;
+                if (change == "replacement") incoming.remoteId = "feed/9";
+                incoming.url = f.url;
+                src->subs.feeds << incoming;
+            }
+            FeedRecord moved = f; moved.url = target;
+            src->subs.feeds << moved;
             return src;
         });
-        RUN_AND_WAIT(e, e.refreshAll(true));
-        const auto feeds = s.feeds(acc);
-        QCOMPARE(feeds.size(), 1);
-        QCOMPARE(feeds[0].id, feed);
-        QCOMPARE(feeds[0].url, "https://x/feed");
-        QVERIFY(s.article(starredId).has_value());
-        QVERIFY(s.article(starredId)->isStarred);
+        for (int pass = 0; pass < 2; ++pass) {
+            RUN_AND_WAIT(e, e.refreshAll(true));
+            QVERIFY(s.account(acc)->lastError.isEmpty());
+            QCOMPARE(s.feeds(acc).size(), change == "swap" || change == "replacement" ? 2 : 1);
+            QVERIFY(s.feed(feed));
+            QCOMPARE(s.feed(feed)->url, target);
+            QCOMPARE(s.feed(feed)->remoteId, "feed/7");
+            QVERIFY(s.article(starredId) && s.article(starredId)->isStarred);
+            QCOMPARE(s.article(starredId)->feedId, feed);
+            if (change == "swap") {
+                QVERIFY(s.feed(gone.id));
+                QCOMPARE(s.feed(gone.id)->url, f.url);
+                QVERIFY(s.article(second) && s.article(second)->isStarred);
+                QCOMPARE(s.article(second)->feedId, gone.id);
+            } else QVERIFY(!s.article(second));
+        }
     }
     void reconcileResetsModelsOnceAndNotAtAllWhenUnchanged() {
         // Not bulked and not change-guarded, each sync emitted feedsChanged once per folder and feed:
