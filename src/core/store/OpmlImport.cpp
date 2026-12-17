@@ -15,6 +15,8 @@ class BranchKeys {
     std::map<Branch, int> keys;
 
     int key(const QString& title, QStringList urls, QList<int> children) {
+        // The importer skips invalid URLs, so they cannot identify a branch on reimport.
+        urls.removeAll(QString());
         urls.sort();
         std::sort(children.begin(), children.end());
         return keys.try_emplace(Branch{title, std::move(urls), std::move(children)}, int(keys.size())).first->second;

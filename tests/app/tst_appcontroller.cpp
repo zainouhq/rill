@@ -204,6 +204,23 @@ private slots:
         QCOMPARE(changed.count(), 0);
         QCOMPARE(e.store.folders(e.local()).size(), 2000);
     }
+    void reorderedBranchesIgnoreSkippedUrls() {
+        Env e;
+        const auto path = e.dir.filePath("skipped.opml");
+        for (const auto& names : {QStringList{"a", "b"}, QStringList{"b", "a"}}) {
+            QFile file(path); QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write("<opml><body>");
+            for (const auto& name : names)
+                file.write(QString("<outline text='Same'><outline xmlUrl='file:///invalid'/>"
+                                   "<outline text='%1'><outline xmlUrl='https://%1.example/feed'/>"
+                                   "</outline></outline>").arg(name).toUtf8());
+            file.write("</body></opml>");
+            file.close();
+            QVERIFY(e.c.importOpml(path, false).startsWith("Imported"));
+            QCOMPARE(e.store.folders(e.local()).size(), 4);
+            QCOMPARE(e.store.feeds(e.local()).size(), 2);
+        }
+    }
     void reorderedEmptyBranchesStayDistinct() {
         Env e;
         const auto path = e.dir.filePath("empty.opml");
