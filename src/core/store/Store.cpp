@@ -398,7 +398,12 @@ QSet<qint64> Store::folderFeedIds(qint64 folderId) const {
 }
 
 bool Store::moveFolder(qint64 id, std::optional<qint64> parentId) {
+    // Reserve the writer before reading either side of the move. An enclosing bulk
+    // transaction already keeps the reads and the update in the same snapshot.
+    const bool ownTransaction = m_bulkDepth == 0;
     QSqlQuery q(m_db);
+    if (ownTransaction && !q.exec("BEGIN IMMEDIATE")) return false;
+    auto rollback = qScopeGuard([&] { if (ownTransaction) m_db.rollback(); });
     q.prepare(folderTree + "SELECT f.account_id, f.parent_id, (SELECT MAX(depth) FROM tree) "
               "FROM folders f JOIN accounts a ON a.id = f.account_id "
               "WHERE f.id = ? AND f.remote_id IS NULL AND a.kind = 'local'");
@@ -413,6 +418,8 @@ bool Store::moveFolder(qint64 id, std::optional<qint64> parentId) {
     q.prepare("UPDATE folders SET parent_id = ? WHERE id = ? AND account_id = ?");
     q.addBindValue(optId(parentId)); q.addBindValue(id); q.addBindValue(accountId);
     if (!exec(q, "moveFolder") || q.numRowsAffected() != 1) return false;
+    if (ownTransaction && !m_db.commit()) return false;
+    rollback.dismiss();
     signalFeedsChanged();
     return true;
 }
@@ -460,7 +467,16 @@ void Store::removeFolder(qint64 id) {
 
 // ---- feeds -------------------------------------------------------------
 
+static bool ownsFolder(const QSqlDatabase& db, const FeedRecord& feed) {
+    if (!feed.folderId) return true;
+    QSqlQuery q(db);
+    q.prepare("SELECT 1 FROM folders WHERE id = ? AND account_id = ?");
+    q.addBindValue(*feed.folderId); q.addBindValue(feed.accountId);
+    return exec(q, "ownsFolder") && q.next();
+}
+
 qint64 Store::upsertFeed(const FeedRecord& f) {
+    if (!ownsFolder(m_db, f)) return 0;
     const auto findId = [this](const char* sql, qint64 accountId, const QString& key) -> qint64 {
         QSqlQuery q(m_db);
         q.prepare(sql);
@@ -517,15 +533,16 @@ std::optional<FeedRecord> Store::feed(qint64 id) const {
 }
 
 void Store::updateFeed(const FeedRecord& f) {
+    if (!ownsFolder(m_db, f)) return;
     QSqlQuery q(m_db);
     q.prepare("UPDATE feeds SET folder_id=?, remote_id=?, url=?, site_url=?, title=?, icon_path=?, etag=?, last_modified=?, "
-              "always_reader_view=?, fail_count=?, last_error=?, next_refresh_at=?, sort_order=? WHERE id=?");
+              "always_reader_view=?, fail_count=?, last_error=?, next_refresh_at=?, sort_order=? WHERE id=? AND account_id=?");
     q.addBindValue(optId(f.folderId)); q.addBindValue(nullIfEmpty(f.remoteId)); q.addBindValue(f.url);
     q.addBindValue(nullIfEmpty(f.siteUrl)); q.addBindValue(notNullText(f.title)); q.addBindValue(nullIfEmpty(f.iconPath));
     q.addBindValue(nullIfEmpty(f.etag)); q.addBindValue(nullIfEmpty(f.lastModified));
     q.addBindValue(f.alwaysReaderView ? 1 : 0); q.addBindValue(f.failCount); q.addBindValue(nullIfEmpty(f.lastError));
-    q.addBindValue(f.nextRefreshAt); q.addBindValue(f.sortOrder); q.addBindValue(f.id);
-    if (exec(q, "updateFeed")) signalFeedsChanged();
+    q.addBindValue(f.nextRefreshAt); q.addBindValue(f.sortOrder); q.addBindValue(f.id); q.addBindValue(f.accountId);
+    if (exec(q, "updateFeed") && q.numRowsAffected() > 0) signalFeedsChanged();
 }
 
 void Store::updateFeedState(const FeedRecord& f) {

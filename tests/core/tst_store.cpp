@@ -111,6 +111,56 @@ private slots:
         QCOMPARE(s.upsertFolder(folder), 0);
         QVERIFY(!s.moveFolder(root, std::nullopt));
     }
+    void opposingMovesOnSeparateConnectionsCannotCreateCycle() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("moves.db");
+        Store first; QVERIFY(first.open(path));
+        const auto f = makeFixture(&first);
+        FolderRecord folder; folder.accountId = f.acc; folder.title = "B";
+        const auto b = first.upsertFolder(folder);
+        QSemaphore ready, start;
+        bool opened = false, moved = false;
+        std::unique_ptr<QThread> worker(QThread::create([&] {
+            Store second;
+            opened = second.open(path);
+            ready.release();
+            start.acquire();
+            if (opened) moved = second.moveFolder(b, f.folder);
+        }));
+        worker->start();
+        ready.acquire();
+        first.beginBulk();
+        const bool firstMoved = first.moveFolder(f.folder, b);
+        start.release();
+        // Give the second connection time to read the old roots while the first holds the write lock.
+        QTest::qWait(100);
+        first.endBulk();
+        worker->wait();
+        QVERIFY(opened);
+        QVERIFY(firstMoved);
+        QVERIFY(!moved);
+        QCOMPARE(first.subscriptions(f.acc).folders.value(0).size(), 1);
+    }
+    void rejectsForeignFeedFolderOnInsertAndUpdate() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        AccountRecord a; a.kind = "local"; a.name = "Other";
+        FolderRecord folder; folder.accountId = s.addAccount(a); folder.title = "Other";
+        const auto foreign = s.upsertFolder(folder);
+        auto feed = *s.feed(f.feedA);
+        feed.folderId = foreign;
+        QSignalSpy changed(&s, &Store::feedsChanged);
+        s.updateFeed(feed);
+        QCOMPARE(s.feed(f.feedA)->folderId.value_or(0), f.folder);
+        QCOMPARE(s.upsertFeed(feed), 0);
+        feed.url = "https://new.example/feed";
+        QCOMPARE(s.upsertFeed(feed), 0);
+        feed.accountId = folder.accountId;
+        s.updateFeed(feed);  // the supplied account must also own the existing feed
+        QCOMPARE(s.feed(f.feedA)->folderId.value_or(0), f.folder);
+        QCOMPARE(s.feeds(f.acc).size(), 2);
+        QCOMPARE(changed.count(), 0);
+    }
     void movesValidateTheWholeLocalSubtree() {
         Store s; QVERIFY(s.open(":memory:"));
         const auto f = makeFixture(&s);
