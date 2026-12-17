@@ -165,11 +165,12 @@ bool Store::endBulk(bool success) {
     }
     const bool feeds = std::exchange(m_pendingFeedsChanged, false);
     const bool articles = std::exchange(m_pendingArticlesChanged, false);
+    const auto markedUnread = std::exchange(m_pendingUnread, {});
     const bool queue = std::exchange(m_pendingQueueChanged, false);
     const QSet<qint64> feedStates = std::exchange(m_pendingFeedStateChanged, {});
     if (!committed) return false;
     if (feeds) emit feedsChanged();
-    if (articles) emit articlesChanged();
+    if (articles) emit articlesChanged(markedUnread);
     for (qint64 feedId : feedStates) emit feedStateChanged(feedId);
     if (queue) emit pendingActionsChanged();
     return true;
@@ -180,9 +181,10 @@ void Store::signalFeedsChanged() {
     emit feedsChanged();
 }
 
-void Store::signalArticlesChanged() {
+void Store::signalArticlesChanged(qint64 markedUnread) {
+    if (markedUnread) m_pendingUnread.insert(markedUnread);
     if (m_bulkDepth > 0) { m_pendingArticlesChanged = true; return; }
-    emit articlesChanged();
+    emit articlesChanged(std::exchange(m_pendingUnread, {}));
 }
 
 void Store::signalFeedStateChanged(qint64 feedId) {
@@ -811,7 +813,7 @@ void Store::setRead(qint64 articleId, bool read) {
     QSqlQuery q(m_db);
     q.prepare("UPDATE articles SET is_read = ? WHERE id = ?");
     q.addBindValue(read ? 1 : 0); q.addBindValue(articleId);
-    if (exec(q, "setRead")) signalArticlesChanged();
+    if (exec(q, "setRead")) signalArticlesChanged(read ? 0 : articleId);
 }
 
 void Store::setStarred(qint64 articleId, bool starred) {
@@ -885,7 +887,7 @@ qint64 Store::saveReadLater(qint64 feedId, const QString& url, qint64 now) {
         q.prepare("UPDATE articles SET is_read = 0, published_at = ?, fetched_at = ? WHERE id = ?");
         q.addBindValue(now); q.addBindValue(now); q.addBindValue(id);
         if (!exec(q, "saveReadLater/revive")) return 0;
-        signalArticlesChanged();
+        signalArticlesChanged(id);
         return id;
     }
     ArticleRecord a;

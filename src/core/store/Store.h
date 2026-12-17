@@ -141,7 +141,7 @@ public:
 
 signals:
     void feedsChanged();
-    void articlesChanged();
+    void articlesChanged(const QSet<qint64>& markedUnread);
     void feedStateChanged(qint64 feedId);
     void accountsChanged();
     void pendingActionsChanged();   // the pending_actions row count may have changed (incl. FK cascades)
@@ -153,7 +153,7 @@ private:
     bool validParent(qint64 accountId, qint64 parentId, qint64 movingId, int height) const;
     QString viewWhere(const ViewSelector& view, QVariantList& binds) const;
     void signalFeedsChanged();
-    void signalArticlesChanged();
+    void signalArticlesChanged(qint64 markedUnread = 0);
     void signalFeedStateChanged(qint64 feedId);
     void signalPendingActionsChanged();
     int removeScopedActions(const QString& scope);
@@ -165,6 +165,7 @@ private:
     bool m_pendingFeedsChanged = false;
     bool m_pendingArticlesChanged = false;
     bool m_pendingQueueChanged = false;
+    QSet<qint64> m_pendingUnread;
     QSet<qint64> m_pendingFeedStateChanged;
 };
 

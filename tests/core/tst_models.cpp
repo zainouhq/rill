@@ -817,6 +817,40 @@ private slots:
         m.clearRead();
         QCOMPARE(m.count(), 2);
     }
+    void clearedArticlesReturnWhenUnread() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = seed(s);
+        ArticleListModel model(s);
+        model.setView({ViewKind::Folder, f.folder});
+        const auto id = model.articleIdAt(0);
+        s.setRead(id, true);
+        model.clearRead();
+        QCOMPARE(model.count(), 1);
+        s.setRead(id, false);
+        QCOMPARE(model.count(), 2);
+        s.setRead(id, true);
+        QCOMPARE(model.count(), 2); // the old clear no longer applies
+
+        ArticleRecord remote; remote.feedId = f.feedA; remote.guid = remote.remoteId = "remote";
+        remote.title = "Remote"; remote.isRead = true;
+        const auto rid = s.insertRemoteArticle(remote);
+        model.setSearchQuery("remote");
+        model.clearRead();
+        QCOMPARE(model.count(), 0);
+        s.applyRemoteState(f.acc, {"remote"}, {});
+        QCOMPARE(model.articleIdAt(0), rid);
+        QCOMPARE(model.isReadAt(0), false);
+
+        const auto feed = s.feeds(s.accountByKind("readlater")->id).first();
+        const auto link = s.saveReadLater(feed.id, "https://example.test", 100);
+        model.setView({ViewKind::ReadLater});
+        s.setRead(link, true);
+        model.clearRead();
+        QCOMPARE(model.count(), 0);
+        QCOMPARE(s.saveReadLater(feed.id, "https://example.test", 200), link);
+        QCOMPARE(model.articleIdAt(0), link);
+        QVERIFY(!model.isReadAt(0));
+    }
     void articleModelClearReadRemovesRowsUntilViewChanges() {
         Store s; QVERIFY(s.open(":memory:"));
         seed(s);

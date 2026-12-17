@@ -35,7 +35,11 @@ bool newestFirst(const ArticleRecord& x, const ArticleRecord& y) {
 }
 
 ArticleListModel::ArticleListModel(Store& store, QObject* parent) : QAbstractListModel(parent), m_store(store) {
-    connect(&m_store, &Store::articlesChanged, this, &ArticleListModel::reload);
+    connect(&m_store, &Store::articlesChanged, this, [this](const QSet<qint64>& markedUnread) {
+        // A cleared row may be revived even while it is outside this page or search.
+        m_hidden.subtract(markedUnread);
+        reload();
+    });
     connect(&m_store, &Store::feedsChanged, this, [this] {
         const auto oldTitles = m_feedTitles;
         rebuildFeedTitles();
