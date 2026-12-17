@@ -272,6 +272,7 @@ ApplicationWindow {
             id: editor
             onClosed: {
                 if (!committed) { win.restoreFocus(); return }
+                if (!feed && !itemId && win.mode === 3) win.sidebarCollapsed = false
                 win.ensureFocusVisible(1)
                 Qt.callLater(sidebar.revealSelection)
             }

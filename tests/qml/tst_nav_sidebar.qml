@@ -30,19 +30,23 @@ Item {
         function init() { App.accountFilter = 0; App.viewMode = 0; setTechExpanded(true); App.selectView(3, 0) }
         function cleanup() { setTechExpanded(true); App.selectView(3, 0) }
 
-        function activeWindow() {
-            const win = createTemporaryObject(windowComponent, root)
+        function activeWindow(options) {
+            const win = createTemporaryObject(windowComponent, root, options || {})
             win.requestActivate()
             tryVerify(() => win.active)
             win.ensureFocusVisible(1)
             return win
         }
         function test_createInFilteredMode_data() {
-            return [{tag: "unread", mode: 1}, {tag: "starred", mode: 2}]
+            return [{tag: "unread", mode: 1}, {tag: "starred", mode: 2},
+                    {tag: "collapsed desktop", mode: 1, collapsed: true}]
         }
         function test_createInFilteredMode(data) {
             App.viewMode = data.mode
-            const win = activeWindow()
+            const previous = App.settings.sidebarCollapsed
+            if (data.collapsed) App.settings.sidebarCollapsed = true
+            const win = activeWindow(data.collapsed ? { width: 1280, height: 800 } : {})
+            if (data.collapsed) { compare(win.mode, 3); verify(win.sidebarCollapsed) }
             const name = "Empty " + data.tag
             try {
                 keyClick(Qt.Key_N, Qt.ControlModifier | Qt.ShiftModifier)
@@ -58,6 +62,7 @@ Item {
                 compare(title.text, name)
                 keyClick(Qt.Key_Escape)
             } finally {
+                App.settings.sidebarCollapsed = previous
                 App.viewMode = 0
                 const row = rowOf("folder", name)
                 if (row >= 0) TestSeed.removeFolder(role(row, 5))
