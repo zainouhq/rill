@@ -213,6 +213,12 @@ DELETE FROM pending_actions WHERE action = 'mark_all_read' AND (
   (scope LIKE 'feed:%' AND CAST(substr(scope, 6) AS INTEGER) NOT IN (SELECT id FROM feeds)) OR
   (scope LIKE 'folder:%' AND CAST(substr(scope, 8) AS INTEGER) NOT IN (SELECT id FROM folders)));
 )SQL",
+    // 4: existing names (including literal slashes) remain root folder titles.
+    R"SQL(
+ALTER TABLE folders ADD COLUMN parent_id INTEGER REFERENCES folders(id) ON DELETE SET NULL;
+CREATE INDEX folders_children ON folders(account_id, parent_id, title);
+CREATE INDEX feeds_folder ON feeds(account_id, folder_id);
+)SQL",
 };
 
 inline constexpr int kMigrationCount = sizeof(kMigrations) / sizeof(kMigrations[0]);

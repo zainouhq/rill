@@ -26,14 +26,38 @@ private slots:
         QCOMPARE(doc.rootFeeds.size(), 1);
         QCOMPARE(doc.rootFeeds[0].xmlUrl, "https://loose.example/rss");
         QCOMPARE(doc.rootFeeds[0].htmlUrl, "https://loose.example/");
-        QCOMPARE(doc.folders.size(), 3);
+        QCOMPARE(doc.folders.size(), 2);
         QCOMPARE(doc.folders[0].title, "Tech");
         QCOMPARE(doc.folders[0].feeds.size(), 1);
         QCOMPARE(doc.folders[0].feeds[0].title, "Ars");
-        QCOMPARE(doc.folders[1].title, "Tech / Deep");
-        QCOMPARE(doc.folders[1].feeds[0].xmlUrl, "https://nested.example/feed");
-        QCOMPARE(doc.folders[2].title, "Empty folder");
-        QVERIFY(doc.folders[2].feeds.isEmpty());
+        QCOMPARE(doc.folders[0].children.size(), 1);
+        QCOMPARE(doc.folders[0].children[0].title, "Deep");
+        QCOMPARE(doc.folders[0].children[0].feeds[0].xmlUrl, "https://nested.example/feed");
+        QCOMPARE(doc.folders[1].title, "Empty folder");
+        QVERIFY(doc.folders[1].feeds.isEmpty());
+    }
+    void roundTripKeepsBranchesAndLiteralSlashes() {
+        const QByteArray input = "<opml><body>"
+            "<outline text='A / B'><outline text='Shared'><outline text='Leaf'>"
+            "<outline xmlUrl='https://one.example/rss'/></outline></outline></outline>"
+            "<outline text='Other'><outline text='Shared'><outline text='Leaf'>"
+            "<outline xmlUrl='https://two.example/rss'/></outline></outline></outline>"
+            "</body></opml>";
+        OpmlDocument doc, again;
+        QVERIFY(Opml::parse(input, doc));
+        QVERIFY(Opml::parse(Opml::write(doc), again));
+        QCOMPARE(again.folders.size(), 2);
+        QCOMPARE(again.folders[0].title, "A / B");
+        QCOMPARE(again.folders[1].title, "Other");
+        for (const auto& root : again.folders) {
+            QCOMPARE(root.children.size(), 1);
+            QCOMPARE(root.children.first().title, "Shared");
+            QCOMPARE(root.children.first().children.size(), 1);
+            const auto& leaf = root.children.first().children.first();
+            QCOMPARE(leaf.title, "Leaf");
+            QCOMPARE(leaf.feeds.size(), 1);
+            QCOMPARE(leaf.feeds.first().xmlUrl, root.title == "Other" ? "https://two.example/rss" : "https://one.example/rss");
+        }
     }
     void rejectsNonOpml() {
         OpmlDocument doc; QString err;
@@ -50,12 +74,10 @@ private slots:
         QCOMPARE(again.title, doc.title);
         QCOMPARE(again.rootFeeds.size(), doc.rootFeeds.size());
         QCOMPARE(again.folders.size(), doc.folders.size());
-        QCOMPARE(again.folders[1].title, "Tech / Deep");
-        QCOMPARE(again.folders[1].feeds[0].xmlUrl, "https://nested.example/feed");
+        QCOMPARE(again.folders[0].children[0].title, "Deep");
+        QCOMPARE(again.folders[0].children[0].feeds[0].xmlUrl, "https://nested.example/feed");
     }
-    void outlineVariantsAndFlattening() {
-        // xmlurl in any case, url= on rss/atom outlines, and folders nested deeper than Rill's one
-        // level: an outline holding only folders is a path prefix, not an empty folder.
+    void outlineVariantsAndIntermediateFolders() {
         const QByteArray in = "<?xml version='1.0'?><opml version='1.0'><head><title>t</title></head><body>"
             "<outline text='A'><outline text='B'><outline text='C'><outline text='deep' xmlUrl='https://deep.example/'/></outline></outline>"
             "<outline text='b-sibling' xmlUrl='https://bs.example/'/></outline>"
@@ -72,10 +94,14 @@ private slots:
         QCOMPARE(doc.rootFeeds[1].xmlUrl, "https://urlattr.example/");
         QStringList titles;
         for (const auto& f : doc.folders) titles << f.title;
-        QCOMPARE(titles, QStringList({"A", "A / B / C", "Only folders / Inner", "Empty"}));
+        QCOMPARE(titles, QStringList({"A", "Only folders", "Empty"}));
         QCOMPARE(doc.folders[0].feeds[0].xmlUrl, "https://bs.example/");
-        QCOMPARE(doc.folders[1].feeds[0].xmlUrl, "https://deep.example/");
-        QCOMPARE(doc.folders[2].feeds[0].xmlUrl, "https://f.example/");
+        const auto& b = doc.folders[0].children.first();
+        QCOMPARE(b.title, "B");
+        QVERIFY(b.feeds.isEmpty());
+        QCOMPARE(b.children.first().title, "C");
+        QCOMPARE(b.children.first().feeds[0].xmlUrl, "https://deep.example/");
+        QCOMPARE(doc.folders[1].children.first().feeds[0].xmlUrl, "https://f.example/");
     }
     void escapesAttributes() {
         OpmlDocument doc;

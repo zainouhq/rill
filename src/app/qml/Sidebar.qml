@@ -20,12 +20,9 @@ Rectangle {
         App.selectView(kind, id)
         viewSelected(kind, id)
     }
-    // Row of the collapsed folder (view 4) hiding the selected feed (view 5), or -1 when the selection is visible:
-    // N then continues after that folder and P lands on it.
+    // N continues after the collapsed ancestor hiding a feed or folder. P lands on it.
     function hiddenParentRow() {
-        if (list.currentIndex >= 0 || App.viewKind !== 5) return -1
-        const folderId = App.feedDetails(App.viewId).folderId
-        return folderId ? App.sidebar.rowForView(4, folderId) : -1
+        return list.currentIndex < 0 ? App.sidebar.hiddenParentRow(App.viewKind, App.viewId) : -1
     }
     function next() { const h = hiddenParentRow(), r = App.sidebar.nextSelectableRow(h >= 0 ? h : list.currentIndex, 1); if (r >= 0) selectRow(r) }
     function previous() { const h = hiddenParentRow(), r = h >= 0 ? h : App.sidebar.nextSelectableRow(list.currentIndex, -1); if (r >= 0) selectRow(r) }

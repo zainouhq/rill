@@ -105,7 +105,10 @@ void SyncEngine::runAccount(const Job& job) {
         if (!result.stoppedOn.isEmpty()) { finishAccount(source, account, result.stoppedOn); return; }
         source->fetchSubscriptions(m_store.feeds(account.id), [this, source, account, job, now](Result<SubscriptionSnapshot> subs) {
             if (!subs.ok) { finishAccount(source, account, subs.error); return; }
-            if (subs.value.authoritative) reconcile(account, subs.value);
+            if (subs.value.authoritative && !reconcile(account, subs.value)) {
+                finishAccount(source, account, "Cannot save subscriptions");
+                return;
+            }
 
             QList<FeedRecord> due;
             for (const auto& f : m_store.feeds(account.id)) {
@@ -118,7 +121,10 @@ void SyncEngine::runAccount(const Job& job) {
             const qint64 fetchStartedAt = m_now();
             source->fetchItems(due, cursor, [this, source, account, fetchStartedAt](Result<ItemBatch> batch) {
                 if (!batch.ok) { finishAccount(source, account, batch.error); return; }
-                applyBatch(account, batch.value);
+                if (!applyBatch(account, batch.value)) {
+                    finishAccount(source, account, "Cannot save articles");
+                    return;
+                }
                 source->fetchStateIds([this, source, account, fetchStartedAt](Result<StateSnapshot> state) {
                     if (!state.ok && state.error.startsWith("auth:")) {
                         finishAccount(source, account, state.error);
@@ -127,6 +133,10 @@ void SyncEngine::runAccount(const Job& job) {
                     if (!state.ok) qCWarning(rillSync) << "fetching read/starred state for" << account.name << "failed:" << state.error;
                     else if (state.value.available && m_store.account(account.id)) {
                         const auto r = m_store.applyRemoteState(account.id, state.value.unreadRemoteIds, state.value.starredRemoteIds);
+                        if (!r.ok) {
+                            finishAccount(source, account, "Cannot save article state");
+                            return;
+                        }
                         qCInfo(rillSync) << "reconciled" << account.name << "read" << r.readChanged << "star" << r.starChanged;
                     }
                     finishAccount(source, account, QString(), fetchStartedAt);
@@ -151,41 +161,67 @@ void SyncEngine::finishAccount(Source* source, AccountRecord account, const QStr
         emit accountFinished(account.id, QString());
     } else {
         if (!error.isEmpty()) qCWarning(rillSync) << "account" << account.name << "failed:" << error;
-        m_store.setAccountSyncResult(account.id, error.isEmpty() ? syncedAt : current->lastSyncAt, error);
-        emit accountFinished(account.id, error);
+        const bool saved = m_store.setAccountSyncResult(account.id, error.isEmpty() ? syncedAt : current->lastSyncAt, error);
+        emit accountFinished(account.id, !saved && error.isEmpty() ? QStringLiteral("Cannot save sync checkpoint") : error);
     }
     source->deleteLater();
     runNext();
 }
 
-void SyncEngine::reconcile(const AccountRecord& account, const SubscriptionSnapshot& snap) {
-    if (!m_store.account(account.id)) return;   // account removed mid-sync: nothing to reconcile against
-    m_store.beginBulk();   // one transaction and one round of model resets per snapshot, not one per row
+bool SyncEngine::reconcile(const AccountRecord& account, const SubscriptionSnapshot& snap) {
+    if (!m_store.account(account.id)) return true;   // account removed mid-sync: nothing to reconcile against
+    if (!m_store.beginBulk()) return false;   // one transaction and one round of model resets per snapshot, not one per row
     QHash<QString, qint64> folderIds;
     for (auto folder : snap.folders) {
         folder.accountId = account.id;
-        folderIds[folder.remoteId] = m_store.upsertFolder(folder);
+        const auto id = m_store.upsertFolder(folder);
+        if (!id) return m_store.endBulk(false);
+        folderIds[folder.remoteId] = id;
     }
-    // upsertFeed matches by remote id, falling back to url for feeds without one, so the rows it
-    // returns are exactly the feeds still subscribed; a feed whose URL moved keeps its row.
+    // Reserve existing feed identities before upsertFeed can fall back to a
+    // URL that is changing hands. A move can form a cycle (e.g. two URLs
+    // swapping), so vacate conflicting URLs inside this transaction first.
+    const auto current = m_store.feeds(account.id);
+    QSet<QString> existingIds, incomingIds, occupied;
+    QHash<QString, QString> destination;
+    for (const auto& feed : current) {
+        if (!feed.remoteId.isEmpty()) existingIds.insert(feed.remoteId);
+        occupied.insert(feed.url);
+    }
+    for (const auto& feed : snap.feeds) {
+        if (!feed.remoteId.isEmpty()) incomingIds.insert(feed.remoteId);
+        destination.insert(feed.url, feed.remoteId);
+        occupied.insert(feed.url);
+    }
+    for (auto feed : current) {
+        const auto next = destination.constFind(feed.url);
+        if (next == destination.cend() || *next == feed.remoteId) continue;
+        // If neither ID survives, retain the usual URL fallback.
+        if (!incomingIds.contains(feed.remoteId) && !existingIds.contains(*next)) continue;
+        feed.url = QStringLiteral("rill:staging/%1").arg(feed.id);
+        while (occupied.contains(feed.url)) feed.url += '_';
+        if (!m_store.updateFeed(feed)) return m_store.endBulk(false);
+    }
     QSet<qint64> kept;
     for (auto feed : snap.feeds) {
         feed.accountId = account.id;
         const QString folderRemote = snap.feedFolderRemoteIds.value(feed.remoteId);
         if (!folderRemote.isEmpty() && folderIds.contains(folderRemote)) feed.folderId = folderIds[folderRemote];
         else feed.folderId.reset();
-        if (const qint64 id = m_store.upsertFeed(feed)) kept.insert(id);
+        const auto id = m_store.upsertFeed(feed);
+        if (!id) return m_store.endBulk(false);
+        kept.insert(id);
     }
-    for (const auto& existing : m_store.feeds(account.id))
+    for (const auto& existing : current)
         if (!kept.contains(existing.id)) m_store.removeFeed(existing.id);
     for (const auto& folder : m_store.folders(account.id))
         if (!folder.remoteId.isEmpty() && !folderIds.contains(folder.remoteId)) m_store.removeFolder(folder.id);
-    m_store.endBulk();
+    return m_store.endBulk();
 }
 
-void SyncEngine::applyBatch(const AccountRecord& account, const ItemBatch& batch) {
-    if (!m_store.account(account.id)) return;   // account removed mid-sync: nothing to write
-    m_store.beginBulk();
+bool SyncEngine::applyBatch(const AccountRecord& account, const ItemBatch& batch) {
+    if (!m_store.account(account.id)) return true;   // account removed mid-sync: nothing to write
+    if (!m_store.beginBulk()) return false;
     const qint64 now = m_now();
     for (const auto& r : batch.results) {
         auto feedOpt = m_store.feed(r.feedId);
@@ -211,8 +247,9 @@ void SyncEngine::applyBatch(const AccountRecord& account, const ItemBatch& batch
             feed.nextRefreshAt = now;
         }
         const bool structural = feed.title != feedOpt->title || feed.siteUrl != feedOpt->siteUrl;
-        if (structural) m_store.updateFeed(feed);
-        else m_store.updateFeedState(feed);
+        if (structural) {
+            if (!m_store.updateFeed(feed)) return m_store.endBulk(false);
+        } else m_store.updateFeedState(feed);
     }
     if (!batch.remoteArticles.isEmpty()) {
         QHash<QString, qint64> feedByRemote;
@@ -221,10 +258,10 @@ void SyncEngine::applyBatch(const AccountRecord& account, const ItemBatch& batch
             if (art.feedId == 0) art.feedId = feedByRemote.value(art.feedRemoteId, 0);
             if (art.feedId == 0) { qCWarning(rillSync) << "remote article without feed" << art.remoteId; continue; }
             if (art.fetchedAt == 0) art.fetchedAt = now;
-            m_store.insertRemoteArticle(art);
+            if (!m_store.insertRemoteArticle(art)) return m_store.endBulk(false);
         }
     }
-    m_store.endBulk();
+    return m_store.endBulk();
 }
 
 }

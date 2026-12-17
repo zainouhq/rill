@@ -6,7 +6,11 @@
 namespace rill {
 
 struct OpmlFeed { QString title, xmlUrl, htmlUrl; };
-struct OpmlFolder { QString title; QList<OpmlFeed> feeds; };
+struct OpmlFolder {
+    QString title;
+    QList<OpmlFeed> feeds;
+    QList<OpmlFolder> children;
+};
 struct OpmlDocument {
     QString title;
     QList<OpmlFeed> rootFeeds;

@@ -1,4 +1,5 @@
 #include <QtTest>
+#include <limits>
 #include <QAbstractItemModelTester>
 #include <QRegularExpression>
 #include "store/Store.h"
@@ -62,6 +63,54 @@ private slots:
         Store s; QVERIFY(s.open(":memory:"));
         SidebarModel dummy(s);
         QAbstractItemModelTester tester(&dummy);
+    }
+    void nestedSidebarRetainsAncestorsAndCollapsedChildren() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = seed(s);
+        FolderRecord folder; folder.accountId = f.acc; folder.title = "Top";
+        const auto top = s.upsertFolder(folder);
+        folder.title = "Middle"; folder.parentId = top;
+        const auto middle = s.upsertFolder(folder);
+        QVERIFY(s.moveFolder(f.folder, middle));  // parent inserted after its child
+        SidebarModel m(s, ViewFilter::Unread);
+        QAbstractItemModelTester tester(&m);
+        QCOMPARE(m.rows()[3].itemId, top);
+        QCOMPARE(m.rows()[3].unread, 2);
+        QCOMPARE(m.rows()[5].depth, 3);
+        QCOMPARE(m.rows()[6].depth, 4);
+        m.toggleFolder(middle);
+        m.toggleFolder(top);
+        QCOMPARE(m.rowCount(), 5);
+        QCOMPARE(m.rows()[4].title, "Beta");
+        m.rebuild();
+        m.toggleFolder(top);
+        QCOMPARE(m.rowCount(), 6);
+        QVERIFY(!m.rows()[4].expanded);
+        m.toggleFolder(middle);
+        QCOMPARE(m.rows()[6].title, "Alpha");
+        const auto id = s.articles({ViewKind::Feed, f.feedA}).first().id;
+        s.setStarred(id, true);
+        m.setMode(ViewFilter::Starred);
+        QCOMPARE(m.rows()[3].unread, 1);
+        m.setHeld(ViewKind::Folder, f.folder);
+        s.setStarred(id, false);
+        QCOMPARE(m.rowCount(), 6);
+        QCOMPARE(m.rows().last().itemId, f.folder);
+        m.setHeld(ViewKind::All, 0);
+        QCOMPARE(m.rowCount(), 2);
+    }
+    void movedBranchLeavesFilteredSearch() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = seed(s);
+        FolderRecord folder; folder.accountId = f.acc; folder.title = "Top";
+        const auto top = s.upsertFolder(folder);
+        QVERIFY(s.moveFolder(f.folder, top));
+        ArticleListModel list(s);
+        list.setView({ViewKind::Folder, top, f.acc, ViewFilter::Unread});
+        list.setSearchQuery("rust");
+        QCOMPARE(list.count(), 2);
+        QVERIFY(s.moveFolder(f.folder, std::nullopt));
+        QCOMPARE(list.count(), 0);
     }
     void sidebarStructureAndCounts() {
         Store s; QVERIFY(s.open(":memory:"));
@@ -719,6 +768,88 @@ private slots:
         QCOMPARE(m.accountIdAt(0), f.acc);
         QCOMPARE(m.isReadAt(99), true);
         QCOMPARE(m.accountIdAt(99), qint64(0));
+    }
+    void clearReadRefillsParentFromOlderDescendants_data() {
+        QTest::addColumn<QString>("query");
+        QTest::newRow("list") << QString();
+        QTest::newRow("search") << QString("rust");
+    }
+    void clearReadRefillsParentFromOlderDescendants() {
+        QFETCH(QString, query);
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = seed(s);
+        FolderRecord folder; folder.accountId = f.acc; folder.title = "Parent";
+        const auto parent = s.upsertFolder(folder);
+        QVERIFY(s.moveFolder(f.folder, parent));
+        constexpr int pages = 3;
+        QList<ParsedItem> items;
+        for (int i = 0; i < pages * ArticleListModel::kRowLimit; ++i) {
+            ParsedItem it; it.guid = QString::number(i); it.title = "Rust";
+            it.publishedAt = QDateTime::fromSecsSinceEpoch(1800000000, QTimeZone::UTC);
+            items << it;
+        }
+        s.upsertArticles(f.feedA, items, 50);
+        const ViewSelector root{ViewKind::Folder, parent};
+        QCOMPARE(s.markAllRead(root, 50).changed, pages * ArticleListModel::kRowLimit);
+        QCOMPARE(s.unreadCount(root), 2);
+        ArticleListModel m(s);
+        m.setView(root);
+        m.setSearchQuery(query);
+        qint64 previous = std::numeric_limits<qint64>::max();
+        for (int page = 0; page < pages; ++page) {
+            QCOMPARE(m.count(), ArticleListModel::kRowLimit);
+            for (const auto& row : m.rows()) {
+                QVERIFY(row.id < previous);   // identical publication times across pages
+                previous = row.id;
+            }
+            m.clearRead();
+        }
+        QCOMPARE(m.count(), 2);
+        QVERIFY(!m.isReadAt(0));
+        m.reload();
+        QCOMPARE(m.count(), 2);
+        ParsedItem arrival; arrival.guid = "new-" + query; arrival.title = "Rust";
+        arrival.publishedAt = QDateTime::fromSecsSinceEpoch(1900000000, QTimeZone::UTC);
+        s.upsertArticles(f.feedA, {arrival}, 200);
+        QCOMPARE(m.count(), 3);
+        QCOMPARE(s.article(m.articleIdAt(0))->guid, arrival.guid);
+        s.setRead(m.articleIdAt(0), true);
+        m.clearRead();
+        QCOMPARE(m.count(), 2);
+    }
+    void clearedArticlesReturnWhenUnread() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = seed(s);
+        ArticleListModel model(s);
+        model.setView({ViewKind::Folder, f.folder});
+        const auto id = model.articleIdAt(0);
+        s.setRead(id, true);
+        model.clearRead();
+        QCOMPARE(model.count(), 1);
+        s.setRead(id, false);
+        QCOMPARE(model.count(), 2);
+        s.setRead(id, true);
+        QCOMPARE(model.count(), 2); // the old clear no longer applies
+
+        ArticleRecord remote; remote.feedId = f.feedA; remote.guid = remote.remoteId = "remote";
+        remote.title = "Remote"; remote.isRead = true;
+        const auto rid = s.insertRemoteArticle(remote);
+        model.setSearchQuery("remote");
+        model.clearRead();
+        QCOMPARE(model.count(), 0);
+        s.applyRemoteState(f.acc, {"remote"}, {});
+        QCOMPARE(model.articleIdAt(0), rid);
+        QCOMPARE(model.isReadAt(0), false);
+
+        const auto feed = s.feeds(s.accountByKind("readlater")->id).first();
+        const auto link = s.saveReadLater(feed.id, "https://example.test", 100);
+        model.setView({ViewKind::ReadLater});
+        s.setRead(link, true);
+        model.clearRead();
+        QCOMPARE(model.count(), 0);
+        QCOMPARE(s.saveReadLater(feed.id, "https://example.test", 200), link);
+        QCOMPARE(model.articleIdAt(0), link);
+        QVERIFY(!model.isReadAt(0));
     }
     void articleModelClearReadRemovesRowsUntilViewChanges() {
         Store s; QVERIFY(s.open(":memory:"));

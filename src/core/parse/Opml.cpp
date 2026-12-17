@@ -1,4 +1,5 @@
 #include "Opml.h"
+#include "Types.h"
 #include <QXmlStreamReader>
 #include <QXmlStreamWriter>
 
@@ -22,11 +23,8 @@ QString feedUrlOf(const QXmlStreamAttributes& a) {
     return type == u"rss" || type == u"atom" ? attr(a, "url"_L1) : QString();
 }
 
-// Reads the children of the current <outline>/<body>. Feeds go to `feeds`; Rill has one level of
-// folders, so nested folders become path-titled ones ("Tech / Deep"), and an outline that only
-// holds other folders is just a path prefix rather than an (empty) folder of its own.
-void readOutlines(QXmlStreamReader& r, OpmlDocument& doc, QList<OpmlFeed>& feeds, const QString& path, int depth = 0) {
-    if (depth > 64) {
+void readOutlines(QXmlStreamReader& r, QList<OpmlFeed>& feeds, QList<OpmlFolder>& folders, int depth = 0) {
+    if (depth > kMaxFolderDepth) {
         r.raiseError(QStringLiteral("OPML folders are nested too deeply"));
         return;
     }
@@ -40,14 +38,11 @@ void readOutlines(QXmlStreamReader& r, OpmlDocument& doc, QList<OpmlFeed>& feeds
             r.skipCurrentElement();
             continue;
         }
-        const QString fullTitle = path.isEmpty() ? title : path + " / " + title;
-        const qsizetype index = doc.folders.size();
-        doc.folders.append(OpmlFolder{fullTitle, {}});
-        QList<OpmlFeed> childFeeds;
-        readOutlines(r, doc, childFeeds, fullTitle, depth + 1);
+        OpmlFolder folder;
+        folder.title = title;
+        readOutlines(r, folder.feeds, folder.children, depth + 1);
         if (r.hasError()) return;
-        if (childFeeds.isEmpty() && doc.folders.size() > index + 1) doc.folders.removeAt(index);
-        else doc.folders[index].feeds = childFeeds;
+        folders.append(std::move(folder));
     }
 }
 
@@ -67,7 +62,7 @@ bool Opml::parse(const QByteArray& data, OpmlDocument& out, QString* error) {
                 else r.skipCurrentElement();
             }
         } else if (r.name() == QLatin1String("body")) {
-            readOutlines(r, doc, doc.rootFeeds, QString());
+            readOutlines(r, doc.rootFeeds, doc.folders);
         } else {
             r.skipCurrentElement();
         }
@@ -91,6 +86,17 @@ static void writeFeed(QXmlStreamWriter& w, const OpmlFeed& f) {
     w.writeEndElement();
 }
 
+static void writeFolders(QXmlStreamWriter& w, const QList<OpmlFolder>& folders) {
+    for (const auto& folder : folders) {
+        w.writeStartElement("outline");
+        w.writeAttribute("text", folder.title);
+        w.writeAttribute("title", folder.title);
+        for (const auto& f : folder.feeds) writeFeed(w, f);
+        writeFolders(w, folder.children);
+        w.writeEndElement();
+    }
+}
+
 QByteArray Opml::write(const OpmlDocument& doc) {
     QByteArray out;
     QXmlStreamWriter w(&out);
@@ -103,13 +109,7 @@ QByteArray Opml::write(const OpmlDocument& doc) {
     w.writeEndElement();
     w.writeStartElement("body");
     for (const auto& f : doc.rootFeeds) writeFeed(w, f);
-    for (const auto& folder : doc.folders) {
-        w.writeStartElement("outline");
-        w.writeAttribute("text", folder.title);
-        w.writeAttribute("title", folder.title);
-        for (const auto& f : folder.feeds) writeFeed(w, f);
-        w.writeEndElement();
-    }
+    writeFolders(w, doc.folders);
     w.writeEndElement();
     w.writeEndElement();
     w.writeEndDocument();

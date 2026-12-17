@@ -16,6 +16,7 @@ public:
     QString baseUrl() const { return m_http.baseUrl(); }   // pass this as the account endpoint
 
     QString email = "me@example.com", password = "secret", validToken = "AUTHTOKEN", writeToken = "WRITETOKEN";
+    QByteArray editReply = "OK";  // returned after applying an edit
     bool rejectWriteTokenOnce = false;                       // first edit with the current write token → 401, forcing a refresh
     QList<Subscription> subscriptions;
     QList<Item> items;

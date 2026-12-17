@@ -18,6 +18,8 @@ public:
     void fetchItems(const QList<FeedRecord>& feeds, const SyncCursor& cursor, Callback<ItemBatch> done) override;
     void fetchStateIds(Callback<StateSnapshot> done) override;
     void pushAction(const PendingAction& action, const std::optional<ArticleRecord>& article, Callback<Unit> done) override;
+    int readBatchSize() const override { return 100; }
+    void pushReadBatch(const QStringList& remoteIds, Callback<Unit> done) override;
     bool supportsMarkAllRead() const override { return true; }
 
     static ArticleRecord toArticle(const GReaderItem& item, qint64 now);

@@ -355,6 +355,18 @@ TestCase {
         compare(App.unreadCountInView(3, 0), before)
         win.confirmDialog.close()
     }
+    function test_markAllReadConfirmationExcludesNewArrivals() {
+        const win = makeWin(1400)
+        bulkFeed = TestSeed.addFeedWithUnread(60)
+        App.selectView(5, bulkFeed)
+        win.markAllRead()
+        verify(win.confirmDialog.open)
+        TestSeed.addFeedWithUnread(61) // same fetch timestamp, different IDs
+        win.confirmDialog.accept()
+        compare(App.unreadCountInView(5, bulkFeed), 1)
+        compare(App.articles.data(App.articles.index(0, 0), Qt.UserRole + 2), "Bulk 60")
+        verify(!App.articles.isReadAt(0))
+    }
     function test_markAllReadOverFiftyAsksFirst() {
         const win = makeWin(1400)
         const feedId = bulkFeed = TestSeed.addFeedWithUnread(60)
