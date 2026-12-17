@@ -38,6 +38,9 @@ QtObject {
             ["Left or Escape", "close the web page, back to the list"] ] },
         { title: "General", keys: [
             ["Ctrl+N", "add subscription"],
+            ["Ctrl+Shift+N", "create local folder"],
+            ["F2", "edit or move selected local feed or folder in sidebar"],
+            ["Delete", "remove selected local feed or folder in sidebar"],
             ["Ctrl+L", "save a URL to Read Later"],
             ["Ctrl+,", "settings"],
             ["?", "keyboard shortcuts"],

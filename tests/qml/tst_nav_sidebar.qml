@@ -7,6 +7,7 @@ Item {
     id: root
     width: 300; height: 300
 
+    Component { id: windowComponent; Main { width: 480; height: 400 } }
     Sidebar { id: sb; anchors.fill: parent }
 
     // SidebarModel roles: 1 kind, 2 title, 5 itemId, 6 viewKind, 11 expanded.
@@ -29,6 +30,122 @@ Item {
         function init() { App.accountFilter = 0; App.viewMode = 0; setTechExpanded(true); App.selectView(3, 0) }
         function cleanup() { setTechExpanded(true); App.selectView(3, 0) }
 
+        function test_createRenameAndMoveFolder() {
+            const win = createTemporaryObject(windowComponent, root)
+            verify(win)
+            win.requestActivate()
+            tryVerify(() => win.active)
+            let id = 0
+            try {
+                keyClick(Qt.Key_N, Qt.ControlModifier | Qt.ShiftModifier)
+                verify(win.modal)
+                const title = findChild(win.contentItem, "subscriptionTitle")
+                verify(title.inputFocused)
+                title.text = "Tech"
+                keyClick(Qt.Key_Return)
+                verify(win.modal)
+                title.text = "New"
+                keyClick(Qt.Key_Return)
+                tryVerify(() => !win.modal && win.parts.sidebar.activeFocus)
+                compare(App.viewKind, 4)
+                id = App.viewId
+                compare(App.folderDetails(id).title, "New")
+                keyClick(Qt.Key_F2)
+                verify(win.modal)
+                title.text = "Renamed"
+                keyClick(Qt.Key_Tab)
+                keyClick(Qt.Key_Down)
+                keyClick(Qt.Key_Return)
+                tryVerify(() => !win.modal && win.parts.sidebar.activeFocus)
+                compare(App.folderDetails(id).title, "Renamed")
+                compare(App.folderDetails(id).parentId, role(rowOf("folder", "Tech"), 5))
+                compare(win.parts.sidebar.currentRow, rowOf("folder", "Renamed"))
+            } finally {
+                App.selectView(3, 0)
+                if (id) TestSeed.removeFolder(id)
+            }
+        }
+        function test_keyboardManagement_data() {
+            return [{tag: "dark12", dark: true, size: 12}, {tag: "light20", dark: false, size: 20},
+                    {tag: "dark20", dark: true, size: 20}, {tag: "light12", dark: false, size: 12}]
+        }
+        function test_keyboardManagement(data) {
+            const middle = TestSeed.wrapFolder(role(rowOf("folder", "Tech"), 5), "Middle")
+            const top = TestSeed.wrapFolder(middle, "Top")
+            const feed = TestSeed.addFeedWithUnread(2)
+            const motion = App.settings.reduceMotion
+            try {
+                verify(TestSeed.setTheme(data.dark, data.size))
+                App.settings.reduceMotion = true
+                const win = createTemporaryObject(windowComponent, root)
+                verify(win)
+                win.requestActivate()
+                tryVerify(() => win.active)
+                const sidebar = win.parts.sidebar
+                win.ensureFocusVisible(1)
+                wait(100) // let the article list finish incubating rows before changing its model
+                App.selectView(5, feed)
+                App.setStarred(App.articles.articleIdAt(0), true)
+                keyClick(Qt.Key_Delete)
+                verify(win.modal, "Delete must ask before removing a subscription")
+                const prompt = findChild(win.contentItem, "removalMessage")
+                verify(prompt.text.includes("2 articles") && prompt.text.includes("1 starred"))
+                keyClick(Qt.Key_Escape)
+                verify(!win.modal)
+                compare(App.feedDetails(feed).title, "Bulk")
+                tryVerify(() => sidebar.activeFocus)
+                keyClick(Qt.Key_F2)
+                verify(win.modal)
+                const title = findChild(win.contentItem, "subscriptionTitle")
+                verify(title.inputFocused)
+                title.text = "Moved"
+                keyClick(Qt.Key_Tab)
+                const address = findChild(win.contentItem, "subscriptionUrl")
+                verify(address.inputFocused)
+                address.text = App.feedDetails(role(rowOf("feed", "Alpha"), 5)).url
+                keyClick(Qt.Key_Return)
+                verify(win.modal)
+                compare(App.feedDetails(feed).title, "Bulk")
+                address.text = App.feedDetails(feed).url
+                keyClick(Qt.Key_Tab)
+                keyClick(Qt.Key_Down)
+                keyClick(Qt.Key_Down)
+                keyClick(Qt.Key_Return)
+                tryVerify(() => !win.modal)
+                compare(App.feedDetails(feed).folderId, middle)
+                compare(App.feedDetails(feed).title, "Moved")
+                App.selectView(4, middle)
+                const before = role(rowOf("folder", "Middle"), 3)
+                verify(before >= 2)
+                keyClick(Qt.Key_Delete)
+                verify(win.modal)
+                keyClick(Qt.Key_Return)
+                tryVerify(() => !win.modal && sidebar.activeFocus && sidebar.currentRow >= 0)
+                compare(role(sidebar.currentRow, 6), App.viewKind)
+                compare(rowOf("folder", "Middle"), -1)
+                compare(role(rowOf("folder", "Tech"), 4), 2)
+                compare(role(rowOf("folder", "Top"), 3), before)
+                compare(App.feedDetails(feed).folderId, top)
+                wait(100) // let the article list finish incubating rows before changing its model
+                App.selectView(5, feed)
+                keyClick(Qt.Key_Delete)
+                verify(win.modal)
+                App.setStarred(App.articles.articleIdAt(1), true)
+                keyClick(Qt.Key_Return)
+                verify(win.modal && prompt.text.includes("2 starred"))
+                keyClick(Qt.Key_Return)
+                tryVerify(() => !win.modal && sidebar.activeFocus && sidebar.currentRow >= 0)
+                compare(rowOf("feed", "Moved"), -1)
+                compare(role(rowOf("folder", "Top"), 3), before - 2)
+            } finally {
+                App.selectView(3, 0)
+                TestSeed.removeFeed(feed)
+                TestSeed.removeFolder(middle)
+                TestSeed.removeFolder(top)
+                App.settings.reduceMotion = motion
+                TestSeed.setTheme(true, 12)
+            }
+        }
         function test_selectionSurvivesFolderToggle() {
             sb.selectRow(rowOf("feed", "Beta"))
             setTechExpanded(false)
@@ -129,7 +246,7 @@ Item {
             verify(menu.editable); compare(menu.error, "")
             const shown = []
             for (let i = 0; i < menu.count; ++i) if (menu.itemAt(i).visible) shown.push(menu.itemAt(i).text)
-            compare(shown, ["Refresh", "Always use Reader View", "Rename…", "Remove subscription"])
+            compare(shown, ["Refresh", "Always use Reader View", "Edit subscription…", "New folder…", "Remove subscription…"])
             menu.close()
         }
         function test_failingFeedMenu() {

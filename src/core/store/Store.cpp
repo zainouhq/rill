@@ -397,7 +397,15 @@ QSet<qint64> Store::folderFeedIds(qint64 folderId) const {
     return ids;
 }
 
-bool Store::moveFolder(qint64 id, std::optional<qint64> parentId) {
+std::optional<FolderRecord> Store::folder(qint64 id) const {
+    QSqlQuery q(m_db);
+    q.prepare("SELECT * FROM folders WHERE id = ?");
+    q.addBindValue(id);
+    if (exec(q, "folder") && q.next()) return folderFrom(q);
+    return std::nullopt;
+}
+
+bool Store::moveFolder(qint64 id, std::optional<qint64> parentId, const QString& newTitle) {
     QSqlQuery q(m_db);
     q.prepare(folderTree + "SELECT f.account_id, f.parent_id, (SELECT MAX(depth) FROM tree) "
               "FROM folders f JOIN accounts a ON a.id = f.account_id "
@@ -409,9 +417,9 @@ bool Store::moveFolder(qint64 id, std::optional<qint64> parentId) {
     const int height = q.value(2).toInt();
     q.finish();
     if (parentId && !validParent(accountId, *parentId, id, height)) return false;
-    if (parentId ? oldParent.toLongLong() == *parentId : oldParent.isNull()) return true;
-    q.prepare("UPDATE folders SET parent_id = ? WHERE id = ? AND account_id = ?");
-    q.addBindValue(optId(parentId)); q.addBindValue(id); q.addBindValue(accountId);
+    if (newTitle.isNull() && (parentId ? oldParent.toLongLong() == *parentId : oldParent.isNull())) return true;
+    q.prepare("UPDATE folders SET parent_id = ?, title = COALESCE(?, title) WHERE id = ? AND account_id = ?");
+    q.addBindValue(optId(parentId)); q.addBindValue(newTitle); q.addBindValue(id); q.addBindValue(accountId);
     if (!exec(q, "moveFolder") || q.numRowsAffected() != 1) return false;
     signalFeedsChanged();
     return true;
@@ -450,12 +458,32 @@ int Store::removeScopedActions(const QString& scope) {
     return exec(q, "removeScopedActions") ? q.numRowsAffected() : 0;
 }
 
-void Store::removeFolder(qint64 id) {
-    if (removeScopedActions(QStringLiteral("folder:%1").arg(id)) > 0) signalPendingActionsChanged();
+bool Store::removeFolder(qint64 id) {
+    // Reconciliation can already own a bulk transaction. Keep promotion and
+    // deletion atomic in either case, and notify models only after success.
     QSqlQuery q(m_db);
+    if (!q.exec("SAVEPOINT remove_folder")) return false;
+    auto rollback = qScopeGuard([&] {
+        q.exec("ROLLBACK TO remove_folder");
+        q.exec("RELEASE remove_folder");
+    });
+    const auto f = folder(id);
+    if (!f) return false;
+    for (const auto* sql : {"UPDATE folders SET parent_id = ? WHERE account_id = ? AND parent_id = ?",
+                            "UPDATE feeds SET folder_id = ? WHERE account_id = ? AND folder_id = ?"}) {
+        q.prepare(sql);
+        q.addBindValue(optId(f->parentId)); q.addBindValue(f->accountId); q.addBindValue(id);
+        if (!exec(q, "removeFolder/promote")) return false;
+    }
     q.prepare("DELETE FROM folders WHERE id = ?");
     q.addBindValue(id);
-    if (exec(q, "removeFolder") && q.numRowsAffected() > 0) signalFeedsChanged();
+    if (!exec(q, "removeFolder") || q.numRowsAffected() != 1) return false;
+    const int scoped = removeScopedActions(QStringLiteral("folder:%1").arg(id));
+    if (!q.exec("RELEASE remove_folder")) return false;
+    rollback.dismiss();
+    if (scoped > 0) signalPendingActionsChanged();
+    signalFeedsChanged();
+    return true;
 }
 
 // ---- feeds -------------------------------------------------------------
@@ -516,7 +544,7 @@ std::optional<FeedRecord> Store::feed(qint64 id) const {
     return std::nullopt;
 }
 
-void Store::updateFeed(const FeedRecord& f) {
+bool Store::updateFeed(const FeedRecord& f) {
     QSqlQuery q(m_db);
     q.prepare("UPDATE feeds SET folder_id=?, remote_id=?, url=?, site_url=?, title=?, icon_path=?, etag=?, last_modified=?, "
               "always_reader_view=?, fail_count=?, last_error=?, next_refresh_at=?, sort_order=? WHERE id=?");
@@ -525,7 +553,9 @@ void Store::updateFeed(const FeedRecord& f) {
     q.addBindValue(nullIfEmpty(f.etag)); q.addBindValue(nullIfEmpty(f.lastModified));
     q.addBindValue(f.alwaysReaderView ? 1 : 0); q.addBindValue(f.failCount); q.addBindValue(nullIfEmpty(f.lastError));
     q.addBindValue(f.nextRefreshAt); q.addBindValue(f.sortOrder); q.addBindValue(f.id);
-    if (exec(q, "updateFeed")) signalFeedsChanged();
+    if (!exec(q, "updateFeed") || q.numRowsAffected() != 1) return false;
+    signalFeedsChanged();
+    return true;
 }
 
 void Store::updateFeedState(const FeedRecord& f) {
@@ -536,7 +566,15 @@ void Store::updateFeedState(const FeedRecord& f) {
     if (exec(q, "updateFeedState")) signalFeedStateChanged(f.id);
 }
 
-void Store::removeFeed(qint64 id) {
+std::optional<Store::FeedCounts> Store::feedCounts(qint64 id) const {
+    QSqlQuery q(m_db);
+    q.prepare("SELECT COUNT(*), COALESCE(SUM(is_starred), 0) FROM articles WHERE feed_id = ?");
+    q.addBindValue(id);
+    if (!exec(q, "feedCounts") || !q.next()) return std::nullopt;
+    return FeedCounts{q.value(0).toInt(), q.value(1).toInt()};
+}
+
+bool Store::removeFeed(qint64 id) {
     const int scoped = removeScopedActions(QStringLiteral("feed:%1").arg(id));
     QSqlQuery q(m_db);
     q.prepare("DELETE FROM feeds WHERE id = ?");
@@ -544,6 +582,7 @@ void Store::removeFeed(qint64 id) {
     const bool removed = exec(q, "removeFeed") && q.numRowsAffected() > 0;
     if (removed) { signalFeedsChanged(); signalArticlesChanged(); }
     if (removed || scoped > 0) signalPendingActionsChanged();   // removed: the cascade may have taken article actions
+    return removed;
 }
 
 // ---- articles ----------------------------------------------------------

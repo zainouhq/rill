@@ -58,19 +58,22 @@ public:
     // folders
     // OPML can have multiple identically named siblings. Match them in occurrence order.
     qint64 upsertFolder(const FolderRecord& f, int occurrence = 0);
-    bool moveFolder(qint64 id, std::optional<qint64> parentId);
+    std::optional<FolderRecord> folder(qint64 id) const;
+    bool moveFolder(qint64 id, std::optional<qint64> parentId, const QString& newTitle = {});
     QSet<qint64> folderFeedIds(qint64 folderId) const;  // includes subfolders
     QList<FolderRecord> folders(qint64 accountId) const;
     SubscriptionTree subscriptions(qint64 accountId) const;
-    void removeFolder(qint64 id);
+    bool removeFolder(qint64 id);
 
     // feeds
     qint64 upsertFeed(const FeedRecord& f);
     QList<FeedRecord> feeds(std::optional<qint64> accountId = std::nullopt) const;
     std::optional<FeedRecord> feed(qint64 id) const;
-    void updateFeed(const FeedRecord& f);
+    bool updateFeed(const FeedRecord& f);
     void updateFeedState(const FeedRecord& f);
-    void removeFeed(qint64 id);
+    bool removeFeed(qint64 id);
+    struct FeedCounts { int articles, starred; };
+    std::optional<FeedCounts> feedCounts(qint64 id) const;
 
     // List models need only metadata. Full records remain the default for other callers.
     enum class Fields { Full, List };

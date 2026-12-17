@@ -105,6 +105,131 @@ class tst_appcontroller : public QObject {
         }
     };
 private slots:
+    void removingMiddleFolderPromotesChildren() {
+        Env e;
+        FolderRecord folder;
+        folder.accountId = e.local();
+        folder.title = "Root";
+        const auto root = e.store.upsertFolder(folder);
+        folder.parentId = root;
+        folder.title = "Middle";
+        const auto middle = e.store.upsertFolder(folder);
+        folder.parentId = middle;
+        folder.title = "Leaf";
+        const auto leaf = e.store.upsertFolder(folder);
+        auto direct = *e.store.feed(e.addFeedWithArticles("https://direct.test/feed", 2));
+        direct.folderId = middle;
+        e.store.updateFeed(direct);
+        auto nested = *e.store.feed(e.addFeedWithArticles("https://nested.test/feed", 1));
+        nested.folderId = leaf;
+        e.store.updateFeed(nested);
+        e.c.selectView(int(ViewKind::Folder), middle);
+        QCOMPARE(e.c.articles()->count(), 3);
+        QVERIFY(e.c.removeFolder(middle));
+        QCOMPARE(e.store.feed(direct.id)->folderId.value_or(0), root);
+        QCOMPARE(e.store.folders(e.local()).last().parentId.value_or(0), root);
+        QCOMPARE(e.store.feed(nested.id)->folderId.value_or(0), leaf);
+        QCOMPARE(e.store.unreadCounts().perFolder.value(root), 3);
+        QCOMPARE(e.c.viewKind(), int(ViewKind::All));
+    }
+    void editLocalFoldersById() {
+        Env e;
+        const auto parent = e.c.saveFolder(0, "One", 0);
+        const auto child = e.c.saveFolder(0, "Two", parent);
+        const auto other = e.c.saveFolder(0, "Two", 0);
+        QVERIFY(parent && child && other && child != other);
+        QVERIFY(!e.c.saveFolder(0, " One ", 0));
+        QVERIFY(!e.c.saveFolder(child, "Two", 0));
+        QVERIFY(!e.c.saveFolder(parent, "Cycle", child));
+        QCOMPARE(e.c.folderDetails(parent)["title"], "One");
+        QCOMPARE(e.c.folderDetails(child)["parentId"].toLongLong(), parent);
+        QCOMPARE(e.c.saveFolder(child, " New / name ", 0), child);
+        QCOMPARE(e.c.folderDetails(child)["title"], "New / name");
+        QCOMPARE(e.c.folderDetails(child)["parentId"].toLongLong(), 0);
+        const auto remote = addRemoteAccounts(e.store);
+        FolderRecord folder;
+        folder.accountId = remote.accA;
+        folder.title = "Remote";
+        const auto foreign = e.store.upsertFolder(folder);
+        QVERIFY(!e.c.saveFolder(child, "Moved", foreign));
+        QVERIFY(!e.c.saveFolder(foreign, "Local", 0));
+        QVERIFY(!e.c.removeFolder(foreign));
+        QVERIFY(e.c.folderDetails(foreign).isEmpty());
+        QSignalSpy result(&e.c, &AppController::feedEditFinished);
+        e.c.editFeed(remote.feedA, "Moved", e.store.feed(remote.feedA)->url, parent);
+        QCOMPARE(result.size(), 1);
+        QVERIFY(!result.takeFirst().first().toString().isEmpty());
+        QVERIFY(!e.store.feed(remote.feedA)->folderId);
+    }
+    void canceledOrStaleCorrectionLeavesSubscriptionIntact() {
+        Env e;
+        FakeHttpServer server;
+        const auto old = server.baseUrl() + "/old";
+        const auto id = e.addFeedWithArticles(old, 1);
+        const auto folder = e.c.saveFolder(0, "Destination", 0);
+        const auto corrected = server.baseUrl() + "/new";
+        server.routeStatic("/new", 200, "<feed xmlns='http://www.w3.org/2005/Atom'><title>Site</title></feed>");
+        QSignalSpy result(&e.c, &AppController::feedEditFinished);
+        e.c.editFeed(id, "Canceled", corrected, 0);
+        e.c.cancelFeedEdit();
+        e.c.editFeed(id, "Stale", corrected, folder);
+        QVERIFY(e.c.removeFolder(folder));
+        QTRY_COMPARE(result.size(), 1);
+        QVERIFY(!result.first().first().toString().isEmpty());
+        QCOMPARE(e.store.feed(id)->title, old);
+        QCOMPARE(e.store.feed(id)->url, old);
+        QCOMPARE(e.store.articles({ViewKind::Feed, id}).size(), 1);
+    }
+    void correctLocalAddressInPlace() {
+        Env e;
+        FakeHttpServer server;
+        const auto base = server.baseUrl();
+        const auto id = e.addFeedWithArticles(base + "/old", 2);
+        const auto other = e.addFeedWithArticles(base + "/taken", 1);
+        const auto folder = e.c.saveFolder(0, "News", 0);
+        const auto past = e.store.articles({ViewKind::Feed, id}).first();
+        e.c.setRead(past.id, true);
+        e.c.setStarred(past.id, true);
+        e.c.setFeedAlwaysReaderView(id, true);
+        const QByteArray atom = "<feed xmlns='http://www.w3.org/2005/Atom'><title>New</title>"
+                                "<entry><title>Latest</title><id>latest</id></entry></feed>";
+        server.routeStatic("/new", 200, atom, {{"ETag", "new"}});
+        server.routeStatic("/redirect", 302, {}, {{"Location", "/taken"}});
+        server.routeStatic("/taken", 200, atom);
+        server.routeStatic("/site", 200, "<link rel='alternate' type='application/rss+xml' href='/new'>");
+        QSignalSpy result(&e.c, &AppController::feedEditFinished);
+        for (const auto& path : {"/site", "/taken#duplicate", "/redirect"}) {
+            e.c.editFeed(id, "Change", base + path, folder);
+            QTRY_COMPARE(result.size(), 1);
+            QVERIFY(!result.takeFirst().first().toString().isEmpty());
+            QCOMPARE(e.store.feed(id)->url, base + "/old");
+            QCOMPARE(e.store.feed(id)->title, base + "/old");
+            QVERIFY(!e.store.feed(id)->folderId);
+            QCOMPARE(e.store.feed(other)->title, base + "/taken");
+        }
+        e.c.editFeed(id, " Change ", base + "/new", folder);
+        QCOMPARE(e.store.feed(id)->url, base + "/old");
+        QTRY_COMPARE(result.size(), 1);
+        QCOMPARE(result.takeFirst().first().toString(), QString());
+        const auto feed = *e.store.feed(id);
+        QCOMPARE(feed.title, "Change");
+        QCOMPARE(feed.folderId.value_or(0), folder);
+        QCOMPARE(feed.url, base + "/new");
+        QCOMPARE(feed.etag, "new");
+        QVERIFY(feed.alwaysReaderView);
+        const auto kept = e.store.article(past.id);
+        QVERIFY(kept && kept->isRead && kept->isStarred);
+        QCOMPARE(kept->contentHtml, past.contentHtml);
+        QCOMPARE(kept->feedId, id);
+        QCOMPARE(e.c.removalCounts(id)["articles"].toInt(), 3);
+        QCOMPARE(e.c.removalCounts(id)["starred"].toInt(), 1);
+        const auto requests = server.requests.size();
+        e.c.editFeed(id, "Moved", feed.url, 0);
+        QCOMPARE(result.size(), 1);
+        QVERIFY(!e.store.feed(id)->folderId);
+        QCOMPARE(server.requests.size(), requests);
+        QCOMPARE(e.store.unreadCounts().perFolder.value(folder), 0);
+    }
     void switchingAccountsReleasesAnUnrelatedFeed() {
         Env e;
         const auto fx = addRemoteAccounts(e.store);
@@ -278,6 +403,10 @@ private slots:
         e.c.openFeedMenuAction(frFeed, "rename:Mine");
         QCOMPARE(e.store.feed(frFeed)->title, "FR feed");
         QCOMPARE(toast.count(), 4);
+        QSignalSpy removal(&e.c, &AppController::feedRemovalRequested);
+        e.c.openFeedMenuAction(localFeed, "remove");
+        QCOMPARE(removal.count(), 1);
+        QVERIFY(e.store.feed(localFeed));
         QVERIFY(e.c.renameFeed(localFeed, "Local feed"));
         QCOMPARE(e.store.feed(localFeed)->title, "Local feed");
     }

@@ -65,6 +65,13 @@ public:
     Q_INVOKABLE void setMarkReadOnScroll(qint64 accountId, bool on);
     Q_INVOKABLE void addFeed(const QString& url, const QString& title = {}, bool selected = false);
     Q_INVOKABLE void cancelFeedDiscovery() { m_discovery.cancel(); }
+    Q_INVOKABLE QVariantList folderChoices(qint64 excludeId = 0);
+    Q_INVOKABLE QVariantMap folderDetails(qint64 id);
+    Q_INVOKABLE qint64 saveFolder(qint64 id, const QString& title, qint64 parentId);
+    Q_INVOKABLE bool removeFolder(qint64 id);
+    Q_INVOKABLE void editFeed(qint64 id, const QString& title, const QString& url, qint64 folderId);
+    Q_INVOKABLE void cancelFeedEdit() { m_editDiscovery.cancel(); }
+    Q_INVOKABLE QVariantMap removalCounts(qint64 feedId);
     Q_INVOKABLE bool removeFeed(qint64 feedId);
     Q_INVOKABLE bool renameFeed(qint64 feedId, const QString& title);
     Q_INVOKABLE QVariantMap feedDetails(qint64 feedId);
@@ -98,6 +105,8 @@ signals:
     void feedChoicesReady(const QVariantList& choices);
     void feedSubscriptionFailed(const QString& error);
     void feedSubscribed(qint64 accountId);
+    void feedEditFinished(const QString& error);
+    void feedRemovalRequested(qint64 feedId);
     void accountSetupFailed(const QString& message);
     void accountSetupSucceeded(qint64 accountId);
     void authRequired(qint64 accountId, const QString& name);
@@ -105,7 +114,8 @@ signals:
 private:
     static bool accountSyncsRemotely(const rill::AccountRecord& a) { return a.kind == "freshrss"; }
     static bool validView(int viewKind, qint64 id);
-    bool subscribed(qint64 accountId, const QUrl& url) const;
+    bool subscribed(qint64 accountId, const QUrl& url, qint64 exceptId = 0) const;
+    bool validDestination(qint64 accountId, qint64 folderId) const;
     bool isEditable(const rill::FeedRecord& feed) const;
     void queueFor(const rill::ArticleRecord& article, const QString& action);
     void queueMarkedRead(const QHash<qint64, QList<qint64>>& idsByAccount, const QString& scope, qint64 now);
@@ -125,7 +135,7 @@ private:
     rill::ThemeProvider& m_theme;
     rill::ReaderExtractor* m_extractor;
     QNetworkAccessManager* m_nam = nullptr;
-    rill::FeedDiscovery m_discovery;
+    rill::FeedDiscovery m_discovery, m_editDiscovery;
     rill::SidebarModel m_sidebar;
     rill::ArticleListModel m_articles;
     rill::AccountsModel m_accounts;

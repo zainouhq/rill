@@ -25,7 +25,8 @@ using namespace rill;
 AppController::AppController(Store& store, SyncEngine& engine, Settings& settings, ThemeProvider& theme,
                              ReaderExtractor* extractor, QNetworkAccessManager* nam, QObject* parent)
     : QObject(parent), m_store(store), m_engine(engine), m_settings(settings), m_theme(theme), m_extractor(extractor),
-      m_nam(nam), m_discovery(networkManager()), m_sidebar(store, ViewFilter(settings.viewMode())), m_articles(store), m_accounts(store) {
+      m_nam(nam), m_discovery(networkManager()), m_editDiscovery(networkManager()),
+      m_sidebar(store, ViewFilter(settings.viewMode())), m_articles(store), m_accounts(store) {
     // Spec §8/§17: the footer counts only actions that outlived a sync cycle of their account, so
     // a change made a moment ago doesn't flash "1 pending" before a drain has had a go at it. The
     // engine runs account jobs back to back (the first right after syncingChanged, each next one
@@ -304,9 +305,9 @@ void AppController::setMarkReadOnScroll(qint64 accountId, bool on) {
     m_store.setAccountMarkReadOnScroll(accountId, on);
 }
 
-bool AppController::subscribed(qint64 accountId, const QUrl& url) const {
+bool AppController::subscribed(qint64 accountId, const QUrl& url, qint64 exceptId) const {
     for (const auto& feed : m_store.feeds(accountId))
-        if (normalizeWebUrl(feed.url).adjusted(QUrl::RemoveFragment) == url) return true;
+        if (feed.id != exceptId && normalizeWebUrl(feed.url).adjusted(QUrl::RemoveFragment) == url) return true;
     return false;
 }
 
@@ -368,12 +369,133 @@ bool AppController::isEditable(const FeedRecord& feed) const {
     return acc && acc->kind == "local";
 }
 
+bool AppController::validDestination(qint64 accountId, qint64 folderId) const {
+    if (!folderId) return true;
+    const auto folder = m_store.folder(folderId);
+    return folder && folder->accountId == accountId && folder->remoteId.isEmpty();
+}
+
+QVariantMap AppController::folderDetails(qint64 id) {
+    const auto f = m_store.folder(id);
+    if (!f || !f->remoteId.isEmpty()) return {};
+    const auto account = m_store.account(f->accountId);
+    if (!account || account->kind != "local") return {};
+    return {{"id", id}, {"title", f->title}, {"parentId", f->parentId.value_or(0)}};
+}
+
+QVariantList AppController::folderChoices(qint64 excludeId) {
+    const auto local = m_store.accountByKind("local");
+    if (!local) return {};
+    QVariantList choices{QVariantMap{{"id", 0}, {"path", "Local (top level)"}}};
+    QHash<qint64, QList<FolderRecord>> children;
+    for (const auto& f : m_store.folders(local->id))
+        if (f.id != excludeId && f.remoteId.isEmpty()) children[f.parentId.value_or(0)].append(f);
+    const auto append = [&](auto& self, qint64 parent, const QString& prefix) -> void {
+        QHash<QString, int> occurrences;
+        for (const auto& f : children.value(parent)) {
+            const int n = ++occurrences[f.title];
+            const QString path = prefix + f.title + (n > 1 ? QStringLiteral(" (%1)").arg(n) : QString());
+            choices << QVariantMap{{"id", f.id}, {"path", path}};
+            self(self, f.id, path + " › ");
+        }
+    };
+    append(append, 0, {});
+    return choices;
+}
+
+qint64 AppController::saveFolder(qint64 id, const QString& title, qint64 parentId) {
+    const auto local = m_store.accountByKind("local");
+    const auto name = title.trimmed();
+    if (!local || name.isEmpty() || !validDestination(local->id, parentId)) return 0;
+    FolderRecord folder;
+    folder.accountId = local->id;
+    folder.title = name;
+    if (parentId) folder.parentId = parentId;
+    if (id) {
+        const auto old = m_store.folder(id);
+        if (!old || old->accountId != local->id || !old->remoteId.isEmpty()) return 0;
+        if (old->parentId == folder.parentId && old->title == name) return id;
+    }
+    // Import may preserve identical siblings. Never merge an interactive edit into one.
+    for (const auto& sibling : m_store.folders(local->id))
+        if (sibling.id != id && sibling.parentId == folder.parentId && sibling.title == name) return 0;
+    if (!id) return m_store.upsertFolder(folder);
+    return m_store.moveFolder(id, folder.parentId, name) ? id : 0;
+}
+
+bool AppController::removeFolder(qint64 id) {
+    return !folderDetails(id).isEmpty() && m_store.removeFolder(id);
+}
+
+void AppController::editFeed(qint64 id, const QString& title, const QString& input, qint64 folderId) {
+    m_editDiscovery.cancel();
+    const auto original = m_store.feed(id);
+    const auto url = normalizeWebUrl(input).adjusted(QUrl::RemoveFragment);
+    if (!original || !isEditable(*original) || !validDestination(original->accountId, folderId)) {
+        emit feedEditFinished("Choose a local subscription and folder.");
+        return;
+    }
+    if (url.isEmpty() || subscribed(original->accountId, url, id)) {
+        emit feedEditFinished("Invalid URL or already subscribed.");
+        return;
+    }
+    const auto save = [this, original = *original, name = title.trimmed(), folderId](const FeedCandidate* candidate) {
+        // Read again after the network round trip to retain newer reading preferences.
+        auto feed = m_store.feed(original.id);
+        if (!feed || feed->accountId != original.accountId || !isEditable(*feed) || feed->url != original.url
+            || !validDestination(feed->accountId, folderId)) {
+            emit feedEditFinished("Subscription or folder changed. Reopen the editor.");
+            return;
+        }
+        feed->title = name;
+        feed->folderId = folderId ? std::optional(folderId) : std::nullopt;
+        if (candidate) {
+            if (subscribed(feed->accountId, candidate->url, feed->id)) {
+                emit feedEditFinished("Already subscribed to this feed.");
+                return;
+            }
+            const auto& response = *candidate->validated;
+            feed->url = candidate->url.toString();
+            feed->siteUrl = response.feed.siteUrl;
+            feed->iconPath.clear();
+            feed->etag = response.etag;
+            feed->lastModified = response.lastModified;
+            feed->failCount = 0;
+            feed->lastError.clear();
+            feed->nextRefreshAt = 0;
+        }
+        m_store.beginBulk();
+        const bool ok = m_store.updateFeed(*feed);
+        if (ok && candidate)
+            m_store.upsertArticles(feed->id, candidate->validated->feed.items, QDateTime::currentSecsSinceEpoch());
+        m_store.endBulk();
+        emit feedEditFinished(ok ? QString() : QStringLiteral("Could not save subscription."));
+    };
+    if (url == normalizeWebUrl(original->url).adjusted(QUrl::RemoveFragment)) {
+        save(nullptr);
+        return;
+    }
+    m_editDiscovery.discover(url, [this, save](Result<QList<FeedCandidate>> result) {
+        if (!result.ok) { emit feedEditFinished(result.error); return; }
+        const auto& candidate = result.value.first();
+        if (!candidate.validated) { emit feedEditFinished("Enter a direct feed URL."); return; }
+        save(&candidate);
+    });
+}
+
+QVariantMap AppController::removalCounts(qint64 feedId) {
+    const auto feed = m_store.feed(feedId);
+    if (!feed || !isEditable(*feed)) return {};
+    const auto counts = m_store.feedCounts(feedId);
+    if (!counts) return {};
+    return {{"articles", counts->articles}, {"starred", counts->starred}};
+}
+
 bool AppController::removeFeed(qint64 feedId) {
     const auto feed = m_store.feed(feedId);
     if (!feed) return false;
     if (!isEditable(*feed)) { emit toast(QStringLiteral("Only local feeds can be renamed or removed")); return false; }
-    m_store.removeFeed(feedId);
-    return true;
+    return m_store.removeFeed(feedId);
 }
 
 bool AppController::renameFeed(qint64 feedId, const QString& title) {
@@ -381,8 +503,7 @@ bool AppController::renameFeed(qint64 feedId, const QString& title) {
     if (!feed) return false;
     if (!isEditable(*feed)) { emit toast(QStringLiteral("Only local feeds can be renamed or removed")); return false; }
     feed->title = title;
-    m_store.updateFeed(*feed);
-    return true;
+    return m_store.updateFeed(*feed);
 }
 
 QVariantMap AppController::feedDetails(qint64 feedId) {
@@ -402,7 +523,12 @@ void AppController::setFeedAlwaysReaderView(qint64 feedId, bool on) {
 
 void AppController::openFeedMenuAction(qint64 feedId, const QString& action) {
     if (action == "refresh") { refreshFeed(feedId); return; }
-    if (action == "remove") { removeFeed(feedId); return; }
+    if (action == "remove") {
+        const auto feed = m_store.feed(feedId);
+        if (feed && isEditable(*feed)) emit feedRemovalRequested(feedId);
+        else emit toast("Only local subscriptions can be removed.");
+        return;
+    }
     if (action == "reader:on") { setFeedAlwaysReaderView(feedId, true); return; }
     if (action == "reader:off") { setFeedAlwaysReaderView(feedId, false); return; }
     if (action.startsWith("rename:")) { renameFeed(feedId, action.mid(7)); return; }

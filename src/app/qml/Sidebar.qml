@@ -9,7 +9,18 @@ Rectangle {
     property alias currentRow: list.currentIndex
     readonly property bool menuOpen: feedMenu.opened             // the context menu keeps the arrow keys
     signal viewSelected(int viewKind, int itemId)
-    signal renameRequested(int feedId)
+    signal manageRequested(int kind, int itemId, bool removing, int parentId)
+
+    function manageCurrent(removing) {
+        if (list.currentIndex >= 0 && (App.viewKind === 4 || App.viewKind === 5))
+            manageRequested(App.viewKind, App.viewId, removing, 0)
+    }
+    function revealSelection() {
+        syncSelection()
+        const hidden = hiddenParentRow()
+        if (hidden >= 0) App.selectView(4, roleAt(hidden, Qt.UserRole + 5))
+        if (list.currentIndex >= 0) list.positionViewAtIndex(list.currentIndex, ListView.Contain)
+    }
 
     function roleAt(row, role) { return App.sidebar.data(App.sidebar.index(row, 0), role) }
     function selectRow(row) {
@@ -67,9 +78,10 @@ Rectangle {
             onActivated: pane.selectRow(index)
             onToggled: App.sidebar.toggleFolder(model.itemId)
             onMenuRequested: function(x, y) {
-                const isFeed = model.kind === "feed", d = isFeed ? App.feedDetails(model.itemId) : {}
+                const isFeed = model.kind === "feed", d = isFeed ? App.feedDetails(model.itemId) : App.folderDetails(model.itemId)
+                feedMenu.isFolder = model.kind === "folder"
                 feedMenu.feedId = model.itemId; feedMenu.isFeed = isFeed; feedMenu.readerOn = d.alwaysReaderView === true; feedMenu.error = d.lastError ?? ""
-                feedMenu.editable = d.editable === true      // local feeds only: a sync would undo a rename or removal on a FreshRSS feed
+                feedMenu.editable = isFeed ? d.editable === true : !!d.id
                 feedMenu.popup()
             }
         }
@@ -85,6 +97,7 @@ Rectangle {
         id: feedMenu
         property int feedId: 0
         property bool isFeed: false
+        property bool isFolder: false
         property bool readerOn: false
         property bool editable: false
         property string error: ""
@@ -93,8 +106,24 @@ Rectangle {
         StyledItem { text: feedMenu.error !== "" ? "Retry now" : "Refresh"; visible: feedMenu.isFeed; onTriggered: App.openFeedMenuAction(feedMenu.feedId, "refresh") }
         StyledItem { text: feedMenu.readerOn ? "Stop using Reader View" : "Always use Reader View"; visible: feedMenu.isFeed
                      onTriggered: App.openFeedMenuAction(feedMenu.feedId, feedMenu.readerOn ? "reader:off" : "reader:on") }
-        StyledItem { text: "Rename…"; visible: feedMenu.isFeed && feedMenu.editable; onTriggered: pane.renameRequested(feedMenu.feedId) }
-        StyledItem { text: "Remove subscription"; visible: feedMenu.isFeed && feedMenu.editable; onTriggered: App.openFeedMenuAction(feedMenu.feedId, "remove") }
-        StyledItem { text: "Collapse / expand"; visible: !feedMenu.isFeed; onTriggered: App.sidebar.toggleFolder(feedMenu.feedId) }
+        StyledItem {
+            text: feedMenu.isFeed ? "Edit subscription…" : "Edit folder…"
+            visible: feedMenu.editable
+            onTriggered: pane.manageRequested(feedMenu.isFeed ? 5 : 4, feedMenu.feedId, false, 0)
+        }
+        StyledItem {
+            text: feedMenu.isFolder ? "New subfolder…" : "New folder…"
+            visible: feedMenu.editable || (!feedMenu.isFeed && !feedMenu.isFolder)
+            onTriggered: pane.manageRequested(4, 0, false, feedMenu.isFolder ? feedMenu.feedId : 0)
+        }
+        StyledItem {
+            text: feedMenu.isFeed ? "Remove subscription…" : "Remove folder…"
+            visible: feedMenu.editable
+            onTriggered: {
+                if (feedMenu.isFeed) App.openFeedMenuAction(feedMenu.feedId, "remove")
+                else pane.manageRequested(4, feedMenu.feedId, true, 0)
+            }
+        }
+        StyledItem { text: "Collapse / expand"; visible: feedMenu.isFolder; onTriggered: App.sidebar.toggleFolder(feedMenu.feedId) }
     }
 }
