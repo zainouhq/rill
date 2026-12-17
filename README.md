@@ -167,14 +167,16 @@ Useful flags:
 The full keyboard map is documented inside the app: press `?`, or open Settings (`Ctrl+,`) and
 see the Shortcuts section.
 
-### Upgrading a local library
+### Pre-release databases
 
 Local folders can be nested up to 64 levels. Existing names such as `Tech / Deep`
 remain single folder names. OPML import and export preserve folder nesting.
-Schema version 5 tracks address changes and stores a digest of the latest validated
-feed destination. Existing subscriptions learn their destination on refresh.
-Correcting a subscription preserves older articles when a publisher reuses a GUID
-for a different link.
+
+Until the first release, Rill creates a single version 1 schema shared by
+subscription editing and reordering. Incompatible development databases are
+left intact. Use a fresh path with `--db` to try this build. You can export
+subscriptions as OPML from the original build and import them into the new
+database. OPML does not include articles, read status or stars.
 
 Before upgrading, quit Rill and privately back up `rill.db` together with any
 `rill.db-wal` and `rill.db-shm` files. The default directory on Linux is

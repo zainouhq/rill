@@ -128,14 +128,15 @@ bool Store::open(const QString& path, QString* error) {
     if (path != ":memory:" && !q.exec("PRAGMA journal_mode = WAL"))
         qCWarning(rillStore) << "PRAGMA journal_mode failed:" << q.lastError().text();
     // PRAGMA journal_mode returns a row; leaving q's result set unfetched keeps a statement
-    // "in progress" on this connection, which makes migrate()'s db.commit() fail silently
+    // "in progress" on this connection, which makes schema creation's db.commit() fail silently
     // (Qt's QSQLITE driver refuses to COMMIT while any statement on the connection is still
     // active). Only file-backed databases hit this, since :memory: never runs the WAL pragma,
     // which is why the existing :memory:-only test suite never caught it.
     q.finish();
     if (path != ":memory:") restrictPermissions(path);   // journal_mode = WAL may have just created -wal/-shm
-    const bool ok = migrate(error);
-    if (path != ":memory:") restrictPermissions(path);   // the schema migration's writes may have (re)created them
+    const bool ok = initializeSchema(error);
+    if (!ok) m_db.close();
+    if (path != ":memory:") restrictPermissions(path);   // schema writes may have (re)created them
     return ok;
 }
 
@@ -215,68 +216,34 @@ int Store::schemaVersion() const {
     return q.value(0).toInt();
 }
 
-bool Store::migrate(QString* error) {
-    int version = 0;
-    {
-        QSqlQuery q(m_db);
-        if (q.exec("SELECT name FROM sqlite_master WHERE type='table' AND name='schema_version'") && q.next())
-            version = schemaVersion();
-    }
-    if (version >= schema::kMigrationCount) return true;
-    // A table rebuild (new table, copy, DROP, RENAME) needs foreign keys off, or DROP TABLE's implicit
-    // DELETE would cascade through every child table. The pragma is a no-op inside a transaction, so
-    // it wraps the whole run, and each migration proves its result with foreign_key_check before commit.
-    {
-        QSqlQuery q(m_db);
-        if (!q.exec("PRAGMA foreign_keys = OFF") || !q.exec("PRAGMA foreign_keys") || !q.next() || q.value(0).toInt() != 0) {
-            if (error) *error = QStringLiteral("cannot disable foreign keys to migrate: %1").arg(q.lastError().text());
-            return false;
+bool Store::initializeSchema(QString* error) {
+    QSqlQuery q(m_db);
+    const auto fail = [&](const QString& message) {
+        if (error) *error = message;
+        return false;
+    };
+    if (!q.exec("BEGIN IMMEDIATE")) return fail(q.lastError().text());
+    auto rollback = qScopeGuard([&] { m_db.rollback(); });
+    if (!q.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_version'"))
+        return fail(q.lastError().text());
+    const bool exists = q.next();
+    q.finish();
+    if (exists) {
+        // Old development builds also used version 1. Check both feature sets
+        // before any writes, including when opening a sibling branch's database.
+        if (schemaVersion() != schema::kVersion ||
+            !q.exec("SELECT f.address_revision, f.resolved_url_hash, a.unread_revision, a.source_guid, "
+                    "a.address_revision, p.address_revision, d.parent_id "
+                    "FROM feeds f, articles a, pruned_articles p, folders d LIMIT 0"))
+            return fail(QStringLiteral("Incompatible development database. Keep it as a backup and use a new --db path."));
+        q.finish();
+    } else {
+        for (const QString& stmt : splitStatements(QString::fromUtf8(schema::kSchema))) {
+            if (!q.exec(stmt)) return fail(q.lastError().text());
         }
     }
-    const auto restoreForeignKeys = qScopeGuard([this] {
-        if (QSqlQuery q(m_db); !q.exec("PRAGMA foreign_keys = ON")) qCWarning(rillStore) << "PRAGMA foreign_keys failed:" << q.lastError().text();
-    });
-    for (int i = version; i < schema::kMigrationCount; ++i) {
-        if (!m_db.transaction()) {
-            if (error) *error = QStringLiteral("cannot start migration %1: %2").arg(i + 1).arg(m_db.lastError().text());
-            return false;
-        }
-        for (const QString& stmt : splitStatements(QString::fromUtf8(schema::kMigrations[i]))) {
-            QSqlQuery q(m_db);
-            if (!q.exec(stmt)) {
-                if (error) *error = QStringLiteral("migration %1 failed: %2 in: %3").arg(i + 1).arg(q.lastError().text(), stmt.left(80));
-                q.finish();
-                m_db.rollback();
-                return false;
-            }
-        }
-        {
-            QSqlQuery check(m_db);
-            const bool ran = check.exec("PRAGMA foreign_key_check");
-            if (!ran || check.next()) {
-                if (error) *error = QStringLiteral("migration %1 failed its foreign key check: %2")
-                                        .arg(i + 1).arg(ran ? "violation in " + check.value(0).toString() : check.lastError().text());
-                check.finish();
-                m_db.rollback();
-                return false;
-            }
-        }
-        if (i > 0) {
-            QSqlQuery q(m_db);
-            q.prepare("UPDATE schema_version SET version = ?");
-            q.addBindValue(i + 1);
-            if (!q.exec() || q.numRowsAffected() != 1) {
-                if (error) *error = QStringLiteral("cannot record migration %1: %2").arg(i + 1).arg(q.lastError().text());
-                m_db.rollback();
-                return false;
-            }
-        }
-        if (!m_db.commit()) {
-            if (error) *error = QStringLiteral("migration %1 commit failed: %2").arg(i + 1).arg(m_db.lastError().text());
-            m_db.rollback();
-            return false;
-        }
-    }
+    if (!m_db.commit()) return fail(m_db.lastError().text());
+    rollback.dismiss();
     return true;
 }
 

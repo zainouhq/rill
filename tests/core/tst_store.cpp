@@ -2,6 +2,7 @@
 #include <thread>
 #include <QTemporaryDir>
 #include <QFile>
+#include <QScopeGuard>
 #include <QSqlDatabase>
 #include <QSqlError>
 #include <QSqlQuery>
@@ -43,62 +44,83 @@ private slots:
         QVERIFY(!store.folder(second)->parentId);
         QVERIFY(store.moveFolder(first, std::nullopt));
     }
-    void opensAndMigrates() {
-        Store s; QString err;
-        QVERIFY2(s.open(":memory:", &err), qPrintable(err));
-        QCOMPARE(s.schemaVersion(), schema::kMigrationCount);
-        QCOMPARE(schema::kMigrationCount, 5);
-    }
-    void upgradesSubscriptionIdentityAtomically() {
+    void createsSharedPreReleaseSchema() {
         QTemporaryDir dir;
         const auto path = dir.filePath("subscriptions.db");
         {
-            auto db = QSqlDatabase::addDatabase("QSQLITE", "subscriptions");
+            Store s; QVERIFY(s.open(path));
+            QCOMPARE(s.schemaVersion(), 1);
+            const auto f = makeFixture(&s);
+            auto feed = *s.feed(f.feedA);
+            feed.url = "https://new.example/feed";
+            feed.resolvedUrlHash = "digest";
+            QVERIFY(s.saveValidatedFeed(feed, {item("42", "Original", 1)}, 2));
+            const auto article = s.articles({ViewKind::Feed, feed.id}).first();
+            s.setStarred(article.id, true);
+            s.setRead(article.id, false);
+        }
+        Store reopened; QVERIFY(reopened.open(path));
+        QCOMPARE(reopened.schemaVersion(), 1);
+        const auto article = reopened.articles({ViewKind::All}).first();
+        QVERIFY(article.isStarred);
+        QCOMPARE(reopened.feed(article.feedId)->addressRevision, 1);
+        QCOMPARE(reopened.feed(article.feedId)->resolvedUrlHash, QByteArray("digest"));
+        const auto cleanup = qScopeGuard([] { QSqlDatabase::removeDatabase("revision"); });
+        auto db = QSqlDatabase::addDatabase("QSQLITE", "revision");
+        db.setDatabaseName(path);
+        QVERIFY(db.open());
+        QSqlQuery q(db);
+        QVERIFY(q.exec("SELECT unread_revision FROM articles"));
+        QVERIFY(q.next()); QCOMPARE(q.value(0).toInt(), 1);
+    }
+    void incompatibleDevelopmentSchemaIsPreserved() {
+        QTemporaryDir dir;
+        for (int version : {1, 4, 5, 6}) {
+            const auto path = dir.filePath(QString::number(version));
+            const auto cleanup = qScopeGuard([version] { QSqlDatabase::removeDatabase("legacy" + QString::number(version)); });
+            auto db = QSqlDatabase::addDatabase("QSQLITE", "legacy" + QString::number(version));
             db.setDatabaseName(path);
             QVERIFY(db.open());
             QSqlQuery q(db);
-            for (int i = 0; i < 4; ++i)
-                for (const auto& stmt : migrationSql(i)) QVERIFY2(q.exec(stmt), qPrintable(q.lastError().text()));
-            QVERIFY(q.exec("UPDATE schema_version SET version=4"));
-            QVERIFY(q.exec("INSERT INTO accounts(id,kind,name) VALUES(1,'local','Local')"));
-            QVERIFY(q.exec("INSERT INTO feeds(id,account_id,url,title) VALUES(8,1,'https://a/feed','A')"));
-            QVERIFY(q.exec("INSERT INTO articles(id,feed_id,guid,title,published_at,fetched_at,is_starred,reader_html) "
-                           "VALUES(9,8,'g','Zebra',1,1,1,'cached')"));
-            QVERIFY(q.exec("CREATE TRIGGER fail_version BEFORE UPDATE ON schema_version BEGIN SELECT RAISE(ABORT,'stop'); END"));
-            { Store failed; QVERIFY(!failed.open(path)); }
-            QVERIFY(q.exec("SELECT version FROM schema_version"));
-            QVERIFY(q.next()); QCOMPARE(q.value(0).toInt(), 4);
-            QVERIFY(q.exec("SELECT * FROM pragma_table_info('feeds') WHERE name='address_revision'"));
-            QVERIFY(!q.next());
-            QVERIFY(q.exec("DROP TRIGGER fail_version"));
+            QVERIFY(q.exec("CREATE TABLE schema_version(version INTEGER NOT NULL)"));
+            QVERIFY(q.exec(QString("INSERT INTO schema_version VALUES(%1)").arg(version)));
+            QVERIFY(q.exec("CREATE TABLE articles(id INTEGER PRIMARY KEY, title TEXT)"));
+            QVERIFY(q.exec("INSERT INTO articles VALUES(9, 'Saved')"));
+            Store failed; QString error;
+            QVERIFY(!failed.open(path, &error));
+            QVERIFY(!error.isEmpty());
+            QVERIFY(!failed.isOpen());
+            QVERIFY(q.exec("SELECT title FROM articles WHERE id=9"));
+            QVERIFY(q.next()); QCOMPARE(q.value(0).toString(), "Saved");
         }
-        QSqlDatabase::removeDatabase("subscriptions");
-        {
-            Store s; QVERIFY(s.open(path));
-            QCOMPARE(s.feed(8)->addressRevision, 0);
-            QVERIFY(s.feed(8)->resolvedUrlHash.isEmpty());
-            auto feed = *s.feed(8);
-            feed.url = "https://b/feed";
-            feed.resolvedUrlHash = "digest";
-            QVERIFY(s.saveValidatedFeed(feed, {}, 2));
-        }
-        Store reopened; QVERIFY(reopened.open(path));
-        QCOMPARE(reopened.feed(8)->addressRevision, 1);
-        QCOMPARE(reopened.feed(8)->resolvedUrlHash, QByteArray("digest"));
-        QVERIFY(reopened.article(9)->isStarred);
-        QCOMPARE(reopened.article(9)->readerHtml, "cached");
     }
-    void upgradesFlatFoldersAtomically() {
+    void failedCreationRollsBack() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("partial.db");
+        const auto cleanup = qScopeGuard([] { QSqlDatabase::removeDatabase("partial"); });
+        auto db = QSqlDatabase::addDatabase("QSQLITE", "partial");
+        db.setDatabaseName(path);
+        QVERIFY(db.open());
+        QSqlQuery q(db);
+        QVERIFY(q.exec("CREATE TABLE pending_actions(dummy INTEGER)"));
+        Store failed; QString error;
+        QVERIFY(!failed.open(path, &error));
+        QVERIFY(!error.isEmpty());
+        QVERIFY(q.exec("SELECT name FROM sqlite_master WHERE name IN ('accounts','schema_version')"));
+        QVERIFY(!q.next());
+        QVERIFY(q.exec("DROP TABLE pending_actions"));
+        Store retry; QVERIFY(retry.open(path));
+        QCOMPARE(retry.schemaVersion(), 1);
+    }
+    void literalRootAndLegacyForeignFolder() {
         QTemporaryDir dir;
         const auto path = dir.filePath("flat.db");
+        { Store initial; QVERIFY(initial.open(path)); }
         {
             auto db = QSqlDatabase::addDatabase("QSQLITE", "flat");
             db.setDatabaseName(path);
             QVERIFY(db.open());
             QSqlQuery q(db);
-            for (int i = 0; i < 3; ++i)
-                for (const auto& stmt : migrationSql(i)) QVERIFY2(q.exec(stmt), qPrintable(q.lastError().text()));
-            QVERIFY(q.exec("UPDATE schema_version SET version=3"));
             QVERIFY(q.exec("INSERT INTO accounts(id,kind,name) VALUES(1,'local','Local')"));
             QVERIFY(q.exec("INSERT INTO folders(id,account_id,title) VALUES(5,1,'Tech / Deep')"));
             QVERIFY(q.exec("INSERT INTO feeds(id,account_id,folder_id,url,title) VALUES(8,1,5,'https://a/feed','A')"));
@@ -107,17 +129,6 @@ private slots:
             QVERIFY(q.exec("INSERT INTO accounts(id,kind,name) VALUES(2,'freshrss','Other')"));
             QVERIFY(q.exec("INSERT INTO feeds(id,account_id,folder_id,url,title) VALUES(10,2,5,'https://a/feed','B')"));
             QVERIFY(q.exec("INSERT INTO articles(id,feed_id,guid,title,published_at,fetched_at) VALUES(11,10,'g','Zebra',1,1)"));
-            QVERIFY(q.exec("CREATE TRIGGER fail_version BEFORE UPDATE ON schema_version BEGIN SELECT RAISE(ABORT,'stop'); END"));
-            {
-                Store failed; QString error;
-                QVERIFY(!failed.open(path, &error));
-                QVERIFY(!error.isEmpty());
-            }
-            QVERIFY(q.exec("SELECT version FROM schema_version"));
-            QVERIFY(q.next()); QCOMPARE(q.value(0).toInt(), 3);
-            QVERIFY(q.exec("SELECT * FROM pragma_table_info('folders') WHERE name='parent_id'"));
-            QVERIFY(!q.next());
-            QVERIFY(q.exec("DROP TRIGGER fail_version"));
         }
         QSqlDatabase::removeDatabase("flat");
         Store s; QString error;
@@ -308,13 +319,10 @@ private slots:
         QCOMPARE(s.folders(f.acc).first().parentId.value_or(0), child);
         QVERIFY(!s.moveFolder(child, f.folder));
     }
-    void migratesV1DatabaseToAutoincrementIds() {
-        // A file written by schema v1 (plain INTEGER PRIMARY KEY, so SQLite reuses the highest
-        // freed id) must come through the table rebuild with its data, FTS index, cascades and
-        // constraints intact, and from then on never hand a deleted id out again.
+    void populatedLibraryReopensWithIndexesAndCascades() {
         QTemporaryDir dir;
-        QVERIFY(dir.isValid());
         const QString path = dir.filePath("v1.db");
+        { Store initial; QVERIFY(initial.open(path)); }
         {
             QSqlDatabase db = QSqlDatabase::addDatabase("QSQLITE", "v1");
             db.setDatabaseName(path);
@@ -330,17 +338,17 @@ private slots:
                 "(10, 3, NULL, 'g1', 'Local zebra', 1, 'striped', NULL, 0, 0, 1), (11, 8, 'tag:1', 'tag:1', 'Remote giraffe', 2, 'tall', '<p>r</p>', 1, 1, 2), "
                 "(12, 8, 'tag:2', 'tag:2', 'Remote okapi', 3, 'shy', NULL, 0, 0, 3)",
                 "INSERT INTO pending_actions(id, account_id, article_id, action, scope, created_at, attempts) VALUES "
-                "(20, 2, 11, 'star', NULL, 5, 2), (21, 2, NULL, 'mark_all_read', 'feed:8|9', 6, 0), (22, 2, NULL, 'mark_all_read', 'feed:99|9', 6, 0)",
+                "(20, 2, 11, 'star', NULL, 5, 2), (21, 2, NULL, 'mark_all_read', 'feed:8|9', 6, 0)",
                 "DELETE FROM articles WHERE id = 12",
             };
-            for (const QString& stmt : migrationSql(0) + seed) QVERIFY2(q.exec(stmt), qPrintable(q.lastError().text() + " in " + stmt));
+            for (const QString& stmt : seed) QVERIFY2(q.exec(stmt), qPrintable(q.lastError().text() + " in " + stmt));
         }
         QSqlDatabase::removeDatabase("v1");
 
         {
             Store s; QString err;
             QVERIFY2(s.open(path, &err), qPrintable(err));
-            QCOMPARE(s.schemaVersion(), schema::kMigrationCount);
+            QCOMPARE(s.schemaVersion(), 1);
             QCOMPARE(s.accounts().size(), 2);
             QCOMPARE(s.account(2)->authToken, "tok");
             QCOMPARE(s.account(2)->lastSyncAt, 1234);
@@ -351,7 +359,7 @@ private slots:
             QVERIFY(giraffe.isRead); QVERIFY(giraffe.isStarred);
             QCOMPARE(giraffe.remoteId, "tag:1"); QCOMPARE(giraffe.readerHtml, "<p>r</p>");
             QCOMPARE(s.pendingAction(20)->attempts, 2);
-            QCOMPARE(s.pendingActions(2).size(), 2);                          // the scope naming a long-gone feed 99 is dropped
+            QCOMPARE(s.pendingActions(2).size(), 2);
 
             QCOMPARE(s.search({ViewKind::All}, "zebra").size(), 1);           // FTS index still keyed by article id
             QCOMPARE(s.search({ViewKind::All}, "tall").size(), 1);
@@ -393,7 +401,7 @@ private slots:
             QVERIFY(q.exec("SELECT COUNT(*) FROM sqlite_master WHERE (type = 'trigger' AND tbl_name = 'articles') OR "
                            "(type = 'index' AND name IN ('articles_feed_pub', 'articles_unread', 'articles_starred', 'articles_remote'))"));
             QVERIFY(q.next());
-            QCOMPARE(q.value(0).toInt(), 7);
+            QCOMPARE(q.value(0).toInt(), 8);
             QVERIFY(q.exec("SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%_new'"));
             QVERIFY(q.next());
             QCOMPARE(q.value(0).toInt(), 0);
@@ -438,7 +446,7 @@ private slots:
         QVERIFY(!err.isEmpty());
     }
     void persistsToFileAcrossReopen() {
-        // Regression: migrate()'s db.commit() used to fail silently for file-backed databases
+        // Regression: schema creation's db.commit() used to fail silently for file-backed databases
         // because the PRAGMA journal_mode=WAL query's unfetched result kept a statement "in
         // progress" on the connection, so writes were visible to the same open Store but never
         // actually reached disk. :memory: databases never run that pragma, so this went unnoticed.
@@ -1231,20 +1239,6 @@ private slots:
     }
 
 private:
-    // Schema as Store::migrate runs it: split on ";\n", keeping CREATE TRIGGER bodies whole.
-    static QStringList migrationSql(int index) {
-        QStringList out;
-        QString current;
-        for (const QString& piece : QString::fromUtf8(schema::kMigrations[index]).split(";\n")) {
-            current += piece;
-            const QString t = current.trimmed();
-            if (t.isEmpty()) { current.clear(); continue; }
-            if (t.contains("CREATE TRIGGER") && !t.endsWith("END")) { current += ";\n"; continue; }
-            out << t;
-            current.clear();
-        }
-        return out;
-    }
     struct Fixture { Store* s = nullptr; qint64 acc = 0, folder = 0, feedA = 0, feedB = 0, readLaterAcc = 0, readLaterFeed = 0; };
     Fixture makeFixture(Store* s) {
         Fixture f{s};
