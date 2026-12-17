@@ -115,6 +115,34 @@ private slots:
         QVERIFY(retrieved && retrieved->isStarred);
         QCOMPARE(e.store.articles({ViewKind::All}).size(), 4);
     }
+    void reversalAfterMalformedAcknowledgement_data() {
+        QTest::addColumn<bool>("read");
+        QTest::newRow("empty-read") << true;
+        QTest::newRow("malformed-star") << false;
+    }
+    void reversalAfterMalformedAcknowledgement() {
+        QFETCH(bool, read);
+        Env e(&nam); seedServer(e.srv);
+        RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
+        const auto id = e.store.articleByRemoteId(e.srv.items.first().longId)->id;
+        const auto edit = [&](bool on) {
+            if (read) e.store.setRead(id, on);
+            else e.store.setStarred(id, on);
+            const auto action = read ? (on ? "read" : "unread") : (on ? "star" : "unstar");
+            e.engine.queue().record(e.acc, id, action, kNow);
+        };
+        edit(true);
+        e.srv.editReply = read ? "" : "invalid";
+        RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
+        QVERIFY(read ? e.srv.items.first().read : e.srv.items.first().starred);
+        QCOMPARE(e.store.pendingActionCount(), 1);
+        edit(false);
+        e.srv.editReply = "OK";
+        RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
+        QCOMPARE(e.store.pendingActionCount(), 0);
+        QVERIFY(!(read ? e.srv.items.first().read : e.srv.items.first().starred));
+        QVERIFY(!(read ? e.store.article(id)->isRead : e.store.article(id)->isStarred));
+    }
     void malformedSubscriptionCannotEraseLocalData() {
         Env e(&nam); seedServer(e.srv);
         RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));

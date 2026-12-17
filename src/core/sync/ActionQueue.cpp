@@ -183,6 +183,9 @@ void ActionQueue::drainNext(const std::shared_ptr<Drain>& d) {
                 d->singleUntil = d->next;
                 d->next = start;
             } else {
+                // A malformed success reply can follow an applied edit. Keep
+                // the attempt limit, but never cancel a later correction.
+                if (r.error.startsWith("bad response:")) uncertain();
                 ++d->result.failed;
                 qCWarning(rillSync) << "push failed" << pending.action << r.error;
                 if (pending.action == "mark_all_read") d->deferredStream = true;
