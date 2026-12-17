@@ -187,6 +187,9 @@ void FreshRssClient::subscriptionList(Callback<QList<GReaderSubscription>> done)
     get("/reader/api/0/subscription/list", {{"output", "json"}}, [done](const QByteArray& body) {
         QJsonObject root;
         if (QString err = parseJson(body, "subscriptions", root); !err.isEmpty()) return err;
+        // Reconciliation deletes omitted feeds. Only a complete list is authoritative.
+        if (!root.value("continuation").toVariant().toString().isEmpty())
+            return QStringLiteral("bad response: incomplete subscription list");
         QList<GReaderSubscription> out;
         QSet<QString> ids, urls;
         for (const auto v : root.value("subscriptions").toArray()) {

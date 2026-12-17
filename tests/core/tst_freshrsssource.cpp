@@ -49,6 +49,23 @@ class tst_freshrsssource : public QObject {
                   << item("0000000000000004", "four", kNow - 300, false, false, "feed/https://other/feed");
     }
 private slots:
+    void partialSubscriptionsPreserveHistoryAndPendingActions() {
+        Env e(&nam); seedServer(e.srv);
+        RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
+        const auto starred = e.store.articles({ViewKind::All, 0, 0, ViewFilter::Starred}).first();
+        e.srv.overridePath = "/reader/api/0/subscription/list";
+        e.srv.overrideBody = R"({"subscriptions":[{"id":"feed/https://other/feed"}],"continuation":"page2"})";
+        QSignalSpy done(&e.engine, &SyncEngine::finished);
+        e.engine.refreshAll(true);
+        // Add an action after the queue drained, while the snapshot is in flight.
+        e.engine.queue().record(e.acc, starred.id, "unread", kNow);
+        QTRY_COMPARE(done.size(), 1);
+        QCOMPARE(e.store.feeds(e.acc).size(), 2);
+        QCOMPARE(e.store.articles({ViewKind::All}).size(), 3);
+        QVERIFY(e.store.article(starred.id)->isStarred);
+        QCOMPARE(e.store.pendingActionsFor(e.acc, starred.id).size(), 1);
+        QVERIFY(e.store.account(e.acc)->lastError.startsWith("bad response:"));
+    }
     void malformedSubscriptionCannotEraseLocalData() {
         Env e(&nam); seedServer(e.srv);
         RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
