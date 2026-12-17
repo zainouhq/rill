@@ -147,8 +147,12 @@ void ArticleListModel::rebuildFeedTitles() {
 QList<ArticleRecord> ArticleListModel::fetch() const {
     const bool searching = !m_query.trimmed().isEmpty();
     constexpr auto fields = Store::Fields::List;
-    auto rows = searching ? m_store.search(m_view, m_query, kRowLimit, fields)
-                          : m_store.articles(m_view, kRowLimit, 0, fields);
+    // Cleared rows must not consume the visible page, including on later reloads.
+    const int limit = kRowLimit + int(m_hidden.size());
+    auto rows = searching ? m_store.search(m_view, m_query, limit, fields)
+                          : m_store.articles(m_view, limit, 0, fields);
+    rows.removeIf([this](const ArticleRecord& row) { return m_hidden.contains(row.id); });
+    if (rows.size() > kRowLimit) rows.resize(kRowLimit);
     // Keep previously visible hits in place when reading or unstarring an item.
     // Moving the next row up would mark an unseen article read on scroll.
     if (!m_sticky.isEmpty()) {
@@ -166,11 +170,11 @@ QList<ArticleRecord> ArticleListModel::fetch() const {
             std::sort(rows.begin(), rows.end(), newestFirst);
         }
     }
-    rows.erase(std::remove_if(rows.begin(), rows.end(), [this](const ArticleRecord& r) { return m_hidden.contains(r.id); }), rows.end());
     return rows;
 }
 
 void ArticleListModel::clearRead() {
+    const bool fullPage = m_rows.size() >= kRowLimit;
     int i = m_rows.size() - 1;
     while (i >= 0) {
         if (!m_rows[i].isRead) { --i; continue; }
@@ -183,6 +187,7 @@ void ArticleListModel::clearRead() {
         i = first - 1;
     }
     emit countChanged();
+    if (fullPage && m_rows.size() < kRowLimit) reload();
 }
 
 void ArticleListModel::reload() {

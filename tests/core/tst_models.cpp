@@ -34,6 +34,27 @@ class tst_models : public QObject {
         return {};
     }
 private slots:
+    void clearingFullPageRevealsOlderUnread() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const Fx f = seed(s);
+        QList<ParsedItem> items;
+        for (int i = 0; i < 1000; ++i) {
+            ParsedItem item; item.guid = QString::number(i); item.title = "Recent";
+            items << item;
+        }
+        s.upsertArticles(f.feedA, items, 1900000000);
+        s.beginBulk();
+        for (const auto& a : s.articles({ViewKind::Folder, f.folder}, 1000)) s.setRead(a.id, true);
+        s.endBulk();
+        ArticleListModel model(s);
+        model.setView({ViewKind::Folder, f.folder});
+        QCOMPARE(model.rowCount(), 1000);
+        model.clearRead();
+        QCOMPARE(model.rowCount(), 2);
+        QVERIFY(!model.isReadAt(0));
+        s.setStarred(model.articleIdAt(0), true);
+        QCOMPARE(model.rowCount(), 2);
+    }
     void listAndSearchLeaveArticleBodiesInTheDatabase() {
         Store s; QVERIFY(s.open(":memory:")); seed(s);
         ArticleListModel model(s);
