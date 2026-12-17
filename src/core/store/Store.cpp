@@ -926,7 +926,7 @@ QList<qint64> Store::unreadAccountIds(const ViewSelector& view) const {
     return out;
 }
 
-QList<ArticleRecord> Store::search(const ViewSelector& view, const QString& query, int limit, Fields fields) const {
+QList<ArticleRecord> Store::search(const ViewSelector& view, const QString& query, int limit, Fields fields, int offset) const {
     QList<ArticleRecord> out;
     const QString match = ftsQuery(query);
     if (match.isEmpty()) return out;
@@ -934,11 +934,11 @@ QList<ArticleRecord> Store::search(const ViewSelector& view, const QString& quer
     const QString where = viewWhere(view, binds);
     QSqlQuery q(m_db);
     q.prepare(QStringLiteral("SELECT %1 FROM articles_fts f JOIN articles a ON a.id = f.rowid "
-                             "WHERE articles_fts MATCH ? AND %2 ORDER BY a.published_at DESC, a.id DESC LIMIT ?")
+                             "WHERE articles_fts MATCH ? AND %2 ORDER BY a.published_at DESC, a.id DESC LIMIT ? OFFSET ?")
                   .arg(aliasedColumns(fields), where));
     q.addBindValue(match);
     for (const auto& b : binds) q.addBindValue(b);
-    q.addBindValue(limit);
+    q.addBindValue(limit); q.addBindValue(offset);
     if (!q.exec()) { qCWarning(rillStore) << "search" << q.lastError().text(); return out; }
     while (q.next()) out.append(articleFrom(q));
     return out;

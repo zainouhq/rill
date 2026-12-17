@@ -97,7 +97,7 @@ public:
     RemoteStateResult applyRemoteState(qint64 accountId, const QSet<QString>& unreadRemoteIds, const QSet<QString>& starredRemoteIds);
     int unreadCount(const ViewSelector& view) const;
     QList<qint64> unreadAccountIds(const ViewSelector& view) const;      // distinct accounts with an unread article in view
-    QList<ArticleRecord> search(const ViewSelector& view, const QString& query, int limit = 200, Fields fields = Fields::Full) const;
+    QList<ArticleRecord> search(const ViewSelector& view, const QString& query, int limit = 200, Fields fields = Fields::Full, int offset = 0) const;
     QList<ArticleRecord> searchAmong(const QList<qint64>& ids, const QString& query, Fields fields = Fields::Full) const;   // the matches among `ids`
     UnreadCounts unreadCounts() const;
     // Deletes read, unstarred articles published before the retention cutoff, except Read Later and

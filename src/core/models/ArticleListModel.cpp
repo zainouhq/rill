@@ -147,8 +147,18 @@ void ArticleListModel::rebuildFeedTitles() {
 QList<ArticleRecord> ArticleListModel::fetch() const {
     const bool searching = !m_query.trimmed().isEmpty();
     constexpr auto fields = Store::Fields::List;
-    auto rows = searching ? m_store.search(m_view, m_query, kRowLimit, fields)
-                          : m_store.articles(m_view, kRowLimit, 0, fields);
+    // Cleared rows still match the store query. Keep scanning bounded pages until
+    // the visible list is full, even when a whole page has been cleared.
+    QList<ArticleRecord> rows;
+    for (int offset = 0; rows.size() < kRowLimit; offset += kRowLimit) {
+        const auto page = searching ? m_store.search(m_view, m_query, kRowLimit, fields, offset)
+                                    : m_store.articles(m_view, kRowLimit, offset, fields);
+        for (const auto& row : page) {
+            if (!m_hidden.contains(row.id)) rows.append(row);
+            if (rows.size() == kRowLimit) break;
+        }
+        if (page.size() < kRowLimit) break;
+    }
     // Keep previously visible hits in place when reading or unstarring an item.
     // Moving the next row up would mark an unseen article read on scroll.
     if (!m_sticky.isEmpty()) {
@@ -166,27 +176,22 @@ QList<ArticleRecord> ArticleListModel::fetch() const {
             std::sort(rows.begin(), rows.end(), newestFirst);
         }
     }
-    rows.erase(std::remove_if(rows.begin(), rows.end(), [this](const ArticleRecord& r) { return m_hidden.contains(r.id); }), rows.end());
     return rows;
 }
 
 void ArticleListModel::clearRead() {
-    int i = m_rows.size() - 1;
-    while (i >= 0) {
-        if (!m_rows[i].isRead) { --i; continue; }
-        int first = i;
-        while (first - 1 >= 0 && m_rows[first - 1].isRead) --first;
-        beginRemoveRows({}, first, i);
-        for (int k = first; k <= i; ++k) { m_hidden.insert(m_rows[k].id); m_sticky.remove(m_rows[k].id); }
-        m_rows.remove(first, i - first + 1);
-        endRemoveRows();
-        i = first - 1;
+    for (const auto& row : std::as_const(m_rows)) {
+        if (!row.isRead) continue;
+        m_hidden.insert(row.id);
+        m_sticky.remove(row.id);
     }
-    emit countChanged();
+    reload();
 }
 
 void ArticleListModel::reload() {
-    if (m_view.filter != ViewFilter::All) for (const auto& r : m_rows) m_sticky.insert(r.id);
+    if (m_view.filter != ViewFilter::All)
+        for (const auto& r : std::as_const(m_rows))
+            if (!m_hidden.contains(r.id)) m_sticky.insert(r.id);
     QList<ArticleRecord> fresh = fetch();
     // A background sync mostly adds rows on top or drops pruned ones. Publish those as row
     // inserts/removes so the list keeps its scroll position and current item; only a reorder of
