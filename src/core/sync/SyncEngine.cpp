@@ -237,6 +237,7 @@ bool SyncEngine::applyBatch(const AccountRecord& account, const ItemBatch& batch
                 // Only a 304 reuses old validators. A fresh response replaces both.
                 feed.etag = r.etag;
                 feed.lastModified = r.lastModified;
+                feed.redirectKey = r.redirectKey;
                 if (feed.siteUrl.isEmpty()) feed.siteUrl = r.feed.siteUrl;
                 if (feed.title.isEmpty()) feed.title = r.feed.title;
             }

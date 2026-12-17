@@ -219,6 +219,15 @@ ALTER TABLE folders ADD COLUMN parent_id INTEGER REFERENCES folders(id) ON DELET
 CREATE INDEX folders_children ON folders(account_id, parent_id, title);
 CREATE INDEX feeds_folder ON feeds(account_id, folder_id);
 )SQL",
+    // 5: older Local validators may belong to a different redirect target.
+    // Relearn them (and any destination digest) on the next successful fetch.
+    R"SQL(
+ALTER TABLE feeds ADD COLUMN redirect_key BLOB;
+UPDATE feeds SET etag=NULL, last_modified=NULL WHERE account_id IN (SELECT id FROM accounts WHERE kind='local');
+CREATE TRIGGER feeds_url_changed AFTER UPDATE OF url ON feeds WHEN new.url IS NOT old.url BEGIN
+  UPDATE feeds SET redirect_key=NULL, etag=NULL, last_modified=NULL WHERE id=new.id;
+END;
+)SQL",
 };
 
 inline constexpr int kMigrationCount = sizeof(kMigrations) / sizeof(kMigrations[0]);

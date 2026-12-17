@@ -164,8 +164,29 @@ private slots:
         QCOMPARE(errors[1], "HTTP 404");
         QVERIFY(errors[2].startsWith("XML error"));
         QVERIFY(!messages.isEmpty());
-        for (const QString& text : errors + messages)
+        for (const QString& text : errors + messages) {
             QVERIFY2(!text.contains("hunter2") && !text.contains("s3cret"), qPrintable(text));
+            QVERIFY2(!text.contains("/broken.xml") && !text.contains("/missing") && !text.contains("/closed"), qPrintable(text));
+        }
+    }
+    void directFeedStartsRedirecting() {
+        FakeHttpServer srv;
+        srv.routeStatic("/original", 302, {}, {{"Location", "new/feed"}});
+        srv.routeStatic("/new/feed", 200, fixture("atom.xml"), {{"ETag", "\"1\""}});
+        LocalSource src(&nam);
+        FeedRecord f = feedFor(1, srv.baseUrl() + "/original");
+        f.etag = "\"1\"";
+        f.lastModified = "Tue, 02 Sep 2025 00:00:00 GMT";
+        std::optional<Result<ItemBatch>> result;
+        src.fetchItems({f}, {}, [&](Result<ItemBatch> r) { result = r; });
+        QTRY_VERIFY(result);
+        QCOMPARE(srv.requests.first().headers.value("if-none-match"), f.etag);
+        QCOMPARE(srv.requests.last().path, "/new/feed");
+        QVERIFY(!srv.requests.last().headers.contains("if-none-match"));
+        QVERIFY(!srv.requests.last().headers.contains("if-modified-since"));
+        const auto& fetched = result->value.results.first();
+        QVERIFY(fetched.error.isEmpty() && !fetched.feed.items.isEmpty());
+        QVERIFY(fetched.etag.isEmpty());
     }
     void resolvesAgainstRedirectTargetAndHonoursHttpCharset() {
         FakeHttpServer srv;

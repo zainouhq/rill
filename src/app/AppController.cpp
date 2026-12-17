@@ -355,6 +355,7 @@ void AppController::addFeed(const QString& input, const QString& title, bool sel
         feed.siteUrl = response.feed.siteUrl;
         feed.etag = response.etag;
         feed.lastModified = response.lastModified;
+        feed.redirectKey = response.redirectKey;
         const auto resultCode = m_store.subscribeLocal(feed, candidate.url, response.feed.items, QDateTime::currentSecsSinceEpoch());
         if (resultCode == Store::SubscribeResult::Added) emit feedSubscribed(accountId);
         else if (resultCode == Store::SubscribeResult::Duplicate) emit feedSubscriptionFailed("Already subscribed or invalid URL");

@@ -34,6 +34,7 @@ struct FeedFetchResult {
     bool notModified = false;
     QString etag, lastModified, error;
     ParsedFeed feed;
+    QByteArray redirectKey;
 };
 
 struct SyncCursor {

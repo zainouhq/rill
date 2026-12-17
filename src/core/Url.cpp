@@ -1,4 +1,5 @@
 #include "Url.h"
+#include <QCryptographicHash>
 #include <QRegularExpression>
 
 namespace rill {
@@ -34,6 +35,11 @@ QUrl canonicalFeedUrl(QUrl url) {
 
 QUrl normalizeFeedUrl(const QString& input) {
     return canonicalFeedUrl(normalizeWebUrl(input));
+}
+
+QByteArray feedUrlKey(const QUrl& url) {
+    if (url.isEmpty()) return {};
+    return QCryptographicHash::hash(canonicalFeedUrl(url).toEncoded(), QCryptographicHash::Sha256);
 }
 
 }

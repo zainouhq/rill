@@ -41,6 +41,7 @@ struct FeedRecord {
     int failCount = 0;
     qint64 nextRefreshAt = 0;
     int sortOrder = 0;
+    QByteArray redirectKey;  // Last successful destination, empty for direct feeds.
 };
 
 struct ArticleRecord {

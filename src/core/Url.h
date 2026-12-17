@@ -19,4 +19,7 @@ QUrl normalizeWebUrl(const QString& input);
 QUrl canonicalFeedUrl(QUrl url);
 QUrl normalizeFeedUrl(const QString& input);
 
+// A redirect target may contain a temporary access token. Persist only its digest.
+QByteArray feedUrlKey(const QUrl& url);
+
 }

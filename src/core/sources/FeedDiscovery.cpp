@@ -48,11 +48,11 @@ void FeedDiscovery::discover(const QUrl& url, Callback<QList<FeedCandidate>> don
     feed.url = url.toString(QUrl::RemoveFragment);
     auto* reply = FeedRequest::get(m_nam, feed, m_timeoutMs);
     m_reply = reply;
-    connect(reply, &QNetworkReply::finished, this, [this, reply, done = std::move(done)] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, url, done = std::move(done)] {
         if (reply != m_reply) return;
         m_reply.clear();
         std::optional<QString> body;
-        auto fetched = FeedRequest::read(reply, &body);
+        auto fetched = FeedRequest::read(reply, url, &body);
         const auto finalUrl = canonicalFeedUrl(reply->url());
         if (fetched.error.isEmpty() && !fetched.notModified) {
             done(Outcome::success({{finalUrl, fetched.feed.title, std::move(fetched)}}));

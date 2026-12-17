@@ -492,6 +492,45 @@ private slots:
         QVERIFY(e.store.feeds(e.local()).isEmpty());
         QVERIFY(e.store.articles({ViewKind::All}).isEmpty());
     }
+    void duplicateAfterRedirectAndReopen() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("alias.db");
+        FakeHttpServer server;
+        server.routeStatic("/alias", 302, {}, {{"Location", "/feed"}});
+        server.routeStatic("/other", 301, {}, {{"Location", "/feed"}});
+        server.routeStatic("/feed", 200, "<rss><channel/></rss>");
+        {
+            Env e(path);
+            e.c.addFeed(server.baseUrl() + "/alias");
+            QTRY_COMPARE(e.store.feeds(e.local()).size(), 1);
+        }
+        Env e(path);
+        const auto url = server.baseUrl() + "/feed";
+        QFile file(dir.filePath("import.opml"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("<opml><body><outline text='Test' xmlUrl='" + url.toUtf8() + "#frag'/></body></opml>");
+        file.close();
+        QCOMPARE(e.c.importOpml(file.fileName(), false), "Imported 0 feeds in 0 folders (1 skipped)");
+        QSignalSpy failed(&e.c, &AppController::feedSubscriptionFailed);
+        QSignalSpy added(&e.c, &AppController::feedSubscribed);
+        e.c.addFeed(url);
+        QTRY_COMPARE(failed.size() + added.size(), 1);
+        e.c.addFeed(server.baseUrl() + "/other");
+        QTRY_COMPARE(failed.size() + added.size(), 2);
+        QCOMPARE(failed.size(), 2);
+        QCOMPARE(e.store.feeds(e.local()).size(), 1);
+        auto feed = e.store.feeds(e.local()).first();
+        QCOMPARE(feed.redirectKey.size(), 32);
+        const auto remote = addRemoteAccounts(e.store);
+        QVERIFY(!e.store.hasSubscription(remote.accA, QUrl(url)));
+        feed.title = "Renamed";
+        QVERIFY(e.store.updateFeed(feed));
+        QVERIFY(e.store.hasSubscription(e.local(), QUrl(url)));
+        feed.url = server.baseUrl() + "/new";
+        QVERIFY(e.store.updateFeed(feed));
+        QVERIFY(!e.store.hasSubscription(e.local(), QUrl(url)));
+        QCOMPARE(e.c.importOpml(file.fileName(), false), "Imported 1 feeds in 0 folders (0 skipped)");
+    }
     void redirectRefreshAndExport() {
         Env e;
         FakeHttpServer server;
@@ -499,18 +538,33 @@ private slots:
         e.engine.setSourceFactory([&](const AccountRecord&, QObject* parent) { return new LocalSource(&nam, parent); });
         const auto url = server.baseUrl() + "/stable";
         server.routeStatic("/stable", 302, {}, {{"Location", "/one/rss"}});
-        server.routeStatic("/one/rss", 200, "<rss><channel><item><guid>one</guid><link>story</link></item></channel></rss>");
+        const QHash<QString, QString> headers{{"ETag", "\"1\""}, {"Last-Modified", "Tue, 02 Sep 2025 00:00:00 GMT"}};
+        server.routeStatic("/one/rss", 200, "<rss><channel><item><guid>one</guid><link>story</link></item></channel></rss>", headers);
         e.c.addFeed(url + "#part", {}, true);
         QTRY_COMPARE(e.store.feeds(e.local()).size(), 1);
         const auto feed = e.store.feeds(e.local()).first();
         QCOMPARE(e.store.articles({ViewKind::Feed, feed.id}).first().url, server.baseUrl() + "/one/story");
         server.routeStatic("/one/rss", 404, {});
         server.routeStatic("/stable", 302, {}, {{"Location", "/two/rss"}});
-        server.routeStatic("/two/rss", 200, "<rss><channel><item><guid>two</guid></item></channel></rss>");
+        const auto conditional = [headers](const FakeHttpServer::Request& req) {
+            if (req.headers.contains("if-none-match") || req.headers.contains("if-modified-since"))
+                return FakeHttpServer::Response{304, {}, {}};
+            return FakeHttpServer::Response{200, "<rss><channel><item><guid>" + req.path.toUtf8() + "</guid></item></channel></rss>", headers};
+        };
+        server.route("/two/rss", conditional);
         e.engine.refreshFeed(feed.id);
         QTRY_VERIFY(!e.engine.isSyncing());
         QCOMPARE(e.store.feed(feed.id)->lastError, QString());
         QCOMPARE(e.store.articles({ViewKind::Feed, feed.id}).size(), 2);
+        QVERIFY(feed.etag.isEmpty() && feed.lastModified.isEmpty());
+        QVERIFY(!e.store.hasSubscription(e.local(), QUrl(server.baseUrl() + "/one/rss")));
+        QVERIFY(e.store.hasSubscription(e.local(), QUrl(server.baseUrl() + "/two/rss")));
+        server.route("/stable", conditional);
+        e.engine.refreshFeed(feed.id);
+        QTRY_VERIFY(!e.engine.isSyncing());
+        QCOMPARE(e.store.articles({ViewKind::Feed, feed.id}).size(), 3);
+        QVERIFY(!e.store.hasSubscription(e.local(), QUrl(server.baseUrl() + "/two/rss")));
+        QCOMPARE(e.store.feed(feed.id)->etag, headers.value("ETag"));
         QCOMPARE(feed.url, url);
         QFile out(e.dir.filePath("export.opml"));
         QCOMPARE(e.c.exportOpml(out.fileName()), "Exported 1 feeds");

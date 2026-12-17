@@ -170,9 +170,13 @@ std::optional<OpmlImportResult> Store::importOpml(qint64 accountId, const OpmlDo
 
     if (!beginBulk()) return std::nullopt;
     const auto tree = subscriptions(accountId);
-    QSet<QString> existing;
-    for (const auto& feeds : tree.feeds)
-        for (const auto& f : feeds) existing.insert(normalizeFeedUrl(f.url).toString());
+    QSet<QByteArray> existing;
+    for (const auto& feeds : tree.feeds) {
+        for (const auto& f : feeds) {
+            existing.insert(feedUrlKey(normalizeFeedUrl(f.url)));
+            if (!f.redirectKey.isEmpty()) existing.insert(f.redirectKey);
+        }
+    }
 
     for (const auto& folder : tree.folders.value(0)) keys.index(tree, folder);
 
@@ -180,12 +184,13 @@ std::optional<OpmlImportResult> Store::importOpml(qint64 accountId, const OpmlDo
     const auto add = [&](auto& self, qint64 parent, const QList<OpmlFeed>& feeds,
                          const QList<OpmlFolder>& folders) -> bool {
         for (const auto& feed : feeds) {
-            const QString url = normalizeFeedUrl(feed.xmlUrl).toString();
-            if (url.isEmpty() || existing.contains(url)) { ++result.skipped; continue; }
-            FeedRecord f; f.accountId = accountId; f.url = url; f.siteUrl = feed.htmlUrl; f.title = feed.title;
+            const auto url = normalizeFeedUrl(feed.xmlUrl);
+            const auto key = feedUrlKey(url);
+            if (url.isEmpty() || existing.contains(key)) { ++result.skipped; continue; }
+            FeedRecord f; f.accountId = accountId; f.url = url.toString(); f.siteUrl = feed.htmlUrl; f.title = feed.title;
             if (parent) f.folderId = parent;
             if (!upsertFeed(f)) return false;
-            existing.insert(url);
+            existing.insert(key);
             ++result.imported;
         }
         if (folders.isEmpty()) return true;

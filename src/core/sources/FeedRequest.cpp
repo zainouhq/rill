@@ -1,4 +1,5 @@
 #include "FeedRequest.h"
+#include "Url.h"
 #include "Version.h"
 #include "parse/FeedParser.h"
 #include "parse/HtmlText.h"
@@ -50,7 +51,9 @@ void abortWith(QNetworkReply* reply, const QString& reason) {
 QNetworkReply* get(QNetworkAccessManager* nam, const FeedRecord& feed, int timeoutMs, qint64 limit) {
     QNetworkRequest req{QUrl(feed.url)};
     req.setTransferTimeout(20000);
-    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    const bool conditional = !feed.etag.isEmpty() || !feed.lastModified.isEmpty();
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, conditional ? QNetworkRequest::ManualRedirectPolicy
+                                                                        : QNetworkRequest::NoLessSafeRedirectPolicy);
     req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Rill/%1").arg(version()));
     if (!feed.etag.isEmpty()) req.setRawHeader("If-None-Match", feed.etag.toLatin1());
     if (!feed.lastModified.isEmpty()) req.setRawHeader("If-Modified-Since", feed.lastModified.toLatin1());
@@ -68,7 +71,7 @@ QNetworkReply* get(QNetworkAccessManager* nam, const FeedRecord& feed, int timeo
     return reply;
 }
 
-FeedFetchResult read(QNetworkReply* reply, std::optional<QString>* nonFeed) {
+FeedFetchResult read(QNetworkReply* reply, const QUrl& selectedUrl, std::optional<QString>* nonFeed) {
     FeedFetchResult r;
     const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     if (status == 304) {
@@ -76,8 +79,15 @@ FeedFetchResult read(QNetworkReply* reply, std::optional<QString>* nonFeed) {
     } else if (status >= 300 || reply->error() != QNetworkReply::NoError || !reply->property(kAbortReason).isNull()) {
         r.error = fetchError(reply);
     } else {
-        r.etag = QString::fromLatin1(reply->rawHeader("ETag"));
-        r.lastModified = QString::fromLatin1(reply->rawHeader("Last-Modified"));
+        // Validators belong to a resource. The selected URL may redirect to a
+        // different resource with an identical ETag on the very next refresh.
+        const auto finalUrl = canonicalFeedUrl(reply->url());
+        if (finalUrl == canonicalFeedUrl(selectedUrl)) {
+            r.etag = QString::fromLatin1(reply->rawHeader("ETag"));
+            r.lastModified = QString::fromLatin1(reply->rawHeader("Last-Modified"));
+        } else {
+            r.redirectKey = feedUrlKey(finalUrl);
+        }
         // Relative links resolve against where the feed ended up, after redirects.
         const QByteArray body = reply->readAll();
         const auto charset = charsetOf(reply);

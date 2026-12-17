@@ -91,6 +91,7 @@ FeedRecord feedFrom(const QSqlQuery& q) {
     f.iconPath = q.value("icon_path").toString();
     f.etag = q.value("etag").toString();
     f.lastModified = q.value("last_modified").toString();
+    f.redirectKey = q.value("redirect_key").toByteArray();
     f.alwaysReaderView = q.value("always_reader_view").toBool();
     f.failCount = q.value("fail_count").toInt();
     f.lastError = q.value("last_error").toString();
@@ -518,12 +519,18 @@ static bool ownsFolder(const QSqlDatabase& db, const FeedRecord& feed) {
 
 bool Store::hasSubscription(qint64 accountId, const QUrl& url, const QUrl& destination) const {
     QSqlQuery q(m_db);
-    q.prepare("SELECT url FROM feeds WHERE account_id = ?");
+    q.prepare("SELECT url, redirect_key FROM feeds WHERE account_id = ?");
     q.addBindValue(accountId);
     if (!exec(q, "hasSubscription")) return false;
+    const auto selected = canonicalFeedUrl(url);
+    const auto target = canonicalFeedUrl(destination);
+    const auto selectedKey = feedUrlKey(selected);
+    const auto targetKey = feedUrlKey(target);
     while (q.next()) {
         const auto existing = normalizeFeedUrl(q.value(0).toString());
-        if (existing == url || (!destination.isEmpty() && existing == destination)) return true;
+        if (existing == selected || (!target.isEmpty() && existing == target)) return true;
+        const auto key = q.value(1).toByteArray();
+        if (!key.isEmpty() && (key == selectedKey || key == targetKey)) return true;
     }
     return false;
 }
@@ -616,12 +623,13 @@ bool Store::updateFeed(const FeedRecord& f) {
     QSqlQuery q(m_db);
     q.prepare("WITH destination AS (SELECT id FROM folders WHERE id=? AND account_id=?) "
               "UPDATE feeds SET folder_id=(SELECT id FROM destination), remote_id=?, url=?, site_url=?, title=?, icon_path=?, "
-              "etag=?, last_modified=?, always_reader_view=?, fail_count=?, last_error=?, next_refresh_at=?, sort_order=? "
+              "etag=?, last_modified=?, redirect_key=?, always_reader_view=?, fail_count=?, last_error=?, next_refresh_at=?, sort_order=? "
               "WHERE id=? AND account_id=? AND (? IS NULL OR folder_id=? OR EXISTS (SELECT 1 FROM destination))");
     q.addBindValue(optId(f.folderId)); q.addBindValue(f.accountId);
     q.addBindValue(nullIfEmpty(f.remoteId)); q.addBindValue(f.url);
     q.addBindValue(nullIfEmpty(f.siteUrl)); q.addBindValue(notNullText(f.title)); q.addBindValue(nullIfEmpty(f.iconPath));
     q.addBindValue(nullIfEmpty(f.etag)); q.addBindValue(nullIfEmpty(f.lastModified));
+    q.addBindValue(f.redirectKey);
     q.addBindValue(f.alwaysReaderView ? 1 : 0); q.addBindValue(f.failCount); q.addBindValue(nullIfEmpty(f.lastError));
     q.addBindValue(f.nextRefreshAt); q.addBindValue(f.sortOrder); q.addBindValue(f.id); q.addBindValue(f.accountId);
     q.addBindValue(optId(f.folderId)); q.addBindValue(optId(f.folderId));
@@ -632,8 +640,9 @@ bool Store::updateFeed(const FeedRecord& f) {
 
 void Store::updateFeedState(const FeedRecord& f) {
     QSqlQuery q(m_db);
-    q.prepare("UPDATE feeds SET icon_path=?, etag=?, last_modified=?, fail_count=?, last_error=?, next_refresh_at=? WHERE id=?");
+    q.prepare("UPDATE feeds SET icon_path=?, etag=?, last_modified=?, redirect_key=?, fail_count=?, last_error=?, next_refresh_at=? WHERE id=?");
     q.addBindValue(nullIfEmpty(f.iconPath)); q.addBindValue(nullIfEmpty(f.etag)); q.addBindValue(nullIfEmpty(f.lastModified));
+    q.addBindValue(f.redirectKey);
     q.addBindValue(f.failCount); q.addBindValue(nullIfEmpty(f.lastError)); q.addBindValue(f.nextRefreshAt); q.addBindValue(f.id);
     if (exec(q, "updateFeedState")) signalFeedStateChanged(f.id);
 }

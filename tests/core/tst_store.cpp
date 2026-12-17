@@ -16,7 +16,39 @@ private slots:
         Store s; QString err;
         QVERIFY2(s.open(":memory:", &err), qPrintable(err));
         QCOMPARE(s.schemaVersion(), schema::kMigrationCount);
-        QCOMPARE(schema::kMigrationCount, 4);
+        QCOMPARE(schema::kMigrationCount, 5);
+    }
+    void upgradesUnscopedValidators() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("validators.db");
+        {
+            auto db = QSqlDatabase::addDatabase("QSQLITE", "validators");
+            db.setDatabaseName(path);
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            for (int i = 0; i < 4; ++i)
+                for (const auto& stmt : migrationSql(i)) QVERIFY2(q.exec(stmt), qPrintable(q.lastError().text()));
+            QVERIFY(q.exec("UPDATE schema_version SET version=4"));
+            QVERIFY(q.exec("INSERT INTO accounts(id,kind,name) VALUES(1,'local','Local'),(2,'freshrss','Other')"));
+            QVERIFY(q.exec("INSERT INTO feeds(id,account_id,url,title,etag,last_modified) VALUES "
+                           "(8,1,'https://a/feed','A','old','yesterday'),(9,2,'https://a/feed','B','remote','today')"));
+            QVERIFY(q.exec("CREATE TRIGGER fail_version BEFORE UPDATE ON schema_version BEGIN SELECT RAISE(ABORT,'stop'); END"));
+            {
+                Store failed;
+                QVERIFY(!failed.open(path));
+            }
+            QVERIFY(q.exec("SELECT etag FROM feeds WHERE id=8"));
+            QVERIFY(q.next());
+            QCOMPARE(q.value(0).toString(), "old");
+            QVERIFY(q.exec("DROP TRIGGER fail_version"));
+        }
+        QSqlDatabase::removeDatabase("validators");
+        Store s;
+        QVERIFY(s.open(path));
+        QCOMPARE(s.feed(8)->url, "https://a/feed");
+        QVERIFY(s.feed(8)->etag.isEmpty() && s.feed(8)->lastModified.isEmpty());
+        QCOMPARE(s.feed(9)->etag, "remote");
+        QCOMPARE(s.feed(9)->lastModified, "today");
     }
     void upgradesFlatFoldersAtomically() {
         QTemporaryDir dir;
@@ -272,7 +304,7 @@ private slots:
             QCOMPARE(s.account(2)->lastSyncAt, 1234);
             QCOMPARE(s.folders(2).size(), 1);
             QCOMPARE(*s.feed(8)->folderId, 5);
-            QCOMPARE(s.feed(3)->etag, "\"e\"");
+            QVERIFY(s.feed(3)->etag.isEmpty());  // v5 invalidates unscoped Local validators
             const auto giraffe = *s.article(11);
             QVERIFY(giraffe.isRead); QVERIFY(giraffe.isStarred);
             QCOMPARE(giraffe.remoteId, "tag:1"); QCOMPARE(giraffe.readerHtml, "<p>r</p>");

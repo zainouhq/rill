@@ -1,4 +1,5 @@
 #pragma once
+#include <QDeadlineTimer>
 #include <QNetworkAccessManager>
 #include "FeedRequest.h"
 
@@ -21,6 +22,7 @@ public:
 
 private:
     void startNext();
+    void fetchOne(FeedRecord feed, const QUrl& selectedUrl, QDeadlineTimer deadline);
     void finishOne(FeedFetchResult result);
 
     QNetworkAccessManager* m_nam;
