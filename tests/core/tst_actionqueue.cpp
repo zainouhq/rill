@@ -156,6 +156,37 @@ private slots:
         QVERIFY(server.unread.isEmpty());
         QCOMPARE(store->pendingActionCount(), 0);
     }
+    void rejectedEditKeepsStreamOrder_data() {
+        QTest::addColumn<bool>("streamFirst");
+        QTest::newRow("stream-then-unread") << true;
+        QTest::newRow("unread-then-stream") << false;
+    }
+    void rejectedEditKeepsStreamOrder() {
+        QFETCH(bool, streamFirst);
+        Store s; QVERIFY(s.open(":memory:")); seed(s);
+        ActionQueue queue(s);
+        const auto scope = "feed:" + QString::number(s.article(art1)->feedId);
+        if (streamFirst) QVERIFY(queue.recordMarkAllRead(acc, scope, 100, 100));
+        queue.record(acc, art1, "unread", 100);
+        if (!streamFirst) QVERIFY(queue.recordMarkAllRead(acc, scope, 100, 100));
+        queue.record(acc, art2, "star", 100);
+        FakeSource src;
+        const auto actions = s.pendingActions(acc);
+        src.failActions.insert(actions.first().action);
+        queue.drain(src, acc, [](auto) {});
+        QCOMPARE(src.pushed.size(), 1);
+        QCOMPARE(src.pushed.first().action, "star");
+        const auto left = s.pendingActions(acc);
+        QCOMPARE(left.size(), 2);
+        QCOMPARE(left[0].attempts, 1);
+        QCOMPARE(left[1].attempts, 0);
+        src.failActions.clear();
+        queue.drain(src, acc, [](auto) {});
+        QCOMPARE(src.pushed.size(), 3);
+        QCOMPARE(src.pushed[1].action, actions[0].action);
+        QCOMPARE(src.pushed[2].action, actions[1].action);
+        QCOMPARE(s.pendingActionCount(), 0);
+    }
     void rejectedRetryCannotOutliveItsReversal() {
         Store s; QVERIFY(s.open(":memory:")); seed(s);
         ActionQueue queue(s);

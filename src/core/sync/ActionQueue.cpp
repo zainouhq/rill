@@ -12,6 +12,7 @@ struct ActionQueue::Drain {
     DrainResult result;
     std::function<void(DrainResult)> done;
     bool pushing = false, completedInPush = false;
+    bool rejectedRead = false, deferredStream = false;
 };
 
 ActionQueue::ActionQueue(Store& store, QObject* parent)
@@ -115,6 +116,11 @@ void ActionQueue::drainNext(const std::shared_ptr<Drain>& d) {
         const auto start = d->next;
         const auto next = m_store.pendingAction(d->ids[d->next++]);
         if (!next || next->accountId != d->accountId) continue;
+        // Stream membership can change before retry. Keep read edits in order
+        // across any outstanding stream boundary, letting stars drain independently.
+        if (next->action == "mark_all_read" && d->rejectedRead) d->deferredStream = true;
+        if (d->deferredStream && (next->action == "mark_all_read" || next->action == "read" || next->action == "unread"))
+            continue;
         QList<qint64> ids;
         QStringList remoteIds;
         const int limit = d->source->readBatchSize();
@@ -179,6 +185,8 @@ void ActionQueue::drainNext(const std::shared_ptr<Drain>& d) {
             } else {
                 ++d->result.failed;
                 qCWarning(rillSync) << "push failed" << pending.action << r.error;
+                if (pending.action == "mark_all_read") d->deferredStream = true;
+                if (pending.action == "read" || pending.action == "unread") d->rejectedRead = true;
                 if (!recordRejection(pending)) {
                     d->result.stoppedOn = "Cannot save sync progress";
                     d->next = d->ids.size();
