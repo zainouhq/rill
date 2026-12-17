@@ -145,7 +145,9 @@ signals:
     void articlesChanged(const QSet<qint64>& markedUnread);
     void feedStateChanged(qint64 feedId);
     void accountsChanged();
-    void pendingActionsChanged();   // the pending_actions row count may have changed (incl. FK cascades)
+    // A nonempty list means only those IDs were removed. Other changes,
+    // including unknown deletions by cascade, require a fresh snapshot.
+    void pendingActionsChanged(const QList<qint64>& removedIds);
 
 private:
     bool migrate(QString* error);
@@ -166,6 +168,7 @@ private:
     bool m_pendingFeedsChanged = false;
     bool m_pendingArticlesChanged = false;
     bool m_pendingQueueChanged = false;
+    QList<qint64> m_removedActions;
     QSet<qint64> m_pendingUnread;
     QSet<qint64> m_pendingFeedStateChanged;
 };

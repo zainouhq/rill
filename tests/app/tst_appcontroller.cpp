@@ -503,6 +503,51 @@ private slots:
         QCOMPARE(e.store.pendingActionCount(), 0);
         QCOMPARE(e.c.pendingCount(), 0);
     }
+    void retryUpdatesPendingCountFromBatchRemovals() {
+        Env e;
+        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; a.id = e.store.addAccount(a);
+        FeedRecord f; f.accountId = a.id; f.title = "F"; f.url = "https://example.test/items";
+        f.id = e.store.upsertFeed(f);
+        QVERIFY(e.store.beginBulk());
+        for (int i = 1; i <= 1000; ++i) {
+            ArticleRecord item; item.feedId = f.id; item.title = item.guid = item.remoteId = QString::number(i);
+            QVERIFY(e.store.insertRemoteArticle(item));
+        }
+        QVERIFY(e.store.endBulk());
+        struct BatchSource : FakeSource {
+            using FakeSource::FakeSource;
+            bool offline = true;
+            int readBatchSize() const override { return 100; }
+            void pushReadBatch(const QStringList&, Callback<Unit> done) override {
+                done(offline ? Result<Unit>::failure("network: offline") : Result<Unit>::success({}));
+            }
+        };
+        bool offline = true;
+        e.engine.setSourceFactory([&](const AccountRecord& account, QObject* parent) -> Source* {
+            if (account.id != a.id) return nullptr;
+            auto* src = new BatchSource(parent);
+            src->offline = offline;
+            return src;
+        });
+        e.c.selectView(int(ViewKind::Feed), f.id);
+        QCOMPARE(e.c.prepareMarkAllRead(), 1000);
+        QCOMPARE(e.c.confirmMarkAllRead(), 1000);
+        e.engine.refreshAll(true);
+        QCOMPARE(e.c.pendingCount(), 1000);
+        offline = false;
+        QSignalSpy changes(&e.store, &Store::pendingActionsChanged);
+        QList<int> counts;
+        connect(&e.c, &AppController::pendingCountChanged, this, [&] { counts << e.c.pendingCount(); });
+        e.engine.refreshAll(true);
+        QCOMPARE(counts, QList<int>({900,800,700,600,500,400,300,200,100,0}));
+        QCOMPARE(changes.size(), 10);
+        for (const auto& change : changes) {
+            // Each committed deletion identifies only the affected rows, so the
+            // footer can update without reloading the remaining queue.
+            QCOMPARE(change.size(), 1);
+            QCOMPARE(change.first().value<QList<qint64>>().size(), 100);
+        }
+    }
     void pendingCountFollowsCascades() {
         Env e;
         AccountRecord fr; fr.kind = "freshrss"; fr.name = "FR"; const qint64 acc = e.store.addAccount(fr);

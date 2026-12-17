@@ -33,14 +33,14 @@ AppController::AppController(Store& store, SyncEngine& engine, Settings& setting
     // right after the previous accountFinished), so the pending set at those two moments is what
     // the next job's drain will see; what of it is still pending when that job finishes survived.
     connect(&m_engine, &SyncEngine::syncingChanged, this, [this] {
-        if (m_engine.isSyncing()) m_pendingAtJobStart = pendingActionIds();
+        if (m_engine.isSyncing()) m_pendingAtJobStart = m_store.lastPendingActionId();
         emit syncingChanged();
     });
     connect(&m_engine, &SyncEngine::accountFinished, this, [this](qint64 accountId, const QString& error) {
         QSet<qint64> survivors;
-        for (const auto& p : m_store.pendingActions(accountId)) if (m_pendingAtJobStart.contains(p.id)) survivors.insert(p.id);
+        for (const auto& p : m_store.pendingActions(accountId)) if (p.id <= m_pendingAtJobStart) survivors.insert(p.id);
         if (survivors.isEmpty()) m_survivors.remove(accountId); else m_survivors.insert(accountId, survivors);
-        m_pendingAtJobStart = pendingActionIds();
+        m_pendingAtJobStart = m_store.lastPendingActionId();
         updatePendingCount();
         const auto acc = m_store.account(accountId);
         if (!acc) return;   // removed while its sync was in flight: nothing was updated
@@ -562,22 +562,20 @@ void AppController::handleInstanceMessage(const QString& line) {
     qCWarning(rillReader) << "unknown instance message" << line;
 }
 
-QSet<qint64> AppController::pendingActionIds() const {
-    QSet<qint64> ids;
-    if (m_store.pendingActionCount() == 0) return ids;
-    for (const auto& acc : m_store.accounts())
-        for (const auto& p : m_store.pendingActions(acc.id)) ids.insert(p.id);
-    return ids;
-}
-
-void AppController::updatePendingCount() {
+void AppController::updatePendingCount(const QList<qint64>& removedIds) {
     int n = 0;
     for (auto it = m_survivors.begin(); it != m_survivors.end();) {
-        QSet<qint64> still;   // pushed, coalesced or cascaded away since: no longer pending
-        for (const auto& p : m_store.pendingActions(it.key())) if (it->contains(p.id)) still.insert(p.id);
-        if (still.isEmpty()) { it = m_survivors.erase(it); continue; }
-        n += int(still.size());
-        *it = std::move(still);
+        if (!removedIds.isEmpty()) {
+            for (const auto id : removedIds) it->remove(id);
+        } else {
+            // A cascade can delete an unknown set of pending actions.
+            QSet<qint64> still;
+            for (const auto& p : m_store.pendingActions(it.key()))
+                if (it->contains(p.id)) still.insert(p.id);
+            *it = std::move(still);
+        }
+        if (it->isEmpty()) { it = m_survivors.erase(it); continue; }
+        n += int(it->size());
         ++it;
     }
     if (n == m_pendingCount) return;

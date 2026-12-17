@@ -167,12 +167,14 @@ bool Store::endBulk(bool success) {
     const bool articles = std::exchange(m_pendingArticlesChanged, false);
     const auto markedUnread = std::exchange(m_pendingUnread, {});
     const bool queue = std::exchange(m_pendingQueueChanged, false);
+    const auto removedActions = std::exchange(m_removedActions, {});
     const QSet<qint64> feedStates = std::exchange(m_pendingFeedStateChanged, {});
     if (!committed) return false;
     if (feeds) emit feedsChanged();
     if (articles) emit articlesChanged(markedUnread);
     for (qint64 feedId : feedStates) emit feedStateChanged(feedId);
-    if (queue) emit pendingActionsChanged();
+    if (queue) emit pendingActionsChanged({});
+    else if (!removedActions.isEmpty()) emit pendingActionsChanged(removedActions);
     return true;
 }
 
@@ -194,7 +196,7 @@ void Store::signalFeedStateChanged(qint64 feedId) {
 
 void Store::signalPendingActionsChanged() {
     if (m_bulkDepth > 0) { m_pendingQueueChanged = true; return; }
-    emit pendingActionsChanged();
+    emit pendingActionsChanged({});
 }
 
 int Store::schemaVersion() const {
@@ -1235,7 +1237,7 @@ bool Store::removeActions(const QList<qint64>& ids) {
                       .arg(QStringList(chunk.size(), QStringLiteral("?")).join(',')));
         for (auto id : chunk) q.addBindValue(id);
         if (!exec(q, "removeActions")) return endBulk(false);
-        if (q.numRowsAffected() > 0) signalPendingActionsChanged();
+        if (q.numRowsAffected() > 0) m_removedActions.append(chunk);
     }
     return endBulk();
 }
