@@ -243,6 +243,31 @@ private slots:
         QVERIFY(e.store.feed(id)->alwaysReaderView);
         QVERIFY(!e.store.setFeedIcon(stale, "obsolete.ico"));
     }
+    void removalNoticesSameCountChanges() {
+        QTemporaryDir tmp;
+        const auto path = tmp.filePath("confirm.db");
+        Env e(path);
+        const auto id = e.addFeedWithArticles("https://x/feed", 2);
+        Store other; QVERIFY(other.open(path));
+        const auto before = e.c.removalCounts(id);
+        auto feed = *other.feed(id);
+        feed.url = "https://x/other";
+        QVERIFY(other.saveValidatedFeed(feed, {}, 2));
+        const auto corrected = e.c.removalCounts(id);
+        QVERIFY(before != corrected);
+        QVERIFY(!e.c.removeFeed(id, before));
+        feed = *other.feed(id);
+        feed.title = "Renamed";
+        QVERIFY(other.updateFeed(feed));
+        QVERIFY(!e.c.removeFeed(id, corrected));
+        const auto items = other.articles({ViewKind::Feed, id});
+        other.setStarred(items[0].id, true);
+        const auto starred = e.c.removalCounts(id);
+        other.setStarred(items[0].id, false);
+        other.setStarred(items[1].id, true);
+        QVERIFY(!e.c.removeFeed(id, starred));
+        QVERIFY(e.c.removeFeed(id, e.c.removalCounts(id)));
+    }
     void confirmationRespectsUnreadFromAnotherConnection() {
         QTemporaryDir tmp;
         const auto path = tmp.filePath("unread.db");
@@ -642,18 +667,18 @@ private slots:
             committed = inserted && other.endBulk();
         });
         ready.acquire();
-        const bool deleted = e.c.removeFeed(id, counts["articles"].toInt(), counts["starred"].toInt());
+        const bool deleted = e.c.removeFeed(id, counts);
         writer.join();
         QVERIFY(committed);
         QVERIFY(!deleted);
         QCOMPARE(e.c.removalCounts(id)["articles"].toInt(), 2);
-        QVERIFY(e.c.removeFeed(id, 2, 0));
+        QVERIFY(e.c.removeFeed(id, e.c.removalCounts(id)));
     }
     void deletingTheSelectedFeedReturnsToAll() {
         Env e;
         const auto id = e.addFeedWithArticles("https://x/feed", 1);
         e.c.selectView(int(ViewKind::Feed), id);
-        QVERIFY(e.c.removeFeed(id, 1, 0));
+        QVERIFY(e.c.removeFeed(id, e.c.removalCounts(id)));
         QCOMPARE(e.c.viewKind(), int(ViewKind::All));
         QCOMPARE(e.c.viewId(), 0);
     }
@@ -1005,7 +1030,7 @@ private slots:
         QCOMPARE(e.c.feedDetails(frFeed).value("editable"), QVariant(false));
         QSignalSpy toast(&e.c, &AppController::toast);
         QVERIFY(!e.c.renameFeed(frFeed, "Mine"));
-        QVERIFY(!e.c.removeFeed(frFeed, 0, 0));
+        QVERIFY(!e.c.removeFeed(frFeed, e.c.removalCounts(frFeed)));
         e.c.openFeedMenuAction(frFeed, "remove");
         e.c.openFeedMenuAction(frFeed, "rename:Mine");
         QCOMPARE(e.store.feed(frFeed)->title, "FR feed");
@@ -1070,9 +1095,9 @@ private slots:
         QCOMPARE(e.c.feedDetails(id).value("title").toString(), "Renamed");
         e.c.setFeedAlwaysReaderView(id, true);
         QVERIFY(e.c.feedDetails(id).value("alwaysReaderView").toBool());
-        QVERIFY(e.c.removeFeed(id, 0, 0));
+        QVERIFY(e.c.removeFeed(id, e.c.removalCounts(id)));
         QVERIFY(e.store.feeds(e.local()).isEmpty());
-        QVERIFY(!e.c.removeFeed(id, 0, 0));
+        QVERIFY(!e.c.removeFeed(id, e.c.removalCounts(id)));
     }
     void legacyForeignFolderDoesNotPreventEditingFeed() {
         QTemporaryDir dir;

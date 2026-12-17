@@ -8,6 +8,8 @@
 #include <algorithm>
 #include <utility>
 #include <QClipboard>
+#include <QCryptographicHash>
+#include <QDataStream>
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QFile>
@@ -518,25 +520,29 @@ void AppController::editFeed(const QVariant& idValue, const QString& title, cons
 
 QVariantMap AppController::removalCounts(const QVariant& feedIdValue) {
     const auto feedId = feedIdValue.toLongLong();
+    if (!m_store.beginBulk()) return {};
     const auto feed = m_store.feed(feedId);
-    if (!feed || !isEditable(*feed)) return {};
-    const auto counts = m_store.feedCounts(feedId);
-    if (!counts) return {};
-    return {{"articles", counts->articles}, {"starred", counts->starred}};
+    const auto counts = feed && isEditable(*feed) ? m_store.feedCounts(feedId) : std::nullopt;
+    if (!m_store.endBulk() || !counts) return {};
+    QByteArray identity;
+    QDataStream out(&identity, QIODevice::WriteOnly);
+    out << feedId << feed->title << feed->url << feed->addressRevision << counts->fingerprint;
+    const auto token = QCryptographicHash::hash(identity, QCryptographicHash::Sha256).toHex();
+    return {{"articles", counts->articles}, {"starred", counts->starred}, {"title", feed->title},
+            {"url", feed->url}, {"token", QString::fromLatin1(token)}};
 }
 
-bool AppController::removeFeed(const QVariant& feedIdValue, int articles, int starred) {
+bool AppController::removeFeed(const QVariant& feedIdValue, const QVariantMap& expected) {
     const auto feedId = feedIdValue.toLongLong();
     if (!m_store.beginBulk(/*reserveWriter=*/true)) return false;
-    const auto feed = m_store.feed(feedId);
-    if (!feed || !isEditable(*feed)) {
+    const auto current = removalCounts(feedId);
+    if (current.isEmpty()) {
+        const auto feed = m_store.feed(feedId);
         m_store.endBulk(false);
-        if (feed) emit toast(QStringLiteral("Only local feeds can be renamed or removed"));
+        if (feed && !isEditable(*feed)) emit toast(QStringLiteral("Only local feeds can be renamed or removed"));
         return false;
     }
-    const auto counts = m_store.feedCounts(feedId);
-    return m_store.endBulk(counts && counts->articles == articles && counts->starred == starred
-                           && m_store.removeFeed(feedId));
+    return m_store.endBulk(current == expected && m_store.removeFeed(feedId));
 }
 
 bool AppController::renameFeed(qint64 feedId, const QString& title) {

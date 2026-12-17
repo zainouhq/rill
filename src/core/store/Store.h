@@ -81,7 +81,7 @@ public:
     bool saveValidatedFeed(const FeedRecord& f, const QList<ParsedItem>& items, qint64 fetchedAt);
     void updateFeedState(const FeedRecord& f);
     bool removeFeed(qint64 id);
-    struct FeedCounts { int articles, starred; };
+    struct FeedCounts { int articles = 0, starred = 0; QByteArray fingerprint; };
     std::optional<FeedCounts> feedCounts(qint64 id) const;
 
     // List models need only metadata. Full records remain the default for other callers.

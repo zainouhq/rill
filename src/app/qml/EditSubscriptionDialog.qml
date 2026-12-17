@@ -25,8 +25,9 @@ Dialog {
         name.text = details.title || ""
         url.text = details.url || ""
         if (remove && feed) {
-            counts = App.removalCounts(id)
-            if (counts.articles === undefined) { App.toast("Could not count articles."); return }
+            const snapshot = App.removalCounts(id)
+            if (snapshot.articles === undefined) { App.toast("Could not count articles."); return }
+            showSnapshot(snapshot)
         }
         if (!remove) {
             choices = App.folderChoices(feed ? 0 : id)
@@ -40,22 +41,28 @@ Dialog {
         }
     }
 
+    function showSnapshot(snapshot) {
+        counts = snapshot
+        name.text = snapshot.title
+        url.text = snapshot.url
+    }
+
     function finish() { committed = true; close() }
 
     function submit() {
         if (!open || busy) return
         error.text = ""
         if (removing) {
-            if (feed ? App.removeFeed(itemId, counts.articles, counts.starred) : App.removeFolder(itemId)) {
+            if (feed ? App.removeFeed(itemId, counts) : App.removeFolder(itemId)) {
                 finish()
                 return
             }
             if (feed) {
                 const latest = App.removalCounts(itemId)
                 if (latest.articles === undefined) { close(); return }
-                if (latest.articles !== counts.articles || latest.starred !== counts.starred) {
-                    counts = latest
-                    error.text = "Counts changed. Review before confirming."
+                if (latest.token !== counts.token) {
+                    showSnapshot(latest)
+                    error.text = "Subscription changed. Review before confirming."
                     return
                 }
             }
@@ -99,8 +106,9 @@ Dialog {
         wrapMode: Text.Wrap
     }
     Caption {
+        objectName: "removalIdentity"
         visible: dlg.removing
-        text: name.text || url.text
+        text: dlg.feed && name.text ? name.text + "\n" + url.text : name.text || url.text
         maximumLineCount: 2
         elide: Text.ElideRight
         font.bold: true

@@ -4,6 +4,7 @@
 #include "Log.h"
 #include "parse/HtmlText.h"
 #include <QUuid>
+#include <QCryptographicHash>
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QVariant>
@@ -687,10 +688,22 @@ void Store::updateFeedState(const FeedRecord& f) {
 
 std::optional<Store::FeedCounts> Store::feedCounts(qint64 id) const {
     QSqlQuery q(m_db);
-    q.prepare("SELECT COUNT(*), COALESCE(SUM(is_starred), 0) FROM articles WHERE feed_id = ?");
+    q.setForwardOnly(true);
+    q.prepare("SELECT id, is_starred FROM articles WHERE feed_id=? ORDER BY id");
     q.addBindValue(id);
-    if (!exec(q, "feedCounts") || !q.next()) return std::nullopt;
-    return FeedCounts{q.value(0).toInt(), q.value(1).toInt()};
+    if (!exec(q, "feedCounts")) return std::nullopt;
+    // Equal totals can hide a replaced article or a different set of stars.
+    FeedCounts counts;
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    while (q.next()) {
+        const bool starred = q.value(1).toBool();
+        ++counts.articles;
+        counts.starred += starred;
+        hash.addData(QByteArray::number(q.value(0).toLongLong()) + (starred ? '*' : '-'));
+    }
+    if (q.lastError().isValid()) return std::nullopt;
+    counts.fingerprint = hash.result();
+    return counts;
 }
 
 bool Store::removeFeed(qint64 id) {

@@ -79,7 +79,7 @@ public:
     Q_INVOKABLE void editFeed(const QVariant& idValue, const QString& title, const QString& url, const QVariant& folderIdValue);
     Q_INVOKABLE void cancelFeedEdit() { m_editDiscovery.cancel(); }
     Q_INVOKABLE QVariantMap removalCounts(const QVariant& feedIdValue);
-    Q_INVOKABLE bool removeFeed(const QVariant& feedIdValue, int articles, int starred);
+    Q_INVOKABLE bool removeFeed(const QVariant& feedIdValue, const QVariantMap& expected);
     Q_INVOKABLE void revealCreatedFolder(const QVariant& folderId);
     Q_INVOKABLE bool renameFeed(qint64 feedId, const QString& title);
     Q_INVOKABLE QVariantMap feedDetails(const QVariant& feedIdValue);
