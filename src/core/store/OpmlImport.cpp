@@ -15,10 +15,14 @@ class BranchKeys {
     std::map<Branch, int> keys;
 
     QHash<int, int> shapes;
+    // The map owns the keys and keeps their addresses stable across insertions.
+    QList<const Branch*> branches;
 
     int intern(const QString& title, QStringList urls, QList<int> children) {
         std::sort(children.begin(), children.end());
-        return keys.try_emplace(Branch{title, std::move(urls), std::move(children)}, int(keys.size())).first->second;
+        const auto [it, added] = keys.try_emplace(Branch{title, std::move(urls), std::move(children)}, int(keys.size()));
+        if (added) branches.append(&it->first);
+        return it->second;
     }
 
     int key(const QString& title, QStringList urls, const QList<int>& children) {
@@ -32,6 +36,46 @@ class BranchKeys {
             shapes.insert(id, intern(title, {}, std::move(childShapes)));
         }
         return id;
+    }
+
+    template<class Visit>
+    void visitUrls(int key, const Visit& visit) const {
+        const auto& [title, urls, children] = *branches.at(key);
+        for (const auto& url : urls) visit(url);
+        for (int child : children) visitUrls(child, visit);
+    }
+
+    // OPML edits can change both content and order. Only claim a sibling when
+    // the shared URLs point to a unique match in both directions.
+    void matchEdited(const QList<FolderRecord>& existing, const QList<OpmlFolder>& folders,
+                     QList<qint64>& ids, QSet<qint64>& matched) const {
+        QHash<QPair<QString, QString>, qint64> owners;
+        for (const auto& f : existing) {
+            if (matched.contains(f.id)) continue;
+            visitUrls(stored.value(f.id), [&](const QString& url) {
+                auto [it, added] = owners.tryEmplace({f.title, url}, f.id);
+                if (!added && it.value() != f.id) it.value() = 0;
+            });
+        }
+        QHash<qint64, qsizetype> claims;
+        QList<qint64> candidates(folders.size(), 0);
+        for (qsizetype i = 0; i < folders.size(); ++i) {
+            if (ids[i]) continue;
+            visitUrls(incoming.value(&folders[i]), [&](const QString& url) {
+                const auto owner = owners.value({folders[i].title, url});
+                if (!owner) return;
+                auto [it, added] = claims.tryEmplace(owner, i);
+                if (!added && it.value() != i) it.value() = -1;
+                if (!candidates[i]) candidates[i] = owner;
+                else if (candidates[i] != owner) candidates[i] = -1;
+            });
+        }
+        for (qsizetype i = 0; i < folders.size(); ++i) {
+            if (candidates[i] > 0 && claims.value(candidates[i]) == i) {
+                ids[i] = candidates[i];
+                matched.insert(ids[i]);
+            }
+        }
     }
 
 public:
@@ -66,10 +110,11 @@ public:
     QList<qint64> match(const QList<FolderRecord>& existing, const QList<OpmlFolder>& folders) const {
         QList<qint64> ids(folders.size(), 0);
         if (existing.isEmpty()) return ids;
-        // Reserve exact matches first. A feed already subscribed elsewhere stays
-        // there, so match the remaining folder trees without URLs before using titles.
+        // Reserve exact matches, then edited branches. Feeds already subscribed
+        // elsewhere stay there, so use structure and finally titles as fallbacks.
         QSet<qint64> matched;
         for (bool structureOnly : {false, true}) {
+            if (structureOnly) matchEdited(existing, folders, ids, matched);
             const auto signature = [&](int id) { return structureOnly ? shapes.value(id) : id; };
             QHash<int, QList<qint64>> byBranch;
             for (const auto& f : existing)

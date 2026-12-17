@@ -260,6 +260,38 @@ private slots:
             for (const auto& feed : feeds) QCOMPARE(!feed.folderId, alreadyAtRoot);
         }
     }
+    void reorderedBranchesRetainFeedMembershipAfterEdits() {
+        Env e;
+        const auto path = e.dir.filePath("edited.opml");
+        QHash<QString, qint64> leaves;
+        for (const auto& groups : {QStringList{"a", "b"}, QStringList{"bc", "ad"}, QStringList{"ad", "bc"}}) {
+            QFile file(path); QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write("<opml><body>");
+            for (const auto& group : groups) {
+                file.write("<outline text='Same'><outline text='Child'>");
+                for (const auto name : group)
+                    file.write(QString("<outline xmlUrl='https://example.test/%1'/>").arg(name).toUtf8());
+                file.write("</outline></outline>");
+            }
+            file.write("</body></opml>");
+            file.close();
+            QVERIFY(e.c.importOpml(path, false).startsWith("Imported"));
+            QCOMPARE(e.store.folders(e.local()).size(), 4);
+            const auto feeds = e.store.feeds(e.local());
+            QCOMPARE(feeds.size(), groups.join("").size());
+            for (const auto& feed : feeds) {
+                const auto name = feed.url.right(1);
+                QVERIFY(feed.folderId.has_value());
+                if (leaves.contains(name)) QCOMPARE(*feed.folderId, leaves.value(name));
+                leaves.insert(name, *feed.folderId);
+            }
+            QVERIFY(leaves.value("a") != leaves.value("b"));
+            if (feeds.size() == 4) {
+                QCOMPARE(leaves.value("c"), leaves.value("b"));
+                QCOMPARE(leaves.value("d"), leaves.value("a"));
+            }
+        }
+    }
     void reorderedEmptyBranchesStayDistinct() {
         Env e;
         const auto path = e.dir.filePath("empty.opml");
