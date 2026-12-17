@@ -225,8 +225,12 @@ void parseAtom(QXmlStreamReader& r, ParsedFeed& feed, const QString& ns, const Q
         if (feed.items[i].author.isEmpty()) feed.items[i].author = feedAuthor;
 }
 
-ParseResult parseJsonFeed(const QJsonObject& root) {
+ParseResult parseJsonFeed(const QJsonObject& root, const QUrl& baseUrl) {
     ParseResult res;
+    if (!root.value("items").isArray()) {
+        res.error = "Missing or invalid JSON Feed items";
+        return res;
+    }
     res.feed.title = root.value("title").toString();
     res.feed.siteUrl = root.value("home_page_url").toString();
     for (const auto v : root.value("items").toArray()) {
@@ -238,6 +242,11 @@ ParseResult parseJsonFeed(const QJsonObject& root) {
         it.contentHtml = o.value("content_html").toString();
         if (it.contentHtml.isEmpty()) it.contentHtml = textToHtml(o.value("content_text").toString());
         if (it.contentHtml.isEmpty()) it.contentHtml = o.value("summary").toString();
+        if (it.title.trimmed().isEmpty() && it.contentHtml.trimmed().isEmpty()
+            && (it.url.trimmed().isEmpty() || !isWebUrl(baseUrl.resolved(QUrl(it.url))))) {
+            res.error = "Invalid JSON Feed item";
+            return res;
+        }
         it.publishedAt = FeedParser::parseDate(o.value("date_published").toString());
         if (!it.publishedAt.isValid()) it.publishedAt = FeedParser::parseDate(o.value("date_modified").toString());
         const auto authors = o.value("authors").toArray();
@@ -373,12 +382,13 @@ ParseResult FeedParser::parse(const QByteArray& data, const QUrl& feedUrl, const
         }
         const auto root = doc.object();
         const QString version = root.value("version").toString();
-        if (!version.startsWith("https://jsonfeed.org/") && !version.startsWith("http://jsonfeed.org/")) {
+        static const QRegularExpression jsonFeedVersion(QStringLiteral(R"(^https?://jsonfeed\.org/version/[0-9]+(?:\.[0-9]+)?$)"));
+        if (!jsonFeedVersion.match(version).hasMatch()) {
             res.error = "Not a JSON Feed document";
             return res;
         }
-        res = parseJsonFeed(root);
-        finalizeItems(res.feed, feedUrl);
+        res = parseJsonFeed(root, feedUrl);
+        if (res.ok) finalizeItems(res.feed, feedUrl);
         return res;
     }
 

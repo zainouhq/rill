@@ -71,7 +71,9 @@ QNetworkReply* get(QNetworkAccessManager* nam, const FeedRecord& feed, int timeo
 FeedFetchResult read(QNetworkReply* reply, std::optional<QString>* nonFeed) {
     FeedFetchResult r;
     const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-    if (status == 304) {
+    if (status == 206 || reply->hasRawHeader("Content-Range")) {
+        r.error = QStringLiteral("Unexpected partial feed response");
+    } else if (status == 304) {
         r.notModified = true;
     } else if (status >= 300 || reply->error() != QNetworkReply::NoError || !reply->property(kAbortReason).isNull()) {
         r.error = fetchError(reply);

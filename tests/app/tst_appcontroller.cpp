@@ -294,7 +294,10 @@ private slots:
         server.routeStatic("/metadata", 200, "<rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>"
                                             "<rdf:Description rdf:about='urn:book'/></rdf:RDF>");
         QSignalSpy result(&e.c, &AppController::feedEditFinished);
-        for (const auto& path : {"/site", "/metadata", "/taken#duplicate", "/redirect"}) {
+        server.routeStatic("/partial", 206, atom);
+        server.routeStatic("/range", 200, atom, {{"Content-Range", "bytes 0-90/200"}});
+        server.routeStatic("/json", 200, "{\"version\":\"https://jsonfeed.org/version/1.1\",\"items\":\"offline\"}");
+        for (const auto& path : {"/site", "/metadata", "/taken#duplicate", "/redirect", "/partial", "/range", "/json"}) {
             e.c.editFeed(id, "Change", base + path, folder);
             QTRY_COMPARE(result.size(), 1);
             QVERIFY(!result.takeFirst().first().toString().isEmpty());
