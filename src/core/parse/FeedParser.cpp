@@ -117,10 +117,12 @@ void parseRssItem(QXmlStreamReader& r, ParsedItem& item, bool rdf, const QString
     item.publishedAt = FeedParser::parseDate(date);
 }
 
-void parseRss(QXmlStreamReader& r, ParsedFeed& feed, const QString& rootNs, const QUrl& parentBase) {
+bool parseRss(QXmlStreamReader& r, ParsedFeed& feed, const QString& rootNs, const QUrl& parentBase) {
+    bool channel = false;
     const QUrl rssBase = baseOf(r, parentBase);
     while (r.readNextStartElement()) {
         if (!isRss2(r, "channel", rootNs)) { r.skipCurrentElement(); continue; }
+        channel = true;
         const QUrl base = baseOf(r, rssBase);
         while (r.readNextStartElement()) {
             if (isRss2(r, "title", rootNs)) feed.title = HtmlText::titleText(textOf(r));
@@ -129,12 +131,15 @@ void parseRss(QXmlStreamReader& r, ParsedFeed& feed, const QString& rootNs, cons
             else r.skipCurrentElement();
         }
     }
+    return channel;
 }
 
-void parseRdf(QXmlStreamReader& r, ParsedFeed& feed, const QUrl& parentBase) {
+bool parseRdf(QXmlStreamReader& r, ParsedFeed& feed, const QUrl& parentBase) {
+    bool channel = false;
     const QUrl base = baseOf(r, parentBase);
     while (r.readNextStartElement()) {
         if (isRdf(r, "channel")) {
+            channel = true;
             const QUrl channelBase = baseOf(r, base);
             while (r.readNextStartElement()) {
                 if (isRdf(r, "title")) feed.title = HtmlText::titleText(textOf(r));
@@ -149,6 +154,7 @@ void parseRdf(QXmlStreamReader& r, ParsedFeed& feed, const QUrl& parentBase) {
             r.skipCurrentElement();
         }
     }
+    return channel || !feed.items.isEmpty();
 }
 
 // Atom text constructs default to type="text": plain text, where "<" is a literal character.
@@ -386,10 +392,11 @@ ParseResult FeedParser::parse(const QByteArray& data, const QUrl& feedUrl, const
         res.error = r.hasError() ? r.errorString() : QStringLiteral("Empty document");
         return res;
     }
-    if (isName(r, "rss")) parseRss(r, res.feed, r.namespaceUri().toString(), feedUrl);
+    bool recognized = true;
+    if (isName(r, "rss")) recognized = parseRss(r, res.feed, r.namespaceUri().toString(), feedUrl);
     else if (isName(r, "feed") && (r.namespaceUri() == kAtomNs || r.namespaceUri() == kAtom03Ns))
         parseAtom(r, res.feed, r.namespaceUri().toString(), feedUrl);
-    else if (isName(r, "RDF")) parseRdf(r, res.feed, feedUrl);
+    else if (isName(r, "RDF")) recognized = parseRdf(r, res.feed, feedUrl);
     else { res.error = "Unknown feed format: <" + r.name().toString() + ">"; return res; }
 
     while (!r.atEnd()) r.readNext();
@@ -398,6 +405,7 @@ ParseResult FeedParser::parse(const QByteArray& data, const QUrl& feedUrl, const
         qCWarning(rillParse) << feedUrl.toDisplayString(QUrl::RemoveUserInfo | QUrl::RemoveQuery) << res.error;
         return res;
     }
+    if (!recognized) { res.error = "Missing RSS channel or items"; return res; }
     finalizeItems(res.feed, feedUrl);
     res.ok = true;
     return res;
