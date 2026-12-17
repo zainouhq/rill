@@ -260,7 +260,13 @@ private slots:
             for (const auto& feed : feeds) QCOMPARE(!feed.folderId, alreadyAtRoot);
         }
     }
+    void reorderedBranchesRetainFeedMembershipAfterEdits_data() {
+        QTest::addColumn<bool>("shared");
+        QTest::newRow("distinct") << false;
+        QTest::newRow("also-shared") << true;
+    }
     void reorderedBranchesRetainFeedMembershipAfterEdits() {
+        QFETCH(bool, shared);
         Env e;
         const auto path = e.dir.filePath("edited.opml");
         QHash<QString, qint64> leaves;
@@ -269,6 +275,7 @@ private slots:
             file.write("<opml><body>");
             for (const auto& group : groups) {
                 file.write("<outline text='Same'><outline text='Child'>");
+                if (shared) file.write("<outline xmlUrl='https://example.test/x'/>");
                 for (const auto name : group)
                     file.write(QString("<outline xmlUrl='https://example.test/%1'/>").arg(name).toUtf8());
                 file.write("</outline></outline>");
@@ -278,7 +285,7 @@ private slots:
             QVERIFY(e.c.importOpml(path, false).startsWith("Imported"));
             QCOMPARE(e.store.folders(e.local()).size(), 4);
             const auto feeds = e.store.feeds(e.local());
-            QCOMPARE(feeds.size(), groups.join("").size());
+            QCOMPARE(feeds.size(), groups.join("").size() + int(shared));
             for (const auto& feed : feeds) {
                 const auto name = feed.url.right(1);
                 QVERIFY(feed.folderId.has_value());
@@ -286,7 +293,7 @@ private slots:
                 leaves.insert(name, *feed.folderId);
             }
             QVERIFY(leaves.value("a") != leaves.value("b"));
-            if (feeds.size() == 4) {
+            if (leaves.contains("c")) {
                 QCOMPARE(leaves.value("c"), leaves.value("b"));
                 QCOMPARE(leaves.value("d"), leaves.value("a"));
             }

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <map>
 #include <tuple>
+#include <utility>
 
 namespace rill {
 namespace {
@@ -49,26 +50,34 @@ class BranchKeys {
     // the shared URLs point to a unique match in both directions.
     void matchEdited(const QList<FolderRecord>& existing, const QList<OpmlFolder>& folders,
                      QList<qint64>& ids, QSet<qint64>& matched) const {
-        QHash<QPair<QString, QString>, qint64> owners;
+        struct Occurrence { qint64 owner; qsizetype incomingIndex = -1; };
+        QHash<QPair<QString, QString>, Occurrence> owners;
         for (const auto& f : existing) {
             if (matched.contains(f.id)) continue;
             visitUrls(stored.value(f.id), [&](const QString& url) {
-                auto [it, added] = owners.tryEmplace({f.title, url}, f.id);
-                if (!added && it.value() != f.id) it.value() = 0;
+                auto [it, added] = owners.tryEmplace({f.title, url}, Occurrence{f.id});
+                if (!added && it->owner != f.id) it->owner = 0;
+            });
+        }
+        for (qsizetype i = 0; i < folders.size(); ++i) {
+            if (ids[i]) continue;
+            visitUrls(incoming.value(&folders[i]), [&](const QString& url) {
+                auto it = owners.find({folders[i].title, url});
+                if (it == owners.end()) return;
+                // The importer keeps a shared subscription in only one branch.
+                // Its location cannot distinguish the siblings on reimport.
+                if (it->incomingIndex >= 0 && it->incomingIndex != i) it->owner = 0;
+                it->incomingIndex = i;
             });
         }
         QHash<qint64, qsizetype> claims;
         QList<qint64> candidates(folders.size(), 0);
-        for (qsizetype i = 0; i < folders.size(); ++i) {
-            if (ids[i]) continue;
-            visitUrls(incoming.value(&folders[i]), [&](const QString& url) {
-                const auto owner = owners.value({folders[i].title, url});
-                if (!owner) return;
-                auto [it, added] = claims.tryEmplace(owner, i);
-                if (!added && it.value() != i) it.value() = -1;
-                if (!candidates[i]) candidates[i] = owner;
-                else if (candidates[i] != owner) candidates[i] = -1;
-            });
+        for (const auto& [owner, i] : std::as_const(owners)) {
+            if (!owner || i < 0) continue;
+            auto [it, added] = claims.tryEmplace(owner, i);
+            if (!added && it.value() != i) it.value() = -1;
+            if (!candidates[i]) candidates[i] = owner;
+            else if (candidates[i] != owner) candidates[i] = -1;
         }
         for (qsizetype i = 0; i < folders.size(); ++i) {
             if (candidates[i] > 0 && claims.value(candidates[i]) == i) {
