@@ -57,6 +57,17 @@ class tst_faviconfetcher : public QObject {
     };
 
 private slots:
+    void redirectedFailureLogsOnlyStatus() {
+        FakeHttpServer site;
+        site.routeStatic("/favicon.ico", 302, {}, {{"Location", "/missing?demo=synthetic"}});
+        QTemporaryDir cache;
+        Fixture f(site.baseUrl());
+        FaviconFetcher fetcher(f.store, &nam, cache.path());
+        QSignalSpy finished(&nam, &QNetworkAccessManager::finished);
+        QTest::ignoreMessage(QtInfoMsg, "favicon request failed, HTTP status 404");
+        fetcher.fetchMissing(f.account);
+        QTRY_COMPARE(finished.size(), 1);
+    }
     void correctedSiteRetriesAfterFailure() {
         FakeHttpServer oldSite, newSite;
         newSite.routeStatic("/favicon.ico", 200, kPng);
