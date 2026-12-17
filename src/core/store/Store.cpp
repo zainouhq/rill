@@ -561,17 +561,24 @@ std::optional<FeedRecord> Store::feed(qint64 id) const {
     return std::nullopt;
 }
 
-void Store::updateFeed(const FeedRecord& f) {
-    if (!ownsFolder(m_db, f)) return;
+bool Store::updateFeed(const FeedRecord& f) {
+    // A legacy foreign assignment appears at the account root. Save it there on
+    // the next edit, but refuse any attempt to assign a different foreign folder.
     QSqlQuery q(m_db);
-    q.prepare("UPDATE feeds SET folder_id=?, remote_id=?, url=?, site_url=?, title=?, icon_path=?, etag=?, last_modified=?, "
-              "always_reader_view=?, fail_count=?, last_error=?, next_refresh_at=?, sort_order=? WHERE id=? AND account_id=?");
-    q.addBindValue(optId(f.folderId)); q.addBindValue(nullIfEmpty(f.remoteId)); q.addBindValue(f.url);
+    q.prepare("WITH destination AS (SELECT id FROM folders WHERE id=? AND account_id=?) "
+              "UPDATE feeds SET folder_id=(SELECT id FROM destination), remote_id=?, url=?, site_url=?, title=?, icon_path=?, "
+              "etag=?, last_modified=?, always_reader_view=?, fail_count=?, last_error=?, next_refresh_at=?, sort_order=? "
+              "WHERE id=? AND account_id=? AND (? IS NULL OR folder_id=? OR EXISTS (SELECT 1 FROM destination))");
+    q.addBindValue(optId(f.folderId)); q.addBindValue(f.accountId);
+    q.addBindValue(nullIfEmpty(f.remoteId)); q.addBindValue(f.url);
     q.addBindValue(nullIfEmpty(f.siteUrl)); q.addBindValue(notNullText(f.title)); q.addBindValue(nullIfEmpty(f.iconPath));
     q.addBindValue(nullIfEmpty(f.etag)); q.addBindValue(nullIfEmpty(f.lastModified));
     q.addBindValue(f.alwaysReaderView ? 1 : 0); q.addBindValue(f.failCount); q.addBindValue(nullIfEmpty(f.lastError));
     q.addBindValue(f.nextRefreshAt); q.addBindValue(f.sortOrder); q.addBindValue(f.id); q.addBindValue(f.accountId);
-    if (exec(q, "updateFeed") && q.numRowsAffected() > 0) signalFeedsChanged();
+    q.addBindValue(optId(f.folderId)); q.addBindValue(optId(f.folderId));
+    if (!exec(q, "updateFeed") || q.numRowsAffected() != 1) return false;
+    signalFeedsChanged();
+    return true;
 }
 
 void Store::updateFeedState(const FeedRecord& f) {

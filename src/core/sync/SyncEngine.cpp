@@ -221,8 +221,9 @@ bool SyncEngine::applyBatch(const AccountRecord& account, const ItemBatch& batch
             feed.nextRefreshAt = now;
         }
         const bool structural = feed.title != feedOpt->title || feed.siteUrl != feedOpt->siteUrl;
-        if (structural) m_store.updateFeed(feed);
-        else m_store.updateFeedState(feed);
+        if (structural) {
+            if (!m_store.updateFeed(feed)) return m_store.endBulk(false);
+        } else m_store.updateFeedState(feed);
     }
     if (!batch.remoteArticles.isEmpty()) {
         QHash<QString, qint64> feedByRemote;

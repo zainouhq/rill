@@ -390,6 +390,31 @@ private slots:
         QVERIFY(e.store.feeds(e.local()).isEmpty());
         QVERIFY(!e.c.removeFeed(id));
     }
+    void legacyForeignFolderDoesNotPreventEditingFeed() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("legacy.db");
+        Env e(path);
+        const auto fx = addRemoteAccounts(e.store);
+        FolderRecord folder; folder.accountId = fx.accA; folder.title = "Other";
+        const auto foreign = e.store.upsertFolder(folder);
+        const auto feed = e.addFeedWithArticles("https://local/feed", 1);
+        {
+            auto db = QSqlDatabase::addDatabase("QSQLITE", "legacy");
+            db.setDatabaseName(path);
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            QVERIFY(q.exec(QString("UPDATE feeds SET folder_id=%1 WHERE id=%2").arg(foreign).arg(feed)));
+            QVERIFY(e.c.renameFeed(feed, "Renamed"));
+            QCOMPARE(e.store.feed(feed)->title, "Renamed");
+            QVERIFY(!e.store.feed(feed)->folderId);
+            e.c.setFeedAlwaysReaderView(feed, true);
+            QVERIFY(e.store.feed(feed)->alwaysReaderView);
+            QVERIFY(q.exec("CREATE TRIGGER reject_update BEFORE UPDATE ON feeds BEGIN SELECT RAISE(ABORT,'stop'); END"));
+            QVERIFY(!e.c.renameFeed(feed, "Failed"));
+            QCOMPARE(e.store.feed(feed)->title, "Renamed");
+        }
+        QSqlDatabase::removeDatabase("legacy");
+    }
     void readStarQueueOnlyForRemoteAccounts() {
         Env e;
         const qint64 feed = e.addFeedWithArticles("https://x/feed", 1);

@@ -345,8 +345,9 @@ bool AppController::renameFeed(qint64 feedId, const QString& title) {
     if (!feed) return false;
     if (!isEditable(*feed)) { emit toast(QStringLiteral("Only local feeds can be renamed or removed")); return false; }
     feed->title = title;
-    m_store.updateFeed(*feed);
-    return true;
+    if (m_store.updateFeed(*feed)) return true;
+    emit toast(QStringLiteral("Could not rename feed"));
+    return false;
 }
 
 QVariantMap AppController::feedDetails(qint64 feedId) {
@@ -361,7 +362,7 @@ void AppController::setFeedAlwaysReaderView(qint64 feedId, bool on) {
     auto feed = m_store.feed(feedId);
     if (!feed || feed->alwaysReaderView == on) return;
     feed->alwaysReaderView = on;
-    m_store.updateFeed(*feed);
+    if (!m_store.updateFeed(*feed)) emit toast(QStringLiteral("Could not save Reader View preference"));
 }
 
 void AppController::openFeedMenuAction(qint64 feedId, const QString& action) {
