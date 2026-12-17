@@ -37,12 +37,6 @@ QString itemId(const QJsonValue& value) {
     // Existing libraries use the server's long ID verbatim as the article GUID.
     return id;
 }
-
-// Errors end up in toasts: one line, about 80 characters.
-QString shorten(const QString& s) {
-    const QString line = s.trimmed().section('\n', 0, 0).trimmed();
-    return line.size() > 80 ? line.left(79) + QChar(0x2026) : line;
-}
 }
 
 FreshRssClient::FreshRssClient(QNetworkAccessManager* nam, QObject* parent) : QObject(parent), m_nam(nam) {}
@@ -84,23 +78,18 @@ QNetworkRequest FreshRssClient::request(const QString& path, const Params& query
     return req;
 }
 
-QString FreshRssClient::classify(const QNetworkReply* reply, int status, const QByteArray& body) {
-    QString why = shorten(QString::fromUtf8(body.left(1024)));
-    if (why.isEmpty() || why.startsWith('<')) why = reply->attribute(QNetworkRequest::HttpReasonPhraseAttribute).toString();   // HTML error page
-    if (status == 401 || status == 403) return "auth: " + (why.isEmpty() ? QStringLiteral("unauthorized") : why);
-    if (status == 429 || status >= 500) return QStringLiteral("network: http %1").arg(status) + (why.isEmpty() ? QString() : ": " + why);
-    if (status >= 400) return QStringLiteral("http %1: %2").arg(status).arg(why);
-    if (status >= 300) {
-        const QUrl to = reply->header(QNetworkRequest::LocationHeader).toUrl();
-        const QString origin = to.adjusted(QUrl::RemoveUserInfo | QUrl::RemovePath | QUrl::RemoveQuery | QUrl::RemoveFragment).toString();
-        return origin.isEmpty() ? QStringLiteral("network: http %1 redirect not followed").arg(status)
-                                : QStringLiteral("network: redirect to %1 not followed").arg(shorten(origin));
-    }
+QString FreshRssClient::classify(const QNetworkReply* reply, int status) {
+    // These errors also reach account history and the sync log. Neither the
+    // server's body/reason phrase nor a transport error containing a URL is safe.
+    if (status == 401 || status == 403) return QStringLiteral("auth: http %1").arg(status);
+    if (status == 429 || status >= 500) return QStringLiteral("network: http %1").arg(status);
+    if (status >= 400) return QStringLiteral("http %1: request rejected").arg(status);
+    if (status >= 300) return QStringLiteral("network: http %1 redirect not followed").arg(status);
     // We never request a range. Even a parseable fragment can omit subscriptions
     // or state IDs that reconciliation would otherwise treat as deleted.
     if (reply->operation() == QNetworkAccessManager::GetOperation && (status == 206 || reply->hasRawHeader("Content-Range")))
         return QStringLiteral("bad response: partial content");
-    if (status == 0 || reply->error() != QNetworkReply::NoError) return "network: " + shorten(reply->errorString());
+    if (status == 0 || reply->error() != QNetworkReply::NoError) return QStringLiteral("network: request failed (error %1)").arg(int(reply->error()));
     return {};
 }
 
@@ -157,7 +146,7 @@ void FreshRssClient::track(QNetworkReply* reply, const char* method, const QStri
     connect(reply, &QNetworkReply::finished, this, [reply, method, path, cutOff, ok = std::move(ok), fail = std::move(fail)] {
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QByteArray body = cutOff->isEmpty() && reply->isOpen() ? reply->readAll() : QByteArray();
-        QString problem = cutOff->isEmpty() ? classify(reply, status, body) : *cutOff;
+        QString problem = cutOff->isEmpty() ? classify(reply, status) : *cutOff;
         if (problem.isEmpty()) problem = ok(body);
         if (problem.isEmpty()) return;
         // Path only: no query, body, token or Authorization header ever reaches the log.
@@ -323,7 +312,7 @@ void FreshRssClient::postEdit(const QString& path, Params form, Callback<Unit> d
         form.append({"T", token});
         post(path, form, [done](const QByteArray& body) {
             // FreshRSS answers "OK" even when it matched nothing; any other 2xx body is not FreshRSS saying yes.
-            if (body.trimmed() != "OK") return "bad response: expected OK, got " + (body.trimmed().isEmpty() ? QStringLiteral("an empty body") : shorten(QString::fromUtf8(body.left(1024))));
+            if (body.trimmed() != "OK") return QStringLiteral("bad response: expected OK");
             done(Result<Unit>::success(Unit{}));
             return QString();
         }, [this, path, form, done, retried](int status, const QString& problem) {
