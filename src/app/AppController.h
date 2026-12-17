@@ -56,6 +56,9 @@ public:
     Q_INVOKABLE void setRead(qint64 articleId, bool read);
     Q_INVOKABLE void setStarred(qint64 articleId, bool starred);
     Q_INVOKABLE int unreadCountInView(int viewKind, qint64 id);
+    Q_INVOKABLE int prepareMarkAllRead();
+    Q_INVOKABLE int confirmMarkAllRead();
+    Q_INVOKABLE void cancelMarkAllRead() { m_confirmReadIds.clear(); }
     Q_INVOKABLE int markAllRead(int viewKind, qint64 id);
     Q_INVOKABLE void openInBrowser(const QString& url, bool background);
     Q_INVOKABLE void copyLink(const QString& url);
@@ -102,7 +105,8 @@ private:
     bool isEditable(const rill::FeedRecord& feed) const;
     void queueFor(const rill::ArticleRecord& article, const QString& action);
     void queueMarkedRead(const QHash<qint64, QList<qint64>>& idsByAccount, const QString& scope, qint64 now);
-    std::optional<QList<rill::ArticleRecord>> listedUnread(const rill::ViewSelector& view) const;
+    int markReadByIds(const QList<qint64>& ids);
+    std::optional<QList<qint64>> listedUnread(const rill::ViewSelector& view) const;
     QSet<qint64> pendingActionIds() const;
     void updatePendingCount();
     void setStatus(const QString& s);
@@ -122,6 +126,7 @@ private:
     rill::ArticleListModel m_articles;
     rill::AccountsModel m_accounts;
     rill::ViewSelector m_view;
+    QList<qint64> m_confirmReadIds;
     qint64 m_accountFilter = 0;
     int m_pendingCount = 0;
     QSet<qint64> m_pendingAtJobStart;               // pending action ids when the engine's current account job began

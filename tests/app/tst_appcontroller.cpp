@@ -499,6 +499,50 @@ private slots:
         QVERIFY(e.store.pendingActions(fx.accB).isEmpty());
         QCOMPARE(e.store.unreadCount({ViewKind::Feed, fx.feedB}), 2);
     }
+    void confirmMarkReadKeepsDescendantSnapshotAcrossRefresh() {
+        Env e;
+        FolderRecord folder; folder.accountId = e.local(); folder.title = "Root";
+        const auto root = e.store.upsertFolder(folder);
+        folder.title = "Child"; folder.parentId = root;
+        FeedRecord feed; feed.accountId = e.local(); feed.folderId = e.store.upsertFolder(folder);
+        feed.url = "https://example.org/items"; feed.title = "Items";
+        const auto id = e.store.upsertFeed(feed);
+        QList<ParsedItem> items;
+        for (int i = 0; i < 1001; ++i) {
+            ParsedItem item; item.guid = QString::number(i); item.title = item.guid;
+            items << item;
+        }
+        e.store.upsertArticles(id, items, 1);
+        e.c.selectView(int(ViewKind::Folder), root);
+        QCOMPARE(e.c.prepareMarkAllRead(), 1001);
+        ParsedItem arrival; arrival.guid = "new"; arrival.title = "new";
+        e.store.upsertArticles(id, {arrival}, 1);
+        e.c.selectView(int(ViewKind::All), 0);
+        QCOMPARE(e.c.confirmMarkAllRead(), 1001);
+        QCOMPARE(e.c.confirmMarkAllRead(), 0);
+        QCOMPARE(e.store.unreadCount({ViewKind::Folder, root}), 1);
+        QVERIFY(e.store.pendingActions(e.local()).isEmpty());
+    }
+    void confirmMarkReadSkipsReadRowsAndQueuesOnlyConfirmedSearchHits() {
+        Env e;
+        const auto fx = addRemoteAccounts(e.store);
+        e.c.selectView(int(ViewKind::Feed), fx.feedA);
+        QCOMPARE(e.c.prepareMarkAllRead(), 3);
+        e.c.cancelMarkAllRead();
+        QCOMPARE(e.c.confirmMarkAllRead(), 0);
+        e.c.articles()->setSearchQuery("garden");
+        QCOMPARE(e.c.prepareMarkAllRead(), 2);
+        const auto stillUnread = e.c.articles()->articleIdAt(1);
+        e.store.setRead(e.c.articles()->articleIdAt(0), true);
+        e.c.articles()->setSearchQuery("");
+        QCOMPARE(e.c.confirmMarkAllRead(), 1);
+        const auto actions = e.store.pendingActions(fx.accA);
+        QCOMPARE(actions.size(), 1);
+        QCOMPARE(actions.first().action, "read");
+        QCOMPARE(actions.first().articleId.value_or(0), stillUnread);
+        QCOMPARE(e.store.unreadCount({ViewKind::Feed, fx.feedA}), 1);
+        QVERIFY(e.store.pendingActions(fx.accB).isEmpty());
+    }
     void markAllReadDuringSearchMarksOnlyListedRows() {
         Env e;
         const RemoteFixture fx = addRemoteAccounts(e.store);

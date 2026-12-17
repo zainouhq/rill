@@ -6,6 +6,7 @@
 #include "sources/FreshRssClient.h"
 #include "Url.h"
 #include <algorithm>
+#include <utility>
 #include <QClipboard>
 #include <QDateTime>
 #include <QDesktopServices>
@@ -165,10 +166,10 @@ void AppController::setStarred(qint64 articleId, bool starred) {
 
 // With a search active on this very view, "all" means the rows the user can see, not the rows
 // the search hides.
-std::optional<QList<ArticleRecord>> AppController::listedUnread(const ViewSelector& view) const {
+std::optional<QList<qint64>> AppController::listedUnread(const ViewSelector& view) const {
     if (m_articles.searchQuery().trimmed().isEmpty() || view.kind != m_view.kind || view.id != m_view.id) return std::nullopt;
-    QList<ArticleRecord> out;
-    for (const auto& a : m_articles.rows()) if (!a.isRead) out << a;
+    QList<qint64> out;
+    for (const auto& a : m_articles.rows()) if (!a.isRead) out << a.id;
     return out;
 }
 
@@ -193,19 +194,29 @@ void AppController::queueMarkedRead(const QHash<qint64, QList<qint64>>& idsByAcc
     }
 }
 
+int AppController::prepareMarkAllRead() {
+    if (const auto listed = listedUnread(m_view)) m_confirmReadIds = *listed;
+    else m_confirmReadIds = m_store.unreadArticleIds(m_view, QDateTime::currentSecsSinceEpoch());
+    return int(m_confirmReadIds.size());
+}
+
+int AppController::confirmMarkAllRead() {
+    return markReadByIds(std::exchange(m_confirmReadIds, {}));
+}
+
+int AppController::markReadByIds(const QList<qint64>& ids) {
+    if (ids.isEmpty() || !m_store.beginBulk()) return 0;
+    const auto result = m_store.markReadByIds(ids);
+    // A server stream could now include arrivals outside the confirmed or searched set.
+    queueMarkedRead(result.idsByAccount, QString(), QDateTime::currentSecsSinceEpoch());
+    return m_store.endBulk() ? result.changed : 0;
+}
+
 int AppController::markAllRead(int viewKind, qint64 id) {
     if (!validView(viewKind, id)) return 0;
     const ViewSelector v = scoped(viewKind, id);
     const qint64 now = QDateTime::currentSecsSinceEpoch();   // one cutoff for the local mark and the queued server call
-    if (const auto listed = listedUnread(v)) {
-        QHash<qint64, qint64> accountOfFeed;
-        for (const auto& f : m_store.feeds()) accountOfFeed.insert(f.id, f.accountId);
-        QHash<qint64, QList<qint64>> idsByAccount;
-        if (!m_store.beginBulk()) return 0;
-        for (const auto& a : *listed) { m_store.setRead(a.id, true); idsByAccount[accountOfFeed.value(a.feedId)] << a.id; }
-        queueMarkedRead(idsByAccount, QString(), now);   // a search hit list has no server-side scope
-        return m_store.endBulk() ? int(listed->size()) : 0;
-    }
+    if (const auto listed = listedUnread(v)) return markReadByIds(*listed);
     // The server's mark-all-as-read covers one stream of one account. All maps onto each account's
     // reading list (an account filter only leaves that account's ids), Feed/Folder onto their
     // stream. Read Later has no such stream, and neither has "starred in this feed", so those
