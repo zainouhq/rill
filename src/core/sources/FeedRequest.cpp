@@ -91,10 +91,11 @@ FeedFetchResult read(QNetworkReply* reply, const QUrl& selectedUrl, std::optiona
         // Relative links resolve against where the feed ended up, after redirects.
         const QByteArray body = reply->readAll();
         const auto charset = charsetOf(reply);
-        auto parsed = FeedParser::parse(body, reply->url(), charset);
+        const auto mode = nonFeed ? FeedParser::Mode::Validate : FeedParser::Mode::Refresh;
+        auto parsed = FeedParser::parse(body, reply->url(), charset, mode);
         if (parsed.ok) r.feed = std::move(parsed.feed);
         else {
-            if (nonFeed) *nonFeed = HtmlText::decode(body, charset);
+            if (nonFeed && parsed.mayBeHtml) *nonFeed = HtmlText::decode(body, charset);
             r.error = parsed.error;
         }
     }

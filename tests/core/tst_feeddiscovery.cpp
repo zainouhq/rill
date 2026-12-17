@@ -125,6 +125,21 @@ private slots:
         QVERIFY(!result->error.contains("secret"));
         QCOMPARE(server.requests.size(), 2);
     }
+    void reportsRecognizedFeedErrors() {
+        FakeHttpServer server;
+        server.routeStatic("/rss", 200, "<rss><channel>");
+        server.routeStatic("/json", 200, "{\"version\":\"https://jsonfeed.org/version/1.1\",\"items\":[null]}");
+        server.routeStatic("/site", 200, "<html><head></head></html>");
+        FeedDiscovery discovery(&nam);
+        for (const auto path : {QString("/rss"), QString("/json"), QString("/site")}) {
+            std::optional<Candidates> result;
+            discovery.discover(QUrl(server.baseUrl() + path), [&](Candidates r) { result = r; });
+            QTRY_VERIFY(result);
+            QVERIFY(!result->ok);
+            const auto prefix = path == "/rss" ? "XML error" : path == "/json" ? "Invalid JSON Feed" : "No feeds found";
+            QVERIFY2(result->error.startsWith(prefix), qPrintable(result->error));
+        }
+    }
     void emptyRdfChannel() {
         FakeHttpServer server;
         server.routeStatic("/empty", 200, "<rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#' "

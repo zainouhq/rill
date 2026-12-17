@@ -551,6 +551,30 @@ private slots:
         QVERIFY(!e.store.hasSubscription(e.local(), QUrl(url)));
         QCOMPARE(e.c.importOpml(file.fileName(), false), "Imported 1 feeds in 0 folders (0 skipped)");
     }
+    void jsonRefreshSkipsBadItemsWithoutLosingGoodOnes() {
+        Env e;
+        FakeHttpServer server;
+        QNetworkAccessManager nam;
+        e.engine.setSourceFactory([&](const AccountRecord&, QObject* parent) { return new LocalSource(&nam, parent); });
+        const auto id = e.addFeedWithArticles(server.baseUrl() + "/json", 0);
+        const QByteArray start = "{\"version\":\"https://jsonfeed.org/version/1.1\",\"title\":\"News\",\"items\":[";
+        server.routeStatic("/json", 200, start + "null,{\"id\":\"a\",\"title\":\"First\"},{\"id\":\"\"},"
+                                                "{\"id\":42,\"title\":null,\"content_text\":\"Second\"}]}");
+        e.engine.refreshFeed(id);
+        QTRY_VERIFY(!e.engine.isSyncing());
+        QVERIFY(e.store.feed(id)->lastError.isEmpty());
+        QCOMPARE(e.store.articles({ViewKind::Feed, id}).size(), 2);
+        server.routeStatic("/json", 200, start + "{\"id\":\"42\",\"content_text\":\"Second\"}]}");
+        e.engine.refreshFeed(id);
+        QTRY_VERIFY(!e.engine.isSyncing());
+        QCOMPARE(e.store.articles({ViewKind::Feed, id}).size(), 2);
+        server.routeStatic("/json", 200, start + "null]}", {{"ETag", "bad"}});
+        e.engine.refreshFeed(id);
+        QTRY_VERIFY(!e.engine.isSyncing());
+        QVERIFY(!e.store.feed(id)->lastError.isEmpty());
+        QVERIFY(e.store.feed(id)->etag.isEmpty());
+        QCOMPARE(e.store.articles({ViewKind::Feed, id}).size(), 2);
+    }
     void redirectRefreshAndExport() {
         Env e;
         FakeHttpServer server;
