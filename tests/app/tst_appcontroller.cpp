@@ -131,9 +131,12 @@ private slots:
         QCOMPARE(e.store.articles({ViewKind::Feed, feed.id}).first().url, base + "/two/story");
         server.routeStatic("/corrected", 302, {}, {{"Location", "/two/rss"}});
         QSignalSpy edited(&e.c, &AppController::feedEditFinished);
+        QSignalSpy icons(&e.c, &AppController::feedAddressChanged);
         e.c.editFeed(feed.id, "New", base + "/corrected", 0);
         QTRY_COMPARE(edited.size(), 1);
         QCOMPARE(e.store.feed(feed.id)->url, base + "/corrected");
+        QCOMPARE(icons.size(), 1);
+        QCOMPARE(icons.first().first().toLongLong(), e.local());
     }
     void importAndEditUseSubscriptionIdentity() {
         Env e;
@@ -286,8 +289,10 @@ private slots:
         server.routeStatic("/redirect", 302, {}, {{"Location", "/taken"}});
         server.routeStatic("/taken", 200, atom);
         server.routeStatic("/site", 200, "<link rel='alternate' type='application/rss+xml' href='/new'>");
+        server.routeStatic("/metadata", 200, "<rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>"
+                                            "<rdf:Description rdf:about='urn:book'/></rdf:RDF>");
         QSignalSpy result(&e.c, &AppController::feedEditFinished);
-        for (const auto& path : {"/site", "/taken#duplicate", "/redirect"}) {
+        for (const auto& path : {"/site", "/metadata", "/taken#duplicate", "/redirect"}) {
             e.c.editFeed(id, "Change", base + path, folder);
             QTRY_COMPARE(result.size(), 1);
             QVERIFY(!result.takeFirst().first().toString().isEmpty());

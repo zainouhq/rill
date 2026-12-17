@@ -94,9 +94,14 @@ public:
     }
     Q_INVOKABLE bool seedLargeFeedId() {
         QSqlQuery q(QSqlDatabase::database(QSqlDatabase::connectionNames().first()));
-        q.prepare("INSERT INTO feeds(id,account_id,url,title) VALUES(9007199254740993,?,'https://large.test/feed','Large ID')");
+        // Change the key after insertion so later fixtures keep their usual AUTOINCREMENT range.
+        q.prepare("INSERT INTO feeds(account_id,url,title) VALUES(?,'https://large.test/feed','Large ID')");
         q.addBindValue(m_accountId);
         if (!q.exec()) return false;
+        const auto id = q.lastInsertId();
+        q.prepare("UPDATE feeds SET id=9007199254740993 WHERE id=?");
+        q.addBindValue(id);
+        if (!q.exec() || q.numRowsAffected() != 1) return false;
         emit m_store.feedsChanged();
         return true;
     }
