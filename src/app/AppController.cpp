@@ -120,7 +120,8 @@ void AppController::setViewMode(int mode) {
     else openView(int(ViewKind::All), 0);
 }
 
-void AppController::selectView(int viewKind, qint64 id) {
+void AppController::selectView(int viewKind, const QVariant& idValue) {
+    auto id = idValue.toLongLong();
     if (!validView(viewKind, id)) return;
     // The UI can only select rows the sidebar shows; anything else lands on the top row.
     if (!m_sidebar.contains(ViewKind(viewKind), id) || !m_sidebar.shows(ViewKind(viewKind), id)) { viewKind = int(ViewKind::All); id = 0; }
@@ -173,7 +174,8 @@ std::optional<QList<ArticleRecord>> AppController::listedUnread(const ViewSelect
     return out;
 }
 
-int AppController::unreadCountInView(int viewKind, qint64 id) {
+int AppController::unreadCountInView(int viewKind, const QVariant& idValue) {
+    const auto id = idValue.toLongLong();
     if (!validView(viewKind, id)) return 0;
     const ViewSelector v = scoped(viewKind, id);
     if (const auto listed = listedUnread(v)) return int(listed->size());
@@ -194,7 +196,8 @@ void AppController::queueMarkedRead(const QHash<qint64, QList<qint64>>& idsByAcc
     }
 }
 
-int AppController::markAllRead(int viewKind, qint64 id) {
+int AppController::markAllRead(int viewKind, const QVariant& idValue) {
+    const auto id = idValue.toLongLong();
     if (!validView(viewKind, id)) return 0;
     const ViewSelector v = scoped(viewKind, id);
     const qint64 now = QDateTime::currentSecsSinceEpoch();   // one cutoff for the local mark and the queued server call
@@ -374,15 +377,17 @@ bool AppController::validDestination(qint64 accountId, qint64 folderId) const {
     return folder && folder->accountId == accountId && folder->remoteId.isEmpty();
 }
 
-QVariantMap AppController::folderDetails(qint64 id) {
+QVariantMap AppController::folderDetails(const QVariant& idValue) {
+    const auto id = idValue.toLongLong();
     const auto f = m_store.folder(id);
     if (!f || !f->remoteId.isEmpty()) return {};
     const auto account = m_store.account(f->accountId);
     if (!account || account->kind != "local") return {};
-    return {{"id", id}, {"title", f->title}, {"parentId", f->parentId.value_or(0)}};
+    return {{"id", SidebarModel::itemKey(id)}, {"title", f->title}, {"parentId", SidebarModel::itemKey(f->parentId.value_or(0))}};
 }
 
-QVariantList AppController::folderChoices(qint64 excludeId) {
+QVariantList AppController::folderChoices(const QVariant& excludeIdValue) {
+    const auto excludeId = excludeIdValue.toLongLong();
     const auto local = m_store.accountByKind("local");
     if (!local) return {};
     QVariantList choices{QVariantMap{{"id", 0}, {"path", "Local (top level)"}}};
@@ -394,7 +399,7 @@ QVariantList AppController::folderChoices(qint64 excludeId) {
         for (const auto& f : children.value(parent)) {
             const int n = ++occurrences[f.title];
             const QString path = prefix + f.title + (n > 1 ? QStringLiteral(" (%1)").arg(n) : QString());
-            choices << QVariantMap{{"id", f.id}, {"path", path}};
+            choices << QVariantMap{{"id", SidebarModel::itemKey(f.id)}, {"path", path}};
             self(self, f.id, path + " › ");
         }
     };
@@ -422,11 +427,14 @@ qint64 AppController::saveFolder(qint64 id, const QString& title, qint64 parentI
     return m_store.moveFolder(id, folder.parentId, name) ? id : 0;
 }
 
-bool AppController::removeFolder(qint64 id) {
+bool AppController::removeFolder(const QVariant& idValue) {
+    const auto id = idValue.toLongLong();
     return !folderDetails(id).isEmpty() && m_store.removeFolder(id);
 }
 
-void AppController::editFeed(qint64 id, const QString& title, const QString& input, qint64 folderId) {
+void AppController::editFeed(const QVariant& idValue, const QString& title, const QString& input, const QVariant& folderIdValue) {
+    const auto id = idValue.toLongLong();
+    const auto folderId = folderIdValue.toLongLong();
     m_editDiscovery.cancel();
     const auto original = m_store.feed(id);
     const auto url = subscriptionUrl(input);
@@ -483,7 +491,8 @@ void AppController::editFeed(qint64 id, const QString& title, const QString& inp
     });
 }
 
-QVariantMap AppController::removalCounts(qint64 feedId) {
+QVariantMap AppController::removalCounts(const QVariant& feedIdValue) {
+    const auto feedId = feedIdValue.toLongLong();
     const auto feed = m_store.feed(feedId);
     if (!feed || !isEditable(*feed)) return {};
     const auto counts = m_store.feedCounts(feedId);
@@ -491,7 +500,8 @@ QVariantMap AppController::removalCounts(qint64 feedId) {
     return {{"articles", counts->articles}, {"starred", counts->starred}};
 }
 
-bool AppController::removeFeed(qint64 feedId) {
+bool AppController::removeFeed(const QVariant& feedIdValue) {
+    const auto feedId = feedIdValue.toLongLong();
     const auto feed = m_store.feed(feedId);
     if (!feed) return false;
     if (!isEditable(*feed)) { emit toast(QStringLiteral("Only local feeds can be renamed or removed")); return false; }
@@ -506,12 +516,13 @@ bool AppController::renameFeed(qint64 feedId, const QString& title) {
     return m_store.updateFeed(*feed);
 }
 
-QVariantMap AppController::feedDetails(qint64 feedId) {
+QVariantMap AppController::feedDetails(const QVariant& feedIdValue) {
+    const auto feedId = feedIdValue.toLongLong();
     const auto f = m_store.feed(feedId);
     if (!f) return {};
-    return {{"id", f->id}, {"title", f->title}, {"url", f->url}, {"siteUrl", f->siteUrl}, {"alwaysReaderView", f->alwaysReaderView},
+    return {{"id", SidebarModel::itemKey(f->id)}, {"title", f->title}, {"url", f->url}, {"siteUrl", f->siteUrl}, {"alwaysReaderView", f->alwaysReaderView},
             {"lastError", f->lastError}, {"accountId", f->accountId}, {"editable", isEditable(*f)},
-            {"folderId", f->folderId.value_or(0)}};
+            {"folderId", SidebarModel::itemKey(f->folderId.value_or(0))}};
 }
 
 void AppController::setFeedAlwaysReaderView(qint64 feedId, bool on) {
@@ -521,11 +532,12 @@ void AppController::setFeedAlwaysReaderView(qint64 feedId, bool on) {
     m_store.updateFeed(*feed);
 }
 
-void AppController::openFeedMenuAction(qint64 feedId, const QString& action) {
+void AppController::openFeedMenuAction(const QVariant& feedIdValue, const QString& action) {
+    const auto feedId = feedIdValue.toLongLong();
     if (action == "refresh") { refreshFeed(feedId); return; }
     if (action == "remove") {
         const auto feed = m_store.feed(feedId);
-        if (feed && isEditable(*feed)) emit feedRemovalRequested(feedId);
+        if (feed && isEditable(*feed)) emit feedRemovalRequested(SidebarModel::itemKey(feedId));
         else emit toast("Only local subscriptions can be removed.");
         return;
     }

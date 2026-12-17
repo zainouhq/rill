@@ -4,7 +4,8 @@ import Rill
 
 Dialog {
     id: dlg
-    property int itemId: 0
+    property var itemId: 0
+    property bool committed: false
     property bool feed: false
     property bool removing: false
     property bool busy: false
@@ -16,6 +17,7 @@ Dialog {
     function begin(kind, id, remove, parentId) {
         const details = kind === 5 ? App.feedDetails(id) : id ? App.folderDetails(id) : { parentId: parentId }
         if (kind === 5 ? !details.editable : id && !details.id) return
+        committed = false
         feed = kind === 5
         itemId = id
         removing = remove
@@ -38,6 +40,8 @@ Dialog {
         }
     }
 
+    function finish() { committed = true; close() }
+
     function submit() {
         if (!open || busy) return
         error.text = ""
@@ -51,7 +55,7 @@ Dialog {
                     return
                 }
             }
-            if (feed ? App.removeFeed(itemId) : App.removeFolder(itemId)) close()
+            if (feed ? App.removeFeed(itemId) : App.removeFolder(itemId)) finish()
             else error.text = "Could not remove this item."
             return
         }
@@ -66,7 +70,7 @@ Dialog {
         const saved = App.saveFolder(itemId, name.text, parentId)
         if (!saved) { error.text = "Choose a different name or destination. Check for duplicate names and folder depth."; return }
         if (!itemId && App.sidebar.rowForView(4, saved) >= 0) App.selectView(4, saved)
-        close()
+        finish()
     }
     onClosed: {
         if (busy) App.cancelFeedEdit()
@@ -77,7 +81,7 @@ Dialog {
         function onFeedEditFinished(message) {
             if (!dlg.busy) return
             dlg.busy = false
-            if (!message) { dlg.close(); return }
+            if (!message) { dlg.finish(); return }
             error.text = message
             url.focusInput()
         }

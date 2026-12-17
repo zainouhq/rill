@@ -30,6 +30,62 @@ Item {
         function init() { App.accountFilter = 0; App.viewMode = 0; setTechExpanded(true); App.selectView(3, 0) }
         function cleanup() { setTechExpanded(true); App.selectView(3, 0) }
 
+        function activeWindow() {
+            const win = createTemporaryObject(windowComponent, root)
+            win.requestActivate()
+            tryVerify(() => win.active)
+            win.ensureFocusVisible(1)
+            return win
+        }
+        function test_cancelNewFolderKeepsHiddenFeed() {
+            const win = activeWindow()
+            const id = role(rowOf("feed", "Alpha"), 5)
+            App.selectView(5, id)
+            setTechExpanded(false)
+            tryCompare(win.parts.sidebar, "currentRow", -1)
+            keyClick(Qt.Key_N, Qt.ControlModifier | Qt.ShiftModifier)
+            verify(win.modal)
+            keyClick(Qt.Key_Escape)
+            tryVerify(() => !win.modal && win.parts.sidebar.activeFocus)
+            wait(50)
+            compare(App.viewKind, 5)
+            compare(App.viewId, id)
+        }
+        function test_forwardedSubscriptionWaitsForEditor() {
+            const win = activeWindow()
+            App.selectView(5, role(rowOf("feed", "Alpha"), 5))
+            keyClick(Qt.Key_F2)
+            const title = findChild(win.contentItem, "subscriptionTitle")
+            verify(title.inputFocused)
+            const before = TestSeed.userAgents().length
+            App.handleInstanceMessage("subscribe " + TestSeed.servePage("<html>No feed</html>"))
+            verify(title.inputFocused)
+            compare(TestSeed.userAgents().length, before)
+            keyClick(Qt.Key_Escape)
+            tryVerify(() => TestSeed.userAgents().length > before)
+            verify(win.modal)
+            keyClick(Qt.Key_Escape)
+            tryVerify(() => !win.modal && win.parts.sidebar.activeFocus)
+        }
+        function test_largeFeedId() {
+            const win = activeWindow()
+            verify(TestSeed.seedLargeFeedId())
+            const row = rowOf("feed", "Large ID")
+            verify(row >= 0)
+            win.parts.sidebar.selectRow(row)
+            win.ensureFocusVisible(1)
+            keyClick(Qt.Key_F2)
+            verify(win.modal)
+            const title = findChild(win.contentItem, "subscriptionTitle")
+            compare(title.text, "Large ID")
+            title.text = "Renamed large ID"
+            keyClick(Qt.Key_Return)
+            tryVerify(() => rowOf("feed", "Renamed large ID") >= 0)
+            keyClick(Qt.Key_Delete)
+            verify(win.modal)
+            keyClick(Qt.Key_Return)
+            tryVerify(() => rowOf("feed", "Renamed large ID") < 0)
+        }
         function test_createRenameAndMoveFolder() {
             const win = createTemporaryObject(windowComponent, root)
             verify(win)

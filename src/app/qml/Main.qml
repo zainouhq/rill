@@ -255,12 +255,17 @@ ApplicationWindow {
         z: 50                                                  // above the Banner (40): the z values inside only order the modals
         readonly property bool dialogOpen: addFeed.open || addUrl.open || confirm.open || editor.open || freshRss.open || shortcutsDlg.open
         readonly property bool open: dialogOpen || settingsPage.open
-        AddFeedDialog { id: addFeed; onClosed: win.restoreFocus() }
+        AddFeedDialog {
+            id: addFeed
+            blocked: dialogs.open || sidebar.menuOpen
+            onClosed: win.restoreFocus()
+        }
         AddUrlDialog { id: addUrl; onClosed: win.restoreFocus() }
         ConfirmDialog { id: confirm; onClosed: { win.confirmAction = ""; win.restoreFocus() } }
         EditSubscriptionDialog {
             id: editor
             onClosed: {
+                if (!committed) { win.restoreFocus(); return }
                 win.ensureFocusVisible(1)
                 Qt.callLater(sidebar.revealSelection)
             }

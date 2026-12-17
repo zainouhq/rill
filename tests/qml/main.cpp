@@ -1,5 +1,6 @@
 #include <QtQuickTest/quicktest.h>
 #include <QGuiApplication>
+#include <QSqlQuery>
 #include <QTemporaryDir>
 #include <QDateTime>
 #include <QDesktopServices>
@@ -90,6 +91,14 @@ public:
             m_store.setStarred(m_seedIds[i], false);
             m_store.setRead(m_seedIds[i], i == 2);   // only "Alpha three" starts read
         }
+    }
+    Q_INVOKABLE bool seedLargeFeedId() {
+        QSqlQuery q(QSqlDatabase::database(QSqlDatabase::connectionNames().first()));
+        q.prepare("INSERT INTO feeds(id,account_id,url,title) VALUES(9007199254740993,?,'https://large.test/feed','Large ID')");
+        q.addBindValue(m_accountId);
+        if (!q.exec()) return false;
+        emit m_store.feedsChanged();
+        return true;
     }
     Q_INVOKABLE qint64 addFeedWithUnread(int count) {
         rill::FeedRecord f;

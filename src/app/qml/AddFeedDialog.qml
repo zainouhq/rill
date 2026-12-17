@@ -4,6 +4,17 @@ import Rill
 Dialog {
     id: dlg
     property bool busy: false
+    property bool blocked: false
+    property var pending: []
+    readonly property bool available: !blocked && !open
+    onAvailableChanged: if (available && pending.length) Qt.callLater(openNext)
+
+    function openNext() {
+        if (!available || !pending.length) return
+        show()
+        url.text = pending.shift()
+        submit()
+    }
     property var choices: []
     title: "Add subscription"
     onOpened: { reset(); url.text = ""; name.text = ""; url.focusInput() }
@@ -25,9 +36,8 @@ Dialog {
     Connections {
         target: App
         function onSubscriptionRequested(address) {
-            dlg.show()
-            url.text = address
-            dlg.submit()
+            dlg.pending.push(address)
+            dlg.openNext()
         }
         function onFeedChoicesReady(items) {
             if (!dlg.busy) return

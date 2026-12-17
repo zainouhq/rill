@@ -8,8 +8,8 @@ Rectangle {
     property bool paneFocused: false
     property alias currentRow: list.currentIndex
     readonly property bool menuOpen: feedMenu.opened             // the context menu keeps the arrow keys
-    signal viewSelected(int viewKind, int itemId)
-    signal manageRequested(int kind, int itemId, bool removing, int parentId)
+    signal viewSelected(int viewKind, var itemId)
+    signal manageRequested(int kind, var itemId, bool removing, var parentId)
 
     function manageCurrent(removing) {
         if (list.currentIndex >= 0 && (App.viewKind === 4 || App.viewKind === 5))
@@ -95,7 +95,7 @@ Rectangle {
     }
     Controls.Menu {
         id: feedMenu
-        property int feedId: 0
+        property var feedId: 0
         property bool isFeed: false
         property bool isFolder: false
         property bool readerOn: false

@@ -28,7 +28,7 @@ class AppController : public QObject {
     Q_PROPERTY(QString statusMessage READ statusMessage NOTIFY statusMessageChanged)
     Q_PROPERTY(qint64 accountFilter READ accountFilter WRITE setAccountFilter NOTIFY accountFilterChanged)
     Q_PROPERTY(int viewKind READ viewKind NOTIFY viewChanged)
-    Q_PROPERTY(qint64 viewId READ viewId NOTIFY viewChanged)
+    Q_PROPERTY(QVariant viewId READ viewKey NOTIFY viewChanged)
     Q_PROPERTY(int viewMode READ viewMode WRITE setViewMode NOTIFY viewModeChanged)
 public:
     AppController(rill::Store& store, rill::SyncEngine& engine, Settings& settings, rill::ThemeProvider& theme,
@@ -46,18 +46,19 @@ public:
     qint64 accountFilter() const { return m_accountFilter; }
     void setAccountFilter(qint64 accountId);
     int viewKind() const { return int(m_view.kind); }
+    QVariant viewKey() const { return rill::SidebarModel::itemKey(m_view.id); }
     qint64 viewId() const { return m_view.id; }
     // The Starred / Unread / All switch (rill::ViewFilter), persisted in Settings.
     int viewMode() const { return int(m_view.filter); }
     void setViewMode(int mode);
 
-    Q_INVOKABLE void selectView(int viewKind, qint64 id);
+    Q_INVOKABLE void selectView(int viewKind, const QVariant& idValue);
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void refreshFeed(qint64 feedId);
     Q_INVOKABLE void setRead(qint64 articleId, bool read);
     Q_INVOKABLE void setStarred(qint64 articleId, bool starred);
-    Q_INVOKABLE int unreadCountInView(int viewKind, qint64 id);
-    Q_INVOKABLE int markAllRead(int viewKind, qint64 id);
+    Q_INVOKABLE int unreadCountInView(int viewKind, const QVariant& idValue);
+    Q_INVOKABLE int markAllRead(int viewKind, const QVariant& idValue);
     Q_INVOKABLE void openInBrowser(const QString& url, bool background);
     Q_INVOKABLE void copyLink(const QString& url);
     Q_INVOKABLE void markScrolledRows(int passed);
@@ -65,18 +66,21 @@ public:
     Q_INVOKABLE void setMarkReadOnScroll(qint64 accountId, bool on);
     Q_INVOKABLE void addFeed(const QString& url, const QString& title = {}, bool selected = false);
     Q_INVOKABLE void cancelFeedDiscovery() { m_discovery.cancel(); }
-    Q_INVOKABLE QVariantList folderChoices(qint64 excludeId = 0);
-    Q_INVOKABLE QVariantMap folderDetails(qint64 id);
-    Q_INVOKABLE qint64 saveFolder(qint64 id, const QString& title, qint64 parentId);
-    Q_INVOKABLE bool removeFolder(qint64 id);
-    Q_INVOKABLE void editFeed(qint64 id, const QString& title, const QString& url, qint64 folderId);
+    Q_INVOKABLE QVariantList folderChoices(const QVariant& excludeIdValue = 0);
+    Q_INVOKABLE QVariantMap folderDetails(const QVariant& idValue);
+    qint64 saveFolder(qint64 id, const QString& title, qint64 parentId);
+    Q_INVOKABLE QVariant saveFolder(const QVariant& id, const QString& title, const QVariant& parentId) {
+        return rill::SidebarModel::itemKey(saveFolder(id.toLongLong(), title, parentId.toLongLong()));
+    }
+    Q_INVOKABLE bool removeFolder(const QVariant& idValue);
+    Q_INVOKABLE void editFeed(const QVariant& idValue, const QString& title, const QString& url, const QVariant& folderIdValue);
     Q_INVOKABLE void cancelFeedEdit() { m_editDiscovery.cancel(); }
-    Q_INVOKABLE QVariantMap removalCounts(qint64 feedId);
-    Q_INVOKABLE bool removeFeed(qint64 feedId);
+    Q_INVOKABLE QVariantMap removalCounts(const QVariant& feedIdValue);
+    Q_INVOKABLE bool removeFeed(const QVariant& feedIdValue);
     Q_INVOKABLE bool renameFeed(qint64 feedId, const QString& title);
-    Q_INVOKABLE QVariantMap feedDetails(qint64 feedId);
+    Q_INVOKABLE QVariantMap feedDetails(const QVariant& feedIdValue);
     Q_INVOKABLE void setFeedAlwaysReaderView(qint64 feedId, bool on);
-    Q_INVOKABLE void openFeedMenuAction(qint64 feedId, const QString& action);
+    Q_INVOKABLE void openFeedMenuAction(const QVariant& feedIdValue, const QString& action);
     Q_INVOKABLE QString importOpml(const QString& path, bool refreshAfter = true);
     Q_INVOKABLE QString exportOpml(const QString& path);
     Q_INVOKABLE QVariantMap articleDetails(qint64 id);
@@ -107,7 +111,7 @@ signals:
     void feedSubscribed(qint64 accountId);
     void feedAddressChanged(qint64 accountId);
     void feedEditFinished(const QString& error);
-    void feedRemovalRequested(qint64 feedId);
+    void feedRemovalRequested(const QVariant& feedId);
     void accountSetupFailed(const QString& message);
     void accountSetupSucceeded(qint64 accountId);
     void authRequired(qint64 accountId, const QString& name);
