@@ -36,6 +36,23 @@ class tst_syncengine : public QObject {
         e.setIntervalMinutes(15);
     }
 private slots:
+    void refreshFromOldAddressCannotOverwriteCorrection() {
+        FakeHttpServer server;
+        Store store; QVERIFY(store.open(":memory:"));
+        AccountRecord local; local.kind = "local"; local.name = "Local";
+        FeedRecord feed; feed.accountId = store.addAccount(local); feed.url = server.baseUrl() + "/old";
+        feed.id = store.upsertFeed(feed);
+        server.route("/old", [&](const FakeHttpServer::Request&) {
+            feed.url = server.baseUrl() + "/corrected";
+            feed.etag = "corrected";
+            store.updateFeed(feed);
+            return FakeHttpServer::Response{200, fixture("rss2.xml"), {{"ETag", "obsolete"}}};
+        });
+        SyncEngine engine(store); useLocal(engine);
+        RUN_AND_WAIT(engine, engine.refreshAll(true));
+        QCOMPARE(store.feed(feed.id)->etag, "corrected");
+        QVERIFY(store.articles({ViewKind::Feed, feed.id}).isEmpty());
+    }
     void freshResponseClearsOldValidators() {
         FakeHttpServer srv;
         srv.routeStatic("/feed", 200, fixture("rss2.xml"));

@@ -189,7 +189,9 @@ void SyncEngine::applyBatch(const AccountRecord& account, const ItemBatch& batch
     const qint64 now = m_now();
     for (const auto& r : batch.results) {
         auto feedOpt = m_store.feed(r.feedId);
-        if (!feedOpt) continue;
+        // A correction keeps the feed ID. Never apply the old URL's response
+        // (including validators and backoff) to its replacement.
+        if (!feedOpt || feedOpt->accountId != account.id || feedOpt->url != r.requestedUrl) continue;
         FeedRecord feed = *feedOpt;
         if (!r.error.isEmpty()) {
             feed.failCount += 1;

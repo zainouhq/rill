@@ -39,6 +39,7 @@ void LocalSource::startNext() {
         connect(reply, &QNetworkReply::finished, this, [this, reply, feed] {
             auto r = FeedRequest::read(reply);
             r.feedId = feed.id;
+            r.requestedUrl = feed.url;
             if (!r.error.isEmpty())
                 qCInfo(rillSync) << "feed" << QUrl(feed.url).toDisplayString(QUrl::RemoveUserInfo | QUrl::RemoveQuery) << "failed:" << r.error;
             finishOne(std::move(r));
