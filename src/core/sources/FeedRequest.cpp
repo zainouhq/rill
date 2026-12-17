@@ -6,6 +6,7 @@
 #include <QNetworkRequest>
 #include <QRegularExpression>
 #include <QTimer>
+#include <QStringDecoder>
 
 namespace rill::FeedRequest {
 
@@ -67,7 +68,7 @@ QNetworkReply* get(QNetworkAccessManager* nam, const FeedRecord& feed, int timeo
     return reply;
 }
 
-FeedFetchResult read(QNetworkReply* reply, std::optional<QByteArray>* nonFeed) {
+FeedFetchResult read(QNetworkReply* reply, std::optional<QString>* nonFeed) {
     FeedFetchResult r;
     const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     if (status == 304) {
@@ -79,10 +80,15 @@ FeedFetchResult read(QNetworkReply* reply, std::optional<QByteArray>* nonFeed) {
         r.lastModified = QString::fromLatin1(reply->rawHeader("Last-Modified"));
         // Relative links resolve against where the feed ended up, after redirects.
         const QByteArray body = reply->readAll();
-        auto parsed = FeedParser::parse(body, reply->url(), charsetOf(reply));
+        const auto charset = charsetOf(reply);
+        auto parsed = FeedParser::parse(body, reply->url(), charset);
         if (parsed.ok) r.feed = std::move(parsed.feed);
         else {
-            if (nonFeed) *nonFeed = body;
+            if (nonFeed) {
+                QStringDecoder decoder(charset.constData());
+                *nonFeed = decoder.isValid() && !body.startsWith("\xEF\xBB\xBF")
+                    ? QString(decoder(body)) : QString::fromUtf8(body);
+            }
             r.error = parsed.error;
         }
     }

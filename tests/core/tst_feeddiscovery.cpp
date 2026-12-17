@@ -12,6 +12,18 @@ class tst_feeddiscovery : public QObject {
     const QByteArray rss = "<rss version='2.0'><channel><title>Daily</title></channel></rss>";
 
 private slots:
+    void alternateUsesDeclaredCharset() {
+        FakeHttpServer server;
+        server.routeStatic("/home", 200, "<link rel='alternate' type='application/rss+xml' title='Caf\xe9' href='caf\xe9'>",
+                           {{"Content-Type", "text/html; charset=ISO-8859-1"}});
+        FeedDiscovery discovery(&nam);
+        std::optional<Candidates> result;
+        discovery.discover(QUrl(server.baseUrl() + "/home"), [&](Candidates r) { result = r; });
+        QTRY_VERIFY(result);
+        QVERIFY(result->ok);
+        QCOMPARE(result->value.first().title, QStringLiteral("Café"));
+        QCOMPARE(result->value.first().url, QUrl(server.baseUrl() + QStringLiteral("/café")));
+    }
     void directFeed() {
         FakeHttpServer server;
         server.routeStatic("/feed", 200, rss, {{"ETag", "v1"}});
