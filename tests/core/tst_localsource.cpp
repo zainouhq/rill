@@ -2,6 +2,7 @@
 #include <QFile>
 #include <QLoggingCategory>
 #include <QNetworkAccessManager>
+#include <QNetworkReply>
 #include "sources/LocalSource.h"
 #include "FakeHttpServer.h"
 
@@ -16,6 +17,40 @@ static QByteArray fixture(const char* name) {
 static FeedRecord feedFor(qint64 id, const QString& url) {
     FeedRecord f; f.id = id; f.accountId = 1; f.url = url; f.title = "F"; return f;
 }
+
+// Simulate TLS without a certificate fixture. The second hop never finishes
+// on its own, so only the request deadline can complete that fetch.
+class HopReply : public QNetworkReply {
+public:
+    HopReply(const QNetworkRequest& req, const QUrl& target, QObject* parent) : QNetworkReply(parent) {
+        setUrl(req.url());
+        setRequest(req);
+        open(ReadOnly);
+        if (target.isEmpty()) return;
+        QTimer::singleShot(400, this, [this, target] {
+            if (isFinished()) return;
+            setAttribute(QNetworkRequest::HttpStatusCodeAttribute, 302);
+            setAttribute(QNetworkRequest::RedirectionTargetAttribute, target);
+            setFinished(true);
+            emit finished();
+        });
+    }
+    void abort() override {
+        setError(OperationCanceledError, "aborted");
+        setFinished(true);
+        emit finished();
+    }
+    qint64 readData(char*, qint64) override { return -1; }
+};
+
+class HopManager : public QNetworkAccessManager {
+public:
+    QUrl target;
+    int requests = 0;
+    QNetworkReply* createRequest(Operation, const QNetworkRequest& req, QIODevice*) override {
+        return new HopReply(req, ++requests == 1 ? target : QUrl(), this);
+    }
+};
 
 class tst_localsource : public QObject {
     Q_OBJECT
@@ -169,6 +204,48 @@ private slots:
             QVERIFY2(!text.contains("/broken.xml") && !text.contains("/missing") && !text.contains("/closed"), qPrintable(text));
         }
     }
+    void conditionalRedirectPolicy_data() {
+        QTest::addColumn<bool>("downgrade");
+        QTest::newRow("refuse-downgrade") << true;
+        QTest::newRow("share-deadline") << false;
+    }
+    void conditionalRedirectPolicy() {
+        QFETCH(bool, downgrade);
+        HopManager network;
+        network.target = QUrl(downgrade ? "http://site.test/feed" : "https://site.test/feed");
+        LocalSource src(&network);
+        src.setRequestTimeout(800);
+        auto feed = feedFor(1, "https://site.test/stable");
+        feed.etag = "old";
+        QElapsedTimer clock;
+        clock.start();
+        qint64 elapsed = -1;
+        std::optional<Result<ItemBatch>> result;
+        src.fetchItems({feed}, {}, [&](Result<ItemBatch> r) { elapsed = clock.elapsed(); result = r; });
+        QTRY_VERIFY_WITH_TIMEOUT(result, 2500);
+        QCOMPARE(network.requests, downgrade ? 1 : 2);
+        const auto& error = result->value.results.first().error;
+        QVERIFY(!error.isEmpty());
+        if (!downgrade) {
+            QCOMPARE(error, "Timed out");
+            QVERIFY2(elapsed < 1100, "A fresh timeout was granted after the first 400 ms hop");
+        }
+    }
+    void unsolicited304AfterRedirectIsAnError() {
+        FakeHttpServer srv;
+        srv.routeStatic("/original", 302, {}, {{"Location", "/different"}});
+        srv.routeStatic("/different", 304, {});
+        auto feed = feedFor(1, srv.baseUrl() + "/original");
+        feed.etag = "old";
+        LocalSource src(&nam);
+        std::optional<Result<ItemBatch>> result;
+        src.fetchItems({feed}, {}, [&](Result<ItemBatch> r) { result = r; });
+        QTRY_VERIFY(result);
+        QVERIFY(!srv.requests.last().headers.contains("if-none-match"));
+        const auto& fetched = result->value.results.first();
+        QVERIFY(!fetched.notModified);
+        QCOMPARE(fetched.error, "HTTP 304");
+    }
     void directFeedStartsRedirecting() {
         FakeHttpServer srv;
         srv.routeStatic("/original", 302, {}, {{"Location", "new/feed"}});
@@ -186,7 +263,8 @@ private slots:
         QVERIFY(!srv.requests.last().headers.contains("if-modified-since"));
         const auto& fetched = result->value.results.first();
         QVERIFY(fetched.error.isEmpty() && !fetched.feed.items.isEmpty());
-        QVERIFY(fetched.etag.isEmpty());
+        QCOMPARE(fetched.etag, "\"1\"");
+        QVERIFY(!fetched.redirectKey.isEmpty());
     }
     void resolvesAgainstRedirectTargetAndHonoursHttpCharset() {
         FakeHttpServer srv;

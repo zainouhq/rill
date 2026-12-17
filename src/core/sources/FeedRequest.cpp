@@ -48,15 +48,21 @@ void abortWith(QNetworkReply* reply, const QString& reason) {
 
 }
 
-QNetworkReply* get(QNetworkAccessManager* nam, const FeedRecord& feed, int timeoutMs, qint64 limit) {
-    QNetworkRequest req{QUrl(feed.url)};
+QNetworkReply* get(QNetworkAccessManager* nam, const QUrl& url, int timeoutMs, qint64 limit, const FeedRecord* cached) {
+    QNetworkRequest req{url};
     req.setTransferTimeout(20000);
-    const bool conditional = !feed.etag.isEmpty() || !feed.lastModified.isEmpty();
-    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, conditional ? QNetworkRequest::ManualRedirectPolicy
-                                                                        : QNetworkRequest::NoLessSafeRedirectPolicy);
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, cached ? QNetworkRequest::ManualRedirectPolicy
+                                                                   : QNetworkRequest::NoLessSafeRedirectPolicy);
     req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Rill/%1").arg(version()));
-    if (!feed.etag.isEmpty()) req.setRawHeader("If-None-Match", feed.etag.toLatin1());
-    if (!feed.lastModified.isEmpty()) req.setRawHeader("If-Modified-Since", feed.lastModified.toLatin1());
+    if (cached) {
+        const bool sameResource = cached->redirectKey.isEmpty()
+            ? canonicalFeedUrl(url) == normalizeFeedUrl(cached->url)
+            : feedUrlKey(url) == cached->redirectKey;
+        if (sameResource) {
+            if (!cached->etag.isEmpty()) req.setRawHeader("If-None-Match", cached->etag.toLatin1());
+            if (!cached->lastModified.isEmpty()) req.setRawHeader("If-Modified-Since", cached->lastModified.toLatin1());
+        }
+    }
 
     QNetworkReply* reply = nam->get(req);
     // The transfer timeout only fires on inactivity and replies are buffered whole, so a URL
@@ -74,20 +80,17 @@ QNetworkReply* get(QNetworkAccessManager* nam, const FeedRecord& feed, int timeo
 FeedFetchResult read(QNetworkReply* reply, const QUrl& selectedUrl, std::optional<QString>* nonFeed) {
     FeedFetchResult r;
     const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-    if (status == 304) {
+    if (status == 304 && (reply->request().hasRawHeader("If-None-Match") ||
+                          reply->request().hasRawHeader("If-Modified-Since"))) {
         r.notModified = true;
     } else if (status >= 300 || reply->error() != QNetworkReply::NoError || !reply->property(kAbortReason).isNull()) {
         r.error = fetchError(reply);
     } else {
-        // Validators belong to a resource. The selected URL may redirect to a
-        // different resource with an identical ETag on the very next refresh.
+        // Save the validators and destination together. A 304 retains both.
         const auto finalUrl = canonicalFeedUrl(reply->url());
-        if (finalUrl == canonicalFeedUrl(selectedUrl)) {
-            r.etag = QString::fromLatin1(reply->rawHeader("ETag"));
-            r.lastModified = QString::fromLatin1(reply->rawHeader("Last-Modified"));
-        } else {
-            r.redirectKey = feedUrlKey(finalUrl);
-        }
+        if (finalUrl != canonicalFeedUrl(selectedUrl)) r.redirectKey = feedUrlKey(finalUrl);
+        r.etag = QString::fromLatin1(reply->rawHeader("ETag"));
+        r.lastModified = QString::fromLatin1(reply->rawHeader("Last-Modified"));
         // Relative links resolve against where the feed ended up, after redirects.
         const QByteArray body = reply->readAll();
         const auto charset = charsetOf(reply);

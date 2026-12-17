@@ -44,9 +44,7 @@ void FeedDiscovery::discover(const QUrl& url, Callback<QList<FeedCandidate>> don
         done(Outcome::failure("Enter a website or feed URL"));
         return;
     }
-    FeedRecord feed;
-    feed.url = url.toString(QUrl::RemoveFragment);
-    auto* reply = FeedRequest::get(m_nam, feed, m_timeoutMs);
+    auto* reply = FeedRequest::get(m_nam, canonicalFeedUrl(url), m_timeoutMs);
     m_reply = reply;
     connect(reply, &QNetworkReply::finished, this, [this, reply, url, done = std::move(done)] {
         if (reply != m_reply) return;

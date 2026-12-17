@@ -22,7 +22,7 @@ public:
 
 private:
     void startNext();
-    void fetchOne(FeedRecord feed, const QUrl& selectedUrl, QDeadlineTimer deadline);
+    void fetchOne(const FeedRecord& feed, const QUrl& url, QDeadlineTimer deadline, int hops = 0);
     void finishOne(FeedFetchResult result);
 
     QNetworkAccessManager* m_nam;

@@ -4,11 +4,12 @@
 
 namespace rill::FeedRequest {
 
-// Conditional requests stop at the first redirect so LocalSource can drop the
-// validators. Callers supply the deadline (15 s discovery, 30 s refresh).
+// Discovery follows redirects automatically. LocalSource supplies the cached
+// record and follows each hop within one deadline to scope conditional headers.
 inline constexpr qint64 maxBytes = 20 * 1024 * 1024;
-QNetworkReply* get(QNetworkAccessManager* nam, const FeedRecord& feed, int timeoutMs, qint64 limit = maxBytes);
-// For discovery, retain a successful response that did not parse as a feed.
+QNetworkReply* get(QNetworkAccessManager* nam, const QUrl& url, int timeoutMs,
+                   qint64 limit = maxBytes, const FeedRecord* cached = nullptr);
+// Discovery requests strict validation and the decoded page for HTML fallback.
 FeedFetchResult read(QNetworkReply* reply, const QUrl& selectedUrl, std::optional<QString>* nonFeed = nullptr);
 
 }

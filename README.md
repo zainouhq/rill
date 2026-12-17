@@ -167,10 +167,11 @@ Local folders can be nested up to 64 levels. Existing names such as `Tech / Deep
 remain single folder names. OPML import and export preserve folder nesting.
 
 Schema version 5 clears cached HTTP validators for Local feeds once. The next
-refresh downloads each feed in full. Direct feeds then resume conditional
-requests. Redirected feeds use the address you chose for refresh and OPML
-export. Rill remembers a fingerprint of the last successful destination to
-detect duplicates. Existing subscriptions are kept, including any duplicates.
+refresh downloads each feed in full. Rill then sends conditional requests
+only to the address that supplied the cached response. Redirected feeds keep
+the address you chose for refresh and OPML export. Rill uses a fingerprint
+of the last successful destination to match validators and detect duplicates.
+Existing subscriptions are kept, including any duplicates.
 
 Before upgrading, quit Rill and privately back up `rill.db` together with any
 `rill.db-wal` and `rill.db-shm` files. The default directory on Linux is

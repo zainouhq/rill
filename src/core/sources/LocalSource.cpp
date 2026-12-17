@@ -40,24 +40,26 @@ void LocalSource::startNext() {
     }
 }
 
-void LocalSource::fetchOne(FeedRecord feed, const QUrl& selectedUrl, QDeadlineTimer deadline) {
-    auto* reply = FeedRequest::get(m_nam, feed, int(deadline.remainingTime()), m_maxResponseBytes);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, feed, selectedUrl, deadline]() mutable {
-        // Qt forwards conditional headers on automatic redirects. Follow the
-        // first hop without them, then let Qt handle the remaining redirects.
+void LocalSource::fetchOne(const FeedRecord& feed, const QUrl& url, QDeadlineTimer deadline, int hops) {
+    auto* reply = FeedRequest::get(m_nam, url, int(deadline.remainingTime()), m_maxResponseBytes, &feed);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, feed, deadline, hops] {
+        // Qt forwards conditional headers automatically. Rebuild the request
+        // at each hop so only the last successful resource can receive them.
         const auto redirect = reply->attribute(QNetworkRequest::RedirectionTargetAttribute).toUrl();
-        if ((!feed.etag.isEmpty() || !feed.lastModified.isEmpty()) && !redirect.isEmpty()
-            && reply->error() == QNetworkReply::NoError && !deadline.hasExpired()) {
+        FeedFetchResult r;
+        if (!redirect.isEmpty() && reply->error() == QNetworkReply::NoError) {
             const auto target = reply->url().resolved(redirect);
-            if (isWebUrl(target) && (selectedUrl.scheme() != u"https" || target.scheme() == u"https")) {
-                feed.url = target.toString();
-                feed.etag.clear();
-                feed.lastModified.clear();
-                fetchOne(feed, selectedUrl, deadline);
+            if (deadline.hasExpired()) r.error = "Timed out";
+            else if (hops >= reply->request().maximumRedirectsAllowed()) r.error = "Too many redirects";
+            else if (!isWebUrl(target) || (reply->url().scheme() == u"https" && target.scheme() != u"https"))
+                r.error = "Insecure redirect";
+            else {
+                fetchOne(feed, target, deadline, hops + 1);
                 return;
             }
+        } else {
+            r = FeedRequest::read(reply, QUrl(feed.url));
         }
-        auto r = FeedRequest::read(reply, selectedUrl);
         r.feedId = feed.id;
         if (!r.error.isEmpty()) qCInfo(rillSync) << "feed" << feed.id << "failed:" << r.error;
         finishOne(std::move(r));

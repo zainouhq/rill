@@ -575,6 +575,45 @@ private slots:
         QVERIFY(e.store.feed(id)->etag.isEmpty());
         QCOMPARE(e.store.articles({ViewKind::Feed, id}).size(), 2);
     }
+    void redirectsUseValidatorsOnlyAtKnownDestination() {
+        Env e;
+        FakeHttpServer server;
+        QNetworkAccessManager nam;
+        e.engine.setSourceFactory([&](const AccountRecord&, QObject* parent) { return new LocalSource(&nam, parent); });
+        const QHash<QString, QString> headers{{"ETag", "\"1\""}, {"Last-Modified", "Tue, 02 Sep 2025 00:00:00 GMT"}};
+        server.routeStatic("/stable", 302, {}, {{"Location", "/hop"}});
+        server.routeStatic("/hop", 301, {}, {{"Location", "feed"}});
+        server.route("/feed", [headers](const auto& req) {
+            if (req.headers.contains("if-none-match")) return FakeHttpServer::Response{304, {}, {}};
+            return FakeHttpServer::Response{200, "<rss><channel><item><guid>first</guid></item></channel></rss>", headers};
+        });
+        e.c.addFeed(server.baseUrl() + "/stable");
+        QTRY_COMPARE(e.store.feeds(e.local()).size(), 1);
+        const auto id = e.store.feeds(e.local()).first().id;
+        for (int i = 0; i < 2; ++i) {
+            server.requests.clear();
+            e.engine.refreshFeed(id);
+            QTRY_VERIFY(!e.engine.isSyncing());
+            QCOMPARE(server.requests.size(), 3);
+            for (int hop = 0; hop < 2; ++hop) {
+                QVERIFY(!server.requests[hop].headers.contains("if-none-match"));
+                QVERIFY(!server.requests[hop].headers.contains("if-modified-since"));
+            }
+            QCOMPARE(server.requests.last().headers.value("if-none-match"), headers.value("ETag"));
+            QCOMPARE(server.requests.last().headers.value("if-modified-since"), headers.value("Last-Modified"));
+            QVERIFY(e.store.feed(id)->lastError.isEmpty());
+            QCOMPARE(e.store.articles({ViewKind::Feed, id}).size(), 1);
+        }
+        // Even a previously known destination can itself start redirecting.
+        server.routeStatic("/feed", 302, {}, {{"Location", "/new"}});
+        server.routeStatic("/new", 200, "<rss><channel><item><guid>second</guid></item></channel></rss>", headers);
+        e.engine.refreshFeed(id);
+        QTRY_VERIFY(!e.engine.isSyncing());
+        QCOMPARE(server.requests.last().path, "/new");
+        QVERIFY(!server.requests.last().headers.contains("if-none-match"));
+        QVERIFY(!server.requests.last().headers.contains("if-modified-since"));
+        QCOMPARE(e.store.articles({ViewKind::Feed, id}).size(), 2);
+    }
     void redirectRefreshAndExport() {
         Env e;
         FakeHttpServer server;
@@ -600,7 +639,8 @@ private slots:
         QTRY_VERIFY(!e.engine.isSyncing());
         QCOMPARE(e.store.feed(feed.id)->lastError, QString());
         QCOMPARE(e.store.articles({ViewKind::Feed, feed.id}).size(), 2);
-        QVERIFY(feed.etag.isEmpty() && feed.lastModified.isEmpty());
+        QCOMPARE(feed.etag, headers.value("ETag"));
+        QCOMPARE(feed.lastModified, headers.value("Last-Modified"));
         QVERIFY(!e.store.hasSubscription(e.local(), QUrl(server.baseUrl() + "/one/rss")));
         QVERIFY(e.store.hasSubscription(e.local(), QUrl(server.baseUrl() + "/two/rss")));
         server.route("/stable", conditional);
