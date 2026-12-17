@@ -312,7 +312,9 @@ void FreshRssClient::postEdit(const QString& path, Params form, Callback<Unit> d
         form.append({"T", token});
         post(path, form, [done](const QByteArray& body) {
             // FreshRSS answers "OK" even when it matched nothing; any other 2xx body is not FreshRSS saying yes.
-            if (body.trimmed() != "OK") return QStringLiteral("bad response: expected OK");
+            const auto response = body.trimmed();
+            if (response.isEmpty()) return QStringLiteral("bad response: expected OK, got an empty body");
+            if (response != "OK") return QStringLiteral("bad response: expected OK");
             done(Result<Unit>::success(Unit{}));
             return QString();
         }, [this, path, form, done, retried](int status, const QString& problem) {
