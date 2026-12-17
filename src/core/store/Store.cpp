@@ -22,7 +22,7 @@ void restrictPermissions(const QString& path) {
     }
 }
 
-bool exec(QSqlQuery& q, const char* what) {
+bool runQuery(QSqlQuery& q, const char* what) {
     if (!q.exec()) {
         qCWarning(rillStore) << what << "failed:" << q.lastError().text() << q.lastQuery();
         return false;
@@ -137,11 +137,17 @@ bool Store::open(const QString& path, QString* error) {
 
 bool Store::isOpen() const { return m_db.isOpen(); }
 
+bool Store::exec(QSqlQuery& query, const char* what) const {
+    // SQLite can abort just one statement, leaving earlier writes committable.
+    // Some errors can also end the transaction, so issue no further statements.
+    if (m_bulkFailed) return false;
+    if (runQuery(query, what)) return true;
+    if (m_bulkDepth) m_bulkFailed = true;
+    return false;
+}
+
 bool Store::beginBulk(bool reserveWriter) {
-    // Qt's SQLite driver does not nest transaction()/commit() (a nested transaction() call fails
-    // with "cannot start a transaction within a transaction"), so only the outermost beginBulk
-    // opens the real transaction; inner Store methods that would otherwise run their own
-    // transaction (e.g. upsertArticles) check m_bulkDepth and skip it, running inside this one.
+    if (m_bulkFailed) return false;
     if (m_bulkDepth == 0) {
         QSqlQuery begin(m_db);
         if (!begin.exec(reserveWriter ? "BEGIN IMMEDIATE" : "BEGIN")) {
@@ -320,11 +326,13 @@ void Store::updateAccount(const AccountRecord& a) {
     if (exec(q, "updateAccount")) emit accountsChanged();
 }
 
-void Store::setAccountSyncResult(qint64 id, qint64 lastSyncAt, const QString& error) {
+bool Store::setAccountSyncResult(qint64 id, qint64 lastSyncAt, const QString& error) {
     QSqlQuery q(m_db);
     q.prepare("UPDATE accounts SET last_sync_at = ?, last_error = ? WHERE id = ?");
     q.addBindValue(lastSyncAt); q.addBindValue(nullIfEmpty(error)); q.addBindValue(id);
-    if (exec(q, "setAccountSyncResult")) emit accountsChanged();
+    if (!exec(q, "setAccountSyncResult") || q.numRowsAffected() != 1) return false;
+    emit accountsChanged();
+    return true;
 }
 
 void Store::setAccountAuthToken(qint64 id, const QString& token) {
@@ -504,7 +512,7 @@ static bool ownsFolder(const QSqlDatabase& db, const FeedRecord& feed) {
     QSqlQuery q(db);
     q.prepare("SELECT 1 FROM folders WHERE id = ? AND account_id = ?");
     q.addBindValue(*feed.folderId); q.addBindValue(feed.accountId);
-    return exec(q, "ownsFolder") && q.next();
+    return runQuery(q, "ownsFolder") && q.next();
 }
 
 qint64 Store::upsertFeed(const FeedRecord& f) {
@@ -637,7 +645,7 @@ QList<ArticleRecord> readPage(QSqlQuery& q, int limit, int offset, const QSet<qi
     QList<ArticleRecord> out;
     q.addBindValue(limit < 0 ? -1 : qint64(limit) + hidden.size());
     q.addBindValue(offset);
-    if (!exec(q, "readPage")) return out;
+    if (!runQuery(q, "readPage")) return out;
     while ((limit < 0 || out.size() < limit) && q.next()) {
         if (!hidden.contains(q.value(0).toLongLong())) out.append(articleFrom(q));
     }
@@ -689,11 +697,9 @@ QString Store::viewWhere(const ViewSelector& view, QVariantList& binds) const {
 
 UpsertResult Store::upsertArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 fetchedAt) {
     UpsertResult result;
-    // Inside a beginBulk()/endBulk() span the outer call already owns the one real transaction;
-    // starting another here would fail (Qt's SQLite driver does not nest transaction()/commit()).
-    const bool ownTransaction = m_bulkDepth == 0;
-    if (ownTransaction && !m_db.transaction()) qCWarning(rillStore) << "upsertArticles: transaction failed" << m_db.lastError().text();
+    if (!beginBulk()) return {};
     for (const auto& it : items) {
+        if (m_bulkFailed) break;
         const qint64 published = it.publishedAt.isValid() ? it.publishedAt.toSecsSinceEpoch() : fetchedAt;
         const QString body = HtmlText::toPlainText(it.contentHtml);
         const QVariant url = nullIfEmpty(it.url), author = nullIfEmpty(it.author);
@@ -733,9 +739,8 @@ UpsertResult Store::upsertArticles(qint64 feedId, const QList<ParsedItem>& items
         expire.addBindValue(feedId); expire.addBindValue(fetchedAt);
         exec(expire, "upsertArticles/expirePruned");
     }
-    if (ownTransaction && !m_db.commit()) qCWarning(rillStore) << "upsertArticles: commit failed" << m_db.lastError().text();
     if (result.inserted + result.updated > 0) signalArticlesChanged();
-    return result;
+    return endBulk() ? result : UpsertResult{};
 }
 
 qint64 Store::insertRemoteArticle(const ArticleRecord& a) {
@@ -962,6 +967,7 @@ RemoteStateResult Store::applyRemoteState(qint64 accountId, const QSet<QString>&
         }
     }
     if (!endBulk()) return {};
+    result.ok = true;
     return result;
 }
 

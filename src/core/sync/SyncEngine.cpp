@@ -133,6 +133,10 @@ void SyncEngine::runAccount(const Job& job) {
                     if (!state.ok) qCWarning(rillSync) << "fetching read/starred state for" << account.name << "failed:" << state.error;
                     else if (state.value.available && m_store.account(account.id)) {
                         const auto r = m_store.applyRemoteState(account.id, state.value.unreadRemoteIds, state.value.starredRemoteIds);
+                        if (!r.ok) {
+                            finishAccount(source, account, "Cannot save article state");
+                            return;
+                        }
                         qCInfo(rillSync) << "reconciled" << account.name << "read" << r.readChanged << "star" << r.starChanged;
                     }
                     finishAccount(source, account, QString(), fetchStartedAt);
@@ -157,8 +161,8 @@ void SyncEngine::finishAccount(Source* source, AccountRecord account, const QStr
         emit accountFinished(account.id, QString());
     } else {
         if (!error.isEmpty()) qCWarning(rillSync) << "account" << account.name << "failed:" << error;
-        m_store.setAccountSyncResult(account.id, error.isEmpty() ? syncedAt : current->lastSyncAt, error);
-        emit accountFinished(account.id, error);
+        const bool saved = m_store.setAccountSyncResult(account.id, error.isEmpty() ? syncedAt : current->lastSyncAt, error);
+        emit accountFinished(account.id, !saved && error.isEmpty() ? QStringLiteral("Cannot save sync checkpoint") : error);
     }
     source->deleteLater();
     runNext();
@@ -232,7 +236,7 @@ bool SyncEngine::applyBatch(const AccountRecord& account, const ItemBatch& batch
             if (art.feedId == 0) art.feedId = feedByRemote.value(art.feedRemoteId, 0);
             if (art.feedId == 0) { qCWarning(rillSync) << "remote article without feed" << art.remoteId; continue; }
             if (art.fetchedAt == 0) art.fetchedAt = now;
-            m_store.insertRemoteArticle(art);
+            if (!m_store.insertRemoteArticle(art)) return m_store.endBulk(false);
         }
     }
     return m_store.endBulk();

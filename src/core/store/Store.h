@@ -31,7 +31,7 @@ struct OpmlDocument;
 struct OpmlImportResult { int imported = 0, folders = 0, skipped = 0; };
 
 struct UpsertResult { int inserted = 0; int updated = 0; };
-struct RemoteStateResult { int readChanged = 0; int starChanged = 0; };
+struct RemoteStateResult { int readChanged = 0; int starChanged = 0; bool ok = false; };
 struct MarkAllReadResult {
     int changed = 0;
     QHash<qint64, QList<qint64>> idsByAccount;   // account id -> article ids this call marked read
@@ -54,7 +54,7 @@ public:
     std::optional<AccountRecord> accountByKind(const QString& kind) const;
     void updateAccount(const AccountRecord& a);
     void removeAccount(qint64 id);
-    void setAccountSyncResult(qint64 id, qint64 lastSyncAt, const QString& error);
+    bool setAccountSyncResult(qint64 id, qint64 lastSyncAt, const QString& error);
     void setAccountAuthToken(qint64 id, const QString& token);
     void setAccountMarkReadOnScroll(qint64 id, bool on);
 
@@ -130,13 +130,12 @@ public:
     // Wraps a run of writes in one transaction and coalesces articlesChanged/feedStateChanged/
     // feedsChanged/pendingActionsChanged into a single emission each when the outermost endBulk()
     // runs. Calls nest via m_bulkDepth (only the outermost begin/endBulk pair touches the database
-    // transaction — Qt's SQLite driver does not support nested transaction()/commit() calls), so a
-    // Store method that runs its own transaction internally (e.g. upsertArticles) skips that when
-    // already inside a bulk. Callers doing many writes in a loop (e.g. SyncEngine::applyBatch)
+    // transaction — Qt's SQLite driver does not support nested transaction()/commit() calls).
+    // Callers doing many writes in a loop (e.g. SyncEngine::applyBatch)
     // should wrap the loop in begin/endBulk so that models listening for these signals re-read once
     // instead of once per row.
-    // Only pair a successful beginBulk with endBulk. A failed write can abort
-    // the whole batch by passing false. Only a committed batch emits signals.
+    // Only pair a successful beginBulk with endBulk. SQL failures abort the batch.
+    // Pass false for other errors. Only a committed batch emits signals.
     bool beginBulk(bool reserveWriter = false);
     bool endBulk(bool success = true);
 
@@ -150,6 +149,7 @@ signals:
     void pendingActionsChanged(const QList<qint64>& removedIds);
 
 private:
+    bool exec(QSqlQuery& query, const char* what) const;
     bool migrate(QString* error);
     qint64 findOrInsertFolder(const FolderRecord& f);
     qint64 insertFolder(const FolderRecord& f);
@@ -164,7 +164,7 @@ private:
     QSqlDatabase m_db;
     QString m_connectionName;
     int m_bulkDepth = 0;
-    bool m_bulkFailed = false;
+    mutable bool m_bulkFailed = false;  // failed lookups also invalidate the transaction
     bool m_pendingFeedsChanged = false;
     bool m_pendingArticlesChanged = false;
     bool m_pendingQueueChanged = false;

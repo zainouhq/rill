@@ -1,5 +1,6 @@
 #include <QtTest>
 #include <QFile>
+#include <QSqlQuery>
 #include <QNetworkAccessManager>
 #include <limits>
 #include "store/Store.h"
@@ -234,6 +235,95 @@ private slots:
         QCOMPARE(srv.requests.size(), 1);
         QCOMPARE(srv.requests[0].path, "/b.xml");
         QCOMPARE(s.articles({ViewKind::All}).size(), 2);
+    }
+    void failedSyncWriteKeepsCheckpoint_data() {
+        QTest::addColumn<QString>("phase");
+        QTest::addColumn<QString>("statement");
+        QTest::newRow("remote-article") << "remote" << "INSERT ON articles WHEN NEW.guid='second'";
+        QTest::newRow("local-article") << "local" << "INSERT ON articles WHEN NEW.guid='second'";
+        QTest::newRow("validators") << "local" << "UPDATE OF etag ON feeds";
+        QTest::newRow("feed-delete") << "subscriptions" << "DELETE ON feeds";
+        QTest::newRow("folder-delete") << "subscriptions" << "DELETE ON folders";
+        QTest::newRow("remote-state") << "state" << "UPDATE OF is_starred ON articles";
+        QTest::newRow("checkpoint") << "checkpoint" << "UPDATE OF last_sync_at ON accounts";
+    }
+    void failedSyncWriteKeepsCheckpoint() {
+        QFETCH(QString, phase);
+        QFETCH(QString, statement);
+        QTemporaryDir dir;
+        const auto path = dir.filePath("sync.db");
+        Store s; QVERIFY(s.open(path));
+        AccountRecord a; a.kind = phase == "local" ? "local" : "freshrss"; a.name = "Test";
+        const auto account = s.addAccount(a);
+        s.setAccountSyncResult(account, 123, {});
+        FeedRecord f; f.accountId = account; f.url = "https://x/feed"; f.title = "Old"; f.remoteId = "feed/1";
+        f.id = s.upsertFeed(f);
+        if (phase == "subscriptions") {
+            FolderRecord folder; folder.accountId = account; folder.title = "Old"; folder.remoteId = "label/1";
+            QVERIFY(s.upsertFolder(folder));
+        }
+        ArticleRecord art; art.feedId = f.id; art.guid = art.remoteId = art.title = "first";
+        if (phase == "state") QVERIFY(s.insertRemoteArticle(art));
+        SyncEngine e(s); e.setClock([] { return kNow; });
+        e.setSourceFactory([&](const AccountRecord&, QObject* parent) {
+            auto* src = new FakeSource(parent);
+            if (phase == "subscriptions") {
+                src->subs.authoritative = true;
+                FeedRecord fresh; fresh.remoteId = "feed/2"; fresh.url = "https://y/feed"; fresh.title = "New";
+                src->subs.feeds << fresh;
+            } else if (phase == "local") {
+                FeedFetchResult result; result.feedId = f.id; result.etag = "new";
+                for (const auto name : {"first", "second"}) {
+                    ParsedItem item; item.guid = item.title = name;
+                    result.feed.items << item;
+                }
+                src->batch.results << result;
+            } else if (phase == "remote") {
+                auto second = art; second.guid = second.remoteId = "second";
+                src->batch.remoteArticles << art << second;
+            } else if (phase == "state") {
+                src->state.available = true;
+                src->state.starredRemoteIds.insert("first");
+            }
+            return src;
+        });
+        QSignalSpy finished(&e, &SyncEngine::accountFinished);
+        QSignalSpy articles(&s, &Store::articlesChanged);
+        QSignalSpy feeds(&s, &Store::feedsChanged);
+        {
+            auto db = QSqlDatabase::addDatabase("QSQLITE", path);
+            db.setDatabaseName(path);
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            QVERIFY(q.exec("CREATE TRIGGER reject_write BEFORE " + statement + " BEGIN SELECT RAISE(ABORT,'stop'); END"));
+            RUN_AND_WAIT(e, e.refreshAll(true));
+            QVERIFY(q.exec("DROP TRIGGER reject_write"));
+        }
+        QSqlDatabase::removeDatabase(path);
+        QVERIFY(!finished.first()[1].toString().isEmpty());
+        QCOMPARE(s.account(account)->lastSyncAt, 123);
+        QCOMPARE(articles.size(), 0);
+        QCOMPARE(feeds.size(), 0);
+        QVERIFY(s.feed(f.id));
+        QVERIFY(s.feed(f.id)->etag.isEmpty());
+        QCOMPARE(s.feeds(account).size(), 1);
+        QCOMPARE(s.articles({ViewKind::All}).size(), phase == "state" ? 1 : 0);
+        if (phase == "state") QVERIFY(!s.articles({ViewKind::All}).first().isRead);
+        if (phase == "subscriptions") QCOMPARE(s.folders(account).size(), 1);
+        RUN_AND_WAIT(e, e.refreshAll(true));
+        QVERIFY(finished.last()[1].toString().isEmpty());
+        QCOMPARE(s.account(account)->lastSyncAt, kNow);
+        if (phase == "subscriptions") {
+            QCOMPARE(s.feeds(account).size(), 1);
+            QCOMPARE(s.feeds(account).first().title, "New");
+            QVERIFY(s.folders(account).isEmpty());
+        } else if (phase == "state") {
+            const auto row = s.articles({ViewKind::All}).first();
+            QVERIFY(row.isRead && row.isStarred);
+        } else if (phase != "checkpoint") {
+            QCOMPARE(s.articles({ViewKind::All}).size(), 2);
+            if (phase == "local") QCOMPARE(s.feed(f.id)->etag, "new");
+        }
     }
     void reconcilesAuthoritativeSubscriptionsAndInsertsRemoteArticles() {
         Store s; QVERIFY(s.open(":memory:"));
