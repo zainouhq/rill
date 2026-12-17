@@ -30,6 +30,18 @@ bool exec(QSqlQuery& q, const char* what) {
     return true;
 }
 
+// A savepoint also works inside a bulk transaction. With WAL, a competing
+// commit invalidates the read snapshot, so the subsequent write fails safely.
+template<typename Write>
+bool atomicWrite(QSqlDatabase db, Write write) {
+    QSqlQuery q(db);
+    if (!q.exec("SAVEPOINT rill_write")) return false;
+    if (write() && q.exec("RELEASE rill_write")) return true;
+    q.exec("ROLLBACK TO rill_write");
+    q.exec("RELEASE rill_write");
+    return false;
+}
+
 QVariant optId(const std::optional<qint64>& v) { return v ? QVariant(*v) : QVariant(); }
 
 // QSqlQuery runs one statement at a time. Split on ";\n" but keep
@@ -406,23 +418,28 @@ std::optional<FolderRecord> Store::folder(qint64 id) const {
 }
 
 bool Store::moveFolder(qint64 id, std::optional<qint64> parentId, const QString& newTitle) {
-    QSqlQuery q(m_db);
-    q.prepare(folderTree + "SELECT f.account_id, f.parent_id, (SELECT MAX(depth) FROM tree) "
-              "FROM folders f JOIN accounts a ON a.id = f.account_id "
-              "WHERE f.id = ? AND f.remote_id IS NULL AND a.kind = 'local'");
-    q.addBindValue(id); q.addBindValue(id);
-    if (!exec(q, "moveFolder/find") || !q.next()) return false;
-    const auto accountId = q.value(0).toLongLong();
-    const auto oldParent = q.value(1);
-    const int height = q.value(2).toInt();
-    q.finish();
-    if (parentId && !validParent(accountId, *parentId, id, height)) return false;
-    if (newTitle.isNull() && (parentId ? oldParent.toLongLong() == *parentId : oldParent.isNull())) return true;
-    q.prepare("UPDATE folders SET parent_id = ?, title = COALESCE(?, title) WHERE id = ? AND account_id = ?");
-    q.addBindValue(optId(parentId)); q.addBindValue(newTitle); q.addBindValue(id); q.addBindValue(accountId);
-    if (!exec(q, "moveFolder") || q.numRowsAffected() != 1) return false;
-    signalFeedsChanged();
-    return true;
+    bool changed = false;
+    const bool ok = atomicWrite(m_db, [&] {
+        QSqlQuery q(m_db);
+        q.prepare(folderTree + "SELECT f.account_id, f.parent_id, (SELECT MAX(depth) FROM tree) "
+                  "FROM folders f JOIN accounts a ON a.id = f.account_id "
+                  "WHERE f.id = ? AND f.remote_id IS NULL AND a.kind = 'local'");
+        q.addBindValue(id); q.addBindValue(id);
+        if (!exec(q, "moveFolder/find") || !q.next()) return false;
+        const auto accountId = q.value(0).toLongLong();
+        const auto oldParent = q.value(1);
+        const int height = q.value(2).toInt();
+        q.finish();
+        if (parentId && !validParent(accountId, *parentId, id, height)) return false;
+        if (newTitle.isNull() && (parentId ? oldParent.toLongLong() == *parentId : oldParent.isNull())) return true;
+        q.prepare("UPDATE folders SET parent_id = ?, title = COALESCE(?, title) WHERE id = ? AND account_id = ?");
+        q.addBindValue(optId(parentId)); q.addBindValue(newTitle); q.addBindValue(id); q.addBindValue(accountId);
+        if (!exec(q, "moveFolder") || q.numRowsAffected() != 1) return false;
+        changed = true;
+        return true;
+    });
+    if (ok && changed) signalFeedsChanged();
+    return ok;
 }
 
 QList<FolderRecord> Store::folders(qint64 accountId) const {

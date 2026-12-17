@@ -1,4 +1,5 @@
 #include <QtTest>
+#include <thread>
 #include <QTemporaryDir>
 #include <QFile>
 #include <QSqlDatabase>
@@ -12,6 +13,36 @@ using namespace rill;
 class tst_store : public QObject {
     Q_OBJECT
 private slots:
+    void opposingMovesCannotHideBothRoots() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("moves.db");
+        Store store; QVERIFY(store.open(path));
+        AccountRecord a; a.kind = "local"; a.name = "Local";
+        FolderRecord folder; folder.accountId = store.addAccount(a);
+        folder.title = "A"; const auto first = store.upsertFolder(folder);
+        folder.title = "B"; const auto second = store.upsertFolder(folder);
+        // WAL readers can still see the two roots until the other writer commits.
+        QSemaphore ready;
+        bool moved = false;
+        std::thread writer([&] {
+            Store other;
+            if (other.open(path)) {
+                other.beginBulk();
+                moved = other.moveFolder(first, second);
+                ready.release();
+                QThread::msleep(150);
+                other.endBulk();
+            } else ready.release();
+        });
+        ready.acquire();
+        const bool opposite = store.moveFolder(second, first);
+        writer.join();
+        QVERIFY(moved);
+        QVERIFY(!opposite);
+        QCOMPARE(store.folder(first)->parentId.value_or(0), second);
+        QVERIFY(!store.folder(second)->parentId);
+        QVERIFY(store.moveFolder(first, std::nullopt));
+    }
     void opensAndMigrates() {
         Store s; QString err;
         QVERIFY2(s.open(":memory:", &err), qPrintable(err));
