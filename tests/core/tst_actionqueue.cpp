@@ -44,6 +44,39 @@ private slots:
         q.record(acc, art1, "unread", 3);
         QCOMPARE(s.pendingActions(acc).last().action, "unread");
     }
+    void undoCancelledStreamKeepsEarlierAndLaterIntent() {
+        Store s; QVERIFY(s.open(":memory:")); seed(s);
+        ActionQueue q(s);
+        q.record(acc, art1, "unread", 1);
+        const auto stream = q.recordMarkAllRead(acc, "all", 2, 2);
+        q.record(acc, art1, "unread", 2);
+        q.record(acc, art2, "unread", 2);
+        q.record(acc, art2, "read", 2);
+        QVERIFY(q.undoReads(acc, {.restored = {}, .keptRead = {art2}, .keptUnread = {art1}}, stream, 2));
+        QCOMPARE(s.pendingActionsFor(acc, art1).size(), 1);
+        q.record(acc, art1, "read", 3);
+        const auto pending = s.pendingActions(acc);
+        QCOMPARE(pending.size(), 1);
+        QCOMPARE(pending.first().articleId, art2);
+        QCOMPARE(pending.first().action, "read");
+    }
+    void undoUnacknowledgedStreamOrdersCorrections() {
+        Store s; QVERIFY(s.open(":memory:")); seed(s);
+        ActionQueue q(s);
+        const auto stream = q.recordMarkAllRead(acc, "all", 2, 2);
+        FakeSource src;
+        src.failActions.insert("mark_all_read");
+        src.failureMessage = "network: lost response";
+        q.drain(src, acc, [](auto r) { QCOMPARE(r.failed, 1); });
+        QVERIFY(q.undoReads(acc, {.restored = {art1, art2}, .keptRead = {}, .keptUnread = {}}, stream, 3));
+        q.record(acc, art2, "read", 4);
+        src.failActions.clear();
+        q.drain(src, acc, [](auto r) { QCOMPARE(r.pushed, 2); });
+        QCOMPARE(src.pushed.first().action, "mark_all_read");
+        QCOMPARE(src.pushed.last().action, "unread");
+        QCOMPARE(src.pushed.last().articleId, art1);
+        QVERIFY(s.pendingActions(acc).isEmpty());
+    }
     void oppositeNames() {
         QCOMPARE(ActionQueue::opposite("read"), "unread");
         QCOMPARE(ActionQueue::opposite("unread"), "read");

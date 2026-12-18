@@ -50,7 +50,8 @@ void ActionQueue::record(qint64 accountId, qint64 articleId, const QString& acti
     m_store.enqueueAction(p);
 }
 
-bool ActionQueue::recordReads(qint64 accountId, const QList<qint64>& ids, qint64 now) {
+bool ActionQueue::recordReads(qint64 accountId, const QList<qint64>& ids, qint64 now, bool read) {
+    if (ids.isEmpty()) return true;
     if (!m_store.beginBulk()) return false;
     // Apply record()'s coalescing rules in one pass. A stream edit separates
     // earlier actions from these reads, even when timestamps are identical.
@@ -63,20 +64,40 @@ bool ActionQueue::recordReads(qint64 accountId, const QList<qint64>& ids, qint64
     for (auto id : ids) {
         const auto last = latest.constFind(id);
         if (last == latest.cend()) fresh << id;
-        else if (last->action == "unread") {
+        else if (last->action == (read ? "unread" : "read")) {
             if (mayHaveReachedServer(*last)) fresh << id;
             else cancel << last->id;
         }
     }
-    const bool saved = m_store.removeActions(cancel) && m_store.enqueueReads(accountId, fresh, now);
+    const bool saved = m_store.removeActions(cancel) && m_store.enqueueReads(accountId, fresh, now, read);
     return m_store.endBulk(saved);
 }
 
-bool ActionQueue::recordMarkAllRead(qint64 accountId, const QString& scope, qint64 cutoff, qint64 now) {
+bool ActionQueue::undoReads(qint64 accountId, const UndoReadResult& changes, qint64 streamId, qint64 now) {
+    if (!m_store.beginBulk()) return false;
+    const auto stream = streamId ? m_store.pendingAction(streamId) : std::nullopt;
+    if (stream && (stream->accountId != accountId || stream->action != "mark_all_read"))
+        return m_store.endBulk(false);
+    if (stream && !mayHaveReachedServer(*stream)) {
+        // Nothing after this boundary could have pushed a read edit yet.
+        // Remove reversals made redundant by cancellation, and replay later
+        // unread -> read pairs which previously relied on the stream.
+        QList<qint64> cancel{streamId};
+        for (const auto& a : m_store.pendingActions(accountId))
+            if (a.id > streamId && a.action == "unread" && a.articleId && changes.keptUnread.contains(*a.articleId))
+                cancel << a.id;
+        return m_store.endBulk(m_store.removeActions(cancel) && recordReads(accountId, changes.keptRead, now));
+    }
+    // A delivered or uncertain stream needs ordered corrections. Individual
+    // reads still in the queue can coalesce with their inverses as usual.
+    return m_store.endBulk(recordReads(accountId, changes.restored, now, false));
+}
+
+qint64 ActionQueue::recordMarkAllRead(qint64 accountId, const QString& scope, qint64 cutoff, qint64 now) {
     PendingAction p;
     p.accountId = accountId; p.action = "mark_all_read";
     p.scope = scope + '|' + QString::number(cutoff); p.createdAt = now;
-    return m_store.enqueueAction(p) != 0;
+    return m_store.enqueueAction(p);
 }
 
 void ActionQueue::drain(Source& source, qint64 accountId, std::function<void(DrainResult)> done) {

@@ -1263,6 +1263,8 @@ MarkAllReadResult Store::markAllRead(const ViewSelector& view, qint64 cutoffFetc
 MarkAllReadResult Store::markReadByIds(const QList<qint64>& ids, const QHash<qint64, qint64>& revisions,
                                        const QSet<qint64>& excludedAccounts) {
     MarkAllReadResult result;
+    // Share the confirmation snapshot. Only idsByAccount determines membership.
+    result.unreadRevisions = revisions;
     if (ids.isEmpty() || !beginBulk()) return {};
     constexpr int kChunk = 500;
     for (qsizetype i = 0; i < ids.size(); i += kChunk) {
@@ -1281,6 +1283,7 @@ MarkAllReadResult Store::markReadByIds(const QList<qint64>& ids, const QHash<qin
             if (excludedAccounts.contains(sel.value(1).toLongLong())) continue;
             if (!revisions.isEmpty() && revisions.value(id, -1) != sel.value(2).toLongLong()) continue;
             eligible << id;
+            if (revisions.isEmpty()) result.unreadRevisions.insert(id, sel.value(2).toLongLong());
             result.idsByAccount[sel.value(1).toLongLong()] << id;
         }
         if (sel.lastError().isValid()) { endBulk(false); return {}; }
@@ -1294,6 +1297,42 @@ MarkAllReadResult Store::markReadByIds(const QList<qint64>& ids, const QHash<qin
     }
     if (result.changed > 0) signalArticlesChanged();
     if (!endBulk()) return {};
+    return result;
+}
+
+// The caller holds the writer transaction through queue reconciliation. An
+// unread revision changes even if the user later toggles back to read.
+std::optional<UndoReadResult> Store::undoMarkRead(qint64 accountId, const QList<qint64>& ids,
+                                                   const QHash<qint64, qint64>& revisions) {
+    Q_ASSERT(m_bulkDepth > 0);
+    UndoReadResult result;
+    constexpr int chunkSize = 500;
+    for (qsizetype i = 0; i < ids.size(); i += chunkSize) {
+        const auto chunk = ids.mid(i, chunkSize);
+        QSqlQuery select(m_db);
+        select.prepare(QStringLiteral("SELECT a.id, a.unread_revision, a.is_read FROM articles a JOIN feeds f ON f.id=a.feed_id "
+                                      "WHERE f.account_id=? AND a.id IN (%1)")
+                           .arg(QStringList(chunk.size(), QStringLiteral("?")).join(',')));
+        select.addBindValue(accountId);
+        for (auto id : chunk) select.addBindValue(id);
+        if (!exec(select, "undoMarkRead/select")) return std::nullopt;
+        QList<qint64> restore;
+        while (select.next()) {
+            const auto id = select.value(0).toLongLong();
+            if (!select.value(2).toBool()) result.keptUnread.insert(id);
+            else if (select.value(1).toLongLong() != revisions.value(id, -1)) result.keptRead << id;
+            else restore << id;
+        }
+        if (select.lastError().isValid()) return std::nullopt;
+        if (restore.isEmpty()) continue;
+        QSqlQuery update(m_db);
+        update.prepare(QStringLiteral("UPDATE articles SET is_read=0 WHERE id IN (%1)")
+                           .arg(QStringList(restore.size(), QStringLiteral("?")).join(',')));
+        for (auto id : restore) update.addBindValue(id);
+        if (!exec(update, "undoMarkRead/update") || update.numRowsAffected() != restore.size()) return std::nullopt;
+        result.restored.append(restore);
+        for (auto id : restore) signalArticlesChanged(id);
+    }
     return result;
 }
 
@@ -1574,7 +1613,7 @@ qint64 Store::enqueueAction(const PendingAction& a) {
     return q.lastInsertId().toLongLong();
 }
 
-bool Store::enqueueReads(qint64 accountId, const QList<qint64>& articleIds, qint64 now) {
+bool Store::enqueueReads(qint64 accountId, const QList<qint64>& articleIds, qint64 now, bool read) {
     if (articleIds.isEmpty()) return true;
     if (!beginBulk()) return false;
     constexpr int chunkSize = 500;
@@ -1582,10 +1621,10 @@ bool Store::enqueueReads(qint64 accountId, const QList<qint64>& articleIds, qint
         const auto chunk = articleIds.mid(i, chunkSize);
         QSqlQuery q(m_db);
         q.prepare(QStringLiteral("INSERT INTO pending_actions(account_id, article_id, action, created_at) "
-                                 "SELECT f.account_id, a.id, 'read', ? FROM articles a JOIN feeds f ON f.id=a.feed_id "
+                                 "SELECT f.account_id, a.id, ?, ? FROM articles a JOIN feeds f ON f.id=a.feed_id "
                                  "WHERE f.account_id=? AND a.id IN (%1) ORDER BY a.id")
                       .arg(QStringList(chunk.size(), QStringLiteral("?")).join(',')));
-        q.addBindValue(now); q.addBindValue(accountId);
+        q.addBindValue(read ? "read" : "unread"); q.addBindValue(now); q.addBindValue(accountId);
         for (auto id : chunk) q.addBindValue(id);
         if (!exec(q, "enqueueReads") || q.numRowsAffected() != chunk.size()) return endBulk(false);
     }

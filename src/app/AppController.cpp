@@ -195,7 +195,9 @@ int AppController::unreadCountInView(int viewKind, const QVariant& idValue) {
 
 // A stream scope uses one server call per account. Explicit IDs remain individually
 // cancellable until their batch goes on the wire. Local and Read Later queue nothing.
-bool AppController::queueMarkedRead(const QHash<qint64, QList<qint64>>& idsByAccount, const QString& scope, qint64 now) {
+int AppController::finishMarkRead(MarkAllReadResult result, const QString& scope, qint64 now) {
+    QHash<qint64, qint64> streams;
+    const auto& idsByAccount = result.idsByAccount;
     for (auto it = idsByAccount.cbegin(); it != idsByAccount.cend(); ++it) {
         const auto account = m_store.account(it.key());
         if (it->isEmpty() || !account || account->kind == "local" || account->kind == "readlater") continue;
@@ -205,12 +207,43 @@ bool AppController::queueMarkedRead(const QHash<qint64, QList<qint64>>& idsByAcc
         // since then has never been shown here, so it must stay unread there.
         const qint64 cutoff = account->lastSyncAt > 0 ? std::min(account->lastSyncAt, now) : now;
         auto& queue = m_engine.queue();
-        const bool queued = scope.isEmpty() || !caps.markAllRead
-            ? queue.recordReads(it.key(), *it, now)
-            : queue.recordMarkAllRead(it.key(), scope, cutoff, now);
-        if (!queued) return false;
+        if (scope.isEmpty() || !caps.markAllRead) {
+            if (queue.recordReads(it.key(), *it, now)) continue;
+        } else {
+            const auto stream = queue.recordMarkAllRead(it.key(), scope, cutoff, now);
+            if (stream) { streams.insert(it.key(), stream); continue; }
+        }
+        m_store.endBulk(false);
+        return 0;
     }
-    return true;
+    if (!m_store.endBulk() || !result.changed) return 0;
+    m_lastMarkRead = std::move(result);
+    m_readStreams = std::move(streams);
+    emit markReadUndoChanged(m_lastMarkRead.changed);
+    return m_lastMarkRead.changed;
+}
+
+int AppController::undoMarkRead() {
+    if (!m_lastMarkRead.changed || !m_store.beginBulk(/*reserveWriter=*/true)) return 0;
+    const auto now = QDateTime::currentSecsSinceEpoch();
+    int changed = 0;
+    for (auto it = m_lastMarkRead.idsByAccount.cbegin(); it != m_lastMarkRead.idsByAccount.cend(); ++it) {
+        const auto account = m_store.account(it.key());
+        if (!account) continue;
+        const auto actions = articleActions(*account);
+        if (!actions.read) continue;
+        const auto result = m_store.undoMarkRead(it.key(), *it, m_lastMarkRead.unreadRevisions);
+        if (!result || (actions.remote && !m_engine.queue().undoReads(it.key(), *result, m_readStreams.value(it.key()), now))) {
+            m_store.endBulk(false);
+            return 0;
+        }
+        changed += int(result->restored.size());
+    }
+    if (!m_store.endBulk()) return 0;
+    m_lastMarkRead = {};
+    m_readStreams.clear();
+    emit markReadUndoChanged(0);
+    return changed;
 }
 
 bool AppController::hasReadOnlyUnread() const {
@@ -233,10 +266,8 @@ int AppController::confirmMarkAllRead() {
 
 int AppController::markReadByIds(const QList<qint64>& ids, const QHash<qint64, qint64>& revisions) {
     if (ids.isEmpty() || !m_store.beginBulk(/*reserveWriter=*/true)) return 0;
-    const auto result = m_store.markReadByIds(ids, revisions, readOnlyAccounts());
     // A server stream could now include arrivals outside the confirmed or searched set.
-    const bool queued = queueMarkedRead(result.idsByAccount, QString(), QDateTime::currentSecsSinceEpoch());
-    return m_store.endBulk(queued) ? result.changed : 0;
+    return finishMarkRead(m_store.markReadByIds(ids, revisions, readOnlyAccounts()), {}, QDateTime::currentSecsSinceEpoch());
 }
 
 int AppController::markAllRead(int viewKind, const QVariant& idValue) {
@@ -262,9 +293,7 @@ int AppController::markAllRead(int viewKind, const QVariant& idValue) {
         }
     }
     if (!m_store.beginBulk()) return 0;
-    const auto r = m_store.markAllRead(v, now, readOnlyAccounts());
-    const bool queued = queueMarkedRead(r.idsByAccount, scope, now);
-    return m_store.endBulk(queued) ? r.changed : 0;
+    return finishMarkRead(m_store.markAllRead(v, now, readOnlyAccounts()), scope, now);
 }
 
 void AppController::openInBrowser(const QString& url, bool background) {

@@ -62,6 +62,7 @@ public:
     Q_INVOKABLE int prepareMarkAllRead();
     Q_INVOKABLE int confirmMarkAllRead();
     Q_INVOKABLE void cancelMarkAllRead() { m_confirmReadIds.clear(); }
+    Q_INVOKABLE int undoMarkRead();
     Q_INVOKABLE int markAllRead(int viewKind, const QVariant& idValue);
     Q_INVOKABLE void openInBrowser(const QString& url, bool background);
     Q_INVOKABLE void copyLink(const QString& url);
@@ -115,6 +116,7 @@ signals:
     void articleDetailsChanged();
     void readerReady(qint64 articleId);
     void readerFailed(qint64 articleId, const QString& error);
+    void markReadUndoChanged(int count);
     void toast(const QString& message);
     void raiseRequested();
     void subscriptionRequested(const QString& url, const QString& displayUrl);
@@ -137,7 +139,7 @@ private:
     ArticleActions articleActions(const rill::AccountRecord& account) const;
     QSet<qint64> readOnlyAccounts() const;
     void changeFlag(qint64 articleId, bool readFlag, bool value);
-    bool queueMarkedRead(const QHash<qint64, QList<qint64>>& idsByAccount, const QString& scope, qint64 now);
+    int finishMarkRead(rill::MarkAllReadResult result, const QString& scope, qint64 now);
     int markReadByIds(const QList<qint64>& ids, const QHash<qint64, qint64>& revisions = {});
     QString searchFor(const rill::ViewSelector& view) const;
     void updatePendingCount(const QList<qint64>& removedIds = {});
@@ -161,6 +163,8 @@ private:
     rill::AccountsModel m_accounts;
     rill::ViewSelector m_view;
     QHash<qint64, qint64> m_confirmReadIds;
+    rill::MarkAllReadResult m_lastMarkRead;
+    QHash<qint64, qint64> m_readStreams; // account -> queued stream action id
     qint64 m_accountFilter = 0;
     int m_pendingCount = 0;
     qint64 m_pendingAtJobStart = 0;               // largest pending ID when the current account job began
