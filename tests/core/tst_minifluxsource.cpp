@@ -27,6 +27,124 @@ private slots:
         server.routeStatic("/reader/v1/me", 200, R"({"id":7})", {{"Content-Range", "bytes 0-7/100"}});
         authenticate();
     }
+    void limitCombinedReplies() {
+        FakeMinifluxServer server;
+        server.routeStatic("/reader/v1/me", 200, R"({"id":7})");
+        MinifluxClient client(nullptr, 12);
+        std::optional<Result<QString>> result;
+        client.authenticate(server.endpoint(), server.key.toUtf8(), [&](auto r) { result = r; });
+        QTRY_VERIFY(result && result->ok);
+        std::optional<Result<QJsonDocument>> page;
+        client.get("me", {}, [&](auto r) { page = r; });
+        QTRY_VERIFY(page.has_value());
+        QVERIFY(!page->ok && page->error.contains("too large"));
+    }
+    void unlockAndRetryAutomatically() {
+        Store store;
+        QVERIFY(store.open(":memory:"));
+        FakeMinifluxServer server;
+        QNetworkAccessManager nam;
+        auto keys = std::make_shared<FakeKeyring>();
+        AccountRecord a;
+        a.kind = "miniflux"; a.name = "Work"; a.endpoint = server.endpoint(); a.username = "7"; a.authToken = "slot";
+        a.id = store.addAccount(a);
+        keys->write(MinifluxKeyring::slotFor(a), server.key.toUtf8());
+        SyncEngine engine(store);
+        engine.setProviders(appProviders(store, nam, keys));
+        QSignalSpy finished(&engine, &SyncEngine::finished);
+        keys->available = false;
+        engine.refreshAll(false);
+        QTRY_COMPARE(finished.size(), 1);
+        QVERIFY(server.requests.isEmpty());
+        keys->available = true;
+        engine.refreshAll(false);
+        QTRY_COMPARE(finished.size(), 2);
+        QVERIFY(store.account(a.id)->lastSyncAt > 0);
+        QVERIFY(store.articleByRemoteId(a.id, "1")->isStarred);
+    }
+    void disconnectReleasesQueue() {
+        Store store;
+        QVERIFY(store.open(":memory:"));
+        FakeMinifluxServer first, second;
+        QNetworkAccessManager nam;
+        auto keys = std::make_shared<FakeKeyring>();
+        AccountRecord a;
+        a.kind = "miniflux"; a.name = "Work"; a.endpoint = first.endpoint(); a.username = "7"; a.authToken = "slot";
+        const auto id = store.addAccount(a);
+        keys->write(MinifluxKeyring::slotFor(a), first.key.toUtf8());
+        a.endpoint = second.endpoint();
+        const auto other = store.addAccount(a);
+        keys->write(MinifluxKeyring::slotFor(a), second.key.toUtf8());
+        SyncEngine engine(store);
+        engine.setProviders(appProviders(store, nam, keys));
+        QSignalSpy finished(&engine, &SyncEngine::finished);
+        first.route("/reader/v1/entries", [&](const auto&) {
+            QTimer::singleShot(20, &store, [&] { store.removeAccount(id); });
+            return FakeHttpServer::Response{200, " ", {}, 100};
+        });
+        engine.refreshAll(true);
+        QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 2000);
+        QCOMPARE(first.requests.size(), 4);
+        QVERIFY(store.account(other)->lastSyncAt > 0);
+    }
+    void preserveReaderAndNewerSnapshot_data() {
+        QTest::addColumn<bool>("concurrent");
+        QTest::newRow("reader") << false;
+        QTest::newRow("same-second writer") << true;
+    }
+    void preserveReaderAndNewerSnapshot() {
+        QFETCH(bool, concurrent);
+        QTemporaryDir dir;
+        const auto db = dir.filePath("test.db");
+        Store store, writer;
+        QVERIFY(store.open(db));
+        QVERIFY(writer.open(db));
+        FakeMinifluxServer server;
+        QNetworkAccessManager nam;
+        auto keys = std::make_shared<FakeKeyring>();
+        AccountRecord a;
+        a.kind = "miniflux"; a.name = "Work"; a.endpoint = server.endpoint(); a.username = "7"; a.authToken = "slot";
+        a.id = store.addAccount(a);
+        keys->write(MinifluxKeyring::slotFor(a), server.key.toUtf8());
+        SyncEngine engine(store);
+        engine.setProviders(appProviders(store, nam, keys));
+        engine.setClock([] { return 1797552000; });
+        QSignalSpy finished(&engine, &SyncEngine::finished);
+        engine.refreshAccount(a.id);
+        QTRY_COMPARE(finished.size(), 1);
+        const auto old = store.articleByRemoteId(a.id,"1");
+        QVERIFY(old && old->isStarred);
+        QVERIFY(store.setReaderHtml(old->id, old->url, "cached"));
+        qint64 added = 0;
+        if (concurrent) {
+            server.onPage = [&] {
+                // Last response, so only the check under the writer lock can stop the stale import.
+                if (added || !server.requests.last().query.contains("offset=2")) return;
+                FeedRecord f;
+                f.accountId = a.id; f.remoteId = "42"; f.url = "https://new.test/feed";
+                QVERIFY(writer.beginBulk());
+                added = writer.upsertFeed(f);
+                QVERIFY(writer.setAccountSyncResult(a.id, 1797552000, {}));
+                QVERIFY(writer.endBulk());
+            };
+        } else {
+            server.brokenUrl = true;
+            engine.setClock([] { return 1797552100; });
+        }
+        engine.refreshAccount(a.id);
+        QTRY_COMPARE(finished.size(), 2);
+        Store reopened;
+        QVERIFY(reopened.open(db));
+        if (concurrent) QVERIFY(added && reopened.feed(added));
+        QCOMPARE(reopened.article(old->id)->readerHtml, "cached");
+        QCOMPARE(reopened.account(a.id)->lastSyncAt, 1797552000);
+        server.brokenUrl = false;
+        server.onPage = {};
+        engine.refreshAccount(a.id);
+        QTRY_COMPARE(finished.size(), 3);
+        QCOMPARE(reopened.article(old->id)->readerHtml, "cached");
+        QVERIFY(reopened.account(a.id)->lastError.isEmpty());
+    }
     void completeImportOrNothing() {
         QTemporaryDir dir;
         const auto db = dir.filePath("test.db");
@@ -77,7 +195,7 @@ private slots:
         const auto before = server.requests.size();
         refresh();
         QCOMPARE(server.requests.size(), before);
-        QVERIFY(store.account(a.id)->lastError.startsWith("auth:"));
+        QVERIFY(store.account(a.id)->lastError.startsWith("keyring:"));
         keys->available = true;
         server.interrupted = true;
         refresh();
@@ -118,10 +236,14 @@ private slots:
         }
         QSqlDatabase::removeDatabase(db);
         // A re-login from another writer invalidates the response already on the wire.
+        const auto beforeRotation = server.requests.size();
         server.onPage = [&] { reopened.setAccountAuthToken(a.id, "new-reference"); };
         refresh();
         QVERIFY(reopened.feed(missing));
         QCOMPARE(reopened.account(a.id)->lastSyncAt, now - 600);
+        QCOMPARE(server.requests.size() - beforeRotation, 4);
+        QVERIFY(!store.removeAccount(a.id, a.authToken));
+        QVERIFY(reopened.account(a.id));
         server.onPage = {};
         keys->write(MinifluxKeyring::slotFor(*reopened.account(a.id)), server.key.toUtf8());
         refresh();

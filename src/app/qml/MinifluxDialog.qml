@@ -41,7 +41,7 @@ Dialog {
         }
     }
     TextField { id: name; width: parent.width; placeholder: "Account name"; enabled: !dlg.accountId && !dlg.busy; onAccepted: server.focusInput() }
-    TextField { id: server; width: parent.width; placeholder: "Server URL"; enabled: !dlg.accountId && !dlg.busy; onAccepted: key.focusInput() }
+    TextField { id: server; width: parent.width; placeholder: "Server URL"; enabled: !dlg.accountId && !dlg.busy; onAccepted: key.focusInput(); onTextChanged: message.text = "" }
     TextField {
         id: key
         width: parent.width

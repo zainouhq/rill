@@ -111,6 +111,8 @@ public:
     virtual void pushReadBatch(const QStringList&, Callback<Unit> done) {
         done(Result<Unit>::failure("Read batches unsupported"));
     }
+    // A superseded job must not publish an import or overwrite a newer sync result.
+    virtual bool isCurrent() const { return true; }
     virtual SourceCapabilities capabilities() const { return {}; }
     virtual void applySubscriptionChange(const SubscriptionChange&, Callback<Unit> done) {
         done(Result<Unit>::failure("Subscription change unsupported"));

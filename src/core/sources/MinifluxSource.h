@@ -4,11 +4,14 @@
 
 namespace rill {
 
+class Store;
+
 class MinifluxSource final : public Source {
 public:
-    MinifluxSource(AccountRecord account, std::shared_ptr<MinifluxKeyring> keys, QObject* parent);
+    MinifluxSource(const Store& store, AccountRecord account, std::shared_ptr<MinifluxKeyring> keys, QObject* parent);
     static SourceCapabilities providerCapabilities() { return {.accountWideArticleIds = true}; }
     SourceCapabilities capabilities() const override { return providerCapabilities(); }
+    bool isCurrent() const override;
     void fetchSubscriptions(const QList<FeedRecord>&, Callback<SubscriptionSnapshot> done) override;
     void fetchItems(const QList<FeedRecord>&, const SyncCursor& cursor, Callback<ItemBatch> done) override;
     void fetchStateIds(Callback<StateSnapshot> done) override;
@@ -22,6 +25,8 @@ private:
     void page(Stream stream, int offset, int expected, qint64 previousId, Callback<ItemBatch> done);
     bool append(const QJsonObject& entry, Stream stream);
 
+    const Store& m_store;
+    std::optional<qint64> m_version;
     AccountRecord m_account;
     std::shared_ptr<MinifluxKeyring> m_keys;
     MinifluxClient m_client;

@@ -9,6 +9,7 @@ public:
     int user = 7;
     bool interrupted = false;
     bool omitStars = false;
+    bool brokenUrl = false;
     bool omitFeed = false;
     int secondPages = 0;
     std::function<void()> onPage;

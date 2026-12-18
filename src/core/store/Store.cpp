@@ -350,10 +350,11 @@ bool Store::replaceCredential(const AccountRecord& previous, const QString& refe
     return true;
 }
 
-bool Store::removeAccount(qint64 id) {
+bool Store::removeAccount(qint64 id, const std::optional<QString>& expectedToken) {
     QSqlQuery q(m_db);
-    q.prepare("DELETE FROM accounts WHERE id = ?");
+    q.prepare(expectedToken ? "DELETE FROM accounts WHERE id = ? AND auth_token IS ?" : "DELETE FROM accounts WHERE id = ?");
     q.addBindValue(id);
+    if (expectedToken) q.addBindValue(nullIfEmpty(*expectedToken));
     if (!exec(q, "removeAccount") || q.numRowsAffected() != 1) return false;
     signalFeedsChanged();
     signalArticlesChanged();

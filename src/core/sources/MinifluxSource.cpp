@@ -1,5 +1,6 @@
 #include "MinifluxSource.h"
 #include "Url.h"
+#include "store/Store.h"
 #include "parse/HtmlText.h"
 #include <QJsonArray>
 #include <QJsonObject>
@@ -25,15 +26,29 @@ bool completeList(const QJsonDocument& document) {
 }
 }
 
-MinifluxSource::MinifluxSource(AccountRecord account, std::shared_ptr<MinifluxKeyring> keys, QObject* parent)
-    : Source(parent), m_account(std::move(account)), m_keys(std::move(keys)) {}
+MinifluxSource::MinifluxSource(const Store& store, AccountRecord account, std::shared_ptr<MinifluxKeyring> keys, QObject* parent)
+    : Source(parent), m_store(store), m_version(store.dataVersion()), m_account(std::move(account)), m_keys(std::move(keys)) {
+    m_client.setRequestGuard([this] { return isCurrent(); });
+    connect(&store, &Store::accountsChanged, this, [this] {
+        if (!isCurrent()) m_client.cancel();
+    });
+}
+
+bool MinifluxSource::isCurrent() const {
+    // PRAGMA data_version changes only for other connections, even when two
+    // refreshes commit during the same clock second. Also check local rotations.
+    const auto row = m_store.account(m_account.id);
+    return row && row->kind == m_account.kind && row->authToken == m_account.authToken
+        && row->endpoint == m_account.endpoint && row->username == m_account.username
+        && m_version && m_store.dataVersion() == m_version;
+}
 
 void MinifluxSource::fetchSubscriptions(const QList<FeedRecord>&, Callback<SubscriptionSnapshot> done) {
     using Response = Result<SubscriptionSnapshot>;
     QtConcurrent::run([keys = m_keys, slot = MinifluxKeyring::slotFor(m_account)] {
         return keys->read(slot);
     }).then(this, [this, done](const QByteArray& key) {
-        if (key.isEmpty()) return done(Response::failure("auth: Unlock the keyring or sign in again."));
+        if (key.isEmpty()) return done(Response::failure("keyring: Unlock the keyring or sign in again."));
         m_client.authenticate(m_account.endpoint, key, [this, done](Result<QString> result) {
             if (!result.ok) return done(Response::failure(result.error));
             if (result.value != m_account.username)
@@ -62,7 +77,9 @@ void MinifluxSource::listSubscriptions(Callback<SubscriptionSnapshot> done) {
                 FolderRecord folder;
                 folder.remoteId = remoteId(row.value("id"));
                 folder.title = row.value("title").toString();
-                counts.insert(folder.remoteId, row.value("feed_count").toInteger(-1));
+                const auto count = row.value("feed_count").toInteger(-1);
+                if (count < 0) return done(Response::failure("Invalid Miniflux feed count."));
+                counts.insert(folder.remoteId, count);
                 snap.folders << folder;
             }
             for (const auto& value : feeds.value.array()) {
@@ -73,7 +90,7 @@ void MinifluxSource::listSubscriptions(Callback<SubscriptionSnapshot> done) {
                 feed.url = row.value("feed_url").toString();
                 feed.siteUrl = row.value("site_url").toString();
                 feed.title = row.value("title").toString();
-                if (!counts.contains(folder) || !isWebUrl(QUrl(feed.url)))
+                if (counts.value(folder) <= 0 || !isWebUrl(QUrl(feed.url)))
                     return done(Response::failure("Invalid Miniflux subscription."));
                 --counts[folder];
                 m_feeds.insert(feed.remoteId);
@@ -110,7 +127,8 @@ void MinifluxSource::page(Stream stream, int offset, int expected, qint64 previo
         const auto entries = body.value("entries");
         const auto rows = entries.toArray();
         const auto next = offset + rows.size();
-        if (!entries.isArray() || total < next || total > 1000000 || (expected >= 0 && total != expected)
+        if (total > 100000) return done(Response::failure("Miniflux import too large."));
+        if (!entries.isArray() || total < next || (expected >= 0 && total != expected)
             || (rows.isEmpty() && next < total))
             return done(Response::failure("Incomplete Miniflux entry list."));
         auto last = previousId;
@@ -140,6 +158,8 @@ bool MinifluxSource::append(const QJsonObject& entry, Stream stream) {
     ArticleRecord a;
     a.remoteId = a.guid = remoteId(entry.value("id"));
     a.feedRemoteId = remoteId(entry.value("feed_id"));
+    a.url = entry.value("url").toString();
+    if (!isWebUrl(QUrl(a.url))) return false;
     const auto status = entry.value("status").toString();
     if (!m_feeds.contains(a.feedRemoteId) || (status != "read" && status != "unread")
         || !entry.value("starred").isBool()) return false;
@@ -160,7 +180,6 @@ bool MinifluxSource::append(const QJsonObject& entry, Stream stream) {
     a.publishedAt = published.toSecsSinceEpoch();
     a.title = HtmlText::titleText(entry.value("title").toString());
     a.author = entry.value("author").toString();
-    a.url = entry.value("url").toString();
     a.contentHtml = entry.value("content").toString();
     a.summary = HtmlText::summary(a.contentHtml);
     m_seen.insert(a.remoteId, m_items.remoteArticles.size());

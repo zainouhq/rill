@@ -256,9 +256,7 @@ void SyncEngine::fetchImport(Source* source, const AccountRecord& account, const
             // No writer lock during network I/O. Revalidate ownership and the
             // checkpoint under the lock before applying an authoritative list.
             const auto current = m_store.account(account.id);
-            const bool valid = current && current->authToken == account.authToken && current->kind == account.kind
-                && current->endpoint == account.endpoint && current->username == account.username
-                && current->lastSyncAt == account.lastSyncAt;
+            const bool valid = current && current->lastSyncAt == account.lastSyncAt && source->isCurrent();
             QString error = QStringLiteral("Cannot save account import");
             const bool saved = valid && reconcile(account, subs, true, error) && applyBatch(account, batch, true)
                 && m_store.applyRemoteState(account.id, state.value.unreadRemoteIds, state.value.starredRemoteIds).ok
@@ -279,11 +277,10 @@ void SyncEngine::finishAccount(Source* source, AccountRecord account, const QStr
         // without writing a sync result to a row that no longer exists.
         qCInfo(rillSync) << "account" << account.id << "removed mid-sync; skipping result write";
         emit accountFinished(account.id, QString());
-    } else if (error.startsWith("auth:") && current->authToken != account.authToken) {
-        // Signed in again while this run was still using the old token: its auth failure is stale, and
-        // writing it would bring the banner back and park the account. The re-login's own refresh,
-        // queued behind this run, syncs with the new token.
-        qCInfo(rillSync) << "account" << account.name << "re-authenticated mid-sync; dropping stale" << error;
+    } else if (!source->isCurrent() || (error.startsWith("auth:") && current->authToken != account.authToken)) {
+        // A newer import or login superseded this job. An old authentication
+        // failure would bring back the banner and park the account.
+        qCInfo(rillSync) << "account" << account.name << "changed mid-sync; dropping stale" << error;
         emit accountFinished(account.id, QString());
     } else {
         if (!error.isEmpty()) qCWarning(rillSync) << "account" << account.name << "failed:" << error;

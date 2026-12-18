@@ -792,11 +792,11 @@ void AppController::reloginAccount(qint64 accountId, const QString& password) {
 bool AppController::removeAccount(qint64 accountId) {
     const auto acc = m_store.account(accountId);
     if (!acc || acc->kind == "local" || acc->kind == "readlater") return false;
-    if (m_accountFilter == accountId) setAccountFilter(0);
-    if (!m_store.removeAccount(accountId)) {
+    if (!m_store.removeAccount(accountId, acc->authToken)) {
         emit toast("Could not remove the account.");
         return false;
     }
+    if (m_accountFilter == accountId) setAccountFilter(0);
     if (acc->kind == "miniflux") forgetMinifluxKey(*acc);
     return true;
 }

@@ -80,7 +80,9 @@ keyring. This also applies to the AppImage. On macOS, Rill uses Keychain.
 
 Imports are read-only. Rill imports unread and starred articles of any age,
 plus entries changed in the last 30 days on first sync. Subsequent refreshes
-include changes since the previous complete import. Use **Sign in again** to
+include changes since the previous complete import. Rill stops without applying
+changes if an import exceeds 128 MiB of JSON, 64 MiB in one response, or
+100,000 entries in any one list. Use **Sign in again** to
 replace the key for the same user. Removing an account deletes its local copy
 and requests removal of the stored key. Revoke the API key in Miniflux to
 invalidate it on the server.

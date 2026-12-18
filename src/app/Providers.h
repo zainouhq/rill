@@ -7,8 +7,8 @@
 inline QHash<QString, rill::SyncEngine::Provider> appProviders(rill::Store& store, QNetworkAccessManager& nam,
         std::shared_ptr<rill::MinifluxKeyring> keys = rill::MinifluxKeyring::platform()) {
     return {
-        {"miniflux", {rill::MinifluxSource::providerCapabilities(), [keys](const rill::AccountRecord& a, QObject* parent) {
-            return new rill::MinifluxSource(a, keys, parent);
+        {"miniflux", {rill::MinifluxSource::providerCapabilities(), [keys, &store](const rill::AccountRecord& a, QObject* parent) {
+            return new rill::MinifluxSource(store, a, keys, parent);
         }}},
         {"local", {rill::LocalSource::providerCapabilities(), [&nam](const rill::AccountRecord&, QObject* parent) {
             return new rill::LocalSource(&nam, parent);

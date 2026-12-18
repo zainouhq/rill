@@ -29,7 +29,7 @@ FakeMinifluxServer::FakeMinifluxServer() {
         }
         QJsonArray page;
         for (auto id : ids.mid(offset, 1)) {
-            page.append(QJsonObject{{"id", id}, {"feed_id",3}, {"title","News"}, {"url","https://example.test/post"},
+            page.append(QJsonObject{{"id", id}, {"feed_id",3}, {"title","News"}, {"url",brokenUrl && id == 1 ? QJsonValue() : QJsonValue("https://example.test/post")},
                 {"status", id == 21 || id == 22 ? "unread" : "read"}, {"starred", id == 1 || id == 21},
                 {"content","<p>Article</p>"}, {"published_at", id == 1 ? "2010-01-01T00:00:00Z" : "2026-12-17T00:01:00+01:00"}});
         }
