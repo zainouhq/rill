@@ -25,6 +25,11 @@ test -s "$home/feeds.db"
 expect_result 0 "3 skipped" "$opml"
 expect_result 1 "a display or running Rill instance is required"
 
+cat > "$home/private.opml" <<'OPML'
+<opml version="2.0"><body><outline text="https://example.org:443/rss?token=SECRET" xmlUrl="https://example.org:443/rss?token=SECRET"/></body></opml>
+OPML
+expect_result 0 "Imported 1 feed" --import "$home/private.opml"
+
 # A query must never initialize Qt Quick or create/migrate a database.
 export QT_QPA_PLATFORM=invalid
 status=0
@@ -61,13 +66,17 @@ with db:
     db.execute("INSERT INTO feeds(id,account_id,title,url) VALUES(99,99,'日本語','https://SECRET')")
     feed = db.execute("SELECT id FROM feeds WHERE title='Nested feed'").fetchone()[0]
     folder = db.execute("SELECT id FROM folders WHERE title='Tech'").fetchone()[0]
+    db.execute("UPDATE feeds SET folder_id=? WHERE id=99", (folder,))
     db.executemany("""INSERT INTO articles(id,feed_id,guid,title,body_text,published_at,fetched_at,is_read,is_starred)
                       VALUES(?,?,?,'Café planets','Čaj',?,100,?,1)""",
                    [(1,feed,'a',99,0),(2,99,'a',100,1),(9007199254740993,99,'b',100,0)])
+    db.execute("UPDATE articles SET is_starred=0 WHERE id=1")
 os.chmod(path, 0o640)
 version = db.execute('pragma data_version').fetchone()
 assert query('status')['unread'] == 2
 assert query('status','--account','99')['unread'] == 1
+assert any(row['folderId'] == str(folder) for row in query('feeds')['items'])
+assert query('feeds','--account','99')['items'][0]['folderId'] is None
 assert run('feeds','--account','99') == '99\t99\t日本語\n'
 assert query('feeds','--account','99')['items'][0]['title'] == '日本語'
 for command in [('articles',), ('search','planet','--mode','expanded')]:
@@ -91,21 +100,30 @@ assert db.execute('pragma data_version').fetchone() == version
 with db:
     db.execute("UPDATE articles SET title='https://example.org/?SECRET',url='https://example.org/?SECRET' WHERE id=2")
 run('article','2')
-query('articles','--starred')
+assert [a['id'] for a in query('articles','--starred')['items']] == ['9007199254740993','2']
+db.execute('BEGIN IMMEDIATE')
+db.execute('UPDATE articles SET is_read=1')
+assert query('status')['unread'] == 2
+db.rollback()
 
 # A running primary on the default database must not receive query requests.
 env = dict(os.environ, QT_QPA_PLATFORM='offscreen', QT_QUICK_BACKEND='software')
 if os.getuid() == 0:
     env['QTWEBENGINE_CHROMIUM_FLAGS'] = '--no-sandbox --disable-gpu'
-gui = subprocess.Popen([app], env=env)
+gui = subprocess.Popen([app,'--add','http://127.0.0.1:1/?token=SECRET'], env=env)
 try:
     for _ in range(100):
         assert gui.poll() is None
         p = subprocess.run([app,'status','--json'],capture_output=True)
-        if p.returncode == 0 and p.stdout:
+        if p.returncode == 0 and json.loads(p.stdout)['unread'] == 1:
             break
         time.sleep(0.05)
-    assert json.loads(p.stdout)['unread'] == 0
+    assert json.loads(p.stdout)['unread'] == 1
+    saved = json.loads(subprocess.check_output([app,'articles','--scope','read-later','--json']))
+    item = saved['items'][0]
+    assert 'SECRET' not in item['title']
+    for options in [[], ['--json']]:
+        assert b'SECRET' not in subprocess.check_output([app,'article',item['id'],*options])
     assert query('status')['unread'] == 2
     assert query('search','planet','--limit','1')['next'] == '100:9007199254740993'
     assert gui.poll() is None
@@ -114,6 +132,18 @@ finally:
     gui.wait(timeout=3)
 
 assert os.stat(path).st_mode & 0o777 == 0o640
+with db:
+    db.execute('ALTER TABLE pending_actions RENAME COLUMN delivery_started TO legacy')
+run('status',code=1)
+with db:
+    db.execute('ALTER TABLE pending_actions RENAME COLUMN legacy TO delivery_started')
+assert query('status')['unread'] == 2
+with db:
+    db.execute('ALTER TABLE folders RENAME COLUMN parent_id TO legacy')
+run('status',code=1)
+with db:
+    db.execute('ALTER TABLE folders RENAME COLUMN legacy TO parent_id')
+assert query('status')['unread'] == 2
 with db:
     db.execute('UPDATE schema_version SET version=1')
 run('status',code=1)

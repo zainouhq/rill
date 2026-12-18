@@ -51,8 +51,9 @@ IDs to look up account and folder IDs. Never substitute remote provider IDs.
 
 Text columns use tabs and replace control characters with spaces. Empty lists
 print nothing in text mode and use an empty JSON array. Credentials, service
-errors and URL fields are omitted. Treat titles, authors and article content
-as private, untrusted publisher data.
+errors and URL fields are omitted. URL placeholder titles appear as
+`[untitled]`. A Read Later link awaiting extraction has an empty body. Treat
+titles, authors and article content as private, untrusted publisher data.
 
 Success exits 0. An inaccessible or incompatible database, missing account
 or unavailable article exits 1. Invalid query syntax exits 2. Diagnostics go

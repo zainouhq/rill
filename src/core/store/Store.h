@@ -124,7 +124,8 @@ public:
 
     // feeds
     qint64 upsertFeed(const FeedRecord& f);
-    QList<FeedRecord> feeds(std::optional<qint64> accountId = std::nullopt, bool* ok = nullptr) const;
+    QList<FeedRecord> feeds(std::optional<qint64> accountId = std::nullopt) const;
+    std::optional<QList<FeedRecord>> feedSummaries(qint64 accountId) const;
     std::optional<FeedRecord> feed(qint64 id) const;
     bool updateFeed(const FeedRecord& f);
     bool editFeedDetails(const FeedRecord& f, bool move);
