@@ -2836,6 +2836,32 @@ private slots:
         QVERIFY(e.store.article(rust)->isStarred);
     }
 
+    void clearReadAfterFilterSwitch() {
+        QTemporaryDir dir;
+        Env e(dir.filePath("library.db"));
+        const auto fx = addRemoteAccounts(e.store);
+        e.c.setAccountFilter(fx.accA);
+        e.c.setViewMode(int(ViewFilter::All));
+        auto* list = e.c.articles();
+        const auto first = list->articleIdAt(0);
+        e.store.setRead(first, true);
+        bool finished = false;
+        e.store.publishImport(&e.engine, [] { return true; }, [](Store&) { return QString(); },
+                              [&](QString) { finished = true; });
+        e.c.setRead(first, false);
+        e.c.setStarred(first, true);
+        e.c.setViewMode(int(ViewFilter::Starred));
+        QCOMPARE(e.c.prepareMarkAllRead(), 1);
+        e.c.confirmMarkAllRead();
+        list->clearRead();
+        QCOMPARE(list->count(), 0);
+        QTRY_VERIFY(finished);
+        QVERIFY(e.store.article(first)->isRead);
+        QCOMPARE(list->count(), 0);
+        e.c.setRead(first, false);
+        QCOMPARE(list->articleIdAt(0), first);
+    }
+
     void nextPageDuringImport() {
         QTemporaryDir dir;
         Env e(dir.filePath("library.db"));

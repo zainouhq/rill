@@ -38,7 +38,9 @@ ArticleCursor key(const ArticleRecord& row) {
 ArticleListModel::ArticleListModel(Store& store, QObject* parent) : QAbstractListModel(parent), m_store(store) {
     connect(&m_store, &Store::articlesChanged, this, [this](const QSet<qint64>& markedUnread, const QSet<qint64>& flags) {
         // A cleared row may be revived even while it is outside this page or search.
-        m_hidden.subtract(markedUnread);
+        // An intermediate unread write can precede a queued read. Reconcile
+        // rows cleared during that sequence against the final stored flags.
+        m_hidden.subtract(markedUnread - m_clearedPreviews);
         if (!updateFlags(flags)) reload();
     });
     connect(&m_store, &Store::feedsChanged, this, [this] {
@@ -344,7 +346,7 @@ void ArticleListModel::ensureRow(int row) {
 void ArticleListModel::clearRead() {
     for (const auto& row : std::as_const(m_rows)) {
         if (!displayedRead(row)) continue;
-        if (!row.isRead) m_clearedPreviews.insert(row.id);
+        if (m_previews.read.contains(row.id)) m_clearedPreviews.insert(row.id);
         m_hidden.insert(row.id);
         m_sticky.remove(row.id);
         m_heldPreviews.remove(row.id);
