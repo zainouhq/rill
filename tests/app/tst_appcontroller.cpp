@@ -2793,6 +2793,69 @@ private slots:
         QCOMPARE(e.store.unreadCount({ViewKind::Feed, fx.feedB}), 2);
     }
 
+    void switchFiltersDuringImport_data() {
+        QTest::addColumn<bool>("starred");
+        QTest::newRow("unread") << false;
+        QTest::newRow("starred") << true;
+    }
+
+    void switchFiltersDuringImport() {
+        QFETCH(bool, starred);
+        QTemporaryDir dir;
+        Env e(dir.filePath("library.db"));
+        const auto fx = addRemoteAccounts(e.store);
+        e.c.setAccountFilter(fx.accA);
+        e.c.setViewMode(int(ViewFilter::All));
+        auto* list = e.c.articles();
+        const auto garden = list->articleIdAt(0), other = list->articleIdAt(1), rust = list->articleIdAt(2);
+        e.store.setRead(rust, true);
+        e.store.setStarred(garden, true);
+        bool finished = false;
+        e.store.publishImport(&e.engine, [] { return true; }, [](Store&) { return QString(); },
+                              [&](QString) { finished = true; });
+        e.c.setRead(rust, false);
+        e.c.setRead(garden, true);
+        e.c.setStarred(rust, true);
+        e.c.setStarred(garden, false);
+        e.c.setViewMode(int(starred ? ViewFilter::Starred : ViewFilter::Unread));
+        QCOMPARE(list->count(), starred ? 1 : 2);
+        QCOMPARE(list->rowForArticle(garden), -1);
+        QCOMPARE(list->articleIdAt(list->nextUnreadRow(-1)), starred ? rust : other);
+        QCOMPARE(list->articleIdAt(list->nextUnreadRow(starred ? -1 : 0)), rust);
+        list->setSearchQuery("garden");
+        QCOMPARE(list->rowForArticle(rust), -1);
+        list->setSearchQuery("rust");
+        QCOMPARE(list->count(), 1);
+        QCOMPARE(list->articleIdAt(0), rust);
+        QCOMPARE(e.c.prepareMarkAllRead(), 1);
+        e.c.cancelMarkAllRead();
+        QTRY_VERIFY(finished);
+        QCOMPARE(list->count(), 1);
+        QCOMPARE(list->articleIdAt(0), rust);
+        QVERIFY(!e.store.article(rust)->isRead);
+        QVERIFY(e.store.article(rust)->isStarred);
+    }
+
+    void nextPageDuringImport() {
+        QTemporaryDir dir;
+        Env e(dir.filePath("library.db"));
+        e.addFeedWithArticles("https://local.test/feed", ArticlePage::size + 1);
+        e.c.setViewMode(int(ViewFilter::All));
+        auto* list = e.c.articles();
+        list->fetchMore();
+        const auto last = list->articleIdAt(ArticlePage::size);
+        QVERIFY(last);
+        e.store.setRead(last, true);
+        bool finished = false;
+        e.store.publishImport(&e.engine, [] { return true; }, [](Store&) { return QString(); },
+                              [&](QString) { finished = true; });
+        e.c.setRead(last, false);
+        e.c.setViewMode(int(ViewFilter::Unread));
+        QCOMPARE(list->articleIdAt(list->nextUnreadRow(ArticlePage::size - 1)), last);
+        QTRY_VERIFY(finished);
+        QCOMPARE(list->rowForArticle(last), ArticlePage::size);
+    }
+
     void previewNavigationDuringImport() {
         QTemporaryDir dir;
         Env e(dir.filePath("library.db"));
@@ -2848,8 +2911,18 @@ private slots:
         } else {
             e.c.setStarred(remote, true);
             QVERIFY(e.c.articleDetails(remote).value("isStarred").toBool());
+            e.c.setViewMode(int(ViewFilter::Starred));
+            QCOMPARE(e.c.articles()->articleIdAt(0), remote);
+            e.c.articles()->reload();
+            e.c.setStarred(remote, false);
+            e.c.articles()->reload();
+            QCOMPARE(e.c.articles()->articleIdAt(0), remote); // held until the queued changes settle
         }
         QTRY_VERIFY(finished);
+        if (!bulk) {
+            QCOMPARE(e.c.articles()->count(), 0);
+            e.c.setViewMode(int(ViewFilter::Unread));
+        }
         QCOMPARE(alerts.size(), 1);
         QCOMPARE(e.c.articles()->count(), 5);
         QVERIFY(!e.c.articleDetails(remote).value("isStarred").toBool());

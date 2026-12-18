@@ -67,6 +67,9 @@ signals:
     void countChanged();
 
 private:
+    struct PageMembership { QSet<qint64> hidden, sticky; };
+    PageMembership pageMembership() const;
+    void holdStoredRow(const ArticleRecord& row);
     bool updateFlags(const QSet<qint64>& flags);
     void resetPages(bool restore = false);
     int showPageAt(const ArticleRecord& target);
@@ -85,7 +88,7 @@ private:
     bool m_retryRestore = false;
     std::optional<qint64> m_dataVersion;
     ArticleFlagPreviews m_previews;
-    QSet<qint64> m_clearedPreviews;
+    QSet<qint64> m_clearedPreviews, m_heldPreviews;
     QSet<qint64> m_sticky;
     QHash<qint64, QString> m_feedTitles;
     QSet<qint64> m_hidden;
