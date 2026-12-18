@@ -760,7 +760,8 @@ void AppController::handleInstanceMessage(const QString& line) {
     if (line == "raise") { emit raiseRequested(); return; }
     if (line.startsWith("add ")) { addReadLater(line.mid(4).trimmed()); emit raiseRequested(); return; }
     if (line.startsWith("subscribe ")) {
-        emit subscriptionRequested(line.mid(10).trimmed());
+        const auto address = line.mid(10).trimmed();
+        emit subscriptionRequested(address, normalizeWebUrl(address).toDisplayString(QUrl::RemoveUserInfo));
         emit raiseRequested();
         return;
     }

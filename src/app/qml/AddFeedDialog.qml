@@ -5,6 +5,7 @@ Dialog {
     id: dlg
     property bool busy: false
     property var choices: []
+    property string forwardedUrl: ""
     property bool otherModalVisible: false
     readonly property bool occupied: open || visible || otherModalVisible
     readonly property var pendingRequests: []
@@ -15,7 +16,10 @@ Dialog {
     function showNextRequest() {
         if (occupied || !pendingRequests.length) return
         show()
-        url.text = pendingRequests.shift()
+        const request = pendingRequests.shift()
+        url.text = request.displayUrl
+        // Keep credentials for submission and retry only until the first edit.
+        forwardedUrl = request.address
         submit()
     }
 
@@ -26,6 +30,7 @@ Dialog {
     function reset() {
         if (busy) App.cancelFeedDiscovery()
         busy = false
+        forwardedUrl = ""
         choices = []
         error.text = ""
     }
@@ -34,12 +39,12 @@ Dialog {
         const choice = choices[feeds.currentIndex]
         busy = true
         error.text = ""
-        App.addFeed(choice ? choice.url : url.text.trim(), name.text.trim(), !!choice, choice ? choice.title : "")
+        App.addFeed(choice ? choice.url : (forwardedUrl || url.text.trim()), name.text.trim(), !!choice, choice ? choice.title : "")
     }
     Connections {
         target: App
-        function onSubscriptionRequested(address) {
-            dlg.pendingRequests.push(address)
+        function onSubscriptionRequested(address, displayUrl) {
+            dlg.pendingRequests.push({address, displayUrl})
             dlg.showNextRequest()
         }
         function onFeedChoicesReady(items) {

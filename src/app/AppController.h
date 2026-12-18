@@ -110,7 +110,7 @@ signals:
     void readerFailed(qint64 articleId, const QString& error);
     void toast(const QString& message);
     void raiseRequested();
-    void subscriptionRequested(const QString& url);
+    void subscriptionRequested(const QString& url, const QString& displayUrl);
     void feedChoicesReady(const QVariantList& choices);
     void feedSubscriptionFailed(const QString& error);
     void feedSubscribed(qint64 accountId);
