@@ -57,7 +57,7 @@ QNetworkReply* get(QNetworkAccessManager* nam, const QUrl& url, int timeoutMs, q
     if (cached) {
         const bool sameResource = cached->resolvedUrlHash.isEmpty()
             ? canonicalFeedUrl(url) == subscriptionUrl(cached->url)
-            : subscriptionHash(url) == cached->resolvedUrlHash;
+            : subscriptionHash(url) == cached->resolvedUrlHash || legacyRootHash(url) == cached->resolvedUrlHash;
         if (sameResource) {
             if (!cached->etag.isEmpty()) req.setRawHeader("If-None-Match", cached->etag.toLatin1());
             if (!cached->lastModified.isEmpty()) req.setRawHeader("If-Modified-Since", cached->lastModified.toLatin1());
@@ -105,7 +105,10 @@ FeedFetchResult read(QNetworkReply* reply, std::optional<QString>* nonFeed) {
             r.error = parsed.error;
         }
     }
-    if (r.error.isEmpty()) r.resolvedUrlHash = subscriptionHash(reply->url());
+    if (r.error.isEmpty()) {
+        r.resolvedUrlHash = subscriptionHash(reply->url());
+        r.legacyRootHash = legacyRootHash(reply->url());
+    }
     return r;
 }
 

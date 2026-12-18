@@ -169,6 +169,29 @@ private slots:
         RUN_AND_WAIT(engine, engine.refreshFeed(id));
         QCOMPARE(store.articles(view).size(), 2);
     }
+    void rootDestinationKeepsLegacyValidatorAndRevision() {
+        FakeHttpServer server;
+        server.routeStatic("/alias", 302, {}, {{"Location", server.baseUrl() + "/"}});
+        server.routeStatic("/", 304, {});
+        Store store; QVERIFY(store.open(":memory:"));
+        AccountRecord local; local.kind = "local"; local.name = "Local";
+        FeedRecord feed; feed.accountId = store.addAccount(local); feed.url = server.baseUrl() + "/alias";
+        feed.etag = "previous";
+        // Earlier versions stored a digest of the root URL without its slash.
+        feed.resolvedUrlHash = QCryptographicHash::hash(server.baseUrl().toUtf8(), QCryptographicHash::Sha256);
+        feed.id = store.upsertFeed(feed);
+        SyncEngine engine(store); useLocal(engine);
+        RUN_AND_WAIT(engine, engine.refreshFeed(feed.id));
+        QCOMPARE(server.requests.size(), 2);
+        QVERIFY(!server.requests.first().headers.contains("if-none-match"));
+        QCOMPARE(server.requests.last().headers.value("if-none-match"), "previous");
+        const auto saved = store.feed(feed.id);
+        QVERIFY(saved && saved->lastError.isEmpty());
+        QCOMPARE(saved->addressRevision, 0);
+        QCOMPARE(saved->etag, "previous");
+        QCOMPARE(saved->resolvedUrlHash, subscriptionHash(QUrl(server.baseUrl() + "/")));
+        QVERIFY(store.subscribed(feed.accountId, QUrl(server.baseUrl())));
+    }
     void partialResponsesNeverReplaceValidators() {
         FakeHttpServer server;
         server.routeStatic("/partial", 206, fixture("rss2.xml"), {{"ETag", "partial"}});

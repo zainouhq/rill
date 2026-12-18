@@ -985,6 +985,35 @@ private slots:
         QVERIFY(urls.contains("https://b.example/rss"));
         for (const QString& u : urls) QVERIFY2(u.startsWith("https://"), qPrintable(u));
     }
+    void legacyRootRedirectBlocksAnotherAlias() {
+        Env e;
+        FakeHttpServer server;
+        const auto id = e.addFeedWithArticles(server.baseUrl() + "/original", 1);
+        auto feed = *e.store.feed(id);
+        feed.resolvedUrlHash = QCryptographicHash::hash(server.baseUrl().toUtf8(), QCryptographicHash::Sha256);
+        e.store.updateFeedState(feed);
+        QVERIFY(e.store.subscribed(e.local(), QUrl(server.baseUrl() + "/")));
+        server.routeStatic("/other", 302, {}, {{"Location", "/"}});
+        server.routeStatic("/", 200, "<rss><channel/></rss>");
+        QSignalSpy failed(&e.c, &AppController::feedSubscriptionFailed);
+        e.c.addFeed(server.baseUrl() + "/other");
+        QTRY_COMPARE(failed.size(), 1);
+        QVERIFY(failed.first().first().toString().contains("Already subscribed"));
+        QCOMPARE(e.store.feeds(e.local()).size(), 1);
+        QCOMPARE(e.store.articles({ViewKind::Feed, id}).size(), 1);
+    }
+    void opmlMatchesLegacyRootAddress() {
+        Env e;
+        const auto id = e.addFeedWithArticles("https://site.test", 1);
+        QFile file(e.dir.filePath("roots.opml"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("<opml><body><outline xmlUrl='https://site.test:443/#news'/>"
+                   "<outline xmlUrl='https://site.test/?list=1'/></body></opml>");
+        file.close();
+        QCOMPARE(e.c.importOpml(file.fileName(), false), "Imported 1 feeds in 0 folders (1 skipped)");
+        QCOMPARE(e.store.articles({ViewKind::Feed, id}).size(), 1);
+        QVERIFY(e.store.subscribed(e.local(), QUrl("https://site.test/")));
+    }
     void opmlIgnoresDefaultPortsButKeepsDistinctFeeds() {
         Env e;
         const auto id = e.addFeedWithArticles("http://site.test/feed?list=1", 1);

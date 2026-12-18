@@ -751,25 +751,30 @@ bool Store::setFeedIcon(const FeedRecord& f, const QString& path) {
     return true;
 }
 
-bool Store::subscribed(qint64 accountId, const QUrl& url, qint64 exceptId, const QByteArray& resolved) const {
+bool Store::subscribed(qint64 accountId, const QUrl& url, qint64 exceptId, const QByteArray& resolved,
+                       const QByteArray& legacyResolved) const {
     const auto requested = subscriptionHash(url);
+    const auto legacyRequested = legacyRootHash(url);
     for (const auto& f : feeds(accountId)) {
         if (f.id == exceptId) continue;
         const auto stored = subscriptionHash(subscriptionUrl(f.url));
+        if (!f.resolvedUrlHash.isEmpty() && (f.resolvedUrlHash == legacyRequested || f.resolvedUrlHash == legacyResolved))
+            return true;
         if (stored == requested || f.resolvedUrlHash == requested
             || (!resolved.isEmpty() && (stored == resolved || f.resolvedUrlHash == resolved))) return true;
     }
     return false;
 }
 
-bool Store::saveValidatedFeed(const FeedRecord& f, const QList<ParsedItem>& items, qint64 fetchedAt, bool move) {
+bool Store::saveValidatedFeed(const FeedRecord& f, const QList<ParsedItem>& items, qint64 fetchedAt, bool move,
+                              const QByteArray& legacyResolved) {
     // The editor needs the final commit result. Reserve the writer before checking
     // ownership so the destination cannot change between validation and insertion.
     if (m_bulkDepth || !beginBulk(/*reserveWriter=*/true)) return false;
     const auto owner = account(f.accountId);
     const auto url = subscriptionUrl(f.url);
     if (!owner || owner->kind != "local" || url.isEmpty()
-        || subscribed(f.accountId, url, f.id, f.resolvedUrlHash)) return endBulk(false);
+        || subscribed(f.accountId, url, f.id, f.resolvedUrlHash, legacyResolved)) return endBulk(false);
     qint64 id = f.id;
     if (id) {
         const auto current = feed(id);
@@ -784,7 +789,8 @@ bool Store::saveValidatedFeed(const FeedRecord& f, const QList<ParsedItem>& item
         if (!writeFeed(edited)) return endBulk(false);
         // Changing the requested alias invalidates in-flight requests, but the
         // same verified publisher still owns its history and pruning records.
-        if (current->url != f.url && !f.resolvedUrlHash.isEmpty() && current->resolvedUrlHash == f.resolvedUrlHash) {
+        const bool sameRoot = !legacyResolved.isEmpty() && current->resolvedUrlHash == legacyResolved;
+        if (current->url != f.url && !f.resolvedUrlHash.isEmpty() && (current->resolvedUrlHash == f.resolvedUrlHash || sameRoot)) {
             for (const auto& table : {QStringLiteral("articles"), QStringLiteral("pruned_articles")}) {
                 QSqlQuery q(m_db);
                 q.prepare("UPDATE " + table + " SET address_revision=address_revision+1 WHERE feed_id=? AND address_revision=?");

@@ -184,10 +184,14 @@ std::optional<OpmlImportResult> Store::importOpml(qint64 accountId, const OpmlDo
     const auto add = [&](auto& self, qint64 parent, const QList<OpmlFeed>& feeds,
                          const QList<OpmlFolder>& folders) -> bool {
         for (const auto& feed : feeds) {
-            const QString url = subscriptionUrl(feed.xmlUrl).toString();
-            const auto identity = subscriptionHash(QUrl(url));
-            if (url.isEmpty() || existing.contains(identity)) { ++result.skipped; continue; }
-            FeedRecord f; f.accountId = accountId; f.url = url; f.siteUrl = feed.htmlUrl; f.title = feed.title;
+            const auto url = subscriptionUrl(feed.xmlUrl);
+            const auto identity = subscriptionHash(url);
+            const auto legacy = legacyRootHash(url);
+            if (url.isEmpty() || existing.contains(identity) || (!legacy.isEmpty() && existing.contains(legacy))) {
+                ++result.skipped;
+                continue;
+            }
+            FeedRecord f; f.accountId = accountId; f.url = url.toString(); f.siteUrl = feed.htmlUrl; f.title = feed.title;
             if (parent) f.folderId = parent;
             if (!upsertFeed(f)) return false;
             existing.insert(identity);

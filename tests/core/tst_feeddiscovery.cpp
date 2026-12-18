@@ -93,6 +93,23 @@ private slots:
         QCOMPARE(result->value.size(), 1);
         QCOMPARE(result->value.first().url, QUrl(server.baseUrl() + "/news/real"));
     }
+    void equivalentRootUrlsOfferOneChoice() {
+        FakeHttpServer server;
+        QByteArray html;
+        for (const auto url : {"https://site.test", "https://site.test:443/#news", "https://site.test?list=1",
+                               "https://site.test/?list=1", "https://site.test/rss", "https://site.test/rss/"})
+            html += QByteArray("<link rel='alternate' type='application/rss+xml' href='") + url + "'>";
+        server.routeStatic("/", 200, html);
+        FeedDiscovery discovery(&nam);
+        std::optional<Candidates> result;
+        discovery.discover(QUrl(server.baseUrl()), [&](Candidates r) { result = r; });
+        QTRY_VERIFY(result);
+        QVERIFY(result->ok);
+        QCOMPARE(result->value.size(), 4);
+        QCOMPARE(result->value[1].url.query(), "list=1");
+        QCOMPARE(result->value[2].url.path(), "/rss");
+        QCOMPARE(result->value[3].url.path(), "/rss/");
+    }
     void defaultPortsAreEquivalent() {
         FakeHttpServer server;
         QByteArray html;

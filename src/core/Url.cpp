@@ -28,6 +28,7 @@ QUrl normalizeWebUrl(const QString& input) {
 
 QUrl canonicalFeedUrl(QUrl url) {
     url.setFragment({});
+    if (url.path().isEmpty() && isWebUrl(url)) url.setPath(QStringLiteral("/"));
     if ((url.scheme() == u"https" && url.port() == 443) || (url.scheme() == u"http" && url.port() == 80))
         url.setPort(-1);
     return url;
@@ -35,6 +36,13 @@ QUrl canonicalFeedUrl(QUrl url) {
 
 QUrl subscriptionUrl(const QString& input) {
     return canonicalFeedUrl(normalizeWebUrl(input));
+}
+
+QByteArray legacyRootHash(const QUrl& url) {
+    if ((!url.path().isEmpty() && url.path() != u"/") || !isWebUrl(url)) return {};
+    auto root = canonicalFeedUrl(url);
+    root.setPath({});
+    return QCryptographicHash::hash(root.toEncoded(), QCryptographicHash::Sha256);
 }
 
 QByteArray subscriptionHash(const QUrl& url) {
