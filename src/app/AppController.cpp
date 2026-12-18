@@ -678,14 +678,23 @@ ArticleDocumentOptions AppController::documentOptions() const {
     return opt;
 }
 
-QString AppController::articleHtml(qint64 id, bool readerView, bool loadImagesOnce) {
+QString AppController::articleHtml(qint64 id, bool readerView) {
+    return renderArticle(articleContent(id, readerView), false);
+}
+
+QVariantMap AppController::articleContent(qint64 id, bool readerView) {
     const auto a = m_store.article(id);
     if (!a) return {};
     const QString body = (readerView && !a->readerHtml.isEmpty()) ? a->readerHtml : a->contentHtml;
     const QUrl base(a->url);
+    return {{"body", body}, {"baseUrl", isWebUrl(base) ? base : QUrl()}};
+}
+
+QString AppController::renderArticle(const QVariantMap& content, bool loadImagesOnce) {
+    if (content.isEmpty()) return {};
     auto options = documentOptions();
     options.loadImagesOnce = loadImagesOnce;
-    return articleDocument(body, isWebUrl(base) ? base : QUrl(), m_theme, options);
+    return articleDocument(content.value("body").toString(), content.value("baseUrl").toUrl(), m_theme, options);
 }
 
 bool AppController::hasReaderHtml(qint64 id) {

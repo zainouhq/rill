@@ -17,6 +17,7 @@ Rectangle {
     property bool readerLoading: false
     property bool loadFailed: false          // the article document itself failed to load (e.g. over Chromium's ~2 MB data: URL cap)
     property int fadeFor: 0                  // article whose pending load ends the snapshot cross-fade
+    signal articleFocusRequested()
     signal reachedEnd()
     signal linesScrolled(int dir)            // scrollLines() asked the page to scroll
     property int lineStep: 40                // px per Down/Up, Chromium's own arrow-key step
@@ -109,16 +110,20 @@ Rectangle {
         })
         if (!grabbing) load(reader)              // e.g. window not shown: no snapshot, but still render
     }
+    // A refresh can replace both the URL and the body without changing the article ID.
+    // Grant only the content that was presented with the button.
+    property var blockedContent: null
     function load(reader, once = false) {
-        if (!profileReady) return
+        if (!profileReady || (once && !blockedContent)) return
+        const content = once ? blockedContent : articleId > 0 ? App.articleContent(articleId, reader) : null
+        const valid = content && content.body !== undefined
         ++renderGeneration
         imagesOnce = once
         imagePolicy.setImagePolicy(automaticImages, once)
         renderedKey = renderKey
-        if (articleId <= 0) { web.loadHtml("", ""); return }
-        // A base URL only for web articles: relative links and images resolve against the site,
-        // while anything else (file:, javascript:, a bare path) never becomes the document origin.
-        web.loadHtml(App.articleHtml(articleId, reader, once), /^https?:\/\//i.test(info.url || "") ? info.url : "")
+        blockedContent = valid && !automaticImages && !once ? content : null
+        if (!valid) { web.loadHtml("", ""); return }
+        web.loadHtml(App.renderArticle(content, once), content.baseUrl)
     }
 
     // Theme, reading font, size and Bionic changes re-render the open article (spec §15). App.settings
@@ -259,20 +264,23 @@ Rectangle {
             objectName: "loadImagesOnce"
             id: loadImages
             anchors { horizontalCenter: parent.horizontalCenter; top: toolbar.bottom }
-            visible: pane.articleId > 0 && !pane.awayFromArticle && !pane.automaticImages && !pane.imagesOnce
+            visible: !!pane.blockedContent && !pane.awayFromArticle && !pane.loadFailed && !pane.rendererStopped
             targetGeneration: pane.renderGeneration
             width: Math.min(parent.width, Style.fit(180))
             height: visible ? Style.fit(30) : 0
             glyph: "Load images once"
             label: "Load remote images for this article only"
             Accessible.name: glyph
+            unmodifiedKeysOnly: true
             Keys.onShortcutOverride: event => {
+                if (event.modifiers & ~Qt.KeypadModifier) return
                 if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space)
                     event.accepted = true
             }
             onClicked: {
                 if (!visible) return
                 pane.forceActiveFocus()
+                pane.articleFocusRequested()
                 pane.load(pane.readerView, true)
             }
         }

@@ -49,6 +49,35 @@ TestCase {
             tryCompare(once, "activeFocus", true)
             keyClick(Qt.Key_Return)
             verify(win.parts.view.imagesOnce)
+            const id = win.currentArticleId
+            lineSpy.clear(); lineSpy.target = win.parts.view
+            keyClick(Qt.Key_Down)
+            compare(lineSpy.count, 1)
+            compare(win.currentArticleId, id)
+        } finally {
+            App.settings.remoteImages = true
+        }
+    }
+    function test_shiftSpaceDoesNotGrantImages() {
+        try {
+            App.settings.remoteImages = false
+            const win = makeWin(1400, true)
+            activate(win)
+            const id = TestSeed.addArticle("Page up", '<img src="/images/page-up">' + "<p>text</p>".repeat(300), TestSeed.servePage("Story"))
+            bulkFeed = App.articleDetails(id).feedId
+            const start = TestSeed.imageRequests().length
+            win.showArticle(id)
+            const web = findItem(win.parts.view, c => typeof c.loadHtml === "function", "children")
+            tryVerify(() => web.contentsSize.height > 2000)
+            web.runJavaScript("scrollTo(0, 1200)")
+            tryVerify(() => web.scrollPosition.y > 1000)
+            const once = findChild(win.parts.view, "loadImagesOnce")
+            once.forceActiveFocus()
+            tryCompare(once, "activeFocus", true)
+            keyClick(Qt.Key_Space, Qt.ShiftModifier)
+            verify(!win.parts.view.imagesOnce)
+            tryVerify(() => web.scrollPosition.y < 1000)
+            compare(TestSeed.imageRequests().length, start)
         } finally {
             App.settings.remoteImages = true
         }

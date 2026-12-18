@@ -9,6 +9,7 @@ Item {
     property bool active: false
     // A reused button can change targets while the pointer is held.
     property int targetGeneration: 0
+    property bool unmodifiedKeysOnly: false
     signal clicked()
     width: 28; height: 28
     opacity: enabled ? 1 : 0.4
@@ -21,9 +22,13 @@ Item {
     // Tab inside a dialog or Settings stays there: the nearest ancestor with focusStep() owns the order.
     Keys.onTabPressed: e => e.accepted = Style.tabStep(button, e.modifiers & Qt.ShiftModifier ? -1 : 1)
     Keys.onBacktabPressed: e => e.accepted = Style.tabStep(button, -1)
-    Keys.onSpacePressed: e => { if (!e.isAutoRepeat) button.clicked() }
-    Keys.onReturnPressed: e => { if (!e.isAutoRepeat) button.clicked() }
-    Keys.onEnterPressed: e => { if (!e.isAutoRepeat) button.clicked() }
+    function activate(event) {
+        if (unmodifiedKeysOnly && (event.modifiers & ~Qt.KeypadModifier)) { event.accepted = false; return }
+        if (!event.isAutoRepeat) clicked()
+    }
+    Keys.onSpacePressed: e => button.activate(e)
+    Keys.onReturnPressed: e => button.activate(e)
+    Keys.onEnterPressed: e => button.activate(e)
 
     Rectangle {
         anchors.fill: parent

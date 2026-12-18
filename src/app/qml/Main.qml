@@ -210,6 +210,7 @@ ApplicationWindow {
             paneFocused: win.focusedPane === 3
             stackMode: win.mode === 1
             articleId: win.currentArticleId
+            onArticleFocusRequested: win.ensureFocusVisible(3)
             onReachedEnd: articleList.nextUnread()
             onPopRequested: win.popStack()
             Behavior on x { enabled: panes.animate; NumberAnimation { duration: Style.d(win.mode === 1 ? Style.stackPush : Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }

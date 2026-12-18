@@ -105,6 +105,25 @@ Item {
             compare(TestSeed.imageRequests().slice(afterReader).sort(), paths("website"))
         }
 
+        function test_loadOnceUsesDisplayedReaderAfterRefresh() {
+            App.settings.remoteImages = false
+            const url = TestSeed.servePage("Old")
+            const id = fixture("Refreshed", "Feed", url)
+            verify(TestSeed.cacheReader(id, url, '<img alt="Lake" src="/images/original">'))
+            open(id)
+            expectLoad(() => view.toggleReader())
+            const once = findChild(view, "loadImagesOnce")
+            const start = TestSeed.imageRequests().length
+            mousePress(once)
+            const replacement = TestSeed.servePage("New")
+            compare(fixture("Refreshed", '<img src="/images/replacement">', replacement), id)
+            view.reload()
+            verify(!App.hasReaderHtml(id))
+            expectLoad(() => mouseRelease(once))
+            compare(TestSeed.imageRequests().slice(start), ["/images/original"])
+            compare(appJs("document.URL"), url)
+            compare(appJs("document.images[0].alt"), "Lake")
+        }
         function test_imagePressCannotGrantNextArticle() {
             App.settings.remoteImages = false
             const start = TestSeed.imageRequests().length

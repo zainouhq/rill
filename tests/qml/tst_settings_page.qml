@@ -53,6 +53,10 @@ Item {
             verify(toggle.activeFocus)
             keyClick(Qt.Key_Space)
             verify(!App.settings.remoteImages)
+            verify(TestSeed.repeatKey(Qt.Key_Return))
+            verify(!App.settings.remoteImages)
+            verify(TestSeed.repeatKey(Qt.Key_Enter))
+            verify(!App.settings.remoteImages)
             keyClick(Qt.Key_Return)
             verify(App.settings.remoteImages)
         }
