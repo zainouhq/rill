@@ -16,6 +16,7 @@ struct ArticlePage {
     static constexpr int size = 200;
     QList<ArticleRecord> rows;
     std::optional<ArticleCursor> next;
+    bool ok = true;
 };
 
 struct UnreadCounts {
@@ -123,6 +124,9 @@ public:
     ArticlePage articlePage(const ViewSelector& view, const QString& query = {},
                             std::optional<ArticleCursor> after = {}, const QSet<qint64>& hidden = {},
                             const QSet<qint64>& sticky = {}, int limit = ArticlePage::size) const;
+    // The nearest newer rows in display order. next is the first omitted key above them.
+    ArticlePage newerArticles(const ViewSelector& view, const QString& query, ArticleCursor before,
+                              const QSet<qint64>& hidden, const QSet<qint64>& sticky, int limit = ArticlePage::size) const;
     bool hasUnreadAfter(const ViewSelector& view, const QString& query, ArticleCursor after,
                         const QSet<qint64>& hidden, const QSet<qint64>& sticky) const;
     std::optional<ArticleRecord> article(qint64 id) const;
@@ -203,9 +207,10 @@ private:
     qint64 insertFolder(const FolderRecord& f);
     bool writeSiblingOrder(const SubscriptionMove& move);
     bool validParent(qint64 accountId, qint64 parentId, qint64 movingId, int height) const;
-    QList<ArticleRecord> queryArticles(const ViewSelector& view, const QString& match, qint64 limit, int offset,
-                                       Fields fields, const QSet<qint64>& hidden, std::optional<ArticleCursor> after,
-                                       const QSet<qint64>& sticky, bool unreadOnly = false) const;
+    enum class Scan { Older, Newer, Unread };
+    ArticlePage queryArticles(const ViewSelector& view, const QString& query, qint64 limit, int offset,
+                              Fields fields, const QSet<qint64>& hidden, std::optional<ArticleCursor> after,
+                              const QSet<qint64>& sticky, Scan scan = Scan::Older) const;
     QString viewWhere(const ViewSelector& view, QVariantList& binds, const QSet<qint64>& sticky = {}) const;
     void signalFeedsChanged();
     void signalArticlesChanged(qint64 markedUnread = 0);

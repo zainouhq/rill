@@ -11,6 +11,7 @@
 #include <QRegularExpression>
 #include <QFile>
 #include <QScopeGuard>
+#include <algorithm>
 
 namespace rill {
 
@@ -879,15 +880,17 @@ ArticleRecord articleFrom(const QSqlQuery& q) {
 
 // Stream a single ordered result. At most hidden.size() matches can be skipped,
 // and a cleared page never forces another FTS sort or OFFSET scan.
-QList<ArticleRecord> readPage(QSqlQuery& q, qint64 limit, int offset, const QSet<qint64>& hidden) {
-    QList<ArticleRecord> out;
+ArticlePage readPage(QSqlQuery& q, qint64 limit, int offset, const QSet<qint64>& hidden) {
+    ArticlePage page;
+    auto& out = page.rows;
     q.addBindValue(limit < 0 ? -1 : qint64(limit) + hidden.size());
     if (offset > 0) q.addBindValue(offset);
-    if (!runQuery(q, "readPage")) return out;
+    if (!runQuery(q, "readPage")) return {{}, {}, false};
     while ((limit < 0 || out.size() < limit) && q.next()) {
         if (!hidden.contains(q.value(0).toLongLong())) out.append(articleFrom(q));
     }
-    return out;
+    if (q.lastError().isValid()) return {{}, {}, false};
+    return page;
 }
 
 // "a.id, a.feed_id, ..." for queries that alias the articles table as `a`.
@@ -1068,15 +1071,13 @@ qint64 Store::insertRemoteArticle(const ArticleRecord& a) {
 
 QList<ArticleRecord> Store::articles(const ViewSelector& view, int limit, int offset, Fields fields,
                                      const QSet<qint64>& hidden) const {
-    return queryArticles(view, {}, limit, offset, fields, hidden, {}, {});
+    return queryArticles(view, {}, limit, offset, fields, hidden, {}, {}).rows;
 }
 
 ArticlePage Store::articlePage(const ViewSelector& view, const QString& query, std::optional<ArticleCursor> after,
                                const QSet<qint64>& hidden, const QSet<qint64>& sticky, int limit) const {
-    const auto match = ftsQuery(query);
-    if (limit <= 0 || (match.isEmpty() && !query.trimmed().isEmpty())) return {};
-    ArticlePage page;
-    page.rows = queryArticles(view, match, qint64(limit) + 1, 0, Fields::List, hidden, after, sticky);
+    if (limit <= 0) return {};
+    auto page = queryArticles(view, query, qint64(limit) + 1, 0, Fields::List, hidden, after, sticky);
     if (page.rows.size() > limit) {
         page.rows.removeLast();
         const auto& last = page.rows.last();
@@ -1085,15 +1086,29 @@ ArticlePage Store::articlePage(const ViewSelector& view, const QString& query, s
     return page;
 }
 
-bool Store::hasUnreadAfter(const ViewSelector& view, const QString& query, ArticleCursor after,
-                           const QSet<qint64>& hidden, const QSet<qint64>& sticky) const {
-    // A continuation cursor exists only for a valid list or search.
-    return !queryArticles(view, ftsQuery(query), 1, 0, Fields::List, hidden, after, sticky, true).isEmpty();
+ArticlePage Store::newerArticles(const ViewSelector& view, const QString& query, ArticleCursor before,
+                                  const QSet<qint64>& hidden, const QSet<qint64>& sticky, int limit) const {
+    if (limit <= 0) return {};
+    auto page = queryArticles(view, query, qint64(limit) + 1, 0, Fields::List, hidden, before, sticky, Scan::Newer);
+    // Keep the first omitted key as the exclusive upper bound for refreshing this window.
+    if (page.rows.size() > limit) {
+        const auto boundary = page.rows.takeLast();
+        page.next = ArticleCursor{boundary.publishedAt, boundary.id};
+    }
+    std::reverse(page.rows.begin(), page.rows.end());
+    return page;
 }
 
-QList<ArticleRecord> Store::queryArticles(const ViewSelector& view, const QString& match, qint64 limit, int offset,
-                                          Fields fields, const QSet<qint64>& hidden, std::optional<ArticleCursor> after,
-                                          const QSet<qint64>& sticky, bool unreadOnly) const {
+bool Store::hasUnreadAfter(const ViewSelector& view, const QString& query, ArticleCursor after,
+                           const QSet<qint64>& hidden, const QSet<qint64>& sticky) const {
+    return !queryArticles(view, query, 1, 0, Fields::List, hidden, after, sticky, Scan::Unread).rows.isEmpty();
+}
+
+ArticlePage Store::queryArticles(const ViewSelector& view, const QString& query, qint64 limit, int offset,
+                                 Fields fields, const QSet<qint64>& hidden, std::optional<ArticleCursor> after,
+                                 const QSet<qint64>& sticky, Scan scan) const {
+    const auto match = ftsQuery(query);
+    if (match.isEmpty() && !query.trimmed().isEmpty()) return {};
     QVariantList binds;
     QString from = "articles a";
     if (!match.isEmpty()) {
@@ -1101,16 +1116,17 @@ QList<ArticleRecord> Store::queryArticles(const ViewSelector& view, const QStrin
         binds << match;
     }
     QString where = viewWhere(view, binds, sticky);
-    if (unreadOnly) where += " AND a.is_read = 0";
+    if (scan == Scan::Unread) where += " AND a.is_read = 0";
     if (after) {
-        where += " AND (a.published_at, a.id) < (?, ?)";
+        where += scan == Scan::Newer ? " AND (a.published_at, a.id) > (?, ?)" : " AND (a.published_at, a.id) < (?, ?)";
         binds << after->publishedAt << after->id;
     }
     if (!match.isEmpty()) where.prepend("articles_fts MATCH ? AND ");
     QSqlQuery q(m_db);
     q.setForwardOnly(true);
-    q.prepare(QStringLiteral("SELECT %1 FROM %2 WHERE %3 ORDER BY a.published_at DESC, a.id DESC LIMIT ?")
-                  .arg(aliasedColumns(fields), from, where) + (offset > 0 ? " OFFSET ?" : ""));
+    const auto order = scan == Scan::Newer ? "a.published_at, a.id" : "a.published_at DESC, a.id DESC";
+    q.prepare(QStringLiteral("SELECT %1 FROM %2 WHERE %3 ORDER BY %4 LIMIT ?")
+                  .arg(aliasedColumns(fields), from, where, order) + (offset > 0 ? " OFFSET ?" : ""));
     for (const auto& b : binds) q.addBindValue(b);
     return readPage(q, limit, offset, hidden);
 }
@@ -1345,9 +1361,8 @@ QList<qint64> Store::unreadAccountIds(const ViewSelector& view) const {
 
 QList<ArticleRecord> Store::search(const ViewSelector& view, const QString& query, int limit, Fields fields, int offset,
                                    const QSet<qint64>& hidden) const {
-    const QString match = ftsQuery(query);
-    if (match.isEmpty()) return {};
-    return queryArticles(view, match, limit, offset, fields, hidden, {}, {});
+    if (query.trimmed().isEmpty()) return {};
+    return queryArticles(view, query, limit, offset, fields, hidden, {}, {}).rows;
 }
 
 QList<ArticleRecord> Store::searchAmong(const QList<qint64>& ids, const QString& query, Fields fields) const {

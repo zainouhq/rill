@@ -21,6 +21,9 @@ public:
     bool canFetchMore(const QModelIndex& parent = {}) const override;
     void fetchMore(const QModelIndex& parent = {}) override;
     Q_INVOKABLE void ensureRow(int row);
+    Q_INVOKABLE int fetchNewer();
+    Q_INVOKABLE void setCurrentArticle(qint64 id) { m_current = id; }
+    Q_INVOKABLE void setScrolled(bool scrolled) { m_scrolled = scrolled; }
     QVariant data(const QModelIndex& index, int role) const override;
     QHash<int, QByteArray> roleNames() const override;
     int count() const { return rowCount(); }
@@ -53,14 +56,16 @@ signals:
     void countChanged();
 
 private:
-    void resetPages();
+    void resetPages(bool restore = false);
     void rebuildFeedTitles();
 
     Store& m_store;
     ViewSelector m_view;
     QString m_query;
     QList<ArticleRecord> m_rows;
-    std::optional<ArticleCursor> m_next;
+    std::optional<ArticleCursor> m_next, m_start;
+    qint64 m_current = 0;
+    bool m_scrolled = false;
     bool m_changing = false;
     QSet<qint64> m_sticky;
     QHash<qint64, QString> m_feedTitles;

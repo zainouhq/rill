@@ -89,6 +89,37 @@ TestCase {
         tryCompare(App.articles, "count", 35)
         compare(lv.contentY, lv.originY)
     }
+    function test_deepSelectionAfterSearchAndRefresh() {
+        bulkFeed = TestSeed.addFeedWithUnread(601)
+        App.selectView(5, bulkFeed)
+        const pane = createTemporaryObject(shortComp, tc)
+        const lv = listView(pane)
+        lv.positionViewAtEnd()
+        tryCompare(App.articles, "count", 400)
+        pane.activate(301)
+        const selected = pane.currentArticleId
+        const adjacent = App.articles.articleIdAt(302)
+        pane.focusSearch()
+        pane.searchText = "alpha"
+        compare(App.articles.count, 0)
+        pane.closeSearch()
+        pane.next()
+        compare(pane.currentArticleId, adjacent)
+        pane.previous()
+        compare(pane.currentArticleId, selected)
+        lv.contentY = lv.originY + 300 * Style.rowHeight + 13
+        const anchor = App.articles.articleIdAt(300)
+        TestSeed.addFeedWithUnread(1601)
+        wait(300)
+        verify(App.articles.count <= 600)
+        const y = lv.contentY - lv.originY
+        compare(App.articles.articleIdAt(Math.floor(y / Style.rowHeight)), anchor)
+        compare(Math.round(y % Style.rowHeight), 13)
+        compare(App.articles.articleIdAt(lv.currentIndex), selected)
+        pane.next()
+        compare(pane.currentArticleId, adjacent)
+    }
+
     function test_pagedRefresh_data() {
         return [{tag: "dark-small", dark: true, size: 12}, {tag: "light-large", dark: false, size: 20}]
     }

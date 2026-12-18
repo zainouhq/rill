@@ -126,6 +126,42 @@ private slots:
         QCOMPARE(model.articleIdAt(600), hits.last().id);
     }
 
+    void largeRefreshAndFailedContinuation() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = seed(s);
+        ArticleListModel model(s);
+        model.setView({ViewKind::Feed, f.feedA});
+        const auto old = model.articleIdAt(0);
+        ArticleListModel reading(s);
+        reading.setView({ViewKind::Feed, f.feedA});
+        reading.setCurrentArticle(old);
+        QList<ParsedItem> items;
+        for (int i = 0; i < 1000; ++i) {
+            ParsedItem item; item.guid = QString::number(i); item.title = "Rust";
+            items << item;
+        }
+        QCOMPARE(s.upsertArticles(f.feedA, items, 1900000000).inserted, 1000);
+        QCOMPARE(model.count(), 200);
+        QVERIFY(model.canFetchMore());
+        QCOMPARE(reading.count(), 202);
+        QCOMPARE(reading.articleIdAt(200), old);
+        for (int i = 0; i < 4; ++i) QCOMPARE(reading.fetchNewer(), 200);
+        QCOMPARE(reading.fetchNewer(), 0);
+        const auto expected = s.articles({ViewKind::Feed, f.feedA}, -1);
+        QCOMPARE(reading.count(), expected.size());
+        for (int i = 0; i < expected.size(); ++i) QCOMPARE(reading.articleIdAt(i), expected[i].id);
+        model.setSearchQuery("rust");
+        QSqlQuery q(QSqlDatabase::database(QSqlDatabase::connectionNames().filter("rill_").first()));
+        QVERIFY(q.exec("ALTER TABLE articles_fts RENAME TO offline"));
+        model.fetchMore();
+        QCOMPARE(model.count(), 200);
+        QVERIFY(model.canFetchMore());
+        QVERIFY(q.exec("ALTER TABLE offline RENAME TO articles_fts"));
+        while (model.canFetchMore()) model.fetchMore();
+        QCOMPARE(model.count(), 1002);
+        QCOMPARE(model.articleIdAt(1000), old);
+    }
+
     void clearingFullPageRevealsOlderUnread() {
         Store s; QVERIFY(s.open(":memory:"));
         const Fx f = seed(s);

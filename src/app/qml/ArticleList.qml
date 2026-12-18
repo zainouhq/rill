@@ -15,6 +15,7 @@ Rectangle {
         }
     }
     property int currentArticleId: 0
+    onCurrentArticleIdChanged: App.articles.setCurrentArticle(currentArticleId)
     property alias searchOpen: search.open
     property alias searchText: search.text
     property alias viewSwitch: viewSwitch
@@ -36,7 +37,10 @@ Rectangle {
         articleActivated(id)
     }
     function next() { App.articles.ensureRow(list.currentIndex + 1); activate(list.currentIndex + 1) }
-    function previous() { activate(list.currentIndex - 1) }
+    function previous() {
+        const row = list.currentIndex
+        activate(row === 0 ? App.articles.fetchNewer() - 1 : row - 1)
+    }
     function nextUnread() { const r = App.articles.nextUnreadRow(list.currentIndex); if (r >= 0) activate(r) }
     function toggleRead() { if (currentArticleId > 0) App.setRead(currentArticleId, !App.articleDetails(currentArticleId).isRead) }
     function toggleStar() { if (currentArticleId > 0) App.setStarred(currentArticleId, !App.articleDetails(currentArticleId).isStarred) }
@@ -143,13 +147,18 @@ Rectangle {
         function noteViewport() {
             if (!pane.trackScroll || height <= 0) return
             const y = contentY - originY
+            App.articles.setScrolled(y > 0)
             App.noteVisibleRows(Math.floor(y / Style.rowHeight), Math.ceil((y + height) / Style.rowHeight))
+        }
+        function loadNewer() {
+            if (contentY - originY < 2 * Style.rowHeight) App.articles.fetchNewer()
         }
         Component.onCompleted: Qt.callLater(noteViewport)
         onCountChanged: Qt.callLater(noteViewport)
         onContentYChanged: {
             Qt.callLater(noteViewport)
             if (pane.trackScroll) scrollMark.restart()
+            if (moving && contentY - originY < 2 * Style.rowHeight) Qt.callLater(loadNewer)
         }
         Timer {
             id: scrollMark
