@@ -303,10 +303,28 @@ Bionic Reading is a tag-aware C++ pass that skips `svg`, `math`, `script`, `styl
 
 ## 11. Search
 
-- `/` (or `Ctrl+F`) opens a search field above the article list. Typing filters
-  the current view (feed/folder/smart view) through `articles_fts` with prefix
-  matching; results render in the same list with the match term highlighted in
-  the title. `Escape` clears and restores the list. Search is local only.
+- `/` or `Ctrl+F` opens local search above the article list. `Escape` clears
+  the query and returns focus to the list. Search covers the title, author
+  and body. Rill highlights the matching words in the title.
+- The selected view determines which words are present and how often they
+  occur. This includes the account, feed or folder and the Unread or Starred
+  filter. A spelling in an unrelated feed cannot suppress a correction.
+- Expanded search includes regular English plurals and treats the final
+  nonnumeric word as a prefix. A matching prefix takes precedence over
+  spelling suggestions. For example, typing `agenti` finds `agentic` without
+  adding `agent` as a correction. For missing words of at least five letters,
+  Rill also tries a single insertion, deletion or substitution.
+- `Ctrl+E` or the **Exact** button toggles whole-word matching while typing.
+  Exact mode disables prefixes, plurals and spelling corrections. Both modes
+  use SQLite's case and accent rules. Whitespace separates required terms.
+  Punctuation keeps words together in order, so `gpt-4` excludes `4 before gpt`.
+  Numbers never receive a prefix, inflection or spelling correction.
+- Paging and mark-read actions use the displayed query until a successful
+  refresh. A failed refresh retains the last results. Confirming a read
+  action uses the articles selected when the confirmation opened.
+
+See [search verification](../../search-verification.md) for expansion limits
+and timings.
 
 ## 12. Smart views and read-later
 
@@ -382,6 +400,7 @@ the binding source of truth and is exposed read-only in Settings › Shortcuts):
 | `L` | add the current item to Read Later |
 | `Shift+C` | copy link |
 | `/`, `Ctrl+F` | search |
+| `Ctrl+E` | toggle exact words while typing a search |
 | `Ctrl+L` | add a URL to Read Later |
 | `Ctrl+,` | settings |
 | `Ctrl+\` | collapse / expand the sidebar |
