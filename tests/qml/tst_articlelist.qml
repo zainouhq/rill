@@ -296,6 +296,7 @@ TestCase {
             keyClick(Qt.Key_H); keyClick(Qt.Key_A)
             compare(App.articles.count, 3)
             const button = findChild(pane, "exactSearch")
+            verify(button.label.includes(KeyMap.label("Ctrl+E")))
             verify(button.width < pane.width / 2)
             tryVerify(() => button.parent.height >= button.height)
             mouseClick(button)

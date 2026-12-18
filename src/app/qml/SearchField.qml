@@ -37,7 +37,7 @@ Rectangle {
         activeFocusOnTab: false
         glyph: metrics.text
         active: field.articles.exactSearch
-        label: "Match whole words only (Ctrl+E)"
+        label: "Match whole words only (" + KeyMap.label("Ctrl+E") + ")"
         Accessible.role: Accessible.CheckBox
         Accessible.name: label
         Accessible.checked: active

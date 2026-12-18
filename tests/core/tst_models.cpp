@@ -878,6 +878,43 @@ private slots:
                  "&lt;<b>Agentic</b>&gt; <b>story</b> &amp; <b>Café</b> <b>alphabet</b> malpha");
     }
 
+    void searchUsesOneVocabularyUntilRefresh() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("pages.db");
+        Store s; QVERIFY(s.open(path));
+        const auto f = seed(s);
+        Store other; QVERIFY(other.open(path));
+        const ViewSelector view{ViewKind::Feed, f.feedA};
+        QList<ParsedItem> items;
+        for (int i = 0; i < 401; ++i) {
+            ParsedItem item; item.guid = QString::number(i); item.title = "Agentic";
+            items << item;
+        }
+        QCOMPARE(s.upsertArticles(f.feedA, items, 100).inserted, 401);
+        ArticleListModel model(s);
+        model.setView(view);
+        model.setSearchQuery("agentc");
+        QCOMPARE(model.count(), 200);
+        const auto first = model.articleIdAt(0);
+        ParsedItem exact; exact.guid = "new"; exact.title = "Agentc";
+        QCOMPARE(other.upsertArticles(f.feedB, {exact}, 101).inserted, 1);
+        model.fetchMore();
+        QCOMPARE(model.count(), 400);
+        QCOMPARE(model.articleIdAt(0), first);
+        QCOMPARE(s.unreadCount(view, model.search()), 401);
+        QCOMPARE(s.unreadSnapshot(view, 101, model.search()).size(), 401);
+        QCOMPARE(model.nextUnreadRow(399), 400);
+        model.reload();
+        QCOMPARE(model.count(), 0);
+        QCOMPARE(s.unreadCount(view, model.search()), 0);
+        other.removeFeed(f.feedB);
+        QCOMPARE(s.unreadSnapshot(view, 101, model.search()).size(), 0);
+        model.reload();
+        QCOMPARE(model.count(), 200);
+        QCOMPARE(model.articleIdAt(0), first);
+        QCOMPARE(s.unreadCount(view, model.search()), 401);
+    }
+
     void refreshReevaluatesTitleWhenOnlyVocabularyChanges() {
         Store s; QVERIFY(s.open(":memory:"));
         const auto f = seed(s);

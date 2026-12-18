@@ -126,6 +126,8 @@ public:
     qint64 insertRemoteArticle(const ArticleRecord& a, qint64 uniqueInAccount = 0);
     QList<ArticleRecord> articles(const ViewSelector& view, int limit = 500, int offset = 0, Fields fields = Fields::Full,
                                   const QSet<qint64>& hidden = {}) const;
+    // Resolve once per result set. Reuse for paging and actions until the next refresh.
+    SearchQuery resolveSearch(const SearchQuery& query) const { return query.resolved(m_db); }
     // Metadata only. A blank query lists the view. Sticky IDs bypass only its read/star filter.
     ArticlePage articlePage(const ViewSelector& view, const SearchQuery& query = {},
                             std::optional<ArticleCursor> after = {}, const QSet<qint64>& hidden = {},

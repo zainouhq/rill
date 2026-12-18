@@ -40,9 +40,9 @@ public:
     int viewKind() const { return int(m_view.kind); }
     qint64 viewId() const { return m_view.id; }
 
-    QString searchQuery() const { return m_query.text; }
+    QString searchQuery() const { return m_query.text(); }
     SearchQuery search() const { return m_query; }
-    bool exactSearch() const { return m_query.mode == SearchMode::Exact; }
+    bool exactSearch() const { return m_query.mode() == SearchMode::Exact; }
     void setExactSearch(bool exact);
     void setSearchQuery(const QString& query);
 

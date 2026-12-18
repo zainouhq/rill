@@ -7,19 +7,21 @@
 namespace rill {
 namespace {
 
-QString plural(const QString& word) {
+QStringList plurals(const QString& word) {
+    if (word.endsWith("quiz")) return {word + "zes"};
+    if (word.endsWith('o')) return {word + 's', word + "es"};
     if (word.endsWith('y') && word.size() > 1 && !QStringLiteral("aeiou").contains(word.at(word.size() - 2)))
-        return word.chopped(1) + "ies";
+        return {word.chopped(1) + "ies"};
     if (word.endsWith('s') || word.endsWith('x') || word.endsWith('z') || word.endsWith("ch") || word.endsWith("sh"))
-        return word + "es";
-    return word + 's';
+        return {word + "es"};
+    return {word + 's'};
 }
 
 QStringList inflections(const QString& word) {
-    QStringList forms{plural(word)};
+    auto forms = plurals(word);
     if (word.size() >= 3 && word.endsWith('s')) {
-        for (const auto& stem : {word.chopped(1), word.chopped(2), word.chopped(3) + 'y'})
-            if (stem.size() >= 2 && plural(stem) == word) forms << stem;
+        for (const auto& stem : {word.chopped(1), word.chopped(2), word.chopped(3) + 'y', word.chopped(3)})
+            if (stem.size() >= 2 && plurals(stem).contains(word)) forms << stem;
     }
     return forms;
 }
@@ -69,24 +71,34 @@ QStringList suggestions(const QSqlDatabase& db, const QString& word, int& remain
 
 }
 
+SearchQuery SearchQuery::resolved(const QSqlDatabase& db) const {
+    SearchQuery fresh(m_text, m_mode);
+    fresh.m_expression = fresh.match(db);
+    return fresh;
+}
+
 QString SearchQuery::match(const QSqlDatabase& db) const {
+    if (!m_expression.isNull()) return m_expression;
     // Treat quotes and operators as user text, never FTS syntax. Keep combining
     // marks attached and let the index handle Unicode case and accent folding.
-    static const QRegularExpression token(QStringLiteral(R"([\p{L}\p{N}\p{Co}][\p{L}\p{N}\p{M}\p{Co}]*)"));
+    // Keep dotted numbers, dates and similar numeric sequences in a single
+    // quoted FTS phrase so positions, order and repeated terms are significant.
+    static const QRegularExpression token(QStringLiteral(R"([\p{L}\p{N}\p{Co}][\p{L}\p{N}\p{M}\p{Co}]*(?:[.,:/_'’-]\p{N}[\p{L}\p{N}\p{M}\p{Co}]*)*)"));
+    static const QRegularExpression latin(QStringLiteral(R"(^\p{Latin}{2,}$)"));
     static const QRegularExpression english(QStringLiteral("^[a-z]{2,}$"));
     static const QRegularExpression number(QStringLiteral(R"(\p{N})"));
-    auto tokens = token.globalMatch(text);
+    auto tokens = token.globalMatch(m_text);
     QStringList groups;
     int remainingCorrections = 4;
     while (tokens.hasNext()) {
         const auto literal = tokens.next().captured();
-        const auto word = literal.toLower();
-        const bool expand = mode == SearchMode::Expanded;
+        const auto word = literal.toLower().normalized(QString::NormalizationForm_C);
+        const bool expand = m_mode == SearchMode::Expanded;
         const bool prefix = expand && !tokens.hasNext() && !number.match(literal).hasMatch();
         QStringList alternatives{'"' + literal + (prefix ? "\"*" : "\"")};
-        if (expand && english.match(word).hasMatch()) {
+        if (expand && latin.match(word).hasMatch()) {
             auto forms = inflections(word);
-            if (word.size() >= 5 && word.size() <= 48 && remainingCorrections > 0)
+            if (word.size() >= 5 && word.size() <= 48 && remainingCorrections > 0 && english.match(word).hasMatch())
                 forms << suggestions(db, word, remainingCorrections);
             forms.removeDuplicates();
             for (const auto& form : forms) alternatives << '"' + form + '"';
