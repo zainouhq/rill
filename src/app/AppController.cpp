@@ -462,6 +462,8 @@ bool AppController::removeFolder(const QVariant& idValue) {
 
 void AppController::editFeed(const QVariant& idValue, const QString& title, const QString& input, const QVariant& folderIdValue) {
     const auto id = idValue.toLongLong();
+    // Null leaves the current folder alone. Zero explicitly moves to the root.
+    const bool move = !folderIdValue.isNull();
     const auto folderId = folderIdValue.toLongLong();
     m_editDiscovery.cancel();
     const auto original = m_store.feed(id);
@@ -475,7 +477,7 @@ void AppController::editFeed(const QVariant& idValue, const QString& title, cons
         emit feedEditFinished("Invalid URL or already subscribed.");
         return;
     }
-    const auto save = [this, original = *original, name = title.trimmed(), folderId](const FeedCandidate* candidate) {
+    const auto save = [this, original = *original, name = title.trimmed(), folderId, move](const FeedCandidate* candidate) {
         // Recheck the target after discovery. The store merges preferences under its writer lock.
         auto feed = m_store.feed(original.id);
         if (!feed || feed->accountId != original.accountId || !isEditable(*feed) || feed->url != original.url
@@ -485,7 +487,6 @@ void AppController::editFeed(const QVariant& idValue, const QString& title, cons
             return;
         }
         feed->title = name;
-        const bool move = folderId != original.folderId.value_or(0);
         if (move) feed->folderId = folderId ? std::optional(folderId) : std::nullopt;
         if (candidate) {
             const auto& response = *candidate->validated;

@@ -117,6 +117,43 @@ Item {
             keyClick(Qt.Key_Return)
             tryVerify(() => rowOf("feed", "Renamed large ID") < 0)
         }
+        function test_addressEditKeepsMoveWhileDialogOpen() {
+            const win = activeWindow()
+            const folder = App.saveFolder(0, "Work", 0)
+            const id = TestSeed.addFeedWithUnread(1)
+            try {
+                wait(100) // Let the article delegates finish loading before the model changes.
+                App.selectView(5, id)
+                keyClick(Qt.Key_F2)
+                verify(win.modal)
+                const address = findChild(win.contentItem, "subscriptionUrl")
+                const url = TestSeed.servePage("<rss><channel><title>New</title></channel></rss>")
+                address.text = url
+                // Commit a move while the editor still shows its original root choice.
+                verify(App.sidebar.reorder(rowOf("feed", "Bulk"), rowOf("folder", "Work"), "inside"))
+                compare(App.feedDetails(id).folderId, folder)
+                keyClick(Qt.Key_Return)
+                tryVerify(() => !win.modal)
+                compare(App.feedDetails(id).url, url)
+                compare(App.feedDetails(id).folderId, folder)
+
+                // Choosing the root explicitly must still move the feed.
+                keyClick(Qt.Key_F2)
+                verify(win.modal)
+                keyClick(Qt.Key_Tab)
+                keyClick(Qt.Key_Tab)
+                keyClick(Qt.Key_Up)
+                keyClick(Qt.Key_Up)
+                keyClick(Qt.Key_Return)
+                tryVerify(() => !win.modal)
+                compare(App.feedDetails(id).folderId, 0)
+            } finally {
+                App.selectView(3, 0)
+                TestSeed.removeFeed(id)
+                TestSeed.removeFolder(folder)
+            }
+        }
+
         function test_confirmOnlyOriginalDescendantArticles() {
             const win = activeWindow()
             const parent = App.saveFolder(0, "Parent", 0)
