@@ -37,6 +37,55 @@ TestCase {
         App.viewMode = 0; App.selectView(3, 0); tryCompare(App.articles, "count", 5)
     }
 
+    function test_readingModes_data() {
+        const rows = []
+        for (const width of [480, 900, 1400])
+            for (const theme of test_mixedConfirmation_data())
+                rows.push({tag: width + "-" + theme.tag, width, dark: theme.dark, size: theme.size})
+        return rows
+    }
+    function test_readingModes(data) {
+        const win = makeWin(data.width, true)
+        activate(win)
+        const view = win.parts.view
+        const feed = App.articles.articleIdAt(0)
+        const website = App.articles.articleIdAt(4)
+        const siteFeed = App.articleDetails(website).feedId
+        verify(siteFeed !== App.articleDetails(feed).feedId)
+        const reader = TestSeed.addArticle("Delayed", "<p>Original</p>", "http://127.0.0.1/held/mode")
+        bulkFeed = App.articleDetails(reader).feedId
+        App.openFeedMenuAction(bulkFeed, "reading:reader")
+        App.openFeedMenuAction(siteFeed, "reading:website")
+        try {
+            verify(TestSeed.setTheme(data.dark, data.size))
+            win.showArticle(reader)
+            verify(view.readerLoading)
+            win.showArticle(website)
+            verify(win.browserOpen)
+            verify(TestSeed.releaseReader(true, "<p>Cached</p>"))
+            verify(win.browserOpen && !view.readerView)
+            compare(view.info.id, website)
+            keyClick(Qt.Key_Escape)
+            verify(!win.browserOpen && focusVisible(win))
+            compare(App.feedDetails(siteFeed).readingMode, "website")
+            win.showArticle(reader)
+            verify(view.readerView && !view.readerLoading)
+            compare(view.displayedContent.body, "<p>Cached</p>")
+            keyClick(Qt.Key_T)
+            verify(!view.readerView)
+            compare(App.feedDetails(bulkFeed).readingMode, "reader")
+            win.showArticle(website)
+            verify(win.browserOpen)
+            win.showArticle(feed)
+            verify(!win.browserOpen && !view.readerView && focusVisible(win))
+            compare(view.info.id, feed)
+        } finally {
+            TestSeed.setTheme(true, 12)
+            App.openFeedMenuAction(siteFeed, "reading:feed")
+            TestSeed.releaseReader(false, "")
+        }
+    }
+
     function test_nextAfterRetry_data() {
         return [{tag: "Return", key: Qt.Key_Return}, {tag: "Enter", key: Qt.Key_Enter},
                 {tag: "Space", key: Qt.Key_Space}]

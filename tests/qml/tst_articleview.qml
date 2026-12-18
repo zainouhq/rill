@@ -720,6 +720,35 @@ Item {
             verify(!view.browserOpen); compare(view.browser, null)   // unloaded, so audio and video stop
             verify(web().visible)
         }
+        function test_websiteDefaultIsolatedAcrossSelections() {
+            App.settings.remoteImages = false
+            const offline = fixture("Old", "<p>Old</p>", TestSeed.closedUrl())
+            const live = fixture("Live", images("hidden"), TestSeed.servePage('<img src="/images/live">'))
+            const next = fixture("Feed", images("next"), TestSeed.servePage('<img src="/images/unwanted">'))
+            const start = TestSeed.imageRequests().length
+            App.openFeedMenuAction(fixtureFeed, "reading:website")
+            view.articleId = offline
+            view.articleId = live
+            tryVerify(() => TestSeed.imageRequests().slice(start).includes("/images/live"))
+            verify(view.browserOpen && view.browser.profile !== web().profile)
+            App.openFeedMenuAction(fixtureFeed, "reading:feed")
+            open(next)
+            verify(!view.browserOpen && !view.imagesOnce)
+            compare(TestSeed.imageRequests().slice(start), ["/images/live"])
+        }
+        function test_websiteDefaultFallsBack() {
+            const offline = fixture("Offline", "<p>Fallback</p>", TestSeed.closedUrl())
+            const missing = fixture("Missing", "<p>No link</p>", "")
+            App.openFeedMenuAction(fixtureFeed, "reading:website")
+            view.articleId = offline
+            verify(view.browserOpen)
+            tryVerify(() => !view.browserOpen, 15000)
+            compare(view.displayedContent.body, "<p>Fallback</p>")
+            view.articleId = missing
+            verify(!view.browserOpen)
+            compare(view.displayedContent.body, "<p>No link</p>")
+            compare(App.feedDetails(fixtureFeed).readingMode, "website")
+        }
         function test_browserLoadFailureShowsAMessage() {
             openPage(TestSeed.closedUrl())
             tryVerify(() => view.browserFailed, 15000)

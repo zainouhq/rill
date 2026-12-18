@@ -213,11 +213,17 @@ Redirected feeds keep the address you chose for refresh and OPML export.
 Rill stores a fingerprint of the last successful destination to detect duplicates
 and sends conditional request headers only to the address that supplied them.
 
-Rill upgrades compatible version 1 databases to version 2 on first open. Quit
-all running copies and back up your library first. The upgrade records which
+Choose Feed, Reader or Website in a feed’s context menu to set its default.
+Website opens the live page automatically, including its remote resources,
+even when images in feed and Reader text are blocked. Press Left or Escape
+to close it. T and Right switch views without changing the default.
+
+Rill upgrades compatible version 1 and 2 databases to version 3 on first open. Quit
+all running copies and back up your library first. Existing Reader preferences become Reader, and other feeds use Feed.
+The version 1 upgrade records which
 queued edits may already have reached the server. Existing queued edits are
 treated as potentially sent so undo can correct them on the next sync. Failed
-upgrades roll back. Earlier builds cannot open a version 2 database.
+upgrades roll back. Earlier builds cannot open a version 3 database.
 
 Incompatible development databases are left intact. Use a fresh path with
 `--db` to try this build. You can export

@@ -687,17 +687,19 @@ bool AppController::renameFeed(qint64 feedId, const QString& title) {
     return false;
 }
 
+static QString readingModeName(ReadingMode mode) {
+    if (mode == ReadingMode::Website) return QStringLiteral("website");
+    if (mode == ReadingMode::Reader) return QStringLiteral("reader");
+    return QStringLiteral("feed");
+}
+
 QVariantMap AppController::feedDetails(const QVariant& feedIdValue) {
     const auto feedId = feedIdValue.toLongLong();
     const auto f = m_store.feed(feedId);
     if (!f) return {};
-    return {{"id", itemKey(f->id)}, {"title", f->title}, {"url", f->url}, {"siteUrl", f->siteUrl}, {"alwaysReaderView", f->alwaysReaderView},
+    return {{"id", itemKey(f->id)}, {"title", f->title}, {"url", f->url}, {"siteUrl", f->siteUrl}, {"readingMode", readingModeName(f->readingMode)},
             {"lastError", f->lastError}, {"accountId", f->accountId}, {"editable", isEditable(*f)},
             {"folderId", itemKey(f->folderId.value_or(0))}};
-}
-
-void AppController::setFeedAlwaysReaderView(qint64 feedId, bool on) {
-    if (!m_store.setFeedReaderPreference(feedId, on)) emit toast(QStringLiteral("Could not save Reader View preference"));
 }
 
 void AppController::openFeedMenuAction(const QVariant& feedIdValue, const QString& action) {
@@ -709,8 +711,11 @@ void AppController::openFeedMenuAction(const QVariant& feedIdValue, const QStrin
         else emit toast("Only local subscriptions can be removed.");
         return;
     }
-    if (action == "reader:on") { setFeedAlwaysReaderView(feedId, true); return; }
-    if (action == "reader:off") { setFeedAlwaysReaderView(feedId, false); return; }
+    for (auto mode : {ReadingMode::Feed, ReadingMode::Reader, ReadingMode::Website}) {
+        if (action != "reading:" + readingModeName(mode)) continue;
+        if (!m_store.setFeedReadingMode(feedId, mode)) emit toast(QStringLiteral("Could not save reading preference"));
+        return;
+    }
     if (action.startsWith("rename:")) { renameFeed(feedId, action.mid(7)); return; }
 }
 
@@ -763,7 +768,7 @@ QVariantMap AppController::articleDetails(const QVariant& id) {
     return {{"canMarkRead", actions.read}, {"canStar", actions.star}, {"id", itemKey(a->id)}, {"title", a->title}, {"url", a->url}, {"author", a->author}, {"publishedAt", a->publishedAt},
             {"summary", a->summary}, {"feedTitle", feed ? displayTitle(*feed) : QString()}, {"feedId", a->feedId},
             {"accountId", feed ? feed->accountId : 0}, {"isRead", m_articles.displayedRead(*a)}, {"isStarred", m_articles.displayedStar(*a)},
-            {"hasReader", !a->readerHtml.isEmpty()}, {"alwaysReaderView", feed && feed->alwaysReaderView}};
+            {"hasReader", !a->readerHtml.isEmpty()}, {"readingMode", readingModeName(feed ? feed->readingMode : ReadingMode::Feed)}};
 }
 
 ArticleDocumentOptions AppController::documentOptions() const {

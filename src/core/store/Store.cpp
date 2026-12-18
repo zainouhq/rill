@@ -96,7 +96,7 @@ FeedRecord feedFrom(const QSqlQuery& q) {
     f.lastModified = q.value("last_modified").toString();
     f.addressRevision = q.value("address_revision").toLongLong();
     f.resolvedUrlHash = q.value("resolved_url_hash").toByteArray();
-    f.alwaysReaderView = q.value("always_reader_view").toBool();
+    f.readingMode = static_cast<ReadingMode>(q.value("reading_mode").toInt());
     f.failCount = q.value("fail_count").toInt();
     f.lastError = q.value("last_error").toString();
     f.nextRefreshAt = q.value("next_refresh_at").toLongLong();
@@ -326,7 +326,7 @@ bool Store::initializeSchema(QString* error) {
     if (exists) {
         // Old development builds also used version 1. Check both feature sets
         // before any writes, including when opening a sibling branch's database.
-        if ((version != 1 && version != schema::kVersion) ||
+        if ((version < 1 || version > schema::kVersion) ||
             !q.exec("SELECT f.address_revision, f.resolved_url_hash, a.unread_revision, a.source_guid, "
                     "a.address_revision, p.address_revision, d.parent_id "
                     "FROM feeds f, articles a, pruned_articles p, folders d LIMIT 0"))
@@ -341,6 +341,12 @@ bool Store::initializeSchema(QString* error) {
         for (const auto& stmt : splitStatements(QString::fromUtf8(schema::kUpgradeToV2)))
             if (!q.exec(stmt)) return fail(q.lastError().text());
     }
+    if (version < 3) {
+        for (const auto& stmt : splitStatements(QString::fromUtf8(schema::kUpgradeToV3)))
+            if (!q.exec(stmt)) return fail(q.lastError().text());
+    }
+    if (!q.exec("SELECT reading_mode FROM feeds LIMIT 0"))
+        return fail(QStringLiteral("Incompatible feed preferences. Keep the original database as a backup."));
     if (schemaVersion() != schema::kVersion ||
         !q.exec("SELECT id, account_id, article_id, action, scope, created_at, attempts, delivery_started FROM pending_actions LIMIT 0"))
         return fail(QStringLiteral("Incompatible action queue. Keep the original database as a backup."));
@@ -773,11 +779,11 @@ qint64 Store::upsertFeed(const FeedRecord& f) {
 
 qint64 Store::insertFeedRow(const FeedRecord& f) {
     QSqlQuery q(m_db);
-    q.prepare("INSERT INTO feeds(account_id, folder_id, remote_id, url, site_url, title, icon_path, always_reader_view, sort_order, etag, last_modified, resolved_url_hash) "
+    q.prepare("INSERT INTO feeds(account_id, folder_id, remote_id, url, site_url, title, icon_path, reading_mode, sort_order, etag, last_modified, resolved_url_hash) "
               "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
     q.addBindValue(f.accountId); q.addBindValue(optId(f.folderId)); q.addBindValue(nullIfEmpty(f.remoteId));
     q.addBindValue(f.url); q.addBindValue(nullIfEmpty(f.siteUrl)); q.addBindValue(notNullText(f.title));
-    q.addBindValue(nullIfEmpty(f.iconPath)); q.addBindValue(f.alwaysReaderView ? 1 : 0); q.addBindValue(f.sortOrder);
+    q.addBindValue(nullIfEmpty(f.iconPath)); q.addBindValue(static_cast<int>(f.readingMode)); q.addBindValue(f.sortOrder);
     q.addBindValue(nullIfEmpty(f.etag)); q.addBindValue(nullIfEmpty(f.lastModified));
     q.addBindValue(f.resolvedUrlHash);
     if (!exec(q, "upsertFeed/insert") || q.numRowsAffected() != 1) return 0;
@@ -825,7 +831,7 @@ bool Store::writeFeed(const FeedRecord& f) {
     QSqlQuery q(m_db);
     q.prepare("WITH destination AS (SELECT id FROM folders WHERE id=? AND account_id=?) "
               "UPDATE feeds SET folder_id=(SELECT id FROM destination), remote_id=?, url=?, site_url=?, title=?, icon_path=?, "
-              "etag=?, last_modified=?, always_reader_view=?, fail_count=?, last_error=?, next_refresh_at=?, sort_order=?, "
+              "etag=?, last_modified=?, reading_mode=?, fail_count=?, last_error=?, next_refresh_at=?, sort_order=?, "
               "address_revision=address_revision+(url<>? OR (COALESCE(length(resolved_url_hash),0)>0 "
               "AND resolved_url_hash IS NOT ?)), resolved_url_hash=? "
               "WHERE id=? AND account_id=? AND address_revision=? AND (? IS NULL OR folder_id=? OR EXISTS (SELECT 1 FROM destination))");
@@ -833,7 +839,7 @@ bool Store::writeFeed(const FeedRecord& f) {
     q.addBindValue(nullIfEmpty(f.remoteId)); q.addBindValue(f.url);
     q.addBindValue(nullIfEmpty(f.siteUrl)); q.addBindValue(notNullText(f.title)); q.addBindValue(nullIfEmpty(f.iconPath));
     q.addBindValue(nullIfEmpty(f.etag)); q.addBindValue(nullIfEmpty(f.lastModified));
-    q.addBindValue(f.alwaysReaderView ? 1 : 0); q.addBindValue(f.failCount); q.addBindValue(nullIfEmpty(f.lastError));
+    q.addBindValue(static_cast<int>(f.readingMode)); q.addBindValue(f.failCount); q.addBindValue(nullIfEmpty(f.lastError));
     q.addBindValue(f.nextRefreshAt); q.addBindValue(f.sortOrder);
     q.addBindValue(f.url); q.addBindValue(f.resolvedUrlHash); q.addBindValue(f.resolvedUrlHash);
     q.addBindValue(f.id); q.addBindValue(f.accountId); q.addBindValue(f.addressRevision);
@@ -862,11 +868,11 @@ bool Store::editFeedDetails(const FeedRecord& f, bool move) {
     return true;
 }
 
-bool Store::setFeedReaderPreference(qint64 id, bool enabled) {
+bool Store::setFeedReadingMode(qint64 id, ReadingMode mode) {
     QSqlQuery q(m_db);
-    q.prepare("UPDATE feeds SET always_reader_view=? WHERE id=? AND always_reader_view<>?");
-    q.addBindValue(enabled); q.addBindValue(id); q.addBindValue(enabled);
-    if (!exec(q, "setFeedReaderPreference")) return false;
+    q.prepare("UPDATE feeds SET reading_mode=? WHERE id=? AND reading_mode<>?");
+    q.addBindValue(static_cast<int>(mode)); q.addBindValue(id); q.addBindValue(static_cast<int>(mode));
+    if (!exec(q, "setFeedReadingMode")) return false;
     if (q.numRowsAffected()) signalFeedsChanged();
     return true;
 }
@@ -912,7 +918,7 @@ bool Store::saveValidatedFeed(const FeedRecord& f, const QList<ParsedItem>& item
         auto edited = f;
         // An address-only edit may have waited for a concurrent reorder.
         if (!move) edited.folderId = current->folderId;
-        edited.alwaysReaderView = current->alwaysReaderView;
+        edited.readingMode = current->readingMode;
         edited.sortOrder = current->folderId == edited.folderId ? current->sortOrder : 0;
         edited.remoteId = current->remoteId;
         if (!writeFeed(edited)) return endBulk(false);

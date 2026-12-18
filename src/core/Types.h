@@ -36,11 +36,14 @@ struct FolderRecord {
     std::optional<qint64> parentId;
 };
 
+// Persisted values. Feed and Reader retain the legacy boolean encoding.
+enum class ReadingMode { Feed = 0, Reader = 1, Website = 2 };
+
 struct FeedRecord {
     qint64 id = 0, accountId = 0;
     std::optional<qint64> folderId;
     QString remoteId, url, siteUrl, title, iconPath, etag, lastModified, lastError;
-    bool alwaysReaderView = false;
+    ReadingMode readingMode = ReadingMode::Feed;
     int failCount = 0;
     qint64 nextRefreshAt = 0;
     int sortOrder = 0;

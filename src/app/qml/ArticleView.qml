@@ -34,6 +34,7 @@ Rectangle {
     // of the rendered article. A reading surface only: no address bar, tabs or history. It follows
     // the open article; closing unloads the page so audio and video stop. Main.qml owns the layout.
     property bool browserOpen: false
+    property bool automaticWebsite: false
     property bool browserLoads: true         // test seam: false builds the view but never loads `browserUrl`
     property bool browserFailed: false
     // Chromium ends a renderer on purpose when an internal check fails (a page bug in the engine, not
@@ -50,7 +51,7 @@ Rectangle {
     readonly property var browser: browserLoader.item
     function isWebUrl(u) { return /^https?:\/\//i.test(String(u || "")) }
     function openBrowser() { if (articleId <= 0 || !isWebUrl(info.url)) return false; browserOpen = true; return true }
-    function closeBrowser() { browserOpen = false; browserFailed = false; pageStopped = false }
+    function closeBrowser() { browserOpen = false; automaticWebsite = false; browserFailed = false; pageStopped = false }
     // A link that wants a new window (target=_blank, middle click) goes to the system browser;
     // script popups (no user gesture) and sized popup windows go nowhere.
     function openNewWindow(url, destination, userInitiated) {
@@ -149,18 +150,31 @@ Rectangle {
 
     function resetDocument() {
         if (!info.id) closeBrowser()
-        // An extraction started on an earlier visit still decides this article's view.
-        readerLoading = !!info.id && App.readerPending(articleId)
+        const reader = info.readingMode === "reader"
+        const website = info.readingMode === "website"
+        // A pending manual request can finish on a return visit. A Website
+        // selection only caches that result until the user asks for Reader.
+        readerLoading = !!info.id && !website && App.readerPending(articleId)
         snapshotFade.stop()
         snapshot.opacity = 0
         snapshot.source = ""
         fadeFor = 0
-        selectContent(info.alwaysReaderView === true && App.hasReaderHtml(articleId))
-        if (info.alwaysReaderView === true && !readerView && articleId > 0) { readerLoading = true; App.requestReader(articleId) }
+        selectContent(reader && App.hasReaderHtml(articleId))
+        if (reader && !readerView && !readerLoading) { readerLoading = true; App.requestReader(articleId) }
         render()
+        if (website && !browserOpen && isWebUrl(info.url)) {
+            automaticWebsite = true
+            openBrowser()
+        }
         if (info.id) enter.restart()
     }
-    onArticleIdChanged: { reload(); resetDocument() }
+    onArticleIdChanged: {
+        // Detach the old live page before publishing the next link. Otherwise
+        // switching to a Feed story can briefly load its URL in the live profile.
+        if (automaticWebsite) closeBrowser()
+        reload()
+        resetDocument()
+    }
     Connections {
         target: App
         function onArticleDetailsChanged() {
@@ -168,8 +182,8 @@ Rectangle {
             pane.reload()
             if (!pane.info.id && pane.displayedContent) pane.resetDocument()
         }
-        function onReaderReady(id) { if (id !== pane.articleId || pane.articleRemoved) return; pane.readerLoading = false; pane.selectContent(true); pane.crossFade() }
-        function onReaderFailed(id, error) { if (id !== pane.articleId || pane.articleRemoved) return; pane.readerLoading = false; App.toast("Reader View: " + error) }
+        function onReaderReady(id) { if (id !== pane.articleId || pane.articleRemoved || !pane.readerLoading) return; pane.readerLoading = false; pane.selectContent(true); pane.crossFade() }
+        function onReaderFailed(id, error) { if (id !== pane.articleId || pane.articleRemoved || !pane.readerLoading) return; pane.readerLoading = false; App.toast("Reader View: " + error) }
     }
 
     // The browser view's own profile, never the rendered article's: off the record (cookies and
@@ -429,8 +443,14 @@ Rectangle {
                 onRegisterProtocolHandlerRequested: function(request) { request.reject() }
                 // An HTTP error page (404, a bot check) still renders the site's own page; only a load
                 // that produced nothing shows the message.
-                onRenderProcessTerminated: function(status, exitCode) { if (pane.stopped(status, exitCode, page.url)) pane.pageStopped = true }
+                onRenderProcessTerminated: function(status, exitCode) { if (page === pane.browser && pane.stopped(status, exitCode, page.url)) pane.pageStopped = true }
                 onLoadingChanged: function(change) {
+                    if (page !== pane.browser) return
+                    if (change.status === WebEngineView.LoadFailedStatus && pane.automaticWebsite) {
+                        pane.closeBrowser()
+                        App.toast("Could not load website. Showing feed text.")
+                        return
+                    }
                     if (change.status === WebEngineView.LoadStartedStatus) pane.pageStopped = false
                     if (change.status === WebEngineView.LoadStartedStatus || change.status === WebEngineView.LoadSucceededStatus) pane.browserFailed = false
                     else if (change.status === WebEngineView.LoadFailedStatus && change.errorDomain !== WebEngineLoadingInfo.HttpStatusCodeDomain) pane.browserFailed = true

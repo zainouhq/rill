@@ -89,7 +89,6 @@ public:
     Q_INVOKABLE void revealCreatedFolder(const QVariant& folderId);
     Q_INVOKABLE bool renameFeed(qint64 feedId, const QString& title);
     Q_INVOKABLE QVariantMap feedDetails(const QVariant& feedIdValue);
-    Q_INVOKABLE void setFeedAlwaysReaderView(qint64 feedId, bool on);
     Q_INVOKABLE void openFeedMenuAction(const QVariant& feedIdValue, const QString& action);
     Q_INVOKABLE QString importOpml(const QString& path, bool refreshAfter = true);
     Q_INVOKABLE QString exportOpml(const QString& path);
