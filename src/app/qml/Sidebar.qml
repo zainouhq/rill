@@ -26,7 +26,7 @@ Rectangle {
 
     function sourceRow() { return App.sidebar.rowForView(sourceKind, sourceId) }
     function startMove(row) {
-        if (!App.sidebar.canDrag(row)) return
+        if (drag.cancelled || !App.sidebar.canDrag(row)) return
         sourceId = roleAt(row, Qt.UserRole + 5)
         sourceKind = roleAt(row, Qt.UserRole + 6)
         targetRow = row
@@ -35,6 +35,8 @@ Rectangle {
         if (!drag.active) list.positionViewAtIndex(row, ListView.Contain)
     }
     function cancelMove() {
+        // Escape and model resets cancel the whole press, including a pending tap.
+        if (pendingDrag || drag.active) drag.cancelled = true
         pointerTarget = false
         drag.pressedKind = -1
         expand.stop()
@@ -50,12 +52,14 @@ Rectangle {
     function finishMove(keepInvalid = false) {
         const from = sourceRow(), to = targetRow, where = placement, valid = refreshDrop()
         if (!valid && keepInvalid) return
+        const kind = sourceKind, id = sourceId
         cancelMove()
         if (!valid) return
         if (!App.sidebar.reorder(from, to, where)) { App.toast("Could not save subscription order."); return }
         Qt.callLater(function() {
             pane.syncSelection()
-            if (list.currentIndex >= 0) list.positionViewAtIndex(list.currentIndex, ListView.Contain)
+            const moved = App.sidebar.rowForView(kind, id)
+            if (moved >= 0) list.positionViewAtIndex(moved, ListView.Contain)
         })
     }
     function aim(row, where, pointer) {
@@ -165,6 +169,8 @@ Rectangle {
     }
 
     FocusInset { active: pane.paneFocused }
+    // Keep a cancelled row tap from reaching the overlay scrim underneath.
+    TapHandler { gesturePolicy: TapHandler.ReleaseWithinBounds }
     ListView {
         id: list
         anchors.fill: parent
@@ -191,8 +197,8 @@ Rectangle {
             selected: pane.reordering && pane.sourceKind === model.viewKind && pane.sourceId === model.itemId
             invalidTarget: pane.picking && !pane.validDrop && pane.placement !== "" && index === pane.targetRow
             dropPosition: pane.validDrop && index === pane.targetRow ? pane.placement : ""
-            onActivated: pane.selectRow(index)
-            onToggled: App.sidebar.toggleFolder(model.itemId)
+            onActivated: if (!drag.cancelled) pane.selectRow(index)
+            onToggled: if (!drag.cancelled) App.sidebar.toggleFolder(model.itemId)
             onMenuRequested: function(x, y) {
                 const isFeed = model.kind === "feed", d = isFeed ? App.feedDetails(model.itemId) : App.folderDetails(model.itemId)
                 feedMenu.isFolder = model.kind === "folder"
@@ -207,6 +213,7 @@ Rectangle {
         id: drag
         target: null
         acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+        property bool cancelled: false
         property int pressedKind: -1
         property var pressedId: 0
         onActiveChanged: if (active) {
@@ -219,6 +226,7 @@ Rectangle {
             if (transition === PointerDevice.GrabPassive) {
                 // Capture identity before the drag threshold. In picking mode
                 // the press chooses a destination for an existing move.
+                cancelled = false
                 pressedKind = -1
                 if (pane.reordering) return
                 const p = list.mapFromItem(null, point.scenePosition)
@@ -229,8 +237,10 @@ Rectangle {
                 }
                 return
             }
-            if (transition === PointerDevice.UngrabPassive || transition === PointerDevice.CancelGrabPassive)
+            if (transition === PointerDevice.UngrabPassive || transition === PointerDevice.CancelGrabPassive) {
                 pressedKind = -1
+                cancelled = false
+            }
             if (!pane.reordering) return
             if (transition === PointerDevice.UngrabExclusive) {
                 // A release can arrive without a final move event.
@@ -282,8 +292,8 @@ Rectangle {
         font.pixelSize: Style.px(11)
         color: Theme.foreground
         wrapMode: Text.Wrap
-        text: "↑↓ Target   ←→ Position\n" + (pane.placement && !pane.validDrop
-              ? "Cannot move here" : "Enter Move   Esc Cancel")
+        text: "↑↓ Target   ←→ Position\nHome Root   Esc Cancel"
+              + (pane.validDrop ? "\nEnter Move" : pane.placement ? "\nCannot move here" : "\nChoose a target")
     }
 
     component StyledItem: Controls.MenuItem {
