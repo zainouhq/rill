@@ -21,6 +21,22 @@ private slots:
         QVERIFY(!s.sidebarCollapsed());
         QCOMPARE(s.viewMode(), 1);                // Unread
     }
+    void remoteImagesSurviveRestart() {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("rill.conf");
+        { QSettings old(path, QSettings::IniFormat); old.setValue("reading/fontSize", 21); }
+        {
+            Settings s(path);
+            QVERIFY(s.remoteImages());   // existing configuration, before the preference existed
+            QSignalSpy changed(&s, &Settings::changed);
+            s.setRemoteImages(false);
+            s.setRemoteImages(false);
+            QCOMPARE(changed.count(), 1);
+        }
+        Settings reopened(path);
+        QVERIFY(!reopened.remoteImages());
+        QCOMPARE(reopened.readingFontSize(), 21);
+    }
     void persistsAndRestrictsPermissions() {
         QTemporaryDir dir;
         const QString path = dir.path() + "/rill.conf";
@@ -58,6 +74,7 @@ private slots:
             QSettings raw(path, QSettings::IniFormat);
             raw.setValue("ui/viewMode", 7);
             raw.setValue("reading/fontSize", 0);
+            raw.setValue("reading/remoteImages", "off");
             raw.setValue("sync/refreshIntervalMinutes", 999999);
             raw.setValue("sync/retentionDays", -5);
             raw.setValue("ui/accountsWidth", -10);
@@ -67,6 +84,7 @@ private slots:
         Settings s(path);
         QCOMPARE(s.viewMode(), 2);
         QCOMPARE(s.readingFontSize(), 10);
+        QVERIFY(!s.remoteImages());
         QCOMPARE(s.refreshIntervalMinutes(), 1440);
         QCOMPARE(s.retentionDays(), 0);
         QCOMPARE(s.accountsWidth(), 140);

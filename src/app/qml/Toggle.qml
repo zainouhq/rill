@@ -10,8 +10,8 @@ Item {
     Keys.onTabPressed: e => e.accepted = Style.tabStep(toggle, e.modifiers & Qt.ShiftModifier ? -1 : 1)
     Keys.onBacktabPressed: e => e.accepted = Style.tabStep(toggle, -1)
     Keys.onSpacePressed: e => { if (!e.isAutoRepeat) toggle.toggled(!toggle.checked) }
-    Keys.onReturnPressed: toggle.toggled(!toggle.checked)
-    Keys.onEnterPressed: toggle.toggled(!toggle.checked)
+    Keys.onReturnPressed: e => { if (!e.isAutoRepeat) toggle.toggled(!toggle.checked) }
+    Keys.onEnterPressed: e => { if (!e.isAutoRepeat) toggle.toggled(!toggle.checked) }
     Rectangle { anchors.fill: parent; color: toggle.checked ? Theme.accent : Theme.withAlpha(Theme.foreground, Style.fillSelected); border.width: 1; border.color: Theme.withAlpha(Theme.foreground, Style.borderAlpha)
                 Behavior on color { ColorAnimation { duration: Style.d(Style.hover) } } }
     Rectangle { width: 14; height: 14; y: 2; x: toggle.checked ? 20 : 2; color: toggle.checked ? Theme.background : Theme.foreground

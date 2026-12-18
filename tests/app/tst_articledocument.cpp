@@ -68,6 +68,82 @@ private slots:
         QVERIFY(css.contains("img, video { max-width: 100%; height: auto; }"));
         QVERIFY(css.contains("aspect-ratio: attr(width type(<number>)) / attr(height type(<number>))"));
     }
+    void imagePolicyPrecedesArticleMarkup() {
+        QTemporaryDir dir;
+        ThemeProvider theme(dir.path());
+        ArticleDocumentOptions opt;
+        opt.remoteImages = false;
+        const QString html = "<img src='photo' alt='Mountain lake'>";
+        const QString blocked = articleDocument(html, {}, theme, opt);
+        QVERIFY(blocked.contains(html));
+        QVERIFY(blocked.indexOf("img-src data:") > 0);
+        QVERIFY(blocked.indexOf("img-src data:") < blocked.indexOf(html));
+        QVERIFY(!blocked.contains("https:"));
+        opt.loadImagesOnce = true;
+        const QString once = articleDocument(html, {}, theme, opt);
+        QVERIFY(once.contains("img-src data: http: https:"));
+        QVERIFY(once.contains("script-src 'none'"));
+    }
+    void preservesLiteralLinkExamples() {
+        QTemporaryDir dir;
+        ThemeProvider theme(dir.path());
+        // Character references render the same text in attribute values and RCDATA.
+        const QString literal = "<img alt='Use <link> for stylesheets' src='photo'><pre><textarea>raw <link> text</textarea></pre>";
+        const QString encoded = "<img alt='Use &lt;link> for stylesheets' src='photo'><pre><textarea>raw &lt;link> text</textarea></pre>";
+        ArticleDocumentOptions opt;
+        opt.remoteImages = false;
+        for (bool once : {false, true}) {
+            opt.loadImagesOnce = once;
+            const auto doc = articleDocument(literal + "<LINK rel='preconnect' href='https://example.test'>", {}, theme, opt);
+            QVERIFY(doc.contains(encoded));
+            QVERIFY(!doc.contains("rel='preconnect'"));
+        }
+        opt.remoteImages = true;
+        QVERIFY(articleDocument(literal, {}, theme, opt).contains(literal));
+    }
+    // Whatever the tokenizer misreads, no link start tag or srcdoc attribute survives.
+    void neutralizesRemainingLinkMarkup_data() {
+        QTest::addColumn<QString>("html");
+        QTest::newRow("abrupt comment") << u"<!--><LINK rel=preconnect href=https://a.test>"_s;
+        QTest::newRow("dash comment") << u"<!---><link\trel=dns-prefetch href=//b.test>"_s;
+        QTest::newRow("bang comment") << u"<!-- x --!><Link/rel=preload href=https://c.test>"_s;
+        QTest::newRow("unclosed quote") << u"<img alt=\"x><link rel=preconnect href=https://d.test>"_s;
+        QTest::newRow("xmp") << u"<xmp></textarea><link rel=preconnect href=https://e.test></xmp>"_s;
+        QTest::newRow("noscript") << u"<noscript><link rel=preconnect href=https://f.test></noscript>"_s;
+        QTest::newRow("raw text end") << u"<textarea></textarea\n><link rel=preconnect href=https://g.test>"_s;
+        QTest::newRow("form feed") << u"<link\frel=preconnect href=https://h.test>"_s;
+        QTest::newRow("end of input") << u"text <link"_s;
+        QTest::newRow("srcdoc") << u"<iframe SrcDoc=\"&lt;link rel=preconnect href=https://i.test&gt;\"></iframe>"_s;
+        QTest::newRow("srcdoc spaced") << u"<iframe srcdoc = '&#60;link rel=preconnect href=https://j.test>'></iframe>"_s;
+    }
+    void neutralizesRemainingLinkMarkup() {
+        QFETCH(QString, html);
+        QTemporaryDir dir;
+        ThemeProvider theme(dir.path());
+        static const QRegularExpression linkTag(u"<link([\\t\\n\\f\\r /]|>|$)"_s, QRegularExpression::CaseInsensitiveOption);
+        ArticleDocumentOptions opt;
+        opt.remoteImages = false;
+        for (bool once : {false, true}) {
+            for (bool bionic : {false, true}) {
+                opt.loadImagesOnce = once;
+                opt.bionic = bionic;
+                const QString doc = articleDocument(html, {}, theme, opt);
+                const qsizetype body = doc.indexOf(u"<div class=\"rill-body\">"_s);
+                QVERIFY(body > 0);
+                const QString content = doc.sliced(body);
+                QVERIFY2(!linkTag.match(content).hasMatch(), qPrintable(content));
+                QVERIFY2(!content.contains(u"srcdoc"_s, Qt::CaseInsensitive), qPrintable(content));
+                const qsizetype dns = doc.indexOf(u"<meta http-equiv=\"x-dns-prefetch-control\" content=\"off\">"_s);
+                QVERIFY(dns > 0 && dns < body);
+            }
+        }
+        // Automatic remote content keeps the feed's markup untouched.
+        opt.remoteImages = true;
+        opt.bionic = false;
+        const QString automatic = articleDocument(html, {}, theme, opt);
+        QVERIFY(automatic.contains(html));
+        QVERIFY(!automatic.contains(u"x-dns-prefetch-control"_s));
+    }
     void documentWrapsBodyWithBaseAndStyle() {
         QTemporaryDir dir;
         ThemeProvider theme(dir.path());

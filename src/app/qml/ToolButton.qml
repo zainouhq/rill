@@ -7,6 +7,13 @@ Item {
     property string glyph: ""
     property string label: ""
     property bool active: false
+    // A reused button can change targets while the pointer is held.
+    property int targetGeneration: 0
+    property bool unmodifiedKeysOnly: false
+    // A button that disappears on activation must not send held Space repeats to the page.
+    property bool activateSpaceOnRelease: false
+    property int spaceGeneration: -1
+    onActiveFocusChanged: if (!activeFocus) spaceGeneration = -1
     signal clicked()
     width: 28; height: 28
     opacity: enabled ? 1 : 0.4
@@ -19,9 +26,22 @@ Item {
     // Tab inside a dialog or Settings stays there: the nearest ancestor with focusStep() owns the order.
     Keys.onTabPressed: e => e.accepted = Style.tabStep(button, e.modifiers & Qt.ShiftModifier ? -1 : 1)
     Keys.onBacktabPressed: e => e.accepted = Style.tabStep(button, -1)
-    Keys.onSpacePressed: e => { if (!e.isAutoRepeat) button.clicked() }
-    Keys.onReturnPressed: e => { if (!e.isAutoRepeat) button.clicked() }
-    Keys.onEnterPressed: e => { if (!e.isAutoRepeat) button.clicked() }
+    function activate(event) {
+        if (unmodifiedKeysOnly && (event.modifiers & ~Qt.KeypadModifier)) { event.accepted = false; return }
+        if (event.isAutoRepeat) return
+        if (activateSpaceOnRelease && event.key === Qt.Key_Space) spaceGeneration = targetGeneration
+        else clicked()
+    }
+    Keys.onReleased: event => {
+        if (event.key !== Qt.Key_Space || event.isAutoRepeat || spaceGeneration < 0) return
+        const same = spaceGeneration === targetGeneration
+        spaceGeneration = -1
+        event.accepted = true
+        if (same) button.clicked()
+    }
+    Keys.onSpacePressed: e => button.activate(e)
+    Keys.onReturnPressed: e => button.activate(e)
+    Keys.onEnterPressed: e => button.activate(e)
 
     Rectangle {
         anchors.fill: parent
@@ -39,5 +59,12 @@ Item {
     }
     HoverHandler { id: hover }
     // Exclusive grab: the default DragThreshold policy only grabs passively, which lets the tap reach handlers under a dialog or Settings too.
-    TapHandler { id: tap; enabled: button.enabled; gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: button.clicked() }
+    TapHandler {
+        id: tap
+        enabled: button.enabled
+        gesturePolicy: TapHandler.ReleaseWithinBounds
+        property int pressedGeneration: 0
+        onPressedChanged: if (pressed) pressedGeneration = button.targetGeneration
+        onTapped: if (pressedGeneration === button.targetGeneration) button.clicked()
+    }
 }

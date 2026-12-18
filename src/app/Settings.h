@@ -8,6 +8,7 @@ class Settings : public QObject {
     Q_PROPERTY(int retentionDays READ retentionDays WRITE setRetentionDays NOTIFY changed)
     Q_PROPERTY(QString readingFont READ readingFont WRITE setReadingFont NOTIFY changed)
     Q_PROPERTY(int readingFontSize READ readingFontSize WRITE setReadingFontSize NOTIFY changed)
+    Q_PROPERTY(bool remoteImages READ remoteImages WRITE setRemoteImages NOTIFY changed)
     Q_PROPERTY(bool bionic READ bionic WRITE setBionic NOTIFY changed)
     Q_PROPERTY(bool reduceMotion READ reduceMotion WRITE setReduceMotion NOTIFY changed)
     Q_PROPERTY(int accountsWidth READ accountsWidth WRITE setAccountsWidth NOTIFY changed)
@@ -29,6 +30,12 @@ public:
     void setReadingFont(const QString& v) { if (v == readingFont()) return; set("reading/font", v); }
     int readingFontSize() const { return getInt(FontSize); }
     void setReadingFontSize(int v) { setInt(FontSize, v); }
+    bool remoteImages() const {
+        // QVariant::toBool treats even "off" as true. Require a positive value when present.
+        const auto value = get("reading/remoteImages", true).toString().trimmed().toLower();
+        return value == u"true" || value == u"1" || value == u"yes" || value == u"on";
+    }
+    void setRemoteImages(bool v) { if (v != remoteImages()) set("reading/remoteImages", v); }
     bool bionic() const { return get("reading/bionic", false).toBool(); }
     void setBionic(bool v) { if (v == bionic()) return; set("reading/bionic", v); }
     bool reduceMotion() const { return get("ui/reduceMotion", false).toBool(); }

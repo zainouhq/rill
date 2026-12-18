@@ -46,6 +46,37 @@ Item {
             compare(root.underTaps, 0); compare(root.underWheels, 0)
             verify(page.open)
         }
+        function test_remoteImagesHint() {
+            const row = find(page, c => c.label === "Load remote images" && c.hint !== undefined)
+            verify(row)
+            for (const phrase of ["audio", "video", "embedded players", "external resources", "Load images once", "website is separate"])
+                verify(row.hint.indexOf(phrase) >= 0, phrase)
+            const text = find(row, c => c.text === row.hint)
+            try {
+                root.width = 360
+                tryVerify(() => row.width < 360)
+                verify(text.visible && text.lineCount > 2)
+                verify(text.width <= row.width && text.contentWidth <= text.width + 1)
+                // Rows and their label columns lay out on the next polish.
+                tryVerify(() => text.mapToItem(row, 0, 0).y >= 0 && text.mapToItem(row, 0, 0).y + text.height <= row.height)
+            } finally {
+                root.width = 1000
+            }
+        }
+        function test_remoteImagesToggle() {
+            const toggle = findChild(page, "remoteImages")
+            verify(toggle.checked)
+            for (let i = 0; i < 30 && !toggle.activeFocus; ++i) keyClick(Qt.Key_Tab)
+            verify(toggle.activeFocus)
+            keyClick(Qt.Key_Space)
+            verify(!App.settings.remoteImages)
+            verify(TestSeed.repeatKey(Qt.Key_Return))
+            verify(!App.settings.remoteImages)
+            verify(TestSeed.repeatKey(Qt.Key_Enter))
+            verify(!App.settings.remoteImages)
+            keyClick(Qt.Key_Return)
+            verify(App.settings.remoteImages)
+        }
         function test_tabCyclesInsidePage() {
             const seen = []
             for (let i = 0; i < 80; ++i) {

@@ -60,6 +60,9 @@ AppController::AppController(Store& store, SyncEngine& engine, Settings& setting
                             count == 1 ? QStringLiteral("1 unsynced change was dropped")
                                        : QStringLiteral("%1 unsynced changes were dropped").arg(count)));
     });
+    // The open article may be absent from the filtered list when its feed is removed.
+    connect(&m_store, &Store::articlesChanged, this, &AppController::articleDetailsChanged);
+    connect(&m_store, &Store::feedsChanged, this, &AppController::articleDetailsChanged);
     connect(&m_store, &Store::feedsChanged, this, [this] {
         if (!m_sidebar.contains(m_view.kind, m_view.id)) openView(int(ViewKind::All), 0);
     });
@@ -674,15 +677,27 @@ ArticleDocumentOptions AppController::documentOptions() const {
     opt.readingFont = m_settings.readingFont();
     opt.fontSize = m_settings.readingFontSize();
     opt.bionic = m_settings.bionic();
+    opt.remoteImages = m_settings.remoteImages();
     return opt;
 }
 
 QString AppController::articleHtml(qint64 id, bool readerView) {
+    return renderArticle(articleContent(id, readerView), false);
+}
+
+QVariantMap AppController::articleContent(qint64 id, bool readerView) {
     const auto a = m_store.article(id);
     if (!a) return {};
     const QString body = (readerView && !a->readerHtml.isEmpty()) ? a->readerHtml : a->contentHtml;
     const QUrl base(a->url);
-    return articleDocument(body, isWebUrl(base) ? base : QUrl(), m_theme, documentOptions());
+    return {{"body", body}, {"baseUrl", isWebUrl(base) ? base : QUrl()}};
+}
+
+QString AppController::renderArticle(const QVariantMap& content, bool loadImagesOnce) {
+    if (content.isEmpty()) return {};
+    auto options = documentOptions();
+    options.loadImagesOnce = loadImagesOnce;
+    return articleDocument(content.value("body").toString(), content.value("baseUrl").toUrl(), m_theme, options);
 }
 
 bool AppController::hasReaderHtml(qint64 id) {

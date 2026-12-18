@@ -1,6 +1,7 @@
 #include <QtQuickTest/quicktest.h>
 #include <QGuiApplication>
 #include <QKeyEvent>
+#include <QtTest/qtestkeyboard.h>
 #include <QWindow>
 #include <QSqlQuery>
 #include <QTemporaryDir>
@@ -23,6 +24,30 @@
 Q_IMPORT_QML_PLUGIN(RillPlugin)
 
 namespace {
+// Exercise delayed Reader completion without fetching the seed's example.test URLs.
+// A loopback path under /held/ waits until the test releases it, for deterministic ordering.
+class LoopbackReader : public rill::ReaderExtractor {
+public:
+    using ReaderExtractor::ReaderExtractor;
+    void extract(const QUrl& url, std::function<void(rill::ExtractResult)> done) override {
+        if (url.host() == "127.0.0.1" && url.path().startsWith("/held/")) { m_held.append(std::move(done)); return; }
+        ReaderExtractor::extract(url.host() == "127.0.0.1" ? url : QUrl(), std::move(done));
+    }
+    int held() const { return int(m_held.size()); }
+    bool release(bool ok, const QString& html) {
+        if (m_held.isEmpty()) return false;
+        rill::ExtractResult result;
+        result.ok = ok;
+        result.contentHtml = html;
+        if (!ok) result.error = QStringLiteral("held extraction failed");
+        m_held.takeFirst()(result);
+        return true;
+    }
+
+private:
+    QList<std::function<void(rill::ExtractResult)>> m_held;
+};
+
 rill::ParsedItem item(const QString& title, qint64 published) {
     rill::ParsedItem i;
     i.guid = "urn:" + title; i.url = "https://example.test/" + title; i.title = title; i.author = "Seed";
@@ -70,8 +95,11 @@ class TestSeed : public QObject {
     Q_OBJECT
 public:
     TestSeed(rill::Store& store, qint64 accountId, const QList<qint64>& seedIds,
-             rill::ThemeProvider& theme, const QString& themeDir)
-        : m_store(store), m_accountId(accountId), m_seedIds(seedIds), m_theme(theme), m_themeDir(themeDir) {}
+             rill::ThemeProvider& theme, const QString& themeDir, LoopbackReader& reader)
+        : m_store(store), m_accountId(accountId), m_seedIds(seedIds), m_theme(theme), m_themeDir(themeDir), m_reader(reader) {}
+
+    Q_INVOKABLE int heldReaders() const { return m_reader.held(); }
+    Q_INVOKABLE bool releaseReader(bool ok, const QString& html) { return m_reader.release(ok, html); }
 
     Q_INVOKABLE bool setTheme(bool dark, int size) {
         QFile file(m_themeDir + "/shell.toml");
@@ -128,6 +156,9 @@ public:
         m_store.upsertArticles(feedId, items, 1600001000);
         return feedId;
     }
+    Q_INVOKABLE void repeatSpace() {
+        QTest::simulateEvent(QGuiApplication::focusWindow(), true, Qt::Key_Space, Qt::NoModifier, " ", true);
+    }
     Q_INVOKABLE bool repeatKey(int key) {
         auto* window = QGuiApplication::focusWindow();
         if (!window) return false;
@@ -175,6 +206,19 @@ public:
         m_pages.insert(path, html.toUtf8());
         return QStringLiteral("http://127.0.0.1:%1%2").arg(m_server.serverPort()).arg(path);
     }
+    Q_INVOKABLE bool cacheReader(qint64 id, const QString& url, const QString& html) {
+        return m_store.setReaderHtml(id, url, html);
+    }
+    // Speculative connections can arrive without sending an HTTP request. Each call starts a
+    // fresh listener, so an earlier test's connection or a pooled socket cannot satisfy it.
+    Q_INVOKABLE QString hintUrl() {
+        while (QTcpSocket* s = m_hints.nextPendingConnection()) { s->abort(); s->deleteLater(); }
+        m_hints.close();
+        m_hints.listen(QHostAddress::LocalHost, 0);
+        return QStringLiteral("http://127.0.0.1:%1").arg(m_hints.serverPort());
+    }
+    Q_INVOKABLE bool hintConnected() const { return m_hints.hasPendingConnections(); }
+    Q_INVOKABLE QStringList imageRequests() const { return m_images; }
     // The User-Agent of every request the server has answered.
     Q_INVOKABLE QStringList userAgents() const { return m_agents; }
     // A loopback URL nothing listens on: loading it fails with "connection refused".
@@ -199,6 +243,18 @@ private:
         for (const QByteArray& line : lines)
             if (line.toLower().startsWith("user-agent:")) m_agents << QString::fromUtf8(line.mid(11).trimmed());
         m_requests.remove(s);
+        if (path.startsWith("/images/")) {
+            m_images << QString::fromUtf8(path);
+            if (path.endsWith("/redirect")) {
+                s->write("HTTP/1.1 302 Found\r\nLocation: " + path + "-target\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+            } else {
+                const auto gif = QByteArray::fromBase64("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==");
+                s->write("HTTP/1.1 200 OK\r\nContent-Type: image/gif\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: "
+                         + QByteArray::number(gif.size()) + "\r\n\r\n" + gif);
+            }
+            s->disconnectFromHost();
+            return;
+        }
         const auto page = m_pages.constFind(QString::fromUtf8(path));
         const bool found = page != m_pages.constEnd();
         const QByteArray body = found ? *page : QByteArray("not found");
@@ -208,15 +264,16 @@ private:
         s->disconnectFromHost();
     }
 
-    QTcpServer m_server;
+    QTcpServer m_server, m_hints;
     QHash<QString, QByteArray> m_pages;
     QHash<QTcpSocket*, QByteArray> m_requests;
-    QStringList m_agents;
+    QStringList m_agents, m_images;
     rill::Store& m_store;
     qint64 m_accountId;
     QList<qint64> m_seedIds;
     rill::ThemeProvider& m_theme;
     QString m_themeDir;
+    LoopbackReader& m_reader;
     QStringList m_opened;
 };
 }
@@ -239,12 +296,13 @@ int main(int argc, char** argv) {
     auto providers = appProviders(store, nam);
     providers.remove("local"); // Never fetch the fixture's local feeds.
     engine.setProviders(providers);
-    AppController controller(store, engine, settings, theme, nullptr);
+    LoopbackReader reader(&nam);
+    AppController controller(store, engine, settings, theme, &reader);
     controller.ensureDefaultAccounts();
     const QList<qint64> seedIds = seed(store);
 
     const qint64 localAccountId = store.accountByKind("local")->id;
-    TestSeed testSeed(store, localAccountId, seedIds, theme, tmp.filePath("theme"));
+    TestSeed testSeed(store, localAccountId, seedIds, theme, tmp.filePath("theme"), reader);
 
     qmlRegisterSingletonInstance("Rill", 1, 0, "Theme", &theme);
     qmlRegisterSingletonInstance("Rill", 1, 0, "App", &controller);

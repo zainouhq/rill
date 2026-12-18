@@ -51,9 +51,416 @@ Item {
             view.closeBrowser()
             view.browserLoads = true
             view.articleId = 0
+            while (TestSeed.releaseReader(false, "")) {}
+            App.settings.remoteImages = true
             web().settings.javascriptCanOpenWindows = false
             if (fixtureFeed > 0) { TestSeed.removeFeed(fixtureFeed); fixtureFeed = 0 }
             App.settings.readingFontSize = 17; App.settings.listWidth = 320
+        }
+
+        function images(prefix) {
+            const path = "/images/" + prefix + "/"
+            return '<img alt="Mountain lake" src="' + path + 'plain">'
+                 + '<img srcset="' + path + 'choice 1x">'
+                 + '<div style="background-image:url(' + path + 'background)">Caption</div>'
+                 + '<img src="' + path + 'redirect">'
+        }
+        function expectLoad(action) {
+            statuses = []
+            action()
+            tryVerify(() => statuses.indexOf(WebEngineView.LoadSucceededStatus) >= 0, 5000)
+        }
+        function test_blockedImagesHavePlaceholders() {
+            App.settings.remoteImages = false
+            open(fixture("Placeholder", images("placeholder"), TestSeed.servePage("Story")))
+            verify(appJs("document.images[0].getBoundingClientRect().width > 30"))
+            verify(appJs("document.images[1].getBoundingClientRect().width > 30"))
+            verify(appJs("getComputedStyle(document.images[1], '::after').content.includes('Image')"))
+        }
+        function test_blockedDocumentDoesNotPreconnect() {
+            App.settings.remoteImages = false
+            const hint = '<LINK href="' + TestSeed.hintUrl() + '" rel="preconnect">'
+            open(fixture("Hint", hint + images("hint"), TestSeed.servePage("Story")))
+            wait(250)
+            verify(!TestSeed.hintConnected())
+            expectLoad(() => mouseClick(findChild(view, "loadImagesOnce")))
+            wait(250)
+            verify(!TestSeed.hintConnected())
+            expectLoad(() => { App.settings.remoteImages = true })
+            tryVerify(() => TestSeed.hintConnected())
+        }
+        function test_remoteImagesBlockedUntilRequested() {
+            App.settings.remoteImages = false
+            const url = TestSeed.servePage(images("website"))
+            const id = fixture("Images", images("feed"), url)
+            verify(TestSeed.cacheReader(id, url, images("reader")))
+            const start = TestSeed.imageRequests().length
+            open(id)
+            compare(TestSeed.imageRequests().slice(start), [])
+            compare(appJs("document.images[0].alt"), "Mountain lake")
+            expectLoad(() => view.render())
+            compare(TestSeed.imageRequests().slice(start), [])
+            const once = findChild(view, "loadImagesOnce")
+            verify(once.visible)
+            expectLoad(() => mouseClick(once))
+            verify(!once.visible)
+            verify(!App.settings.remoteImages)
+            compare(appJs("document.images[0].naturalWidth"), 1)
+            const paths = prefix => ["background", "choice", "plain", "redirect", "redirect-target"].map(p => "/images/" + prefix + "/" + p)
+            compare(TestSeed.imageRequests().slice(start).sort(), paths("feed"))
+            const afterFeed = TestSeed.imageRequests().length
+            expectLoad(() => view.toggleReader())
+            verify(view.readerView)
+            compare(TestSeed.imageRequests().slice(afterFeed), [])
+            once.forceActiveFocus()
+            expectLoad(() => keyClick(Qt.Key_Return))
+            compare(TestSeed.imageRequests().slice(afterFeed).sort(), paths("reader"))
+            const afterReader = TestSeed.imageRequests().length
+            open(fixture("Other", images("other"), TestSeed.servePage("Other")))
+            open(id)
+            compare(TestSeed.imageRequests().slice(afterReader), [])
+            verify(once.visible)
+            verify(view.openBrowser())
+            tryVerify(() => TestSeed.imageRequests().length >= afterReader + 5)
+            compare(TestSeed.imageRequests().slice(afterReader).sort(), paths("website"))
+        }
+
+        function test_loadOnceUsesDisplayedReaderAfterRefresh() {
+            App.settings.remoteImages = false
+            const url = TestSeed.servePage("Old")
+            const id = fixture("Refreshed", "Feed", url)
+            verify(TestSeed.cacheReader(id, url, '<img alt="Lake" src="/images/original">'))
+            open(id)
+            expectLoad(() => view.toggleReader())
+            const once = findChild(view, "loadImagesOnce")
+            const start = TestSeed.imageRequests().length
+            mousePress(once)
+            const replacement = TestSeed.servePage("New")
+            compare(fixture("Refreshed", '<img src="/images/replacement">', replacement), id)
+            view.reload()
+            verify(!App.hasReaderHtml(id))
+            expectLoad(() => mouseRelease(once))
+            compare(TestSeed.imageRequests().slice(start), ["/images/original"])
+            compare(appJs("document.URL"), url)
+            compare(appJs("document.images[0].alt"), "Lake")
+            view.browserLoads = false
+            expectLoad(() => verify(view.openBrowser()))
+            view.closeBrowser()
+            verify(view.readerView)
+            compare(appJs("document.URL"), url)
+            compare(appJs("document.images[0].alt"), "Lake")
+            expectLoad(() => view.toggleReader())
+            verify(!view.readerView)
+            compare(appJs("document.URL"), replacement)
+            compare(TestSeed.imageRequests().slice(start), ["/images/original"])
+        }
+        function test_loadOnceWaitsForExtraction() {
+            App.settings.remoteImages = false
+            const story = "<article><p>" + "A long paragraph with enough words for extraction. ".repeat(10)
+                        + '</p><img alt="Lake" src="/images/extracted"></article>'
+            open(fixture("Extraction", images("feed"), TestSeed.servePage(story)))
+            const once = findChild(view, "loadImagesOnce")
+            const start = TestSeed.imageRequests().length
+            expectLoad(() => {
+                view.toggleReader()
+                verify(view.readerLoading)
+                verify(!once.enabled)
+                once.clicked()
+            })
+            tryVerify(() => view.readerView && once.enabled)
+            compare(TestSeed.imageRequests().slice(start), [])
+            expectLoad(() => mouseClick(once))
+            compare(TestSeed.imageRequests().slice(start), ["/images/extracted"])
+
+            open(fixture("Failed extraction", '<img src="/images/fallback">', TestSeed.servePage("Too short")))
+            view.toggleReader()
+            verify(!once.enabled)
+            tryVerify(() => !view.readerLoading && once.enabled)
+            verify(!view.readerView)
+            expectLoad(() => mouseClick(once))
+            compare(TestSeed.imageRequests().slice(start), ["/images/extracted", "/images/fallback"])
+        }
+        function test_removedArticleCannotReloadImages_data() {
+            return [{tag: "visible", filter: 0}, {tag: "filtered out", filter: 2}]
+        }
+        function test_removedArticleCannotReloadImages(data) {
+            App.settings.remoteImages = false
+            const start = TestSeed.imageRequests().length
+            const url = TestSeed.servePage("Story")
+            const id = fixture("Removed", images("removed"), url)
+            verify(TestSeed.cacheReader(id, url, images("removed-reader")))
+            open(id)
+            try {
+                App.viewMode = data.filter
+                const once = findChild(view, "loadImagesOnce")
+                verify(once.visible)
+                // A pending snapshot must not restore the deleted Reader document.
+                if (data.filter) view.toggleReader()
+                expectLoad(() => {
+                    verify(App.removeFeed(fixtureFeed, App.removalCounts(fixtureFeed)))
+                    verify(!once.visible)
+                    App.settings.remoteImages = true
+                })
+                fixtureFeed = 0
+                verify(!App.articleDetails(id).id)
+                compare(appJs("document.images.length"), 0)
+                compare(TestSeed.imageRequests().slice(start), [])
+                App.settings.remoteImages = false
+                verify(!once.visible)
+            } finally {
+                App.viewMode = 0
+            }
+        }
+        function test_loadOnceCannotInterruptReaderTransition() {
+            App.settings.remoteImages = false
+            const url = TestSeed.servePage("Story")
+            const id = fixture("Transition", images("feed"), url)
+            verify(TestSeed.cacheReader(id, url, images("reader")))
+            open(id)
+            const once = findChild(view, "loadImagesOnce")
+            once.forceActiveFocus()
+            const start = TestSeed.imageRequests().length
+            expectLoad(() => {
+                view.toggleReader()
+                keyClick(Qt.Key_Return)
+            })
+            compare(TestSeed.imageRequests().slice(start), [])
+            verify(view.readerView)
+            compare(appJs("document.images[0].getAttribute('src')"), "/images/reader/plain")
+            expectLoad(() => mouseClick(once))
+            compare(TestSeed.imageRequests().length, start + 5)
+        }
+        function test_imagePressCannotGrantNextArticle() {
+            App.settings.remoteImages = false
+            const start = TestSeed.imageRequests().length
+            open(fixture("First", images("first"), TestSeed.servePage("First")))
+            const once = findChild(view, "loadImagesOnce")
+            mousePress(once)
+            open(fixture("Second", images("second"), TestSeed.servePage("Second")))
+            mouseRelease(once)
+            verify(once.visible)
+            compare(TestSeed.imageRequests().slice(start), [])
+        }
+        // A Reader extraction still running when the reader leaves and returns keeps the
+        // article protected until it succeeds or fails, as on the first visit.
+        function test_returnDuringExtractionStaysProtected_data() {
+            return [{tag: "success", ok: true}, {tag: "failure", ok: false}]
+        }
+        function test_returnDuringExtractionStaysProtected(data) {
+            App.settings.remoteImages = false
+            const url = TestSeed.servePage("Held").replace(/\/page\d+$/, "/held/" + data.tag)
+            const id = fixture("Held " + data.tag, images("held-" + data.tag), url)
+            const other = fixture("Elsewhere", "<p>Other</p>", TestSeed.servePage("Other"))
+            open(id)
+            const once = findChild(view, "loadImagesOnce")
+            view.toggleReader()
+            verify(view.readerLoading && !once.enabled)
+            compare(TestSeed.heldReaders(), 1)
+            open(other)
+            verify(!view.readerLoading && once.enabled)
+            open(id)
+            verify(view.readerLoading)
+            verify(!once.enabled)
+            const start = TestSeed.imageRequests().length
+            mouseClick(once)
+            once.clicked()
+            verify(!view.imagesOnce)
+            compare(TestSeed.imageRequests().slice(start), [])
+            if (data.ok) {
+                expectLoad(() => verify(TestSeed.releaseReader(true, '<img alt="Lake" src="/images/held-reader">')))
+                verify(view.readerView)
+            } else {
+                verify(TestSeed.releaseReader(false, ""))
+                tryVerify(() => !view.readerLoading)
+                verify(!view.readerView)
+                compare(toastSpy.count, 1)
+            }
+            verify(!view.readerLoading && !view.imagesOnce && once.visible && once.enabled)
+            compare(TestSeed.imageRequests().slice(start), [])
+            expectLoad(() => mouseClick(once))
+            const loaded = TestSeed.imageRequests().slice(start).sort()
+            if (data.ok) compare(loaded, ["/images/held-reader"])
+            else compare(loaded.length, 5)
+        }
+
+        // Theme, font, size and Bionic only restyle the copy the reader granted.
+        function test_presentationKeepsGrant() {
+            App.settings.remoteImages = false
+            const bionic = App.settings.bionic
+            const id = fixture("Restyled", images("restyled"), TestSeed.servePage("Restyled"))
+            const other = fixture("Next", images("next"), TestSeed.servePage("Next"))
+            open(id)
+            const once = findChild(view, "loadImagesOnce")
+            const start = TestSeed.imageRequests().length
+            expectLoad(() => mouseClick(once))
+            compare(TestSeed.imageRequests().length, start + 5)
+            try {
+                const changes = [() => view.toggleBionic(), () => { App.settings.readingFontSize = 19 },
+                                 () => verify(TestSeed.setTheme(false, 12))]
+                for (const change of changes) {
+                    const before = TestSeed.imageRequests().length
+                    expectLoad(change)
+                    verify(view.imagesOnce && !once.visible)
+                    compare(appJs("document.images[0].naturalWidth"), 1)
+                    compare(TestSeed.imageRequests().length, before + 5)
+                }
+                // A restyle still waiting for its snapshot must not carry the grant to the next article.
+                const before = TestSeed.imageRequests().length
+                App.settings.bionic = !App.settings.bionic
+                view.rerender()
+                verify(view.transitioning)
+                open(other)
+                wait(100)
+                verify(!view.imagesOnce && once.visible)
+                compare(TestSeed.imageRequests().slice(before), [])
+                open(id)
+                verify(!view.imagesOnce && once.visible)
+                compare(TestSeed.imageRequests().slice(before), [])
+                // A restyle after returning keeps the new grant; the image setting itself revokes it.
+                expectLoad(() => mouseClick(once))
+                expectLoad(() => verify(TestSeed.setTheme(true, 12)))
+                verify(view.imagesOnce)
+                App.settings.remoteImages = true
+                App.settings.remoteImages = false
+                verify(!view.imagesOnce && once.visible)
+            } finally {
+                App.settings.bionic = bionic
+                TestSeed.setTheme(true, 12)
+            }
+        }
+
+        // Deletion while open says so, drops the content and leaves no action behind.
+        function test_removedArticleState() {
+            App.settings.remoteImages = false
+            const start = TestSeed.imageRequests().length
+            const url = TestSeed.servePage("Story")
+            const id = fixture("Gone", images("gone"), url)
+            verify(TestSeed.cacheReader(id, url, images("gone-reader")))
+            open(id)
+            const once = findChild(view, "loadImagesOnce")
+            const removed = findChild(view, "articleRemoved")
+            const toolbar = findChild(view, "articleToolbar")
+            verify(removed && toolbar)
+            try {
+                // Filtered out of the list but still stored: not removed.
+                App.viewMode = 2
+                view.reload()
+                verify(view.info.id === id)
+                verify(!removed.visible && toolbar.visible && once.visible)
+            } finally {
+                App.viewMode = 0
+            }
+            expectLoad(() => view.toggleReader())
+            expectLoad(() => verify(App.removeFeed(fixtureFeed, App.removalCounts(fixtureFeed))))
+            fixtureFeed = 0
+            compare(view.articleId, id)
+            verify(removed.visible)
+            verify(!toolbar.visible && !once.visible)
+            verify(!view.readerView && !view.readerLoading && view.displayedContent === null)
+            compare(String(snapshot().source), "")
+            compare(appJs("document.body.innerText"), "")
+            view.toggleReader(); view.toggleStar(); view.toggleRead(); once.clicked()
+            verify(!view.readerLoading && !view.imagesOnce && !view.openBrowser())
+            compare(toastSpy.count, 0)
+            App.settings.remoteImages = true
+            App.settings.remoteImages = false
+            verify(removed.visible && !once.visible)
+            compare(TestSeed.imageRequests().slice(start), [])
+            open(fixture("After", images("after"), TestSeed.servePage("After")))
+            verify(!removed.visible && toolbar.visible && once.visible)
+            expectLoad(() => mouseClick(once))
+            compare(TestSeed.imageRequests().slice(start).length, 5)
+        }
+
+        // The tokenizer may disagree with Chromium. Remaining link markup must still connect nowhere.
+        function test_parserMismatchCannotPreconnect_data() {
+            return [{tag: "abrupt comment", body: hint => '<!--><LINK rel="preconnect" href="' + hint + '">'},
+                    {tag: "srcdoc", body: hint => '<iframe srcdoc="&lt;link rel=preconnect href=' + hint + '&gt;"></iframe>'}]
+        }
+        function test_parserMismatchCannotPreconnect(data) {
+            App.settings.remoteImages = false
+            let hint = TestSeed.hintUrl()
+            const url = TestSeed.servePage("Story")
+            open(fixture("Mismatch", data.body(hint) + images("mismatch"), url))
+            wait(300)
+            verify(!TestSeed.hintConnected())
+            expectLoad(() => mouseClick(findChild(view, "loadImagesOnce")))
+            wait(300)
+            verify(!TestSeed.hintConnected())
+            // Positive control: the same markup does connect when remote content is allowed.
+            hint = TestSeed.hintUrl()
+            App.settings.remoteImages = true
+            open(fixture("Mismatch allowed", data.body(hint), url))
+            tryVerify(() => TestSeed.hintConnected(), 5000)
+        }
+        function test_literalLinkTextSurvives_data() {
+            return [{tag: "blocked", once: false, bionic: false}, {tag: "once", once: true, bionic: false},
+                    {tag: "blocked bionic", once: false, bionic: true}, {tag: "once bionic", once: true, bionic: true}]
+        }
+        function test_literalLinkTextSurvives(data) {
+            App.settings.remoteImages = false
+            const bionic = App.settings.bionic
+            App.settings.bionic = data.bionic
+            try {
+                const body = '<img alt="Use <link rel=preconnect> here" src="/images/literal">'
+                           + '<textarea>raw <LINK href=x> text</textarea>'
+                           + '<p id="t" title="See <link/> and srcdoc=" style="color: rgb(1, 2, 3)">Styled srcdoc paragraph</p>'
+                           + '<title>Doc <link> title</title>'
+                open(fixture("Literal", body, TestSeed.servePage("Story")))
+                if (data.once) expectLoad(() => mouseClick(findChild(view, "loadImagesOnce")))
+                compare(appJs("document.images[0].alt"), "Use <link rel=preconnect> here")
+                compare(appJs("document.querySelector('textarea').value"), "raw <LINK href=x> text")
+                compare(appJs("document.getElementById('t').title"), "See <link/> and srcdoc=")
+                compare(appJs("document.getElementById('t').textContent"), "Styled srcdoc paragraph")
+                compare(appJs("getComputedStyle(document.getElementById('t')).color"), "rgb(1, 2, 3)")
+                compare(appJs("document.querySelector('title').textContent"), "Doc <link> title")
+                compare(appJs("document.querySelectorAll('link, [srcdoc]').length"), 0)
+                compare(appJs("document.querySelectorAll('b.rb').length > 0"), data.bionic)
+            } finally {
+                App.settings.bionic = bionic
+            }
+        }
+        function test_profileBlocksEvenWithoutDocumentPolicy() {
+            const url = TestSeed.servePage("Article")
+            const id = fixture("Policy", images("initial"), url)
+            open(id)
+            expectLoad(() => { App.settings.remoteImages = false })
+            const start = TestSeed.imageRequests().length
+            // Exercise the guard independently of the generated document's CSP.
+            expectLoad(() => web().loadHtml(images("raw"), url))
+            compare(TestSeed.imageRequests().slice(start), [])
+            expectLoad(() => { App.settings.remoteImages = true })
+            compare(TestSeed.imageRequests().length, start + 5)
+            compare(appJs("document.images[0].naturalWidth"), 1)
+        }
+        function test_remoteImageControls_data() {
+            return [ {tag: "dark small", dark: true, size: 12}, {tag: "light large", dark: false, size: 20},
+                     {tag: "light small", dark: false, size: 12}, {tag: "dark large", dark: true, size: 20} ]
+        }
+        function test_remoteImageControls(data) {
+            Style.reduceMotion = true
+            try {
+                root.width = 480
+                verify(TestSeed.setTheme(data.dark, data.size))
+                App.settings.remoteImages = false
+                open(fixture("Layout", images("layout"), TestSeed.servePage("Original")))
+                const once = findChild(view, "loadImagesOnce")
+                const label = find(once, o => o.text === "Load images once")
+                verify(label.width <= once.width && label.height <= once.height)
+                once.forceActiveFocus()
+                expectLoad(() => keyClick(Qt.Key_Return))
+                verify(view.activeFocus)
+                const start = TestSeed.imageRequests().length
+                view.browserLoads = false
+                expectLoad(() => verify(view.openBrowser()))
+                view.closeBrowser()
+                verify(once.visible)
+                compare(TestSeed.imageRequests().slice(start), [])
+            } finally {
+                view.articleId = 0
+                root.width = 900
+                TestSeed.setTheme(true, 12)
+            }
         }
 
         // M3: every new-window request used to be copied; only a middle click (background tab) copies.

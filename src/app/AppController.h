@@ -92,8 +92,12 @@ public:
     Q_INVOKABLE QString exportOpml(const QString& path);
     Q_INVOKABLE QVariantMap articleDetails(qint64 id);
     Q_INVOKABLE QString articleHtml(qint64 id, bool readerView);
+    Q_INVOKABLE QVariantMap articleContent(qint64 id, bool readerView);
+    Q_INVOKABLE QString renderArticle(const QVariantMap& content, bool loadImagesOnce);
     Q_INVOKABLE bool hasReaderHtml(qint64 id);
     Q_INVOKABLE void requestReader(qint64 id);
+    // An extraction still running for `id`; readerReady or readerFailed follows.
+    Q_INVOKABLE bool readerPending(qint64 id) const { return m_readerPending.contains(id); }
     Q_INVOKABLE bool addReadLater(const QString& url);
     Q_INVOKABLE void handleInstanceMessage(const QString& line);
     Q_INVOKABLE void addFreshRssAccount(const QString& name, const QString& endpoint, const QString& email, const QString& password);
@@ -108,6 +112,7 @@ signals:
     void accountFilterChanged();
     void viewChanged();
     void viewModeChanged();
+    void articleDetailsChanged();
     void readerReady(qint64 articleId);
     void readerFailed(qint64 articleId, const QString& error);
     void toast(const QString& message);
