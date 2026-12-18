@@ -11,6 +11,7 @@
 #include "reader/ArticleDocument.h"
 #include "reader/ReaderExtractor.h"
 #include "sources/FeedDiscovery.h"
+#include "sources/MinifluxKeyring.h"
 #include "store/Store.h"
 #include "sync/SyncEngine.h"
 #include "theme/ThemeProvider.h"
@@ -34,6 +35,7 @@ public:
     AppController(rill::Store& store, rill::SyncEngine& engine, Settings& settings, rill::ThemeProvider& theme,
                   rill::ReaderExtractor* extractor, QNetworkAccessManager* nam = nullptr, QObject* parent = nullptr);
 
+    ~AppController() override;
     void ensureDefaultAccounts();
 
     rill::SidebarModel* sidebar() { return &m_sidebar; }
@@ -101,6 +103,10 @@ public:
     Q_INVOKABLE bool readerPending(const QVariant& id) const { return m_readerPending.contains(id.toLongLong()); }
     Q_INVOKABLE bool addReadLater(const QString& url);
     Q_INVOKABLE void handleInstanceMessage(const QString& line);
+    void setMinifluxKeyring(std::shared_ptr<rill::MinifluxKeyring> keys) { m_minifluxKeys = std::move(keys); }
+    Q_INVOKABLE void setupMiniflux(qint64 accountId, const QString& name, const QString& endpoint,
+                                  const QString& key, bool testOnly);
+    Q_INVOKABLE void cancelMinifluxSetup();
     Q_INVOKABLE void addFreshRssAccount(const QString& name, const QString& endpoint, const QString& email, const QString& password);
     Q_INVOKABLE void reloginAccount(qint64 accountId, const QString& password);
     Q_INVOKABLE bool removeAccount(qint64 accountId);
@@ -127,6 +133,8 @@ signals:
     void feedAddressChanged(qint64 accountId);
     void feedEditFinished(const QString& error);
     void feedRemovalRequested(const QVariant& feedId);
+    void scrollPreferenceRejected(qint64 accountId, bool on);
+    void minifluxSetupFinished(const QString& error);
     void accountSetupFailed(const QString& message);
     void accountSetupSucceeded(qint64 accountId);
     void authRequired(qint64 accountId, const QString& name);
@@ -151,6 +159,13 @@ private:
     void openView(int viewKind, qint64 id);     // selectView without the checks; holds the view's sidebar row
     QNetworkAccessManager* networkManager();
 
+    void flushImportEdits();
+    QList<std::function<void()>> m_importEdits;
+    QHash<qint64, bool> m_pendingScroll;
+    void forgetMinifluxKey(const rill::AccountRecord& account);
+    std::shared_ptr<rill::MinifluxKeyring> m_minifluxKeys = rill::MinifluxKeyring::platform();
+    quint64 m_minifluxSession = 0;
+    qint64 m_rotatingMiniflux = 0;
     rill::Store& m_store;
     rill::SyncEngine& m_engine;
     Settings& m_settings;

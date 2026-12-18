@@ -22,7 +22,9 @@ ArticleCursor key(const ArticleRecord& row) {
 ArticleListModel::ArticleListModel(Store& store, QObject* parent) : QAbstractListModel(parent), m_store(store) {
     connect(&m_store, &Store::articlesChanged, this, [this](const QSet<qint64>& markedUnread, const QSet<qint64>& flags) {
         // A cleared row may be revived even while it is outside this page or search.
-        m_hidden.subtract(markedUnread);
+        // An intermediate unread write can precede a queued read. Reconcile
+        // rows cleared during that sequence against the final stored flags.
+        m_hidden.subtract(markedUnread - m_clearedPreviews);
         if (!updateFlags(flags)) reload();
     });
     connect(&m_store, &Store::feedsChanged, this, [this] {
@@ -53,9 +55,9 @@ bool ArticleListModel::updateFlags(const QSet<qint64>& flags) {
         const int i = positions.value(a.id);
         auto& row = m_rows[i];
         if (row.isRead == a.isRead && row.isStarred == a.isStarred) continue;
+        holdStoredRow(row, m_sticky);
         row.isRead = a.isRead;
         row.isStarred = a.isStarred;
-        if (m_view.filter != ViewFilter::All) m_sticky.insert(a.id);
         emit dataChanged(index(i), index(i), {IsReadRole, IsStarredRole});
     }
     return true;
@@ -73,8 +75,8 @@ QVariant ArticleListModel::data(const QModelIndex& index, int role) const {
     case AuthorRole: return a.author;
     case PublishedAtRole: return a.publishedAt;
     case SummaryRole: return a.summary;
-    case IsReadRole: return a.isRead;
-    case IsStarredRole: return a.isStarred;
+    case IsReadRole: return displayedRead(a);
+    case IsStarredRole: return displayedStar(a);
     case UrlRole: return a.url;
     case FeedIdRole: return a.feedId;
     case AccountIdRole: return m_feedAccounts.value(a.feedId);
@@ -99,7 +101,9 @@ void ArticleListModel::setView(const ViewSelector& view) {
     m_view = view;
     m_current = 0;
     m_sticky.clear();
+    m_heldPreviews.clear();
     m_hidden.clear();
+    m_clearedPreviews.clear();
     if (!searchQuery().isEmpty()) { m_query = SearchQuery(QString(), m_query.mode()); emit searchQueryChanged(); }
     emit viewChanged();
     resetPages();
@@ -109,7 +113,9 @@ void ArticleListModel::setFilter(ViewFilter filter) {
     if (filter == m_view.filter) return;
     m_view.filter = filter;
     m_sticky.clear();
+    m_heldPreviews.clear();
     m_hidden.clear();
+    m_clearedPreviews.clear();
     emit viewChanged();
     resetPages(true);
 }
@@ -140,8 +146,66 @@ qint64 ArticleListModel::articleIdAt(int row) const {
     return (row >= 0 && row < m_rows.size()) ? m_rows[row].id : 0;
 }
 
+// A row admitted only by a pending edit must disappear if that edit fails.
+void ArticleListModel::holdStoredRow(const ArticleRecord& row, QSet<qint64>& sticky) const {
+    if ((m_view.filter == ViewFilter::Unread && !row.isRead) ||
+        (m_view.filter == ViewFilter::Starred && row.isStarred))
+        sticky.insert(row.id);
+}
+
+// Only override the flag predicate. The store still applies account, view,
+// search and cursor restrictions, and Clear Read always takes precedence.
+ArticleListModel::PageMembership ArticleListModel::pageMembership(PageMembership page) const {
+    if (m_view.filter == ViewFilter::All) return page;
+    page.sticky.unite(m_heldPreviews);
+    const bool starred = m_view.filter == ViewFilter::Starred;
+    const auto& flags = starred ? m_previews.star : m_previews.read;
+    for (auto it = flags.cbegin(); it != flags.cend(); ++it) {
+        if (it.value() == starred) page.sticky.insert(it.key());
+        else if (!page.sticky.contains(it.key())) page.hidden.insert(it.key());
+    }
+    return page;
+}
+
+void ArticleListModel::previewFlag(qint64 id, bool readFlag, bool value) {
+    (readFlag ? m_previews.read : m_previews.star).insert(id, value);
+    if (readFlag && !value) ++m_previews.unreadChanges[id];
+    const bool revived = readFlag && !value && m_hidden.remove(id);
+    const int row = rowForArticle(id);
+    const bool affectsFilter = m_view.filter == (readFlag ? ViewFilter::Unread : ViewFilter::Starred);
+    if (row >= 0) {
+        if (affectsFilter) m_heldPreviews.insert(id);
+        emit dataChanged(index(row), index(row), {readFlag ? IsReadRole : IsStarredRole});
+    } else if (revived || (affectsFilter && value != readFlag)) reload();
+}
+
+void ArticleListModel::previewReads(const QList<qint64>& ids) {
+    for (auto id : ids) m_previews.read.insert(id, true);
+    if (m_view.filter == ViewFilter::Unread)
+        for (const auto& row : std::as_const(m_rows))
+            if (m_previews.read.contains(row.id)) m_heldPreviews.insert(row.id);
+    if (count()) emit dataChanged(index(0), index(count() - 1), {IsReadRole});
+}
+
+void ArticleListModel::clearFlagPreviews() {
+    if (m_previews.read.isEmpty() && m_previews.star.isEmpty()) return;
+    const bool refresh = !m_clearedPreviews.isEmpty() ||
+                         (m_view.filter == ViewFilter::Unread && !m_previews.read.isEmpty()) ||
+                         (m_view.filter == ViewFilter::Starred && !m_previews.star.isEmpty());
+    m_previews = {};
+    m_heldPreviews.clear();
+    if (!m_clearedPreviews.isEmpty()) {
+        // Clear Read hid provisional rows. Undo that hiding on rollback.
+        for (const auto& a : m_store.articlesByIds(m_clearedPreviews.values(), Store::Fields::List))
+            if (!a.isRead) m_hidden.remove(a.id);
+        m_clearedPreviews.clear();
+    }
+    if (refresh) reload();
+    if (count()) emit dataChanged(index(0), index(count() - 1), {IsReadRole, IsStarredRole});
+}
+
 bool ArticleListModel::isReadAt(int row) const {
-    return (row >= 0 && row < m_rows.size()) ? m_rows[row].isRead : true;
+    return (row >= 0 && row < m_rows.size()) ? displayedRead(m_rows[row]) : true;
 }
 
 qint64 ArticleListModel::accountIdAt(int row) const {
@@ -150,9 +214,15 @@ qint64 ArticleListModel::accountIdAt(int row) const {
 
 int ArticleListModel::nextUnreadRow(int fromRow) {
     for (int i = std::max(0, fromRow + 1); i < count(); ++i)
-        if (!m_rows[i].isRead) return i;
+        if (!isReadAt(i)) return i;
     if (!canFetchMore()) return -1;
-    const auto hit = m_store.nextUnreadAfter(m_view, m_query, *m_next, m_hidden, m_sticky);
+    auto [hidden, sticky] = pageMembership();
+    QList<qint64> alsoUnread;
+    for (auto it = m_previews.read.cbegin(); it != m_previews.read.cend(); ++it) {
+        if (it.value()) hidden.insert(it.key());
+        else alsoUnread.append(it.key());
+    }
+    const auto hit = m_store.nextUnreadAfter(m_view, m_query, *m_next, hidden, sticky, alsoUnread);
     if (!hit) return -1;
     // Keep adjacent navigation incremental. A distant hit uses the same window as
     // restoring a selection, without walking every intervening page on the UI thread.
@@ -177,7 +247,8 @@ int ArticleListModel::navigationRow(int currentIndex) {
 }
 
 int ArticleListModel::showPageAt(const ArticleRecord& target) {
-    Window window{m_query, m_hidden, m_sticky, {}, {}};
+    const auto [hidden, sticky] = pageMembership();
+    Window window{m_query, hidden, sticky, {}, {}};
     if (!pageAt(target, window)) return -1;
     auto& page = window.page;
     m_start = window.start;
@@ -210,12 +281,19 @@ bool ArticleListModel::pageAt(const ArticleRecord& target, Window& window) const
 
 ArticlePage ArticleListModel::readWindow(Load load) {
     Window window;
+    PageMembership stored;
     const auto version = m_store.readConsistently([&](qint64 current) {
-        window = {m_query, m_hidden, m_sticky, {}, {}};
-        if (current != m_dataVersion && !m_store.retainRead(window.hidden)) return false;
+        stored = {m_hidden, m_sticky};
+        if (current != m_dataVersion && !stored.hidden.isEmpty()) {
+            if (!m_store.retainRead(stored.hidden)) return false;
+            stored.hidden.unite(m_hidden & m_clearedPreviews);
+        }
         if (load == Load::Refresh && m_view.filter != ViewFilter::All)
             for (const auto& row : m_rows)
-                if (!window.hidden.contains(row.id)) window.sticky.insert(row.id);
+                if (!stored.hidden.contains(row.id)) holdStoredRow(row, stored.sticky);
+        // Resolve and page with pending edits, but never commit provisional membership.
+        const auto [hidden, sticky] = pageMembership(stored);
+        window = {m_query, hidden, sticky, {}, {}};
         window.query = m_store.resolveSearch(m_view, m_query, window.hidden, window.sticky);
         if (load == Load::Refresh && window.query == m_query) return refreshPage(window);
 
@@ -237,8 +315,8 @@ ArticlePage ArticleListModel::readWindow(Load load) {
     if (!version) return {{}, {}, false};
     m_dataVersion = version;
     m_query = std::move(window.query);
-    m_hidden = std::move(window.hidden);
-    m_sticky = std::move(window.sticky);
+    m_hidden = std::move(stored.hidden);
+    m_sticky = std::move(stored.sticky);
     m_start = window.start;
     return std::move(window.page);
 }
@@ -267,7 +345,8 @@ bool ArticleListModel::canFetchMore(const QModelIndex& parent) const {
 
 void ArticleListModel::fetchMore(const QModelIndex& parent) {
     if (!canFetchMore(parent)) return;
-    auto page = m_store.articlePage(m_view, m_query, m_next, m_hidden, m_sticky);
+    const auto [hidden, sticky] = pageMembership();
+    auto page = m_store.articlePage(m_view, m_query, m_next, hidden, sticky);
     if (!page.ok) return;
     QScopedValueRollback guard(m_changing, true);
     m_next = page.next;
@@ -280,7 +359,8 @@ void ArticleListModel::fetchMore(const QModelIndex& parent) {
 
 int ArticleListModel::fetchNewer() {
     if (!m_start || m_rows.isEmpty() || m_changing) return 0;
-    auto page = m_store.newerArticles(m_view, m_query, key(m_rows.first()), m_hidden, m_sticky);
+    const auto [hidden, sticky] = pageMembership();
+    auto page = m_store.newerArticles(m_view, m_query, key(m_rows.first()), hidden, sticky);
     if (!page.ok) return 0;
     m_start = page.next;
     const int added = int(page.rows.size());
@@ -300,9 +380,11 @@ void ArticleListModel::ensureRow(int row) {
 
 void ArticleListModel::clearRead() {
     for (const auto& row : std::as_const(m_rows)) {
-        if (!row.isRead) continue;
+        if (!displayedRead(row)) continue;
+        if (m_previews.read.contains(row.id)) m_clearedPreviews.insert(row.id);
         m_hidden.insert(row.id);
         m_sticky.remove(row.id);
+        m_heldPreviews.remove(row.id);
     }
     reload();
 }

@@ -18,6 +18,8 @@
 #include "sync/SyncEngine.h"
 #include "theme/ThemeProvider.h"
 #include "../core/FakeGReaderServer.h"
+#include "../core/FakeMinifluxServer.h"
+#include "../core/FakeKeyring.h"
 #include "../core/FakeHttpServer.h"
 #include "Url.h"
 #include "../core/FakeSource.h"
@@ -2963,6 +2965,546 @@ private slots:
         QTRY_COMPARE(finished.size(), 5);
         QVERIFY(second.items.first().starred && !second.items.first().read);
         QCOMPARE(e.store.pendingActionCount(), 0);
+    }
+    void shutdownDuringKeyringWrite() {
+        struct DelayedKeyring : FakeKeyring {
+            QSemaphore entered, release, removed;
+            bool write(const QString& slot, const QByteArray& key) override {
+                entered.release();
+                if (!release.tryAcquire(1, 5000)) return false;
+                return FakeKeyring::write(slot, key);
+            }
+            bool remove(const QString& slot) override {
+                const bool ok = FakeKeyring::remove(slot);
+                removed.release();
+                return ok;
+            }
+        };
+        auto keys = std::make_shared<DelayedKeyring>();
+        FakeMinifluxServer server;
+        {
+            Env e;
+            e.c.setMinifluxKeyring(keys);
+            e.c.setupMiniflux(0, "Work", server.endpoint(), server.key, false);
+            QTRY_VERIFY(keys->entered.available());
+        }
+        keys->release.release();
+        QTRY_VERIFY_WITH_TIMEOUT(keys->removed.available(), 1000);
+        QVERIFY(keys->values().isEmpty());
+    }
+    void flagsDuringImport_data() {
+        QTest::addColumn<bool>("commit");
+        QTest::newRow("commit") << true;
+        QTest::newRow("rollback") << false;
+    }
+    void flagsDuringImport() {
+        QFETCH(bool, commit);
+        QTemporaryDir dir;
+        const auto path = dir.filePath("library.db");
+        Env e(path);
+        const auto localFeed = e.addFeedWithArticles("https://local.test/feed", 2);
+        const auto local = e.store.articles({ViewKind::Feed, localFeed});
+        const auto fx = addRemoteAccounts(e.store);
+        ArticleRecord item;
+        item.feedId = fx.feedA;
+        item.guid = item.remoteId = "remote-1";
+        item.title = "Remote";
+        item.fetchedAt = item.publishedAt = 1;
+        const auto remote = e.store.insertRemoteArticle(item);
+        QVERIFY(remote);
+        e.c.setAccountFilter(e.local());
+        QSignalSpy alerts(&e.c, &AppController::toast);
+        auto release = std::make_shared<QSemaphore>();
+        std::optional<QString> result;
+        e.store.publishImport(&e.engine, [] { return true; }, [release, commit](Store&) {
+            if (!release->tryAcquire(1, 2000)) return QString("blocked");
+            return commit ? QString() : QString("rollback");
+        }, [&](QString error) { result = error; });
+
+        QElapsedTimer clock;
+        clock.start();
+        e.c.setStarred(local.first().id, true);
+        const auto row = e.c.articles()->rowForArticle(local.first().id);
+        QVERIFY(row >= 0);
+        QVERIFY(e.c.articles()->data(e.c.articles()->index(row), ArticleListModel::IsStarredRole).toBool());
+        e.c.setStarred(local.last().id, true);
+        e.c.setStarred(local.last().id, false);
+        e.c.setAccountFilter(fx.accA);
+        e.c.setRead(remote, true);
+        e.c.setStarred(remote, true);
+        const auto elapsed = clock.elapsed();
+        release->release();
+        QVERIFY2(elapsed < 500, "Flag changes blocked on the import writer");
+        QVERIFY(e.c.articleDetails(remote).value("isRead").toBool());
+        QVERIFY(!e.c.articleDetails(local.last().id).value("isStarred").toBool());
+        QVERIFY(!e.store.article(remote)->isRead);
+        QTRY_VERIFY(result.has_value());
+        QCOMPARE(*result, commit ? "" : "rollback");
+        QVERIFY(alerts.isEmpty());
+        Store reopened;
+        QVERIFY(reopened.open(path));
+        QVERIFY(reopened.article(local.first().id)->isStarred);
+        QVERIFY(!reopened.article(local.last().id)->isStarred);
+        QVERIFY(reopened.article(remote)->isRead);
+        QVERIFY(reopened.article(remote)->isStarred);
+        QCOMPARE(reopened.pendingActionsFor(fx.accA, remote).size(), 2);
+        // The next server snapshot still reflects the state before delivery.
+        QVERIFY(reopened.applyRemoteState(fx.accA, {item.remoteId}, {}).ok);
+        QVERIFY(reopened.article(remote)->isRead);
+        QVERIFY(reopened.article(remote)->isStarred);
+    }
+
+    void bulkDuringImportUsesOriginalSelection() {
+        QTemporaryDir dir;
+        Env e(dir.filePath("library.db"));
+        const auto feed = e.addFeedWithArticles("https://local.test/feed", 2);
+        const auto local = e.store.articles({ViewKind::Feed, feed});
+        const auto fx = addRemoteAccounts(e.store);
+        e.c.setAccountFilter(e.local());
+        QCOMPARE(e.c.prepareMarkAllRead(), 2);
+        auto release = std::make_shared<QSemaphore>();
+        bool finished = false;
+        e.store.publishImport(&e.engine, [] { return true; }, [release](Store&) {
+            release->tryAcquire(1, 2000);
+            return QString();
+        }, [&](QString) { finished = true; });
+        QElapsedTimer clock;
+        clock.start();
+        e.c.confirmMarkAllRead();
+        e.c.setRead(local.first().id, false);
+        e.c.setAccountFilter(fx.accA);
+        QVERIFY(!e.c.removeAccount(fx.accA)); // synchronous failure returns promptly
+        release->release();
+        QVERIFY(clock.elapsed() < 500);
+        QTRY_VERIFY(finished);
+        QVERIFY(!e.store.article(local.first().id)->isRead);
+        QVERIFY(e.store.article(local.last().id)->isRead);
+        QCOMPARE(e.store.unreadCount({ViewKind::Feed, fx.feedA}), 3);
+        QVERIFY(e.c.removeAccount(fx.accA));
+    }
+
+    void scrollPreferenceDuringImport_data() {
+        QTest::addColumn<bool>("on");
+        QTest::newRow("enable") << true;
+        QTest::newRow("disable") << false;
+    }
+
+    void scrollPreferenceDuringImport() {
+        QFETCH(bool, on);
+        QTemporaryDir dir;
+        Env e(dir.filePath("library.db"));
+        const auto fx = addRemoteAccounts(e.store);
+        e.c.setAccountFilter(fx.accA);
+        e.c.setMarkReadOnScroll(fx.accA, !on);
+        const auto first = e.c.articles()->articleIdAt(0);
+        bool finished = false;
+        e.store.publishImport(&e.engine, [] { return true; }, [](Store&) { return QString(); },
+                              [&](QString) { finished = true; });
+        e.c.setMarkReadOnScroll(fx.accA, on);
+        const bool shown = e.c.markReadOnScroll(fx.accA);
+        e.c.noteVisibleRows(0, 2);
+        e.c.markScrolledRows(1);
+        QTRY_VERIFY(finished);
+        QCOMPARE(e.store.account(fx.accA)->markReadOnScroll, on);
+        QCOMPARE(e.store.article(first)->isRead, on);
+        QCOMPARE(e.store.pendingActionsFor(fx.accA, first).size(), on ? 1 : 0);
+        QCOMPARE(shown, on);
+    }
+
+    void bulkAfterQueuedEdits_data() {
+        QTest::addColumn<bool>("starred");
+        QTest::newRow("toggle") << false;
+        QTest::newRow("starred") << true;
+    }
+
+    void bulkAfterQueuedEdits() {
+        QFETCH(bool, starred);
+        QTemporaryDir dir;
+        Env e(dir.filePath("library.db"));
+        const auto fx = addRemoteAccounts(e.store);
+        e.c.setAccountFilter(fx.accA);
+        auto rows = e.store.articles({ViewKind::Feed, fx.feedA});
+        const auto first = rows.first().id, last = rows.last().id;
+        if (starred) {
+            e.c.setStarred(first, true);
+            e.c.setViewMode(int(ViewFilter::Starred));
+        } else e.c.setRead(last, true);
+        bool finished = false;
+        e.store.publishImport(&e.engine, [] { return true; }, [](Store&) { return QString(); },
+                              [&](QString) { finished = true; });
+        if (starred) {
+            e.c.setStarred(first, false);
+            e.c.setStarred(last, true);
+        } else {
+            e.c.setRead(first, true);
+            e.c.setRead(first, false);
+            e.c.setRead(last, false);
+        }
+        const int count = e.c.unreadCountInView(e.c.viewKind(), e.c.viewId());
+        const int prepared = e.c.prepareMarkAllRead();
+        e.c.confirmMarkAllRead();
+        const int remaining = e.c.prepareMarkAllRead();
+        QTRY_VERIFY(finished);
+        QCOMPARE(e.store.article(first)->isRead, !starred);
+        QVERIFY(e.store.article(last)->isRead);
+        QCOMPARE(count, starred ? 1 : 3);
+        QCOMPARE(prepared, count);
+        QCOMPARE(remaining, 0);
+        QCOMPARE(e.store.unreadCount({ViewKind::Feed, fx.feedB}), 2);
+    }
+
+    void correctedSearchDuringQueuedStar() {
+        QTemporaryDir dir;
+        Env e(dir.filePath("library.db"));
+        const auto feed = e.addFeedWithArticles("https://local.test/feed", 0);
+        ParsedItem hit; hit.guid = "hit"; hit.title = "Agentic";
+        ParsedItem other; other.guid = "other"; other.title = "Agentc";
+        QCOMPARE(e.store.upsertArticles(feed, {hit, other}, 1).inserted, 2);
+        const auto hits = e.store.search({}, "agentic");
+        QCOMPARE(hits.size(), 1);
+        const auto id = hits.first().id;
+        e.c.selectView(int(ViewKind::All), 0);
+        bool finished = false;
+        e.store.publishImport(&e.engine, [] { return true; }, [](Store&) { return QString(); },
+                              [&](QString) { finished = true; });
+        e.c.setStarred(id, true);
+        e.c.setViewMode(int(ViewFilter::Starred));
+        auto* list = e.c.articles();
+        list->setSearchQuery("agentc");
+        QCOMPARE(list->count(), 1);
+        QCOMPARE(list->articleIdAt(0), id);
+        // The unstarred literal must not veto correction during confirmation.
+        const int count = e.c.unreadCountInView(e.c.viewKind(), e.c.viewId());
+        const int prepared = e.c.prepareMarkAllRead();
+        e.c.confirmMarkAllRead();
+        QTRY_VERIFY(finished);
+        QCOMPARE(count, 1);
+        QCOMPARE(prepared, 1);
+        QVERIFY(e.store.article(id)->isStarred);
+        QVERIFY(e.store.article(id)->isRead);
+        QCOMPARE(e.store.unreadCount({ViewKind::Feed, feed}), 1);
+    }
+
+    void switchFiltersDuringImport_data() {
+        QTest::addColumn<bool>("starred");
+        QTest::newRow("unread") << false;
+        QTest::newRow("starred") << true;
+    }
+
+    void switchFiltersDuringImport() {
+        QFETCH(bool, starred);
+        QTemporaryDir dir;
+        Env e(dir.filePath("library.db"));
+        const auto fx = addRemoteAccounts(e.store);
+        e.c.setAccountFilter(fx.accA);
+        e.c.setViewMode(int(ViewFilter::All));
+        auto* list = e.c.articles();
+        const auto garden = list->articleIdAt(0), other = list->articleIdAt(1), rust = list->articleIdAt(2);
+        e.store.setRead(rust, true);
+        e.store.setStarred(garden, true);
+        bool finished = false;
+        e.store.publishImport(&e.engine, [] { return true; }, [](Store&) { return QString(); },
+                              [&](QString) { finished = true; });
+        e.c.setRead(rust, false);
+        e.c.setRead(garden, true);
+        e.c.setStarred(rust, true);
+        e.c.setStarred(garden, false);
+        e.c.setViewMode(int(starred ? ViewFilter::Starred : ViewFilter::Unread));
+        QCOMPARE(list->count(), starred ? 1 : 2);
+        QCOMPARE(list->rowForArticle(garden), -1);
+        QCOMPARE(list->articleIdAt(list->nextUnreadRow(-1)), starred ? rust : other);
+        QCOMPARE(list->articleIdAt(list->nextUnreadRow(starred ? -1 : 0)), rust);
+        list->setSearchQuery("garden");
+        QCOMPARE(list->rowForArticle(rust), -1);
+        list->setSearchQuery("rust");
+        QCOMPARE(list->count(), 1);
+        QCOMPARE(list->articleIdAt(0), rust);
+        QCOMPARE(e.c.prepareMarkAllRead(), 1);
+        e.c.cancelMarkAllRead();
+        QTRY_VERIFY(finished);
+        QCOMPARE(list->count(), 1);
+        QCOMPARE(list->articleIdAt(0), rust);
+        QVERIFY(!e.store.article(rust)->isRead);
+        QVERIFY(e.store.article(rust)->isStarred);
+    }
+
+    void clearReadAfterFilterSwitch() {
+        QTemporaryDir dir;
+        Env e(dir.filePath("library.db"));
+        const auto fx = addRemoteAccounts(e.store);
+        e.c.setAccountFilter(fx.accA);
+        e.c.setViewMode(int(ViewFilter::All));
+        auto* list = e.c.articles();
+        const auto first = list->articleIdAt(0);
+        e.store.setRead(first, true);
+        bool finished = false;
+        e.store.publishImport(&e.engine, [] { return true; }, [](Store&) { return QString(); },
+                              [&](QString) { finished = true; });
+        e.c.setRead(first, false);
+        e.c.setStarred(first, true);
+        e.c.setViewMode(int(ViewFilter::Starred));
+        QCOMPARE(e.c.prepareMarkAllRead(), 1);
+        e.c.confirmMarkAllRead();
+        list->clearRead();
+        QCOMPARE(list->count(), 0);
+        QTRY_VERIFY(finished);
+        QVERIFY(e.store.article(first)->isRead);
+        QCOMPARE(list->count(), 0);
+        e.c.setRead(first, false);
+        QCOMPARE(list->articleIdAt(0), first);
+    }
+
+    void nextPageDuringImport() {
+        QTemporaryDir dir;
+        Env e(dir.filePath("library.db"));
+        e.addFeedWithArticles("https://local.test/feed", ArticlePage::size + 1);
+        e.c.setViewMode(int(ViewFilter::All));
+        auto* list = e.c.articles();
+        list->fetchMore();
+        const auto last = list->articleIdAt(ArticlePage::size);
+        QVERIFY(last);
+        e.store.setRead(last, true);
+        bool finished = false;
+        e.store.publishImport(&e.engine, [] { return true; }, [](Store&) { return QString(); },
+                              [&](QString) { finished = true; });
+        e.c.setRead(last, false);
+        e.c.setViewMode(int(ViewFilter::Unread));
+        QCOMPARE(list->articleIdAt(list->nextUnreadRow(ArticlePage::size - 1)), last);
+        QTRY_VERIFY(finished);
+        QCOMPARE(list->rowForArticle(last), ArticlePage::size);
+    }
+
+    void previewNavigationDuringImport() {
+        QTemporaryDir dir;
+        Env e(dir.filePath("library.db"));
+        const int count = ArticlePage::size + 5;
+        e.addFeedWithArticles("https://local.test/feed", count);
+        e.c.setViewMode(int(ViewFilter::All));
+        auto* list = e.c.articles();
+        QCOMPARE(list->count(), ArticlePage::size);
+        bool finished = false;
+        e.store.publishImport(&e.engine, [] { return true; }, [](Store&) { return QString(); },
+                              [&](QString) { finished = true; });
+        QCOMPARE(e.c.prepareMarkAllRead(), count);
+        e.c.confirmMarkAllRead();
+        const int next = list->nextUnreadRow(0);
+        list->clearRead();
+        const int visible = list->count();
+        QTRY_VERIFY(finished);
+        QCOMPARE(next, -1);
+        QCOMPARE(visible, 5);
+        QCOMPARE(list->count(), 5);
+    }
+
+    void pendingFlagFailureRollsBack_data() {
+        QTest::addColumn<bool>("bulk");
+        QTest::newRow("single") << false;
+        QTest::newRow("bulk") << true;
+    }
+
+    void pendingFlagFailureRollsBack() {
+        QFETCH(bool, bulk);
+        QTemporaryDir dir;
+        const auto path = dir.filePath("library.db");
+        Env e(path);
+        const auto fx = addRemoteAccounts(e.store);
+        const auto remote = e.store.articles({ViewKind::Feed, fx.feedA}).first().id;
+        {
+            auto sql = QSqlDatabase::addDatabase("QSQLITE", path);
+            sql.setDatabaseName(path);
+            QVERIFY(sql.open());
+            QSqlQuery q(sql);
+            QVERIFY(q.exec("CREATE TRIGGER reject_action BEFORE INSERT ON pending_actions BEGIN SELECT RAISE(ABORT, 'stop'); END"));
+        }
+        QSqlDatabase::removeDatabase(path);
+        QSignalSpy alerts(&e.c, &AppController::toast);
+        bool finished = false;
+        e.store.publishImport(&e.engine, [] { return true; }, [](Store&) { return QString(); },
+                              [&](QString) { finished = true; });
+        if (bulk) {
+            QCOMPARE(e.c.prepareMarkAllRead(), 5);
+            e.c.confirmMarkAllRead();
+            e.c.articles()->clearRead();
+            QCOMPARE(e.c.articles()->count(), 0);
+        } else {
+            e.c.setStarred(remote, true);
+            QVERIFY(e.c.articleDetails(remote).value("isStarred").toBool());
+            e.c.setViewMode(int(ViewFilter::Starred));
+            QCOMPARE(e.c.articles()->articleIdAt(0), remote);
+            e.c.articles()->reload();
+            e.c.setStarred(remote, false);
+            e.c.articles()->reload();
+            QCOMPARE(e.c.articles()->articleIdAt(0), remote); // held until the queued changes settle
+        }
+        QTRY_VERIFY(finished);
+        if (!bulk) {
+            QCOMPARE(e.c.articles()->count(), 0);
+            e.c.setViewMode(int(ViewFilter::Unread));
+        }
+        QCOMPARE(alerts.size(), 1);
+        QCOMPARE(e.c.articles()->count(), 5);
+        QVERIFY(!e.c.articleDetails(remote).value("isStarred").toBool());
+        QVERIFY(!e.store.article(remote)->isStarred);
+        QCOMPARE(e.store.pendingActionCount(), 0);
+    }
+
+    void queuedEditsSurviveShutdown() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("library.db");
+        qint64 first, second;
+        {
+            Env e(path);
+            e.c.setMarkReadOnScroll(e.local(), true);
+            e.addFeedWithArticles("https://local.test/feed", 2);
+            first = e.c.articles()->articleIdAt(0);
+            second = e.c.articles()->articleIdAt(1);
+            QVERIFY(first && second);
+            auto release = std::make_shared<QSemaphore>();
+            e.store.publishImport(&e.engine, [] { return true; }, [release](Store&) {
+                release->tryAcquire(1, 2000);
+                return QString();
+            }, [](QString) {});
+            e.c.noteVisibleRows(0, 2);
+            QElapsedTimer clock;
+            clock.start();
+            e.c.markScrolledRows(1);
+            QVERIFY(e.c.addReadLater("https://later.test/story"));
+            e.c.setStarred(second, true);
+            e.c.setViewMode(2);
+            release->release();
+            QVERIFY(clock.elapsed() < 500);
+            // No processEvents() before the controller is destroyed.
+        }
+        Store reopened;
+        QVERIFY(reopened.open(path));
+        QVERIFY(reopened.article(first)->isRead);
+        QVERIFY(!reopened.article(second)->isRead);
+        QVERIFY(reopened.article(second)->isStarred);
+        QCOMPARE(reopened.articles({ViewKind::ReadLater}).size(), 1);
+    }
+
+    void rotateDuringMinifluxRefresh() {
+        Env e;
+        FakeMinifluxServer server;
+        QNetworkAccessManager nam;
+        auto keys = std::make_shared<FakeKeyring>();
+        e.c.setMinifluxKeyring(keys);
+        e.engine.setProviders(appProviders(e.store, nam, keys));
+        AccountRecord a;
+        a.kind = "miniflux"; a.name = "Work"; a.endpoint = server.endpoint(); a.username = "7"; a.authToken = "slot";
+        a.id = e.store.addAccount(a);
+        keys->write(MinifluxKeyring::slotFor(a), server.key.toUtf8());
+        QSignalSpy toasts(&e.c, &AppController::toast);
+        bool rotated = false;
+        server.route("/reader/v1/entries", [&](const auto&) {
+            if (rotated) return FakeHttpServer::Response{200, R"({"total":0,"entries":[]})", {}};
+            rotated = true;
+            server.key = "replacement";
+            e.c.setupMiniflux(a.id, a.name, a.endpoint, server.key, false);
+            return FakeHttpServer::Response{200, " ", {}, 100};
+        });
+        e.engine.refreshAccount(a.id);
+        QTRY_VERIFY(e.store.account(a.id)->lastSyncAt > 0);
+        QVERIFY(e.store.account(a.id)->authToken != a.authToken);
+        QVERIFY(toasts.isEmpty());
+    }
+    void removalKeepsFilterOnFailure() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("selection.db");
+        Env e(path);
+        AccountRecord a; a.kind = "freshrss"; a.name = "Other"; a.id = e.store.addAccount(a);
+        e.c.setAccountFilter(a.id);
+        QSignalSpy filters(&e.c, &AppController::accountFilterChanged);
+        {
+            auto sql = QSqlDatabase::addDatabase("QSQLITE", path);
+            sql.setDatabaseName(path);
+            QVERIFY(sql.open());
+            QSqlQuery q(sql);
+            QVERIFY(q.exec("CREATE TRIGGER reject_removal BEFORE DELETE ON accounts BEGIN SELECT RAISE(ABORT, 'stop'); END"));
+            QVERIFY(!e.c.removeAccount(a.id));
+            QVERIFY(filters.isEmpty());
+            QCOMPARE(e.c.accountFilter(), a.id);
+            QCOMPARE(e.c.sidebar()->accountFilter(), a.id);
+            QVERIFY(q.exec("DROP TRIGGER reject_removal"));
+        }
+        QSqlDatabase::removeDatabase(path);
+        QVERIFY(e.c.removeAccount(a.id));
+        QCOMPARE(filters.size(), 1);
+        QCOMPARE(e.c.accountFilter(), 0);
+        QCOMPARE(e.c.sidebar()->accountFilter(), 0);
+    }
+    void minifluxAccountLifecycle() {
+        Env e;
+        FakeMinifluxServer server;
+        QNetworkAccessManager nam;
+        auto keys = std::make_shared<FakeKeyring>();
+        e.c.setMinifluxKeyring(keys);
+        e.engine.setProviders(appProviders(e.store, nam, keys));
+        QSignalSpy result(&e.c, &AppController::minifluxSetupFinished);
+        QSignalSpy synced(&e.engine, &SyncEngine::finished);
+        FakeGReaderServer fresh;
+        const QString url = "https://example.test/rss";
+        fresh.subscriptions << FakeGReaderServer::Subscription{"feed/" + url, "Other", url, url, {}};
+        e.c.addFreshRssAccount("Other", fresh.baseUrl(), fresh.email, fresh.password);
+        QTRY_COMPARE(synced.size(), 1);
+        synced.clear();
+        const auto freshAccount = e.store.accountByKind("freshrss");
+        QVERIFY(freshAccount && freshAccount->lastSyncAt);
+        const auto otherFeed = e.store.feeds(freshAccount->id).first();
+        const auto requests = fresh.requests().size();
+        auto submit = [&](qint64 id, bool testOnly = false) {
+            result.clear();
+            e.c.setupMiniflux(id, "Work", server.endpoint(), server.key, testOnly);
+            QTRY_COMPARE(result.size(), 1);
+            QVERIFY(!result.first().first().toString().contains(server.key));
+        };
+        submit(0, true);
+        QVERIFY(result.first().first().toString().isEmpty());
+        QVERIFY(!e.store.accountByKind("miniflux"));
+        QVERIFY(keys->values().isEmpty());
+        keys->available = false;
+        submit(0);
+        QVERIFY(result.first().first().toString().contains("keyring"));
+        QVERIFY(!e.store.accountByKind("miniflux"));
+        keys->available = true;
+        e.c.setupMiniflux(0, "Work", server.endpoint(), server.key, false);
+        e.c.cancelMinifluxSetup();
+        submit(0);
+        QTRY_COMPARE(synced.size(), 1);
+        const auto acc = e.store.accountByKind("miniflux");
+        QVERIFY(acc && acc->lastSyncAt);
+        QCOMPARE(e.store.accounts().size(), 4);
+        QVERIFY(!acc->authToken.contains(server.key));
+        QCOMPARE(keys->values().size(), 1);
+        const auto old = MinifluxKeyring::slotFor(*acc);
+        QVERIFY(keys->values().contains(old));
+        const auto item = e.store.articleByRemoteId(acc->id, "21");
+        QVERIFY(item);
+        e.c.setStarred(item->id, false);
+        QVERIFY(e.store.article(item->id)->isStarred);
+        QCOMPARE(e.store.pendingActionCount(), 0);
+        server.key = "rotated";
+        e.engine.refreshAccount(acc->id);
+        QTRY_COMPARE(synced.size(), 2);
+        QVERIFY(e.c.accountDetails(acc->id).value("needsLogin").toBool());
+        server.user = 8;
+        submit(acc->id);
+        QVERIFY(!result.first().first().toString().isEmpty());
+        QCOMPARE(e.store.account(acc->id)->authToken, acc->authToken);
+        server.user = 7;
+        submit(acc->id);
+        QTRY_COMPARE(synced.size(), 3);
+        QVERIFY(!e.c.accountDetails(acc->id).value("needsLogin").toBool());
+        QCOMPARE(e.store.articleByRemoteId(acc->id,"21")->id, item->id);
+        QTRY_VERIFY(!keys->values().contains(old));
+        e.c.setAccountFilter(acc->id);
+        QVERIFY(e.c.removeAccount(acc->id));
+        QCOMPARE(e.c.accountFilter(), 0);
+        QVERIFY(!e.store.account(acc->id));
+        QTRY_VERIFY(keys->values().isEmpty());
+        QCOMPARE(fresh.requests().size(), requests);
+        QCOMPARE(e.store.feed(otherFeed.id)->accountId, freshAccount->id);
+        QVERIFY(e.local());
     }
     void reloginReplacesToken() {
         Env e;

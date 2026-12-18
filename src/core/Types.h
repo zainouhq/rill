@@ -21,7 +21,7 @@ struct ParsedFeed {
 
 struct AccountRecord {
     qint64 id = 0;
-    QString kind;              // "local" | "freshrss" | "readlater"
+    QString kind;              // "local" | "miniflux" | "freshrss" | "readlater"
     QString name, endpoint, username, authToken, lastError;
     bool markReadOnScroll = false;
     qint64 lastSyncAt = 0;

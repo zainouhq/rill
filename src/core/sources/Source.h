@@ -52,6 +52,7 @@ struct SubscriptionSnapshot {
     QList<FolderRecord> folders;
     QList<FeedRecord> feeds;
     QHash<QString, QString> feedFolderRemoteIds;   // feed remoteId -> folder remoteId
+    bool atomicImport = false;    // defer reconciliation until all items and account-wide state arrive
     bool authoritative = false;   // true: reconcile local subscriptions to this snapshot (FreshRSS)
 };
 
@@ -69,9 +70,15 @@ struct FeedFetchResult {
 
 struct SyncCursor {
     qint64 lastSyncAt = 0;
+    qint64 startedAt = 0;
+    bool refreshContent = false;
 };
 
 struct ItemBatch {
+    // Large atomic providers can replay private staging data one row at a time.
+    using Visitor = std::function<bool(ArticleRecord)>;
+    std::function<bool(const Visitor&)> replay;
+    std::optional<qint64> checkpoint;  // provider clock when available
     QList<FeedFetchResult> results;          // local feeds
     QList<ArticleRecord> remoteArticles;     // account-scoped items, resolved by feedRemoteId or owned feedId
 };
@@ -109,6 +116,8 @@ public:
     virtual void pushReadBatch(const QStringList&, Callback<Unit> done) {
         done(Result<Unit>::failure("Read batches unsupported"));
     }
+    // A superseded job must not publish an import or overwrite a newer sync result.
+    virtual bool isCurrent() const { return true; }
     virtual SourceCapabilities capabilities() const { return {}; }
     virtual void applySubscriptionChange(const SubscriptionChange&, Callback<Unit> done) {
         done(Result<Unit>::failure("Subscription change unsupported"));

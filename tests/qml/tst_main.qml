@@ -623,6 +623,37 @@ TestCase {
         verify(!p.settings.open)
         verify(p.list.activeFocus)
     }
+    function test_minifluxSetup_data() {
+        return [ {tag: "dark", dark: true, size: 12}, {tag: "light", dark: false, size: 12},
+                 {tag: "dark-large", dark: true, size: 20}, {tag: "light-large", dark: false, size: 20} ]
+    }
+    function test_minifluxSetup(data) {
+        const win = makeWin(380, true)
+        activate(win)
+        try {
+            verify(TestSeed.setTheme(data.dark, data.size))
+            const settings = win.parts.settings
+            settings.show()
+            settings.addMiniflux()
+            tryVerify(() => win.activeFocusItem && win.activeFocusItem.parent.placeholder === "Server URL")
+            keyClick(Qt.Key_Tab)
+            const input = win.activeFocusItem
+            compare(input.parent.placeholder, "API key")
+            compare(input.echoMode, TextInput.Password)
+            input.text = "dummy"
+            keyClick(Qt.Key_Tab)
+            keyClick(Qt.Key_Tab)
+            compare(win.activeFocusItem.label, "Test connection")
+            keyClick(Qt.Key_Escape)
+            compare(input.text, "")
+            verify(settings.activeFocus)
+            keyClick(Qt.Key_Escape)
+            verify(!settings.open)
+        } finally {
+            TestSeed.setTheme(true, 12)
+        }
+    }
+
     // Reported: Tab didn't move between the FreshRSS fields. Opened the way users do, from Settings,
     // where Settings' own Tab handling and Main's window shortcuts sit around the dialog.
     function test_tabWalksTheFreshRssDialogOpenedFromSettings() {

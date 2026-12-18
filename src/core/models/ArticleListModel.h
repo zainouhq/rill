@@ -52,6 +52,14 @@ public:
     int rowForArticle(qint64 id) const;
     qint64 articleIdAt(int row) const;
     Q_INVOKABLE bool isReadAt(int row) const;
+    // Show pending edits while an import holds the database writer. Keep the
+    // stored rows unchanged so a failed write can restore their original flags.
+    const ArticleFlagPreviews& previews() const { return m_previews; }
+    bool displayedRead(const ArticleRecord& a) const { return m_previews.read.value(a.id, a.isRead); }
+    bool displayedStar(const ArticleRecord& a) const { return m_previews.star.value(a.id, a.isStarred); }
+    void previewFlag(qint64 id, bool readFlag, bool value);
+    void previewReads(const QList<qint64>& ids);
+    void clearFlagPreviews();
     Q_INVOKABLE qint64 accountIdAt(int row) const;
     Q_INVOKABLE int nextUnreadRow(int fromRow);
     Q_INVOKABLE void clearRead();
@@ -67,6 +75,10 @@ signals:
     void countChanged();
 
 private:
+    struct PageMembership { QSet<qint64> hidden, sticky; };
+    PageMembership pageMembership() const { return pageMembership({m_hidden, m_sticky}); }
+    PageMembership pageMembership(PageMembership page) const;
+    void holdStoredRow(const ArticleRecord& row, QSet<qint64>& sticky) const;
     bool updateFlags(const QSet<qint64>& flags);
     void resetPages(bool restore = false);
     int showPageAt(const ArticleRecord& target);
@@ -93,6 +105,8 @@ private:
     bool m_loadFailed = false;
     bool m_retryRestore = false;
     std::optional<qint64> m_dataVersion;
+    ArticleFlagPreviews m_previews;
+    QSet<qint64> m_clearedPreviews, m_heldPreviews;
     QSet<qint64> m_sticky;
     QHash<qint64, QString> m_feedTitles;
     QSet<qint64> m_hidden;

@@ -48,8 +48,8 @@ class tst_faviconfetcher : public QObject {
     struct Fixture {
         Store store;
         qint64 account = 0, feed = 0;
-        explicit Fixture(const QString& siteUrl) {
-            store.open(":memory:");
+        explicit Fixture(const QString& siteUrl, const QString& db = ":memory:") {
+            store.open(db);
             AccountRecord a; a.kind = "local"; a.name = "L"; account = store.addAccount(a);
             FeedRecord f; f.accountId = account; f.url = "https://example.com/feed"; f.title = "F"; f.siteUrl = siteUrl;
             feed = store.upsertFeed(f);
@@ -57,6 +57,55 @@ class tst_faviconfetcher : public QObject {
     };
 
 private slots:
+    void iconDuringImport_data() {
+        QTest::addColumn<bool>("commit");
+        QTest::addColumn<bool>("changeSite");
+        QTest::newRow("commit") << true << false;
+        QTest::newRow("rollback") << false << true;
+        QTest::newRow("site changed") << true << true;
+    }
+
+    void iconDuringImport() {
+        QFETCH(bool, commit);
+        QFETCH(bool, changeSite);
+        FakeHttpServer site, replacement;
+        site.routeStatic("/favicon.ico", 200, kPng);
+        replacement.routeStatic("/favicon.ico", 200, kPng);
+        QTemporaryDir dir;
+        Fixture f(site.baseUrl(), dir.filePath("library.db"));
+        FaviconFetcher fetcher(f.store, &nam, dir.filePath("icons"));
+        QSignalSpy network(&nam, &QNetworkAccessManager::finished);
+        QSignalSpy saved(&fetcher, &FaviconFetcher::fetched);
+        auto feed = *f.store.feed(f.feed);
+        feed.siteUrl = replacement.baseUrl();
+        auto release = std::make_shared<QSemaphore>();
+        QString result;
+        bool finished = false;
+        fetcher.fetchMissing(f.account);
+        f.store.publishImport(this, [] { return true; }, [=](Store& writer) {
+            if (changeSite && !writer.updateFeed(feed)) return QString("update failed");
+            if (!release->tryAcquire(1, 5000)) return QString("timeout");
+            return commit ? QString() : QString("rollback");
+        }, [&](QString error) { result = error; finished = true; });
+        QTRY_COMPARE(network.size(), 1);
+        QVERIFY(f.store.publishingImport());
+        QCOMPARE(saved.size(), 0);
+        release->release();
+        QTRY_VERIFY(finished);
+        QCOMPARE(result, commit ? QString() : QString("rollback"));
+        if (changeSite && commit) {
+            QVERIFY(f.store.feed(f.feed)->iconPath.isEmpty());
+            QCOMPARE(saved.size(), 0);
+            fetcher.fetchMissing(f.account);
+            QTRY_COMPARE(saved.size(), 1);
+            QCOMPARE(replacement.requests.size(), 1);
+        }
+        QCOMPARE(saved.size(), 1);
+        QVERIFY(QFileInfo::exists(f.store.feed(f.feed)->iconPath));
+        fetcher.fetchMissing(f.account);
+        QCOMPARE(site.requests.size(), 1);
+    }
+
     void redirectedFailureLogsOnlyStatus() {
         FakeHttpServer site;
         site.routeStatic("/favicon.ico", 302, {}, {{"Location", "/missing?demo=synthetic"}});

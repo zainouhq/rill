@@ -71,10 +71,39 @@ password. Rill stores only the auth token it receives at sign-in, never the pass
 token stops working, a banner offers "Sign in again"; queued read/star changes are pushed on
 the next successful sync.
 
+## Miniflux
+
+In Settings → Accounts, choose **Add Miniflux account**. Enter the HTTPS base URL
+(including any subdirectory) and a key from Miniflux Settings → API Keys.
+Use the link button to test the connection, then press Enter to save. Plain HTTP
+is supported only on loopback. On Linux, install `secret-tool` (Arch package
+`libsecret`, Ubuntu package `libsecret-tools`) and unlock a Secret Service
+keyring. This also applies to the AppImage. On macOS, Rill uses Keychain.
+
+Imports are read-only. Rill imports unread and starred articles of any age,
+plus entries changed in the last 30 days on first sync. Subsequent refreshes
+use the server's HTTP Date when available and overlap the previous checkpoint
+by five minutes. The server must support category feed counts and the
+`changed_after` filter. Routine refreshes use entry IDs when available.
+Miniflux does not update the change timestamp for title or body edits.
+Manual refresh and the first sync of each UTC day fetch the full text of
+unread and starred articles and revisit the last 30 days of changes.
+
+Rill stages articles in temporary storage and retries once if the lists change
+during import. Oversized entry pages are retried with fewer articles. Rill
+keeps the previous library if a single response still exceeds 64 MiB, an
+import exceeds 2 GiB of JSON, or a list exceeds one million entries. Reduce
+server history or article sizes before retrying in that case.
+
+Use **Sign in again** to
+replace the key for the same user. Removing an account deletes its local copy
+and requests removal of the stored key. Revoke the API key in Miniflux to
+invalidate it on the server.
+
 ## Build
 
-Requires Qt 6.9+ (Core, Network, Sql, Gui, Quick, QuickControls2, WebEngineCore,
-WebEngineQuick) and CMake 3.25+. The tests also need Qt's QuickTest and Test modules; they are
+Requires Qt 6.9+ (Core, Concurrent, Network, Sql, Gui, Quick, QuickControls2, WebEngineCore,
+WebEngineQuick, plus DBus on Linux) and CMake 3.25+. The tests also need Qt's QuickTest and Test modules; they are
 built by default, and `-DRILL_BUILD_TESTS=OFF` skips them. To install runtime and build
 dependencies on Arch, run:
 

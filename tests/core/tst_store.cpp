@@ -1016,7 +1016,7 @@ private slots:
         QCOMPARE(s.unreadCount(view, "agentc", {}, &ok), 0);
         QVERIFY(!ok);
         ok = true;
-        QVERIFY(s.unreadSnapshot(view, 100, "agentc", {}, &ok).isEmpty());
+        QVERIFY(s.unreadSnapshot(view, 100, "agentc", {}, {}, &ok).isEmpty());
         QVERIFY(!ok);
         ok = true;
         QVERIFY(s.unreadAccountIds(view, "agentc", &ok).isEmpty());
@@ -1027,7 +1027,7 @@ private slots:
         QVERIFY(q.exec("DROP TABLE temp.search_terms"));
         QCOMPARE(s.searchAmong({id}, "agentc", Store::Fields::Full, &ok).size(), 1);
         QVERIFY(ok);
-        QCOMPARE(s.unreadSnapshot(view, 100, "agentc", {}, &ok).keys(), QList<qint64>{id});
+        QCOMPARE(s.unreadSnapshot(view, 100, "agentc", {}, {}, &ok).keys(), QList<qint64>{id});
         QVERIFY(ok);
     }
 
