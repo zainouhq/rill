@@ -121,6 +121,7 @@ private slots:
         QVERIFY(other && !other->isStarred && !other->isRead && other->readerHtml.isEmpty());
         QCOMPARE(other->url, server.baseUrl() + "/b");
         QCOMPARE(reopened.feed(first->feedId)->lastError, QString());
+        QCOMPARE(reopened.articles({ViewKind::Feed, first->feedId}).size(), 2);
     }
     void incompleteJsonDoesNotExpirePrunedItems() {
         QTemporaryDir dir;

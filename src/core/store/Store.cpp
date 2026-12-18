@@ -972,6 +972,20 @@ bool Store::writeArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 
         }
         if (find.lastError().isValid()) return false;
         find.finish();
+        if (!match && !it.repeatedGuid.isEmpty()) {
+            // A previously unique item can acquire a disambiguated key on retry.
+            // Reuse its original row only for the same publisher and matching article.
+            QSqlQuery original(m_db);
+            original.prepare("SELECT id FROM articles WHERE feed_id=? AND guid=? AND address_revision=? "
+                             "AND url IS ? AND title=? AND (? IS NULL OR published_at=?)");
+            const QVariant date = it.publishedAt.isValid() ? QVariant(published) : QVariant();
+            original.addBindValue(feedId); original.addBindValue(it.repeatedGuid); original.addBindValue(revision);
+            original.addBindValue(url); original.addBindValue(it.title);
+            original.addBindValue(date); original.addBindValue(date);
+            if (!exec(original, "upsertArticles/original")) return false;
+            if (original.next()) match = original.value(0).toLongLong();
+            if (original.lastError().isValid()) return false;
+        }
         if (match) {
             QSqlQuery q(m_db);
             q.prepare("UPDATE articles SET reader_html=CASE WHEN url IS ? THEN reader_html END, "
