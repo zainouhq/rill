@@ -1,6 +1,7 @@
 #pragma once
 #include <QDateTime>
 #include <QList>
+#include <QSet>
 #include <QString>
 #include <optional>
 
@@ -53,6 +54,10 @@ struct ArticleRecord {
     QString feedRemoteId;      // transient: remote feed id for rows produced by a Source, never stored
     qint64 publishedAt = 0, fetchedAt = 0;
     bool isRead = false, isStarred = false;
+};
+
+struct RemoteStateIds {
+    QSet<QString> unreadRemoteIds, starredRemoteIds;
 };
 
 struct PendingAction {

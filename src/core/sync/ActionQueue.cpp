@@ -159,6 +159,7 @@ void ActionQueue::drainNext(const std::shared_ptr<Drain>& d) {
                 ++d->result.dropped;
                 continue;
             }
+            article->feedRemoteId = feed->remoteId;
         }
         m_inFlight = ids;
         d->pushing = true;

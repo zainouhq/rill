@@ -38,6 +38,7 @@ public slots:
 signals:
     void syncingChanged();
     void progress(qint64 accountId, int done, int total);
+    void accountStarted(qint64 accountId);
     void accountFinished(qint64 accountId, const QString& error);
     // Emitted when the drain discards actions that hit the poison cap, so the UI can tell the user (spec §17).
     void actionsDropped(qint64 accountId, int count);

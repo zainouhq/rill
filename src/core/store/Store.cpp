@@ -1241,8 +1241,10 @@ QSet<QString> Store::remoteIdsForAccount(qint64 accountId) const {
     return out;
 }
 
-RemoteStateResult Store::applyRemoteState(qint64 accountId, const QSet<QString>& unread, const QSet<QString>& starred) {
+RemoteStateResult Store::applyRemoteState(qint64 accountId, const QSet<QString>& unread, const QSet<QString>& starred,
+                                          const QHash<QString, RemoteStateIds>& byFeed) {
     RemoteStateResult result;
+    if (!byFeed.isEmpty() && (!unread.isEmpty() || !starred.isEmpty())) return {};
     if (!beginBulk()) return {};
 
     // A pending mark_all_read means the user's bulk "read" intent hasn't reached the server yet:
@@ -1268,14 +1270,23 @@ RemoteStateResult Store::applyRemoteState(qint64 accountId, const QSet<QString>&
     // A queued star should not prevent a remote read from arriving, or vice versa.
     q.prepare("SELECT a.id, a.remote_id, a.is_read, a.is_starred, a.feed_id, f.folder_id, "
               "EXISTS (SELECT 1 FROM pending_actions p WHERE p.article_id = a.id AND p.account_id = f.account_id AND p.action IN ('read','unread')), "
-              "EXISTS (SELECT 1 FROM pending_actions p WHERE p.article_id = a.id AND p.account_id = f.account_id AND p.action IN ('star','unstar')) "
+              "EXISTS (SELECT 1 FROM pending_actions p WHERE p.article_id = a.id AND p.account_id = f.account_id AND p.action IN ('star','unstar')), f.remote_id "
               "FROM articles a JOIN feeds f ON f.id = a.feed_id WHERE f.account_id = ? AND a.remote_id IS NOT NULL");
     q.addBindValue(accountId);
+    QSet<QString> seen;
     if (exec(q, "applyRemoteState/select")) {
         while (q.next()) {
             const qint64 id = q.value(0).toLongLong();
             const QString rid = q.value(1).toString();
-            const bool wantRead = !unread.contains(rid), wantStar = starred.contains(rid);
+            const auto feed = byFeed.constFind(q.value(8).toString());
+            if (!byFeed.isEmpty() && feed == byFeed.cend()) continue;
+            // A bare ID cannot describe independent flags for two feeds.
+            if (byFeed.isEmpty()) {
+                if (seen.contains(rid)) { endBulk(false); return {}; }
+                seen.insert(rid);
+            }
+            const bool wantRead = !(byFeed.isEmpty() ? unread : feed->unreadRemoteIds).contains(rid);
+            const bool wantStar = (byFeed.isEmpty() ? starred : feed->starredRemoteIds).contains(rid);
             const bool readGated = gateAll || q.value(6).toBool() || gatedFeeds.contains(q.value(4).toLongLong())
                                    || (!q.value(5).isNull() && gatedFolders.contains(q.value(5).toLongLong()));
             if (!readGated && q.value(2).toBool() != wantRead) { setRead(id, wantRead); ++result.readChanged; }
@@ -1483,7 +1494,12 @@ QList<QPair<qint64, QString>> Store::pendingReads(qint64 accountId, qint64 first
     // Limit before checking the action type. An intervening edit is an ordering
     // barrier, even if a later read targets another article.
     QSqlQuery q(m_db);
-    q.prepare("SELECT p.id, p.action, a.remote_id, f.account_id FROM pending_actions p "
+    // A batch carries only bare IDs. Stop before a feed-local collision so
+    // the queue sends that action singly with its owning feed instead.
+    q.prepare("SELECT p.id, p.action, a.remote_id, f.account_id, "
+              "EXISTS (SELECT 1 FROM articles other JOIN feeds owner ON owner.id=other.feed_id "
+              "WHERE other.remote_id=a.remote_id AND other.id!=a.id AND owner.account_id=f.account_id) "
+              "FROM pending_actions p "
               "LEFT JOIN articles a ON a.id=p.article_id LEFT JOIN feeds f ON f.id=a.feed_id "
               "WHERE p.account_id=? AND p.id BETWEEN ? AND ? ORDER BY p.id LIMIT ?");
     q.addBindValue(accountId); q.addBindValue(first); q.addBindValue(last); q.addBindValue(limit);
@@ -1491,7 +1507,7 @@ QList<QPair<qint64, QString>> Store::pendingReads(qint64 accountId, qint64 first
     QList<QPair<qint64, QString>> out;
     while (q.next()) {
         const auto remoteId = q.value(2).toString();
-        if (q.value(1).toString() != "read" || remoteId.isEmpty() || q.value(3).toLongLong() != accountId) break;
+        if (q.value(1).toString() != "read" || remoteId.isEmpty() || q.value(3).toLongLong() != accountId || q.value(4).toBool()) break;
         out.append({q.value(0).toLongLong(), remoteId});
     }
     return out;

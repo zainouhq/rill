@@ -38,6 +38,75 @@ class tst_syncengine : public QObject {
         e.setIntervalMinutes(15);
     }
 private slots:
+    void manualLocalRefreshRunsRetention() {
+        Store store; QVERIFY(store.open(":memory:"));
+        AccountRecord a; a.kind = "local"; a.name = "Local";
+        FeedRecord f; f.accountId = store.addAccount(a); f.url = "https://example.test/rss";
+        f.id = store.upsertFeed(f);
+        ParsedItem old; old.guid = old.title = "Old"; old.publishedAt = QDateTime::fromSecsSinceEpoch(1);
+        store.upsertArticles(f.id, {old}, 1);
+        const auto id = store.articles({ViewKind::Feed, f.id}).first().id;
+        store.setRead(id, true);
+        SyncEngine e(store); e.setIntervalMinutes(0); e.setClock([] { return kNow; });
+        e.setSourceFactory([](const AccountRecord&, QObject* parent) { return new FakeSource(parent); });
+        RUN_AND_WAIT(e, e.refreshFeed(f.id));
+        QVERIFY(!store.article(id));
+    }
+    void ambiguousStateCannotOverwriteFeedLocalFlags() {
+        QTemporaryDir dir; const auto path = dir.filePath("local-ids.db");
+        qint64 account = 0, first = 0, second = 0;
+        {
+            Store store; QVERIFY(store.open(path));
+            AccountRecord a; a.kind = "fake"; a.name = "Server"; account = store.addAccount(a);
+            auto add = [&](QString stream, bool starred) {
+                FeedRecord f; f.accountId = account; f.remoteId = stream; f.url = "https://example.test/" + stream;
+                ArticleRecord item; item.feedId = store.upsertFeed(f); item.guid = item.remoteId = "42";
+                item.title = stream; item.isStarred = starred; item.isRead = starred;
+                return store.insertRemoteArticle(item);
+            };
+            first = add("first", true); second = add("second", false);
+            SyncEngine e(store);
+            e.setSourceFactory([](const AccountRecord&, QObject* parent) {
+                auto* src = new FakeSource(parent);
+                src->state.available = true;
+                src->state.unreadRemoteIds.insert("42");
+                return src;
+            });
+            RUN_AND_WAIT(e, e.refreshAccount(account));
+            QVERIFY(store.article(first)->isStarred && store.article(first)->isRead);
+            QVERIFY(!store.article(second)->isStarred && !store.article(second)->isRead);
+            QVERIFY(!store.account(account)->lastError.isEmpty());
+            e.queue().record(account, first, "read", kNow);
+            e.queue().record(account, second, "read", kNow);
+        }
+        Store store; QVERIFY(store.open(path));
+        QVERIFY(store.article(first)->isStarred);
+        SyncEngine e(store);
+        QStringList streams;
+        struct Server : FakeSource {
+            using FakeSource::FakeSource;
+            QStringList* streams = nullptr;
+            int readBatchSize() const override { return 100; }
+            void pushAction(const PendingAction&, const std::optional<ArticleRecord>& item, Callback<Unit> done) override {
+                *streams << item->feedRemoteId;
+                done(Result<Unit>::success({}));
+            }
+        };
+        e.setSourceFactory([&](const AccountRecord&, QObject* parent) {
+            auto* src = new Server(parent);
+            src->streams = &streams;
+            src->state.available = true;
+            src->state.byFeed["first"].unreadRemoteIds.insert("42");
+            src->state.byFeed["second"].starredRemoteIds.insert("42");
+            return src;
+        });
+        RUN_AND_WAIT(e, e.refreshAccount(account));
+        QCOMPARE(streams, (QStringList{"first", "second"}));
+        QVERIFY(!store.article(first)->isRead && !store.article(first)->isStarred);
+        QVERIFY(store.article(second)->isRead && store.article(second)->isStarred);
+        QVERIFY(store.account(account)->lastError.isEmpty());
+        QVERIFY(store.pendingActions(account).isEmpty());
+    }
     void waitingEditCannotFollowReassignedFeedOrForeignFolder() {
         Store store; QVERIFY(store.open(":memory:"));
         AccountRecord a; a.kind = "fake"; a.name = "Server"; a.id = store.addAccount(a);

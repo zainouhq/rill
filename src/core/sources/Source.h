@@ -72,9 +72,11 @@ struct ItemBatch {
     QList<ArticleRecord> remoteArticles;     // account-scoped items, resolved by feedRemoteId or owned feedId
 };
 
-struct StateSnapshot {
+struct StateSnapshot : RemoteStateIds {
     bool available = false;
-    QSet<QString> unreadRemoteIds, starredRemoteIds;
+    // Feed-local providers supply a complete set per remote feed (including
+    // empty sets). Omitted feeds retain their state. FreshRSS uses account-wide IDs.
+    QHash<QString, RemoteStateIds> byFeed;
 };
 
 // Ownership: a Source is created by SyncEngine's factory, parented to the SyncEngine, and lives

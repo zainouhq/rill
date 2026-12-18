@@ -167,6 +167,7 @@ void SyncEngine::maybePrune() {
 
 void SyncEngine::runAccount(const Job& job) {
     const auto accountOpt = m_store.account(job.accountId);
+    if (accountOpt && accountOpt->kind == "local") m_pruneAfterRefresh = true;
     Source* source = (accountOpt && m_factory) ? m_factory(*accountOpt, this) : nullptr;
     if (!source) { runNext(); return; }
     const AccountRecord account = *accountOpt;
@@ -176,6 +177,7 @@ void SyncEngine::runAccount(const Job& job) {
         emit progress(id, done, total);
     });
 
+    emit accountStarted(account.id);
     m_queue.drain(*source, account.id, [this, source, account, job, now](ActionQueue::DrainResult result) {
         if (result.dropped > 0) emit actionsDropped(account.id, result.dropped);
         if (!result.stoppedOn.isEmpty()) { finishAccount(source, account, result.stoppedOn); return; }
@@ -211,7 +213,7 @@ void SyncEngine::runAccount(const Job& job) {
                     }
                     if (!state.ok) qCWarning(rillSync) << "fetching read/starred state for" << account.name << "failed:" << state.error;
                     else if (state.value.available && m_store.account(account.id)) {
-                        const auto r = m_store.applyRemoteState(account.id, state.value.unreadRemoteIds, state.value.starredRemoteIds);
+                        const auto r = m_store.applyRemoteState(account.id, state.value.unreadRemoteIds, state.value.starredRemoteIds, state.value.byFeed);
                         if (!r.ok) {
                             finishAccount(source, account, "Cannot save article state");
                             return;
