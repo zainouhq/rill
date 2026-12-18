@@ -9,11 +9,13 @@ namespace rill {
 struct ParsedItem {
     QString guid, url, title, author, summary, contentHtml;
     QDateTime publishedAt;
+    QString repeatedGuid;  // Original key when the feed repeats an identifier.
 };
 
 struct ParsedFeed {
     QString title, siteUrl;
     QList<ParsedItem> items;
+    bool skippedItems = false;  // A missing item may still be in the source feed.
 };
 
 struct AccountRecord {

@@ -148,6 +148,22 @@ private slots:
         QCOMPARE(retry.feed.items.size(), 1);
         QCOMPARE(retry.feed.items.first().guid, "1");
     }
+    void emptyXmlFeedsAndMixedRefresh() {
+        const QUrl url("https://site.test/feed");
+        for (const auto xml : {"<rss><channel/></rss>", "<feed xmlns='http://www.w3.org/2005/Atom'/>"}) {
+            const auto empty = FeedParser::parse(xml, url);
+            QVERIFY(empty.ok);
+            QVERIFY(empty.feed.items.isEmpty());
+            QVERIFY(!empty.feed.skippedItems);
+        }
+        const auto mixed = FeedParser::parse("<rss><channel><item/><item><link>/post</link></item></channel></rss>",
+                                             url, {}, FeedParser::Mode::Refresh);
+        QVERIFY(mixed.ok);
+        QVERIFY(mixed.feed.skippedItems);
+        QCOMPARE(mixed.feed.items.size(), 1);
+        QCOMPARE(mixed.feed.items.first().url, "https://site.test/post");
+        QVERIFY(!FeedParser::parse("<rss><channel><item/></channel></rss>", url, {}, FeedParser::Mode::Refresh).ok);
+    }
     void brokenXmlFails() {
         auto r = FeedParser::parse(fixture("broken.xml"), QUrl("https://x/"));
         QVERIFY(!r.ok);

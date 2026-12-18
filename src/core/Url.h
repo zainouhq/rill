@@ -15,11 +15,13 @@ bool isWebUrl(const QUrl& url);
 // the result is a web URL (see isWebUrl).
 QUrl normalizeWebUrl(const QString& input);
 
-// Ignore fragments and explicit default ports for old rows, discovery and OPML.
+// Normalize root paths, fragments and default ports for old rows, discovery and OPML.
 QUrl canonicalFeedUrl(QUrl url);
 QUrl subscriptionUrl(const QString& input);
 
 // A redirect target may contain a temporary access token. Persist only its digest.
 QByteArray subscriptionHash(const QUrl& url);
+// Earlier releases also hashed the empty HTTP root path. Only root URLs have a legacy key.
+QByteArray legacyRootHash(const QUrl& url);
 
 }

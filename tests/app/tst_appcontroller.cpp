@@ -985,6 +985,35 @@ private slots:
         QVERIFY(urls.contains("https://b.example/rss"));
         for (const QString& u : urls) QVERIFY2(u.startsWith("https://"), qPrintable(u));
     }
+    void legacyRootRedirectBlocksAnotherAlias() {
+        Env e;
+        FakeHttpServer server;
+        const auto id = e.addFeedWithArticles(server.baseUrl() + "/original", 1);
+        auto feed = *e.store.feed(id);
+        feed.resolvedUrlHash = QCryptographicHash::hash(server.baseUrl().toUtf8(), QCryptographicHash::Sha256);
+        e.store.updateFeedState(feed);
+        QVERIFY(e.store.subscribed(e.local(), QUrl(server.baseUrl() + "/")));
+        server.routeStatic("/other", 302, {}, {{"Location", "/"}});
+        server.routeStatic("/", 200, "<rss><channel/></rss>");
+        QSignalSpy failed(&e.c, &AppController::feedSubscriptionFailed);
+        e.c.addFeed(server.baseUrl() + "/other");
+        QTRY_COMPARE(failed.size(), 1);
+        QVERIFY(failed.first().first().toString().contains("Already subscribed"));
+        QCOMPARE(e.store.feeds(e.local()).size(), 1);
+        QCOMPARE(e.store.articles({ViewKind::Feed, id}).size(), 1);
+    }
+    void opmlMatchesLegacyRootAddress() {
+        Env e;
+        const auto id = e.addFeedWithArticles("https://site.test", 1);
+        QFile file(e.dir.filePath("roots.opml"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("<opml><body><outline xmlUrl='https://site.test:443/#news'/>"
+                   "<outline xmlUrl='https://site.test/?list=1'/></body></opml>");
+        file.close();
+        QCOMPARE(e.c.importOpml(file.fileName(), false), "Imported 1 feeds in 0 folders (1 skipped)");
+        QCOMPARE(e.store.articles({ViewKind::Feed, id}).size(), 1);
+        QVERIFY(e.store.subscribed(e.local(), QUrl("https://site.test/")));
+    }
     void opmlIgnoresDefaultPortsButKeepsDistinctFeeds() {
         Env e;
         const auto id = e.addFeedWithArticles("http://site.test/feed?list=1", 1);
@@ -1055,9 +1084,31 @@ private slots:
         QCOMPARE(e.store.feeds(e.local()).first().title, "My title");
         QCOMPARE(added.size(), 1);
     }
+    void partialFeedCannotCreateSubscription() {
+        Env e;
+        FakeHttpServer server;
+        const QByteArray rss("<rss><channel/></rss>");
+        server.routeStatic("/partial", 206, rss, {{"ETag", "partial"}});
+        server.routeStatic("/range", 200, rss, {{"Content-Range", "bytes 0-20/4096"}});
+        QSignalSpy failed(&e.c, &AppController::feedSubscriptionFailed);
+        for (const auto path : {"/partial", "/range"}) {
+            e.c.addFeed(server.baseUrl() + path);
+            QTRY_COMPARE(failed.size(), 1);
+            QVERIFY(failed.takeFirst().first().toString().contains("partial"));
+            QVERIFY(e.store.feeds(e.local()).isEmpty());
+        }
+        server.routeStatic("/partial", 200, rss, {{"ETag", "complete"}});
+        e.c.addFeed(server.baseUrl() + "/partial");
+        QTRY_COMPARE(e.store.feeds(e.local()).size(), 1);
+        QCOMPARE(e.store.feeds(e.local()).first().etag, "complete");
+    }
     void invalidFeedStructure_data() {
         QTest::addColumn<QByteArray>("body");
         QTest::newRow("metadata") << QByteArray("<rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'><rdf:Description/></rdf:RDF>");
+        QTest::newRow("empty-rss-item") << QByteArray("<rss><channel><item/></channel></rss>");
+        QTest::newRow("empty-atom-entry") << QByteArray("<feed xmlns='http://www.w3.org/2005/Atom'><entry/></feed>");
+        QTest::newRow("mixed-rss") << QByteArray("<rss><channel><item><title>A</title></item><item><title> </title></item></channel></rss>");
+        QTest::newRow("empty-rdf-item") << QByteArray("<RDF><channel/><item/></RDF>");
         QTest::newRow("missing-channel") << QByteArray("<rss/>");
         QTest::newRow("missing-items") << QByteArray("{\"version\":\"https://jsonfeed.org/version/1.1\",\"title\":\"No items\"}");
         QTest::newRow("wrong-items") << QByteArray("{\"version\":\"https://jsonfeed.org/version/1\",\"items\":{}}");

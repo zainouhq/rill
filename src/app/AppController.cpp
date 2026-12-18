@@ -349,7 +349,7 @@ void AppController::addFeed(const QString& input, const QString& title, bool sel
         // Recheck the final URL after redirects and any imports during the request.
         const auto& response = *candidate.validated;
         if (!m_store.account(accountId)
-            || m_store.subscribed(accountId, QUrl(response.requestedUrl), 0, response.resolvedUrlHash)) {
+            || m_store.subscribed(accountId, QUrl(response.requestedUrl), 0, response.resolvedUrlHash, response.legacyRootHash)) {
             emit feedSubscriptionFailed("Already subscribed or invalid URL");
             return;
         }
@@ -365,7 +365,8 @@ void AppController::addFeed(const QString& input, const QString& title, bool sel
         feed.siteUrl = response.feed.siteUrl;
         feed.etag = response.etag;
         feed.lastModified = response.lastModified;
-        if (m_store.saveValidatedFeed(feed, response.feed.items, QDateTime::currentSecsSinceEpoch()))
+        if (m_store.saveValidatedFeed(feed, response.feed.items, QDateTime::currentSecsSinceEpoch(),
+                                      false, response.legacyRootHash))
             emit feedSubscribed(accountId);
         else emit feedSubscriptionFailed("Could not save this subscription");
     });
@@ -490,7 +491,7 @@ void AppController::editFeed(const QVariant& idValue, const QString& title, cons
         if (move) feed->folderId = folderId ? std::optional(folderId) : std::nullopt;
         if (candidate) {
             const auto& response = *candidate->validated;
-            if (m_store.subscribed(feed->accountId, QUrl(response.requestedUrl), feed->id, response.resolvedUrlHash)) {
+            if (m_store.subscribed(feed->accountId, QUrl(response.requestedUrl), feed->id, response.resolvedUrlHash, response.legacyRootHash)) {
                 emit feedEditFinished("Already subscribed to this feed.");
                 return;
             }
@@ -505,7 +506,8 @@ void AppController::editFeed(const QVariant& idValue, const QString& title, cons
             feed->nextRefreshAt = 0;
         }
         const bool ok = candidate
-            ? m_store.saveValidatedFeed(*feed, candidate->validated->feed.items, QDateTime::currentSecsSinceEpoch(), move)
+            ? m_store.saveValidatedFeed(*feed, candidate->validated->feed.items, QDateTime::currentSecsSinceEpoch(),
+                                        move, candidate->validated->legacyRootHash)
             : m_store.editFeedDetails(*feed, move);
         if (ok && candidate) emit feedAddressChanged(feed->accountId);
         emit feedEditFinished(ok ? QString() : QStringLiteral("Could not save subscription."));
@@ -760,7 +762,8 @@ void AppController::handleInstanceMessage(const QString& line) {
     if (line == "raise") { emit raiseRequested(); return; }
     if (line.startsWith("add ")) { addReadLater(line.mid(4).trimmed()); emit raiseRequested(); return; }
     if (line.startsWith("subscribe ")) {
-        emit subscriptionRequested(line.mid(10).trimmed());
+        const auto address = line.mid(10).trimmed();
+        emit subscriptionRequested(address, normalizeWebUrl(address).toDisplayString(QUrl::RemoveUserInfo));
         emit raiseRequested();
         return;
     }

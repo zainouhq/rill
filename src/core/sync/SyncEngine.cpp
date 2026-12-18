@@ -243,10 +243,12 @@ bool SyncEngine::applyBatch(const AccountRecord& account, const ItemBatch& batch
         FeedRecord feed = *feedOpt;
         QString error = r.error;
         const auto& target = r.resolvedUrlHash;
-        const bool changed = !target.isEmpty() && target != feed.resolvedUrlHash;
+        const bool legacyRoot = !r.legacyRootHash.isEmpty() && feed.resolvedUrlHash == r.legacyRootHash;
+        const bool changed = !target.isEmpty() && target != feed.resolvedUrlHash && !legacyRoot;
         if (error.isEmpty() && !target.isEmpty()) {
             const auto owner = requested.value(target, resolved.value(target));
-            if (owner && owner != feed.id) {
+            const auto legacyOwner = resolved.value(r.legacyRootHash);
+            if ((owner && owner != feed.id) || (legacyOwner && legacyOwner != feed.id)) {
                 error = QStringLiteral("Another subscription already uses this feed destination.");
             } else if (changed && r.notModified && !feed.resolvedUrlHash.isEmpty()) {
                 // A validator for a previous destination cannot validate this one.
@@ -264,7 +266,7 @@ bool SyncEngine::applyBatch(const AccountRecord& account, const ItemBatch& batch
             m_store.updateFeedState(feed);
             continue;
         }
-        if (changed) {
+        if (changed || legacyRoot) {
             if (resolved.value(feed.resolvedUrlHash) == feed.id) resolved.remove(feed.resolvedUrlHash);
             resolved.insert(target, feed.id);
             feed.resolvedUrlHash = target;
@@ -282,9 +284,12 @@ bool SyncEngine::applyBatch(const AccountRecord& account, const ItemBatch& batch
         // metadata and all article writes roll back if any operation fails.
         const bool newPublisher = changed && !feedOpt->resolvedUrlHash.isEmpty();
         if (newPublisher || feed.title != feedOpt->title || feed.siteUrl != feedOpt->siteUrl) {
+            // Upgrade the equivalent digest before a metadata write checks for publisher changes.
+            if (legacyRoot) m_store.updateFeedState(feed);
             if (!m_store.updateFeed(feed)) return m_store.endBulk(false);
         } else m_store.updateFeedState(feed);
-        if (!r.notModified && !m_store.upsertArticles(feed.id, r.feed.items, now).ok) return m_store.endBulk(false);
+        if (!r.notModified && !m_store.upsertArticles(feed.id, r.feed.items, now, !r.feed.skippedItems).ok)
+            return m_store.endBulk(false);
     }
     if (!batch.remoteArticles.isEmpty()) {
         QHash<QString, qint64> feedByRemote;
