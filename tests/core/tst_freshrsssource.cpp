@@ -182,11 +182,23 @@ private slots:
         QCOMPARE(started.size(), 1);
         QCOMPARE(e.srv.subscriptionWrites, writes);
         QCOMPARE(e.store.pendingActionCount(), 1);
-        // One queued while the write is in flight blocks the local commit.
+        // One queued after the drain stops the write.
         change.cancelled = [&] {
             if (e.store.pendingActionCount() == 0)
                 e.engine.queue().recordMarkAllRead(e.acc, "folder:" + QString::number(moved), kNow, kNow);
             return false;
+        };
+        reply.reset();
+        RUN_AND_WAIT(e.engine, e.engine.applySubscriptionChange(change, [&](auto r) { reply = r; }));
+        QVERIFY(reply && !reply->ok);
+        QCOMPARE(reply->error, "Sync pending folder changes first.");
+        QCOMPARE(e.srv.subscriptionWrites, writes);
+        QCOMPARE(e.store.pendingActionCount(), 1);
+        // One queued while the write is in flight blocks the local commit.
+        change.cancelled = {};
+        e.srv.onSubscriptionEdit = [&] {
+            if (e.store.pendingActionCount() == 0)
+                e.engine.queue().recordMarkAllRead(e.acc, "folder:" + QString::number(moved), kNow, kNow);
         };
         reply.reset();
         RUN_AND_WAIT(e.engine, e.engine.applySubscriptionChange(change, [&](auto r) { reply = r; }));

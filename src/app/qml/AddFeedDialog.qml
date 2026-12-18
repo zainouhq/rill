@@ -93,9 +93,10 @@ Dialog {
         palette.text: Theme.foreground
         palette.highlightedText: Theme.foreground
         onActivated: error.text = ""
-        // Enter submits like the other fields. The open list handles its own keys.
-        Keys.onReturnPressed: event => { if (!event.isAutoRepeat) dlg.submit() }
-        Keys.onEnterPressed: event => { if (!event.isAutoRepeat) dlg.submit() }
+        // Enter submits like the other fields. In the open list it picks the
+        // highlighted account, which the chooser applies on key release.
+        Keys.onReturnPressed: event => { if (popup.visible) event.accepted = false; else if (!event.isAutoRepeat) dlg.submit() }
+        Keys.onEnterPressed: event => { if (popup.visible) event.accepted = false; else if (!event.isAutoRepeat) dlg.submit() }
     }
     TextField {
         id: url

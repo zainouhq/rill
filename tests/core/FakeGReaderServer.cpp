@@ -148,6 +148,7 @@ FakeHttpServer::Response FakeGReaderServer::handle(const FakeHttpServer::Request
                     sub.categories = {category};
                 }
             }
+            if (onSubscriptionEdit) onSubscriptionEdit();
             res.status = editStatus;
             res.body = editReply;
             return res;

@@ -146,9 +146,10 @@ void SyncEngine::runChange(const SubscriptionChange& change, Callback<Unit> done
         fail("Subscription change cancelled");
         return;
     }
-    // The account can be removed while a listing is in flight. Never write for it afterwards.
-    request.cancelled = [this, id = account->id, cancelled = change.cancelled] {
-        return (cancelled && cancelled()) || !m_store.account(id);
+    // The account can be removed, or a conflicting edit queued, while a listing is in flight.
+    // Never write in either case.
+    request.cancelled = [this, id = account->id, change] {
+        return (change.cancelled && change.cancelled()) || !m_store.account(id) || !pendingConflict(id, change).isEmpty();
     };
     // Queued edits name feeds and folders whose membership this change can alter.
     // Deliver them first, as a refresh would, so they apply to the articles the user saw.
@@ -170,6 +171,9 @@ void SyncEngine::runChange(const SubscriptionChange& change, Callback<Unit> done
         }
         source->applySubscriptionChange(request, [this, source, account, request, done = std::move(done)](Result<Unit> result) {
             if (!m_store.account(account.id)) result = Result<Unit>::failure("Account no longer exists");
+            else if (!result.ok && result.error == "Subscription change cancelled")
+                if (const auto conflict = pendingConflict(account.id, request); !conflict.isEmpty())
+                    result = Result<Unit>::failure(conflict);
             if (result.ok && source->confirmedSubscriptions()) result = commitChange(account, request, *source);
             done(result);
             // Let an expired session reach the same sign-in recovery as a refresh.
