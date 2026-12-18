@@ -4,6 +4,7 @@
 #include <QSqlDatabase>
 #include <QHash>
 #include <compare>
+#include <functional>
 #include <optional>
 #include "Types.h"
 
@@ -19,6 +20,12 @@ struct ArticlePage {
     QList<ArticleRecord> rows;
     std::optional<ArticleCursor> next;
     bool ok = true;
+};
+
+// Changes accepted by the UI while the import owns the writer.
+struct ArticleFlagPreviews {
+    QHash<qint64, bool> read, star;
+    QHash<qint64, qint64> unreadChanges;
 };
 
 struct UnreadCounts {
@@ -90,10 +97,11 @@ public:
     std::optional<AccountRecord> account(qint64 id) const;
     std::optional<AccountRecord> accountByKind(const QString& kind) const;
     void updateAccount(const AccountRecord& a);
-    void removeAccount(qint64 id);
-    bool setAccountSyncResult(qint64 id, qint64 lastSyncAt, const QString& error);
+    bool removeAccount(qint64 id, const std::optional<QString>& expectedToken = {});
+    bool replaceCredential(const AccountRecord& previous, const QString& reference);
+    bool setAccountSyncResult(qint64 id, std::optional<qint64> lastSyncAt, const QString& error);
     void setAccountAuthToken(qint64 id, const QString& token);
-    void setAccountMarkReadOnScroll(qint64 id, bool on);
+    bool setAccountMarkReadOnScroll(qint64 id, bool on);
 
     // folders
     qint64 upsertFolder(const FolderRecord& f);
@@ -129,7 +137,7 @@ public:
     enum class Fields { Full, List };
     UpsertResult upsertArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 fetchedAt, bool complete = true);
     // A nonzero account also enforces account-wide remote ID uniqueness during sync.
-    qint64 insertRemoteArticle(const ArticleRecord& a, qint64 uniqueInAccount = 0);
+    qint64 insertRemoteArticle(const ArticleRecord& a, qint64 uniqueInAccount = 0, bool preserveMissingUrl = false);
     QList<ArticleRecord> articles(const ViewSelector& view, int limit = 500, int offset = 0, Fields fields = Fields::Full,
                                   const QSet<qint64>& hidden = {}) const;
     // Metadata only. A blank query lists the view. Sticky IDs bypass only its read/star filter.
@@ -140,7 +148,8 @@ public:
     ArticlePage newerArticles(const ViewSelector& view, const QString& query, ArticleCursor before,
                               const QSet<qint64>& hidden, const QSet<qint64>& sticky, int limit = ArticlePage::size) const;
     std::optional<ArticleRecord> nextUnreadAfter(const ViewSelector& view, const QString& query, ArticleCursor after,
-                                                 const QSet<qint64>& hidden, const QSet<qint64>& sticky) const;
+                                                 const QSet<qint64>& hidden, const QSet<qint64>& sticky,
+                                                 const QList<qint64>& alsoUnread = {}) const;
     std::optional<ArticleRecord> article(qint64 id) const;
     std::optional<ArticleRecord> articleByRemoteId(qint64 accountId, const QString& remoteId,
                                                     std::optional<qint64> feedId = std::nullopt) const;
@@ -150,7 +159,8 @@ public:
     bool setReaderHtml(qint64 articleId, const QString& url, const QString& html);
     QHash<qint64, qint64> unreadSnapshot(const ViewSelector& view, qint64 cutoffFetchedAt,
                                         const QString& query = {},
-                                        const QSet<qint64>& excludedAccounts = {}) const;
+                                        const QSet<qint64>& excludedAccounts = {},
+                                        const ArticleFlagPreviews& previews = {}) const;
     MarkAllReadResult markReadByIds(const QList<qint64>& ids, const QHash<qint64, qint64>& revisions = {},
                                     const QSet<qint64>& excludedAccounts = {});
     std::optional<UndoReadResult> undoMarkRead(qint64 accountId, const QList<qint64>& ids,
@@ -204,11 +214,20 @@ public:
     // should wrap the loop in begin/endBulk so that models listening for these signals re-read once
     // instead of once per row.
     // Only pair a successful beginBulk with endBulk. SQL failures abort the batch.
-    // Pass false for other errors. Only a committed batch emits signals.
+    // Pass false for other errors. Only a committed batch emits change signals.
     bool beginBulk(bool reserveWriter = false);
     bool endBulk(bool success = true);
 
+    bool publishingImport() const { return m_importThread != nullptr; }
+    void finishImport(); // Joins only on shutdown, when the event loop has stopped.
+    // Check freshness on the caller's connection under the writer lock.
+    // The write callback must own its inputs and touch only the supplied Store.
+    void publishImport(QObject* context, const std::function<bool()>& current,
+                       std::function<QString(Store&)> write, std::function<void(QString)> done);
+
 signals:
+    void importReleased();
+    void bulkWriteFailed();
     void feedsChanged();
     // A nonempty flagsOnly set identifies all rows touched by a read/star-only batch.
     void articlesChanged(const QSet<qint64>& markedUnread, const QSet<qint64>& flagsOnly = {});
@@ -231,7 +250,8 @@ private:
     enum class Scan { Older, Newer, Unread };
     ArticlePage queryArticles(const ViewSelector& view, const QString& query, qint64 limit, int offset,
                               Fields fields, const QSet<qint64>& hidden, std::optional<ArticleCursor> after,
-                              const QSet<qint64>& sticky, Scan scan = Scan::Older) const;
+                              const QSet<qint64>& sticky, Scan scan = Scan::Older,
+                              const QList<qint64>& alsoUnread = {}) const;
     QString viewWhere(const ViewSelector& view, QVariantList& binds, const QSet<qint64>& sticky = {}) const;
     QString unreadWhere(const ViewSelector& view, QVariantList& binds, const QString& query,
                         const QSet<qint64>& excludedAccounts = {}) const;
@@ -241,10 +261,13 @@ private:
     void signalPendingActionsChanged();
     int removeScopedActions(const QString& scope);
 
+    QThread* m_importThread = nullptr;
+    int m_busyTimeout = 0;
     QSqlDatabase m_db;
     QString m_connectionName;
     int m_bulkDepth = 0;
     mutable bool m_bulkFailed = false;  // failed lookups also invalidate the transaction
+    bool m_pendingSyncResult = false;
     bool m_pendingFeedsChanged = false;
     bool m_pendingArticlesChanged = false;
     bool m_pendingQueueChanged = false;

@@ -20,3 +20,12 @@ target_link_libraries(tst_themeprovider PRIVATE rilltheme)
 rill_add_test(tst_models)
 rill_add_test(tst_freshrssclient FakeHttpServer.h FakeHttpServer.cpp FakeGReaderServer.h FakeGReaderServer.cpp)
 rill_add_test(tst_freshrsssource FakeHttpServer.h FakeHttpServer.cpp FakeGReaderServer.h FakeGReaderServer.cpp)
+rill_add_test(tst_minifluxsource FakeHttpServer.cpp FakeMinifluxServer.cpp)
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    qt_add_executable(tst_minifluxkeyring tst_minifluxkeyring.cpp)
+    target_link_libraries(tst_minifluxkeyring PRIVATE rillcore)
+    add_test(NAME tst_minifluxkeyring COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tst_minifluxkeyring.sh"
+             "$<TARGET_FILE:tst_minifluxkeyring>")
+    set_tests_properties(tst_minifluxkeyring PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
+endif()

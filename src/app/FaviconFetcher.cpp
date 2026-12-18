@@ -80,8 +80,15 @@ void FaviconFetcher::fetchOne(const FeedRecord& feed) {
             qCWarning(rillSync) << "cannot save favicon" << path << file.errorString();
             return;
         }
-        if (!m_store.setFeedIcon(*record, path)) return;
-        m_attempted.remove(feedId);
-        emit fetched(feedId, path);
+        // The import owns SQLite's writer. Keep the downloaded file and let
+        // setFeedIcon check the original address revision and site on release.
+        auto save = [this, feed = *record, url, path] {
+            if (m_attempted.value(feed.id) != url) return;
+            m_attempted.remove(feed.id);
+            if (QFileInfo::exists(path) && m_store.setFeedIcon(feed, path)) emit fetched(feed.id, path);
+        };
+        if (m_store.publishingImport())
+            connect(&m_store, &Store::importReleased, this, save, Qt::SingleShotConnection);
+        else save();
     });
 }

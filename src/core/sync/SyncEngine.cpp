@@ -7,6 +7,9 @@
 #include <limits>
 
 namespace rill {
+namespace {
+const QString kDiscardedImport = QStringLiteral("Library changed during import. Refresh again.");
+}
 
 SyncEngine::SyncEngine(Store& store, QObject* parent)
     : QObject(parent), m_store(store), m_queue(store) {
@@ -73,7 +76,10 @@ void SyncEngine::queueAccounts(bool force) {
     for (const auto& acc : m_store.accounts()) {
         // Signed-out accounts stay quiet until re-login (or a forced refresh) clears the error:
         // otherwise every cycle re-derives the same auth failure and burns a toast for nothing.
-        if (!force && acc.lastError.startsWith("auth:")) continue;
+        if (!force && acc.lastError.startsWith("auth:")) {
+            if (acc.kind == "miniflux") m_pruneAccounts.remove(acc.id);
+            continue;
+        }
         m_jobs.append([this, id = acc.id, force] { runAccount({id, std::nullopt, force}); });
     }
 }
@@ -180,6 +186,8 @@ void SyncEngine::runAccount(const Job& job) {
     Source* source = (accountOpt && m_factory) ? m_factory(*accountOpt, this) : nullptr;
     if (!source) { runNext(); return; }
     const AccountRecord account = *accountOpt;
+    // Keep the last complete snapshot until the new server flags commit.
+    if (account.kind == "miniflux") m_pruneAccounts.remove(account.id);
     const qint64 now = m_now();
 
     connect(source, &Source::feedFetched, this, [this, id = account.id](qint64, int done, int total) {
@@ -193,6 +201,10 @@ void SyncEngine::runAccount(const Job& job) {
         if (!m_store.account(account.id)) { finishAccount(source, account, {}); return; }
         source->fetchSubscriptions(m_store.feeds(account.id), [this, source, account, job, now](Result<SubscriptionSnapshot> subs) {
             if (!subs.ok) { finishAccount(source, account, subs.error); return; }
+            if (subs.value.atomicImport) {
+                fetchImport(source, account, subs.value, {account.lastSyncAt, now, job.force});
+                return;
+            }
             QString error = QStringLiteral("Cannot save subscriptions");
             if (subs.value.authoritative && !reconcile(account, subs.value, source->capabilities().accountWideArticleIds, error)) {
                 finishAccount(source, account, error);
@@ -254,24 +266,61 @@ void SyncEngine::runAccount(const Job& job) {
     });
 }
 
+void SyncEngine::fetchImport(Source* source, const AccountRecord& account, const SubscriptionSnapshot& subs, SyncCursor cursor) {
+    source->fetchItems(subs.feeds, cursor,
+        [this, source, account, subs, startedAt = cursor.startedAt](Result<ItemBatch> items) {
+        if (!items.ok) return finishAccount(source, account, items.error);
+        source->fetchStateIds([this, source, account, subs, startedAt, batch = std::move(items.value)](Result<StateSnapshot> state) {
+            if (!state.ok) return finishAccount(source, account, state.error);
+            if (!state.value.available || state.value.byFeed || !source->capabilities().accountWideArticleIds
+                || !subs.authoritative)
+                return finishAccount(source, account, "Cannot start account import");
+
+            auto current = [this, source, &account] {
+                const auto row = m_store.account(account.id);
+                return row && row->lastSyncAt == account.lastSyncAt && source->isCurrent();
+            };
+            auto write = [account, subs, startedAt, batch, flags = std::move(state.value)](Store& db) {
+                SyncEngine importer(db);
+                importer.setClock([startedAt] { return startedAt; });
+                QString error = QStringLiteral("Cannot save account import");
+                const bool saved = importer.reconcile(account, subs, true, error)
+                    && importer.applyBatch(account, batch, true)
+                    && db.applyRemoteState(account.id, flags.unreadRemoteIds, flags.starredRemoteIds).ok
+                    && db.setAccountSyncResult(account.id, batch.checkpoint.value_or(startedAt), {});
+                return saved ? QString() : error;
+            };
+            m_store.publishImport(this, current, std::move(write), [this, source, account](const QString& error) {
+                if (!error.isEmpty()) return finishAccount(source, account, error);
+                m_pruneAccounts.insert(account.id);
+                emit accountFinished(account.id, {});
+                source->deleteLater();
+                runNext();
+            });
+        });
+    });
+}
+
 void SyncEngine::finishAccount(Source* source, AccountRecord account, const QString& error, qint64 syncedAt) {
-    const auto current = m_store.account(account.id);
-    if (!current) {
-        // The account was removed while this sync was in flight: finish the chain cleanly
-        // without writing a sync result to a row that no longer exists.
-        qCInfo(rillSync) << "account" << account.id << "removed mid-sync; skipping result write";
-        emit accountFinished(account.id, QString());
-    } else if (error.startsWith("auth:") && current->authToken != account.authToken) {
-        // Signed in again while this run was still using the old token: its auth failure is stale, and
-        // writing it would bring the banner back and park the account. The re-login's own refresh,
-        // queued behind this run, syncs with the new token.
-        qCInfo(rillSync) << "account" << account.name << "re-authenticated mid-sync; dropping stale" << error;
-        emit accountFinished(account.id, QString());
+    // A delayed failure must not park a newly authenticated account or
+    // overwrite its checkpoint. Reserve the writer before testing freshness.
+    QString report = error;
+    if (error.isEmpty()) {
+        if (m_store.account(account.id) && !m_store.setAccountSyncResult(account.id, syncedAt, {}))
+            report = QStringLiteral("Cannot save sync checkpoint");
+    } else if (m_store.beginBulk(true)) {
+        const auto current = m_store.account(account.id);
+        if (!current) report.clear();
+        else if (!source->isCurrent()) report = kDiscardedImport;
+        else if (error.startsWith("auth:") && current->authToken != account.authToken) report.clear();
+        else if (!m_store.setAccountSyncResult(account.id, std::nullopt, error))
+            report = QStringLiteral("Cannot save sync error. Refresh again.");
+        if (!m_store.endBulk()) report = QStringLiteral("Cannot save sync error. Refresh again.");
     } else {
-        if (!error.isEmpty()) qCWarning(rillSync) << "account" << account.name << "failed:" << error;
-        const bool saved = m_store.setAccountSyncResult(account.id, error.isEmpty() ? syncedAt : current->lastSyncAt, error);
-        emit accountFinished(account.id, !saved && error.isEmpty() ? QStringLiteral("Cannot save sync checkpoint") : error);
+        report = QStringLiteral("Cannot save sync error. Refresh again.");
     }
+    if (!report.isEmpty()) qCWarning(rillSync) << "account" << account.name << "failed:" << report;
+    emit accountFinished(account.id, report);
     source->deleteLater();
     runNext();
 }
@@ -413,24 +462,27 @@ bool SyncEngine::applyBatch(const AccountRecord& account, const ItemBatch& batch
         if (!r.notModified && !m_store.upsertArticles(feed.id, r.feed.items, now, !r.feed.skippedItems).ok)
             return m_store.endBulk(false);
     }
-    if (!batch.remoteArticles.isEmpty()) {
+    if (batch.replay || !batch.remoteArticles.isEmpty()) {
         QHash<QString, qint64> feedByRemote;
         QSet<qint64> owned;
         for (const auto& f : m_store.feeds(account.id)) {
             owned.insert(f.id);
             if (!f.remoteId.isEmpty()) feedByRemote.insert(f.remoteId, f.id);
         }
-        for (auto art : batch.remoteArticles) {
+        auto save = [&](ArticleRecord art) {
             if (art.feedId == 0) art.feedId = feedByRemote.value(art.feedRemoteId, 0);
-            if (art.feedId == 0) { qCWarning(rillSync) << "remote article without feed" << art.remoteId; continue; }
+            if (art.feedId == 0) { qCWarning(rillSync) << "remote article without feed" << art.remoteId; return !batch.replay; }
             // A pre-resolved ID must agree with both the owner and any supplied stream.
             if (!owned.contains(art.feedId) || (!art.feedRemoteId.isEmpty() && feedByRemote.value(art.feedRemoteId) != art.feedId)) {
                 qCWarning(rillSync) << "Article feed mismatch for account" << account.id << "feed" << art.feedId;
-                return m_store.endBulk(false);
+                return false;
             }
             if (art.fetchedAt == 0) art.fetchedAt = now;
-            if (!m_store.insertRemoteArticle(art, accountWideIds ? account.id : 0)) return m_store.endBulk(false);
-        }
+            return m_store.insertRemoteArticle(art, accountWideIds ? account.id : 0, account.kind == "miniflux") != 0;
+        };
+        for (const auto& art : batch.remoteArticles)
+            if (!save(art)) return m_store.endBulk(false);
+        if (batch.replay && !batch.replay(save)) return m_store.endBulk(false);
     }
     return m_store.endBulk();
 }

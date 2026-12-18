@@ -11,6 +11,7 @@
 #include <QRegularExpression>
 #include <QFile>
 #include <QScopeGuard>
+#include <QThread>
 #include <algorithm>
 
 namespace rill {
@@ -165,6 +166,7 @@ bool Store::beginBulk(bool reserveWriter) {
         QSqlQuery begin(m_db);
         if (!begin.exec(reserveWriter ? "BEGIN IMMEDIATE" : "BEGIN")) {
             qCWarning(rillStore) << "beginBulk failed:" << begin.lastError().text();
+            emit bulkWriteFailed();
             return false;
         }
     }
@@ -182,6 +184,7 @@ bool Store::endBulk(bool success) {
         if (!abort) qCWarning(rillStore) << "commit failed:" << m_db.lastError().text();
         m_db.rollback();
     }
+    const bool syncResult = std::exchange(m_pendingSyncResult, false);
     const bool feeds = std::exchange(m_pendingFeedsChanged, false);
     const bool articles = std::exchange(m_pendingArticlesChanged, false);
     const auto markedUnread = std::exchange(m_pendingUnread, {});
@@ -189,13 +192,82 @@ bool Store::endBulk(bool success) {
     const bool queue = std::exchange(m_pendingQueueChanged, false);
     const auto removedActions = std::exchange(m_removedActions, {});
     const QSet<qint64> feedStates = std::exchange(m_pendingFeedStateChanged, {});
-    if (!committed) return false;
+    if (!committed) {
+        emit bulkWriteFailed();
+        return false;
+    }
+    if (syncResult) emit accountsChanged();
     if (feeds) emit feedsChanged();
     if (articles) emit articlesChanged(markedUnread, flags);
     for (qint64 feedId : feedStates) emit feedStateChanged(feedId);
     if (queue) emit pendingActionsChanged({});
     else if (!removedActions.isEmpty()) emit pendingActionsChanged(removedActions);
     return true;
+}
+
+void Store::finishImport() {
+    if (!m_importThread) return;
+    m_importThread->wait();
+    m_importThread = nullptr;
+    QSqlQuery(m_db).exec(QStringLiteral("PRAGMA busy_timeout = %1").arg(m_busyTimeout));
+    emit importReleased();
+}
+
+void Store::publishImport(QObject* context, const std::function<bool()>& current,
+                          std::function<QString(Store&)> write, std::function<void(QString)> done) {
+    if (publishingImport()) return done("An import is already in progress");
+    // A private in-memory library cannot be opened by a second connection.
+    const bool memory = m_db.databaseName() == ":memory:";
+    auto writer = memory ? nullptr : std::make_unique<Store>();
+    auto& db = memory ? *this : *writer;
+    if ((!memory && !db.open(m_db.databaseName())) || !db.beginBulk(true))
+        return done("Cannot start account import");
+    if (!current()) {
+        db.endBulk(false);
+        return done("Library changed during import. Refresh again.");
+    }
+    auto publish = [write = std::move(write)](Store& target) {
+        auto error = write(target);
+        if (!target.endBulk(error.isEmpty()) && error.isEmpty()) error = "Cannot commit account import";
+        return error;
+    };
+    if (memory) return done(publish(db));
+
+    // No active queries cross the thread boundary. Move the reserved connection,
+    // keeping the lock from the freshness check through the final commit.
+    connect(&db, &Store::accountsChanged, this, &Store::accountsChanged);
+    connect(&db, &Store::feedsChanged, this, &Store::feedsChanged);
+    connect(&db, &Store::articlesChanged, this, &Store::articlesChanged);
+    connect(&db, &Store::pendingActionsChanged, this, &Store::pendingActionsChanged);
+    auto error = std::make_shared<QString>();
+    auto* thread = QThread::create([target = writer.get(), publish = std::move(publish), error] {
+        std::unique_ptr<Store> owner(target);
+        *error = publish(*target);
+    });
+    if (!db.m_db.moveToThread(thread)) {
+        delete thread;
+        db.endBulk(false);
+        return done("Cannot start account import worker");
+    }
+    writer.release()->moveToThread(thread);
+    // Synchronous operations that require an immediate result must return
+    // their normal failure to the caller instead of freezing behind our own
+    // writer. Restore the connection's timeout before draining queued edits.
+    QSqlQuery timeout(m_db);
+    if (timeout.exec("PRAGMA busy_timeout") && timeout.next()) {
+        m_busyTimeout = timeout.value(0).toInt();
+        timeout.finish();
+        timeout.exec("PRAGMA busy_timeout = 0");
+    }
+    m_importThread = thread;
+    thread->setParent(this); // QThread::create joins during shutdown.
+    // Drain UI edits after either commit or rollback, before the next account.
+    connect(thread, &QThread::finished, this, [this, thread] {
+        if (m_importThread == thread) finishImport();
+    });
+    connect(thread, &QThread::finished, context, [done = std::move(done), error] { done(*error); });
+    connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+    thread->start();
 }
 
 void Store::signalFeedsChanged() {
@@ -318,12 +390,16 @@ void Store::updateAccount(const AccountRecord& a) {
     if (exec(q, "updateAccount")) emit accountsChanged();
 }
 
-bool Store::setAccountSyncResult(qint64 id, qint64 lastSyncAt, const QString& error) {
+bool Store::setAccountSyncResult(qint64 id, std::optional<qint64> lastSyncAt, const QString& error) {
     QSqlQuery q(m_db);
-    q.prepare("UPDATE accounts SET last_sync_at = ?, last_error = ? WHERE id = ?");
-    q.addBindValue(lastSyncAt); q.addBindValue(nullIfEmpty(error)); q.addBindValue(id);
+    q.prepare(lastSyncAt ? "UPDATE accounts SET last_sync_at = ?, last_error = ? WHERE id = ?"
+                         : "UPDATE accounts SET last_error = ? WHERE id = ?");
+    if (lastSyncAt) q.addBindValue(*lastSyncAt);
+    q.addBindValue(nullIfEmpty(error));
+    q.addBindValue(id);
     if (!exec(q, "setAccountSyncResult") || q.numRowsAffected() != 1) return false;
-    emit accountsChanged();
+    if (m_bulkDepth) m_pendingSyncResult = true;
+    else emit accountsChanged();
     return true;
 }
 
@@ -334,18 +410,41 @@ void Store::setAccountAuthToken(qint64 id, const QString& token) {
     if (exec(q, "setAccountAuthToken")) emit accountsChanged();
 }
 
-void Store::setAccountMarkReadOnScroll(qint64 id, bool on) {
+bool Store::setAccountMarkReadOnScroll(qint64 id, bool on) {
     QSqlQuery q(m_db);
     q.prepare("UPDATE accounts SET mark_read_on_scroll = ? WHERE id = ?");
     q.addBindValue(on ? 1 : 0); q.addBindValue(id);
-    if (exec(q, "setAccountMarkReadOnScroll")) emit accountsChanged();
+    if (!exec(q, "setAccountMarkReadOnScroll") || !q.numRowsAffected()) return false;
+    emit accountsChanged();
+    return true;
 }
 
-void Store::removeAccount(qint64 id) {
+bool Store::replaceCredential(const AccountRecord& previous, const QString& reference) {
     QSqlQuery q(m_db);
-    q.prepare("DELETE FROM accounts WHERE id = ?");
+    q.prepare("UPDATE accounts SET auth_token=?, last_error=NULL WHERE id=? AND kind=? AND endpoint=? "
+              "AND username=? AND auth_token=?");
+    q.addBindValue(reference);
+    q.addBindValue(previous.id);
+    q.addBindValue(previous.kind);
+    q.addBindValue(previous.endpoint);
+    q.addBindValue(previous.username);
+    q.addBindValue(previous.authToken);
+    if (!exec(q, "replaceCredential") || q.numRowsAffected() != 1) return false;
+    emit accountsChanged();
+    return true;
+}
+
+bool Store::removeAccount(qint64 id, const std::optional<QString>& expectedToken) {
+    QSqlQuery q(m_db);
+    q.prepare(expectedToken ? "DELETE FROM accounts WHERE id = ? AND auth_token IS ?" : "DELETE FROM accounts WHERE id = ?");
     q.addBindValue(id);
-    if (exec(q, "removeAccount")) { signalFeedsChanged(); signalArticlesChanged(); emit accountsChanged(); signalPendingActionsChanged(); }
+    if (expectedToken) q.addBindValue(nullIfEmpty(*expectedToken));
+    if (!exec(q, "removeAccount") || q.numRowsAffected() != 1) return false;
+    signalFeedsChanged();
+    signalArticlesChanged();
+    emit accountsChanged();
+    signalPendingActionsChanged();
+    return true;
 }
 
 // ---- folders -----------------------------------------------------------
@@ -932,6 +1031,13 @@ QString ftsQuery(const QString& raw) {
     return terms.join(' ');
 }
 
+// IDs are internal integers. Even a large selection must fit SQLite's bind limit.
+QString includeIds(const QString& condition, const QList<qint64>& ids) {
+    if (ids.isEmpty()) return condition;
+    QStringList values;
+    for (auto id : ids) values << QString::number(id);
+    return "(" + condition + " OR a.id IN (" + values.join(',') + "))";
+}
 } // namespace
 
 QString Store::viewWhere(const ViewSelector& view, QVariantList& binds, const QSet<qint64>& sticky) const {
@@ -949,14 +1055,7 @@ QString Store::viewWhere(const ViewSelector& view, QVariantList& binds, const QS
     }
     if (view.filter == ViewFilter::All) return where;
     QString filter = view.filter == ViewFilter::Unread ? "a.is_read = 0" : "a.is_starred = 1";
-    if (!sticky.isEmpty()) {
-        // Only decimal integer IDs from the model. A long reading session can exceed SQLite's
-        // variable limit. Sticky rows still have to match the view scope and the search.
-        QStringList ids;
-        for (auto id : sticky) ids << QString::number(id);
-        filter = "(" + filter + " OR a.id IN (" + ids.join(',') + "))";
-    }
-    where += " AND " + filter;
+    where += " AND " + includeIds(filter, sticky.values());
     return where;
 }
 
@@ -1077,11 +1176,11 @@ bool Store::writeArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 
     return true;
 }
 
-qint64 Store::insertRemoteArticle(const ArticleRecord& a, qint64 uniqueInAccount) {
+qint64 Store::insertRemoteArticle(const ArticleRecord& a, qint64 uniqueInAccount, bool preserveMissingUrl) {
     // Check both keys in the existing lookup, before the batch can commit.
     // The remote ID may already belong to a row from an earlier refresh.
     QSqlQuery find(m_db);
-    QString sql = QStringLiteral("SELECT id, feed_id, guid FROM articles WHERE (feed_id = ? AND guid = ?)");
+    QString sql = QStringLiteral("SELECT id, feed_id, guid, remote_id, url, title, author, summary, content_html, body_text FROM articles WHERE (feed_id = ? AND guid = ?)");
     const bool checkRemote = uniqueInAccount && !a.remoteId.isEmpty();
     if (checkRemote)
         sql += " OR (remote_id = ? AND EXISTS (SELECT 1 FROM feeds f WHERE f.id = articles.feed_id AND f.account_id = ?))";
@@ -1095,16 +1194,24 @@ qint64 Store::insertRemoteArticle(const ArticleRecord& a, qint64 uniqueInAccount
     if (!exec(find, "insertRemoteArticle/find")) return 0;
     if (find.next()) {
         const qint64 id = find.value(0).toLongLong();
+        // An explicitly linkless entry has no replacement address for an
+        // existing Reader copy. Avoid firing FTS triggers for identical rows.
+        const auto url = preserveMissingUrl && a.url.isEmpty() ? find.value(4).toString() : a.url;
+        const bool unchanged = a.readerHtml.isEmpty() && find.value(3).toString() == a.remoteId
+            && find.value(4).toString() == url && find.value(5).toString() == a.title
+            && find.value(6).toString() == a.author && find.value(7).toString() == a.summary
+            && find.value(8).toString() == a.contentHtml && find.value(9).toString() == body;
         if (checkRemote && (find.value(1).toLongLong() != a.feedId || find.value(2).toString() != a.guid || find.next())) {
             qCWarning(rillStore) << "Conflicting remote article identity for account" << uniqueInAccount << "feed" << a.feedId;
             return 0;
         }
+        if (unchanged) return id;
         QSqlQuery q(m_db);
         q.prepare("UPDATE articles SET remote_id=?, url=?, title=?, author=?, summary=?, content_html=?, body_text=?, "
                   "reader_html=COALESCE(?, CASE WHEN url IS ? THEN reader_html END) WHERE id=?");
-        q.addBindValue(nullIfEmpty(a.remoteId)); q.addBindValue(nullIfEmpty(a.url)); q.addBindValue(a.title);
+        q.addBindValue(nullIfEmpty(a.remoteId)); q.addBindValue(nullIfEmpty(url)); q.addBindValue(a.title);
         q.addBindValue(nullIfEmpty(a.author)); q.addBindValue(a.summary); q.addBindValue(a.contentHtml); q.addBindValue(body);
-        q.addBindValue(nullIfEmpty(a.readerHtml)); q.addBindValue(nullIfEmpty(a.url)); q.addBindValue(id);
+        q.addBindValue(nullIfEmpty(a.readerHtml)); q.addBindValue(nullIfEmpty(url)); q.addBindValue(id);
         if (!exec(q, "insertRemoteArticle/update")) return 0;
         signalArticlesChanged();
         return id;
@@ -1152,15 +1259,16 @@ ArticlePage Store::newerArticles(const ViewSelector& view, const QString& query,
 }
 
 std::optional<ArticleRecord> Store::nextUnreadAfter(const ViewSelector& view, const QString& query, ArticleCursor after,
-                                                    const QSet<qint64>& hidden, const QSet<qint64>& sticky) const {
-    const auto hit = queryArticles(view, query, 1, 0, Fields::List, hidden, after, sticky, Scan::Unread);
+                                                    const QSet<qint64>& hidden, const QSet<qint64>& sticky,
+                                                    const QList<qint64>& alsoUnread) const {
+    const auto hit = queryArticles(view, query, 1, 0, Fields::List, hidden, after, sticky, Scan::Unread, alsoUnread);
     if (hit.rows.isEmpty()) return std::nullopt;
     return hit.rows.first();
 }
 
 ArticlePage Store::queryArticles(const ViewSelector& view, const QString& query, qint64 limit, int offset,
                                  Fields fields, const QSet<qint64>& hidden, std::optional<ArticleCursor> after,
-                                 const QSet<qint64>& sticky, Scan scan) const {
+                                 const QSet<qint64>& sticky, Scan scan, const QList<qint64>& alsoUnread) const {
     const auto match = ftsQuery(query);
     if (match.isEmpty() && !query.trimmed().isEmpty()) return {};
     QVariantList binds;
@@ -1170,7 +1278,7 @@ ArticlePage Store::queryArticles(const ViewSelector& view, const QString& query,
         binds << match;
     }
     QString where = viewWhere(view, binds, sticky);
-    if (scan == Scan::Unread) where += " AND a.is_read = 0";
+    if (scan == Scan::Unread) where += " AND " + includeIds("a.is_read = 0", alsoUnread);
     if (after) {
         where += scan == Scan::Newer ? " AND (a.published_at, a.id) > (?, ?)" : " AND (a.published_at, a.id) < (?, ?)";
         binds << after->publishedAt << after->id;
@@ -1249,17 +1357,29 @@ bool Store::setReaderHtml(qint64 articleId, const QString& url, const QString& h
 }
 
 QHash<qint64, qint64> Store::unreadSnapshot(const ViewSelector& view, qint64 cutoffFetchedAt,
-                                             const QString& query, const QSet<qint64>& excludedAccounts) const {
+                                             const QString& query, const QSet<qint64>& excludedAccounts,
+                                             const ArticleFlagPreviews& previews) const {
     QVariantList binds;
-    const QString where = unreadWhere(view, binds, query, excludedAccounts);
+    // Keep account, folder, search and cutoff in SQL. Include newly unread
+    // rows and check starred membership against the same flags as the UI.
+    auto scope = view;
+    if (!previews.unreadChanges.isEmpty() || !previews.star.isEmpty()) scope.filter = ViewFilter::All;
+    const auto where = unreadWhere(scope, binds, query, excludedAccounts);
+    const auto unread = includeIds("a.is_read = 0", previews.unreadChanges.keys());
     QSqlQuery q(m_db);
-    q.prepare(QStringLiteral("SELECT a.id, a.unread_revision FROM articles a "
-                             "WHERE a.is_read = 0 AND a.fetched_at <= ? AND %1").arg(where));
+    q.prepare(QStringLiteral("SELECT a.id, a.unread_revision, a.is_starred FROM articles a "
+                             "WHERE %1 AND a.fetched_at <= ? AND %2").arg(unread, where));
     q.addBindValue(cutoffFetchedAt);
     for (const auto& b : binds) q.addBindValue(b);
     if (!exec(q, "unreadSnapshot")) return {};
     QHash<qint64, qint64> revisions;
-    while (q.next()) revisions.insert(q.value(0).toLongLong(), q.value(1).toLongLong());
+    while (q.next()) {
+        const auto id = q.value(0).toLongLong();
+        if (previews.read.value(id)) continue;
+        if (view.filter == ViewFilter::Starred && !previews.star.value(id, q.value(2).toBool())) continue;
+        // Each earlier queued transition to unread fires articles_unread_revision.
+        revisions.insert(id, q.value(1).toLongLong() + previews.unreadChanges.value(id));
+    }
     if (q.lastError().isValid()) return {};
     return revisions;
 }

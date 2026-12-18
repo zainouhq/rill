@@ -14,7 +14,8 @@ url="https://github.com/zainou/rill"
 license=('MIT' 'Apache-2.0')    # Rill, and the bundled Readability.js
 depends=('qt6-base>=6.9' 'qt6-declarative>=6.9' 'qt6-webengine>=6.9' 'qt6-svg'
          'qt6-wayland' 'fontconfig' 'hicolor-icon-theme')
-optdepends=('ttf-font-nerd: UI icons on desktops without a Nerd Font')
+optdepends=('libsecret: system keyring access for Miniflux'
+            'ttf-font-nerd: UI icons on desktops without a Nerd Font')
 makedepends=('cmake>=3.25' 'ninja' 'librsvg' 'git')
 options=('!debug')
 source=()
