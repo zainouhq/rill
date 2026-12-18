@@ -894,14 +894,11 @@ QString articleIds(const auto& ids) {
     return numbers.join(',');
 }
 
-// Stream a single ordered result. At most hidden.size() matches can be skipped,
-// and a cleared page never forces another FTS sort or OFFSET scan.
-ArticlePage readPage(QSqlQuery& q, qint64 limit, const QSet<qint64>& hidden, bool highlight) {
+ArticlePage readPage(QSqlQuery& q, bool highlight) {
     ArticlePage page;
     auto& out = page.rows;
     if (!runQuery(q, "readPage")) return {{}, {}, false};
-    while ((limit < 0 || out.size() < limit) && q.next()) {
-        if (hidden.contains(q.value(0).toLongLong())) continue;
+    while (q.next()) {
         out.append(articleFrom(q));
         if (highlight) out.last().markedTitle = q.value(15).toString();
     }
@@ -1173,6 +1170,8 @@ ArticlePage Store::queryArticles(const ViewSelector& view, const SearchQuery& qu
         binds << *match;
     }
     QString where = viewWhere(view, binds, sticky);
+    // Exclude cleared IDs before limiting the page and reading FTS content.
+    if (!hidden.isEmpty()) where += " AND a.id NOT IN (" + articleIds(hidden) + ')';
     if (scan == Scan::Unread) where += " AND a.is_read = 0";
     if (after) {
         where += scan == Scan::Newer ? " AND (a.published_at, a.id) > (?, ?)" : " AND (a.published_at, a.id) < (?, ?)";
@@ -1201,10 +1200,10 @@ ArticlePage Store::queryArticles(const ViewSelector& view, const SearchQuery& qu
     }
     q.prepare(sql);
     for (const auto& b : binds) q.addBindValue(b);
-    q.addBindValue(limit < 0 ? -1 : qint64(limit) + hidden.size());
+    q.addBindValue(limit);
     if (offset > 0) q.addBindValue(offset);
     if (highlight) q.addBindValue(*match);
-    return readPage(q, limit, hidden, highlight);
+    return readPage(q, highlight);
 }
 
 std::optional<ArticleRecord> Store::article(qint64 id) const {

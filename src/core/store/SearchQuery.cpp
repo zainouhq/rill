@@ -79,15 +79,17 @@ std::optional<QStringList> suggestions(const QSqlDatabase& db, const QString& wh
     QList<std::pair<qint64, QString>> ranked;
     for (int i = 0; i < candidates.size(); i += batchSize) {
         const auto batch = candidates.mid(i, batchSize);
-        // Instance vocabulary supplies article IDs. Count each matching article
-        // once and apply the view before ranking, including across accounts.
-        const auto sql = QStringLiteral("SELECT COUNT(DISTINCT v.doc), v.term FROM temp.search_terms v "
-                                        "CROSS JOIN articles a ON a.id = v.doc WHERE v.term IN (%1) AND %2 "
-                                        "GROUP BY v.term ORDER BY 1 DESC, v.term LIMIT 4");
+        // Find existing spellings first, then walk each matching document once.
+        // Repeated words in long bodies have no extra weight or per-instance join.
+        const auto sql = QStringLiteral(
+            "WITH terms AS MATERIALIZED (SELECT term FROM temp.search_terms WHERE term IN (%1)), "
+            "ranked AS MATERIALIZED (SELECT term, (SELECT COUNT(*) FROM articles_fts f "
+            "JOIN articles a ON a.id = f.rowid WHERE articles_fts MATCH terms.term AND %2) AS hits FROM terms) "
+            "SELECT hits, term FROM ranked WHERE hits > 0 ORDER BY hits DESC, term LIMIT 4");
         const auto statement = sql.arg(QStringList(batch.size(), "?").join(','), where);
         if (!q.prepare(statement)) {
             // First missing word on this connection creates the transient vocabulary.
-            if (!q.exec("CREATE VIRTUAL TABLE temp.search_terms USING fts5vocab(main, articles_fts, 'instance')")
+            if (!q.exec("CREATE VIRTUAL TABLE temp.search_terms USING fts5vocab(main, articles_fts, 'row')")
                 || !q.prepare(statement)) return std::nullopt;
         }
         for (const auto& candidate : batch) q.addBindValue(candidate);

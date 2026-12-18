@@ -907,6 +907,17 @@ private slots:
         }
     }
 
+    void repeatedTermsRankByDocument() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        const ViewSelector view{ViewKind::Feed, f.feedA};
+        for (int i = 0; i < 2; ++i)
+            s.upsertArticles(f.feedA, {item(QString::number(i), "Agenta Agentb Agentd Agente", 1)}, 100);
+        s.upsertArticles(f.feedA, {item("repeat", "Agentic", 2, QString("Agentic ").repeated(40))}, 100);
+        QCOMPARE(s.search(view, "agentc").size(), 2);
+        QCOMPARE(s.unreadSnapshot(view, 100, "agentc").size(), 2);
+    }
+
     void punctuationPreservesSearchPhrases() {
         Store s; QVERIFY(s.open(":memory:"));
         const auto f = makeFixture(&s);
@@ -1044,13 +1055,17 @@ private slots:
         qInfo() << "501 pasted terms us" << pasted.nsecsElapsed() / 1000;
         QVERIFY(matches.ok);
         QCOMPARE(matches.rows.size(), ArticlePage::size);
-        for (const QString term : {"agentic", "agentc", "stories", "dai"}) {
+        QSet<qint64> hidden;
+        for (const auto& row : s.search({}, "agentic", -1, Store::Fields::List)) hidden.insert(row.id);
+        QCOMPARE(hidden.size(), rows / 10);
+        for (const QString term : {"agentic", "agentc", "stories", "dai", "dai after clear"}) {
+            const bool cleared = term == "dai after clear";
             QElapsedTimer timer;
             QList<qint64> times;
             ArticlePage page;
             for (int i = 0; i < 22; ++i) {
                 timer.start();
-                page = s.articlePage({ViewKind::All}, term);
+                page = cleared ? s.articlePage({}, "dai", {}, hidden) : s.articlePage({}, term);
                 times << timer.nsecsElapsed() / 1000;
                 QVERIFY(page.ok);
             }
