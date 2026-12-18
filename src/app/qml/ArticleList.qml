@@ -216,11 +216,9 @@ Rectangle {
         Accessible.name: retryText.text
         Accessible.onPressAction: clicked()
         activateSpaceOnRelease: true
-        onClicked: {
-            const restoreFocus = activeFocus
-            App.articles.reload()
-            if (restoreFocus && !visible) pane.forceActiveFocus()
-        }
+        onClicked: App.articles.reload()
+        // A background reload can also recover while the button has focus.
+        onVisibleChanged: if (!visible && activeFocus) pane.forceActiveFocus()
         Text {
             id: retryText
             anchors.centerIn: parent

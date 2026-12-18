@@ -283,7 +283,13 @@ TestCase {
         return [ {tag: "light12", dark: false, size: 12}, {tag: "dark12", dark: true, size: 12},
                  {tag: "light20", dark: false, size: 20}, {tag: "dark20", dark: true, size: 20} ]
     }
-    function test_refreshRetry_data() { return searchDisplayCases() }
+    function test_refreshRetry_data() {
+        const cases = []
+        for (const display of searchDisplayCases())
+            for (const recovery of ["mouse", "keyboard", "background"])
+                cases.push({tag: display.tag + "-" + recovery, dark: display.dark, size: display.size, recovery})
+        return cases
+    }
     function test_refreshRetry(data) {
         const pane = createTemporaryObject(comp, tc, {width: 240})
         const list = listView(pane)
@@ -308,15 +314,17 @@ TestCase {
             verify(App.articles.loadFailed)
             verify(retry.visible)
             verify(TestSeed.setVocabularyUnavailable(false))
-            if (data.dark) {
-                retry.forceActiveFocus()
-                keyClick(Qt.Key_Return)
-                verify(pane.activeFocus)
-            } else {
+            if (data.recovery === "mouse") {
                 mouseClick(retry)
                 verify(!App.articles.loadFailed)
                 keyClick(Qt.Key_Backspace)
                 compare(pane.searchText, "alph")
+            } else {
+                retry.forceActiveFocus()
+                if (data.recovery === "background") App.articles.reload()
+                else keyClick(Qt.Key_Return)
+                verify(!retry.activeFocus)
+                verify(pane.activeFocus)
             }
             verify(!App.articles.loadFailed)
             verify(!retry.visible)
