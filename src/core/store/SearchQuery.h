@@ -1,5 +1,6 @@
 #pragma once
 #include <QString>
+#include <optional>
 
 class QSqlDatabase;
 
@@ -18,14 +19,16 @@ public:
     SearchMode mode() const { return m_mode; }
     bool isEmpty() const { return m_text.trimmed().isEmpty(); }
     bool operator==(const SearchQuery&) const = default;
-    QString match(const QSqlDatabase& db) const;
+    // A failed vocabulary lookup must not look like a successful empty search.
+    std::optional<QString> match(const QSqlDatabase& db) const;
 
     SearchQuery resolved(const QSqlDatabase& db) const;
 
 private:
     QString m_text;
     SearchMode m_mode = SearchMode::Expanded;
-    QString m_expression;
+    bool m_resolved = false;
+    std::optional<QString> m_expression;
 };
 
 }

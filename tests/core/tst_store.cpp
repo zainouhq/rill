@@ -748,6 +748,25 @@ private slots:
         QCOMPARE(s.search(view, "daily brief about local agentc").size(), 1);
     }
 
+    void searchCorrectsAccentedWords() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        const ViewSelector view{ViewKind::Feed, f.feedA};
+        s.upsertArticles(f.feedA, {item("1", "résumé", 1)}, 100);
+        for (const QString& text : {QString("resumx"), QString("résumx"), QStringLiteral("re\u0301sumx")}) {
+            QCOMPARE(s.search(view, text).size(), 1);
+            QVERIFY(s.search(view, {text, SearchMode::Exact}).isEmpty());
+        }
+        // The accented exact token suppresses correction just like its folded spelling.
+        s.upsertArticles(f.feedA, {item("2", "résumx", 2)}, 101);
+        QCOMPARE(s.search(view, "résumx").size(), 1);
+        QCOMPARE(s.search(view, "résumx").first().title, "résumx");
+        // unicode61 preserves some letters carrying multiple diacritics.
+        s.upsertArticles(f.feedA, {item("3", "ắgentc", 3), item("4", "agentic", 4)}, 102);
+        QCOMPARE(s.search(view, "ắgentc").size(), 1);
+        QCOMPARE(s.search(view, "ắgentc").first().title, "ắgentc");
+    }
+
     void searchKeepsNumericPhrases() {
         Store s; QVERIFY(s.open(":memory:"));
         const auto f = makeFixture(&s);
@@ -775,10 +794,11 @@ private slots:
         Store s; QVERIFY(s.open(":memory:"));
         const auto f = makeFixture(&s);
         const ViewSelector view{ViewKind::Feed, f.feedA};
-        s.upsertArticles(f.feedA, {item("1", "quiz potato café fez singular", 1),
-                                   item("2", "quizzes potatoes cafés fezzes plural", 2)}, 100);
+        s.upsertArticles(f.feedA, {item("1", "quiz potato café fez epoch singular", 1),
+                                   item("2", "quizzes potatoes cafés fezzes epochs plural", 2)}, 100);
         for (const QString text : {"quizzes singular", "potatoes singular", "cafés singular",
-                                   "quiz plural", "potato plural", "café plural", "fez plural", "fezzes singular"}) {
+                                   "quiz plural", "potato plural", "café plural", "fez plural", "fezzes singular",
+                                   "epoch plural", "epochs singular"}) {
             QCOMPARE(s.search(view, text).size(), 1);
             QVERIFY(s.search(view, {text, SearchMode::Exact}).isEmpty());
         }
@@ -843,6 +863,13 @@ private slots:
             items << item(id, (i % 10 ? "Daily news " : "Agentic story ") + id, 1 + i % 28);
         }
         QCOMPARE(s.upsertArticles(f.feedA, items, 100).inserted, 10000);
+        QElapsedTimer pasted;
+        const QString longQuery = QString("agentic ").repeated(500) + "stoty";
+        pasted.start();
+        const auto matches = s.articlePage({ViewKind::All}, longQuery);
+        qInfo() << "501 pasted terms us" << pasted.nsecsElapsed() / 1000;
+        QVERIFY(matches.ok);
+        QCOMPARE(matches.rows.size(), ArticlePage::size);
         for (const QString term : {"agentic", "agentc", "stories", "dai"}) {
             QElapsedTimer timer;
             QList<qint64> times;

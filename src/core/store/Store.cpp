@@ -946,9 +946,9 @@ QString Store::unreadWhere(const ViewSelector& view, QVariantList& binds, const 
     QString where = viewWhere(view, binds);
     if (!query.isEmpty()) {
         const auto match = query.match(m_db);
-        if (match.isEmpty()) return where + " AND 0";
+        if (!match || match->isEmpty()) return where + " AND 0";
         where += " AND a.id IN (SELECT rowid FROM articles_fts WHERE articles_fts MATCH ?)";
-        binds << match;
+        binds << *match;
     }
     if (!excludedAccounts.isEmpty()) {
         where += " AND a.feed_id NOT IN (SELECT id FROM feeds WHERE account_id IN ("
@@ -1142,12 +1142,13 @@ ArticlePage Store::queryArticles(const ViewSelector& view, const SearchQuery& qu
                                  Fields fields, const QSet<qint64>& hidden, std::optional<ArticleCursor> after,
                                  const QSet<qint64>& sticky, Scan scan) const {
     const auto match = query.match(m_db);
-    if (match.isEmpty() && !query.isEmpty()) return {};
+    if (!match) return {{}, {}, false};
+    if (match->isEmpty() && !query.isEmpty()) return {};
     QVariantList binds;
     QString from = "articles a";
-    if (!match.isEmpty()) {
+    if (!match->isEmpty()) {
         from = "articles_fts f JOIN articles a ON a.id = f.rowid";
-        binds << match;
+        binds << *match;
     }
     QString where = viewWhere(view, binds, sticky);
     if (scan == Scan::Unread) where += " AND a.is_read = 0";
@@ -1155,11 +1156,11 @@ ArticlePage Store::queryArticles(const ViewSelector& view, const SearchQuery& qu
         where += scan == Scan::Newer ? " AND (a.published_at, a.id) > (?, ?)" : " AND (a.published_at, a.id) < (?, ?)";
         binds << after->publishedAt << after->id;
     }
-    if (!match.isEmpty()) where.prepend("articles_fts MATCH ? AND ");
+    if (!match->isEmpty()) where.prepend("articles_fts MATCH ? AND ");
     QSqlQuery q(m_db);
     q.setForwardOnly(true);
     const auto order = scan == Scan::Newer ? "a.published_at, a.id" : "a.published_at DESC, a.id DESC";
-    const bool highlight = !match.isEmpty() && fields == Fields::List;
+    const bool highlight = !match->isEmpty() && fields == Fields::List;
     QString columns = aliasedColumns(fields);
     if (highlight) columns += ", highlight(articles_fts, 0, char(1), char(2))";
     q.prepare(QStringLiteral("SELECT %1 FROM %2 WHERE %3 ORDER BY %4 LIMIT ?")
@@ -1429,8 +1430,8 @@ QList<ArticleRecord> Store::search(const ViewSelector& view, const SearchQuery& 
 
 QList<ArticleRecord> Store::searchAmong(const QList<qint64>& ids, const SearchQuery& query, Fields fields) const {
     QList<ArticleRecord> out;
-    const QString match = query.match(m_db);
-    if (match.isEmpty()) return out;
+    const auto match = query.match(m_db);
+    if (!match || match->isEmpty()) return out;
     constexpr int kChunk = 500;   // stay well under SQLite's bound-parameter limit
     for (int i = 0; i < ids.size(); i += kChunk) {
         const QList<qint64> chunk = ids.mid(i, kChunk);
@@ -1439,7 +1440,7 @@ QList<ArticleRecord> Store::searchAmong(const QList<qint64>& ids, const SearchQu
         QSqlQuery q(m_db);
         q.prepare(QStringLiteral("SELECT %1 FROM articles_fts f JOIN articles a ON a.id = f.rowid "
                                  "WHERE articles_fts MATCH ? AND a.id IN (%2)").arg(aliasedColumns(fields), marks.join(',')));
-        q.addBindValue(match);
+        q.addBindValue(*match);
         for (qint64 id : chunk) q.addBindValue(id);
         if (!q.exec()) { qCWarning(rillStore) << "searchAmong" << q.lastError().text(); return out; }
         while (q.next()) out.append(articleFrom(q));

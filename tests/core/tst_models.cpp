@@ -878,6 +878,32 @@ private slots:
                  "&lt;<b>Agentic</b>&gt; <b>story</b> &amp; <b>Café</b> <b>alphabet</b> malpha");
     }
 
+    void failedVocabularyReadKeepsWindowAndRetries() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = seed(s);
+        ParsedItem item; item.guid = "hit"; item.title = "Agentic";
+        s.upsertArticles(f.feedA, {item}, 100);
+        ArticleListModel model(s);
+        model.setSearchQuery("agentc");
+        QCOMPARE(model.count(), 1);
+        QSqlQuery q(QSqlDatabase::database(QSqlDatabase::connectionNames().filter("rill_").first()));
+        QVERIFY(q.exec("ALTER TABLE temp.search_terms RENAME TO offline"));
+        QVERIFY(q.exec("CREATE TEMP TABLE search_terms(unavailable)"));
+        model.reload();
+        QCOMPARE(model.count(), 1);
+        QCOMPARE(s.unreadCount(model.view(), model.search()), 1);
+        ArticleListModel retry(s);
+        retry.setSearchQuery("agentc");
+        QVERIFY(retry.loadFailed());
+        QCOMPARE(retry.count(), 0);
+        QVERIFY(q.exec("DROP TABLE temp.search_terms"));
+        QVERIFY(q.exec("ALTER TABLE temp.offline RENAME TO search_terms"));
+        retry.reload();
+        QVERIFY(!retry.loadFailed());
+        QCOMPARE(retry.count(), 1);
+        QCOMPARE(retry.articleIdAt(0), model.articleIdAt(0));
+    }
+
     void searchUsesOneVocabularyUntilRefresh() {
         QTemporaryDir dir;
         const auto path = dir.filePath("pages.db");
