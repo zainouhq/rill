@@ -1985,7 +1985,8 @@ private slots:
     void undoAcrossControllers_data() {
         QTest::addColumn<bool>("confirmed");
         QTest::addColumn<QString>("sequence");
-        for (const auto& test : {"stream-in-flight", "later-stream", "undo-both-streams", "recovered-edits", "stream-lost-reply"})
+        for (const auto& test : {"stream-in-flight", "later-stream", "undo-both-streams", "recovered-edits",
+                                 "stream-lost-reply", "reverse-disjoint-streams"})
             QTest::newRow(test) << false << QString(test);
         for (const auto& test : {"ids-in-flight", "edit-in-flight", "ids-lost-reply"})
             QTest::newRow(test) << true << QString(test);
@@ -2016,6 +2017,17 @@ private slots:
             QCOMPARE(a.c.confirmMarkAllRead(), 1);
         } else QCOMPARE(a.c.markAllRead(int(ViewKind::Feed), f.id), 1);
 
+        const bool disjoint = sequence == "reverse-disjoint-streams";
+        qint64 secondFeed = 0, secondId = 0;
+        if (disjoint) {
+            FeedRecord other; other.accountId = account.id; other.title = "Other"; other.url = "https://example.test/other";
+            other.remoteId = "feed/" + other.url;
+            secondFeed = item.feedId = a.store.upsertFeed(other);
+            item.guid = item.remoteId = "tag:google.com,2005:reader/item/0000000000000002";
+            secondId = a.store.insertRemoteArticle(item);
+            remote.longId = item.remoteId; remote.feedStreamId = other.remoteId;
+            srv.items << remote;
+        }
         Env b(path);
         FreshRssSource source(&nam, account, b.store.feeds(account.id), {});
         std::optional<ActionQueue::DrainResult> result;
@@ -2023,7 +2035,16 @@ private slots:
             result.reset();
             b.engine.queue().drain(source, account.id, [&](auto r) { result = r; });
         };
-        if (sequence == "recovered-edits") {
+        if (disjoint) {
+            a.c.setRead(id, false);
+            QCOMPARE(b.c.markAllRead(int(ViewKind::Feed), secondFeed), 1);
+            a.c.setRead(id, true);
+            QCOMPARE(b.c.undoMarkRead(), 1);
+            QCOMPARE(a.c.undoMarkRead(), 0);
+            a.c.setRead(id, false);
+            a.c.setRead(id, true);
+            QVERIFY(a.store.article(id)->isRead);
+        } else if (sequence == "recovered-edits") {
             a.c.setRead(id, false);
             // Recreate an uncoalesced sequence left by earlier queue writers.
             PendingAction edit; edit.accountId = account.id; edit.articleId = id;
@@ -2063,8 +2084,12 @@ private slots:
         QTRY_VERIFY(state);
         QVERIFY(state->ok && state->value.available);
         QVERIFY(a.store.applyRemoteState(account.id, state->value.unreadRemoteIds, state->value.starredRemoteIds).ok);
-        QVERIFY(!srv.items.first().read);
-        QVERIFY(!a.store.article(id)->isRead);
+        QCOMPARE(srv.items.first().read, disjoint);
+        QCOMPARE(a.store.article(id)->isRead, disjoint);
+        if (disjoint) {
+            QVERIFY(!srv.items.last().read);
+            QVERIFY(!a.store.article(secondId)->isRead);
+        }
     }
     void undoRemoteReads_data() {
         QTest::addColumn<bool>("confirmed");

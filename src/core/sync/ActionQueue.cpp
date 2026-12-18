@@ -92,12 +92,14 @@ bool ActionQueue::undoReads(qint64 accountId, const UndoReadResult& changes, qin
     // A later stream may itself be undone. Do not replay an earlier edit
     // across its boundary or consume the reversals belonging to that stream.
     if (stream && !stream->deliveryStarted && !m_store.hasBulkReadAfter(accountId, streamId)) {
-        // Nothing after this boundary could have pushed a read edit yet.
-        // Remove reversals made redundant by cancellation, and replay later
-        // unread -> read pairs which previously relied on the stream.
+        // Every affected article started unread. A canceled intervening
+        // stream can leave several manual edits on either side of it.
+        // Discard the unsent chain and replay only the final read intent.
+        QSet<qint64> edited = changes.keptUnread;
+        for (auto id : changes.keptRead) edited.insert(id);
         QList<qint64> cancel{streamId};
         for (const auto& a : m_store.pendingActions(accountId))
-            if (a.id > streamId && a.articleId && changes.keptUnread.contains(*a.articleId)
+            if (a.id > streamId && !a.deliveryStarted && a.articleId && edited.contains(*a.articleId)
                 && (a.action == "read" || a.action == "unread")) cancel << a.id;
         return m_store.endBulk(m_store.removeActions(cancel) && recordReads(accountId, changes.keptRead, now));
     }
