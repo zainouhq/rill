@@ -5,7 +5,18 @@ Rectangle {
     id: pane
     color: Theme.background
     property bool paneFocused: false
+    property bool paneExposed: true
+    readonly property bool trackScroll: visible && paneExposed
+    onTrackScrollChanged: {
+        if (trackScroll) Qt.callLater(list.noteViewport)
+        else {
+            list.cancelFlick()
+            scrollMark.stop()
+            App.markScrolledRows(0) // discard the preceding viewport
+        }
+    }
     property int currentArticleId: 0
+    onCurrentArticleIdChanged: App.articles.setCurrentArticle(currentArticleId)
     property alias searchOpen: search.open
     property alias searchText: search.text
     property alias viewSwitch: viewSwitch
@@ -17,18 +28,37 @@ Rectangle {
     property bool dragging: edgeDrag.active
     signal popRequested()
 
+    function holdPosition(id, offset) {
+        pane.scrollAnchor = { id: id, offset: offset }
+        Qt.callLater(list.restoreAnchor)
+    }
+    function navigationRow() {
+        const previousIndex = list.currentIndex
+        const row = App.articles.navigationRow(previousIndex)
+        if (row >= 0 && row !== previousIndex) holdPosition(currentArticleId, 0)
+        return row
+    }
     function activate(row) {
         if (row < 0 || row >= list.count) return
         list.currentIndex = row
         const id = App.articles.articleIdAt(row)
         if (id <= 0) return
+        // A prepend or a jump to another page should only expose the final selection.
+        if (pane.scrollAnchor) holdPosition(id, 0)
         currentArticleId = id
         App.setRead(id, true)
         articleActivated(id)
     }
-    function next() { activate(list.currentIndex + 1) }
-    function previous() { activate(list.currentIndex - 1) }
-    function nextUnread() { const r = App.articles.nextUnreadRow(list.currentIndex); if (r >= 0) activate(r) }
+    function next() {
+        const row = navigationRow() + 1
+        App.articles.ensureRow(row)
+        activate(row)
+    }
+    function previous() {
+        const row = navigationRow()
+        activate(row === 0 ? App.articles.fetchNewer() - 1 : row - 1)
+    }
+    function nextUnread() { const r = App.articles.nextUnreadRow(navigationRow()); if (r >= 0) activate(r) }
     function toggleRead() { if (currentArticleId > 0) App.setRead(currentArticleId, !App.articleDetails(currentArticleId).isRead) }
     function toggleStar() { if (currentArticleId > 0) App.setStarred(currentArticleId, !App.articleDetails(currentArticleId).isStarred) }
     function clearRead() { App.articles.clearRead(); list.currentIndex = App.articles.rowForArticle(pane.currentArticleId) }
@@ -43,24 +73,34 @@ Rectangle {
     // snapping back to -1. Such a reset also keeps the scroll position: the first visible article
     // stays put (by id, at the same pixel offset) instead of the list jumping back to the top.
     // A new view, account or search (the model announces those before resetting) starts at the top.
-    property bool keepScroll: false
+    property bool keepScroll: true
     property var scrollAnchor: null
     Connections {
         target: App.articles
         function onViewChanged() { pane.keepScroll = false }
         function onSearchQueryChanged() { pane.keepScroll = false }
+        // At the first row Qt follows the highlight through the entire insertion.
+        // Keep the viewport still so arrivals never pass through read-on-scroll.
+        function onRowsAboutToBeInserted(parent, first, last) {
+            const y = list.contentY - list.originY
+            if (first === 0 && !pane.scrollAnchor && y >= 0 && y < Style.rowHeight && (y > 0 || list.currentIndex >= 0)) {
+                pane.holdPosition(App.articles.articleIdAt(0), y)
+            }
+        }
+        function onRowsAboutToBeRemoved(parent, first, last) {
+            if (list.currentIndex >= first && list.currentIndex <= last) list.currentIndex = -1
+        }
         function onModelAboutToBeReset() {
+            scrollMark.stop()
             const y = list.contentY - list.originY, row = Math.floor(y / Style.rowHeight)
             pane.scrollAnchor = y > 0 ? { id: App.articles.articleIdAt(row), offset: y - row * Style.rowHeight } : null
         }
         function onModelReset() {
-            const anchor = pane.keepScroll ? pane.scrollAnchor : null
-            pane.keepScroll = true; pane.scrollAnchor = null
+            Qt.callLater(list.noteViewport)
+            if (!pane.keepScroll) pane.scrollAnchor = null
+            pane.keepScroll = true
             list.currentIndex = App.articles.rowForArticle(pane.currentArticleId)
-            const row = anchor ? App.articles.rowForArticle(anchor.id) : -1
-            if (row < 0) return
-            list.positionViewAtIndex(row, ListView.Beginning)
-            list.contentY = Math.min(list.contentY + anchor.offset, list.originY + Math.max(0, list.contentHeight - list.height))
+            list.restoreAnchor()
         }
     }
 
@@ -127,21 +167,52 @@ Rectangle {
         }
         onDragEnded: if (contentY < originY - 80) { App.refresh(); pane.pullRefreshing = App.syncing }
 
-        // Mark as read on scroll: rows fully above the viewport, computed from fixed row
-        // height (delegates for scrolled-past rows are recycled, so itemAtIndex(i) would
-        // return null for exactly the rows this needs to inspect), debounced.
-        onContentYChanged: scrollMark.restart()
+        function restoreAnchor() {
+            const anchor = pane.scrollAnchor
+            pane.scrollAnchor = null
+            const row = anchor ? App.articles.rowForArticle(anchor.id) : -1
+            if (row < 0) return
+            positionViewAtIndex(row, ListView.Beginning)
+            contentY = Math.min(contentY + anchor.offset, originY + Math.max(0, contentHeight - height))
+        }
+
+        // Record visible IDs after layout. A jump, prepend or recycled delegate must not
+        // make every row above the viewport eligible for the debounced read batch.
+        function noteViewport() {
+            if (pane.scrollAnchor || !pane.trackScroll || height <= 0) return
+            const y = contentY - originY
+            App.articles.setScrollAnchor(y > 0 ? Math.floor(y / Style.rowHeight) : -1)
+            App.noteVisibleRows(Math.floor(y / Style.rowHeight), Math.ceil((y + height) / Style.rowHeight))
+        }
+        function loadNewer() {
+            if (contentY - originY < 2 * Style.rowHeight) App.articles.fetchNewer()
+        }
+        Component.onCompleted: Qt.callLater(noteViewport)
+        onCountChanged: Qt.callLater(noteViewport)
+        onContentYChanged: {
+            Qt.callLater(noteViewport)
+            if (pane.trackScroll) scrollMark.restart()
+            if (moving && contentY - originY < 2 * Style.rowHeight) Qt.callLater(loadNewer)
+        }
         Timer {
             id: scrollMark
             interval: 500
-            onTriggered: App.markScrolledRows(Math.floor((list.contentY - list.originY) / Style.rowHeight))
+            onTriggered: {
+                App.markScrolledRows(Math.floor((list.contentY - list.originY) / Style.rowHeight))
+                list.noteViewport()
+            }
         }
     }
     ViewSwitch { id: viewSwitch; anchors { left: parent.left; right: parent.right; bottom: parent.bottom } }
     Text {
         anchors.centerIn: list
         visible: list.count === 0
-        text: search.open && search.text ? "No matches" : "Nothing here"
+        text: App.articles.loadFailed ? "Couldn’t load articles. Click to retry."
+                                      : search.open && search.text ? "No matches" : "Nothing here"
+        width: Math.min(implicitWidth, list.width)
+        wrapMode: Text.Wrap
+        horizontalAlignment: Text.AlignHCenter
+        TapHandler { enabled: App.articles.loadFailed; onTapped: App.articles.reload() }
         color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(13)
     }
 }

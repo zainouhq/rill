@@ -195,6 +195,7 @@ ApplicationWindow {
             x: panes.paneX(2) + articleList.dragOffset; width: panes.paneW(2); height: parent.height
             opacity: panes.paneOpacity(2); clip: true
             paneFocused: win.focusedPane === 2
+            paneExposed: !win.modal && !settingsPage.visible && win.visiblePanes().includes(2)
             stackMode: win.mode === 1
             onArticleActivated: function(id) { win.showArticle(id) }
             onPopRequested: win.popStack()
@@ -284,7 +285,9 @@ ApplicationWindow {
         SettingsPage { id: settingsPage }
     }
     function markAllRead() {
-        const n = App.unreadCountInView(App.viewKind, App.viewId)
+        // The confirmation threshold and action must use the same search snapshot.
+        const searching = App.articles.searchQuery.trim().length > 0
+        const n = searching ? App.prepareMarkAllRead() : App.unreadCountInView(App.viewKind, App.viewId)
         const skipped = App.hasReadOnlyUnread()
         if (n === 0) {
             if (skipped)
@@ -292,7 +295,7 @@ ApplicationWindow {
             return
         }
         if (n > 50) {
-            const count = App.prepareMarkAllRead()
+            const count = searching ? n : App.prepareMarkAllRead()
             if (!count) return
             confirmAction = "markAllRead"
             confirm.message = "Mark all " + count + " unread articles in this view as read?"
@@ -300,8 +303,8 @@ ApplicationWindow {
             confirm.show()
             return
         }
-        if (App.markAllRead(App.viewKind, App.viewId) > 0 && skipped)
-            App.toast("Articles in read-only accounts stayed unread.")
+        const changed = searching ? App.confirmMarkAllRead() : App.markAllRead(App.viewKind, App.viewId)
+        if (changed > 0 && skipped) App.toast("Articles in read-only accounts stayed unread.")
     }
     // One action per open dialog: it is cleared on the first accept (and on close), so a second
     // accept from a double click does nothing instead of falling through to another action.

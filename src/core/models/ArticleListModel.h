@@ -10,6 +10,7 @@ class ArticleListModel : public QAbstractListModel {
     Q_PROPERTY(int viewKind READ viewKind NOTIFY viewChanged)
     Q_PROPERTY(qint64 viewId READ viewId NOTIFY viewChanged)
     Q_PROPERTY(QString searchQuery READ searchQuery WRITE setSearchQuery NOTIFY searchQueryChanged)
+    Q_PROPERTY(bool loadFailed READ loadFailed NOTIFY countChanged)
     Q_PROPERTY(int count READ count NOTIFY countChanged)
 public:
     enum Roles { ArticleIdRole = Qt::UserRole + 1, TitleRole, FeedTitleRole, AuthorRole, PublishedAtRole,
@@ -18,8 +19,16 @@ public:
     explicit ArticleListModel(Store& store, QObject* parent = nullptr);
 
     int rowCount(const QModelIndex& parent = {}) const override;
+    bool canFetchMore(const QModelIndex& parent = {}) const override;
+    void fetchMore(const QModelIndex& parent = {}) override;
+    Q_INVOKABLE void ensureRow(int row);
+    Q_INVOKABLE int fetchNewer();
+    Q_INVOKABLE int navigationRow(int currentIndex);
+    Q_INVOKABLE void setCurrentArticle(qint64 id) { m_current = id; }
+    Q_INVOKABLE void setScrollAnchor(int row) { m_anchor = articleIdAt(row); }
     QVariant data(const QModelIndex& index, int role) const override;
     QHash<int, QByteArray> roleNames() const override;
+    bool loadFailed() const { return m_loadFailed; }
     int count() const { return rowCount(); }
 
     Q_INVOKABLE void setView(int viewKind, qint64 id, qint64 accountId = 0);
@@ -37,11 +46,9 @@ public:
     Q_INVOKABLE qint64 articleIdAt(int row) const;
     Q_INVOKABLE bool isReadAt(int row) const;
     Q_INVOKABLE qint64 accountIdAt(int row) const;
-    Q_INVOKABLE int nextUnreadRow(int fromRow) const;
+    Q_INVOKABLE int nextUnreadRow(int fromRow);
     Q_INVOKABLE void clearRead();
     const QList<ArticleRecord>& rows() const { return m_rows; }
-    static constexpr int kRowLimit = 1000;
-    int rowLimit() const { return kRowLimit; }
 
 public slots:
     void reload();
@@ -52,13 +59,23 @@ signals:
     void countChanged();
 
 private:
-    QList<ArticleRecord> fetch() const;
+    bool updateFlags(const QSet<qint64>& flags);
+    void resetPages(bool restore = false);
+    int showPageAt(const ArticleRecord& target);
+    bool pageAt(const ArticleRecord& target, ArticlePage& page);
     void rebuildFeedTitles();
 
     Store& m_store;
     ViewSelector m_view;
     QString m_query;
     QList<ArticleRecord> m_rows;
+    std::optional<ArticleCursor> m_next, m_start;
+    qint64 m_current = 0;
+    qint64 m_anchor = 0;
+    bool m_changing = false;
+    bool m_loadFailed = false;
+    bool m_retryRestore = false;
+    std::optional<qint64> m_dataVersion;
     QSet<qint64> m_sticky;
     QHash<qint64, QString> m_feedTitles;
     QSet<qint64> m_hidden;

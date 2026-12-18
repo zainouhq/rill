@@ -1545,6 +1545,7 @@ private slots:
         QVERIFY(!e.c.hasReadOnlyUnread());
         e.c.articles()->setSearchQuery({});
         e.store.setAccountMarkReadOnScroll(fx.accB, true); // persisted before a capability change
+        e.c.noteVisibleRows(0, 5);
         e.c.markScrolledRows(5);
         QVERIFY(!e.store.article(b)->isRead);
         QCOMPARE(e.c.prepareMarkAllRead(), 3);
@@ -1968,6 +1969,44 @@ private slots:
         QCOMPARE(e.store.unreadCount({ViewKind::Feed, fx.feedA}), 1);
         QVERIFY(e.store.pendingActions(fx.accB).isEmpty());
     }
+    void mixedSearchAccountsBeyondTheFirstPage() {
+        Env e;
+        AccountRecord other; other.name = "Other"; other.kind = "unsupported";
+        FeedRecord remote; remote.accountId = e.store.addAccount(other); remote.url = "https://other.test/rss";
+        remote.id = e.store.upsertFeed(remote);
+        ParsedItem old; old.guid = "old"; old.title = "Old content";
+        old.publishedAt = QDateTime::fromSecsSinceEpoch(1);
+        QCOMPARE(e.store.upsertArticles(remote.id, {old}, 1).inserted, 1);
+        const auto local = e.addFeedWithArticles("https://x/feed", 401);
+        e.c.selectView(int(ViewKind::All), 0);
+        e.c.articles()->setSearchQuery("content");
+        QCOMPARE(e.c.articles()->count(), 200);
+        for (int i = 0; i < e.c.articles()->count(); ++i)
+            QCOMPARE(e.c.articles()->accountIdAt(i), e.local());
+        QVERIFY(e.c.hasReadOnlyUnread());
+        QCOMPARE(e.c.unreadCountInView(int(ViewKind::All), 0), 401);
+        QCOMPARE(e.c.prepareMarkAllRead(), 401);
+        QCOMPARE(e.c.confirmMarkAllRead(), 401);
+        QCOMPARE(e.store.unreadCount({ViewKind::Feed, local}), 0);
+        QCOMPARE(e.store.unreadCount({ViewKind::Feed, remote.id}), 1);
+        QCOMPARE(e.store.pendingActionCount(), 0);
+    }
+    void searchConfirmationIncludesLaterPagesAndExcludesArrivals() {
+        Env e;
+        const auto feed = e.addFeedWithArticles("https://x/feed", 401);
+        e.c.selectView(int(ViewKind::Feed), feed);
+        e.c.articles()->setSearchQuery("content");
+        QCOMPARE(e.c.articles()->count(), 200);
+        QCOMPARE(e.c.unreadCountInView(int(ViewKind::Feed), feed), 401);
+        QCOMPARE(e.c.prepareMarkAllRead(), 401);
+        QCOMPARE(e.c.articles()->count(), 200);
+        ParsedItem late; late.guid = "new"; late.title = "Content arrives";
+        QCOMPARE(e.store.upsertArticles(feed, {late}, 2).inserted, 1);
+        e.c.articles()->setSearchQuery("arrives");
+        QCOMPARE(e.c.confirmMarkAllRead(), 401);
+        QCOMPARE(e.store.unreadCount({ViewKind::Feed, feed}), 1);
+        QVERIFY(!e.c.articles()->isReadAt(0));
+    }
     void markAllReadDuringSearchMarksOnlyListedRows() {
         Env e;
         const RemoteFixture fx = addRemoteAccounts(e.store);
@@ -2001,6 +2040,23 @@ private slots:
         QCOMPARE(e.c.markAllRead(99, 0), 0);
         QCOMPARE(e.c.markAllRead(int(ViewKind::Folder), 0), 0);
         QCOMPARE(e.store.unreadCount({ViewKind::All}), 2);
+    }
+    void starredSearchMarksOnlyCurrentlyStarredHits() {
+        Env e;
+        const auto id = e.addFeedWithArticles("https://x/feed", 2);
+        const auto articles = e.store.articles({ViewKind::Feed, id});
+        for (const auto& a : articles) e.c.setStarred(a.id, true);
+        e.c.setViewMode(int(ViewFilter::Starred));
+        e.c.selectView(int(ViewKind::Feed), id);
+        e.c.articles()->setSearchQuery("content");
+        e.c.setStarred(articles.last().id, false);
+        QCOMPARE(e.c.articles()->count(), 2); // sticky for navigation only
+        QCOMPARE(e.c.unreadCountInView(int(ViewKind::Feed), id), 1);
+        QCOMPARE(e.c.prepareMarkAllRead(), 1);
+        QCOMPARE(e.c.confirmMarkAllRead(), 1);
+        e.c.setRead(articles.first().id, false);
+        QCOMPARE(e.c.markAllRead(int(ViewKind::Feed), id), 1);
+        QVERIFY(!e.store.article(articles.last().id)->isRead);
     }
     void markAllReadStarredQueuesPerArticle() {
         Env e;
@@ -2191,10 +2247,12 @@ private slots:
         QSignalSpy updates(&e.store, &Store::articlesChanged);
         e.c.markScrolledRows(-1);
         QCOMPARE(updates.size(), 0);
+        e.c.noteVisibleRows(0, 100);
         e.c.markScrolledRows(100);
         QCOMPARE(updates.size(), 1);
         QCOMPARE(e.store.pendingActions(fx.accA).size(), 3);
         QCOMPARE(e.store.unreadCount({ViewKind::Feed, fx.feedB}), 2);
+        e.c.noteVisibleRows(0, 100);
         e.c.markScrolledRows(100);
         QCOMPARE(updates.size(), 1);
     }

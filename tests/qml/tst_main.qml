@@ -475,6 +475,48 @@ TestCase {
         compare(App.unreadCountInView(3, 0), before)
         win.confirmDialog.close()
     }
+    function test_coveredListDoesNotMarkScrolledRows() {
+        bulkFeed = TestSeed.addFeedWithUnread(401)
+        App.selectView(5, bulkFeed)
+        const account = App.articles.accountIdAt(0)
+        const before = App.markReadOnScroll(account)
+        try {
+            App.setMarkReadOnScroll(account, true)
+            const win = makeWin(420, true)
+            win.ensureFocusVisible(3)
+            compare(win.visiblePanes(), [3])
+            const lv = win.parts.list.children.find(c => c.model === App.articles)
+            wait(600)
+            lv.contentY = lv.originY + 50 * Style.rowHeight
+            wait(600)
+            compare(App.unreadCountInView(5, bulkFeed), 401)
+            win.ensureFocusVisible(2)
+            win.parts.settings.show()
+            wait(600)
+            lv.contentY = lv.originY + 100 * Style.rowHeight
+            wait(600)
+            compare(App.unreadCountInView(5, bulkFeed), 401)
+            win.parts.settings.close()
+        } finally {
+            App.setMarkReadOnScroll(account, before)
+        }
+    }
+    function test_markAllReadRefreshesOpenArticleOnce() {
+        const win = makeWin(1400)
+        bulkFeed = TestSeed.addFeedWithUnread(1201)
+        App.selectView(5, bulkFeed)
+        for (let i = 0; i < 6; ++i) App.articles.ensureRow(App.articles.count)
+        compare(App.articles.count, 1201)
+        win.parts.list.activate(2)
+        const spy = createTemporaryQmlObject('import QtTest; SignalSpy { }', tc)
+        spy.target = win.parts.view
+        spy.signalName = "infoChanged"
+        win.markAllRead()
+        verify(win.confirmDialog.open)
+        win.confirmDialog.accept()
+        compare(App.unreadCountInView(5, bulkFeed), 0)
+        compare(spy.count, 1)
+    }
     function test_markAllReadConfirmationExcludesNewArrivals() {
         const win = makeWin(1400)
         bulkFeed = TestSeed.addFeedWithUnread(60)

@@ -6,6 +6,7 @@ TestCase {
     id: tc
     name: "ArticleList"
     when: windowShown
+    visible: true
     width: 400; height: 600
 
     Component { id: comp; ArticleList { width: 360; height: 600 } }
@@ -88,6 +89,196 @@ TestCase {
         tryCompare(App.articles, "count", 35)
         compare(lv.contentY, lv.originY)
     }
+    function test_deepSelectionAfterSearchAndRefresh() {
+        bulkFeed = TestSeed.addFeedWithUnread(601)
+        App.selectView(5, bulkFeed)
+        const pane = createTemporaryObject(shortComp, tc)
+        const lv = listView(pane)
+        lv.positionViewAtEnd()
+        tryCompare(App.articles, "count", 400)
+        pane.activate(301)
+        const selected = pane.currentArticleId
+        const adjacent = App.articles.articleIdAt(302)
+        pane.focusSearch()
+        pane.searchText = "alpha"
+        compare(App.articles.count, 0)
+        pane.closeSearch()
+        pane.next()
+        compare(pane.currentArticleId, adjacent)
+        pane.previous()
+        compare(pane.currentArticleId, selected)
+        lv.contentY = lv.originY + 300 * Style.rowHeight + 13
+        const anchor = App.articles.articleIdAt(300)
+        TestSeed.addFeedWithUnread(1601)
+        wait(300)
+        verify(App.articles.count <= 600)
+        const y = lv.contentY - lv.originY
+        compare(App.articles.articleIdAt(Math.floor(y / Style.rowHeight)), anchor)
+        compare(Math.round(y % Style.rowHeight), 13)
+        compare(App.articles.articleIdAt(lv.currentIndex), selected)
+        pane.next()
+        compare(pane.currentArticleId, adjacent)
+    }
+
+    function test_prependAtTopKeepsUnreadAndPagesBackToNewest() {
+        bulkFeed = TestSeed.addFeedWithUnread(601)
+        App.viewMode = 1
+        App.selectView(5, bulkFeed)
+        const account = App.articles.accountIdAt(0)
+        const before = App.markReadOnScroll(account)
+        try {
+            App.setMarkReadOnScroll(account, true)
+            const pane = createTemporaryObject(shortComp, tc)
+            const lv = listView(pane)
+            pane.activate(0)
+            const selected = pane.currentArticleId
+            wait(350)
+            compare(lv.contentY, lv.originY)
+            TestSeed.addFeedWithUnread(1601)
+            wait(1200) // include the scroll debounce after any highlight motion
+            compare(App.unreadCountInView(5, bulkFeed), 1600)
+            compare(App.articles.articleIdAt(lv.currentIndex), selected)
+            compare(lv.contentY - lv.originY, 200 * Style.rowHeight)
+            for (let i = 0; i < 4; ++i) {
+                const count = App.articles.count
+                lv.contentY = lv.originY + 3 * Style.rowHeight
+                wait(100)
+                lv.flick(0, 1200)
+                tryCompare(App.articles, "count", count + 200)
+                lv.cancelFlick()
+                wait(350)
+            }
+            compare(App.articleDetails(App.articles.articleIdAt(0)).title, "Bulk 1600")
+            compare(App.articles.articleIdAt(lv.currentIndex), selected)
+        } finally {
+            App.setMarkReadOnScroll(account, before)
+        }
+    }
+
+    function test_navigateAfterBackfillSeparatesOpenArticleFromViewport() {
+        const adjacent = TestSeed.addArticle("Oldest", "<p>Text</p>", "https://example.test/1")
+        const selected = TestSeed.addArticle("Open story", "<p>Text</p>", "https://example.test/2")
+        const fixture = App.articleDetails(selected).feedId
+        const account = App.articles.accountIdAt(0)
+        const before = App.markReadOnScroll(account)
+        try {
+            const pane = createTemporaryObject(shortComp, tc)
+            const lv = listView(pane)
+            pane.activate(5)
+            compare(pane.currentArticleId, selected)
+            wait(500)
+            lv.contentY = lv.originY + 3 * Style.rowHeight + 13
+            wait(100)
+            const anchor = App.articles.articleIdAt(3)
+            App.setMarkReadOnScroll(account, true)
+            bulkFeed = TestSeed.addFeedWithUnread(500)
+            wait(700)
+            compare(lv.contentY - lv.originY, 3 * Style.rowHeight + 13)
+            compare(App.articles.articleIdAt(3), anchor)
+            compare(pane.currentArticleId, selected)
+            pane.next()
+            compare(pane.currentArticleId, adjacent)
+            wait(1000)
+            compare(App.unreadCountInView(5, bulkFeed), 500)
+            pane.previous()
+            compare(pane.currentArticleId, selected)
+            pane.previous()
+            compare(App.articleDetails(pane.currentArticleId).title, "Bulk 0")
+        } finally {
+            App.setMarkReadOnScroll(account, before)
+            TestSeed.removeFeed(fixture)
+        }
+    }
+
+    function test_previousAcrossRestoredFilterBoundary() {
+        bulkFeed = TestSeed.addFeedWithUnread(601)
+        App.selectView(5, bulkFeed)
+        const pane = createTemporaryObject(shortComp, tc)
+        const lv = listView(pane)
+        lv.positionViewAtEnd()
+        tryCompare(App.articles, "count", 400)
+        pane.activate(301)
+        const selected = pane.currentArticleId
+        const adjacent = App.articles.articleIdAt(300)
+        const precedingPage = App.articles.articleIdAt(101)
+        pane.toggleRead()
+        App.viewMode = 1
+        compare(App.articles.articleIdAt(lv.currentIndex), selected)
+        pane.previous()
+        compare(pane.currentArticleId, adjacent)
+        pane.activate(0)
+        tryCompare(lv, "contentY", lv.originY)
+        const account = App.articles.accountIdAt(0)
+        const before = App.markReadOnScroll(account)
+        try {
+            App.setMarkReadOnScroll(account, true)
+            const unread = App.unreadCountInView(5, bulkFeed)
+            pane.previous()
+            compare(pane.currentArticleId, precedingPage)
+            tryVerify(() => {
+                const y = lv.currentIndex * Style.rowHeight - (lv.contentY - lv.originY)
+                return y >= 0 && y < lv.height
+            })
+            wait(800)
+            compare(App.articles.articleIdAt(lv.currentIndex), precedingPage)
+            compare(App.unreadCountInView(5, bulkFeed), unread - 1)
+        } finally {
+            App.setMarkReadOnScroll(account, before)
+        }
+    }
+
+    function test_pagedRefresh_data() {
+        return [{tag: "dark-small", dark: true, size: 12}, {tag: "light-large", dark: false, size: 20}]
+    }
+    function test_pagedRefresh(data) {
+        bulkFeed = TestSeed.addFeedWithUnread(601)
+        App.selectView(5, bulkFeed)
+        const account = App.articles.accountIdAt(0)
+        const before = App.markReadOnScroll(account)
+        const motion = Style.reduceMotion
+        try {
+            verify(TestSeed.setTheme(data.dark, data.size))
+            Style.reduceMotion = data.dark
+            App.setMarkReadOnScroll(account, true)
+            const pane = createTemporaryObject(shortComp, tc, {width: 270})
+            const lv = listView(pane)
+            pane.forceActiveFocus()
+            compare(App.articles.count, 200)
+            lv.positionViewAtEnd()
+            tryCompare(App.articles, "count", 400)
+            pane.activate(301)
+            const selected = pane.currentArticleId
+            const next = App.articles.articleIdAt(302)
+            lv.contentY = lv.originY + 300 * Style.rowHeight + 13
+            const anchor = App.articles.articleIdAt(300)
+            TestSeed.addFeedWithUnread(602)
+            tryCompare(App.articles, "count", 401)
+            wait(650)
+            compare(App.articles.articleIdAt(lv.currentIndex), selected)
+            compare(Math.round(lv.contentY - lv.originY), 301 * Style.rowHeight + 13)
+            compare(App.articles.articleIdAt(301), anchor)
+            verify(!App.articles.isReadAt(0), "unseen arrival")
+            verify(!App.articles.isReadAt(90), "skipped over by a jump")
+            verify(pane.activeFocus)
+            pane.next()
+            compare(pane.currentArticleId, next)
+            lv.contentY = lv.originY + 303 * Style.rowHeight
+            tryVerify(() => App.articleDetails(anchor).isRead)
+            verify(!App.articles.isReadAt(0))
+            lv.positionViewAtEnd()
+            App.articles.searchQuery = "alpha"
+            wait(550)
+            compare(App.articles.count, 0)
+            App.articles.searchQuery = ""
+            tryCompare(App.articles, "count", 200)
+            verify(!App.articles.isReadAt(0))
+        } finally {
+            App.setMarkReadOnScroll(account, before)
+            Style.reduceMotion = motion
+            TestSeed.setTheme(true, 12)
+        }
+    }
+
     // H3: closing the search field gave the focus back; a collapsed field neither keeps focus nor queries.
     function test_closedSearchReleasesFocus() {
         const l = createTemporaryObject(comp, tc); verify(l)

@@ -1,6 +1,7 @@
 #include "ArticleListModel.h"
 #include "FeedTitle.h"
 #include <QRegularExpression>
+#include <QScopedValueRollback>
 #include <algorithm>
 
 namespace rill {
@@ -29,16 +30,16 @@ QString highlightTitle(const QString& title, const QString& query) {
     return out;
 }
 
-bool newestFirst(const ArticleRecord& x, const ArticleRecord& y) {
-    return x.publishedAt != y.publishedAt ? x.publishedAt > y.publishedAt : x.id > y.id;
+ArticleCursor key(const ArticleRecord& row) {
+    return {row.publishedAt, row.id};
 }
 }
 
 ArticleListModel::ArticleListModel(Store& store, QObject* parent) : QAbstractListModel(parent), m_store(store) {
-    connect(&m_store, &Store::articlesChanged, this, [this](const QSet<qint64>& markedUnread) {
+    connect(&m_store, &Store::articlesChanged, this, [this](const QSet<qint64>& markedUnread, const QSet<qint64>& flags) {
         // A cleared row may be revived even while it is outside this page or search.
         m_hidden.subtract(markedUnread);
-        reload();
+        if (!updateFlags(flags)) reload();
     });
     connect(&m_store, &Store::feedsChanged, this, [this] {
         const auto oldTitles = m_feedTitles;
@@ -50,6 +51,30 @@ ArticleListModel::ArticleListModel(Store& store, QObject* parent) : QAbstractLis
     });
     rebuildFeedTitles();
     reload();
+}
+
+// Read and star changes keep loaded rows in place. If a batch also changes the
+// result set or touches an unloaded row, reconcile the window normally.
+bool ArticleListModel::updateFlags(const QSet<qint64>& flags) {
+    if (flags.isEmpty() || flags.size() > ArticlePage::size) return false;
+    QHash<qint64, int> positions;
+    for (int i = 0; i < count() && positions.size() < flags.size(); ++i)
+        if (flags.contains(m_rows[i].id)) positions.insert(m_rows[i].id, i);
+    if (positions.size() != flags.size()) return false;
+    const auto updated = m_store.articlesByIds(flags.values(), Store::Fields::List);
+    // A different connection can change even body-only FTS membership without a
+    // Store signal. In that case the local flags do not describe the whole change.
+    if (updated.size() != flags.size() || !m_dataVersion || m_store.dataVersion() != m_dataVersion) return false;
+    for (const auto& a : updated) {
+        const int i = positions.value(a.id);
+        auto& row = m_rows[i];
+        if (row.isRead == a.isRead && row.isStarred == a.isStarred) continue;
+        row.isRead = a.isRead;
+        row.isStarred = a.isStarred;
+        if (m_view.filter != ViewFilter::All) m_sticky.insert(a.id);
+        emit dataChanged(index(i), index(i), {IsReadRole, IsStarredRole});
+    }
+    return true;
 }
 
 int ArticleListModel::rowCount(const QModelIndex& parent) const { return parent.isValid() ? 0 : m_rows.size(); }
@@ -88,14 +113,12 @@ void ArticleListModel::setView(int viewKind, qint64 id, qint64 accountId) {
 
 void ArticleListModel::setView(const ViewSelector& view) {
     m_view = view;
+    m_current = 0;
     m_sticky.clear();
     m_hidden.clear();
     if (!m_query.isEmpty()) { m_query.clear(); emit searchQueryChanged(); }
     emit viewChanged();
-    beginResetModel();
-    m_rows = fetch();
-    endResetModel();
-    emit countChanged();
+    resetPages();
 }
 
 void ArticleListModel::setFilter(ViewFilter filter) {
@@ -104,20 +127,14 @@ void ArticleListModel::setFilter(ViewFilter filter) {
     m_sticky.clear();
     m_hidden.clear();
     emit viewChanged();
-    beginResetModel();
-    m_rows = fetch();
-    endResetModel();
-    emit countChanged();
+    resetPages(true);
 }
 
 void ArticleListModel::setSearchQuery(const QString& query) {
-    if (query == m_query) return;
+    if (query == m_query && !m_loadFailed) return;
     m_query = query;
     emit searchQueryChanged();
-    beginResetModel();
-    m_rows = fetch();
-    endResetModel();
-    emit countChanged();
+    resetPages(m_query.trimmed().isEmpty());
 }
 
 int ArticleListModel::rowForArticle(qint64 id) const {
@@ -137,9 +154,44 @@ qint64 ArticleListModel::accountIdAt(int row) const {
     return (row >= 0 && row < m_rows.size()) ? m_feedAccounts.value(m_rows[row].feedId) : 0;
 }
 
-int ArticleListModel::nextUnreadRow(int fromRow) const {
-    for (int i = std::max(0, fromRow + 1); i < m_rows.size(); ++i) if (!m_rows[i].isRead) return i;
-    return -1;
+int ArticleListModel::nextUnreadRow(int fromRow) {
+    for (int i = std::max(0, fromRow + 1); i < count(); ++i)
+        if (!m_rows[i].isRead) return i;
+    if (!canFetchMore()) return -1;
+    const auto hit = m_store.nextUnreadAfter(m_view, m_query, *m_next, m_hidden, m_sticky);
+    if (!hit) return -1;
+    // Keep adjacent navigation incremental. A distant hit uses the same window as
+    // restoring a selection, without walking every intervening page on the UI thread.
+    const auto query = m_query;
+    const int before = count();
+    fetchMore();
+    if (m_query != query || count() <= before) return -1;
+    const int row = rowForArticle(hit->id);
+    if (row >= 0) return row;
+    return showPageAt(*hit);
+}
+
+// A backfill or a re-saved link can put the open article far from the viewport.
+// Keep the viewport on refresh and restore the open article only for navigation.
+int ArticleListModel::navigationRow(int currentIndex) {
+    if (!m_current || m_changing) return -1;
+    if (articleIdAt(currentIndex) == m_current) return currentIndex;
+    const int row = rowForArticle(m_current);
+    if (row >= 0) return row;
+    const auto selected = m_store.articlesByIds({m_current}, Store::Fields::List);
+    return selected.isEmpty() ? -1 : showPageAt(selected.first());
+}
+
+int ArticleListModel::showPageAt(const ArticleRecord& target) {
+    ArticlePage page;
+    if (!pageAt(target, page)) return -1;
+    QScopedValueRollback guard(m_changing, true);
+    beginResetModel();
+    m_rows = std::move(page.rows);
+    m_next = page.next;
+    endResetModel();
+    emit countChanged();
+    return rowForArticle(target.id);
 }
 
 void ArticleListModel::rebuildFeedTitles() {
@@ -148,29 +200,72 @@ void ArticleListModel::rebuildFeedTitles() {
     for (const auto& f : m_store.feeds()) { m_feedTitles[f.id] = displayTitle(f); m_feedAccounts[f.id] = f.accountId; }
 }
 
-QList<ArticleRecord> ArticleListModel::fetch() const {
-    const bool searching = !m_query.trimmed().isEmpty();
-    constexpr auto fields = Store::Fields::List;
-    auto rows = searching ? m_store.search(m_view, m_query, kRowLimit, fields, 0, m_hidden)
-                          : m_store.articles(m_view, kRowLimit, 0, fields, m_hidden);
-    // Keep previously visible hits in place when reading or unstarring an item.
-    // Moving the next row up would mark an unseen article read on scroll.
-    if (!m_sticky.isEmpty()) {
-        auto missing = m_sticky;
-        for (const auto& row : rows) missing.remove(row.id);
-        if (!missing.isEmpty()) {
-            const auto ids = missing.values();
-            auto kept = searching ? m_store.searchAmong(ids, m_query, fields) : m_store.articlesByIds(ids, fields);
-            // Reading an article may keep it visible, but moving its branch out of this folder cannot.
-            if (m_view.kind == ViewKind::Folder) {
-                const auto feeds = m_store.folderFeedIds(m_view.id);
-                kept.removeIf([&](const auto& article) { return !feeds.contains(article.feedId); });
-            }
-            rows += kept;
-            std::sort(rows.begin(), rows.end(), newestFirst);
-        }
+bool ArticleListModel::pageAt(const ArticleRecord& target, ArticlePage& page) {
+    const auto above = m_store.newerArticles(m_view, m_query, key(target), m_hidden, m_sticky, ArticlePage::size - 1);
+    if (!above.ok) return false;
+    auto around = m_store.articlePage(m_view, m_query, above.next, m_hidden, m_sticky);
+    if (!std::any_of(around.rows.cbegin(), around.rows.cend(), [&](const auto& a) { return a.id == target.id; })) return false;
+    m_start = above.next;
+    page = std::move(around);
+    return true;
+}
+
+void ArticleListModel::resetPages(bool restore) {
+    QScopedValueRollback guard(m_changing, true);
+    beginResetModel();
+    m_dataVersion = m_store.dataVersion();
+    auto page = m_store.articlePage(m_view, m_query, {}, m_hidden, m_sticky);
+    m_start.reset();
+    m_loadFailed = !page.ok;
+    m_retryRestore = m_loadFailed && restore;
+    m_anchor = 0;
+    // Closing search or switching filter can put the open article far from the top.
+    // Read a window around its key without walking every intervening page.
+    if (restore && m_current && page.next) {
+        const auto selected = m_store.articlesByIds({m_current}, Store::Fields::List);
+        if (!selected.isEmpty() && key(selected.first()) < *page.next) pageAt(selected.first(), page);
     }
-    return rows;
+    m_rows = std::move(page.rows);
+    m_next = page.next;
+    endResetModel();
+    emit countChanged();
+}
+
+bool ArticleListModel::canFetchMore(const QModelIndex& parent) const {
+    return !parent.isValid() && !m_changing && m_next.has_value();
+}
+
+void ArticleListModel::fetchMore(const QModelIndex& parent) {
+    if (!canFetchMore(parent)) return;
+    auto page = m_store.articlePage(m_view, m_query, m_next, m_hidden, m_sticky);
+    if (!page.ok) return;
+    QScopedValueRollback guard(m_changing, true);
+    m_next = page.next;
+    if (page.rows.isEmpty()) return;
+    beginInsertRows({}, count(), count() + int(page.rows.size()) - 1);
+    m_rows.append(std::move(page.rows));
+    endInsertRows();
+    emit countChanged();
+}
+
+int ArticleListModel::fetchNewer() {
+    if (!m_start || m_rows.isEmpty() || m_changing) return 0;
+    auto page = m_store.newerArticles(m_view, m_query, key(m_rows.first()), m_hidden, m_sticky);
+    if (!page.ok) return 0;
+    m_start = page.next;
+    const int added = int(page.rows.size());
+    if (!added) return 0;
+    QScopedValueRollback guard(m_changing, true);
+    beginInsertRows({}, 0, added - 1);
+    page.rows.append(std::move(m_rows));
+    m_rows = std::move(page.rows);
+    endInsertRows();
+    emit countChanged();
+    return added;
+}
+
+void ArticleListModel::ensureRow(int row) {
+    if (row == count()) fetchMore();
 }
 
 void ArticleListModel::clearRead() {
@@ -183,10 +278,55 @@ void ArticleListModel::clearRead() {
 }
 
 void ArticleListModel::reload() {
+    if (m_loadFailed) { resetPages(m_retryRestore); return; }
+    const auto version = m_store.dataVersion();
     if (m_view.filter != ViewFilter::All)
         for (const auto& r : std::as_const(m_rows))
             if (!m_hidden.contains(r.id)) m_sticky.insert(r.id);
-    QList<ArticleRecord> fresh = fetch();
+    // Keep at most one page of arrivals above the loaded window. For a large
+    // prepend, retain the reading position and page back toward the head on demand.
+    const int depth = std::max(count(), ArticlePage::size);
+    auto page = m_store.articlePage(m_view, m_query, m_start, m_hidden, m_sticky, depth);
+    if (!page.ok) return;
+    if (m_start && page.rows.size() < ArticlePage::size) {
+        // Refill from the nearest newer neighbours, keeping surviving rows in place.
+        if (page.rows.isEmpty()) {
+            page = m_store.articlePage(m_view, m_query, {}, m_hidden, m_sticky);
+            if (!page.ok) return;
+            m_start.reset();
+        } else {
+            auto above = m_store.newerArticles(m_view, m_query, key(page.rows.first()), m_hidden, m_sticky,
+                                               ArticlePage::size - int(page.rows.size()));
+            if (!above.ok) return;
+            m_start = above.next;
+            above.rows.append(std::move(page.rows));
+            page.rows = std::move(above.rows);
+        }
+    } else if (!m_rows.isEmpty() && page.next && *page.next > key(m_rows.last())) {
+        const auto above = m_store.newerArticles(m_view, m_query, key(m_rows.last()), m_hidden, m_sticky,
+                                                 count() + ArticlePage::size - 1);
+        if (!above.ok) return;
+        int anchor = rowForArticle(m_anchor);
+        if (anchor < 0) anchor = rowForArticle(m_current);
+        if (!above.next || anchor >= 0 || m_start) {
+            auto start = above.next;
+            if (start && anchor >= 0 && key(m_rows[anchor]) >= *start) {
+                // Backfilled stories can split the old window. Retain the viewport,
+                // even when the previous tail is no longer nearby.
+                const auto prior = m_store.newerArticles(m_view, m_query, key(m_rows[anchor]), m_hidden, m_sticky, anchor + 1);
+                if (!prior.ok) return;
+                start = prior.next;
+            }
+            page = m_store.articlePage(m_view, m_query, start, m_hidden, m_sticky,
+                                       std::max(depth, int(above.rows.size()) + 1));
+            if (!page.ok) return;
+            m_start = start;
+        }
+    }
+    m_dataVersion = version;
+    auto& fresh = page.rows;
+    QScopedValueRollback guard(m_changing, true);
+    m_next = page.next;
     // A background sync mostly adds rows on top or drops pruned ones. Publish those as row
     // inserts/removes so the list keeps its scroll position and current item; only a reorder of
     // the surviving rows (a re-added Read Later link jumps to the top) still needs a reset.
@@ -223,14 +363,19 @@ void ArticleListModel::reload() {
         endInsertRows();
         i = last;
     }
+    // A reader mirrors these changes. Publish one range per refresh so a bulk
+    // read does not reload the same open article once per changed row.
+    int firstChanged = -1, lastChanged = -1;
     for (qsizetype i = 0; i < fresh.size(); ++i) {
         const ArticleRecord& a = fresh[i];
         const ArticleRecord& b = m_rows[i];
         if (a.isRead == b.isRead && a.isStarred == b.isStarred && a.title == b.title && a.summary == b.summary
             && a.author == b.author && a.url == b.url && a.publishedAt == b.publishedAt) continue;
         m_rows[i] = a;
-        emit dataChanged(index(int(i)), index(int(i)));
+        if (firstChanged < 0) firstChanged = int(i);
+        lastChanged = int(i);
     }
+    if (firstChanged >= 0) emit dataChanged(index(firstChanged), index(lastChanged));
     if (m_rows.size() != before) emit countChanged();
 }
 
