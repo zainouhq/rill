@@ -38,6 +38,36 @@ class tst_syncengine : public QObject {
         e.setIntervalMinutes(15);
     }
 private slots:
+    void remoteManualRetentionIsPerAccount() {
+        Store store; QVERIFY(store.open(":memory:"));
+        AccountRecord a; a.kind = "freshrss"; a.name = "Server";
+        auto feed = [&] {
+            FeedRecord f; f.accountId = store.addAccount(a); f.url = "https://example.test/rss"; f.remoteId = "10";
+            return store.upsertFeed(f);
+        };
+        const auto first = feed(), second = feed();
+        auto add = [&](qint64 id, QString key, bool star = false) {
+            ArticleRecord item; item.feedId = id; item.remoteId = item.title = item.guid = key;
+            item.publishedAt = 1; item.isRead = true; item.isStarred = star;
+            return store.insertRemoteArticle(item);
+        };
+        const auto old = add(first, "old"), saved = add(first, "saved", true), other = add(second, "old");
+        qint64 now = kNow;
+        SyncEngine e(store); e.setIntervalMinutes(0); e.setClock([&] { return now; });
+        e.setSourceFactory([](const AccountRecord&, QObject* parent) { return new FakeSource(parent); });
+        RUN_AND_WAIT(e, e.refreshFeed(first));
+        QVERIFY(!store.article(old));
+        QVERIFY(store.article(other) && store.article(saved));
+        const auto next = add(first, "next");
+        now += 3600;
+        RUN_AND_WAIT(e, e.refreshFeed(second));
+        QVERIFY(!store.article(other));
+        RUN_AND_WAIT(e, e.refreshFeed(first));
+        QVERIFY(store.article(next));
+        now += 86400;
+        RUN_AND_WAIT(e, e.refreshFeed(first));
+        QVERIFY(!store.article(next) && store.article(saved));
+    }
     void replacementStreamCannotInheritPendingStar() {
         QTemporaryDir dir; const auto path = dir.filePath("stream.db");
         FeedRecord f; f.remoteId = "10"; f.url = "https://example.test/rss";
@@ -103,7 +133,7 @@ private slots:
             AccountRecord a; a.kind = "fake"; a.name = "Server";
             FeedRecord f; f.accountId = store.addAccount(a); f.remoteId = "10"; f.url = "https://example.test/rss";
             ArticleRecord item; item.feedId = store.upsertFeed(f); item.guid = item.remoteId = "42";
-            item.title = "Article"; item.isStarred = true;
+            item.title = "Article"; item.isStarred = true; item.publishedAt = kNow;
             id = store.insertRemoteArticle(item);
             SyncEngine engine(store); engine.setClock([] { return kNow; });
             engine.setSourceFactory([&](const AccountRecord&, QObject* parent) {

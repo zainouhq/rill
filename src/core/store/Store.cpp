@@ -1429,12 +1429,15 @@ UnreadCounts Store::unreadCounts() const {
     return c;
 }
 
-int Store::prune(int retentionDays, qint64 now) {
+int Store::prune(int retentionDays, qint64 now, const QList<qint64>& accountIds) {
     // Rows with a queued action stay: the FK cascade would drop the action and the server would never learn.
-    const QString where = QStringLiteral(
+    QString where = QStringLiteral(
         "is_read = 1 AND is_starred = 0 AND published_at < ? AND feed_id NOT IN "
         "(SELECT f.id FROM feeds f JOIN accounts ac ON ac.id = f.account_id WHERE ac.kind = 'readlater') "
         "AND NOT EXISTS (SELECT 1 FROM pending_actions p WHERE p.article_id = articles.id)");
+    if (!accountIds.isEmpty())
+        where += " AND feed_id IN (SELECT id FROM feeds WHERE account_id IN ("
+            + QStringList(accountIds.size(), "?").join(',') + "))";
     const qint64 cutoff = now - qint64(retentionDays) * 86400;
     if (!beginBulk()) return 0;
     // Locally fetched rows (no remote id) leave a tombstone so the next fetch of a feed that still
@@ -1445,11 +1448,13 @@ int Store::prune(int retentionDays, qint64 now) {
                  "SELECT feed_id, COALESCE(source_guid, guid), ?, address_revision FROM articles WHERE remote_id IS NULL "
                  "AND address_revision = (SELECT address_revision FROM feeds WHERE id = articles.feed_id) AND " + where);
     mark.addBindValue(now); mark.addBindValue(cutoff);
+    for (auto id : accountIds) mark.addBindValue(id);
     int n = 0;
     if (exec(mark, "prune/tombstones")) {
         QSqlQuery q(m_db);
         q.prepare("DELETE FROM articles WHERE " + where);
         q.addBindValue(cutoff);
+        for (auto id : accountIds) q.addBindValue(id);
         if (exec(q, "prune")) n = q.numRowsAffected();
     }
     if (n > 0) signalArticlesChanged();

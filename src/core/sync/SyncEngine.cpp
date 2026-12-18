@@ -67,9 +67,8 @@ void SyncEngine::refreshAll(bool force) {
 }
 
 void SyncEngine::queueAccounts(bool force) {
-    // Global retention must not modify other libraries during an account-only operation.
-    m_pruneAfterRefresh = true;
     for (const auto& acc : m_store.accounts()) {
+        m_pruneAccounts.insert(acc.id);
         // Signed-out accounts stay quiet until re-login (or a forced refresh) clears the error:
         // otherwise every cycle re-derives the same auth failure and burns a toast for nothing.
         if (!force && acc.lastError.startsWith("auth:")) continue;
@@ -146,9 +145,8 @@ void SyncEngine::runNext() {
         queueAccounts(std::exchange(m_followUpForce, false));   // syncing stays on: one run, as far as listeners can tell
     }
     if (m_jobs.isEmpty()) {
-        const bool prune = std::exchange(m_pruneAfterRefresh, false);
         setSyncing(false);
-        if (prune) maybePrune();
+        maybePrune();
         emit finished();
         return;
     }
@@ -157,17 +155,23 @@ void SyncEngine::runNext() {
 }
 
 void SyncEngine::maybePrune() {
-    if (m_retentionDays <= 0) return;
+    const auto refreshed = std::exchange(m_pruneAccounts, {});
+    if (m_retentionDays <= 0 || refreshed.isEmpty()) return;
     const qint64 now = m_now();
-    if (m_lastPruneAt != 0 && now - m_lastPruneAt < 86400) return;
-    m_lastPruneAt = now;
-    const int n = m_store.prune(m_retentionDays, now);
+    QList<qint64> due;
+    for (auto id : refreshed) {
+        if (m_lastPruneAt.contains(id) && now - m_lastPruneAt.value(id) < 86400) continue;
+        m_lastPruneAt.insert(id, now);
+        due << id;
+    }
+    if (due.isEmpty()) return;
+    const int n = m_store.prune(m_retentionDays, now, due);
     if (n > 0) qCInfo(rillSync) << "pruned" << n << "article(s) older than" << m_retentionDays << "days";
 }
 
 void SyncEngine::runAccount(const Job& job) {
     const auto accountOpt = m_store.account(job.accountId);
-    if (accountOpt && accountOpt->kind == "local") m_pruneAfterRefresh = true;
+    if (accountOpt) m_pruneAccounts.insert(job.accountId);
     Source* source = (accountOpt && m_factory) ? m_factory(*accountOpt, this) : nullptr;
     if (!source) { runNext(); return; }
     const AccountRecord account = *accountOpt;

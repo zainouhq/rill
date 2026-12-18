@@ -65,10 +65,10 @@ private:
     QTimer m_timer{this};
     int m_intervalMinutes = 15;
     int m_retentionDays = 30;
-    qint64 m_lastPruneAt = 0;
+    QHash<qint64, qint64> m_lastPruneAt;
     bool m_syncing = false;
     bool m_followUp = false, m_followUpForce = false;   // refreshAll() arrived mid-run: go again once it ends
-    bool m_pruneAfterRefresh = false;
+    QSet<qint64> m_pruneAccounts;
     QList<std::function<void()>> m_jobs;
     std::function<qint64()> m_now;
 };

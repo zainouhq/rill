@@ -141,7 +141,7 @@ public:
     UnreadCounts unreadCounts() const;
     // Deletes read, unstarred articles published before the retention cutoff, except Read Later and
     // rows a pending action still refers to; leaves a tombstone so a later fetch can't re-insert them.
-    int prune(int retentionDays, qint64 now);
+    int prune(int retentionDays, qint64 now, const QList<qint64>& accountIds = {});
 
     // pending actions
     qint64 enqueueAction(const PendingAction& a);
