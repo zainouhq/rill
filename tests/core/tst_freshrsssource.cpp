@@ -208,6 +208,97 @@ private slots:
         QCOMPARE(*e.store.feed(site.feedId)->folderId, moved);
         QCOMPARE(e.store.pendingActionCount(), 1);
     }
+    void categoryRenameKeepsTheFolder() {
+        Env e(&nam); seedServer(e.srv);
+        e.srv.subscriptions[1].categories = {{"user/-/label/Other", "Other"}};
+        RUN_AND_WAIT(e.engine, e.engine.refreshAccount(e.acc));
+        FolderRecord news;
+        for (const auto& f : e.store.folders(e.acc)) if (f.title == "News") news = f;
+        const auto site = *e.store.articleByRemoteId(e.acc, e.srv.items.first().longId);
+        SubscriptionChange change{SubscriptionChange::Kind::RenameFolder};
+        change.accountId = e.acc;
+        change.folderId = news.id;
+        std::optional<Result<Unit>> reply;
+        const auto apply = [&] {
+            reply.reset();
+            RUN_AND_WAIT(e.engine, e.engine.applySubscriptionChange(change, [&](auto r) { reply = r; }));
+            QVERIFY(reply);
+        };
+        // Another category already has the name, regardless of case.
+        change.title = "other";
+        apply();
+        QCOMPARE(reply->error, "FreshRSS already has a category named “Other”.");
+        QCOMPARE(e.srv.subscriptionWrites, 0);
+        // Applied, but the reply was lost: the retry confirms without a second write.
+        change.title = "Tech & World";
+        e.srv.editStatus = 400;
+        apply();
+        QVERIFY(!reply->ok);
+        QCOMPARE(e.store.folder(news.id)->title, "News");
+        e.srv.editStatus = 200;
+        apply();
+        QVERIFY2(reply->ok, qPrintable(reply->error));
+        QCOMPARE(e.srv.subscriptionWrites, 1);
+        const auto renamed = e.store.folder(news.id);
+        QVERIFY(renamed);
+        QCOMPARE(renamed->title, "Tech & World");
+        QCOMPARE(renamed->remoteId, "user/-/label/Tech & World");
+        QCOMPARE(e.store.feed(site.feedId)->folderId.value_or(0), news.id);
+        QVERIFY(e.store.article(site.id));
+    }
+    void categoryRemovalMovesFeedsToDefault() {
+        Env e(&nam); seedServer(e.srv);
+        RUN_AND_WAIT(e.engine, e.engine.refreshAccount(e.acc));
+        const auto news = e.store.folders(e.acc).first();
+        const auto starred = *e.store.articleByRemoteId(e.acc, e.srv.items[1].longId);
+        QVERIFY(starred.isStarred);
+        SubscriptionChange change{SubscriptionChange::Kind::RemoveFolder};
+        change.accountId = e.acc;
+        change.folderId = news.id;
+        std::optional<Result<Unit>> reply;
+        const auto apply = [&] {
+            reply.reset();
+            RUN_AND_WAIT(e.engine, e.engine.applySubscriptionChange(change, [&](auto r) { reply = r; }));
+            QVERIFY(reply);
+        };
+        // A folder read still queued would follow the feeds into another category.
+        QVERIFY(e.engine.queue().recordMarkAllRead(e.acc, "folder:" + QString::number(news.id), kNow, kNow));
+        e.srv.overridePath = "/reader/api/0/mark-all-as-read";
+        e.srv.overrideStatus = 400;
+        apply();
+        QCOMPARE(reply->error, "Sync pending folder changes first.");
+        QCOMPARE(e.srv.subscriptionWrites, 0);
+        apply();   // the queued read goes out first this time
+        QVERIFY2(reply->ok, qPrintable(reply->error));
+        QVERIFY(!e.store.folder(news.id));
+        const auto feed = e.store.feed(starred.feedId);
+        QVERIFY(feed && feed->folderId);
+        QCOMPARE(e.store.folder(*feed->folderId)->title, "Uncategorized");
+        QVERIFY(e.store.article(starred.id)->isStarred);
+        // FreshRSS answers OK for its default category but keeps it.
+        change.folderId = *feed->folderId;
+        apply();
+        QCOMPARE(reply->error, "FreshRSS kept “Uncategorized”, probably because it is the default category.");
+        QVERIFY(e.store.folder(change.folderId));
+    }
+    void feedLeavesItsCategoryForTheDefault() {
+        Env e(&nam); seedServer(e.srv);
+        RUN_AND_WAIT(e.engine, e.engine.refreshAccount(e.acc));
+        const auto news = e.store.folders(e.acc).first();
+        const auto site = *e.store.articleByRemoteId(e.acc, e.srv.items.first().longId);
+        SubscriptionChange change{SubscriptionChange::Kind::MoveFeed};
+        change.accountId = e.acc;
+        change.feedId = site.feedId;
+        std::optional<Result<Unit>> reply;
+        RUN_AND_WAIT(e.engine, e.engine.applySubscriptionChange(change, [&](auto r) { reply = r; }));
+        QVERIFY2(reply && reply->ok, qPrintable(reply ? reply->error : QString()));
+        const auto moved = e.store.feed(site.feedId)->folderId;
+        QVERIFY(moved && *moved != news.id);
+        QCOMPARE(e.store.folder(*moved)->title, "Uncategorized");
+        reply.reset();
+        RUN_AND_WAIT(e.engine, e.engine.applySubscriptionChange(change, [&](auto r) { reply = r; }));
+        QCOMPARE(reply->error, "FreshRSS kept the feed in “Uncategorized”, probably its default category.");
+    }
     void moveConfirmsCategoryFoundWithoutCase() {
         Env e(&nam); seedServer(e.srv);
         RUN_AND_WAIT(e.engine, e.engine.refreshAccount(e.acc));

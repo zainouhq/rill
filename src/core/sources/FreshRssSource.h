@@ -24,7 +24,8 @@ public:
     static SourceCapabilities providerCapabilities() {
         using Kind = SubscriptionChange::Kind;
         return {.syncRead = true, .syncStar = true, .markAllRead = true, .accountWideArticleIds = true,
-                .subscriptionChanges = {Kind::Subscribe, Kind::RenameFeed, Kind::MoveFeed, Kind::Unsubscribe}};
+                .subscriptionChanges = {Kind::Subscribe, Kind::RenameFeed, Kind::MoveFeed, Kind::Unsubscribe,
+                                        Kind::RenameFolder, Kind::RemoveFolder}};
     }
     SourceCapabilities capabilities() const override { return providerCapabilities(); }
 

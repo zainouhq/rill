@@ -200,6 +200,14 @@ Result<Unit> SyncEngine::commitChange(const AccountRecord& account, const Subscr
     // feed or folder locally before it is sent, so leave the snapshot to a refresh.
     if (error.isEmpty() && !pendingConflict(account.id, change).isEmpty())
         error = QStringLiteral("FreshRSS saved the change. Refresh to update Rill after queued edits are sent.");
+    if (error.isEmpty() && change.kind == SubscriptionChange::Kind::RenameFolder) {
+        // Carry the folder over to its new stream instead of replacing it.
+        const auto dest = QStringLiteral("user/-/label/") + change.title.trimmed();
+        for (const auto& folder : snapshot.folders)
+            if (folder.remoteId.compare(dest, Qt::CaseInsensitive) == 0 && folder.remoteId != change.folderRemoteId
+                && !m_store.setFolderRemoteId(change.folderId, folder.remoteId))
+                error = QStringLiteral("Cannot save subscriptions. Refresh and retry.");
+    }
     if (error.isEmpty()) {
         error = QStringLiteral("Cannot save subscriptions. Refresh and retry.");
         if (reconcile(account, snapshot, source.capabilities().accountWideArticleIds, error)) error.clear();
@@ -211,7 +219,8 @@ Result<Unit> SyncEngine::commitChange(const AccountRecord& account, const Subscr
 // Queued edits that this change would apply to other articles or delete with their feed or folder.
 QString SyncEngine::pendingConflict(qint64 accountId, const SubscriptionChange& change) const {
     using Kind = SubscriptionChange::Kind;
-    if (change.kind != Kind::Unsubscribe && change.kind != Kind::MoveFeed) return {};
+    if (change.kind != Kind::Unsubscribe && change.kind != Kind::MoveFeed
+        && change.kind != Kind::RenameFolder && change.kind != Kind::RemoveFolder) return {};
     if (change.kind == Kind::Unsubscribe && m_store.pendingFeedIds(accountId, true).contains(change.feedId))
         return QStringLiteral("Sync pending changes before unsubscribing.");
     for (const auto& action : m_store.pendingActions(accountId))

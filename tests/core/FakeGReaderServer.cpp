@@ -32,6 +32,7 @@ FakeGReaderServer::FakeGReaderServer(QObject* parent) : QObject(parent) {
     const auto h = [this](const FakeHttpServer::Request& r) { return handle(r); };
     for (const char* path : {"/api/greader.php/accounts/ClientLogin", "/api/greader.php/reader/api/0/token",
                              "/api/greader.php/reader/api/0/subscription/edit",
+                             "/api/greader.php/reader/api/0/rename-tag", "/api/greader.php/reader/api/0/disable-tag",
                              "/api/greader.php/reader/api/0/subscription/list", "/api/greader.php/reader/api/0/stream/items/ids",
                              "/api/greader.php/reader/api/0/stream/items/contents", "/api/greader.php/reader/api/0/edit-tag",
                              "/api/greader.php/reader/api/0/mark-all-as-read",
@@ -124,7 +125,8 @@ FakeHttpServer::Response FakeGReaderServer::handle(const FakeHttpServer::Request
         const QString continuation = (offset + page.size() < matched.size()) ? QString::number(offset + page.size()) : QString();
         return json({{"items", out}, {"continuation", continuation}});
     }
-    if (path == "/reader/api/0/subscription/edit" || path == "/reader/api/0/edit-tag" || path == "/reader/api/0/mark-all-as-read") {
+    if (path == "/reader/api/0/subscription/edit" || path == "/reader/api/0/edit-tag" || path == "/reader/api/0/mark-all-as-read"
+        || path == "/reader/api/0/rename-tag" || path == "/reader/api/0/disable-tag") {
         if (form.value("T").value(0) != writeToken || rejectWriteTokenOnce) { rejectWriteTokenOnce = false; res.status = 401; res.body = "Unauthorized"; return res; }
         if (path == "/reader/api/0/subscription/edit") {
             ++subscriptionWrites;
@@ -139,6 +141,7 @@ FakeHttpServer::Response FakeGReaderServer::handle(const FakeHttpServer::Request
             else if (action == "edit") {
                 for (auto& sub : subscriptions) if (sub.id == stream) {
                     if (!title.isEmpty()) sub.title = title;
+                    if (label.isEmpty() && form.value("r").value(0).startsWith("user/-/label/")) sub.categories = {defaultCategory};
                     if (label.isEmpty()) continue;
                     // FreshRSS on MySQL finds an existing category by name regardless of case.
                     auto category = std::pair{label, label.mid(13)};
@@ -151,6 +154,22 @@ FakeHttpServer::Response FakeGReaderServer::handle(const FakeHttpServer::Request
             if (onSubscriptionEdit) onSubscriptionEdit();
             res.status = editStatus;
             res.body = editReply;
+            return res;
+        }
+        if (path == "/reader/api/0/rename-tag" || path == "/reader/api/0/disable-tag") {
+            // Like FreshRSS: only categories in use here, matched by name regardless of case.
+            ++subscriptionWrites;
+            const auto from = form.value("s").value(0), dest = form.value("dest").value(0);
+            bool found = false;
+            for (auto& sub : subscriptions) for (auto& category : sub.categories) {
+                if (category.first.compare(from, Qt::CaseInsensitive) != 0) continue;
+                found = true;
+                if (path.endsWith("rename-tag")) category = {dest, dest.mid(13)};
+                else category = defaultCategory;
+            }
+            if (onSubscriptionEdit) onSubscriptionEdit();
+            res.status = found ? editStatus : 400;
+            res.body = found ? editReply : QByteArray("Bad Request!");
             return res;
         }
         if (path == "/reader/api/0/edit-tag") {

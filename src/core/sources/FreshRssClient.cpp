@@ -327,13 +327,25 @@ void FreshRssClient::postEdit(const QString& path, Params form, Callback<Unit> d
     }, done);
 }
 
-void FreshRssClient::editSubscription(const SubscriptionChange& change, Callback<Unit> done) {
+void FreshRssClient::editSubscription(const SubscriptionChange& change, const QString& removeLabel, Callback<Unit> done) {
     using Kind = SubscriptionChange::Kind;
+    // Categories are labels. FreshRSS renames or deletes a category before trying a tag of the same name.
+    if (change.kind == Kind::RenameFolder) {
+        postEdit("/reader/api/0/rename-tag", {{"s", change.folderRemoteId}, {"dest", "user/-/label/" + change.title}},
+                 std::move(done), false);
+        return;
+    }
+    if (change.kind == Kind::RemoveFolder) {
+        postEdit("/reader/api/0/disable-tag", {{"s", change.folderRemoteId}}, std::move(done), false);
+        return;
+    }
     const bool add = change.kind == Kind::Subscribe;
     Params form{{"ac", add ? "subscribe" : change.kind == Kind::Unsubscribe ? "unsubscribe" : "edit"},
                 {"s", add ? "feed/" + change.url : change.feedRemoteId}};
     if (!change.title.isEmpty()) form.append({"t", change.title});
     if (!change.folderRemoteId.isEmpty()) form.append({"a", change.folderRemoteId});
+    // Without a destination, FreshRSS moves the feed to its default category.
+    else if (!removeLabel.isEmpty()) form.append({"r", removeLabel});
     postEdit("/reader/api/0/subscription/edit", form, std::move(done), false);
 }
 
