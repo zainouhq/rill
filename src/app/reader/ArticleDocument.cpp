@@ -1,6 +1,5 @@
 #include "ArticleDocument.h"
 #include "Url.h"
-#include <QRegularExpression>
 #include <QStringList>
 #include <QVarLengthArray>
 
@@ -81,9 +80,8 @@ char32_t codePointAt(const QString& s, qsizetype i) {
 
 bool isEntityChar(QChar c) { return c == u'#' || (c.unicode() < 128 && c.isLetterOrNumber()); }
 
-}
-
-QString bionicHtml(const QString& html) {
+QString transformHtml(const QString& html, bool bionic, bool blockLinks) {
+    if (!bionic && !(blockLinks && html.contains(u"<link"_s, Qt::CaseInsensitive))) return html;
     QString out;
     out.reserve(html.size() + html.size() / 4);
     QString skipping;                       // element whose content passes through untouched
@@ -95,29 +93,32 @@ QString bionicHtml(const QString& html) {
         if (c == u'<' && i + 1 < n && (html[i + 1].isLetter() || html[i + 1] == u'/' || html[i + 1] == u'!' || html[i + 1] == u'?')) {
             const qsizetype end = tagEnd(html, i);
             const QStringView tag = QStringView(html).sliced(i, end - i);
-            out += tag;
             i = end;
             const bool closing = tag[1] == u'/', selfClosing = tag.endsWith(u"/>");
             const qsizetype nameStart = closing ? 2 : 1;
             qsizetype k = nameStart;
             while (k < tag.size() && (tag[k].isLetterOrNumber() || tag[k] == u'-' || tag[k] == u':')) ++k;
             const QString name = tag.sliced(nameStart, k - nameStart).toString().toLower();
-            if (skipping.isEmpty()) {
+            // Preconnect hints may open a socket before the interceptor sees a request.
+            // Skip actual link elements, preserving literal examples in alt text and raw text.
+            if (blockLinks && !closing && name == u"link") continue;
+            out += tag;
+            if (!closing && !selfClosing && isRawText(name)) {
+                // Raw text can also occur inside a skipped block, e.g. a textarea in pre.
+                const qsizetype close = html.indexOf(u"</"_s + name, i, Qt::CaseInsensitive);
+                const qsizetype to = close < 0 ? n : close;
+                out += QStringView(html).sliced(i, to - i);
+                i = to;
+            } else if (skipping.isEmpty()) {
                 if (closing || selfClosing || !kBionicSkip.contains(name)) continue;
                 skipping = name;
                 depth = 1;
-                if (isRawText(name)) {              // its text runs to the end tag, which closes it below
-                    const qsizetype close = html.indexOf(u"</"_s + name, i, Qt::CaseInsensitive);
-                    const qsizetype to = close < 0 ? n : close;
-                    out += QStringView(html).sliced(i, to - i);
-                    i = to;
-                }
             } else if (name == skipping && !selfClosing && (depth += closing ? -1 : 1) == 0) {
                 skipping.clear();
             }
             continue;
         }
-        if (!skipping.isEmpty()) { out += c; ++i; continue; }
+        if (!bionic || !skipping.isEmpty()) { out += c; ++i; continue; }
         if (c == u'&') {                            // an entity is copied whole and ends a word
             qsizetype j = i + 1;
             while (j < n && isEntityChar(html[j])) ++j;
@@ -148,8 +149,14 @@ QString bionicHtml(const QString& html) {
     return out;
 }
 
+}
+
+QString bionicHtml(const QString& html) {
+    return transformHtml(html, true, false);
+}
+
 QString articleDocument(const QString& bodyHtml, const QUrl& baseUrl, const ThemeProvider& theme, const ArticleDocumentOptions& opt) {
-    QString body = opt.bionic ? bionicHtml(bodyHtml) : bodyHtml;
+    const QString body = transformHtml(bodyHtml, opt.bionic, !opt.remoteImages);
     QString base;
     if (rill::isWebUrl(baseUrl)) base = "<base href=\"" + baseUrl.toString(QUrl::FullyEncoded).toHtmlEscaped() + "\">";
     // Page scripts are blocked by CSP; the reader's own script runs from the ApplicationWorld via
@@ -157,10 +164,6 @@ QString articleDocument(const QString& bodyHtml, const QUrl& baseUrl, const Them
     QString css = articleCss(theme, opt);
     QString policy = u"script-src 'none'"_s;
     if (!opt.remoteImages) {
-        // Chromium may preconnect before the request interceptor sees an HTTP request.
-        // The first rel wins in HTML, including on links with multiple relation tokens.
-        static const QRegularExpression link(u"<link(?=[\\s/>])"_s, QRegularExpression::CaseInsensitiveOption);
-        body.replace(link, u"<link rel=disabled"_s);
         // Embedded documents can load images under their own policy. Keep only inline
         // styling and local images, then grant HTTP(S) to images alone for this view.
         policy += u"; default-src 'none'; style-src 'unsafe-inline'; img-src data:"_s;

@@ -84,6 +84,19 @@ private slots:
         QVERIFY(once.contains("img-src data: http: https:"));
         QVERIFY(once.contains("script-src 'none'"));
     }
+    void preservesLiteralLinkExamples() {
+        QTemporaryDir dir;
+        ThemeProvider theme(dir.path());
+        const QString literal = "<img alt='Use <link> for stylesheets' src='photo'><pre><textarea>raw <link> text</textarea></pre>";
+        ArticleDocumentOptions opt;
+        opt.remoteImages = false;
+        for (bool once : {false, true}) {
+            opt.loadImagesOnce = once;
+            const auto doc = articleDocument(literal + "<LINK rel='preconnect' href='https://example.test'>", {}, theme, opt);
+            QVERIFY(doc.contains(literal));
+            QVERIFY(!doc.contains("<LINK rel='preconnect'"));
+        }
+    }
     void documentWrapsBodyWithBaseAndStyle() {
         QTemporaryDir dir;
         ThemeProvider theme(dir.path());

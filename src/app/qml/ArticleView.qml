@@ -13,7 +13,7 @@ Rectangle {
     property bool imagesOnce: false
     readonly property bool awayFromArticle: browserOpen || (stackMode && !paneFocused)
     onAwayFromArticleChanged: if (awayFromArticle && imagesOnce) render()
-    onAutomaticImagesChanged: if (articleId > 0) render()
+    onAutomaticImagesChanged: if (displayedContent) render()
     property bool readerLoading: false
     property bool loadFailed: false          // the article document itself failed to load (e.g. over Chromium's ~2 MB data: URL cap)
     property int fadeFor: 0                  // article whose pending load ends the snapshot cross-fade
@@ -125,7 +125,7 @@ Rectangle {
         ++renderGeneration
         transitioning = false
         imagesOnce = once
-        imagePolicy.setImagePolicy(automaticImages, once)
+        imagePolicy.setImagePolicy(!!displayedContent && automaticImages, once)
         renderedKey = renderKey
         if (!displayedContent) { web.loadHtml("", ""); return }
         web.loadHtml(App.renderArticle(displayedContent, once), displayedContent.baseUrl)
@@ -141,9 +141,8 @@ Rectangle {
     onRenderKeyChanged: Qt.callLater(pane.rerender)
     Connections { target: Theme; function onChanged() { pane.themeGeneration++ } }
 
-    onArticleIdChanged: {
-        reload()
-        if (articleId <= 0) closeBrowser()
+    function resetDocument() {
+        if (!info.id) closeBrowser()
         readerLoading = false
         snapshotFade.stop()
         snapshot.opacity = 0
@@ -151,17 +150,16 @@ Rectangle {
         selectContent(info.alwaysReaderView === true && App.hasReaderHtml(articleId))
         if (info.alwaysReaderView === true && !readerView && articleId > 0) { readerLoading = true; App.requestReader(articleId) }
         render()
-        if (articleId > 0) enter.restart()
+        if (info.id) enter.restart()
     }
-    Connections {
-        target: App.articles
-        function onDataChanged() { pane.reload() }
-        function onModelReset() { pane.reload() }
-        function onRowsRemoved() { pane.reload() }
-        function onRowsInserted() { pane.reload() }
-    }
+    onArticleIdChanged: { reload(); resetDocument() }
     Connections {
         target: App
+        function onArticleDetailsChanged() {
+            if (pane.articleId <= 0) return
+            pane.reload()
+            if (!pane.info.id && pane.displayedContent) pane.resetDocument()
+        }
         function onReaderReady(id) { if (id !== pane.articleId) return; pane.readerLoading = false; pane.selectContent(true); pane.crossFade() }
         function onReaderFailed(id, error) { if (id !== pane.articleId) return; pane.readerLoading = false; App.toast("Reader View: " + error) }
     }
@@ -271,7 +269,7 @@ Rectangle {
             anchors { horizontalCenter: parent.horizontalCenter; top: toolbar.bottom }
             visible: !!pane.displayedContent && !pane.automaticImages && !pane.imagesOnce
                      && !pane.awayFromArticle && !pane.loadFailed && !pane.rendererStopped
-            enabled: !pane.transitioning && !web.loading
+            enabled: !pane.readerLoading && !pane.transitioning && !web.loading
             activateSpaceOnRelease: true
             targetGeneration: pane.renderGeneration
             width: Math.min(parent.width, Style.fit(180))

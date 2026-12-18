@@ -60,6 +60,9 @@ AppController::AppController(Store& store, SyncEngine& engine, Settings& setting
                             count == 1 ? QStringLiteral("1 unsynced change was dropped")
                                        : QStringLiteral("%1 unsynced changes were dropped").arg(count)));
     });
+    // The open article may be absent from the filtered list when its feed is removed.
+    connect(&m_store, &Store::articlesChanged, this, &AppController::articleDetailsChanged);
+    connect(&m_store, &Store::feedsChanged, this, &AppController::articleDetailsChanged);
     connect(&m_store, &Store::feedsChanged, this, [this] {
         if (!m_sidebar.contains(m_view.kind, m_view.id)) openView(int(ViewKind::All), 0);
     });

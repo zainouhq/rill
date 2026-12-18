@@ -24,6 +24,15 @@
 Q_IMPORT_QML_PLUGIN(RillPlugin)
 
 namespace {
+// Exercise delayed Reader completion without fetching the seed's example.test URLs.
+class LoopbackReader : public rill::ReaderExtractor {
+public:
+    using ReaderExtractor::ReaderExtractor;
+    void extract(const QUrl& url, std::function<void(rill::ExtractResult)> done) override {
+        ReaderExtractor::extract(url.host() == "127.0.0.1" ? url : QUrl(), std::move(done));
+    }
+};
+
 rill::ParsedItem item(const QString& title, qint64 published) {
     rill::ParsedItem i;
     i.guid = "urn:" + title; i.url = "https://example.test/" + title; i.title = title; i.author = "Seed";
@@ -265,7 +274,8 @@ int main(int argc, char** argv) {
     auto providers = appProviders(store, nam);
     providers.remove("local"); // Never fetch the fixture's local feeds.
     engine.setProviders(providers);
-    AppController controller(store, engine, settings, theme, nullptr);
+    LoopbackReader reader(&nam);
+    AppController controller(store, engine, settings, theme, &reader);
     controller.ensureDefaultAccounts();
     const QList<qint64> seedIds = seed(store);
 

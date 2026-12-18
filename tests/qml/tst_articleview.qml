@@ -153,6 +153,63 @@ Item {
             compare(appJs("document.URL"), replacement)
             compare(TestSeed.imageRequests().slice(start), ["/images/original"])
         }
+        function test_loadOnceWaitsForExtraction() {
+            App.settings.remoteImages = false
+            const story = "<article><p>" + "A long paragraph with enough words for extraction. ".repeat(10)
+                        + '</p><img alt="Lake" src="/images/extracted"></article>'
+            open(fixture("Extraction", images("feed"), TestSeed.servePage(story)))
+            const once = findChild(view, "loadImagesOnce")
+            const start = TestSeed.imageRequests().length
+            expectLoad(() => {
+                view.toggleReader()
+                verify(view.readerLoading)
+                verify(!once.enabled)
+                once.clicked()
+            })
+            tryVerify(() => view.readerView && once.enabled)
+            compare(TestSeed.imageRequests().slice(start), [])
+            expectLoad(() => mouseClick(once))
+            compare(TestSeed.imageRequests().slice(start), ["/images/extracted"])
+
+            open(fixture("Failed extraction", '<img src="/images/fallback">', TestSeed.servePage("Too short")))
+            view.toggleReader()
+            verify(!once.enabled)
+            tryVerify(() => !view.readerLoading && once.enabled)
+            verify(!view.readerView)
+            expectLoad(() => mouseClick(once))
+            compare(TestSeed.imageRequests().slice(start), ["/images/extracted", "/images/fallback"])
+        }
+        function test_removedArticleCannotReloadImages_data() {
+            return [{tag: "visible", filter: 0}, {tag: "filtered out", filter: 2}]
+        }
+        function test_removedArticleCannotReloadImages(data) {
+            App.settings.remoteImages = false
+            const start = TestSeed.imageRequests().length
+            const url = TestSeed.servePage("Story")
+            const id = fixture("Removed", images("removed"), url)
+            verify(TestSeed.cacheReader(id, url, images("removed-reader")))
+            open(id)
+            try {
+                App.viewMode = data.filter
+                const once = findChild(view, "loadImagesOnce")
+                verify(once.visible)
+                // A pending snapshot must not restore the deleted Reader document.
+                if (data.filter) view.toggleReader()
+                expectLoad(() => {
+                    verify(App.removeFeed(fixtureFeed, App.removalCounts(fixtureFeed)))
+                    verify(!once.visible)
+                    App.settings.remoteImages = true
+                })
+                fixtureFeed = 0
+                verify(!App.articleDetails(id).id)
+                compare(appJs("document.images.length"), 0)
+                compare(TestSeed.imageRequests().slice(start), [])
+                App.settings.remoteImages = false
+                verify(!once.visible)
+            } finally {
+                App.viewMode = 0
+            }
+        }
         function test_loadOnceCannotInterruptReaderTransition() {
             App.settings.remoteImages = false
             const url = TestSeed.servePage("Story")

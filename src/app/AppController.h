@@ -110,6 +110,7 @@ signals:
     void accountFilterChanged();
     void viewChanged();
     void viewModeChanged();
+    void articleDetailsChanged();
     void readerReady(qint64 articleId);
     void readerFailed(qint64 articleId, const QString& error);
     void toast(const QString& message);
