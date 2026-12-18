@@ -18,6 +18,7 @@ QtObject {
             ["M", "toggle read"],
             ["S", "toggle starred"],
             ["A", "mark all read"],
+            ["Ctrl+Z", "undo last mark all read"],
             ["C", "clear read items"],
             ["R", "refresh all"],
             ["/ or Ctrl+F", "search"] ] },
