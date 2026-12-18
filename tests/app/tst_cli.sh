@@ -25,11 +25,6 @@ test -s "$home/feeds.db"
 expect_result 0 "3 skipped" "$opml"
 expect_result 1 "a display or running Rill instance is required"
 
-cat > "$home/private.opml" <<'OPML'
-<opml version="2.0"><body><outline text="https://example.org:443/rss?token=SECRET" xmlUrl="https://example.org:443/rss?token=SECRET"/></body></opml>
-OPML
-expect_result 0 "Imported 1 feed" --import "$home/private.opml"
-
 # A query must never initialize Qt Quick or create/migrate a database.
 export QT_QPA_PLATFORM=invalid
 status=0
@@ -53,6 +48,7 @@ def run(*args, code=0):
     assert b'SECRET' not in p.stdout + p.stderr
     if code:
         assert not p.stdout and p.stderr
+        return p.stderr.decode()
     return p.stdout.decode()
 
 def query(*args):
@@ -61,6 +57,22 @@ def query(*args):
     return result
 
 assert run('articles') == ''
+
+# OPML keeps titles verbatim, including private addresses that differ from the canonical feed URL.
+opml = Path(path).with_name('private.opml')
+opml.write_text('<opml version="2.0"><body>'
+    '<outline text="https://example.org:443/rss?token=SECRET" xmlUrl="https://example.org:443/rss?token=SECRET"/>'
+    '<outline text="http://example.net/rss/?token=SECRET" xmlUrl="https://example.net/rss?token=SECRET"/>'
+    '<outline text="https://user:SECRET@example.com/rss" xmlUrl="https://example.com/rss"/>'
+    '<outline text="example.edu/rss?token=SECRET" xmlUrl="https://example.edu/rss?token=SECRET"/>'
+    '<outline text="example.info" xmlUrl="https://example.info/"/>'
+    '</body></opml>')
+headless = {k: v for k, v in os.environ.items() if k != 'QT_QPA_PLATFORM'}
+p = subprocess.run([app, '--db', path, '--import', str(opml)], env=headless, capture_output=True)
+assert p.returncode == 0 and b'Imported 5 feeds' in p.stdout + p.stderr, p
+titles = [row['title'] for row in query('feeds')['items']]
+assert titles.count('[untitled]') == 4 and 'example.info' in titles, titles
+assert '\texample.info\n' in run('feeds')
 with db:
     db.execute("INSERT INTO accounts(id,kind,name,auth_token,endpoint) VALUES(99,'miniflux','Work','SECRET','SECRET')")
     db.execute("INSERT INTO feeds(id,account_id,title,url) VALUES(99,99,'日本語','https://SECRET')")
@@ -77,7 +89,12 @@ assert query('status')['unread'] == 2
 assert query('status','--account','99')['unread'] == 1
 assert any(row['folderId'] == str(folder) for row in query('feeds')['items'])
 assert query('feeds','--account','99')['items'][0]['folderId'] is None
-assert run('feeds','--account','99') == '99\t99\t日本語\n'
+assert run('feeds','--account','99') == '99\t99\t\t日本語\n'
+assert any(row.split('\t')[2] == str(folder) for row in run('feeds').splitlines())
+# Query options may precede the command; misplaced ones are still usage errors.
+assert json.loads(run('--account','99','--json','status'))['unread'] == 1
+run('--unread','status',code=2)
+assert 'No account' in run('status','--account','12345',code=1)
 assert query('feeds','--account','99')['items'][0]['title'] == '日本語'
 for command in [('articles',), ('search','planet','--mode','expanded')]:
     first = query(*command,'--limit','1')
@@ -87,16 +104,21 @@ for command in [('articles',), ('search','planet','--mode','expanded')]:
     assert second == query(*args) and second['items'][0]['id'] == '2'
     assert query(*args,'--since','100')['next'] is None
     assert run(*args).startswith('2\t99\t100\tCafé planets\n')
+assert [a['id'] for a in query('articles','--since','100')['items']] == ['9007199254740993','2']
 assert not query('search','planet','--mode','exact')['items']
 assert len(query('search','Café','--mode','exact','--unread')['items']) == 2
 assert len(query('articles','--scope',f'folder:{folder}')['items']) == 1
 assert not query('articles','--account','99','--scope',f'feed:{feed}')['items']
 assert query('article','2','--account','99')['item']['body'] == 'Čaj'
-run('article','1','--account','99',code=1)
+assert 'No article' in run('article','1','--account','99',code=1)
 for args in [('search',),('articles','--limit','0'),('articles','--after','1:0'),('status','--since','0'),
              ('article','-1'),('search','x','--mode','SECRET'),('articles','--account','0')]:
     run(*args,code=2)
 assert db.execute('pragma data_version').fetchone() == version
+with db:
+    db.execute("UPDATE articles SET title=? WHERE id=1", ('Café planets\u2028\u202eX\u0007',))
+assert run('articles','--scope',f'feed:{feed}') == f'1\t{feed}\t99\tCafé planets  X \n'
+assert query('article','1')['item']['title'] == 'Café planets\u2028\u202eX\u0007'
 with db:
     db.execute("UPDATE articles SET title='https://example.org/?SECRET',url='https://example.org/?SECRET' WHERE id=2")
 run('article','2')
@@ -146,6 +168,6 @@ with db:
 assert query('status')['unread'] == 2
 with db:
     db.execute('UPDATE schema_version SET version=1')
-run('status',code=1)
+assert 'Open it once' in run('status',code=1)
 assert db.execute('SELECT version FROM schema_version').fetchone() == (1,)
 PY

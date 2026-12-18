@@ -14,5 +14,5 @@ struct LaunchArgument {
 
 LaunchArgument classifyLaunchArgument(const QString& arg);
 
-// Only inspect the command position. Option values and URLs can contain command names.
+// Only inspect the command position, after any query options. Option values and URLs can contain command names.
 bool isLibraryQuery(const QStringList& arguments);

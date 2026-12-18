@@ -87,7 +87,7 @@ public:
 
     bool open(const QString& path, QString* error = nullptr);
     // One read-only snapshot of an existing, current library. No migrations.
-    bool openSnapshot(const QString& path);
+    bool openSnapshot(const QString& path, QString* error = nullptr);
     std::optional<qint64> unreadTotal(qint64 accountId = 0) const;
     bool isOpen() const;
     QString databasePath() const { return m_db.databaseName(); }

@@ -139,11 +139,26 @@ bool Store::connectDatabase(const QString& path, bool readOnly, QString* error) 
     return true;
 }
 
-bool Store::openSnapshot(const QString& path) {
-    if (!connectDatabase(path, true, nullptr)) return false;
-    if (m_db.transaction() && schemaVersion() == schema::kVersion && hasLibraryColumns(m_db) && hasQueueColumns(m_db)) return true;
-    m_db.close();
-    return false;
+bool Store::openSnapshot(const QString& path, QString* error) {
+    const auto fail = [&](const QString& message) {
+        if (error) *error = message;
+        m_db.close();
+        return false;
+    };
+    QString reason;
+    if (!connectDatabase(path, true, &reason)) return fail("Cannot open the library read-only: " + reason);
+    // The first read fixes the snapshot. A lock, or a WAL library in a read-only
+    // directory without its shared-memory file, fails here.
+    QSqlQuery q(m_db);
+    if (!m_db.transaction()) return fail("Cannot read the library: " + m_db.lastError().text());
+    if (!q.exec("SELECT version FROM schema_version") || !q.next())
+        return fail("Cannot read the library: " + q.lastError().text());
+    const int version = q.value(0).toInt();
+    q.finish();
+    if (version < schema::kVersion) return fail("The library needs an upgrade. Open it once in Rill, then retry.");
+    if (version > schema::kVersion) return fail("The library was created by a newer version of Rill.");
+    if (!hasLibraryColumns(m_db) || !hasQueueColumns(m_db)) return fail("Incompatible library schema.");
+    return true;
 }
 
 std::optional<qint64> Store::unreadTotal(qint64 accountId) const {

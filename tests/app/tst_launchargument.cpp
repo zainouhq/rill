@@ -8,6 +8,9 @@ private slots:
     void libraryQueryDispatch() {
         QVERIFY(isLibraryQuery({"rill", "--db", "feeds", "status"}));
         QVERIFY(!isLibraryQuery({"rill", "--db", "status"}));
+        QVERIFY(isLibraryQuery({"rill", "--account", "1", "--scope=feed:2", "--unread", "--limit", "search", "articles"}));
+        QVERIFY(!isLibraryQuery({"rill", "--limit", "5", "https://host/status"}));
+        QVERIFY(!isLibraryQuery({"rill", "--", "status"}));
         for (const auto arg : {"search.opml", "feed://host/status", "https://host/articles", "--add", "--import"})
             QVERIFY(!isLibraryQuery({"rill", arg, "search"}));
     }

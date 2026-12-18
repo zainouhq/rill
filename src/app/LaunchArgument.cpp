@@ -23,10 +23,13 @@ LaunchArgument classifyLaunchArgument(const QString& arg) {
 }
 
 bool isLibraryQuery(const QStringList& arguments) {
+    // Query options may precede the command. Skip their values, which can be command names.
+    static const QStringList valued{"--db", "--account", "--scope", "--since", "--after", "--limit", "--mode"};
+    static const QStringList flags{"--json", "--unread", "--starred"};
     for (int i = 1; i < arguments.size(); ++i) {
         const auto& arg = arguments[i];
-        if (arg == "--db") { ++i; continue; }
-        if (arg.startsWith("--db=") || arg == "--json") continue;
+        if (valued.contains(arg)) { ++i; continue; }
+        if (flags.contains(arg) || valued.contains(arg.section('=', 0, 0))) continue;
         return arg == "status" || arg == "feeds" || arg == "articles" || arg == "article" || arg == "search";
     }
     return false;

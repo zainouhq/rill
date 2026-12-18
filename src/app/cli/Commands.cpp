@@ -85,19 +85,25 @@ bool parse(const QStringList& arguments, Request& r) {
     return true;
 }
 
+// Keep one record per line and stop bidirectional overrides reordering a terminal.
 QString line(QString value) {
-    for (auto& ch : value)
-        if (ch.category() == QChar::Other_Control) ch = ' ';
+    for (auto& ch : value) {
+        const auto c = ch.unicode();
+        if (ch.category() == QChar::Other_Control || ch.category() == QChar::Separator_Line
+            || ch.category() == QChar::Separator_Paragraph || (c >= 0x202A && c <= 0x202E) || (c >= 0x2066 && c <= 0x2069))
+            ch = ' ';
+    }
     return value;
 }
 
-// Read Later uses the full URL as a placeholder before extraction.
+// Read Later and OPML use addresses, which can carry tokens, as placeholder titles.
+// OPML keeps the title verbatim but canonicalizes the subscription address.
 QString displayTitle(const QString& title, const QString& url) {
-    if (title == url) return "[untitled]";
-    // OPML keeps the original title but canonicalizes the subscription URL.
-    const auto address = subscriptionUrl(title);
-    if (!address.isEmpty() && address == subscriptionUrl(url)) return "[untitled]";
-    return title;
+    const auto text = title.trimmed();
+    const bool address = text.contains("://") && !normalizeWebUrl(text).isEmpty();
+    const bool own = (text.contains('/') || text.contains('?') || text.contains('@'))
+        && !subscriptionUrl(text).isEmpty() && subscriptionUrl(text) == subscriptionUrl(url);
+    return title == url || address || own ? QStringLiteral("[untitled]") : title;
 }
 
 QJsonObject metadata(const ArticleRecord& a) {
@@ -105,9 +111,13 @@ QJsonObject metadata(const ArticleRecord& a) {
             {"publishedAt", a.publishedAt}, {"read", a.isRead}, {"starred", a.isStarred}};
 }
 
-bool query(Store& store, const Request& r, QJsonObject& result, QTextStream& text) {
+bool query(Store& store, const Request& r, QJsonObject& result, QTextStream& text, QString& error) {
     const auto account = r.view.accountId;
-    if (account && !store.account(account)) return false;
+    error = "Cannot read the library.";
+    if (account && !store.account(account)) {
+        error = "No account with that ID.";
+        return false;
+    }
     if (r.command == "status") {
         const auto count = store.unreadTotal(account);
         if (!count) return false;
@@ -122,14 +132,17 @@ bool query(Store& store, const Request& r, QJsonObject& result, QTextStream& tex
             rows.append(QJsonObject{{"id", QString::number(f.id)}, {"accountId", QString::number(f.accountId)},
                                     {"folderId", f.folderId ? QJsonValue(QString::number(*f.folderId)) : QJsonValue::Null},
                                     {"title", title}});
-            text << f.id << '\t' << f.accountId << '\t' << line(title) << '\n';
+            text << f.id << '\t' << f.accountId << '\t' << (f.folderId ? QString::number(*f.folderId) : QString())
+                 << '\t' << line(title) << '\n';
         }
         result["items"] = rows;
     } else if (r.command == "article") {
         const auto a = store.article(r.article);
-        if (!a) return false;
-        const auto feed = store.feed(a->feedId);
-        if (!feed || (account && feed->accountId != account)) return false;
+        const auto feed = a ? store.feed(a->feedId) : std::nullopt;
+        if (!feed || (account && feed->accountId != account)) {
+            error = "No article with that ID in the selected accounts.";
+            return false;
+        }
         auto item = metadata(*a);
         item["accountId"] = QString::number(feed->accountId);
         const auto owner = store.account(feed->accountId);
@@ -169,7 +182,11 @@ bool query(Store& store, const Request& r, QJsonObject& result, QTextStream& tex
 int runLibraryQuery(const QStringList& arguments) {
     Request request;
     if (!parse(arguments, request)) {
-        QTextStream(stderr) << "Usage: rill status|feeds|articles|article ID|search TEXT [options] (see docs/cli.md)\n";
+        QTextStream(stderr)
+            << "Usage: rill status|feeds|articles|article ID|search TEXT [--json] [--db PATH] [--account ID]\n"
+               "  articles, search: [--scope all|read-later|feed:ID|folder:ID] [--unread|--starred]\n"
+               "                    [--since SECONDS] [--after CURSOR] [--limit 1-1000]\n"
+               "  search: [--mode expanded|exact]\n";
         return 2;
     }
     QJsonObject result{{"version", 1}, {"command", request.command}};
@@ -177,8 +194,9 @@ int runLibraryQuery(const QStringList& arguments) {
     QTextStream text(&output);
     {
         rill::Store store;
-        if (!store.openSnapshot(request.path) || !query(store, request, result, text)) {
-            QTextStream(stderr) << "Cannot query library. Check database version, path and requested IDs.\n";
+        QString error;
+        if (!store.openSnapshot(request.path, &error) || !query(store, request, result, text, error)) {
+            QTextStream(stderr) << error << '\n';
             return 1;
         }
     } // Release the snapshot before a slow output pipe can block.

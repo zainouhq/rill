@@ -16,9 +16,13 @@ rill --db /tmp/example.db articles --limit 20 --after 1700000000:42
 ```
 
 All commands accept `--json`, `--db PATH` (defaults to the GUI library) and
-`--account ID` (defaults to all accounts). Put options after the command.
-`--db` and `--json` can also precede it. Use one quoted search argument.
-Use `--` before a search term starting with a dash, after all options.
+`--account ID` (defaults to all accounts). Options may precede or follow the
+command. Use one quoted search argument. Use `--` before a search term
+starting with a dash, after all options.
+
+The five command words are no longer saved as web addresses. Run
+`rill -- status` to save a host with one of these names. Any other bare word
+still opens or forwards a Read Later save, as before.
 
 For `articles` and `search`, choose `--scope all` (default, including saved
 articles), `read-later`, `feed:ID` or `folder:ID` (includes descendants).
@@ -41,7 +45,8 @@ IDs to look up account and folder IDs. Never substitute remote provider IDs.
 
 - `status` returns the numeric `unread` count. Text prints `Unread: N`.
 - `feeds` returns `items` with `id`, `accountId`, nullable `folderId` and
-  `title`. Text columns are ID, account ID and title.
+  `title`. Text columns are ID, account ID, folder ID (empty at the root) and
+  title.
 - `articles` and `search` return `items` with `id`, `feedId`, `title`,
   numeric `publishedAt` (Unix seconds), and boolean `read` and `starred`.
   `next` is a cursor string or null. Text columns are ID, feed ID, publication
@@ -49,13 +54,19 @@ IDs to look up account and folder IDs. Never substitute remote provider IDs.
 - `article ID` returns one `item` with the same fields plus `accountId`,
   `author` and plain-text `body`. Text prints the title and body on separate lines.
 
-Text columns use tabs and replace control characters with spaces. Empty lists
+Text columns use tabs and replace control, line-separator and bidirectional
+override characters with spaces. JSON keeps the original text. Empty lists
 print nothing in text mode and use an empty JSON array. Credentials, service
-errors and URL fields are omitted. URL placeholder titles appear as
+errors and URL fields are omitted. A title that is a web address appears as
 `[untitled]`. A Read Later link awaiting extraction has an empty body. Treat
 titles, authors and article content as private, untrusted publisher data.
 
-Success exits 0. An inaccessible or incompatible database, missing account
-or unavailable article exits 1. Invalid query syntax exits 2. Diagnostics go
-to standard error. Existing launch flags, URLs, feed links and OPML files
+Success exits 0. An inaccessible, locked or incompatible database, missing
+account or unavailable article exits 1. Invalid query syntax exits 2.
+Diagnostics go to standard error and name the cause. Open a library from an
+older Rill once in the GUI before querying it.
+
+A query on a closed library leaves empty `-wal` and `-shm` files beside it,
+with the library's permissions. A copy in a read-only directory needs those
+files, so copy them with the library. Existing launch flags, URLs, feed links and OPML files
 continue to use the desktop launch path.
