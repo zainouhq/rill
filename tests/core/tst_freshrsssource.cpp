@@ -4,6 +4,7 @@
 #include "sync/SyncEngine.h"
 #include "sources/FreshRssSource.h"
 #include "FakeGReaderServer.h"
+#include "Url.h"
 
 using namespace rill;
 
@@ -65,6 +66,19 @@ private slots:
             QVERIFY(reply);
             QCOMPARE(reply->ok, success);
         };
+        // An expired session sends nothing, keeps the queue and asks for sign-in like a refresh.
+        e.srv.validToken = "expired";
+        QSignalSpy finished(&e.engine, &SyncEngine::accountFinished);
+        apply(false);
+        QCOMPARE(finished.size(), 1);
+        QVERIFY(finished.first().at(1).toString().startsWith("auth:"));
+        QVERIFY(e.store.account(e.acc)->lastError.startsWith("auth:"));
+        e.srv.validToken = "AUTHTOKEN";
+        QVERIFY(e.store.article(article.id));
+        QCOMPARE(e.store.pendingActionCount(), 1);
+        QVERIFY(e.srv.editCalls.isEmpty());
+        QCOMPARE(e.srv.subscriptionWrites, 0);
+        // Queued edits are delivered before the subscription changes.
         for (int status : {400, 200}) {
             e.srv.overridePath = "/reader/api/0/subscription/edit";
             e.srv.overrideStatus = status;
@@ -72,11 +86,16 @@ private slots:
             apply(false);
             QCOMPARE(e.store.feed(article.feedId)->title, "Site");
         }
-        e.srv.validToken = "expired";
-        apply(false);
-        e.srv.validToken = "AUTHTOKEN";
         QVERIFY(e.store.article(article.id));
-        QCOMPARE(e.store.pendingActionCount(), 1);
+        QCOMPARE(e.store.pendingActionCount(), 0);
+        QCOMPARE(e.srv.editCalls.size(), 1);
+        // Expiry with nothing queued is reported by the listing itself.
+        e.srv.validToken = "expired";
+        finished.clear();
+        apply(false);
+        QCOMPARE(finished.size(), 1);
+        QVERIFY(finished.first().at(1).toString().startsWith("auth:"));
+        e.srv.validToken = "AUTHTOKEN";
         e.srv.rejectWriteTokenOnce = true;
         apply(true);
         QCOMPARE(e.store.feed(article.feedId)->title, change.title);
@@ -89,12 +108,17 @@ private slots:
         e.srv.editStatus = 200;
         apply(true);
         QCOMPARE(e.srv.subscriptionWrites, 2);
+        // A rejected edit stays queued, and unsubscribing would delete it.
+        e.engine.queue().record(e.acc, article.id, "unstar", kNow);
+        e.srv.overridePath = "/reader/api/0/edit-tag";
+        e.srv.overrideStatus = 400;
         change = SubscriptionChange{Kind::Unsubscribe};
         change.accountId = e.acc;
         change.feedId = article.feedId;
         apply(false);
         QCOMPARE(e.srv.subscriptionWrites, 2);
         QVERIFY(e.store.article(article.id));
+        QCOMPARE(e.store.pendingActionCount(), 1);
         QCOMPARE(e.store.feeds(e.acc).size(), 3);
         change = SubscriptionChange{Kind::MoveFeed};
         change.accountId = e.acc;
@@ -113,7 +137,103 @@ private slots:
         apply(true);
         QVERIFY(!e.store.feed(change.feedId));
         QVERIFY(e.store.article(article.id));
-        QCOMPARE(e.store.pendingActionCount(), 1);
+        QCOMPARE(e.store.pendingActionCount(), 0);
+        QCOMPARE(e.srv.editCalls.size(), 2);
+    }
+    void folderReadIsDeliveredBeforeMovingItsFeed() {
+        Env e(&nam); seedServer(e.srv);
+        RUN_AND_WAIT(e.engine, e.engine.refreshAccount(e.acc));
+        const auto folder = e.store.folders(e.acc).first();
+        const auto site = *e.store.articleByRemoteId(e.acc, e.srv.items.first().longId);
+        QVERIFY(e.store.feed(site.feedId)->folderId == folder.id);
+        QVERIFY(e.engine.queue().recordMarkAllRead(e.acc, "folder:" + QString::number(folder.id), kNow, kNow));
+        SubscriptionChange change{SubscriptionChange::Kind::MoveFeed};
+        change.accountId = e.acc;
+        change.feedId = site.feedId;
+        change.category = "Elsewhere";
+        int writesAtMarkAll = -1;
+        change.cancelled = [&] { writesAtMarkAll = e.srv.markAllCalls.size(); return false; };
+        std::optional<Result<Unit>> reply;
+        RUN_AND_WAIT(e.engine, e.engine.applySubscriptionChange(change, [&](auto r) { reply = r; }));
+        QVERIFY(reply && reply->ok);
+        QCOMPARE(writesAtMarkAll, 1);
+        QVERIFY(e.srv.markAllCalls.first().startsWith("user/-/label/News|"));
+        QCOMPARE(e.store.pendingActionCount(), 0);
+        QVERIFY(e.store.feed(site.feedId)->folderId != folder.id);
+    }
+    void subscriptionChangeStopsBeforeWriteWhenCancelled() {
+        Env e(&nam); seedServer(e.srv);
+        RUN_AND_WAIT(e.engine, e.engine.refreshAccount(e.acc));
+        const auto feed = e.store.feeds(e.acc).first();
+        SubscriptionChange change{SubscriptionChange::Kind::Unsubscribe};
+        change.accountId = e.acc;
+        change.feedId = feed.id;
+        // Checked when the job starts and again just before the write.
+        const auto attempt = [&](std::function<bool(int)> cancelledOnCall, int expectedCalls, bool network) {
+            int calls = 0;
+            change.cancelled = [&calls, cancelledOnCall] { return cancelledOnCall(++calls); };
+            std::optional<Result<Unit>> reply;
+            const auto requests = e.srv.requests().size();
+            RUN_AND_WAIT(e.engine, e.engine.applySubscriptionChange(change, [&](auto r) { reply = r; }));
+            QVERIFY(reply && !reply->ok);
+            QCOMPARE(calls, expectedCalls);
+            QCOMPARE(e.srv.requests().size() > requests, network);
+            QCOMPARE(e.srv.subscriptionWrites, 0);
+        };
+        attempt([](int) { return true; }, 1, false);
+        // The dialog closed while the listing was in flight.
+        attempt([](int call) { return call > 1; }, 2, true);
+        // The account was removed while the listing was in flight.
+        attempt([&](int call) { if (call > 1) e.store.removeAccount(e.acc); return false; }, 2, true);
+        QCOMPARE(e.srv.subscriptions.size(), 2);
+    }
+    void confirmationKeepsFeedsAddedByAnotherWriter() {
+        Env e(&nam); seedServer(e.srv);
+        RUN_AND_WAIT(e.engine, e.engine.refreshAccount(e.acc));
+        const auto feed = e.store.feeds(e.acc).first();
+        SubscriptionChange change{SubscriptionChange::Kind::RenameFeed};
+        change.accountId = e.acc;
+        change.feedId = feed.id;
+        change.title = "Renamed";
+        qint64 added = 0;
+        // Another connection syncs a new subscription while the edit is in flight.
+        change.cancelled = [&] {
+            if (!added) {
+                FeedRecord f; f.accountId = e.acc; f.remoteId = "feed/https://third/feed"; f.url = "https://third/feed"; f.title = "Third";
+                added = e.store.upsertFeed(f);
+            }
+            return false;
+        };
+        std::optional<Result<Unit>> reply;
+        RUN_AND_WAIT(e.engine, e.engine.applySubscriptionChange(change, [&](auto r) { reply = r; }));
+        QVERIFY(reply && !reply->ok);
+        QVERIFY(added && e.store.feed(added));
+        QCOMPARE(e.srv.subscriptionWrites, 1);
+        QCOMPARE(e.store.feed(feed.id)->title, feed.title);
+        // The adjacent case: nothing else changed, so the confirmation is applied.
+        change.cancelled = {};
+        e.srv.subscriptions << FakeGReaderServer::Subscription{"feed/https://third/feed", "Third", "https://third/feed", {}, {}};
+        reply.reset();
+        RUN_AND_WAIT(e.engine, e.engine.applySubscriptionChange(change, [&](auto r) { reply = r; }));
+        QVERIFY(reply && reply->ok);
+        QCOMPARE(e.store.feed(feed.id)->title, "Renamed");
+        QVERIFY(e.store.feed(added));
+    }
+    void subscribeConfirmsRedirectTarget() {
+        Env e(&nam); seedServer(e.srv);
+        RUN_AND_WAIT(e.engine, e.engine.refreshAccount(e.acc));
+        e.srv.subscribeStoresUrl = "https://moved/feed";
+        SubscriptionChange change{SubscriptionChange::Kind::Subscribe};
+        change.accountId = e.acc;
+        change.url = "https://old/feed";
+        change.resolvedUrlHash = subscriptionHash(subscriptionUrl("https://moved/feed"));
+        for (int writes : {1, 1}) {
+            std::optional<Result<Unit>> reply;
+            RUN_AND_WAIT(e.engine, e.engine.applySubscriptionChange(change, [&](auto r) { reply = r; }));
+            QVERIFY(reply && reply->ok);
+            QCOMPARE(e.srv.subscriptionWrites, writes);
+        }
+        QCOMPARE(e.store.feeds(e.acc).size(), 3);
     }
     void conflictingArticleStreamRollsBackAndCorrectedRetryAdvances() {
         Env e(&nam); seedServer(e.srv);

@@ -66,8 +66,15 @@ void FreshRssSource::applySubscriptionChange(const SubscriptionChange& request, 
         return;
     }
 
+    // FreshRSS may store the permanent redirect target instead of the requested address.
+    const auto sameFeed = [change](const FeedRecord& feed) {
+        if (change.kind != Kind::Subscribe) return feed.remoteId == change.feedRemoteId;
+        const auto url = subscriptionUrl(feed.url);
+        return url == subscriptionUrl(change.url)
+            || (!change.resolvedUrlHash.isEmpty() && subscriptionHash(url) == change.resolvedUrlHash);
+    };
     // A previous attempt may have committed even if the response never arrived.
-    fetchSubscriptions({}, [this, change, done](Result<SubscriptionSnapshot> before) {
+    fetchSubscriptions({}, [this, change, sameFeed, done](Result<SubscriptionSnapshot> before) {
         if (!before.ok) { done(Result<Unit>::failure(before.error)); return; }
         QSet<QString> required(m_feedStreams.cbegin(), m_feedStreams.cend());
         required.remove(QString());
@@ -80,19 +87,17 @@ void FreshRssSource::applySubscriptionChange(const SubscriptionChange& request, 
         }
         for (const auto& feed : before.value.feeds) required.insert(feed.remoteId);
         if (change.kind == Kind::Unsubscribe) required.remove(change.feedRemoteId);
-        const auto confirm = [this, change, required, done](SubscriptionSnapshot snapshot) {
+        const auto confirm = [this, change, sameFeed, required, done](SubscriptionSnapshot snapshot) {
             auto missing = required;
             bool matched = change.kind == Kind::Unsubscribe;
             for (const auto& feed : snapshot.feeds) {
                 missing.remove(feed.remoteId);
-                if (change.kind == Kind::Subscribe) {
-                    if (subscriptionUrl(feed.url) == subscriptionUrl(change.url)) matched = true;
-                } else if (feed.remoteId == change.feedRemoteId) {
-                    matched = change.kind != Kind::Unsubscribe
+                if (!sameFeed(feed)) continue;
+                matched = change.kind == Kind::Subscribe
+                    || (change.kind != Kind::Unsubscribe
                         && (change.title.isEmpty() || feed.title == change.title)
                         && (change.folderRemoteId.isEmpty()
-                            || snapshot.feedFolderRemoteIds.value(feed.remoteId) == change.folderRemoteId);
-                }
+                            || snapshot.feedFolderRemoteIds.value(feed.remoteId) == change.folderRemoteId));
             }
             if (!matched || !missing.isEmpty()) {
                 done(Result<Unit>::failure("FreshRSS did not confirm the change. Refresh and retry."));
@@ -102,10 +107,7 @@ void FreshRssSource::applySubscriptionChange(const SubscriptionChange& request, 
             done(Result<Unit>::success({}));
         };
         bool exists = false;
-        for (const auto& feed : before.value.feeds) {
-            if (change.kind == Kind::Subscribe ? subscriptionUrl(feed.url) == subscriptionUrl(change.url)
-                                               : feed.remoteId == change.feedRemoteId) exists = true;
-        }
+        for (const auto& feed : before.value.feeds) exists = exists || sameFeed(feed);
         if (change.kind == Kind::Subscribe && exists) {
             confirm(before.value);
             return;
@@ -120,6 +122,10 @@ void FreshRssSource::applySubscriptionChange(const SubscriptionChange& request, 
         }
         if (change.kind != Kind::Subscribe && !exists) {
             done(Result<Unit>::failure("Subscription no longer available"));
+            return;
+        }
+        if (change.cancelled && change.cancelled()) {
+            done(Result<Unit>::failure("Subscription change cancelled"));
             return;
         }
         m_client.editSubscription(change, [this, confirm, done](Result<Unit> result) {

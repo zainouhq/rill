@@ -28,7 +28,10 @@ struct SubscriptionChange {
     Kind kind;
     qint64 accountId = 0, feedId = 0, folderId = 0; // local selection, 0 folder means unfiled
     QString title, url, category;
+    QByteArray resolvedUrlHash; // validated destination of url after redirects, if known
     QString feedRemoteId, folderRemoteId; // resolved by SyncEngine for the selected account
+    // Checked before a write is sent. Once sent, the change is always confirmed.
+    std::function<bool()> cancelled;
 };
 
 struct SourceCapabilities {

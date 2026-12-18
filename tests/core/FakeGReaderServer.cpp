@@ -124,8 +124,10 @@ FakeHttpServer::Response FakeGReaderServer::handle(const FakeHttpServer::Request
             ++subscriptionWrites;
             const auto stream = form.value("s").value(0), action = form.value("ac").value(0);
             const auto title = form.value("t").value(0), label = form.value("a").value(0);
-            if (action == "subscribe" && stream.startsWith("feed/"))
-                subscriptions.append({"feed/42", title, stream.mid(5), {}, {}});
+            if (action == "subscribe" && stream.startsWith("feed/")) {
+                const auto url = subscribeStoresUrl.isEmpty() ? stream.mid(5) : subscribeStoresUrl;
+                subscriptions.append({"feed/" + url, title, url, {}, {}});
+            }
             else if (action == "unsubscribe")
                 subscriptions.removeIf([&](const Subscription& sub) { return sub.id == stream; });
             else if (action == "edit") {
