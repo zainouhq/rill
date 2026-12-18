@@ -66,6 +66,46 @@ private slots:
         QCOMPARE(store.pendingActionCount(), 0);
         QVERIFY(store.article(id)->isStarred);
     }
+    void rejectedStateDefersPruningUntilReconciliation() {
+        QTemporaryDir tmp;
+        const auto path = tmp.filePath("retention.db");
+        Store store, other; QVERIFY(store.open(path)); QVERIFY(other.open(path));
+        AccountRecord a; a.kind = "freshrss"; a.name = "Server"; a.lastSyncAt = kNow - 60;
+        a.id = store.addAccount(a);
+        FeedRecord f; f.accountId = a.id; f.url = "https://example.test/rss"; f.remoteId = "10";
+        f.id = store.upsertFeed(f);
+        const auto add = [&](const QString& key) {
+            ArticleRecord item; item.feedId = f.id; item.title = item.guid = item.remoteId = key;
+            item.isRead = true; item.publishedAt = item.fetchedAt = 1;
+            return store.insertRemoteArticle(item);
+        };
+        const auto saved = add("saved"), expired = add("expired");
+        struct Delayed : FakeSource {
+            using FakeSource::FakeSource;
+            Callback<StateSnapshot> reply;
+            void fetchStateIds(Callback<StateSnapshot> done) override { reply = std::move(done); }
+        };
+        SyncEngine e(store); e.setClock([] { return kNow; });
+        Delayed* active = nullptr;
+        e.setSourceFactory([&](const AccountRecord&, QObject* parent) { return active = new Delayed(parent); });
+        StateSnapshot state; state.available = true; state.starredRemoteIds.insert("saved");
+        e.refreshAccount(a.id);
+        QVERIFY(active && active->reply);
+        AccountRecord unrelated; unrelated.kind = "local"; unrelated.name = "Local";
+        QVERIFY(other.addAccount(unrelated));
+        active->reply(Result<StateSnapshot>::success(state));
+        QVERIFY(!store.account(a.id)->lastError.isEmpty());
+        QVERIFY(store.article(saved) && store.article(expired));
+        e.refreshAccount(a.id);
+        QVERIFY(active->reply);
+        active->reply(Result<StateSnapshot>::failure("network: offline"));
+        QVERIFY(store.article(saved) && store.article(expired));
+        e.refreshAccount(a.id);
+        QVERIFY(active->reply);
+        active->reply(Result<StateSnapshot>::success(state));
+        QVERIFY(store.article(saved) && store.article(saved)->isStarred);
+        QVERIFY(!store.article(expired));
+    }
     void remoteManualRetentionIsPerAccount() {
         Store store; QVERIFY(store.open(":memory:"));
         AccountRecord a; a.kind = "freshrss"; a.name = "Server";

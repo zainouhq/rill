@@ -71,7 +71,6 @@ void SyncEngine::refreshAll(bool force) {
 
 void SyncEngine::queueAccounts(bool force) {
     for (const auto& acc : m_store.accounts()) {
-        m_pruneAccounts.insert(acc.id);
         // Signed-out accounts stay quiet until re-login (or a forced refresh) clears the error:
         // otherwise every cycle re-derives the same auth failure and burns a toast for nothing.
         if (!force && acc.lastError.startsWith("auth:")) continue;
@@ -174,7 +173,10 @@ void SyncEngine::maybePrune() {
 
 void SyncEngine::runAccount(const Job& job) {
     const auto accountOpt = m_store.account(job.accountId);
-    if (accountOpt) m_pruneAccounts.insert(job.accountId);
+    // Local flags are authoritative. For a remote account only the latest
+    // successful state check can tell us which old articles are safe to prune.
+    if (accountOpt && accountOpt->kind == "local") m_pruneAccounts.insert(job.accountId);
+    else m_pruneAccounts.remove(job.accountId);
     Source* source = (accountOpt && m_factory) ? m_factory(*accountOpt, this) : nullptr;
     if (!source) { runNext(); return; }
     const AccountRecord account = *accountOpt;
@@ -244,6 +246,7 @@ void SyncEngine::runAccount(const Job& job) {
                         }
                         qCInfo(rillSync) << "reconciled" << account.name << "read" << r.readChanged << "star" << r.starChanged;
                     }
+                    if (state.ok) m_pruneAccounts.insert(account.id);
                     finishAccount(source, account, QString(), fetchStartedAt);
                 });
             });
