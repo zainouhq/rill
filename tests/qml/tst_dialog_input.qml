@@ -224,7 +224,17 @@ Item {
             tryCompare(addFeed, "open", false)
             const id = TestSeed.localFeedId(privateUrl)
             verify(id > 0)
+            // A duplicate fails synchronously. Retry without editing the redacted field.
+            tryCompare(addFeed, "visible", false)
+            App.handleInstanceMessage("subscribe feed:" + privateUrl)
+            tryVerify(() => errorText(addFeed) !== "")
+            compare(u.text, feed)
             TestSeed.removeFeed(id)
+            keyClick(Qt.Key_Return)
+            tryCompare(addFeed, "open", false)
+            const retried = TestSeed.localFeedId(privateUrl)
+            verify(retried > 0)
+            TestSeed.removeFeed(retried)
         }
         function test_forwardedCredentialsClearedOnEdit() {
             const bad = TestSeed.servePage("<html>No links</html>")
