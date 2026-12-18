@@ -1018,15 +1018,25 @@ private slots:
         QCOMPARE(s.search(view, "agentc").first().id, hits.front().id);
     }
 
+    void searchTimings_data() {
+        QTest::addColumn<int>("rows");
+        QTest::newRow("10k") << 10000;
+        QTest::newRow("100k") << 100000;
+    }
+
     void searchTimings() {
+        QFETCH(int, rows);
         Store s; QVERIFY(s.open(":memory:"));
         const auto f = makeFixture(&s);
-        QList<ParsedItem> items;
-        for (int i = 0; i < 10000; ++i) {
-            const QString id = QString::number(i);
-            items << item(id, (i % 10 ? "Daily news " : "Agentic story ") + id, 1 + i % 28);
+        constexpr int batch = 10000;
+        for (int start = 0; start < rows; start += batch) {
+            QList<ParsedItem> items;
+            for (int i = start; i < start + batch; ++i) {
+                const QString id = QString::number(i);
+                items << item(id, (i % 10 ? "Daily news " : "Agentic story ") + id, 1 + i % 28);
+            }
+            QCOMPARE(s.upsertArticles(f.feedA, items, 100).inserted, batch);
         }
-        QCOMPARE(s.upsertArticles(f.feedA, items, 100).inserted, 10000);
         QElapsedTimer pasted;
         const QString longQuery = QString("agentic ").repeated(500) + "stoty";
         pasted.start();

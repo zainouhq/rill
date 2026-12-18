@@ -896,11 +896,9 @@ QString articleIds(const auto& ids) {
 
 // Stream a single ordered result. At most hidden.size() matches can be skipped,
 // and a cleared page never forces another FTS sort or OFFSET scan.
-ArticlePage readPage(QSqlQuery& q, qint64 limit, int offset, const QSet<qint64>& hidden, bool highlight) {
+ArticlePage readPage(QSqlQuery& q, qint64 limit, const QSet<qint64>& hidden, bool highlight) {
     ArticlePage page;
     auto& out = page.rows;
-    q.addBindValue(limit < 0 ? -1 : qint64(limit) + hidden.size());
-    if (offset > 0) q.addBindValue(offset);
     if (!runQuery(q, "readPage")) return {{}, {}, false};
     while ((limit < 0 || out.size() < limit) && q.next()) {
         if (hidden.contains(q.value(0).toLongLong())) continue;
@@ -1185,12 +1183,28 @@ ArticlePage Store::queryArticles(const ViewSelector& view, const SearchQuery& qu
     q.setForwardOnly(true);
     const auto order = scan == Scan::Newer ? "a.published_at, a.id" : "a.published_at DESC, a.id DESC";
     const bool highlight = !match->isEmpty() && fields == Fields::List;
-    QString columns = aliasedColumns(fields);
-    if (highlight) columns += ", highlight(articles_fts, 0, char(1), char(2))";
-    q.prepare(QStringLiteral("SELECT %1 FROM %2 WHERE %3 ORDER BY %4 LIMIT ?")
-                  .arg(columns, from, where, order) + (offset > 0 ? " OFFSET ?" : ""));
+    auto sql = QStringLiteral("SELECT %1 FROM %2 WHERE %3 ORDER BY %4 LIMIT ?")
+                   .arg(highlight ? QStringLiteral("a.id") : aliasedColumns(fields), from, where, order);
+    if (offset > 0) sql += " OFFSET ?";
+    if (highlight) {
+        // Sort only IDs. A candidate displaced by a later match must not
+        // incur an FTS content read and title highlight during the sort.
+        // Scan the page range once for highlighting instead of one MATCH cursor
+        // per row. Unary + prevents SQLite from using rowid as a lookup key.
+        sql = QStringLiteral("WITH page AS MATERIALIZED (%1) "
+                             "SELECT %2, highlight(articles_fts, 0, char(1), char(2)) "
+                             "FROM articles_fts f JOIN articles a ON a.id = f.rowid "
+                             "WHERE articles_fts MATCH ? AND f.rowid BETWEEN "
+                             "(SELECT MIN(id) FROM page) AND (SELECT MAX(id) FROM page) "
+                             "AND +f.rowid IN (SELECT id FROM page) ORDER BY %3")
+                  .arg(sql, aliasedColumns(fields), order);
+    }
+    q.prepare(sql);
     for (const auto& b : binds) q.addBindValue(b);
-    return readPage(q, limit, offset, hidden, highlight);
+    q.addBindValue(limit < 0 ? -1 : qint64(limit) + hidden.size());
+    if (offset > 0) q.addBindValue(offset);
+    if (highlight) q.addBindValue(*match);
+    return readPage(q, limit, hidden, highlight);
 }
 
 std::optional<ArticleRecord> Store::article(qint64 id) const {
