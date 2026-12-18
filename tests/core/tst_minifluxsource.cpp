@@ -82,6 +82,88 @@ private slots:
         QCOMPARE(store.remoteIdsForAccount(a.id).size(), 101);
         QCOMPARE(changed.size(), 0);
     }
+    void sameSizeShift_data() {
+        QTest::addColumn<bool>("ids");
+        QTest::addColumn<int>("pageSize");
+        QTest::newRow("entries") << false << 100;
+        QTest::newRow("ids") << true << 100;
+        QTest::newRow("one-row") << false << 1;
+    }
+
+    void sameSizeShift() {
+        QFETCH(bool, ids);
+        QFETCH(int, pageSize);
+        const auto boundary = QString::number(pageSize + 1);
+        QTemporaryDir dir;
+        const auto path = dir.filePath("articles.db");
+        Store store;
+        QVERIFY(store.open(path));
+        FakeMinifluxServer server;
+        auto keys = std::make_shared<FakeKeyring>();
+        AccountRecord a;
+        a.kind = "miniflux"; a.name = "Work"; a.endpoint = server.endpoint(); a.username = "7"; a.authToken = "slot";
+        a.id = store.addAccount(a);
+        keys->write(MinifluxKeyring::slotFor(a), server.key.toUtf8());
+        SyncEngine engine(store);
+        engine.setProviders(providersFor(store, keys));
+        qint64 now = 1797552000;
+        engine.setClock([&] { return now; });
+        engine.setRetentionDays(0);
+        bool shift = false, stable = false, sawIds = false;
+        auto entries = [&](const FakeHttpServer::Request& req) {
+            const QUrlQuery q(req.query);
+            const int offset = q.queryItemValue("offset").toInt();
+            const bool idsOnly = req.path.endsWith("/ids");
+            sawIds |= idsOnly;
+            // A deletion before the boundary and an addition after it leave
+            // the count unchanged. The skipped article stays starred.
+            const int total = q.hasQueryItem("starred") ? pageSize + 1 : 0;
+            const bool recheck = q.queryItemValue("limit") == "1";
+            const int first = (stable || (shift && (offset || recheck))) ? 2 : 1;
+            QJsonArray rows;
+            for (int i = offset; i < qMin(total, offset + pageSize); ++i) {
+                const int id = first + i;
+                if (idsOnly) rows.append(id);
+                else rows.append(QJsonObject{{"id", id}, {"feed_id", 3}, {"title", "Story"},
+                    {"url", "https://example.test/" + QString::number(id)}, {"status", "read"},
+                    {"starred", true}, {"content", "Article"}, {"published_at", "2010-01-01T00:00:00Z"}});
+            }
+            return FakeHttpServer::Response{200, QJsonDocument(QJsonObject{{"total", total},
+                {idsOnly ? "entry_ids" : "entries", rows}}).toJson(), {}};
+        };
+        server.route("/reader/v1/entries", entries);
+        server.route("/reader/v1/entries/ids", entries);
+        QSignalSpy finished(&engine, &SyncEngine::finished);
+        auto refresh = [&] {
+            auto n = finished.size();
+            engine.refreshAll(!ids);
+            QTRY_COMPARE(finished.size(), n+1);
+        };
+        refresh();
+        const auto old = store.articleByRemoteId(a.id, boundary);
+        QVERIFY(old && old->isStarred && store.setReaderHtml(old->id, old->url, "cached"));
+        const auto cursor = now;
+        now += 600;
+        engine.setRetentionDays(30);
+        shift = true;
+        refresh();
+        QCOMPARE(sawIds, ids);
+        Store reopened;
+        QVERIFY(reopened.open(path));
+        QCOMPARE(reopened.account(a.id)->lastSyncAt, cursor);
+        QVERIFY(reopened.article(old->id) && reopened.article(old->id)->isStarred);
+        stable = true;
+        refresh();
+        QCOMPARE(reopened.account(a.id)->lastSyncAt, now);
+        QVERIFY(!reopened.articleByRemoteId(a.id, "1"));
+        const auto added = reopened.articleByRemoteId(a.id, QString::number(pageSize + 2));
+        QVERIFY(added && added->isStarred);
+        const auto retained = reopened.articleByRemoteId(a.id, boundary);
+        QVERIFY(retained && retained->isStarred);
+        QCOMPARE(retained->id, old->id);
+        QCOMPARE(retained->readerHtml, "cached");
+    }
+
     void refreshEditedContent() {
         Store store;
         QVERIFY(store.open(":memory:"));

@@ -26,7 +26,7 @@ private:
     enum class Stream { Unread, Starred, Recent };
     int m_lookupDeadline = 30000;
     void listSubscriptions(Callback<SubscriptionSnapshot> done);
-    void page(Stream stream, int offset, int expected, qint64 previousId, Callback<ItemBatch> done);
+    void page(Stream stream, int offset, int expected, qint64 previousId, Callback<ItemBatch> done, bool single = false);
     bool append(const QJsonObject& entry, Stream stream);
 
     const Store& m_store;

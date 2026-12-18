@@ -162,18 +162,21 @@ void MinifluxSource::drift(Callback<ItemBatch> done) {
     startEntries(std::move(done));
 }
 
-void MinifluxSource::page(Stream stream, int offset, int expected, qint64 previousId, Callback<ItemBatch> done) {
+void MinifluxSource::page(Stream stream, int offset, int expected, qint64 previousId, Callback<ItemBatch> done, bool single) {
     QUrlQuery query;
     query.addQueryItem("order", "id");
     query.addQueryItem("direction", "asc");
     const bool ids = m_idsOnly && stream != Stream::Recent;
     query.addQueryItem("limit", ids ? QStringLiteral("1000") : QString::number(m_pageSize));
-    query.addQueryItem("offset", QString::number(offset));
+    // Equal totals cannot detect a deletion followed by an insertion. Require
+    // the previous page's last ID at the same position before advancing.
+    const bool overlap = offset && !single && (ids || m_pageSize > 1);
+    query.addQueryItem("offset", QString::number(offset - int(overlap)));
     if (stream == Stream::Unread) query.addQueryItem("status", "unread");
     if (stream == Stream::Starred) query.addQueryItem("starred", "true");
     if (stream == Stream::Recent) query.addQueryItem("changed_after", QString::number(m_since));
     m_client.get(ids ? "entries/ids" : "entries", query,
-                 [this, ids, stream, offset, expected, previousId, done](Result<QJsonDocument> response) {
+                 [this, query, ids, stream, offset, expected, previousId, overlap, done](Result<QJsonDocument> response) {
         using Response = Result<ItemBatch>;
         if (!response.ok) {
             if (!ids && m_client.replyTooLarge() && m_pageSize > 1) {
@@ -193,12 +196,21 @@ void MinifluxSource::page(Stream stream, int offset, int expected, qint64 previo
         const auto body = response.value.object();
         const auto total = body.value("total").toInteger(-1);
         const auto entries = body.value(ids ? "entry_ids" : "entries");
-        const auto rows = entries.toArray();
-        const auto next = offset + rows.size();
         if (total > 1000000)
             return done(Response::failure("Over one million Miniflux entries. Reduce the list on the server and refresh."));
         if (expected >= 0 && total >= 0 && total != expected) return drift(done);
-        if (!entries.isArray() || total < next || (rows.isEmpty() && next < total))
+        if (!entries.isArray() || total < 0) return done(Response::failure("Incomplete Miniflux entry list."));
+        auto rows = entries.toArray();
+        if (overlap) {
+            if (rows.isEmpty()) return drift(done);
+            const auto boundary = rows.takeAt(0);
+            if ((ids ? boundary : boundary.toObject().value("id")).toInteger() != previousId
+                || (!ids && !append(boundary.toObject(), stream)))
+                return drift(done);
+            if (rows.isEmpty()) return page(stream, offset, expected, previousId, done, true);
+        }
+        const auto next = offset + rows.size();
+        if (total < next || (rows.isEmpty() && next < total))
             return done(Response::failure("Incomplete Miniflux entry list."));
         auto last = previousId;
         for (const auto& value : rows) {
@@ -220,10 +232,31 @@ void MinifluxSource::page(Stream stream, int offset, int expected, qint64 previo
             }
             last = id;
         }
-        if (next < total) return page(stream, next, total, last, done);
-        if (stream == Stream::Unread) return page(Stream::Starred, 0, -1, 0, done);
-        if (stream == Stream::Starred) return page(Stream::Recent, 0, -1, 0, done);
-        finishEntries(done);
+        auto advance = [this, stream, next, total, last, done, singleRow = rows.size() == 1] {
+            if (next < total) return page(stream, next, total, last, done, singleRow);
+            if (stream == Stream::Unread) return page(Stream::Starred, 0, -1, 0, done);
+            if (stream == Stream::Starred) return page(Stream::Recent, 0, -1, 0, done);
+            finishEntries(done);
+        };
+        if (!offset || overlap) return advance();
+        // A server or the response size limit can restrict us to one row.
+        // Recheck the boundary separately after fetching its successor.
+        auto check = query;
+        check.removeAllQueryItems("limit");
+        check.removeAllQueryItems("offset");
+        check.addQueryItem("limit", "1");
+        check.addQueryItem("offset", QString::number(offset - 1));
+        m_client.get(ids ? "entries/ids" : "entries", check, [=, this](Result<QJsonDocument> result) {
+            if (!result.ok) return done(Response::failure(result.error));
+            const auto body = result.value.object();
+            const auto rows = body.value(ids ? "entry_ids" : "entries").toArray();
+            if (rows.size() != 1 || body.value("total").toInteger(-1) != total) return drift(done);
+            const auto first = rows.first();
+            if ((ids ? first : first.toObject().value("id")).toInteger() != previousId
+                || (!ids && !append(first.toObject(), stream)))
+                return drift(done);
+            advance();
+        });
     });
 }
 
