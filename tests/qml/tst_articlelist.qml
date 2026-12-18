@@ -279,6 +279,38 @@ TestCase {
         }
     }
 
+    function test_exactSearch_data() {
+        return [ {tag: "light12", dark: false, size: 12}, {tag: "dark12", dark: true, size: 12},
+                 {tag: "light20", dark: false, size: 20}, {tag: "dark20", dark: true, size: 20} ]
+    }
+    function test_exactSearch(data) {
+        const pane = createTemporaryObject(comp, tc, {width: 240})
+        try {
+            verify(TestSeed.setTheme(data.dark, data.size))
+            pane.focusSearch()
+            pane.searchText = "alp"
+            compare(App.articles.count, 3)
+            keyClick(Qt.Key_E, Qt.ControlModifier)
+            compare(App.articles.exactSearch, true)
+            compare(App.articles.count, 0)
+            keyClick(Qt.Key_H); keyClick(Qt.Key_A)
+            compare(App.articles.count, 3)
+            const button = findChild(pane, "exactSearch")
+            verify(button.width < pane.width / 2)
+            tryVerify(() => button.parent.height >= button.height)
+            mouseClick(button)
+            compare(App.articles.exactSearch, false)
+            keyClick(Qt.Key_Backspace)
+            compare(App.articles.searchQuery, "alph")
+            compare(App.articles.count, 3)
+            keyClick(Qt.Key_Escape)
+            verify(pane.activeFocus)
+        } finally {
+            pane.closeSearch()
+            TestSeed.setTheme(true, 12)
+        }
+    }
+
     // H3: closing the search field gave the focus back; a collapsed field neither keeps focus nor queries.
     function test_closedSearchReleasesFocus() {
         const l = createTemporaryObject(comp, tc); verify(l)

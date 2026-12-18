@@ -123,8 +123,9 @@ Rectangle {
     }
     SearchField {
         id: search
+        articles: list.model
         anchors { left: parent.left; right: parent.right; top: parent.top }
-        onTextChanged: if (open) App.articles.searchQuery = text
+        onTextChanged: if (open) articles.searchQuery = text
         onDismissed: pane.closeSearch()
     }
     // A pull that starts a sync keeps the list shifted down by the indicator's height until the

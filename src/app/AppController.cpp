@@ -181,9 +181,9 @@ void AppController::setStarred(qint64 articleId, bool starred) {
 }
 
 // A search applies to the whole result set, independent of how far the list has paged.
-QString AppController::searchFor(const ViewSelector& view) const {
+SearchQuery AppController::searchFor(const ViewSelector& view) const {
     if (view.kind != m_view.kind || view.id != m_view.id) return {};
-    return m_articles.searchQuery().trimmed();
+    return m_articles.search();
 }
 
 int AppController::unreadCountInView(int viewKind, const QVariant& idValue) {

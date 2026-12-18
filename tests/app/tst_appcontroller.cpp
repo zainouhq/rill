@@ -2007,6 +2007,27 @@ private slots:
         QCOMPARE(e.store.unreadCount({ViewKind::Feed, feed}), 1);
         QVERIFY(!e.c.articles()->isReadAt(0));
     }
+    void exactSearchConstrainsReadSnapshot() {
+        Env e;
+        const auto fx = addRemoteAccounts(e.store);
+        ParsedItem item; item.guid = "new"; item.title = "Rusty";
+        QCOMPARE(e.store.upsertArticles(fx.feedA, {item}, 2).inserted, 1);
+        e.c.selectView(int(ViewKind::Feed), fx.feedA);
+        auto* list = e.c.articles();
+        list->setSearchQuery("rust");
+        QCOMPARE(list->count(), 2);
+        list->setExactSearch(true);
+        QCOMPARE(list->count(), 1);
+        const auto id = list->articleIdAt(0);
+        QCOMPARE(e.c.unreadCountInView(int(ViewKind::Feed), fx.feedA), 1);
+        QCOMPARE(e.c.prepareMarkAllRead(), 1);
+        list->setExactSearch(false);
+        QCOMPARE(e.c.confirmMarkAllRead(), 1);
+        QCOMPARE(e.c.unreadCountInView(int(ViewKind::Feed), fx.feedA), 1);
+        const auto pending = e.store.pendingActions(fx.accA);
+        QCOMPARE(pending.size(), 1);
+        QCOMPARE(pending.first().articleId.value_or(0), id);
+    }
     void markAllReadDuringSearchMarksOnlyListedRows() {
         Env e;
         const RemoteFixture fx = addRemoteAccounts(e.store);
