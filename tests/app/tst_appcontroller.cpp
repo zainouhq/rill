@@ -146,6 +146,14 @@ private slots:
         QVERIFY(!before.isEmpty());
         QVERIFY(!e.c.removeFeed(feed.id, before));
         QSignalSpy edited(&e.c, &AppController::feedEditFinished);
+        // Esc while the edit waits behind a refresh sends nothing.
+        e.engine.refreshAccount(account);
+        e.c.changeRemoteFeed(feed.id, feed.remoteId, "Cancelled", {}, {});
+        e.c.cancelFeedEdit();
+        QTRY_VERIFY(!e.engine.isSyncing());
+        QCOMPARE(second.subscriptionWrites, 1);
+        QCOMPARE(e.store.feed(feed.id)->title, feed.title);
+        QVERIFY(edited.isEmpty());
         e.c.changeRemoteFeed(feed.id, feed.remoteId, "Edited", "R&D + news", {});
         QTRY_COMPARE(edited.size(), 1);
         QCOMPARE(edited.takeFirst().first().toString(), "");
@@ -159,6 +167,21 @@ private slots:
         QCOMPARE(e.store.feedCounts(local)->articles, 2);
         QVERIFY(e.store.feeds(other).isEmpty());
         QVERIFY(first.requests().isEmpty());
+    }
+    void subscriptionAccountsAreDistinguishable() {
+        Env e;
+        AccountRecord a; a.kind = "freshrss"; a.name = "FreshRSS"; a.endpoint = "https://rss.example/sub"; a.username = "ana";
+        const auto first = e.store.addAccount(a);
+        a.username = "ben";
+        e.store.addAccount(a);
+        a.username.clear(); a.endpoint = "https://rss.example:8443/sub";
+        e.store.addAccount(a);
+        QStringList names;
+        for (const auto& choice : e.c.subscriptionAccounts()) names << choice.toMap()["name"].toString();
+        QCOMPARE(names, (QStringList{"Local", "FreshRSS · ana@rss.example/sub", "FreshRSS · ben@rss.example/sub",
+                                     "FreshRSS · rss.example:8443/sub"}));
+        FeedRecord f; f.accountId = first; f.remoteId = "feed/1"; f.url = "https://site/feed"; f.title = "Site";
+        QCOMPARE(e.c.feedDetails(e.store.upsertFeed(f))["accountName"].toString(), names[1]);
     }
     void refreshReservesDirectDestinationBeforeAliases_data() {
         QTest::addColumn<bool>("aliasFirst");

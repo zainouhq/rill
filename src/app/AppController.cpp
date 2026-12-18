@@ -448,13 +448,20 @@ void AppController::setMarkReadOnScroll(qint64 accountId, bool on) {
     }
 }
 
+// Two accounts can share a name and host. The user and endpoint tell them apart.
+static QString accountLabel(const AccountRecord& account) {
+    QString where = QUrl(account.endpoint).adjusted(QUrl::RemoveScheme | QUrl::RemoveUserInfo).toDisplayString().mid(2);
+    if (!account.username.isEmpty()) where = account.username + '@' + where;
+    return where.isEmpty() ? account.name : account.name + " · " + where;
+}
+
 QVariantList AppController::subscriptionAccounts() {
     QVariantList choices;
     for (const auto& account : m_store.accounts()) {
         if (account.kind == "local")
             choices.prepend(QVariantMap{{"id", itemKey(account.id)}, {"name", "Local"}});
         else if (m_engine.capabilities(account).subscriptionChanges.contains(SubscriptionChange::Kind::Subscribe))
-            choices.append(QVariantMap{{"id", itemKey(account.id)}, {"name", account.name + " · " + QUrl(account.endpoint).host()}});
+            choices.append(QVariantMap{{"id", itemKey(account.id)}, {"name", accountLabel(account)}});
     }
     return choices;
 }
@@ -481,6 +488,7 @@ void AppController::changeRemoteFeed(const QVariant& id, const QString& stream, 
         change.category = category.trimmed();
     }
     const auto generation = ++m_editGeneration;
+    change.cancelled = [this, generation] { return generation != m_editGeneration; };
     m_engine.applySubscriptionChange(change, [this, generation](Result<Unit> result) {
         if (generation == m_editGeneration) emit feedEditFinished(result.error);
         else emit toast(result.ok ? "Subscription updated" : result.error);
@@ -529,7 +537,9 @@ void AppController::addFeed(const QString& input, const QString& title, bool sel
             SubscriptionChange change{SubscriptionChange::Kind::Subscribe};
             change.accountId = accountId;
             change.url = response.requestedUrl;
+            change.resolvedUrlHash = response.resolvedUrlHash;
             change.title = title.trimmed();
+            change.cancelled = [this, generation = m_addGeneration] { return generation != m_addGeneration; };
             m_engine.applySubscriptionChange(change, [this, accountId, generation = m_addGeneration](Result<Unit> result) {
                 if (result.ok) m_engine.refreshAccount(accountId);
                 if (generation != m_addGeneration) emit toast(result.ok ? "Subscribed" : result.error);
@@ -755,7 +765,7 @@ QVariantMap AppController::feedDetails(const QVariant& feedIdValue) {
                                                          : QSet<SubscriptionChange::Kind>{};
     const auto folder = f->folderId ? m_store.folder(*f->folderId) : std::nullopt;
     return {{"stream", f->remoteId}, {"category", folder ? folder->title : QString()},
-            {"accountName", account ? account->name : QString()},
+            {"accountName", account ? accountLabel(*account) : QString()},
             {"canRename", edits.contains(SubscriptionChange::Kind::RenameFeed)},
             {"canMove", edits.contains(SubscriptionChange::Kind::MoveFeed)},
             {"canUnsubscribe", edits.contains(SubscriptionChange::Kind::Unsubscribe)},

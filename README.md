@@ -16,7 +16,8 @@ This builds a Release binary from the checkout and installs `rill`, its desktop 
 and AppStream metadata under `/usr`. Launch it from the Omarchy menu (Super+Space → Rill) or run
 `rill`. `rill <file.opml>` imports subscriptions; `rill <url>` saves a page to Read Later;
 `rill feed://example.com/feed.xml` (or a `feed:` link opened from the browser, which the desktop
-entry registers Rill for) subscribes to the feed.
+entry registers Rill for) subscribes to the feed. If a FreshRSS account can also receive it,
+Rill fills in the address and waits for you to choose the account.
 
 The interface follows Omarchy’s desktop text size (9–20 px, default 12). The `base-size`
 setting under `[font]` in `~/.config/omarchy/shell.toml` overrides the active theme. To change

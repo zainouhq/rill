@@ -264,6 +264,35 @@ Item {
             verify(retried > 0)
             TestSeed.removeFeed(retried)
         }
+        function test_forwardedFeedWaitsForDestination() {
+            const account = TestSeed.addRemoteAccount(false, true)
+            const feed = TestSeed.servePage("<rss><channel/></rss>")
+            const privateUrl = feed.replace("://", "://demo:sample@")
+            const u = field(addFeed, "Website or feed URL")
+            const destination = findChild(addFeed, "subscriptionAccount")
+            try {
+                App.handleInstanceMessage("subscribe " + privateUrl)
+                tryCompare(addFeed, "open", true)
+                compare(u.text, feed)
+                verify(!addFeed.busy)
+                compare(TestSeed.localFeedId(privateUrl), 0)
+                // Choosing a destination keeps the forwarded address and its credentials.
+                destination.forceActiveFocus()
+                keyClick(Qt.Key_Down)
+                tryCompare(destination, "currentValue", account)
+                keyClick(Qt.Key_Up)
+                tryCompare(destination, "currentValue", localAccountId())
+                u.focusInput()
+                keyClick(Qt.Key_Return)
+                tryCompare(addFeed, "open", false)
+                const id = TestSeed.localFeedId(privateUrl)
+                verify(id > 0)
+                TestSeed.removeFeed(id)
+            } finally {
+                if (addFeed.open) addFeed.close()
+                TestSeed.removeAccount(account)
+            }
+        }
         function test_forwardedCredentialsClearedOnEdit() {
             const bad = TestSeed.servePage("<html>No links</html>")
             const feed = TestSeed.servePage("<rss><channel/></rss>")

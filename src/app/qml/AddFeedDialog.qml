@@ -21,7 +21,8 @@ Dialog {
         url.text = request.displayUrl
         // Keep credentials for submission and retry only until the first edit.
         forwardedUrl = request.address
-        submit()
+        // With several destinations, let the user pick one before anything is added.
+        if (destination.count <= 1) submit()
     }
 
     title: "Add subscription"
@@ -84,7 +85,7 @@ Dialog {
         palette.button: Theme.lighterBackground
         palette.buttonText: Theme.foreground
         palette.highlight: Theme.selection
-        onActivated: dlg.reset()
+        onActivated: error.text = ""
     }
     TextField {
         id: url
