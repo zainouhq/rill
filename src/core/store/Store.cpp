@@ -164,15 +164,19 @@ bool Store::openSnapshot(const QString& path, QString* error) {
 }
 
 void Store::removeIdleWal(const QString& path) {
-    // A writable close checkpoints the log, so only touch an empty one.
-    const QFileInfo log(path + "-wal");
-    if (!log.exists() || log.size() != 0) return;
+    // SQLite keeps its files beside the target of a symbolic link.
+    const QString library = QFileInfo(path).canonicalFilePath();
+    // A writable close checkpoints the log, so only touch an empty one. A writer
+    // that commits and crashes after this check has its committed log
+    // checkpointed here, exactly as Rill's next open would recover it.
+    const QFileInfo log(library + "-wal");
+    if (library.isEmpty() || !log.exists() || log.size() != 0) return;
     static int counter = 0;
     const QString name = QStringLiteral("rill_idle_wal_%1").arg(++counter);
     {
         auto db = QSqlDatabase::addDatabase("QSQLITE", name);
         db.setConnectOptions("QSQLITE_OPEN_URI");
-        db.setDatabaseName(QUrl::fromLocalFile(QFileInfo(path).absoluteFilePath()).toString(QUrl::FullyEncoded) + "?mode=rw");
+        db.setDatabaseName(QUrl::fromLocalFile(library).toString(QUrl::FullyEncoded) + "?mode=rw");
         // The last connection to close removes the log and shared memory.
         // SQLite keeps both while any other connection has the library open.
         if (db.open()) QSqlQuery(db).exec("SELECT 1 FROM sqlite_master LIMIT 1");

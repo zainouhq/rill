@@ -59,6 +59,11 @@ def query(*args):
 assert run('articles') == ''
 # A query on a closed library leaves no WAL files behind.
 assert not Path(path + '-wal').exists() and not Path(path + '-shm').exists()
+link = Path(path).with_name('link.db')
+link.symlink_to(path)
+assert subprocess.run([app, 'status', '--db', str(link)], capture_output=True).returncode == 0
+assert not Path(path + '-wal').exists() and not Path(path + '-shm').exists()
+link.unlink()
 # Another read-only reader leaves empty WAL files. The next query removes them too.
 reader = sqlite3.connect(f'file:{path}?mode=ro', uri=True)
 reader.execute('SELECT count(*) FROM articles').fetchone()

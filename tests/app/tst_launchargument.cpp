@@ -18,6 +18,8 @@ private slots:
         QCOMPARE(unknownCommand({"rill", "--width", "800", "status"}), QStringLiteral("status"));
         QCOMPARE(unknownCommand({"rill", "--import", "a.opml", "Feeds"}), QStringLiteral("Feeds"));
         QCOMPARE(unknownCommand({"rill", "-platform", "offscreen", "help"}), QStringLiteral("help"));
+        for (const auto word : {"my_feed", "h\u00e9llo", "na\u00efve", " help", "help "})
+            QCOMPARE(unknownCommand({"rill", word}), QString::fromUtf8(word));
         QVERIFY(isLibraryQuery({"rill", "--json=1", "status"}));
         // URLs, dotted hosts, ports, paths, option values and anything after "--" keep the launch path.
         for (const QStringList& args : QList<QStringList>{{"rill"}, {"rill", "--", "help"}, {"rill", "example.org"},

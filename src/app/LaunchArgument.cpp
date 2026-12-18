@@ -50,7 +50,9 @@ bool isLibraryQuery(const QStringList& arguments) {
 }
 
 QString unknownCommand(const QStringList& arguments) {
-    static const QRegularExpression word(QStringLiteral("^[A-Za-z][A-Za-z0-9-]*$"));
+    // A dotless name, as normalizeWebUrl trims it, including Unicode letters and underscores.
+    static const QRegularExpression word(QStringLiteral(R"(^\s*[\p{L}_][\p{L}\p{M}\p{N}_-]*\s*$)"),
+                                         QRegularExpression::UseUnicodePropertiesOption);
     for (int i = 1; i < arguments.size(); ++i) {
         const auto& arg = arguments[i];
         if (arg == "--") return {};
