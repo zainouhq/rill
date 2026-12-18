@@ -102,7 +102,7 @@ public:
 
     // List models need only metadata. Full records remain the default for other callers.
     enum class Fields { Full, List };
-    UpsertResult upsertArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 fetchedAt);
+    UpsertResult upsertArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 fetchedAt, bool complete = true);
     qint64 insertRemoteArticle(const ArticleRecord& a);      // FreshRSS/read-later rows; upsert on (feed_id, guid)
     QList<ArticleRecord> articles(const ViewSelector& view, int limit = 500, int offset = 0, Fields fields = Fields::Full,
                                   const QSet<qint64>& hidden = {}) const;
@@ -179,7 +179,7 @@ private:
     bool initializeSchema(QString* error);
     bool writeFeed(const FeedRecord& f);
     qint64 insertFeedRow(const FeedRecord& f);
-    bool writeArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 fetchedAt, UpsertResult& result);
+    bool writeArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 fetchedAt, UpsertResult& result, bool complete);
     qint64 findOrInsertFolder(const FolderRecord& f);
     qint64 insertFolder(const FolderRecord& f);
     bool writeSiblingOrder(const SubscriptionMove& move);

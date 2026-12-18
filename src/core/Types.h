@@ -14,6 +14,7 @@ struct ParsedItem {
 struct ParsedFeed {
     QString title, siteUrl;
     QList<ParsedItem> items;
+    bool skippedItems = false;  // A missing item may still be in the source feed.
 };
 
 struct AccountRecord {

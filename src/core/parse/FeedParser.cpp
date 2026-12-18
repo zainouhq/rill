@@ -225,12 +225,10 @@ void parseAtom(QXmlStreamReader& r, ParsedFeed& feed, const QString& ns, const Q
         if (feed.items[i].author.isEmpty()) feed.items[i].author = feedAuthor;
 }
 
-std::optional<ParsedItem> jsonItem(const QJsonObject& o, const QUrl& base) {
+std::optional<ParsedItem> jsonItem(const QJsonObject& o, const QUrl& base, const QString& guid) {
+    if (guid.isEmpty()) return std::nullopt;
     ParsedItem it;
-    const auto id = o.value("id");
-    // Preserve integer precision and the key used by earlier Rill versions.
-    it.guid = id.isDouble() ? id.toVariant().toString() : id.toString();
-    if (it.guid.trimmed().isEmpty()) return std::nullopt;
+    it.guid = guid;
     bool hasText = false;
     for (const auto key : {"title", "content_html", "content_text", "summary"}) {
         const auto field = o.value(key);
@@ -266,16 +264,26 @@ std::optional<ParsedItem> jsonItem(const QJsonObject& o, const QUrl& base) {
     return it;
 }
 
-ParseResult parseJsonFeed(const QJsonObject& root, const QUrl& base, FeedParser::Mode mode) {
+ParseResult parseJsonFeed(const QJsonObject& root, const QUrl& base, FeedParser::Mode mode,
+                          QHash<QString, int>& skippedKeys) {
     ParseResult res;
     res.feed.title = root.value("title").toString();
     res.feed.siteUrl = root.value("home_page_url").toString();
     const auto items = root.value("items").toArray();
     for (qsizetype i = 0; i < items.size(); ++i) {
-        const auto item = jsonItem(items.at(i).toObject(), base);
-        if (item) res.feed.items.append(*item);
-        else if (mode == FeedParser::Mode::Validate)
-            return {false, {}, QStringLiteral("Invalid JSON Feed item %1").arg(i + 1)};
+        const auto object = items.at(i).toObject();
+        const auto id = object.value("id");
+        // Preserve integer precision and the key used by earlier Rill versions.
+        const auto guid = (id.isDouble() ? id.toVariant().toString() : id.toString()).trimmed();
+        if (const auto item = jsonItem(object, base, guid)) {
+            res.feed.items.append(*item);
+        } else {
+            if (mode == FeedParser::Mode::Validate)
+                return {false, {}, QStringLiteral("Invalid JSON Feed item %1").arg(i + 1)};
+            // A surviving duplicate must not take over the skipped article's stored key.
+            if (!guid.isEmpty()) ++skippedKeys[guid];
+            res.feed.skippedItems = true;
+        }
     }
     if (!items.isEmpty() && res.feed.items.isEmpty()) return {false, {}, "No usable JSON Feed items"};
     res.ok = true;
@@ -292,13 +300,12 @@ QString sha1Hex(const QString& seed) {
     return QString::fromLatin1(QCryptographicHash::hash(seed.toUtf8(), QCryptographicHash::Sha1).toHex());
 }
 
-void finalizeItems(ParsedFeed& feed, const QUrl& baseUrl) {
+void finalizeItems(ParsedFeed& feed, const QUrl& baseUrl, QHash<QString, int> keyUses = {}) {
     // Feed content is untrusted: only web links survive (no file:, javascript: or custom schemes).
     const auto webLink = [&baseUrl](const QString& link) {
         const QUrl url = baseUrl.resolved(QUrl(link));
         return !link.isEmpty() && isWebUrl(url) ? url.toString() : QString();
     };
-    QHash<QString, int> keyUses;
     for (auto& it : feed.items) {
         it.url = webLink(it.url);
         it.summary = HtmlText::summary(it.contentHtml);
@@ -411,8 +418,9 @@ ParseResult FeedParser::parse(const QByteArray& data, const QUrl& feedUrl, const
             res.error = "Not a JSON Feed document";
             return res;
         }
-        res = parseJsonFeed(root, feedUrl, mode);
-        if (res.ok) finalizeItems(res.feed, feedUrl);
+        QHash<QString, int> skippedKeys;
+        res = parseJsonFeed(root, feedUrl, mode, skippedKeys);
+        if (res.ok) finalizeItems(res.feed, feedUrl, std::move(skippedKeys));
         return res;
     }
 

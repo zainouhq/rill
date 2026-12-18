@@ -80,6 +80,95 @@ private slots:
         QCOMPARE(store.feed(feed.id)->etag, "current");
         QVERIFY(store.articles({ViewKind::Feed, feed.id}).isEmpty());
     }
+    void skippedJsonItemStillReservesItsId() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("duplicates.db");
+        FakeHttpServer server;
+        const QByteArray start = R"({"version":"https://jsonfeed.org/version/1.1","items":[)";
+        const QByteArray a = R"({"id":42,"url":"/a","title":"A"})";
+        const QByteArray b = R"({"id":"42","url":"/b","title":"B"})";
+        qint64 original = 0, second = 0;
+        {
+            Store store; QVERIFY(store.open(path));
+            AccountRecord local; local.kind = "local"; local.name = "Local";
+            FeedRecord feed; feed.accountId = store.addAccount(local); feed.url = server.baseUrl() + "/feed";
+            feed.id = store.upsertFeed(feed);
+            SyncEngine engine(store); useLocal(engine);
+            server.routeStatic("/feed", 200, start + a + "]}");
+            RUN_AND_WAIT(engine, engine.refreshFeed(feed.id));
+            const ViewSelector view{ViewKind::Feed, feed.id};
+            QCOMPARE(store.articles(view).size(), 1);
+            original = store.articles(view).first().id;
+            store.setRead(original, true);
+            store.setStarred(original, true);
+            QVERIFY(store.setReaderHtml(original, server.baseUrl() + "/a", "cached A"));
+
+            server.routeStatic("/feed", 200, start + b + R"(,{"id":42,"url":"/a","title":"A","summary":false}]})");
+            RUN_AND_WAIT(engine, engine.refreshFeed(feed.id));
+            QCOMPARE(store.article(original)->title, "A");
+            for (const auto& row : store.articles(view))
+                if (row.title == "B") second = row.id;
+            QVERIFY(second && second != original);
+            server.routeStatic("/feed", 200, start + a + "," + b + "]}");
+            RUN_AND_WAIT(engine, engine.refreshFeed(feed.id));
+        }
+        Store reopened; QVERIFY(reopened.open(path));
+        const auto first = reopened.article(original);
+        QVERIFY(first && first->isStarred && first->isRead);
+        QCOMPARE(first->url, server.baseUrl() + "/a");
+        QCOMPARE(first->readerHtml, "cached A");
+        const auto other = reopened.article(second);
+        QVERIFY(other && !other->isStarred && !other->isRead && other->readerHtml.isEmpty());
+        QCOMPARE(other->url, server.baseUrl() + "/b");
+        QCOMPARE(reopened.feed(first->feedId)->lastError, QString());
+    }
+    void incompleteJsonDoesNotExpirePrunedItems() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("pruned.db");
+        FakeHttpServer server;
+        const QByteArray start = R"({"version":"https://jsonfeed.org/version/1.1","items":[)";
+        const QByteArray old = R"({"id":"old","title":"Old","date_published":"2020-01-01T00:00:00Z"})";
+        const QByteArray fresh = R"({"id":"new","title":"New"})";
+        qint64 now = kNow;
+        qint64 id = 0;
+        {
+            Store store; QVERIFY(store.open(path));
+            AccountRecord local; local.kind = "local"; local.name = "Local";
+            FeedRecord feed; feed.accountId = store.addAccount(local); feed.url = server.baseUrl() + "/feed";
+            id = store.upsertFeed(feed);
+            SyncEngine engine(store); useLocal(engine);
+            engine.setClock([&] { return now; });
+            server.routeStatic("/feed", 200, start + old + "]}");
+            RUN_AND_WAIT(engine, engine.refreshFeed(id));
+            const ViewSelector view{ViewKind::Feed, id};
+            QCOMPARE(store.articles(view).size(), 1);
+            store.setRead(store.articles(view).first().id, true);
+            QCOMPARE(store.prune(30, now), 1);
+            now += 60;
+            server.routeStatic("/feed", 200, start + fresh + R"(,{"id":"old","title":false}]})");
+            RUN_AND_WAIT(engine, engine.refreshFeed(id));
+            QCOMPARE(store.articles(view).size(), 1);
+            QCOMPARE(store.articles(view).first().guid, "new");
+        }
+        Store store; QVERIFY(store.open(path));
+        SyncEngine engine(store); useLocal(engine);
+        engine.setClock([&] { return now; });
+        const ViewSelector view{ViewKind::Feed, id};
+        now += 60;
+        const auto complete = start + fresh + "," + old + "]}";
+        server.routeStatic("/feed", 200, complete);
+        RUN_AND_WAIT(engine, engine.refreshFeed(id));
+        QCOMPARE(store.articles(view).size(), 1);
+        QCOMPARE(store.articles(view).first().guid, "new");
+        // A complete response can still retire the tombstone.
+        now += 60;
+        server.routeStatic("/feed", 200, start + fresh + "]}");
+        RUN_AND_WAIT(engine, engine.refreshFeed(id));
+        now += 60;
+        server.routeStatic("/feed", 200, complete);
+        RUN_AND_WAIT(engine, engine.refreshFeed(id));
+        QCOMPARE(store.articles(view).size(), 2);
+    }
     void partialResponsesNeverReplaceValidators() {
         FakeHttpServer server;
         server.routeStatic("/partial", 206, fixture("rss2.xml"), {{"ETag", "partial"}});

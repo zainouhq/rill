@@ -927,17 +927,17 @@ QString Store::viewWhere(const ViewSelector& view, QVariantList& binds) const {
     return where;
 }
 
-UpsertResult Store::upsertArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 fetchedAt) {
+UpsertResult Store::upsertArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 fetchedAt, bool complete) {
     UpsertResult result;
     if (!beginBulk()) return {};
-    const bool saved = writeArticles(feedId, items, fetchedAt, result);
+    const bool saved = writeArticles(feedId, items, fetchedAt, result, complete);
     if (saved && (result.inserted || result.updated)) signalArticlesChanged();
     if (!endBulk(saved)) return {};
     result.ok = true;
     return result;
 }
 
-bool Store::writeArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 fetchedAt, UpsertResult& result) {
+bool Store::writeArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 fetchedAt, UpsertResult& result, bool complete) {
     const auto subscription = feed(feedId);
     if (!subscription) return false;
     const auto revision = subscription->addressRevision;
@@ -1001,9 +1001,9 @@ bool Store::writeArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 
         if (!exec(q, "upsertArticles/insert") || q.numRowsAffected() != 1) return false;
         ++result.inserted;
     }
-    // Tombstones this fetch didn't touch belong to items the feed has dropped, so nothing can bring
-    // them back: expire them here, not on a timer that a feed answering 304 for weeks would outlive.
-    if (!items.isEmpty()) {
+    // Only a complete fetch can show that the publisher dropped a pruned item.
+    // Otherwise a corrected entry would come back as unread on the next refresh.
+    if (complete && !items.isEmpty()) {
         QSqlQuery expire(m_db);
         expire.prepare("DELETE FROM pruned_articles WHERE feed_id = ? AND seen_at < ?");
         expire.addBindValue(feedId); expire.addBindValue(fetchedAt);

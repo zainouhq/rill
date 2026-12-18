@@ -284,7 +284,8 @@ bool SyncEngine::applyBatch(const AccountRecord& account, const ItemBatch& batch
         if (newPublisher || feed.title != feedOpt->title || feed.siteUrl != feedOpt->siteUrl) {
             if (!m_store.updateFeed(feed)) return m_store.endBulk(false);
         } else m_store.updateFeedState(feed);
-        if (!r.notModified && !m_store.upsertArticles(feed.id, r.feed.items, now).ok) return m_store.endBulk(false);
+        if (!r.notModified && !m_store.upsertArticles(feed.id, r.feed.items, now, !r.feed.skippedItems).ok)
+            return m_store.endBulk(false);
     }
     if (!batch.remoteArticles.isEmpty()) {
         QHash<QString, qint64> feedByRemote;
