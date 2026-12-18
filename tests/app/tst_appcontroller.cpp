@@ -1538,6 +1538,12 @@ private slots:
         QVERIFY(e.store.article(b)->isStarred);
         QVERIFY(!e.c.articleDetails(a).value("canStar").toBool());
         QVERIFY(!e.c.accountDetails(fx.accB).value("canMarkRead").toBool());
+        e.c.articles()->setSearchQuery("rust");
+        QCOMPARE(e.c.unreadCountInView(int(ViewKind::All), 0), 1);
+        QVERIFY(e.c.hasReadOnlyUnread());
+        e.c.articles()->setSearchQuery("rust A");
+        QVERIFY(!e.c.hasReadOnlyUnread());
+        e.c.articles()->setSearchQuery({});
         e.store.setAccountMarkReadOnScroll(fx.accB, true); // persisted before a capability change
         e.c.markScrolledRows(5);
         QVERIFY(!e.store.article(b)->isRead);
@@ -1734,6 +1740,19 @@ private slots:
         e.c.cancelMarkAllRead();
         QCOMPARE(e.c.confirmMarkAllRead(), 0);
         QVERIFY(e.store.pendingActions(fx.accB).isEmpty());
+    }
+    void readOnlyAccountsDoNotChangeTheCountForOtherFeeds() {
+        Env e;
+        const auto feed = e.addFeedWithArticles("https://example.test/feed", 1);
+        ParsedItem later; later.guid = "future"; later.title = "Future";
+        QVERIFY(e.store.upsertArticles(feed, {later}, QDateTime::currentSecsSinceEpoch() + 3600).ok);
+        QCOMPARE(e.c.unreadCountInView(int(ViewKind::Feed), feed), 2);
+        AccountRecord other; other.name = "Other"; other.kind = "unsupported";
+        const auto id = e.store.addAccount(other);
+        QVERIFY(id);
+        QCOMPARE(e.c.unreadCountInView(int(ViewKind::Feed), feed), 2);
+        QCOMPARE(e.c.markAllRead(int(ViewKind::Feed), feed), 1); // The write still respects the cutoff.
+        QCOMPARE(e.c.unreadCountInView(int(ViewKind::Feed), feed), 1);
     }
     void markAllReadCountsAndQueues() {
         Env e;

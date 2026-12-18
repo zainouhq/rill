@@ -285,8 +285,9 @@ ApplicationWindow {
     }
     function markAllRead() {
         const n = App.unreadCountInView(App.viewKind, App.viewId)
+        const skipped = App.hasReadOnlyUnread()
         if (n === 0) {
-            if (App.articles.nextUnreadRow(-1) >= 0)
+            if (skipped)
                 App.toast("None of the unread articles in this view can be marked as read.")
             return
         }
@@ -295,10 +296,12 @@ ApplicationWindow {
             if (!count) return
             confirmAction = "markAllRead"
             confirm.message = "Mark all " + count + " unread articles in this view as read?"
+                              + (skipped ? " Articles in read-only accounts will stay unread." : "")
             confirm.show()
             return
         }
-        App.markAllRead(App.viewKind, App.viewId)
+        if (App.markAllRead(App.viewKind, App.viewId) > 0 && skipped)
+            App.toast("Articles in read-only accounts stayed unread.")
     }
     // One action per open dialog: it is cleared on the first accept (and on close), so a second
     // accept from a double click does nothing instead of falling through to another action.

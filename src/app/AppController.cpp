@@ -178,10 +178,11 @@ void AppController::setStarred(qint64 articleId, bool starred) {
 
 // With a search active on this very view, "all" means the rows the user can see, not the rows
 // the search hides.
-std::optional<QList<qint64>> AppController::listedUnread(const ViewSelector& view) const {
+std::optional<QList<qint64>> AppController::listedUnread(const ViewSelector& view, const QSet<qint64>& excluded) const {
     if (m_articles.searchQuery().trimmed().isEmpty() || view.kind != m_view.kind || view.id != m_view.id) return std::nullopt;
     QList<qint64> out;
-    for (const auto& a : m_articles.rows()) if (!a.isRead) out << a.id;
+    for (int i = 0; i < m_articles.rowCount(); ++i)
+        if (!m_articles.isReadAt(i) && !excluded.contains(m_articles.accountIdAt(i))) out << m_articles.articleIdAt(i);
     return out;
 }
 
@@ -190,9 +191,8 @@ int AppController::unreadCountInView(int viewKind, const QVariant& idValue) {
     if (!validView(viewKind, id)) return 0;
     const ViewSelector v = scoped(viewKind, id);
     const auto excluded = readOnlyAccounts();
-    if (!excluded.isEmpty()) return int(m_store.unreadSnapshot(v, QDateTime::currentSecsSinceEpoch(), listedUnread(v), excluded).size());
-    if (const auto listed = listedUnread(v)) return int(listed->size());
-    return m_store.unreadCount(v);
+    if (const auto listed = listedUnread(v, excluded)) return int(listed->size());
+    return m_store.unreadCount(v, excluded);
 }
 
 // A stream scope uses one server call per account. Explicit IDs remain individually
@@ -213,6 +213,19 @@ bool AppController::queueMarkedRead(const QHash<qint64, QList<qint64>>& idsByAcc
         if (!queued) return false;
     }
     return true;
+}
+
+bool AppController::hasReadOnlyUnread() const {
+    const auto excluded = readOnlyAccounts();
+    if (excluded.isEmpty()) return false;
+    if (!m_articles.searchQuery().trimmed().isEmpty()) {
+        for (int i = 0; i < m_articles.rowCount(); ++i)
+            if (!m_articles.isReadAt(i) && excluded.contains(m_articles.accountIdAt(i))) return true;
+    } else {
+        for (const auto account : m_store.unreadAccountIds(m_view))
+            if (excluded.contains(account)) return true;
+    }
+    return false;
 }
 
 int AppController::prepareMarkAllRead() {
@@ -253,8 +266,7 @@ int AppController::markAllRead(int viewKind, const QVariant& idValue) {
         }
     }
     if (!m_store.beginBulk()) return 0;
-    const auto snapshot = m_store.unreadSnapshot(v, now, std::nullopt, readOnlyAccounts());
-    const auto r = m_store.markReadByIds(snapshot.keys(), snapshot);
+    const auto r = m_store.markAllRead(v, now, readOnlyAccounts());
     const bool queued = queueMarkedRead(r.idsByAccount, scope, now);
     return m_store.endBulk(queued) ? r.changed : 0;
 }
@@ -774,8 +786,9 @@ QVariantMap AppController::accountDetails(qint64 accountId) {
     const auto a = m_store.account(accountId);
     if (!a) return {};
     const auto actions = articleActions(*a);
-    return {{"canMarkRead", actions.read}, {"canStar", actions.star}, {"id", a->id}, {"name", a->name}, {"kind", a->kind}, {"endpoint", a->endpoint}, {"username", a->username},
-            {"lastError", a->lastError}, {"lastSyncAt", a->lastSyncAt}, {"needsLogin", a->lastError.startsWith("auth:")}};
+    return {{"canMarkRead", actions.read}, {"canStar", actions.star}, {"canRemove", actions.remote},
+            {"id", a->id}, {"name", a->name}, {"kind", a->kind}, {"endpoint", a->endpoint}, {"username", a->username},
+            {"lastError", a->lastError}, {"lastSyncAt", a->lastSyncAt}, {"needsLogin", a->kind == "freshrss" && a->lastError.startsWith("auth:")}};
 }
 
 void AppController::handleInstanceMessage(const QString& line) {

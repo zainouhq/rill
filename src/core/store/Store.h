@@ -124,7 +124,7 @@ public:
     // Marks every unread article in `view` that arrived (fetched_at) at or before `cutoffFetchedAt`.
     // Arrival time, not published_at, so a future-dated item can still be cleared and the local
     // cut matches FreshRSS, whose mark-all-as-read `ts` compares crawl time.
-    MarkAllReadResult markAllRead(const ViewSelector& view, qint64 cutoffFetchedAt);
+    MarkAllReadResult markAllRead(const ViewSelector& view, qint64 cutoffFetchedAt, const QSet<qint64>& excludedAccounts = {});
     // Read Later, store-first: saveReadLater() writes (or revives as unread, dated `now`) a
     // link-only row for `url` before any network fetch and returns its id; once extraction
     // succeeds, setReadLaterContent() fills in the page. A failed extraction never downgrades
@@ -134,7 +134,7 @@ public:
     QSet<QString> remoteIdsForAccount(qint64 accountId) const;
     RemoteStateResult applyRemoteState(qint64 accountId, const QSet<QString>& unreadRemoteIds, const QSet<QString>& starredRemoteIds,
                                        const std::optional<QHash<QString, RemoteStateIds>>& byFeed = {});
-    int unreadCount(const ViewSelector& view) const;
+    int unreadCount(const ViewSelector& view, const QSet<qint64>& excludedAccounts = {}) const;
     QList<qint64> unreadAccountIds(const ViewSelector& view) const;      // distinct accounts with an unread article in view
     QList<ArticleRecord> search(const ViewSelector& view, const QString& query, int limit = 200, Fields fields = Fields::Full,
                                 int offset = 0, const QSet<qint64>& hidden = {}) const;
@@ -192,7 +192,7 @@ private:
     qint64 insertFolder(const FolderRecord& f);
     bool writeSiblingOrder(const SubscriptionMove& move);
     bool validParent(qint64 accountId, qint64 parentId, qint64 movingId, int height) const;
-    QString viewWhere(const ViewSelector& view, QVariantList& binds) const;
+    QString viewWhere(const ViewSelector& view, QVariantList& binds, const QSet<qint64>& excludedAccounts = {}) const;
     void signalFeedsChanged();
     void signalArticlesChanged(qint64 markedUnread = 0);
     void signalFeedStateChanged(qint64 feedId);

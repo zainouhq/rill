@@ -58,6 +58,7 @@ public:
     Q_INVOKABLE void setRead(qint64 articleId, bool read);
     Q_INVOKABLE void setStarred(qint64 articleId, bool starred);
     Q_INVOKABLE int unreadCountInView(int viewKind, const QVariant& idValue);
+    Q_INVOKABLE bool hasReadOnlyUnread() const;
     Q_INVOKABLE int prepareMarkAllRead();
     Q_INVOKABLE int confirmMarkAllRead();
     Q_INVOKABLE void cancelMarkAllRead() { m_confirmReadIds.clear(); }
@@ -132,7 +133,7 @@ private:
     void changeFlag(qint64 articleId, bool readFlag, bool value);
     bool queueMarkedRead(const QHash<qint64, QList<qint64>>& idsByAccount, const QString& scope, qint64 now);
     int markReadByIds(const QList<qint64>& ids, const QHash<qint64, qint64>& revisions = {});
-    std::optional<QList<qint64>> listedUnread(const rill::ViewSelector& view) const;
+    std::optional<QList<qint64>> listedUnread(const rill::ViewSelector& view, const QSet<qint64>& excluded = {}) const;
     void updatePendingCount(const QList<qint64>& removedIds = {});
     void setStatus(const QString& s);
     void applySettings();

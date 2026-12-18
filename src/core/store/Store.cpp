@@ -912,7 +912,7 @@ QString ftsQuery(const QString& raw) {
 
 } // namespace
 
-QString Store::viewWhere(const ViewSelector& view, QVariantList& binds) const {
+QString Store::viewWhere(const ViewSelector& view, QVariantList& binds, const QSet<qint64>& excludedAccounts) const {
     QString where;
     switch (view.kind) {
     case ViewKind::All: where = "1 = 1"; break;
@@ -929,6 +929,11 @@ QString Store::viewWhere(const ViewSelector& view, QVariantList& binds) const {
     case ViewFilter::All: break;
     case ViewFilter::Unread: where += " AND a.is_read = 0"; break;
     case ViewFilter::Starred: where += " AND a.is_starred = 1"; break;
+    }
+    if (!excludedAccounts.isEmpty()) {
+        where += " AND a.feed_id NOT IN (SELECT id FROM feeds WHERE account_id IN ("
+            + QStringList(excludedAccounts.size(), "?").join(',') + "))";
+        for (auto id : excludedAccounts) binds << id;
     }
     return where;
 }
@@ -1155,12 +1160,7 @@ QHash<qint64, qint64> Store::unreadSnapshot(const ViewSelector& view, qint64 cut
                                              const std::optional<QList<qint64>>& listed,
                                              const QSet<qint64>& excludedAccounts) const {
     QVariantList binds;
-    QString where = viewWhere(view, binds);
-    if (!excludedAccounts.isEmpty()) {
-        where += " AND a.feed_id NOT IN (SELECT id FROM feeds WHERE account_id IN ("
-            + QStringList(excludedAccounts.size(), "?").join(',') + "))";
-        for (auto id : excludedAccounts) binds << id;
-    }
+    QString where = viewWhere(view, binds, excludedAccounts);
     if (listed) {
         if (listed->isEmpty()) return {};
         // Numeric row IDs from the bounded list, never the search text.
@@ -1180,8 +1180,8 @@ QHash<qint64, qint64> Store::unreadSnapshot(const ViewSelector& view, qint64 cut
     return revisions;
 }
 
-MarkAllReadResult Store::markAllRead(const ViewSelector& view, qint64 cutoffFetchedAt) {
-    const auto snapshot = unreadSnapshot(view, cutoffFetchedAt);
+MarkAllReadResult Store::markAllRead(const ViewSelector& view, qint64 cutoffFetchedAt, const QSet<qint64>& excludedAccounts) {
+    const auto snapshot = unreadSnapshot(view, cutoffFetchedAt, std::nullopt, excludedAccounts);
     return markReadByIds(snapshot.keys(), snapshot);
 }
 
@@ -1331,9 +1331,9 @@ RemoteStateResult Store::applyRemoteState(qint64 accountId, const QSet<QString>&
     return result;
 }
 
-int Store::unreadCount(const ViewSelector& view) const {
+int Store::unreadCount(const ViewSelector& view, const QSet<qint64>& excludedAccounts) const {
     QVariantList binds;
-    const QString where = viewWhere(view, binds);
+    const QString where = viewWhere(view, binds, excludedAccounts);
     QSqlQuery q(m_db);
     q.prepare(QStringLiteral("SELECT COUNT(*) FROM articles a WHERE a.is_read = 0 AND %1").arg(where));
     for (const auto& b : binds) q.addBindValue(b);
