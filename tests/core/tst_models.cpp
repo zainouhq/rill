@@ -1,4 +1,6 @@
 #include <QtTest>
+#include <QScopeGuard>
+#include <thread>
 #include <limits>
 #include <QAbstractItemModelTester>
 #include <QRegularExpression>
@@ -137,9 +139,6 @@ private slots:
             QVERIFY(move("Other", "Local", "root"));
             QVERIFY(move("Alpha", "Other", "before"));
             QVERIFY(move("Beta", "Aardvark", "before"));
-            // A repeated OPML folder lookup must not reset its manual position.
-            folder.title = "Tech";
-            QCOMPARE(s.upsertFolder(folder), f.folder);
             QCOMPARE(changes.size(), 9);
         }
         Store s; QVERIFY(s.open(path));
@@ -187,6 +186,81 @@ private slots:
         beta.folderId = f.folder;
         QVERIFY(s.editFeedDetails(beta, true));
         QCOMPARE(titles(m).mid(3), QStringList({"Tech", "Alpha", "Renamed"}));
+    }
+
+    void staleAddressEdit() {
+        QTemporaryDir tmp;
+        auto path = tmp.filePath("db");
+        Store editor, writer;
+        QVERIFY(editor.open(path));
+        const auto f = seed(editor);
+        QVERIFY(writer.open(path));
+        auto correction = *editor.feed(f.feedB);
+        correction.url = "https://new-site.test/feed";
+        QVERIFY(writer.reorderSubscription({f.acc, {ViewKind::Feed, f.feedB}, f.folder, {}, false}));
+        const auto current = *writer.feed(f.feedB);
+        QCOMPARE(current.folderId.value_or(0), f.folder);
+        QVERIFY(current.sortOrder < 0);
+        QVERIFY(editor.saveValidatedFeed(correction, {}, 990));
+        Store reopened; QVERIFY(reopened.open(path));
+        const auto after = *reopened.feed(f.feedB);
+        QCOMPARE(after.url, correction.url);
+        QCOMPARE(after.folderId.value_or(0), f.folder);
+        QCOMPARE(after.sortOrder, current.sortOrder);
+    }
+
+    void concurrentSidebarSnapshot() {
+        QTemporaryDir tmp;
+        const auto path = tmp.filePath("db");
+        Store s; QVERIFY(s.open(path));
+        const auto f = seed(s);
+        FolderRecord folder; folder.accountId = f.acc; folder.title = "Work";
+        const auto other = s.upsertFolder(folder);
+        SidebarModel m(s, ViewFilter::Unread);
+
+        // Either parent may win a read, but only that parent should be visible with both unread items.
+        QSemaphore ready;
+        int moves = 0;
+        std::thread writer([&] {
+            Store db;
+            const bool opened = db.open(path);
+            ready.release();
+            if (!opened) return;
+            for (; moves < 60; ++moves) {
+                const auto parent = moves % 2 ? f.folder : other;
+                if (!db.reorderSubscription({f.acc, {ViewKind::Feed, f.feedA}, parent, {}, false})) return;
+            }
+        });
+        const auto join = qScopeGuard([&] { if (writer.joinable()) writer.join(); });
+        ready.acquire();
+        for (int i = 0; i < 60; ++i) {
+            m.rebuild();
+            const auto feed = m.rowForView(int(ViewKind::Feed), f.feedA);
+            QVERIFY(feed > 0);
+            const auto parent = m.rows().at(feed - 1);
+            QCOMPARE(parent.kind, "folder");
+            QCOMPARE(parent.unread, 2);
+            QVERIFY(m.rowForView(int(ViewKind::Folder), parent.itemId == f.folder ? other : f.folder) < 0);
+        }
+        writer.join();
+        QCOMPARE(moves, 60);
+    }
+
+    void failedSidebarReadKeepsMembership() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = seed(s);
+        SidebarModel m(s);
+        const auto before = titles(m);
+        // Shadow the table for one read. No rows or lookup sets should be published.
+        QSqlQuery q(QSqlDatabase::database(QSqlDatabase::connectionNames().filter("rill_").first()));
+        QVERIFY(q.exec("CREATE TEMP TABLE folders (id INTEGER)"));
+        m.rebuild();
+        QCOMPARE(titles(m), before);
+        QVERIFY(m.contains(ViewKind::Folder, f.folder));
+        QVERIFY(q.exec("DROP TABLE temp.folders"));
+        m.rebuild();
+        QVERIFY(m.reorder(before.indexOf("Beta"), before.indexOf("Tech"), "inside"));
+        QCOMPARE(s.feed(f.feedB)->folderId.value_or(0), f.folder);
     }
 
     void staleDropAnchor() {

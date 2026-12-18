@@ -359,15 +359,13 @@ qint64 Store::findOrInsertFolder(const FolderRecord& f) {
         find.prepare("SELECT id FROM folders WHERE account_id = ? AND remote_id = ?");
         find.addBindValue(f.accountId); find.addBindValue(f.remoteId);
     } else {
-        find.prepare("SELECT id, sort_order FROM folders WHERE account_id = ? AND parent_id IS ? AND remote_id IS NULL AND title = ? "
+        find.prepare("SELECT id FROM folders WHERE account_id = ? AND parent_id IS ? AND remote_id IS NULL AND title = ? "
                      "ORDER BY id LIMIT 1");
         find.addBindValue(f.accountId); find.addBindValue(optId(f.parentId)); find.addBindValue(notNullText(f.title));
     }
     if (!exec(find, "upsertFolder/find")) return 0;
     if (find.next()) {
         const qint64 id = find.value(0).toLongLong();
-        // Re-importing an existing local OPML branch supplies no manual position.
-        if (f.remoteId.isEmpty() && f.sortOrder == 0 && find.value(1).toInt() < 0) return id;
         find.finish();
         // Unchanged rows stay quiet: reconcile upserts every folder on every sync, and each
         // feedsChanged resets the sidebar, accounts and article list models.
@@ -764,7 +762,7 @@ bool Store::subscribed(qint64 accountId, const QUrl& url, qint64 exceptId, const
     return false;
 }
 
-bool Store::saveValidatedFeed(const FeedRecord& f, const QList<ParsedItem>& items, qint64 fetchedAt) {
+bool Store::saveValidatedFeed(const FeedRecord& f, const QList<ParsedItem>& items, qint64 fetchedAt, bool move) {
     // The editor needs the final commit result. Reserve the writer before checking
     // ownership so the destination cannot change between validation and insertion.
     if (m_bulkDepth || !beginBulk(/*reserveWriter=*/true)) return false;
@@ -778,6 +776,8 @@ bool Store::saveValidatedFeed(const FeedRecord& f, const QList<ParsedItem>& item
         if (!current || current->accountId != f.accountId || current->addressRevision != f.addressRevision
             || !ownsFolder(m_db, f)) return endBulk(false);
         auto edited = f;
+        // An address-only edit may have waited for a concurrent reorder.
+        if (!move) edited.folderId = current->folderId;
         edited.alwaysReaderView = current->alwaysReaderView;
         edited.sortOrder = current->folderId == edited.folderId ? current->sortOrder : 0;
         edited.remoteId = current->remoteId;

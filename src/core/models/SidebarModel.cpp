@@ -242,13 +242,22 @@ void SidebarModel::appendChildren(QList<Row>& rows, const SubscriptionTree& tree
     }
 }
 
-QList<SidebarModel::Row> SidebarModel::buildRows() {
+void SidebarModel::rebuild() {
+    // Read counts and membership from one snapshot. Leave the current rows
+    // and lookup sets together if any part of the read fails.
+    if (!m_store.beginBulk()) return;
+    const auto counts = m_store.unreadCounts();
+    const auto accounts = m_store.accounts();
+    QHash<qint64, SubscriptionTree> trees;
+    for (const auto& acc : accounts)
+        if (acc.kind != "readlater") trees.insert(acc.id, m_store.subscriptions(acc.id));
+    if (!m_store.endBulk()) return;
+
     QList<Row> rows;
     const auto smart = [](const QString& title, ViewKind k) { Row r; r.kind = "smart"; r.title = title; r.viewKind = int(k); return r; };
     const QString top = m_mode == ViewFilter::Unread ? "All Unread" : m_mode == ViewFilter::Starred ? "All Starred" : "All Articles";
     rows << smart(top, ViewKind::All) << smart("Read Later", ViewKind::ReadLater);
 
-    const auto counts = m_store.unreadCounts();
     m_nonEmpty = withSomethingToShow(counts);
     m_failing.clear();
     m_folderOf.clear();
@@ -257,13 +266,11 @@ QList<SidebarModel::Row> SidebarModel::buildRows() {
     m_folderIds.clear();
     m_localAccounts.clear();
     m_readLaterAccount = 0;
-    const auto accounts = m_store.accounts();
-    QHash<qint64, SubscriptionTree> trees;
     for (const auto& acc : accounts) {
         if (acc.kind == "readlater") { m_readLaterAccount = acc.id; continue; }
         if (acc.kind == "local") m_localAccounts.insert(acc.id);
         const bool included = !m_accountFilter || acc.id == m_accountFilter;
-        const auto tree = m_store.subscriptions(acc.id);
+        const auto tree = trees.value(acc.id);
         for (auto [parent, children] : tree.folders.asKeyValueRange()) {
             for (const auto& folder : children) {
                 if (included) m_folderIds.insert(folder.id);
@@ -277,7 +284,7 @@ QList<SidebarModel::Row> SidebarModel::buildRows() {
                 if (parent) m_folderOf.insert(f.id, parent);
             }
         }
-        if (included) trees.insert(acc.id, tree);
+        if (!included) trees.remove(acc.id);
     }
     computeShown(m_shownFeeds, m_shownFolders);
 
@@ -291,15 +298,7 @@ QList<SidebarModel::Row> SidebarModel::buildRows() {
         rows << header << body;
     }
     for (auto& r : rows) r.unread = countFor(r, counts);
-    return rows;
-}
 
-void SidebarModel::rebuild() {
-    // Counts and membership must describe the same tree, even if another
-    // connection moves a feed between the two reads.
-    if (!m_store.beginBulk()) return;
-    QList<Row> rows = buildRows();
-    if (!m_store.endBulk()) return;
     // Every sync end and account toggle lands here. When the same rows come back in the same
     // order, update them in place: a reset scrolls the sidebar to the top and drops the highlight.
     const auto sameSlot = [](const Row& a, const Row& b) {

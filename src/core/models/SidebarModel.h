@@ -75,7 +75,6 @@ private:
     std::optional<SubscriptionMove> dropMove(int source, int target, const QString& placement) const;
     int countFor(const Row& row, const UnreadCounts& counts) const;
     void appendChildren(QList<Row>& rows, const SubscriptionTree& tree, qint64 parent, int depth) const;
-    QList<Row> buildRows();
     QSet<qint64> withSomethingToShow(const UnreadCounts& counts) const;
     // Feeds and folders the mode shows, from m_nonEmpty, m_failing and the held view.
     void computeShown(QSet<qint64>& feeds, QSet<qint64>& folders) const;

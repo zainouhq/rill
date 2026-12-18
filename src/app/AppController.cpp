@@ -504,7 +504,7 @@ void AppController::editFeed(const QVariant& idValue, const QString& title, cons
             feed->nextRefreshAt = 0;
         }
         const bool ok = candidate
-            ? m_store.saveValidatedFeed(*feed, candidate->validated->feed.items, QDateTime::currentSecsSinceEpoch())
+            ? m_store.saveValidatedFeed(*feed, candidate->validated->feed.items, QDateTime::currentSecsSinceEpoch(), move)
             : m_store.editFeedDetails(*feed, move);
         if (ok && candidate) emit feedAddressChanged(feed->accountId);
         emit feedEditFinished(ok ? QString() : QStringLiteral("Could not save subscription."));

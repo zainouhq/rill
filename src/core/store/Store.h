@@ -94,7 +94,7 @@ public:
     bool setFeedIcon(const FeedRecord& feed, const QString& path);
     bool subscribed(qint64 accountId, const QUrl& url, qint64 exceptId = 0, const QByteArray& resolved = {}) const;
     // Persist the validated response and its cache headers as one unit. Zero id creates a feed.
-    bool saveValidatedFeed(const FeedRecord& f, const QList<ParsedItem>& items, qint64 fetchedAt);
+    bool saveValidatedFeed(const FeedRecord& f, const QList<ParsedItem>& items, qint64 fetchedAt, bool move = false);
     void updateFeedState(const FeedRecord& f);
     bool removeFeed(qint64 id);
     struct FeedCounts { int articles = 0, starred = 0; QByteArray fingerprint; };
