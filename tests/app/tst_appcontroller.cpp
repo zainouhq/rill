@@ -2104,10 +2104,12 @@ private slots:
         QSignalSpy updates(&e.store, &Store::articlesChanged);
         e.c.markScrolledRows(-1);
         QCOMPARE(updates.size(), 0);
+        e.c.noteVisibleRows(0, 100);
         e.c.markScrolledRows(100);
         QCOMPARE(updates.size(), 1);
         QCOMPARE(e.store.pendingActions(fx.accA).size(), 3);
         QCOMPARE(e.store.unreadCount({ViewKind::Feed, fx.feedB}), 2);
+        e.c.noteVisibleRows(0, 100);
         e.c.markScrolledRows(100);
         QCOMPARE(updates.size(), 1);
     }

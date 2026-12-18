@@ -64,6 +64,7 @@ public:
     Q_INVOKABLE int markAllRead(int viewKind, const QVariant& idValue);
     Q_INVOKABLE void openInBrowser(const QString& url, bool background);
     Q_INVOKABLE void copyLink(const QString& url);
+    Q_INVOKABLE void noteVisibleRows(int first, int end);
     Q_INVOKABLE void markScrolledRows(int passed);
     Q_INVOKABLE bool markReadOnScroll(qint64 accountId);
     Q_INVOKABLE void setMarkReadOnScroll(qint64 accountId, bool on);
@@ -148,6 +149,7 @@ private:
     rill::FeedDiscovery m_discovery, m_editDiscovery;
     rill::SidebarModel m_sidebar;
     rill::ArticleListModel m_articles;
+    QSet<qint64> m_seenArticles;
     rill::AccountsModel m_accounts;
     rill::ViewSelector m_view;
     QHash<qint64, qint64> m_confirmReadIds;

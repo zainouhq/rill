@@ -377,6 +377,25 @@ TestCase {
         compare(App.unreadCountInView(3, 0), before)
         win.confirmDialog.close()
     }
+    function test_coveredListDoesNotMarkScrolledRows() {
+        bulkFeed = TestSeed.addFeedWithUnread(401)
+        App.selectView(5, bulkFeed)
+        const account = App.articles.accountIdAt(0)
+        const before = App.markReadOnScroll(account)
+        try {
+            App.setMarkReadOnScroll(account, true)
+            const win = makeWin(420, true)
+            win.ensureFocusVisible(3)
+            compare(win.visiblePanes(), [3])
+            const lv = win.parts.list.children.find(c => c.model === App.articles)
+            wait(600)
+            lv.contentY = lv.originY + 50 * Style.rowHeight
+            wait(600)
+            compare(App.unreadCountInView(5, bulkFeed), 401)
+        } finally {
+            App.setMarkReadOnScroll(account, before)
+        }
+    }
     function test_markAllReadConfirmationExcludesNewArrivals() {
         const win = makeWin(1400)
         bulkFeed = TestSeed.addFeedWithUnread(60)

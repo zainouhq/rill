@@ -6,6 +6,7 @@ TestCase {
     id: tc
     name: "ArticleList"
     when: windowShown
+    visible: true
     width: 400; height: 600
 
     Component { id: comp; ArticleList { width: 360; height: 600 } }
@@ -88,6 +89,58 @@ TestCase {
         tryCompare(App.articles, "count", 35)
         compare(lv.contentY, lv.originY)
     }
+    function test_pagedRefresh_data() {
+        return [{tag: "dark-small", dark: true, size: 12}, {tag: "light-large", dark: false, size: 20}]
+    }
+    function test_pagedRefresh(data) {
+        bulkFeed = TestSeed.addFeedWithUnread(601)
+        App.selectView(5, bulkFeed)
+        const account = App.articles.accountIdAt(0)
+        const before = App.markReadOnScroll(account)
+        const motion = Style.reduceMotion
+        try {
+            verify(TestSeed.setTheme(data.dark, data.size))
+            Style.reduceMotion = data.dark
+            App.setMarkReadOnScroll(account, true)
+            const pane = createTemporaryObject(shortComp, tc, {width: 270})
+            const lv = listView(pane)
+            pane.forceActiveFocus()
+            compare(App.articles.count, 200)
+            lv.positionViewAtEnd()
+            tryCompare(App.articles, "count", 400)
+            pane.activate(301)
+            const selected = pane.currentArticleId
+            const next = App.articles.articleIdAt(302)
+            lv.contentY = lv.originY + 300 * Style.rowHeight + 13
+            const anchor = App.articles.articleIdAt(300)
+            TestSeed.addFeedWithUnread(602)
+            tryCompare(App.articles, "count", 401)
+            wait(650)
+            compare(App.articles.articleIdAt(lv.currentIndex), selected)
+            compare(Math.round(lv.contentY - lv.originY), 301 * Style.rowHeight + 13)
+            compare(App.articles.articleIdAt(301), anchor)
+            verify(!App.articles.isReadAt(0), "unseen arrival")
+            verify(!App.articles.isReadAt(90), "skipped over by a jump")
+            verify(pane.activeFocus)
+            pane.next()
+            compare(pane.currentArticleId, next)
+            lv.contentY = lv.originY + 303 * Style.rowHeight
+            tryVerify(() => App.articleDetails(anchor).isRead)
+            verify(!App.articles.isReadAt(0))
+            lv.positionViewAtEnd()
+            App.articles.searchQuery = "alpha"
+            wait(550)
+            compare(App.articles.count, 0)
+            App.articles.searchQuery = ""
+            tryCompare(App.articles, "count", 200)
+            verify(!App.articles.isReadAt(0))
+        } finally {
+            App.setMarkReadOnScroll(account, before)
+            Style.reduceMotion = motion
+            TestSeed.setTheme(true, 12)
+        }
+    }
+
     // H3: closing the search field gave the focus back; a collapsed field neither keeps focus nor queries.
     function test_closedSearchReleasesFocus() {
         const l = createTemporaryObject(comp, tc); verify(l)

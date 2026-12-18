@@ -195,6 +195,7 @@ ApplicationWindow {
             x: panes.paneX(2) + articleList.dragOffset; width: panes.paneW(2); height: parent.height
             opacity: panes.paneOpacity(2); clip: true
             paneFocused: win.focusedPane === 2
+            paneExposed: win.visiblePanes().includes(2)
             stackMode: win.mode === 1
             onArticleActivated: function(id) { win.showArticle(id) }
             onPopRequested: win.popStack()

@@ -69,6 +69,7 @@ AppController::AppController(Store& store, SyncEngine& engine, Settings& setting
     });
     connect(&m_store, &Store::pendingActionsChanged, this, &AppController::updatePendingCount);
     connect(&m_settings, &Settings::changed, this, &AppController::applySettings);
+    connect(&m_articles, &QAbstractItemModel::modelReset, this, [this] { m_seenArticles.clear(); });
     m_view.filter = m_sidebar.mode();   // the sidebar was built in the remembered mode
     m_articles.setView(m_view);
     applySettings();
@@ -291,11 +292,17 @@ void AppController::copyLink(const QString& url) {
     emit toast(QStringLiteral("Link copied"));
 }
 
+void AppController::noteVisibleRows(int first, int end) {
+    for (int i = std::max(first, 0); i < std::min(end, m_articles.count()); ++i)
+        if (!m_articles.isReadAt(i)) m_seenArticles.insert(m_articles.articleIdAt(i));
+}
+
 void AppController::markScrolledRows(int passed) {
+    const auto seen = std::exchange(m_seenArticles, {});
     // Take one snapshot of the account preferences and publish one model update
     // after the entire scroll. Reloading the list inside this loop shifts rows.
     passed = std::clamp(passed, 0, m_articles.count());
-    if (!passed) return;
+    if (!passed || seen.isEmpty()) return;
     QHash<qint64, bool> enabled;
     for (const auto& account : m_store.accounts())
         if (account.markReadOnScroll) enabled.insert(account.id, accountSyncsRemotely(account));
@@ -303,6 +310,7 @@ void AppController::markScrolledRows(int passed) {
     const auto now = QDateTime::currentSecsSinceEpoch();
     if (!m_store.beginBulk()) return;
     for (int i = 0; i < passed; ++i) {
+        if (!seen.contains(m_articles.articleIdAt(i))) continue;
         const auto account = m_articles.accountIdAt(i);
         if (!enabled.contains(account) || m_articles.isReadAt(i)) continue;
         const auto id = m_articles.articleIdAt(i);
