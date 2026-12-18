@@ -1,10 +1,24 @@
 #include "ActionQueue.h"
 #include "Log.h"
-#include <algorithm>
+#include <QFileInfo>
+#include <QLockFile>
 
 namespace rill {
 
+// A custom instance socket can let two controllers share one SQLite file.
+// Serialize delivery per account without holding a database write lock over I/O.
+static std::unique_ptr<QLockFile> deliveryLock(const Store& store, qint64 accountId) {
+    const auto path = store.databasePath();
+    if (path == ":memory:") return {};
+    auto lock = std::make_unique<QLockFile>(QFileInfo(path).canonicalFilePath()
+                                           + ".delivery-" + QString::number(accountId) + ".lock");
+    lock->setStaleLockTime(0);
+    lock->tryLock();
+    return lock;
+}
+
 struct ActionQueue::Drain {
+    std::unique_ptr<QLockFile> lock;
     Source* source = nullptr;
     qint64 accountId = 0;
     QList<qint64> ids;   // snapshot at drain start; each row is re-read before its push
@@ -16,14 +30,7 @@ struct ActionQueue::Drain {
 };
 
 ActionQueue::ActionQueue(Store& store, QObject* parent)
-    : QObject(parent), m_store(store), m_recoveredThrough(store.lastPendingActionId()) {}
-
-bool ActionQueue::mayHaveReachedServer(const PendingAction& action) const {
-    // IDs are monotonic and each account drains in order. A crash can happen
-    // after delivery but before local deletion, so treat recovered rows as sent.
-    return action.id <= m_recoveredThrough || action.id <= m_uncertainThrough.value(action.accountId)
-           || m_inFlight.contains(action.id);
-}
+    : QObject(parent), m_store(store) {}
 
 QString ActionQueue::opposite(const QString& action) {
     if (action == "read") return "unread";
@@ -34,6 +41,7 @@ QString ActionQueue::opposite(const QString& action) {
 }
 
 void ActionQueue::record(qint64 accountId, qint64 articleId, const QString& action, qint64 now) {
+    if (!m_store.beginBulk(/*reserveWriter=*/true)) return;
     const QString opp = opposite(action);
     std::optional<PendingAction> last;   // the newest queued action on the same axis (read/unread, star/unstar)
     for (const auto& existing : m_store.pendingActionsFor(accountId, articleId))
@@ -42,16 +50,20 @@ void ActionQueue::record(qint64 accountId, qint64 articleId, const QString& acti
     // Keep edits on opposite sides of it in queue order, even within the same second.
     if (last && (action == "read" || action == "unread") && m_store.hasBulkReadAfter(accountId, last->id))
         last.reset();
-    if (last && last->action == action) return;
-    // Only an unsent pair cancels out. Otherwise queue the new intent after the old one.
-    if (last && !mayHaveReachedServer(*last)) { m_store.removeAction(last->id); return; }
+    if (last && last->action == action) { m_store.endBulk(); return; }
+    // Only an unsent pair cancels out. Otherwise keep both intents in order.
+    if (last && !last->deliveryStarted) {
+        m_store.endBulk(m_store.removeActions({last->id}));
+        return;
+    }
     PendingAction p;
     p.accountId = accountId; p.articleId = articleId; p.action = action; p.createdAt = now;
-    m_store.enqueueAction(p);
+    m_store.endBulk(m_store.enqueueAction(p) != 0);
 }
 
-bool ActionQueue::recordReads(qint64 accountId, const QList<qint64>& ids, qint64 now) {
-    if (!m_store.beginBulk()) return false;
+bool ActionQueue::recordReads(qint64 accountId, const QList<qint64>& ids, qint64 now, bool read) {
+    if (ids.isEmpty()) return true;
+    if (!m_store.beginBulk(/*reserveWriter=*/true)) return false;
     // Apply record()'s coalescing rules in one pass. A stream edit separates
     // earlier actions from these reads, even when timestamps are identical.
     QHash<qint64, PendingAction> latest;
@@ -63,20 +75,44 @@ bool ActionQueue::recordReads(qint64 accountId, const QList<qint64>& ids, qint64
     for (auto id : ids) {
         const auto last = latest.constFind(id);
         if (last == latest.cend()) fresh << id;
-        else if (last->action == "unread") {
-            if (mayHaveReachedServer(*last)) fresh << id;
+        else if (last->action == (read ? "unread" : "read")) {
+            if (last->deliveryStarted) fresh << id;
             else cancel << last->id;
         }
     }
-    const bool saved = m_store.removeActions(cancel) && m_store.enqueueReads(accountId, fresh, now);
+    const bool saved = m_store.removeActions(cancel) && m_store.enqueueReads(accountId, fresh, now, read);
     return m_store.endBulk(saved);
 }
 
-bool ActionQueue::recordMarkAllRead(qint64 accountId, const QString& scope, qint64 cutoff, qint64 now) {
+bool ActionQueue::undoReads(qint64 accountId, const UndoReadResult& changes, qint64 streamId, qint64 now) {
+    if (!m_store.beginBulk(/*reserveWriter=*/true)) return false;
+    const auto stream = streamId ? m_store.pendingAction(streamId) : std::nullopt;
+    if (stream && (stream->accountId != accountId || stream->action != "mark_all_read"))
+        return m_store.endBulk(false);
+    // A later stream may itself be undone. Do not replay an earlier edit
+    // across its boundary or consume the reversals belonging to that stream.
+    if (stream && !stream->deliveryStarted && !m_store.hasBulkReadAfter(accountId, streamId)) {
+        // Every affected article started unread. A canceled intervening
+        // stream can leave several manual edits on either side of it.
+        // Discard the unsent chain and replay only the final read intent.
+        QSet<qint64> edited = changes.keptUnread;
+        for (auto id : changes.keptRead) edited.insert(id);
+        QList<qint64> cancel{streamId};
+        for (const auto& a : m_store.pendingActions(accountId))
+            if (a.id > streamId && !a.deliveryStarted && a.articleId && edited.contains(*a.articleId)
+                && (a.action == "read" || a.action == "unread")) cancel << a.id;
+        return m_store.endBulk(m_store.removeActions(cancel) && recordReads(accountId, changes.keptRead, now));
+    }
+    // A delivered or uncertain stream needs ordered corrections. Individual
+    // reads still in the queue can coalesce with their inverses as usual.
+    return m_store.endBulk(recordReads(accountId, changes.restored, now, false));
+}
+
+qint64 ActionQueue::recordMarkAllRead(qint64 accountId, const QString& scope, qint64 cutoff, qint64 now) {
     PendingAction p;
     p.accountId = accountId; p.action = "mark_all_read";
     p.scope = scope + '|' + QString::number(cutoff); p.createdAt = now;
-    return m_store.enqueueAction(p) != 0;
+    return m_store.enqueueAction(p);
 }
 
 void ActionQueue::drain(Source& source, qint64 accountId, std::function<void(DrainResult)> done) {
@@ -84,27 +120,32 @@ void ActionQueue::drain(Source& source, qint64 accountId, std::function<void(Dra
     d->source = &source;   // the callbacks may run after this frame is gone, so keep a pointer, not the reference
     d->accountId = accountId;
     d->done = std::move(done);
+    d->lock = deliveryLock(m_store, accountId);
+    if (d->lock && !d->lock->isLocked()) {
+        d->result.stoppedOn = "Cannot acquire action queue lock";
+        d->done(d->result);
+        return;
+    }
     d->result.dropped = m_store.dropPoisonedActions(accountId, kMaxAttempts);
     if (d->result.dropped > 0) qCWarning(rillSync) << "dropped" << d->result.dropped << "action(s) after" << kMaxAttempts << "failed attempts";
     for (const auto& a : m_store.pendingActions(accountId)) d->ids << a.id;
-    m_inFlight.clear();
     drainNext(d);
 }
 
-bool ActionQueue::recordRejection(const PendingAction& rejected) {
+bool ActionQueue::recordRejection(const PendingAction& rejected, bool ambiguous) {
     // A retry can fail after the server applied the original request. If a
     // correction is queued, never retry the rejected edit after that correction.
     if (rejected.articleId) {
         const auto inverse = opposite(rejected.action);
         for (const auto& later : m_store.pendingActionsFor(rejected.accountId, *rejected.articleId)) {
             if (later.id <= rejected.id || later.action != inverse) continue;
-            auto& through = m_uncertainThrough[rejected.accountId];
-            through = std::max(through, later.id);
-            return m_store.removeActions({rejected.id});
+            // The correction now carries the uncertain original's intent.
+            return m_store.claimActions(rejected.accountId, {later.id}) && m_store.removeActions({rejected.id});
         }
     }
-    m_store.bumpActionAttempts(rejected.id);
-    return true;
+    // A definite rejection only rules out this attempt, not an earlier
+    // request whose acknowledgement never arrived.
+    return m_store.bumpActionAttempts(rejected.id, !ambiguous && !rejected.deliveryStarted);
 }
 
 void ActionQueue::drainNext(const std::shared_ptr<Drain>& d) {
@@ -172,42 +213,36 @@ void ActionQueue::drainNext(const std::shared_ptr<Drain>& d) {
             }
             article->feedRemoteId = feed->remoteId;
         }
-        m_inFlight = ids;
+        if (!m_store.claimActions(d->accountId, ids)) {
+            d->result.stoppedOn = "Cannot claim queued actions";
+            break;
+        }
         d->pushing = true;
         d->completedInPush = false;
         auto complete = [this, d, ids, start, pending = *next](Result<Unit> r) {
-            m_inFlight.clear();
-            const auto uncertain = [&] {
-                auto& through = m_uncertainThrough[d->accountId];
-                through = std::max(through, ids.last());
-            };
             if (r.ok) {
                 if (m_store.removeActions(ids)) d->result.pushed += int(ids.size());
                 else {
-                    uncertain();
                     d->result.stoppedOn = "Cannot save sync progress";
                     d->next = d->ids.size();
                 }
             } else if (r.error.startsWith("auth:") || r.error.startsWith("network:")) {
-                if (r.error.startsWith("network:")) uncertain();
                 // Leave the entire batch intact for a retry without charging attempts.
                 d->result.failed += int(ids.size());
                 d->result.stoppedOn = r.error;
                 d->next = d->ids.size();
             } else if (ids.size() > 1) {
-                uncertain(); // a failed batch may have applied some edits
                 // Isolate permanent failures so one bad ID cannot poison its neighbours.
                 d->singleUntil = d->next;
                 d->next = start;
             } else {
                 // A malformed success reply can follow an applied edit. Keep
                 // the attempt limit, but never cancel a later correction.
-                if (r.error.startsWith("bad response:")) uncertain();
                 ++d->result.failed;
                 qCWarning(rillSync) << "push failed" << pending.action << r.error;
                 if (pending.action == "mark_all_read") d->deferredStream = true;
                 if (pending.action == "read" || pending.action == "unread") d->rejectedRead = true;
-                if (!recordRejection(pending)) {
+                if (!recordRejection(pending, r.error.startsWith("bad response:"))) {
                     d->result.stoppedOn = "Cannot save sync progress";
                     d->next = d->ids.size();
                 }
@@ -223,6 +258,7 @@ void ActionQueue::drainNext(const std::shared_ptr<Drain>& d) {
         d->pushing = false;
         if (!d->completedInPush) return;   // still on the wire: its callback resumes the drain
     }
+    d->lock.reset();
     d->done(d->result);
 }
 

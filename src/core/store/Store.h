@@ -64,7 +64,13 @@ struct UpsertResult { int inserted = 0; int updated = 0; bool ok = false; };
 struct RemoteStateResult { int readChanged = 0; int starChanged = 0; bool ok = false; };
 struct MarkAllReadResult {
     int changed = 0;
+    QHash<qint64, qint64> unreadRevisions;
     QHash<qint64, QList<qint64>> idsByAccount;   // account id -> article ids this call marked read
+};
+
+struct UndoReadResult {
+    QList<qint64> restored, keptRead;
+    QSet<qint64> keptUnread;
 };
 
 class Store : public QObject {
@@ -75,6 +81,7 @@ public:
 
     bool open(const QString& path, QString* error = nullptr);
     bool isOpen() const;
+    QString databasePath() const { return m_db.databaseName(); }
     // Changes only for commits by another connection. Compare on the same Store.
     std::optional<qint64> dataVersion() const;
     // Stage results inside the callback. A concurrent commit can cause a retry.
@@ -154,6 +161,8 @@ public:
                                         const QSet<qint64>& excludedAccounts = {}, bool* ok = nullptr) const;
     MarkAllReadResult markReadByIds(const QList<qint64>& ids, const QHash<qint64, qint64>& revisions = {},
                                     const QSet<qint64>& excludedAccounts = {});
+    std::optional<UndoReadResult> undoMarkRead(qint64 accountId, const QList<qint64>& ids,
+                                                const QHash<qint64, qint64>& revisions);
     // Marks every unread article in `view` that arrived (fetched_at) at or before `cutoffFetchedAt`.
     // Arrival time, not published_at, so a future-dated item can still be cleared and the local
     // cut matches FreshRSS, whose mark-all-as-read `ts` compares crawl time.
@@ -182,7 +191,7 @@ public:
 
     // pending actions
     qint64 enqueueAction(const PendingAction& a);
-    bool enqueueReads(qint64 accountId, const QList<qint64>& articleIds, qint64 now);
+    bool enqueueReads(qint64 accountId, const QList<qint64>& articleIds, qint64 now, bool read);
     QList<PendingAction> pendingActions(qint64 accountId) const;
     QSet<qint64> pendingFeedIds(qint64 accountId, bool includeArticleEdits) const;
     // Consecutive read actions in queue order, paired with the remote article IDs.
@@ -192,9 +201,10 @@ public:
     bool hasBulkReadAfter(qint64 accountId, qint64 actionId) const;
     qint64 lastPendingActionId() const;
     int pendingActionCount() const;
+    bool claimActions(qint64 accountId, const QList<qint64>& ids);
     void removeAction(qint64 id);
     bool removeActions(const QList<qint64>& ids);
-    void bumpActionAttempts(qint64 id);
+    bool bumpActionAttempts(qint64 id, bool clearClaim = false);
     int dropPoisonedActions(qint64 accountId, int maxAttempts);   // deletes actions at the cap; returns how many
 
     // Wraps a run of writes in one transaction and coalesces articlesChanged/feedStateChanged/

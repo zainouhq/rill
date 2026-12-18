@@ -49,7 +49,7 @@ private slots:
         const auto path = dir.filePath("subscriptions.db");
         {
             Store s; QVERIFY(s.open(path));
-            QCOMPARE(s.schemaVersion(), 1);
+            QCOMPARE(s.schemaVersion(), 2);
             const auto f = makeFixture(&s);
             auto feed = *s.feed(f.feedA);
             feed.url = "https://new.example/feed";
@@ -60,7 +60,7 @@ private slots:
             s.setRead(article.id, false);
         }
         Store reopened; QVERIFY(reopened.open(path));
-        QCOMPARE(reopened.schemaVersion(), 1);
+        QCOMPARE(reopened.schemaVersion(), 2);
         const auto article = reopened.articles({ViewKind::All}).first();
         QVERIFY(article.isStarred);
         QCOMPARE(reopened.feed(article.feedId)->addressRevision, 1);
@@ -75,7 +75,7 @@ private slots:
     }
     void incompatibleDevelopmentSchemaIsPreserved() {
         QTemporaryDir dir;
-        for (int version : {1, 4, 5, 6}) {
+        for (int version : {1, 2, 3, 4, 5, 6}) {
             const auto path = dir.filePath(QString::number(version));
             const auto cleanup = qScopeGuard([version] { QSqlDatabase::removeDatabase("legacy" + QString::number(version)); });
             auto db = QSqlDatabase::addDatabase("QSQLITE", "legacy" + QString::number(version));
@@ -110,7 +110,7 @@ private slots:
         QVERIFY(!q.next());
         QVERIFY(q.exec("DROP TABLE pending_actions"));
         Store retry; QVERIFY(retry.open(path));
-        QCOMPARE(retry.schemaVersion(), 1);
+        QCOMPARE(retry.schemaVersion(), 2);
     }
     void literalRootAndLegacyForeignFolder() {
         QTemporaryDir dir;
@@ -329,6 +329,9 @@ private slots:
             QVERIFY(db.open());
             QSqlQuery q(db);
             QVERIFY(q.exec("PRAGMA foreign_keys = ON"));
+            // The v1 queue had no delivery information, even for requests on the wire.
+            QVERIFY(q.exec("ALTER TABLE pending_actions DROP COLUMN delivery_started"));
+            QVERIFY(q.exec("UPDATE schema_version SET version=1"));
             const QStringList seed = {
                 "INSERT INTO accounts(id, kind, name, auth_token, last_sync_at) VALUES (1, 'local', 'Local', NULL, 0), (2, 'freshrss', 'FR', 'tok', 1234)",
                 "INSERT INTO folders(id, account_id, remote_id, title) VALUES (5, 2, 'user/-/label/News', 'News')",
@@ -344,11 +347,26 @@ private slots:
             for (const QString& stmt : seed) QVERIFY2(q.exec(stmt), qPrintable(q.lastError().text() + " in " + stmt));
         }
         QSqlDatabase::removeDatabase("v1");
+        {
+            const auto cleanup = qScopeGuard([] { QSqlDatabase::removeDatabase("migration"); });
+            auto db = QSqlDatabase::addDatabase("QSQLITE", "migration");
+            db.setDatabaseName(path);
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            QVERIFY(q.exec("CREATE TRIGGER stop_upgrade BEFORE UPDATE ON schema_version BEGIN SELECT RAISE(ABORT,'stop'); END"));
+            Store failed; QString error;
+            QVERIFY(!failed.open(path, &error));
+            QVERIFY(!error.isEmpty());
+            QVERIFY(q.exec("SELECT version FROM schema_version"));
+            QVERIFY(q.next()); QCOMPARE(q.value(0).toInt(), 1);
+            QVERIFY(!q.exec("SELECT delivery_started FROM pending_actions"));
+            QVERIFY(q.exec("DROP TRIGGER stop_upgrade"));
+        }
 
         {
             Store s; QString err;
             QVERIFY2(s.open(path, &err), qPrintable(err));
-            QCOMPARE(s.schemaVersion(), 1);
+            QCOMPARE(s.schemaVersion(), 2);
             QCOMPARE(s.accounts().size(), 2);
             QCOMPARE(s.account(2)->authToken, "tok");
             QCOMPARE(s.account(2)->lastSyncAt, 1234);
@@ -359,6 +377,9 @@ private slots:
             QVERIFY(giraffe.isRead); QVERIFY(giraffe.isStarred);
             QCOMPARE(giraffe.remoteId, "tag:1"); QCOMPARE(giraffe.readerHtml, "<p>r</p>");
             QCOMPARE(s.pendingAction(20)->attempts, 2);
+            QCOMPARE(s.pendingAction(21)->scope, "feed:8|9");
+            QVERIFY(s.pendingAction(20)->deliveryStarted);
+            QVERIFY(s.pendingAction(21)->deliveryStarted);
             QCOMPARE(s.pendingActions(2).size(), 2);
 
             QCOMPARE(s.search({ViewKind::All}, "zebra").size(), 1);           // FTS index still keyed by article id

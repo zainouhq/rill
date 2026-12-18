@@ -71,7 +71,6 @@ void SyncEngine::refreshAll(bool force) {
 
 void SyncEngine::queueAccounts(bool force) {
     for (const auto& acc : m_store.accounts()) {
-        m_pruneAccounts.insert(acc.id);
         // Signed-out accounts stay quiet until re-login (or a forced refresh) clears the error:
         // otherwise every cycle re-derives the same auth failure and burns a toast for nothing.
         if (!force && acc.lastError.startsWith("auth:")) continue;
@@ -174,7 +173,10 @@ void SyncEngine::maybePrune() {
 
 void SyncEngine::runAccount(const Job& job) {
     const auto accountOpt = m_store.account(job.accountId);
-    if (accountOpt) m_pruneAccounts.insert(job.accountId);
+    // Local flags are authoritative. For a remote account only the latest
+    // successful state check can tell us which old articles are safe to prune.
+    if (accountOpt && accountOpt->kind == "local") m_pruneAccounts.insert(job.accountId);
+    else m_pruneAccounts.remove(job.accountId);
     Source* source = (accountOpt && m_factory) ? m_factory(*accountOpt, this) : nullptr;
     if (!source) { runNext(); return; }
     const AccountRecord account = *accountOpt;
@@ -214,7 +216,8 @@ void SyncEngine::runAccount(const Job& job) {
                     return;
                 }
                 if (!m_store.account(account.id)) { finishAccount(source, account, {}); return; }
-                source->fetchStateIds([this, source, account, fetchStartedAt](Result<StateSnapshot> state) {
+                const auto version = m_store.dataVersion();
+                source->fetchStateIds([this, source, account, fetchStartedAt, version](Result<StateSnapshot> state) {
                     if (!state.ok && state.error.startsWith("auth:")) {
                         finishAccount(source, account, state.error);
                         return;
@@ -225,13 +228,25 @@ void SyncEngine::runAccount(const Job& job) {
                             finishAccount(source, account, "Missing feed scope for article state");
                             return;
                         }
+                        // Another controller can deliver an undo and clear its queue
+                        // while these IDs are in flight. Validate under the writer lock.
+                        if (!version || !m_store.beginBulk(/*reserveWriter=*/true)) {
+                            finishAccount(source, account, "Cannot verify article state");
+                            return;
+                        }
+                        if (m_store.dataVersion() != version) {
+                            m_store.endBulk(false);
+                            finishAccount(source, account, "Article state changed during refresh. Refresh again.");
+                            return;
+                        }
                         const auto r = m_store.applyRemoteState(account.id, state.value.unreadRemoteIds, state.value.starredRemoteIds, state.value.byFeed);
-                        if (!r.ok) {
+                        if (!m_store.endBulk(r.ok)) {
                             finishAccount(source, account, "Cannot save article state");
                             return;
                         }
                         qCInfo(rillSync) << "reconciled" << account.name << "read" << r.readChanged << "star" << r.starChanged;
                     }
+                    if (state.ok) m_pruneAccounts.insert(account.id);
                     finishAccount(source, account, QString(), fetchStartedAt);
                 });
             });

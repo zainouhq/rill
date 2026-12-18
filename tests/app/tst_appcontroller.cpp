@@ -1755,6 +1755,33 @@ private slots:
         QCOMPARE(e.c.markAllRead(int(ViewKind::Feed), feed), 1); // The write still respects the cutoff.
         QCOMPARE(e.c.unreadCountInView(int(ViewKind::Feed), feed), 1);
     }
+    void undoRestoresOnlyUntouchedRows() {
+        Env e;
+        const auto feed = e.addFeedWithArticles("https://local/feed", 4);
+        const auto removed = e.addFeedWithArticles("https://gone/feed", 1);
+        const auto rows = e.store.articles({ViewKind::Feed, feed});
+        e.c.setRead(rows[0].id, true);
+        QCOMPARE(e.c.markAllRead(int(ViewKind::All), 0), 4);
+        QCOMPARE(e.c.markAllRead(int(ViewKind::All), 0), 0);
+        e.c.setRead(rows[1].id, false);
+        e.c.setRead(rows[1].id, true);
+        e.c.setStarred(rows[2].id, true);
+        e.c.setRead(rows[3].id, false);
+        QVERIFY(e.store.removeFeed(removed));
+        ArticleRecord item; item.feedId = feed; item.guid = "new"; item.title = "arrival"; item.isRead = true;
+        const auto arrival = e.store.insertRemoteArticle(item);
+        e.c.selectView(int(ViewKind::ReadLater), 0);
+        QCOMPARE(e.c.undoMarkRead(), 1);
+        QCOMPARE(e.c.undoMarkRead(), 0);
+        QVERIFY(e.store.article(rows[0].id)->isRead);
+        QVERIFY(e.store.article(rows[1].id)->isRead);
+        QVERIFY(!e.store.article(rows[2].id)->isRead);
+        QVERIFY(e.store.article(rows[2].id)->isStarred);
+        QVERIFY(!e.store.article(rows[3].id)->isRead);
+        QVERIFY(e.store.article(arrival)->isRead);
+        QCOMPARE(e.store.articles({ViewKind::All}).size(), 5);
+        QCOMPARE(e.store.pendingActionCount(), 0);
+    }
     void markAllReadCountsAndQueues() {
         Env e;
         const qint64 feed = e.addFeedWithArticles("https://x/feed", 3);
@@ -1850,6 +1877,288 @@ private slots:
         Store reopened; QVERIFY(reopened.open(path));
         QCOMPARE(reopened.pendingActions(accountId).size(), 501);
         QCOMPARE(reopened.unreadCounts().perAccount.value(accountId), 0);
+    }
+    void undoRollsBackAndRetriesAfterQueueFailure() {
+        QTemporaryDir tmp;
+        const auto path = tmp.filePath("undo.db");
+        qint64 account, starred;
+        {
+            Env e(path);
+            const auto fx = addRemoteAccounts(e.store);
+            account = fx.accA;
+            const auto rows = e.store.articles({ViewKind::Feed, fx.feedA});
+            starred = rows[0].id;
+            e.c.setStarred(starred, true);
+            QCOMPARE(e.c.markAllRead(int(ViewKind::Feed), fx.feedA), 3);
+            FakeSource src;
+            e.engine.queue().drain(src, account, [](auto r) { QCOMPARE(r.pushed, 2); });
+            Store other; QVERIFY(other.open(path));
+            other.setRead(rows[1].id, false);
+            other.setRead(rows[1].id, true);
+            {
+                auto db = QSqlDatabase::addDatabase("QSQLITE", "undo_failure");
+                db.setDatabaseName(path);
+                QVERIFY(db.open());
+                QSqlQuery q(db);
+                QVERIFY(q.exec("CREATE TRIGGER reject_undo BEFORE INSERT ON pending_actions "
+                               "WHEN new.action='unread' BEGIN SELECT RAISE(ABORT,'stop'); END"));
+                QSignalSpy changed(&e.store, &Store::articlesChanged);
+                QSignalSpy failure(&e.c, &AppController::markReadUndoFailed);
+                QCOMPARE(e.c.undoMarkRead(), 0);
+                QCOMPARE(failure.size(), 1);
+                QCOMPARE(changed.count(), 0);
+                QCOMPARE(other.pendingActionCount(), 0);
+                QCOMPARE(other.unreadCount({ViewKind::Feed, fx.feedA}), 0);
+                QVERIFY(q.exec("DROP TRIGGER reject_undo"));
+            }
+            QSqlDatabase::removeDatabase("undo_failure");
+            QCOMPARE(e.c.undoMarkRead(), 2);
+            QVERIFY(other.article(rows[1].id)->isRead);
+        }
+        Store reopened; QVERIFY(reopened.open(path));
+        QVERIFY(reopened.article(starred)->isStarred);
+        QVERIFY(!reopened.article(starred)->isRead);
+        QCOMPARE(reopened.unreadCounts().perAccount.value(account), 2);
+        QCOMPARE(reopened.pendingActions(account).size(), 2);
+        for (const auto& action : reopened.pendingActions(account)) QCOMPARE(action.action, "unread");
+    }
+    void delayedStateCannotOverwriteDeliveredUndo() {
+        QTemporaryDir tmp;
+        const auto path = tmp.filePath("stale.db");
+        Env a(path);
+        AccountRecord account; account.kind = "freshrss"; account.name = "FR";
+        account.id = a.store.addAccount(account);
+        FeedRecord f; f.accountId = account.id; f.title = "Feed"; f.url = "https://example.test/items";
+        f.id = a.store.upsertFeed(f);
+        ArticleRecord item; item.feedId = f.id; item.title = item.guid = item.remoteId = "42";
+        item.fetchedAt = item.publishedAt = 1;
+        const auto id = a.store.insertRemoteArticle(item);
+        struct Delayed : FakeSource {
+            using FakeSource::FakeSource;
+            Callback<StateSnapshot> reply;
+            void fetchStateIds(Callback<StateSnapshot> done) override { reply = std::move(done); }
+        };
+        Delayed* active = nullptr;
+        a.engine.setProviders({{"freshrss", {FreshRssSource::providerCapabilities(), [&](const AccountRecord&, QObject* parent) {
+            return active = new Delayed(parent);
+        }}}});
+        QCOMPARE(a.c.markAllRead(int(ViewKind::Feed), f.id), 1);
+        a.engine.refreshAccount(account.id);
+        QTRY_VERIFY(active && active->reply);
+        QCOMPARE(active->pushed.size(), 1);
+        QCOMPARE(a.c.undoMarkRead(), 1);
+        Env b(path);
+        FakeSource server;
+        b.engine.queue().drain(server, account.id, [](auto r) { QCOMPARE(r.pushed, 1); });
+        QCOMPARE(server.pushed.first().action, "unread");
+        QCOMPARE(a.store.pendingActionCount(), 0);
+        StateSnapshot stale; stale.available = true;
+        active->reply(Result<StateSnapshot>::success(stale));
+        QVERIFY(a.store.article(id));
+        QVERIFY(!a.store.article(id)->isRead);
+        a.engine.refreshAccount(account.id);
+        QTRY_VERIFY(active && active->reply);
+        StateSnapshot fresh; fresh.available = true;
+        fresh.unreadRemoteIds.insert("42");
+        fresh.starredRemoteIds.insert("42");
+        active->reply(Result<StateSnapshot>::success(fresh));
+        QVERIFY(a.store.article(id)->isStarred);
+        QVERIFY(!a.store.article(id)->isRead);
+    }
+    void undoRevealsUnreadFromAnotherConnection() {
+        QTemporaryDir tmp;
+        const auto path = tmp.filePath("hidden.db");
+        Env a(path);
+        const auto feed = a.addFeedWithArticles("https://x/feed", 1);
+        a.c.selectView(int(ViewKind::Feed), feed);
+        const auto id = a.c.articles()->articleIdAt(0);
+        QCOMPARE(a.c.markAllRead(int(ViewKind::Feed), feed), 1);
+        a.c.articles()->clearRead();
+        QCOMPARE(a.c.articles()->count(), 0);
+        Env b(path);
+        b.c.setRead(id, false);
+        QCOMPARE(a.c.undoMarkRead(), 0);
+        QCOMPARE(a.c.articles()->count(), 1);
+        QCOMPARE(a.c.articles()->articleIdAt(0), id);
+        QVERIFY(!a.c.articles()->isReadAt(0));
+    }
+    void undoAcrossControllers_data() {
+        QTest::addColumn<bool>("confirmed");
+        QTest::addColumn<QString>("sequence");
+        for (const auto& test : {"stream-in-flight", "later-stream", "undo-both-streams", "recovered-edits",
+                                 "stream-lost-reply", "reverse-disjoint-streams"})
+            QTest::newRow(test) << false << QString(test);
+        for (const auto& test : {"ids-in-flight", "edit-in-flight", "ids-lost-reply"})
+            QTest::newRow(test) << true << QString(test);
+    }
+    void undoAcrossControllers() {
+        QFETCH(bool, confirmed);
+        QFETCH(QString, sequence);
+        QTemporaryDir tmp;
+        const auto path = tmp.filePath("shared.db");
+        Env a(path);
+        FakeGReaderServer srv;
+        QNetworkAccessManager nam;
+        AccountRecord account; account.kind = "freshrss"; account.name = "FR";
+        account.endpoint = srv.baseUrl(); account.authToken = srv.validToken;
+        account.id = a.store.addAccount(account);
+        FeedRecord f; f.accountId = account.id; f.title = "Feed"; f.url = "https://example.test/items";
+        f.remoteId = "feed/" + f.url;
+        f.id = a.store.upsertFeed(f);
+        ArticleRecord item; item.feedId = f.id; item.title = "story";
+        item.guid = item.remoteId = "tag:google.com,2005:reader/item/0000000000000001";
+        item.fetchedAt = item.publishedAt = 1;
+        const auto id = a.store.insertRemoteArticle(item);
+        FakeGReaderServer::Item remote; remote.longId = item.remoteId; remote.feedStreamId = f.remoteId;
+        srv.items << remote;
+        a.c.selectView(int(ViewKind::Feed), f.id);
+        if (confirmed) {
+            QCOMPARE(a.c.prepareMarkAllRead(), 1);
+            QCOMPARE(a.c.confirmMarkAllRead(), 1);
+        } else QCOMPARE(a.c.markAllRead(int(ViewKind::Feed), f.id), 1);
+
+        const bool disjoint = sequence == "reverse-disjoint-streams";
+        qint64 secondFeed = 0, secondId = 0;
+        if (disjoint) {
+            FeedRecord other; other.accountId = account.id; other.title = "Other"; other.url = "https://example.test/other";
+            other.remoteId = "feed/" + other.url;
+            secondFeed = item.feedId = a.store.upsertFeed(other);
+            item.guid = item.remoteId = "tag:google.com,2005:reader/item/0000000000000002";
+            secondId = a.store.insertRemoteArticle(item);
+            remote.longId = item.remoteId; remote.feedStreamId = other.remoteId;
+            srv.items << remote;
+        }
+        Env b(path);
+        FreshRssSource source(&nam, account, b.store.feeds(account.id), {});
+        std::optional<ActionQueue::DrainResult> result;
+        const auto drain = [&] {
+            result.reset();
+            b.engine.queue().drain(source, account.id, [&](auto r) { result = r; });
+        };
+        if (disjoint) {
+            a.c.setRead(id, false);
+            QCOMPARE(b.c.markAllRead(int(ViewKind::Feed), secondFeed), 1);
+            a.c.setRead(id, true);
+            QCOMPARE(b.c.undoMarkRead(), 1);
+            QCOMPARE(a.c.undoMarkRead(), 0);
+            a.c.setRead(id, false);
+            a.c.setRead(id, true);
+            QVERIFY(a.store.article(id)->isRead);
+        } else if (sequence == "recovered-edits") {
+            a.c.setRead(id, false);
+            // Recreate an uncoalesced sequence left by earlier queue writers.
+            PendingAction edit; edit.accountId = account.id; edit.articleId = id;
+            edit.action = "read"; QVERIFY(b.store.enqueueAction(edit));
+            edit.action = "unread"; QVERIFY(b.store.enqueueAction(edit));
+            QCOMPARE(a.store.pendingActions(account.id).size(), 4);
+            QCOMPARE(a.c.undoMarkRead(), 0);
+        } else if (sequence.endsWith("lost-reply")) {
+            srv.editReply = "invalid";
+            drain();
+            QTRY_VERIFY(result);
+            QCOMPARE(result->failed, 1);
+            QVERIFY(srv.items.first().read);
+            srv.editReply = "OK";
+            QCOMPARE(a.c.undoMarkRead(), 1);
+        } else if (sequence == "later-stream" || sequence == "undo-both-streams") {
+            const bool edit = sequence == "later-stream";
+            b.c.setRead(id, false);
+            QCOMPARE(b.c.markAllRead(int(ViewKind::Feed), f.id), 1);
+            if (edit) b.c.setRead(id, false);
+            QCOMPARE(a.c.undoMarkRead(), 0);
+            if (!edit) QCOMPARE(b.c.undoMarkRead(), 1);
+        } else {
+            drain();
+            QVERIFY(!result);
+            const bool edit = sequence == "edit-in-flight";
+            if (edit) a.c.setRead(id, false);
+            QCOMPARE(a.c.undoMarkRead(), edit ? 0 : 1);
+            QTRY_VERIFY(result);
+            QVERIFY(srv.items.first().read);
+        }
+        drain();
+        QTRY_VERIFY(result);
+        QVERIFY(a.store.pendingActions(account.id).isEmpty());
+        std::optional<Result<StateSnapshot>> state;
+        source.fetchStateIds([&](auto r) { state = r; });
+        QTRY_VERIFY(state);
+        QVERIFY(state->ok && state->value.available);
+        QVERIFY(a.store.applyRemoteState(account.id, state->value.unreadRemoteIds, state->value.starredRemoteIds).ok);
+        QCOMPARE(srv.items.first().read, disjoint);
+        QCOMPARE(a.store.article(id)->isRead, disjoint);
+        if (disjoint) {
+            QVERIFY(!srv.items.last().read);
+            QVERIFY(!a.store.article(secondId)->isRead);
+        }
+    }
+    void undoRemoteReads_data() {
+        QTest::addColumn<bool>("confirmed");
+        QTest::addColumn<int>("delivery");
+        for (bool confirmed : {false, true}) {
+            const QByteArray mode = confirmed ? "ids-" : "stream-";
+            QTest::newRow(mode + "offline") << confirmed << 0;
+            QTest::newRow(mode + "pushed") << confirmed << 1;
+            QTest::newRow(mode + "in-flight") << confirmed << 2;
+        }
+    }
+    void undoRemoteReads() {
+        QFETCH(bool, confirmed);
+        QFETCH(int, delivery);
+        Env e;
+        FakeGReaderServer srv;
+        QNetworkAccessManager nam;
+        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; a.endpoint = srv.baseUrl(); a.authToken = srv.validToken;
+        a.id = e.store.addAccount(a);
+        FeedRecord f; f.accountId = a.id; f.title = "Feed"; f.url = "https://example.test/items";
+        f.remoteId = "feed/" + f.url;
+        f.id = e.store.upsertFeed(f);
+        const auto add = [&](int i, bool read) {
+            ArticleRecord item; item.feedId = f.id; item.title = QString::number(i);
+            item.guid = item.remoteId = QString("tag:google.com,2005:reader/item/%1").arg(i, 16, 16, QChar('0'));
+            item.fetchedAt = item.publishedAt = 1; item.isRead = read;
+            FakeGReaderServer::Item remote; remote.longId = item.remoteId; remote.feedStreamId = f.remoteId;
+            remote.read = read;
+            srv.items << remote;
+            return e.store.insertRemoteArticle(item);
+        };
+        QList<qint64> ids{add(1, false), add(2, false), add(3, false), add(4, true)};
+        e.c.selectView(int(ViewKind::Feed), f.id);
+        if (confirmed) {
+            QCOMPARE(e.c.prepareMarkAllRead(), 3);
+            QCOMPARE(e.c.confirmMarkAllRead(), 3);
+        } else {
+            QCOMPARE(e.c.markAllRead(int(ViewKind::Feed), f.id), 3);
+        }
+        FreshRssSource source(&nam, *e.store.account(a.id), e.store.feeds(a.id), {});
+        std::optional<ActionQueue::DrainResult> result;
+        const auto drain = [&] {
+            result.reset();
+            e.engine.queue().drain(source, a.id, [&](auto r) { result = r; });
+        };
+        if (delivery) drain();
+        if (delivery == 1) {
+            QTRY_VERIFY(result);
+            QCOMPARE(result->pushed, confirmed ? 3 : 1);
+            QVERIFY(srv.items.first().read);
+        }
+        e.c.setRead(ids[1], false);
+        e.c.setRead(ids[1], true);
+        e.c.setRead(ids[2], false);
+        e.c.setStarred(ids[0], true);
+        if (delivery != 2) ids << add(5, false);
+        QCOMPARE(e.c.undoMarkRead(), 1);
+        if (delivery == 2) QTRY_VERIFY(result);
+        if (!delivery) QCOMPARE(e.store.pendingActionCount(), 2); // star and the later read
+        drain();
+        QTRY_VERIFY(result);
+        QVERIFY(e.store.pendingActions(a.id).isEmpty());
+        if (!delivery) QVERIFY(srv.markAllCalls.isEmpty());
+        for (int i = 0; i < ids.size(); ++i) {
+            QCOMPARE(srv.items[i].read, i == 1 || i == 3);
+            QCOMPARE(e.store.article(ids[i])->isRead, srv.items[i].read);
+        }
+        QVERIFY(srv.items[0].starred);
+        QVERIFY(e.store.article(ids[0])->isStarred);
     }
     void confirmedRemoteReadsBatchOnlyCapturedItems() {
         Env e;
@@ -2006,6 +2315,8 @@ private slots:
         QCOMPARE(e.c.confirmMarkAllRead(), 401);
         QCOMPARE(e.store.unreadCount({ViewKind::Feed, feed}), 1);
         QVERIFY(!e.c.articles()->isReadAt(0));
+        QCOMPARE(e.c.undoMarkRead(), 401);
+        QCOMPARE(e.store.unreadCount({ViewKind::Feed, feed}), 402);
     }
     void correctedSearchKeepsConfirmedAccountAndPhrase() {
         Env e;

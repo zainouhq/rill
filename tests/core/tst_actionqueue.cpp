@@ -44,6 +44,42 @@ private slots:
         q.record(acc, art1, "unread", 3);
         QCOMPARE(s.pendingActions(acc).last().action, "unread");
     }
+    void undoCancelledStreamKeepsEarlierAndLaterIntent() {
+        Store s; QVERIFY(s.open(":memory:")); seed(s);
+        ActionQueue q(s);
+        q.record(acc, art1, "unread", 1);
+        const auto stream = q.recordMarkAllRead(acc, "all", 2, 2);
+        q.record(acc, art1, "unread", 2);
+        q.record(acc, art2, "unread", 2);
+        q.record(acc, art2, "read", 2);
+        QVERIFY(q.undoReads(acc, {.restored = {}, .keptRead = {art2}, .keptUnread = {art1}}, stream, 2));
+        QCOMPARE(s.pendingActionsFor(acc, art1).size(), 1);
+        q.record(acc, art1, "read", 3);
+        const auto pending = s.pendingActions(acc);
+        QCOMPARE(pending.size(), 1);
+        QCOMPARE(pending.first().articleId, art2);
+        QCOMPARE(pending.first().action, "read");
+    }
+    void undoUnacknowledgedStreamOrdersCorrections() {
+        Store s; QVERIFY(s.open(":memory:")); seed(s);
+        ActionQueue q(s);
+        const auto stream = q.recordMarkAllRead(acc, "all", 2, 2);
+        FakeSource src;
+        src.failActions.insert("mark_all_read");
+        src.failureMessage = "network: lost response";
+        q.drain(src, acc, [](auto r) { QCOMPARE(r.failed, 1); });
+        src.failureMessage = "http 400: rejected";
+        q.drain(src, acc, [](auto r) { QCOMPARE(r.failed, 1); });
+        QVERIFY(s.pendingAction(stream)->deliveryStarted);
+        QVERIFY(q.undoReads(acc, {.restored = {art1, art2}, .keptRead = {}, .keptUnread = {}}, stream, 3));
+        q.record(acc, art2, "read", 4);
+        src.failActions.clear();
+        q.drain(src, acc, [](auto r) { QCOMPARE(r.pushed, 2); });
+        QCOMPARE(src.pushed.first().action, "mark_all_read");
+        QCOMPARE(src.pushed.last().action, "unread");
+        QCOMPARE(src.pushed.last().articleId, art1);
+        QVERIFY(s.pendingActions(acc).isEmpty());
+    }
     void oppositeNames() {
         QCOMPARE(ActionQueue::opposite("read"), "unread");
         QCOMPARE(ActionQueue::opposite("unread"), "read");
@@ -86,6 +122,51 @@ private slots:
         QVERIFY(!q.recordReads(acc, {art1, foreign}, 7));
         QCOMPARE(s.pendingActionsFor(acc, art1).size(), 1);  // cancellation also rolls back
         QVERIFY(s.pendingActionsFor(acc, foreign).isEmpty());
+    }
+    void claimPrecedesDispatchAndSurvivesInterruption() {
+        QTemporaryDir tmp;
+        const auto path = tmp.filePath("claim.db");
+        const auto cleanup = qScopeGuard([] { QSqlDatabase::removeDatabase("claim-test"); });
+        auto db = QSqlDatabase::addDatabase("QSQLITE", "claim-test");
+        db.setDatabaseName(path);
+        {
+            Store s; QVERIFY(s.open(path)); seed(s);
+            ActionQueue queue(s);
+            queue.record(acc, art1, "read", 1);
+            queue.record(acc, art2, "star", 2);
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            QVERIFY(q.exec("CREATE TRIGGER stop_claim BEFORE UPDATE ON pending_actions BEGIN SELECT RAISE(ABORT,'stop'); END"));
+            FakeSource source;
+            queue.drain(source, acc, [](auto r) { QVERIFY(!r.stoppedOn.isEmpty()); });
+            QVERIFY(source.pushed.isEmpty());
+            QVERIFY(q.exec("DROP TRIGGER stop_claim"));
+            const auto rows = s.pendingActions(acc);
+            QCOMPARE(rows.size(), 2);
+            QVERIFY(!s.claimActions(acc, {rows.first().id, rows.last().id + 1}));
+            QVERIFY(!s.pendingAction(rows.first().id)->deliveryStarted);
+            QVERIFY(!s.claimActions(acc + 1, {rows.first().id}));
+            QVERIFY(!s.pendingAction(rows.first().id)->deliveryStarted);
+            struct Interrupted : FakeSource {
+                void pushAction(const PendingAction& a, const std::optional<ArticleRecord>&, Callback<Unit>) override {
+                    pushed << a; // terminate before acknowledgement
+                }
+            } interrupted;
+            queue.drain(interrupted, acc, [](auto) { QFAIL("unexpected reply"); });
+            QCOMPARE(interrupted.pushed.size(), 1);
+            QVERIFY(q.exec("SELECT delivery_started, attempts FROM pending_actions ORDER BY id"));
+            QVERIFY(q.next()); QCOMPARE(q.value(0).toInt(), 1); QCOMPARE(q.value(1).toInt(), 0);
+            QVERIFY(q.next()); QCOMPARE(q.value(0).toInt(), 0);
+        }
+        Store reopened; QVERIFY(reopened.open(path));
+        ActionQueue queue(reopened);
+        queue.record(acc, art1, "unread", 3);
+        queue.record(acc, art2, "unstar", 3);
+        FakeSource src;
+        queue.drain(src, acc, [](auto r) { QCOMPARE(r.pushed, 2); });
+        QCOMPARE(src.pushed.first().action, "read");
+        QCOMPARE(src.pushed.last().action, "unread");
+        QCOMPARE(reopened.pendingActionCount(), 0);
     }
     void reversalAfterUnacknowledgedPush_data() {
         QTest::addColumn<bool>("restart");
@@ -480,10 +561,17 @@ private slots:
         QCOMPARE(result->pushed, 2);
         QCOMPARE(s.pendingActionCount(), 0);
     }
+    void skipsRowsCoalescedAwayMidDrain_data() {
+        QTest::addColumn<bool>("disk");
+        QTest::newRow("memory") << false;
+        QTest::newRow("file") << true;
+    }
     void skipsRowsCoalescedAwayMidDrain() {
+        QFETCH(bool, disk);
+        QTemporaryDir tmp;
         // The drain snapshots the queue up front: unstarring art2 while "read art1" is on the wire
         // cancels the queued "star art2", which must then not be pushed.
-        Store s; QVERIFY(s.open(":memory:")); seed(s);
+        Store s; QVERIFY(s.open(disk ? tmp.filePath("queue.db") : ":memory:")); seed(s);
         ActionQueue q(s);
         q.record(acc, art1, "read", 1);
         q.record(acc, art2, "star", 2);
