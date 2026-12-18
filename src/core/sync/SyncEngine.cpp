@@ -77,7 +77,10 @@ void SyncEngine::queueAccounts(bool force) {
         m_pruneAccounts.insert(acc.id);
         // Signed-out accounts stay quiet until re-login (or a forced refresh) clears the error:
         // otherwise every cycle re-derives the same auth failure and burns a toast for nothing.
-        if (!force && acc.lastError.startsWith("auth:")) continue;
+        if (!force && acc.lastError.startsWith("auth:")) {
+            if (acc.kind == "miniflux") m_pruneAccounts.remove(acc.id);
+            continue;
+        }
         m_jobs.append([this, id = acc.id, force] { runAccount({id, std::nullopt, force}); });
     }
 }
@@ -181,6 +184,8 @@ void SyncEngine::runAccount(const Job& job) {
     Source* source = (accountOpt && m_factory) ? m_factory(*accountOpt, this) : nullptr;
     if (!source) { runNext(); return; }
     const AccountRecord account = *accountOpt;
+    // Keep the last complete snapshot until the new server flags commit.
+    if (account.kind == "miniflux") m_pruneAccounts.remove(account.id);
     const qint64 now = m_now();
 
     connect(source, &Source::feedFetched, this, [this, id = account.id](qint64, int done, int total) {
@@ -272,6 +277,7 @@ void SyncEngine::fetchImport(Source* source, const AccountRecord& account, const
             };
             m_store.publishImport(this, current, std::move(write), [this, source, account](const QString& error) {
                 if (!error.isEmpty()) return finishAccount(source, account, error);
+                m_pruneAccounts.insert(account.id);
                 emit accountFinished(account.id, {});
                 source->deleteLater();
                 runNext();

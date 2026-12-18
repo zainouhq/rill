@@ -243,14 +243,24 @@ private slots:
         SyncEngine engine(store);
         engine.setProviders(providersFor(store, keys));
         QSignalSpy finished(&engine, &SyncEngine::finished);
+        FeedRecord feed;
+        feed.accountId = a.id; feed.remoteId = "3"; feed.title = "Daily"; feed.url = "https://example.test/rss";
+        ArticleRecord old;
+        old.feedId = store.upsertFeed(feed);
+        old.guid = old.remoteId = "88";
+        old.title = "Expired"; old.publishedAt = old.fetchedAt = 1; old.isRead = true;
+        const auto expired = store.insertRemoteArticle(old);
+        QVERIFY(expired);
         keys->available = false;
         engine.refreshAll(false);
         QTRY_COMPARE(finished.size(), 1);
         QVERIFY(server.requests.isEmpty());
+        QVERIFY(store.article(expired));
         keys->available = true;
         engine.refreshAll(false);
         QTRY_COMPARE(finished.size(), 2);
         QVERIFY(store.account(a.id)->lastSyncAt > 0);
+        QVERIFY(!store.article(expired));
         QVERIFY(store.articleByRemoteId(a.id, "1")->isStarred);
     }
     void interruptedReplyReleasesQueue_data() {
