@@ -107,9 +107,9 @@ Item {
                 keyClick(Qt.Key_Space)
                 verify(!App.markReadOnScroll(account))
                 verify(!toggle().enabled)
-                compare(root.Window.activeFocusItem.label, "Remove account")
+                compare(root.Window.activeFocusItem, root.find(page, c => c.label === "Remove account" && c.visible))
                 keyClick(Qt.Key_Tab)
-                compare(root.Window.activeFocusItem.label, "Add account…")
+                compare(root.Window.activeFocusItem, root.find(page, c => c.label === "Add account…" && c.visible))
             } finally {
                 TestSeed.removeAccount(account)
             }
