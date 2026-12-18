@@ -11,6 +11,7 @@ Dialog {
     property bool busy: false
     property var counts: ({})
     property var choices: []
+    property var originalParentId: 0
     title: removing ? (feed ? "Remove subscription?" : "Remove folder?")
                     : feed ? "Edit subscription" : itemId ? "Edit folder" : "New local folder"
 
@@ -31,7 +32,8 @@ Dialog {
         }
         if (!remove) {
             choices = App.folderChoices(feed ? 0 : id)
-            folders.currentIndex = choices.findIndex(c => c.id === (feed ? details.folderId : details.parentId))
+            originalParentId = feed ? details.folderId : details.parentId
+            folders.currentIndex = choices.findIndex(c => c.id === originalParentId)
         }
         show()
         if (remove) confirm.forceActiveFocus()
@@ -73,7 +75,8 @@ Dialog {
         const parentId = choices[folders.currentIndex].id
         if (feed) {
             busy = true
-            App.editFeed(itemId, name.text, url.text, parentId)
+            // An unchanged choice must not undo a move made while the editor was open.
+            App.editFeed(itemId, name.text, url.text, parentId === originalParentId ? null : parentId)
             return
         }
         if (!name.text.trim()) { error.text = "Enter a folder name."; return }

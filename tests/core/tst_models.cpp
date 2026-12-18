@@ -1,7 +1,10 @@
 #include <QtTest>
+#include <QScopeGuard>
+#include <thread>
 #include <limits>
 #include <QAbstractItemModelTester>
 #include <QRegularExpression>
+#include <QSqlQuery>
 #include "store/Store.h"
 #include "models/SidebarModel.h"
 #include "models/ArticleListModel.h"
@@ -85,6 +88,231 @@ private slots:
         SidebarModel dummy(s);
         QAbstractItemModelTester tester(&dummy);
     }
+    void sidebarRestoresMixedSiblingOrder() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("library.db");
+        {
+            Store s; QVERIFY(s.open(path));
+            const auto f = seed(s);
+            auto beta = *s.feed(f.feedB);
+            beta.sortOrder = -1;
+            s.updateFeed(beta);
+        }
+        Store reopened; QVERIFY(reopened.open(path));
+        SidebarModel m(reopened);
+        QCOMPARE(titles(m).mid(3), QStringList({"Beta", "Tech", "Alpha"}));
+    }
+
+    void sidebarMovesWholeBranchesAcrossFilteredLists() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("library.db");
+        Fx f;
+        {
+            Store s; QVERIFY(s.open(path));
+            f = seed(s);
+            FolderRecord folder; folder.accountId = f.acc; folder.title = "Other";
+            const auto other = s.upsertFolder(folder);
+            FeedRecord hidden; hidden.accountId = f.acc; hidden.folderId = f.folder;
+            hidden.url = "https://hidden/1"; hidden.title = "Aardvark";
+            s.upsertFeed(hidden);
+            hidden.url = "https://hidden/2"; hidden.title = "Zebra";
+            s.upsertFeed(hidden);
+            SidebarModel m(s);
+            QAbstractItemModelTester tester(&m);
+            QSignalSpy changes(&s, &Store::feedsChanged);
+            const auto move = [&](QString source, QString target, QString where) {
+                const auto rows = titles(m);
+                return m.reorder(rows.indexOf(source), rows.indexOf(target), where);
+            };
+            QVERIFY(move("Beta", "Tech", "before"));
+            QCOMPARE(titles(m).mid(3), QStringList({"Beta", "Tech", "Aardvark", "Alpha", "Zebra", "Other"}));
+            QVERIFY(move("Other", "Tech", "inside"));
+            QVERIFY(move("Beta", "Other", "inside"));
+            QCOMPARE(s.feed(f.feedB)->folderId.value(), other);
+            m.setMode(ViewFilter::Unread);
+            QCOMPARE(titles(m).mid(3), QStringList({"Tech", "Alpha", "Other", "Beta"}));
+            QVERIFY(move("Other", "Alpha", "before"));
+            QVERIFY(move("Beta", "Alpha", "after"));
+            m.setMode(ViewFilter::All);
+            QCOMPARE(titles(m).mid(3), QStringList({"Tech", "Aardvark", "Other", "Alpha", "Beta", "Zebra"}));
+            QVERIFY(move("Other", "Beta", "after"));
+            QVERIFY(move("Other", "Local", "root"));
+            QVERIFY(move("Alpha", "Other", "before"));
+            QVERIFY(move("Beta", "Aardvark", "before"));
+            QCOMPARE(changes.size(), 9);
+        }
+        Store s; QVERIFY(s.open(path));
+        SidebarModel m(s);
+        QCOMPARE(titles(m).mid(3), QStringList({"Tech", "Beta", "Aardvark", "Zebra", "Alpha", "Other"}));
+        QCOMPARE(s.feed(f.feedB)->folderId.value(), f.folder);
+        const auto feeds = s.subscriptions(f.acc).feeds.value(f.folder);
+        for (int i = 1; i < feeds.size(); ++i) QVERIFY(feeds[i-1].sortOrder < feeds[i].sortOrder);
+    }
+
+    void sidebarRejectsInvalidDrops() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = seed(s);
+        FolderRecord folder; folder.accountId = f.acc; folder.title = "Child"; folder.parentId = f.folder;
+        s.upsertFolder(folder);
+        AccountRecord other; other.kind = "freshrss"; other.name = "Server";
+        folder.accountId = s.addAccount(other); folder.parentId.reset(); folder.title = "Remote";
+        s.upsertFolder(folder);
+        SidebarModel m(s);
+        const auto rows = titles(m);
+        QSignalSpy changes(&s, &Store::feedsChanged);
+        for (const auto& where : {"before", "inside", "after"}) {
+            QVERIFY(!m.canDrop(rows.indexOf("Tech"), rows.indexOf("Child"), where));
+            QVERIFY(!m.reorder(rows.indexOf("Tech"), rows.indexOf("Alpha"), where));
+            QVERIFY(!m.reorder(rows.indexOf("Beta"), rows.indexOf("Remote"), where));
+            QVERIFY(!m.reorder(rows.indexOf("Alpha"), rows.indexOf("Alpha"), where));
+        }
+        QVERIFY(!m.reorder(rows.indexOf("Remote"), rows.indexOf("Server"), "root"));
+        QVERIFY(!m.reorder(rows.indexOf("Tech"), rows.indexOf("Server"), "root"));
+        QVERIFY(!m.reorder(rows.indexOf("Tech"), rows.indexOf("Beta"), "inside"));
+        QVERIFY(!m.reorder(0, 2, "root"));
+        QCOMPARE(changes.size(), 0);
+        QCOMPARE(titles(m), rows);
+    }
+
+    void manualOrderBelongsToOneParent() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = seed(s);
+        SidebarModel m(s);
+        QVERIFY(m.reorder(titles(m).indexOf("Beta"), titles(m).indexOf("Tech"), "before"));
+        auto beta = *s.feed(f.feedB);
+        beta.title = "Renamed";
+        QVERIFY(s.editFeedDetails(beta, false));
+        QCOMPARE(titles(m).mid(3), QStringList({"Renamed", "Tech", "Alpha"}));
+        beta.folderId = f.folder;
+        QVERIFY(s.editFeedDetails(beta, true));
+        QCOMPARE(titles(m).mid(3), QStringList({"Tech", "Alpha", "Renamed"}));
+    }
+
+    void staleAddressEdit() {
+        QTemporaryDir tmp;
+        auto path = tmp.filePath("db");
+        Store editor, writer;
+        QVERIFY(editor.open(path));
+        const auto f = seed(editor);
+        QVERIFY(writer.open(path));
+        auto correction = *editor.feed(f.feedB);
+        correction.url = "https://new-site.test/feed";
+        QVERIFY(writer.reorderSubscription({f.acc, {ViewKind::Feed, f.feedB}, f.folder, {}, false}));
+        const auto current = *writer.feed(f.feedB);
+        QCOMPARE(current.folderId.value_or(0), f.folder);
+        QVERIFY(current.sortOrder < 0);
+        QVERIFY(editor.saveValidatedFeed(correction, {}, 990));
+        Store reopened; QVERIFY(reopened.open(path));
+        const auto after = *reopened.feed(f.feedB);
+        QCOMPARE(after.url, correction.url);
+        QCOMPARE(after.folderId.value_or(0), f.folder);
+        QCOMPARE(after.sortOrder, current.sortOrder);
+    }
+
+    void concurrentSidebarSnapshot() {
+        QTemporaryDir tmp;
+        const auto path = tmp.filePath("db");
+        Store s; QVERIFY(s.open(path));
+        const auto f = seed(s);
+        FolderRecord folder; folder.accountId = f.acc; folder.title = "Work";
+        const auto other = s.upsertFolder(folder);
+        SidebarModel m(s, ViewFilter::Unread);
+
+        // Either parent may win a read, but only that parent should be visible with both unread items.
+        QSemaphore ready;
+        int moves = 0;
+        std::thread writer([&] {
+            Store db;
+            const bool opened = db.open(path);
+            ready.release();
+            if (!opened) return;
+            for (; moves < 60; ++moves) {
+                const auto parent = moves % 2 ? f.folder : other;
+                if (!db.reorderSubscription({f.acc, {ViewKind::Feed, f.feedA}, parent, {}, false})) return;
+            }
+        });
+        const auto join = qScopeGuard([&] { if (writer.joinable()) writer.join(); });
+        ready.acquire();
+        for (int i = 0; i < 60; ++i) {
+            m.rebuild();
+            const auto feed = m.rowForView(int(ViewKind::Feed), f.feedA);
+            QVERIFY(feed > 0);
+            const auto parent = m.rows().at(feed - 1);
+            QCOMPARE(parent.kind, "folder");
+            QCOMPARE(parent.unread, 2);
+            QVERIFY(m.rowForView(int(ViewKind::Folder), parent.itemId == f.folder ? other : f.folder) < 0);
+        }
+        writer.join();
+        QCOMPARE(moves, 60);
+    }
+
+    void failedSidebarReadKeepsMembership() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = seed(s);
+        SidebarModel m(s);
+        const auto before = titles(m);
+        // Shadow the table for one read. No rows or lookup sets should be published.
+        QSqlQuery q(QSqlDatabase::database(QSqlDatabase::connectionNames().filter("rill_").first()));
+        QVERIFY(q.exec("CREATE TEMP TABLE folders (id INTEGER)"));
+        m.rebuild();
+        QCOMPARE(titles(m), before);
+        QVERIFY(m.contains(ViewKind::Folder, f.folder));
+        QVERIFY(q.exec("DROP TABLE temp.folders"));
+        m.rebuild();
+        QVERIFY(m.reorder(before.indexOf("Beta"), before.indexOf("Tech"), "inside"));
+        QCOMPARE(s.feed(f.feedB)->folderId.value_or(0), f.folder);
+    }
+
+    void staleDropAnchor() {
+        QTemporaryDir dir;
+        Store s, other;
+        const auto path = dir.filePath("db");
+        QVERIFY(s.open(path));
+        const auto f = seed(s);
+        SidebarModel model(s);
+        const auto a = model.rowForView(int(ViewKind::Feed), f.feedA);
+        const auto b = model.rowForView(int(ViewKind::Feed), f.feedB);
+        const auto folder = model.rowForView(int(ViewKind::Folder), f.folder);
+        QVERIFY(model.canDrop(a, b, "before"));
+        QVERIFY(model.canDrop(a, folder, "after"));
+        QVERIFY(other.open(path));
+        auto moved = *other.feed(f.feedB);
+        moved.folderId = f.folder;
+        QVERIFY(other.updateFeed(moved));
+        QVERIFY(!model.canDrop(a, b, "before"));
+        QVERIFY(!model.canDrop(a, b, "after"));
+        QVERIFY(!model.reorder(a, b, "before"));
+        QVERIFY(model.canDrop(a, folder, "after"));
+        QVERIFY(other.removeFolder(f.folder));
+        QVERIFY(!model.canDrop(a, folder, "after"));
+        QVERIFY(!model.reorder(a, folder, "after"));
+        QVERIFY(model.canDrop(a, b, "before"));
+        QVERIFY(model.reorder(a, b, "before"));
+    }
+
+    void sidebarRollsBackFailedSiblingWrite() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("library.db");
+        Store s; QVERIFY(s.open(path));
+        const auto f = seed(s);
+        {
+            auto db = QSqlDatabase::addDatabase("QSQLITE", "stop-reorder");
+            db.setDatabaseName(path);
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            QVERIFY(q.exec("CREATE TRIGGER stop_reorder BEFORE UPDATE OF sort_order ON feeds "
+                           "WHEN NEW.title = 'Beta' BEGIN SELECT RAISE(ABORT, 'stop'); END"));
+        }
+        QSqlDatabase::removeDatabase("stop-reorder");
+        SidebarModel m(s);
+        QSignalSpy changes(&s, &Store::feedsChanged);
+        QVERIFY(!m.reorder(titles(m).indexOf("Beta"), titles(m).indexOf("Tech"), "inside"));
+        QCOMPARE(changes.size(), 0);
+        QCOMPARE(s.feed(f.feedA)->sortOrder, 0);
+        QCOMPARE(s.folder(f.folder)->sortOrder, 0);
+        QVERIFY(!s.feed(f.feedB)->folderId);
+    }
+
     void nestedSidebarRetainsAncestorsAndCollapsedChildren() {
         Store s; QVERIFY(s.open(":memory:"));
         const auto f = seed(s);

@@ -11,6 +11,116 @@ Rectangle {
     signal viewSelected(int viewKind, var itemId)
     signal manageRequested(int kind, var itemId, bool removing, var parentId)
 
+    // Keep the source identity across hover expansion and delegate recycling.
+    // A structural reset cancels the gesture rather than reusing a stale target.
+    property int sourceKind: -1
+    property var sourceId: 0
+    property int targetRow: -1
+    property string placement: ""
+    property bool pointerTarget: false
+    readonly property bool pendingDrag: drag.pressedKind >= 0 && !reordering
+    property bool validDrop: false
+    readonly property bool reordering: sourceKind >= 0
+    readonly property bool picking: reordering && !drag.active
+    signal reorderStarted()
+
+    function sourceRow() { return App.sidebar.rowForView(sourceKind, sourceId) }
+    function startMove(row) {
+        if (drag.cancelled || !App.sidebar.canDrag(row)) return
+        sourceId = roleAt(row, Qt.UserRole + 5)
+        sourceKind = roleAt(row, Qt.UserRole + 6)
+        targetRow = row
+        reorderStarted()
+        forceActiveFocus()
+        if (!drag.active) list.positionViewAtIndex(row, ListView.Contain)
+    }
+    function cancelMove() {
+        // Escape and model resets cancel the whole press, including a pending tap.
+        if (drag.pressed) drag.cancelled = true
+        pointerTarget = false
+        drag.pressedKind = -1
+        expand.stop()
+        sourceKind = -1
+        targetRow = -1
+        placement = ""
+        validDrop = false
+    }
+    function refreshDrop() {
+        validDrop = reordering && targetRow >= 0 && list.model.canDrop(sourceRow(), targetRow, placement)
+        return validDrop
+    }
+    function finishMove(keepInvalid = false) {
+        const from = sourceRow(), to = targetRow, where = placement, valid = refreshDrop()
+        if (!valid && keepInvalid) return
+        const kind = sourceKind, id = sourceId
+        cancelMove()
+        if (!valid) return
+        if (!App.sidebar.reorder(from, to, where)) { App.toast("Could not save subscription order."); return }
+        Qt.callLater(function() {
+            pane.syncSelection()
+            const moved = App.sidebar.rowForView(kind, id)
+            if (moved >= 0) list.positionViewAtIndex(moved, ListView.Contain)
+        })
+    }
+    function aim(row, where, pointer) {
+        pointerTarget = !!pointer
+        if (row === targetRow && placement === where) return
+        expand.stop()
+        targetRow = row
+        placement = where
+        refreshDrop()
+        if (where === "inside" && list.model.canExpandDuringMove(sourceRow(), row)) {
+            if (pointer) expand.start()
+            else list.model.toggleFolder(roleAt(row, Qt.UserRole + 5))
+        }
+    }
+    function pointAt(x, y) {
+        const item = x >= 0 && x < list.width && y >= 0 && y < list.height
+                   ? list.itemAt(x, y + list.contentY) as SidebarRow : null
+        if (!item) { aim(-1, "", true); return }
+        const fraction = (y + list.contentY - item.y) / item.height
+        const inside = item.isFolder && fraction >= 0.25 && fraction <= 0.75
+        aim(item.index, item.isAccount ? "root" : inside ? "inside" : fraction < 0.5 ? "before" : "after", true)
+    }
+    function moveKey(key) {
+        if (key === Qt.Key_Escape) { cancelMove(); return }
+        if (!picking) return
+        if (key === Qt.Key_Return || key === Qt.Key_Enter) { finishMove(true); return }
+        let row = targetRow < 0 ? sourceRow() : targetRow
+        if (key === Qt.Key_Left || key === Qt.Key_Right) {
+            if (placement === "root") return
+            const choices = roleAt(row, Qt.UserRole + 1) === "folder" ? ["before", "inside", "after"] : ["before", "after"]
+            const step = key === Qt.Key_Right ? 1 : -1
+            aim(row, choices[(choices.indexOf(placement) + step + choices.length) % choices.length], false)
+            return
+        }
+        if (key !== Qt.Key_Home && key !== Qt.Key_Up && key !== Qt.Key_Down) return
+        row = App.sidebar.nextDropRow(sourceRow(), row, key === Qt.Key_Home ? 0 : key === Qt.Key_Up ? -1 : 1)
+        if (row < 0) return
+        aim(row, roleAt(row, Qt.UserRole + 1) === "account" ? "root" : key === Qt.Key_Down ? "after" : "before", false)
+        list.positionViewAtIndex(row, ListView.Contain)
+    }
+    Shortcut { autoRepeat: false; sequence: "Escape"; enabled: pane.pendingDrag; onActivated: pane.cancelMove() }
+    Keys.onShortcutOverride: event => { if (reordering || (pendingDrag && event.key === Qt.Key_Escape)) event.accepted = true }
+    Keys.onPressed: event => {
+        if (pendingDrag && event.key === Qt.Key_Escape) { cancelMove(); event.accepted = true; return }
+        if (!reordering) return
+        if (!event.isAutoRepeat || (event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter))
+            moveKey(event.key)
+        event.accepted = true
+    }
+    onActiveFocusChanged: if (!activeFocus && reordering) cancelMove()
+
+    Timer {
+        id: expand
+        interval: 550
+        onTriggered: {
+            if (!list.model.canExpandDuringMove(pane.sourceRow(), pane.targetRow)) return
+            const id = pane.roleAt(pane.targetRow, Qt.UserRole + 5)
+            list.model.toggleFolder(id)
+        }
+    }
+
     function manageCurrent(removing) {
         if (list.currentIndex >= 0 && (App.viewKind === 4 || App.viewKind === 5))
             manageRequested(App.viewKind, App.viewId, removing, 0)
@@ -52,17 +162,27 @@ Rectangle {
     // Model change handlers are connected before ListView's own, so defer: syncing now would be shifted again by the view.
     Connections {
         target: App.sidebar
-        function onModelAboutToBeReset() { if (pane._savedY < 0) pane._savedY = list.contentY }
+        function onModelAboutToBeReset() { pane.cancelMove(); if (pane._savedY < 0) pane._savedY = list.contentY }
         function onModelReset() { Qt.callLater(pane.afterReset) }
         function onRowsRemoved() { Qt.callLater(pane.syncSelection) }     // folder collapse can remove the currently-selected feed's row
         function onRowsInserted() { Qt.callLater(pane.syncSelection) }    // folder expand restores it
     }
 
     FocusInset { active: pane.paneFocused }
+    // Keep a cancelled row tap from reaching the overlay scrim underneath.
+    TapHandler { gesturePolicy: TapHandler.ReleaseWithinBounds }
     ListView {
         id: list
         anchors.fill: parent
         anchors.topMargin: 8
+        anchors.bottomMargin: hint.visible ? hint.implicitHeight : 0
+        acceptedButtons: Qt.NoButton // keep touch flicks and wheel scrolling, reserve mouse drags for moves
+        onContentYChanged: {
+            if (drag.active && pane.reordering)
+                pane.pointAt(drag.centroid.position.x, drag.centroid.position.y - list.y)
+            else if (pane.picking && pane.pointerTarget && hover.hovered)
+                pane.pointAt(hover.point.position.x, hover.point.position.y - list.y)
+        }
         model: App.sidebar
         clip: true
         currentIndex: -1
@@ -74,9 +194,11 @@ Rectangle {
         displaced: Transition { NumberAnimation { properties: "y"; duration: Style.d(Style.folder); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeInOutCubic } }
         delegate: SidebarRow {
             width: ListView.view.width
-            selected: false
-            onActivated: pane.selectRow(index)
-            onToggled: App.sidebar.toggleFolder(model.itemId)
+            selected: pane.reordering && pane.sourceKind === model.viewKind && pane.sourceId === model.itemId
+            invalidTarget: pane.picking && !pane.validDrop && pane.placement !== "" && index === pane.targetRow
+            dropPosition: pane.validDrop && index === pane.targetRow ? pane.placement : ""
+            onActivated: if (!drag.cancelled) pane.selectRow(index)
+            onToggled: if (!drag.cancelled) App.sidebar.toggleFolder(model.itemId)
             onMenuRequested: function(x, y) {
                 const isFeed = model.kind === "feed", d = isFeed ? App.feedDetails(model.itemId) : App.folderDetails(model.itemId)
                 feedMenu.isFolder = model.kind === "folder"
@@ -86,6 +208,97 @@ Rectangle {
             }
         }
     }
+    // Keep the grab on the viewport, not a row that can scroll out of existence.
+    DragHandler {
+        id: drag
+        target: null
+        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+        property bool pressed: false
+        property bool cancelled: false
+        property int pressedKind: -1
+        property var pressedId: 0
+        onActiveChanged: if (active) {
+            if (!pane.reordering && pressedKind >= 0)
+                pane.startMove(list.model.rowForView(pressedKind, pressedId))
+            if (pane.reordering) pane.pointAt(centroid.position.x, centroid.position.y - list.y)
+        }
+        onCentroidChanged: if (active && pane.reordering) pane.pointAt(centroid.position.x, centroid.position.y - list.y)
+        onGrabChanged: function(transition, point) {
+            if (transition === PointerDevice.GrabPassive) {
+                // Capture identity before the drag threshold. In picking mode
+                // the press chooses a destination for an existing move.
+                pressed = true
+                cancelled = false
+                pressedKind = -1
+                if (pane.reordering) return
+                const p = list.mapFromItem(null, point.scenePosition)
+                const row = list.indexAt(p.x, p.y + list.contentY)
+                if (list.model.canDrag(row)) {
+                    pressedKind = pane.roleAt(row, Qt.UserRole + 6)
+                    pressedId = pane.roleAt(row, Qt.UserRole + 5)
+                }
+                return
+            }
+            if (transition === PointerDevice.UngrabPassive || transition === PointerDevice.CancelGrabPassive) {
+                pressed = false
+                pressedKind = -1
+                cancelled = false
+            }
+            if (!pane.reordering) return
+            if (transition === PointerDevice.UngrabExclusive) {
+                // A release can arrive without a final move event.
+                const p = list.mapFromItem(null, point.scenePosition)
+                pane.pointAt(p.x, p.y)
+                pane.finishMove()
+            } else if (transition === PointerDevice.CancelGrabExclusive) pane.cancelMove()
+        }
+    }
+    Timer {
+        interval: 32
+        repeat: true
+        running: drag.active && pane.reordering
+        onTriggered: {
+            const p = Qt.point(drag.centroid.position.x, drag.centroid.position.y - list.y)
+            if (p.x < 0 || p.x >= list.width || p.y < 0 || p.y >= list.height) return
+            const edge = Math.min(24, list.height / 4)
+            const step = p.y < edge ? -1 : p.y > list.height - edge ? 1 : 0
+            if (!step) return
+            list.contentY = Math.max(list.originY, Math.min(list.originY + list.contentHeight - list.height,
+                                                           list.contentY + step * 8))
+        }
+    }
+    // Keep tracking hover when idle. Enabling hover on Ctrl+M synthesizes
+    // a position event that replaces the keyboard target under a parked mouse.
+    HoverHandler {
+        id: hover
+        property point previous: Qt.point(-1, -1)
+        onPointChanged: {
+            if (previous.x === point.scenePosition.x && previous.y === point.scenePosition.y) return
+            previous = point.scenePosition
+            if (pane.picking) pane.pointAt(point.position.x, point.position.y - list.y)
+        }
+    }
+    MouseArea {
+        anchors.fill: list
+        enabled: pane.picking
+        onClicked: mouse => {
+            pane.pointAt(mouse.x, mouse.y)
+            pane.finishMove(true)
+        }
+    }
+    Text {
+        id: hint
+        anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+        visible: pane.picking
+        padding: 6
+        font.family: Theme.fontFamily
+        font.pixelSize: Style.px(11)
+        color: Theme.foreground
+        wrapMode: Text.Wrap
+        text: "↑↓ Target   ←→ Position\nHome Root   Esc Cancel"
+              + (pane.validDrop ? "\nEnter Move" : pane.placement ? "\nCannot move here" : "\nChoose a target")
+    }
+
     component StyledItem: Controls.MenuItem {
         id: mi
         height: visible ? implicitHeight : 0
@@ -110,6 +323,15 @@ Rectangle {
             text: feedMenu.isFeed ? "Edit subscription…" : "Edit folder…"
             visible: feedMenu.editable
             onTriggered: pane.manageRequested(feedMenu.isFeed ? 5 : 4, feedMenu.feedId, false, 0)
+        }
+        StyledItem {
+            text: "Reorder…"
+            visible: feedMenu.editable
+            onTriggered: {
+                // Let the menu return focus before starting keyboard navigation.
+                const kind = feedMenu.isFeed ? 5 : 4, id = feedMenu.feedId
+                Qt.callLater(() => pane.startMove(App.sidebar.rowForView(kind, id)))
+            }
         }
         StyledItem {
             text: feedMenu.isFolder ? "New subfolder…" : "New folder…"

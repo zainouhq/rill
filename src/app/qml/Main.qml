@@ -183,6 +183,7 @@ ApplicationWindow {
             // A click (or N/P) opens the selected view: closes the overlay or pushes the list. J/K only
             // move the selection, so subscriptions can be browsed; Enter then opens the list.
             onViewSelected: function(kind, id) { if (!win.browsingSidebar && win.mode !== 3) win.ensureFocusVisible(2) }
+            onReorderStarted: win.focusPane(1)
             onManageRequested: function(kind, itemId, removing, parentId) { editor.begin(kind, itemId, removing, parentId) }
             Behavior on x { enabled: panes.animate; NumberAnimation { duration: Style.d(win.mode === 1 ? Style.stackPush : win.mode === 2 ? Style.overlaySlide : Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
             Behavior on width { enabled: panes.animate; NumberAnimation { duration: Style.d(Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
@@ -336,7 +337,7 @@ ApplicationWindow {
     Shortcut { sequences: ["K"]; enabled: win.keysEnabled; onActivated: win.step(-1) }
     // Overlay/stack modes: Enter opens what J/K selected (accounts → sidebar → the selected view's list).
     // From the list (any mode) it goes to the rendered article, as Right would without the web page.
-    Shortcut { sequences: ["Return", "Enter"]
+    Shortcut { autoRepeat: false; sequences: ["Return", "Enter"]
                enabled: win.keysEnabled && ((win.mode !== 3 && win.focusedPane <= 1) || (win.focusedPane === 2 && articleView.articleId > 0))
                onActivated: win.ensureFocusVisible(win.focusedPane + 1) }
     Shortcut { sequences: ["N"]; enabled: win.keysEnabled; onActivated: sidebar.next() }
@@ -359,6 +360,7 @@ ApplicationWindow {
     Shortcut { sequences: ["/"]; enabled: win.keysEnabled; onActivated: { win.ensureFocusVisible(2); articleList.focusSearch() } }
     Shortcut { sequences: ["Ctrl+F"]; enabled: !win.modal; onActivated: { win.ensureFocusVisible(2); articleList.focusSearch() } }
     Shortcut { sequence: "Ctrl+Shift+N"; enabled: win.keysEnabled; onActivated: editor.begin(4, 0, false, 0) }
+    Shortcut { sequence: "Ctrl+M"; enabled: win.arrowsEnabled && win.focusedPane === 1; onActivated: sidebar.startMove(App.sidebar.rowForView(App.viewKind, App.viewId)) }
     Shortcut { sequence: "F2"; enabled: win.arrowsEnabled && win.focusedPane === 1; onActivated: sidebar.manageCurrent(false) }
     Shortcut { sequence: "Delete"; enabled: win.arrowsEnabled && win.focusedPane === 1; onActivated: sidebar.manageCurrent(true) }
     Shortcut { sequences: ["Ctrl+N", "Meta+N"]; enabled: !win.modal; onActivated: addFeed.show() }
@@ -375,7 +377,7 @@ ApplicationWindow {
                onActivated: win.toggleShortcuts(); onActivatedAmbiguously: win.toggleShortcuts() }
     // Dialogs first: one opened from Settings sits above it and must close before Settings does.
     Shortcut { sequences: ["Ctrl+,"]; enabled: !dialogs.dialogOpen; onActivated: settingsPage.open ? settingsPage.close() : settingsPage.show() }
-    Shortcut { sequences: ["Escape"]; onActivated: {
+    Shortcut { autoRepeat: false; sequences: ["Escape"]; enabled: !sidebar.pendingDrag; onActivated: {
         if (shortcutsDlg.open) shortcutsDlg.close(); else if (addFeed.open) addFeed.close(); else if (addUrl.open) addUrl.close(); else if (confirm.open) confirm.close(); else if (editor.open) editor.close(); else if (freshRss.open) freshRss.close()
         else if (settingsPage.open) settingsPage.close()
         else if (articleList.searchOpen) { articleList.closeSearch(); win.focusPane(2) }

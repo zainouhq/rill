@@ -88,6 +88,12 @@ public:
     }
     Q_INVOKABLE void removeFolder(qint64 id) { m_store.removeFolder(id); }
 
+    Q_INVOKABLE qint64 addRemoteAccount() {
+        rill::AccountRecord account; account.kind = "freshrss"; account.name = "Remote";
+        return m_store.addAccount(account);
+    }
+    Q_INVOKABLE void removeAccount(qint64 id) { m_store.removeAccount(id); }
+
     Q_INVOKABLE void resetArticles() {
         for (int i = 0; i < m_seedIds.size(); ++i) {
             m_store.setStarred(m_seedIds[i], false);

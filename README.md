@@ -38,6 +38,11 @@ Accounts stays hidden until you press `Left` on the subscriptions pane; `Right` 
   address and keeps your articles, stars and Reader View preference. Press `Delete` in
   the sidebar to review a removal or `Esc` to cancel. Removing a folder moves its
   contents up one level. Removing a feed deletes its articles, including starred ones.
+- **Reorder Local.** Drag a feed or folder to a row’s top or bottom edge, the center of a
+  folder, or the Local heading to move it to the top level. Hover over a closed folder to
+  expand it. You can also choose **Reorder…** from the context menu or press `Ctrl+M`
+  in the sidebar. Use Up and Down to pick a row, Left and Right to choose before, inside
+  or after, and Home for the top level. Press Enter to move or Esc to cancel.
 - **View modes.** The switch at the bottom of the article list (or `Ctrl+1` / `Ctrl+2` /
   `Ctrl+3`) shows Starred, Unread or All. In Unread and Starred, subscriptions with nothing to
   show are hidden. The one you have open stays until you move to another, and failing feeds

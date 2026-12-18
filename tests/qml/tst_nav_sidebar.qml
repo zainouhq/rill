@@ -117,6 +117,43 @@ Item {
             keyClick(Qt.Key_Return)
             tryVerify(() => rowOf("feed", "Renamed large ID") < 0)
         }
+        function test_addressEditKeepsMoveWhileDialogOpen() {
+            const win = activeWindow()
+            const folder = App.saveFolder(0, "Work", 0)
+            const id = TestSeed.addFeedWithUnread(1)
+            try {
+                wait(100) // Let the article delegates finish loading before the model changes.
+                App.selectView(5, id)
+                keyClick(Qt.Key_F2)
+                verify(win.modal)
+                const address = findChild(win.contentItem, "subscriptionUrl")
+                const url = TestSeed.servePage("<rss><channel><title>New</title></channel></rss>")
+                address.text = url
+                // Commit a move while the editor still shows its original root choice.
+                verify(App.sidebar.reorder(rowOf("feed", "Bulk"), rowOf("folder", "Work"), "inside"))
+                compare(App.feedDetails(id).folderId, folder)
+                keyClick(Qt.Key_Return)
+                tryVerify(() => !win.modal)
+                compare(App.feedDetails(id).url, url)
+                compare(App.feedDetails(id).folderId, folder)
+
+                // Choosing the root explicitly must still move the feed.
+                keyClick(Qt.Key_F2)
+                verify(win.modal)
+                keyClick(Qt.Key_Tab)
+                keyClick(Qt.Key_Tab)
+                keyClick(Qt.Key_Up)
+                keyClick(Qt.Key_Up)
+                keyClick(Qt.Key_Return)
+                tryVerify(() => !win.modal)
+                compare(App.feedDetails(id).folderId, 0)
+            } finally {
+                App.selectView(3, 0)
+                TestSeed.removeFeed(id)
+                TestSeed.removeFolder(folder)
+            }
+        }
+
         function test_confirmOnlyOriginalDescendantArticles() {
             const win = activeWindow()
             const parent = App.saveFolder(0, "Parent", 0)
@@ -266,6 +303,443 @@ Item {
                 TestSeed.setTheme(true, 12)
             }
         }
+        function test_moveSource_data() { return [{tag: "escape", escape: true}, {tag: "reset", reset: true}, {tag: "switch to drag", reset: false}] }
+        function test_moveSource(data) {
+            const motion = App.settings.reduceMotion
+            const lv = listView()
+            const tmp = App.saveFolder(0, "A new folder", 0)
+            const bulk = TestSeed.addFeedWithUnread(1)
+            try {
+                App.settings.reduceMotion = true
+                root.height = 540
+                wait(150)
+                const beta = rowOf("feed", "Beta")
+                const id = role(beta, 5)
+                if (data.escape) sb.forceActiveFocus()
+                else if (!data.reset) sb.startMove(beta)
+                const before = lv.itemAtIndex(data.reset || data.escape ? beta : rowOf("feed", "Bulk"))
+                const from = before.mapToItem(sb, 70, before.height / 2)
+                mousePress(sb, from.x, from.y)
+                if (data.escape) keyClick(Qt.Key_Escape)
+                if (data.reset) TestSeed.removeFolder(tmp)
+                wait(100)
+                const tech = lv.itemAtIndex(rowOf("folder", "Tech"))
+                const to = tech.mapToItem(sb, 70, tech.height / 2)
+                mouseMove(sb, from.x, from.y - 22)
+                mouseMove(sb, to.x, to.y)
+                mouseRelease(sb, to.x, to.y)
+                wait(100)
+                compare(App.feedDetails(bulk).folderId, 0)
+                compare(App.feedDetails(id).folderId, data.reset || data.escape ? 0 : role(rowOf("folder", "Tech"), 5))
+            } finally {
+                sb.cancelMove()
+                if (!data.reset) TestSeed.removeFolder(tmp)
+                TestSeed.removeFeed(bulk)
+                const beta = role(rowOf("feed", "Beta"), 5)
+                if (App.feedDetails(beta).folderId) App.editFeed(beta, "Beta", App.feedDetails(beta).url, 0)
+                root.height = 300
+                App.settings.reduceMotion = motion
+            }
+        }
+        function test_cancelUntilRelease_data() {
+            return [{tag: "tap", tap: true}, {tag: "drag"}, {tag: "reset during drag", reset: true},
+                    {tag: "picker", picker: true}, {tag: "reset in picker", picker: true, reset: true}]
+        }
+        function test_cancelUntilRelease(data) {
+            const win = activeWindow({width: 1080, height: 620})
+            const sidebar = win.parts.sidebar
+            const lv = find(sidebar, c => c.itemAtIndex !== undefined)
+            const alpha = role(rowOf("feed", "Alpha"), 5)
+            const tech = App.feedDetails(alpha).folderId
+            const beta = role(rowOf("feed", "Beta"), 5)
+            App.selectView(5, alpha)
+            tryCompare(sidebar, "currentRow", rowOf("feed", "Alpha"))
+            wait(250)
+            compare(win.focusedPane, 1)
+            if (data.picker) {
+                sidebar.startMove(rowOf("feed", "Beta"))
+                tryCompare(sidebar, "picking", true)
+            }
+            const item = lv.itemAtIndex(rowOf("feed", "Beta"))
+            const pt = item.mapToItem(sidebar, 70, item.height / 2)
+            mousePress(sidebar, pt.x, pt.y)
+            if (!data.tap && !data.picker) {
+                mouseMove(sidebar, pt.x, pt.y - 24)
+                mouseMove(sidebar, pt.x, pt.y)
+                tryCompare(sidebar, "reordering", true)
+            }
+            const tmp = data.reset ? TestSeed.addFeedWithUnread(1) : 0
+            if (!data.reset) keyClick(Qt.Key_Escape)
+            if (!data.tap) keyClick(Qt.Key_M, Qt.ControlModifier)
+            const cancelled = !sidebar.reordering
+            if (data.picker) {
+                mouseMove(sidebar, pt.x, pt.y - 24)
+                mouseMove(sidebar, pt.x, pt.y)
+            }
+            mouseRelease(sidebar, pt.x, pt.y)
+            if (tmp) TestSeed.removeFeed(tmp)
+            verify(cancelled)
+            compare(win.focusedPane, 1)
+            compare(App.viewId, alpha)
+            compare(App.feedDetails(alpha).folderId, tech)
+            compare(App.feedDetails(beta).folderId, 0)
+            verify(!sidebar.reordering)
+            if (data.tap) {
+                mouseClick(sidebar, pt.x, pt.y)
+                tryCompare(App, "viewId", beta)
+                tryCompare(win, "focusedPane", 2)
+                return
+            }
+            keyClick(Qt.Key_M, Qt.ControlModifier)
+            tryCompare(sidebar, "picking", true)
+            keyClick(Qt.Key_Escape)
+        }
+
+        function test_invalidPointerDrop() {
+            const remote = TestSeed.addRemoteAccount()
+            const child = App.saveFolder(0, "Child", role(rowOf("folder", "Tech"), 5))
+            const lv = listView()
+            try {
+                root.height = 540
+                wait(200)
+                const tech = rowOf("folder", "Tech")
+                for (const target of [rowOf("folder", "Child"), rowOf("account", "Remote")]) {
+                    verify(target > tech)
+                    const from = lv.itemAtIndex(tech), to = lv.itemAtIndex(target)
+                    const a = from.mapToItem(sb, 70, from.height / 2)
+                    const b = to.mapToItem(sb, 70, to.height / 2)
+                    mousePress(sb, a.x, a.y)
+                    mouseMove(sb, a.x, a.y + 22)
+                    mouseMove(sb, b.x, b.y)
+                    const aimed = sb.targetRow, valid = sb.validDrop
+                    mouseRelease(sb, b.x, b.y)
+                    compare(aimed, target)
+                    verify(!valid)
+                    compare(rowOf("folder", "Tech"), tech)
+                    compare(App.folderDetails(child).parentId, role(tech, 5))
+                }
+            } finally {
+                TestSeed.removeFolder(child)
+                TestSeed.removeAccount(remote)
+                root.height = 300
+            }
+        }
+
+        function test_dropKeepsMovedRowVisible() {
+            const lv = listView(), ids = []
+            try {
+                // Keep manual sibling ranks confined to this fixture.
+                const parent = App.saveFolder(0, "Work", 0)
+                ids.push(parent)
+                for (let i = 10; i < 30; ++i) ids.push(App.saveFolder(0, "Item " + i, parent))
+                const ix = App.sidebar.rowForView(4, ids[20])
+                tryVerify(() => sb._savedY < 0)
+                lv.positionViewAtEnd()
+                tryVerify(() => lv.contentY > 200 && !!lv.itemAtIndex(ix))
+                const from = lv.itemAtIndex(ix), to = lv.itemAtIndex(ix - 2)
+                const a = from.mapToItem(sb, 75, from.height / 2)
+                const b = to.mapToItem(sb, 75, 3)
+                mousePress(sb, a.x, a.y)
+                mouseMove(sb, a.x, a.y - 23)
+                mouseMove(sb, b.x, b.y)
+                mouseRelease(sb, b.x, b.y)
+                wait(250)
+                compare(App.sidebar.rowForView(4, ids[20]), ix - 2)
+                compare(lv.currentIndex, 0)
+                const moved = lv.itemAtIndex(ix - 2)
+                verify(moved && moved.y >= lv.contentY && moved.y < lv.contentY + lv.height)
+            } finally {
+                while (ids.length) TestSeed.removeFolder(ids.pop())
+            }
+        }
+
+        function test_arrowAfterSmartHover() {
+            const lv = listView()
+            mouseMove(sb, 50, 180)
+            sb.startMove(rowOf("feed", "Beta"))
+            try {
+                wait(100)
+                lv.positionViewAtBeginning()
+                const first = lv.itemAtIndex(0)
+                const pos = first.mapToItem(sb, 70, first.height / 2)
+                mouseMove(sb, pos.x, pos.y)
+                keyClick(Qt.Key_Up)
+                verify(sb.targetRow > 0)
+            } finally { sb.cancelMove() }
+        }
+        function test_expandThroughConflict_data() {
+            return [{tag: "hover", pointer: true}, {tag: "keyboard", pointer: false}]
+        }
+        function test_expandThroughConflict(data) {
+            const news = App.saveFolder(0, "News", 0)
+            const parent = App.saveFolder(0, "Parent", 0)
+            const duplicate = App.saveFolder(0, "News", parent)
+            const child = App.saveFolder(0, "Child", parent)
+            try {
+                if (!App.sidebar.isCollapsed(parent)) App.sidebar.toggleFolder(parent)
+                sb.startMove(App.sidebar.rowForView(4, news))
+                verify(sb.reordering)
+                const row = App.sidebar.rowForView(4, parent)
+                sb.aim(row, "before", false)
+                if (data.pointer) sb.aim(row, "inside", true)
+                else keyClick(Qt.Key_Right)
+                verify(!sb.validDrop)
+                tryVerify(() => !App.sidebar.isCollapsed(parent), 1500)
+                verify(!sb.validDrop)
+                if (!data.pointer) verify(listView().itemAtIndex(row).invalidTarget)
+                sb.aim(App.sidebar.rowForView(4, child), "inside", data.pointer)
+                verify(sb.validDrop)
+                sb.finishMove()
+                compare(App.folderDetails(news).parentId, child)
+            } finally {
+                sb.cancelMove()
+                for (const id of [news, duplicate, child, parent]) TestSeed.removeFolder(id)
+            }
+        }
+        function test_keyboardMoveIgnoresStationaryMouse() {
+            const win = createTemporaryObject(windowComponent, root, {width: 1080, height: 620})
+            win.requestActivate()
+            tryVerify(() => win.active)
+            win.ensureFocusVisible(1)
+            const sidebar = win.parts.sidebar
+            const lv = find(sidebar, c => c.itemAtIndex !== undefined)
+            const beta = rowOf("feed", "Beta")
+            App.selectView(5, role(beta, 5))
+            tryCompare(sidebar, "currentRow", beta)
+            tryVerify(() => !!lv.itemAtIndex(rowOf("folder", "Tech")))
+            const tech = lv.itemAtIndex(rowOf("folder", "Tech"))
+            tryVerify(() => tech.mapToItem(win.contentItem, 0, 0).x >= 0)
+            mouseMove(tech, 70, tech.height / 2, 5, Qt.NoButton)
+            wait(100) // Deliver hover before the picker opens.
+            keyClick(Qt.Key_M, Qt.ControlModifier)
+            tryCompare(sidebar, "picking", true)
+            wait(100) // Allow synthetic hover on enabling the mouse area.
+            compare(sidebar.targetRow, beta)
+            const hint = find(sidebar, c => typeof c.text === "string" && c.text.includes("↑↓ Target"))
+            verify(hint && hint.text.includes("Home") && !hint.text.includes("Enter"))
+            keyClick(Qt.Key_Up)
+            verify(hint.text.includes("Enter"))
+            compare(sidebar.targetRow, rowOf("feed", "Alpha"))
+            keyClick(Qt.Key_Escape)
+        }
+
+        function test_reorderKeys_data() { return test_keyboardManagement_data() }
+        function test_reorderKeys(data) {
+            const feed = TestSeed.addFeedWithUnread(1)
+            const motion = App.settings.reduceMotion
+            try {
+                verify(TestSeed.setTheme(data.dark, data.size))
+                App.settings.reduceMotion = true
+                const win = createTemporaryObject(windowComponent, root)
+                verify(win)
+                win.requestActivate()
+                tryVerify(() => win.active)
+                const sidebar = win.parts.sidebar
+                win.ensureFocusVisible(1)
+                wait(100) // allow the initial article delegates to finish loading
+                App.selectView(5, feed)
+                tryCompare(sidebar, "currentRow", rowOf("feed", "Bulk"))
+                keyClick(Qt.Key_M, Qt.ControlModifier)
+                tryCompare(sidebar, "reordering", true)
+                keyClick(Qt.Key_Up)
+                keyPress(Qt.Key_Escape)
+                TestSeed.repeatKey(Qt.Key_Escape)
+                keyRelease(Qt.Key_Escape)
+                compare(win.focusedPane, 1)
+                compare(App.viewId, feed)
+                verify(!sidebar.reordering)
+                verify(rowOf("feed", "Bulk") > rowOf("feed", "Beta"))
+
+                // Move before Beta, then into Tech, then out to the account root.
+                keyClick(Qt.Key_M, Qt.ControlModifier)
+                keyClick(Qt.Key_Up)
+                keyPress(Qt.Key_Return)
+                TestSeed.repeatKey(Qt.Key_Return)
+                keyRelease(Qt.Key_Return)
+                compare(win.focusedPane, 1)
+                tryCompare(sidebar, "currentRow", rowOf("feed", "Beta") - 1)
+                compare(App.viewId, feed)
+                keyClick(Qt.Key_M, Qt.ControlModifier)
+                keyClick(Qt.Key_Up)
+                keyClick(Qt.Key_Up)
+                keyClick(Qt.Key_Right)
+                keyClick(Qt.Key_Return)
+                compare(App.feedDetails(feed).folderId, role(rowOf("folder", "Tech"), 5))
+                compare(App.viewId, feed)
+                keyClick(Qt.Key_M, Qt.ControlModifier)
+                keyClick(Qt.Key_Home)
+                keyClick(Qt.Key_Return)
+                tryCompare(sidebar, "currentRow", rowOf("feed", "Beta") + 1)
+                compare(role(sidebar.currentRow, 4), 1)
+                compare(App.viewId, feed)
+                compare(win.focusedPane, 1)
+                verify(sidebar.activeFocus)
+
+                // Moving Tech down skips its child Alpha. Move it back up by ID.
+                const tech = role(rowOf("folder", "Tech"), 5)
+                App.selectView(4, tech)
+                keyClick(Qt.Key_M, Qt.ControlModifier)
+                keyClick(Qt.Key_Down)
+                keyClick(Qt.Key_Return)
+                tryCompare(sidebar, "currentRow", rowOf("feed", "Beta") + 1)
+                compare(App.viewId, tech)
+                compare(rowOf("feed", "Alpha"), sidebar.currentRow + 1)
+                keyClick(Qt.Key_M, Qt.ControlModifier)
+                keyClick(Qt.Key_Up)
+                keyClick(Qt.Key_Return)
+                tryCompare(sidebar, "currentRow", rowOf("feed", "Beta") - 2)
+                compare(App.viewId, tech)
+            } finally {
+                App.selectView(3, 0)
+                TestSeed.removeFeed(feed)
+                App.settings.reduceMotion = motion
+                TestSeed.setTheme(true, 12)
+            }
+        }
+
+        function test_reorderWheel_data() { return [{tag: "drag", drag: true}, {tag: "picker", drag: false}] }
+        function test_reorderWheel(data) {
+            const ids = [], lv = listView(), motion = Style.reduceMotion
+            try {
+                Style.reduceMotion = true
+                root.height = data.drag ? 184 : 250
+                for (let i = 0; i < 10; ++i) ids.push(App.saveFolder(0, "Item " + i, 0))
+                const row = rowOf("folder", "Item 4")
+                tryVerify(() => sb._savedY < 0)
+                lv.positionViewAtIndex(row - 2, ListView.Beginning)
+                tryVerify(() => !!lv.itemAtIndex(row + 2))
+                const item = lv.itemAtIndex(row + 2), folder = lv.itemAtIndex(row)
+                const from = item.mapToItem(sb, 80, item.height / 2)
+                const to = folder.mapToItem(sb, 80, folder.height / 2)
+                if (data.drag) {
+                    mousePress(sb, from.x, from.y)
+                    mouseMove(sb, from.x, from.y - 20)
+                } else {
+                    sb.startMove(row + 2)
+                    mouseMove(sb, to.x - 20, to.y - 15)
+                }
+                mouseMove(sb, to.x, to.y)
+                tryCompare(sb, "validDrop", true)
+                compare(sb.targetRow, row)
+                const initialY = lv.contentY
+                mouseWheel(sb, to.x, to.y, 0, 168)
+                tryVerify(() => lv.contentY < initialY && !lv.moving)
+                const release = lv.indexAt(to.x, to.y - lv.y + lv.contentY)
+                verify(release < row)
+                const target = lv.itemAtIndex(release)
+                const fraction = (to.y - lv.y + lv.contentY - target.y) / target.height
+                const targetId = target.model.itemId
+                const indicated = sb.targetRow
+                if (data.drag) mouseRelease(sb, to.x, to.y)
+                else mouseClick(sb, to.x, to.y)
+                tryCompare(sb, "reordering", false)
+                compare(indicated, release)
+                if (fraction < 0.25 || fraction > 0.75)
+                    compare(rowOf("folder", "Item 6"), release + (fraction > 0.75 ? 1 : 0))
+                else
+                    compare(App.folderDetails(ids[6]).parentId, targetId)
+            } finally {
+                sb.cancelMove()
+                root.height = 300
+                while (ids.length) TestSeed.removeFolder(ids.pop())
+                Style.reduceMotion = motion
+            }
+        }
+
+        function test_reorderDrag() {
+            const feed = TestSeed.addFeedWithUnread(1)
+            const lv = listView()
+            const motion = Style.reduceMotion
+            try {
+                Style.reduceMotion = true
+                root.width = Style.sidebarMin
+                sb.selectRow(rowOf("feed", "Beta"))
+                const selected = App.viewId
+                setTechExpanded(false)
+                const tech = lv.itemAtIndex(rowOf("folder", "Tech"))
+                const bulk = lv.itemAtIndex(rowOf("feed", "Bulk"))
+                const start = bulk.mapToItem(sb, 70, bulk.height / 2)
+                const end = tech.mapToItem(sb, 70, tech.height / 2)
+                mousePress(sb, start.x, start.y)
+                mouseMove(sb, start.x, start.y - 20)
+                mouseMove(sb, end.x, end.y)
+                tryCompare(sb, "reordering", true)
+                tryVerify(() => rowOf("feed", "Alpha") >= 0)
+                keyClick(Qt.Key_Escape)
+                mouseRelease(sb, end.x, end.y)
+                tryCompare(sb, "reordering", false)
+                compare(role(rowOf("feed", "Bulk"), 4), 1)
+                const from = bulk.mapToItem(sb, 70, bulk.height / 2)
+                mousePress(sb, from.x, from.y)
+                mouseMove(sb, from.x, from.y - 20)
+                mouseMove(sb, end.x, end.y)
+                tryCompare(sb, "validDrop", true)
+                // No intervening motion event before releasing over blank space.
+                mouseRelease(sb, end.x, sb.height - 2)
+                tryCompare(sb, "reordering", false)
+                compare(App.feedDetails(feed).folderId, 0)
+                mousePress(sb, from.x, from.y)
+                mouseMove(sb, from.x, from.y - 20)
+                mouseMove(sb, end.x, end.y)
+                mouseRelease(sb, end.x, end.y)
+                tryVerify(() => App.feedDetails(feed).folderId === role(rowOf("folder", "Tech"), 5))
+                tryCompare(sb, "currentRow", rowOf("feed", "Beta"))
+                compare(App.viewId, selected)
+            } finally {
+                App.selectView(3, 0)
+                TestSeed.removeFeed(feed)
+                root.width = 300
+                Style.reduceMotion = motion
+            }
+        }
+
+        function test_reorderMenuAndEdges() {
+            const feed = TestSeed.addFeedWithUnread(1)
+            const lv = listView()
+            try {
+                sb.selectRow(rowOf("feed", "Alpha"))
+                const selected = App.viewId
+                tryVerify(() => !!lv.itemAtIndex(rowOf("feed", "Bulk")))
+                const bulk = lv.itemAtIndex(rowOf("feed", "Bulk"))
+                mouseClick(bulk, 60, bulk.height / 2, Qt.RightButton)
+                const menu = find(sb, c => c.editable !== undefined && c.isFeed !== undefined, "data")
+                tryVerify(() => menu.opened)
+                let action
+                for (let i = 0; i < menu.count; ++i)
+                    if (menu.itemAt(i).text === "Reorder…") action = menu.itemAt(i)
+                verify(!!action)
+                tryVerify(() => menu.height > 0 && action.y > 0)
+                mouseClick(action)
+                tryCompare(sb, "picking", true)
+                const tech = lv.itemAtIndex(rowOf("folder", "Tech"))
+                mouseClick(tech, 70, 2)
+                tryVerify(() => rowOf("feed", "Bulk") === rowOf("folder", "Tech") - 1)
+                compare(App.viewId, selected)
+
+                root.height = 100
+                lv.positionViewAtIndex(rowOf("feed", "Bulk"), ListView.Beginning)
+                tryVerify(() => lv.contentY > lv.originY)
+                const row = lv.itemAtIndex(rowOf("feed", "Bulk"))
+                const p = row.mapToItem(sb, 70, row.height / 2)
+                mousePress(sb, p.x, p.y)
+                mouseMove(sb, p.x, p.y + 24)
+                mouseMove(sb, p.x, sb.height - 2)
+                tryCompare(sb, "reordering", true)
+                tryVerify(() => lv.atYEnd)
+                mouseMove(sb, p.x, lv.y + 2)
+                tryVerify(() => lv.atYBeginning)
+                mouseRelease(sb, p.x, lv.y + 2)
+                tryCompare(sb, "reordering", false)
+                compare(rowOf("feed", "Bulk"), rowOf("folder", "Tech") - 1)
+                compare(App.viewId, selected)
+            } finally {
+                sb.cancelMove()
+                root.height = 300
+                App.selectView(3, 0)
+                TestSeed.removeFeed(feed)
+            }
+        }
+
         function test_selectionSurvivesFolderToggle() {
             sb.selectRow(rowOf("feed", "Beta"))
             setTechExpanded(false)
@@ -366,7 +840,7 @@ Item {
             verify(menu.editable); compare(menu.error, "")
             const shown = []
             for (let i = 0; i < menu.count; ++i) if (menu.itemAt(i).visible) shown.push(menu.itemAt(i).text)
-            compare(shown, ["Refresh", "Always use Reader View", "Edit subscription…", "New folder…", "Remove subscription…"])
+            compare(shown, ["Refresh", "Always use Reader View", "Edit subscription…", "Reorder…", "New folder…", "Remove subscription…"])
             menu.close()
         }
         function test_failingFeedMenu() {
