@@ -1062,6 +1062,48 @@ private slots:
         QCOMPARE(attempts, 3);
     }
 
+    void clearedSearchPagesInBothDirections() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        const ViewSelector view{ViewKind::Feed, f.feedA};
+        QList<ParsedItem> items;
+        for (int i = 0; i < 2400; ++i)
+            items << item(QString::number(i), i == 2399 ? "Agentc" : "Agentic", 1);
+        QCOMPARE(s.upsertArticles(f.feedA, items, 100).inserted, 2400);
+        const auto rows = s.articles(view, -1, 0, Store::Fields::List);
+        QSet<qint64> hidden;
+        QList<qint64> visible;
+        for (int i = 0; i < rows.size(); ++i) {
+            if (i % 2 == 0) hidden.insert(rows[i].id);
+            else visible << rows[i].id;
+        }
+        const auto query = s.resolveSearch(view, "agentc", hidden);
+        std::optional<ArticleCursor> cursor;
+        for (int first = 0; first < 1200; first += 200) {
+            const auto page = s.articlePage(view, query, cursor, hidden);
+            QVERIFY(page.ok);
+            QCOMPARE(page.rows.size(), 200);
+            for (int i = 0; i < 200; ++i) {
+                QCOMPARE(page.rows[i].id, visible[first + i]);
+                QVERIFY(!page.rows[i].markedTitle.isEmpty());
+            }
+            QCOMPARE(page.next.has_value(), first < 1000);
+            cursor = page.next;
+            if (first == 0) continue;
+            const auto& row = page.rows.first();
+            const auto previous = s.newerArticles(view, query, {row.publishedAt, row.id}, hidden, {});
+            QVERIFY(previous.ok);
+            QCOMPARE(previous.rows.size(), 200);
+            QCOMPARE(previous.next.has_value(), first > 200);
+            for (int i = 0; i < 200; ++i) QCOMPARE(previous.rows[i].id, visible[first - 200 + i]);
+        }
+        for (auto fields : {Store::Fields::List, Store::Fields::Full}) {
+            const auto slice = s.search(view, query, 10, fields, 397, hidden);
+            QCOMPARE(slice.size(), 10);
+            for (int i = 0; i < 10; ++i) QCOMPARE(slice[i].id, visible[397 + i]);
+        }
+    }
+
     void searchTimings_data() {
         QTest::addColumn<int>("rows");
         QTest::newRow("10k") << 10000;

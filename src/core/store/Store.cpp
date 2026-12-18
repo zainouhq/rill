@@ -1202,8 +1202,9 @@ ArticlePage Store::queryArticles(const ViewSelector& view, const SearchQuery& qu
         binds << *match;
     }
     QString where = viewWhere(view, binds, sticky);
-    // Exclude cleared IDs before limiting the page and reading FTS content.
-    if (!hidden.isEmpty()) where += " AND a.id NOT IN (" + articleIds(hidden) + ')';
+    const bool highlight = !match->isEmpty() && fields == Fields::List;
+    const bool filterIds = highlight && limit > 0 && hidden.size() > limit;
+    if (!filterIds && !hidden.isEmpty()) where += " AND a.id NOT IN (" + articleIds(hidden) + ')';
     if (scan == Scan::Unread) where += " AND a.is_read = 0";
     if (after) {
         where += scan == Scan::Newer ? " AND (a.published_at, a.id) > (?, ?)" : " AND (a.published_at, a.id) < (?, ?)";
@@ -1213,10 +1214,35 @@ ArticlePage Store::queryArticles(const ViewSelector& view, const SearchQuery& qu
     QSqlQuery q(m_db);
     q.setForwardOnly(true);
     const auto order = scan == Scan::Newer ? "a.published_at, a.id" : "a.published_at DESC, a.id DESC";
-    const bool highlight = !match->isEmpty() && fields == Fields::List;
     auto sql = QStringLiteral("SELECT %1 FROM %2 WHERE %3 ORDER BY %4 LIMIT ?")
                    .arg(highlight ? QStringLiteral("a.id") : aliasedColumns(fields), from, where, order);
-    if (offset > 0) sql += " OFFSET ?";
+    if (filterIds) {
+        // For long clear-read sessions, stream ordered keys through the existing
+        // set instead of parsing thousands of exclusions on every page.
+        if (!snapshot.isActive() && !pinSnapshot(snapshot)) return {{}, {}, false};
+        q.prepare(sql);
+        for (const auto& b : binds) q.addBindValue(b);
+        q.addBindValue(limit + hidden.size() + std::max(0, offset));
+        if (!runQuery(q, "visibleArticleIds")) return {{}, {}, false};
+        QList<qint64> visible;
+        while (visible.size() < limit && q.next()) {
+            const auto id = q.value(0).toLongLong();
+            if (hidden.contains(id)) continue;
+            if (offset > 0) { --offset; continue; }
+            visible << id;
+        }
+        if (q.lastError().isValid()) return {{}, {}, false};
+        if (visible.isEmpty()) return {};
+        q.finish();
+        sql = "SELECT id FROM articles WHERE id IN (" + articleIds(visible) + ')';
+        binds.clear();
+    } else {
+        binds << limit;
+        if (offset > 0) {
+            sql += " OFFSET ?";
+            binds << offset;
+        }
+    }
     if (highlight) {
         // Sort only IDs. A candidate displaced by a later match must not
         // incur an FTS content read and title highlight during the sort.
@@ -1232,8 +1258,6 @@ ArticlePage Store::queryArticles(const ViewSelector& view, const SearchQuery& qu
     }
     q.prepare(sql);
     for (const auto& b : binds) q.addBindValue(b);
-    q.addBindValue(limit);
-    if (offset > 0) q.addBindValue(offset);
     if (highlight) q.addBindValue(*match);
     return readPage(q, highlight);
 }
