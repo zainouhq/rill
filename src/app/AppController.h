@@ -122,7 +122,6 @@ signals:
     void authRequired(qint64 accountId, const QString& name);
 
 private:
-    static bool accountSyncsRemotely(const rill::AccountRecord& a) { return a.kind == "freshrss"; }
     static bool validView(int viewKind, qint64 id);
     qint64 saveFolderInTransaction(qint64 id, const QString& title, qint64 parentId);
     bool validDestination(qint64 accountId, qint64 folderId) const;

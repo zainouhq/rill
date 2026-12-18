@@ -157,10 +157,13 @@ int main(int argc, char* argv[]) {
 
     QNetworkAccessManager nam;
     rill::SyncEngine engine(store);
-    engine.setSourceFactory([&nam, &store](const rill::AccountRecord& a, QObject* parent) -> rill::Source* {
-        if (a.kind == "local") return new rill::LocalSource(&nam, parent);
-        if (a.kind == "freshrss") return new rill::FreshRssSource(&nam, a, store.feeds(a.id), store.folders(a.id), parent);
-        return nullptr;
+    engine.setProviders({
+        {"local", {rill::LocalSource::providerCapabilities(), [&nam](const rill::AccountRecord&, QObject* parent) {
+            return new rill::LocalSource(&nam, parent);
+        }}},
+        {"freshrss", {rill::FreshRssSource::providerCapabilities(), [&nam, &store](const rill::AccountRecord& a, QObject* parent) {
+            return new rill::FreshRssSource(&nam, a, store.feeds(a.id), store.folders(a.id), parent);
+        }}}
     });
     const QString cache = preview ? preview->path() : QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
     FaviconFetcher favicons(store, &nam, cache + "/icons");

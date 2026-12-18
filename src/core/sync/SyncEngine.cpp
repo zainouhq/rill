@@ -14,6 +14,22 @@ SyncEngine::SyncEngine(Store& store, QObject* parent)
     connect(&m_timer, &QTimer::timeout, this, [this] { refreshAll(false); });
 }
 
+void SyncEngine::setProviders(const QHash<QString, Provider>& providers) {
+    setSourceFactory([providers](const AccountRecord& account, QObject* parent) {
+        const auto provider = providers.constFind(account.kind);
+        return provider != providers.cend() && provider->create ? provider->create(account, parent) : nullptr;
+    });
+    // Avoid constructing a source and loading all subscriptions for each article click.
+    for (auto it = providers.cbegin(); it != providers.cend(); ++it)
+        m_capabilities.insert(it.key(), it->capabilities);
+}
+
+SourceCapabilities SyncEngine::capabilities(const AccountRecord& account) const {
+    if (!m_capabilities.isEmpty()) return m_capabilities.value(account.kind);
+    std::unique_ptr<Source> source(m_factory ? m_factory(account, nullptr) : nullptr);
+    return source ? source->capabilities() : SourceCapabilities{};
+}
+
 void SyncEngine::setIntervalMinutes(int minutes) {
     minutes = std::max(0, minutes);
     // AppController re-applies every setting on any settings change; restarting the timer each time
@@ -51,19 +67,77 @@ void SyncEngine::refreshAll(bool force) {
 }
 
 void SyncEngine::queueAccounts(bool force) {
+    // Global retention must not modify other libraries during an account-only operation.
+    m_pruneAfterRefresh = true;
     for (const auto& acc : m_store.accounts()) {
         // Signed-out accounts stay quiet until re-login (or a forced refresh) clears the error:
         // otherwise every cycle re-derives the same auth failure and burns a toast for nothing.
         if (!force && acc.lastError.startsWith("auth:")) continue;
-        m_jobs.append(Job{acc.id, std::nullopt, force});
+        m_jobs.append([this, id = acc.id, force] { runAccount({id, std::nullopt, force}); });
     }
 }
 
 void SyncEngine::refreshFeed(qint64 feedId) {
     const auto feed = m_store.feed(feedId);
     if (!feed) return;
-    m_jobs.append(Job{feed->accountId, feedId, true});
+    m_jobs.append([this, id = feed->accountId, feedId] { runAccount({id, feedId, true}); });
     if (!m_syncing) { setSyncing(true); runNext(); }
+}
+
+void SyncEngine::refreshAccount(qint64 accountId) {
+    m_jobs.append([this, accountId] { runAccount({accountId, std::nullopt, true}); });
+    if (!m_syncing) { setSyncing(true); runNext(); }
+}
+
+bool SyncEngine::resolveTargets(SubscriptionChange& change) const {
+    using Kind = SubscriptionChange::Kind;
+    const auto kind = change.kind;
+    const bool feedRequired = kind == Kind::RenameFeed || kind == Kind::MoveFeed || kind == Kind::Unsubscribe;
+    const bool folderRequired = kind == Kind::RenameFolder || kind == Kind::RemoveFolder;
+    if (feedRequired != (change.feedId != 0)) return false;
+    if (folderRequired && !change.folderId) return false;
+    if (change.folderId && !folderRequired && kind != Kind::Subscribe && kind != Kind::MoveFeed) return false;
+
+    // Bind the selection before waiting in the queue. A listing may reuse the same
+    // local row for a different remote stream while the edit waits.
+    const auto bind = [&](const auto& row, QString& remoteId) {
+        if (!row || row->accountId != change.accountId || row->remoteId.isEmpty()) return false;
+        if (remoteId.isEmpty()) remoteId = row->remoteId;
+        return remoteId == row->remoteId;
+    };
+    if (change.feedId && !bind(m_store.feed(change.feedId), change.feedRemoteId)) return false;
+    if (change.folderId && !bind(m_store.folder(change.folderId), change.folderRemoteId)) return false;
+    return (change.feedId || change.feedRemoteId.isEmpty()) && (change.folderId || change.folderRemoteId.isEmpty());
+}
+
+void SyncEngine::applySubscriptionChange(SubscriptionChange change, Callback<Unit> done) {
+    const auto account = m_store.account(change.accountId);
+    if (!account || account->kind == "local" || account->kind == "readlater" || !resolveTargets(change)) {
+        done(Result<Unit>::failure("Invalid subscription target"));
+        return;
+    }
+    m_jobs.append([this, change, done = std::move(done)] { runChange(change, done); });
+    if (!m_syncing) { setSyncing(true); runNext(); }
+}
+
+void SyncEngine::runChange(const SubscriptionChange& change, Callback<Unit> done) {
+    const auto account = m_store.account(change.accountId);
+    auto request = change;
+    const bool enabled = account && (m_capabilities.isEmpty()
+        || m_capabilities.value(account->kind).subscriptionChanges.contains(change.kind));
+    auto* source = enabled && m_factory && resolveTargets(request) ? m_factory(*account, this) : nullptr;
+    if (!source || !source->capabilities().subscriptionChanges.contains(change.kind)) {
+        if (source) source->deleteLater();
+        done(Result<Unit>::failure("Subscription change unavailable"));
+        runNext();
+        return;
+    }
+    source->applySubscriptionChange(request, [this, source, id = change.accountId, done = std::move(done)](Result<Unit> result) {
+        source->deleteLater();
+        if (!m_store.account(id)) result = Result<Unit>::failure("Account no longer exists");
+        done(std::move(result));
+        runNext();
+    });
 }
 
 void SyncEngine::runNext() {
@@ -72,13 +146,14 @@ void SyncEngine::runNext() {
         queueAccounts(std::exchange(m_followUpForce, false));   // syncing stays on: one run, as far as listeners can tell
     }
     if (m_jobs.isEmpty()) {
+        const bool prune = std::exchange(m_pruneAfterRefresh, false);
         setSyncing(false);
-        maybePrune();
+        if (prune) maybePrune();
         emit finished();
         return;
     }
-    const Job job = m_jobs.takeFirst();
-    runAccount(job);
+    auto run = m_jobs.takeFirst();
+    run();
 }
 
 void SyncEngine::maybePrune() {
@@ -104,6 +179,7 @@ void SyncEngine::runAccount(const Job& job) {
     m_queue.drain(*source, account.id, [this, source, account, job, now](ActionQueue::DrainResult result) {
         if (result.dropped > 0) emit actionsDropped(account.id, result.dropped);
         if (!result.stoppedOn.isEmpty()) { finishAccount(source, account, result.stoppedOn); return; }
+        if (!m_store.account(account.id)) { finishAccount(source, account, {}); return; }
         source->fetchSubscriptions(m_store.feeds(account.id), [this, source, account, job, now](Result<SubscriptionSnapshot> subs) {
             if (!subs.ok) { finishAccount(source, account, subs.error); return; }
             if (subs.value.authoritative && !reconcile(account, subs.value)) {
@@ -111,6 +187,7 @@ void SyncEngine::runAccount(const Job& job) {
                 return;
             }
 
+            if (!m_store.account(account.id)) { finishAccount(source, account, {}); return; }
             QList<FeedRecord> due;
             for (const auto& f : m_store.feeds(account.id)) {
                 if (job.onlyFeedId) { if (f.id == *job.onlyFeedId) due << f; continue; }
@@ -126,6 +203,7 @@ void SyncEngine::runAccount(const Job& job) {
                     finishAccount(source, account, "Cannot save articles");
                     return;
                 }
+                if (!m_store.account(account.id)) { finishAccount(source, account, {}); return; }
                 source->fetchStateIds([this, source, account, fetchStartedAt](Result<StateSnapshot> state) {
                     if (!state.ok && state.error.startsWith("auth:")) {
                         finishAccount(source, account, state.error);

@@ -50,5 +50,11 @@ public:
             done(rill::Result<rill::Unit>::success(rill::Unit{}));
         }
     }
-    bool supportsMarkAllRead() const override { return true; }
+    rill::SourceCapabilities caps{.syncRead = true, .syncStar = true, .markAllRead = true};
+    rill::SourceCapabilities capabilities() const override { return caps; }
+    std::function<void(const rill::SubscriptionChange&, rill::Callback<rill::Unit>)> onChange;
+    void applySubscriptionChange(const rill::SubscriptionChange& change, rill::Callback<rill::Unit> done) override {
+        if (onChange) onChange(change, std::move(done));
+        else Source::applySubscriptionChange(change, std::move(done));
+    }
 };

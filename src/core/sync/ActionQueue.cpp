@@ -116,6 +116,11 @@ void ActionQueue::drainNext(const std::shared_ptr<Drain>& d) {
         const auto start = d->next;
         const auto next = m_store.pendingAction(d->ids[d->next++]);
         if (!next || next->accountId != d->accountId) continue;
+        // Keep unsupported intent for a capable provider, including stream ordering.
+        if (!d->source->capabilities().supportsAction(next->action)) {
+            if (next->action == "mark_all_read") d->deferredStream = true;
+            continue;
+        }
         // Stream membership can change before retry. Keep read edits in order
         // across any outstanding stream boundary, letting stars drain independently.
         if (next->action == "mark_all_read" && d->rejectedRead) d->deferredStream = true;

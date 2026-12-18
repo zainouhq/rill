@@ -38,6 +38,116 @@ class tst_syncengine : public QObject {
         e.setIntervalMinutes(15);
     }
 private slots:
+    void waitingEditCannotFollowReassignedFeedOrForeignFolder() {
+        Store store; QVERIFY(store.open(":memory:"));
+        AccountRecord a; a.kind = "fake"; a.name = "Server"; a.id = store.addAccount(a);
+        FeedRecord f; f.accountId = a.id; f.remoteId = "10"; f.url = "https://example.test/rss";
+        f.id = store.upsertFeed(f);
+        FolderRecord folder; folder.accountId = store.addAccount(a); folder.remoteId = "33"; folder.title = "News";
+        SubscriptionChange change{SubscriptionChange::Kind::MoveFeed};
+        change.accountId = a.id; change.feedId = f.id; change.folderId = store.upsertFolder(folder);
+        SyncEngine e(store);
+        int failures = 0, calls = 0;
+        auto failed = [&](Result<Unit> result) { QVERIFY(!result.ok); ++failures; };
+        e.setSourceFactory([&](const AccountRecord&, QObject* parent) {
+            auto* src = new FakeSource(parent);
+            src->caps.subscriptionChanges.insert(change.kind);
+            src->onChange = [&](const SubscriptionChange&, Callback<Unit> done) {
+                ++calls; done(Result<Unit>::success({}));
+            };
+            src->onFetchItems = [&] {
+                e.applySubscriptionChange(change, failed);
+                f.remoteId = "11";
+                QCOMPARE(store.upsertFeed(f), f.id);
+            };
+            return src;
+        });
+        e.applySubscriptionChange(change, failed);
+        QCOMPARE(failures, 1);
+        change.folderId = 0;
+        RUN_AND_WAIT(e, e.refreshFeed(f.id));
+        QCOMPARE(failures, 2);
+        QCOMPARE(calls, 0);
+    }
+    void subscriptionChangesShareTheSyncQueue() {
+        Store store; QVERIFY(store.open(":memory:"));
+        AccountRecord a; a.kind = "fake"; a.name = "Server"; a.id = store.addAccount(a);
+        FeedRecord f; f.accountId = a.id; f.remoteId = "10"; f.url = "https://example.test/rss";
+        f.id = store.upsertFeed(f);
+        SyncEngine e(store);
+        SubscriptionChange change{SubscriptionChange::Kind::RenameFeed};
+        change.accountId = a.id; change.feedId = f.id; change.title = "Renamed";
+        QStringList events;
+        Callback<Unit> reply;
+        e.setSourceFactory([&](const AccountRecord&, QObject* parent) {
+            auto* src = new FakeSource(parent);
+            src->caps.subscriptionChanges.insert(SubscriptionChange::Kind::RenameFeed);
+            src->onFetchItems = [&] {
+                events << "fetch";
+                if (events.size() == 1) {
+                    e.applySubscriptionChange(change, [&](Result<Unit> result) {
+                        QVERIFY(result.ok);
+                        events << "done";
+                    });
+                    events << "fetched";
+                }
+            };
+            src->onChange = [&](const SubscriptionChange& request, Callback<Unit> done) {
+                QCOMPARE(request.feedRemoteId, "10");
+                QCOMPARE(request.title, "Renamed");
+                events << "rename";
+                reply = std::move(done);
+            };
+            return src;
+        });
+        e.refreshAll(true);
+        QCOMPARE(events, (QStringList{"fetch", "fetched", "rename"}));
+        e.refreshAll(true);
+        QVERIFY(e.isSyncing());
+        QVERIFY(reply);
+        reply(Result<Unit>::success({}));
+        QCOMPARE(events, (QStringList{"fetch", "fetched", "rename", "done", "fetch"}));
+        QVERIFY(!e.isSyncing());
+        QVERIFY(store.feed(f.id)->title != change.title); // only an authoritative listing can confirm it
+    }
+    void subscriptionChangesRejectUnsupportedForeignAndRemovedTargets() {
+        Store store; QVERIFY(store.open(":memory:"));
+        AccountRecord a; a.kind = "fake"; a.name = "Server"; a.id = store.addAccount(a);
+        const auto other = store.addAccount(a);
+        FeedRecord f; f.accountId = a.id; f.remoteId = "10"; f.url = "https://example.test/rss";
+        f.id = store.upsertFeed(f);
+        SyncEngine e(store);
+        int calls = 0, failures = 0;
+        Callback<Unit> reply;
+        e.setSourceFactory([&](const AccountRecord&, QObject* parent) {
+            auto* src = new FakeSource(parent);
+            src->caps.subscriptionChanges.insert(SubscriptionChange::Kind::Unsubscribe);
+            src->onChange = [&](const SubscriptionChange&, Callback<Unit> done) {
+                ++calls; reply = std::move(done);
+            };
+            return src;
+        });
+        auto failed = [&](Result<Unit> r) { QVERIFY(!r.ok); ++failures; };
+        SubscriptionChange change{SubscriptionChange::Kind::RenameFeed};
+        change.feedId = f.id; change.title = "Renamed"; change.accountId = a.id;
+        e.applySubscriptionChange(change, failed);
+        change.kind = SubscriptionChange::Kind::Unsubscribe;
+        change.accountId = other;
+        e.applySubscriptionChange(change, failed);
+        QCOMPARE(failures, 2);
+        QCOMPARE(calls, 0);
+        change.accountId = a.id;
+        e.applySubscriptionChange(change, failed);
+        e.applySubscriptionChange(change, failed);
+        QCOMPARE(calls, 1);
+        store.removeAccount(a.id);
+        QVERIFY(reply);
+        reply(Result<Unit>::success({}));
+        QCOMPARE(calls, 1);
+        QCOMPARE(failures, 4);
+        QVERIFY(!e.isSyncing());
+        QVERIFY(store.account(other));
+    }
     void overlappingRemoteIdsStayWithTheirAccount() {
         Store store; QVERIFY(store.open(":memory:"));
         auto add = [&](QString kind, QString name) {

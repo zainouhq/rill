@@ -146,7 +146,7 @@ void AppController::queueFor(const ArticleRecord& article, const QString& action
     const auto feed = m_store.feed(article.feedId);
     if (!feed) return;
     const auto account = m_store.account(feed->accountId);
-    if (!account || !accountSyncsRemotely(*account)) return;
+    if (!account || !m_engine.capabilities(*account).supportsAction(action)) return;
     m_engine.queue().record(feed->accountId, article.id, action, QDateTime::currentSecsSinceEpoch());
 }
 
@@ -190,13 +190,16 @@ int AppController::unreadCountInView(int viewKind, const QVariant& idValue) {
 bool AppController::queueMarkedRead(const QHash<qint64, QList<qint64>>& idsByAccount, const QString& scope, qint64 now) {
     for (auto it = idsByAccount.cbegin(); it != idsByAccount.cend(); ++it) {
         const auto account = m_store.account(it.key());
-        if (it->isEmpty() || !account || !accountSyncsRemotely(*account)) continue;
+        if (it->isEmpty() || !account) continue;
+        const auto caps = m_engine.capabilities(*account);
+        if (!caps.syncRead) continue;
         // The server-side cut is the account's last sync, not `now`: anything the server crawled
         // since then has never been shown here, so it must stay unread there.
         const qint64 cutoff = account->lastSyncAt > 0 ? std::min(account->lastSyncAt, now) : now;
         auto& queue = m_engine.queue();
-        const bool queued = scope.isEmpty() ? queue.recordReads(it.key(), *it, now)
-                                            : queue.recordMarkAllRead(it.key(), scope, cutoff, now);
+        const bool queued = scope.isEmpty() || !caps.markAllRead
+            ? queue.recordReads(it.key(), *it, now)
+            : queue.recordMarkAllRead(it.key(), scope, cutoff, now);
         if (!queued) return false;
     }
     return true;
@@ -297,7 +300,7 @@ void AppController::markScrolledRows(int passed) {
     if (!passed) return;
     QHash<qint64, bool> enabled;
     for (const auto& account : m_store.accounts())
-        if (account.markReadOnScroll) enabled.insert(account.id, accountSyncsRemotely(account));
+        if (account.markReadOnScroll) enabled.insert(account.id, m_engine.capabilities(account).syncRead);
     if (enabled.isEmpty()) return;
     const auto now = QDateTime::currentSecsSinceEpoch();
     if (!m_store.beginBulk()) return;
@@ -721,7 +724,7 @@ void AppController::addFreshRssAccount(const QString& name, const QString& endpo
         const bool plain = QUrl(a.endpoint).scheme().compare(QLatin1String("http"), Qt::CaseInsensitive) == 0;
         emit toast(plain ? QStringLiteral("Signed in to %1. Warning: plain http sends your password and token unencrypted").arg(a.name)
                          : QStringLiteral("Signed in to %1").arg(a.name));
-        m_engine.refreshAll(true);
+        m_engine.refreshAccount(id);
     });
 }
 
@@ -739,7 +742,7 @@ void AppController::reloginAccount(qint64 accountId, const QString& password) {
         m_store.setAccountSyncResult(accountId, current->lastSyncAt, QString());
         emit accountSetupSucceeded(accountId);
         emit toast(QStringLiteral("Signed in to %1").arg(name));
-        m_engine.refreshAll(true);
+        m_engine.refreshAccount(accountId);
     });
 }
 

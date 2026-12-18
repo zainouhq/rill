@@ -22,6 +22,28 @@ struct Unit {};
 template <class T>
 using Callback = std::function<void(Result<T>)>;
 
+struct SubscriptionChange {
+    enum class Kind { Subscribe, RenameFeed, MoveFeed, Unsubscribe, CreateFolder, RenameFolder, RemoveFolder };
+    explicit SubscriptionChange(Kind operation) : kind(operation) {}
+    Kind kind;
+    qint64 accountId = 0, feedId = 0, folderId = 0; // local selection, 0 folder means unfiled
+    QString title, url;
+    QString feedRemoteId, folderRemoteId; // resolved by SyncEngine for the selected account
+};
+
+struct SourceCapabilities {
+    bool syncRead = false;
+    bool syncStar = false;
+    bool markAllRead = false;
+    QSet<SubscriptionChange::Kind> subscriptionChanges{};
+
+    bool supportsAction(const QString& action) const {
+        if (action == "read" || action == "unread") return syncRead;
+        if (action == "star" || action == "unstar") return syncStar;
+        return action == "mark_all_read" && syncRead && markAllRead;
+    }
+};
+
 struct SubscriptionSnapshot {
     QList<FolderRecord> folders;
     QList<FeedRecord> feeds;
@@ -47,7 +69,7 @@ struct SyncCursor {
 
 struct ItemBatch {
     QList<FeedFetchResult> results;          // local feeds
-    QList<ArticleRecord> remoteArticles;     // FreshRSS items (feedId resolved by the source)
+    QList<ArticleRecord> remoteArticles;     // account-scoped items, resolved by feedRemoteId or owned feedId
 };
 
 struct StateSnapshot {
@@ -80,7 +102,11 @@ public:
     virtual void pushReadBatch(const QStringList&, Callback<Unit> done) {
         done(Result<Unit>::failure("Read batches unsupported"));
     }
-    virtual bool supportsMarkAllRead() const = 0;
+    virtual SourceCapabilities capabilities() const { return {}; }
+    bool supportsMarkAllRead() const { return capabilities().markAllRead; }
+    virtual void applySubscriptionChange(const SubscriptionChange&, Callback<Unit> done) {
+        done(Result<Unit>::failure("Subscription change unsupported"));
+    }
 
 signals:
     void feedFetched(qint64 feedId, int done, int total);
