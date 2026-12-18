@@ -475,8 +475,12 @@ void AppController::changeRemoteFeed(const QVariant& id, const QString& stream, 
         return;
     }
     const bool removing = !removal.isEmpty();
-    if (removing && (syncing() || removalCounts(id) != removal)) {
-        emit feedEditFinished("Wait for sync to finish and review the removal again.");
+    if (removing && syncing()) {
+        emit feedEditFinished("Wait for sync to finish, then confirm again.");
+        return;
+    }
+    if (removing && removalCounts(id) != removal) {
+        emit feedEditFinished("Subscription changed. Review before confirming.");
         return;
     }
     SubscriptionChange change{removing ? Kind::Unsubscribe : category.isEmpty() ? Kind::RenameFeed : Kind::MoveFeed};

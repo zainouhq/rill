@@ -111,6 +111,12 @@ Dialog {
             if (!dlg.busy) return
             dlg.busy = false
             if (!message) { dlg.finish(); return }
+            if (dlg.removing && dlg.remote) {
+                // Show what a confirmation would now remove.
+                const latest = App.removalCounts(dlg.itemId)
+                if (latest.articles === undefined) { dlg.close(); return }
+                if (latest.token !== dlg.counts.token) dlg.showSnapshot(latest)
+            }
             error.text = message
             if (dlg.removing) confirm.forceActiveFocus()
             else if (dlg.remote) name.focusInput()
@@ -218,7 +224,7 @@ Dialog {
             TapHandler { onTapped: { folders.currentIndex = row.index; folders.forceActiveFocus() } }
         }
     }
-    Caption { visible: dlg.busy; text: "Checking feed…" }
+    Caption { visible: dlg.busy; text: dlg.remote ? "Saving…" : "Checking feed…" }
     Caption { id: error; visible: text !== ""; color: Theme.red }
     Row {
         id: actions

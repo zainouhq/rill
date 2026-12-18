@@ -159,7 +159,7 @@ private slots:
         QCOMPARE(edited.takeFirst().first().toString(), "");
         QCOMPARE(e.c.feedDetails(feed.id)["category"].toString(), "R&D + news");
         e.c.changeRemoteFeed(feed.id, feed.remoteId, {}, {}, before);
-        QVERIFY(!edited.takeFirst().first().toString().isEmpty());
+        QCOMPARE(edited.takeFirst().first().toString(), "Subscription changed. Review before confirming.");
         QVERIFY(e.store.feed(feed.id));
         e.c.changeRemoteFeed(feed.id, feed.remoteId, {}, {}, e.c.removalCounts(feed.id));
         QTRY_COMPARE(edited.size(), 1);

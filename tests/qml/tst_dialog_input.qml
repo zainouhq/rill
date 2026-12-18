@@ -282,7 +282,6 @@ Item {
                 tryCompare(destination, "currentValue", account)
                 keyClick(Qt.Key_Up)
                 tryCompare(destination, "currentValue", localAccountId())
-                u.focusInput()
                 keyClick(Qt.Key_Return)
                 tryCompare(addFeed, "open", false)
                 const id = TestSeed.localFeedId(privateUrl)

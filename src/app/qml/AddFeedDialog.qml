@@ -85,7 +85,17 @@ Dialog {
         palette.button: Theme.lighterBackground
         palette.buttonText: Theme.foreground
         palette.highlight: Theme.selection
+        palette.window: Theme.darkBackground
+        palette.light: Theme.darkBackground
+        palette.midlight: Theme.lighterBackground
+        palette.mid: Theme.selection
+        palette.dark: Theme.foreground
+        palette.text: Theme.foreground
+        palette.highlightedText: Theme.foreground
         onActivated: error.text = ""
+        // A closed chooser passes Enter on, like the other fields.
+        Keys.onReturnPressed: event => { if (popup.visible) event.accepted = false; else if (!event.isAutoRepeat) dlg.submit() }
+        Keys.onEnterPressed: event => { if (popup.visible) event.accepted = false; else if (!event.isAutoRepeat) dlg.submit() }
     }
     TextField {
         id: url
