@@ -872,6 +872,133 @@ private slots:
         }
     }
 
+    void searchVocabularyUsesSelectedView() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        const ViewSelector feed{ViewKind::Feed, f.feedA};
+        const ViewSelector folder{ViewKind::Folder, f.folder};
+        const ViewSelector account{ViewKind::All, 0, f.acc};
+        s.upsertArticles(f.feedA, {item("1", "Agentic", 1)}, 100);
+        const auto local = s.articles(feed).first().id;
+        s.upsertArticles(f.readLaterFeed, {item("2", "Elsewhere", 2, "<p>agentc</p>")}, 100);
+        QCOMPARE(s.unreadSnapshot(account, 100, "agentc").keys(), QList<qint64>{local});
+        // Four more popular neighbours outside the folder must not displace its candidate.
+        for (int i = 0; i < 2; ++i)
+            s.upsertArticles(f.feedB, {item(QString::number(i), "Agent Agents Agentb Agenta Agentd", 3)}, 100);
+        QCOMPARE(s.articlePage(folder, "agentc").rows.size(), 1);
+        s.upsertArticles(f.feedB, {item("x", "Agentc", 4)}, 100);
+        QCOMPARE(s.search(feed, "agentc").size(), 1);
+        QCOMPARE(s.unreadCount(folder, "agentc"), 1);
+        // A resolved expression belongs only to its original selector.
+        const auto all = s.resolveSearch({}, "agentc");
+        QCOMPARE(s.unreadCount(folder, all), 1);
+        QCOMPARE(s.unreadCount({}, s.resolveSearch(feed, "agentc")), 2);
+        QCOMPARE(s.unreadAccountIds(folder, "agentc"), QList<qint64>{f.acc});
+        QCOMPARE(s.searchAmong({local}, "agentc").size(), 1);
+        s.upsertArticles(f.feedA, {item("3", "Agentc", 3)}, 100);
+        const auto exact = s.search(feed, "agentc").first().id;
+        QVERIFY(exact != local);
+        s.setRead(exact, true);
+        s.setStarred(local, true);
+        for (auto filter : {ViewFilter::Unread, ViewFilter::Starred}) {
+            const ViewSelector limited{ViewKind::Feed, f.feedA, f.acc, filter};
+            QCOMPARE(s.unreadSnapshot(limited, 100, "agentc").keys(), QList<qint64>{local});
+            QCOMPARE(s.search(limited, "agentc").first().id, local);
+        }
+    }
+
+    void punctuationPreservesSearchPhrases() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        const ViewSelector view{ViewKind::Feed, f.feedA};
+        s.upsertArticles(f.feedA, {item("1", "gpt-4 wi-fi node.js 2026-agentic 3-days", 1),
+                                   item("2", "4 before gpt fi wi js node agentic 2026 days 3", 2),
+                                   item("3", "gpt version 4 wi or fi node and js 2026 is agentic 3 long days", 3)}, 100);
+        const auto expected = s.articles(view).last().id;
+        for (const auto mode : {SearchMode::Expanded, SearchMode::Exact}) {
+            for (const QString text : {"gpt-4", "wi-fi", "node.js"}) {
+                const SearchQuery query{text, mode};
+                QCOMPARE(s.search(view, query).size(), 1);
+                QCOMPARE(s.articlePage(view, query).rows.size(), 1);
+                QCOMPARE(s.unreadSnapshot(view, 100, query).keys(), QList<qint64>{expected});
+            }
+        }
+        for (const QString text : {"2026-agen", "2026-agentc", "3-day"})
+            QCOMPARE(s.unreadSnapshot(view, 100, text).keys(), QList<qint64>{expected});
+    }
+
+    void partialWordPrefersPrefixInView() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        const ViewSelector feed{ViewKind::Feed, f.feedA};
+        s.upsertArticles(f.feedA, {item("1", "Agent", 1), item("2", "Agents", 2)}, 100);
+        s.upsertArticles(f.feedB, {item("3", "Agentic", 3)}, 100);
+        QCOMPARE(s.search(feed, "agenti").size(), 2);
+        QCOMPARE(s.search({}, "agenti").size(), 1);
+        QCOMPARE(s.search({}, "agenti").first().title, "Agentic");
+        QCOMPARE(s.unreadSnapshot({}, 100, "agenti").size(), 1);
+    }
+
+    void avoidSpuriousInflections() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        s.upsertArticles(f.feedA, {item("1", "uses news it do doe bu sample", 1),
+                                   item("2", "new second", 2), item("3", "buses boxes days cats valid", 3)}, 100);
+        for (const QString query : {"us sample", "new sample", "news second", "its sample", "does sample", "bus sample"})
+            QVERIFY2(s.search({}, query).isEmpty(), qPrintable(query));
+        QCOMPARE(s.search({}, "bus box day cat valid").size(), 1);
+    }
+
+    void boundedSearchProbes() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        QStringList terms;
+        for (int i = 0; i < 65; ++i)
+            terms << QString("term") + QChar('a' + i / 26) + QChar('a' + i % 26);
+        s.upsertArticles(f.feedA, {item("1", terms.join(' ') + " agentic train books penny brass world", 1)}, 100);
+        for (int n : {63, 64, 65}) {
+            const auto before = terms.mid(0, n).join(' ');
+            QCOMPARE(s.search({}, before + " agentc").size(), n == 63 ? 1 : 0);
+            QCOMPARE(s.search({}, before + " agentic").size(), 1);
+        }
+        QCOMPARE(s.search({}, "traix bookx pennx brasx").size(), 1);
+        QCOMPARE(s.search({}, "traix bookx pennx brasx worlx").size(), 0);
+        QCOMPARE(s.search({}, "traix bookx pennx brasx world").size(), 1);
+    }
+
+    void searchReportsVocabularyFailures() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        const ViewSelector view{ViewKind::Feed, f.feedA};
+        s.upsertArticles(f.feedA, {item("1", "Agentic", 1)}, 100);
+        const auto id = s.articles(view).first().id;
+        QSqlQuery q(QSqlDatabase::database(QSqlDatabase::connectionNames().filter("rill_").first()));
+        QVERIFY(q.exec("CREATE TEMP TABLE search_terms(unavailable)"));
+        bool ok = true;
+        QVERIFY(s.search(view, "agentc", 200, Store::Fields::Full, 0, {}, &ok).isEmpty());
+        QVERIFY(!ok);
+        ok = true;
+        QVERIFY(s.searchAmong({id}, "agentc", Store::Fields::Full, &ok).isEmpty());
+        QVERIFY(!ok);
+        ok = true;
+        QCOMPARE(s.unreadCount(view, "agentc", {}, &ok), 0);
+        QVERIFY(!ok);
+        ok = true;
+        QVERIFY(s.unreadSnapshot(view, 100, "agentc", {}, &ok).isEmpty());
+        QVERIFY(!ok);
+        ok = true;
+        QVERIFY(s.unreadAccountIds(view, "agentc", &ok).isEmpty());
+        QVERIFY(!ok);
+        QVERIFY(!s.articlePage(view, "agentc").ok);
+        QVERIFY(s.search(view, {"agentc", SearchMode::Exact}, 200, Store::Fields::Full, 0, {}, &ok).isEmpty());
+        QVERIFY(ok);
+        QVERIFY(q.exec("DROP TABLE temp.search_terms"));
+        QCOMPARE(s.searchAmong({id}, "agentc", Store::Fields::Full, &ok).size(), 1);
+        QVERIFY(ok);
+        QCOMPARE(s.unreadSnapshot(view, 100, "agentc", {}, &ok).keys(), QList<qint64>{id});
+        QVERIFY(ok);
+    }
+
     void searchRefreshesAcrossConnections() {
         QTemporaryDir dir;
         const auto path = dir.filePath("search.db");
@@ -886,7 +1013,7 @@ private slots:
         QCOMPARE(s.searchAmong({hits.front().id}, "agentc").size(), 1);
         QCOMPARE(other.upsertArticles(f.feedB, {item("2", "Agentc", 2)}, 101).inserted, 1);
         QCOMPARE(s.search(view, "agentc").size(), 1);
-        QVERIFY(s.searchAmong({hits.front().id}, "agentc").isEmpty());
+        QCOMPARE(s.searchAmong({hits.front().id}, "agentc").size(), 1);
         other.removeFeed(f.feedB);
         QCOMPARE(s.search(view, "agentc").first().id, hits.front().id);
     }

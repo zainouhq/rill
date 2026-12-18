@@ -308,6 +308,7 @@ TestCase {
             verify(pane.activeFocus)
         } finally {
             pane.closeSearch()
+            App.articles.exactSearch = false
             TestSeed.setTheme(true, 12)
         }
     }

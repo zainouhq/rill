@@ -1,5 +1,6 @@
 #pragma once
-#include <QString>
+#include "Types.h"
+#include <QVariant>
 #include <optional>
 
 class QSqlDatabase;
@@ -19,15 +20,15 @@ public:
     SearchMode mode() const { return m_mode; }
     bool isEmpty() const { return m_text.trimmed().isEmpty(); }
     bool operator==(const SearchQuery&) const = default;
-    // A failed vocabulary lookup must not look like a successful empty search.
-    std::optional<QString> match(const QSqlDatabase& db) const;
-
-    SearchQuery resolved(const QSqlDatabase& db) const;
 
 private:
+    friend class Store;
+    // The predicate and bindings come only from Store, never from search text.
+    std::optional<QString> match(const QSqlDatabase& db, const QString& where, const QVariantList& binds) const;
+
     QString m_text;
     SearchMode m_mode = SearchMode::Expanded;
-    bool m_resolved = false;
+    std::optional<ViewSelector> m_resolvedView;
     std::optional<QString> m_expression;
 };
 

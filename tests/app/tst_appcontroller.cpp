@@ -2007,6 +2007,34 @@ private slots:
         QCOMPARE(e.store.unreadCount({ViewKind::Feed, feed}), 1);
         QVERIFY(!e.c.articles()->isReadAt(0));
     }
+    void correctedSearchKeepsConfirmedAccountAndPhrase() {
+        Env e;
+        const auto fx = addRemoteAccounts(e.store);
+        ParsedItem hit; hit.guid = "hit"; hit.title = "Agentic gpt-4";
+        ParsedItem other; other.guid = "other"; other.title = "Agentic 4 before gpt";
+        QCOMPARE(e.store.upsertArticles(fx.feedA, {hit, other}, 2).inserted, 2);
+        ParsedItem literal; literal.guid = "literal"; literal.title = "Agentc gpt-4";
+        QCOMPARE(e.store.upsertArticles(fx.feedB, {literal}, 2).inserted, 1);
+        e.c.selectView(int(ViewKind::Feed), fx.feedA);
+        auto* list = e.c.articles();
+        list->setSearchQuery("agentc gpt-4");
+        QCOMPARE(list->count(), 1);
+        const auto confirmed = list->articleIdAt(0);
+        QCOMPARE(e.c.prepareMarkAllRead(), 1);
+        // A sync changes which article would be selected by a fresh search.
+        QCOMPARE(e.store.upsertArticles(fx.feedA, {literal}, 3).inserted, 1);
+        QCOMPARE(list->count(), 1);
+        const auto arrival = list->articleIdAt(0);
+        QVERIFY(arrival != confirmed);
+        QCOMPARE(e.c.confirmMarkAllRead(), 1);
+        QVERIFY(e.store.article(confirmed)->isRead);
+        QVERIFY(!e.store.article(arrival)->isRead);
+        const auto pending = e.store.pendingActions(fx.accA);
+        QCOMPARE(pending.size(), 1);
+        QCOMPARE(pending.first().articleId.value_or(0), confirmed);
+        QVERIFY(e.store.pendingActions(fx.accB).isEmpty());
+    }
+
     void exactSearchConstrainsReadSnapshot() {
         Env e;
         const auto fx = addRemoteAccounts(e.store);

@@ -208,7 +208,7 @@ void ArticleListModel::resetPages(bool restore) {
     QScopedValueRollback guard(m_changing, true);
     beginResetModel();
     m_dataVersion = m_store.dataVersion();
-    m_query = m_store.resolveSearch(m_query);
+    m_query = m_store.resolveSearch(m_view, m_query, m_hidden, m_sticky);
     auto page = m_store.articlePage(m_view, m_query, {}, m_hidden, m_sticky);
     m_start.reset();
     m_loadFailed = !page.ok;
@@ -273,37 +273,43 @@ void ArticleListModel::clearRead() {
 }
 
 void ArticleListModel::reload() {
-    if (m_loadFailed) { resetPages(m_retryRestore); return; }
+    if (m_loadFailed && m_rows.isEmpty()) { resetPages(m_retryRestore); return; }
+    const auto failed = [this] {
+        if (m_loadFailed) return;
+        m_loadFailed = true;
+        emit countChanged();
+    };
     const auto version = m_store.dataVersion();
     // Publish a fresh expression only with its matching window. On a failed
     // reload, pagination and read actions must still use the displayed search.
-    const auto query = m_store.resolveSearch(m_query);
+    auto sticky = m_sticky;
     if (m_view.filter != ViewFilter::All)
         for (const auto& r : std::as_const(m_rows))
-            if (!m_hidden.contains(r.id)) m_sticky.insert(r.id);
+            if (!m_hidden.contains(r.id)) sticky.insert(r.id);
+    const auto query = m_store.resolveSearch(m_view, m_query, m_hidden, sticky);
     // Keep at most one page of arrivals above the loaded window. For a large
     // prepend, retain the reading position and page back toward the head on demand.
     const int depth = std::max(count(), ArticlePage::size);
-    auto page = m_store.articlePage(m_view, query, m_start, m_hidden, m_sticky, depth);
-    if (!page.ok) return;
+    auto page = m_store.articlePage(m_view, query, m_start, m_hidden, sticky, depth);
+    if (!page.ok) return failed();
     if (m_start && page.rows.size() < ArticlePage::size) {
         // Refill from the nearest newer neighbours, keeping surviving rows in place.
         if (page.rows.isEmpty()) {
-            page = m_store.articlePage(m_view, query, {}, m_hidden, m_sticky);
-            if (!page.ok) return;
+            page = m_store.articlePage(m_view, query, {}, m_hidden, sticky);
+            if (!page.ok) return failed();
             m_start.reset();
         } else {
-            auto above = m_store.newerArticles(m_view, query, key(page.rows.first()), m_hidden, m_sticky,
+            auto above = m_store.newerArticles(m_view, query, key(page.rows.first()), m_hidden, sticky,
                                                ArticlePage::size - int(page.rows.size()));
-            if (!above.ok) return;
+            if (!above.ok) return failed();
             m_start = above.next;
             above.rows.append(std::move(page.rows));
             page.rows = std::move(above.rows);
         }
     } else if (!m_rows.isEmpty() && page.next && *page.next > key(m_rows.last())) {
-        const auto above = m_store.newerArticles(m_view, query, key(m_rows.last()), m_hidden, m_sticky,
+        const auto above = m_store.newerArticles(m_view, query, key(m_rows.last()), m_hidden, sticky,
                                                  count() + ArticlePage::size - 1);
-        if (!above.ok) return;
+        if (!above.ok) return failed();
         int anchor = rowForArticle(m_anchor);
         if (anchor < 0) anchor = rowForArticle(m_current);
         if (!above.next || anchor >= 0 || m_start) {
@@ -311,16 +317,19 @@ void ArticleListModel::reload() {
             if (start && anchor >= 0 && key(m_rows[anchor]) >= *start) {
                 // Backfilled stories can split the old window. Retain the viewport,
                 // even when the previous tail is no longer nearby.
-                const auto prior = m_store.newerArticles(m_view, query, key(m_rows[anchor]), m_hidden, m_sticky, anchor + 1);
-                if (!prior.ok) return;
+                const auto prior = m_store.newerArticles(m_view, query, key(m_rows[anchor]), m_hidden, sticky, anchor + 1);
+                if (!prior.ok) return failed();
                 start = prior.next;
             }
-            page = m_store.articlePage(m_view, query, start, m_hidden, m_sticky,
+            page = m_store.articlePage(m_view, query, start, m_hidden, sticky,
                                        std::max(depth, int(above.rows.size()) + 1));
-            if (!page.ok) return;
+            if (!page.ok) return failed();
             m_start = start;
         }
     }
+    const bool recovered = m_loadFailed;
+    m_loadFailed = false;
+    m_sticky = std::move(sticky);
     m_query = query;
     m_dataVersion = version;
     auto& fresh = page.rows;
@@ -376,7 +385,7 @@ void ArticleListModel::reload() {
         lastChanged = int(i);
     }
     if (firstChanged >= 0) emit dataChanged(index(firstChanged), index(lastChanged));
-    if (m_rows.size() != before) emit countChanged();
+    if (recovered || m_rows.size() != before) emit countChanged();
 }
 
 }
