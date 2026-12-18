@@ -2796,6 +2796,26 @@ private slots:
         QTRY_COMPARE(ready.count(), 2);
         QCOMPARE(e.extractor.calls, 1);
     }
+    void automaticReaderRequestBecomesManualOnT() {
+        FakeEnv e;
+        const qint64 feed = e.addFeedWithArticles("https://x/feed", 1);
+        const qint64 id = e.store.articles({ViewKind::Feed, feed})[0].id;
+        e.extractor.result = ExtractResult{true, "Title", "By", "<p>clean</p>", QString()};
+        QSignalSpy ready(&e.c, &AppController::readerReady);
+        e.c.requestReader(id, true);      // a Reader default: a return visit in Feed mode ignores it
+        QVERIFY(!e.c.manualReaderPending(id));
+        e.c.requestReader(id, true);      // repeated automatic requests stay automatic
+        QVERIFY(!e.c.manualReaderPending(id));
+        e.c.requestReader(id);            // T while it runs: the same extraction now belongs to the user
+        QVERIFY(e.c.manualReaderPending(id));
+        QTRY_COMPARE(ready.count(), 1);
+        QCOMPARE(e.extractor.calls, 1);
+        QVERIFY(!e.c.manualReaderPending(id));
+        e.c.requestReader(id, true);      // cached: no new extraction, nothing left pending
+        QTRY_COMPARE(ready.count(), 2);
+        QCOMPARE(e.extractor.calls, 1);
+        QVERIFY(!e.c.manualReaderPending(id));
+    }
     void requestReaderFailurePropagates() {
         FakeEnv e;
         const qint64 feed = e.addFeedWithArticles("https://x/feed", 1);

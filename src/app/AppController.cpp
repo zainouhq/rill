@@ -768,7 +768,7 @@ QVariantMap AppController::articleDetails(const QVariant& id) {
     return {{"canMarkRead", actions.read}, {"canStar", actions.star}, {"id", itemKey(a->id)}, {"title", a->title}, {"url", a->url}, {"author", a->author}, {"publishedAt", a->publishedAt},
             {"summary", a->summary}, {"feedTitle", feed ? displayTitle(*feed) : QString()}, {"feedId", a->feedId},
             {"accountId", feed ? feed->accountId : 0}, {"isRead", m_articles.displayedRead(*a)}, {"isStarred", m_articles.displayedStar(*a)},
-            {"hasReader", !a->readerHtml.isEmpty()}, {"readingMode", readingModeName(feed ? feed->readingMode : ReadingMode::Feed)}};
+            {"hasWebLink", isWebUrl(QUrl(a->url))}, {"hasReader", !a->readerHtml.isEmpty()}, {"readingMode", readingModeName(feed ? feed->readingMode : ReadingMode::Feed)}};
 }
 
 ArticleDocumentOptions AppController::documentOptions() const {
@@ -804,17 +804,20 @@ bool AppController::hasReaderHtml(const QVariant& id) {
     return a && !a->readerHtml.isEmpty();
 }
 
-void AppController::requestReader(const QVariant& idValue) {
+void AppController::requestReader(const QVariant& idValue, bool automatic) {
     const auto id = idValue.toLongLong();
     const auto a = m_store.article(id);
     if (!a) { emit readerFailed(itemKey(id), "unknown article"); return; }
     if (!a->readerHtml.isEmpty()) { emit readerReady(itemKey(id)); return; }
-    if (m_readerPending.contains(id)) return;
+    if (m_readerPending.contains(id)) {
+        if (!automatic) m_readerPending[id] = true;
+        return;
+    }
     if (!m_extractor || !isWebUrl(QUrl(a->url))) {   // feed-supplied: never fetch file: or other schemes
         QTimer::singleShot(0, this, [this, id] { emit readerFailed(itemKey(id), "Reader View is unavailable for this article"); });
         return;
     }
-    m_readerPending.insert(id);
+    m_readerPending.insert(id, !automatic);
     m_extractor->extract(QUrl(a->url), [this, id, url = a->url](ExtractResult r) {
         auto save = [this, id, url, r = std::move(r)] {
             m_readerPending.remove(id);

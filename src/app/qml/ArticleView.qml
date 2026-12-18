@@ -38,13 +38,13 @@ Rectangle {
     property bool browserLoads: true         // test seam: false builds the view but never loads `browserUrl`
     property bool browserFailed: false
     // Chromium ends a renderer on purpose when an internal check fails (a page bug in the engine, not
-    // Rill's): the view goes blank, so the pane says so and a click reloads. Logged with the URL so a
-    // site that keeps doing it can be found and reported.
+    // Rill's): the view goes blank, so the pane says so and a click reloads. The log leaves out the
+    // page URL: links can carry private tokens, and Website mode opens every story of a feed.
     property bool rendererStopped: false      // the rendered article's renderer
     property bool pageStopped: false          // the web page's renderer
-    function stopped(status, exitCode, url) {
+    function stopped(status, exitCode) {
         if (status === WebEngineView.NormalTerminationStatus) return false
-        console.warn("web renderer stopped (status " + status + ", exit " + exitCode + ") on " + url)
+        console.warn("web renderer stopped (status " + status + ", exit " + exitCode + ")")
         return true
     }
     readonly property string browserUrl: browserOpen && isWebUrl(info.url) ? info.url : ""
@@ -61,7 +61,11 @@ Rectangle {
     // Space, Shift+Space and Down/Up scroll whichever document is shown.
     function scrollTarget() { return browserOpen ? browser : web }
 
-    function reload() { info = articleId > 0 ? App.articleDetails(articleId) : ({}) }
+    function reload() {
+        const next = articleId > 0 ? App.articleDetails(articleId) : ({})
+        if (automaticWebsite && !next.hasWebLink) closeBrowser()
+        info = next
+    }
     // Page scrolling runs as a one-off script in the ApplicationWorld, isolated from the page and
     // untouched by the document's `script-src 'none'` CSP. `step` is the JS expression for one unit
     // of `dir`; going down from the bottom the script returns true instead of scrolling.
@@ -154,17 +158,17 @@ Rectangle {
         const website = info.readingMode === "website"
         // A pending manual request can finish on a return visit. A Website
         // selection only caches that result until the user asks for Reader.
-        readerLoading = !!info.id && !website && App.readerPending(articleId)
+        readerLoading = !!info.id && !website && App.manualReaderPending(articleId)
         snapshotFade.stop()
         snapshot.opacity = 0
         snapshot.source = ""
         fadeFor = 0
         selectContent(reader && App.hasReaderHtml(articleId))
-        if (reader && !readerView && !readerLoading) { readerLoading = true; App.requestReader(articleId) }
+        if (reader && !readerView && !readerLoading) { readerLoading = true; App.requestReader(articleId, true) }
         render()
-        if (website && !browserOpen && isWebUrl(info.url)) {
+        if (website && !browserOpen && info.hasWebLink) {
             automaticWebsite = true
-            openBrowser()
+            if (openBrowser()) articleFocusRequested()
         }
         if (info.id) enter.restart()
     }
@@ -348,7 +352,7 @@ Rectangle {
                 if (request.destination === WebEngineNewWindowRequest.InNewBackgroundTab) App.copyLink(u)
                 else App.openInBrowser(u, false)
             }
-            onRenderProcessTerminated: function(status, exitCode) { if (pane.stopped(status, exitCode, pane.info.url || "article " + pane.articleId)) pane.rendererStopped = true }
+            onRenderProcessTerminated: function(status, exitCode) { if (pane.stopped(status, exitCode)) pane.rendererStopped = true }
             onLoadingChanged: function(change) {
                 if (change.status === WebEngineView.LoadStartedStatus) { pane.loadFailed = false; pane.rendererStopped = false; return }
                 if (change.status === WebEngineView.LoadStoppedStatus) return          // superseded by a newer load
@@ -407,6 +411,8 @@ Rectangle {
                 activeFocusOnPress: true
                 backgroundColor: Theme.background
                 profile: pane.browserProfile
+                // As for the article view: a live site's console output names its URLs and resources.
+                onJavaScriptConsoleMessage: function(level, message, line, source) {}
                 settings.javascriptEnabled: true
                 settings.localStorageEnabled: true
                 settings.javascriptCanOpenWindows: false
@@ -443,7 +449,7 @@ Rectangle {
                 onRegisterProtocolHandlerRequested: function(request) { request.reject() }
                 // An HTTP error page (404, a bot check) still renders the site's own page; only a load
                 // that produced nothing shows the message.
-                onRenderProcessTerminated: function(status, exitCode) { if (page === pane.browser && pane.stopped(status, exitCode, page.url)) pane.pageStopped = true }
+                onRenderProcessTerminated: function(status, exitCode) { if (page === pane.browser && pane.stopped(status, exitCode)) pane.pageStopped = true }
                 onLoadingChanged: function(change) {
                     if (page !== pane.browser) return
                     if (change.status === WebEngineView.LoadFailedStatus && pane.automaticWebsite) {

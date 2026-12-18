@@ -97,9 +97,11 @@ public:
     Q_INVOKABLE QVariantMap articleContent(const QVariant& id, bool readerView);
     Q_INVOKABLE QString renderArticle(const QVariantMap& content, bool loadImagesOnce);
     Q_INVOKABLE bool hasReaderHtml(const QVariant& id);
-    Q_INVOKABLE void requestReader(const QVariant& id);
-    // An extraction still running for `id`; readerReady or readerFailed follows.
-    Q_INVOKABLE bool readerPending(const QVariant& id) const { return m_readerPending.contains(id.toLongLong()); }
+    // `automatic`: started by a feed's Reader default, not by T. readerReady or readerFailed follows.
+    Q_INVOKABLE void requestReader(const QVariant& id, bool automatic = false);
+    // An extraction for `id` the user asked for with T is still running. A return visit adopts only
+    // that one; an automatic one is adopted only while the feed's default is still Reader.
+    Q_INVOKABLE bool manualReaderPending(const QVariant& id) const { return m_readerPending.value(id.toLongLong()); }
     Q_INVOKABLE bool addReadLater(const QString& url);
     Q_INVOKABLE void handleInstanceMessage(const QString& line);
     void setMinifluxKeyring(std::shared_ptr<rill::MinifluxKeyring> keys) { m_minifluxKeys = std::move(keys); }
@@ -185,7 +187,7 @@ private:
     qint64 m_pendingAtJobStart = 0;               // largest pending ID when the current account job began
     QHash<qint64, QSet<qint64>> m_survivors;        // account -> pending ids its last finished job left behind
     QString m_status;
-    QSet<qint64> m_readerPending;
+    QHash<qint64, bool> m_readerPending;  // true if explicitly requested with T
     QSet<qint64> m_offlineAccounts;                 // accounts whose last sync failed with a "network:" error
     int m_appliedInterval = -1;
     std::optional<QString> m_appliedFont;

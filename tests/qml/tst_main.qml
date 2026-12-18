@@ -37,6 +37,32 @@ TestCase {
         App.viewMode = 0; App.selectView(3, 0); tryCompare(App.articles, "count", 5)
     }
 
+    function test_websiteFocusFromSidebar() {
+        const win = makeWin(1400, true)
+        activate(win)
+        const first = App.articles.articleIdAt(0)
+        const feed = App.articleDetails(first).feedId
+        App.openFeedMenuAction(feed, "reading:website")
+        try {
+            keyClick(Qt.Key_Left)
+            compare(win.focusedPane, 1)
+            tryCompare(win.parts.list, "x", 241)
+            mouseClick(win.contentItem, 300, 40)
+            compare(win.currentArticleId, first)
+            verify(win.browserOpen)
+            compare(win.focusedPane, 3)
+            lineSpy.clear(); lineSpy.target = win.parts.view
+            keyClick(Qt.Key_Down)
+            compare(lineSpy.count, 1)
+            compare(win.currentArticleId, first)
+            keyClick(Qt.Key_J)
+            compare(win.currentArticleId, App.articles.articleIdAt(1))
+            verify(focusVisible(win))
+        } finally {
+            App.openFeedMenuAction(feed, "reading:feed")
+        }
+    }
+
     function test_readingModes_data() {
         const rows = []
         for (const width of [480, 900, 1400])

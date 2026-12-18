@@ -736,6 +736,36 @@ Item {
             verify(!view.browserOpen && !view.imagesOnce)
             compare(TestSeed.imageRequests().slice(start), ["/images/live"])
         }
+        function test_changedDefaultDuringExtraction_data() {
+            return [{tag: "success", ok: true}, {tag: "failure", ok: false}]
+        }
+        function test_changedDefaultDuringExtraction(data) {
+            const id = fixture("Pending", "<p>Original</p>", "http://127.0.0.1/held/changed")
+            App.openFeedMenuAction(fixtureFeed, "reading:reader")
+            view.articleId = id
+            verify(view.readerLoading)
+            view.articleId = 0
+            App.openFeedMenuAction(fixtureFeed, "reading:feed")
+            view.articleId = id
+            verify(TestSeed.releaseReader(data.ok, "<p>Cached</p>"))
+            verify(!view.readerView && !view.readerLoading)
+            compare(view.displayedContent.body, "<p>Original</p>")
+            compare(toastSpy.count, 0)
+            compare(App.hasReaderHtml(id), data.ok)
+        }
+        function test_websiteRefreshLosesLink() {
+            view.browserLoads = false
+            const id = fixture("Updated", "<p>Original</p>", TestSeed.servePage("Live"))
+            App.openFeedMenuAction(fixtureFeed, "reading:website")
+            view.articleId = id
+            verify(view.browserOpen)
+            compare(fixture("Updated", "<p>Updated</p>", ""), id)
+            view.reload()
+            verify(!view.browserOpen)
+            verify(web().visible)
+            view.articleId = fixture("Malformed", "<p>No host</p>", "https://")
+            verify(!view.browserOpen)
+        }
         function test_websiteDefaultFallsBack() {
             const offline = fixture("Offline", "<p>Fallback</p>", TestSeed.closedUrl())
             const missing = fixture("Missing", "<p>No link</p>", "")
