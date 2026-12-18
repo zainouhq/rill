@@ -7,6 +7,8 @@ Item {
     required property int index
     required property var model
     property bool selected: false
+    property bool invalidTarget: false
+    property string dropPosition: ""
     signal activated()
     signal toggled()
     signal menuRequested(real x, real y)
@@ -29,6 +31,22 @@ Item {
         Behavior on opacity { NumberAnimation { duration: Style.d(Style.hover) } }
     }
     HoverHandler { id: hover }
+    Rectangle {
+        anchors.fill: parent
+        color: "transparent"
+        border.color: Theme.red
+        visible: row.invalidTarget
+    }
+    Rectangle {
+        visible: row.dropPosition !== ""
+        readonly property bool into: row.dropPosition === "inside" || row.dropPosition === "root"
+        x: row.isAccount ? 4 : row.indent + 8
+        width: Math.max(0, parent.width - x - 4)
+        height: into ? row.height : 2
+        y: row.dropPosition === "after" ? row.height - height : 0
+        color: into ? Theme.withAlpha(Theme.accent, Style.fillSelected) : Theme.accent
+        border.color: Theme.accent
+    }
 
     // Folder chevron rotates 90 degrees when expanded.
     Text {
