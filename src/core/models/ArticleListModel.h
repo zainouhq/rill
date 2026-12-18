@@ -67,7 +67,16 @@ private:
     bool updateFlags(const QSet<qint64>& flags);
     void resetPages(bool restore = false);
     int showPageAt(const ArticleRecord& target);
-    bool pageAt(const ArticleRecord& target, ArticlePage& page);
+    enum class Load { First, Restore, Refresh };
+    struct Window {
+        SearchQuery query;
+        QSet<qint64> hidden, sticky;
+        std::optional<ArticleCursor> start;
+        ArticlePage page;
+    };
+    ArticlePage readWindow(Load load);
+    bool refreshPage(Window& window) const;
+    bool pageAt(const ArticleRecord& target, Window& window) const;
     void rebuildFeedTitles();
 
     Store& m_store;

@@ -20,6 +20,12 @@ public:
     SearchMode mode() const { return m_mode; }
     bool isEmpty() const { return m_text.trimmed().isEmpty(); }
     bool operator==(const SearchQuery&) const = default;
+    // Without a published first page, read actions must fail closed until retry.
+    SearchQuery failedFor(const ViewSelector& view) const {
+        SearchQuery failed(m_text, m_mode);
+        failed.m_resolvedView = view;
+        return failed;
+    }
 
 private:
     friend class Store;

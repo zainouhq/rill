@@ -1029,6 +1029,39 @@ private slots:
         QCOMPARE(s.search(view, "agentc").first().id, hits.front().id);
     }
 
+    void searchRetriesConcurrentVocabularyChange() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("interleaved.db");
+        Store s; QVERIFY(s.open(path));
+        const auto f = makeFixture(&s);
+        Store other; QVERIFY(other.open(path));
+        QCOMPARE(s.upsertArticles(f.feedA, {item("1", "Agentic", 1)}, 100).inserted, 1);
+        for (bool insert : {true, false}) {
+            SearchQuery query;
+            ArticlePage page;
+            int attempts = 0;
+            const auto version = s.readConsistently([&](qint64) {
+                query = s.resolveSearch({}, "agentc");
+                if (++attempts == 1) {
+                    if (insert) other.upsertArticles(f.feedB, {item("2", "Agentc", 2)}, 100);
+                    else other.removeFeed(f.feedB);
+                }
+                page = s.articlePage({}, query);
+                return page.ok;
+            });
+            QVERIFY(version);
+            QCOMPARE(attempts, 2);
+            QCOMPARE(page.rows.size(), 1);
+            QCOMPARE(page.rows.first().title, insert ? "Agentc" : "Agentic");
+            QCOMPARE(s.unreadSnapshot({}, 100, query).keys(), QList<qint64>{page.rows.first().id});
+        }
+        int attempts = 0;
+        QVERIFY(!s.readConsistently([&](qint64) {
+            return other.upsertArticles(f.feedA, {item(QString::number(++attempts + 1), "Agentc", 3)}, 100).ok;
+        }));
+        QCOMPARE(attempts, 3);
+    }
+
     void searchTimings_data() {
         QTest::addColumn<int>("rows");
         QTest::newRow("10k") << 10000;

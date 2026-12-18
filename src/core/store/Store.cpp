@@ -149,6 +149,17 @@ std::optional<qint64> Store::dataVersion() const {
     return q.value(0).toLongLong();
 }
 
+std::optional<qint64> Store::readConsistently(const std::function<bool(qint64)>& read) const {
+    // A window can require several statements. Retry the whole read, bounded
+    // so a busy writer cannot keep the UI thread here indefinitely.
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        const auto version = dataVersion();
+        if (!version || !read(*version)) return std::nullopt;
+        if (dataVersion() == version) return version;
+    }
+    return std::nullopt;
+}
+
 bool Store::exec(QSqlQuery& query, const char* what) const {
     // SQLite can abort just one statement, leaving earlier writes committable.
     // Some errors can also end the transaction, so issue no further statements.
@@ -894,6 +905,13 @@ QString articleIds(const auto& ids) {
     return numbers.join(',');
 }
 
+// For one-shot searches keep a read cursor open through both vocabulary
+// lookup and result iteration. This also works inside an existing transaction.
+bool pinSnapshot(QSqlQuery& cursor) {
+    cursor.setForwardOnly(true);
+    return cursor.exec("SELECT 1 FROM main.sqlite_master LIMIT 1") && cursor.next();
+}
+
 ArticlePage readPage(QSqlQuery& q, bool highlight) {
     ArticlePage page;
     auto& out = page.rows;
@@ -938,6 +956,18 @@ QString Store::viewWhere(const ViewSelector& view, QVariantList& binds, const QS
     return where;
 }
 
+bool Store::retainRead(QSet<qint64>& ids) const {
+    if (ids.isEmpty()) return true;
+    QSqlQuery q(m_db);
+    q.prepare("SELECT id FROM articles WHERE is_read = 1 AND id IN (" + articleIds(ids) + ')');
+    if (!exec(q, "retainRead")) return false;
+    QSet<qint64> stillRead;
+    while (q.next()) stillRead.insert(q.value(0).toLongLong());
+    if (q.lastError().isValid()) return false;
+    ids = std::move(stillRead);
+    return true;
+}
+
 SearchQuery Store::resolveSearch(const ViewSelector& view, const SearchQuery& query,
                                  const QSet<qint64>& hidden, const QSet<qint64>& sticky) const {
     SearchQuery resolved(query.text(), query.mode());
@@ -951,19 +981,20 @@ SearchQuery Store::resolveSearch(const ViewSelector& view, const SearchQuery& qu
     return resolved;
 }
 
-std::optional<QString> Store::searchMatch(const ViewSelector& view, const SearchQuery& query,
+std::optional<QString> Store::searchMatch(QSqlQuery& snapshot, const ViewSelector& view, const SearchQuery& query,
                                           const QSet<qint64>& hidden, const QSet<qint64>& sticky) const {
     if (query.isEmpty()) return QString();
     if (query.m_resolvedView == view) return query.m_expression;
+    if (!pinSnapshot(snapshot)) return std::nullopt;
     return resolveSearch(view, query, hidden, sticky).m_expression;
 }
 
 // Unread actions cover all matching pages, independently of sticky rows in the list.
-std::optional<QString> Store::unreadWhere(const ViewSelector& view, QVariantList& binds, const SearchQuery& query,
+std::optional<QString> Store::unreadWhere(QSqlQuery& snapshot, const ViewSelector& view, QVariantList& binds, const SearchQuery& query,
                                            const QSet<qint64>& excludedAccounts) const {
     QString where = viewWhere(view, binds);
     if (!query.isEmpty()) {
-        const auto match = searchMatch(view, query);
+        const auto match = searchMatch(snapshot, view, query);
         if (!match) return std::nullopt;
         if (match->isEmpty()) return where + " AND 0";
         where += " AND a.id IN (SELECT rowid FROM articles_fts WHERE articles_fts MATCH ?)";
@@ -1160,7 +1191,8 @@ std::optional<ArticleRecord> Store::nextUnreadAfter(const ViewSelector& view, co
 ArticlePage Store::queryArticles(const ViewSelector& view, const SearchQuery& query, qint64 limit, int offset,
                                  Fields fields, const QSet<qint64>& hidden, std::optional<ArticleCursor> after,
                                  const QSet<qint64>& sticky, Scan scan) const {
-    const auto match = searchMatch(view, query, hidden, sticky);
+    QSqlQuery snapshot(m_db);
+    const auto match = searchMatch(snapshot, view, query, hidden, sticky);
     if (!match) return {{}, {}, false};
     if (match->isEmpty() && !query.isEmpty()) return {};
     QVariantList binds;
@@ -1273,7 +1305,8 @@ QHash<qint64, qint64> Store::unreadSnapshot(const ViewSelector& view, qint64 cut
                                              const SearchQuery& query, const QSet<qint64>& excludedAccounts, bool* ok) const {
     if (ok) *ok = false;
     QVariantList binds;
-    const auto where = unreadWhere(view, binds, query, excludedAccounts);
+    QSqlQuery snapshot(m_db);
+    const auto where = unreadWhere(snapshot, view, binds, query, excludedAccounts);
     if (!where) return {};
     QSqlQuery q(m_db);
     q.prepare(QStringLiteral("SELECT a.id, a.unread_revision FROM articles a "
@@ -1443,7 +1476,8 @@ int Store::unreadCount(const ViewSelector& view, const SearchQuery& query,
                        const QSet<qint64>& excludedAccounts, bool* ok) const {
     if (ok) *ok = false;
     QVariantList binds;
-    const auto where = unreadWhere(view, binds, query, excludedAccounts);
+    QSqlQuery snapshot(m_db);
+    const auto where = unreadWhere(snapshot, view, binds, query, excludedAccounts);
     if (!where) return {};
     QSqlQuery q(m_db);
     q.prepare(QStringLiteral("SELECT COUNT(*) FROM articles a WHERE a.is_read = 0 AND %1").arg(*where));
@@ -1457,7 +1491,8 @@ QList<qint64> Store::unreadAccountIds(const ViewSelector& view, const SearchQuer
     if (ok) *ok = false;
     QList<qint64> out;
     QVariantList binds;
-    const auto where = unreadWhere(view, binds, query);
+    QSqlQuery snapshot(m_db);
+    const auto where = unreadWhere(snapshot, view, binds, query);
     if (!where) return {};
     QSqlQuery q(m_db);
     q.prepare(QStringLiteral("SELECT DISTINCT f.account_id FROM articles a JOIN feeds f ON f.id = a.feed_id "
@@ -1484,6 +1519,8 @@ QList<ArticleRecord> Store::searchAmong(const QList<qint64>& ids, const SearchQu
         if (ok) *ok = true;
         return {};
     }
+    QSqlQuery snapshot(m_db);
+    if (!pinSnapshot(snapshot)) return {};
     // Resolve against the entire subset, never against separate chunks.
     const auto where = "a.id IN (" + articleIds(ids) + ')';
     const auto match = query.match(m_db, where, {});

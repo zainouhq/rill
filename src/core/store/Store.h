@@ -4,6 +4,7 @@
 #include <QSqlDatabase>
 #include <QHash>
 #include <compare>
+#include <functional>
 #include <optional>
 #include "Types.h"
 #include "SearchQuery.h"
@@ -76,6 +77,9 @@ public:
     bool isOpen() const;
     // Changes only for commits by another connection. Compare on the same Store.
     std::optional<qint64> dataVersion() const;
+    // Stage results inside the callback. A concurrent commit can cause a retry.
+    std::optional<qint64> readConsistently(const std::function<bool(qint64)>& read) const;
+    bool retainRead(QSet<qint64>& ids) const;
     int schemaVersion() const;
 
     // accounts
@@ -230,9 +234,9 @@ private:
                               Fields fields, const QSet<qint64>& hidden, std::optional<ArticleCursor> after,
                               const QSet<qint64>& sticky, Scan scan = Scan::Older) const;
     QString viewWhere(const ViewSelector& view, QVariantList& binds, const QSet<qint64>& sticky = {}) const;
-    std::optional<QString> searchMatch(const ViewSelector& view, const SearchQuery& query,
+    std::optional<QString> searchMatch(QSqlQuery& snapshot, const ViewSelector& view, const SearchQuery& query,
                                        const QSet<qint64>& hidden = {}, const QSet<qint64>& sticky = {}) const;
-    std::optional<QString> unreadWhere(const ViewSelector& view, QVariantList& binds, const SearchQuery& query,
+    std::optional<QString> unreadWhere(QSqlQuery& snapshot, const ViewSelector& view, QVariantList& binds, const SearchQuery& query,
                                         const QSet<qint64>& excludedAccounts = {}) const;
     void signalFeedsChanged();
     void signalArticlesChanged(qint64 markedUnread = 0, qint64 flagId = 0);
