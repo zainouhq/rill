@@ -36,7 +36,7 @@ Rectangle {
     }
     function cancelMove() {
         // Escape and model resets cancel the whole press, including a pending tap.
-        if (pendingDrag || drag.active) drag.cancelled = true
+        if (drag.pressed) drag.cancelled = true
         pointerTarget = false
         drag.pressedKind = -1
         expand.stop()
@@ -213,6 +213,7 @@ Rectangle {
         id: drag
         target: null
         acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+        property bool pressed: false
         property bool cancelled: false
         property int pressedKind: -1
         property var pressedId: 0
@@ -226,6 +227,7 @@ Rectangle {
             if (transition === PointerDevice.GrabPassive) {
                 // Capture identity before the drag threshold. In picking mode
                 // the press chooses a destination for an existing move.
+                pressed = true
                 cancelled = false
                 pressedKind = -1
                 if (pane.reordering) return
@@ -238,6 +240,7 @@ Rectangle {
                 return
             }
             if (transition === PointerDevice.UngrabPassive || transition === PointerDevice.CancelGrabPassive) {
+                pressed = false
                 pressedKind = -1
                 cancelled = false
             }

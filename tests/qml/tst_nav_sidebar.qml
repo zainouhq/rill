@@ -342,7 +342,8 @@ Item {
             }
         }
         function test_cancelUntilRelease_data() {
-            return [{tag: "tap", tap: true}, {tag: "drag"}, {tag: "reset during drag", reset: true}]
+            return [{tag: "tap", tap: true}, {tag: "drag"}, {tag: "reset during drag", reset: true},
+                    {tag: "picker", picker: true}, {tag: "reset in picker", picker: true, reset: true}]
         }
         function test_cancelUntilRelease(data) {
             const win = activeWindow({width: 1080, height: 620})
@@ -355,10 +356,14 @@ Item {
             tryCompare(sidebar, "currentRow", rowOf("feed", "Alpha"))
             wait(250)
             compare(win.focusedPane, 1)
+            if (data.picker) {
+                sidebar.startMove(rowOf("feed", "Beta"))
+                tryCompare(sidebar, "picking", true)
+            }
             const item = lv.itemAtIndex(rowOf("feed", "Beta"))
             const pt = item.mapToItem(sidebar, 70, item.height / 2)
             mousePress(sidebar, pt.x, pt.y)
-            if (!data.tap) {
+            if (!data.tap && !data.picker) {
                 mouseMove(sidebar, pt.x, pt.y - 24)
                 mouseMove(sidebar, pt.x, pt.y)
                 tryCompare(sidebar, "reordering", true)
@@ -367,6 +372,10 @@ Item {
             if (!data.reset) keyClick(Qt.Key_Escape)
             if (!data.tap) keyClick(Qt.Key_M, Qt.ControlModifier)
             const cancelled = !sidebar.reordering
+            if (data.picker) {
+                mouseMove(sidebar, pt.x, pt.y - 24)
+                mouseMove(sidebar, pt.x, pt.y)
+            }
             mouseRelease(sidebar, pt.x, pt.y)
             if (tmp) TestSeed.removeFeed(tmp)
             verify(cancelled)
@@ -375,6 +384,12 @@ Item {
             compare(App.feedDetails(alpha).folderId, tech)
             compare(App.feedDetails(beta).folderId, 0)
             verify(!sidebar.reordering)
+            if (data.tap) {
+                mouseClick(sidebar, pt.x, pt.y)
+                tryCompare(App, "viewId", beta)
+                tryCompare(win, "focusedPane", 2)
+                return
+            }
             keyClick(Qt.Key_M, Qt.ControlModifier)
             tryCompare(sidebar, "picking", true)
             keyClick(Qt.Key_Escape)
