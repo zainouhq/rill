@@ -2,6 +2,7 @@
 #include "sources/MinifluxClient.h"
 #include <QtConcurrentRun>
 #include <QUuid>
+#include <QScopedValueRollback>
 
 using namespace rill;
 
@@ -64,7 +65,12 @@ void AppController::setupMiniflux(qint64 accountId, const QString& name, const Q
             if (!staged) return emit minifluxSetupFinished("Could not save the key. Check that the system keyring is available and unlocked.");
             qint64 id = 0;
             if (!previous) id = m_store.addAccount(a);
-            else if (m_store.replaceCredential(*previous, a.authToken)) id = previous->id;
+            else {
+                // Rotation synchronously cancels the outstanding network job.
+                // Its replacement is already scheduled by this continuation.
+                QScopedValueRollback rotating(m_rotatingMiniflux, previous->id);
+                if (m_store.replaceCredential(*previous, a.authToken)) id = previous->id;
+            }
             if (!id) {
                 forgetMinifluxKey(a);
                 return emit minifluxSetupFinished("Could not save the Miniflux account.");

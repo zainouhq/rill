@@ -4,6 +4,11 @@
 #include <Security/Security.h>
 #else
 #include <QProcess>
+#include <QStandardPaths>
+#include <QDir>
+#include <QDBusConnection>
+#include <QDBusMessage>
+#include <QDBusMetaType>
 #endif
 
 namespace rill {
@@ -59,7 +64,13 @@ class PlatformKeyring final : public MinifluxKeyring {
         QStringList args{command};
         if (command == "store") args << "--label=Rill Miniflux";
         args << "application" << "org.rill.Rill.Miniflux" << "account" << slot;
-        tool.start("/usr/bin/secret-tool", args);
+        // Prefer the system installation. Also support distributions that
+        // install helpers under a profile-specific prefix.
+        const auto program = QStandardPaths::findExecutable("secret-tool", {
+            "/usr/bin", "/usr/local/bin", "/run/current-system/sw/bin", QDir::homePath() + "/.nix-profile/bin"
+        });
+        if (program.isEmpty()) return false;
+        tool.start(program, args);
         if (!tool.waitForStarted()) return false;
         if (command == "store") tool.write(*key);
         tool.closeWriteChannel();
@@ -73,6 +84,16 @@ class PlatformKeyring final : public MinifluxKeyring {
         return true;
     }
     QByteArray read(const QString& slot) override {
+        // SearchItems separates unlocked matches from locked ones without
+        // prompting. Do not call the interactive lookup for a locked match.
+        using Attributes = QMap<QString, QString>;
+        qDBusRegisterMetaType<Attributes>();
+        auto search = QDBusMessage::createMethodCall("org.freedesktop.secrets", "/org/freedesktop/secrets",
+                                                     "org.freedesktop.Secret.Service", "SearchItems");
+        search << QVariant::fromValue(Attributes{{"application", "org.rill.Rill.Miniflux"}, {"account", slot}});
+        const auto reply = QDBusConnection::sessionBus().call(search, QDBus::Block, 5000);
+        if (reply.type() != QDBusMessage::ReplyMessage || reply.arguments().size() != 2
+            || qdbus_cast<QList<QDBusObjectPath>>(reply.arguments().first()).isEmpty()) return {};
         QByteArray key;
         run("lookup", slot, &key);
         return key;

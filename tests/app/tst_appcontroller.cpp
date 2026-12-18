@@ -2632,6 +2632,56 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(keys->removed.available(), 1000);
         QVERIFY(keys->values().isEmpty());
     }
+    void rotateDuringMinifluxRefresh() {
+        Env e;
+        FakeMinifluxServer server;
+        QNetworkAccessManager nam;
+        auto keys = std::make_shared<FakeKeyring>();
+        e.c.setMinifluxKeyring(keys);
+        e.engine.setProviders(appProviders(e.store, nam, keys));
+        AccountRecord a;
+        a.kind = "miniflux"; a.name = "Work"; a.endpoint = server.endpoint(); a.username = "7"; a.authToken = "slot";
+        a.id = e.store.addAccount(a);
+        keys->write(MinifluxKeyring::slotFor(a), server.key.toUtf8());
+        QSignalSpy toasts(&e.c, &AppController::toast);
+        bool rotated = false;
+        server.route("/reader/v1/entries", [&](const auto&) {
+            if (rotated) return FakeHttpServer::Response{200, R"({"total":0,"entries":[]})", {}};
+            rotated = true;
+            server.key = "replacement";
+            e.c.setupMiniflux(a.id, a.name, a.endpoint, server.key, false);
+            return FakeHttpServer::Response{200, " ", {}, 100};
+        });
+        e.engine.refreshAccount(a.id);
+        QTRY_VERIFY(e.store.account(a.id)->lastSyncAt > 0);
+        QVERIFY(e.store.account(a.id)->authToken != a.authToken);
+        QVERIFY(toasts.isEmpty());
+    }
+    void removalKeepsFilterOnFailure() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("selection.db");
+        Env e(path);
+        AccountRecord a; a.kind = "freshrss"; a.name = "Other"; a.id = e.store.addAccount(a);
+        e.c.setAccountFilter(a.id);
+        QSignalSpy filters(&e.c, &AppController::accountFilterChanged);
+        {
+            auto sql = QSqlDatabase::addDatabase("QSQLITE", path);
+            sql.setDatabaseName(path);
+            QVERIFY(sql.open());
+            QSqlQuery q(sql);
+            QVERIFY(q.exec("CREATE TRIGGER reject_removal BEFORE DELETE ON accounts BEGIN SELECT RAISE(ABORT, 'stop'); END"));
+            QVERIFY(!e.c.removeAccount(a.id));
+            QVERIFY(filters.isEmpty());
+            QCOMPARE(e.c.accountFilter(), a.id);
+            QCOMPARE(e.c.sidebar()->accountFilter(), a.id);
+            QVERIFY(q.exec("DROP TRIGGER reject_removal"));
+        }
+        QSqlDatabase::removeDatabase(path);
+        QVERIFY(e.c.removeAccount(a.id));
+        QCOMPARE(filters.size(), 1);
+        QCOMPARE(e.c.accountFilter(), 0);
+        QCOMPARE(e.c.sidebar()->accountFilter(), 0);
+    }
     void minifluxAccountLifecycle() {
         Env e;
         FakeMinifluxServer server;
