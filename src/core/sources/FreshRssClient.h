@@ -38,6 +38,7 @@ public:
     static QString shortItemId(const QString& longId);
 
     void login(const QString& email, const QString& password, Callback<QString> done);
+    void editSubscription(const SubscriptionChange& change, Callback<Unit> done);
     void subscriptionList(Callback<QList<GReaderSubscription>> done);
     // One page of at most `n` ids, newest first; a non-empty continuation means more pages remain.
     void streamItemIds(const QString& stream, const QString& excludeTag, int n, const QString& continuation, Callback<GReaderIds> done);

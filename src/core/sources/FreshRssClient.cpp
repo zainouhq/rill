@@ -327,6 +327,16 @@ void FreshRssClient::postEdit(const QString& path, Params form, Callback<Unit> d
     }, done);
 }
 
+void FreshRssClient::editSubscription(const SubscriptionChange& change, Callback<Unit> done) {
+    using Kind = SubscriptionChange::Kind;
+    const bool add = change.kind == Kind::Subscribe;
+    Params form{{"ac", add ? "subscribe" : change.kind == Kind::Unsubscribe ? "unsubscribe" : "edit"},
+                {"s", add ? "feed/" + change.url : change.feedRemoteId}};
+    if (!change.title.isEmpty()) form.append({"t", change.title});
+    if (!change.folderRemoteId.isEmpty()) form.append({"a", change.folderRemoteId});
+    postEdit("/reader/api/0/subscription/edit", form, std::move(done), false);
+}
+
 void FreshRssClient::editTag(const QStringList& longIds, const QString& addTag, const QString& removeTag, Callback<Unit> done) {
     Params form;
     for (const auto& id : longIds) form.append({"i", id});

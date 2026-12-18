@@ -49,6 +49,72 @@ class tst_freshrsssource : public QObject {
                   << item("0000000000000004", "four", kNow - 300, false, false, "feed/https://other/feed");
     }
 private slots:
+    void subscriptionEditsRequireConfirmation() {
+        Env e(&nam); seedServer(e.srv);
+        RUN_AND_WAIT(e.engine, e.engine.refreshAccount(e.acc));
+        using Kind = SubscriptionChange::Kind;
+        const auto article = *e.store.articleByRemoteId(e.acc, e.srv.items.first().longId);
+        e.engine.queue().record(e.acc, article.id, "star", kNow);
+        SubscriptionChange change{Kind::RenameFeed};
+        change.accountId = e.acc;
+        change.feedId = article.feedId;
+        change.title = "New + café & news";
+        auto apply = [&](bool success) {
+            std::optional<Result<Unit>> reply;
+            RUN_AND_WAIT(e.engine, e.engine.applySubscriptionChange(change, [&](auto r) { reply = r; }));
+            QVERIFY(reply);
+            QCOMPARE(reply->ok, success);
+        };
+        for (int status : {400, 200}) {
+            e.srv.overridePath = "/reader/api/0/subscription/edit";
+            e.srv.overrideStatus = status;
+            e.srv.overrideBody = "OK";
+            apply(false);
+            QCOMPARE(e.store.feed(article.feedId)->title, "Site");
+        }
+        e.srv.validToken = "expired";
+        apply(false);
+        e.srv.validToken = "AUTHTOKEN";
+        QVERIFY(e.store.article(article.id));
+        QCOMPARE(e.store.pendingActionCount(), 1);
+        e.srv.rejectWriteTokenOnce = true;
+        apply(true);
+        QCOMPARE(e.store.feed(article.feedId)->title, change.title);
+        change = SubscriptionChange{Kind::Subscribe};
+        change.accountId = e.acc;
+        change.url = "https://new/feed?a=1&b=2";
+        change.title = "New";
+        e.srv.editStatus = 504; // committed before the gateway timed out
+        apply(true);
+        e.srv.editStatus = 200;
+        apply(true);
+        QCOMPARE(e.srv.subscriptionWrites, 2);
+        change = SubscriptionChange{Kind::Unsubscribe};
+        change.accountId = e.acc;
+        change.feedId = article.feedId;
+        apply(false);
+        QCOMPARE(e.srv.subscriptionWrites, 2);
+        QVERIFY(e.store.article(article.id));
+        QCOMPARE(e.store.feeds(e.acc).size(), 3);
+        change = SubscriptionChange{Kind::MoveFeed};
+        change.accountId = e.acc;
+        for (const auto& f : e.store.feeds(e.acc)) if (f.url == "https://new/feed?a=1&b=2") change.feedId = f.id;
+        QVERIFY(change.feedId);
+        change.folderId = e.store.folders(e.acc).first().id;
+        apply(true);
+        QCOMPARE(e.store.feed(change.feedId)->folderId.value_or(0), change.folderId);
+        change.kind = Kind::Unsubscribe;
+        change.folderId = 0;
+        e.srv.overridePath = "/reader/api/0/subscription/list";
+        e.srv.overrideSkip = 1;
+        e.srv.overrideBody = R"({"subscriptions":[]})";
+        apply(false);
+        QVERIFY(e.store.feed(change.feedId));
+        apply(true);
+        QVERIFY(!e.store.feed(change.feedId));
+        QVERIFY(e.store.article(article.id));
+        QCOMPARE(e.store.pendingActionCount(), 1);
+    }
     void conflictingArticleStreamRollsBackAndCorrectedRetryAdvances() {
         Env e(&nam); seedServer(e.srv);
         RUN_AND_WAIT(e.engine, e.engine.refreshAccount(e.acc));

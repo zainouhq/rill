@@ -139,9 +139,24 @@ void SyncEngine::runChange(const SubscriptionChange& change, Callback<Unit> done
         runNext();
         return;
     }
-    source->applySubscriptionChange(request, [this, source, id = change.accountId, done = std::move(done)](Result<Unit> result) {
+    const auto removing = change.kind == SubscriptionChange::Kind::Unsubscribe ? change.feedId : 0;
+    if (removing && m_store.pendingFeedIds(change.accountId, true).contains(removing)) {
         source->deleteLater();
-        if (!m_store.account(id)) result = Result<Unit>::failure("Account no longer exists");
+        done(Result<Unit>::failure("Sync pending changes before unsubscribing."));
+        runNext();
+        return;
+    }
+    source->applySubscriptionChange(request, [this, source, id = change.accountId, removing, done = std::move(done)](Result<Unit> result) {
+        source->deleteLater();
+        const auto current = m_store.account(id);
+        if (!current) result = Result<Unit>::failure("Account no longer exists");
+        if (result.ok && source->confirmedSubscriptions()) {
+            QString error = "Cannot save subscriptions. Refresh and retry.";
+            if (removing && m_store.pendingFeedIds(id, true).contains(removing))
+                result = Result<Unit>::failure("Pending changes arrived. Refresh to reconcile.");
+            else if (!reconcile(*current, *source->confirmedSubscriptions(), source->capabilities().accountWideArticleIds, error))
+                result = Result<Unit>::failure(error);
+        }
         done(std::move(result));
         runNext();
     });

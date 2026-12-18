@@ -27,7 +27,7 @@ struct SubscriptionChange {
     explicit SubscriptionChange(Kind operation) : kind(operation) {}
     Kind kind;
     qint64 accountId = 0, feedId = 0, folderId = 0; // local selection, 0 folder means unfiled
-    QString title, url;
+    QString title, url, category;
     QString feedRemoteId, folderRemoteId; // resolved by SyncEngine for the selected account
 };
 
@@ -122,6 +122,11 @@ public:
     virtual void applySubscriptionChange(const SubscriptionChange&, Callback<Unit> done) {
         done(Result<Unit>::failure("Subscription change unsupported"));
     }
+
+    const std::optional<SubscriptionSnapshot>& confirmedSubscriptions() const { return m_confirmedSubscriptions; }
+
+protected:
+    std::optional<SubscriptionSnapshot> m_confirmedSubscriptions;
 
 signals:
     void feedFetched(qint64 feedId, int done, int total);

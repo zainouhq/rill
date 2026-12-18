@@ -1,5 +1,6 @@
 #include "FreshRssSource.h"
 #include "Log.h"
+#include "Url.h"
 #include "parse/HtmlText.h"
 #include <QDateTime>
 #include <QSet>
@@ -43,6 +44,91 @@ void FreshRssSource::fetchSubscriptions(const QList<FeedRecord>&, Callback<Subsc
             }
         }
         done(Result<SubscriptionSnapshot>::success(snap));
+    });
+}
+
+void FreshRssSource::applySubscriptionChange(const SubscriptionChange& request, Callback<Unit> done) {
+    using Kind = SubscriptionChange::Kind;
+    m_confirmedSubscriptions.reset();
+    auto change = request;
+    change.title = change.title.trimmed();
+    if (change.kind == Kind::Subscribe) change.url = subscriptionUrl(change.url).toString(QUrl::FullyEncoded);
+    if (change.kind == Kind::MoveFeed && !change.folderId && !change.category.trimmed().isEmpty())
+        change.folderRemoteId = "user/-/label/" + change.category.trimmed();
+    if (!capabilities().subscriptionChanges.contains(change.kind)
+        || (change.kind != Kind::Subscribe && (change.feedRemoteId.isEmpty()
+            || m_feedStreams.value(change.feedId) != change.feedRemoteId))
+        || (change.kind == Kind::Subscribe && change.url.isEmpty())
+        || (change.kind == Kind::RenameFeed && change.title.isEmpty())
+        || (change.kind == Kind::MoveFeed && change.folderRemoteId.isEmpty())
+        || (!change.folderRemoteId.isEmpty() && !change.folderRemoteId.startsWith("user/-/label/"))) {
+        done(Result<Unit>::failure("Invalid FreshRSS subscription change"));
+        return;
+    }
+
+    // A previous attempt may have committed even if the response never arrived.
+    fetchSubscriptions({}, [this, change, done](Result<SubscriptionSnapshot> before) {
+        if (!before.ok) { done(Result<Unit>::failure(before.error)); return; }
+        QSet<QString> required(m_feedStreams.cbegin(), m_feedStreams.cend());
+        required.remove(QString());
+        auto absent = required;
+        for (const auto& feed : before.value.feeds) absent.remove(feed.remoteId);
+        if (change.kind == Kind::Unsubscribe) absent.remove(change.feedRemoteId);
+        if (!absent.isEmpty()) {
+            done(Result<Unit>::failure("FreshRSS subscriptions changed. Refresh before editing."));
+            return;
+        }
+        for (const auto& feed : before.value.feeds) required.insert(feed.remoteId);
+        if (change.kind == Kind::Unsubscribe) required.remove(change.feedRemoteId);
+        const auto confirm = [this, change, required, done](SubscriptionSnapshot snapshot) {
+            auto missing = required;
+            bool matched = change.kind == Kind::Unsubscribe;
+            for (const auto& feed : snapshot.feeds) {
+                missing.remove(feed.remoteId);
+                if (change.kind == Kind::Subscribe) {
+                    if (subscriptionUrl(feed.url) == subscriptionUrl(change.url)) matched = true;
+                } else if (feed.remoteId == change.feedRemoteId) {
+                    matched = change.kind != Kind::Unsubscribe
+                        && (change.title.isEmpty() || feed.title == change.title)
+                        && (change.folderRemoteId.isEmpty()
+                            || snapshot.feedFolderRemoteIds.value(feed.remoteId) == change.folderRemoteId);
+                }
+            }
+            if (!matched || !missing.isEmpty()) {
+                done(Result<Unit>::failure("FreshRSS did not confirm the change. Refresh and retry."));
+                return;
+            }
+            m_confirmedSubscriptions = std::move(snapshot);
+            done(Result<Unit>::success({}));
+        };
+        bool exists = false;
+        for (const auto& feed : before.value.feeds) {
+            if (change.kind == Kind::Subscribe ? subscriptionUrl(feed.url) == subscriptionUrl(change.url)
+                                               : feed.remoteId == change.feedRemoteId) exists = true;
+        }
+        if (change.kind == Kind::Subscribe && exists) {
+            confirm(before.value);
+            return;
+        }
+        // Never delete a local feed based on a single unexpected omission.
+        if (change.kind == Kind::Unsubscribe && !exists) {
+            fetchSubscriptions({}, [confirm, done](Result<SubscriptionSnapshot> after) {
+                if (!after.ok) { done(Result<Unit>::failure(after.error)); return; }
+                confirm(std::move(after.value));
+            });
+            return;
+        }
+        if (change.kind != Kind::Subscribe && !exists) {
+            done(Result<Unit>::failure("Subscription no longer available"));
+            return;
+        }
+        m_client.editSubscription(change, [this, confirm, done](Result<Unit> result) {
+            if (!result.ok && !result.error.startsWith("network:")) { done(result); return; }
+            fetchSubscriptions({}, [confirm, done](Result<SubscriptionSnapshot> after) {
+                if (!after.ok) { done(Result<Unit>::failure(after.error)); return; }
+                confirm(std::move(after.value));
+            });
+        });
     });
 }
 
