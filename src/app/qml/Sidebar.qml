@@ -203,6 +203,8 @@ Rectangle {
                 const isFeed = model.kind === "feed", d = isFeed ? App.feedDetails(model.itemId) : App.folderDetails(model.itemId)
                 feedMenu.isFolder = model.kind === "folder"
                 feedMenu.feedId = model.itemId; feedMenu.isFeed = isFeed; feedMenu.readerOn = d.alwaysReaderView === true; feedMenu.error = d.lastError ?? ""
+                feedMenu.remoteEdit = isFeed && (d.canRename || d.canMove)
+                feedMenu.remoteRemove = isFeed && d.canUnsubscribe
                 feedMenu.editable = isFeed ? d.editable === true : !!d.id
                 feedMenu.popup()
             }
@@ -312,6 +314,8 @@ Rectangle {
         property bool isFeed: false
         property bool isFolder: false
         property bool readerOn: false
+        property bool remoteEdit: false
+        property bool remoteRemove: false
         property bool editable: false
         property string error: ""
         background: Rectangle { implicitWidth: 220; color: Theme.darkBackground; border.width: 1; border.color: Theme.withAlpha(Theme.foreground, Style.borderAlpha) }
@@ -321,7 +325,7 @@ Rectangle {
                      onTriggered: App.openFeedMenuAction(feedMenu.feedId, feedMenu.readerOn ? "reader:off" : "reader:on") }
         StyledItem {
             text: feedMenu.isFeed ? "Edit subscription…" : "Edit folder…"
-            visible: feedMenu.editable
+            visible: feedMenu.editable || feedMenu.remoteEdit
             onTriggered: pane.manageRequested(feedMenu.isFeed ? 5 : 4, feedMenu.feedId, false, 0)
         }
         StyledItem {
@@ -340,7 +344,7 @@ Rectangle {
         }
         StyledItem {
             text: feedMenu.isFeed ? "Remove subscription…" : "Remove folder…"
-            visible: feedMenu.editable
+            visible: feedMenu.editable || feedMenu.remoteRemove
             onTriggered: {
                 if (feedMenu.isFeed) App.openFeedMenuAction(feedMenu.feedId, "remove")
                 else pane.manageRequested(4, feedMenu.feedId, true, 0)

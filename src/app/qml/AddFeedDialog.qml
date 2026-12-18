@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls.Basic as Controls
 import Rill
 
 Dialog {
@@ -24,7 +25,7 @@ Dialog {
     }
 
     title: "Add subscription"
-    onOpened: { reset(); url.text = ""; name.text = ""; url.focusInput() }
+    onOpened: { reset(); destination.model = App.subscriptionAccounts(); destination.currentIndex = 0; url.text = ""; name.text = ""; url.focusInput() }
     onClosed: reset()
 
     function reset() {
@@ -39,7 +40,7 @@ Dialog {
         const choice = choices[feeds.currentIndex]
         busy = true
         error.text = ""
-        App.addFeed(choice ? choice.url : (forwardedUrl || url.text.trim()), name.text.trim(), !!choice, choice ? choice.title : "")
+        App.addFeed(choice ? choice.url : (forwardedUrl || url.text.trim()), name.text.trim(), !!choice, choice ? choice.title : "", destination.currentValue)
     }
     Connections {
         target: App
@@ -69,6 +70,22 @@ Dialog {
         }
     }
 
+    Controls.ComboBox {
+        id: destination
+        objectName: "subscriptionAccount"
+        width: parent.width
+        visible: count > 1
+        enabled: !dlg.busy
+        textRole: "name"
+        valueRole: "id"
+        displayText: "Add to " + currentText
+        font.family: Theme.fontFamily
+        font.pixelSize: Style.px(13)
+        palette.button: Theme.lighterBackground
+        palette.buttonText: Theme.foreground
+        palette.highlight: Theme.selection
+        onActivated: dlg.reset()
+    }
     TextField {
         id: url
         width: parent.width
@@ -93,7 +110,7 @@ Dialog {
         // Fit whole rows between the inputs and actions. The list scrolls
         // independently so an arrow-key selection stays visible at large sizes.
         readonly property int rowHeight: Style.fit(42)
-        readonly property real room: dlg.maxBodyHeight - url.height - name.height - actions.height
+        readonly property real room: dlg.maxBodyHeight - (destination.visible ? destination.height + dlg.bodySpacing : 0) - url.height - name.height - actions.height
                                      - (error.visible ? error.height : hint.height) - 4 * dlg.bodySpacing
         height: rowHeight * Math.min(count, 4, Math.max(1, Math.floor(room / rowHeight)))
         onCurrentIndexChanged: error.text = ""

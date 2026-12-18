@@ -118,6 +118,48 @@ class tst_appcontroller : public QObject {
         }
     };
 private slots:
+    void remoteSubscriptionFollowsSelectedAccount() {
+        Env e;
+        FakeHttpServer site;
+        site.routeStatic("/feed", 200, "<rss><channel><title>Site</title><item><guid>42</guid><title>First</title></item></channel></rss>");
+        const auto url = site.baseUrl() + "/feed";
+        const auto local = e.addFeedWithArticles(url, 2);
+        FakeGReaderServer first, second;
+        QNetworkAccessManager nam;
+        e.engine.setProviders(appProviders(e.store, nam));
+        AccountRecord a; a.kind = "freshrss"; a.name = "One"; a.authToken = first.validToken;
+        a.endpoint = first.baseUrl();
+        const auto other = e.store.addAccount(a);
+        a.name = "Two"; a.endpoint = second.baseUrl();
+        const auto account = e.store.addAccount(a);
+        QCOMPARE(e.c.subscriptionAccounts().size(), 3);
+        QSignalSpy added(&e.c, &AppController::feedSubscribed);
+        e.c.addFeed(url, "Test", false, {}, account);
+        QTRY_COMPARE(added.size(), 1);
+        QTRY_VERIFY(!e.engine.isSyncing());
+        QCOMPARE(added.first().first().toLongLong(), account);
+        QCOMPARE(e.store.feeds(account).size(), 1);
+        const auto feed = e.store.feeds(account).first();
+        const auto details = e.c.feedDetails(feed.id);
+        QVERIFY(details["canMove"].toBool() && details["canUnsubscribe"].toBool());
+        const auto before = e.c.removalCounts(feed.id);
+        QVERIFY(!before.isEmpty());
+        QVERIFY(!e.c.removeFeed(feed.id, before));
+        QSignalSpy edited(&e.c, &AppController::feedEditFinished);
+        e.c.changeRemoteFeed(feed.id, feed.remoteId, "Edited", "R&D + news", {});
+        QTRY_COMPARE(edited.size(), 1);
+        QCOMPARE(edited.takeFirst().first().toString(), "");
+        QCOMPARE(e.c.feedDetails(feed.id)["category"].toString(), "R&D + news");
+        e.c.changeRemoteFeed(feed.id, feed.remoteId, {}, {}, before);
+        QVERIFY(!edited.takeFirst().first().toString().isEmpty());
+        QVERIFY(e.store.feed(feed.id));
+        e.c.changeRemoteFeed(feed.id, feed.remoteId, {}, {}, e.c.removalCounts(feed.id));
+        QTRY_COMPARE(edited.size(), 1);
+        QVERIFY(!e.store.feed(feed.id));
+        QCOMPARE(e.store.feedCounts(local)->articles, 2);
+        QVERIFY(e.store.feeds(other).isEmpty());
+        QVERIFY(first.requests().isEmpty());
+    }
     void refreshReservesDirectDestinationBeforeAliases_data() {
         QTest::addColumn<bool>("aliasFirst");
         QTest::newRow("alias first") << true;
@@ -1942,7 +1984,9 @@ private slots:
         };
         Delayed* active = nullptr;
         a.engine.setProviders({{"freshrss", {FreshRssSource::providerCapabilities(), [&](const AccountRecord&, QObject* parent) {
-            return active = new Delayed(parent);
+            active = new Delayed(parent);
+            active->caps = FreshRssSource::providerCapabilities();
+            return active;
         }}}});
         QCOMPARE(a.c.markAllRead(int(ViewKind::Feed), f.id), 1);
         a.engine.refreshAccount(account.id);

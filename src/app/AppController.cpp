@@ -448,15 +448,61 @@ void AppController::setMarkReadOnScroll(qint64 accountId, bool on) {
     }
 }
 
-void AppController::addFeed(const QString& input, const QString& title, bool selected, const QString& advertisedTitle) {
-    m_discovery.cancel();
-    const auto local = m_store.accountByKind("local");
+QVariantList AppController::subscriptionAccounts() {
+    QVariantList choices;
+    for (const auto& account : m_store.accounts()) {
+        if (account.kind == "local")
+            choices.prepend(QVariantMap{{"id", itemKey(account.id)}, {"name", "Local"}});
+        else if (m_engine.capabilities(account).subscriptionChanges.contains(SubscriptionChange::Kind::Subscribe))
+            choices.append(QVariantMap{{"id", itemKey(account.id)}, {"name", account.name + " · " + QUrl(account.endpoint).host()}});
+    }
+    return choices;
+}
+
+void AppController::changeRemoteFeed(const QVariant& id, const QString& stream, const QString& title,
+                                     const QString& category, const QVariantMap& removal) {
+    using Kind = SubscriptionChange::Kind;
+    const auto feed = m_store.feed(id.toLongLong());
+    if (!feed || stream.isEmpty() || feed->remoteId != stream || isEditable(*feed)) {
+        emit feedEditFinished("Subscription changed. Reopen the editor.");
+        return;
+    }
+    const bool removing = !removal.isEmpty();
+    if (removing && (syncing() || removalCounts(id) != removal)) {
+        emit feedEditFinished("Wait for sync to finish and review the removal again.");
+        return;
+    }
+    SubscriptionChange change{removing ? Kind::Unsubscribe : category.isEmpty() ? Kind::RenameFeed : Kind::MoveFeed};
+    change.accountId = feed->accountId;
+    change.feedId = feed->id;
+    change.feedRemoteId = stream;
+    if (!removing) {
+        change.title = title.trimmed();
+        change.category = category.trimmed();
+    }
+    const auto generation = ++m_editGeneration;
+    m_engine.applySubscriptionChange(change, [this, generation](Result<Unit> result) {
+        if (generation == m_editGeneration) emit feedEditFinished(result.error);
+        else emit toast(result.ok ? "Subscription updated" : result.error);
+    });
+}
+
+void AppController::addFeed(const QString& input, const QString& title, bool selected, const QString& advertisedTitle,
+                            const QVariant& destination) {
+    cancelFeedDiscovery();
+    const auto account = destination.isNull() ? m_store.accountByKind("local") : m_store.account(destination.toLongLong());
+    const bool remote = account && account->kind != "local";
     const auto url = subscriptionUrl(input);
-    if (!local || url.isEmpty() || m_store.subscribed(local->id, url)) {
+    if (remote && !url.userInfo().isEmpty()) {
+        emit feedSubscriptionFailed("Use a feed address without embedded credentials for remote subscriptions.");
+        return;
+    }
+    if (!account || url.isEmpty() || m_store.subscribed(account->id, url)
+        || (remote && !m_engine.capabilities(*account).subscriptionChanges.contains(SubscriptionChange::Kind::Subscribe))) {
         emit feedSubscriptionFailed("Already subscribed or invalid URL");
         return;
     }
-    m_discovery.discover(url, [this, accountId = local->id, title, selected, advertisedTitle](Result<QList<FeedCandidate>> result) {
+    m_discovery.discover(url, [this, accountId = account->id, remote, title, selected, advertisedTitle](Result<QList<FeedCandidate>> result) {
         if (!result.ok) { emit feedSubscriptionFailed(result.error); return; }
         const auto& candidate = result.value.first();
         if (!candidate.validated) {
@@ -477,6 +523,19 @@ void AppController::addFeed(const QString& input, const QString& title, bool sel
         if (!m_store.account(accountId)
             || m_store.subscribed(accountId, QUrl(response.requestedUrl), 0, response.resolvedUrlHash, response.legacyRootHash)) {
             emit feedSubscriptionFailed("Already subscribed or invalid URL");
+            return;
+        }
+        if (remote) {
+            SubscriptionChange change{SubscriptionChange::Kind::Subscribe};
+            change.accountId = accountId;
+            change.url = response.requestedUrl;
+            change.title = title.trimmed();
+            m_engine.applySubscriptionChange(change, [this, accountId, generation = m_addGeneration](Result<Unit> result) {
+                if (result.ok) m_engine.refreshAccount(accountId);
+                if (generation != m_addGeneration) emit toast(result.ok ? "Subscribed" : result.error);
+                else if (result.ok) emit feedSubscribed(accountId);
+                else emit feedSubscriptionFailed(result.error);
+            });
             return;
         }
         // Keep the response we validated, including the first articles and cache
@@ -654,11 +713,11 @@ QVariantMap AppController::removalCounts(const QVariant& feedIdValue) {
     const auto feedId = feedIdValue.toLongLong();
     if (!m_store.beginBulk()) return {};
     const auto feed = m_store.feed(feedId);
-    const auto counts = feed && isEditable(*feed) ? m_store.feedCounts(feedId) : std::nullopt;
+    const auto counts = feed && (isEditable(*feed) || feedDetails(feedId)["canUnsubscribe"].toBool()) ? m_store.feedCounts(feedId) : std::nullopt;
     if (!m_store.endBulk() || !counts) return {};
     QByteArray identity;
     QDataStream out(&identity, QIODevice::WriteOnly);
-    out << feedId << feed->title << feed->url << feed->addressRevision << counts->fingerprint;
+    out << feedId << feed->accountId << feed->remoteId << feed->title << feed->url << feed->addressRevision << counts->fingerprint;
     const auto token = QCryptographicHash::hash(identity, QCryptographicHash::Sha256).toHex();
     return {{"articles", counts->articles}, {"starred", counts->starred}, {"title", feed->title},
             {"url", QUrl(feed->url).toDisplayString(QUrl::RemoveUserInfo)}, {"token", QString::fromLatin1(token)}};
@@ -667,9 +726,9 @@ QVariantMap AppController::removalCounts(const QVariant& feedIdValue) {
 bool AppController::removeFeed(const QVariant& feedIdValue, const QVariantMap& expected) {
     const auto feedId = feedIdValue.toLongLong();
     if (!m_store.beginBulk(/*reserveWriter=*/true)) return false;
-    const auto current = removalCounts(feedId);
+    const auto feed = m_store.feed(feedId);
+    const auto current = feed && isEditable(*feed) ? removalCounts(feedId) : QVariantMap{};
     if (current.isEmpty()) {
-        const auto feed = m_store.feed(feedId);
         m_store.endBulk(false);
         if (feed && !isEditable(*feed)) emit toast(QStringLiteral("Only local feeds can be renamed or removed"));
         return false;
@@ -691,7 +750,16 @@ QVariantMap AppController::feedDetails(const QVariant& feedIdValue) {
     const auto feedId = feedIdValue.toLongLong();
     const auto f = m_store.feed(feedId);
     if (!f) return {};
-    return {{"id", itemKey(f->id)}, {"title", f->title}, {"url", f->url}, {"siteUrl", f->siteUrl}, {"alwaysReaderView", f->alwaysReaderView},
+    const auto account = m_store.account(f->accountId);
+    const auto edits = account && !f->remoteId.isEmpty() ? m_engine.capabilities(*account).subscriptionChanges
+                                                         : QSet<SubscriptionChange::Kind>{};
+    const auto folder = f->folderId ? m_store.folder(*f->folderId) : std::nullopt;
+    return {{"stream", f->remoteId}, {"category", folder ? folder->title : QString()},
+            {"accountName", account ? account->name : QString()},
+            {"canRename", edits.contains(SubscriptionChange::Kind::RenameFeed)},
+            {"canMove", edits.contains(SubscriptionChange::Kind::MoveFeed)},
+            {"canUnsubscribe", edits.contains(SubscriptionChange::Kind::Unsubscribe)},
+            {"id", itemKey(f->id)}, {"title", f->title}, {"url", f->url}, {"siteUrl", f->siteUrl}, {"alwaysReaderView", f->alwaysReaderView},
             {"lastError", f->lastError}, {"accountId", f->accountId}, {"editable", isEditable(*f)},
             {"folderId", itemKey(f->folderId.value_or(0))}};
 }
@@ -705,7 +773,7 @@ void AppController::openFeedMenuAction(const QVariant& feedIdValue, const QStrin
     if (action == "refresh") { refreshFeed(feedId); return; }
     if (action == "remove") {
         const auto feed = m_store.feed(feedId);
-        if (feed && isEditable(*feed)) emit feedRemovalRequested(itemKey(feedId));
+        if (feed && (isEditable(*feed) || feedDetails(feedId)["canUnsubscribe"].toBool())) emit feedRemovalRequested(itemKey(feedId));
         else emit toast("Only local subscriptions can be removed.");
         return;
     }
