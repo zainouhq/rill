@@ -51,6 +51,7 @@ struct FeedRecord {
 struct ArticleRecord {
     qint64 id = 0, feedId = 0;
     QString remoteId, guid, url, title, author, summary, contentHtml, bodyText, readerHtml;
+    QString markedTitle;       // transient: FTS5 title with match delimiters for list rows
     QString feedRemoteId;      // transient: remote feed id for rows produced by a Source, never stored
     qint64 publishedAt = 0, fetchedAt = 0;
     bool isRead = false, isStarred = false;

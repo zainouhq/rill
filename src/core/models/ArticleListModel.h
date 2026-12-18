@@ -10,6 +10,7 @@ class ArticleListModel : public QAbstractListModel {
     Q_PROPERTY(int viewKind READ viewKind NOTIFY viewChanged)
     Q_PROPERTY(qint64 viewId READ viewId NOTIFY viewChanged)
     Q_PROPERTY(QString searchQuery READ searchQuery WRITE setSearchQuery NOTIFY searchQueryChanged)
+    Q_PROPERTY(bool exactSearch READ exactSearch WRITE setExactSearch NOTIFY exactSearchChanged)
     Q_PROPERTY(bool loadFailed READ loadFailed NOTIFY countChanged)
     Q_PROPERTY(int count READ count NOTIFY countChanged)
 public:
@@ -39,7 +40,10 @@ public:
     int viewKind() const { return int(m_view.kind); }
     qint64 viewId() const { return m_view.id; }
 
-    QString searchQuery() const { return m_query; }
+    QString searchQuery() const { return m_query.text; }
+    SearchQuery search() const { return m_query; }
+    bool exactSearch() const { return m_query.mode == SearchMode::Exact; }
+    void setExactSearch(bool exact);
     void setSearchQuery(const QString& query);
 
     Q_INVOKABLE int rowForArticle(qint64 id) const;
@@ -56,6 +60,7 @@ public slots:
 signals:
     void viewChanged();
     void searchQueryChanged();
+    void exactSearchChanged();
     void countChanged();
 
 private:
@@ -67,7 +72,7 @@ private:
 
     Store& m_store;
     ViewSelector m_view;
-    QString m_query;
+    SearchQuery m_query;
     QList<ArticleRecord> m_rows;
     std::optional<ArticleCursor> m_next, m_start;
     qint64 m_current = 0;

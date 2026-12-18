@@ -1,33 +1,17 @@
 #include "ArticleListModel.h"
 #include "FeedTitle.h"
-#include <QRegularExpression>
 #include <QScopedValueRollback>
 #include <algorithm>
 
 namespace rill {
 
 namespace {
-// Spec §11: wrap every case-insensitive occurrence of each search term in <b>...</b>. Matches are
-// found in the raw title and each piece is escaped on its own, so a term can never land inside
-// an entity ("t" in &quot;) and the result stays safe to render with Text.StyledText.
-QString highlightTitle(const QString& title, const QString& query) {
-    const QStringList terms = query.trimmed().split(QRegularExpression("\\s+"), Qt::SkipEmptyParts);
-    if (terms.isEmpty()) return title.toHtmlEscaped();
-    QStringList patterns;
-    for (const QString& t : terms) patterns << QRegularExpression::escape(t);
-    const QRegularExpression re(patterns.join('|'), QRegularExpression::CaseInsensitiveOption);
-    QString out;
-    out.reserve(title.size() + 16);
-    int last = 0;
-    auto it = re.globalMatch(title);
-    while (it.hasNext()) {
-        const auto m = it.next();
-        out += title.mid(last, m.capturedStart() - last).toHtmlEscaped();
-        out += QStringLiteral("<b>") + m.captured().toHtmlEscaped() + QStringLiteral("</b>");
-        last = m.capturedEnd();
-    }
-    out += title.mid(last).toHtmlEscaped();
-    return out;
+// Only SQLite knows which title tokens matched (including folds and prefixes).
+// Escape publisher text first. Never interpret a delimiter supplied by the feed.
+QString highlightTitle(const ArticleRecord& row) {
+    if (row.markedTitle.isEmpty() || row.title.contains(QChar(1)) || row.title.contains(QChar(2)))
+        return row.title.toHtmlEscaped();
+    return row.markedTitle.toHtmlEscaped().replace(QChar(1), "<b>").replace(QChar(2), "</b>");
 }
 
 ArticleCursor key(const ArticleRecord& row) {
@@ -94,7 +78,7 @@ QVariant ArticleListModel::data(const QModelIndex& index, int role) const {
     case UrlRole: return a.url;
     case FeedIdRole: return a.feedId;
     case AccountIdRole: return m_feedAccounts.value(a.feedId);
-    case HighlightedTitleRole: return highlightTitle(a.title, m_query);
+    case HighlightedTitleRole: return highlightTitle(a);
     }
     return {};
 }
@@ -116,7 +100,7 @@ void ArticleListModel::setView(const ViewSelector& view) {
     m_current = 0;
     m_sticky.clear();
     m_hidden.clear();
-    if (!m_query.isEmpty()) { m_query.clear(); emit searchQueryChanged(); }
+    if (!m_query.text.isEmpty()) { m_query.text.clear(); emit searchQueryChanged(); }
     emit viewChanged();
     resetPages();
 }
@@ -131,10 +115,20 @@ void ArticleListModel::setFilter(ViewFilter filter) {
 }
 
 void ArticleListModel::setSearchQuery(const QString& query) {
-    if (query == m_query && !m_loadFailed) return;
-    m_query = query;
+    if (query == m_query.text && !m_loadFailed) return;
+    m_query.text = query;
     emit searchQueryChanged();
-    resetPages(m_query.trimmed().isEmpty());
+    resetPages(m_query.isEmpty());
+}
+
+void ArticleListModel::setExactSearch(bool exact) {
+    if (exact == exactSearch()) return;
+    m_query.mode = exact ? SearchMode::Exact : SearchMode::Expanded;
+    emit exactSearchChanged();
+    if (!m_query.isEmpty()) {
+        emit searchQueryChanged();
+        resetPages();
+    }
 }
 
 int ArticleListModel::rowForArticle(qint64 id) const {
@@ -369,7 +363,8 @@ void ArticleListModel::reload() {
     for (qsizetype i = 0; i < fresh.size(); ++i) {
         const ArticleRecord& a = fresh[i];
         const ArticleRecord& b = m_rows[i];
-        if (a.isRead == b.isRead && a.isStarred == b.isStarred && a.title == b.title && a.summary == b.summary
+        if (a.isRead == b.isRead && a.isStarred == b.isStarred && a.title == b.title && a.markedTitle == b.markedTitle
+            && a.summary == b.summary
             && a.author == b.author && a.url == b.url && a.publishedAt == b.publishedAt) continue;
         m_rows[i] = a;
         if (firstChanged < 0) firstChanged = int(i);

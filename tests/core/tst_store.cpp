@@ -731,6 +731,99 @@ private slots:
         for (const auto& a : s.articlesByIds(ids)) got.insert(a.id);
         QCOMPARE(got, QSet<qint64>(ids.cbegin(), ids.cend()));
     }
+    void searchExpandsMissingWords() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        const ViewSelector view{ViewKind::Feed, f.feedA};
+        s.upsertArticles(f.feedA, {item("1", "Agentic story", 1)}, 100);
+        QCOMPARE(s.search(view, "agentc").size(), 1);
+        QCOMPARE(s.search(view, "stories").size(), 1);
+        QCOMPARE(s.search(view, "agenticc").size(), 1);
+        QCOMPARE(s.search(view, "agantic").size(), 1);
+        QVERIFY(s.search(view, "agantcc").isEmpty());
+        QVERIFY(s.search(view, "is").isEmpty());
+        s.upsertArticles(f.feedA, {item("3", "Internationalization", 3)}, 101);
+        QCOMPARE(s.search(view, "internationalizatin").size(), 1);
+        s.upsertArticles(f.feedA, {item("2", "Daily brief about local agentic", 2)}, 101);
+        QCOMPARE(s.search(view, "daily brief about local agentc").size(), 1);
+    }
+
+    void searchModesAndTokenBoundaries() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        const ViewSelector view{ViewKind::Feed, f.feedA};
+        s.upsertArticles(f.feedA, {item("1", "Agentic story café 2026 東京 OR boxes", 1),
+                                   item("2", "Agenda stories caféine 20260 京都 box", 2),
+                                   item("3", "Agents storytellers cafe 20", 3)}, 100);
+        QCOMPARE(s.search(view, "agentc sto").size(), 2);
+        QCOMPARE(s.search(view, "age story").size(), 0);
+        QCOMPARE(s.search(view, "story cafe").size(), 2);
+        QCOMPARE(s.search(view, "boxes").size(), 2);
+        QCOMPARE(s.search(view, "box story").size(), 2);
+        QCOMPARE(s.search(view, "agen").size(), 3);
+        QCOMPARE(s.search(view, "agnt").size(), 0);
+        QCOMPARE(s.search(view, "20").size(), 1);
+        QCOMPARE(s.search(view, "2026").size(), 1);
+        QCOMPARE(s.search(view, "2027").size(), 0);
+        QCOMPARE(s.search(view, "東京 \"OR\"").size(), 1);
+        QVERIFY(s.search(view, "京都 OR 東京").isEmpty());
+        QVERIFY(s.search(view, "!!\"*").isEmpty());
+        QCOMPARE(s.search(view, {"cafe", SearchMode::Exact}).size(), 2);
+        for (const QString term : {"agentc", "agen", "stories", "story"}) {
+            const SearchQuery exact{term, SearchMode::Exact};
+            const int count = term.startsWith("stor") ? 1 : 0;
+            QCOMPARE(s.search(view, exact).size(), count);
+            QCOMPARE(s.articlePage(view, exact).rows.size(), count);
+            QCOMPARE(s.unreadCount(view, exact), count);
+            QCOMPARE(s.unreadSnapshot(view, 2000000000, exact).size(), count);
+        }
+    }
+
+    void searchRefreshesAcrossConnections() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("search.db");
+        Store s; QVERIFY(s.open(path));
+        const auto f = makeFixture(&s);
+        Store other; QVERIFY(other.open(path));
+        const ViewSelector view{ViewKind::All};
+        QVERIFY(s.search(view, "agentc").isEmpty());
+        QCOMPARE(other.upsertArticles(f.feedA, {item("1", "Agentic", 1)}, 100).inserted, 1);
+        const auto hits = s.search(view, "agentc");
+        QCOMPARE(hits.size(), 1);
+        QCOMPARE(s.searchAmong({hits.front().id}, "agentc").size(), 1);
+        QCOMPARE(other.upsertArticles(f.feedB, {item("2", "Agentc", 2)}, 101).inserted, 1);
+        QCOMPARE(s.search(view, "agentc").size(), 1);
+        QVERIFY(s.searchAmong({hits.front().id}, "agentc").isEmpty());
+        other.removeFeed(f.feedB);
+        QCOMPARE(s.search(view, "agentc").first().id, hits.front().id);
+    }
+
+    void searchTimings() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        QList<ParsedItem> items;
+        for (int i = 0; i < 10000; ++i) {
+            const QString id = QString::number(i);
+            items << item(id, (i % 10 ? "Daily news " : "Agentic story ") + id, 1 + i % 28);
+        }
+        QCOMPARE(s.upsertArticles(f.feedA, items, 100).inserted, 10000);
+        for (const QString term : {"agentic", "agentc", "stories", "dai"}) {
+            QElapsedTimer timer;
+            QList<qint64> times;
+            ArticlePage page;
+            for (int i = 0; i < 21; ++i) {
+                timer.start();
+                page = s.articlePage({ViewKind::All}, term);
+                times << timer.nsecsElapsed() / 1000;
+                QVERIFY(page.ok);
+            }
+            QCOMPARE(page.rows.size(), ArticlePage::size);
+            const auto first = times.takeFirst();
+            std::sort(times.begin(), times.end());
+            qInfo() << term << page.rows.size() << "rows, first / median us" << first << times[10];
+        }
+    }
+
     void searchUsesPrefixMatching() {
         Store s; QVERIFY(s.open(":memory:"));
         auto f = makeFixture(&s);

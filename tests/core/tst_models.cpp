@@ -57,7 +57,7 @@ private slots:
         QCOMPARE(expected.size(), 2501);
         ArticleListModel model(s);
         model.setView(view);
-        for (const auto& query : {QString(), QString("story")}) {
+        for (const auto& query : {QString(), QString("story"), QString("stories"), QString("stoty")}) {
             model.setSearchQuery(query);
             QCOMPARE(model.count(), 200);
             QVERIFY(!model.canFetchMore(model.index(0)));
@@ -866,6 +866,40 @@ private slots:
         m.setSearchQuery("");
         QCOMPARE(m.rowCount(), 1);
     }
+    void searchHighlightsActualTokens() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = seed(s);
+        ParsedItem item; item.guid = "hit"; item.title = "<Agentic> story & Café alphabet malpha";
+        s.upsertArticles(f.feedA, {item}, 100);
+        ArticleListModel model(s);
+        model.setSearchQuery("agentc stories cafe alph");
+        QCOMPARE(model.count(), 1);
+        QCOMPARE(role(model, 0, "highlightedTitle").toString(),
+                 "&lt;<b>Agentic</b>&gt; <b>story</b> &amp; <b>Café</b> <b>alphabet</b> malpha");
+    }
+
+    void refreshReevaluatesTitleWhenOnlyVocabularyChanges() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = seed(s);
+        ParsedItem item; item.guid = "hit"; item.title = "Agentic"; item.contentHtml = "Agentcentric";
+        s.upsertArticles(f.feedA, {item}, 100);
+        ArticleListModel model(s);
+        model.setView({ViewKind::Feed, f.feedA});
+        model.setSearchQuery("agentc");
+        QCOMPARE(role(model, 0, "highlightedTitle").toString(), "<b>Agentic</b>");
+        // An exact token disables the correction. The body still matches the prefix.
+        item.guid = "exact"; item.title = "Agentc";
+        s.upsertArticles(f.feedB, {item}, 100);
+        QCOMPARE(model.count(), 1);
+        QCOMPARE(role(model, 0, "highlightedTitle").toString(), "Agentic");
+        model.setExactSearch(true);
+        QCOMPARE(model.count(), 0);
+        s.removeFeed(f.feedB);
+        QCOMPARE(model.count(), 0);
+        model.setExactSearch(false);
+        QCOMPARE(role(model, 0, "highlightedTitle").toString(), "<b>Agentic</b>");
+    }
+
     void searchHighlightsTitle() {
         Store s; QVERIFY(s.open(":memory:"));
         seed(s);

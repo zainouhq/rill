@@ -6,6 +6,7 @@
 #include <compare>
 #include <optional>
 #include "Types.h"
+#include "SearchQuery.h"
 
 namespace rill {
 
@@ -126,13 +127,13 @@ public:
     QList<ArticleRecord> articles(const ViewSelector& view, int limit = 500, int offset = 0, Fields fields = Fields::Full,
                                   const QSet<qint64>& hidden = {}) const;
     // Metadata only. A blank query lists the view. Sticky IDs bypass only its read/star filter.
-    ArticlePage articlePage(const ViewSelector& view, const QString& query = {},
+    ArticlePage articlePage(const ViewSelector& view, const SearchQuery& query = {},
                             std::optional<ArticleCursor> after = {}, const QSet<qint64>& hidden = {},
                             const QSet<qint64>& sticky = {}, int limit = ArticlePage::size) const;
     // The nearest newer rows in display order. next is the first omitted key above them.
-    ArticlePage newerArticles(const ViewSelector& view, const QString& query, ArticleCursor before,
+    ArticlePage newerArticles(const ViewSelector& view, const SearchQuery& query, ArticleCursor before,
                               const QSet<qint64>& hidden, const QSet<qint64>& sticky, int limit = ArticlePage::size) const;
-    std::optional<ArticleRecord> nextUnreadAfter(const ViewSelector& view, const QString& query, ArticleCursor after,
+    std::optional<ArticleRecord> nextUnreadAfter(const ViewSelector& view, const SearchQuery& query, ArticleCursor after,
                                                  const QSet<qint64>& hidden, const QSet<qint64>& sticky) const;
     std::optional<ArticleRecord> article(qint64 id) const;
     std::optional<ArticleRecord> articleByRemoteId(qint64 accountId, const QString& remoteId,
@@ -142,7 +143,7 @@ public:
     void setStarred(qint64 articleId, bool starred);
     bool setReaderHtml(qint64 articleId, const QString& url, const QString& html);
     QHash<qint64, qint64> unreadSnapshot(const ViewSelector& view, qint64 cutoffFetchedAt,
-                                        const QString& query = {},
+                                        const SearchQuery& query = {},
                                         const QSet<qint64>& excludedAccounts = {}) const;
     MarkAllReadResult markReadByIds(const QList<qint64>& ids, const QHash<qint64, qint64>& revisions = {},
                                     const QSet<qint64>& excludedAccounts = {});
@@ -159,11 +160,11 @@ public:
     QSet<QString> remoteIdsForAccount(qint64 accountId) const;
     RemoteStateResult applyRemoteState(qint64 accountId, const QSet<QString>& unreadRemoteIds, const QSet<QString>& starredRemoteIds,
                                        const std::optional<QHash<QString, RemoteStateIds>>& byFeed = {});
-    int unreadCount(const ViewSelector& view, const QString& query = {}, const QSet<qint64>& excludedAccounts = {}) const;
-    QList<qint64> unreadAccountIds(const ViewSelector& view, const QString& query = {}) const;      // distinct accounts with an unread article in view
-    QList<ArticleRecord> search(const ViewSelector& view, const QString& query, int limit = 200, Fields fields = Fields::Full,
+    int unreadCount(const ViewSelector& view, const SearchQuery& query = {}, const QSet<qint64>& excludedAccounts = {}) const;
+    QList<qint64> unreadAccountIds(const ViewSelector& view, const SearchQuery& query = {}) const;      // distinct accounts with an unread article in view
+    QList<ArticleRecord> search(const ViewSelector& view, const SearchQuery& query, int limit = 200, Fields fields = Fields::Full,
                                 int offset = 0, const QSet<qint64>& hidden = {}) const;
-    QList<ArticleRecord> searchAmong(const QList<qint64>& ids, const QString& query, Fields fields = Fields::Full) const;   // the matches among `ids`
+    QList<ArticleRecord> searchAmong(const QList<qint64>& ids, const SearchQuery& query, Fields fields = Fields::Full) const;   // the matches among `ids`
     UnreadCounts unreadCounts() const;
     // Deletes read, unstarred articles published before the retention cutoff, except Read Later and
     // rows a pending action still refers to; leaves a tombstone so a later fetch can't re-insert them.
@@ -219,11 +220,11 @@ private:
     bool writeSiblingOrder(const SubscriptionMove& move);
     bool validParent(qint64 accountId, qint64 parentId, qint64 movingId, int height) const;
     enum class Scan { Older, Newer, Unread };
-    ArticlePage queryArticles(const ViewSelector& view, const QString& query, qint64 limit, int offset,
+    ArticlePage queryArticles(const ViewSelector& view, const SearchQuery& query, qint64 limit, int offset,
                               Fields fields, const QSet<qint64>& hidden, std::optional<ArticleCursor> after,
                               const QSet<qint64>& sticky, Scan scan = Scan::Older) const;
     QString viewWhere(const ViewSelector& view, QVariantList& binds, const QSet<qint64>& sticky = {}) const;
-    QString unreadWhere(const ViewSelector& view, QVariantList& binds, const QString& query,
+    QString unreadWhere(const ViewSelector& view, QVariantList& binds, const SearchQuery& query,
                         const QSet<qint64>& excludedAccounts = {}) const;
     void signalFeedsChanged();
     void signalArticlesChanged(qint64 markedUnread = 0, qint64 flagId = 0);
