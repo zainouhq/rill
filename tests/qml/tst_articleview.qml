@@ -51,6 +51,7 @@ Item {
             view.closeBrowser()
             view.browserLoads = true
             view.articleId = 0
+            while (TestSeed.releaseReader(false, "")) {}
             App.settings.remoteImages = true
             web().settings.javascriptCanOpenWindows = false
             if (fixtureFeed > 0) { TestSeed.removeFeed(fixtureFeed); fixtureFeed = 0 }
@@ -239,6 +240,185 @@ Item {
             mouseRelease(once)
             verify(once.visible)
             compare(TestSeed.imageRequests().slice(start), [])
+        }
+        // A Reader extraction still running when the reader leaves and returns keeps the
+        // article protected until it succeeds or fails, as on the first visit.
+        function test_returnDuringExtractionStaysProtected_data() {
+            return [{tag: "success", ok: true}, {tag: "failure", ok: false}]
+        }
+        function test_returnDuringExtractionStaysProtected(data) {
+            App.settings.remoteImages = false
+            const url = TestSeed.servePage("Held").replace(/\/page\d+$/, "/held/" + data.tag)
+            const id = fixture("Held " + data.tag, images("held-" + data.tag), url)
+            const other = fixture("Elsewhere", "<p>Other</p>", TestSeed.servePage("Other"))
+            open(id)
+            const once = findChild(view, "loadImagesOnce")
+            view.toggleReader()
+            verify(view.readerLoading && !once.enabled)
+            compare(TestSeed.heldReaders(), 1)
+            open(other)
+            verify(!view.readerLoading && once.enabled)
+            open(id)
+            verify(view.readerLoading)
+            verify(!once.enabled)
+            const start = TestSeed.imageRequests().length
+            mouseClick(once)
+            once.clicked()
+            verify(!view.imagesOnce)
+            compare(TestSeed.imageRequests().slice(start), [])
+            if (data.ok) {
+                expectLoad(() => verify(TestSeed.releaseReader(true, '<img alt="Lake" src="/images/held-reader">')))
+                verify(view.readerView)
+            } else {
+                verify(TestSeed.releaseReader(false, ""))
+                tryVerify(() => !view.readerLoading)
+                verify(!view.readerView)
+                compare(toastSpy.count, 1)
+            }
+            verify(!view.readerLoading && !view.imagesOnce && once.visible && once.enabled)
+            compare(TestSeed.imageRequests().slice(start), [])
+            expectLoad(() => mouseClick(once))
+            const loaded = TestSeed.imageRequests().slice(start).sort()
+            if (data.ok) compare(loaded, ["/images/held-reader"])
+            else compare(loaded.length, 5)
+        }
+
+        // Theme, font, size and Bionic only restyle the copy the reader granted.
+        function test_presentationKeepsGrant() {
+            App.settings.remoteImages = false
+            const bionic = App.settings.bionic
+            const id = fixture("Restyled", images("restyled"), TestSeed.servePage("Restyled"))
+            const other = fixture("Next", images("next"), TestSeed.servePage("Next"))
+            open(id)
+            const once = findChild(view, "loadImagesOnce")
+            const start = TestSeed.imageRequests().length
+            expectLoad(() => mouseClick(once))
+            compare(TestSeed.imageRequests().length, start + 5)
+            try {
+                const changes = [() => view.toggleBionic(), () => { App.settings.readingFontSize = 19 },
+                                 () => verify(TestSeed.setTheme(false, 12))]
+                for (const change of changes) {
+                    const before = TestSeed.imageRequests().length
+                    expectLoad(change)
+                    verify(view.imagesOnce && !once.visible)
+                    compare(appJs("document.images[0].naturalWidth"), 1)
+                    compare(TestSeed.imageRequests().length, before + 5)
+                }
+                // A restyle still waiting for its snapshot must not carry the grant to the next article.
+                const before = TestSeed.imageRequests().length
+                App.settings.bionic = !App.settings.bionic
+                view.rerender()
+                verify(view.transitioning)
+                open(other)
+                wait(100)
+                verify(!view.imagesOnce && once.visible)
+                compare(TestSeed.imageRequests().slice(before), [])
+                open(id)
+                verify(!view.imagesOnce && once.visible)
+                compare(TestSeed.imageRequests().slice(before), [])
+                // A restyle after returning keeps the new grant; the image setting itself revokes it.
+                expectLoad(() => mouseClick(once))
+                expectLoad(() => verify(TestSeed.setTheme(true, 12)))
+                verify(view.imagesOnce)
+                App.settings.remoteImages = true
+                App.settings.remoteImages = false
+                verify(!view.imagesOnce && once.visible)
+            } finally {
+                App.settings.bionic = bionic
+                TestSeed.setTheme(true, 12)
+            }
+        }
+
+        // Deletion while open says so, drops the content and leaves no action behind.
+        function test_removedArticleState() {
+            App.settings.remoteImages = false
+            const start = TestSeed.imageRequests().length
+            const url = TestSeed.servePage("Story")
+            const id = fixture("Gone", images("gone"), url)
+            verify(TestSeed.cacheReader(id, url, images("gone-reader")))
+            open(id)
+            const once = findChild(view, "loadImagesOnce")
+            const removed = findChild(view, "articleRemoved")
+            const toolbar = findChild(view, "articleToolbar")
+            verify(removed && toolbar)
+            try {
+                // Filtered out of the list but still stored: not removed.
+                App.viewMode = 2
+                view.reload()
+                verify(view.info.id === id)
+                verify(!removed.visible && toolbar.visible && once.visible)
+            } finally {
+                App.viewMode = 0
+            }
+            expectLoad(() => view.toggleReader())
+            expectLoad(() => verify(App.removeFeed(fixtureFeed, App.removalCounts(fixtureFeed))))
+            fixtureFeed = 0
+            compare(view.articleId, id)
+            verify(removed.visible)
+            verify(!toolbar.visible && !once.visible)
+            verify(!view.readerView && !view.readerLoading && view.displayedContent === null)
+            compare(String(snapshot().source), "")
+            compare(appJs("document.body.innerText"), "")
+            view.toggleReader(); view.toggleStar(); view.toggleRead(); once.clicked()
+            verify(!view.readerLoading && !view.imagesOnce && !view.openBrowser())
+            compare(toastSpy.count, 0)
+            App.settings.remoteImages = true
+            App.settings.remoteImages = false
+            verify(removed.visible && !once.visible)
+            compare(TestSeed.imageRequests().slice(start), [])
+            open(fixture("After", images("after"), TestSeed.servePage("After")))
+            verify(!removed.visible && toolbar.visible && once.visible)
+            expectLoad(() => mouseClick(once))
+            compare(TestSeed.imageRequests().slice(start).length, 5)
+        }
+
+        // The tokenizer may disagree with Chromium. Remaining link markup must still connect nowhere.
+        function test_parserMismatchCannotPreconnect_data() {
+            return [{tag: "abrupt comment", body: hint => '<!--><LINK rel="preconnect" href="' + hint + '">'},
+                    {tag: "srcdoc", body: hint => '<iframe srcdoc="&lt;link rel=preconnect href=' + hint + '&gt;"></iframe>'}]
+        }
+        function test_parserMismatchCannotPreconnect(data) {
+            App.settings.remoteImages = false
+            let hint = TestSeed.hintUrl()
+            const url = TestSeed.servePage("Story")
+            open(fixture("Mismatch", data.body(hint) + images("mismatch"), url))
+            wait(300)
+            verify(!TestSeed.hintConnected())
+            expectLoad(() => mouseClick(findChild(view, "loadImagesOnce")))
+            wait(300)
+            verify(!TestSeed.hintConnected())
+            // Positive control: the same markup does connect when remote content is allowed.
+            hint = TestSeed.hintUrl()
+            App.settings.remoteImages = true
+            open(fixture("Mismatch allowed", data.body(hint), url))
+            tryVerify(() => TestSeed.hintConnected(), 5000)
+        }
+        function test_literalLinkTextSurvives_data() {
+            return [{tag: "blocked", once: false, bionic: false}, {tag: "once", once: true, bionic: false},
+                    {tag: "blocked bionic", once: false, bionic: true}, {tag: "once bionic", once: true, bionic: true}]
+        }
+        function test_literalLinkTextSurvives(data) {
+            App.settings.remoteImages = false
+            const bionic = App.settings.bionic
+            App.settings.bionic = data.bionic
+            try {
+                const body = '<img alt="Use <link rel=preconnect> here" src="/images/literal">'
+                           + '<textarea>raw <LINK href=x> text</textarea>'
+                           + '<p id="t" title="See <link/> and srcdoc=" style="color: rgb(1, 2, 3)">Styled srcdoc paragraph</p>'
+                           + '<title>Doc <link> title</title>'
+                open(fixture("Literal", body, TestSeed.servePage("Story")))
+                if (data.once) expectLoad(() => mouseClick(findChild(view, "loadImagesOnce")))
+                compare(appJs("document.images[0].alt"), "Use <link rel=preconnect> here")
+                compare(appJs("document.querySelector('textarea').value"), "raw <LINK href=x> text")
+                compare(appJs("document.getElementById('t').title"), "See <link/> and srcdoc=")
+                compare(appJs("document.getElementById('t').textContent"), "Styled srcdoc paragraph")
+                compare(appJs("getComputedStyle(document.getElementById('t')).color"), "rgb(1, 2, 3)")
+                compare(appJs("document.querySelector('title').textContent"), "Doc <link> title")
+                compare(appJs("document.querySelectorAll('link, [srcdoc]').length"), 0)
+                compare(appJs("document.querySelectorAll('b.rb').length > 0"), data.bionic)
+            } finally {
+                App.settings.bionic = bionic
+            }
         }
         function test_profileBlocksEvenWithoutDocumentPolicy() {
             const url = TestSeed.servePage("Article")

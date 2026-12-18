@@ -1,6 +1,9 @@
 #pragma once
+#include <QObject>
 #include <QQuickWebEngineProfile>
+#include <QWebEngineUrlRequestInfo>
 #include <QWebEngineUrlRequestInterceptor>
+#include <QtQml/qqmlregistration.h>
 #include <atomic>
 
 // Each rendered article pane owns its guard. Website has a separate, unfiltered profile.

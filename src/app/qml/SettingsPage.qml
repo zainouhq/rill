@@ -80,7 +80,7 @@ FocusScope {
                                 ToolButton { required property int modelData; width: Style.fit(36); glyph: modelData + ""; active: App.settings.readingFontSize === modelData; onClicked: App.settings.readingFontSize = modelData } } } }
                     SettingRow {
                         label: "Load remote images"
-                        hint: "Applies to Feed and Reader. When off, embedded players are also blocked. Opening the original website connects to it separately."
+                        hint: "Applies to Feed and Reader. When off, remote audio, video, embedded players and other external resources stay blocked, even after Load images once. The original website is separate and always connects to the site."
                         Toggle { objectName: "remoteImages"; checked: App.settings.remoteImages; onToggled: function(c) { App.settings.remoteImages = c } }
                     }
                     SettingRow { label: "Bionic Reading"; hint: "Shift+B toggles this setting"

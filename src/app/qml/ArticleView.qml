@@ -8,6 +8,8 @@ Rectangle {
     property bool paneFocused: false
     property int articleId: 0
     property var info: ({})
+    // Deleted or pruned while open: nothing to show or act on until the next selection.
+    readonly property bool articleRemoved: articleId > 0 && !info.id
     property bool readerView: false
     readonly property bool automaticImages: App.settings.remoteImages
     property bool imagesOnce: false
@@ -79,14 +81,15 @@ Rectangle {
     function addToReadLater() { if (info.url) App.addReadLater(info.url) }
     // Toggle from the store's current state, then re-read it: the open article need not be in the
     // current list (or may just have left it), so no list-model signal is guaranteed to refresh `info`.
-    function toggleRead() { if (articleId > 0) { App.setRead(articleId, !App.articleDetails(articleId).isRead); reload() } }
-    function toggleStar() { if (articleId > 0) { App.setStarred(articleId, !App.articleDetails(articleId).isStarred); reload() } }
+    function toggleRead() { if (articleId > 0 && !articleRemoved) { App.setRead(articleId, !App.articleDetails(articleId).isRead); reload() } }
+    function toggleStar() { if (articleId > 0 && !articleRemoved) { App.setStarred(articleId, !App.articleDetails(articleId).isStarred); reload() } }
     function toggleBionic() { App.settings.bionic = !App.settings.bionic }   // re-rendered through renderKey
-    function rerender() { if (articleId > 0 && renderKey !== renderedKey) crossFade() }
+    // Theme, font, size and Bionic only restyle the displayed copy, so a grant carries over.
+    function rerender() { if (articleId > 0 && renderKey !== renderedKey) crossFade(true) }
     function toggleReader() {
         // From the web page, T closes it and shows the Reader View (already shown: just close).
         if (browserOpen) { closeBrowser(); if (readerView) return }
-        if (articleId <= 0 || readerLoading) return
+        if (articleId <= 0 || articleRemoved || readerLoading) return
         if (readerView) { selectContent(false); crossFade(); return }
         if (App.hasReaderHtml(articleId)) { selectContent(true); crossFade(); return }
         readerLoading = true
@@ -95,12 +98,15 @@ Rectangle {
 
     // Snapshot cross-fade: grab the current page, load the new document underneath, fade the snapshot
     // out once that load has finished (onLoadingChanged), not before the new page exists.
-    // Guarded against the article changing while grabToImage's callback is still pending (async).
+    // Guarded against the article changing while grabToImage's callback is still pending (async):
+    // any other render, including a revocation, moves the generation on and drops the callback.
+    // Without keepGrant a grant ends at once, before any snapshot.
     property int renderGeneration: 0
     property bool transitioning: false
-    function crossFade() {
+    function crossFade(keepGrant = false) {
         transitioning = true
-        if (imagesOnce || Style.reduceMotion || articleId <= 0) { render(); return }
+        const once = keepGrant && imagesOnce
+        if ((imagesOnce && !once) || Style.reduceMotion || articleId <= 0) { render(once); return }
         const id = articleId
         const generation = ++renderGeneration
         const grabbing = web.grabToImage(function(result) {
@@ -108,9 +114,9 @@ Rectangle {
             snapshot.source = result.url
             snapshot.opacity = 1
             pane.fadeFor = id
-            render()
+            render(once)
         })
-        if (!grabbing) render()              // e.g. window not shown: no snapshot, but still render
+        if (!grabbing) render(once)              // e.g. window not shown: no snapshot, but still render
     }
     // Refresh can replace the stored URL and body under the same ID. Only a new
     // selection or mode switch reads a new copy. Grant and revoke on the same one.
@@ -143,9 +149,11 @@ Rectangle {
 
     function resetDocument() {
         if (!info.id) closeBrowser()
-        readerLoading = false
+        // An extraction started on an earlier visit still decides this article's view.
+        readerLoading = !!info.id && App.readerPending(articleId)
         snapshotFade.stop()
         snapshot.opacity = 0
+        snapshot.source = ""
         fadeFor = 0
         selectContent(info.alwaysReaderView === true && App.hasReaderHtml(articleId))
         if (info.alwaysReaderView === true && !readerView && articleId > 0) { readerLoading = true; App.requestReader(articleId) }
@@ -160,8 +168,8 @@ Rectangle {
             pane.reload()
             if (!pane.info.id && pane.displayedContent) pane.resetDocument()
         }
-        function onReaderReady(id) { if (id !== pane.articleId) return; pane.readerLoading = false; pane.selectContent(true); pane.crossFade() }
-        function onReaderFailed(id, error) { if (id !== pane.articleId) return; pane.readerLoading = false; App.toast("Reader View: " + error) }
+        function onReaderReady(id) { if (id !== pane.articleId || pane.articleRemoved) return; pane.readerLoading = false; pane.selectContent(true); pane.crossFade() }
+        function onReaderFailed(id, error) { if (id !== pane.articleId || pane.articleRemoved) return; pane.readerLoading = false; App.toast("Reader View: " + error) }
     }
 
     // The browser view's own profile, never the rendered article's: off the record (cookies and
@@ -233,7 +241,7 @@ Rectangle {
             id: header
             anchors { left: parent.left; right: parent.right; top: parent.top; margins: 24 }
             spacing: 6
-            visible: pane.articleId > 0 && !pane.browserOpen
+            visible: pane.articleId > 0 && !pane.articleRemoved && !pane.browserOpen
             Text {
                 width: parent.width; text: pane.info.title || ""; textFormat: Text.PlainText; color: Theme.brightForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(20); font.bold: true; wrapMode: Text.Wrap; maximumLineCount: 3; elide: Text.ElideRight
                 TapHandler { onTapped: pane.openInBrowser(false) }
@@ -248,9 +256,10 @@ Rectangle {
         }
         ArticleToolbar {
             id: toolbar
+            objectName: "articleToolbar"
             // On the web page the header goes and the toolbar moves up, still in reach of the mouse.
             anchors { left: parent.left; right: parent.right; top: pane.browserOpen ? parent.top : header.bottom; topMargin: pane.browserOpen ? 0 : 12 }
-            visible: pane.articleId > 0
+            visible: pane.articleId > 0 && !pane.articleRemoved
             info: pane.info
             readerView: pane.readerView
             readerLoading: pane.readerLoading
@@ -284,7 +293,7 @@ Rectangle {
                     event.accepted = true
             }
             onClicked: {
-                if (!visible || !enabled) return
+                if (!visible || !enabled || pane.articleRemoved) return
                 pane.forceActiveFocus()
                 pane.articleFocusRequested()
                 pane.render(true)
@@ -294,7 +303,7 @@ Rectangle {
             id: web
             // Chromium includes potentially private resource URLs in CSP diagnostics.
             onJavaScriptConsoleMessage: function(level, message, line, source) {}
-            anchors { left: parent.left; right: parent.right; top: pane.articleId > 0 ? loadImages.bottom : parent.top; bottom: parent.bottom }
+            anchors { left: parent.left; right: parent.right; top: pane.articleId > 0 && !pane.articleRemoved ? loadImages.bottom : parent.top; bottom: parent.bottom }
             visible: !pane.browserOpen               // kept loaded underneath, so closing the page is instant
             // A click gives the view focus, or Chromium drops clicks in cross-site iframes (embedded
             // players); Rill's window shortcuts still win over the focused view.
@@ -346,6 +355,15 @@ Rectangle {
             visible: pane.loadFailed && !pane.browserOpen
             horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
             text: "This article is too large to display — press V to open it in the browser"
+            color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(13)
+        }
+        Text {
+            objectName: "articleRemoved"
+            anchors.centerIn: web
+            width: Math.min(420, web.width - 48)
+            visible: pane.articleRemoved && !pane.browserOpen
+            horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
+            text: "This article was removed from your library"
             color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(13)
         }
         Text {

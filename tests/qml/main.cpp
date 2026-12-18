@@ -25,12 +25,27 @@ Q_IMPORT_QML_PLUGIN(RillPlugin)
 
 namespace {
 // Exercise delayed Reader completion without fetching the seed's example.test URLs.
+// A loopback path under /held/ waits until the test releases it, for deterministic ordering.
 class LoopbackReader : public rill::ReaderExtractor {
 public:
     using ReaderExtractor::ReaderExtractor;
     void extract(const QUrl& url, std::function<void(rill::ExtractResult)> done) override {
+        if (url.host() == "127.0.0.1" && url.path().startsWith("/held/")) { m_held.append(std::move(done)); return; }
         ReaderExtractor::extract(url.host() == "127.0.0.1" ? url : QUrl(), std::move(done));
     }
+    int held() const { return int(m_held.size()); }
+    bool release(bool ok, const QString& html) {
+        if (m_held.isEmpty()) return false;
+        rill::ExtractResult result;
+        result.ok = ok;
+        result.contentHtml = html;
+        if (!ok) result.error = QStringLiteral("held extraction failed");
+        m_held.takeFirst()(result);
+        return true;
+    }
+
+private:
+    QList<std::function<void(rill::ExtractResult)>> m_held;
 };
 
 rill::ParsedItem item(const QString& title, qint64 published) {
@@ -80,8 +95,11 @@ class TestSeed : public QObject {
     Q_OBJECT
 public:
     TestSeed(rill::Store& store, qint64 accountId, const QList<qint64>& seedIds,
-             rill::ThemeProvider& theme, const QString& themeDir)
-        : m_store(store), m_accountId(accountId), m_seedIds(seedIds), m_theme(theme), m_themeDir(themeDir) {}
+             rill::ThemeProvider& theme, const QString& themeDir, LoopbackReader& reader)
+        : m_store(store), m_accountId(accountId), m_seedIds(seedIds), m_theme(theme), m_themeDir(themeDir), m_reader(reader) {}
+
+    Q_INVOKABLE int heldReaders() const { return m_reader.held(); }
+    Q_INVOKABLE bool releaseReader(bool ok, const QString& html) { return m_reader.release(ok, html); }
 
     Q_INVOKABLE bool setTheme(bool dark, int size) {
         QFile file(m_themeDir + "/shell.toml");
@@ -191,9 +209,12 @@ public:
     Q_INVOKABLE bool cacheReader(qint64 id, const QString& url, const QString& html) {
         return m_store.setReaderHtml(id, url, html);
     }
-    // Speculative connections can arrive without sending an HTTP request.
+    // Speculative connections can arrive without sending an HTTP request. Each call starts a
+    // fresh listener, so an earlier test's connection or a pooled socket cannot satisfy it.
     Q_INVOKABLE QString hintUrl() {
-        if (!m_hints.isListening()) m_hints.listen(QHostAddress::LocalHost, 0);
+        while (QTcpSocket* s = m_hints.nextPendingConnection()) { s->abort(); s->deleteLater(); }
+        m_hints.close();
+        m_hints.listen(QHostAddress::LocalHost, 0);
         return QStringLiteral("http://127.0.0.1:%1").arg(m_hints.serverPort());
     }
     Q_INVOKABLE bool hintConnected() const { return m_hints.hasPendingConnections(); }
@@ -252,6 +273,7 @@ private:
     QList<qint64> m_seedIds;
     rill::ThemeProvider& m_theme;
     QString m_themeDir;
+    LoopbackReader& m_reader;
     QStringList m_opened;
 };
 }
@@ -280,7 +302,7 @@ int main(int argc, char** argv) {
     const QList<qint64> seedIds = seed(store);
 
     const qint64 localAccountId = store.accountByKind("local")->id;
-    TestSeed testSeed(store, localAccountId, seedIds, theme, tmp.filePath("theme"));
+    TestSeed testSeed(store, localAccountId, seedIds, theme, tmp.filePath("theme"), reader);
 
     qmlRegisterSingletonInstance("Rill", 1, 0, "Theme", &theme);
     qmlRegisterSingletonInstance("Rill", 1, 0, "App", &controller);

@@ -149,6 +149,33 @@ QString transformHtml(const QString& html, bool bionic, bool blockLinks) {
     return out;
 }
 
+bool endsTagName(QChar c) { return c == u'\t' || c == u'\n' || c == u'\f' || c == u'\r' || c == u' ' || c == u'/' || c == u'>'; }
+
+// Fails closed where the tokenizer above and Chromium's may disagree, e.g. on `<!-->`, raw text or
+// an unterminated value: no link start tag and no srcdoc attribute name survives in any context.
+// The character references render the same text in prose, attribute values and RCDATA such as
+// textarea and title. Only raw text such as style or xmp would show them literally.
+QString neutralizeConnectionHints(const QString& html) {
+    if (!html.contains(u"<link"_s, Qt::CaseInsensitive) && !html.contains(u"srcdoc"_s, Qt::CaseInsensitive)) return html;
+    QString out;
+    out.reserve(html.size() + 64);
+    const QStringView in(html);
+    for (qsizetype i = 0; i < in.size();) {
+        const QStringView rest = in.sliced(i);
+        if (rest.startsWith(u"<link", Qt::CaseInsensitive) && (rest.size() == 5 || endsTagName(rest[5]))) {
+            out += u"&lt;"_s;
+            i += 1;
+        } else if (rest.startsWith(u"srcdoc", Qt::CaseInsensitive)) {
+            out += rest.first(3);
+            out += rest[3] == u'd' ? u"&#100;"_s : u"&#68;"_s;
+            i += 4;
+        } else {
+            out += in[i++];
+        }
+    }
+    return out;
+}
+
 }
 
 QString bionicHtml(const QString& html) {
@@ -156,14 +183,18 @@ QString bionicHtml(const QString& html) {
 }
 
 QString articleDocument(const QString& bodyHtml, const QUrl& baseUrl, const ThemeProvider& theme, const ArticleDocumentOptions& opt) {
-    const QString body = transformHtml(bodyHtml, opt.bionic, !opt.remoteImages);
+    QString body = transformHtml(bodyHtml, opt.bionic, !opt.remoteImages);
+    if (!opt.remoteImages) body = neutralizeConnectionHints(body);
     QString base;
     if (rill::isWebUrl(baseUrl)) base = "<base href=\"" + baseUrl.toString(QUrl::FullyEncoded).toHtmlEscaped() + "\">";
     // Page scripts are blocked by CSP; the reader's own script runs from the ApplicationWorld via
     // WebEngineScript, which page-level CSP does not govern.
     QString css = articleCss(theme, opt);
     QString policy = u"script-src 'none'"_s;
+    QString hints;
     if (!opt.remoteImages) {
+        // Anchors can otherwise resolve their hosts in advance. The article cannot turn this back on.
+        hints = u"<meta http-equiv=\"x-dns-prefetch-control\" content=\"off\">"_s;
         // Embedded documents can load images under their own policy. Keep only inline
         // styling and local images, then grant HTTP(S) to images alone for this view.
         policy += u"; default-src 'none'; style-src 'unsafe-inline'; img-src data:"_s;
@@ -174,10 +205,10 @@ img:not([alt])::after { content: "Image blocked"; }
 )CSS"_s;
     }
     return QStringLiteral("<!doctype html><html><head><meta charset=\"utf-8\">"
-                          "<meta http-equiv=\"Content-Security-Policy\" content=\"%4\">"
+                          "<meta http-equiv=\"Content-Security-Policy\" content=\"%4\">%5"
                           "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">%1<style>%2</style></head>"
                           "<body><div class=\"rill-body\">%3</div></body></html>")
-        .arg(base, css, body, policy);
+        .arg(base, css, body, policy, hints);
 }
 
 }
