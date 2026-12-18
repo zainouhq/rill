@@ -200,12 +200,15 @@ public:
     bool beginBulk(bool reserveWriter = false);
     bool endBulk(bool success = true);
 
+    bool publishingImport() const { return m_importThread != nullptr; }
+    void finishImport(); // Joins only on shutdown, when the event loop has stopped.
     // Check freshness on the caller's connection under the writer lock.
     // The write callback must own its inputs and touch only the supplied Store.
     void publishImport(QObject* context, const std::function<bool()>& current,
                        std::function<QString(Store&)> write, std::function<void(QString)> done);
 
 signals:
+    void importReleased();
     void feedsChanged();
     // A nonempty flagsOnly set identifies all rows touched by a read/star-only batch.
     void articlesChanged(const QSet<qint64>& markedUnread, const QSet<qint64>& flagsOnly = {});
@@ -238,6 +241,8 @@ private:
     void signalPendingActionsChanged();
     int removeScopedActions(const QString& scope);
 
+    QThread* m_importThread = nullptr;
+    int m_busyTimeout = 0;
     QSqlDatabase m_db;
     QString m_connectionName;
     int m_bulkDepth = 0;

@@ -89,8 +89,8 @@ QVariant ArticleListModel::data(const QModelIndex& index, int role) const {
     case AuthorRole: return a.author;
     case PublishedAtRole: return a.publishedAt;
     case SummaryRole: return a.summary;
-    case IsReadRole: return a.isRead;
-    case IsStarredRole: return a.isStarred;
+    case IsReadRole: return displayedRead(a);
+    case IsStarredRole: return displayedStar(a);
     case UrlRole: return a.url;
     case FeedIdRole: return a.feedId;
     case AccountIdRole: return m_feedAccounts.value(a.feedId);
@@ -146,8 +146,26 @@ qint64 ArticleListModel::articleIdAt(int row) const {
     return (row >= 0 && row < m_rows.size()) ? m_rows[row].id : 0;
 }
 
+void ArticleListModel::previewFlag(qint64 id, bool readFlag, bool value) {
+    (readFlag ? m_pendingRead : m_pendingStar).insert(id, value);
+    const int row = rowForArticle(id);
+    if (row >= 0) emit dataChanged(index(row), index(row), {readFlag ? IsReadRole : IsStarredRole});
+}
+
+void ArticleListModel::previewReads(const QList<qint64>& ids) {
+    for (auto id : ids) m_pendingRead.insert(id, true);
+    if (count()) emit dataChanged(index(0), index(count() - 1), {IsReadRole});
+}
+
+void ArticleListModel::clearFlagPreviews() {
+    if (m_pendingRead.isEmpty() && m_pendingStar.isEmpty()) return;
+    m_pendingRead.clear();
+    m_pendingStar.clear();
+    if (count()) emit dataChanged(index(0), index(count() - 1), {IsReadRole, IsStarredRole});
+}
+
 bool ArticleListModel::isReadAt(int row) const {
-    return (row >= 0 && row < m_rows.size()) ? m_rows[row].isRead : true;
+    return (row >= 0 && row < m_rows.size()) ? displayedRead(m_rows[row]) : true;
 }
 
 qint64 ArticleListModel::accountIdAt(int row) const {
@@ -156,7 +174,7 @@ qint64 ArticleListModel::accountIdAt(int row) const {
 
 int ArticleListModel::nextUnreadRow(int fromRow) {
     for (int i = std::max(0, fromRow + 1); i < count(); ++i)
-        if (!m_rows[i].isRead) return i;
+        if (!isReadAt(i)) return i;
     if (!canFetchMore()) return -1;
     const auto hit = m_store.nextUnreadAfter(m_view, m_query, *m_next, m_hidden, m_sticky);
     if (!hit) return -1;

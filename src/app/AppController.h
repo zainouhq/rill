@@ -35,6 +35,7 @@ public:
     AppController(rill::Store& store, rill::SyncEngine& engine, Settings& settings, rill::ThemeProvider& theme,
                   rill::ReaderExtractor* extractor, QNetworkAccessManager* nam = nullptr, QObject* parent = nullptr);
 
+    ~AppController() override;
     void ensureDefaultAccounts();
 
     rill::SidebarModel* sidebar() { return &m_sidebar; }
@@ -154,6 +155,8 @@ private:
     void openView(int viewKind, qint64 id);     // selectView without the checks; holds the view's sidebar row
     QNetworkAccessManager* networkManager();
 
+    void flushImportEdits();
+    QList<std::function<void()>> m_importEdits;
     void forgetMinifluxKey(const rill::AccountRecord& account);
     std::shared_ptr<rill::MinifluxKeyring> m_minifluxKeys = rill::MinifluxKeyring::platform();
     quint64 m_minifluxSession = 0;

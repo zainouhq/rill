@@ -201,8 +201,17 @@ bool Store::endBulk(bool success) {
     return true;
 }
 
+void Store::finishImport() {
+    if (!m_importThread) return;
+    m_importThread->wait();
+    m_importThread = nullptr;
+    QSqlQuery(m_db).exec(QStringLiteral("PRAGMA busy_timeout = %1").arg(m_busyTimeout));
+    emit importReleased();
+}
+
 void Store::publishImport(QObject* context, const std::function<bool()>& current,
                           std::function<QString(Store&)> write, std::function<void(QString)> done) {
+    if (publishingImport()) return done("An import is already in progress");
     // A private in-memory library cannot be opened by a second connection.
     const bool memory = m_db.databaseName() == ":memory:";
     auto writer = memory ? nullptr : std::make_unique<Store>();
@@ -237,7 +246,21 @@ void Store::publishImport(QObject* context, const std::function<bool()>& current
         return done("Cannot start account import worker");
     }
     writer.release()->moveToThread(thread);
-    thread->setParent(context); // QThread::create joins during shutdown.
+    // Synchronous operations that require an immediate result must return
+    // their normal failure to the caller instead of freezing behind our own
+    // writer. Restore the connection's timeout before draining queued edits.
+    QSqlQuery timeout(m_db);
+    if (timeout.exec("PRAGMA busy_timeout") && timeout.next()) {
+        m_busyTimeout = timeout.value(0).toInt();
+        timeout.finish();
+        timeout.exec("PRAGMA busy_timeout = 0");
+    }
+    m_importThread = thread;
+    thread->setParent(this); // QThread::create joins during shutdown.
+    // Drain UI edits after either commit or rollback, before the next account.
+    connect(thread, &QThread::finished, this, [this, thread] {
+        if (m_importThread == thread) finishImport();
+    });
     connect(thread, &QThread::finished, context, [done = std::move(done), error] { done(*error); });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
     thread->start();

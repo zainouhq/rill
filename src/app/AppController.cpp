@@ -30,6 +30,7 @@ AppController::AppController(Store& store, SyncEngine& engine, Settings& setting
     : QObject(parent), m_store(store), m_engine(engine), m_settings(settings), m_theme(theme), m_extractor(extractor),
       m_nam(nam), m_discovery(networkManager()), m_editDiscovery(networkManager()),
       m_sidebar(store, ViewFilter(settings.viewMode())), m_articles(store), m_accounts(store) {
+    connect(&m_store, &Store::importReleased, this, &AppController::flushImportEdits);
     connect(&m_engine, &SyncEngine::syncingChanged, this, &AppController::syncingChanged);
     // Only count edits that survived their own account's drain. A subscription
     // job may have kept the engine busy while new article actions arrived.
@@ -73,6 +74,22 @@ AppController::AppController(Store& store, SyncEngine& engine, Settings& setting
     m_articles.setView(m_view);
     applySettings();
     updatePendingCount();
+}
+
+AppController::~AppController() {
+    // The event loop may stop before the worker's finished signal arrives.
+    if (!m_importEdits.isEmpty()) {
+        m_extractor = nullptr; // Save queued links without starting network work on shutdown.
+        m_store.finishImport();
+    }
+}
+
+void AppController::flushImportEdits() {
+    if (m_importEdits.isEmpty()) return;
+    const auto edits = std::exchange(m_importEdits, {});
+    for (const auto& edit : edits) edit();
+    m_articles.clearFlagPreviews();
+    emit articleDetailsChanged();
 }
 
 void AppController::applySettings() {
@@ -157,19 +174,31 @@ QSet<qint64> AppController::readOnlyAccounts() const {
 
 void AppController::changeFlag(qint64 articleId, bool readFlag, bool value) {
     const auto article = m_store.article(articleId);
-    if (!article || (readFlag ? article->isRead : article->isStarred) == value) return;
+    if (!article) return;
+    const bool waiting = m_store.publishingImport();
+    const bool current = waiting ? (readFlag ? m_articles.displayedRead(*article) : m_articles.displayedStar(*article))
+                                 : (readFlag ? article->isRead : article->isStarred);
+    if (current == value) return;
     const auto feed = m_store.feed(article->feedId);
     const auto account = feed ? m_store.account(feed->accountId) : std::nullopt;
     if (!account) return;
     const auto actions = articleActions(*account);
-    if (!(readFlag ? actions.read : actions.star) || !m_store.beginBulk()) return;
+    if (!(readFlag ? actions.read : actions.star)) return;
+    if (waiting) {
+        // Capture intent, never a row index or a toggle against future state.
+        m_importEdits.append([this, articleId, readFlag, value] { changeFlag(articleId, readFlag, value); });
+        m_articles.previewFlag(articleId, readFlag, value);
+        emit articleDetailsChanged();
+        return;
+    }
+    if (!m_store.beginBulk()) return emit toast("Could not save article change");
     if (readFlag) m_store.setRead(articleId, value);
     else m_store.setStarred(articleId, value);
     if (actions.remote) {
         const auto action = readFlag ? (value ? "read" : "unread") : (value ? "star" : "unstar");
         m_engine.queue().record(account->id, articleId, action, QDateTime::currentSecsSinceEpoch());
     }
-    m_store.endBulk();
+    if (!m_store.endBulk()) emit toast("Could not save article change");
 }
 
 void AppController::setRead(qint64 articleId, bool read) {
@@ -232,6 +261,13 @@ int AppController::confirmMarkAllRead() {
 }
 
 int AppController::markReadByIds(const QList<qint64>& ids, const QHash<qint64, qint64>& revisions) {
+    if (m_store.publishingImport() && !ids.isEmpty()) {
+        // Keep the confirmed IDs and unread revisions even if the view changes.
+        m_importEdits.append([this, ids, revisions] { markReadByIds(ids, revisions); });
+        m_articles.previewReads(ids);
+        emit articleDetailsChanged();
+        return 0; // No rows have committed yet.
+    }
     if (ids.isEmpty() || !m_store.beginBulk(/*reserveWriter=*/true)) return 0;
     const auto result = m_store.markReadByIds(ids, revisions, readOnlyAccounts());
     // A server stream could now include arrivals outside the confirmed or searched set.
@@ -244,7 +280,7 @@ int AppController::markAllRead(int viewKind, const QVariant& idValue) {
     if (!validView(viewKind, id)) return 0;
     const ViewSelector v = scoped(viewKind, id);
     const qint64 now = QDateTime::currentSecsSinceEpoch();   // one cutoff for the local mark and the queued server call
-    if (const auto query = searchFor(v); !query.isEmpty()) {
+    if (const auto query = searchFor(v); !query.isEmpty() || m_store.publishingImport()) {
         const auto snapshot = m_store.unreadSnapshot(v, now, query, readOnlyAccounts());
         return markReadByIds(snapshot.keys(), snapshot);
     }
@@ -331,16 +367,18 @@ void AppController::markScrolledRows(int passed) {
     }
     if (enabled.isEmpty()) return;
     const auto now = QDateTime::currentSecsSinceEpoch();
-    if (!m_store.beginBulk()) return;
+    const bool waiting = m_store.publishingImport();
+    if (!waiting && !m_store.beginBulk()) return;
     for (int i = 0; i < passed; ++i) {
         if (!seen.contains(m_articles.articleIdAt(i))) continue;
         const auto account = m_articles.accountIdAt(i);
         if (!enabled.contains(account) || m_articles.isReadAt(i)) continue;
         const auto id = m_articles.articleIdAt(i);
+        if (waiting) { setRead(id, true); continue; }
         m_store.setRead(id, true);
         if (enabled.value(account)) m_engine.queue().record(account, id, "read", now);
     }
-    m_store.endBulk();
+    if (!waiting && !m_store.endBulk()) emit toast("Could not save article changes");
 }
 
 bool AppController::markReadOnScroll(qint64 accountId) {
@@ -349,6 +387,10 @@ bool AppController::markReadOnScroll(qint64 accountId) {
 }
 
 void AppController::setMarkReadOnScroll(qint64 accountId, bool on) {
+    if (m_store.publishingImport()) {
+        m_importEdits.append([this, accountId, on] { setMarkReadOnScroll(accountId, on); });
+        return;
+    }
     const auto acc = m_store.account(accountId);
     if (!acc || acc->markReadOnScroll == on || (on && !articleActions(*acc).read)) return;
     m_store.setAccountMarkReadOnScroll(accountId, on);
@@ -668,7 +710,7 @@ QVariantMap AppController::articleDetails(qint64 id) {
     const auto actions = account ? articleActions(*account) : ArticleActions{};
     return {{"canMarkRead", actions.read}, {"canStar", actions.star}, {"id", a->id}, {"title", a->title}, {"url", a->url}, {"author", a->author}, {"publishedAt", a->publishedAt},
             {"summary", a->summary}, {"feedTitle", feed ? displayTitle(*feed) : QString()}, {"feedId", a->feedId},
-            {"accountId", feed ? feed->accountId : 0}, {"isRead", a->isRead}, {"isStarred", a->isStarred},
+            {"accountId", feed ? feed->accountId : 0}, {"isRead", m_articles.displayedRead(*a)}, {"isStarred", m_articles.displayedStar(*a)},
             {"hasReader", !a->readerHtml.isEmpty()}, {"alwaysReaderView", feed && feed->alwaysReaderView}};
 }
 
@@ -716,13 +758,15 @@ void AppController::requestReader(qint64 id) {
     }
     m_readerPending.insert(id);
     m_extractor->extract(QUrl(a->url), [this, id, url = a->url](ExtractResult r) {
-        m_readerPending.remove(id);
-        if (!r.ok) { emit readerFailed(id, r.error); return; }
-        if (!m_store.setReaderHtml(id, url, r.contentHtml)) {
-            emit readerFailed(id, "Could not save Reader View for this article");
-            return;
-        }
-        emit readerReady(id);
+        auto save = [this, id, url, r = std::move(r)] {
+            m_readerPending.remove(id);
+            if (!r.ok) return emit readerFailed(id, r.error);
+            if (!m_store.setReaderHtml(id, url, r.contentHtml))
+                return emit readerFailed(id, "Could not save Reader View for this article");
+            emit readerReady(id);
+        };
+        if (m_store.publishingImport()) m_importEdits.append(std::move(save));
+        else save();
     });
 }
 
@@ -735,11 +779,24 @@ bool AppController::addReadLater(const QString& url) {
     const auto rl = m_store.accountByKind("readlater");
     const auto feeds = rl ? m_store.feeds(rl->id) : QList<FeedRecord>();
     if (feeds.isEmpty()) { emit toast("Read Later is not set up"); return false; }
+    if (m_store.publishingImport()) {
+        m_importEdits.append([this, url] { addReadLater(url); });
+        emit toast("Saving link after import");
+        return true;
+    }
     const qint64 id = m_store.saveReadLater(feeds[0].id, target.toString(), QDateTime::currentSecsSinceEpoch());
     if (id <= 0) { emit toast("Could not save the link"); return false; }
     if (!m_extractor) { emit toast("Saved link only: reader unavailable"); return true; }
     m_extractor->extract(target, [this, id](ExtractResult r) {
-        if (r.ok) { m_store.setReadLaterContent(id, r.title, r.byline, r.contentHtml); emit toast("Saved to Read Later"); return; }
+        if (r.ok) {
+            auto save = [this, id, r = std::move(r)] {
+                m_store.setReadLaterContent(id, r.title, r.byline, r.contentHtml);
+                emit toast("Saved to Read Later");
+            };
+            if (m_store.publishingImport()) m_importEdits.append(std::move(save));
+            else save();
+            return;
+        }
         const auto saved = m_store.article(id);
         emit toast(saved && !saved->readerHtml.isEmpty() ? QStringLiteral("Saved to Read Later (kept the earlier copy: %1)").arg(r.error)
                                                          : QStringLiteral("Saved link only: %1").arg(r.error));
@@ -781,6 +838,7 @@ void AppController::reloginAccount(qint64 accountId, const QString& password) {
         if (!r.ok) { emit accountSetupFailed(r.error); return; }
         const auto current = m_store.account(accountId);
         if (!current) { emit accountSetupFailed("Account no longer exists"); return; }
+        if (m_store.publishingImport()) return emit accountSetupFailed("An import is finishing. Please sign in again shortly.");
         m_store.setAccountAuthToken(accountId, r.value);
         m_store.setAccountSyncResult(accountId, current->lastSyncAt, QString());
         emit accountSetupSucceeded(accountId);
