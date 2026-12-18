@@ -285,17 +285,20 @@ ApplicationWindow {
         SettingsPage { id: settingsPage }
     }
     function markAllRead() {
-        const n = App.unreadCountInView(App.viewKind, App.viewId)
+        // The confirmation threshold and action must use the same search snapshot.
+        const searching = App.articles.searchQuery.trim().length > 0
+        const n = searching ? App.prepareMarkAllRead() : App.unreadCountInView(App.viewKind, App.viewId)
         if (n === 0) return
         if (n > 50) {
-            const count = App.prepareMarkAllRead()
+            const count = searching ? n : App.prepareMarkAllRead()
             if (!count) return
             confirmAction = "markAllRead"
             confirm.message = "Mark all " + count + " unread articles in this view as read?"
             confirm.show()
             return
         }
-        App.markAllRead(App.viewKind, App.viewId)
+        if (searching) App.confirmMarkAllRead()
+        else App.markAllRead(App.viewKind, App.viewId)
     }
     // One action per open dialog: it is cleared on the first accept (and on close), so a second
     // accept from a double click does nothing instead of falling through to another action.
