@@ -37,6 +37,42 @@ TestCase {
         App.viewMode = 0; App.selectView(3, 0); tryCompare(App.articles, "count", 5)
     }
 
+    function test_nextAfterRetry_data() {
+        return [{tag: "Return", key: Qt.Key_Return}, {tag: "Enter", key: Qt.Key_Enter},
+                {tag: "Space", key: Qt.Key_Space}]
+    }
+    function test_nextAfterRetry(data) {
+        App.viewMode = 1
+        const win = makeWin(1400, true)
+        activate(win)
+        const list = win.parts.list
+        list.focusSearch()
+        list.searchText = "alphx"
+        compare(App.articles.count, 2)
+        list.activate(0)
+        const selected = win.currentArticleId
+        const next = App.articles.articleIdAt(1)
+        try {
+            verify(TestSeed.setVocabularyUnavailable(true))
+            App.articles.reload()
+            const retry = findChild(list, "retryRefresh")
+            verify(retry.visible)
+            retry.forceActiveFocus()
+            tryVerify(() => retry.activeFocus)
+            verify(TestSeed.setVocabularyUnavailable(false))
+            keyClick(data.key)
+            verify(!App.articles.loadFailed)
+            verify(list.activeFocus)
+            compare(win.currentArticleId, selected)
+            keyClick(Qt.Key_J)
+            tryCompare(win, "currentArticleId", next)
+            compare(win.parts.view.info.title, "Alpha two")
+            verify(App.articleDetails(next).isRead)
+        } finally {
+            TestSeed.setVocabularyUnavailable(false)
+        }
+    }
+
     function test_nextAfterClearingLastLiteral() {
         bulkFeed = TestSeed.addCorrectionFeed()
         App.viewMode = 1

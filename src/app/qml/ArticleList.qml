@@ -209,14 +209,21 @@ Rectangle {
         id: refreshRetry
         objectName: "retryRefresh"
         anchors { left: parent.left; right: parent.right; bottom: viewSwitch.top }
-        visible: App.articles.loadFailed && list.count > 0
+        visible: list.count > 0 && list.model.loadFailed
         height: visible ? Math.max(32, retryText.implicitHeight + 10) : 0
         label: "Retry article refresh"
         Accessible.role: Accessible.Button
         Accessible.name: retryText.text
         Accessible.onPressAction: clicked()
         activateSpaceOnRelease: true
-        onClicked: App.articles.reload()
+        unmodifiedKeysOnly: true
+        // Main also binds Enter and Space for reading the open article.
+        Keys.onShortcutOverride: event => {
+            if (!(event.modifiers & ~Qt.KeypadModifier)
+                    && [Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space].includes(event.key))
+                event.accepted = true
+        }
+        onClicked: list.model.reload()
         // A background reload can also recover while the button has focus.
         onVisibleChanged: if (!visible && activeFocus) pane.forceActiveFocus()
         Text {
