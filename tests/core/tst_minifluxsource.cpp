@@ -304,7 +304,7 @@ private slots:
         refresh();
         QCOMPARE(store.account(a.id)->lastSyncAt, now + 60);
         QVERIFY(store.account(a.id)->lastError.isEmpty());
-        QVERIFY(!results.last().at(1).toString().startsWith("auth:"));
+        QVERIFY(results.last().at(1).toString().contains("Refresh again"));
         server.route("/reader/v1/entries", [&](const auto&) {
             reopened.removeAccount(a.id);
             return FakeHttpServer::Response{200, R"({"total":0,"entries":[]})", {}};

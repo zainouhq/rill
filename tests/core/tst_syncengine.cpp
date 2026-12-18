@@ -1,5 +1,6 @@
 #include <QtTest>
 #include <QFile>
+#include <QSqlError>
 #include <QSqlQuery>
 #include <QNetworkAccessManager>
 #include <limits>
@@ -38,6 +39,49 @@ class tst_syncengine : public QObject {
         e.setIntervalMinutes(15);
     }
 private slots:
+    void failureReservesWriterBeforeCheckingFreshness() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("concurrent.db");
+        Store store;
+        QVERIFY(store.open(path));
+        AccountRecord a; a.kind = "fake"; a.name = "Server"; a.id = store.addAccount(a);
+        QVERIFY(store.setAccountSyncResult(a.id, kNow, {}));
+        {
+            auto writer = QSqlDatabase::addDatabase("QSQLITE", path);
+            writer.setDatabaseName(path);
+            writer.setConnectOptions("QSQLITE_BUSY_TIMEOUT=0");
+            QVERIFY(writer.open());
+            QSqlQuery success(writer);
+            QVERIFY(success.prepare("UPDATE accounts SET last_sync_at=?, last_error='' WHERE id=?"));
+            success.addBindValue(kNow + 60);
+            success.addBindValue(a.id);
+            struct FailingSource : FakeSource {
+                using FakeSource::FakeSource;
+                std::function<void()> duringCheck;
+                bool isCurrent() const override { duringCheck(); return true; }
+            };
+            SyncEngine engine(store);
+            QString errorCode;
+            engine.setSourceFactory([&](const AccountRecord&, QObject* parent) {
+                auto* source = new FailingSource(parent);
+                source->itemsError = "auth: rejected";
+                source->duringCheck = [&] {
+                    success.exec();
+                    errorCode = success.lastError().nativeErrorCode();
+                };
+                return source;
+            });
+            RUN_AND_WAIT(engine, engine.refreshAccount(a.id));
+            QCOMPARE(errorCode, "5"); // SQLITE_BUSY only while the older failure is being published.
+            QCOMPARE(store.account(a.id)->lastSyncAt, kNow);
+            QCOMPARE(store.account(a.id)->lastError, "auth: rejected");
+            QVERIFY(success.exec());
+            QCOMPARE(store.account(a.id)->lastSyncAt, kNow + 60);
+            QVERIFY(store.account(a.id)->lastError.isEmpty());
+        }
+        QSqlDatabase::removeDatabase(path);
+    }
+
     void missingFeedIdentityDefersEditUntilSubscriptionRefresh() {
         Store store; QVERIFY(store.open(":memory:"));
         AccountRecord a; a.kind = "fake"; a.name = "Server"; a.id = store.addAccount(a);
