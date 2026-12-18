@@ -1250,9 +1250,10 @@ QSet<QString> Store::remoteIdsForAccount(qint64 accountId) const {
 }
 
 RemoteStateResult Store::applyRemoteState(qint64 accountId, const QSet<QString>& unread, const QSet<QString>& starred,
-                                          const QHash<QString, RemoteStateIds>& byFeed) {
+                                          const std::optional<QHash<QString, RemoteStateIds>>& byFeed) {
     RemoteStateResult result;
-    if (!byFeed.isEmpty() && (!unread.isEmpty() || !starred.isEmpty())) return {};
+    if (byFeed && (!unread.isEmpty() || !starred.isEmpty())) return {};
+    if (byFeed && byFeed->isEmpty()) return {.ok = true};
     if (!beginBulk()) return {};
 
     // A pending mark_all_read means the user's bulk "read" intent hasn't reached the server yet:
@@ -1287,7 +1288,7 @@ RemoteStateResult Store::applyRemoteState(qint64 accountId, const QSet<QString>&
             const qint64 id = q.value(0).toLongLong();
             const QString rid = q.value(1).toString();
             bool wantRead, wantStar;
-            if (byFeed.isEmpty()) {
+            if (!byFeed) {
                 // A bare ID cannot describe independent flags for two feeds.
                 const auto before = seen.size();
                 seen.insert(rid);
@@ -1295,8 +1296,8 @@ RemoteStateResult Store::applyRemoteState(qint64 accountId, const QSet<QString>&
                 wantRead = !unread.contains(rid);
                 wantStar = starred.contains(rid);
             } else {
-                const auto feed = byFeed.constFind(q.value(8).toString());
-                if (feed == byFeed.cend()) continue;
+                const auto feed = byFeed->constFind(q.value(8).toString());
+                if (feed == byFeed->cend()) continue;
                 wantRead = !feed->unreadRemoteIds.contains(rid);
                 wantStar = feed->starredRemoteIds.contains(rid);
             }

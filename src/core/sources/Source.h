@@ -75,8 +75,9 @@ struct ItemBatch {
 struct StateSnapshot : RemoteStateIds {
     bool available = false;
     // Feed-local providers supply a complete set per remote feed (including
-    // empty sets). Omitted feeds retain their state. FreshRSS uses account-wide IDs.
-    QHash<QString, RemoteStateIds> byFeed;
+    // empty sets). An engaged empty map omits all feeds. Only an absent map
+    // selects the account-wide IDs used by FreshRSS.
+    std::optional<QHash<QString, RemoteStateIds>> byFeed;
 };
 
 // Ownership: a Source is created by SyncEngine's factory, parented to the SyncEngine, and lives

@@ -38,6 +38,43 @@ class tst_syncengine : public QObject {
         e.setIntervalMinutes(15);
     }
 private slots:
+    void emptySnapshotScopeSurvivesReopen_data() {
+        QTest::addColumn<QString>("scope");
+        QTest::newRow("all feeds omitted") << "none";
+        QTest::newRow("complete empty feed") << "feed";
+        QTest::newRow("complete empty account") << "account";
+    }
+    void emptySnapshotScopeSurvivesReopen() {
+        QFETCH(QString, scope);
+        QTemporaryDir dir; const auto path = dir.filePath("state.db");
+        qint64 id;
+        {
+            Store store; QVERIFY(store.open(path));
+            AccountRecord a; a.kind = "fake"; a.name = "Server";
+            FeedRecord f; f.accountId = store.addAccount(a); f.remoteId = "10"; f.url = "https://example.test/rss";
+            ArticleRecord item; item.feedId = store.upsertFeed(f); item.guid = item.remoteId = "42";
+            item.title = "Article"; item.isStarred = true;
+            id = store.insertRemoteArticle(item);
+            SyncEngine engine(store); engine.setClock([] { return kNow; });
+            engine.setSourceFactory([&](const AccountRecord&, QObject* parent) {
+                auto* src = new FakeSource(parent);
+                src->state.available = true;
+                if (scope != "account") {
+                    QHash<QString, RemoteStateIds> feeds;
+                    if (scope == "feed") feeds.insert(f.remoteId, {});
+                    src->state.byFeed = feeds;
+                }
+                return src;
+            });
+            RUN_AND_WAIT(engine, engine.refreshAccount(f.accountId));
+            QCOMPARE(store.account(f.accountId)->lastSyncAt, kNow);
+        }
+        Store reopened; QVERIFY(reopened.open(path));
+        const auto row = reopened.article(id);
+        QVERIFY(row);
+        QCOMPARE(row->isRead, scope != "none");
+        QCOMPARE(row->isStarred, scope == "none");
+    }
     void manualLocalRefreshRunsRetention() {
         Store store; QVERIFY(store.open(":memory:"));
         AccountRecord a; a.kind = "local"; a.name = "Local";
@@ -96,8 +133,9 @@ private slots:
             auto* src = new Server(parent);
             src->streams = &streams;
             src->state.available = true;
-            src->state.byFeed["first"].unreadRemoteIds.insert("42");
-            src->state.byFeed["second"].starredRemoteIds.insert("42");
+            auto& feeds = src->state.byFeed.emplace();
+            feeds["first"].unreadRemoteIds.insert("42");
+            feeds["second"].starredRemoteIds.insert("42");
             return src;
         });
         RUN_AND_WAIT(e, e.refreshAccount(account));

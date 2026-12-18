@@ -132,7 +132,7 @@ public:
     void setReadLaterContent(qint64 articleId, const QString& title, const QString& author, const QString& html);
     QSet<QString> remoteIdsForAccount(qint64 accountId) const;
     RemoteStateResult applyRemoteState(qint64 accountId, const QSet<QString>& unreadRemoteIds, const QSet<QString>& starredRemoteIds,
-                                       const QHash<QString, RemoteStateIds>& byFeed = {});
+                                       const std::optional<QHash<QString, RemoteStateIds>>& byFeed = {});
     int unreadCount(const ViewSelector& view) const;
     QList<qint64> unreadAccountIds(const ViewSelector& view) const;      // distinct accounts with an unread article in view
     QList<ArticleRecord> search(const ViewSelector& view, const QString& query, int limit = 200, Fields fields = Fields::Full,
