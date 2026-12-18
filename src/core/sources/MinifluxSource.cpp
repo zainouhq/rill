@@ -128,11 +128,16 @@ void MinifluxSource::fetchItems(const QList<FeedRecord>&, const SyncCursor& curs
     // changed_after is evaluated on the server. Anchor the checkpoint before
     // entry pagination, including when a previously fast clock is corrected.
     m_checkpoint = m_client.serverTime() ? m_client.serverTime() : cursor.startedAt;
-    m_since = cursor.lastSyncAt > m_checkpoint ? 0
-            : std::max<qint64>(0, cursor.lastSyncAt > 0 ? cursor.lastSyncAt - 300 : m_checkpoint - 30 * 86400);
+    // Title and body edits do not advance Miniflux changed_at. Revisit the
+    // initial content window on manual refresh and the first sync each UTC day.
+    const bool full = cursor.refreshContent || !cursor.lastSyncAt || cursor.lastSyncAt / 86400 != m_checkpoint / 86400;
+    const auto recent = std::max<qint64>(0, m_checkpoint - 30 * 86400);
+    m_since = cursor.lastSyncAt > m_checkpoint ? 0 : std::max<qint64>(0, cursor.lastSyncAt - 300);
+    if (!cursor.lastSyncAt) m_since = recent;
+    else if (full) m_since = std::min(m_since, recent);
     // When subscriptions disappear, cached IDs may belong to a feed about
     // to be deleted. In that case fetch complete items before reconciliation.
-    m_idsOnly = cursor.lastSyncAt > 0;
+    m_idsOnly = !full;
     for (const auto& feed : m_store.feeds(m_account.id))
         if (!m_feeds.contains(feed.remoteId)) m_idsOnly = false;
     startEntries(std::move(done));

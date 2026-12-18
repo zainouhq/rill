@@ -200,7 +200,7 @@ void SyncEngine::runAccount(const Job& job) {
         source->fetchSubscriptions(m_store.feeds(account.id), [this, source, account, job, now](Result<SubscriptionSnapshot> subs) {
             if (!subs.ok) { finishAccount(source, account, subs.error); return; }
             if (subs.value.atomicImport) {
-                fetchImport(source, account, subs.value, now);
+                fetchImport(source, account, subs.value, {account.lastSyncAt, now, job.force});
                 return;
             }
             QString error = QStringLiteral("Cannot save subscriptions");
@@ -251,9 +251,9 @@ void SyncEngine::runAccount(const Job& job) {
     });
 }
 
-void SyncEngine::fetchImport(Source* source, const AccountRecord& account, const SubscriptionSnapshot& subs, qint64 startedAt) {
-    source->fetchItems(subs.feeds, {account.lastSyncAt, startedAt},
-        [this, source, account, subs, startedAt](Result<ItemBatch> items) {
+void SyncEngine::fetchImport(Source* source, const AccountRecord& account, const SubscriptionSnapshot& subs, SyncCursor cursor) {
+    source->fetchItems(subs.feeds, cursor,
+        [this, source, account, subs, startedAt = cursor.startedAt](Result<ItemBatch> items) {
         if (!items.ok) return finishAccount(source, account, items.error);
         source->fetchStateIds([this, source, account, subs, startedAt, batch = std::move(items.value)](Result<StateSnapshot> state) {
             if (!state.ok) return finishAccount(source, account, state.error);

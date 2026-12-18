@@ -82,8 +82,10 @@ Imports are read-only. Rill imports unread and starred articles of any age,
 plus entries changed in the last 30 days on first sync. Subsequent refreshes
 use the server's HTTP Date when available and overlap the previous checkpoint
 by five minutes. The server must support category feed counts and the
-`changed_after` filter. When available, the entry IDs endpoint lets Rill
-refresh flags without downloading unchanged articles again.
+`changed_after` filter. Routine refreshes use entry IDs when available.
+Miniflux does not update the change timestamp for title or body edits.
+Manual refresh and the first sync of each UTC day fetch the full text of
+unread and starred articles and revisit the last 30 days of changes.
 
 Rill stages articles in temporary storage and retries once if the lists change
 during import. Oversized entry pages are retried with fewer articles. Rill

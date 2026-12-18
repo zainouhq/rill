@@ -54,7 +54,7 @@ private slots:
         QSignalSpy results(&engine, &SyncEngine::accountFinished);
         auto refresh = [&] {
             auto n = finished.size();
-            engine.refreshAccount(a.id);
+            engine.refreshAll(false);
             QTRY_COMPARE(finished.size(), n+1);
         };
         refresh();
@@ -82,6 +82,54 @@ private slots:
         QCOMPARE(store.remoteIdsForAccount(a.id).size(), 101);
         QCOMPARE(changed.size(), 0);
     }
+    void refreshEditedContent() {
+        Store store;
+        QVERIFY(store.open(":memory:"));
+        FakeMinifluxServer server;
+        auto keys = std::make_shared<FakeKeyring>();
+        AccountRecord a;
+        a.kind = "miniflux"; a.name = "Work"; a.endpoint = server.endpoint(); a.username = "7"; a.authToken = "slot";
+        a.id = store.addAccount(a);
+        keys->write(MinifluxKeyring::slotFor(a), server.key.toUtf8());
+        SyncEngine engine(store);
+        engine.setProviders(providersFor(store, keys));
+        qint64 now = 1797552000;
+        engine.setClock([&] { return now; });
+        QSignalSpy finished(&engine, &SyncEngine::finished);
+        auto refresh = [&](bool force) {
+            const auto prior = finished.size();
+            engine.refreshAll(force);
+            QTRY_COMPARE(finished.size(), prior + 1);
+            QVERIFY(store.account(a.id)->lastError.isEmpty());
+        };
+        refresh(false);
+        const auto old = store.articleByRemoteId(a.id, "1");
+        QVERIFY(old && old->isStarred);
+        server.route("/reader/v1/entries/ids", [](const auto& req) {
+            return FakeHttpServer::Response{200, req.query.contains("starred")
+                ? R"({"total":1,"entry_ids":[1]})" : R"({"total":0,"entry_ids":[]})", {}};
+        });
+        // Miniflux leaves changed_at untouched when only the title or body changes.
+        QString title = "Revised";
+        server.route("/reader/v1/entries", [&](const auto& req) {
+            if (!req.query.contains("starred")) return FakeHttpServer::Response{200, R"({"total":0,"entries":[]})", {}};
+            QJsonObject row{{"id",1},{"feed_id",3},{"title",title},{"content",title + " text"},
+                            {"url",old->url},{"published_at","2010-01-01T00:00:00Z"},{"status","read"},{"starred",true}};
+            return FakeHttpServer::Response{200, QJsonDocument(QJsonObject{{"total",1},{"entries",QJsonArray{row}}}).toJson(), {}};
+        });
+        now += 600;
+        refresh(false);
+        QCOMPARE(store.article(old->id)->title, old->title);
+        refresh(true);
+        QCOMPARE(store.article(old->id)->title, title);
+        QCOMPARE(store.article(old->id)->contentHtml, title + " text");
+        title = "Corrected";
+        now += 86400;
+        refresh(false);
+        QCOMPARE(store.article(old->id)->title, title);
+        QVERIFY(store.article(old->id)->isStarred);
+    }
+
     void incrementalStateAndMissingArticle() {
         Store store;
         QVERIFY(store.open(":memory:"));
@@ -98,7 +146,7 @@ private slots:
         auto refresh = [&] {
             auto n = finished.size();
             server.requests.clear();
-            engine.refreshAccount(a.id);
+            engine.refreshAll(false);
             QTRY_COMPARE(finished.size(), n+1);
         };
         refresh();
@@ -484,7 +532,7 @@ private slots:
         QCOMPARE(reopened.articleByRemoteId(a.id,"1")->id, old->id);
         QVERIFY(!reopened.article(other)->isStarred);
         QCOMPARE(reopened.account(fresh.id)->lastSyncAt, 0);
-        QVERIFY(server.requests.last().query.contains("changed_after=" + QString::number(now - 900)));
+        QVERIFY(server.requests.last().query.contains("changed_after=" + QString::number(now - 30 * 86400)));
         // An explicitly empty complete account is different from a partial response.
         server.routeStatic("/reader/v1/categories", 200, "[]");
         server.routeStatic("/reader/v1/feeds", 200, "[]");

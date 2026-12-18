@@ -71,6 +71,7 @@ struct FeedFetchResult {
 struct SyncCursor {
     qint64 lastSyncAt = 0;
     qint64 startedAt = 0;
+    bool refreshContent = false;
 };
 
 struct ItemBatch {
