@@ -279,6 +279,8 @@ TestCase {
             keyClick(Qt.Key_S)
             toastSpy.clear()
             keyClick(Qt.Key_A)
+            TestSeed.repeatKey(Qt.Key_A)
+            TestSeed.repeatKey(Qt.Key_A)
             compare(toastSpy.count, 1)
             verify(!App.articleDetails(id).isRead)
             verify(!App.articleDetails(id).isStarred)
