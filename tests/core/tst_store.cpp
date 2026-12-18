@@ -1148,6 +1148,21 @@ private slots:
         QCOMPARE(again.readChanged + again.starChanged, 0);
         QCOMPARE(spy.count(), 1);                                         // nothing changed → no signal
     }
+    void reusedRemoteIdNeedsTheOwningFeed() {
+        Store store; QVERIFY(store.open(":memory:"));
+        AccountRecord a; a.kind = "fake"; a.name = "Server"; a.id = store.addAccount(a);
+        FeedRecord f; f.accountId = a.id;
+        ArticleRecord article; article.guid = article.remoteId = article.title = "42";
+        for (const auto& stream : {"one", "two"}) {
+            f.url = QStringLiteral("https://example.test/") + stream;
+            f.remoteId = stream;
+            article.feedId = store.upsertFeed(f);
+            const auto id = store.insertRemoteArticle(article);
+            QVERIFY(id);
+            QCOMPARE(store.articleByRemoteId(a.id, article.remoteId, article.feedId)->id, id);
+        }
+        QVERIFY(!store.articleByRemoteId(a.id, article.remoteId));
+    }
     void pendingEditsOnlyHoldBackTheirOwnFlag() {
         Store s; QVERIFY(s.open(":memory:"));
         AccountRecord a; a.kind = "freshrss"; a.name = "FR";
