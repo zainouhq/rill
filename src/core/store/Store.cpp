@@ -144,6 +144,12 @@ bool Store::open(const QString& path, QString* error) {
 
 bool Store::isOpen() const { return m_db.isOpen(); }
 
+std::optional<qint64> Store::dataVersion() const {
+    QSqlQuery q(m_db);
+    if (!q.exec("PRAGMA data_version") || !q.next()) return std::nullopt;
+    return q.value(0).toLongLong();
+}
+
 bool Store::exec(QSqlQuery& query, const char* what) const {
     // SQLite can abort just one statement, leaving earlier writes committable.
     // Some errors can also end the transaction, so issue no further statements.

@@ -73,6 +73,8 @@ public:
 
     bool open(const QString& path, QString* error = nullptr);
     bool isOpen() const;
+    // Changes only for commits by another connection. Compare on the same Store.
+    std::optional<qint64> dataVersion() const;
     int schemaVersion() const;
 
     // accounts

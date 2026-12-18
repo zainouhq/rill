@@ -62,7 +62,9 @@ bool ArticleListModel::updateFlags(const QSet<qint64>& flags) {
         if (flags.contains(m_rows[i].id)) positions.insert(m_rows[i].id, i);
     if (positions.size() != flags.size()) return false;
     const auto updated = m_store.articlesByIds(flags.values(), Store::Fields::List);
-    if (updated.size() != flags.size()) return false;
+    // A different connection can change even body-only FTS membership without a
+    // Store signal. In that case the local flags do not describe the whole change.
+    if (updated.size() != flags.size() || !m_dataVersion || m_store.dataVersion() != m_dataVersion) return false;
     for (const auto& a : updated) {
         const int i = positions.value(a.id);
         auto& row = m_rows[i];
@@ -196,6 +198,7 @@ bool ArticleListModel::pageAt(const ArticleRecord& target, ArticlePage& page) {
 void ArticleListModel::resetPages(bool restore) {
     QScopedValueRollback guard(m_changing, true);
     beginResetModel();
+    m_dataVersion = m_store.dataVersion();
     auto page = m_store.articlePage(m_view, m_query, {}, m_hidden, m_sticky);
     m_start.reset();
     m_loadFailed = !page.ok;
@@ -260,6 +263,7 @@ void ArticleListModel::clearRead() {
 
 void ArticleListModel::reload() {
     if (m_loadFailed) { resetPages(); return; }
+    const auto version = m_store.dataVersion();
     if (m_view.filter != ViewFilter::All)
         for (const auto& r : std::as_const(m_rows))
             if (!m_hidden.contains(r.id)) m_sticky.insert(r.id);
@@ -303,6 +307,7 @@ void ArticleListModel::reload() {
             m_start = start;
         }
     }
+    m_dataVersion = version;
     auto& fresh = page.rows;
     QScopedValueRollback guard(m_changing, true);
     m_next = page.next;
@@ -342,14 +347,19 @@ void ArticleListModel::reload() {
         endInsertRows();
         i = last;
     }
+    // A reader mirrors these changes. Publish one range per refresh so a bulk
+    // read does not reload the same open article once per changed row.
+    int firstChanged = -1, lastChanged = -1;
     for (qsizetype i = 0; i < fresh.size(); ++i) {
         const ArticleRecord& a = fresh[i];
         const ArticleRecord& b = m_rows[i];
         if (a.isRead == b.isRead && a.isStarred == b.isStarred && a.title == b.title && a.summary == b.summary
             && a.author == b.author && a.url == b.url && a.publishedAt == b.publishedAt) continue;
         m_rows[i] = a;
-        emit dataChanged(index(int(i)), index(int(i)));
+        if (firstChanged < 0) firstChanged = int(i);
+        lastChanged = int(i);
     }
+    if (firstChanged >= 0) emit dataChanged(index(firstChanged), index(lastChanged));
     if (m_rows.size() != before) emit countChanged();
 }
 

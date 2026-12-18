@@ -206,6 +206,26 @@ private slots:
         QVERIFY(model.rowForArticle(oldest) >= 0);
     }
 
+    void externalContentChangeBeforeLocalStar() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("db");
+        Store s; QVERIFY(s.open(path)); seed(s);
+        const auto feed = s.feeds(s.accountByKind("readlater")->id).first();
+        const auto id = s.saveReadLater(feed.id, "https://example.test", 100);
+        s.setReadLaterContent(id, "Story", {}, "<p>needle</p>");
+        ArticleListModel model(s);
+        model.setView({ViewKind::ReadLater});
+        model.setSearchQuery("needle");
+        QCOMPARE(model.articleIdAt(0), id);
+        Store other; QVERIFY(other.open(path));
+        other.setReadLaterContent(id, "Story", {}, "<p>different</p>");
+        s.setStarred(id, true);
+        QCOMPARE(model.count(), 0);
+        model.setSearchQuery("different");
+        QCOMPARE(model.articleIdAt(0), id);
+        QVERIFY(model.rows().first().isStarred);
+    }
+
     void mixedBulkRefreshesRowsAsWellAsFlags() {
         Store s; QVERIFY(s.open(":memory:"));
         const auto f = seed(s);

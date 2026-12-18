@@ -72,6 +72,7 @@ private:
     qint64 m_anchor = 0;
     bool m_changing = false;
     bool m_loadFailed = false;
+    std::optional<qint64> m_dataVersion;
     QSet<qint64> m_sticky;
     QHash<qint64, QString> m_feedTitles;
     QSet<qint64> m_hidden;

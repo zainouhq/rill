@@ -403,6 +403,22 @@ TestCase {
             App.setMarkReadOnScroll(account, before)
         }
     }
+    function test_markAllReadRefreshesOpenArticleOnce() {
+        const win = makeWin(1400)
+        bulkFeed = TestSeed.addFeedWithUnread(1201)
+        App.selectView(5, bulkFeed)
+        for (let i = 0; i < 6; ++i) App.articles.ensureRow(App.articles.count)
+        compare(App.articles.count, 1201)
+        win.parts.list.activate(2)
+        const spy = createTemporaryQmlObject('import QtTest; SignalSpy { }', tc)
+        spy.target = win.parts.view
+        spy.signalName = "infoChanged"
+        win.markAllRead()
+        verify(win.confirmDialog.open)
+        win.confirmDialog.accept()
+        compare(App.unreadCountInView(5, bulkFeed), 0)
+        compare(spy.count, 1)
+    }
     function test_markAllReadConfirmationExcludesNewArrivals() {
         const win = makeWin(1400)
         bulkFeed = TestSeed.addFeedWithUnread(60)
