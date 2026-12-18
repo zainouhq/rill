@@ -62,7 +62,13 @@ private slots:
         QVERIFY(store.account(a.id)->lastSyncAt > 0);
         QVERIFY(store.articleByRemoteId(a.id, "1")->isStarred);
     }
-    void disconnectReleasesQueue() {
+    void interruptedReplyReleasesQueue_data() {
+        QTest::addColumn<bool>("disconnectAccount");
+        QTest::newRow("disconnect") << true;
+        QTest::newRow("deadline") << false;
+    }
+    void interruptedReplyReleasesQueue() {
+        QFETCH(bool, disconnectAccount);
         Store store;
         QVERIFY(store.open(":memory:"));
         FakeMinifluxServer first, second;
@@ -76,24 +82,39 @@ private slots:
         const auto other = store.addAccount(a);
         keys->write(MinifluxKeyring::slotFor(a), second.key.toUtf8());
         SyncEngine engine(store);
-        engine.setProviders(appProviders(store, nam, keys));
+        auto providers = appProviders(store, nam, keys);
+        providers["miniflux"].create = [&](const AccountRecord& account, QObject* parent) {
+            auto* source = new MinifluxSource(store, account, keys, parent);
+            if (!disconnectAccount && account.id == id) source->setDeadline(250);
+            return source;
+        };
+        engine.setProviders(providers);
         QSignalSpy finished(&engine, &SyncEngine::finished);
         first.route("/reader/v1/entries", [&](const auto&) {
-            QTimer::singleShot(20, &store, [&] { store.removeAccount(id); });
+            if (disconnectAccount) QTimer::singleShot(20, &store, [&] { store.removeAccount(id); });
             return FakeHttpServer::Response{200, " ", {}, 100};
         });
         engine.refreshAll(true);
         QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 2000);
         QCOMPARE(first.requests.size(), 4);
+        if (!disconnectAccount) {
+            QCOMPARE(store.account(id)->lastSyncAt, 0);
+            QVERIFY(store.account(id)->lastError.startsWith("network:"));
+            QVERIFY(store.feeds(id).isEmpty());
+        }
         QVERIFY(store.account(other)->lastSyncAt > 0);
     }
     void preserveReaderAndNewerSnapshot_data() {
-        QTest::addColumn<bool>("concurrent");
-        QTest::newRow("reader") << false;
-        QTest::newRow("same-second writer") << true;
+        QTest::addColumn<int>("conflict");
+        QTest::newRow("reader") << 0;
+        QTest::newRow("different first URL") << 1;
+        QTest::newRow("different second URL") << 2;
+        QTest::newRow("missing duplicate date") << 3;
+        QTest::newRow("same-second writer") << 4;
+        QTest::newRow("unrelated writer") << 5;
     }
     void preserveReaderAndNewerSnapshot() {
-        QFETCH(bool, concurrent);
+        QFETCH(int, conflict);
         QTemporaryDir dir;
         const auto db = dir.filePath("test.db");
         Store store, writer;
@@ -109,40 +130,50 @@ private slots:
         SyncEngine engine(store);
         engine.setProviders(appProviders(store, nam, keys));
         engine.setClock([] { return 1797552000; });
+        QSignalSpy results(&engine, &SyncEngine::accountFinished);
         QSignalSpy finished(&engine, &SyncEngine::finished);
         engine.refreshAccount(a.id);
         QTRY_COMPARE(finished.size(), 1);
         const auto old = store.articleByRemoteId(a.id,"1");
         QVERIFY(old && old->isStarred);
         QVERIFY(store.setReaderHtml(old->id, old->url, "cached"));
+        AccountRecord localAccount;
+        localAccount.kind = "local"; localAccount.name = "Local";
+        const auto local = store.addAccount(localAccount);
         qint64 added = 0;
-        if (concurrent) {
+        if (conflict >= 4) {
             server.onPage = [&] {
                 // Last response, so only the check under the writer lock can stop the stale import.
                 if (added || !server.requests.last().query.contains("offset=2")) return;
                 FeedRecord f;
-                f.accountId = a.id; f.remoteId = "42"; f.url = "https://new.test/feed";
+                f.accountId = conflict == 4 ? a.id : local; f.remoteId = "42"; f.url = "https://new.test/feed";
                 QVERIFY(writer.beginBulk());
                 added = writer.upsertFeed(f);
-                QVERIFY(writer.setAccountSyncResult(a.id, 1797552000, {}));
+                if (conflict == 4) QVERIFY(writer.setAccountSyncResult(a.id, 1797552000, {}));
                 QVERIFY(writer.endBulk());
             };
         } else {
-            server.brokenUrl = true;
+            server.brokenUrl = conflict == 0;
+            server.conflict = conflict;
             engine.setClock([] { return 1797552100; });
         }
         engine.refreshAccount(a.id);
         QTRY_COMPARE(finished.size(), 2);
         Store reopened;
         QVERIFY(reopened.open(db));
-        if (concurrent) QVERIFY(added && reopened.feed(added));
+        if (conflict >= 4) QVERIFY(added && reopened.feed(added));
+        QCOMPARE(results.size(), 2);
+        QVERIFY(!results.last().at(1).toString().isEmpty());
         QCOMPARE(reopened.article(old->id)->readerHtml, "cached");
         QCOMPARE(reopened.account(a.id)->lastSyncAt, 1797552000);
         server.brokenUrl = false;
+        server.conflict = 0;
         server.onPage = {};
         engine.refreshAccount(a.id);
         QTRY_COMPARE(finished.size(), 3);
         QCOMPARE(reopened.article(old->id)->readerHtml, "cached");
+        if (conflict == 5) QVERIFY(reopened.feed(added));
+        QVERIFY(results.last().at(1).toString().isEmpty());
         QVERIFY(reopened.account(a.id)->lastError.isEmpty());
     }
     void completeImportOrNothing() {
@@ -236,12 +267,14 @@ private slots:
         }
         QSqlDatabase::removeDatabase(db);
         // A re-login from another writer invalidates the response already on the wire.
+        QSignalSpy results(&engine, &SyncEngine::accountFinished);
         const auto beforeRotation = server.requests.size();
         server.onPage = [&] { reopened.setAccountAuthToken(a.id, "new-reference"); };
         refresh();
         QVERIFY(reopened.feed(missing));
         QCOMPARE(reopened.account(a.id)->lastSyncAt, now - 600);
         QCOMPARE(server.requests.size() - beforeRotation, 4);
+        QVERIFY(!results.last().at(1).toString().isEmpty());
         QVERIFY(!store.removeAccount(a.id, a.authToken));
         QVERIFY(reopened.account(a.id));
         server.onPage = {};
@@ -263,6 +296,15 @@ private slots:
         QCOMPARE(reopened.account(a.id)->lastSyncAt, now);
         QVERIFY(reopened.feeds(a.id).isEmpty());
         QVERIFY(reopened.folders(a.id).isEmpty());
+        // The rejected request was sent before a newer sync completed elsewhere.
+        server.route("/reader/v1/entries", [&](const auto&) {
+            reopened.setAccountSyncResult(a.id, now + 60, {});
+            return FakeHttpServer::Response{401, {}, {}};
+        });
+        refresh();
+        QCOMPARE(store.account(a.id)->lastSyncAt, now + 60);
+        QVERIFY(store.account(a.id)->lastError.isEmpty());
+        QVERIFY(!results.last().at(1).toString().startsWith("auth:"));
         server.route("/reader/v1/entries", [&](const auto&) {
             reopened.removeAccount(a.id);
             return FakeHttpServer::Response{200, R"({"total":0,"entries":[]})", {}};

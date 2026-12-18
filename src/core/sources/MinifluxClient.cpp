@@ -3,6 +3,7 @@
 #include <QHostAddress>
 #include <QJsonObject>
 #include <QNetworkReply>
+#include <QTimer>
 #include <algorithm>
 
 namespace rill {
@@ -47,6 +48,8 @@ void MinifluxClient::get(const QString& path, const QUrlQuery& query, Callback<Q
     req.setTransferTimeout(30000);
     auto* reply = m_network.get(req);
     m_active = reply;
+    // The transfer timeout only covers inactivity, not an endless trickle.
+    QTimer::singleShot(m_deadlineMs, reply, [reply] { if (reply->isRunning()) reply->abort(); });
     connect(reply, &QNetworkReply::readyRead, this, [this, reply] {
         if (reply->bytesAvailable() > std::min<qsizetype>(m_remaining, 64 * 1024 * 1024)) {
             m_remaining = -1;

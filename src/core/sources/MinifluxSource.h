@@ -11,6 +11,7 @@ public:
     MinifluxSource(const Store& store, AccountRecord account, std::shared_ptr<MinifluxKeyring> keys, QObject* parent);
     static SourceCapabilities providerCapabilities() { return {.accountWideArticleIds = true}; }
     SourceCapabilities capabilities() const override { return providerCapabilities(); }
+    void setDeadline(int ms) { m_client.setDeadline(ms); }
     bool isCurrent() const override;
     void fetchSubscriptions(const QList<FeedRecord>&, Callback<SubscriptionSnapshot> done) override;
     void fetchItems(const QList<FeedRecord>&, const SyncCursor& cursor, Callback<ItemBatch> done) override;

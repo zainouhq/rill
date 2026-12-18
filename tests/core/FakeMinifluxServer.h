@@ -9,6 +9,7 @@ public:
     int user = 7;
     bool interrupted = false;
     bool omitStars = false;
+    int conflict = 0;
     bool brokenUrl = false;
     bool omitFeed = false;
     int secondPages = 0;

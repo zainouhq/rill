@@ -7,6 +7,9 @@
 #include <limits>
 
 namespace rill {
+namespace {
+const QString kDiscardedImport = QStringLiteral("Library changed during import. Refresh again.");
+}
 
 SyncEngine::SyncEngine(Store& store, QObject* parent)
     : QObject(parent), m_store(store), m_queue(store) {
@@ -263,7 +266,7 @@ void SyncEngine::fetchImport(Source* source, const AccountRecord& account, const
                 && m_store.setAccountSyncResult(account.id, startedAt, {});
             const bool committed = m_store.endBulk(saved);
             if (!committed && valid) return finishAccount(source, account, error);
-            emit accountFinished(account.id, {});
+            emit accountFinished(account.id, committed ? QString() : kDiscardedImport);
             source->deleteLater();
             runNext();
         });
@@ -271,22 +274,25 @@ void SyncEngine::fetchImport(Source* source, const AccountRecord& account, const
 }
 
 void SyncEngine::finishAccount(Source* source, AccountRecord account, const QString& error, qint64 syncedAt) {
-    const auto current = m_store.account(account.id);
-    if (!current) {
-        // The account was removed while this sync was in flight: finish the chain cleanly
-        // without writing a sync result to a row that no longer exists.
-        qCInfo(rillSync) << "account" << account.id << "removed mid-sync; skipping result write";
-        emit accountFinished(account.id, QString());
-    } else if (!source->isCurrent() || (error.startsWith("auth:") && current->authToken != account.authToken)) {
-        // A newer import or login superseded this job. An old authentication
-        // failure would bring back the banner and park the account.
-        qCInfo(rillSync) << "account" << account.name << "changed mid-sync; dropping stale" << error;
-        emit accountFinished(account.id, QString());
+    // A delayed failure must not park a newly authenticated account or
+    // overwrite its checkpoint. Reserve the writer before testing freshness.
+    QString report = error;
+    if (error.isEmpty()) {
+        if (m_store.account(account.id) && !m_store.setAccountSyncResult(account.id, syncedAt, {}))
+            report = QStringLiteral("Cannot save sync checkpoint");
+    } else if (m_store.beginBulk(true)) {
+        const auto current = m_store.account(account.id);
+        if (!current) report.clear();
+        else if (!source->isCurrent()) report = kDiscardedImport;
+        else if (error.startsWith("auth:") && current->authToken != account.authToken) report.clear();
+        else if (!m_store.setAccountSyncResult(account.id, std::nullopt, error))
+            report = QStringLiteral("Cannot save sync error. Refresh again.");
+        if (!m_store.endBulk()) report = QStringLiteral("Cannot save sync error. Refresh again.");
     } else {
-        if (!error.isEmpty()) qCWarning(rillSync) << "account" << account.name << "failed:" << error;
-        const bool saved = m_store.setAccountSyncResult(account.id, error.isEmpty() ? syncedAt : current->lastSyncAt, error);
-        emit accountFinished(account.id, !saved && error.isEmpty() ? QStringLiteral("Cannot save sync checkpoint") : error);
+        report = QStringLiteral("Cannot save sync error. Refresh again.");
     }
+    if (!report.isEmpty()) qCWarning(rillSync) << "account" << account.name << "failed:" << report;
+    emit accountFinished(account.id, report);
     source->deleteLater();
     runNext();
 }

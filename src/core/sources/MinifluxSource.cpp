@@ -169,15 +169,16 @@ bool MinifluxSource::append(const QJsonObject& entry, Stream stream) {
     if (stream == Stream::Starred && !a.isStarred) return false;
     if (stream == Stream::Unread) m_state.unreadRemoteIds.insert(a.remoteId);
     if (stream == Stream::Starred) m_state.starredRemoteIds.insert(a.remoteId);
-    const auto prior = m_seen.constFind(a.remoteId);
-    if (prior != m_seen.cend()) {
-        const auto& existing = m_items.remoteArticles.at(*prior);
-        return existing.feedRemoteId == a.feedRemoteId && existing.isRead == a.isRead && existing.isStarred == a.isStarred;
-    }
     const auto published = QDateTime::fromString(entry.value("published_at").toString(), Qt::ISODate);
     if (!published.isValid() || published.timeSpec() == Qt::LocalTime || !entry.value("title").isString()
         || !entry.value("content").isString()) return false;
     a.publishedAt = published.toSecsSinceEpoch();
+    const auto prior = m_seen.constFind(a.remoteId);
+    if (prior != m_seen.cend()) {
+        const auto& existing = m_items.remoteArticles.at(*prior);
+        return existing.feedRemoteId == a.feedRemoteId && existing.url == a.url
+            && existing.publishedAt == a.publishedAt && existing.isRead == a.isRead && existing.isStarred == a.isStarred;
+    }
     a.title = HtmlText::titleText(entry.value("title").toString());
     a.author = entry.value("author").toString();
     a.contentHtml = entry.value("content").toString();

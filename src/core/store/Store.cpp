@@ -311,10 +311,13 @@ void Store::updateAccount(const AccountRecord& a) {
     if (exec(q, "updateAccount")) emit accountsChanged();
 }
 
-bool Store::setAccountSyncResult(qint64 id, qint64 lastSyncAt, const QString& error) {
+bool Store::setAccountSyncResult(qint64 id, std::optional<qint64> lastSyncAt, const QString& error) {
     QSqlQuery q(m_db);
-    q.prepare("UPDATE accounts SET last_sync_at = ?, last_error = ? WHERE id = ?");
-    q.addBindValue(lastSyncAt); q.addBindValue(nullIfEmpty(error)); q.addBindValue(id);
+    q.prepare(lastSyncAt ? "UPDATE accounts SET last_sync_at = ?, last_error = ? WHERE id = ?"
+                         : "UPDATE accounts SET last_error = ? WHERE id = ?");
+    if (lastSyncAt) q.addBindValue(*lastSyncAt);
+    q.addBindValue(nullIfEmpty(error));
+    q.addBindValue(id);
     if (!exec(q, "setAccountSyncResult") || q.numRowsAffected() != 1) return false;
     if (m_bulkDepth) m_pendingSyncResult = true;
     else emit accountsChanged();
