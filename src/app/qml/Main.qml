@@ -216,10 +216,10 @@ ApplicationWindow {
             // is not Website, or the load failed), focus goes back to the list it came from, so
             // the next keys walk the list and Right can reopen it. Stack mode stays on the story.
             onAutomaticWebsiteOpened: { win.paneBeforeWebsite = win.focusedPane; win.ensureFocusVisible(3) }
-            onAutomaticWebsiteClosed: {
+            onAutomaticWebsiteClosed: function(returnFocus) {
                 const back = win.paneBeforeWebsite
                 win.paneBeforeWebsite = -1
-                if (back === 2 && win.focusedPane === 3 && win.mode !== 1) win.ensureFocusVisible(2)
+                if (returnFocus && back === 2 && win.focusedPane === 3 && win.mode !== 1) win.ensureFocusVisible(2)
             }
             onReachedEnd: articleList.nextUnread()
             onPopRequested: win.popStack()

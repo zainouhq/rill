@@ -21,9 +21,10 @@ Rectangle {
     property bool loadFailed: false          // the article document itself failed to load (e.g. over Chromium's ~2 MB data: URL cap)
     property var fadeFor: 0                  // article whose pending load ends the snapshot cross-fade
     signal articleFocusRequested()
-    // The feed's Website default opened the page, or that page closed (by any route).
+    // The feed's Website default opened the page, or that page closed. `returnFocus` is false when
+    // the reader stays on the story (T shows it as Reader View instead).
     signal automaticWebsiteOpened()
-    signal automaticWebsiteClosed()
+    signal automaticWebsiteClosed(bool returnFocus)
     signal reachedEnd()
     signal linesScrolled(int dir)            // scrollLines() asked the page to scroll
     property int lineStep: 40                // px per Down/Up, Chromium's own arrow-key step
@@ -56,10 +57,10 @@ Rectangle {
     readonly property var browser: browserLoader.item
     function isWebUrl(u) { return /^https?:\/\//i.test(String(u || "")) }
     function openBrowser() { if (articleId <= 0 || !isWebUrl(info.url)) return false; browserOpen = true; return true }
-    function closeBrowser() {
+    function closeBrowser(stayOnStory) {
         const automatic = automaticWebsite
         browserOpen = false; automaticWebsite = false; websiteFallback = false; browserFailed = false; pageStopped = false
-        if (automatic) automaticWebsiteClosed()
+        if (automatic) automaticWebsiteClosed(stayOnStory !== true)
     }
     // A link that wants a new window (target=_blank, middle click) goes to the system browser;
     // script popups (no user gesture) and sized popup windows go nowhere.
@@ -102,7 +103,7 @@ Rectangle {
     function rerender() { if (articleId > 0 && renderKey !== renderedKey) crossFade(true) }
     function toggleReader() {
         // From the web page, T closes it and shows the Reader View (already shown: just close).
-        if (browserOpen) { closeBrowser(); if (readerView) return }
+        if (browserOpen) { closeBrowser(true); if (readerView) return }
         if (articleId <= 0 || articleRemoved || readerLoading) return
         if (readerView) { selectContent(false); crossFade(); return }
         if (App.hasReaderHtml(articleId)) { selectContent(true); crossFade(); return }
@@ -474,7 +475,7 @@ Rectangle {
                         App.toast("Could not load website. Showing feed text.")
                         return
                     }
-                    if (change.status === WebEngineView.LoadSucceededStatus || change.status === WebEngineView.LoadFailedStatus) pane.websiteFallback = false
+                    if (change.status !== WebEngineView.LoadStartedStatus) pane.websiteFallback = false   // finished, failed or stopped
                     if (change.status === WebEngineView.LoadStartedStatus) pane.pageStopped = false
                     if (change.status === WebEngineView.LoadStartedStatus || change.status === WebEngineView.LoadSucceededStatus) pane.browserFailed = false
                     else if (change.status === WebEngineView.LoadFailedStatus && change.errorDomain !== WebEngineLoadingInfo.HttpStatusCodeDomain) pane.browserFailed = true

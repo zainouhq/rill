@@ -798,8 +798,11 @@ Item {
         }
         // An HTTP error status still renders the site's page, and only the first load can fall back:
         // a failed navigation inside a loaded page shows the pane's message, as for Right.
-        function test_websiteDefaultKeepsRenderedPages() {
-            const url = TestSeed.servePage("<p>Live</p>") + "-missing"     // 404 with a body
+        function test_websiteDefaultKeepsRenderedPages_data() {
+            return [{tag: "ok", suffix: ""}, {tag: "http-error", suffix: "-missing"}]   // 200, or 404 with a body
+        }
+        function test_websiteDefaultKeepsRenderedPages(data) {
+            const url = TestSeed.servePage("<p>Live</p>") + data.suffix
             const id = fixture("Status", "<p>Feed</p>", url)
             App.openFeedMenuAction(fixtureFeed, "reading:website")
             view.articleId = id

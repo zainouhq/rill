@@ -92,6 +92,15 @@ TestCase {
                 verify(!win.browserOpen)
                 compare(win.focusedPane, 2)
             }
+            // T reads the same story in place: focus stays on it and Down scrolls, not selects.
+            list.activate(4)
+            verify(win.browserOpen)
+            const shown = win.currentArticleId
+            keyClick(Qt.Key_T)
+            verify(!win.browserOpen)
+            compare(win.focusedPane, 3)
+            keyClick(Qt.Key_Down)
+            compare(win.currentArticleId, shown)
         } finally {
             App.openFeedMenuAction(site, "reading:feed")
         }
