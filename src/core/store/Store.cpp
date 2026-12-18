@@ -240,10 +240,11 @@ bool Store::initializeSchema(QString* error) {
         return fail(q.lastError().text());
     const bool exists = q.next();
     q.finish();
+    const int version = exists ? schemaVersion() : 1;
     if (exists) {
         // Old development builds also used version 1. Check both feature sets
         // before any writes, including when opening a sibling branch's database.
-        if (schemaVersion() != schema::kVersion ||
+        if ((version != 1 && version != schema::kVersion) ||
             !q.exec("SELECT f.address_revision, f.resolved_url_hash, a.unread_revision, a.source_guid, "
                     "a.address_revision, p.address_revision, d.parent_id "
                     "FROM feeds f, articles a, pruned_articles p, folders d LIMIT 0"))
@@ -254,6 +255,14 @@ bool Store::initializeSchema(QString* error) {
             if (!q.exec(stmt)) return fail(q.lastError().text());
         }
     }
+    if (version == 1) {
+        for (const auto& stmt : splitStatements(QString::fromUtf8(schema::kUpgradeToV2)))
+            if (!q.exec(stmt)) return fail(q.lastError().text());
+    }
+    if (schemaVersion() != schema::kVersion ||
+        !q.exec("SELECT id, account_id, article_id, action, scope, created_at, attempts, delivery_started FROM pending_actions LIMIT 0"))
+        return fail(QStringLiteral("Incompatible action queue. Keep the original database as a backup."));
+    q.finish();
     if (!m_db.commit()) return fail(m_db.lastError().text());
     rollback.dismiss();
     return true;
@@ -1598,6 +1607,7 @@ PendingAction actionFrom(const QSqlQuery& q) {
     p.scope = q.value("scope").toString();
     p.createdAt = q.value("created_at").toLongLong();
     p.attempts = q.value("attempts").toInt();
+    p.deliveryStarted = q.value("delivery_started").toBool();
     return p;
 }
 }
@@ -1719,6 +1729,18 @@ int Store::pendingActionCount() const {
     return q.next() ? q.value(0).toInt() : 0;
 }
 
+// Commit the claim before calling a provider. If undo removed even one
+// selected row since the drain read it, no part of this batch may go out.
+bool Store::claimActions(qint64 accountId, const QList<qint64>& ids) {
+    if (m_bulkDepth || ids.isEmpty() || !beginBulk(/*reserveWriter=*/true)) return false;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("UPDATE pending_actions SET delivery_started=1 WHERE account_id=? AND id IN (%1)")
+                  .arg(QStringList(ids.size(), QStringLiteral("?")).join(',')));
+    q.addBindValue(accountId);
+    for (auto id : ids) q.addBindValue(id);
+    return endBulk(exec(q, "claimActions") && q.numRowsAffected() == ids.size());
+}
+
 void Store::removeAction(qint64 id) {
     removeActions({id});
 }
@@ -1739,11 +1761,12 @@ bool Store::removeActions(const QList<qint64>& ids) {
     return endBulk();
 }
 
-void Store::bumpActionAttempts(qint64 id) {
+bool Store::bumpActionAttempts(qint64 id, bool clearClaim) {
     QSqlQuery q(m_db);
-    q.prepare("UPDATE pending_actions SET attempts = attempts + 1 WHERE id = ?");
+    q.prepare(clearClaim ? "UPDATE pending_actions SET attempts=attempts+1, delivery_started=0 WHERE id=?"
+                         : "UPDATE pending_actions SET attempts=attempts+1 WHERE id=?");
     q.addBindValue(id);
-    exec(q, "bumpActionAttempts");
+    return exec(q, "bumpActionAttempts");
 }
 
 int Store::dropPoisonedActions(qint64 accountId, int maxAttempts) {

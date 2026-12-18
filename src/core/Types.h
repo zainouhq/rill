@@ -67,6 +67,7 @@ struct PendingAction {
     QString scope;             // mark_all_read: "feed:<id>" | "folder:<id>" | "all", plus "|<cutoff>"
     qint64 createdAt = 0;
     int attempts = 0;
+    bool deliveryStarted = false; // Must survive cancellation, including after a lost reply.
 };
 
 // Which articles a view covers. The values are shared with QML and stored settings; 0 and 1 were

@@ -49,7 +49,9 @@ Accounts stays hidden until you press `Left` on the subscriptions pane; `Right` 
   always show. The mode is remembered and Rill opens in it.
 - **Keyboard.** `Left` / `Right` move between panes. `J` / `K` and `Down` / `Up` step through
   the focused pane; in the article pane, `Down` / `Up` scroll instead. `Space` pages down and moves
-  on to the next unread article at the end. Press `?` for the full list.
+  on to the next unread article at the end. Press `A` to mark all read. Use
+  the Undo button or `Ctrl+Z` to undo the last bulk read in this session.
+  Later read changes are preserved. Press `?` for the full list.
 - **Web page view.** Some feeds carry only a headline. `Right` on an article in the list opens its
   real web page inside Rill: the left panes slide away, `Down` / `Up` and `Space` scroll it,
   `J` / `K` load the next article's page, and `Left` or `Escape` close it. It is for reading: the
@@ -182,9 +184,14 @@ Redirected feeds keep the address you chose for refresh and OPML export.
 Rill stores a fingerprint of the last successful destination to detect duplicates
 and sends conditional request headers only to the address that supplied them.
 
-Until the first release, Rill creates a single version 1 schema shared by
-subscription editing and reordering. Incompatible development databases are
-left intact. Use a fresh path with `--db` to try this build. You can export
+Rill upgrades compatible version 1 databases to version 2 on first open. Quit
+all running copies and back up your library first. The upgrade records which
+queued edits may already have reached the server. Existing queued edits are
+treated as potentially sent so undo can correct them on the next sync. Failed
+upgrades roll back. Earlier builds cannot open a version 2 database.
+
+Incompatible development databases are left intact. Use a fresh path with
+`--db` to try this build. You can export
 subscriptions as OPML from the original build and import them into the new
 database. OPML does not include articles, read status or stars.
 

@@ -190,9 +190,10 @@ public:
     bool hasBulkReadAfter(qint64 accountId, qint64 actionId) const;
     qint64 lastPendingActionId() const;
     int pendingActionCount() const;
+    bool claimActions(qint64 accountId, const QList<qint64>& ids);
     void removeAction(qint64 id);
     bool removeActions(const QList<qint64>& ids);
-    void bumpActionAttempts(qint64 id);
+    bool bumpActionAttempts(qint64 id, bool clearClaim = false);
     int dropPoisonedActions(qint64 accountId, int maxAttempts);   // deletes actions at the cap; returns how many
 
     // Wraps a run of writes in one transaction and coalesces articlesChanged/feedStateChanged/

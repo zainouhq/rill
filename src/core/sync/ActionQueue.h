@@ -27,15 +27,9 @@ public:
 
 private:
     struct Drain;
-    std::weak_ptr<Drain> m_activeDrain;
     void drainNext(const std::shared_ptr<Drain>& d);
-    bool recordRejection(const PendingAction& rejected);
-    void checkDelivery(qint64 accountId);
-    bool mayHaveReachedServer(const PendingAction& action) const;
+    bool recordRejection(const PendingAction& rejected, bool ambiguous);
     Store& m_store;
-    const qint64 m_recoveredThrough;
-    QHash<qint64, qint64> m_uncertainThrough; // account -> last action with an ambiguous outcome
-    QList<qint64> m_inFlight;   // record() cannot cancel actions already on the wire
 };
 
 }

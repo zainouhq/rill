@@ -1985,9 +1985,9 @@ private slots:
     void undoAcrossControllers_data() {
         QTest::addColumn<bool>("confirmed");
         QTest::addColumn<QString>("sequence");
-        for (const auto& test : {"stream-in-flight", "later-stream", "undo-both-streams", "recovered-edits"})
+        for (const auto& test : {"stream-in-flight", "later-stream", "undo-both-streams", "recovered-edits", "stream-lost-reply"})
             QTest::newRow(test) << false << QString(test);
-        for (const auto& test : {"ids-in-flight", "edit-in-flight"})
+        for (const auto& test : {"ids-in-flight", "edit-in-flight", "ids-lost-reply"})
             QTest::newRow(test) << true << QString(test);
     }
     void undoAcrossControllers() {
@@ -2025,10 +2025,20 @@ private slots:
         };
         if (sequence == "recovered-edits") {
             a.c.setRead(id, false);
-            { Env reopened(path); reopened.c.setRead(id, true); }
-            { Env reopened(path); reopened.c.setRead(id, false); }
+            // Recreate an uncoalesced sequence left by earlier queue writers.
+            PendingAction edit; edit.accountId = account.id; edit.articleId = id;
+            edit.action = "read"; QVERIFY(b.store.enqueueAction(edit));
+            edit.action = "unread"; QVERIFY(b.store.enqueueAction(edit));
             QCOMPARE(a.store.pendingActions(account.id).size(), 4);
             QCOMPARE(a.c.undoMarkRead(), 0);
+        } else if (sequence.endsWith("lost-reply")) {
+            srv.editReply = "invalid";
+            drain();
+            QTRY_VERIFY(result);
+            QCOMPARE(result->failed, 1);
+            QVERIFY(srv.items.first().read);
+            srv.editReply = "OK";
+            QCOMPARE(a.c.undoMarkRead(), 1);
         } else if (sequence == "later-stream" || sequence == "undo-both-streams") {
             const bool edit = sequence == "later-stream";
             b.c.setRead(id, false);
