@@ -38,6 +38,34 @@ class tst_syncengine : public QObject {
         e.setIntervalMinutes(15);
     }
 private slots:
+    void missingFeedIdentityDefersEditUntilSubscriptionRefresh() {
+        Store store; QVERIFY(store.open(":memory:"));
+        AccountRecord a; a.kind = "fake"; a.name = "Server"; a.id = store.addAccount(a);
+        FeedRecord f; f.accountId = a.id; f.url = "https://example.test/rss"; f.id = store.upsertFeed(f);
+        ArticleRecord item; item.feedId = f.id; item.title = item.guid = item.remoteId = "42"; item.isStarred = true;
+        const auto id = store.insertRemoteArticle(item);
+        SyncEngine e(store);
+        e.queue().record(a.id, id, "star", kNow);
+        QList<PendingAction> pushed;
+        e.setSourceFactory([&](const AccountRecord&, QObject* parent) {
+            auto* src = new FakeSource(parent);
+            src->caps.accountWideArticleIds = false;
+            src->pushedSink = &pushed;
+            src->subs.authoritative = true;
+            auto listed = f; listed.remoteId = "10";
+            src->subs.feeds << listed;
+            return src;
+        });
+        RUN_AND_WAIT(e, e.refreshAccount(a.id));
+        QVERIFY(pushed.isEmpty());
+        QCOMPARE(store.feed(f.id)->remoteId, "10");
+        QCOMPARE(store.pendingActionCount(), 1);
+        QCOMPARE(store.pendingActions(a.id).first().attempts, 0);
+        RUN_AND_WAIT(e, e.refreshAccount(a.id));
+        QCOMPARE(pushed.size(), 1);
+        QCOMPARE(store.pendingActionCount(), 0);
+        QVERIFY(store.article(id)->isStarred);
+    }
     void remoteManualRetentionIsPerAccount() {
         Store store; QVERIFY(store.open(":memory:"));
         AccountRecord a; a.kind = "freshrss"; a.name = "Server";
@@ -130,13 +158,33 @@ private slots:
                 done(Result<Unit>::success({}));
             }
         };
-        e.setSourceFactory([](const AccountRecord&, QObject* parent) {
+        const bool replaced = incomingId == "11" && originalIndex < 0;
+        auto incoming = f; incoming.remoteId = replaced ? "11" : "10";
+        FeedRecord other; other.remoteId = "12"; other.url = "https://example.test/other";
+        int fetches = 0;
+        e.setClock([] { return kNow; });
+        e.setSourceFactory([&](const AccountRecord&, QObject* parent) {
             auto* src = new Retry(parent);
             src->caps.accountWideArticleIds = false;
+            src->subs.authoritative = true;
+            src->subs.feeds = {incoming, other};
+            src->onFetchItems = [&] { ++fetches; };
+            ArticleRecord item; item.feedRemoteId = incoming.remoteId;
+            item.title = item.guid = item.remoteId = "42";
+            src->batch.remoteArticles << item;
             return src;
         });
-        RUN_AND_WAIT(e, e.refreshAccount(f.accountId));
-        QCOMPARE(store.pendingActionCount(), 0);
+        for (int pass = 1; pass <= 2; ++pass) {
+            RUN_AND_WAIT(e, e.refreshAccount(f.accountId));
+            QCOMPARE(store.pendingActionCount(), 0);
+            QCOMPARE(fetches, pass);
+            QCOMPARE(store.account(f.accountId)->lastSyncAt, kNow);
+            QCOMPARE(store.feeds(f.accountId).size(), 2);
+            const auto article = store.articleByRemoteId(f.accountId, "42");
+            QVERIFY(article);
+            QCOMPARE(article->feedId == f.id, !replaced);
+            QCOMPARE(article->isStarred, !replaced);
+        }
     }
     void emptySnapshotScopeSurvivesReopen_data() {
         QTest::addColumn<QString>("scope");

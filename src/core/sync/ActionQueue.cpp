@@ -165,8 +165,10 @@ void ActionQueue::drainNext(const std::shared_ptr<Drain>& d) {
                 continue;
             }
             if (!caps.accountWideArticleIds && feed->remoteId.isEmpty()) {
-                d->result.stoppedOn = "Cannot resolve queued article feed";
-                break;
+                // Let the authoritative listing repair a missing mapping.
+                // Keep the edit and its order across later stream reads.
+                if (next->action == "read" || next->action == "unread") d->rejectedRead = true;
+                continue;
             }
             article->feedRemoteId = feed->remoteId;
         }

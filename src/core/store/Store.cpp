@@ -1032,13 +1032,28 @@ bool Store::writeArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 
     return true;
 }
 
-qint64 Store::insertRemoteArticle(const ArticleRecord& a) {
+qint64 Store::insertRemoteArticle(const ArticleRecord& a, qint64 uniqueInAccount) {
+    // Check both keys in the existing lookup, before the batch can commit.
+    // The remote ID may already belong to a row from an earlier refresh.
     QSqlQuery find(m_db);
-    find.prepare("SELECT id FROM articles WHERE feed_id = ? AND guid = ?");
+    QString sql = QStringLiteral("SELECT id, feed_id, guid FROM articles WHERE (feed_id = ? AND guid = ?)");
+    const bool checkRemote = uniqueInAccount && !a.remoteId.isEmpty();
+    if (checkRemote)
+        sql += " OR (remote_id = ? AND EXISTS (SELECT 1 FROM feeds f WHERE f.id = articles.feed_id AND f.account_id = ?))";
+    find.prepare(sql);
     find.addBindValue(a.feedId); find.addBindValue(a.guid);
+    if (checkRemote) {
+        find.addBindValue(a.remoteId);
+        find.addBindValue(uniqueInAccount);
+    }
     const QString body = a.bodyText.isEmpty() ? HtmlText::toPlainText(a.contentHtml.isEmpty() ? a.readerHtml : a.contentHtml) : a.bodyText;
-    if (exec(find, "insertRemoteArticle/find") && find.next()) {
+    if (!exec(find, "insertRemoteArticle/find")) return 0;
+    if (find.next()) {
         const qint64 id = find.value(0).toLongLong();
+        if (checkRemote && (find.value(1).toLongLong() != a.feedId || find.value(2).toString() != a.guid || find.next())) {
+            qCWarning(rillStore) << "Conflicting remote article identity for account" << uniqueInAccount << "feed" << a.feedId;
+            return 0;
+        }
         QSqlQuery q(m_db);
         q.prepare("UPDATE articles SET remote_id=?, url=?, title=?, author=?, summary=?, content_html=?, body_text=?, "
                   "reader_html=COALESCE(?, CASE WHEN url IS ? THEN reader_html END) WHERE id=?");
@@ -1529,6 +1544,24 @@ QList<QPair<qint64, QString>> Store::pendingReads(qint64 accountId, qint64 first
         out.append({q.value(0).toLongLong(), remoteId});
     }
     return out;
+}
+
+QSet<qint64> Store::pendingFeedIds(qint64 accountId, bool includeArticleEdits) const {
+    // Feed-scoped reads always depend on the stream. Single edits also do
+    // when the provider assigns article IDs within a feed.
+    QSqlQuery q(m_db);
+    q.prepare("SELECT p.scope, a.feed_id FROM pending_actions p LEFT JOIN articles a ON a.id = p.article_id "
+              "WHERE p.account_id = ? AND (p.action = 'mark_all_read' OR ?)");
+    q.addBindValue(accountId);
+    q.addBindValue(includeArticleEdits);
+    QSet<qint64> ids;
+    if (!exec(q, "pendingFeedIds")) return ids;
+    while (q.next()) {
+        const auto scope = q.value(0).toString();
+        if (scope.startsWith("feed:")) ids.insert(scope.section('|', 0, 0).mid(5).toLongLong());
+        if (!q.isNull(1)) ids.insert(q.value(1).toLongLong());
+    }
+    return ids;
 }
 
 QList<PendingAction> Store::pendingActions(qint64 accountId) const {

@@ -105,7 +105,8 @@ public:
     // List models need only metadata. Full records remain the default for other callers.
     enum class Fields { Full, List };
     UpsertResult upsertArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 fetchedAt, bool complete = true);
-    qint64 insertRemoteArticle(const ArticleRecord& a);      // FreshRSS/read-later rows; upsert on (feed_id, guid)
+    // A nonzero account also enforces account-wide remote ID uniqueness during sync.
+    qint64 insertRemoteArticle(const ArticleRecord& a, qint64 uniqueInAccount = 0);
     QList<ArticleRecord> articles(const ViewSelector& view, int limit = 500, int offset = 0, Fields fields = Fields::Full,
                                   const QSet<qint64>& hidden = {}) const;
     std::optional<ArticleRecord> article(qint64 id) const;
@@ -147,6 +148,7 @@ public:
     qint64 enqueueAction(const PendingAction& a);
     bool enqueueReads(qint64 accountId, const QList<qint64>& articleIds, qint64 now);
     QList<PendingAction> pendingActions(qint64 accountId) const;
+    QSet<qint64> pendingFeedIds(qint64 accountId, bool includeArticleEdits) const;
     // Consecutive read actions in queue order, paired with the remote article IDs.
     QList<QPair<qint64, QString>> pendingReads(qint64 accountId, qint64 first, qint64 last, int limit) const;
     QList<PendingAction> pendingActionsFor(qint64 accountId, qint64 articleId) const;

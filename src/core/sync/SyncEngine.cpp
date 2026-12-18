@@ -188,8 +188,9 @@ void SyncEngine::runAccount(const Job& job) {
         if (!m_store.account(account.id)) { finishAccount(source, account, {}); return; }
         source->fetchSubscriptions(m_store.feeds(account.id), [this, source, account, job, now](Result<SubscriptionSnapshot> subs) {
             if (!subs.ok) { finishAccount(source, account, subs.error); return; }
-            if (subs.value.authoritative && !reconcile(account, subs.value, source->capabilities().accountWideArticleIds)) {
-                finishAccount(source, account, "Cannot save subscriptions");
+            QString error = QStringLiteral("Cannot save subscriptions");
+            if (subs.value.authoritative && !reconcile(account, subs.value, source->capabilities().accountWideArticleIds, error)) {
+                finishAccount(source, account, error);
                 return;
             }
 
@@ -205,7 +206,7 @@ void SyncEngine::runAccount(const Job& job) {
             const qint64 fetchStartedAt = m_now();
             source->fetchItems(due, cursor, [this, source, account, fetchStartedAt](Result<ItemBatch> batch) {
                 if (!batch.ok) { finishAccount(source, account, batch.error); return; }
-                if (!applyBatch(account, batch.value)) {
+                if (!applyBatch(account, batch.value, source->capabilities().accountWideArticleIds)) {
                     finishAccount(source, account, "Cannot save articles");
                     return;
                 }
@@ -257,7 +258,7 @@ void SyncEngine::finishAccount(Source* source, AccountRecord account, const QStr
     runNext();
 }
 
-bool SyncEngine::reconcile(const AccountRecord& account, const SubscriptionSnapshot& snap, bool accountWideIds) {
+bool SyncEngine::reconcile(const AccountRecord& account, const SubscriptionSnapshot& snap, bool accountWideIds, QString& error) {
     if (!m_store.account(account.id)) return true;   // account removed mid-sync: nothing to reconcile against
     if (!m_store.beginBulk()) return false;   // one transaction and one round of model resets per snapshot, not one per row
     QHash<QString, qint64> folderIds;
@@ -286,21 +287,21 @@ bool SyncEngine::reconcile(const AccountRecord& account, const SubscriptionSnaps
         destination.insert(feed.url, feed.remoteId);
         occupied.insert(feed.url);
     }
-    // A feed-wide edit names a local row, even on providers with account-wide
-    // article IDs. Preserve its original stream until the edit drains.
-    QSet<qint64> pendingFeedReads;
-    for (const auto& action : m_store.pendingActions(account.id)) {
-        if (action.action == "mark_all_read" && action.scope.startsWith("feed:"))
-            pendingFeedReads.insert(action.scope.section('|', 0, 0).mid(5).toLongLong());
-    }
+    const auto pending = m_store.pendingFeedIds(account.id, !accountWideIds);
     for (auto feed : current) {
         const auto next = destination.constFind(feed.url);
         if (next == destination.cend() || *next == feed.remoteId) continue;
-        // Reusing the row would silently retarget its articles and pending
-        // edits to a different stream when article IDs are local to a feed.
         if (!incomingIds.contains(feed.remoteId) && !existingIds.contains(*next)) {
-            if (!accountWideIds || pendingFeedReads.contains(feed.id)) return m_store.endBulk(false);
-            continue;
+            // A legacy row without an ID can acquire its first mapping by URL.
+            if (feed.remoteId.isEmpty()) continue;
+            if (pending.contains(feed.id)) {
+                error = QStringLiteral("Waiting for pending edits before replacing a subscription");
+                return m_store.endBulk(false);
+            }
+            // Only account-wide articles can follow a replacement stream.
+            // Otherwise stage the outgoing row like a move, so the incoming
+            // stream gets a new identity and cannot inherit article flags.
+            if (accountWideIds) continue;
         }
         feed.url = QStringLiteral("rill:staging/%1").arg(feed.id);
         while (occupied.contains(feed.url)) feed.url += '_';
@@ -324,7 +325,7 @@ bool SyncEngine::reconcile(const AccountRecord& account, const SubscriptionSnaps
     return m_store.endBulk();
 }
 
-bool SyncEngine::applyBatch(const AccountRecord& account, const ItemBatch& batch) {
+bool SyncEngine::applyBatch(const AccountRecord& account, const ItemBatch& batch, bool accountWideIds) {
     if (!m_store.account(account.id)) return true;   // account removed mid-sync: nothing to write
     if (!m_store.beginBulk(/*reserveWriter=*/true)) return false;
     const qint64 now = m_now();
@@ -410,7 +411,7 @@ bool SyncEngine::applyBatch(const AccountRecord& account, const ItemBatch& batch
                 return m_store.endBulk(false);
             }
             if (art.fetchedAt == 0) art.fetchedAt = now;
-            if (!m_store.insertRemoteArticle(art)) return m_store.endBulk(false);
+            if (!m_store.insertRemoteArticle(art, accountWideIds ? account.id : 0)) return m_store.endBulk(false);
         }
     }
     return m_store.endBulk();

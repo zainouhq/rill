@@ -49,6 +49,28 @@ class tst_freshrsssource : public QObject {
                   << item("0000000000000004", "four", kNow - 300, false, false, "feed/https://other/feed");
     }
 private slots:
+    void conflictingArticleStreamRollsBackAndCorrectedRetryAdvances() {
+        Env e(&nam); seedServer(e.srv);
+        RUN_AND_WAIT(e.engine, e.engine.refreshAccount(e.acc));
+        const auto original = e.store.articleByRemoteId(e.acc, e.srv.items[0].longId);
+        QVERIFY(original);
+        const auto next = item("0000000000000005", "new", kNow + 1);
+        e.srv.items << next;
+        e.srv.items[0].feedStreamId = "feed/https://other/feed";
+        e.engine.setClock([] { return kNow + 60; });
+        RUN_AND_WAIT(e.engine, e.engine.refreshAccount(e.acc));
+        QVERIFY(!e.store.account(e.acc)->lastError.isEmpty());
+        QCOMPARE(e.store.account(e.acc)->lastSyncAt, kNow);
+        QVERIFY(!e.store.articleByRemoteId(e.acc, next.longId));
+        const auto kept = e.store.articleByRemoteId(e.acc, e.srv.items[0].longId);
+        QVERIFY(kept);
+        QCOMPARE(kept->id, original->id);
+        e.srv.items[0].feedStreamId = "feed/https://site/feed";
+        RUN_AND_WAIT(e.engine, e.engine.refreshAccount(e.acc));
+        QCOMPARE(e.store.account(e.acc)->lastError, QString());
+        QCOMPARE(e.store.account(e.acc)->lastSyncAt, kNow + 60);
+        QVERIFY(e.store.articleByRemoteId(e.acc, next.longId));
+    }
     void pendingFeedReadCannotFollowReplacementStream() {
         QTemporaryDir dir; const auto path = dir.filePath("pending.db");
         FakeGReaderServer srv;
@@ -73,6 +95,7 @@ private slots:
             QVERIFY(engine.queue().recordMarkAllRead(a.id, "feed:" + QString::number(feedId), kNow, kNow));
             QTRY_VERIFY(!engine.isSyncing());
             QCOMPARE(store.pendingActionCount(), 1);
+            QVERIFY(store.account(a.id)->lastError.contains("pending", Qt::CaseInsensitive));
         }
         Store store; QVERIFY(store.open(path));
         SyncEngine engine(store); engine.setSourceFactory(factory(store));
