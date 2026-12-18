@@ -359,13 +359,15 @@ qint64 Store::findOrInsertFolder(const FolderRecord& f) {
         find.prepare("SELECT id FROM folders WHERE account_id = ? AND remote_id = ?");
         find.addBindValue(f.accountId); find.addBindValue(f.remoteId);
     } else {
-        find.prepare("SELECT id FROM folders WHERE account_id = ? AND parent_id IS ? AND remote_id IS NULL AND title = ? "
+        find.prepare("SELECT id, sort_order FROM folders WHERE account_id = ? AND parent_id IS ? AND remote_id IS NULL AND title = ? "
                      "ORDER BY id LIMIT 1");
         find.addBindValue(f.accountId); find.addBindValue(optId(f.parentId)); find.addBindValue(notNullText(f.title));
     }
     if (!exec(find, "upsertFolder/find")) return 0;
     if (find.next()) {
         const qint64 id = find.value(0).toLongLong();
+        // Re-importing an existing local OPML branch supplies no manual position.
+        if (f.remoteId.isEmpty() && f.sortOrder == 0 && find.value(1).toInt() < 0) return id;
         find.finish();
         // Unchanged rows stay quiet: reconcile upserts every folder on every sync, and each
         // feedsChanged resets the sidebar, accounts and article list models.
@@ -435,12 +437,116 @@ bool Store::moveFolder(qint64 id, std::optional<qint64> parentId, const QString&
     q.finish();
     if (parentId && !validParent(accountId, *parentId, id, height)) return false;
     if (newTitle.isNull() && (parentId ? oldParent.toLongLong() == *parentId : oldParent.isNull())) return true;
-    q.prepare("UPDATE folders SET parent_id = ?, title = COALESCE(?, title) WHERE id = ? AND account_id = ?");
-    q.addBindValue(optId(parentId)); q.addBindValue(newTitle); q.addBindValue(id); q.addBindValue(accountId);
+    q.prepare("UPDATE folders SET parent_id = ?, title = COALESCE(?, title), "
+              "sort_order = CASE WHEN parent_id IS ? THEN sort_order ELSE 0 END WHERE id = ? AND account_id = ?");
+    q.addBindValue(optId(parentId)); q.addBindValue(newTitle); q.addBindValue(optId(parentId));
+    q.addBindValue(id); q.addBindValue(accountId);
     if (!exec(q, "moveFolder") || q.numRowsAffected() != 1) return false;
     if (ownTransaction && !m_db.commit()) return false;
     rollback.dismiss();
     signalFeedsChanged();
+    return true;
+}
+
+// Match subscriptions(): a legacy foreign folder is displayed at root.
+static const QString ownedFolder = QStringLiteral(
+    "(SELECT id FROM folders WHERE id=feeds.folder_id AND account_id=feeds.account_id)");
+
+// Use the same ancestry and depth checks for the preview and again inside the
+// write transaction. A feed has height zero, so it fits in the deepest folder.
+bool Store::canReparent(const SubscriptionMove& move) const {
+    const auto account = this->account(move.accountId);
+    if (!account || account->kind != "local") return false;
+    if (move.anchor) {
+        // The target may have moved since this sidebar was built.
+        const auto key = *move.anchor;
+        if (key == move.item) return false;
+        QSqlQuery q(m_db);
+        if (key.kind == ViewKind::Feed)
+            q.prepare("SELECT " + ownedFolder + " FROM feeds WHERE account_id=? AND id=?");
+        else if (key.kind == ViewKind::Folder)
+            q.prepare("SELECT parent_id FROM folders WHERE account_id=? AND id=?");
+        else return false;
+        q.addBindValue(move.accountId); q.addBindValue(key.id);
+        if (!exec(q, "canReparent/target") || !q.next() || q.value(0).toLongLong() != move.parentId) return false;
+    }
+    if (move.item.kind == ViewKind::Feed) {
+        const auto f = feed(move.item.id);
+        if (!f || f->accountId != move.accountId || !f->remoteId.isEmpty()) return false;
+        if (move.parentId && !validParent(move.accountId, move.parentId, 0, 0)) return false;
+        return true;
+    }
+    if (move.item.kind != ViewKind::Folder) return false;
+    const auto f = folder(move.item.id);
+    if (!f || f->accountId != move.accountId || !f->remoteId.isEmpty()) return false;
+    // Imported names can repeat. Moving within the same parent must still
+    // work, but an interactive move must not create a new collision.
+    if (f->parentId.value_or(0) != move.parentId) {
+        QSqlQuery sibling(m_db);
+        sibling.prepare("SELECT COUNT(*) FROM folders WHERE account_id = ? AND parent_id IS ? "
+                        "AND remote_id IS NULL AND title = ? AND id != ?");
+        sibling.addBindValue(move.accountId);
+        sibling.addBindValue(move.parentId ? QVariant(move.parentId) : QVariant());
+        sibling.addBindValue(f->title); sibling.addBindValue(f->id);
+        if (!exec(sibling, "canReparent/name") || !sibling.next() || sibling.value(0).toInt()) return false;
+    }
+    if (move.parentId) {
+        QSqlQuery q(m_db);
+        q.prepare(folderTree + "SELECT MAX(depth) FROM tree");
+        q.addBindValue(f->id);
+        if (!exec(q, "canReparent") || !q.next() ||
+            !validParent(move.accountId, move.parentId, f->id, q.value(0).toInt())) return false;
+    }
+    return true;
+}
+
+bool Store::reorderSubscription(const SubscriptionMove& move) {
+    if (!beginBulk(/*reserveWriter=*/true)) return false;
+    const bool ok = canReparent(move) && writeSiblingOrder(move);
+    if (ok) signalFeedsChanged();
+    return endBulk(ok);
+}
+
+// Only the destination needs new ranks. Gaps left at the old parent do
+// not change its order. Read every sibling, including filtered rows.
+bool Store::writeSiblingOrder(const SubscriptionMove& move) {
+    QSqlQuery q(m_db);
+    const auto accountId = move.accountId;
+    const QVariant parentId = move.parentId ? QVariant(move.parentId) : QVariant();
+    const auto parentColumn = move.parentId ? QStringLiteral("folder_id") : ownedFolder;
+    q.prepare("SELECT 0 AS is_feed, id, sort_order, NULL AS name FROM folders WHERE account_id = ? AND parent_id IS ? "
+              "UNION ALL SELECT 1, id, sort_order, title FROM feeds WHERE account_id = ? AND " + parentColumn + " IS ? "
+              "ORDER BY sort_order, is_feed, name COLLATE NOCASE, id");
+    q.addBindValue(accountId); q.addBindValue(parentId);
+    q.addBindValue(accountId); q.addBindValue(parentId);
+    if (!exec(q, "reorder/siblings")) return false;
+    QList<SubscriptionKey> siblings;
+    while (q.next()) {
+        SubscriptionKey key{q.value(0).toBool() ? ViewKind::Feed : ViewKind::Folder, q.value(1).toLongLong()};
+        if (key != move.item) siblings.append(key);
+    }
+    if (q.lastError().isValid()) return false;
+    q.finish();
+
+    auto pos = siblings.size();
+    if (move.anchor) {
+        pos = siblings.indexOf(*move.anchor);
+        if (pos < 0) return false; // target moved or disappeared
+        if (move.after) ++pos;
+    }
+    siblings.insert(pos, move.item);
+
+    // New subscriptions default to zero and follow the manually ordered set.
+    QSqlQuery folders(m_db), feeds(m_db);
+    folders.prepare("UPDATE folders SET parent_id = ?, sort_order = ? WHERE account_id = ? AND id = ?");
+    feeds.prepare("UPDATE feeds SET folder_id = ?, sort_order = ? WHERE account_id = ? AND id = ?");
+    int position = -siblings.size();
+    for (const auto& key : std::as_const(siblings)) {
+        auto& update = key.kind == ViewKind::Folder ? folders : feeds;
+        update.bindValue(0, parentId); update.bindValue(1, position++);
+        update.bindValue(2, accountId); update.bindValue(3, key.id);
+        if (!exec(update, "reorder/write") || update.numRowsAffected() != 1) return false;
+    }
     return true;
 }
 
@@ -484,8 +590,8 @@ bool Store::removeFolder(qint64 id) {
     const auto f = folder(id);
     if (!f) return endBulk(false);
     QSqlQuery q(m_db);
-    for (const auto* sql : {"UPDATE folders SET parent_id = ? WHERE account_id = ? AND parent_id = ?",
-                            "UPDATE feeds SET folder_id = ? WHERE account_id = ? AND folder_id = ?"}) {
+    for (const auto* sql : {"UPDATE folders SET parent_id = ?, sort_order = 0 WHERE account_id = ? AND parent_id = ?",
+                            "UPDATE feeds SET folder_id = ?, sort_order = 0 WHERE account_id = ? AND folder_id = ?"}) {
         q.prepare(sql);
         q.addBindValue(optId(f->parentId)); q.addBindValue(f->accountId); q.addBindValue(id);
         if (!exec(q, "removeFolder/promote")) return endBulk(false);
@@ -555,10 +661,10 @@ QList<FeedRecord> Store::feeds(std::optional<qint64> accountId) const {
     QList<FeedRecord> out;
     QSqlQuery q(m_db);
     if (accountId) {
-        q.prepare("SELECT * FROM feeds WHERE account_id = ? ORDER BY sort_order, title COLLATE NOCASE");
+        q.prepare("SELECT * FROM feeds WHERE account_id = ? ORDER BY sort_order, title COLLATE NOCASE, id");
         q.addBindValue(*accountId);
     } else {
-        q.prepare("SELECT * FROM feeds ORDER BY account_id, sort_order, title COLLATE NOCASE");
+        q.prepare("SELECT * FROM feeds ORDER BY account_id, sort_order, title COLLATE NOCASE, id");
     }
     exec(q, "feeds");
     while (q.next()) out.append(feedFrom(q));
@@ -614,12 +720,14 @@ bool Store::editFeedDetails(const FeedRecord& f, bool move) {
     // A rename keeps the current folder, including moves made by another writer.
     // As in updateFeed, a legacy cross-account assignment becomes a root feed.
     QSqlQuery q(m_db);
-    q.prepare("UPDATE feeds SET title=?, folder_id=(SELECT id FROM folders WHERE account_id=feeds.account_id "
+    q.prepare("UPDATE feeds SET title=?, sort_order=CASE WHEN ? AND folder_id IS NOT ? THEN 0 ELSE sort_order END, "
+              "folder_id=(SELECT id FROM folders WHERE account_id=feeds.account_id "
               "AND id=CASE WHEN ? THEN ? ELSE feeds.folder_id END) "
               "WHERE id=? AND account_id=? AND address_revision=? AND "
               "(? IS NULL OR EXISTS (SELECT 1 FROM folders WHERE id=? AND account_id=feeds.account_id))");
     const auto destination = move ? optId(f.folderId) : QVariant();
     q.addBindValue(notNullText(f.title)); q.addBindValue(move); q.addBindValue(destination);
+    q.addBindValue(move); q.addBindValue(destination);
     q.addBindValue(f.id); q.addBindValue(f.accountId); q.addBindValue(f.addressRevision);
     q.addBindValue(destination); q.addBindValue(destination);
     if (!exec(q, "editFeedDetails") || q.numRowsAffected() != 1) return false;
@@ -671,7 +779,7 @@ bool Store::saveValidatedFeed(const FeedRecord& f, const QList<ParsedItem>& item
             || !ownsFolder(m_db, f)) return endBulk(false);
         auto edited = f;
         edited.alwaysReaderView = current->alwaysReaderView;
-        edited.sortOrder = current->sortOrder;
+        edited.sortOrder = current->folderId == edited.folderId ? current->sortOrder : 0;
         edited.remoteId = current->remoteId;
         if (!writeFeed(edited)) return endBulk(false);
         // Changing the requested alias invalidates in-flight requests, but the

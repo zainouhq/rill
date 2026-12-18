@@ -126,6 +126,66 @@ int SidebarModel::hiddenParentRow(int viewKind, const QVariant& itemIdValue) con
     return visible ? rowForView(int(ViewKind::Folder), visible) : -1;
 }
 
+bool SidebarModel::canDrag(int row) const {
+    if (row < 0 || row >= m_rows.size()) return false;
+    const auto& r = m_rows[row];
+    return (r.kind == "feed" || r.kind == "folder") && m_localAccounts.contains(r.accountId);
+}
+
+int SidebarModel::nextDropRow(int source, int from, int step) const {
+    if (!canDrag(source)) return -1;
+    const auto& item = m_rows[source];
+    if (!step) {
+        while (source > 0 && m_rows[source].kind != "account") --source;
+        return source;
+    }
+    // A folder and its visible descendants form one contiguous, invalid target.
+    int end = source + 1;
+    while (end < m_rows.size() && m_rows[end].depth > item.depth) ++end;
+    if (from < 0 || from >= m_rows.size() || m_rows[from].accountId != item.accountId) from = source;
+    int row = from + step;
+    if (row >= source && row < end) row = step > 0 ? end : source - 1;
+    return row >= 0 && row < m_rows.size() && m_rows[row].accountId == item.accountId ? row : -1;
+}
+
+std::optional<SubscriptionMove> SidebarModel::dropMove(int source, int target, const QString& placement) const {
+    if (!canDrag(source) || source == target || target < 0 || target >= m_rows.size()) return {};
+    const auto& from = m_rows[source];
+    const auto& to = m_rows[target];
+    if (from.accountId != to.accountId) return {};
+    SubscriptionMove move{from.accountId, {ViewKind(from.viewKind), from.itemId}, 0, {}};
+    if (placement == "root" && to.kind == "account") return move;
+    if (placement == "inside" && to.kind == "folder") {
+        move.parentId = to.itemId;
+    } else if ((placement == "before" || placement == "after") && canDrag(target)) {
+        move.parentId = to.folderId;
+        move.anchor = SubscriptionKey{ViewKind(to.viewKind), to.itemId};
+        move.after = placement == "after";
+    } else return {};
+    return move;
+}
+
+bool SidebarModel::canExpandDuringMove(int source, int target) const {
+    // A duplicate sibling name disallows placement here, but the folder can
+    // still contain valid destinations. Never browse into the moving subtree.
+    if (!dropMove(source, target, "inside") || m_rows[target].expanded) return false;
+    for (int row = target; row > source; --row)
+        if (m_rows[row].depth <= m_rows[source].depth) return true;
+    return target < source;
+}
+
+bool SidebarModel::canDrop(int source, int target, const QString& placement) const {
+    const auto move = dropMove(source, target, placement);
+    return move && m_store.canReparent(*move);
+}
+
+bool SidebarModel::reorder(int source, int target, const QString& placement) {
+    const auto move = dropMove(source, target, placement);
+    if (!move || !m_store.reorderSubscription(*move)) return false;
+    if (m_collapsed.contains(move->parentId)) toggleFolder(move->parentId);
+    return true;
+}
+
 int SidebarModel::nextSelectableRow(int fromRow, int step) const {
     if (!step) return -1;
     for (int i = fromRow + step; i >= 0 && i < m_rows.size(); i += step)
@@ -155,19 +215,30 @@ int SidebarModel::countFor(const Row& row, const UnreadCounts& counts) const {
 }
 
 void SidebarModel::appendChildren(QList<Row>& rows, const SubscriptionTree& tree, qint64 parent, int depth) const {
-    for (const auto& folder : tree.folders.value(parent)) {
-        if (!shows(ViewKind::Folder, folder.id)) continue;
-        Row r; r.kind = "folder"; r.title = folder.title; r.depth = depth; r.itemId = folder.id;
-        r.viewKind = int(ViewKind::Folder); r.accountId = folder.accountId; r.folderId = parent;
-        r.expanded = !m_collapsed.contains(folder.id);
-        rows << r;
-        if (r.expanded) appendChildren(rows, tree, folder.id, depth + 1);
-    }
-    for (const auto& f : tree.feeds.value(parent)) {
-        if (!feedShown(f.id)) continue;
-        Row r; r.kind = "feed"; r.title = displayTitle(f); r.depth = depth; r.itemId = f.id; r.viewKind = int(ViewKind::Feed);
-        r.iconPath = f.iconPath; r.errorText = f.lastError; r.accountId = f.accountId; r.folderId = parent;
-        rows << r;
+    // Merge the two sorted ranges before descending into each folder. Equal
+    // positions keep the legacy folder-first order of untouched libraries.
+    const auto folders = tree.folders.value(parent);
+    const auto feeds = tree.feeds.value(parent);
+    const bool local = !folders.isEmpty() && m_localAccounts.contains(folders.first().accountId);
+    auto folder = folders.cbegin();
+    auto feed = feeds.cbegin();
+    while (folder != folders.cend() || feed != feeds.cend()) {
+        Row r; r.depth = depth; r.folderId = parent;
+        if (folder != folders.cend() && (!local || feed == feeds.cend() || folder->sortOrder <= feed->sortOrder)) {
+            const auto& f = *folder++;
+            if (!shows(ViewKind::Folder, f.id)) continue;
+            r.kind = "folder"; r.title = f.title; r.itemId = f.id;
+            r.viewKind = int(ViewKind::Folder); r.accountId = f.accountId;
+            r.expanded = !m_collapsed.contains(f.id);
+            rows << r;
+            if (r.expanded) appendChildren(rows, tree, f.id, depth + 1);
+        } else {
+            const auto& f = *feed++;
+            if (!feedShown(f.id)) continue;
+            r.kind = "feed"; r.title = displayTitle(f); r.itemId = f.id; r.viewKind = int(ViewKind::Feed);
+            r.iconPath = f.iconPath; r.errorText = f.lastError; r.accountId = f.accountId;
+            rows << r;
+        }
     }
 }
 
@@ -184,11 +255,13 @@ QList<SidebarModel::Row> SidebarModel::buildRows() {
     m_parentOf.clear();
     m_feedIds.clear();
     m_folderIds.clear();
+    m_localAccounts.clear();
     m_readLaterAccount = 0;
     const auto accounts = m_store.accounts();
     QHash<qint64, SubscriptionTree> trees;
     for (const auto& acc : accounts) {
         if (acc.kind == "readlater") { m_readLaterAccount = acc.id; continue; }
+        if (acc.kind == "local") m_localAccounts.insert(acc.id);
         const bool included = !m_accountFilter || acc.id == m_accountFilter;
         const auto tree = m_store.subscriptions(acc.id);
         for (auto [parent, children] : tree.folders.asKeyValueRange()) {
@@ -222,7 +295,11 @@ QList<SidebarModel::Row> SidebarModel::buildRows() {
 }
 
 void SidebarModel::rebuild() {
+    // Counts and membership must describe the same tree, even if another
+    // connection moves a feed between the two reads.
+    if (!m_store.beginBulk()) return;
     QList<Row> rows = buildRows();
+    if (!m_store.endBulk()) return;
     // Every sync end and account toggle lands here. When the same rows come back in the same
     // order, update them in place: a reset scrolls the sidebar to the top and drops the highlight.
     const auto sameSlot = [](const Row& a, const Row& b) {

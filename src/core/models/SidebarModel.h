@@ -56,6 +56,11 @@ public:
     Q_INVOKABLE int hiddenParentRow(int viewKind, const QVariant& itemIdValue) const;
     Q_INVOKABLE void toggleFolder(const QVariant& folderIdValue);
     Q_INVOKABLE bool isCollapsed(qint64 folderId) const { return m_collapsed.contains(folderId); }
+    Q_INVOKABLE bool canDrag(int row) const;
+    Q_INVOKABLE int nextDropRow(int source, int from, int step) const; // zero jumps to the account root
+    Q_INVOKABLE bool canExpandDuringMove(int source, int target) const;
+    Q_INVOKABLE bool canDrop(int source, int target, const QString& placement) const;
+    Q_INVOKABLE bool reorder(int source, int target, const QString& placement);
     Q_INVOKABLE int nextSelectableRow(int fromRow, int step) const;
     const QList<Row>& rows() const { return m_rows; }
 
@@ -67,6 +72,7 @@ signals:
     void accountFilterChanged();
 
 private:
+    std::optional<SubscriptionMove> dropMove(int source, int target, const QString& placement) const;
     int countFor(const Row& row, const UnreadCounts& counts) const;
     void appendChildren(QList<Row>& rows, const SubscriptionTree& tree, qint64 parent, int depth) const;
     QList<Row> buildRows();
@@ -79,7 +85,7 @@ private:
 
     Store& m_store;
     QList<Row> m_rows;
-    QSet<qint64> m_collapsed;
+    QSet<qint64> m_collapsed, m_localAccounts;
     qint64 m_accountFilter = 0;
     qint64 m_readLaterAccount = 0;
     ViewFilter m_mode = ViewFilter::All;

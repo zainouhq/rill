@@ -27,6 +27,20 @@ struct SubscriptionTree {
     QHash<qint64, QList<FeedRecord>> feeds;
 };
 
+struct SubscriptionKey {
+    ViewKind kind;
+    qint64 id;
+    bool operator==(const SubscriptionKey&) const = default;
+};
+
+struct SubscriptionMove {
+    qint64 accountId;
+    SubscriptionKey item;
+    qint64 parentId; // 0 is the account root
+    std::optional<SubscriptionKey> anchor; // append when absent
+    bool after = false;
+};
+
 struct OpmlDocument;
 struct OpmlImportResult { int imported = 0, folders = 0, skipped = 0; };
 
@@ -66,6 +80,8 @@ public:
     QSet<qint64> folderFeedIds(qint64 folderId) const;  // includes subfolders
     QList<FolderRecord> folders(qint64 accountId) const;
     SubscriptionTree subscriptions(qint64 accountId) const;
+    bool canReparent(const SubscriptionMove& move) const;
+    bool reorderSubscription(const SubscriptionMove& move);
     bool removeFolder(qint64 id);
 
     // feeds
@@ -166,6 +182,7 @@ private:
     bool writeArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 fetchedAt, UpsertResult& result);
     qint64 findOrInsertFolder(const FolderRecord& f);
     qint64 insertFolder(const FolderRecord& f);
+    bool writeSiblingOrder(const SubscriptionMove& move);
     bool validParent(qint64 accountId, qint64 parentId, qint64 movingId, int height) const;
     QString viewWhere(const ViewSelector& view, QVariantList& binds) const;
     void signalFeedsChanged();
