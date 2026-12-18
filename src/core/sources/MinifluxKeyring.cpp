@@ -83,17 +83,21 @@ class PlatformKeyring final : public MinifluxKeyring {
         if (command == "lookup") *key = tool.readAllStandardOutput().trimmed();
         return true;
     }
-    QByteArray read(const QString& slot) override {
-        // SearchItems separates unlocked matches from locked ones without
-        // prompting. Do not call the interactive lookup for a locked match.
+    enum class Match { Unknown, Missing, Locked, Unlocked };
+    static Match find(const QString& slot) {
+        // SearchItems distinguishes a locked item from an absent one without prompting.
         using Attributes = QMap<QString, QString>;
         qDBusRegisterMetaType<Attributes>();
         auto search = QDBusMessage::createMethodCall("org.freedesktop.secrets", "/org/freedesktop/secrets",
                                                      "org.freedesktop.Secret.Service", "SearchItems");
         search << QVariant::fromValue(Attributes{{"application", "org.rill.Rill.Miniflux"}, {"account", slot}});
         const auto reply = QDBusConnection::sessionBus().call(search, QDBus::Block, 5000);
-        if (reply.type() != QDBusMessage::ReplyMessage || reply.arguments().size() != 2
-            || qdbus_cast<QList<QDBusObjectPath>>(reply.arguments().first()).isEmpty()) return {};
+        if (reply.type() != QDBusMessage::ReplyMessage || reply.signature() != "aoao") return Match::Unknown;
+        if (!qdbus_cast<QList<QDBusObjectPath>>(reply.arguments().first()).isEmpty()) return Match::Unlocked;
+        return qdbus_cast<QList<QDBusObjectPath>>(reply.arguments().last()).isEmpty() ? Match::Missing : Match::Locked;
+    }
+    QByteArray read(const QString& slot) override {
+        if (find(slot) != Match::Unlocked) return {};
         QByteArray key;
         run("lookup", slot, &key);
         return key;
@@ -102,7 +106,10 @@ class PlatformKeyring final : public MinifluxKeyring {
         auto input = key;
         return run("store", slot, &input);
     }
-    bool remove(const QString& slot) override { return run("clear", slot); }
+    bool remove(const QString& slot) override {
+        // secret-tool also exits nonzero when the item was already removed.
+        return run("clear", slot) || find(slot) == Match::Missing;
+    }
 #endif
 };
 }
