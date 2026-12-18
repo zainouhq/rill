@@ -114,15 +114,38 @@ Store::~Store() {
     if (!m_connectionName.isEmpty()) QSqlDatabase::removeDatabase(m_connectionName);
 }
 
-bool Store::open(const QString& path, QString* error) {
+bool Store::connectDatabase(const QString& path, bool readOnly, QString* error) {
     static int counter = 0;
     m_connectionName = QStringLiteral("rill_%1").arg(++counter);
     m_db = QSqlDatabase::addDatabase("QSQLITE", m_connectionName);
+    if (readOnly) m_db.setConnectOptions("QSQLITE_OPEN_READONLY");
     m_db.setDatabaseName(path);
     if (!m_db.open()) {
         if (error) *error = m_db.lastError().text();
         return false;
     }
+    return true;
+}
+
+bool Store::openSnapshot(const QString& path) {
+    if (!connectDatabase(path, true, nullptr)) return false;
+    if (m_db.transaction() && schemaVersion() == schema::kVersion) return true;
+    m_db.close();
+    return false;
+}
+
+std::optional<qint64> Store::unreadTotal(qint64 accountId) const {
+    QSqlQuery q(m_db);
+    QString sql = "SELECT count(*) FROM articles a WHERE a.is_read = 0";
+    if (accountId) sql += " AND a.feed_id IN (SELECT id FROM feeds WHERE account_id = ?)";
+    if (!q.prepare(sql)) return {};
+    if (accountId) q.addBindValue(accountId);
+    if (!q.exec() || !q.next()) return {};
+    return q.value(0).toLongLong();
+}
+
+bool Store::open(const QString& path, QString* error) {
+    if (!connectDatabase(path, false, error)) return false;
     if (path != ":memory:") restrictPermissions(path);
     QSqlQuery q(m_db);
     if (!q.exec("PRAGMA foreign_keys = ON"))
@@ -784,7 +807,7 @@ qint64 Store::insertFeedRow(const FeedRecord& f) {
     return q.lastInsertId().toLongLong();
 }
 
-QList<FeedRecord> Store::feeds(std::optional<qint64> accountId) const {
+QList<FeedRecord> Store::feeds(std::optional<qint64> accountId, bool* ok) const {
     QList<FeedRecord> out;
     QSqlQuery q(m_db);
     if (accountId) {
@@ -793,8 +816,9 @@ QList<FeedRecord> Store::feeds(std::optional<qint64> accountId) const {
     } else {
         q.prepare("SELECT * FROM feeds ORDER BY account_id, sort_order, title COLLATE NOCASE, id");
     }
-    exec(q, "feeds");
+    const bool success = exec(q, "feeds");
     while (q.next()) out.append(feedFrom(q));
+    if (ok) *ok = success && !q.lastError().isValid();
     return out;
 }
 

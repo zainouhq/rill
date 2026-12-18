@@ -119,6 +119,8 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
 cmake --build build
 ```
 
+The Linux CLI tests use Python 3 with its standard SQLite module.
+
 Run `scripts/check.sh [build-dir]` to validate packaging metadata, configure, build and run
 the tests. On Arch the checks also need `desktop-file-utils`, `appstream` and `libxml2`.
 Install a Nerd Font for the interface icons if your desktop does not include one.
@@ -189,6 +191,8 @@ monospace font and the icons show as boxes. Shortcuts written with `Ctrl` use `â
 ```bash
 ./build/src/app/rill
 ```
+
+For read-only library queries without a display, see the [CLI reference](docs/cli.md).
 
 Useful flags:
 

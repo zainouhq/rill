@@ -24,3 +24,98 @@ expect_result 0 "Imported 3 feeds" --import "$opml"
 test -s "$home/feeds.db"
 expect_result 0 "3 skipped" "$opml"
 expect_result 1 "a display or running Rill instance is required"
+
+# A query must never initialize Qt Quick or create/migrate a database.
+export QT_QPA_PLATFORM=invalid
+status=0
+"$app" status --db "$home/missing" --json >"$home/out" 2>"$home/err" || status=$?
+test "$status" = 1 && test ! -e "$home/missing" && test ! -s "$home/out" && test -s "$home/err" || exit 1
+test "$("$app" --db "$home/feeds.db" articles --json)" = '{"command":"articles","items":[],"next":null,"version":1}'
+
+# The packaging job already ran the fixture suite before bundling. Avoid
+# extracting the entire AppImage again for every synthetic query.
+if [[ ${APPIMAGE_EXTRACT_AND_RUN:-} == 1 ]]; then exit 0; fi
+
+python3 - "$app" "$home/feeds.db" <<'PY'
+import json, os, sqlite3, subprocess, sys, time
+from pathlib import Path
+
+app, path = sys.argv[1:]
+db = sqlite3.connect(path)
+def run(*args, code=0):
+    p = subprocess.run([app, *args, '--db', path], capture_output=True)
+    assert p.returncode == code, (args, p)
+    assert b'SECRET' not in p.stdout + p.stderr
+    if code:
+        assert not p.stdout and p.stderr
+    return p.stdout.decode()
+
+def query(*args):
+    result = json.loads(run(*args, '--json'))
+    assert result['version'] == 1 and result['command'] == args[0]
+    return result
+
+assert run('articles') == ''
+with db:
+    db.execute("INSERT INTO accounts(id,kind,name,auth_token,endpoint) VALUES(99,'miniflux','Work','SECRET','SECRET')")
+    db.execute("INSERT INTO feeds(id,account_id,title,url) VALUES(99,99,'日本語','https://SECRET')")
+    feed = db.execute("SELECT id FROM feeds WHERE title='Nested feed'").fetchone()[0]
+    folder = db.execute("SELECT id FROM folders WHERE title='Tech'").fetchone()[0]
+    db.executemany("""INSERT INTO articles(id,feed_id,guid,title,body_text,published_at,fetched_at,is_read,is_starred)
+                      VALUES(?,?,?,'Café planets','Čaj',?,100,?,1)""",
+                   [(1,feed,'a',99,0),(2,99,'a',100,1),(9007199254740993,99,'b',100,0)])
+os.chmod(path, 0o640)
+version = db.execute('pragma data_version').fetchone()
+assert query('status')['unread'] == 2
+assert query('status','--account','99')['unread'] == 1
+assert run('feeds','--account','99') == '99\t99\t日本語\n'
+assert query('feeds','--account','99')['items'][0]['title'] == '日本語'
+for command in [('articles',), ('search','planet','--mode','expanded')]:
+    first = query(*command,'--limit','1')
+    assert first['items'][0]['id'] == '9007199254740993'
+    args = (*command,'--limit','1','--after',first['next'])
+    second = query(*args)
+    assert second == query(*args) and second['items'][0]['id'] == '2'
+    assert query(*args,'--since','100')['next'] is None
+    assert run(*args).startswith('2\t99\t100\tCafé planets\n')
+assert not query('search','planet','--mode','exact')['items']
+assert len(query('search','Café','--mode','exact','--unread')['items']) == 2
+assert len(query('articles','--scope',f'folder:{folder}')['items']) == 1
+assert not query('articles','--account','99','--scope',f'feed:{feed}')['items']
+assert query('article','2','--account','99')['item']['body'] == 'Čaj'
+run('article','1','--account','99',code=1)
+for args in [('search',),('articles','--limit','0'),('articles','--after','1:0'),('status','--since','0'),
+             ('article','-1'),('search','x','--mode','SECRET'),('articles','--account','0')]:
+    run(*args,code=2)
+assert db.execute('pragma data_version').fetchone() == version
+with db:
+    db.execute("UPDATE articles SET title='https://example.org/?SECRET',url='https://example.org/?SECRET' WHERE id=2")
+run('article','2')
+query('articles','--starred')
+
+# A running primary on the default database must not receive query requests.
+env = dict(os.environ, QT_QPA_PLATFORM='offscreen', QT_QUICK_BACKEND='software')
+if os.getuid() == 0:
+    env['QTWEBENGINE_CHROMIUM_FLAGS'] = '--no-sandbox --disable-gpu'
+gui = subprocess.Popen([app], env=env)
+try:
+    for _ in range(100):
+        assert gui.poll() is None
+        p = subprocess.run([app,'status','--json'],capture_output=True)
+        if p.returncode == 0 and p.stdout:
+            break
+        time.sleep(0.05)
+    assert json.loads(p.stdout)['unread'] == 0
+    assert query('status')['unread'] == 2
+    assert query('search','planet','--limit','1')['next'] == '100:9007199254740993'
+    assert gui.poll() is None
+finally:
+    gui.terminate()
+    gui.wait(timeout=3)
+
+assert os.stat(path).st_mode & 0o777 == 0o640
+with db:
+    db.execute('UPDATE schema_version SET version=1')
+run('status',code=1)
+assert db.execute('SELECT version FROM schema_version').fetchone() == (1,)
+PY

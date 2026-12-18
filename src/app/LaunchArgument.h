@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QString>
+#include <QStringList>
 
 // Classifies a single CLI positional argument (or Exec=rill %u launch argument): a local .opml path
 // or file:// URI is an import (made absolute), a feed:/feed:// link a subscription, and any other web
@@ -12,3 +13,6 @@ struct LaunchArgument {
 };
 
 LaunchArgument classifyLaunchArgument(const QString& arg);
+
+// Only inspect the command position. Option values and URLs can contain command names.
+bool isLibraryQuery(const QStringList& arguments);

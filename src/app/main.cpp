@@ -19,6 +19,7 @@
 #include "AppController.h"
 #include "FaviconFetcher.h"
 #include "LaunchArgument.h"
+#include "cli/Commands.h"
 #include "Settings.h"
 #include "SingleInstance.h"
 #include "Url.h"
@@ -61,6 +62,13 @@ static void capturePreview(QQuickWindow* window, const QString& path) {
 }
 
 int main(int argc, char* argv[]) {
+    QStringList arguments;
+    for (int i = 0; i < argc; ++i) arguments << QString::fromLocal8Bit(argv[i]);
+    if (isLibraryQuery(arguments)) {
+        QCoreApplication app(argc, argv);
+        QCoreApplication::setApplicationName("rill");
+        return runLibraryQuery(arguments);
+    }
 #ifdef Q_OS_LINUX
     // Allow imports and command help over SSH without a display server.
     const bool headless = qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM") && qEnvironmentVariableIsEmpty("DISPLAY")

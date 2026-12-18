@@ -5,6 +5,12 @@
 class tst_launchargument : public QObject {
     Q_OBJECT
 private slots:
+    void libraryQueryDispatch() {
+        QVERIFY(isLibraryQuery({"rill", "--db", "feeds", "status"}));
+        QVERIFY(!isLibraryQuery({"rill", "--db", "status"}));
+        for (const auto arg : {"search.opml", "feed://host/status", "https://host/articles", "--add", "--import"})
+            QVERIFY(!isLibraryQuery({"rill", arg, "search"}));
+    }
     void fileUriIsImportOpml() {
         const LaunchArgument a = classifyLaunchArgument("file:///tmp/a.opml");
         QCOMPARE(a.kind, LaunchArgument::ImportOpml);

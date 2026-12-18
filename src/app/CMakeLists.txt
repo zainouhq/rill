@@ -13,7 +13,7 @@ target_link_libraries(rillapp PUBLIC rillcore rilltheme rillreader Qt6::Gui Qt6:
 
 add_subdirectory(qml)
 
-qt_add_executable(rill main.cpp)
+qt_add_executable(rill main.cpp cli/Commands.cpp cli/Commands.h)
 target_link_libraries(rill PRIVATE rillapp rillqmlplugin Qt6::Gui Qt6::Quick Qt6::WebEngineQuick)
 rill_add_reader_resources(rill)
 

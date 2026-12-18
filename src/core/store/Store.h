@@ -86,6 +86,9 @@ public:
     ~Store() override;
 
     bool open(const QString& path, QString* error = nullptr);
+    // One read-only snapshot of an existing, current library. No migrations.
+    bool openSnapshot(const QString& path);
+    std::optional<qint64> unreadTotal(qint64 accountId = 0) const;
     bool isOpen() const;
     QString databasePath() const { return m_db.databaseName(); }
     // Changes only for commits by another connection. Compare on the same Store.
@@ -121,7 +124,7 @@ public:
 
     // feeds
     qint64 upsertFeed(const FeedRecord& f);
-    QList<FeedRecord> feeds(std::optional<qint64> accountId = std::nullopt) const;
+    QList<FeedRecord> feeds(std::optional<qint64> accountId = std::nullopt, bool* ok = nullptr) const;
     std::optional<FeedRecord> feed(qint64 id) const;
     bool updateFeed(const FeedRecord& f);
     bool editFeedDetails(const FeedRecord& f, bool move);
@@ -249,6 +252,7 @@ signals:
 
 private:
     bool exec(QSqlQuery& query, const char* what) const;
+    bool connectDatabase(const QString& path, bool readOnly, QString* error);
     bool initializeSchema(QString* error);
     bool writeFeed(const FeedRecord& f);
     qint64 insertFeedRow(const FeedRecord& f);

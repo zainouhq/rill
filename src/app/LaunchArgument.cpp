@@ -21,3 +21,13 @@ LaunchArgument classifyLaunchArgument(const QString& arg) {
     if (web.isEmpty()) return {LaunchArgument::None, QString()};
     return {feedLink ? LaunchArgument::Subscribe : LaunchArgument::AddUrl, web.toString()};
 }
+
+bool isLibraryQuery(const QStringList& arguments) {
+    for (int i = 1; i < arguments.size(); ++i) {
+        const auto& arg = arguments[i];
+        if (arg == "--db") { ++i; continue; }
+        if (arg.startsWith("--db=") || arg == "--json") continue;
+        return arg == "status" || arg == "feeds" || arg == "articles" || arg == "article" || arg == "search";
+    }
+    return false;
+}
