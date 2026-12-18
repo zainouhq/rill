@@ -68,7 +68,22 @@ private slots:
         RUN_AND_WAIT(e, e.refreshFeed(first));
         QVERIFY(!store.article(next) && store.article(saved));
     }
+    void replacementStreamCannotInheritPendingStar_data() {
+        QTest::addColumn<QString>("incomingId");
+        QTest::addColumn<QString>("incomingUrl");
+        QTest::addColumn<int>("originalIndex"); // -1 when the original stream was omitted
+        QTest::newRow("replacement") << "11" << "https://example.test/rss" << -1;
+        QTest::newRow("missing ID") << "" << "https://example.test/rss" << -1;
+        QTest::newRow("missing URL") << "10" << "" << -1;
+        for (int index : {0, 1}) {
+            QTest::addRow("duplicate URL original at %d", index) << "11" << "https://example.test/rss" << index;
+            QTest::addRow("duplicate ID original at %d", index) << "10" << "https://example.test/other" << index;
+        }
+    }
     void replacementStreamCannotInheritPendingStar() {
+        QFETCH(QString, incomingId);
+        QFETCH(QString, incomingUrl);
+        QFETCH(int, originalIndex);
         QTemporaryDir dir; const auto path = dir.filePath("stream.db");
         FeedRecord f; f.remoteId = "10"; f.url = "https://example.test/rss";
         qint64 id = 0;
@@ -93,13 +108,18 @@ private slots:
             QVERIFY(src->reply);
             store.setStarred(id, true);
             e.queue().record(f.accountId, id, "star", kNow);
-            auto replacement = f; replacement.remoteId = "11";
+            auto replacement = f; replacement.remoteId = incomingId; replacement.url = incomingUrl;
             SubscriptionSnapshot snap; snap.authoritative = true; snap.feeds << replacement;
+            if (originalIndex >= 0) snap.feeds.insert(originalIndex, f);
             src->reply(Result<SubscriptionSnapshot>::success(snap));
             QVERIFY(!e.isSyncing());
+            QVERIFY(!store.account(f.accountId)->lastError.isEmpty());
+            QCOMPARE(store.account(f.accountId)->lastSyncAt, 0);
         }
         Store store; QVERIFY(store.open(path));
+        QCOMPARE(store.feeds(f.accountId).size(), 1);
         QCOMPARE(store.feed(f.id)->remoteId, "10");
+        QCOMPARE(store.feed(f.id)->url, f.url);
         QVERIFY(store.article(id)->isStarred);
         QCOMPARE(store.pendingActionCount(), 1);
         SyncEngine e(store);

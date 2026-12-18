@@ -278,9 +278,20 @@ bool SyncEngine::reconcile(const AccountRecord& account, const SubscriptionSnaps
         occupied.insert(feed.url);
     }
     for (const auto& feed : snap.feeds) {
-        if (!feed.remoteId.isEmpty()) incomingIds.insert(feed.remoteId);
+        // An authoritative listing must identify each destination exactly once.
+        if (feed.remoteId.isEmpty() || incomingIds.contains(feed.remoteId)
+            || feed.url.isEmpty() || destination.contains(feed.url))
+            return m_store.endBulk(false);
+        incomingIds.insert(feed.remoteId);
         destination.insert(feed.url, feed.remoteId);
         occupied.insert(feed.url);
+    }
+    // A feed-wide edit names a local row, even on providers with account-wide
+    // article IDs. Preserve its original stream until the edit drains.
+    QSet<qint64> pendingFeedReads;
+    for (const auto& action : m_store.pendingActions(account.id)) {
+        if (action.action == "mark_all_read" && action.scope.startsWith("feed:"))
+            pendingFeedReads.insert(action.scope.section('|', 0, 0).mid(5).toLongLong());
     }
     for (auto feed : current) {
         const auto next = destination.constFind(feed.url);
@@ -288,7 +299,7 @@ bool SyncEngine::reconcile(const AccountRecord& account, const SubscriptionSnaps
         // Reusing the row would silently retarget its articles and pending
         // edits to a different stream when article IDs are local to a feed.
         if (!incomingIds.contains(feed.remoteId) && !existingIds.contains(*next)) {
-            if (!accountWideIds) return m_store.endBulk(false);
+            if (!accountWideIds || pendingFeedReads.contains(feed.id)) return m_store.endBulk(false);
             continue;
         }
         feed.url = QStringLiteral("rill:staging/%1").arg(feed.id);

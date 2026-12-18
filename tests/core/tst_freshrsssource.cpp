@@ -49,6 +49,40 @@ class tst_freshrsssource : public QObject {
                   << item("0000000000000004", "four", kNow - 300, false, false, "feed/https://other/feed");
     }
 private slots:
+    void pendingFeedReadCannotFollowReplacementStream() {
+        QTemporaryDir dir; const auto path = dir.filePath("pending.db");
+        FakeGReaderServer srv;
+        srv.subscriptions << FakeGReaderServer::Subscription{"feed/10", "Site", "https://site/feed", {}, {}};
+        AccountRecord a; a.kind = "freshrss"; a.name = "Server"; a.endpoint = srv.baseUrl(); a.authToken = srv.validToken;
+        const auto factory = [this](Store& store) {
+            return [this, &store](const AccountRecord& account, QObject* parent) {
+                return new FreshRssSource(&nam, account, store.feeds(account.id), store.folders(account.id), parent);
+            };
+        };
+        qint64 feedId;
+        {
+            Store store; QVERIFY(store.open(path));
+            a.id = store.addAccount(a);
+            SyncEngine engine(store); engine.setSourceFactory(factory(store));
+            RUN_AND_WAIT(engine, engine.refreshAccount(a.id));
+            QCOMPARE(store.feeds(a.id).size(), 1);
+            feedId = store.feeds(a.id).first().id;
+            srv.subscriptions.first().id = "feed/11";
+            engine.refreshAccount(a.id);
+            QVERIFY(engine.isSyncing());
+            QVERIFY(engine.queue().recordMarkAllRead(a.id, "feed:" + QString::number(feedId), kNow, kNow));
+            QTRY_VERIFY(!engine.isSyncing());
+            QCOMPARE(store.pendingActionCount(), 1);
+        }
+        Store store; QVERIFY(store.open(path));
+        SyncEngine engine(store); engine.setSourceFactory(factory(store));
+        RUN_AND_WAIT(engine, engine.refreshAccount(a.id));
+        QCOMPARE(srv.markAllCalls.size(), 1);
+        QCOMPARE(srv.markAllCalls.first().section('|', 0, 0), "feed/10");
+        QCOMPARE(store.pendingActionCount(), 0);
+        QVERIFY(store.account(a.id)->lastError.isEmpty());
+        QCOMPARE(store.feed(feedId)->remoteId, "feed/11");
+    }
     void partialSubscriptionsPreserveHistoryAndPendingActions() {
         Env e(&nam); seedServer(e.srv);
         RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
