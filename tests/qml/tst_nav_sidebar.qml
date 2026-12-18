@@ -840,18 +840,31 @@ Item {
             verify(menu.editable); compare(menu.error, "")
             const shown = []
             for (let i = 0; i < menu.count; ++i) if (menu.itemAt(i).visible) shown.push(menu.itemAt(i).text)
-            compare(shown, ["Refresh", "Always use Reader View", "Edit subscription…", "Reorder…", "New folder…", "Remove subscription…"])
-            menu.close()
+            compare(shown, ["Refresh", "Default: Feed ✓", "Default: Reader", "Default: Website", "Edit subscription…", "Reorder…", "New folder…", "Remove subscription…"])
+            const feed = menu.feedId
+            try {
+                menu.itemAt(4).triggered()
+                compare(App.feedDetails(feed).readingMode, "website")
+                menu.close()
+                tryVerify(() => !menu.opened)
+                const beta = listView().itemAtIndex(rowOf("feed", "Beta"))
+                mouseClick(beta, 40, beta.height / 2, Qt.RightButton)
+                tryVerify(() => menu.opened)
+                compare(menu.itemAt(4).text, "Default: Website ✓")
+            } finally {
+                menu.close()
+                App.openFeedMenuAction(feed, "reading:feed")
+            }
         }
         function test_failingFeedMenu() {
             // The harness can't fail a feed, so set what onMenuRequested reads from feedDetails() (spec §17).
             const menu = find(sb, c => c.editable !== undefined && c.isFeed !== undefined, "data")
-            menu.isFeed = true; menu.editable = false; menu.readerOn = false
+            menu.isFeed = true; menu.editable = false; menu.readingMode = "feed"
             menu.error = "HTTP 503 Service Unavailable while fetching https://a-very-long-host-name.example/feed.xml"
             menu.popup(10, 10); tryVerify(() => menu.opened)
             const shown = []
             for (let i = 0; i < menu.count; ++i) if (menu.itemAt(i).visible) shown.push(menu.itemAt(i))
-            compare(shown.map(it => it.text), [menu.error, "Retry now", "Always use Reader View"])   // no Rename/Remove when not editable
+            compare(shown.map(it => it.text), [menu.error, "Retry now", "Default: Feed ✓", "Default: Reader", "Default: Website"])   // no Rename/Remove when not editable
             verify(!shown[0].enabled); verify(shown[0].contentItem.truncated)                      // shown, elided, not clickable
             verify(menu.width <= 260, "menu grew to " + menu.width)
             menu.close(); menu.error = ""

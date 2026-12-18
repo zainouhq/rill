@@ -720,6 +720,100 @@ Item {
             verify(!view.browserOpen); compare(view.browser, null)   // unloaded, so audio and video stop
             verify(web().visible)
         }
+        function test_websiteDefaultIsolatedAcrossSelections() {
+            App.settings.remoteImages = false
+            const offline = fixture("Old", "<p>Old</p>", TestSeed.closedUrl())
+            const live = fixture("Live", images("hidden"), TestSeed.servePage('<img src="/images/live">'))
+            const next = fixture("Feed", images("next"), TestSeed.servePage('<img src="/images/unwanted">'))
+            const start = TestSeed.imageRequests().length
+            App.openFeedMenuAction(fixtureFeed, "reading:website")
+            view.articleId = offline
+            view.articleId = live
+            tryVerify(() => TestSeed.imageRequests().slice(start).includes("/images/live"))
+            verify(view.browserOpen && view.browser.profile !== web().profile)
+            App.openFeedMenuAction(fixtureFeed, "reading:feed")
+            open(next)
+            verify(!view.browserOpen && !view.imagesOnce)
+            compare(TestSeed.imageRequests().slice(start), ["/images/live"])
+        }
+        function test_changedDefaultDuringExtraction_data() {
+            return [{tag: "success", ok: true, stay: false}, {tag: "failure", ok: false, stay: false},
+                    {tag: "stay-success", ok: true, stay: true}, {tag: "stay-failure", ok: false, stay: true}]
+        }
+        // The new default wins whether the reader leaves and returns or stays on the story.
+        function test_changedDefaultDuringExtraction(data) {
+            const id = fixture("Pending", "<p>Original</p>", "http://127.0.0.1/held/changed")
+            App.openFeedMenuAction(fixtureFeed, "reading:reader")
+            view.articleId = id
+            verify(view.readerLoading)
+            if (!data.stay) view.articleId = 0
+            App.openFeedMenuAction(fixtureFeed, "reading:feed")
+            if (!data.stay) view.articleId = id
+            verify(!view.readerLoading)                  // T is available again at once
+            verify(TestSeed.releaseReader(data.ok, "<p>Cached</p>"))
+            verify(!view.readerView && !view.readerLoading)
+            compare(view.displayedContent.body, "<p>Original</p>")
+            compare(toastSpy.count, 0)
+            compare(App.hasReaderHtml(id), data.ok)
+        }
+        // T after the default left Reader claims the extraction that is still running.
+        function test_toggleAfterDefaultChangeAdoptsExtraction() {
+            const id = fixture("Claimed", "<p>Original</p>", "http://127.0.0.1/held/claimed")
+            App.openFeedMenuAction(fixtureFeed, "reading:reader")
+            view.articleId = id
+            App.openFeedMenuAction(fixtureFeed, "reading:feed")
+            verify(!view.readerLoading)
+            view.toggleReader()
+            verify(view.readerLoading)
+            verify(TestSeed.releaseReader(true, "<p>Cached</p>"))
+            tryVerify(() => view.readerView && !view.readerLoading)
+        }
+        function test_websiteRefreshLosesLink() {
+            view.browserLoads = false
+            const id = fixture("Updated", "<p>Original</p>", TestSeed.servePage("Live"))
+            App.openFeedMenuAction(fixtureFeed, "reading:website")
+            view.articleId = id
+            verify(view.browserOpen)
+            compare(fixture("Updated", "<p>Updated</p>", ""), id)
+            view.reload()
+            verify(!view.browserOpen)
+            verify(web().visible)
+            view.articleId = fixture("Malformed", "<p>No host</p>", "https://")
+            verify(!view.browserOpen)
+        }
+        function test_websiteDefaultFallsBack() {
+            const offline = fixture("Offline", "<p>Fallback</p>", TestSeed.closedUrl())
+            const missing = fixture("Missing", "<p>No link</p>", "")
+            App.openFeedMenuAction(fixtureFeed, "reading:website")
+            view.articleId = offline
+            verify(view.browserOpen)
+            tryVerify(() => !view.browserOpen, 15000)
+            compare(toastSpy.count, 1)
+            compare(toastSpy.signalArguments[0][0], "Could not load website. Showing feed text.")
+            compare(view.displayedContent.body, "<p>Fallback</p>")
+            view.articleId = missing
+            verify(!view.browserOpen)
+            compare(view.displayedContent.body, "<p>No link</p>")
+            compare(App.feedDetails(fixtureFeed).readingMode, "website")
+        }
+        // An HTTP error status still renders the site's page, and only the first load can fall back:
+        // a failed navigation inside a loaded page shows the pane's message, as for Right.
+        function test_websiteDefaultKeepsRenderedPages_data() {
+            return [{tag: "ok", suffix: ""}, {tag: "http-error", suffix: "-missing"}]   // 200, or 404 with a body
+        }
+        function test_websiteDefaultKeepsRenderedPages(data) {
+            const url = TestSeed.servePage("<p>Live</p>") + data.suffix
+            const id = fixture("Status", "<p>Feed</p>", url)
+            App.openFeedMenuAction(fixtureFeed, "reading:website")
+            view.articleId = id
+            tryVerify(() => view.browser !== null && view.browser.url.toString() === url && !view.browser.loading, 15000)
+            wait(50)
+            verify(view.browserOpen && !view.browserFailed)
+            view.browser.url = TestSeed.closedUrl()
+            tryVerify(() => view.browserFailed, 15000)
+            verify(view.browserOpen)
+            compare(toastSpy.count, 0)
+        }
         function test_browserLoadFailureShowsAMessage() {
             openPage(TestSeed.closedUrl())
             tryVerify(() => view.browserFailed, 15000)

@@ -125,7 +125,7 @@ public:
     std::optional<FeedRecord> feed(qint64 id) const;
     bool updateFeed(const FeedRecord& f);
     bool editFeedDetails(const FeedRecord& f, bool move);
-    bool setFeedReaderPreference(qint64 id, bool enabled);
+    bool setFeedReadingMode(qint64 id, ReadingMode mode);
     bool setFeedIcon(const FeedRecord& feed, const QString& path);
     bool subscribed(qint64 accountId, const QUrl& url, qint64 exceptId = 0, const QByteArray& resolved = {},
                     const QByteArray& legacyResolved = {}) const;

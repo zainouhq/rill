@@ -202,7 +202,7 @@ Rectangle {
             onMenuRequested: function(x, y) {
                 const isFeed = model.kind === "feed", d = isFeed ? App.feedDetails(model.itemId) : App.folderDetails(model.itemId)
                 feedMenu.isFolder = model.kind === "folder"
-                feedMenu.feedId = model.itemId; feedMenu.isFeed = isFeed; feedMenu.readerOn = d.alwaysReaderView === true; feedMenu.error = d.lastError ?? ""
+                feedMenu.feedId = model.itemId; feedMenu.isFeed = isFeed; feedMenu.readingMode = d.readingMode ?? "feed"; feedMenu.error = d.lastError ?? ""
                 feedMenu.editable = isFeed ? d.editable === true : !!d.id
                 feedMenu.popup()
             }
@@ -311,14 +311,22 @@ Rectangle {
         property var feedId: 0
         property bool isFeed: false
         property bool isFolder: false
-        property bool readerOn: false
+        property string readingMode: "feed"
         property bool editable: false
         property string error: ""
         background: Rectangle { implicitWidth: 220; color: Theme.darkBackground; border.width: 1; border.color: Theme.withAlpha(Theme.foreground, Style.borderAlpha) }
         StyledItem { text: feedMenu.error; visible: feedMenu.isFeed && feedMenu.error !== ""; enabled: false; implicitWidth: 220; textColor: Theme.red }
         StyledItem { text: feedMenu.error !== "" ? "Retry now" : "Refresh"; visible: feedMenu.isFeed; onTriggered: App.openFeedMenuAction(feedMenu.feedId, "refresh") }
-        StyledItem { text: feedMenu.readerOn ? "Stop using Reader View" : "Always use Reader View"; visible: feedMenu.isFeed
-                     onTriggered: App.openFeedMenuAction(feedMenu.feedId, feedMenu.readerOn ? "reader:off" : "reader:on") }
+        component ReadingChoice: StyledItem {
+            required property string mode
+            required property string label
+            visible: feedMenu.isFeed
+            text: "Default: " + label + (feedMenu.readingMode === mode ? " ✓" : "")
+            onTriggered: App.openFeedMenuAction(feedMenu.feedId, "reading:" + mode)
+        }
+        ReadingChoice { mode: "feed"; label: "Feed" }
+        ReadingChoice { mode: "reader"; label: "Reader" }
+        ReadingChoice { mode: "website"; label: "Website" }
         StyledItem {
             text: feedMenu.isFeed ? "Edit subscription…" : "Edit folder…"
             visible: feedMenu.editable

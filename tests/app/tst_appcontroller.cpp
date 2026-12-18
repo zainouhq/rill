@@ -229,7 +229,7 @@ private slots:
         std::thread writer([&] {
             Store other;
             auto current = stale;
-            current.alwaysReaderView = true;
+            current.readingMode = ReadingMode::Website;
             current.etag = "newer";
             const bool saved = other.open(path) && other.beginBulk(true) && other.updateFeed(current);
             ready.release();
@@ -241,14 +241,14 @@ private slots:
         writer.join();
         QVERIFY(committed);
         QCOMPARE(e.store.feed(id)->title, "Rename");
-        QVERIFY(e.store.feed(id)->alwaysReaderView);
+        QVERIFY(e.store.feed(id)->readingMode == ReadingMode::Website);
         QCOMPARE(e.store.feed(id)->etag, "newer");
         QVERIFY(e.store.setFeedIcon(stale, "cached.ico"));
         QCOMPARE(e.store.feed(id)->etag, "newer");
         QCOMPARE(e.store.feed(id)->title, "Rename");
         stale.url = "https://x/changed";
         QVERIFY(e.store.saveValidatedFeed(stale, {}, 2));
-        QVERIFY(e.store.feed(id)->alwaysReaderView);
+        QVERIFY(e.store.feed(id)->readingMode == ReadingMode::Website);
         QVERIFY(!e.store.setFeedIcon(stale, "obsolete.ico"));
     }
     void removalHidesCredentialsButChecksTheFullAddress() {
@@ -618,7 +618,7 @@ private slots:
         const auto past = e.store.articles({ViewKind::Feed, id}).first();
         e.c.setRead(past.id, true);
         e.c.setStarred(past.id, true);
-        e.c.setFeedAlwaysReaderView(id, true);
+        e.c.openFeedMenuAction(id, "reading:website");
         const QByteArray atom = "<feed xmlns='http://www.w3.org/2005/Atom'><title>New</title>"
                                 "<entry><title>Latest</title><id>latest</id></entry></feed>";
         server.routeStatic("/new", 200, atom, {{"ETag", "new"}});
@@ -649,7 +649,7 @@ private slots:
         QCOMPARE(feed.folderId.value_or(0), folder);
         QCOMPARE(feed.url, base + "/new");
         QCOMPARE(feed.etag, "new");
-        QVERIFY(feed.alwaysReaderView);
+        QVERIFY(feed.readingMode == ReadingMode::Website);
         const auto kept = e.store.article(past.id);
         QVERIFY(kept && kept->isRead && kept->isStarred);
         QCOMPARE(kept->contentHtml, past.contentHtml);
@@ -1491,11 +1491,23 @@ private slots:
         QCOMPARE(e.c.feedDetails(id).value("title").toString(), QString());
         QVERIFY(e.c.renameFeed(id, "Renamed"));
         QCOMPARE(e.c.feedDetails(id).value("title").toString(), "Renamed");
-        e.c.setFeedAlwaysReaderView(id, true);
-        QVERIFY(e.c.feedDetails(id).value("alwaysReaderView").toBool());
+        e.c.openFeedMenuAction(id, "reading:website");
+        QVERIFY(e.c.feedDetails(id).value("readingMode").toString() == "website");
         QVERIFY(e.c.removeFeed(id, e.c.removalCounts(id)));
         QVERIFY(e.store.feeds(e.local()).isEmpty());
         QVERIFY(!e.c.removeFeed(id, e.c.removalCounts(id)));
+    }
+    void remoteReadingPreferenceStaysLocal() {
+        Env e;
+        const auto fx = addRemoteAccounts(e.store);
+        auto remote = *e.store.feed(fx.feedA);
+        QVERIFY(!e.c.feedDetails(remote.id).value("editable").toBool());
+        e.c.openFeedMenuAction(remote.id, "reading:website");
+        remote.title = "Updated remotely";
+        QCOMPARE(e.store.upsertFeed(remote), remote.id);
+        QCOMPARE(e.store.feed(remote.id)->readingMode, ReadingMode::Website);
+        QCOMPARE(e.store.feed(fx.feedB)->readingMode, ReadingMode::Feed);
+        QVERIFY(!e.c.feedDetails(remote.id).value("editable").toBool());
     }
     void legacyForeignFolderDoesNotPreventEditingFeed() {
         QTemporaryDir dir;
@@ -1514,8 +1526,8 @@ private slots:
             QVERIFY(e.c.renameFeed(feed, "Renamed"));
             QCOMPARE(e.store.feed(feed)->title, "Renamed");
             QVERIFY(!e.store.feed(feed)->folderId);
-            e.c.setFeedAlwaysReaderView(feed, true);
-            QVERIFY(e.store.feed(feed)->alwaysReaderView);
+            e.c.openFeedMenuAction(feed, "reading:website");
+            QVERIFY(e.store.feed(feed)->readingMode == ReadingMode::Website);
             QVERIFY(q.exec("CREATE TRIGGER reject_update BEFORE UPDATE ON feeds BEGIN SELECT RAISE(ABORT,'stop'); END"));
             QVERIFY(!e.c.renameFeed(feed, "Failed"));
             QCOMPARE(e.store.feed(feed)->title, "Renamed");
@@ -2783,6 +2795,26 @@ private slots:
         e.c.requestReader(id);            // now cached: emits again without a new fake call
         QTRY_COMPARE(ready.count(), 2);
         QCOMPARE(e.extractor.calls, 1);
+    }
+    void automaticReaderRequestBecomesManualOnT() {
+        FakeEnv e;
+        const qint64 feed = e.addFeedWithArticles("https://x/feed", 1);
+        const qint64 id = e.store.articles({ViewKind::Feed, feed})[0].id;
+        e.extractor.result = ExtractResult{true, "Title", "By", "<p>clean</p>", QString()};
+        QSignalSpy ready(&e.c, &AppController::readerReady);
+        e.c.requestReader(id, true);      // a Reader default: a return visit in Feed mode ignores it
+        QVERIFY(!e.c.manualReaderPending(id));
+        e.c.requestReader(id, true);      // repeated automatic requests stay automatic
+        QVERIFY(!e.c.manualReaderPending(id));
+        e.c.requestReader(id);            // T while it runs: the same extraction now belongs to the user
+        QVERIFY(e.c.manualReaderPending(id));
+        QTRY_COMPARE(ready.count(), 1);
+        QCOMPARE(e.extractor.calls, 1);
+        QVERIFY(!e.c.manualReaderPending(id));
+        e.c.requestReader(id, true);      // cached: no new extraction, nothing left pending
+        QTRY_COMPARE(ready.count(), 2);
+        QCOMPARE(e.extractor.calls, 1);
+        QVERIFY(!e.c.manualReaderPending(id));
     }
     void requestReaderFailurePropagates() {
         FakeEnv e;
