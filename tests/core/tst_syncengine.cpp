@@ -38,6 +38,56 @@ class tst_syncengine : public QObject {
         e.setIntervalMinutes(15);
     }
 private slots:
+    void replacementStreamCannotInheritPendingStar() {
+        QTemporaryDir dir; const auto path = dir.filePath("stream.db");
+        FeedRecord f; f.remoteId = "10"; f.url = "https://example.test/rss";
+        qint64 id = 0;
+        {
+            Store store; QVERIFY(store.open(path));
+            AccountRecord a; a.kind = "fake"; a.name = "Server";
+            f.accountId = store.addAccount(a); f.id = store.upsertFeed(f);
+            ArticleRecord item; item.feedId = f.id; item.title = item.guid = item.remoteId = "42";
+            id = store.insertRemoteArticle(item);
+            SyncEngine e(store);
+            struct Listing : FakeSource {
+                using FakeSource::FakeSource;
+                Callback<SubscriptionSnapshot> reply;
+                void fetchSubscriptions(const QList<FeedRecord>&, Callback<SubscriptionSnapshot> done) override {
+                    reply = std::move(done);
+                }
+            };
+            auto* src = new Listing(&e);
+            src->caps.accountWideArticleIds = false;
+            e.setSourceFactory([&](const AccountRecord&, QObject*) { return src; });
+            e.refreshAccount(f.accountId);
+            QVERIFY(src->reply);
+            store.setStarred(id, true);
+            e.queue().record(f.accountId, id, "star", kNow);
+            auto replacement = f; replacement.remoteId = "11";
+            SubscriptionSnapshot snap; snap.authoritative = true; snap.feeds << replacement;
+            src->reply(Result<SubscriptionSnapshot>::success(snap));
+            QVERIFY(!e.isSyncing());
+        }
+        Store store; QVERIFY(store.open(path));
+        QCOMPARE(store.feed(f.id)->remoteId, "10");
+        QVERIFY(store.article(id)->isStarred);
+        QCOMPARE(store.pendingActionCount(), 1);
+        SyncEngine e(store);
+        struct Retry : FakeSource {
+            using FakeSource::FakeSource;
+            void pushAction(const PendingAction&, const std::optional<ArticleRecord>& item, Callback<Unit> done) override {
+                QCOMPARE(item->feedRemoteId, "10");
+                done(Result<Unit>::success({}));
+            }
+        };
+        e.setSourceFactory([](const AccountRecord&, QObject* parent) {
+            auto* src = new Retry(parent);
+            src->caps.accountWideArticleIds = false;
+            return src;
+        });
+        RUN_AND_WAIT(e, e.refreshAccount(f.accountId));
+        QCOMPARE(store.pendingActionCount(), 0);
+    }
     void emptySnapshotScopeSurvivesReopen_data() {
         QTest::addColumn<QString>("scope");
         QTest::newRow("all feeds omitted") << "none";
@@ -89,7 +139,13 @@ private slots:
         RUN_AND_WAIT(e, e.refreshFeed(f.id));
         QVERIFY(!store.article(id));
     }
+    void ambiguousStateCannotOverwriteFeedLocalFlags_data() {
+        QTest::addColumn<QString>("secondId");
+        QTest::newRow("cached collision") << "42";
+        QTest::newRow("uncached collision") << "43";
+    }
     void ambiguousStateCannotOverwriteFeedLocalFlags() {
+        QFETCH(QString, secondId);
         QTemporaryDir dir; const auto path = dir.filePath("local-ids.db");
         qint64 account = 0, first = 0, second = 0;
         {
@@ -97,14 +153,15 @@ private slots:
             AccountRecord a; a.kind = "fake"; a.name = "Server"; account = store.addAccount(a);
             auto add = [&](QString stream, bool starred) {
                 FeedRecord f; f.accountId = account; f.remoteId = stream; f.url = "https://example.test/" + stream;
-                ArticleRecord item; item.feedId = store.upsertFeed(f); item.guid = item.remoteId = "42";
+                ArticleRecord item; item.feedId = store.upsertFeed(f); item.guid = item.remoteId = stream == "first" ? QStringLiteral("42") : secondId;
                 item.title = stream; item.isStarred = starred; item.isRead = starred;
                 return store.insertRemoteArticle(item);
             };
             first = add("first", true); second = add("second", false);
             SyncEngine e(store);
-            e.setSourceFactory([](const AccountRecord&, QObject* parent) {
+            e.setSourceFactory([&](const AccountRecord&, QObject* parent) {
                 auto* src = new FakeSource(parent);
+                src->caps.accountWideArticleIds = secondId == "42"; // inconsistent provider or incomplete cache
                 src->state.available = true;
                 src->state.unreadRemoteIds.insert("42");
                 return src;
@@ -124,6 +181,7 @@ private slots:
             using FakeSource::FakeSource;
             QStringList* streams = nullptr;
             int readBatchSize() const override { return 100; }
+            void pushReadBatch(const QStringList&, Callback<Unit> done) override { done(Result<Unit>::success({})); }
             void pushAction(const PendingAction&, const std::optional<ArticleRecord>& item, Callback<Unit> done) override {
                 *streams << item->feedRemoteId;
                 done(Result<Unit>::success({}));
@@ -131,11 +189,12 @@ private slots:
         };
         e.setSourceFactory([&](const AccountRecord&, QObject* parent) {
             auto* src = new Server(parent);
+            src->caps.accountWideArticleIds = false;
             src->streams = &streams;
             src->state.available = true;
             auto& feeds = src->state.byFeed.emplace();
             feeds["first"].unreadRemoteIds.insert("42");
-            feeds["second"].starredRemoteIds.insert("42");
+            feeds["second"].starredRemoteIds.insert(secondId);
             return src;
         });
         RUN_AND_WAIT(e, e.refreshAccount(account));

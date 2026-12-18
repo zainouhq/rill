@@ -50,7 +50,7 @@ public:
             done(rill::Result<rill::Unit>::success(rill::Unit{}));
         }
     }
-    rill::SourceCapabilities caps{.syncRead = true, .syncStar = true, .markAllRead = true};
+    rill::SourceCapabilities caps{.syncRead = true, .syncStar = true, .markAllRead = true, .accountWideArticleIds = true};
     rill::SourceCapabilities capabilities() const override { return caps; }
     std::function<void(const rill::SubscriptionChange&, rill::Callback<rill::Unit>)> onChange;
     void applySubscriptionChange(const rill::SubscriptionChange& change, rill::Callback<rill::Unit> done) override {

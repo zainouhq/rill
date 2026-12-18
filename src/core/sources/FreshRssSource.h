@@ -21,7 +21,7 @@ public:
     int readBatchSize() const override { return 100; }
     void pushReadBatch(const QStringList& remoteIds, Callback<Unit> done) override;
     static SourceCapabilities providerCapabilities() {
-        return {.syncRead = true, .syncStar = true, .markAllRead = true};
+        return {.syncRead = true, .syncStar = true, .markAllRead = true, .accountWideArticleIds = true};
     }
     SourceCapabilities capabilities() const override { return providerCapabilities(); }
 

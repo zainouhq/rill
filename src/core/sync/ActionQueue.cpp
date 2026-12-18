@@ -117,7 +117,8 @@ void ActionQueue::drainNext(const std::shared_ptr<Drain>& d) {
         const auto next = m_store.pendingAction(d->ids[d->next++]);
         if (!next || next->accountId != d->accountId) continue;
         // Keep unsupported intent for a capable provider, including stream ordering.
-        if (!d->source->capabilities().supportsAction(next->action)) {
+        const auto caps = d->source->capabilities();
+        if (!caps.supportsAction(next->action)) {
             if (next->action == "mark_all_read") d->deferredStream = true;
             continue;
         }
@@ -129,7 +130,7 @@ void ActionQueue::drainNext(const std::shared_ptr<Drain>& d) {
         QList<qint64> ids;
         QStringList remoteIds;
         const int limit = d->source->readBatchSize();
-        if (next->action == "read" && limit > 1 && start >= d->singleUntil) {
+        if (caps.accountWideArticleIds && next->action == "read" && limit > 1 && start >= d->singleUntil) {
             const auto reads = m_store.pendingReads(next->accountId, next->id, d->ids.last(), limit);
             if (!reads.isEmpty() && reads.first().first != next->id) continue;
             for (const auto& [id, remoteId] : reads) {
@@ -158,6 +159,10 @@ void ActionQueue::drainNext(const std::shared_ptr<Drain>& d) {
                 qCWarning(rillSync) << "discarded queued action with mismatched account";
                 ++d->result.dropped;
                 continue;
+            }
+            if (!caps.accountWideArticleIds && feed->remoteId.isEmpty()) {
+                d->result.stoppedOn = "Cannot resolve queued article feed";
+                break;
             }
             article->feedRemoteId = feed->remoteId;
         }

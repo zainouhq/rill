@@ -1508,12 +1508,7 @@ QList<QPair<qint64, QString>> Store::pendingReads(qint64 accountId, qint64 first
     // Limit before checking the action type. An intervening edit is an ordering
     // barrier, even if a later read targets another article.
     QSqlQuery q(m_db);
-    // A batch carries only bare IDs. Stop before a feed-local collision so
-    // the queue sends that action singly with its owning feed instead.
-    q.prepare("SELECT p.id, p.action, a.remote_id, f.account_id, "
-              "EXISTS (SELECT 1 FROM articles other JOIN feeds owner ON owner.id=other.feed_id "
-              "WHERE other.remote_id=a.remote_id AND other.id!=a.id AND owner.account_id=f.account_id) "
-              "FROM pending_actions p "
+    q.prepare("SELECT p.id, p.action, a.remote_id, f.account_id FROM pending_actions p "
               "LEFT JOIN articles a ON a.id=p.article_id LEFT JOIN feeds f ON f.id=a.feed_id "
               "WHERE p.account_id=? AND p.id BETWEEN ? AND ? ORDER BY p.id LIMIT ?");
     q.addBindValue(accountId); q.addBindValue(first); q.addBindValue(last); q.addBindValue(limit);
@@ -1521,7 +1516,7 @@ QList<QPair<qint64, QString>> Store::pendingReads(qint64 accountId, qint64 first
     QList<QPair<qint64, QString>> out;
     while (q.next()) {
         const auto remoteId = q.value(2).toString();
-        if (q.value(1).toString() != "read" || remoteId.isEmpty() || q.value(3).toLongLong() != accountId || q.value(4).toBool()) break;
+        if (q.value(1).toString() != "read" || remoteId.isEmpty() || q.value(3).toLongLong() != accountId) break;
         out.append({q.value(0).toLongLong(), remoteId});
     }
     return out;

@@ -184,7 +184,7 @@ void SyncEngine::runAccount(const Job& job) {
         if (!m_store.account(account.id)) { finishAccount(source, account, {}); return; }
         source->fetchSubscriptions(m_store.feeds(account.id), [this, source, account, job, now](Result<SubscriptionSnapshot> subs) {
             if (!subs.ok) { finishAccount(source, account, subs.error); return; }
-            if (subs.value.authoritative && !reconcile(account, subs.value)) {
+            if (subs.value.authoritative && !reconcile(account, subs.value, source->capabilities().accountWideArticleIds)) {
                 finishAccount(source, account, "Cannot save subscriptions");
                 return;
             }
@@ -213,6 +213,10 @@ void SyncEngine::runAccount(const Job& job) {
                     }
                     if (!state.ok) qCWarning(rillSync) << "fetching read/starred state for" << account.name << "failed:" << state.error;
                     else if (state.value.available && m_store.account(account.id)) {
+                        if (!state.value.byFeed && !source->capabilities().accountWideArticleIds) {
+                            finishAccount(source, account, "Missing feed scope for article state");
+                            return;
+                        }
                         const auto r = m_store.applyRemoteState(account.id, state.value.unreadRemoteIds, state.value.starredRemoteIds, state.value.byFeed);
                         if (!r.ok) {
                             finishAccount(source, account, "Cannot save article state");
@@ -249,7 +253,7 @@ void SyncEngine::finishAccount(Source* source, AccountRecord account, const QStr
     runNext();
 }
 
-bool SyncEngine::reconcile(const AccountRecord& account, const SubscriptionSnapshot& snap) {
+bool SyncEngine::reconcile(const AccountRecord& account, const SubscriptionSnapshot& snap, bool accountWideIds) {
     if (!m_store.account(account.id)) return true;   // account removed mid-sync: nothing to reconcile against
     if (!m_store.beginBulk()) return false;   // one transaction and one round of model resets per snapshot, not one per row
     QHash<QString, qint64> folderIds;
@@ -277,8 +281,12 @@ bool SyncEngine::reconcile(const AccountRecord& account, const SubscriptionSnaps
     for (auto feed : current) {
         const auto next = destination.constFind(feed.url);
         if (next == destination.cend() || *next == feed.remoteId) continue;
-        // If neither ID survives, retain the usual URL fallback.
-        if (!incomingIds.contains(feed.remoteId) && !existingIds.contains(*next)) continue;
+        // Reusing the row would silently retarget its articles and pending
+        // edits to a different stream when article IDs are local to a feed.
+        if (!incomingIds.contains(feed.remoteId) && !existingIds.contains(*next)) {
+            if (!accountWideIds) return m_store.endBulk(false);
+            continue;
+        }
         feed.url = QStringLiteral("rill:staging/%1").arg(feed.id);
         while (occupied.contains(feed.url)) feed.url += '_';
         if (!m_store.updateFeed(feed)) return m_store.endBulk(false);

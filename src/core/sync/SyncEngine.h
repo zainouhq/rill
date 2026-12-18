@@ -53,7 +53,7 @@ private:
     void runChange(const SubscriptionChange& change, Callback<Unit> done);
     void runAccount(const Job& job);
     void finishAccount(Source* source, AccountRecord account, const QString& error, qint64 syncedAt = 0);
-    bool reconcile(const AccountRecord& account, const SubscriptionSnapshot& snap);
+    bool reconcile(const AccountRecord& account, const SubscriptionSnapshot& snap, bool accountWideIds);
     bool applyBatch(const AccountRecord& account, const ItemBatch& batch);
     void setSyncing(bool on);
     void maybePrune();

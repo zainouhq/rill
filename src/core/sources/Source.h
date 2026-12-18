@@ -35,6 +35,9 @@ struct SourceCapabilities {
     bool syncRead = false;
     bool syncStar = false;
     bool markAllRead = false;
+    // Only providers guaranteeing uniqueness across the whole server account
+    // may use bare article IDs for state snapshots and batched edits.
+    bool accountWideArticleIds = false;
     QSet<SubscriptionChange::Kind> subscriptionChanges{};
 
     bool supportsAction(const QString& action) const {
