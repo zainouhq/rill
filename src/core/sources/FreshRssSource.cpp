@@ -47,11 +47,11 @@ void FreshRssSource::fetchSubscriptions(const QList<FeedRecord>&, Callback<Subsc
     });
 }
 
-// subscription/list passes titles through FreshRSS's escapeToUnicodeAlternative().
+// subscription/list passes titles through FreshRSS's escapeToUnicodeAlternative($title, true).
 static QString listedTitle(QString title) {
     static const QList<std::pair<QChar, QChar>> kReplacements{
-        {u'&', u'\uFF06'}, {u'\'', u'\u2019'}, {u'"', u'\uFF02'}, {u'^', u'\uFF3E'},
-        {u'?', u'\uFF1F'}, {u'\\', u'\uFF3C'}, {u',', u'\uFF0C'}, {u';', u'\uFF1B'}};
+        {u'&', u'\uFF06'}, {u'<', u'\uFF1C'}, {u'>', u'\uFF1E'}, {u'\'', u'\u2019'}, {u'"', u'\uFF02'},
+        {u'^', u'\uFF3E'}, {u'?', u'\uFF1F'}, {u'\\', u'\uFF3C'}, {u'/', u'\uFF0F'}, {u',', u'\uFF0C'}, {u';', u'\uFF1B'}};
     for (const auto& [from, to] : kReplacements) title.replace(from, to);
     return title.trimmed();
 }

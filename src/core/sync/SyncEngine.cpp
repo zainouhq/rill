@@ -192,8 +192,10 @@ Result<Unit> SyncEngine::commitChange(const AccountRecord& account, const Subscr
     for (const auto& feed : m_store.feeds(account.id))
         if (feed.id != removing && !feed.remoteId.isEmpty() && !listed.contains(feed.remoteId))
             error = QStringLiteral("Subscriptions changed during the edit. Refresh to reconcile.");
+    // FreshRSS has the change by now. An edit queued meanwhile must not lose its
+    // feed or folder locally before it is sent, so leave the snapshot to a refresh.
     if (error.isEmpty() && !pendingConflict(account.id, change).isEmpty())
-        error = QStringLiteral("Pending changes arrived. Refresh to reconcile.");
+        error = QStringLiteral("FreshRSS saved the change. Refresh to update Rill after queued edits are sent.");
     if (error.isEmpty()) {
         error = QStringLiteral("Cannot save subscriptions. Refresh and retry.");
         if (reconcile(account, snapshot, source.capabilities().accountWideArticleIds, error)) error.clear();
@@ -202,7 +204,7 @@ Result<Unit> SyncEngine::commitChange(const AccountRecord& account, const Subscr
     return error.isEmpty() ? Result<Unit>::success({}) : Result<Unit>::failure(error);
 }
 
-// Edits that still wait in the queue and would follow the wrong articles after this change.
+// Queued edits that this change would apply to other articles or delete with their feed or folder.
 QString SyncEngine::pendingConflict(qint64 accountId, const SubscriptionChange& change) const {
     using Kind = SubscriptionChange::Kind;
     if (change.kind != Kind::Unsubscribe && change.kind != Kind::MoveFeed) return {};

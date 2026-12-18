@@ -59,7 +59,7 @@ private slots:
         SubscriptionChange change{Kind::RenameFeed};
         change.accountId = e.acc;
         change.feedId = article.feedId;
-        change.title = "R&D, café's news?";
+        change.title = "R&D/<Lab>, café's news?";
         auto apply = [&](bool success) {
             std::optional<Result<Unit>> reply;
             RUN_AND_WAIT(e.engine, e.engine.applySubscriptionChange(change, [&](auto r) { reply = r; }));
@@ -99,7 +99,7 @@ private slots:
         e.srv.rejectWriteTokenOnce = true;
         apply(true);
         // FreshRSS lists punctuation as full-width look-alikes.
-        QCOMPARE(e.store.feed(article.feedId)->title, QStringLiteral("R＆D， café’s news？"));
+        QCOMPARE(e.store.feed(article.feedId)->title, QStringLiteral("R＆D／＜Lab＞， café’s news？"));
         // A garbled reply can follow an applied write.
         change.title = "Plain";
         e.srv.editReply = "<html>proxy</html>";
@@ -191,10 +191,27 @@ private slots:
         reply.reset();
         RUN_AND_WAIT(e.engine, e.engine.applySubscriptionChange(change, [&](auto r) { reply = r; }));
         QVERIFY(reply && !reply->ok);
-        QVERIFY(reply->error.startsWith("Pending changes arrived"));
+        QVERIFY(reply->error.startsWith("FreshRSS saved the change"));
         QCOMPARE(e.srv.subscriptionWrites, writes + 1);
         QCOMPARE(*e.store.feed(site.feedId)->folderId, moved);
         QCOMPARE(e.store.pendingActionCount(), 1);
+    }
+    void moveConfirmsCategoryFoundWithoutCase() {
+        Env e(&nam); seedServer(e.srv);
+        RUN_AND_WAIT(e.engine, e.engine.refreshAccount(e.acc));
+        const auto news = e.store.folders(e.acc).first();
+        FeedRecord other;
+        for (const auto& f : e.store.feeds(e.acc)) if (f.remoteId == "feed/https://other/feed") other = f;
+        QVERIFY(other.id && !other.folderId);
+        SubscriptionChange change{SubscriptionChange::Kind::MoveFeed};
+        change.accountId = e.acc;
+        change.feedId = other.id;
+        change.category = "news";
+        std::optional<Result<Unit>> reply;
+        RUN_AND_WAIT(e.engine, e.engine.applySubscriptionChange(change, [&](auto r) { reply = r; }));
+        QVERIFY(reply && reply->ok);
+        QCOMPARE(e.store.feed(other.id)->folderId.value_or(0), news.id);
+        QCOMPARE(e.store.folders(e.acc).size(), 1);
     }
     void subscriptionChangeStopsBeforeWriteWhenCancelled() {
         Env e(&nam); seedServer(e.srv);

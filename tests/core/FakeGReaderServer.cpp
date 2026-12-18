@@ -79,8 +79,9 @@ FakeHttpServer::Response FakeGReaderServer::handle(const FakeHttpServer::Request
             QJsonArray cats; for (const auto& c : s.categories) cats << QJsonObject{{"id", c.first}, {"label", c.second}};
             // FreshRSS lists titles through escapeToUnicodeAlternative().
             QString title = s.title;
-            for (const auto& [from, to] : QList<std::pair<QString, QString>>{{"&", "＆"}, {"'", "’"}, {"\"", "＂"}, {"^", "＾"},
-                                                                             {"?", "？"}, {"\\", "＼"}, {",", "，"}, {";", "；"}})
+            for (const auto& [from, to] : QList<std::pair<QString, QString>>{{"&", "＆"}, {"<", "＜"}, {">", "＞"}, {"'", "’"},
+                                                                             {"\"", "＂"}, {"^", "＾"}, {"?", "？"}, {"\\", "＼"},
+                                                                             {"/", "／"}, {",", "，"}, {";", "；"}})
                 title.replace(from, to);
             subs << QJsonObject{{"id", s.id}, {"title", title}, {"url", s.url}, {"htmlUrl", s.htmlUrl}, {"categories", cats}};
         }
@@ -138,7 +139,13 @@ FakeHttpServer::Response FakeGReaderServer::handle(const FakeHttpServer::Request
             else if (action == "edit") {
                 for (auto& sub : subscriptions) if (sub.id == stream) {
                     if (!title.isEmpty()) sub.title = title;
-                    if (!label.isEmpty()) sub.categories = {{label, label.mid(13)}};
+                    if (label.isEmpty()) continue;
+                    // FreshRSS on MySQL finds an existing category by name regardless of case.
+                    auto category = std::pair{label, label.mid(13)};
+                    for (const auto& other : std::as_const(subscriptions))
+                        for (const auto& existing : other.categories)
+                            if (existing.first.compare(label, Qt::CaseInsensitive) == 0) category = existing;
+                    sub.categories = {category};
                 }
             }
             res.status = editStatus;

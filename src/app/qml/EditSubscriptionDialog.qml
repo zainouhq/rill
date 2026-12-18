@@ -114,7 +114,7 @@ Dialog {
             if (dlg.removing && dlg.remote) {
                 // Show what a confirmation would now remove.
                 const latest = App.removalCounts(dlg.itemId)
-                if (latest.articles === undefined) { dlg.close(); return }
+                if (latest.articles === undefined) { App.toast(message); dlg.close(); return }
                 if (latest.token !== dlg.counts.token) dlg.showSnapshot(latest)
             }
             error.text = message
