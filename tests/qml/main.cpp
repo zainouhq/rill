@@ -1,6 +1,7 @@
 #include <QtQuickTest/quicktest.h>
 #include <QGuiApplication>
 #include <QKeyEvent>
+#include <QtTest/qtestkeyboard.h>
 #include <QWindow>
 #include <QSqlQuery>
 #include <QTemporaryDir>
@@ -128,6 +129,9 @@ public:
         m_store.upsertArticles(feedId, items, 1600001000);
         return feedId;
     }
+    Q_INVOKABLE void repeatSpace() {
+        QTest::simulateEvent(QGuiApplication::focusWindow(), true, Qt::Key_Space, Qt::NoModifier, " ", true);
+    }
     Q_INVOKABLE bool repeatKey(int key) {
         auto* window = QGuiApplication::focusWindow();
         if (!window) return false;
@@ -178,6 +182,12 @@ public:
     Q_INVOKABLE bool cacheReader(qint64 id, const QString& url, const QString& html) {
         return m_store.setReaderHtml(id, url, html);
     }
+    // Speculative connections can arrive without sending an HTTP request.
+    Q_INVOKABLE QString hintUrl() {
+        if (!m_hints.isListening()) m_hints.listen(QHostAddress::LocalHost, 0);
+        return QStringLiteral("http://127.0.0.1:%1").arg(m_hints.serverPort());
+    }
+    Q_INVOKABLE bool hintConnected() const { return m_hints.hasPendingConnections(); }
     Q_INVOKABLE QStringList imageRequests() const { return m_images; }
     // The User-Agent of every request the server has answered.
     Q_INVOKABLE QStringList userAgents() const { return m_agents; }
@@ -224,7 +234,7 @@ private:
         s->disconnectFromHost();
     }
 
-    QTcpServer m_server;
+    QTcpServer m_server, m_hints;
     QHash<QString, QByteArray> m_pages;
     QHash<QTcpSocket*, QByteArray> m_requests;
     QStringList m_agents, m_images;

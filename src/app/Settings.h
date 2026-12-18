@@ -30,7 +30,11 @@ public:
     void setReadingFont(const QString& v) { if (v == readingFont()) return; set("reading/font", v); }
     int readingFontSize() const { return getInt(FontSize); }
     void setReadingFontSize(int v) { setInt(FontSize, v); }
-    bool remoteImages() const { return get("reading/remoteImages", true).toBool(); }
+    bool remoteImages() const {
+        // QVariant::toBool treats even "off" as true. Require a positive value when present.
+        const auto value = get("reading/remoteImages", true).toString().trimmed().toLower();
+        return value == u"true" || value == u"1" || value == u"yes" || value == u"on";
+    }
     void setRemoteImages(bool v) { if (v != remoteImages()) set("reading/remoteImages", v); }
     bool bionic() const { return get("reading/bionic", false).toBool(); }
     void setBionic(bool v) { if (v == bionic()) return; set("reading/bionic", v); }

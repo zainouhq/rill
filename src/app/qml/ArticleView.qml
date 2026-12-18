@@ -12,8 +12,8 @@ Rectangle {
     readonly property bool automaticImages: App.settings.remoteImages
     property bool imagesOnce: false
     readonly property bool awayFromArticle: browserOpen || (stackMode && !paneFocused)
-    onAwayFromArticleChanged: if (awayFromArticle && imagesOnce) load(readerView)
-    onAutomaticImagesChanged: if (articleId > 0) load(readerView)
+    onAwayFromArticleChanged: if (awayFromArticle && imagesOnce) render()
+    onAutomaticImagesChanged: if (articleId > 0) render()
     property bool readerLoading: false
     property bool loadFailed: false          // the article document itself failed to load (e.g. over Chromium's ~2 MB data: URL cap)
     property int fadeFor: 0                  // article whose pending load ends the snapshot cross-fade
@@ -82,13 +82,13 @@ Rectangle {
     function toggleRead() { if (articleId > 0) { App.setRead(articleId, !App.articleDetails(articleId).isRead); reload() } }
     function toggleStar() { if (articleId > 0) { App.setStarred(articleId, !App.articleDetails(articleId).isStarred); reload() } }
     function toggleBionic() { App.settings.bionic = !App.settings.bionic }   // re-rendered through renderKey
-    function rerender() { if (articleId > 0 && renderKey !== renderedKey) crossFadeTo(readerView) }
+    function rerender() { if (articleId > 0 && renderKey !== renderedKey) crossFade() }
     function toggleReader() {
         // From the web page, T closes it and shows the Reader View (already shown: just close).
         if (browserOpen) { closeBrowser(); if (readerView) return }
         if (articleId <= 0 || readerLoading) return
-        if (readerView) { readerView = false; crossFadeTo(false); return }
-        if (App.hasReaderHtml(articleId)) { readerView = true; crossFadeTo(true); return }
+        if (readerView) { selectContent(false); crossFade(); return }
+        if (App.hasReaderHtml(articleId)) { selectContent(true); crossFade(); return }
         readerLoading = true
         App.requestReader(articleId)
     }
@@ -97,8 +97,10 @@ Rectangle {
     // out once that load has finished (onLoadingChanged), not before the new page exists.
     // Guarded against the article changing while grabToImage's callback is still pending (async).
     property int renderGeneration: 0
-    function crossFadeTo(reader) {
-        if (imagesOnce || Style.reduceMotion || articleId <= 0) { load(reader); return }
+    property bool transitioning: false
+    function crossFade() {
+        transitioning = true
+        if (imagesOnce || Style.reduceMotion || articleId <= 0) { render(); return }
         const id = articleId
         const generation = ++renderGeneration
         const grabbing = web.grabToImage(function(result) {
@@ -106,24 +108,27 @@ Rectangle {
             snapshot.source = result.url
             snapshot.opacity = 1
             pane.fadeFor = id
-            load(reader)
+            render()
         })
-        if (!grabbing) load(reader)              // e.g. window not shown: no snapshot, but still render
+        if (!grabbing) render()              // e.g. window not shown: no snapshot, but still render
     }
-    // A refresh can replace both the URL and the body without changing the article ID.
-    // Grant only the content that was presented with the button.
-    property var blockedContent: null
-    function load(reader, once = false) {
-        if (!profileReady || (once && !blockedContent)) return
-        const content = once ? blockedContent : articleId > 0 ? App.articleContent(articleId, reader) : null
-        const valid = content && content.body !== undefined
+    // Refresh can replace the stored URL and body under the same ID. Only a new
+    // selection or mode switch reads a new copy. Grant and revoke on the same one.
+    property var displayedContent: null
+    function selectContent(reader) {
+        readerView = reader
+        const content = articleId > 0 ? App.articleContent(articleId, reader) : null
+        displayedContent = content && content.body !== undefined ? content : null
+    }
+    function render(once = false) {
+        if (!profileReady) return
         ++renderGeneration
+        transitioning = false
         imagesOnce = once
         imagePolicy.setImagePolicy(automaticImages, once)
         renderedKey = renderKey
-        blockedContent = valid && !automaticImages && !once ? content : null
-        if (!valid) { web.loadHtml("", ""); return }
-        web.loadHtml(App.renderArticle(content, once), content.baseUrl)
+        if (!displayedContent) { web.loadHtml("", ""); return }
+        web.loadHtml(App.renderArticle(displayedContent, once), displayedContent.baseUrl)
     }
 
     // Theme, reading font, size and Bionic changes re-render the open article (spec §15). App.settings
@@ -143,9 +148,9 @@ Rectangle {
         snapshotFade.stop()
         snapshot.opacity = 0
         fadeFor = 0
-        readerView = info.alwaysReaderView === true && App.hasReaderHtml(articleId)
+        selectContent(info.alwaysReaderView === true && App.hasReaderHtml(articleId))
         if (info.alwaysReaderView === true && !readerView && articleId > 0) { readerLoading = true; App.requestReader(articleId) }
-        load(readerView)
+        render()
         if (articleId > 0) enter.restart()
     }
     Connections {
@@ -157,7 +162,7 @@ Rectangle {
     }
     Connections {
         target: App
-        function onReaderReady(id) { if (id !== pane.articleId) return; pane.readerLoading = false; pane.readerView = true; pane.crossFadeTo(true) }
+        function onReaderReady(id) { if (id !== pane.articleId) return; pane.readerLoading = false; pane.selectContent(true); pane.crossFade() }
         function onReaderFailed(id, error) { if (id !== pane.articleId) return; pane.readerLoading = false; App.toast("Reader View: " + error) }
     }
 
@@ -177,7 +182,7 @@ Rectangle {
         web.profile.httpUserAgent = "Rill"
         imagePolicy.install(web.profile)
         profileReady = true
-        if (articleId > 0) load(readerView)
+        if (articleId > 0) render()
         browserProfile.httpUserAgent = browserProfile.httpUserAgent.replace(/\s*QtWebEngine\/\S+/, "")
     }
     Connections {
@@ -264,7 +269,10 @@ Rectangle {
             objectName: "loadImagesOnce"
             id: loadImages
             anchors { horizontalCenter: parent.horizontalCenter; top: toolbar.bottom }
-            visible: !!pane.blockedContent && !pane.awayFromArticle && !pane.loadFailed && !pane.rendererStopped
+            visible: !!pane.displayedContent && !pane.automaticImages && !pane.imagesOnce
+                     && !pane.awayFromArticle && !pane.loadFailed && !pane.rendererStopped
+            enabled: !pane.transitioning && !web.loading
+            activateSpaceOnRelease: true
             targetGeneration: pane.renderGeneration
             width: Math.min(parent.width, Style.fit(180))
             height: visible ? Style.fit(30) : 0
@@ -278,10 +286,10 @@ Rectangle {
                     event.accepted = true
             }
             onClicked: {
-                if (!visible) return
+                if (!visible || !enabled) return
                 pane.forceActiveFocus()
                 pane.articleFocusRequested()
-                pane.load(pane.readerView, true)
+                pane.render(true)
             }
         }
         WebEngineView {
@@ -350,7 +358,7 @@ Rectangle {
             horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
             text: "This article stopped displaying — click to reload"
             color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(13)
-            TapHandler { onTapped: { pane.rendererStopped = false; pane.load(pane.readerView) } }
+            TapHandler { onTapped: { pane.rendererStopped = false; pane.render() } }
             HoverHandler { cursorShape: Qt.PointingHandCursor }
         }
 

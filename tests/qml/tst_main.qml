@@ -44,7 +44,7 @@ TestCase {
             activate(win)
             win.showArticle(App.articles.articleIdAt(0))
             const once = findChild(win.parts.view, "loadImagesOnce")
-            verify(once.visible)
+            tryVerify(() => once.visible && once.enabled)
             once.forceActiveFocus()
             tryCompare(once, "activeFocus", true)
             keyClick(Qt.Key_Return)
@@ -54,6 +54,69 @@ TestCase {
             keyClick(Qt.Key_Down)
             compare(lineSpy.count, 1)
             compare(win.currentArticleId, id)
+        } finally {
+            App.settings.remoteImages = true
+        }
+    }
+    function test_repeatAndReopenKeepImagesBlocked() {
+        const id = TestSeed.addArticle("Reopen", '<img src="/images/reopen">' + "<p>text</p>".repeat(100), TestSeed.servePage("Story"))
+        bulkFeed = App.articleDetails(id).feedId
+        const start = TestSeed.imageRequests().length
+        try {
+            const win = makeWin(1400, true)
+            activate(win)
+            win.showArticle(id)
+            tryVerify(() => TestSeed.imageRequests().length === start + 1)
+            win.parts.settings.show()
+            const toggle = findChild(win.parts.settings, "remoteImages")
+            toggle.forceActiveFocus()
+            tryCompare(toggle, "activeFocus", true)
+            keyClick(Qt.Key_Return)
+            verify(!App.settings.remoteImages)
+            verify(TestSeed.repeatKey(Qt.Key_Return))
+            verify(!App.settings.remoteImages)
+            verify(TestSeed.repeatKey(Qt.Key_Enter))
+            verify(!App.settings.remoteImages)
+            win.parts.settings.close()
+            tryVerify(() => !win.parts.settings.visible)
+            compare(TestSeed.imageRequests().length, start + 1)
+            mouseClick(findChild(win.parts.view, "loadImagesOnce"))
+            tryVerify(() => TestSeed.imageRequests().length === start + 2)
+            win.close()
+            const reopened = makeWin(1400, true)
+            reopened.showArticle(id)
+            const web = findItem(reopened.parts.view, c => typeof c.loadHtml === "function", "children")
+            tryVerify(() => web.contentsSize.height > 1000 && !web.loading)
+            verify(findChild(reopened.parts.view, "loadImagesOnce").visible)
+            compare(TestSeed.imageRequests().length, start + 2)
+            reopened.currentArticleId = 0
+            win.currentArticleId = 0
+        } finally {
+            App.settings.remoteImages = true
+        }
+    }
+    function test_heldSpaceDoesNotPagePastImages() {
+        try {
+            App.settings.remoteImages = false
+            const win = makeWin(1400, true)
+            activate(win)
+            const id = TestSeed.addArticle("Space", '<img src="/images/space">' + "<p>text</p>".repeat(300), TestSeed.servePage("Story"))
+            bulkFeed = App.articleDetails(id).feedId
+            win.showArticle(id)
+            const web = findItem(win.parts.view, c => typeof c.loadHtml === "function", "children")
+            tryVerify(() => web.contentsSize.height > 2000 && !web.loading)
+            const once = findChild(win.parts.view, "loadImagesOnce")
+            once.forceActiveFocus()
+            tryCompare(once, "activeFocus", true)
+            keyPress(Qt.Key_Space)
+            wait(400)
+            TestSeed.repeatSpace()
+            keyRelease(Qt.Key_Space)
+            tryVerify(() => win.parts.view.imagesOnce && !web.loading)
+            wait(300)
+            compare(web.scrollPosition.y, 0)
+            keyClick(Qt.Key_Space)
+            tryVerify(() => web.scrollPosition.y > 0)
         } finally {
             App.settings.remoteImages = true
         }

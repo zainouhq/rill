@@ -1,5 +1,6 @@
 #include "ArticleDocument.h"
 #include "Url.h"
+#include <QRegularExpression>
 #include <QStringList>
 #include <QVarLengthArray>
 
@@ -148,23 +149,32 @@ QString bionicHtml(const QString& html) {
 }
 
 QString articleDocument(const QString& bodyHtml, const QUrl& baseUrl, const ThemeProvider& theme, const ArticleDocumentOptions& opt) {
-    const QString body = opt.bionic ? bionicHtml(bodyHtml) : bodyHtml;
+    QString body = opt.bionic ? bionicHtml(bodyHtml) : bodyHtml;
     QString base;
     if (rill::isWebUrl(baseUrl)) base = "<base href=\"" + baseUrl.toString(QUrl::FullyEncoded).toHtmlEscaped() + "\">";
     // Page scripts are blocked by CSP; the reader's own script runs from the ApplicationWorld via
     // WebEngineScript, which page-level CSP does not govern.
+    QString css = articleCss(theme, opt);
     QString policy = u"script-src 'none'"_s;
     if (!opt.remoteImages) {
+        // Chromium may preconnect before the request interceptor sees an HTTP request.
+        // The first rel wins in HTML, including on links with multiple relation tokens.
+        static const QRegularExpression link(u"<link(?=[\\s/>])"_s, QRegularExpression::CaseInsensitiveOption);
+        body.replace(link, u"<link rel=disabled"_s);
         // Embedded documents can load images under their own policy. Keep only inline
         // styling and local images, then grant HTTP(S) to images alone for this view.
         policy += u"; default-src 'none'; style-src 'unsafe-inline'; img-src data:"_s;
         if (opt.loadImagesOnce) policy += u" http: https:"_s;
+        else css += uR"CSS(
+img:not([src^="data:" i]):not([alt=""]) { min-height: 1.5em; min-width: 4em; outline: 1px dashed currentColor; }
+img:not([alt])::after { content: "Image blocked"; }
+)CSS"_s;
     }
     return QStringLiteral("<!doctype html><html><head><meta charset=\"utf-8\">"
                           "<meta http-equiv=\"Content-Security-Policy\" content=\"%4\">"
                           "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">%1<style>%2</style></head>"
                           "<body><div class=\"rill-body\">%3</div></body></html>")
-        .arg(base, articleCss(theme, opt), body, policy);
+        .arg(base, css, body, policy);
 }
 
 }

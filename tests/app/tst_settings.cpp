@@ -74,6 +74,7 @@ private slots:
             QSettings raw(path, QSettings::IniFormat);
             raw.setValue("ui/viewMode", 7);
             raw.setValue("reading/fontSize", 0);
+            raw.setValue("reading/remoteImages", "off");
             raw.setValue("sync/refreshIntervalMinutes", 999999);
             raw.setValue("sync/retentionDays", -5);
             raw.setValue("ui/accountsWidth", -10);
@@ -83,6 +84,7 @@ private slots:
         Settings s(path);
         QCOMPARE(s.viewMode(), 2);
         QCOMPARE(s.readingFontSize(), 10);
+        QVERIFY(!s.remoteImages());
         QCOMPARE(s.refreshIntervalMinutes(), 1440);
         QCOMPARE(s.retentionDays(), 0);
         QCOMPARE(s.accountsWidth(), 140);

@@ -10,6 +10,10 @@ Item {
     // A reused button can change targets while the pointer is held.
     property int targetGeneration: 0
     property bool unmodifiedKeysOnly: false
+    // A button that disappears on activation must not send held Space repeats to the page.
+    property bool activateSpaceOnRelease: false
+    property int spaceGeneration: -1
+    onActiveFocusChanged: if (!activeFocus) spaceGeneration = -1
     signal clicked()
     width: 28; height: 28
     opacity: enabled ? 1 : 0.4
@@ -24,7 +28,16 @@ Item {
     Keys.onBacktabPressed: e => e.accepted = Style.tabStep(button, -1)
     function activate(event) {
         if (unmodifiedKeysOnly && (event.modifiers & ~Qt.KeypadModifier)) { event.accepted = false; return }
-        if (!event.isAutoRepeat) clicked()
+        if (event.isAutoRepeat) return
+        if (activateSpaceOnRelease && event.key === Qt.Key_Space) spaceGeneration = targetGeneration
+        else clicked()
+    }
+    Keys.onReleased: event => {
+        if (event.key !== Qt.Key_Space || event.isAutoRepeat || spaceGeneration < 0) return
+        const same = spaceGeneration === targetGeneration
+        spaceGeneration = -1
+        event.accepted = true
+        if (same) button.clicked()
     }
     Keys.onSpacePressed: e => button.activate(e)
     Keys.onReturnPressed: e => button.activate(e)

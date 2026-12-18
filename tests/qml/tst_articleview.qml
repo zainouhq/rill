@@ -69,6 +69,25 @@ Item {
             action()
             tryVerify(() => statuses.indexOf(WebEngineView.LoadSucceededStatus) >= 0, 5000)
         }
+        function test_blockedImagesHavePlaceholders() {
+            App.settings.remoteImages = false
+            open(fixture("Placeholder", images("placeholder"), TestSeed.servePage("Story")))
+            verify(appJs("document.images[0].getBoundingClientRect().width > 30"))
+            verify(appJs("document.images[1].getBoundingClientRect().width > 30"))
+            verify(appJs("getComputedStyle(document.images[1], '::after').content.includes('Image')"))
+        }
+        function test_blockedDocumentDoesNotPreconnect() {
+            App.settings.remoteImages = false
+            const hint = '<LINK href="' + TestSeed.hintUrl() + '" rel="preconnect">'
+            open(fixture("Hint", hint + images("hint"), TestSeed.servePage("Story")))
+            wait(250)
+            verify(!TestSeed.hintConnected())
+            expectLoad(() => mouseClick(findChild(view, "loadImagesOnce")))
+            wait(250)
+            verify(!TestSeed.hintConnected())
+            expectLoad(() => { App.settings.remoteImages = true })
+            tryVerify(() => TestSeed.hintConnected())
+        }
         function test_remoteImagesBlockedUntilRequested() {
             App.settings.remoteImages = false
             const url = TestSeed.servePage(images("website"))
@@ -78,7 +97,7 @@ Item {
             open(id)
             compare(TestSeed.imageRequests().slice(start), [])
             compare(appJs("document.images[0].alt"), "Mountain lake")
-            expectLoad(() => view.load(false))
+            expectLoad(() => view.render())
             compare(TestSeed.imageRequests().slice(start), [])
             const once = findChild(view, "loadImagesOnce")
             verify(once.visible)
@@ -123,6 +142,35 @@ Item {
             compare(TestSeed.imageRequests().slice(start), ["/images/original"])
             compare(appJs("document.URL"), url)
             compare(appJs("document.images[0].alt"), "Lake")
+            view.browserLoads = false
+            expectLoad(() => verify(view.openBrowser()))
+            view.closeBrowser()
+            verify(view.readerView)
+            compare(appJs("document.URL"), url)
+            compare(appJs("document.images[0].alt"), "Lake")
+            expectLoad(() => view.toggleReader())
+            verify(!view.readerView)
+            compare(appJs("document.URL"), replacement)
+            compare(TestSeed.imageRequests().slice(start), ["/images/original"])
+        }
+        function test_loadOnceCannotInterruptReaderTransition() {
+            App.settings.remoteImages = false
+            const url = TestSeed.servePage("Story")
+            const id = fixture("Transition", images("feed"), url)
+            verify(TestSeed.cacheReader(id, url, images("reader")))
+            open(id)
+            const once = findChild(view, "loadImagesOnce")
+            once.forceActiveFocus()
+            const start = TestSeed.imageRequests().length
+            expectLoad(() => {
+                view.toggleReader()
+                keyClick(Qt.Key_Return)
+            })
+            compare(TestSeed.imageRequests().slice(start), [])
+            verify(view.readerView)
+            compare(appJs("document.images[0].getAttribute('src')"), "/images/reader/plain")
+            expectLoad(() => mouseClick(once))
+            compare(TestSeed.imageRequests().length, start + 5)
         }
         function test_imagePressCannotGrantNextArticle() {
             App.settings.remoteImages = false
