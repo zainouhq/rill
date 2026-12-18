@@ -322,11 +322,12 @@ private slots:
     void readingModeUpgradeRollsBackAndRetries() {
         QTemporaryDir dir;
         const auto path = dir.filePath("v2.db");
-        qint64 a, b;
+        qint64 a, b, c;
         {
             Store s; QVERIFY(s.open(path));
             const auto f = makeFixture(&s);
             a = f.feedA; b = f.feedB;
+            FeedRecord fc; fc.accountId = f.acc; fc.url = "https://c/feed"; fc.title = "C"; c = s.upsertFeed(fc);
         }
         {
             const auto cleanup = qScopeGuard([] { QSqlDatabase::removeDatabase("v2"); });
@@ -336,6 +337,8 @@ private slots:
             QSqlQuery q(db);
             QVERIFY(q.exec("ALTER TABLE feeds RENAME COLUMN reading_mode TO always_reader_view"));
             QVERIFY(q.exec(QString("UPDATE feeds SET always_reader_view=1 WHERE id=%1").arg(b)));
+            // SQLite accepts any integer here; only canonical values may keep their meaning.
+            QVERIFY(q.exec(QString("UPDATE feeds SET always_reader_view=2 WHERE id=%1").arg(c)));
             QVERIFY(q.exec("UPDATE schema_version SET version=2"));
             QVERIFY(q.exec("CREATE TRIGGER reject_v3 BEFORE UPDATE ON schema_version BEGIN SELECT RAISE(ABORT,'stop'); END"));
             Store failed;
@@ -351,6 +354,7 @@ private slots:
             Store s; QVERIFY(s.open(path));
             QCOMPARE(s.feed(a)->readingMode, ReadingMode::Feed);
             QCOMPARE(s.feed(b)->readingMode, ReadingMode::Reader);
+            QCOMPARE(s.feed(c)->readingMode, ReadingMode::Reader);      // a legacy true, never Website
             QVERIFY(s.setFeedReadingMode(b, ReadingMode::Website));
         }
         Store reopened; QVERIFY(reopened.open(path));

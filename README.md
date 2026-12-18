@@ -35,7 +35,7 @@ Accounts stays hidden until you press `Left` on the subscriptions pane; `Right` 
 - **Organize Local.** Use `Ctrl+Shift+N` to create a folder. In the sidebar, press `F2`
   to rename or move a feed or folder. Tab to the destination list and use the arrow keys
   to choose a parent. You can also correct a direct feed URL here. Rill checks the new
-  address and keeps your articles, stars and Reader View preference. Press `Delete` in
+  address and keeps your articles, stars and reading preference. Press `Delete` in
   the sidebar to review a removal or `Esc` to cancel. Removing a folder moves its
   contents up one level. Removing a feed deletes its articles, including starred ones.
 - **Reorder Local.** Drag a feed or folder to a row’s top or bottom edge, the center of a
@@ -218,12 +218,13 @@ Website opens the live page automatically, including its remote resources,
 even when images in feed and Reader text are blocked. Press Left or Escape
 to close it. T and Right switch views without changing the default.
 
-Rill upgrades compatible version 1 and 2 databases to version 3 on first open. Quit
-all running copies and back up your library first. Existing Reader preferences become Reader, and other feeds use Feed.
-The version 1 upgrade records which
-queued edits may already have reached the server. Existing queued edits are
-treated as potentially sent so undo can correct them on the next sync. Failed
-upgrades roll back. Earlier builds cannot open a version 3 database.
+Rill upgrades compatible version 1 and 2 databases to version 3 on first open.
+Quit all running copies and back up your library first. Feeds set to always use
+Reader View keep Reader as their default, and all other feeds use Feed. The
+version 1 upgrade records which queued edits may already have reached the
+server. Existing queued edits are treated as potentially sent so undo can
+correct them on the next sync. Failed upgrades roll back. Earlier builds cannot
+open a version 3 database.
 
 Incompatible development databases are left intact. Use a fresh path with
 `--db` to try this build. You can export

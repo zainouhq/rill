@@ -17,9 +17,13 @@ Rectangle {
     onAwayFromArticleChanged: if (awayFromArticle && imagesOnce) render()
     onAutomaticImagesChanged: if (displayedContent) render()
     property bool readerLoading: false
+    property bool readerAutomatic: false     // readerLoading waits only on the feed's Reader default, not on T
     property bool loadFailed: false          // the article document itself failed to load (e.g. over Chromium's ~2 MB data: URL cap)
     property var fadeFor: 0                  // article whose pending load ends the snapshot cross-fade
     signal articleFocusRequested()
+    // The feed's Website default opened the page, or that page closed (by any route).
+    signal automaticWebsiteOpened()
+    signal automaticWebsiteClosed()
     signal reachedEnd()
     signal linesScrolled(int dir)            // scrollLines() asked the page to scroll
     property int lineStep: 40                // px per Down/Up, Chromium's own arrow-key step
@@ -35,6 +39,7 @@ Rectangle {
     // the open article; closing unloads the page so audio and video stop. Main.qml owns the layout.
     property bool browserOpen: false
     property bool automaticWebsite: false
+    property bool websiteFallback: false      // the automatic page's first load: a failure shows the feed text
     property bool browserLoads: true         // test seam: false builds the view but never loads `browserUrl`
     property bool browserFailed: false
     // Chromium ends a renderer on purpose when an internal check fails (a page bug in the engine, not
@@ -51,7 +56,11 @@ Rectangle {
     readonly property var browser: browserLoader.item
     function isWebUrl(u) { return /^https?:\/\//i.test(String(u || "")) }
     function openBrowser() { if (articleId <= 0 || !isWebUrl(info.url)) return false; browserOpen = true; return true }
-    function closeBrowser() { browserOpen = false; automaticWebsite = false; browserFailed = false; pageStopped = false }
+    function closeBrowser() {
+        const automatic = automaticWebsite
+        browserOpen = false; automaticWebsite = false; websiteFallback = false; browserFailed = false; pageStopped = false
+        if (automatic) automaticWebsiteClosed()
+    }
     // A link that wants a new window (target=_blank, middle click) goes to the system browser;
     // script popups (no user gesture) and sized popup windows go nowhere.
     function openNewWindow(url, destination, userInitiated) {
@@ -98,6 +107,7 @@ Rectangle {
         if (readerView) { selectContent(false); crossFade(); return }
         if (App.hasReaderHtml(articleId)) { selectContent(true); crossFade(); return }
         readerLoading = true
+        readerAutomatic = false
         App.requestReader(articleId)
     }
 
@@ -159,16 +169,17 @@ Rectangle {
         // A pending manual request can finish on a return visit. A Website
         // selection only caches that result until the user asks for Reader.
         readerLoading = !!info.id && !website && App.manualReaderPending(articleId)
+        readerAutomatic = false
         snapshotFade.stop()
         snapshot.opacity = 0
         snapshot.source = ""
         fadeFor = 0
         selectContent(reader && App.hasReaderHtml(articleId))
-        if (reader && !readerView && !readerLoading) { readerLoading = true; App.requestReader(articleId, true) }
+        if (reader && !readerView && !readerLoading) { readerLoading = readerAutomatic = true; App.requestReader(articleId, true) }
         render()
         if (website && !browserOpen && info.hasWebLink) {
-            automaticWebsite = true
-            if (openBrowser()) articleFocusRequested()
+            automaticWebsite = websiteFallback = true
+            if (openBrowser()) automaticWebsiteOpened()
         }
         if (info.id) enter.restart()
     }
@@ -185,6 +196,9 @@ Rectangle {
             if (pane.articleId <= 0) return
             pane.reload()
             if (!pane.info.id && pane.displayedContent) pane.resetDocument()
+            // The default left Reader while its extraction runs: the result is only cached, as on a
+            // return visit, and T works again at once.
+            if (pane.readerAutomatic && pane.info.readingMode !== "reader") pane.readerLoading = pane.readerAutomatic = false
         }
         function onReaderReady(id) { if (id !== pane.articleId || pane.articleRemoved || !pane.readerLoading) return; pane.readerLoading = false; pane.selectContent(true); pane.crossFade() }
         function onReaderFailed(id, error) { if (id !== pane.articleId || pane.articleRemoved || !pane.readerLoading) return; pane.readerLoading = false; App.toast("Reader View: " + error) }
@@ -452,11 +466,15 @@ Rectangle {
                 onRenderProcessTerminated: function(status, exitCode) { if (page === pane.browser && pane.stopped(status, exitCode)) pane.pageStopped = true }
                 onLoadingChanged: function(change) {
                     if (page !== pane.browser) return
-                    if (change.status === WebEngineView.LoadFailedStatus && pane.automaticWebsite) {
+                    // Only a first load that produced nothing falls back; an HTTP error status still
+                    // renders the site's page, and later in-page navigation is the page's business.
+                    const nothing = change.status === WebEngineView.LoadFailedStatus && change.errorDomain !== WebEngineLoadingInfo.HttpStatusCodeDomain
+                    if (nothing && pane.websiteFallback) {
                         pane.closeBrowser()
                         App.toast("Could not load website. Showing feed text.")
                         return
                     }
+                    if (change.status === WebEngineView.LoadSucceededStatus || change.status === WebEngineView.LoadFailedStatus) pane.websiteFallback = false
                     if (change.status === WebEngineView.LoadStartedStatus) pane.pageStopped = false
                     if (change.status === WebEngineView.LoadStartedStatus || change.status === WebEngineView.LoadSucceededStatus) pane.browserFailed = false
                     else if (change.status === WebEngineView.LoadFailedStatus && change.errorDomain !== WebEngineLoadingInfo.HttpStatusCodeDomain) pane.browserFailed = true

@@ -63,6 +63,40 @@ TestCase {
         }
     }
 
+    // A page that closed itself hands focus back to the list it took it from, so the next keys
+    // walk the list again and Right can reopen it. Stack mode keeps reading in the article pane.
+    function test_websiteCloseReturnsFocus_data() {
+        return [{tag: "stack", width: 480, back: 3}, {tag: "overlay", width: 900, back: 2}, {tag: "three", width: 1400, back: 2}]
+    }
+    function test_websiteCloseReturnsFocus(data) {
+        const win = makeWin(data.width, true)
+        activate(win)
+        const list = win.parts.list
+        const site = App.articleDetails(App.articles.articleIdAt(4)).feedId
+        verify(site !== App.articleDetails(App.articles.articleIdAt(0)).feedId)
+        App.openFeedMenuAction(site, "reading:website")
+        try {
+            win.focusPane(2)
+            list.activate(4)
+            verify(win.browserOpen)
+            compare(win.focusedPane, 3)
+            list.activate(0)
+            verify(!win.browserOpen)
+            compare(win.focusedPane, data.back)
+            verify(focusVisible(win))
+            if (data.back === 2) {
+                keyClick(Qt.Key_Right)
+                verify(win.browserOpen)
+                compare(win.focusedPane, 3)
+                keyClick(Qt.Key_Escape)
+                verify(!win.browserOpen)
+                compare(win.focusedPane, 2)
+            }
+        } finally {
+            App.openFeedMenuAction(site, "reading:feed")
+        }
+    }
+
     function test_readingModes_data() {
         const rows = []
         for (const width of [480, 900, 1400])

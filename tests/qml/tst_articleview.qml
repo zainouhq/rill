@@ -737,21 +737,36 @@ Item {
             compare(TestSeed.imageRequests().slice(start), ["/images/live"])
         }
         function test_changedDefaultDuringExtraction_data() {
-            return [{tag: "success", ok: true}, {tag: "failure", ok: false}]
+            return [{tag: "success", ok: true, stay: false}, {tag: "failure", ok: false, stay: false},
+                    {tag: "stay-success", ok: true, stay: true}, {tag: "stay-failure", ok: false, stay: true}]
         }
+        // The new default wins whether the reader leaves and returns or stays on the story.
         function test_changedDefaultDuringExtraction(data) {
             const id = fixture("Pending", "<p>Original</p>", "http://127.0.0.1/held/changed")
             App.openFeedMenuAction(fixtureFeed, "reading:reader")
             view.articleId = id
             verify(view.readerLoading)
-            view.articleId = 0
+            if (!data.stay) view.articleId = 0
             App.openFeedMenuAction(fixtureFeed, "reading:feed")
-            view.articleId = id
+            if (!data.stay) view.articleId = id
+            verify(!view.readerLoading)                  // T is available again at once
             verify(TestSeed.releaseReader(data.ok, "<p>Cached</p>"))
             verify(!view.readerView && !view.readerLoading)
             compare(view.displayedContent.body, "<p>Original</p>")
             compare(toastSpy.count, 0)
             compare(App.hasReaderHtml(id), data.ok)
+        }
+        // T after the default left Reader claims the extraction that is still running.
+        function test_toggleAfterDefaultChangeAdoptsExtraction() {
+            const id = fixture("Claimed", "<p>Original</p>", "http://127.0.0.1/held/claimed")
+            App.openFeedMenuAction(fixtureFeed, "reading:reader")
+            view.articleId = id
+            App.openFeedMenuAction(fixtureFeed, "reading:feed")
+            verify(!view.readerLoading)
+            view.toggleReader()
+            verify(view.readerLoading)
+            verify(TestSeed.releaseReader(true, "<p>Cached</p>"))
+            tryVerify(() => view.readerView && !view.readerLoading)
         }
         function test_websiteRefreshLosesLink() {
             view.browserLoads = false
@@ -773,11 +788,28 @@ Item {
             view.articleId = offline
             verify(view.browserOpen)
             tryVerify(() => !view.browserOpen, 15000)
+            compare(toastSpy.count, 1)
+            compare(toastSpy.signalArguments[0][0], "Could not load website. Showing feed text.")
             compare(view.displayedContent.body, "<p>Fallback</p>")
             view.articleId = missing
             verify(!view.browserOpen)
             compare(view.displayedContent.body, "<p>No link</p>")
             compare(App.feedDetails(fixtureFeed).readingMode, "website")
+        }
+        // An HTTP error status still renders the site's page, and only the first load can fall back:
+        // a failed navigation inside a loaded page shows the pane's message, as for Right.
+        function test_websiteDefaultKeepsRenderedPages() {
+            const url = TestSeed.servePage("<p>Live</p>") + "-missing"     // 404 with a body
+            const id = fixture("Status", "<p>Feed</p>", url)
+            App.openFeedMenuAction(fixtureFeed, "reading:website")
+            view.articleId = id
+            tryVerify(() => view.browser !== null && view.browser.url.toString() === url && !view.browser.loading, 15000)
+            wait(50)
+            verify(view.browserOpen && !view.browserFailed)
+            view.browser.url = TestSeed.closedUrl()
+            tryVerify(() => view.browserFailed, 15000)
+            verify(view.browserOpen)
+            compare(toastSpy.count, 0)
         }
         function test_browserLoadFailureShowsAMessage() {
             openPage(TestSeed.closedUrl())
