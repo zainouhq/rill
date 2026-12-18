@@ -8,7 +8,7 @@ namespace rill {
 namespace {
 
 QStringList plurals(const QString& word) {
-    if (word.endsWith("quiz")) return {word + "zes"};
+    if (word.endsWith('z') && !word.endsWith("zz")) return {word + "zes", word + "es"};
     if (word.endsWith('o')) return {word + 's', word + "es"};
     if (word.endsWith('y') && word.size() > 1 && !QStringLiteral("aeiou").contains(word.at(word.size() - 2)))
         return {word.chopped(1) + "ies"};
@@ -79,22 +79,29 @@ SearchQuery SearchQuery::resolved(const QSqlDatabase& db) const {
 
 QString SearchQuery::match(const QSqlDatabase& db) const {
     if (!m_expression.isNull()) return m_expression;
-    // Treat quotes and operators as user text, never FTS syntax. Keep combining
-    // marks attached and let the index handle Unicode case and accent folding.
-    // Keep dotted numbers, dates and similar numeric sequences in a single
-    // quoted FTS phrase so positions, order and repeated terms are significant.
-    static const QRegularExpression token(QStringLiteral(R"([\p{L}\p{N}\p{Co}][\p{L}\p{N}\p{M}\p{Co}]*(?:[.,:/_'’-]\p{N}[\p{L}\p{N}\p{M}\p{Co}]*)*)"));
+    // Keep each whitespace-delimited number as a quoted phrase. SQLite's
+    // tokenizer decides which punctuation separates its components.
+    static const QRegularExpression space(QStringLiteral(R"(\s+)"), QRegularExpression::UseUnicodePropertiesOption);
+    static const QRegularExpression token(QStringLiteral(R"([\p{L}\p{Co}][\p{L}\p{M}\p{Co}]*)"));
     static const QRegularExpression latin(QStringLiteral(R"(^\p{Latin}{2,}$)"));
     static const QRegularExpression english(QStringLiteral("^[a-z]{2,}$"));
     static const QRegularExpression number(QStringLiteral(R"(\p{N})"));
-    auto tokens = token.globalMatch(m_text);
+    QStringList tokens;
+    for (auto part : m_text.split(space, Qt::SkipEmptyParts)) {
+        if (number.match(part).hasMatch()) {
+            tokens << part.remove('"');
+        } else {
+            auto words = token.globalMatch(part);
+            while (words.hasNext()) tokens << words.next().captured();
+        }
+    }
     QStringList groups;
     int remainingCorrections = 4;
-    while (tokens.hasNext()) {
-        const auto literal = tokens.next().captured();
+    for (qsizetype i = 0; i < tokens.size(); ++i) {
+        const auto& literal = tokens.at(i);
         const auto word = literal.toLower().normalized(QString::NormalizationForm_C);
         const bool expand = m_mode == SearchMode::Expanded;
-        const bool prefix = expand && !tokens.hasNext() && !number.match(literal).hasMatch();
+        const bool prefix = expand && i + 1 == tokens.size() && !number.match(literal).hasMatch();
         QStringList alternatives{'"' + literal + (prefix ? "\"*" : "\"")};
         if (expand && latin.match(word).hasMatch()) {
             auto forms = inflections(word);

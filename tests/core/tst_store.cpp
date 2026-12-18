@@ -752,16 +752,18 @@ private slots:
         Store s; QVERIFY(s.open(":memory:"));
         const auto f = makeFixture(&s);
         const ViewSelector view{ViewKind::Feed, f.feedA};
-        s.upsertArticles(f.feedA, {item("1", "3.14 and 1.1", 1), item("2", "14 changes in 3 releases", 2),
+        const QString title = "3.14 and 1.1 and 1e+3 and ٣٫١٤";
+        s.upsertArticles(f.feedA, {item("1", title, 1), item("2", "14 changes in 3 releases", 2),
                                    item("3", "3 then 14", 3), item("4", "1 and 3.141", 4),
-                                   item("5", "3.14beta", 5)}, 100);
+                                   item("5", "3.14beta", 5), item("6", "3 changes in 1e edition", 6),
+                                   item("7", "١٤ then ٣", 7), item("8", "٣ then ١٤", 8)}, 100);
         for (const auto mode : {SearchMode::Expanded, SearchMode::Exact}) {
             QCOMPARE(s.search(view, {"3.14beta", mode}).size(), 1);
-            for (const QString text : {"3.14", "1.1"}) {
+            for (const QString text : {"3.14", "1.1", "1e+3", "٣٫١٤"}) {
                 const SearchQuery query{text, mode};
                 const auto hits = s.search(view, query);
                 QCOMPARE(hits.size(), 1);
-                QCOMPARE(hits.first().title, "3.14 and 1.1");
+                QCOMPARE(hits.first().title, title);
                 QCOMPARE(s.articlePage(view, query).rows.size(), 1);
                 QCOMPARE(s.unreadCount(view, query), 1);
                 QCOMPARE(s.unreadSnapshot(view, 100, query).keys(), QList<qint64>{hits.first().id});
@@ -773,10 +775,10 @@ private slots:
         Store s; QVERIFY(s.open(":memory:"));
         const auto f = makeFixture(&s);
         const ViewSelector view{ViewKind::Feed, f.feedA};
-        s.upsertArticles(f.feedA, {item("1", "quiz potato café singular", 1),
-                                   item("2", "quizzes potatoes cafés plural", 2)}, 100);
+        s.upsertArticles(f.feedA, {item("1", "quiz potato café fez singular", 1),
+                                   item("2", "quizzes potatoes cafés fezzes plural", 2)}, 100);
         for (const QString text : {"quizzes singular", "potatoes singular", "cafés singular",
-                                   "quiz plural", "potato plural", "café plural"}) {
+                                   "quiz plural", "potato plural", "café plural", "fez plural", "fezzes singular"}) {
             QCOMPARE(s.search(view, text).size(), 1);
             QVERIFY(s.search(view, {text, SearchMode::Exact}).isEmpty());
         }
