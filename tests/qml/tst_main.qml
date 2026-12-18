@@ -392,6 +392,13 @@ TestCase {
             lv.contentY = lv.originY + 50 * Style.rowHeight
             wait(600)
             compare(App.unreadCountInView(5, bulkFeed), 401)
+            win.ensureFocusVisible(2)
+            win.parts.settings.show()
+            wait(600)
+            lv.contentY = lv.originY + 100 * Style.rowHeight
+            wait(600)
+            compare(App.unreadCountInView(5, bulkFeed), 401)
+            win.parts.settings.close()
         } finally {
             App.setMarkReadOnScroll(account, before)
         }

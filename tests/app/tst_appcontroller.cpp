@@ -1915,6 +1915,23 @@ private slots:
         QCOMPARE(e.c.markAllRead(int(ViewKind::Folder), 0), 0);
         QCOMPARE(e.store.unreadCount({ViewKind::All}), 2);
     }
+    void starredSearchMarksOnlyCurrentlyStarredHits() {
+        Env e;
+        const auto id = e.addFeedWithArticles("https://x/feed", 2);
+        const auto articles = e.store.articles({ViewKind::Feed, id});
+        for (const auto& a : articles) e.c.setStarred(a.id, true);
+        e.c.setViewMode(int(ViewFilter::Starred));
+        e.c.selectView(int(ViewKind::Feed), id);
+        e.c.articles()->setSearchQuery("content");
+        e.c.setStarred(articles.last().id, false);
+        QCOMPARE(e.c.articles()->count(), 2); // sticky for navigation only
+        QCOMPARE(e.c.unreadCountInView(int(ViewKind::Feed), id), 1);
+        QCOMPARE(e.c.prepareMarkAllRead(), 1);
+        QCOMPARE(e.c.confirmMarkAllRead(), 1);
+        e.c.setRead(articles.first().id, false);
+        QCOMPARE(e.c.markAllRead(int(ViewKind::Feed), id), 1);
+        QVERIFY(!e.store.article(articles.last().id)->isRead);
+    }
     void markAllReadStarredQueuesPerArticle() {
         Env e;
         AccountRecord fr; fr.kind = "freshrss"; fr.name = "FR"; const qint64 acc = e.store.addAccount(fr);
