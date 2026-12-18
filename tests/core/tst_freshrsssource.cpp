@@ -59,7 +59,7 @@ private slots:
         SubscriptionChange change{Kind::RenameFeed};
         change.accountId = e.acc;
         change.feedId = article.feedId;
-        change.title = "New + café & news";
+        change.title = "R&D, café's news?";
         auto apply = [&](bool success) {
             std::optional<Result<Unit>> reply;
             RUN_AND_WAIT(e.engine, e.engine.applySubscriptionChange(change, [&](auto r) { reply = r; }));
@@ -98,6 +98,13 @@ private slots:
         e.srv.validToken = "AUTHTOKEN";
         e.srv.rejectWriteTokenOnce = true;
         apply(true);
+        // FreshRSS lists punctuation as full-width look-alikes.
+        QCOMPARE(e.store.feed(article.feedId)->title, QStringLiteral("R＆D， café’s news？"));
+        // A garbled reply can follow an applied write.
+        change.title = "Plain";
+        e.srv.editReply = "<html>proxy</html>";
+        apply(true);
+        e.srv.editReply = "OK";
         QCOMPARE(e.store.feed(article.feedId)->title, change.title);
         change = SubscriptionChange{Kind::Subscribe};
         change.accountId = e.acc;
@@ -107,7 +114,7 @@ private slots:
         apply(true);
         e.srv.editStatus = 200;
         apply(true);
-        QCOMPARE(e.srv.subscriptionWrites, 2);
+        QCOMPARE(e.srv.subscriptionWrites, 3);
         // A rejected edit stays queued, and unsubscribing would delete it.
         e.engine.queue().record(e.acc, article.id, "unstar", kNow);
         e.srv.overridePath = "/reader/api/0/edit-tag";
@@ -116,7 +123,7 @@ private slots:
         change.accountId = e.acc;
         change.feedId = article.feedId;
         apply(false);
-        QCOMPARE(e.srv.subscriptionWrites, 2);
+        QCOMPARE(e.srv.subscriptionWrites, 3);
         QVERIFY(e.store.article(article.id));
         QCOMPARE(e.store.pendingActionCount(), 1);
         QCOMPARE(e.store.feeds(e.acc).size(), 3);
@@ -160,6 +167,34 @@ private slots:
         QVERIFY(e.srv.markAllCalls.first().startsWith("user/-/label/News|"));
         QCOMPARE(e.store.pendingActionCount(), 0);
         QVERIFY(e.store.feed(site.feedId)->folderId != folder.id);
+        const auto moved = *e.store.feed(site.feedId)->folderId;
+        const auto writes = e.srv.subscriptionWrites;
+        QSignalSpy started(&e.engine, &SyncEngine::accountStarted);
+        // A folder read the server rejected stays queued, so its articles cannot change yet.
+        QVERIFY(e.engine.queue().recordMarkAllRead(e.acc, "folder:" + QString::number(moved), kNow, kNow));
+        e.srv.overridePath = "/reader/api/0/mark-all-as-read";
+        e.srv.overrideStatus = 400;
+        change.category = "News";
+        change.cancelled = {};
+        reply.reset();
+        RUN_AND_WAIT(e.engine, e.engine.applySubscriptionChange(change, [&](auto r) { reply = r; }));
+        QVERIFY(reply && !reply->ok);
+        QCOMPARE(started.size(), 1);
+        QCOMPARE(e.srv.subscriptionWrites, writes);
+        QCOMPARE(e.store.pendingActionCount(), 1);
+        // One queued while the write is in flight blocks the local commit.
+        change.cancelled = [&] {
+            if (e.store.pendingActionCount() == 0)
+                e.engine.queue().recordMarkAllRead(e.acc, "folder:" + QString::number(moved), kNow, kNow);
+            return false;
+        };
+        reply.reset();
+        RUN_AND_WAIT(e.engine, e.engine.applySubscriptionChange(change, [&](auto r) { reply = r; }));
+        QVERIFY(reply && !reply->ok);
+        QVERIFY(reply->error.startsWith("Pending changes arrived"));
+        QCOMPARE(e.srv.subscriptionWrites, writes + 1);
+        QCOMPARE(*e.store.feed(site.feedId)->folderId, moved);
+        QCOMPARE(e.store.pendingActionCount(), 1);
     }
     void subscriptionChangeStopsBeforeWriteWhenCancelled() {
         Env e(&nam); seedServer(e.srv);

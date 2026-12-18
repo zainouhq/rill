@@ -47,6 +47,15 @@ void FreshRssSource::fetchSubscriptions(const QList<FeedRecord>&, Callback<Subsc
     });
 }
 
+// subscription/list passes titles through FreshRSS's escapeToUnicodeAlternative().
+static QString listedTitle(QString title) {
+    static const QList<std::pair<QChar, QChar>> kReplacements{
+        {u'&', u'\uFF06'}, {u'\'', u'\u2019'}, {u'"', u'\uFF02'}, {u'^', u'\uFF3E'},
+        {u'?', u'\uFF1F'}, {u'\\', u'\uFF3C'}, {u',', u'\uFF0C'}, {u';', u'\uFF1B'}};
+    for (const auto& [from, to] : kReplacements) title.replace(from, to);
+    return title.trimmed();
+}
+
 void FreshRssSource::applySubscriptionChange(const SubscriptionChange& request, Callback<Unit> done) {
     using Kind = SubscriptionChange::Kind;
     m_confirmedSubscriptions.reset();
@@ -95,9 +104,10 @@ void FreshRssSource::applySubscriptionChange(const SubscriptionChange& request, 
                 if (!sameFeed(feed)) continue;
                 matched = change.kind == Kind::Subscribe
                     || (change.kind != Kind::Unsubscribe
-                        && (change.title.isEmpty() || feed.title == change.title)
+                        && (change.title.isEmpty() || feed.title == change.title || feed.title == listedTitle(change.title))
+                        // FreshRSS may match an existing category by name without regard to case.
                         && (change.folderRemoteId.isEmpty()
-                            || snapshot.feedFolderRemoteIds.value(feed.remoteId) == change.folderRemoteId));
+                            || snapshot.feedFolderRemoteIds.value(feed.remoteId).compare(change.folderRemoteId, Qt::CaseInsensitive) == 0));
             }
             if (!matched || !missing.isEmpty()) {
                 done(Result<Unit>::failure("FreshRSS did not confirm the change. Refresh and retry."));
@@ -129,7 +139,11 @@ void FreshRssSource::applySubscriptionChange(const SubscriptionChange& request, 
             return;
         }
         m_client.editSubscription(change, [this, confirm, done](Result<Unit> result) {
-            if (!result.ok && !result.error.startsWith("network:")) { done(result); return; }
+            // A lost or garbled reply may follow an applied write. Let the listing decide.
+            if (!result.ok && !result.error.startsWith("network:") && !result.error.startsWith("bad response:")) {
+                done(result);
+                return;
+            }
             fetchSubscriptions({}, [confirm, done](Result<SubscriptionSnapshot> after) {
                 if (!after.ok) { done(Result<Unit>::failure(after.error)); return; }
                 confirm(std::move(after.value));

@@ -152,6 +152,7 @@ void SyncEngine::runChange(const SubscriptionChange& change, Callback<Unit> done
     };
     // Queued edits name feeds and folders whose membership this change can alter.
     // Deliver them first, as a refresh would, so they apply to the articles the user saw.
+    emit accountStarted(account->id);
     m_queue.drain(*source, account->id, [this, source, account = *account, request, done = std::move(done)](ActionQueue::DrainResult drained) mutable {
         if (drained.dropped > 0) emit actionsDropped(account.id, drained.dropped);
         if (!drained.stoppedOn.isEmpty()) {
@@ -161,14 +162,13 @@ void SyncEngine::runChange(const SubscriptionChange& change, Callback<Unit> done
             runNext();
             return;
         }
-        const auto removing = request.kind == SubscriptionChange::Kind::Unsubscribe ? request.feedId : 0;
-        if (removing && m_store.pendingFeedIds(account.id, true).contains(removing)) {
+        if (const auto error = pendingConflict(account.id, request); !error.isEmpty()) {
             source->deleteLater();
-            done(Result<Unit>::failure("Sync pending changes before unsubscribing."));
+            done(Result<Unit>::failure(error));
             runNext();
             return;
         }
-        source->applySubscriptionChange(request, [this, source, account, request, removing, done = std::move(done)](Result<Unit> result) {
+        source->applySubscriptionChange(request, [this, source, account, request, done = std::move(done)](Result<Unit> result) {
             if (!m_store.account(account.id)) result = Result<Unit>::failure("Account no longer exists");
             if (result.ok && source->confirmedSubscriptions()) result = commitChange(account, request, *source);
             done(result);
@@ -192,7 +192,7 @@ Result<Unit> SyncEngine::commitChange(const AccountRecord& account, const Subscr
     for (const auto& feed : m_store.feeds(account.id))
         if (feed.id != removing && !feed.remoteId.isEmpty() && !listed.contains(feed.remoteId))
             error = QStringLiteral("Subscriptions changed during the edit. Refresh to reconcile.");
-    if (error.isEmpty() && removing && m_store.pendingFeedIds(account.id, true).contains(removing))
+    if (error.isEmpty() && !pendingConflict(account.id, change).isEmpty())
         error = QStringLiteral("Pending changes arrived. Refresh to reconcile.");
     if (error.isEmpty()) {
         error = QStringLiteral("Cannot save subscriptions. Refresh and retry.");
@@ -200,6 +200,18 @@ Result<Unit> SyncEngine::commitChange(const AccountRecord& account, const Subscr
     }
     if (!m_store.endBulk(error.isEmpty()) && error.isEmpty()) error = QStringLiteral("Cannot save subscriptions. Refresh and retry.");
     return error.isEmpty() ? Result<Unit>::success({}) : Result<Unit>::failure(error);
+}
+
+// Edits that still wait in the queue and would follow the wrong articles after this change.
+QString SyncEngine::pendingConflict(qint64 accountId, const SubscriptionChange& change) const {
+    using Kind = SubscriptionChange::Kind;
+    if (change.kind != Kind::Unsubscribe && change.kind != Kind::MoveFeed) return {};
+    if (change.kind == Kind::Unsubscribe && m_store.pendingFeedIds(accountId, true).contains(change.feedId))
+        return QStringLiteral("Sync pending changes before unsubscribing.");
+    for (const auto& action : m_store.pendingActions(accountId))
+        if (action.action == "mark_all_read" && action.scope.startsWith("folder:"))
+            return QStringLiteral("Sync pending folder changes first.");
+    return {};
 }
 
 void SyncEngine::runNext() {

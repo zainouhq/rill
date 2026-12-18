@@ -77,7 +77,12 @@ FakeHttpServer::Response FakeGReaderServer::handle(const FakeHttpServer::Request
         QJsonArray subs;
         for (const auto& s : subscriptions) {
             QJsonArray cats; for (const auto& c : s.categories) cats << QJsonObject{{"id", c.first}, {"label", c.second}};
-            subs << QJsonObject{{"id", s.id}, {"title", s.title}, {"url", s.url}, {"htmlUrl", s.htmlUrl}, {"categories", cats}};
+            // FreshRSS lists titles through escapeToUnicodeAlternative().
+            QString title = s.title;
+            for (const auto& [from, to] : QList<std::pair<QString, QString>>{{"&", "＆"}, {"'", "’"}, {"\"", "＂"}, {"^", "＾"},
+                                                                             {"?", "？"}, {"\\", "＼"}, {",", "，"}, {";", "；"}})
+                title.replace(from, to);
+            subs << QJsonObject{{"id", s.id}, {"title", title}, {"url", s.url}, {"htmlUrl", s.htmlUrl}, {"categories", cats}};
         }
         return json({{"subscriptions", subs}});
     }
