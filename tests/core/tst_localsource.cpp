@@ -290,7 +290,7 @@ private slots:
         bool ok = false;
         src.pushAction(PendingAction{}, std::nullopt, [&](Result<Unit> r) { ok = r.ok; });
         QTRY_VERIFY(ok);
-        QVERIFY(src.supportsMarkAllRead());
+        QVERIFY(src.capabilities().markAllRead);
     }
 };
 QTEST_GUILESS_MAIN(tst_localsource)

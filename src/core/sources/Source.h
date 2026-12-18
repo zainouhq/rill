@@ -40,6 +40,7 @@ struct SourceCapabilities {
     bool accountWideArticleIds = false;
     QSet<SubscriptionChange::Kind> subscriptionChanges{};
 
+    bool operator==(const SourceCapabilities&) const = default;
     bool supportsAction(const QString& action) const {
         if (action == "read" || action == "unread") return syncRead;
         if (action == "star" || action == "unstar") return syncStar;
@@ -109,7 +110,6 @@ public:
         done(Result<Unit>::failure("Read batches unsupported"));
     }
     virtual SourceCapabilities capabilities() const { return {}; }
-    bool supportsMarkAllRead() const { return capabilities().markAllRead; }
     virtual void applySubscriptionChange(const SubscriptionChange&, Callback<Unit> done) {
         done(Result<Unit>::failure("Subscription change unsupported"));
     }

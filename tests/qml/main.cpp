@@ -17,6 +17,7 @@
 #include "sync/SyncEngine.h"
 #include "theme/ThemeProvider.h"
 #include "AppController.h"
+#include "Providers.h"
 #include "Settings.h"
 
 Q_IMPORT_QML_PLUGIN(RillPlugin)
@@ -88,8 +89,8 @@ public:
     }
     Q_INVOKABLE void removeFolder(qint64 id) { m_store.removeFolder(id); }
 
-    Q_INVOKABLE qint64 addRemoteAccount(bool markOnScroll = false) {
-        rill::AccountRecord account; account.kind = "freshrss"; account.name = "Remote";
+    Q_INVOKABLE qint64 addRemoteAccount(bool markOnScroll = false, bool supported = false) {
+        rill::AccountRecord account; account.kind = supported ? "freshrss" : "unsupported"; account.name = "Remote";
         account.markReadOnScroll = markOnScroll;
         return m_store.addAccount(account);
     }
@@ -233,7 +234,11 @@ int main(int argc, char** argv) {
     if (!tmp.isValid() || !QDir(tmp.path()).mkdir("theme")) return 2;
     rill::ThemeProvider theme(tmp.path());
     theme.setFontResolver([](const QString&) { return QStringLiteral("monospace"); });
-    rill::SyncEngine engine(store);                 // no source factory: refresh is a no-op
+    QNetworkAccessManager nam;
+    rill::SyncEngine engine(store);
+    auto providers = appProviders(store, nam);
+    providers.remove("local"); // Never fetch the fixture's local feeds.
+    engine.setProviders(providers);
     AppController controller(store, engine, settings, theme, nullptr);
     controller.ensureDefaultAccounts();
     const QList<qint64> seedIds = seed(store);

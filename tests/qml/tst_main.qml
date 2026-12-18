@@ -265,6 +265,25 @@ TestCase {
         verify(App.articleDetails(id).isRead); compare(p.view.info.isRead, true)
     }
     SignalSpy { id: toastSpy; target: App; signalName: "toast" }
+    function test_registeredRemoteArticleKeys() {
+        const win = makeWin(900, true)
+        activate(win)
+        const account = TestSeed.addRemoteAccount(false, true)
+        try {
+            App.selectView(5, TestSeed.addFeedWithUnread(2, account))
+            tryCompare(App.articles, "count", 2)
+            win.parts.list.activate(0)
+            const id = win.currentArticleId
+            verify(App.articleDetails(id).isRead)
+            keyClick(Qt.Key_M)
+            keyClick(Qt.Key_S)
+            verify(!App.articleDetails(id).isRead)
+            verify(App.articleDetails(id).isStarred)
+        } finally {
+            App.selectView(3, 0)
+            TestSeed.removeAccount(account)
+        }
+    }
     function test_unsupportedArticleKeys() {
         const win = makeWin(900, true)
         activate(win)

@@ -20,7 +20,7 @@ TestCase {
 
     function init() { reads = 0; stars = 0 }
     function test_unsupportedSwipesStayClosed() {
-        const account = TestSeed.addRemoteAccount() // no provider registered in this fixture
+        const account = TestSeed.addRemoteAccount() // unknown provider
         const original = row.model
         try {
             row.wheelActive = true

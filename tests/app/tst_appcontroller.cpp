@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <thread>
 #include "AppController.h"
+#include "Providers.h"
 #include "Settings.h"
 #include "reader/ReaderExtractor.h"
 #include "sources/FreshRssSource.h"
@@ -2474,11 +2475,7 @@ private slots:
         FakeGReaderServer first, second;
         QNetworkAccessManager nam;
         Env e;
-        e.engine.setProviders({
-            {"freshrss", {FreshRssSource::providerCapabilities(), [&](const AccountRecord& a, QObject* parent) {
-                return new FreshRssSource(&nam, a, e.store.feeds(a.id), e.store.folders(a.id), parent);
-            }}}
-        });
+        e.engine.setProviders(appProviders(e.store, nam));
         const QString url = "https://example.test/rss";
         const QString remoteId = "tag:google.com,2005:reader/item/0000000000000001";
         const auto local = e.addFeedWithArticles(url, 1);

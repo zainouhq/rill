@@ -15,9 +15,12 @@ SyncEngine::SyncEngine(Store& store, QObject* parent)
 }
 
 void SyncEngine::setProviders(const QHash<QString, Provider>& providers) {
-    setSourceFactory([providers](const AccountRecord& account, QObject* parent) {
+    setSourceFactory([providers](const AccountRecord& account, QObject* parent) -> Source* {
         const auto provider = providers.constFind(account.kind);
-        return provider != providers.cend() && provider->create ? provider->create(account, parent) : nullptr;
+        if (provider == providers.cend() || !provider->create) return nullptr;
+        auto* source = provider->create(account, parent);
+        Q_ASSERT(!source || source->capabilities() == provider->capabilities);
+        return source;
     });
     // Avoid constructing a source and loading all subscriptions for each article click.
     for (auto it = providers.cbegin(); it != providers.cend(); ++it)
