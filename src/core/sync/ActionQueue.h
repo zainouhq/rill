@@ -27,6 +27,7 @@ public:
 
 private:
     struct Drain;
+    std::weak_ptr<Drain> m_activeDrain;
     void drainNext(const std::shared_ptr<Drain>& d);
     bool recordRejection(const PendingAction& rejected);
     void checkDelivery(qint64 accountId);

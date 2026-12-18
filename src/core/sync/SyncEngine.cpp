@@ -214,7 +214,8 @@ void SyncEngine::runAccount(const Job& job) {
                     return;
                 }
                 if (!m_store.account(account.id)) { finishAccount(source, account, {}); return; }
-                source->fetchStateIds([this, source, account, fetchStartedAt](Result<StateSnapshot> state) {
+                const auto version = m_store.dataVersion();
+                source->fetchStateIds([this, source, account, fetchStartedAt, version](Result<StateSnapshot> state) {
                     if (!state.ok && state.error.startsWith("auth:")) {
                         finishAccount(source, account, state.error);
                         return;
@@ -225,8 +226,19 @@ void SyncEngine::runAccount(const Job& job) {
                             finishAccount(source, account, "Missing feed scope for article state");
                             return;
                         }
+                        // Another controller can deliver an undo and clear its queue
+                        // while these IDs are in flight. Validate under the writer lock.
+                        if (!version || !m_store.beginBulk(/*reserveWriter=*/true)) {
+                            finishAccount(source, account, "Cannot verify article state");
+                            return;
+                        }
+                        if (m_store.dataVersion() != version) {
+                            m_store.endBulk(false);
+                            finishAccount(source, account, "Article state changed during refresh. Refresh again.");
+                            return;
+                        }
                         const auto r = m_store.applyRemoteState(account.id, state.value.unreadRemoteIds, state.value.starredRemoteIds, state.value.byFeed);
-                        if (!r.ok) {
+                        if (!m_store.endBulk(r.ok)) {
                             finishAccount(source, account, "Cannot save article state");
                             return;
                         }

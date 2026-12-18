@@ -339,6 +339,7 @@ ApplicationWindow {
     }
     Connections {
         target: App
+        function onMarkReadUndoFailed() { toast.showUndo("Couldn’t undo mark all read. Try again.") }
         function onMarkReadUndoChanged(count) {
             if (count > 0) toast.showUndo("Marked " + count + (count === 1 ? " article" : " articles") + " as read")
             else toast.dismissUndo()

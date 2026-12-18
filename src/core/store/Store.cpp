@@ -1333,6 +1333,8 @@ std::optional<UndoReadResult> Store::undoMarkRead(qint64 accountId, const QList<
         result.restored.append(restore);
         for (auto id : restore) signalArticlesChanged(id);
     }
+    // A second connection can revive a cleared row without notifying our model.
+    for (auto id : result.keptUnread) signalArticlesChanged(id);
     return result;
 }
 

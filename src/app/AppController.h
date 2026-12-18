@@ -117,6 +117,7 @@ signals:
     void readerReady(qint64 articleId);
     void readerFailed(qint64 articleId, const QString& error);
     void markReadUndoChanged(int count);
+    void markReadUndoFailed();
     void toast(const QString& message);
     void raiseRequested();
     void subscriptionRequested(const QString& url, const QString& displayUrl);

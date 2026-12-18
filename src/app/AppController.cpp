@@ -226,7 +226,7 @@ int AppController::finishMarkRead(MarkAllReadResult result, const QString& scope
 int AppController::undoMarkRead() {
     if (!m_lastMarkRead.changed) return 0;
     const auto failed = [this] {
-        emit toast(QStringLiteral("Couldn’t undo mark all read. Try again."));
+        emit markReadUndoFailed();
         return 0;
     };
     if (!m_store.beginBulk(/*reserveWriter=*/true)) return failed();

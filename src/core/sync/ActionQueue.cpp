@@ -36,6 +36,8 @@ ActionQueue::ActionQueue(Store& store, QObject* parent)
 // Call inside the writer transaction. A new drain cannot snapshot the
 // queue until the transaction ends, even after this short probe unlocks.
 void ActionQueue::checkDelivery(qint64 accountId) {
+    // Our own drain tracks the exact dispatched rows in m_inFlight.
+    if (const auto active = m_activeDrain.lock(); active && active->accountId == accountId && active->lock) return;
     // A competing drain may already have dispatched any row in its snapshot.
     // Keep ordered inverses even if this controller never saw the request.
     const auto lock = deliveryLock(m_store, accountId);
@@ -116,8 +118,8 @@ bool ActionQueue::undoReads(qint64 accountId, const UndoReadResult& changes, qin
         // unread -> read pairs which previously relied on the stream.
         QList<qint64> cancel{streamId};
         for (const auto& a : m_store.pendingActions(accountId))
-            if (a.id > streamId && a.action == "unread" && a.articleId && changes.keptUnread.contains(*a.articleId))
-                cancel << a.id;
+            if (a.id > streamId && a.articleId && changes.keptUnread.contains(*a.articleId)
+                && (a.action == "read" || a.action == "unread")) cancel << a.id;
         return m_store.endBulk(m_store.removeActions(cancel) && recordReads(accountId, changes.keptRead, now));
     }
     // A delivered or uncertain stream needs ordered corrections. Individual
@@ -159,6 +161,7 @@ void ActionQueue::drain(Source& source, qint64 accountId, std::function<void(Dra
         d->done(d->result);
         return;
     }
+    m_activeDrain = d;
     m_inFlight.clear();
     drainNext(d);
 }

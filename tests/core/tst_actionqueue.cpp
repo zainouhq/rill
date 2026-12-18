@@ -513,10 +513,17 @@ private slots:
         QCOMPARE(result->pushed, 2);
         QCOMPARE(s.pendingActionCount(), 0);
     }
+    void skipsRowsCoalescedAwayMidDrain_data() {
+        QTest::addColumn<bool>("disk");
+        QTest::newRow("memory") << false;
+        QTest::newRow("file") << true;
+    }
     void skipsRowsCoalescedAwayMidDrain() {
+        QFETCH(bool, disk);
+        QTemporaryDir tmp;
         // The drain snapshots the queue up front: unstarring art2 while "read art1" is on the wire
         // cancels the queued "star art2", which must then not be pushed.
-        Store s; QVERIFY(s.open(":memory:")); seed(s);
+        Store s; QVERIFY(s.open(disk ? tmp.filePath("queue.db") : ":memory:")); seed(s);
         ActionQueue q(s);
         q.record(acc, art1, "read", 1);
         q.record(acc, art2, "star", 2);

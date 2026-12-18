@@ -657,6 +657,20 @@ TestCase {
         App.selectView(3, 0)
         compare(App.unreadCountInView(3, 0), 4)
     }
+    function test_undoRetryReplacesFailure() {
+        const win = makeWin(900, true)
+        activate(win)
+        keyClick(Qt.Key_A)
+        const undo = findChild(win.contentItem, "undoMarkRead")
+        const toast = undo.parent.parent
+        App.markReadUndoFailed()
+        verify(toast.text.includes("Try again"))
+        verify(undo.enabled)
+        keyClick(Qt.Key_Z, Qt.ControlModifier)
+        compare(App.unreadCountInView(3, 0), 4)
+        wait(Style.d(Style.toast) + 50)
+        verify(!toast.shown)
+    }
     function test_undoMarkReadDefersToSearch() {
         const win = makeWin(900, true)
         activate(win)

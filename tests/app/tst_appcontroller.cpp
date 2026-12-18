@@ -1903,7 +1903,7 @@ private slots:
                 QVERIFY(q.exec("CREATE TRIGGER reject_undo BEFORE INSERT ON pending_actions "
                                "WHEN new.action='unread' BEGIN SELECT RAISE(ABORT,'stop'); END"));
                 QSignalSpy changed(&e.store, &Store::articlesChanged);
-                QSignalSpy failure(&e.c, &AppController::toast);
+                QSignalSpy failure(&e.c, &AppController::markReadUndoFailed);
                 QCOMPARE(e.c.undoMarkRead(), 0);
                 QCOMPARE(failure.size(), 1);
                 QCOMPARE(changed.count(), 0);
@@ -1922,20 +1922,77 @@ private slots:
         QCOMPARE(reopened.pendingActions(account).size(), 2);
         for (const auto& action : reopened.pendingActions(account)) QCOMPARE(action.action, "unread");
     }
+    void delayedStateCannotOverwriteDeliveredUndo() {
+        QTemporaryDir tmp;
+        const auto path = tmp.filePath("stale.db");
+        Env a(path);
+        AccountRecord account; account.kind = "freshrss"; account.name = "FR";
+        account.id = a.store.addAccount(account);
+        FeedRecord f; f.accountId = account.id; f.title = "Feed"; f.url = "https://example.test/items";
+        f.id = a.store.upsertFeed(f);
+        ArticleRecord item; item.feedId = f.id; item.title = item.guid = item.remoteId = "42";
+        item.fetchedAt = item.publishedAt = 1;
+        const auto id = a.store.insertRemoteArticle(item);
+        struct Delayed : FakeSource {
+            using FakeSource::FakeSource;
+            Callback<StateSnapshot> reply;
+            void fetchStateIds(Callback<StateSnapshot> done) override { reply = std::move(done); }
+        };
+        Delayed* active = nullptr;
+        a.engine.setProviders({{"freshrss", {FreshRssSource::providerCapabilities(), [&](const AccountRecord&, QObject* parent) {
+            return active = new Delayed(parent);
+        }}}});
+        QCOMPARE(a.c.markAllRead(int(ViewKind::Feed), f.id), 1);
+        a.engine.refreshAccount(account.id);
+        QTRY_VERIFY(active && active->reply);
+        QCOMPARE(active->pushed.size(), 1);
+        QCOMPARE(a.c.undoMarkRead(), 1);
+        Env b(path);
+        FakeSource server;
+        b.engine.queue().drain(server, account.id, [](auto r) { QCOMPARE(r.pushed, 1); });
+        QCOMPARE(server.pushed.first().action, "unread");
+        QCOMPARE(a.store.pendingActionCount(), 0);
+        StateSnapshot stale; stale.available = true;
+        active->reply(Result<StateSnapshot>::success(stale));
+        QVERIFY(a.store.article(id));
+        QVERIFY(!a.store.article(id)->isRead);
+        a.engine.refreshAccount(account.id);
+        QTRY_VERIFY(active && active->reply);
+        StateSnapshot fresh; fresh.available = true;
+        fresh.unreadRemoteIds.insert("42");
+        fresh.starredRemoteIds.insert("42");
+        active->reply(Result<StateSnapshot>::success(fresh));
+        QVERIFY(a.store.article(id)->isStarred);
+        QVERIFY(!a.store.article(id)->isRead);
+    }
+    void undoRevealsUnreadFromAnotherConnection() {
+        QTemporaryDir tmp;
+        const auto path = tmp.filePath("hidden.db");
+        Env a(path);
+        const auto feed = a.addFeedWithArticles("https://x/feed", 1);
+        a.c.selectView(int(ViewKind::Feed), feed);
+        const auto id = a.c.articles()->articleIdAt(0);
+        QCOMPARE(a.c.markAllRead(int(ViewKind::Feed), feed), 1);
+        a.c.articles()->clearRead();
+        QCOMPARE(a.c.articles()->count(), 0);
+        Env b(path);
+        b.c.setRead(id, false);
+        QCOMPARE(a.c.undoMarkRead(), 0);
+        QCOMPARE(a.c.articles()->count(), 1);
+        QCOMPARE(a.c.articles()->articleIdAt(0), id);
+        QVERIFY(!a.c.articles()->isReadAt(0));
+    }
     void undoAcrossControllers_data() {
         QTest::addColumn<bool>("confirmed");
-        QTest::addColumn<bool>("laterStream");
-        QTest::addColumn<bool>("edit");
-        QTest::newRow("stream-in-flight") << false << false << false;
-        QTest::newRow("ids-in-flight") << true << false << false;
-        QTest::newRow("edit-in-flight") << true << false << true;
-        QTest::newRow("later-stream") << false << true << true;
-        QTest::newRow("undo-both-streams") << false << true << false;
+        QTest::addColumn<QString>("sequence");
+        for (const auto& test : {"stream-in-flight", "later-stream", "undo-both-streams", "recovered-edits"})
+            QTest::newRow(test) << false << QString(test);
+        for (const auto& test : {"ids-in-flight", "edit-in-flight"})
+            QTest::newRow(test) << true << QString(test);
     }
     void undoAcrossControllers() {
         QFETCH(bool, confirmed);
-        QFETCH(bool, laterStream);
-        QFETCH(bool, edit);
+        QFETCH(QString, sequence);
         QTemporaryDir tmp;
         const auto path = tmp.filePath("shared.db");
         Env a(path);
@@ -1966,7 +2023,14 @@ private slots:
             result.reset();
             b.engine.queue().drain(source, account.id, [&](auto r) { result = r; });
         };
-        if (laterStream) {
+        if (sequence == "recovered-edits") {
+            a.c.setRead(id, false);
+            { Env reopened(path); reopened.c.setRead(id, true); }
+            { Env reopened(path); reopened.c.setRead(id, false); }
+            QCOMPARE(a.store.pendingActions(account.id).size(), 4);
+            QCOMPARE(a.c.undoMarkRead(), 0);
+        } else if (sequence == "later-stream" || sequence == "undo-both-streams") {
+            const bool edit = sequence == "later-stream";
             b.c.setRead(id, false);
             QCOMPARE(b.c.markAllRead(int(ViewKind::Feed), f.id), 1);
             if (edit) b.c.setRead(id, false);
@@ -1975,6 +2039,7 @@ private slots:
         } else {
             drain();
             QVERIFY(!result);
+            const bool edit = sequence == "edit-in-flight";
             if (edit) a.c.setRead(id, false);
             QCOMPARE(a.c.undoMarkRead(), edit ? 0 : 1);
             QTRY_VERIFY(result);
