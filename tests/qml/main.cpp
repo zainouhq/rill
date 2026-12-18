@@ -130,6 +130,13 @@ public:
             m_store.setRead(m_seedIds[i], i == 2);   // only "Alpha three" starts read
         }
     }
+    Q_INVOKABLE bool setVocabularyUnavailable(bool unavailable) {
+        // The next successful search recreates the connection-local FTS vocabulary.
+        QSqlQuery q(QSqlDatabase::database(QSqlDatabase::connectionNames().filter("rill_").first()));
+        return q.exec("DROP TABLE IF EXISTS temp.search_terms")
+            && (!unavailable || q.exec("CREATE TEMP TABLE search_terms(unavailable)"));
+    }
+
     Q_INVOKABLE bool seedLargeFeedId() {
         QSqlQuery q(QSqlDatabase::database(QSqlDatabase::connectionNames().first()));
         // Change the key after insertion so later fixtures keep their usual AUTOINCREMENT range.

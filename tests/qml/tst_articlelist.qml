@@ -279,10 +279,59 @@ TestCase {
         }
     }
 
-    function test_exactSearch_data() {
+    function searchDisplayCases() {
         return [ {tag: "light12", dark: false, size: 12}, {tag: "dark12", dark: true, size: 12},
                  {tag: "light20", dark: false, size: 20}, {tag: "dark20", dark: true, size: 20} ]
     }
+    function test_refreshRetry_data() { return searchDisplayCases() }
+    function test_refreshRetry(data) {
+        const pane = createTemporaryObject(comp, tc, {width: 240})
+        const list = listView(pane)
+        try {
+            verify(TestSeed.setTheme(data.dark, data.size))
+            pane.focusSearch()
+            pane.searchText = "alphx"
+            compare(App.articles.count, 3)
+            pane.activate(0)
+            const selected = pane.currentArticleId
+            const next = App.articles.articleIdAt(1)
+            verify(TestSeed.setVocabularyUnavailable(true))
+            App.articles.reload()
+            verify(App.articles.loadFailed)
+            compare(App.articles.count, 3)
+            compare(App.articles.articleIdAt(0), selected)
+            const retry = findChild(pane, "retryRefresh")
+            verify(retry && retry.visible, "Retained search results need a visible retry action")
+            verify(retry.mapToItem(pane, 0, 0).y >= list.y + list.height)
+            verify(retry.mapToItem(pane, retry.width, 0).x <= pane.width)
+            mouseClick(retry)
+            verify(App.articles.loadFailed)
+            verify(retry.visible)
+            verify(TestSeed.setVocabularyUnavailable(false))
+            if (data.dark) {
+                retry.forceActiveFocus()
+                keyClick(Qt.Key_Return)
+                verify(pane.activeFocus)
+            } else {
+                mouseClick(retry)
+                verify(!App.articles.loadFailed)
+                keyClick(Qt.Key_Backspace)
+                compare(pane.searchText, "alph")
+            }
+            verify(!App.articles.loadFailed)
+            verify(!retry.visible)
+            compare(pane.currentArticleId, selected)
+            compare(App.articles.count, 3)
+            pane.next()
+            compare(pane.currentArticleId, next)
+        } finally {
+            TestSeed.setVocabularyUnavailable(false)
+            pane.closeSearch()
+            TestSeed.setTheme(true, 12)
+        }
+    }
+
+    function test_exactSearch_data() { return searchDisplayCases() }
     function test_exactSearch(data) {
         const pane = createTemporaryObject(comp, tc, {width: 240})
         try {

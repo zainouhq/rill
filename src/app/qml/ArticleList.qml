@@ -143,7 +143,7 @@ Rectangle {
     }
     ListView {
         id: list
-        anchors { left: parent.left; right: parent.right; top: search.bottom; bottom: viewSwitch.top; topMargin: pull.spinning ? pull.height : 0 }
+        anchors { left: parent.left; right: parent.right; top: search.bottom; bottom: refreshRetry.top; topMargin: pull.spinning ? pull.height : 0 }
         Behavior on anchors.topMargin { NumberAnimation { duration: Style.d(Style.reflow); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeInOutCubic } }
         model: App.articles
         clip: true
@@ -202,6 +202,33 @@ Rectangle {
                 App.markScrolledRows(Math.floor((list.contentY - list.originY) / Style.rowHeight))
                 list.noteViewport()
             }
+        }
+    }
+    // A failed refresh keeps the previous results and their selection.
+    ToolButton {
+        id: refreshRetry
+        objectName: "retryRefresh"
+        anchors { left: parent.left; right: parent.right; bottom: viewSwitch.top }
+        visible: App.articles.loadFailed && list.count > 0
+        height: visible ? Math.max(32, retryText.implicitHeight + 10) : 0
+        label: "Retry article refresh"
+        Accessible.role: Accessible.Button
+        Accessible.name: retryText.text
+        Accessible.onPressAction: clicked()
+        activateSpaceOnRelease: true
+        onClicked: {
+            const restoreFocus = activeFocus
+            App.articles.reload()
+            if (restoreFocus && !visible) pane.forceActiveFocus()
+        }
+        Text {
+            id: retryText
+            anchors.centerIn: parent
+            width: parent.width - 16
+            text: "Refresh failed. Retry"
+            wrapMode: Text.Wrap
+            horizontalAlignment: Text.AlignHCenter
+            color: Theme.accent; font.family: Theme.fontFamily; font.pixelSize: Style.px(13)
         }
     }
     ViewSwitch { id: viewSwitch; anchors { left: parent.left; right: parent.right; bottom: parent.bottom } }
