@@ -73,10 +73,13 @@ token stops working, a banner offers "Sign in again"; queued read/star changes a
 the next successful sync.
 
 Choose a FreshRSS account in **Add subscription** to send the feed address to that server.
-Use **Edit subscription** in the sidebar to rename a feed or type an existing or new
-category. Change addresses and manage standalone categories in FreshRSS. Removing a
-subscription affects the server and deletes its local articles, including stars. Sync
-pending changes first. Closing a dialog cannot undo a write already sent to the server.
+Use **Edit subscription** in the sidebar (or `F2`) to rename a feed or type an existing or
+new category. Clear the category to move the feed to FreshRSS's default category. Use
+**Edit folder** to rename a category for all its feeds, and **Remove folder** to delete it;
+its feeds move to the default category and keep their articles. FreshRSS keeps its default
+category. Change feed addresses in FreshRSS. Removing a subscription affects the server
+and deletes its local articles, including stars. Sync pending changes first. Closing a
+dialog cannot undo a write already sent to the server.
 
 ## Miniflux
 

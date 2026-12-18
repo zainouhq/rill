@@ -466,8 +466,9 @@ QVariantList AppController::subscriptionAccounts() {
     return choices;
 }
 
+// category: null keeps the feed's category; an empty string moves it to the account's default.
 void AppController::changeRemoteFeed(const QVariant& id, const QString& stream, const QString& title,
-                                     const QString& category, const QVariantMap& removal) {
+                                     const QVariant& category, const QVariantMap& removal) {
     using Kind = SubscriptionChange::Kind;
     const auto feed = m_store.feed(id.toLongLong());
     if (!feed || stream.isEmpty() || feed->remoteId != stream || isEditable(*feed)) {
@@ -483,14 +484,47 @@ void AppController::changeRemoteFeed(const QVariant& id, const QString& stream, 
         emit feedEditFinished("Subscription changed. Review before confirming.");
         return;
     }
-    SubscriptionChange change{removing ? Kind::Unsubscribe : category.isEmpty() ? Kind::RenameFeed : Kind::MoveFeed};
+    SubscriptionChange change{removing ? Kind::Unsubscribe : category.isNull() ? Kind::RenameFeed : Kind::MoveFeed};
     change.accountId = feed->accountId;
     change.feedId = feed->id;
     change.feedRemoteId = stream;
     if (!removing) {
         change.title = title.trimmed();
-        change.category = category.trimmed();
+        change.category = category.toString().trimmed();
     }
+    runRemoteEdit(std::move(change));
+}
+
+QVariantMap AppController::remoteFolderDetails(const QVariant& idValue) {
+    const auto folder = m_store.folder(idValue.toLongLong());
+    const auto account = folder && !folder->remoteId.isEmpty() ? m_store.account(folder->accountId) : std::nullopt;
+    if (!account) return {};
+    const auto edits = m_engine.capabilities(*account).subscriptionChanges;
+    const bool rename = edits.contains(SubscriptionChange::Kind::RenameFolder);
+    const bool remove = edits.contains(SubscriptionChange::Kind::RemoveFolder);
+    if (!rename && !remove) return {};
+    int feeds = 0;
+    for (const auto& feed : m_store.feeds(account->id)) feeds += feed.folderId == folder->id;
+    return {{"id", itemKey(folder->id)}, {"title", folder->title}, {"stream", folder->remoteId},
+            {"accountName", accountLabel(*account)}, {"canRename", rename}, {"canRemove", remove}, {"feeds", feeds}};
+}
+
+void AppController::changeRemoteFolder(const QVariant& id, const QString& stream, const QString& title, bool removing) {
+    using Kind = SubscriptionChange::Kind;
+    const auto folder = m_store.folder(id.toLongLong());
+    if (!folder || stream.isEmpty() || folder->remoteId != stream) {
+        emit feedEditFinished("Category changed. Reopen the editor.");
+        return;
+    }
+    SubscriptionChange change{removing ? Kind::RemoveFolder : Kind::RenameFolder};
+    change.accountId = folder->accountId;
+    change.folderId = folder->id;
+    change.folderRemoteId = stream;
+    if (!removing) change.title = title.trimmed();
+    runRemoteEdit(std::move(change));
+}
+
+void AppController::runRemoteEdit(SubscriptionChange change) {
     const auto generation = ++m_editGeneration;
     change.cancelled = [this, generation] { return generation != m_editGeneration; };
     m_engine.applySubscriptionChange(change, [this, generation](Result<Unit> result) {

@@ -76,7 +76,9 @@ public:
                              const QString& advertisedTitle = {}, const QVariant& destination = {});
     Q_INVOKABLE QVariantList subscriptionAccounts();
     Q_INVOKABLE void changeRemoteFeed(const QVariant& id, const QString& stream, const QString& title,
-                                      const QString& category, const QVariantMap& removal);
+                                      const QVariant& category, const QVariantMap& removal);
+    Q_INVOKABLE QVariantMap remoteFolderDetails(const QVariant& id);
+    Q_INVOKABLE void changeRemoteFolder(const QVariant& id, const QString& stream, const QString& title, bool removing);
     Q_INVOKABLE void cancelFeedDiscovery() { ++m_addGeneration; m_discovery.cancel(); }
     Q_INVOKABLE QVariantList folderChoices(const QVariant& excludeIdValue = 0);
     Q_INVOKABLE QVariantMap folderDetails(const QVariant& idValue);
@@ -146,6 +148,7 @@ private:
     static bool validView(int viewKind, qint64 id);
     qint64 saveFolderInTransaction(qint64 id, const QString& title, qint64 parentId);
     bool validDestination(qint64 accountId, qint64 folderId) const;
+    void runRemoteEdit(rill::SubscriptionChange change);
     bool isEditable(const rill::FeedRecord& feed) const;
     struct ArticleActions { bool read = false, star = false, remote = false; };
     ArticleActions articleActions(const rill::AccountRecord& account) const;

@@ -123,6 +123,14 @@ public:
         return m_store.addAccount(account);
     }
     Q_INVOKABLE void removeAccount(qint64 id) { m_store.removeAccount(id); }
+    // A synced category holding one feed, as a FreshRSS listing would create it.
+    Q_INVOKABLE qint64 addRemoteCategory(qint64 accountId, const QString& title) {
+        rill::FolderRecord folder; folder.accountId = accountId; folder.remoteId = "user/-/label/" + title; folder.title = title;
+        const auto id = m_store.upsertFolder(folder);
+        rill::FeedRecord feed; feed.accountId = accountId; feed.folderId = id; feed.remoteId = "feed/1";
+        feed.url = QStringLiteral("https://remote.example/feed"); feed.title = QStringLiteral("Remote feed");
+        return id && m_store.upsertFeed(feed) ? id : 0;
+    }
 
     Q_INVOKABLE void resetArticles() {
         for (int i = 0; i < m_seedIds.size(); ++i) {

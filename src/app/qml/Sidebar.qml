@@ -203,8 +203,9 @@ Rectangle {
                 const isFeed = model.kind === "feed", d = isFeed ? App.feedDetails(model.itemId) : App.folderDetails(model.itemId)
                 feedMenu.isFolder = model.kind === "folder"
                 feedMenu.feedId = model.itemId; feedMenu.isFeed = isFeed; feedMenu.readerOn = d.alwaysReaderView === true; feedMenu.error = d.lastError ?? ""
-                feedMenu.remoteEdit = isFeed && (d.canRename || d.canMove)
-                feedMenu.remoteRemove = isFeed && d.canUnsubscribe
+                const r = isFeed ? d : feedMenu.isFolder ? App.remoteFolderDetails(model.itemId) : ({})
+                feedMenu.remoteEdit = !!(isFeed ? r.canRename || r.canMove : r.canRename)
+                feedMenu.remoteRemove = !!(isFeed ? r.canUnsubscribe : r.canRemove)
                 feedMenu.editable = isFeed ? d.editable === true : !!d.id
                 feedMenu.popup()
             }

@@ -158,6 +158,34 @@ private slots:
         QTRY_COMPARE(edited.size(), 1);
         QCOMPARE(edited.takeFirst().first().toString(), "");
         QCOMPARE(e.c.feedDetails(feed.id)["category"].toString(), "R&D + news");
+        // Rename the category while it is open: the folder and the selection stay.
+        const auto folderId = *e.store.feed(feed.id)->folderId;
+        QVERIFY(e.c.folderDetails(folderId).isEmpty());
+        auto category = e.c.remoteFolderDetails(folderId);
+        QVERIFY(category["canRename"].toBool() && category["canRemove"].toBool());
+        QCOMPARE(category["feeds"].toInt(), 1);
+        e.c.setAccountFilter(account);
+        e.c.setViewMode(0);
+        e.c.selectView(int(ViewKind::Folder), folderId);
+        QCOMPARE(e.c.viewId(), folderId);
+        e.c.changeRemoteFolder(folderId, category["stream"].toString(), "Research", false);
+        QTRY_COMPARE(edited.size(), 1);
+        QCOMPARE(edited.takeFirst().first().toString(), "");
+        QCOMPARE(e.c.remoteFolderDetails(folderId)["title"].toString(), "Research");
+        QCOMPARE(e.c.viewKind(), int(ViewKind::Folder));
+        QCOMPARE(e.c.viewId(), folderId);
+        // A null category keeps it; an empty one moves the feed to the default category.
+        e.c.changeRemoteFeed(feed.id, feed.remoteId, {}, QString(""), {});
+        QTRY_COMPARE(edited.size(), 1);
+        QCOMPARE(edited.takeFirst().first().toString(), "");
+        QCOMPARE(e.c.feedDetails(feed.id)["category"].toString(), "Uncategorized");
+        QVERIFY(!e.store.folder(folderId));
+        QCOMPARE(e.c.viewKind(), int(ViewKind::All));
+        // Deleting the default category is refused by FreshRSS and reported.
+        const auto fallback = *e.store.feed(feed.id)->folderId;
+        e.c.changeRemoteFolder(fallback, e.c.remoteFolderDetails(fallback)["stream"].toString(), {}, true);
+        QTRY_COMPARE(edited.size(), 1);
+        QVERIFY(edited.takeFirst().first().toString().startsWith("FreshRSS kept “Uncategorized”"));
         e.c.changeRemoteFeed(feed.id, feed.remoteId, {}, {}, before);
         QCOMPARE(edited.takeFirst().first().toString(), "Subscription changed. Review before confirming.");
         QVERIFY(e.store.feed(feed.id));
