@@ -1452,12 +1452,7 @@ ArticlePage Store::queryArticles(const ViewSelector& view, const SearchQuery& qu
     QVariantList binds;
     QString from = "articles a";
     if (!match->isEmpty()) {
-        // FTS5 rebuilds a prefix phrase's merged doclist on every lookup by rowid.
-        // Keep the MATCH scan outermost so a selective filter or the published_at
-        // index cannot turn that cost into one rebuild per candidate article.
-        const bool prefix = match->contains(QLatin1String("\"*"));
-        from = prefix ? "articles_fts f CROSS JOIN articles a ON a.id = f.rowid"
-                      : "articles_fts f JOIN articles a ON a.id = f.rowid";
+        from = searchSource(*match);
         binds << *match;
     }
     QString where = viewWhere(view, binds, sticky);

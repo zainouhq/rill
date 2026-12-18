@@ -17,11 +17,15 @@ private slots:
         QCOMPARE(unknownCommand({"rill", "help"}), QStringLiteral("help"));
         QCOMPARE(unknownCommand({"rill", "--width", "800", "status"}), QStringLiteral("status"));
         QCOMPARE(unknownCommand({"rill", "--import", "a.opml", "Feeds"}), QStringLiteral("Feeds"));
+        QCOMPARE(unknownCommand({"rill", "-platform", "offscreen", "help"}), QStringLiteral("help"));
+        QVERIFY(isLibraryQuery({"rill", "--json=1", "status"}));
         // URLs, dotted hosts, ports, paths, option values and anything after "--" keep the launch path.
         for (const QStringList& args : QList<QStringList>{{"rill"}, {"rill", "--", "help"}, {"rill", "example.org"},
                                                          {"rill", "intranet:8080"}, {"rill", "./help"}, {"rill", "a.opml"},
                                                          {"rill", "feed:https://h/f"}, {"rill", "--add", "help"},
-                                                         {"rill", "--db=help"}, {"rill", "--help"}})
+                                                         {"rill", "--db=help"}, {"rill", "--help"},
+                                                         {"rill", "-platform", "xcb"}, {"rill", "--platformtheme", "gtk3"},
+                                                         {"rill", "-qwindowtitle", "Rill"}, {"rill", "-reverse", "help"}})
             QVERIFY2(unknownCommand(args).isEmpty(), qPrintable(args.join(' ')));
         for (const auto arg : {"search.opml", "feed://host/status", "https://host/articles", "--add", "--import"})
             QVERIFY(!isLibraryQuery({"rill", arg, "search"}));

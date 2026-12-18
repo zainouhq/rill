@@ -188,6 +188,27 @@ private slots:
         QVERIFY(!newer.openSnapshot(path, &error));
         QVERIFY2(error.contains("newer"), qPrintable(error));
     }
+    void prefixSearchScansMatchesFirst() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("plan.db");
+        { Store s; QVERIFY(s.open(path)); }
+        {
+            auto db = QSqlDatabase::addDatabase("QSQLITE", "plan");
+            db.setDatabaseName(path);
+            QVERIFY(db.open());
+            // With a filter and a page cursor SQLite would otherwise walk an article
+            // index and rebuild the prefix doclist for every candidate row.
+            const QString match = "(\"plan\"*)";
+            QSqlQuery q(db);
+            QVERIFY(q.prepare("EXPLAIN QUERY PLAN SELECT a.id FROM " + searchSource(match)
+                              + " WHERE articles_fts MATCH ? AND a.is_read = 0 AND (a.published_at, a.id) < (?, ?)"
+                                " ORDER BY a.published_at DESC, a.id DESC LIMIT 10"));
+            q.addBindValue(match); q.addBindValue(10); q.addBindValue(5);
+            QVERIFY2(q.exec() && q.next(), qPrintable(q.lastError().text()));
+            QVERIFY2(q.value(3).toString().startsWith("SCAN f VIRTUAL TABLE"), qPrintable(q.value(3).toString()));
+        }
+        QSqlDatabase::removeDatabase("plan");
+    }
     void literalRootAndLegacyForeignFolder() {
         QTemporaryDir dir;
         const auto path = dir.filePath("flat.db");

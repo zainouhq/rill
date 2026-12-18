@@ -3,7 +3,6 @@
 #include "Url.h"
 #include "models/FeedTitle.h"
 #include "store/Store.h"
-#include <QFileInfo>
 #include <QCommandLineParser>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -233,15 +232,14 @@ int runLibraryQuery(const QStringList& arguments) {
     QJsonObject result{{"version", 1}, {"command", request.command}};
     QString output;
     QTextStream text(&output);
-    // Files a read-only connection creates but cannot remove. Existing ones belong to another connection.
-    const bool idle = !QFileInfo::exists(request.path + "-wal") && !QFileInfo::exists(request.path + "-shm");
     QString error;
     bool ok;
     {
         rill::Store store;
         ok = store.openSnapshot(request.path, &error) && query(store, request, result, text, error);
     } // Release the snapshot before a slow output pipe can block.
-    if (idle) rill::Store::removeIdleWal(request.path);
+    // A read-only connection cannot remove the WAL files it uses.
+    rill::Store::removeIdleWal(request.path);
     if (!ok) {
         QTextStream(stderr) << error << '\n';
         return 1;

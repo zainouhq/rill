@@ -59,6 +59,13 @@ def query(*args):
 assert run('articles') == ''
 # A query on a closed library leaves no WAL files behind.
 assert not Path(path + '-wal').exists() and not Path(path + '-shm').exists()
+# Another read-only reader leaves empty WAL files. The next query removes them too.
+reader = sqlite3.connect(f'file:{path}?mode=ro', uri=True)
+reader.execute('SELECT count(*) FROM articles').fetchone()
+reader.close()
+assert Path(path + '-wal').exists()
+assert run('status') == 'Unread: 0\n'
+assert not Path(path + '-wal').exists() and not Path(path + '-shm').exists()
 
 # OPML keeps titles verbatim, including private addresses that differ from the canonical feed URL.
 opml = Path(path).with_name('private.opml')
@@ -96,6 +103,7 @@ assert any(row.split('\t')[2] == str(folder) for row in run('feeds').splitlines(
 # Query options may precede the command; misplaced ones are still usage errors.
 assert json.loads(run('--account','99','--json','status'))['unread'] == 1
 run('--unread','status',code=2)
+run('--json=1','status',code=2)
 assert 'No account' in run('status','--account','12345',code=1)
 # Mistyped or mixed commands are usage errors, never Read Later saves.
 assert 'Unknown command' in run('help',code=2)

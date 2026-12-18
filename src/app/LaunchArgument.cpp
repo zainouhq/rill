@@ -27,6 +27,10 @@ namespace {
 const QStringList kQueryValues{"--db", "--account", "--scope", "--since", "--after", "--limit", "--mode"};
 const QStringList kQueryFlags{"--json", "--unread", "--starred"};
 const QStringList kLaunchValues{"--db", "--import", "--add", "--socket", "--width"};
+const QStringList kLaunchFlags{"-h", "--help", "--help-all", "-v", "--version"};
+// QGuiApplication consumes these before Rill parses its own options. Qt accepts one or two dashes.
+const QStringList kQtValues{"-platform", "-platformpluginpath", "-platformtheme", "-plugin", "-qwindowgeometry",
+                            "-qwindowicon", "-qwindowtitle", "-session", "-display", "-geometry"};
 }
 
 const QStringList& libraryCommands() {
@@ -39,7 +43,7 @@ bool isLibraryQuery(const QStringList& arguments) {
     for (int i = 1; i < arguments.size(); ++i) {
         const auto& arg = arguments[i];
         if (kQueryValues.contains(arg)) { ++i; continue; }
-        if (kQueryFlags.contains(arg) || kQueryValues.contains(arg.section('=', 0, 0))) continue;
+        if (kQueryFlags.contains(arg.section('=', 0, 0)) || kQueryValues.contains(arg.section('=', 0, 0))) continue;
         return libraryCommands().contains(arg);
     }
     return false;
@@ -51,7 +55,12 @@ QString unknownCommand(const QStringList& arguments) {
         const auto& arg = arguments[i];
         if (arg == "--") return {};
         if (arg.startsWith('-')) {
-            if (!arg.contains('=') && (kLaunchValues.contains(arg) || kQueryValues.contains(arg))) ++i;
+            const auto name = arg.section('=', 0, 0);
+            const bool valued = kLaunchValues.contains(name) || kQueryValues.contains(name)
+                                || kQtValues.contains(name.startsWith("--") ? name.mid(1) : name);
+            // Another option may take a value. Leave the whole launch to Qt and the GUI parser.
+            if (!valued && !kQueryFlags.contains(name) && !kLaunchFlags.contains(name)) return {};
+            if (valued && !arg.contains('=')) ++i;
             continue;
         }
         return word.match(arg).hasMatch() ? arg : QString();

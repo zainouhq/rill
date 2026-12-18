@@ -5,7 +5,7 @@ committed SQLite snapshot, even with Rill open. They never start the GUI,
 refresh feeds, forward requests, migrate the library or mark articles read.
 Unsaved GUI changes become visible after commit. SQLite may use WAL shared
 memory and temporary search tables. When nothing else has the library open,
-the query removes the empty WAL files it created.
+the query removes empty WAL files beside a writable library.
 
 ```sh
 rill status --json
