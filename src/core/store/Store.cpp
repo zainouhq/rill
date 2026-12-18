@@ -240,10 +240,11 @@ bool Store::initializeSchema(QString* error) {
         return fail(q.lastError().text());
     const bool exists = q.next();
     q.finish();
+    const int version = exists ? schemaVersion() : 1;
     if (exists) {
         // Old development builds also used version 1. Check both feature sets
         // before any writes, including when opening a sibling branch's database.
-        if (schemaVersion() != schema::kVersion ||
+        if ((version != 1 && version != schema::kVersion) ||
             !q.exec("SELECT f.address_revision, f.resolved_url_hash, a.unread_revision, a.source_guid, "
                     "a.address_revision, p.address_revision, d.parent_id "
                     "FROM feeds f, articles a, pruned_articles p, folders d LIMIT 0"))
@@ -254,6 +255,14 @@ bool Store::initializeSchema(QString* error) {
             if (!q.exec(stmt)) return fail(q.lastError().text());
         }
     }
+    if (version == 1) {
+        for (const auto& stmt : splitStatements(QString::fromUtf8(schema::kUpgradeToV2)))
+            if (!q.exec(stmt)) return fail(q.lastError().text());
+    }
+    if (schemaVersion() != schema::kVersion ||
+        !q.exec("SELECT id, account_id, article_id, action, scope, created_at, attempts, delivery_started FROM pending_actions LIMIT 0"))
+        return fail(QStringLiteral("Incompatible action queue. Keep the original database as a backup."));
+    q.finish();
     if (!m_db.commit()) return fail(m_db.lastError().text());
     rollback.dismiss();
     return true;
@@ -1263,6 +1272,8 @@ MarkAllReadResult Store::markAllRead(const ViewSelector& view, qint64 cutoffFetc
 MarkAllReadResult Store::markReadByIds(const QList<qint64>& ids, const QHash<qint64, qint64>& revisions,
                                        const QSet<qint64>& excludedAccounts) {
     MarkAllReadResult result;
+    // Share the confirmation snapshot. Only idsByAccount determines membership.
+    result.unreadRevisions = revisions;
     if (ids.isEmpty() || !beginBulk()) return {};
     constexpr int kChunk = 500;
     for (qsizetype i = 0; i < ids.size(); i += kChunk) {
@@ -1281,6 +1292,7 @@ MarkAllReadResult Store::markReadByIds(const QList<qint64>& ids, const QHash<qin
             if (excludedAccounts.contains(sel.value(1).toLongLong())) continue;
             if (!revisions.isEmpty() && revisions.value(id, -1) != sel.value(2).toLongLong()) continue;
             eligible << id;
+            if (revisions.isEmpty()) result.unreadRevisions.insert(id, sel.value(2).toLongLong());
             result.idsByAccount[sel.value(1).toLongLong()] << id;
         }
         if (sel.lastError().isValid()) { endBulk(false); return {}; }
@@ -1294,6 +1306,44 @@ MarkAllReadResult Store::markReadByIds(const QList<qint64>& ids, const QHash<qin
     }
     if (result.changed > 0) signalArticlesChanged();
     if (!endBulk()) return {};
+    return result;
+}
+
+// The caller holds the writer transaction through queue reconciliation. An
+// unread revision changes even if the user later toggles back to read.
+std::optional<UndoReadResult> Store::undoMarkRead(qint64 accountId, const QList<qint64>& ids,
+                                                   const QHash<qint64, qint64>& revisions) {
+    Q_ASSERT(m_bulkDepth > 0);
+    UndoReadResult result;
+    constexpr int chunkSize = 500;
+    for (qsizetype i = 0; i < ids.size(); i += chunkSize) {
+        const auto chunk = ids.mid(i, chunkSize);
+        QSqlQuery select(m_db);
+        select.prepare(QStringLiteral("SELECT a.id, a.unread_revision, a.is_read FROM articles a JOIN feeds f ON f.id=a.feed_id "
+                                      "WHERE f.account_id=? AND a.id IN (%1)")
+                           .arg(QStringList(chunk.size(), QStringLiteral("?")).join(',')));
+        select.addBindValue(accountId);
+        for (auto id : chunk) select.addBindValue(id);
+        if (!exec(select, "undoMarkRead/select")) return std::nullopt;
+        QList<qint64> restore;
+        while (select.next()) {
+            const auto id = select.value(0).toLongLong();
+            if (!select.value(2).toBool()) result.keptUnread.insert(id);
+            else if (select.value(1).toLongLong() != revisions.value(id, -1)) result.keptRead << id;
+            else restore << id;
+        }
+        if (select.lastError().isValid()) return std::nullopt;
+        if (restore.isEmpty()) continue;
+        QSqlQuery update(m_db);
+        update.prepare(QStringLiteral("UPDATE articles SET is_read=0 WHERE id IN (%1)")
+                           .arg(QStringList(restore.size(), QStringLiteral("?")).join(',')));
+        for (auto id : restore) update.addBindValue(id);
+        if (!exec(update, "undoMarkRead/update") || update.numRowsAffected() != restore.size()) return std::nullopt;
+        result.restored.append(restore);
+        for (auto id : restore) signalArticlesChanged(id);
+    }
+    // A second connection can revive a cleared row without notifying our model.
+    for (auto id : result.keptUnread) signalArticlesChanged(id);
     return result;
 }
 
@@ -1557,6 +1607,7 @@ PendingAction actionFrom(const QSqlQuery& q) {
     p.scope = q.value("scope").toString();
     p.createdAt = q.value("created_at").toLongLong();
     p.attempts = q.value("attempts").toInt();
+    p.deliveryStarted = q.value("delivery_started").toBool();
     return p;
 }
 }
@@ -1574,7 +1625,7 @@ qint64 Store::enqueueAction(const PendingAction& a) {
     return q.lastInsertId().toLongLong();
 }
 
-bool Store::enqueueReads(qint64 accountId, const QList<qint64>& articleIds, qint64 now) {
+bool Store::enqueueReads(qint64 accountId, const QList<qint64>& articleIds, qint64 now, bool read) {
     if (articleIds.isEmpty()) return true;
     if (!beginBulk()) return false;
     constexpr int chunkSize = 500;
@@ -1582,10 +1633,10 @@ bool Store::enqueueReads(qint64 accountId, const QList<qint64>& articleIds, qint
         const auto chunk = articleIds.mid(i, chunkSize);
         QSqlQuery q(m_db);
         q.prepare(QStringLiteral("INSERT INTO pending_actions(account_id, article_id, action, created_at) "
-                                 "SELECT f.account_id, a.id, 'read', ? FROM articles a JOIN feeds f ON f.id=a.feed_id "
+                                 "SELECT f.account_id, a.id, ?, ? FROM articles a JOIN feeds f ON f.id=a.feed_id "
                                  "WHERE f.account_id=? AND a.id IN (%1) ORDER BY a.id")
                       .arg(QStringList(chunk.size(), QStringLiteral("?")).join(',')));
-        q.addBindValue(now); q.addBindValue(accountId);
+        q.addBindValue(read ? "read" : "unread"); q.addBindValue(now); q.addBindValue(accountId);
         for (auto id : chunk) q.addBindValue(id);
         if (!exec(q, "enqueueReads") || q.numRowsAffected() != chunk.size()) return endBulk(false);
     }
@@ -1678,6 +1729,18 @@ int Store::pendingActionCount() const {
     return q.next() ? q.value(0).toInt() : 0;
 }
 
+// Commit the claim before calling a provider. If undo removed even one
+// selected row since the drain read it, no part of this batch may go out.
+bool Store::claimActions(qint64 accountId, const QList<qint64>& ids) {
+    if (m_bulkDepth || ids.isEmpty() || !beginBulk(/*reserveWriter=*/true)) return false;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("UPDATE pending_actions SET delivery_started=1 WHERE account_id=? AND id IN (%1)")
+                  .arg(QStringList(ids.size(), QStringLiteral("?")).join(',')));
+    q.addBindValue(accountId);
+    for (auto id : ids) q.addBindValue(id);
+    return endBulk(exec(q, "claimActions") && q.numRowsAffected() == ids.size());
+}
+
 void Store::removeAction(qint64 id) {
     removeActions({id});
 }
@@ -1698,11 +1761,12 @@ bool Store::removeActions(const QList<qint64>& ids) {
     return endBulk();
 }
 
-void Store::bumpActionAttempts(qint64 id) {
+bool Store::bumpActionAttempts(qint64 id, bool clearClaim) {
     QSqlQuery q(m_db);
-    q.prepare("UPDATE pending_actions SET attempts = attempts + 1 WHERE id = ?");
+    q.prepare(clearClaim ? "UPDATE pending_actions SET attempts=attempts+1, delivery_started=0 WHERE id=?"
+                         : "UPDATE pending_actions SET attempts=attempts+1 WHERE id=?");
     q.addBindValue(id);
-    exec(q, "bumpActionAttempts");
+    return exec(q, "bumpActionAttempts");
 }
 
 int Store::dropPoisonedActions(qint64 accountId, int maxAttempts) {

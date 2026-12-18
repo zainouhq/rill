@@ -609,6 +609,85 @@ TestCase {
             App.setMarkReadOnScroll(account, before)
         }
     }
+    function test_undoToast_data() { return test_mixedConfirmation_data() }
+    function test_undoToast(data) {
+        const win = makeWin(480, true)
+        activate(win)
+        try {
+            verify(TestSeed.setTheme(data.dark, data.size))
+            bulkFeed = TestSeed.addFeedWithUnread(51)
+            App.selectView(5, bulkFeed)
+            keyClick(Qt.Key_A)
+            keyClick(Qt.Key_Return)
+            compare(App.unreadCountInView(5, bulkFeed), 0)
+            const undo = findChild(win.contentItem, "undoMarkRead")
+            verify(undo)
+            tryVerify(() => undo.visible && undo.enabled)
+            wait(Style.d(Style.toast) + 50)
+            const pos = undo.mapToItem(win.contentItem, 0, 0)
+            verify(pos.x >= 0 && pos.x + undo.width <= win.width)
+            mouseClick(undo)
+            compare(App.unreadCountInView(5, bulkFeed), 51)
+            verify(!undo.enabled)
+            keyClick(Qt.Key_J)
+            compare(win.currentArticleId, App.articles.articleIdAt(0))
+        } finally {
+            TestSeed.setTheme(true, 12)
+        }
+    }
+    function test_undoTargetsOnlyLatestMarkAfterClear() {
+        const win = makeWin(900, true)
+        activate(win)
+        keyClick(Qt.Key_A)
+        const undo = findChild(win.contentItem, "undoMarkRead")
+        tryVerify(() => undo.visible && undo.enabled)
+        wait(Style.d(Style.toast) + 50)
+        mousePress(undo)
+        bulkFeed = TestSeed.addFeedWithUnread(4)
+        App.selectView(5, bulkFeed)
+        keyClick(Qt.Key_A)
+        mouseRelease(undo)
+        compare(App.unreadCountInView(5, bulkFeed), 0)
+        keyClick(Qt.Key_C)
+        tryCompare(App.articles, "count", 0)
+        keyClick(Qt.Key_Z, Qt.ControlModifier)
+        tryCompare(App.articles, "count", 4)
+        compare(App.unreadCountInView(5, bulkFeed), 4)
+        keyClick(Qt.Key_Z, Qt.ControlModifier)
+        App.selectView(3, 0)
+        compare(App.unreadCountInView(3, 0), 4)
+    }
+    function test_undoRetryReplacesFailure() {
+        const win = makeWin(900, true)
+        activate(win)
+        keyClick(Qt.Key_A)
+        const undo = findChild(win.contentItem, "undoMarkRead")
+        const toast = undo.parent.parent
+        App.markReadUndoFailed()
+        verify(toast.text.includes("Try again"))
+        verify(undo.enabled)
+        keyClick(Qt.Key_Z, Qt.ControlModifier)
+        compare(App.unreadCountInView(3, 0), 4)
+        wait(Style.d(Style.toast) + 50)
+        verify(!toast.shown)
+    }
+    function test_undoMarkReadDefersToSearch() {
+        const win = makeWin(900, true)
+        activate(win)
+        compare(App.unreadCountInView(3, 0), 4)
+        keyClick(Qt.Key_A)
+        compare(App.unreadCountInView(3, 0), 0)
+        keyClick(Qt.Key_Slash)
+        keyClick(Qt.Key_A)
+        compare(App.articles.searchQuery, "a")
+        keyClick(Qt.Key_Z, Qt.ControlModifier)
+        compare(App.articles.searchQuery, "")
+        compare(App.unreadCountInView(3, 0), 0)
+        keyClick(Qt.Key_Escape)
+        verify(win.keysEnabled)
+        keyClick(Qt.Key_Z, Qt.ControlModifier)
+        compare(App.unreadCountInView(3, 0), 4)
+    }
     function test_markAllReadRefreshesOpenArticleOnce() {
         const win = makeWin(1400)
         bulkFeed = TestSeed.addFeedWithUnread(1201)

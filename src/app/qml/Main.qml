@@ -332,7 +332,19 @@ ApplicationWindow {
         function onAddFreshRss() { freshRss.accountId = 0; freshRss.show() }
         function onRelogin(id) { freshRss.accountId = id; freshRss.show() }
         function onRemoveAccount(id) { win.confirmAction = "removeAccount"; win.confirmAccountId = id; confirm.message = "Remove this account and its articles from Rill?"; confirm.show() } }
-    Toast { id: toast }
+    Toast {
+        id: toast
+        enabled: !win.modal
+        onUndoRequested: App.undoMarkRead()
+    }
+    Connections {
+        target: App
+        function onMarkReadUndoFailed() { toast.showUndo("Couldn’t undo mark all read. Try again.") }
+        function onMarkReadUndoChanged(count) {
+            if (count > 0) toast.showUndo("Marked " + count + (count === 1 ? " article" : " articles") + " as read")
+            else toast.dismissUndo()
+        }
+    }
     Connections { target: App; function onToast(message) { toast.show(message) } function onRaiseRequested() { win.raise(); win.requestActivate() } }
 
     // ---- keyboard map -----------------------------------------------------------
@@ -367,6 +379,7 @@ ApplicationWindow {
     Shortcut { sequences: ["Space"]; enabled: win.keysEnabled; onActivated: articleView.pageDown() }
     Shortcut { sequences: ["Shift+Space"]; enabled: win.keysEnabled; onActivated: articleView.pageUp() }
     Shortcut { sequences: ["C"]; enabled: win.keysEnabled; onActivated: articleList.clearRead() }
+    Shortcut { sequence: "Ctrl+Z"; autoRepeat: false; enabled: win.keysEnabled; onActivated: App.undoMarkRead() }
     Shortcut { sequences: ["A"]; autoRepeat: false; enabled: win.keysEnabled; onActivated: win.markAllRead() }
     Shortcut { sequences: ["/"]; enabled: win.keysEnabled; onActivated: { win.ensureFocusVisible(2); articleList.focusSearch() } }
     Shortcut { sequences: ["Ctrl+F"]; enabled: !win.modal; onActivated: { win.ensureFocusVisible(2); articleList.focusSearch() } }

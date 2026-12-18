@@ -2,9 +2,9 @@
 
 namespace rill::schema {
 
-// Until the first release, edit this single baseline in place. Both local
-// subscription editing and reordering use this definition.
-inline constexpr int kVersion = 1;
+inline constexpr int kVersion = 2;
+// Keep the pre-release v1 baseline intact. New databases take the same
+// migration path as existing libraries.
 inline constexpr char kSchema[] = R"SQL(
 CREATE TABLE accounts (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -109,6 +109,13 @@ CREATE TABLE pruned_articles (
 ) WITHOUT ROWID;
 CREATE TABLE schema_version (version INTEGER NOT NULL);
 INSERT INTO schema_version(version) VALUES (1);
+)SQL";
+
+// A v1 client may have sent any queued edit before closing or losing a reply.
+inline constexpr char kUpgradeToV2[] = R"SQL(
+ALTER TABLE pending_actions ADD COLUMN delivery_started INTEGER NOT NULL DEFAULT 0;
+UPDATE pending_actions SET delivery_started = 1;
+UPDATE schema_version SET version = 2;
 )SQL";
 
 }
