@@ -1163,7 +1163,7 @@ private slots:
         const auto changes = s.applyRemoteState(f.accountId, {}, {"tag:1", "tag:2"});
         QCOMPARE(changes.readChanged, 1);
         QCOMPARE(changes.starChanged, 1);
-        const auto one = s.articleByRemoteId("tag:1"), two = s.articleByRemoteId("tag:2");
+        const auto one = s.articleByRemoteId(f.accountId, "tag:1"), two = s.articleByRemoteId(f.accountId, "tag:2");
         QVERIFY(!one->isRead && one->isStarred);
         QVERIFY(two->isRead && !two->isStarred);
     }

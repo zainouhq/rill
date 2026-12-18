@@ -293,10 +293,17 @@ bool SyncEngine::applyBatch(const AccountRecord& account, const ItemBatch& batch
     }
     if (!batch.remoteArticles.isEmpty()) {
         QHash<QString, qint64> feedByRemote;
-        for (const auto& f : m_store.feeds(account.id)) feedByRemote[f.remoteId] = f.id;
+        QSet<qint64> owned;
+        for (const auto& f : m_store.feeds(account.id)) {
+            owned.insert(f.id);
+            if (!f.remoteId.isEmpty()) feedByRemote.insert(f.remoteId, f.id);
+        }
         for (auto art : batch.remoteArticles) {
             if (art.feedId == 0) art.feedId = feedByRemote.value(art.feedRemoteId, 0);
             if (art.feedId == 0) { qCWarning(rillSync) << "remote article without feed" << art.remoteId; continue; }
+            // A pre-resolved ID must agree with both the owner and any supplied stream.
+            if (!owned.contains(art.feedId) || (!art.feedRemoteId.isEmpty() && feedByRemote.value(art.feedRemoteId) != art.feedId))
+                return m_store.endBulk(false);
             if (art.fetchedAt == 0) art.fetchedAt = now;
             if (!m_store.insertRemoteArticle(art)) return m_store.endBulk(false);
         }

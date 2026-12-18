@@ -1097,12 +1097,20 @@ QList<ArticleRecord> Store::articlesByIds(const QList<qint64>& ids, Fields field
     return out;
 }
 
-std::optional<ArticleRecord> Store::articleByRemoteId(const QString& remoteId) const {
+std::optional<ArticleRecord> Store::articleByRemoteId(qint64 accountId, const QString& remoteId,
+                                                      std::optional<qint64> feedId) const {
     QSqlQuery q(m_db);
-    q.prepare(QStringLiteral("SELECT %1 FROM articles WHERE remote_id = ?").arg(kArticleColumns));
+    q.prepare(QStringLiteral("SELECT %1 FROM articles WHERE remote_id = ? "
+                             "AND feed_id IN (SELECT id FROM feeds WHERE account_id = ?) "
+                             "AND (? IS NULL OR feed_id = ?) LIMIT 2").arg(kArticleColumns));
     q.addBindValue(remoteId);
-    if (exec(q, "articleByRemoteId") && q.next()) return articleFrom(q);
-    return std::nullopt;
+    q.addBindValue(accountId);
+    q.addBindValue(optId(feedId));
+    q.addBindValue(optId(feedId));
+    if (!exec(q, "articleByRemoteId") || !q.next()) return std::nullopt;
+    const auto article = articleFrom(q);
+    if (q.next()) return std::nullopt; // Ambiguous without a feed.
+    return article;
 }
 
 void Store::setRead(qint64 articleId, bool read) {

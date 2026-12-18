@@ -38,6 +38,68 @@ class tst_syncengine : public QObject {
         e.setIntervalMinutes(15);
     }
 private slots:
+    void overlappingRemoteIdsStayWithTheirAccount() {
+        Store store; QVERIFY(store.open(":memory:"));
+        auto add = [&](QString kind, QString name) {
+            AccountRecord a; a.kind = kind; a.name = name; a.endpoint = "https://" + name;
+            FeedRecord f; f.accountId = store.addAccount(a); f.url = "https://example.test/rss";
+            if (kind != "local") f.remoteId = "10";
+            f.id = store.upsertFeed(f);
+            return f;
+        };
+        const auto local = add("local", "local");
+        const auto a = add("fake", "first"), b = add("fake", "second");
+        SyncEngine e(store); e.setRetentionDays(0);
+        QList<PendingAction> pushed;
+        bool reconnect = false, remove = false;
+        e.setSourceFactory([&](const AccountRecord& account, QObject* parent) -> Source* {
+            if (account.kind != "fake") return nullptr;
+            auto* src = new FakeSource(parent);
+            src->pushedSink = &pushed;
+            ArticleRecord item; item.feedRemoteId = "10"; item.remoteId = item.guid = "42";
+            item.title = account.name;
+            src->batch.remoteArticles << item;
+            if (account.id == a.accountId && reconnect) {
+                src->onFetchItems = [&] { store.setAccountAuthToken(a.accountId, "new"); };
+                // A stale pre-resolved row must not redirect this account's response.
+                item.feedId = b.id;
+                src->batch.remoteArticles << item;
+                item.feedId = local.id;
+                src->batch.remoteArticles << item;
+            }
+            if (account.id == a.accountId && remove)
+                src->onFetchItems = [&] { store.removeAccount(a.accountId); };
+            return src;
+        });
+        RUN_AND_WAIT(e, e.refreshAll(true));
+        const auto first = store.articles({ViewKind::Feed, a.id}).first();
+        const auto second = store.articles({ViewKind::Feed, b.id}).first();
+        QCOMPARE(store.articleByRemoteId(b.accountId, "42", b.id)->id, second.id);
+        QVERIFY(!store.articleByRemoteId(a.accountId, "42", b.id));
+        store.setRead(first.id, true); store.setStarred(first.id, true);
+        e.queue().record(a.accountId, first.id, "read", kNow);
+        e.queue().record(a.accountId, first.id, "star", kNow);
+        reconnect = true;
+        RUN_AND_WAIT(e, e.refreshFeed(a.id));
+        QCOMPARE(pushed.size(), 2);
+        for (const auto& action : pushed) QCOMPARE(action.accountId, a.accountId);
+        QCOMPARE(store.account(a.accountId)->authToken, "new");
+        QCOMPARE(store.article(second.id)->title, "second");
+        QVERIFY(store.articles({ViewKind::Feed, local.id}).isEmpty());
+        QVERIFY(!store.account(a.accountId)->lastError.isEmpty());
+        reconnect = false;
+        RUN_AND_WAIT(e, e.refreshFeed(a.id));
+        QVERIFY(store.account(a.accountId)->lastError.isEmpty());
+        QVERIFY(store.article(first.id)->isRead && store.article(first.id)->isStarred);
+        remove = true;
+        RUN_AND_WAIT(e, e.refreshFeed(a.id));
+        QVERIFY(!store.account(a.accountId));
+        QVERIFY(!store.article(first.id));
+        QVERIFY(!store.article(second.id)->isRead);
+        QVERIFY(!store.article(second.id)->isStarred);
+        QCOMPARE(store.feeds(b.accountId).first().id, b.id);
+        QCOMPARE(store.feeds(local.accountId).first().id, local.id);
+    }
     void refreshFromOldAddressCannotOverwriteCorrection() {
         FakeHttpServer server;
         Store store; QVERIFY(store.open(":memory:"));
