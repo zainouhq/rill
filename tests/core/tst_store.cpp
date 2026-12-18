@@ -2,6 +2,7 @@
 #include <thread>
 #include <QTemporaryDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QScopeGuard>
 #include <QSqlDatabase>
 #include <QSqlError>
@@ -111,6 +112,81 @@ private slots:
         QVERIFY(q.exec("DROP TABLE pending_actions"));
         Store retry; QVERIFY(retry.open(path));
         QCOMPARE(retry.schemaVersion(), 2);
+    }
+    void readOnlySnapshotSummaries() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("snapshot.db");
+        {
+            Store missing; QString error;
+            QVERIFY(!missing.openSnapshot(path, &error));
+            QVERIFY2(error.startsWith("Cannot open"), qPrintable(error));
+        }
+        QVERIFY(!QFile::exists(path));
+        { Store initial; QVERIFY(initial.open(path)); }
+        const auto sql = [&](const QStringList& statements) {
+            {
+                auto db = QSqlDatabase::addDatabase("QSQLITE", "snapshot");
+                db.setDatabaseName(path);
+                QVERIFY(db.open());
+                QSqlQuery q(db);
+                for (const auto& statement : statements) QVERIFY2(q.exec(statement), qPrintable(q.lastError().text()));
+            }
+            QSqlDatabase::removeDatabase("snapshot");
+        };
+        // Legacy rows may point at another account's folder. Treat both as roots.
+        sql({"INSERT INTO accounts(id,kind,name,auth_token) VALUES(1,'local','Local',NULL),(2,'freshrss','Other','SECRET')",
+             "INSERT INTO folders(id,account_id,title) VALUES(5,1,'Tech')",
+             "INSERT INTO folders(id,account_id,parent_id,title) VALUES(7,1,5,'Deep')",
+             "INSERT INTO folders(id,account_id,title) VALUES(6,2,'Remote')",
+             "UPDATE folders SET parent_id=5 WHERE id=6",
+             "INSERT INTO feeds(id,account_id,folder_id,url,title) VALUES(8,1,5,'https://host.example/rss','')",
+             "INSERT INTO feeds(id,account_id,folder_id,url,title) VALUES(10,2,5,'https://b.example/rss','B')",
+             "INSERT INTO articles(id,feed_id,guid,title,published_at,fetched_at,is_read) "
+             "VALUES(9,8,'a','A',1,1,0),(11,10,'b','B',1,1,0),(12,10,'c','C',1,1,1)"});
+        {
+            Store s; QString error;
+            QVERIFY2(s.openSnapshot(path, &error), qPrintable(error));
+            QCOMPARE(s.unreadTotal(0), std::optional<qint64>(2));
+            QCOMPARE(s.unreadTotal(2), std::optional<qint64>(1));
+            const auto feeds = s.feedSummaries(0);
+            QVERIFY(feeds && feeds->size() == 2);
+            QCOMPARE(feeds->at(0).folderId, std::optional<qint64>(5));
+            QVERIFY(!feeds->at(1).folderId);
+            const auto folders = s.folderSummaries(0);
+            QVERIFY(folders && folders->size() == 3);
+            for (const auto& folder : *folders)
+                QCOMPARE(folder.parentId, folder.id == 7 ? std::optional<qint64>(5) : std::nullopt);
+            QCOMPARE(s.folderSummaries(2)->size(), 1);
+            const auto accounts = s.accountSummaries(0);
+            QVERIFY(accounts && accounts->size() == 2);
+            QCOMPARE(accounts->at(1).kind, QStringLiteral("freshrss"));
+            QVERIFY(accounts->at(1).authToken.isEmpty());
+            QVERIFY(s.accountSummaries(99)->isEmpty());
+        }
+        // A read-only connection leaves an empty log, removed once nothing else uses the library.
+        QVERIFY(QFile::exists(path + "-wal"));
+        auto holder = QSqlDatabase::addDatabase("QSQLITE", "holder");
+        holder.setDatabaseName(path);
+        QVERIFY(holder.open());
+        QVERIFY(QSqlQuery(holder).exec("SELECT count(*) FROM articles"));
+        Store::removeIdleWal(path);
+        QVERIFY(QFile::exists(path + "-wal"));
+        holder.close();
+        holder = QSqlDatabase();
+        QSqlDatabase::removeDatabase("holder");
+        QVERIFY(!QFile::exists(path + "-wal") || QFileInfo(path + "-wal").size() == 0);
+        { Store s; QVERIFY(s.openSnapshot(path)); }
+        Store::removeIdleWal(path);
+        QVERIFY(!QFile::exists(path + "-wal") && !QFile::exists(path + "-shm"));
+
+        sql({"UPDATE schema_version SET version=1"});
+        Store old; QString error;
+        QVERIFY(!old.openSnapshot(path, &error));
+        QVERIFY2(error.contains("Open it once"), qPrintable(error));
+        sql({"UPDATE schema_version SET version=3"});
+        Store newer;
+        QVERIFY(!newer.openSnapshot(path, &error));
+        QVERIFY2(error.contains("newer"), qPrintable(error));
     }
     void literalRootAndLegacyForeignFolder() {
         QTemporaryDir dir;

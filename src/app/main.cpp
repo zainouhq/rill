@@ -69,6 +69,10 @@ int main(int argc, char* argv[]) {
         QCoreApplication::setApplicationName("rill");
         return runLibraryQuery(arguments);
     }
+    if (const auto word = unknownCommand(arguments); !word.isEmpty()) {
+        QCoreApplication app(argc, argv);
+        return rejectUnknownCommand(word);
+    }
 #ifdef Q_OS_LINUX
     // Allow imports and command help over SSH without a display server.
     const bool headless = qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM") && qEnvironmentVariableIsEmpty("DISPLAY")

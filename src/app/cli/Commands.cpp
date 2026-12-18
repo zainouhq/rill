@@ -1,6 +1,9 @@
 #include "Commands.h"
+#include "LaunchArgument.h"
 #include "Url.h"
+#include "models/FeedTitle.h"
 #include "store/Store.h"
+#include <QFileInfo>
 #include <QCommandLineParser>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -37,6 +40,7 @@ bool parse(const QStringList& arguments, Request& r) {
     if (!parser.parse(arguments)) return false;
     const auto args = parser.positionalArguments();
     r.command = args.value(0);
+    if (!libraryCommands().contains(r.command)) return false;
     const bool search = r.command == "search";
     const bool detail = r.command == "article";
     const bool list = search || r.command == "articles";
@@ -98,7 +102,7 @@ QString line(QString value) {
 
 // Read Later and OPML use addresses, which can carry tokens, as placeholder titles.
 // OPML keeps the title verbatim but canonicalizes the subscription address.
-QString displayTitle(const QString& title, const QString& url) {
+QString safeTitle(const QString& title, const QString& url) {
     const auto text = title.trimmed();
     const bool address = text.contains("://") && !normalizeWebUrl(text).isEmpty();
     const bool own = (text.contains('/') || text.contains('?') || text.contains('@'))
@@ -107,7 +111,7 @@ QString displayTitle(const QString& title, const QString& url) {
 }
 
 QJsonObject metadata(const ArticleRecord& a) {
-    return {{"id", QString::number(a.id)}, {"feedId", QString::number(a.feedId)}, {"title", displayTitle(a.title, a.url)},
+    return {{"id", QString::number(a.id)}, {"feedId", QString::number(a.feedId)}, {"title", safeTitle(a.title, a.url)},
             {"publishedAt", a.publishedAt}, {"read", a.isRead}, {"starred", a.isStarred}};
 }
 
@@ -128,12 +132,35 @@ bool query(Store& store, const Request& r, QJsonObject& result, QTextStream& tex
         if (!feeds) return false;
         QJsonArray rows;
         for (const auto& f : *feeds) {
-            const auto title = displayTitle(f.title, f.url);
+            // As in the sidebar, an untitled feed shows its host.
+            const auto title = safeTitle(rill::displayTitle(f), f.url);
             rows.append(QJsonObject{{"id", QString::number(f.id)}, {"accountId", QString::number(f.accountId)},
                                     {"folderId", f.folderId ? QJsonValue(QString::number(*f.folderId)) : QJsonValue::Null},
                                     {"title", title}});
             text << f.id << '\t' << f.accountId << '\t' << (f.folderId ? QString::number(*f.folderId) : QString())
                  << '\t' << line(title) << '\n';
+        }
+        result["items"] = rows;
+    } else if (r.command == "folders") {
+        const auto folders = store.folderSummaries(account);
+        if (!folders) return false;
+        QJsonArray rows;
+        for (const auto& f : *folders) {
+            const auto title = safeTitle(f.title, {});
+            rows.append(QJsonObject{{"id", QString::number(f.id)}, {"accountId", QString::number(f.accountId)},
+                                    {"parentId", f.parentId ? QJsonValue(QString::number(*f.parentId)) : QJsonValue::Null},
+                                    {"title", title}});
+            text << f.id << '\t' << f.accountId << '\t' << (f.parentId ? QString::number(*f.parentId) : QString())
+                 << '\t' << line(title) << '\n';
+        }
+        result["items"] = rows;
+    } else if (r.command == "accounts") {
+        const auto accounts = store.accountSummaries(account);
+        if (!accounts) return false;
+        QJsonArray rows;
+        for (const auto& a : *accounts) {
+            rows.append(QJsonObject{{"id", QString::number(a.id)}, {"kind", a.kind}, {"name", a.name}});
+            text << a.id << '\t' << line(a.kind) << '\t' << line(a.name) << '\n';
         }
         result["items"] = rows;
     } else if (r.command == "article") {
@@ -177,29 +204,48 @@ bool query(Store& store, const Request& r, QJsonObject& result, QTextStream& tex
     }
     return true;
 }
+
+void printUsage() {
+    QTextStream(stderr)
+        << "Usage: rill status|feeds|folders|accounts|articles|article ID|search TEXT [--json] [--db PATH] [--account ID]\n"
+           "  articles, search: [--scope all|read-later|feed:ID|folder:ID] [--unread|--starred]\n"
+           "                    [--since SECONDS] [--after CURSOR] [--limit 1-1000]\n"
+           "  search: [--mode expanded|exact]\n";
+}
+}
+
+int rejectUnknownCommand(const QString& word) {
+    if (libraryCommands().contains(word))
+        QTextStream(stderr) << "Launch options cannot be combined with " << word << ".\n";
+    else
+        QTextStream(stderr) << "Unknown command: " << line(word) << ". Run 'rill -- " << line(word)
+                            << "' to save it as a web address.\n";
+    printUsage();
+    return 2;
 }
 
 int runLibraryQuery(const QStringList& arguments) {
     Request request;
     if (!parse(arguments, request)) {
-        QTextStream(stderr)
-            << "Usage: rill status|feeds|articles|article ID|search TEXT [--json] [--db PATH] [--account ID]\n"
-               "  articles, search: [--scope all|read-later|feed:ID|folder:ID] [--unread|--starred]\n"
-               "                    [--since SECONDS] [--after CURSOR] [--limit 1-1000]\n"
-               "  search: [--mode expanded|exact]\n";
+        printUsage();
         return 2;
     }
     QJsonObject result{{"version", 1}, {"command", request.command}};
     QString output;
     QTextStream text(&output);
+    // Files a read-only connection creates but cannot remove. Existing ones belong to another connection.
+    const bool idle = !QFileInfo::exists(request.path + "-wal") && !QFileInfo::exists(request.path + "-shm");
+    QString error;
+    bool ok;
     {
         rill::Store store;
-        QString error;
-        if (!store.openSnapshot(request.path, &error) || !query(store, request, result, text, error)) {
-            QTextStream(stderr) << error << '\n';
-            return 1;
-        }
+        ok = store.openSnapshot(request.path, &error) && query(store, request, result, text, error);
     } // Release the snapshot before a slow output pipe can block.
+    if (idle) rill::Store::removeIdleWal(request.path);
+    if (!ok) {
+        QTextStream(stderr) << error << '\n';
+        return 1;
+    }
     const auto bytes = request.json ? QJsonDocument(result).toJson(QJsonDocument::Compact) + '\n' : output.toUtf8();
     if (fwrite(bytes.constData(), 1, bytes.size(), stdout) != size_t(bytes.size()) || fflush(stdout)) {
         QTextStream(stderr) << "Cannot write query result.\n";

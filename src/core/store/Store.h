@@ -88,6 +88,9 @@ public:
     bool open(const QString& path, QString* error = nullptr);
     // One read-only snapshot of an existing, current library. No migrations.
     bool openSnapshot(const QString& path, QString* error = nullptr);
+    // Remove an empty WAL log and shared memory left by read-only connections
+    // when no other connection has the library open.
+    static void removeIdleWal(const QString& path);
     std::optional<qint64> unreadTotal(qint64 accountId = 0) const;
     bool isOpen() const;
     QString databasePath() const { return m_db.databaseName(); }
@@ -126,6 +129,8 @@ public:
     qint64 upsertFeed(const FeedRecord& f);
     QList<FeedRecord> feeds(std::optional<qint64> accountId = std::nullopt) const;
     std::optional<QList<FeedRecord>> feedSummaries(qint64 accountId) const;
+    std::optional<QList<FolderRecord>> folderSummaries(qint64 accountId) const;
+    std::optional<QList<AccountRecord>> accountSummaries(qint64 accountId) const;
     std::optional<FeedRecord> feed(qint64 id) const;
     bool updateFeed(const FeedRecord& f);
     bool editFeedDetails(const FeedRecord& f, bool move);

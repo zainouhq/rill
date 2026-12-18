@@ -9,6 +9,8 @@
 #include <QSqlQuery>
 #include <QVariant>
 #include <QFile>
+#include <QFileInfo>
+#include <QUrl>
 #include <QScopeGuard>
 #include <QThread>
 #include <algorithm>
@@ -159,6 +161,24 @@ bool Store::openSnapshot(const QString& path, QString* error) {
     if (version > schema::kVersion) return fail("The library was created by a newer version of Rill.");
     if (!hasLibraryColumns(m_db) || !hasQueueColumns(m_db)) return fail("Incompatible library schema.");
     return true;
+}
+
+void Store::removeIdleWal(const QString& path) {
+    // A writable close checkpoints the log, so only touch an empty one.
+    const QFileInfo log(path + "-wal");
+    if (!log.exists() || log.size() != 0) return;
+    static int counter = 0;
+    const QString name = QStringLiteral("rill_idle_wal_%1").arg(++counter);
+    {
+        auto db = QSqlDatabase::addDatabase("QSQLITE", name);
+        db.setConnectOptions("QSQLITE_OPEN_URI");
+        db.setDatabaseName(QUrl::fromLocalFile(QFileInfo(path).absoluteFilePath()).toString(QUrl::FullyEncoded) + "?mode=rw");
+        // The last connection to close removes the log and shared memory.
+        // SQLite keeps both while any other connection has the library open.
+        if (db.open()) QSqlQuery(db).exec("SELECT 1 FROM sqlite_master LIMIT 1");
+        db.close();
+    }
+    QSqlDatabase::removeDatabase(name);
 }
 
 std::optional<qint64> Store::unreadTotal(qint64 accountId) const {
@@ -862,6 +882,47 @@ std::optional<QList<FeedRecord>> Store::feedSummaries(qint64 accountId) const {
         f.title = q.value(3).toString();
         f.url = q.value(4).toString();
         rows.append(f);
+    }
+    if (q.lastError().isValid()) return {};
+    return rows;
+}
+
+std::optional<QList<FolderRecord>> Store::folderSummaries(qint64 accountId) const {
+    // As in the sidebar, a stale or foreign parent means a root folder.
+    QString sql = "SELECT d.id, d.account_id, p.id, d.title FROM folders d "
+                  "LEFT JOIN folders p ON p.id = d.parent_id AND p.account_id = d.account_id ";
+    if (accountId) sql += "WHERE d.account_id = ? ";
+    sql += "ORDER BY d.account_id, d.sort_order, d.id";
+    QSqlQuery q(m_db);
+    if (!q.prepare(sql)) return {};
+    if (accountId) q.addBindValue(accountId);
+    if (!q.exec()) return {};
+    QList<FolderRecord> rows;
+    while (q.next()) {
+        FolderRecord f;
+        f.id = q.value(0).toLongLong();
+        f.accountId = q.value(1).toLongLong();
+        if (!q.value(2).isNull()) f.parentId = q.value(2).toLongLong();
+        f.title = q.value(3).toString();
+        rows.append(f);
+    }
+    if (q.lastError().isValid()) return {};
+    return rows;
+}
+
+std::optional<QList<AccountRecord>> Store::accountSummaries(qint64 accountId) const {
+    QSqlQuery q(m_db);
+    if (!q.prepare(accountId ? "SELECT id, kind, name FROM accounts WHERE id = ?" : "SELECT id, kind, name FROM accounts ORDER BY id"))
+        return {};
+    if (accountId) q.addBindValue(accountId);
+    if (!q.exec()) return {};
+    QList<AccountRecord> rows;
+    while (q.next()) {
+        AccountRecord a;
+        a.id = q.value(0).toLongLong();
+        a.kind = q.value(1).toString();
+        a.name = q.value(2).toString();
+        rows.append(a);
     }
     if (q.lastError().isValid()) return {};
     return rows;

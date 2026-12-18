@@ -1,6 +1,7 @@
 #include "LaunchArgument.h"
 
 #include <QFileInfo>
+#include <QRegularExpression>
 #include <QUrl>
 #include "Url.h"
 
@@ -22,15 +23,38 @@ LaunchArgument classifyLaunchArgument(const QString& arg) {
     return {feedLink ? LaunchArgument::Subscribe : LaunchArgument::AddUrl, web.toString()};
 }
 
+namespace {
+const QStringList kQueryValues{"--db", "--account", "--scope", "--since", "--after", "--limit", "--mode"};
+const QStringList kQueryFlags{"--json", "--unread", "--starred"};
+const QStringList kLaunchValues{"--db", "--import", "--add", "--socket", "--width"};
+}
+
+const QStringList& libraryCommands() {
+    static const QStringList commands{"status", "feeds", "folders", "accounts", "articles", "article", "search"};
+    return commands;
+}
+
 bool isLibraryQuery(const QStringList& arguments) {
     // Query options may precede the command. Skip their values, which can be command names.
-    static const QStringList valued{"--db", "--account", "--scope", "--since", "--after", "--limit", "--mode"};
-    static const QStringList flags{"--json", "--unread", "--starred"};
     for (int i = 1; i < arguments.size(); ++i) {
         const auto& arg = arguments[i];
-        if (valued.contains(arg)) { ++i; continue; }
-        if (flags.contains(arg) || valued.contains(arg.section('=', 0, 0))) continue;
-        return arg == "status" || arg == "feeds" || arg == "articles" || arg == "article" || arg == "search";
+        if (kQueryValues.contains(arg)) { ++i; continue; }
+        if (kQueryFlags.contains(arg) || kQueryValues.contains(arg.section('=', 0, 0))) continue;
+        return libraryCommands().contains(arg);
     }
     return false;
+}
+
+QString unknownCommand(const QStringList& arguments) {
+    static const QRegularExpression word(QStringLiteral("^[A-Za-z][A-Za-z0-9-]*$"));
+    for (int i = 1; i < arguments.size(); ++i) {
+        const auto& arg = arguments[i];
+        if (arg == "--") return {};
+        if (arg.startsWith('-')) {
+            if (!arg.contains('=') && (kLaunchValues.contains(arg) || kQueryValues.contains(arg))) ++i;
+            continue;
+        }
+        return word.match(arg).hasMatch() ? arg : QString();
+    }
+    return {};
 }

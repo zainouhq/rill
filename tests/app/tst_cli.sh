@@ -57,6 +57,8 @@ def query(*args):
     return result
 
 assert run('articles') == ''
+# A query on a closed library leaves no WAL files behind.
+assert not Path(path + '-wal').exists() and not Path(path + '-shm').exists()
 
 # OPML keeps titles verbatim, including private addresses that differ from the canonical feed URL.
 opml = Path(path).with_name('private.opml')
@@ -95,7 +97,24 @@ assert any(row.split('\t')[2] == str(folder) for row in run('feeds').splitlines(
 assert json.loads(run('--account','99','--json','status'))['unread'] == 1
 run('--unread','status',code=2)
 assert 'No account' in run('status','--account','12345',code=1)
-assert query('feeds','--account','99')['items'][0]['title'] == '日本語'
+# Mistyped or mixed commands are usage errors, never Read Later saves.
+assert 'Unknown command' in run('help',code=2)
+assert 'cannot be combined' in run('--width','800','status',code=2)
+# Folders and accounts list local IDs. A foreign parent is a root, and credentials stay hidden.
+with db:
+    db.execute("INSERT INTO folders(id,account_id,title) VALUES(77,99,'Remote')")
+    db.execute('UPDATE folders SET parent_id=? WHERE id=77', (folder,))
+    db.execute("INSERT INTO feeds(id,account_id,folder_id,title,url) VALUES(98,99,77,'','https://host.example/rss?token=SECRET')")
+version = db.execute('pragma data_version').fetchone()
+assert query('folders','--account','99')['items'] == [{'id':'77','accountId':'99','parentId':None,'title':'Remote'}]
+assert run('folders','--account','99') == '77\t99\t\tRemote\n'
+assert any(row['parentId'] == str(folder) for row in query('folders')['items'])
+assert query('accounts','--account','99')['items'] == [{'id':'99','kind':'miniflux','name':'Work'}]
+assert run('accounts','--account','99') == '99\tminiflux\tWork\n'
+assert [row['kind'] for row in query('accounts')['items']] == ['local','readlater','miniflux']
+# As in the sidebar, an untitled feed shows its host.
+assert [row['title'] for row in query('feeds','--account','99')['items']] == ['host.example','日本語']
+assert '日本語' in [row['title'] for row in query('feeds','--account','99')['items']]
 for command in [('articles',), ('search','planet','--mode','expanded')]:
     first = query(*command,'--limit','1')
     assert first['items'][0]['id'] == '9007199254740993'
