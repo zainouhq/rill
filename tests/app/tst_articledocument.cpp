@@ -68,6 +68,22 @@ private slots:
         QVERIFY(css.contains("img, video { max-width: 100%; height: auto; }"));
         QVERIFY(css.contains("aspect-ratio: attr(width type(<number>)) / attr(height type(<number>))"));
     }
+    void imagePolicyPrecedesArticleMarkup() {
+        QTemporaryDir dir;
+        ThemeProvider theme(dir.path());
+        ArticleDocumentOptions opt;
+        opt.remoteImages = false;
+        const QString html = "<img src='photo' alt='Mountain lake'>";
+        const QString blocked = articleDocument(html, {}, theme, opt);
+        QVERIFY(blocked.contains(html));
+        QVERIFY(blocked.indexOf("img-src data:") > 0);
+        QVERIFY(blocked.indexOf("img-src data:") < blocked.indexOf(html));
+        QVERIFY(!blocked.contains("https:"));
+        opt.loadImagesOnce = true;
+        const QString once = articleDocument(html, {}, theme, opt);
+        QVERIFY(once.contains("img-src data: http: https:"));
+        QVERIFY(once.contains("script-src 'none'"));
+    }
     void documentWrapsBodyWithBaseAndStyle() {
         QTemporaryDir dir;
         ThemeProvider theme(dir.path());

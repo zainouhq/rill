@@ -175,6 +175,10 @@ public:
         m_pages.insert(path, html.toUtf8());
         return QStringLiteral("http://127.0.0.1:%1%2").arg(m_server.serverPort()).arg(path);
     }
+    Q_INVOKABLE bool cacheReader(qint64 id, const QString& url, const QString& html) {
+        return m_store.setReaderHtml(id, url, html);
+    }
+    Q_INVOKABLE QStringList imageRequests() const { return m_images; }
     // The User-Agent of every request the server has answered.
     Q_INVOKABLE QStringList userAgents() const { return m_agents; }
     // A loopback URL nothing listens on: loading it fails with "connection refused".
@@ -199,6 +203,18 @@ private:
         for (const QByteArray& line : lines)
             if (line.toLower().startsWith("user-agent:")) m_agents << QString::fromUtf8(line.mid(11).trimmed());
         m_requests.remove(s);
+        if (path.startsWith("/images/")) {
+            m_images << QString::fromUtf8(path);
+            if (path.endsWith("/redirect")) {
+                s->write("HTTP/1.1 302 Found\r\nLocation: " + path + "-target\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+            } else {
+                const auto gif = QByteArray::fromBase64("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==");
+                s->write("HTTP/1.1 200 OK\r\nContent-Type: image/gif\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: "
+                         + QByteArray::number(gif.size()) + "\r\n\r\n" + gif);
+            }
+            s->disconnectFromHost();
+            return;
+        }
         const auto page = m_pages.constFind(QString::fromUtf8(path));
         const bool found = page != m_pages.constEnd();
         const QByteArray body = found ? *page : QByteArray("not found");
@@ -211,7 +227,7 @@ private:
     QTcpServer m_server;
     QHash<QString, QByteArray> m_pages;
     QHash<QTcpSocket*, QByteArray> m_requests;
-    QStringList m_agents;
+    QStringList m_agents, m_images;
     rill::Store& m_store;
     qint64 m_accountId;
     QList<qint64> m_seedIds;

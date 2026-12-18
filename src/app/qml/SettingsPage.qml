@@ -78,6 +78,11 @@ FocusScope {
                         Row { spacing: 4
                             Repeater { model: [15, 17, 19, 21]
                                 ToolButton { required property int modelData; width: Style.fit(36); glyph: modelData + ""; active: App.settings.readingFontSize === modelData; onClicked: App.settings.readingFontSize = modelData } } } }
+                    SettingRow {
+                        label: "Load remote images"
+                        hint: "Applies to Feed and Reader. When off, embedded players are also blocked. Opening the original website connects to it separately."
+                        Toggle { objectName: "remoteImages"; checked: App.settings.remoteImages; onToggled: function(c) { App.settings.remoteImages = c } }
+                    }
                     SettingRow { label: "Bionic Reading"; hint: "Shift+B toggles this setting"
                         Toggle { checked: App.settings.bionic; onToggled: function(c) { App.settings.bionic = c } } }
                 }

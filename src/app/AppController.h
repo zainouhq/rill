@@ -91,7 +91,7 @@ public:
     Q_INVOKABLE QString importOpml(const QString& path, bool refreshAfter = true);
     Q_INVOKABLE QString exportOpml(const QString& path);
     Q_INVOKABLE QVariantMap articleDetails(qint64 id);
-    Q_INVOKABLE QString articleHtml(qint64 id, bool readerView);
+    Q_INVOKABLE QString articleHtml(qint64 id, bool readerView, bool loadImagesOnce = false);
     Q_INVOKABLE bool hasReaderHtml(qint64 id);
     Q_INVOKABLE void requestReader(qint64 id);
     Q_INVOKABLE bool addReadLater(const QString& url);

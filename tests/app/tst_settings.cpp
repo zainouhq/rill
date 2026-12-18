@@ -21,6 +21,22 @@ private slots:
         QVERIFY(!s.sidebarCollapsed());
         QCOMPARE(s.viewMode(), 1);                // Unread
     }
+    void remoteImagesSurviveRestart() {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("rill.conf");
+        { QSettings old(path, QSettings::IniFormat); old.setValue("reading/fontSize", 21); }
+        {
+            Settings s(path);
+            QVERIFY(s.remoteImages());   // existing configuration, before the preference existed
+            QSignalSpy changed(&s, &Settings::changed);
+            s.setRemoteImages(false);
+            s.setRemoteImages(false);
+            QCOMPARE(changed.count(), 1);
+        }
+        Settings reopened(path);
+        QVERIFY(!reopened.remoteImages());
+        QCOMPARE(reopened.readingFontSize(), 21);
+    }
     void persistsAndRestrictsPermissions() {
         QTemporaryDir dir;
         const QString path = dir.path() + "/rill.conf";

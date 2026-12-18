@@ -5,6 +5,8 @@ qt_add_qml_module(rillqml
     VERSION 1.0
     STATIC
     OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/qml/Rill
+    DEPENDENCIES QtWebEngine
+    SOURCES ArticleImagePolicy.h
     QML_FILES
         Main.qml Style.qml Icons.qml KeyMap.qml ViewSwitch.qml ShortcutsDialog.qml
         FocusInset.qml PaneSplitter.qml Scrim.qml Badge.qml Toast.qml

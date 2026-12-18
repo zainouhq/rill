@@ -7,6 +7,8 @@ Item {
     property string glyph: ""
     property string label: ""
     property bool active: false
+    // A reused button can change targets while the pointer is held.
+    property int targetGeneration: 0
     signal clicked()
     width: 28; height: 28
     opacity: enabled ? 1 : 0.4
@@ -39,5 +41,12 @@ Item {
     }
     HoverHandler { id: hover }
     // Exclusive grab: the default DragThreshold policy only grabs passively, which lets the tap reach handlers under a dialog or Settings too.
-    TapHandler { id: tap; enabled: button.enabled; gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: button.clicked() }
+    TapHandler {
+        id: tap
+        enabled: button.enabled
+        gesturePolicy: TapHandler.ReleaseWithinBounds
+        property int pressedGeneration: 0
+        onPressedChanged: if (pressed) pressedGeneration = button.targetGeneration
+        onTapped: if (pressedGeneration === button.targetGeneration) button.clicked()
+    }
 }

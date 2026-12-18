@@ -51,9 +51,112 @@ Item {
             view.closeBrowser()
             view.browserLoads = true
             view.articleId = 0
+            App.settings.remoteImages = true
             web().settings.javascriptCanOpenWindows = false
             if (fixtureFeed > 0) { TestSeed.removeFeed(fixtureFeed); fixtureFeed = 0 }
             App.settings.readingFontSize = 17; App.settings.listWidth = 320
+        }
+
+        function images(prefix) {
+            const path = "/images/" + prefix + "/"
+            return '<img alt="Mountain lake" src="' + path + 'plain">'
+                 + '<img srcset="' + path + 'choice 1x">'
+                 + '<div style="background-image:url(' + path + 'background)">Caption</div>'
+                 + '<img src="' + path + 'redirect">'
+        }
+        function expectLoad(action) {
+            statuses = []
+            action()
+            tryVerify(() => statuses.indexOf(WebEngineView.LoadSucceededStatus) >= 0, 5000)
+        }
+        function test_remoteImagesBlockedUntilRequested() {
+            App.settings.remoteImages = false
+            const url = TestSeed.servePage(images("website"))
+            const id = fixture("Images", images("feed"), url)
+            verify(TestSeed.cacheReader(id, url, images("reader")))
+            const start = TestSeed.imageRequests().length
+            open(id)
+            compare(TestSeed.imageRequests().slice(start), [])
+            compare(appJs("document.images[0].alt"), "Mountain lake")
+            expectLoad(() => view.load(false))
+            compare(TestSeed.imageRequests().slice(start), [])
+            const once = findChild(view, "loadImagesOnce")
+            verify(once.visible)
+            expectLoad(() => mouseClick(once))
+            verify(!once.visible)
+            verify(!App.settings.remoteImages)
+            compare(appJs("document.images[0].naturalWidth"), 1)
+            const paths = prefix => ["background", "choice", "plain", "redirect", "redirect-target"].map(p => "/images/" + prefix + "/" + p)
+            compare(TestSeed.imageRequests().slice(start).sort(), paths("feed"))
+            const afterFeed = TestSeed.imageRequests().length
+            expectLoad(() => view.toggleReader())
+            verify(view.readerView)
+            compare(TestSeed.imageRequests().slice(afterFeed), [])
+            once.forceActiveFocus()
+            expectLoad(() => keyClick(Qt.Key_Return))
+            compare(TestSeed.imageRequests().slice(afterFeed).sort(), paths("reader"))
+            const afterReader = TestSeed.imageRequests().length
+            open(fixture("Other", images("other"), TestSeed.servePage("Other")))
+            open(id)
+            compare(TestSeed.imageRequests().slice(afterReader), [])
+            verify(once.visible)
+            verify(view.openBrowser())
+            tryVerify(() => TestSeed.imageRequests().length >= afterReader + 5)
+            compare(TestSeed.imageRequests().slice(afterReader).sort(), paths("website"))
+        }
+
+        function test_imagePressCannotGrantNextArticle() {
+            App.settings.remoteImages = false
+            const start = TestSeed.imageRequests().length
+            open(fixture("First", images("first"), TestSeed.servePage("First")))
+            const once = findChild(view, "loadImagesOnce")
+            mousePress(once)
+            open(fixture("Second", images("second"), TestSeed.servePage("Second")))
+            mouseRelease(once)
+            verify(once.visible)
+            compare(TestSeed.imageRequests().slice(start), [])
+        }
+        function test_profileBlocksEvenWithoutDocumentPolicy() {
+            const url = TestSeed.servePage("Article")
+            const id = fixture("Policy", images("initial"), url)
+            open(id)
+            expectLoad(() => { App.settings.remoteImages = false })
+            const start = TestSeed.imageRequests().length
+            // Exercise the guard independently of the generated document's CSP.
+            expectLoad(() => web().loadHtml(images("raw"), url))
+            compare(TestSeed.imageRequests().slice(start), [])
+            expectLoad(() => { App.settings.remoteImages = true })
+            compare(TestSeed.imageRequests().length, start + 5)
+            compare(appJs("document.images[0].naturalWidth"), 1)
+        }
+        function test_remoteImageControls_data() {
+            return [ {tag: "dark small", dark: true, size: 12}, {tag: "light large", dark: false, size: 20},
+                     {tag: "light small", dark: false, size: 12}, {tag: "dark large", dark: true, size: 20} ]
+        }
+        function test_remoteImageControls(data) {
+            Style.reduceMotion = true
+            try {
+                root.width = 480
+                verify(TestSeed.setTheme(data.dark, data.size))
+                App.settings.remoteImages = false
+                open(fixture("Layout", images("layout"), TestSeed.servePage("Original")))
+                const once = findChild(view, "loadImagesOnce")
+                const label = find(once, o => o.text === "Load images once")
+                verify(label.width <= once.width && label.height <= once.height)
+                once.forceActiveFocus()
+                expectLoad(() => keyClick(Qt.Key_Return))
+                verify(view.activeFocus)
+                const start = TestSeed.imageRequests().length
+                view.browserLoads = false
+                expectLoad(() => verify(view.openBrowser()))
+                view.closeBrowser()
+                verify(once.visible)
+                compare(TestSeed.imageRequests().slice(start), [])
+            } finally {
+                view.articleId = 0
+                root.width = 900
+                TestSeed.setTheme(true, 12)
+            }
         }
 
         // M3: every new-window request used to be copied; only a middle click (background tab) copies.

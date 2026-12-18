@@ -9,6 +9,11 @@ Rectangle {
     property int articleId: 0
     property var info: ({})
     property bool readerView: false
+    readonly property bool automaticImages: App.settings.remoteImages
+    property bool imagesOnce: false
+    readonly property bool awayFromArticle: browserOpen || (stackMode && !paneFocused)
+    onAwayFromArticleChanged: if (awayFromArticle && imagesOnce) load(readerView)
+    onAutomaticImagesChanged: if (articleId > 0) load(readerView)
     property bool readerLoading: false
     property bool loadFailed: false          // the article document itself failed to load (e.g. over Chromium's ~2 MB data: URL cap)
     property int fadeFor: 0                  // article whose pending load ends the snapshot cross-fade
@@ -90,25 +95,30 @@ Rectangle {
     // Snapshot cross-fade: grab the current page, load the new document underneath, fade the snapshot
     // out once that load has finished (onLoadingChanged), not before the new page exists.
     // Guarded against the article changing while grabToImage's callback is still pending (async).
+    property int renderGeneration: 0
     function crossFadeTo(reader) {
-        if (Style.reduceMotion || articleId <= 0) { load(reader); return }
+        if (imagesOnce || Style.reduceMotion || articleId <= 0) { load(reader); return }
         const id = articleId
-        const wantReader = reader
+        const generation = ++renderGeneration
         const grabbing = web.grabToImage(function(result) {
-            if (id !== pane.articleId) return
+            if (id !== pane.articleId || generation !== pane.renderGeneration) return
             snapshot.source = result.url
             snapshot.opacity = 1
             pane.fadeFor = id
-            load(wantReader)
+            load(reader)
         })
         if (!grabbing) load(reader)              // e.g. window not shown: no snapshot, but still render
     }
-    function load(reader) {
+    function load(reader, once = false) {
+        if (!profileReady) return
+        ++renderGeneration
+        imagesOnce = once
+        imagePolicy.setImagePolicy(automaticImages, once)
         renderedKey = renderKey
         if (articleId <= 0) { web.loadHtml("", ""); return }
         // A base URL only for web articles: relative links and images resolve against the site,
         // while anything else (file:, javascript:, a bare path) never becomes the document origin.
-        web.loadHtml(App.articleHtml(articleId, reader), /^https?:\/\//i.test(info.url || "") ? info.url : "")
+        web.loadHtml(App.articleHtml(articleId, reader, once), /^https?:\/\//i.test(info.url || "") ? info.url : "")
     }
 
     // Theme, reading font, size and Bionic changes re-render the open article (spec §15). App.settings
@@ -151,14 +161,19 @@ Rectangle {
     // so sites serve their normal page. Downloads are cancelled.
     WebEngineProfilePrototype { id: browserPrototype }
     WebEngineProfilePrototype { id: articlePrototype }
+    ArticleImagePolicy { id: imagePolicy }
+    property bool profileReady: false
     property WebEngineProfile browserProfile
     Component.onCompleted: {
         // instance() is only ready after the prototype completes. Never bind a
         // null profile into a WebEngineView while constructing the component.
         browserProfile = browserPrototype.instance()
         web.profile = articlePrototype.instance()
-        browserProfile.httpUserAgent = browserProfile.httpUserAgent.replace(/\s*QtWebEngine\/\S+/, "")
         web.profile.httpUserAgent = "Rill"
+        imagePolicy.install(web.profile)
+        profileReady = true
+        if (articleId > 0) load(readerView)
+        browserProfile.httpUserAgent = browserProfile.httpUserAgent.replace(/\s*QtWebEngine\/\S+/, "")
     }
     Connections {
         target: pane.browserProfile
@@ -240,9 +255,32 @@ Rectangle {
             onCopyRequested: pane.copyLink()
             onReadLaterRequested: pane.addToReadLater()
         }
+        ToolButton {
+            objectName: "loadImagesOnce"
+            id: loadImages
+            anchors { horizontalCenter: parent.horizontalCenter; top: toolbar.bottom }
+            visible: pane.articleId > 0 && !pane.awayFromArticle && !pane.automaticImages && !pane.imagesOnce
+            targetGeneration: pane.renderGeneration
+            width: Math.min(parent.width, Style.fit(180))
+            height: visible ? Style.fit(30) : 0
+            glyph: "Load images once"
+            label: "Load remote images for this article only"
+            Accessible.name: glyph
+            Keys.onShortcutOverride: event => {
+                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space)
+                    event.accepted = true
+            }
+            onClicked: {
+                if (!visible) return
+                pane.forceActiveFocus()
+                pane.load(pane.readerView, true)
+            }
+        }
         WebEngineView {
             id: web
-            anchors { left: parent.left; right: parent.right; top: pane.articleId > 0 ? toolbar.bottom : parent.top; bottom: parent.bottom }
+            // Chromium includes potentially private resource URLs in CSP diagnostics.
+            onJavaScriptConsoleMessage: function(level, message, line, source) {}
+            anchors { left: parent.left; right: parent.right; top: pane.articleId > 0 ? loadImages.bottom : parent.top; bottom: parent.bottom }
             visible: !pane.browserOpen               // kept loaded underneath, so closing the page is instant
             // A click gives the view focus, or Chromium drops clicks in cross-site iframes (embedded
             // players); Rill's window shortcuts still win over the focused view.

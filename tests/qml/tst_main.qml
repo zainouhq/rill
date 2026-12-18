@@ -37,6 +37,22 @@ TestCase {
         App.viewMode = 0; App.selectView(3, 0); tryCompare(App.articles, "count", 5)
     }
 
+    function test_loadOnceTakesPrecedenceOverListShortcuts() {
+        try {
+            App.settings.remoteImages = false
+            const win = makeWin(1400, true)
+            activate(win)
+            win.showArticle(App.articles.articleIdAt(0))
+            const once = findChild(win.parts.view, "loadImagesOnce")
+            verify(once.visible)
+            once.forceActiveFocus()
+            tryCompare(once, "activeFocus", true)
+            keyClick(Qt.Key_Return)
+            verify(win.parts.view.imagesOnce)
+        } finally {
+            App.settings.remoteImages = true
+        }
+    }
     function test_threePaneDefault() {
         const win = makeWin(1400)
         compare(win.mode, 3)

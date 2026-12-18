@@ -46,6 +46,16 @@ Item {
             compare(root.underTaps, 0); compare(root.underWheels, 0)
             verify(page.open)
         }
+        function test_remoteImagesToggle() {
+            const toggle = findChild(page, "remoteImages")
+            verify(toggle.checked)
+            for (let i = 0; i < 30 && !toggle.activeFocus; ++i) keyClick(Qt.Key_Tab)
+            verify(toggle.activeFocus)
+            keyClick(Qt.Key_Space)
+            verify(!App.settings.remoteImages)
+            keyClick(Qt.Key_Return)
+            verify(App.settings.remoteImages)
+        }
         function test_tabCyclesInsidePage() {
             const seen = []
             for (let i = 0; i < 80; ++i) {

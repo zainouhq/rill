@@ -674,15 +674,18 @@ ArticleDocumentOptions AppController::documentOptions() const {
     opt.readingFont = m_settings.readingFont();
     opt.fontSize = m_settings.readingFontSize();
     opt.bionic = m_settings.bionic();
+    opt.remoteImages = m_settings.remoteImages();
     return opt;
 }
 
-QString AppController::articleHtml(qint64 id, bool readerView) {
+QString AppController::articleHtml(qint64 id, bool readerView, bool loadImagesOnce) {
     const auto a = m_store.article(id);
     if (!a) return {};
     const QString body = (readerView && !a->readerHtml.isEmpty()) ? a->readerHtml : a->contentHtml;
     const QUrl base(a->url);
-    return articleDocument(body, isWebUrl(base) ? base : QUrl(), m_theme, documentOptions());
+    auto options = documentOptions();
+    options.loadImagesOnce = loadImagesOnce;
+    return articleDocument(body, isWebUrl(base) ? base : QUrl(), m_theme, options);
 }
 
 bool AppController::hasReaderHtml(qint64 id) {
