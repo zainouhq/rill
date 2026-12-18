@@ -51,6 +51,7 @@ struct FeedRecord {
 struct ArticleRecord {
     qint64 id = 0, feedId = 0;
     QString remoteId, guid, url, title, author, summary, contentHtml, bodyText, readerHtml;
+    QString markedTitle;       // transient: FTS5 title with match delimiters for list rows
     QString feedRemoteId;      // transient: remote feed id for rows produced by a Source, never stored
     qint64 publishedAt = 0, fetchedAt = 0;
     bool isRead = false, isStarred = false;
@@ -79,6 +80,7 @@ enum class ViewKind { ReadLater = 2, All = 3, Folder = 4, Feed = 5 };
 enum class ViewFilter { All = 0, Unread = 1, Starred = 2 };
 
 struct ViewSelector {
+    bool operator==(const ViewSelector&) const = default;
     ViewKind kind = ViewKind::All;
     qint64 id = 0;             // folder or feed id for Folder/Feed
     qint64 accountId = 0;      // 0 = any account; otherwise restrict to that account's feeds

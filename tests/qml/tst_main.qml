@@ -37,6 +37,92 @@ TestCase {
         App.viewMode = 0; App.selectView(3, 0); tryCompare(App.articles, "count", 5)
     }
 
+    function test_nextAfterRetry_data() {
+        return [{tag: "Return", key: Qt.Key_Return}, {tag: "Enter", key: Qt.Key_Enter},
+                {tag: "Space", key: Qt.Key_Space}]
+    }
+    function test_nextAfterRetry(data) {
+        App.viewMode = 1
+        const win = makeWin(1400, true)
+        activate(win)
+        const list = win.parts.list
+        list.focusSearch()
+        list.searchText = "alphx"
+        compare(App.articles.count, 2)
+        list.activate(0)
+        const selected = win.currentArticleId
+        const next = App.articles.articleIdAt(1)
+        try {
+            verify(TestSeed.setVocabularyUnavailable(true))
+            App.articles.reload()
+            const retry = findChild(list, "retryRefresh")
+            verify(retry.visible)
+            retry.forceActiveFocus()
+            tryVerify(() => retry.activeFocus)
+            verify(TestSeed.setVocabularyUnavailable(false))
+            keyClick(data.key)
+            verify(!App.articles.loadFailed)
+            verify(list.activeFocus)
+            compare(win.currentArticleId, selected)
+            keyClick(Qt.Key_J)
+            tryCompare(win, "currentArticleId", next)
+            compare(win.parts.view.info.title, "Alpha two")
+            verify(App.articleDetails(next).isRead)
+        } finally {
+            TestSeed.setVocabularyUnavailable(false)
+        }
+    }
+
+    function test_nextAfterClearingLastLiteral() {
+        bulkFeed = TestSeed.addCorrectionFeed()
+        App.viewMode = 1
+        App.selectView(5, bulkFeed)
+        const win = makeWin(1400, true)
+        activate(win)
+        const list = win.parts.list
+        list.focusSearch()
+        list.searchText = "agentc"
+        tryCompare(App.articles, "count", 1)
+        list.activate(0)
+        compare(win.parts.view.info.title, "Agentc")
+        list.forceActiveFocus()
+        keyClick(Qt.Key_C)
+        tryVerify(() => App.articles.count >= 200)
+        keyClick(Qt.Key_J)
+        tryVerify(() => win.parts.view.info.title === "Agentic 500")
+        verify(App.articles.isReadAt(0))
+        verify(!App.articles.isReadAt(1))
+    }
+
+    function test_largeSearchHit_data() {
+        return [{tag: "aboveInt", key: 2147483648}, {tag: "aboveSafeInteger", key: "9007199254740993"}]
+    }
+    function test_largeSearchHit(data) {
+        const id = data.key
+        const win = makeWin(1400, false)
+        const pane = win.parts.list
+        bulkFeed = TestSeed.addFeedWithUnread(1)
+        verify(TestSeed.seedLargeArticleId(bulkFeed, String(id)))
+        App.selectView(5, bulkFeed)
+        pane.focusSearch()
+        pane.searchText = "agentc"
+        tryCompare(App.articles, "count", 1)
+        pane.activate(0)
+        compare(pane.currentArticleId, id)
+        compare(win.currentArticleId, id)
+        compare(win.parts.view.articleId, id)
+        compare(win.parts.view.info.title, "Agentic")
+        verify(App.articleContent(id, false).body.includes("Bulk 0"))
+        compare(App.articles.rowForArticle(id), 0)
+        compare(App.articleDetails(id).id, id)
+        compare(App.articleDetails(id).title, "Agentic")
+        verify(App.articles.isReadAt(0))
+        pane.toggleRead()
+        verify(!App.articles.isReadAt(0))
+        pane.toggleStar()
+        verify(App.articleDetails(id).isStarred)
+    }
+
     function test_loadOnceTakesPrecedenceOverListShortcuts() {
         try {
             App.settings.remoteImages = false

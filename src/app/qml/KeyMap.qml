@@ -21,7 +21,8 @@ QtObject {
             ["Ctrl+Z", "undo last mark all read"],
             ["C", "clear read items"],
             ["R", "refresh all"],
-            ["/ or Ctrl+F", "search"] ] },
+            ["/ or Ctrl+F", "search"],
+            ["Ctrl+E", "toggle exact words while typing a search"] ] },
         { title: "Reading", keys: [
             ["Space / Shift+Space", "page down (then next unread) / page up"],
             ["T", "Reader View"],

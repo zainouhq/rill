@@ -130,6 +130,13 @@ public:
             m_store.setRead(m_seedIds[i], i == 2);   // only "Alpha three" starts read
         }
     }
+    Q_INVOKABLE bool setVocabularyUnavailable(bool unavailable) {
+        // The next successful search recreates the connection-local FTS vocabulary.
+        QSqlQuery q(QSqlDatabase::database(QSqlDatabase::connectionNames().filter("rill_").first()));
+        return q.exec("DROP TABLE IF EXISTS temp.search_terms")
+            && (!unavailable || q.exec("CREATE TEMP TABLE search_terms(unavailable)"));
+    }
+
     Q_INVOKABLE bool seedLargeFeedId() {
         QSqlQuery q(QSqlDatabase::database(QSqlDatabase::connectionNames().first()));
         // Change the key after insertion so later fixtures keep their usual AUTOINCREMENT range.
@@ -155,6 +162,27 @@ public:
             items << item(QStringLiteral("Bulk %1").arg(i), 1600000000 + i);
         m_store.upsertArticles(feedId, items, 1600001000);
         return feedId;
+    }
+    Q_INVOKABLE bool seedLargeArticleId(qint64 feedId, const QString& id) {
+        QSqlQuery q(QSqlDatabase::database(QSqlDatabase::connectionNames().first()));
+        // Update the title with the key to reindex the FTS row without advancing AUTOINCREMENT.
+        q.prepare("UPDATE articles SET id=?, title='Agentic' WHERE feed_id=?");
+        q.addBindValue(id.toLongLong());
+        q.addBindValue(feedId);
+        if (!q.exec() || q.numRowsAffected() != 1) return false;
+        emit m_store.articlesChanged({});
+        return true;
+    }
+    Q_INVOKABLE qint64 addCorrectionFeed() {
+        const auto feed = addFeedWithUnread(0);
+        QList<rill::ParsedItem> articles{item("Agentc", 1600000000)};
+        for (int i = 1; i <= 500; ++i)
+            articles << item(QStringLiteral("Agentic %1").arg(i), 1600000000 + i);
+        m_store.upsertArticles(feed, articles, 1600001000);
+        return feed;
+    }
+    Q_INVOKABLE void repeatExactShortcut() {
+        QTest::simulateEvent(QGuiApplication::focusWindow(), true, Qt::Key_E, Qt::ControlModifier, "e", true);
     }
     Q_INVOKABLE void repeatSpace() {
         QTest::simulateEvent(QGuiApplication::focusWindow(), true, Qt::Key_Space, Qt::NoModifier, " ", true);

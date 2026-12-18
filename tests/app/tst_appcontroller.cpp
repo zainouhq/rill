@@ -2320,6 +2320,55 @@ private slots:
         QCOMPARE(e.c.undoMarkRead(), 401);
         QCOMPARE(e.store.unreadCount({ViewKind::Feed, feed}), 402);
     }
+    void correctedSearchKeepsConfirmedAccountAndPhrase() {
+        Env e;
+        const auto fx = addRemoteAccounts(e.store);
+        ParsedItem hit; hit.guid = "hit"; hit.title = "Agentic gpt-4";
+        ParsedItem other; other.guid = "other"; other.title = "Agentic 4 before gpt";
+        QCOMPARE(e.store.upsertArticles(fx.feedA, {hit, other}, 2).inserted, 2);
+        ParsedItem literal; literal.guid = "literal"; literal.title = "Agentc gpt-4";
+        QCOMPARE(e.store.upsertArticles(fx.feedB, {literal}, 2).inserted, 1);
+        e.c.selectView(int(ViewKind::Feed), fx.feedA);
+        auto* list = e.c.articles();
+        list->setSearchQuery("agentc gpt-4");
+        QCOMPARE(list->count(), 1);
+        const auto confirmed = list->articleIdAt(0);
+        QCOMPARE(e.c.prepareMarkAllRead(), 1);
+        // A sync changes which article would be selected by a fresh search.
+        QCOMPARE(e.store.upsertArticles(fx.feedA, {literal}, 3).inserted, 1);
+        QCOMPARE(list->count(), 1);
+        const auto arrival = list->articleIdAt(0);
+        QVERIFY(arrival != confirmed);
+        QCOMPARE(e.c.confirmMarkAllRead(), 1);
+        QVERIFY(e.store.article(confirmed)->isRead);
+        QVERIFY(!e.store.article(arrival)->isRead);
+        const auto pending = e.store.pendingActions(fx.accA);
+        QCOMPARE(pending.size(), 1);
+        QCOMPARE(pending.first().articleId.value_or(0), confirmed);
+        QVERIFY(e.store.pendingActions(fx.accB).isEmpty());
+    }
+
+    void exactSearchConstrainsReadSnapshot() {
+        Env e;
+        const auto fx = addRemoteAccounts(e.store);
+        ParsedItem item; item.guid = "new"; item.title = "Rusty";
+        QCOMPARE(e.store.upsertArticles(fx.feedA, {item}, 2).inserted, 1);
+        e.c.selectView(int(ViewKind::Feed), fx.feedA);
+        auto* list = e.c.articles();
+        list->setSearchQuery("rust");
+        QCOMPARE(list->count(), 2);
+        list->setExactSearch(true);
+        QCOMPARE(list->count(), 1);
+        const auto id = list->articleIdAt(0);
+        QCOMPARE(e.c.unreadCountInView(int(ViewKind::Feed), fx.feedA), 1);
+        QCOMPARE(e.c.prepareMarkAllRead(), 1);
+        list->setExactSearch(false);
+        QCOMPARE(e.c.confirmMarkAllRead(), 1);
+        QCOMPARE(e.c.unreadCountInView(int(ViewKind::Feed), fx.feedA), 1);
+        const auto pending = e.store.pendingActions(fx.accA);
+        QCOMPARE(pending.size(), 1);
+        QCOMPARE(pending.first().articleId.value_or(0), id);
+    }
     void markAllReadDuringSearchMarksOnlyListedRows() {
         Env e;
         const RemoteFixture fx = addRemoteAccounts(e.store);
@@ -3102,6 +3151,38 @@ private slots:
         QCOMPARE(prepared, count);
         QCOMPARE(remaining, 0);
         QCOMPARE(e.store.unreadCount({ViewKind::Feed, fx.feedB}), 2);
+    }
+
+    void correctedSearchDuringQueuedStar() {
+        QTemporaryDir dir;
+        Env e(dir.filePath("library.db"));
+        const auto feed = e.addFeedWithArticles("https://local.test/feed", 0);
+        ParsedItem hit; hit.guid = "hit"; hit.title = "Agentic";
+        ParsedItem other; other.guid = "other"; other.title = "Agentc";
+        QCOMPARE(e.store.upsertArticles(feed, {hit, other}, 1).inserted, 2);
+        const auto hits = e.store.search({}, "agentic");
+        QCOMPARE(hits.size(), 1);
+        const auto id = hits.first().id;
+        e.c.selectView(int(ViewKind::All), 0);
+        bool finished = false;
+        e.store.publishImport(&e.engine, [] { return true; }, [](Store&) { return QString(); },
+                              [&](QString) { finished = true; });
+        e.c.setStarred(id, true);
+        e.c.setViewMode(int(ViewFilter::Starred));
+        auto* list = e.c.articles();
+        list->setSearchQuery("agentc");
+        QCOMPARE(list->count(), 1);
+        QCOMPARE(list->articleIdAt(0), id);
+        // The unstarred literal must not veto correction during confirmation.
+        const int count = e.c.unreadCountInView(e.c.viewKind(), e.c.viewId());
+        const int prepared = e.c.prepareMarkAllRead();
+        e.c.confirmMarkAllRead();
+        QTRY_VERIFY(finished);
+        QCOMPARE(count, 1);
+        QCOMPARE(prepared, 1);
+        QVERIFY(e.store.article(id)->isStarred);
+        QVERIFY(e.store.article(id)->isRead);
+        QCOMPARE(e.store.unreadCount({ViewKind::Feed, feed}), 1);
     }
 
     void switchFiltersDuringImport_data() {

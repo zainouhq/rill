@@ -57,7 +57,7 @@ private slots:
         QCOMPARE(expected.size(), 2501);
         ArticleListModel model(s);
         model.setView(view);
-        for (const auto& query : {QString(), QString("story")}) {
+        for (const auto& query : {QString(), QString("story"), QString("stories"), QString("stoty")}) {
             model.setSearchQuery(query);
             QCOMPARE(model.count(), 200);
             QVERIFY(!model.canFetchMore(model.index(0)));
@@ -866,6 +866,264 @@ private slots:
         m.setSearchQuery("");
         QCOMPARE(m.rowCount(), 1);
     }
+    void searchHighlightsActualTokens() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = seed(s);
+        ParsedItem item; item.guid = "hit"; item.title = "<Agentic> story & Café alphabet malpha";
+        s.upsertArticles(f.feedA, {item}, 100);
+        ArticleListModel model(s);
+        model.setSearchQuery("agentc stories cafe alph");
+        QCOMPARE(model.count(), 1);
+        QCOMPARE(role(model, 0, "highlightedTitle").toString(),
+                 "&lt;<b>Agentic</b>&gt; <b>story</b> &amp; <b>Café</b> <b>alphabet</b> malpha");
+    }
+
+    void publisherHighlightDelimitersStayEscaped() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = seed(s);
+        ParsedItem item; item.guid = "guard"; item.title = "<Guard>\001title\002";
+        s.upsertArticles(f.feedA, {item}, 100);
+        ArticleListModel model(s);
+        model.setSearchQuery("guard");
+        QCOMPARE(model.count(), 1);
+        QCOMPARE(role(model, 0, "highlightedTitle").toString(), item.title.toHtmlEscaped());
+    }
+
+    void correctionReplacesClearedSelection() {
+        for (auto filter : {ViewFilter::All, ViewFilter::Unread}) {
+            Store s; QVERIFY(s.open(":memory:"));
+            const auto f = seed(s);
+            const ViewSelector view{ViewKind::Feed, f.feedA, f.acc, filter};
+            QList<ParsedItem> articles;
+            for (int i = 0; i <= 500; ++i) {
+                ParsedItem item; item.guid = QString::number(i);
+                item.title = i ? "Agentic " + item.guid : "Agentc";
+                item.publishedAt = QDateTime::fromSecsSinceEpoch(1700000000 + i);
+                articles << item;
+            }
+            QCOMPARE(s.upsertArticles(f.feedA, articles, 100).inserted, 501);
+            ArticleListModel model(s);
+            model.setView(view);
+            model.setSearchQuery("agentc");
+            QCOMPARE(model.count(), 1);
+            const auto literal = model.articleIdAt(0);
+            model.setCurrentArticle(literal);
+            s.setRead(literal, true);
+            model.clearRead();
+            const auto row = model.navigationRow(model.rowForArticle(literal)) + 1;
+            model.ensureRow(row);
+            QCOMPARE(model.count(), 200);
+            QCOMPARE(model.rows().at(row).title, "Agentic 500");
+            while (model.canFetchMore()) model.fetchMore();
+            QCOMPARE(model.count(), 500);
+            for (int i = 0; i < 500; ++i)
+                QCOMPARE(model.rows()[i].title, "Agentic " + QString::number(500 - i));
+        }
+    }
+
+    void changedCorrectionPreservesSurvivingAnchor() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = seed(s);
+        ParsedItem item; item.guid = "plural"; item.title = "Agentcs report";
+        s.upsertArticles(f.feedA, {item}, 100);
+        item.guid = "literal"; item.title = "Agentc";
+        s.upsertArticles(f.feedB, {item}, 101);
+        QList<ParsedItem> articles;
+        for (int i = 0; i < 500; ++i) {
+            item.guid = QString::number(i);
+            item.title = "Agentic report " + item.guid;
+            articles << item;
+        }
+        QCOMPARE(s.upsertArticles(f.feedA, articles, 102).inserted, 500);
+        ArticleListModel model(s);
+        model.setSearchQuery("agentc report");
+        QCOMPARE(model.count(), 1);
+        const auto anchor = model.articleIdAt(0);
+        model.setScrollAnchor(0);
+        s.removeFeed(f.feedB);
+        QCOMPARE(model.count(), ArticlePage::size);
+        QCOMPARE(model.rowForArticle(anchor), ArticlePage::size - 1);
+        while (model.fetchNewer()) {}
+        QCOMPARE(model.count(), 501);
+        QCOMPARE(model.rows().first().title, "Agentic report 499");
+    }
+
+    void externalUnreadRevivesClearedSearchHit() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("hidden.db");
+        Store s; QVERIFY(s.open(path));
+        const auto f = seed(s);
+        Store other; QVERIFY(other.open(path));
+        ParsedItem item; item.guid = "hit"; item.title = "Agentic";
+        s.upsertArticles(f.feedA, {item}, 100);
+        const ViewSelector view{ViewKind::Feed, f.feedA};
+        ArticleListModel model(s);
+        model.setView(view);
+        model.setSearchQuery("agentc");
+        QCOMPARE(model.count(), 1);
+        const auto id = model.articleIdAt(0);
+        s.setRead(id, true);
+        model.clearRead();
+        QCOMPARE(model.count(), 0);
+        other.setRead(id, false);
+        model.reload();
+        QCOMPARE(model.count(), 1);
+        QCOMPARE(model.articleIdAt(0), id);
+        QCOMPARE(s.unreadSnapshot(view, 100, model.search()).keys(), QList<qint64>{id});
+        s.setRead(id, true);
+        model.clearRead();
+        other.setRead(id, false);
+        model.setSearchQuery("agentic");
+        QCOMPARE(model.count(), 1);
+    }
+
+    void correctedHitStaysVisibleAfterActivation() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = seed(s);
+        ParsedItem item; item.guid = "hit"; item.title = "Agentic";
+        s.upsertArticles(f.feedA, {item}, 100);
+        const ViewSelector view{ViewKind::Feed, f.feedA, f.acc, ViewFilter::Unread};
+        ArticleListModel model(s);
+        model.setView(view);
+        model.setSearchQuery("agentc");
+        QCOMPARE(model.count(), 1);
+        const auto id = model.articleIdAt(0);
+        s.setRead(id, true);
+        QCOMPARE(model.count(), 1);
+        item.guid = "outside"; item.title = "Agentc";
+        s.upsertArticles(f.feedB, {item}, 101);
+        QCOMPARE(model.count(), 1);
+        QCOMPARE(model.articleIdAt(0), id);
+        QCOMPARE(role(model, 0, "highlightedTitle").toString(), "<b>Agentic</b>");
+        QVERIFY(s.unreadSnapshot(view, 101, model.search()).isEmpty());
+        model.clearRead();
+        QCOMPARE(model.count(), 0);
+    }
+
+    void filteredVocabularyFollowsFlagChanges() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = seed(s);
+        ParsedItem item; item.guid = "1"; item.title = "Agentic";
+        s.upsertArticles(f.feedA, {item}, 100);
+        item.guid = "2"; item.title = "Agentc";
+        s.upsertArticles(f.feedA, {item}, 101);
+        const ViewSelector view{ViewKind::Feed, f.feedA, f.acc, ViewFilter::Unread};
+        ArticleListModel model(s);
+        model.setView(view);
+        model.setSearchQuery("agentc");
+        QCOMPARE(model.count(), 1);
+        const auto exact = model.articleIdAt(0);
+        s.setRead(exact, true);
+        QCOMPARE(model.count(), 1); // The visible exact word still wins until cleared.
+        QCOMPARE(model.articleIdAt(0), exact);
+        QVERIFY(s.unreadSnapshot(view, 101, model.search()).isEmpty());
+        model.clearRead();
+        QCOMPARE(model.count(), 1);
+        QCOMPARE(s.unreadSnapshot(view, 101, model.search()).size(), 1);
+        QVERIFY(model.articleIdAt(0) != exact);
+        s.setRead(exact, false);
+        QCOMPARE(model.count(), 1);
+        QCOMPARE(model.articleIdAt(0), exact);
+        QCOMPARE(s.unreadSnapshot(view, 101, model.search()).keys(), QList<qint64>{exact});
+    }
+
+    void failedVocabularyReadKeepsWindowAndRetries() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = seed(s);
+        ParsedItem item; item.guid = "hit"; item.title = "Agentic";
+        s.upsertArticles(f.feedA, {item}, 100);
+        ArticleListModel model(s);
+        model.setSearchQuery("agentc");
+        QCOMPARE(model.count(), 1);
+        ArticleListModel empty(s);
+        empty.setSearchQuery("absent");
+        QCOMPARE(empty.count(), 0);
+        QVERIFY(!empty.loadFailed());
+        QSqlQuery q(QSqlDatabase::database(QSqlDatabase::connectionNames().filter("rill_").first()));
+        QVERIFY(q.exec("ALTER TABLE temp.search_terms RENAME TO offline"));
+        QVERIFY(q.exec("CREATE TEMP TABLE search_terms(unavailable)"));
+        empty.reload();
+        QVERIFY(empty.loadFailed());
+        model.reload();
+        QVERIFY(model.loadFailed());
+        QCOMPARE(model.count(), 1);
+        QCOMPARE(s.unreadCount(model.view(), model.search()), 1);
+        ArticleListModel retry(s);
+        retry.setSearchQuery("agentc");
+        QVERIFY(retry.loadFailed());
+        QCOMPARE(retry.count(), 0);
+        QVERIFY(q.exec("DROP TABLE temp.search_terms"));
+        QVERIFY(q.exec("ALTER TABLE temp.offline RENAME TO search_terms"));
+        empty.reload();
+        QVERIFY(!empty.loadFailed());
+        QCOMPARE(empty.count(), 0);
+        model.reload();
+        QVERIFY(!model.loadFailed());
+        retry.reload();
+        QVERIFY(!retry.loadFailed());
+        QCOMPARE(retry.count(), 1);
+        QCOMPARE(retry.articleIdAt(0), model.articleIdAt(0));
+    }
+
+    void searchUsesOneVocabularyUntilRefresh() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("pages.db");
+        Store s; QVERIFY(s.open(path));
+        const auto f = seed(s);
+        Store other; QVERIFY(other.open(path));
+        const ViewSelector view{ViewKind::All};
+        QList<ParsedItem> items;
+        for (int i = 0; i < 401; ++i) {
+            ParsedItem item; item.guid = QString::number(i); item.title = "Agentic report";
+            items << item;
+        }
+        QCOMPARE(s.upsertArticles(f.feedA, items, 100).inserted, 401);
+        ArticleListModel model(s);
+        model.setView(view);
+        model.setSearchQuery("agentc report");
+        QCOMPARE(model.count(), 200);
+        const auto first = model.articleIdAt(0);
+        ParsedItem exact; exact.guid = "new"; exact.title = "Agentc";
+        QCOMPARE(other.upsertArticles(f.feedB, {exact}, 101).inserted, 1);
+        model.fetchMore();
+        QCOMPARE(model.count(), 400);
+        QCOMPARE(model.articleIdAt(0), first);
+        QCOMPARE(s.unreadCount(view, model.search()), 401);
+        QCOMPARE(s.unreadSnapshot(view, 101, model.search()).size(), 401);
+        QCOMPARE(model.nextUnreadRow(399), 400);
+        model.reload();
+        QCOMPARE(model.count(), 0);
+        QCOMPARE(s.unreadCount(view, model.search()), 0);
+        other.removeFeed(f.feedB);
+        QCOMPARE(s.unreadSnapshot(view, 101, model.search()).size(), 0);
+        model.reload();
+        QCOMPARE(model.count(), 200);
+        QCOMPARE(model.articleIdAt(0), first);
+        QCOMPARE(s.unreadCount(view, model.search()), 401);
+    }
+
+    void refreshReevaluatesTitleWhenOnlyVocabularyChanges() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = seed(s);
+        ParsedItem item; item.guid = "hit"; item.title = "Agentic"; item.contentHtml = "Agentcs report";
+        s.upsertArticles(f.feedA, {item}, 100);
+        ArticleListModel model(s);
+        model.setView({ViewKind::All});
+        model.setSearchQuery("agentc report");
+        QCOMPARE(role(model, 0, "highlightedTitle").toString(), "<b>Agentic</b>");
+        // An exact token disables the correction. The body still matches the plural.
+        item.guid = "exact"; item.title = "Agentc"; item.contentHtml.clear();
+        s.upsertArticles(f.feedB, {item}, 100);
+        QCOMPARE(model.count(), 1);
+        QCOMPARE(role(model, 0, "highlightedTitle").toString(), "Agentic");
+        model.setExactSearch(true);
+        QCOMPARE(model.count(), 0);
+        s.removeFeed(f.feedB);
+        QCOMPARE(model.count(), 0);
+        model.setExactSearch(false);
+        QCOMPARE(role(model, 0, "highlightedTitle").toString(), "<b>Agentic</b>");
+    }
+
     void searchHighlightsTitle() {
         Store s; QVERIFY(s.open(":memory:"));
         seed(s);

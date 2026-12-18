@@ -6,7 +6,7 @@ Rectangle {
     id: pane
     color: Theme.background
     property bool paneFocused: false
-    property int articleId: 0
+    property var articleId: 0
     property var info: ({})
     // Deleted or pruned while open: nothing to show or act on until the next selection.
     readonly property bool articleRemoved: articleId > 0 && !info.id
@@ -18,7 +18,7 @@ Rectangle {
     onAutomaticImagesChanged: if (displayedContent) render()
     property bool readerLoading: false
     property bool loadFailed: false          // the article document itself failed to load (e.g. over Chromium's ~2 MB data: URL cap)
-    property int fadeFor: 0                  // article whose pending load ends the snapshot cross-fade
+    property var fadeFor: 0                  // article whose pending load ends the snapshot cross-fade
     signal articleFocusRequested()
     signal reachedEnd()
     signal linesScrolled(int dir)            // scrollLines() asked the page to scroll

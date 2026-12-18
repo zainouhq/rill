@@ -21,7 +21,7 @@ ApplicationWindow {
     property bool overlayOpen: false
     property int stackDepth: 2                                 // 0 accounts, 1 sidebar, 2 list, 3 article
     property int focusedPane: 2
-    property int currentArticleId: 0
+    property var currentArticleId: 0
     property alias confirmDialog: confirm
     property alias banner: banner
     property alias shortcutsDialog: shortcutsDlg

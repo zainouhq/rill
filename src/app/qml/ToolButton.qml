@@ -7,6 +7,9 @@ Item {
     property string glyph: ""
     property string label: ""
     property bool active: false
+    property bool accentText: active
+    property bool wrapText: false
+    implicitHeight: wrapText ? glyphText.implicitHeight : 0
     // A reused button can change targets while the pointer is held.
     property int targetGeneration: 0
     property bool unmodifiedKeysOnly: false
@@ -51,9 +54,13 @@ Item {
     }
     Rectangle { anchors.fill: parent; color: "transparent"; border.width: 1; border.color: Theme.accent; visible: button.activeFocus }
     Text {
+        id: glyphText
         anchors.centerIn: parent
+        width: button.wrapText ? Math.max(0, button.width - 16) : implicitWidth
+        wrapMode: button.wrapText ? Text.Wrap : Text.NoWrap
+        horizontalAlignment: Text.AlignHCenter
         text: button.glyph
-        color: button.active ? Theme.accent : Theme.foreground
+        color: button.accentText ? Theme.accent : Theme.foreground
         font.family: Theme.fontFamily; font.pixelSize: Style.px(13)
         Behavior on color { ColorAnimation { duration: Style.d(Style.hover) } }
     }

@@ -48,7 +48,7 @@ public:
     qint64 accountFilter() const { return m_accountFilter; }
     void setAccountFilter(qint64 accountId);
     int viewKind() const { return int(m_view.kind); }
-    QVariant viewKey() const { return rill::SidebarModel::itemKey(m_view.id); }
+    QVariant viewKey() const { return rill::itemKey(m_view.id); }
     qint64 viewId() const { return m_view.id; }
     // The Starred / Unread / All switch (rill::ViewFilter), persisted in Settings.
     int viewMode() const { return int(m_view.filter); }
@@ -57,8 +57,8 @@ public:
     Q_INVOKABLE void selectView(int viewKind, const QVariant& idValue);
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void refreshFeed(qint64 feedId);
-    Q_INVOKABLE void setRead(qint64 articleId, bool read);
-    Q_INVOKABLE void setStarred(qint64 articleId, bool starred);
+    Q_INVOKABLE void setRead(const QVariant& articleId, bool read);
+    Q_INVOKABLE void setStarred(const QVariant& articleId, bool starred);
     Q_INVOKABLE int unreadCountInView(int viewKind, const QVariant& idValue);
     Q_INVOKABLE bool hasReadOnlyUnread() const;
     Q_INVOKABLE int prepareMarkAllRead();
@@ -79,7 +79,7 @@ public:
     Q_INVOKABLE QVariantMap folderDetails(const QVariant& idValue);
     qint64 saveFolder(qint64 id, const QString& title, qint64 parentId);
     Q_INVOKABLE QVariant saveFolder(const QVariant& id, const QString& title, const QVariant& parentId) {
-        return rill::SidebarModel::itemKey(saveFolder(id.toLongLong(), title, parentId.toLongLong()));
+        return rill::itemKey(saveFolder(id.toLongLong(), title, parentId.toLongLong()));
     }
     Q_INVOKABLE bool removeFolder(const QVariant& idValue);
     Q_INVOKABLE void editFeed(const QVariant& idValue, const QString& title, const QString& url, const QVariant& folderIdValue);
@@ -93,14 +93,14 @@ public:
     Q_INVOKABLE void openFeedMenuAction(const QVariant& feedIdValue, const QString& action);
     Q_INVOKABLE QString importOpml(const QString& path, bool refreshAfter = true);
     Q_INVOKABLE QString exportOpml(const QString& path);
-    Q_INVOKABLE QVariantMap articleDetails(qint64 id);
-    Q_INVOKABLE QString articleHtml(qint64 id, bool readerView);
-    Q_INVOKABLE QVariantMap articleContent(qint64 id, bool readerView);
+    Q_INVOKABLE QVariantMap articleDetails(const QVariant& id);
+    Q_INVOKABLE QString articleHtml(const QVariant& id, bool readerView);
+    Q_INVOKABLE QVariantMap articleContent(const QVariant& id, bool readerView);
     Q_INVOKABLE QString renderArticle(const QVariantMap& content, bool loadImagesOnce);
-    Q_INVOKABLE bool hasReaderHtml(qint64 id);
-    Q_INVOKABLE void requestReader(qint64 id);
+    Q_INVOKABLE bool hasReaderHtml(const QVariant& id);
+    Q_INVOKABLE void requestReader(const QVariant& id);
     // An extraction still running for `id`; readerReady or readerFailed follows.
-    Q_INVOKABLE bool readerPending(qint64 id) const { return m_readerPending.contains(id); }
+    Q_INVOKABLE bool readerPending(const QVariant& id) const { return m_readerPending.contains(id.toLongLong()); }
     Q_INVOKABLE bool addReadLater(const QString& url);
     Q_INVOKABLE void handleInstanceMessage(const QString& line);
     void setMinifluxKeyring(std::shared_ptr<rill::MinifluxKeyring> keys) { m_minifluxKeys = std::move(keys); }
@@ -120,8 +120,8 @@ signals:
     void viewChanged();
     void viewModeChanged();
     void articleDetailsChanged();
-    void readerReady(qint64 articleId);
-    void readerFailed(qint64 articleId, const QString& error);
+    void readerReady(const QVariant& articleId);
+    void readerFailed(const QVariant& articleId, const QString& error);
     void markReadUndoChanged(int count);
     void markReadUndoFailed();
     void toast(const QString& message);
@@ -150,7 +150,7 @@ private:
     void changeFlag(qint64 articleId, bool readFlag, bool value);
     int finishMarkRead(rill::MarkAllReadResult result, const QString& scope, qint64 now);
     int markReadByIds(const QList<qint64>& ids, const QHash<qint64, qint64>& revisions = {});
-    QString searchFor(const rill::ViewSelector& view) const;
+    rill::SearchQuery searchFor(const rill::ViewSelector& view) const;
     void updatePendingCount(const QList<qint64>& removedIds = {});
     void setStatus(const QString& s);
     void applySettings();

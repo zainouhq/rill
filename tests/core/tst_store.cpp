@@ -752,6 +752,426 @@ private slots:
         for (const auto& a : s.articlesByIds(ids)) got.insert(a.id);
         QCOMPARE(got, QSet<qint64>(ids.cbegin(), ids.cend()));
     }
+    void searchExpandsMissingWords() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        const ViewSelector view{ViewKind::Feed, f.feedA};
+        s.upsertArticles(f.feedA, {item("1", "Agentic story", 1)}, 100);
+        QCOMPARE(s.search(view, "agentc").size(), 1);
+        QCOMPARE(s.search(view, "stories").size(), 1);
+        QCOMPARE(s.search(view, "agenticc").size(), 1);
+        QCOMPARE(s.search(view, "agantic").size(), 1);
+        QVERIFY(s.search(view, "agantcc").isEmpty());
+        QVERIFY(s.search(view, "is").isEmpty());
+        s.upsertArticles(f.feedA, {item("3", "Internationalization", 3)}, 101);
+        QCOMPARE(s.search(view, "internationalizatin").size(), 1);
+        s.upsertArticles(f.feedA, {item("2", "Daily brief about local agentic", 2)}, 101);
+        QCOMPARE(s.search(view, "daily brief about local agentc").size(), 1);
+    }
+
+    void searchCorrectsAccentedWords() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        const ViewSelector view{ViewKind::Feed, f.feedA};
+        s.upsertArticles(f.feedA, {item("1", "résumé", 1)}, 100);
+        for (const QString& text : {QString("resumx"), QString("résumx"), QStringLiteral("re\u0301sumx")}) {
+            QCOMPARE(s.search(view, text).size(), 1);
+            QVERIFY(s.search(view, {text, SearchMode::Exact}).isEmpty());
+        }
+        // The accented exact token suppresses correction just like its folded spelling.
+        s.upsertArticles(f.feedA, {item("2", "résumx", 2)}, 101);
+        QCOMPARE(s.search(view, "résumx").size(), 1);
+        QCOMPARE(s.search(view, "résumx").first().title, "résumx");
+        // unicode61 preserves some letters carrying multiple diacritics.
+        s.upsertArticles(f.feedA, {item("3", "ắgentc", 3), item("4", "agentic", 4)}, 102);
+        QCOMPARE(s.search(view, "ắgentc").size(), 1);
+        QCOMPARE(s.search(view, "ắgentc").first().title, "ắgentc");
+    }
+
+    void searchExpandsWordsBesideNumbers() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        const ViewSelector view{ViewKind::Feed, f.feedA};
+        s.upsertArticles(f.feedA, {item("1", "2026-Agentic 3-days report", 1),
+                                   item("2", "20260-Agentic 30-days report", 2)}, 100);
+        for (const QString text : {"2026-agen", "2026-agentc", "3-day", "3-day report"}) {
+            const auto hits = s.search(view, text);
+            QCOMPARE(hits.size(), 1);
+            QCOMPARE(hits.first().title, "2026-Agentic 3-days report");
+            QCOMPARE(s.articlePage(view, text).rows.size(), 1);
+            QCOMPARE(s.unreadSnapshot(view, 100, text).keys(), QList<qint64>{hits.first().id});
+            const SearchQuery exact{text, SearchMode::Exact};
+            QVERIFY(s.search(view, exact).isEmpty());
+            QVERIFY(s.articlePage(view, exact).rows.isEmpty());
+            QVERIFY(s.unreadSnapshot(view, 100, exact).isEmpty());
+        }
+    }
+
+    void searchKeepsQuotedNumericComponentsSeparate() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        const ViewSelector view{ViewKind::Feed, f.feedA};
+        s.upsertArticles(f.feedA, {item("1", "12\"34", 1), item("2", "1234", 2),
+                                   item("3", "12 then 34", 3), item("4", "34 12", 4)}, 100);
+        for (const auto mode : {SearchMode::Expanded, SearchMode::Exact}) {
+            const SearchQuery query{"12\"34", mode};
+            const auto hits = s.search(view, query);
+            QCOMPARE(hits.size(), 1);
+            QCOMPARE(hits.first().title, "12\"34");
+            const auto page = s.articlePage(view, query);
+            QCOMPARE(page.rows.size(), 1);
+            QCOMPARE(page.rows.first().id, hits.first().id);
+            QCOMPARE(s.unreadSnapshot(view, 100, query).keys(), QList<qint64>{hits.first().id});
+        }
+    }
+
+    void searchKeepsNumericPhrases() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        const ViewSelector view{ViewKind::Feed, f.feedA};
+        const QString title = "3.14 and 1.1 and 1e+3 and ٣٫١٤";
+        s.upsertArticles(f.feedA, {item("1", title, 1), item("2", "14 changes in 3 releases", 2),
+                                   item("3", "3 then 14", 3), item("4", "1 and 3.141", 4),
+                                   item("5", "3.14beta", 5), item("6", "3 changes in 1e edition", 6),
+                                   item("7", "١٤ then ٣", 7), item("8", "٣ then ١٤", 8)}, 100);
+        for (const auto mode : {SearchMode::Expanded, SearchMode::Exact}) {
+            QCOMPARE(s.search(view, {"3.14beta", mode}).size(), 1);
+            for (const QString text : {"3.14", "1.1", "1e+3", "٣٫١٤"}) {
+                const SearchQuery query{text, mode};
+                const auto hits = s.search(view, query);
+                QCOMPARE(hits.size(), 1);
+                QCOMPARE(hits.first().title, title);
+                QCOMPARE(s.articlePage(view, query).rows.size(), 1);
+                QCOMPARE(s.unreadCount(view, query), 1);
+                QCOMPARE(s.unreadSnapshot(view, 100, query).keys(), QList<qint64>{hits.first().id});
+            }
+        }
+    }
+
+    void regularPluralsBeforeFinalToken() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        const ViewSelector view{ViewKind::Feed, f.feedA};
+        s.upsertArticles(f.feedA, {item("1", "quiz potato café fez epoch singular", 1),
+                                   item("2", "quizzes potatoes cafés fezzes epochs plural", 2)}, 100);
+        for (const QString text : {"quizzes singular", "potatoes singular", "cafés singular",
+                                   "quiz plural", "potato plural", "café plural", "fez plural", "fezzes singular",
+                                   "epoch plural", "epochs singular"}) {
+            QCOMPARE(s.search(view, text).size(), 1);
+            QVERIFY(s.search(view, {text, SearchMode::Exact}).isEmpty());
+        }
+    }
+
+    void searchModesAndTokenBoundaries() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        const ViewSelector view{ViewKind::Feed, f.feedA};
+        s.upsertArticles(f.feedA, {item("1", "Agentic story café 2026 東京 OR boxes", 1),
+                                   item("2", "Agenda stories caféine 20260 京都 box", 2),
+                                   item("3", "Agents storytellers cafe 20", 3)}, 100);
+        QCOMPARE(s.search(view, "agentc sto").size(), 2);
+        QCOMPARE(s.search(view, "age story").size(), 0);
+        QCOMPARE(s.search(view, "story cafe").size(), 2);
+        QCOMPARE(s.search(view, "boxes").size(), 2);
+        QCOMPARE(s.search(view, "box story").size(), 2);
+        QCOMPARE(s.search(view, "agen").size(), 3);
+        QCOMPARE(s.search(view, "agnt").size(), 0);
+        QCOMPARE(s.search(view, "20").size(), 1);
+        QCOMPARE(s.search(view, "2026").size(), 1);
+        QCOMPARE(s.search(view, "2027").size(), 0);
+        QCOMPARE(s.search(view, "東京 \"OR\"").size(), 1);
+        QVERIFY(s.search(view, "京都 OR 東京").isEmpty());
+        QVERIFY(s.search(view, "!!\"*").isEmpty());
+        QCOMPARE(s.search(view, {"cafe", SearchMode::Exact}).size(), 2);
+        for (const QString term : {"agentc", "agen", "stories", "story"}) {
+            const SearchQuery exact{term, SearchMode::Exact};
+            const int count = term.startsWith("stor") ? 1 : 0;
+            QCOMPARE(s.search(view, exact).size(), count);
+            QCOMPARE(s.articlePage(view, exact).rows.size(), count);
+            QCOMPARE(s.unreadCount(view, exact), count);
+            QCOMPARE(s.unreadSnapshot(view, 2000000000, exact).size(), count);
+        }
+    }
+
+    void searchVocabularyUsesSelectedView() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        const ViewSelector feed{ViewKind::Feed, f.feedA};
+        const ViewSelector folder{ViewKind::Folder, f.folder};
+        const ViewSelector account{ViewKind::All, 0, f.acc};
+        s.upsertArticles(f.feedA, {item("1", "Agentic", 1)}, 100);
+        const auto local = s.articles(feed).first().id;
+        s.upsertArticles(f.readLaterFeed, {item("2", "Elsewhere", 2, "<p>agentc</p>")}, 100);
+        QCOMPARE(s.unreadSnapshot(account, 100, "agentc").keys(), QList<qint64>{local});
+        // Four more popular neighbours outside the folder must not displace its candidate.
+        for (int i = 0; i < 2; ++i)
+            s.upsertArticles(f.feedB, {item(QString::number(i), "Agent Agents Agentb Agenta Agentd", 3)}, 100);
+        QCOMPARE(s.articlePage(folder, "agentc").rows.size(), 1);
+        s.upsertArticles(f.feedB, {item("x", "Agentc", 4)}, 100);
+        QCOMPARE(s.search(feed, "agentc").size(), 1);
+        QCOMPARE(s.unreadCount(folder, "agentc"), 1);
+        // A resolved expression belongs only to its original selector.
+        const auto all = s.resolveSearch({}, "agentc");
+        QCOMPARE(s.unreadCount(folder, all), 1);
+        QCOMPARE(s.unreadCount({}, s.resolveSearch(feed, "agentc")), 2);
+        QCOMPARE(s.unreadAccountIds(folder, "agentc"), QList<qint64>{f.acc});
+        QCOMPARE(s.searchAmong({local}, "agentc").size(), 1);
+        s.upsertArticles(f.feedA, {item("3", "Agentc", 3)}, 100);
+        const auto exact = s.search(feed, "agentc").first().id;
+        QVERIFY(exact != local);
+        s.setRead(exact, true);
+        s.setStarred(local, true);
+        for (auto filter : {ViewFilter::Unread, ViewFilter::Starred}) {
+            const ViewSelector limited{ViewKind::Feed, f.feedA, f.acc, filter};
+            QCOMPARE(s.unreadSnapshot(limited, 100, "agentc").keys(), QList<qint64>{local});
+            QCOMPARE(s.search(limited, "agentc").first().id, local);
+        }
+    }
+
+    void repeatedTermsRankByDocument() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        const ViewSelector view{ViewKind::Feed, f.feedA};
+        for (int i = 0; i < 2; ++i)
+            s.upsertArticles(f.feedA, {item(QString::number(i), "Agenta Agentb Agentd Agente", 1)}, 100);
+        s.upsertArticles(f.feedA, {item("repeat", "Agentic", 2, QString("Agentic ").repeated(40))}, 100);
+        QCOMPARE(s.search(view, "agentc").size(), 2);
+        QCOMPARE(s.unreadSnapshot(view, 100, "agentc").size(), 2);
+    }
+
+    void punctuationPreservesSearchPhrases() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        const ViewSelector view{ViewKind::Feed, f.feedA};
+        s.upsertArticles(f.feedA, {item("1", "gpt-4 wi-fi node.js 2026-agentic 3-days", 1),
+                                   item("2", "4 before gpt fi wi js node agentic 2026 days 3", 2),
+                                   item("3", "gpt version 4 wi or fi node and js 2026 is agentic 3 long days", 3)}, 100);
+        const auto expected = s.articles(view).last().id;
+        for (const auto mode : {SearchMode::Expanded, SearchMode::Exact}) {
+            for (const QString text : {"gpt-4", "wi-fi", "node.js"}) {
+                const SearchQuery query{text, mode};
+                QCOMPARE(s.search(view, query).size(), 1);
+                QCOMPARE(s.articlePage(view, query).rows.size(), 1);
+                QCOMPARE(s.unreadSnapshot(view, 100, query).keys(), QList<qint64>{expected});
+            }
+        }
+        for (const QString text : {"2026-agen", "2026-agentc", "3-day"})
+            QCOMPARE(s.unreadSnapshot(view, 100, text).keys(), QList<qint64>{expected});
+    }
+
+    void partialWordPrefersPrefixInView() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        const ViewSelector feed{ViewKind::Feed, f.feedA};
+        s.upsertArticles(f.feedA, {item("1", "Agent", 1), item("2", "Agents", 2)}, 100);
+        s.upsertArticles(f.feedB, {item("3", "Agentic", 3)}, 100);
+        QCOMPARE(s.search(feed, "agenti").size(), 2);
+        QCOMPARE(s.search({}, "agenti").size(), 1);
+        QCOMPARE(s.search({}, "agenti").first().title, "Agentic");
+        QCOMPARE(s.unreadSnapshot({}, 100, "agenti").size(), 1);
+    }
+
+    void avoidSpuriousInflections() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        s.upsertArticles(f.feedA, {item("1", "uses news it do doe bu sample", 1),
+                                   item("2", "new second", 2), item("3", "buses boxes days cats valid", 3)}, 100);
+        for (const QString query : {"us sample", "new sample", "news second", "its sample", "does sample", "bus sample"})
+            QVERIFY2(s.search({}, query).isEmpty(), qPrintable(query));
+        QCOMPARE(s.search({}, "bus box day cat valid").size(), 1);
+    }
+
+    void boundedSearchProbes() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        QStringList terms;
+        for (int i = 0; i < 65; ++i)
+            terms << QString("term") + QChar('a' + i / 26) + QChar('a' + i % 26);
+        s.upsertArticles(f.feedA, {item("1", terms.join(' ') + " agentic train books penny brass world", 1)}, 100);
+        for (int n : {63, 64, 65}) {
+            const auto before = terms.mid(0, n).join(' ');
+            QCOMPARE(s.search({}, before + " agentc").size(), n == 63 ? 1 : 0);
+            QCOMPARE(s.search({}, before + " agentic").size(), 1);
+        }
+        QCOMPARE(s.search({}, "traix bookx pennx brasx").size(), 1);
+        QCOMPARE(s.search({}, "traix bookx pennx brasx worlx").size(), 0);
+        QCOMPARE(s.search({}, "traix bookx pennx brasx world").size(), 1);
+    }
+
+    void searchReportsVocabularyFailures() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        const ViewSelector view{ViewKind::Feed, f.feedA};
+        s.upsertArticles(f.feedA, {item("1", "Agentic", 1)}, 100);
+        const auto id = s.articles(view).first().id;
+        QSqlQuery q(QSqlDatabase::database(QSqlDatabase::connectionNames().filter("rill_").first()));
+        QVERIFY(q.exec("CREATE TEMP TABLE search_terms(unavailable)"));
+        bool ok = true;
+        QVERIFY(s.search(view, "agentc", 200, Store::Fields::Full, 0, {}, &ok).isEmpty());
+        QVERIFY(!ok);
+        ok = true;
+        QVERIFY(s.searchAmong({id}, "agentc", Store::Fields::Full, &ok).isEmpty());
+        QVERIFY(!ok);
+        ok = true;
+        QCOMPARE(s.unreadCount(view, "agentc", {}, &ok), 0);
+        QVERIFY(!ok);
+        ok = true;
+        QVERIFY(s.unreadSnapshot(view, 100, "agentc", {}, {}, &ok).isEmpty());
+        QVERIFY(!ok);
+        ok = true;
+        QVERIFY(s.unreadAccountIds(view, "agentc", &ok).isEmpty());
+        QVERIFY(!ok);
+        QVERIFY(!s.articlePage(view, "agentc").ok);
+        QVERIFY(s.search(view, {"agentc", SearchMode::Exact}, 200, Store::Fields::Full, 0, {}, &ok).isEmpty());
+        QVERIFY(ok);
+        QVERIFY(q.exec("DROP TABLE temp.search_terms"));
+        QCOMPARE(s.searchAmong({id}, "agentc", Store::Fields::Full, &ok).size(), 1);
+        QVERIFY(ok);
+        QCOMPARE(s.unreadSnapshot(view, 100, "agentc", {}, {}, &ok).keys(), QList<qint64>{id});
+        QVERIFY(ok);
+    }
+
+    void searchRefreshesAcrossConnections() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("search.db");
+        Store s; QVERIFY(s.open(path));
+        const auto f = makeFixture(&s);
+        Store other; QVERIFY(other.open(path));
+        const ViewSelector view{ViewKind::All};
+        QVERIFY(s.search(view, "agentc").isEmpty());
+        QCOMPARE(other.upsertArticles(f.feedA, {item("1", "Agentic", 1)}, 100).inserted, 1);
+        const auto hits = s.search(view, "agentc");
+        QCOMPARE(hits.size(), 1);
+        QCOMPARE(s.searchAmong({hits.front().id}, "agentc").size(), 1);
+        QCOMPARE(other.upsertArticles(f.feedB, {item("2", "Agentc", 2)}, 101).inserted, 1);
+        QCOMPARE(s.search(view, "agentc").size(), 1);
+        QCOMPARE(s.searchAmong({hits.front().id}, "agentc").size(), 1);
+        other.removeFeed(f.feedB);
+        QCOMPARE(s.search(view, "agentc").first().id, hits.front().id);
+    }
+
+    void searchRetriesConcurrentVocabularyChange() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("interleaved.db");
+        Store s; QVERIFY(s.open(path));
+        const auto f = makeFixture(&s);
+        Store other; QVERIFY(other.open(path));
+        QCOMPARE(s.upsertArticles(f.feedA, {item("1", "Agentic", 1)}, 100).inserted, 1);
+        for (bool insert : {true, false}) {
+            SearchQuery query;
+            ArticlePage page;
+            int attempts = 0;
+            const auto version = s.readConsistently([&](qint64) {
+                query = s.resolveSearch({}, "agentc");
+                if (++attempts == 1) {
+                    if (insert) other.upsertArticles(f.feedB, {item("2", "Agentc", 2)}, 100);
+                    else other.removeFeed(f.feedB);
+                }
+                page = s.articlePage({}, query);
+                return page.ok;
+            });
+            QVERIFY(version);
+            QCOMPARE(attempts, 2);
+            QCOMPARE(page.rows.size(), 1);
+            QCOMPARE(page.rows.first().title, insert ? "Agentc" : "Agentic");
+            QCOMPARE(s.unreadSnapshot({}, 100, query).keys(), QList<qint64>{page.rows.first().id});
+        }
+        int attempts = 0;
+        QVERIFY(!s.readConsistently([&](qint64) {
+            return other.upsertArticles(f.feedA, {item(QString::number(++attempts + 1), "Agentc", 3)}, 100).ok;
+        }));
+        QCOMPARE(attempts, 3);
+    }
+
+    void clearedSearchPagesInBothDirections() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        const ViewSelector view{ViewKind::Feed, f.feedA};
+        QList<ParsedItem> items;
+        for (int i = 0; i < 2400; ++i)
+            items << item(QString::number(i), i == 2399 ? "Agentc" : "Agentic", 1);
+        QCOMPARE(s.upsertArticles(f.feedA, items, 100).inserted, 2400);
+        const auto rows = s.articles(view, -1, 0, Store::Fields::List);
+        QSet<qint64> hidden;
+        QList<qint64> visible;
+        for (int i = 0; i < rows.size(); ++i) {
+            if (i % 2 == 0) hidden.insert(rows[i].id);
+            else visible << rows[i].id;
+        }
+        const auto query = s.resolveSearch(view, "agentc", hidden);
+        std::optional<ArticleCursor> cursor;
+        for (int first = 0; first < 1200; first += 200) {
+            const auto page = s.articlePage(view, query, cursor, hidden);
+            QVERIFY(page.ok);
+            QCOMPARE(page.rows.size(), 200);
+            for (int i = 0; i < 200; ++i) {
+                QCOMPARE(page.rows[i].id, visible[first + i]);
+                QVERIFY(!page.rows[i].markedTitle.isEmpty());
+            }
+            QCOMPARE(page.next.has_value(), first < 1000);
+            cursor = page.next;
+            if (first == 0) continue;
+            const auto& row = page.rows.first();
+            const auto previous = s.newerArticles(view, query, {row.publishedAt, row.id}, hidden, {});
+            QVERIFY(previous.ok);
+            QCOMPARE(previous.rows.size(), 200);
+            QCOMPARE(previous.next.has_value(), first > 200);
+            for (int i = 0; i < 200; ++i) QCOMPARE(previous.rows[i].id, visible[first - 200 + i]);
+        }
+        for (auto fields : {Store::Fields::List, Store::Fields::Full}) {
+            const auto slice = s.search(view, query, 10, fields, 397, hidden);
+            QCOMPARE(slice.size(), 10);
+            for (int i = 0; i < 10; ++i) QCOMPARE(slice[i].id, visible[397 + i]);
+        }
+    }
+
+    void searchTimings_data() {
+        QTest::addColumn<int>("rows");
+        QTest::newRow("10k") << 10000;
+        QTest::newRow("100k") << 100000;
+    }
+
+    void searchTimings() {
+        QFETCH(int, rows);
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        constexpr int batch = 10000;
+        for (int start = 0; start < rows; start += batch) {
+            QList<ParsedItem> items;
+            for (int i = start; i < start + batch; ++i) {
+                const QString id = QString::number(i);
+                items << item(id, (i % 10 ? "Daily news " : "Agentic story ") + id, 1 + i % 28);
+            }
+            QCOMPARE(s.upsertArticles(f.feedA, items, 100).inserted, batch);
+        }
+        QElapsedTimer pasted;
+        const QString longQuery = QString("agentic ").repeated(500) + "stoty";
+        pasted.start();
+        const auto matches = s.articlePage({ViewKind::All}, longQuery);
+        qInfo() << "501 pasted terms us" << pasted.nsecsElapsed() / 1000;
+        QVERIFY(matches.ok);
+        QCOMPARE(matches.rows.size(), ArticlePage::size);
+        QSet<qint64> hidden;
+        for (const auto& row : s.search({}, "agentic", -1, Store::Fields::List)) hidden.insert(row.id);
+        QCOMPARE(hidden.size(), rows / 10);
+        for (const QString term : {"agentic", "agentc", "stories", "dai", "dai after clear"}) {
+            const bool cleared = term == "dai after clear";
+            QElapsedTimer timer;
+            QList<qint64> times;
+            ArticlePage page;
+            for (int i = 0; i < 22; ++i) {
+                timer.start();
+                page = cleared ? s.articlePage({}, "dai", {}, hidden) : s.articlePage({}, term);
+                times << timer.nsecsElapsed() / 1000;
+                QVERIFY(page.ok);
+            }
+            QCOMPARE(page.rows.size(), ArticlePage::size);
+            const auto first = times.takeFirst();
+            std::sort(times.begin(), times.end());
+            qInfo() << term << page.rows.size() << "rows, first / median us" << first << times[10];
+        }
+    }
+
     void searchUsesPrefixMatching() {
         Store s; QVERIFY(s.open(":memory:"));
         auto f = makeFixture(&s);

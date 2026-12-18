@@ -279,6 +279,99 @@ TestCase {
         }
     }
 
+    function searchDisplayCases() {
+        return [ {tag: "light12", dark: false, size: 12}, {tag: "dark12", dark: true, size: 12},
+                 {tag: "light20", dark: false, size: 20}, {tag: "dark20", dark: true, size: 20} ]
+    }
+    function test_refreshRetry_data() {
+        const cases = []
+        for (const display of searchDisplayCases())
+            for (const recovery of ["mouse", "keyboard", "background"])
+                cases.push({tag: display.tag + "-" + recovery, dark: display.dark, size: display.size, recovery})
+        return cases
+    }
+    function test_refreshRetry(data) {
+        const pane = createTemporaryObject(comp, tc, {width: 240})
+        const list = listView(pane)
+        try {
+            verify(TestSeed.setTheme(data.dark, data.size))
+            pane.focusSearch()
+            pane.searchText = "alphx"
+            compare(App.articles.count, 3)
+            pane.activate(0)
+            const selected = pane.currentArticleId
+            const next = App.articles.articleIdAt(1)
+            verify(TestSeed.setVocabularyUnavailable(true))
+            App.articles.reload()
+            verify(App.articles.loadFailed)
+            compare(App.articles.count, 3)
+            compare(App.articles.articleIdAt(0), selected)
+            const retry = findChild(pane, "retryRefresh")
+            verify(retry && retry.visible, "Retained search results need a visible retry action")
+            verify(retry.mapToItem(pane, 0, 0).y >= list.y + list.height)
+            verify(retry.mapToItem(pane, retry.width, 0).x <= pane.width)
+            mouseClick(retry)
+            verify(App.articles.loadFailed)
+            verify(retry.visible)
+            verify(TestSeed.setVocabularyUnavailable(false))
+            if (data.recovery === "mouse") {
+                mouseClick(retry)
+                verify(!App.articles.loadFailed)
+                keyClick(Qt.Key_Backspace)
+                compare(pane.searchText, "alph")
+            } else {
+                retry.forceActiveFocus()
+                if (data.recovery === "background") App.articles.reload()
+                else keyClick(Qt.Key_Return)
+                verify(!retry.activeFocus)
+                verify(pane.activeFocus)
+            }
+            verify(!App.articles.loadFailed)
+            verify(!retry.visible)
+            compare(pane.currentArticleId, selected)
+            compare(App.articles.count, 3)
+            pane.next()
+            compare(pane.currentArticleId, next)
+        } finally {
+            TestSeed.setVocabularyUnavailable(false)
+            pane.closeSearch()
+            TestSeed.setTheme(true, 12)
+        }
+    }
+
+    function test_exactSearch_data() { return searchDisplayCases() }
+    function test_exactSearch(data) {
+        const pane = createTemporaryObject(comp, tc, {width: 240})
+        try {
+            verify(TestSeed.setTheme(data.dark, data.size))
+            pane.focusSearch()
+            pane.searchText = "alp"
+            compare(App.articles.count, 3)
+            keyClick(Qt.Key_E, Qt.ControlModifier)
+            compare(App.articles.exactSearch, true)
+            TestSeed.repeatExactShortcut()
+            compare(App.articles.exactSearch, true)
+            compare(App.articles.count, 0)
+            keyClick(Qt.Key_H); keyClick(Qt.Key_A)
+            compare(App.articles.count, 3)
+            const button = findChild(pane, "exactSearch")
+            verify(button.label.includes(KeyMap.label("Ctrl+E")))
+            verify(button.width < pane.width / 2)
+            tryVerify(() => button.parent.height >= button.height)
+            mouseClick(button)
+            compare(App.articles.exactSearch, false)
+            keyClick(Qt.Key_Backspace)
+            compare(App.articles.searchQuery, "alph")
+            compare(App.articles.count, 3)
+            keyClick(Qt.Key_Escape)
+            verify(pane.activeFocus)
+        } finally {
+            pane.closeSearch()
+            App.articles.exactSearch = false
+            TestSeed.setTheme(true, 12)
+        }
+    }
+
     // H3: closing the search field gave the focus back; a collapsed field neither keeps focus nor queries.
     function test_closedSearchReleasesFocus() {
         const l = createTemporaryObject(comp, tc); verify(l)

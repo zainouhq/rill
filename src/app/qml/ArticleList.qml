@@ -15,12 +15,12 @@ Rectangle {
             App.markScrolledRows(0) // discard the preceding viewport
         }
     }
-    property int currentArticleId: 0
+    property var currentArticleId: 0
     onCurrentArticleIdChanged: App.articles.setCurrentArticle(currentArticleId)
     property alias searchOpen: search.open
     property alias searchText: search.text
     property alias viewSwitch: viewSwitch
-    signal articleActivated(int id)
+    signal articleActivated(var id)
 
     // Stack mode: drag from the left edge to pop. Main.qml binds x: paneX + dragOffset.
     property bool stackMode: false
@@ -123,8 +123,9 @@ Rectangle {
     }
     SearchField {
         id: search
+        articles: list.model
         anchors { left: parent.left; right: parent.right; top: parent.top }
-        onTextChanged: if (open) App.articles.searchQuery = text
+        onTextChanged: if (open) articles.searchQuery = text
         onDismissed: pane.closeSearch()
     }
     // A pull that starts a sync keeps the list shifted down by the indicator's height until the
@@ -142,7 +143,7 @@ Rectangle {
     }
     ListView {
         id: list
-        anchors { left: parent.left; right: parent.right; top: search.bottom; bottom: viewSwitch.top; topMargin: pull.spinning ? pull.height : 0 }
+        anchors { left: parent.left; right: parent.right; top: search.bottom; bottom: refreshRetry.top; topMargin: pull.spinning ? pull.height : 0 }
         Behavior on anchors.topMargin { NumberAnimation { duration: Style.d(Style.reflow); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeInOutCubic } }
         model: App.articles
         clip: true
@@ -202,6 +203,32 @@ Rectangle {
                 list.noteViewport()
             }
         }
+    }
+    // A failed refresh keeps the previous results and their selection.
+    ToolButton {
+        id: refreshRetry
+        objectName: "retryRefresh"
+        anchors { left: parent.left; right: parent.right; bottom: viewSwitch.top }
+        visible: list.count > 0 && list.model.loadFailed
+        height: visible ? Math.max(32, implicitHeight + 10) : 0
+        glyph: "Refresh failed. Retry"
+        wrapText: true
+        accentText: true
+        label: "Retry article refresh"
+        Accessible.role: Accessible.Button
+        Accessible.name: glyph
+        Accessible.onPressAction: clicked()
+        activateSpaceOnRelease: true
+        unmodifiedKeysOnly: true
+        // Main also binds Enter and Space for reading the open article.
+        Keys.onShortcutOverride: event => {
+            if (!(event.modifiers & ~Qt.KeypadModifier)
+                    && [Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space].includes(event.key))
+                event.accepted = true
+        }
+        onClicked: list.model.reload()
+        // A background reload can also recover while the button has focus.
+        onVisibleChanged: if (!visible && activeFocus) pane.forceActiveFocus()
     }
     ViewSwitch { id: viewSwitch; anchors { left: parent.left; right: parent.right; bottom: parent.bottom } }
     Text {
