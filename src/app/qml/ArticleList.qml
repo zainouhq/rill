@@ -210,10 +210,13 @@ Rectangle {
         objectName: "retryRefresh"
         anchors { left: parent.left; right: parent.right; bottom: viewSwitch.top }
         visible: list.count > 0 && list.model.loadFailed
-        height: visible ? Math.max(32, retryText.implicitHeight + 10) : 0
+        height: visible ? Math.max(32, implicitHeight + 10) : 0
+        glyph: "Refresh failed. Retry"
+        wrapText: true
+        accentText: true
         label: "Retry article refresh"
         Accessible.role: Accessible.Button
-        Accessible.name: retryText.text
+        Accessible.name: glyph
         Accessible.onPressAction: clicked()
         activateSpaceOnRelease: true
         unmodifiedKeysOnly: true
@@ -226,15 +229,6 @@ Rectangle {
         onClicked: list.model.reload()
         // A background reload can also recover while the button has focus.
         onVisibleChanged: if (!visible && activeFocus) pane.forceActiveFocus()
-        Text {
-            id: retryText
-            anchors.centerIn: parent
-            width: parent.width - 16
-            text: "Refresh failed. Retry"
-            wrapMode: Text.Wrap
-            horizontalAlignment: Text.AlignHCenter
-            color: Theme.accent; font.family: Theme.fontFamily; font.pixelSize: Style.px(13)
-        }
     }
     ViewSwitch { id: viewSwitch; anchors { left: parent.left; right: parent.right; bottom: parent.bottom } }
     Text {
