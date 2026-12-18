@@ -5,6 +5,16 @@
 
 using namespace rill;
 
+namespace {
+// The result may be destroyed without running the UI continuation at shutdown.
+// Keep ownership of the new slot until the database or explicit cleanup takes it.
+struct StagedKey {
+    std::shared_ptr<MinifluxKeyring> keys;
+    QString slot;
+    ~StagedKey() { if (keys) keys->remove(slot); }
+};
+}
+
 void AppController::cancelMinifluxSetup() {
     ++m_minifluxSession;
 }
@@ -43,13 +53,15 @@ void AppController::setupMiniflux(qint64 accountId, const QString& name, const Q
         // Stage a new slot so a failed rotation leaves the old credential usable.
         a.authToken = QUuid::createUuid().toString(QUuid::WithoutBraces);
         QtConcurrent::run([keys = m_minifluxKeys, slot = MinifluxKeyring::slotFor(a), secret] {
-            return keys->write(slot, secret);
-        }).then(this, [this, a, previous, session](bool stored) {
+            if (!keys->write(slot, secret)) return std::shared_ptr<StagedKey>{};
+            return std::make_shared<StagedKey>(keys, slot);
+        }).then(this, [this, a, previous, session](const std::shared_ptr<StagedKey>& staged) {
+            if (staged) staged->keys.reset(); // From here cleanup uses the worker pool.
             if (session != m_minifluxSession) {
-                if (stored) forgetMinifluxKey(a);
+                if (staged) forgetMinifluxKey(a);
                 return;
             }
-            if (!stored) return emit minifluxSetupFinished("Could not save the key. Check that the system keyring is available and unlocked.");
+            if (!staged) return emit minifluxSetupFinished("Could not save the key. Check that the system keyring is available and unlocked.");
             qint64 id = 0;
             if (!previous) id = m_store.addAccount(a);
             else if (m_store.replaceCredential(*previous, a.authToken)) id = previous->id;

@@ -2606,6 +2606,32 @@ private slots:
         QVERIFY(second.items.first().starred && !second.items.first().read);
         QCOMPARE(e.store.pendingActionCount(), 0);
     }
+    void shutdownDuringKeyringWrite() {
+        struct DelayedKeyring : FakeKeyring {
+            QSemaphore entered, release, removed;
+            bool write(const QString& slot, const QByteArray& key) override {
+                entered.release();
+                if (!release.tryAcquire(1, 5000)) return false;
+                return FakeKeyring::write(slot, key);
+            }
+            bool remove(const QString& slot) override {
+                const bool ok = FakeKeyring::remove(slot);
+                removed.release();
+                return ok;
+            }
+        };
+        auto keys = std::make_shared<DelayedKeyring>();
+        FakeMinifluxServer server;
+        {
+            Env e;
+            e.c.setMinifluxKeyring(keys);
+            e.c.setupMiniflux(0, "Work", server.endpoint(), server.key, false);
+            QTRY_VERIFY(keys->entered.available());
+        }
+        keys->release.release();
+        QTRY_VERIFY_WITH_TIMEOUT(keys->removed.available(), 1000);
+        QVERIFY(keys->values().isEmpty());
+    }
     void minifluxAccountLifecycle() {
         Env e;
         FakeMinifluxServer server;
