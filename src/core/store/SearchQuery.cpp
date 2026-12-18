@@ -92,21 +92,24 @@ SearchQuery SearchQuery::resolved(const QSqlDatabase& db) const {
 
 std::optional<QString> SearchQuery::match(const QSqlDatabase& db) const {
     if (m_resolved) return m_expression;
-    // Keep each whitespace-delimited number as a quoted phrase. SQLite's
-    // tokenizer decides which punctuation separates its components.
+    // Consecutive numeric components joined by punctuation make one FTS
+    // phrase. Words beside them still participate in ordinary expansion.
     static const QRegularExpression space(QStringLiteral(R"(\s+)"), QRegularExpression::UseUnicodePropertiesOption);
-    static const QRegularExpression token(QStringLiteral(R"([\p{L}\p{Co}][\p{L}\p{M}\p{Co}]*)"));
+    static const QRegularExpression token(QStringLiteral(R"([\p{L}\p{N}\p{Co}][\p{L}\p{N}\p{M}\p{Co}]*)"));
     static const QRegularExpression latin(QStringLiteral(R"(^\p{Latin}{2,}$)"));
     static const QRegularExpression accents(QStringLiteral(R"(\p{M}+)"));
     static const QRegularExpression english(QStringLiteral("^[a-z]{5,48}$"));
     static const QRegularExpression number(QStringLiteral(R"(\p{N})"));
     QStringList tokens;
-    for (auto part : m_text.split(space, Qt::SkipEmptyParts)) {
-        if (number.match(part).hasMatch()) {
-            tokens << part.remove('"');
-        } else {
-            auto words = token.globalMatch(part);
-            while (words.hasNext()) tokens << words.next().captured();
+    for (const auto& part : m_text.split(space, Qt::SkipEmptyParts)) {
+        auto words = token.globalMatch(part);
+        bool previousNumeric = false;
+        while (words.hasNext()) {
+            const auto word = words.next().captured();
+            const bool numeric = number.match(word).hasMatch();
+            if (numeric && previousNumeric) tokens.last() += ' ' + word;
+            else tokens << word;
+            previousNumeric = numeric;
         }
     }
     QStringList groups;

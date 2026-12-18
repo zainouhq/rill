@@ -767,6 +767,43 @@ private slots:
         QCOMPARE(s.search(view, "ắgentc").first().title, "ắgentc");
     }
 
+    void searchExpandsWordsBesideNumbers() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        const ViewSelector view{ViewKind::Feed, f.feedA};
+        s.upsertArticles(f.feedA, {item("1", "2026-Agentic 3-days report", 1),
+                                   item("2", "20260-Agentic 30-days report", 2)}, 100);
+        for (const QString text : {"2026-agen", "2026-agentc", "3-day", "3-day report"}) {
+            const auto hits = s.search(view, text);
+            QCOMPARE(hits.size(), 1);
+            QCOMPARE(hits.first().title, "2026-Agentic 3-days report");
+            QCOMPARE(s.articlePage(view, text).rows.size(), 1);
+            QCOMPARE(s.unreadSnapshot(view, 100, text).keys(), QList<qint64>{hits.first().id});
+            const SearchQuery exact{text, SearchMode::Exact};
+            QVERIFY(s.search(view, exact).isEmpty());
+            QVERIFY(s.articlePage(view, exact).rows.isEmpty());
+            QVERIFY(s.unreadSnapshot(view, 100, exact).isEmpty());
+        }
+    }
+
+    void searchKeepsQuotedNumericComponentsSeparate() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        const ViewSelector view{ViewKind::Feed, f.feedA};
+        s.upsertArticles(f.feedA, {item("1", "12\"34", 1), item("2", "1234", 2),
+                                   item("3", "12 then 34", 3), item("4", "34 12", 4)}, 100);
+        for (const auto mode : {SearchMode::Expanded, SearchMode::Exact}) {
+            const SearchQuery query{"12\"34", mode};
+            const auto hits = s.search(view, query);
+            QCOMPARE(hits.size(), 1);
+            QCOMPARE(hits.first().title, "12\"34");
+            const auto page = s.articlePage(view, query);
+            QCOMPARE(page.rows.size(), 1);
+            QCOMPARE(page.rows.first().id, hits.first().id);
+            QCOMPARE(s.unreadSnapshot(view, 100, query).keys(), QList<qint64>{hits.first().id});
+        }
+    }
+
     void searchKeepsNumericPhrases() {
         Store s; QVERIFY(s.open(":memory:"));
         const auto f = makeFixture(&s);
