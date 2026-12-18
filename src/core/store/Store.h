@@ -7,6 +7,17 @@
 
 namespace rill {
 
+struct ArticleCursor {
+    qint64 publishedAt, id;
+    auto operator<=>(const ArticleCursor&) const = default;
+};
+
+struct ArticlePage {
+    static constexpr int size = 200;
+    QList<ArticleRecord> rows;
+    std::optional<ArticleCursor> next;
+};
+
 struct UnreadCounts {
     QHash<qint64, int> perFeed;
     QHash<qint64, int> perFolder;
@@ -108,6 +119,10 @@ public:
     qint64 insertRemoteArticle(const ArticleRecord& a);      // FreshRSS/read-later rows; upsert on (feed_id, guid)
     QList<ArticleRecord> articles(const ViewSelector& view, int limit = 500, int offset = 0, Fields fields = Fields::Full,
                                   const QSet<qint64>& hidden = {}) const;
+    // Metadata only. A blank query lists the view. Sticky IDs bypass only its read/star filter.
+    ArticlePage articlePage(const ViewSelector& view, const QString& query = {},
+                            std::optional<ArticleCursor> after = {}, const QSet<qint64>& hidden = {},
+                            const QSet<qint64>& sticky = {}, int limit = ArticlePage::size) const;
     std::optional<ArticleRecord> article(qint64 id) const;
     std::optional<ArticleRecord> articleByRemoteId(const QString& remoteId) const;
     QList<ArticleRecord> articlesByIds(const QList<qint64>& ids, Fields fields = Fields::Full) const;   // the existing articles among `ids`, in no order
@@ -115,7 +130,7 @@ public:
     void setStarred(qint64 articleId, bool starred);
     bool setReaderHtml(qint64 articleId, const QString& url, const QString& html);
     QHash<qint64, qint64> unreadSnapshot(const ViewSelector& view, qint64 cutoffFetchedAt,
-                                        const std::optional<QList<qint64>>& listed = std::nullopt) const;
+                                        const QString& query = {}) const;
     MarkAllReadResult markReadByIds(const QList<qint64>& ids, const QHash<qint64, qint64>& revisions = {});
     // Marks every unread article in `view` that arrived (fetched_at) at or before `cutoffFetchedAt`.
     // Arrival time, not published_at, so a future-dated item can still be cleared and the local
@@ -186,7 +201,10 @@ private:
     qint64 insertFolder(const FolderRecord& f);
     bool writeSiblingOrder(const SubscriptionMove& move);
     bool validParent(qint64 accountId, qint64 parentId, qint64 movingId, int height) const;
-    QString viewWhere(const ViewSelector& view, QVariantList& binds) const;
+    QList<ArticleRecord> queryArticles(const ViewSelector& view, const QString& match, qint64 limit, int offset,
+                                       Fields fields, const QSet<qint64>& hidden, std::optional<ArticleCursor> after,
+                                       const QSet<qint64>& sticky) const;
+    QString viewWhere(const ViewSelector& view, QVariantList& binds, const QSet<qint64>& sticky = {}) const;
     void signalFeedsChanged();
     void signalArticlesChanged(qint64 markedUnread = 0);
     void signalFeedStateChanged(qint64 feedId);

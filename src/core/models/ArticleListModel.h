@@ -18,6 +18,9 @@ public:
     explicit ArticleListModel(Store& store, QObject* parent = nullptr);
 
     int rowCount(const QModelIndex& parent = {}) const override;
+    bool canFetchMore(const QModelIndex& parent = {}) const override;
+    void fetchMore(const QModelIndex& parent = {}) override;
+    Q_INVOKABLE void ensureRow(int row);
     QVariant data(const QModelIndex& index, int role) const override;
     QHash<int, QByteArray> roleNames() const override;
     int count() const { return rowCount(); }
@@ -37,11 +40,9 @@ public:
     Q_INVOKABLE qint64 articleIdAt(int row) const;
     Q_INVOKABLE bool isReadAt(int row) const;
     Q_INVOKABLE qint64 accountIdAt(int row) const;
-    Q_INVOKABLE int nextUnreadRow(int fromRow) const;
+    Q_INVOKABLE int nextUnreadRow(int fromRow);
     Q_INVOKABLE void clearRead();
     const QList<ArticleRecord>& rows() const { return m_rows; }
-    static constexpr int kRowLimit = 1000;
-    int rowLimit() const { return kRowLimit; }
 
 public slots:
     void reload();
@@ -52,13 +53,15 @@ signals:
     void countChanged();
 
 private:
-    QList<ArticleRecord> fetch() const;
+    void resetPages();
     void rebuildFeedTitles();
 
     Store& m_store;
     ViewSelector m_view;
     QString m_query;
     QList<ArticleRecord> m_rows;
+    std::optional<ArticleCursor> m_next;
+    bool m_changing = false;
     QSet<qint64> m_sticky;
     QHash<qint64, QString> m_feedTitles;
     QSet<qint64> m_hidden;

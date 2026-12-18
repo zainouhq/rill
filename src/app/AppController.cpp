@@ -168,20 +168,18 @@ void AppController::setStarred(qint64 articleId, bool starred) {
     m_store.endBulk();
 }
 
-// With a search active on this very view, "all" means the rows the user can see, not the rows
-// the search hides.
-std::optional<QList<qint64>> AppController::listedUnread(const ViewSelector& view) const {
-    if (m_articles.searchQuery().trimmed().isEmpty() || view.kind != m_view.kind || view.id != m_view.id) return std::nullopt;
-    QList<qint64> out;
-    for (const auto& a : m_articles.rows()) if (!a.isRead) out << a.id;
-    return out;
+// A search applies to the whole result set, independent of how far the list has paged.
+QString AppController::searchFor(const ViewSelector& view) const {
+    if (view.kind != m_view.kind || view.id != m_view.id) return {};
+    return m_articles.searchQuery().trimmed();
 }
 
 int AppController::unreadCountInView(int viewKind, const QVariant& idValue) {
     const auto id = idValue.toLongLong();
     if (!validView(viewKind, id)) return 0;
     const ViewSelector v = scoped(viewKind, id);
-    if (const auto listed = listedUnread(v)) return int(listed->size());
+    if (const auto query = searchFor(v); !query.isEmpty())
+        return int(m_store.unreadSnapshot(v, QDateTime::currentSecsSinceEpoch(), query).size());
     return m_store.unreadCount(v);
 }
 
@@ -203,7 +201,7 @@ bool AppController::queueMarkedRead(const QHash<qint64, QList<qint64>>& idsByAcc
 }
 
 int AppController::prepareMarkAllRead() {
-    m_confirmReadIds = m_store.unreadSnapshot(m_view, QDateTime::currentSecsSinceEpoch(), listedUnread(m_view));
+    m_confirmReadIds = m_store.unreadSnapshot(m_view, QDateTime::currentSecsSinceEpoch(), searchFor(m_view));
     return int(m_confirmReadIds.size());
 }
 
@@ -225,7 +223,10 @@ int AppController::markAllRead(int viewKind, const QVariant& idValue) {
     if (!validView(viewKind, id)) return 0;
     const ViewSelector v = scoped(viewKind, id);
     const qint64 now = QDateTime::currentSecsSinceEpoch();   // one cutoff for the local mark and the queued server call
-    if (const auto listed = listedUnread(v)) return markReadByIds(*listed);
+    if (const auto query = searchFor(v); !query.isEmpty()) {
+        const auto snapshot = m_store.unreadSnapshot(v, now, query);
+        return markReadByIds(snapshot.keys(), snapshot);
+    }
     // The server's mark-all-as-read covers one stream of one account. All maps onto each account's
     // reading list (an account filter only leaves that account's ids), Feed/Folder onto their
     // stream. Read Later has no such stream, and neither has "starred in this feed", so those

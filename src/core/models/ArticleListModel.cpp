@@ -1,6 +1,7 @@
 #include "ArticleListModel.h"
 #include "FeedTitle.h"
 #include <QRegularExpression>
+#include <QScopedValueRollback>
 #include <algorithm>
 
 namespace rill {
@@ -29,8 +30,8 @@ QString highlightTitle(const QString& title, const QString& query) {
     return out;
 }
 
-bool newestFirst(const ArticleRecord& x, const ArticleRecord& y) {
-    return x.publishedAt != y.publishedAt ? x.publishedAt > y.publishedAt : x.id > y.id;
+ArticleCursor key(const ArticleRecord& row) {
+    return {row.publishedAt, row.id};
 }
 }
 
@@ -92,10 +93,7 @@ void ArticleListModel::setView(const ViewSelector& view) {
     m_hidden.clear();
     if (!m_query.isEmpty()) { m_query.clear(); emit searchQueryChanged(); }
     emit viewChanged();
-    beginResetModel();
-    m_rows = fetch();
-    endResetModel();
-    emit countChanged();
+    resetPages();
 }
 
 void ArticleListModel::setFilter(ViewFilter filter) {
@@ -104,20 +102,14 @@ void ArticleListModel::setFilter(ViewFilter filter) {
     m_sticky.clear();
     m_hidden.clear();
     emit viewChanged();
-    beginResetModel();
-    m_rows = fetch();
-    endResetModel();
-    emit countChanged();
+    resetPages();
 }
 
 void ArticleListModel::setSearchQuery(const QString& query) {
     if (query == m_query) return;
     m_query = query;
     emit searchQueryChanged();
-    beginResetModel();
-    m_rows = fetch();
-    endResetModel();
-    emit countChanged();
+    resetPages();
 }
 
 int ArticleListModel::rowForArticle(qint64 id) const {
@@ -137,9 +129,13 @@ qint64 ArticleListModel::accountIdAt(int row) const {
     return (row >= 0 && row < m_rows.size()) ? m_feedAccounts.value(m_rows[row].feedId) : 0;
 }
 
-int ArticleListModel::nextUnreadRow(int fromRow) const {
-    for (int i = std::max(0, fromRow + 1); i < m_rows.size(); ++i) if (!m_rows[i].isRead) return i;
-    return -1;
+int ArticleListModel::nextUnreadRow(int fromRow) {
+    int i = std::max(0, fromRow + 1);
+    for (;;) {
+        for (; i < m_rows.size(); ++i) if (!m_rows[i].isRead) return i;
+        if (!canFetchMore()) return -1;
+        fetchMore();
+    }
 }
 
 void ArticleListModel::rebuildFeedTitles() {
@@ -148,29 +144,34 @@ void ArticleListModel::rebuildFeedTitles() {
     for (const auto& f : m_store.feeds()) { m_feedTitles[f.id] = displayTitle(f); m_feedAccounts[f.id] = f.accountId; }
 }
 
-QList<ArticleRecord> ArticleListModel::fetch() const {
-    const bool searching = !m_query.trimmed().isEmpty();
-    constexpr auto fields = Store::Fields::List;
-    auto rows = searching ? m_store.search(m_view, m_query, kRowLimit, fields, 0, m_hidden)
-                          : m_store.articles(m_view, kRowLimit, 0, fields, m_hidden);
-    // Keep previously visible hits in place when reading or unstarring an item.
-    // Moving the next row up would mark an unseen article read on scroll.
-    if (!m_sticky.isEmpty()) {
-        auto missing = m_sticky;
-        for (const auto& row : rows) missing.remove(row.id);
-        if (!missing.isEmpty()) {
-            const auto ids = missing.values();
-            auto kept = searching ? m_store.searchAmong(ids, m_query, fields) : m_store.articlesByIds(ids, fields);
-            // Reading an article may keep it visible, but moving its branch out of this folder cannot.
-            if (m_view.kind == ViewKind::Folder) {
-                const auto feeds = m_store.folderFeedIds(m_view.id);
-                kept.removeIf([&](const auto& article) { return !feeds.contains(article.feedId); });
-            }
-            rows += kept;
-            std::sort(rows.begin(), rows.end(), newestFirst);
-        }
-    }
-    return rows;
+void ArticleListModel::resetPages() {
+    QScopedValueRollback guard(m_changing, true);
+    beginResetModel();
+    auto page = m_store.articlePage(m_view, m_query, {}, m_hidden, m_sticky);
+    m_rows = std::move(page.rows);
+    m_next = page.next;
+    endResetModel();
+    emit countChanged();
+}
+
+bool ArticleListModel::canFetchMore(const QModelIndex& parent) const {
+    return !parent.isValid() && !m_changing && m_next.has_value();
+}
+
+void ArticleListModel::fetchMore(const QModelIndex& parent) {
+    if (!canFetchMore(parent)) return;
+    auto page = m_store.articlePage(m_view, m_query, m_next, m_hidden, m_sticky);
+    QScopedValueRollback guard(m_changing, true);
+    m_next = page.next;
+    if (page.rows.isEmpty()) return;
+    beginInsertRows({}, count(), count() + int(page.rows.size()) - 1);
+    m_rows.append(std::move(page.rows));
+    endInsertRows();
+    emit countChanged();
+}
+
+void ArticleListModel::ensureRow(int row) {
+    if (row == count()) fetchMore();
 }
 
 void ArticleListModel::clearRead() {
@@ -186,7 +187,26 @@ void ArticleListModel::reload() {
     if (m_view.filter != ViewFilter::All)
         for (const auto& r : std::as_const(m_rows))
             if (!m_hidden.contains(r.id)) m_sticky.insert(r.id);
-    QList<ArticleRecord> fresh = fetch();
+    // Reconcile the loaded prefix in one query. New arrivals can displace the old
+    // tail beyond that prefix, so continue through its key before publishing changes.
+    auto page = m_store.articlePage(m_view, m_query, {}, m_hidden, m_sticky, std::max(count(), ArticlePage::size));
+    auto& fresh = page.rows;
+    if (!m_rows.isEmpty()) {
+        const auto tail = key(m_rows.last());
+        while (page.next && *page.next > tail) {
+            auto more = m_store.articlePage(m_view, m_query, page.next, m_hidden, m_sticky);
+            const auto older = std::find_if(more.rows.cbegin(), more.rows.cend(),
+                                            [&](const auto& row) { return key(row) < tail; });
+            for (auto it = more.rows.cbegin(); it != older; ++it) fresh.append(*it);
+            if (older != more.rows.cend()) {
+                page.next = key(fresh.last());
+                break;
+            }
+            page.next = more.next;
+        }
+    }
+    QScopedValueRollback guard(m_changing, true);
+    m_next = page.next;
     // A background sync mostly adds rows on top or drops pruned ones. Publish those as row
     // inserts/removes so the list keeps its scroll position and current item; only a reorder of
     // the surviving rows (a re-added Read Later link jumps to the top) still needs a reset.

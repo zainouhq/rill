@@ -38,6 +38,70 @@ class tst_models : public QObject {
         return {};
     }
 private slots:
+    void pageThroughLibrary() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = seed(s);
+        FeedRecord feed; feed.accountId = f.acc; feed.url = "https://bulk/feed";
+        const auto id = s.upsertFeed(feed);
+        QList<ParsedItem> items;
+        for (int i = 0; i < 2501; ++i) {
+            ParsedItem item; item.guid = QString::number(i);
+            item.title = i ? "Story " + item.guid : "Story needle";
+            item.contentHtml = "<p>Body</p>";
+            item.publishedAt = QDateTime::fromSecsSinceEpoch(1700000000 + i / 37, QTimeZone::UTC);
+            items << item;
+        }
+        QCOMPARE(s.upsertArticles(id, items, 100).inserted, 2501);
+        const ViewSelector view{ViewKind::Feed, id};
+        const auto expected = s.articles(view, -1);
+        QCOMPARE(expected.size(), 2501);
+        ArticleListModel model(s);
+        model.setView(view);
+        for (const auto& query : {QString(), QString("story")}) {
+            model.setSearchQuery(query);
+            QCOMPARE(model.count(), 200);
+            QVERIFY(!model.canFetchMore(model.index(0)));
+            for (int page = 1; page <= 12; ++page) {
+                QVERIFY(model.canFetchMore({}));
+                model.fetchMore({});
+                QCOMPARE(model.count(), std::min(2501, (page + 1) * 200));
+            }
+            QVERIFY(!model.canFetchMore({}));
+            for (int i = 0; i < expected.size(); ++i) {
+                QCOMPARE(model.articleIdAt(i), expected[i].id);
+                QVERIFY(model.rows()[i].contentHtml.isEmpty());
+            }
+            QCOMPARE(model.rows().last().title, "Story needle");
+        }
+
+        model.setSearchQuery("");
+        model.fetchMore({});
+        const auto tail = model.articleIdAt(399);
+        const auto firstHits = s.articlePage(view, "story");
+        QVERIFY(firstHits.next);
+        ParsedItem arrival; arrival.title = "Story arrival"; arrival.guid = "new";
+        QCOMPARE(s.upsertArticles(id, {arrival}, 1900000000).inserted, 1);
+        const auto moreHits = s.articlePage(view, "story", firstHits.next);
+        QCOMPARE(moreHits.rows.first().id, expected[200].id);
+        QCOMPARE(moreHits.rows.last().id, tail);
+        QCOMPARE(model.rowForArticle(tail), 400);
+        model.fetchMore({});
+        QCOMPARE(model.articleIdAt(401), expected[400].id);
+        model.setSearchQuery("story");
+        connect(&model, &QAbstractItemModel::rowsInserted, &model, [&] {
+            model.setSearchQuery("needle");
+        }, Qt::SingleShotConnection);
+        model.fetchMore({});
+        QCOMPARE(model.searchQuery(), "needle");
+        model.fetchMore({});
+        QCOMPARE(model.count(), 1);
+        QCOMPARE(model.articleIdAt(0), expected.last().id);
+        QCOMPARE(s.unreadCount(view), 2502);
+        model.setSearchQuery("");
+        QCOMPARE(model.nextUnreadRow(199), 200);
+        QCOMPARE(model.articleIdAt(200), expected[199].id);
+    }
+
     void clearingFullPageRevealsOlderUnread() {
         Store s; QVERIFY(s.open(":memory:"));
         const Fx f = seed(s);
@@ -52,7 +116,8 @@ private slots:
         s.endBulk();
         ArticleListModel model(s);
         model.setView({ViewKind::Folder, f.folder});
-        QCOMPARE(model.rowCount(), 1000);
+        while (model.canFetchMore({})) model.fetchMore({});
+        QCOMPARE(model.rowCount(), 1002);
         model.clearRead();
         QCOMPARE(model.rowCount(), 2);
         QVERIFY(!model.isReadAt(0));
@@ -521,6 +586,7 @@ private slots:
         ArticleListModel m(s);
         QAbstractItemModelTester tester(&m);
         m.setView(ViewSelector{ViewKind::All, 0, 0, ViewFilter::Unread});
+        while (m.canFetchMore()) m.fetchMore();
         QCOMPARE(m.rowCount(), 603);
         QList<qint64> before;
         for (int i = 0; i < m.rowCount(); ++i) before << m.articleIdAt(i);
@@ -644,7 +710,7 @@ private slots:
         Store s; QVERIFY(s.open(":memory:"));
         const Fx f = seed(s);
         QList<ParsedItem> items;
-        for (int i = 0; i < ArticleListModel::kRowLimit + 10; ++i) {
+        for (int i = 0; i < ArticlePage::size + 10; ++i) {
             ParsedItem it; it.guid = "n" + QString::number(i); it.title = "Rust news " + QString::number(i);
             it.publishedAt = QDateTime({2026, 1, 1}, {0, 0}, QTimeZone::UTC).addSecs(i);
             items << it;
@@ -1032,21 +1098,21 @@ private slots:
         QVERIFY(s.moveFolder(f.folder, parent));
         constexpr int pages = 3;
         QList<ParsedItem> items;
-        for (int i = 0; i < pages * ArticleListModel::kRowLimit; ++i) {
+        for (int i = 0; i < pages * ArticlePage::size; ++i) {
             ParsedItem it; it.guid = QString::number(i); it.title = "Rust";
             it.publishedAt = QDateTime::fromSecsSinceEpoch(1800000000, QTimeZone::UTC);
             items << it;
         }
         s.upsertArticles(f.feedA, items, 50);
         const ViewSelector root{ViewKind::Folder, parent};
-        QCOMPARE(s.markAllRead(root, 50).changed, pages * ArticleListModel::kRowLimit);
+        QCOMPARE(s.markAllRead(root, 50).changed, pages * ArticlePage::size);
         QCOMPARE(s.unreadCount(root), 2);
         ArticleListModel m(s);
         m.setView(root);
         m.setSearchQuery(query);
         qint64 previous = std::numeric_limits<qint64>::max();
         for (int page = 0; page < pages; ++page) {
-            QCOMPARE(m.count(), ArticleListModel::kRowLimit);
+            QCOMPARE(m.count(), ArticlePage::size);
             for (const auto& row : m.rows()) {
                 QVERIFY(row.id < previous);   // identical publication times across pages
                 previous = row.id;

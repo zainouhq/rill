@@ -130,7 +130,7 @@ private:
     void queueFor(const rill::ArticleRecord& article, const QString& action);
     bool queueMarkedRead(const QHash<qint64, QList<qint64>>& idsByAccount, const QString& scope, qint64 now);
     int markReadByIds(const QList<qint64>& ids, const QHash<qint64, qint64>& revisions = {});
-    std::optional<QList<qint64>> listedUnread(const rill::ViewSelector& view) const;
+    QString searchFor(const rill::ViewSelector& view) const;
     void updatePendingCount(const QList<qint64>& removedIds = {});
     void setStatus(const QString& s);
     void applySettings();

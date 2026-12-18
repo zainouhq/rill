@@ -1865,6 +1865,22 @@ private slots:
         QCOMPARE(e.store.unreadCount({ViewKind::Feed, fx.feedA}), 1);
         QVERIFY(e.store.pendingActions(fx.accB).isEmpty());
     }
+    void searchConfirmationIncludesLaterPagesAndExcludesArrivals() {
+        Env e;
+        const auto feed = e.addFeedWithArticles("https://x/feed", 401);
+        e.c.selectView(int(ViewKind::Feed), feed);
+        e.c.articles()->setSearchQuery("content");
+        QCOMPARE(e.c.articles()->count(), 200);
+        QCOMPARE(e.c.unreadCountInView(int(ViewKind::Feed), feed), 401);
+        QCOMPARE(e.c.prepareMarkAllRead(), 401);
+        QCOMPARE(e.c.articles()->count(), 200);
+        ParsedItem late; late.guid = "new"; late.title = "Content arrives";
+        QCOMPARE(e.store.upsertArticles(feed, {late}, 2).inserted, 1);
+        e.c.articles()->setSearchQuery("arrives");
+        QCOMPARE(e.c.confirmMarkAllRead(), 401);
+        QCOMPARE(e.store.unreadCount({ViewKind::Feed, feed}), 1);
+        QVERIFY(!e.c.articles()->isReadAt(0));
+    }
     void markAllReadDuringSearchMarksOnlyListedRows() {
         Env e;
         const RemoteFixture fx = addRemoteAccounts(e.store);
