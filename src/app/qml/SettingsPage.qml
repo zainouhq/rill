@@ -102,7 +102,7 @@ FocusScope {
                             }
                             Text { text: "mark read on scroll"; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11); anchors.verticalCenter: parent.verticalCenter }
                             // Assign first: the App call can rebuild App.accounts and destroy this delegate.
-                            Toggle { checked: accountRow.on; onToggled: function(c) { accountRow.on = c; App.setMarkReadOnScroll(accountRow.model.accountId, c) } }
+                            Toggle { enabled: accountRow.details.canMarkRead === true; opacity: enabled ? 1 : 0.4; checked: accountRow.on; onToggled: function(c) { accountRow.on = c; App.setMarkReadOnScroll(accountRow.model.accountId, c) } }
                             ToolButton { visible: accountRow.model.kind === "freshrss"; glyph: Icons.trash; label: "Remove account"; onClicked: page.removeAccount(accountRow.model.accountId) }
                             ToolButton { visible: accountRow.details.needsLogin === true; glyph: Icons.user; label: "Sign in again"; onClicked: page.relogin(accountRow.model.accountId) }
                         }

@@ -126,7 +126,10 @@ private:
     qint64 saveFolderInTransaction(qint64 id, const QString& title, qint64 parentId);
     bool validDestination(qint64 accountId, qint64 folderId) const;
     bool isEditable(const rill::FeedRecord& feed) const;
-    void queueFor(const rill::ArticleRecord& article, const QString& action);
+    struct ArticleActions { bool read = false, star = false, remote = false; };
+    ArticleActions articleActions(const rill::AccountRecord& account) const;
+    QSet<qint64> readOnlyAccounts() const;
+    void changeFlag(qint64 articleId, bool readFlag, bool value);
     bool queueMarkedRead(const QHash<qint64, QList<qint64>>& idsByAccount, const QString& scope, qint64 now);
     int markReadByIds(const QList<qint64>& ids, const QHash<qint64, qint64>& revisions = {});
     std::optional<QList<qint64>> listedUnread(const rill::ViewSelector& view) const;

@@ -19,6 +19,23 @@ TestCase {
     }
 
     function init() { reads = 0; stars = 0 }
+    function test_unsupportedSwipesStayClosed() {
+        const account = TestSeed.addRemoteAccount() // no provider registered in this fixture
+        const original = row.model
+        try {
+            row.wheelActive = true
+            row.model = Object.assign({}, original, {accountId: account})
+            compare(row.swipeOffset(90), 0)
+            compare(row.swipeOffset(-90), 0)
+            row.model = original
+            compare(row.swipeOffset(90), 90)
+            compare(row.swipeOffset(-90), -90)
+        } finally {
+            row.wheelActive = false
+            row.model = original
+            TestSeed.removeAccount(account)
+        }
+    }
     function test_actionThresholds() {
         compare(row.actionFor(10), "")
         compare(row.actionFor(63), "")

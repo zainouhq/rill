@@ -116,8 +116,10 @@ public:
     void setStarred(qint64 articleId, bool starred);
     bool setReaderHtml(qint64 articleId, const QString& url, const QString& html);
     QHash<qint64, qint64> unreadSnapshot(const ViewSelector& view, qint64 cutoffFetchedAt,
-                                        const std::optional<QList<qint64>>& listed = std::nullopt) const;
-    MarkAllReadResult markReadByIds(const QList<qint64>& ids, const QHash<qint64, qint64>& revisions = {});
+                                        const std::optional<QList<qint64>>& listed = std::nullopt,
+                                        const QSet<qint64>& excludedAccounts = {}) const;
+    MarkAllReadResult markReadByIds(const QList<qint64>& ids, const QHash<qint64, qint64>& revisions = {},
+                                    const QSet<qint64>& excludedAccounts = {});
     // Marks every unread article in `view` that arrived (fetched_at) at or before `cutoffFetchedAt`.
     // Arrival time, not published_at, so a future-dated item can still be cleared and the local
     // cut matches FreshRSS, whose mark-all-as-read `ts` compares crawl time.

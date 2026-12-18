@@ -1137,9 +1137,15 @@ bool Store::setReaderHtml(qint64 articleId, const QString& url, const QString& h
 }
 
 QHash<qint64, qint64> Store::unreadSnapshot(const ViewSelector& view, qint64 cutoffFetchedAt,
-                                             const std::optional<QList<qint64>>& listed) const {
+                                             const std::optional<QList<qint64>>& listed,
+                                             const QSet<qint64>& excludedAccounts) const {
     QVariantList binds;
     QString where = viewWhere(view, binds);
+    if (!excludedAccounts.isEmpty()) {
+        where += " AND a.feed_id NOT IN (SELECT id FROM feeds WHERE account_id IN ("
+            + QStringList(excludedAccounts.size(), "?").join(',') + "))";
+        for (auto id : excludedAccounts) binds << id;
+    }
     if (listed) {
         if (listed->isEmpty()) return {};
         // Numeric row IDs from the bounded list, never the search text.
@@ -1164,7 +1170,8 @@ MarkAllReadResult Store::markAllRead(const ViewSelector& view, qint64 cutoffFetc
     return markReadByIds(snapshot.keys(), snapshot);
 }
 
-MarkAllReadResult Store::markReadByIds(const QList<qint64>& ids, const QHash<qint64, qint64>& revisions) {
+MarkAllReadResult Store::markReadByIds(const QList<qint64>& ids, const QHash<qint64, qint64>& revisions,
+                                       const QSet<qint64>& excludedAccounts) {
     MarkAllReadResult result;
     if (ids.isEmpty() || !beginBulk()) return {};
     constexpr int kChunk = 500;
@@ -1181,6 +1188,7 @@ MarkAllReadResult Store::markReadByIds(const QList<qint64>& ids, const QHash<qin
         QList<qint64> eligible;
         while (sel.next()) {
             const auto id = sel.value(0).toLongLong();
+            if (excludedAccounts.contains(sel.value(1).toLongLong())) continue;
             if (!revisions.isEmpty() && revisions.value(id, -1) != sel.value(2).toLongLong()) continue;
             eligible << id;
             result.idsByAccount[sel.value(1).toLongLong()] << id;
@@ -1278,15 +1286,20 @@ RemoteStateResult Store::applyRemoteState(qint64 accountId, const QSet<QString>&
         while (q.next()) {
             const qint64 id = q.value(0).toLongLong();
             const QString rid = q.value(1).toString();
-            const auto feed = byFeed.constFind(q.value(8).toString());
-            if (!byFeed.isEmpty() && feed == byFeed.cend()) continue;
-            // A bare ID cannot describe independent flags for two feeds.
+            bool wantRead, wantStar;
             if (byFeed.isEmpty()) {
-                if (seen.contains(rid)) { endBulk(false); return {}; }
+                // A bare ID cannot describe independent flags for two feeds.
+                const auto before = seen.size();
                 seen.insert(rid);
+                if (before == seen.size()) { endBulk(false); return {}; }
+                wantRead = !unread.contains(rid);
+                wantStar = starred.contains(rid);
+            } else {
+                const auto feed = byFeed.constFind(q.value(8).toString());
+                if (feed == byFeed.cend()) continue;
+                wantRead = !feed->unreadRemoteIds.contains(rid);
+                wantStar = feed->starredRemoteIds.contains(rid);
             }
-            const bool wantRead = !(byFeed.isEmpty() ? unread : feed->unreadRemoteIds).contains(rid);
-            const bool wantStar = (byFeed.isEmpty() ? starred : feed->starredRemoteIds).contains(rid);
             const bool readGated = gateAll || q.value(6).toBool() || gatedFeeds.contains(q.value(4).toLongLong())
                                    || (!q.value(5).isNull() && gatedFolders.contains(q.value(5).toLongLong()));
             if (!readGated && q.value(2).toBool() != wantRead) { setRead(id, wantRead); ++result.readChanged; }

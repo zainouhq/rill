@@ -26,8 +26,8 @@ Rectangle {
         ToolButton { glyph: Icons.reader; label: "Reader View (T)"; active: bar.readerView; enabled: !bar.readerLoading; onClicked: bar.readerToggled() }
         ToolButton { glyph: Icons.bionic; label: "Bionic Reading (Shift+B)"; active: bar.bionic; onClicked: bar.bionicToggled() }
         Item { width: 8; height: 1 }
-        ToolButton { glyph: bar.info.isStarred ? Icons.star : Icons.starOutline; label: "Star (S)"; active: bar.info.isStarred === true; onClicked: bar.starToggled() }
-        ToolButton { glyph: bar.info.isRead ? Icons.circle : Icons.check; label: bar.info.isRead ? "Mark unread (M)" : "Mark read (M)"; onClicked: bar.readToggled() }
+        ToolButton { enabled: bar.info.canStar === true; glyph: bar.info.isStarred ? Icons.star : Icons.starOutline; label: "Star (S)"; active: bar.info.isStarred === true; onClicked: bar.starToggled() }
+        ToolButton { enabled: bar.info.canMarkRead === true; glyph: bar.info.isRead ? Icons.circle : Icons.check; label: bar.info.isRead ? "Mark unread (M)" : "Mark read (M)"; onClicked: bar.readToggled() }
         ToolButton { glyph: Icons.bookmark; label: "Read Later (L)"; onClicked: bar.readLaterRequested() }
     }
     Row {

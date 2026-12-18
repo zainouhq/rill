@@ -1519,6 +1519,63 @@ private slots:
         }
         QSqlDatabase::removeDatabase("legacy");
     }
+    void partialCapabilitiesGateLocalWritesAndQueue() {
+        Env e;
+        const auto fx = addRemoteAccounts(e.store);
+        e.engine.setSourceFactory([&](const AccountRecord& a, QObject* parent) -> Source* {
+            if (a.kind != "freshrss") return nullptr;
+            auto* src = new FakeSource(parent);
+            src->caps.syncRead = a.id == fx.accA;
+            src->caps.syncStar = a.id == fx.accB;
+            return src;
+        });
+        const auto a = e.store.articles({ViewKind::Feed, fx.feedA}).first().id;
+        const auto b = e.store.articles({ViewKind::Feed, fx.feedB}).first().id;
+        e.c.setStarred(a, true); e.c.setRead(b, true);
+        QVERIFY(!e.store.article(a)->isStarred && !e.store.article(b)->isRead);
+        e.c.setStarred(b, true);
+        QVERIFY(e.store.article(b)->isStarred);
+        QVERIFY(!e.c.articleDetails(a).value("canStar").toBool());
+        QVERIFY(!e.c.accountDetails(fx.accB).value("canMarkRead").toBool());
+        e.store.setAccountMarkReadOnScroll(fx.accB, true); // persisted before a capability change
+        e.c.markScrolledRows(5);
+        QVERIFY(!e.store.article(b)->isRead);
+        QCOMPARE(e.c.prepareMarkAllRead(), 3);
+        QCOMPARE(e.c.confirmMarkAllRead(), 3);
+        QCOMPARE(e.c.markAllRead(int(ViewKind::Feed), fx.feedB), 0);
+        QVERIFY(e.store.article(a)->isRead && !e.store.article(b)->isRead);
+        QCOMPARE(e.store.pendingActions(fx.accB).size(), 1);
+        QCOMPARE(e.store.pendingActions(fx.accA).size(), 3);
+        e.engine.refreshAll(true);
+        QVERIFY(e.store.article(b)->isStarred && !e.store.article(b)->isRead);
+    }
+    void actionDuringSubscriptionEditCountsAfterFailedDrain() {
+        Env e;
+        const auto fx = addRemoteAccounts(e.store);
+        auto feed = *e.store.feed(fx.feedA); feed.remoteId = "stream";
+        QVERIFY(e.store.updateFeed(feed));
+        Callback<Unit> reply;
+        bool offline = true;
+        e.engine.setSourceFactory([&](const AccountRecord&, QObject* parent) {
+            auto* src = new FakeSource(parent);
+            src->caps.subscriptionChanges.insert(SubscriptionChange::Kind::RenameFeed);
+            src->onChange = [&](const SubscriptionChange&, Callback<Unit> done) { reply = std::move(done); };
+            if (offline) { src->failActions.insert("star"); src->failureMessage = "network: offline"; }
+            return src;
+        });
+        SubscriptionChange change{SubscriptionChange::Kind::RenameFeed};
+        change.accountId = fx.accA; change.feedId = fx.feedA; change.title = "New";
+        e.engine.applySubscriptionChange(change, [](Result<Unit> r) { QVERIFY(r.ok); });
+        QVERIFY(reply);
+        e.c.setStarred(e.store.articles({ViewKind::Feed, fx.feedA}).first().id, true);
+        e.engine.refreshAccount(fx.accA);
+        QCOMPARE(e.c.pendingCount(), 0);
+        reply(Result<Unit>::success({}));
+        QCOMPARE(e.c.pendingCount(), 1);
+        offline = false;
+        e.engine.refreshAccount(fx.accA);
+        QCOMPARE(e.c.pendingCount(), 0);
+    }
     void providerWithoutStreamEditsQueuesExplicitReads() {
         Env e;
         AccountRecord a; a.kind = "fake"; a.name = "Fake"; a.id = e.store.addAccount(a);

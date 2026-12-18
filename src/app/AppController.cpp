@@ -30,20 +30,16 @@ AppController::AppController(Store& store, SyncEngine& engine, Settings& setting
     : QObject(parent), m_store(store), m_engine(engine), m_settings(settings), m_theme(theme), m_extractor(extractor),
       m_nam(nam), m_discovery(networkManager()), m_editDiscovery(networkManager()),
       m_sidebar(store, ViewFilter(settings.viewMode())), m_articles(store), m_accounts(store) {
-    // Spec §8/§17: the footer counts only actions that outlived a sync cycle of their account, so
-    // a change made a moment ago doesn't flash "1 pending" before a drain has had a go at it. The
-    // engine runs account jobs back to back (the first right after syncingChanged, each next one
-    // right after the previous accountFinished), so the pending set at those two moments is what
-    // the next job's drain will see; what of it is still pending when that job finishes survived.
-    connect(&m_engine, &SyncEngine::syncingChanged, this, [this] {
-        if (m_engine.isSyncing()) m_pendingAtJobStart = m_store.lastPendingActionId();
-        emit syncingChanged();
+    connect(&m_engine, &SyncEngine::syncingChanged, this, &AppController::syncingChanged);
+    // Only count edits that survived their own account's drain. A subscription
+    // job may have kept the engine busy while new article actions arrived.
+    connect(&m_engine, &SyncEngine::accountStarted, this, [this] {
+        m_pendingAtJobStart = m_store.lastPendingActionId();
     });
     connect(&m_engine, &SyncEngine::accountFinished, this, [this](qint64 accountId, const QString& error) {
         QSet<qint64> survivors;
         for (const auto& p : m_store.pendingActions(accountId)) if (p.id <= m_pendingAtJobStart) survivors.insert(p.id);
         if (survivors.isEmpty()) m_survivors.remove(accountId); else m_survivors.insert(accountId, survivors);
-        m_pendingAtJobStart = m_store.lastPendingActionId();
         updatePendingCount();
         const auto acc = m_store.account(accountId);
         if (!acc) return;   // removed while its sync was in flight: nothing was updated
@@ -142,30 +138,42 @@ void AppController::openView(int viewKind, qint64 id) {
 void AppController::refresh() { m_engine.refreshAll(true); }
 void AppController::refreshFeed(qint64 feedId) { m_engine.refreshFeed(feedId); }
 
-void AppController::queueFor(const ArticleRecord& article, const QString& action) {
-    const auto feed = m_store.feed(article.feedId);
-    if (!feed) return;
-    const auto account = m_store.account(feed->accountId);
-    if (!account || !m_engine.capabilities(*account).supportsAction(action)) return;
-    m_engine.queue().record(feed->accountId, article.id, action, QDateTime::currentSecsSinceEpoch());
+AppController::ArticleActions AppController::articleActions(const AccountRecord& account) const {
+    if (account.kind == "local" || account.kind == "readlater") return {true, true, false};
+    const auto caps = m_engine.capabilities(account);
+    return {caps.syncRead, caps.syncStar, true};
+}
+
+QSet<qint64> AppController::readOnlyAccounts() const {
+    QSet<qint64> excluded;
+    for (const auto& account : m_store.accounts())
+        if (!articleActions(account).read) excluded.insert(account.id);
+    return excluded;
+}
+
+void AppController::changeFlag(qint64 articleId, bool readFlag, bool value) {
+    const auto article = m_store.article(articleId);
+    if (!article || (readFlag ? article->isRead : article->isStarred) == value) return;
+    const auto feed = m_store.feed(article->feedId);
+    const auto account = feed ? m_store.account(feed->accountId) : std::nullopt;
+    if (!account) return;
+    const auto actions = articleActions(*account);
+    if (!(readFlag ? actions.read : actions.star) || !m_store.beginBulk()) return;
+    if (readFlag) m_store.setRead(articleId, value);
+    else m_store.setStarred(articleId, value);
+    if (actions.remote) {
+        const auto action = readFlag ? (value ? "read" : "unread") : (value ? "star" : "unstar");
+        m_engine.queue().record(account->id, articleId, action, QDateTime::currentSecsSinceEpoch());
+    }
+    m_store.endBulk();
 }
 
 void AppController::setRead(qint64 articleId, bool read) {
-    const auto article = m_store.article(articleId);
-    if (!article || article->isRead == read) return;
-    if (!m_store.beginBulk()) return;
-    m_store.setRead(articleId, read);
-    queueFor(*article, read ? "read" : "unread");
-    m_store.endBulk();
+    changeFlag(articleId, true, read);
 }
 
 void AppController::setStarred(qint64 articleId, bool starred) {
-    const auto article = m_store.article(articleId);
-    if (!article || article->isStarred == starred) return;
-    if (!m_store.beginBulk()) return;
-    m_store.setStarred(articleId, starred);
-    queueFor(*article, starred ? "star" : "unstar");
-    m_store.endBulk();
+    changeFlag(articleId, false, starred);
 }
 
 // With a search active on this very view, "all" means the rows the user can see, not the rows
@@ -181,6 +189,8 @@ int AppController::unreadCountInView(int viewKind, const QVariant& idValue) {
     const auto id = idValue.toLongLong();
     if (!validView(viewKind, id)) return 0;
     const ViewSelector v = scoped(viewKind, id);
+    const auto excluded = readOnlyAccounts();
+    if (!excluded.isEmpty()) return int(m_store.unreadSnapshot(v, QDateTime::currentSecsSinceEpoch(), listedUnread(v), excluded).size());
     if (const auto listed = listedUnread(v)) return int(listed->size());
     return m_store.unreadCount(v);
 }
@@ -190,7 +200,7 @@ int AppController::unreadCountInView(int viewKind, const QVariant& idValue) {
 bool AppController::queueMarkedRead(const QHash<qint64, QList<qint64>>& idsByAccount, const QString& scope, qint64 now) {
     for (auto it = idsByAccount.cbegin(); it != idsByAccount.cend(); ++it) {
         const auto account = m_store.account(it.key());
-        if (it->isEmpty() || !account) continue;
+        if (it->isEmpty() || !account || account->kind == "local" || account->kind == "readlater") continue;
         const auto caps = m_engine.capabilities(*account);
         if (!caps.syncRead) continue;
         // The server-side cut is the account's last sync, not `now`: anything the server crawled
@@ -206,7 +216,7 @@ bool AppController::queueMarkedRead(const QHash<qint64, QList<qint64>>& idsByAcc
 }
 
 int AppController::prepareMarkAllRead() {
-    m_confirmReadIds = m_store.unreadSnapshot(m_view, QDateTime::currentSecsSinceEpoch(), listedUnread(m_view));
+    m_confirmReadIds = m_store.unreadSnapshot(m_view, QDateTime::currentSecsSinceEpoch(), listedUnread(m_view), readOnlyAccounts());
     return int(m_confirmReadIds.size());
 }
 
@@ -217,7 +227,7 @@ int AppController::confirmMarkAllRead() {
 
 int AppController::markReadByIds(const QList<qint64>& ids, const QHash<qint64, qint64>& revisions) {
     if (ids.isEmpty() || !m_store.beginBulk(/*reserveWriter=*/true)) return 0;
-    const auto result = m_store.markReadByIds(ids, revisions);
+    const auto result = m_store.markReadByIds(ids, revisions, readOnlyAccounts());
     // A server stream could now include arrivals outside the confirmed or searched set.
     const bool queued = queueMarkedRead(result.idsByAccount, QString(), QDateTime::currentSecsSinceEpoch());
     return m_store.endBulk(queued) ? result.changed : 0;
@@ -243,7 +253,8 @@ int AppController::markAllRead(int viewKind, const QVariant& idValue) {
         }
     }
     if (!m_store.beginBulk()) return 0;
-    const MarkAllReadResult r = m_store.markAllRead(v, now);
+    const auto snapshot = m_store.unreadSnapshot(v, now, std::nullopt, readOnlyAccounts());
+    const auto r = m_store.markReadByIds(snapshot.keys(), snapshot);
     const bool queued = queueMarkedRead(r.idsByAccount, scope, now);
     return m_store.endBulk(queued) ? r.changed : 0;
 }
@@ -299,8 +310,11 @@ void AppController::markScrolledRows(int passed) {
     passed = std::clamp(passed, 0, m_articles.count());
     if (!passed) return;
     QHash<qint64, bool> enabled;
-    for (const auto& account : m_store.accounts())
-        if (account.markReadOnScroll) enabled.insert(account.id, m_engine.capabilities(account).syncRead);
+    for (const auto& account : m_store.accounts()) {
+        if (!account.markReadOnScroll) continue;
+        const auto actions = articleActions(account);
+        if (actions.read) enabled.insert(account.id, actions.remote);
+    }
     if (enabled.isEmpty()) return;
     const auto now = QDateTime::currentSecsSinceEpoch();
     if (!m_store.beginBulk()) return;
@@ -321,7 +335,7 @@ bool AppController::markReadOnScroll(qint64 accountId) {
 
 void AppController::setMarkReadOnScroll(qint64 accountId, bool on) {
     const auto acc = m_store.account(accountId);
-    if (!acc || acc->markReadOnScroll == on) return;
+    if (!acc || acc->markReadOnScroll == on || (on && !articleActions(*acc).read)) return;
     m_store.setAccountMarkReadOnScroll(accountId, on);
 }
 
@@ -635,7 +649,9 @@ QVariantMap AppController::articleDetails(qint64 id) {
     const auto a = m_store.article(id);
     if (!a) return {};
     const auto feed = m_store.feed(a->feedId);
-    return {{"id", a->id}, {"title", a->title}, {"url", a->url}, {"author", a->author}, {"publishedAt", a->publishedAt},
+    const auto account = feed ? m_store.account(feed->accountId) : std::nullopt;
+    const auto actions = account ? articleActions(*account) : ArticleActions{};
+    return {{"canMarkRead", actions.read}, {"canStar", actions.star}, {"id", a->id}, {"title", a->title}, {"url", a->url}, {"author", a->author}, {"publishedAt", a->publishedAt},
             {"summary", a->summary}, {"feedTitle", feed ? displayTitle(*feed) : QString()}, {"feedId", a->feedId},
             {"accountId", feed ? feed->accountId : 0}, {"isRead", a->isRead}, {"isStarred", a->isStarred},
             {"hasReader", !a->readerHtml.isEmpty()}, {"alwaysReaderView", feed && feed->alwaysReaderView}};
@@ -757,7 +773,8 @@ bool AppController::removeAccount(qint64 accountId) {
 QVariantMap AppController::accountDetails(qint64 accountId) {
     const auto a = m_store.account(accountId);
     if (!a) return {};
-    return {{"id", a->id}, {"name", a->name}, {"kind", a->kind}, {"endpoint", a->endpoint}, {"username", a->username},
+    const auto actions = articleActions(*a);
+    return {{"canMarkRead", actions.read}, {"canStar", actions.star}, {"id", a->id}, {"name", a->name}, {"kind", a->kind}, {"endpoint", a->endpoint}, {"username", a->username},
             {"lastError", a->lastError}, {"lastSyncAt", a->lastSyncAt}, {"needsLogin", a->lastError.startsWith("auth:")}};
 }
 

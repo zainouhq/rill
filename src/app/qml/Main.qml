@@ -344,8 +344,8 @@ ApplicationWindow {
     Shortcut { sequences: ["P"]; enabled: win.keysEnabled; onActivated: sidebar.previous() }
     Shortcut { sequences: ["X"]; enabled: win.keysEnabled; onActivated: sidebar.toggleFolder() }
     // The open article, not the list's selection: a view switch clears the latter while the article stays shown.
-    Shortcut { sequences: ["M"]; enabled: win.keysEnabled; onActivated: articleView.toggleRead() }
-    Shortcut { sequences: ["S"]; enabled: win.keysEnabled; onActivated: articleView.toggleStar() }
+    Shortcut { sequences: ["M"]; enabled: win.keysEnabled && articleView.info.canMarkRead === true; onActivated: articleView.toggleRead() }
+    Shortcut { sequences: ["S"]; enabled: win.keysEnabled && articleView.info.canStar === true; onActivated: articleView.toggleStar() }
     Shortcut { sequences: ["R"]; enabled: win.keysEnabled; onActivated: App.refresh() }
     Shortcut { sequences: ["V"]; enabled: win.keysEnabled; onActivated: articleView.openInBrowser(false) }
     Shortcut { sequences: ["B"]; enabled: win.keysEnabled; onActivated: articleView.openInBrowser(true) }
