@@ -1865,6 +1865,22 @@ private slots:
         QCOMPARE(e.store.unreadCount({ViewKind::Feed, fx.feedA}), 1);
         QVERIFY(e.store.pendingActions(fx.accB).isEmpty());
     }
+    void searchConfirmationIncludesLaterPagesAndExcludesArrivals() {
+        Env e;
+        const auto feed = e.addFeedWithArticles("https://x/feed", 401);
+        e.c.selectView(int(ViewKind::Feed), feed);
+        e.c.articles()->setSearchQuery("content");
+        QCOMPARE(e.c.articles()->count(), 200);
+        QCOMPARE(e.c.unreadCountInView(int(ViewKind::Feed), feed), 401);
+        QCOMPARE(e.c.prepareMarkAllRead(), 401);
+        QCOMPARE(e.c.articles()->count(), 200);
+        ParsedItem late; late.guid = "new"; late.title = "Content arrives";
+        QCOMPARE(e.store.upsertArticles(feed, {late}, 2).inserted, 1);
+        e.c.articles()->setSearchQuery("arrives");
+        QCOMPARE(e.c.confirmMarkAllRead(), 401);
+        QCOMPARE(e.store.unreadCount({ViewKind::Feed, feed}), 1);
+        QVERIFY(!e.c.articles()->isReadAt(0));
+    }
     void markAllReadDuringSearchMarksOnlyListedRows() {
         Env e;
         const RemoteFixture fx = addRemoteAccounts(e.store);
@@ -1898,6 +1914,23 @@ private slots:
         QCOMPARE(e.c.markAllRead(99, 0), 0);
         QCOMPARE(e.c.markAllRead(int(ViewKind::Folder), 0), 0);
         QCOMPARE(e.store.unreadCount({ViewKind::All}), 2);
+    }
+    void starredSearchMarksOnlyCurrentlyStarredHits() {
+        Env e;
+        const auto id = e.addFeedWithArticles("https://x/feed", 2);
+        const auto articles = e.store.articles({ViewKind::Feed, id});
+        for (const auto& a : articles) e.c.setStarred(a.id, true);
+        e.c.setViewMode(int(ViewFilter::Starred));
+        e.c.selectView(int(ViewKind::Feed), id);
+        e.c.articles()->setSearchQuery("content");
+        e.c.setStarred(articles.last().id, false);
+        QCOMPARE(e.c.articles()->count(), 2); // sticky for navigation only
+        QCOMPARE(e.c.unreadCountInView(int(ViewKind::Feed), id), 1);
+        QCOMPARE(e.c.prepareMarkAllRead(), 1);
+        QCOMPARE(e.c.confirmMarkAllRead(), 1);
+        e.c.setRead(articles.first().id, false);
+        QCOMPARE(e.c.markAllRead(int(ViewKind::Feed), id), 1);
+        QVERIFY(!e.store.article(articles.last().id)->isRead);
     }
     void markAllReadStarredQueuesPerArticle() {
         Env e;
@@ -2088,10 +2121,12 @@ private slots:
         QSignalSpy updates(&e.store, &Store::articlesChanged);
         e.c.markScrolledRows(-1);
         QCOMPARE(updates.size(), 0);
+        e.c.noteVisibleRows(0, 100);
         e.c.markScrolledRows(100);
         QCOMPARE(updates.size(), 1);
         QCOMPARE(e.store.pendingActions(fx.accA).size(), 3);
         QCOMPARE(e.store.unreadCount({ViewKind::Feed, fx.feedB}), 2);
+        e.c.noteVisibleRows(0, 100);
         e.c.markScrolledRows(100);
         QCOMPARE(updates.size(), 1);
     }

@@ -3,9 +3,23 @@
 #include <QSet>
 #include <QSqlDatabase>
 #include <QHash>
+#include <compare>
+#include <optional>
 #include "Types.h"
 
 namespace rill {
+
+struct ArticleCursor {
+    qint64 publishedAt, id;
+    auto operator<=>(const ArticleCursor&) const = default;
+};
+
+struct ArticlePage {
+    static constexpr int size = 200;
+    QList<ArticleRecord> rows;
+    std::optional<ArticleCursor> next;
+    bool ok = true;
+};
 
 struct UnreadCounts {
     QHash<qint64, int> perFeed;
@@ -59,6 +73,8 @@ public:
 
     bool open(const QString& path, QString* error = nullptr);
     bool isOpen() const;
+    // Changes only for commits by another connection. Compare on the same Store.
+    std::optional<qint64> dataVersion() const;
     int schemaVersion() const;
 
     // accounts
@@ -108,6 +124,15 @@ public:
     qint64 insertRemoteArticle(const ArticleRecord& a);      // FreshRSS/read-later rows; upsert on (feed_id, guid)
     QList<ArticleRecord> articles(const ViewSelector& view, int limit = 500, int offset = 0, Fields fields = Fields::Full,
                                   const QSet<qint64>& hidden = {}) const;
+    // Metadata only. A blank query lists the view. Sticky IDs bypass only its read/star filter.
+    ArticlePage articlePage(const ViewSelector& view, const QString& query = {},
+                            std::optional<ArticleCursor> after = {}, const QSet<qint64>& hidden = {},
+                            const QSet<qint64>& sticky = {}, int limit = ArticlePage::size) const;
+    // The nearest newer rows in display order. next is the first omitted key above them.
+    ArticlePage newerArticles(const ViewSelector& view, const QString& query, ArticleCursor before,
+                              const QSet<qint64>& hidden, const QSet<qint64>& sticky, int limit = ArticlePage::size) const;
+    std::optional<ArticleRecord> nextUnreadAfter(const ViewSelector& view, const QString& query, ArticleCursor after,
+                                                 const QSet<qint64>& hidden, const QSet<qint64>& sticky) const;
     std::optional<ArticleRecord> article(qint64 id) const;
     std::optional<ArticleRecord> articleByRemoteId(const QString& remoteId) const;
     QList<ArticleRecord> articlesByIds(const QList<qint64>& ids, Fields fields = Fields::Full) const;   // the existing articles among `ids`, in no order
@@ -115,7 +140,7 @@ public:
     void setStarred(qint64 articleId, bool starred);
     bool setReaderHtml(qint64 articleId, const QString& url, const QString& html);
     QHash<qint64, qint64> unreadSnapshot(const ViewSelector& view, qint64 cutoffFetchedAt,
-                                        const std::optional<QList<qint64>>& listed = std::nullopt) const;
+                                        const QString& query = {}) const;
     MarkAllReadResult markReadByIds(const QList<qint64>& ids, const QHash<qint64, qint64>& revisions = {});
     // Marks every unread article in `view` that arrived (fetched_at) at or before `cutoffFetchedAt`.
     // Arrival time, not published_at, so a future-dated item can still be cleared and the local
@@ -169,7 +194,8 @@ public:
 
 signals:
     void feedsChanged();
-    void articlesChanged(const QSet<qint64>& markedUnread);
+    // A nonempty flagsOnly set identifies all rows touched by a read/star-only batch.
+    void articlesChanged(const QSet<qint64>& markedUnread, const QSet<qint64>& flagsOnly = {});
     void feedStateChanged(qint64 feedId);
     void accountsChanged();
     // A nonempty list means only those IDs were removed. Other changes,
@@ -186,9 +212,13 @@ private:
     qint64 insertFolder(const FolderRecord& f);
     bool writeSiblingOrder(const SubscriptionMove& move);
     bool validParent(qint64 accountId, qint64 parentId, qint64 movingId, int height) const;
-    QString viewWhere(const ViewSelector& view, QVariantList& binds) const;
+    enum class Scan { Older, Newer, Unread };
+    ArticlePage queryArticles(const ViewSelector& view, const QString& query, qint64 limit, int offset,
+                              Fields fields, const QSet<qint64>& hidden, std::optional<ArticleCursor> after,
+                              const QSet<qint64>& sticky, Scan scan = Scan::Older) const;
+    QString viewWhere(const ViewSelector& view, QVariantList& binds, const QSet<qint64>& sticky = {}) const;
     void signalFeedsChanged();
-    void signalArticlesChanged(qint64 markedUnread = 0);
+    void signalArticlesChanged(qint64 markedUnread = 0, qint64 flagId = 0);
     void signalFeedStateChanged(qint64 feedId);
     void signalPendingActionsChanged();
     int removeScopedActions(const QString& scope);
@@ -201,7 +231,7 @@ private:
     bool m_pendingArticlesChanged = false;
     bool m_pendingQueueChanged = false;
     QList<qint64> m_removedActions;
-    QSet<qint64> m_pendingUnread;
+    QSet<qint64> m_pendingUnread, m_pendingFlags;
     QSet<qint64> m_pendingFeedStateChanged;
 };
 
