@@ -88,8 +88,9 @@ public:
     }
     Q_INVOKABLE void removeFolder(qint64 id) { m_store.removeFolder(id); }
 
-    Q_INVOKABLE qint64 addRemoteAccount() {
+    Q_INVOKABLE qint64 addRemoteAccount(bool markOnScroll = false) {
         rill::AccountRecord account; account.kind = "freshrss"; account.name = "Remote";
+        account.markReadOnScroll = markOnScroll;
         return m_store.addAccount(account);
     }
     Q_INVOKABLE void removeAccount(qint64 id) { m_store.removeAccount(id); }
@@ -113,9 +114,9 @@ public:
         emit m_store.feedsChanged();
         return true;
     }
-    Q_INVOKABLE qint64 addFeedWithUnread(int count) {
+    Q_INVOKABLE qint64 addFeedWithUnread(int count, qint64 accountId = 0) {
         rill::FeedRecord f;
-        f.accountId = m_accountId;
+        f.accountId = accountId ? accountId : m_accountId;
         f.url = QStringLiteral("https://bulk.example/feed");
         f.title = QStringLiteral("Bulk");
         const qint64 feedId = m_store.upsertFeed(f);

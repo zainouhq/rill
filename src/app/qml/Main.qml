@@ -285,7 +285,11 @@ ApplicationWindow {
     }
     function markAllRead() {
         const n = App.unreadCountInView(App.viewKind, App.viewId)
-        if (n === 0) return
+        if (n === 0) {
+            if (App.articles.nextUnreadRow(-1) >= 0)
+                App.toast("None of the unread articles in this view can be marked as read.")
+            return
+        }
         if (n > 50) {
             const count = App.prepareMarkAllRead()
             if (!count) return

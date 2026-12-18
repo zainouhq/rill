@@ -264,6 +264,31 @@ TestCase {
         p.view.toggleRead()
         verify(App.articleDetails(id).isRead); compare(p.view.info.isRead, true)
     }
+    SignalSpy { id: toastSpy; target: App; signalName: "toast" }
+    function test_unsupportedArticleKeys() {
+        const win = makeWin(900, true)
+        activate(win)
+        const account = TestSeed.addRemoteAccount()
+        try {
+            App.selectView(5, TestSeed.addFeedWithUnread(2, account))
+            tryCompare(App.articles, "count", 2)
+            win.parts.list.activate(0)
+            const id = win.currentArticleId
+            verify(id > 0)
+            keyClick(Qt.Key_M)
+            keyClick(Qt.Key_S)
+            toastSpy.clear()
+            keyClick(Qt.Key_A)
+            compare(toastSpy.count, 1)
+            verify(!App.articleDetails(id).isRead)
+            verify(!App.articleDetails(id).isStarred)
+            keyClick(Qt.Key_J)
+            compare(win.currentArticleId, App.articles.articleIdAt(1))
+        } finally {
+            App.selectView(3, 0)
+            TestSeed.removeAccount(account)
+        }
+    }
     // M6: after a view switch M/S acted on the list's (cleared) selection instead of the open article.
     function test_markKeysActOnTheOpenArticle() {
         const win = makeWin(1400, true)
