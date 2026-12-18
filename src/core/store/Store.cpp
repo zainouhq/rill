@@ -11,6 +11,7 @@
 #include <QRegularExpression>
 #include <QFile>
 #include <QScopeGuard>
+#include <QThread>
 #include <algorithm>
 
 namespace rill {
@@ -198,6 +199,48 @@ bool Store::endBulk(bool success) {
     if (queue) emit pendingActionsChanged({});
     else if (!removedActions.isEmpty()) emit pendingActionsChanged(removedActions);
     return true;
+}
+
+void Store::publishImport(QObject* context, const std::function<bool()>& current,
+                          std::function<QString(Store&)> write, std::function<void(QString)> done) {
+    // A private in-memory library cannot be opened by a second connection.
+    const bool memory = m_db.databaseName() == ":memory:";
+    auto writer = memory ? nullptr : std::make_unique<Store>();
+    auto& db = memory ? *this : *writer;
+    if ((!memory && !db.open(m_db.databaseName())) || !db.beginBulk(true))
+        return done("Cannot start account import");
+    if (!current()) {
+        db.endBulk(false);
+        return done("Library changed during import. Refresh again.");
+    }
+    auto publish = [write = std::move(write)](Store& target) {
+        auto error = write(target);
+        if (!target.endBulk(error.isEmpty()) && error.isEmpty()) error = "Cannot commit account import";
+        return error;
+    };
+    if (memory) return done(publish(db));
+
+    // No active queries cross the thread boundary. Move the reserved connection,
+    // keeping the lock from the freshness check through the final commit.
+    connect(&db, &Store::accountsChanged, this, &Store::accountsChanged);
+    connect(&db, &Store::feedsChanged, this, &Store::feedsChanged);
+    connect(&db, &Store::articlesChanged, this, &Store::articlesChanged);
+    connect(&db, &Store::pendingActionsChanged, this, &Store::pendingActionsChanged);
+    auto error = std::make_shared<QString>();
+    auto* thread = QThread::create([target = writer.get(), publish = std::move(publish), error] {
+        std::unique_ptr<Store> owner(target);
+        *error = publish(*target);
+    });
+    if (!db.m_db.moveToThread(thread)) {
+        delete thread;
+        db.endBulk(false);
+        return done("Cannot start account import worker");
+    }
+    writer.release()->moveToThread(thread);
+    thread->setParent(context); // QThread::create joins during shutdown.
+    connect(thread, &QThread::finished, context, [done = std::move(done), error] { done(*error); });
+    connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+    thread->start();
 }
 
 void Store::signalFeedsChanged() {
@@ -1095,11 +1138,11 @@ bool Store::writeArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 
     return true;
 }
 
-qint64 Store::insertRemoteArticle(const ArticleRecord& a, qint64 uniqueInAccount) {
+qint64 Store::insertRemoteArticle(const ArticleRecord& a, qint64 uniqueInAccount, bool preserveMissingUrl) {
     // Check both keys in the existing lookup, before the batch can commit.
     // The remote ID may already belong to a row from an earlier refresh.
     QSqlQuery find(m_db);
-    QString sql = QStringLiteral("SELECT id, feed_id, guid FROM articles WHERE (feed_id = ? AND guid = ?)");
+    QString sql = QStringLiteral("SELECT id, feed_id, guid, remote_id, url, title, author, summary, content_html, body_text FROM articles WHERE (feed_id = ? AND guid = ?)");
     const bool checkRemote = uniqueInAccount && !a.remoteId.isEmpty();
     if (checkRemote)
         sql += " OR (remote_id = ? AND EXISTS (SELECT 1 FROM feeds f WHERE f.id = articles.feed_id AND f.account_id = ?))";
@@ -1113,16 +1156,24 @@ qint64 Store::insertRemoteArticle(const ArticleRecord& a, qint64 uniqueInAccount
     if (!exec(find, "insertRemoteArticle/find")) return 0;
     if (find.next()) {
         const qint64 id = find.value(0).toLongLong();
+        // An explicitly linkless entry has no replacement address for an
+        // existing Reader copy. Avoid firing FTS triggers for identical rows.
+        const auto url = preserveMissingUrl && a.url.isEmpty() ? find.value(4).toString() : a.url;
+        const bool unchanged = a.readerHtml.isEmpty() && find.value(3).toString() == a.remoteId
+            && find.value(4).toString() == url && find.value(5).toString() == a.title
+            && find.value(6).toString() == a.author && find.value(7).toString() == a.summary
+            && find.value(8).toString() == a.contentHtml && find.value(9).toString() == body;
         if (checkRemote && (find.value(1).toLongLong() != a.feedId || find.value(2).toString() != a.guid || find.next())) {
             qCWarning(rillStore) << "Conflicting remote article identity for account" << uniqueInAccount << "feed" << a.feedId;
             return 0;
         }
+        if (unchanged) return id;
         QSqlQuery q(m_db);
         q.prepare("UPDATE articles SET remote_id=?, url=?, title=?, author=?, summary=?, content_html=?, body_text=?, "
                   "reader_html=COALESCE(?, CASE WHEN url IS ? THEN reader_html END) WHERE id=?");
-        q.addBindValue(nullIfEmpty(a.remoteId)); q.addBindValue(nullIfEmpty(a.url)); q.addBindValue(a.title);
+        q.addBindValue(nullIfEmpty(a.remoteId)); q.addBindValue(nullIfEmpty(url)); q.addBindValue(a.title);
         q.addBindValue(nullIfEmpty(a.author)); q.addBindValue(a.summary); q.addBindValue(a.contentHtml); q.addBindValue(body);
-        q.addBindValue(nullIfEmpty(a.readerHtml)); q.addBindValue(nullIfEmpty(a.url)); q.addBindValue(id);
+        q.addBindValue(nullIfEmpty(a.readerHtml)); q.addBindValue(nullIfEmpty(url)); q.addBindValue(id);
         if (!exec(q, "insertRemoteArticle/update")) return 0;
         signalArticlesChanged();
         return id;

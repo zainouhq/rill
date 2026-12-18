@@ -253,22 +253,29 @@ void SyncEngine::fetchImport(Source* source, const AccountRecord& account, const
         source->fetchStateIds([this, source, account, subs, startedAt, batch = std::move(items.value)](Result<StateSnapshot> state) {
             if (!state.ok) return finishAccount(source, account, state.error);
             if (!state.value.available || state.value.byFeed || !source->capabilities().accountWideArticleIds
-                || !subs.authoritative || !m_store.beginBulk(true))
+                || !subs.authoritative)
                 return finishAccount(source, account, "Cannot start account import");
 
-            // No writer lock during network I/O. Revalidate ownership and the
-            // checkpoint under the lock before applying an authoritative list.
-            const auto current = m_store.account(account.id);
-            const bool valid = current && current->lastSyncAt == account.lastSyncAt && source->isCurrent();
-            QString error = QStringLiteral("Cannot save account import");
-            const bool saved = valid && reconcile(account, subs, true, error) && applyBatch(account, batch, true)
-                && m_store.applyRemoteState(account.id, state.value.unreadRemoteIds, state.value.starredRemoteIds).ok
-                && m_store.setAccountSyncResult(account.id, startedAt, {});
-            const bool committed = m_store.endBulk(saved);
-            if (!committed && valid) return finishAccount(source, account, error);
-            emit accountFinished(account.id, committed ? QString() : kDiscardedImport);
-            source->deleteLater();
-            runNext();
+            auto current = [this, source, &account] {
+                const auto row = m_store.account(account.id);
+                return row && row->lastSyncAt == account.lastSyncAt && source->isCurrent();
+            };
+            auto write = [account, subs, startedAt, batch, flags = std::move(state.value)](Store& db) {
+                SyncEngine importer(db);
+                importer.setClock([startedAt] { return startedAt; });
+                QString error = QStringLiteral("Cannot save account import");
+                const bool saved = importer.reconcile(account, subs, true, error)
+                    && importer.applyBatch(account, batch, true)
+                    && db.applyRemoteState(account.id, flags.unreadRemoteIds, flags.starredRemoteIds).ok
+                    && db.setAccountSyncResult(account.id, batch.checkpoint.value_or(startedAt), {});
+                return saved ? QString() : error;
+            };
+            m_store.publishImport(this, current, std::move(write), [this, source, account](const QString& error) {
+                if (!error.isEmpty()) return finishAccount(source, account, error);
+                emit accountFinished(account.id, {});
+                source->deleteLater();
+                runNext();
+            });
         });
     });
 }
@@ -434,24 +441,27 @@ bool SyncEngine::applyBatch(const AccountRecord& account, const ItemBatch& batch
         if (!r.notModified && !m_store.upsertArticles(feed.id, r.feed.items, now, !r.feed.skippedItems).ok)
             return m_store.endBulk(false);
     }
-    if (!batch.remoteArticles.isEmpty()) {
+    if (batch.replay || !batch.remoteArticles.isEmpty()) {
         QHash<QString, qint64> feedByRemote;
         QSet<qint64> owned;
         for (const auto& f : m_store.feeds(account.id)) {
             owned.insert(f.id);
             if (!f.remoteId.isEmpty()) feedByRemote.insert(f.remoteId, f.id);
         }
-        for (auto art : batch.remoteArticles) {
+        auto save = [&](ArticleRecord art) {
             if (art.feedId == 0) art.feedId = feedByRemote.value(art.feedRemoteId, 0);
-            if (art.feedId == 0) { qCWarning(rillSync) << "remote article without feed" << art.remoteId; continue; }
+            if (art.feedId == 0) { qCWarning(rillSync) << "remote article without feed" << art.remoteId; return !batch.replay; }
             // A pre-resolved ID must agree with both the owner and any supplied stream.
             if (!owned.contains(art.feedId) || (!art.feedRemoteId.isEmpty() && feedByRemote.value(art.feedRemoteId) != art.feedId)) {
                 qCWarning(rillSync) << "Article feed mismatch for account" << account.id << "feed" << art.feedId;
-                return m_store.endBulk(false);
+                return false;
             }
             if (art.fetchedAt == 0) art.fetchedAt = now;
-            if (!m_store.insertRemoteArticle(art, accountWideIds ? account.id : 0)) return m_store.endBulk(false);
-        }
+            return m_store.insertRemoteArticle(art, accountWideIds ? account.id : 0, account.kind == "miniflux") != 0;
+        };
+        for (const auto& art : batch.remoteArticles)
+            if (!save(art)) return m_store.endBulk(false);
+        if (batch.replay && !batch.replay(save)) return m_store.endBulk(false);
     }
     return m_store.endBulk();
 }

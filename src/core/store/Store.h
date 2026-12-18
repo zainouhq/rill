@@ -4,6 +4,7 @@
 #include <QSqlDatabase>
 #include <QHash>
 #include <compare>
+#include <functional>
 #include <optional>
 #include "Types.h"
 
@@ -123,7 +124,7 @@ public:
     enum class Fields { Full, List };
     UpsertResult upsertArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 fetchedAt, bool complete = true);
     // A nonzero account also enforces account-wide remote ID uniqueness during sync.
-    qint64 insertRemoteArticle(const ArticleRecord& a, qint64 uniqueInAccount = 0);
+    qint64 insertRemoteArticle(const ArticleRecord& a, qint64 uniqueInAccount = 0, bool preserveMissingUrl = false);
     QList<ArticleRecord> articles(const ViewSelector& view, int limit = 500, int offset = 0, Fields fields = Fields::Full,
                                   const QSet<qint64>& hidden = {}) const;
     // Metadata only. A blank query lists the view. Sticky IDs bypass only its read/star filter.
@@ -198,6 +199,11 @@ public:
     // Pass false for other errors. Only a committed batch emits signals.
     bool beginBulk(bool reserveWriter = false);
     bool endBulk(bool success = true);
+
+    // Check freshness on the caller's connection under the writer lock.
+    // The write callback must own its inputs and touch only the supplied Store.
+    void publishImport(QObject* context, const std::function<bool()>& current,
+                       std::function<QString(Store&)> write, std::function<void(QString)> done);
 
 signals:
     void feedsChanged();

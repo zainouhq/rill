@@ -1,6 +1,8 @@
 #pragma once
 #include "MinifluxClient.h"
 #include "MinifluxKeyring.h"
+#include <QFile>
+#include <cstdio>
 
 namespace rill {
 
@@ -11,7 +13,7 @@ public:
     MinifluxSource(const Store& store, AccountRecord account, std::shared_ptr<MinifluxKeyring> keys, QObject* parent);
     static SourceCapabilities providerCapabilities() { return {.accountWideArticleIds = true}; }
     SourceCapabilities capabilities() const override { return providerCapabilities(); }
-    void setDeadline(int ms) { m_client.setDeadline(ms); }
+    void setDeadline(int ms) { m_client.setDeadline(ms); m_lookupDeadline = ms; }
     bool isCurrent() const override;
     void fetchSubscriptions(const QList<FeedRecord>&, Callback<SubscriptionSnapshot> done) override;
     void fetchItems(const QList<FeedRecord>&, const SyncCursor& cursor, Callback<ItemBatch> done) override;
@@ -22,6 +24,7 @@ public:
 
 private:
     enum class Stream { Unread, Starred, Recent };
+    int m_lookupDeadline = 30000;
     void listSubscriptions(Callback<SubscriptionSnapshot> done);
     void page(Stream stream, int offset, int expected, qint64 previousId, Callback<ItemBatch> done);
     bool append(const QJsonObject& entry, Stream stream);
@@ -32,8 +35,21 @@ private:
     std::shared_ptr<MinifluxKeyring> m_keys;
     MinifluxClient m_client;
     QSet<QString> m_feeds;
-    QHash<QString, qsizetype> m_seen;
-    ItemBatch m_items;
+    struct Identity {
+        qint64 feed, published;
+        QByteArray urlHash;
+        bool read, starred;
+    };
+    QHash<qint64, Identity> m_seen;
+    std::shared_ptr<std::FILE> m_file;
+    QFile m_output;
+    int m_pageSize = 100;
+    bool m_idsOnly = false;
+    bool m_retried = false;
+    qint64 m_checkpoint = 0;
+    void startEntries(Callback<ItemBatch> done);
+    void drift(Callback<ItemBatch> done);
+    void finishEntries(Callback<ItemBatch> done);
     StateSnapshot m_state;
     qint64 m_since = 0;
 };

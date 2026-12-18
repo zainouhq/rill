@@ -74,6 +74,10 @@ struct SyncCursor {
 };
 
 struct ItemBatch {
+    // Large atomic providers can replay private staging data one row at a time.
+    using Visitor = std::function<bool(ArticleRecord)>;
+    std::function<bool(const Visitor&)> replay;
+    std::optional<qint64> checkpoint;  // provider clock when available
     QList<FeedFetchResult> results;          // local feeds
     QList<ArticleRecord> remoteArticles;     // account-scoped items, resolved by feedRemoteId or owned feedId
 };

@@ -5,6 +5,10 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QtConcurrentRun>
+#include <QTimer>
+#include <algorithm>
+#include <QDataStream>
+#include <QCryptographicHash>
 
 namespace rill {
 namespace {
@@ -45,9 +49,25 @@ bool MinifluxSource::isCurrent() const {
 
 void MinifluxSource::fetchSubscriptions(const QList<FeedRecord>&, Callback<SubscriptionSnapshot> done) {
     using Response = Result<SubscriptionSnapshot>;
+    // A native keychain prompt can outlive the account job. Only the first
+    // completion may release the queue, and a late key must never be used.
+    auto* timer = new QTimer(this);
+    timer->setSingleShot(true);
+    connect(timer, &QTimer::timeout, this, [done] {
+        done(Response::failure("keyring: Keyring timed out. Unlock it and refresh."));
+    });
+    connect(&m_store, &Store::accountsChanged, timer, [this, timer, done] {
+        if (timer->isActive() && !isCurrent()) {
+            timer->stop();
+            done(Response::failure("Account changed during keyring lookup."));
+        }
+    });
+    timer->start(m_lookupDeadline);
     QtConcurrent::run([keys = m_keys, slot = MinifluxKeyring::slotFor(m_account)] {
         return keys->read(slot);
-    }).then(this, [this, done](const QByteArray& key) {
+    }).then(this, [this, done, timer](const QByteArray& key) {
+        if (!timer->isActive()) return;
+        timer->stop();
         if (key.isEmpty()) return done(Response::failure("keyring: Unlock the keyring or sign in again."));
         m_client.authenticate(m_account.endpoint, key, [this, done](Result<QString> result) {
             if (!result.ok) return done(Response::failure(result.error));
@@ -78,7 +98,7 @@ void MinifluxSource::listSubscriptions(Callback<SubscriptionSnapshot> done) {
                 folder.remoteId = remoteId(row.value("id"));
                 folder.title = row.value("title").toString();
                 const auto count = row.value("feed_count").toInteger(-1);
-                if (count < 0) return done(Response::failure("Invalid Miniflux feed count."));
+                if (count < 0) return done(Response::failure("Missing or invalid feed counts. Check Miniflux supports categories?counts=true."));
                 counts.insert(folder.remoteId, count);
                 snap.folders << folder;
             }
@@ -105,61 +125,160 @@ void MinifluxSource::listSubscriptions(Callback<SubscriptionSnapshot> done) {
 }
 
 void MinifluxSource::fetchItems(const QList<FeedRecord>&, const SyncCursor& cursor, Callback<ItemBatch> done) {
-    m_since = cursor.lastSyncAt > 0 ? std::max<qint64>(0, cursor.lastSyncAt - 300)
-                                   : cursor.startedAt - 30 * 86400;
+    // changed_after is evaluated on the server. Anchor the checkpoint before
+    // entry pagination, including when a previously fast clock is corrected.
+    m_checkpoint = m_client.serverTime() ? m_client.serverTime() : cursor.startedAt;
+    m_since = cursor.lastSyncAt > m_checkpoint ? 0
+            : std::max<qint64>(0, cursor.lastSyncAt > 0 ? cursor.lastSyncAt - 300 : m_checkpoint - 30 * 86400);
+    // When subscriptions disappear, cached IDs may belong to a feed about
+    // to be deleted. In that case fetch complete items before reconciliation.
+    m_idsOnly = cursor.lastSyncAt > 0;
+    for (const auto& feed : m_store.feeds(m_account.id))
+        if (!m_feeds.contains(feed.remoteId)) m_idsOnly = false;
+    startEntries(std::move(done));
+}
+
+void MinifluxSource::startEntries(Callback<ItemBatch> done) {
+    // An anonymous file bounds memory independently of article body sizes.
+    // The last reference closes it on cancellation, rollback or successful replay.
+    m_output.close();
+    m_file.reset(std::tmpfile(), [](std::FILE* file) { if (file) std::fclose(file); });
+    if (!m_file || !m_output.open(m_file.get(), QIODevice::WriteOnly))
+        return done(Result<ItemBatch>::failure("Cannot stage Miniflux articles. Check temporary storage."));
+    m_state = {};
+    m_seen.clear();
     page(Stream::Unread, 0, -1, 0, std::move(done));
+}
+
+void MinifluxSource::drift(Callback<ItemBatch> done) {
+    if (m_retried)
+        return done(Result<ItemBatch>::failure("Miniflux state changed during import. Refresh again."));
+    m_retried = true;
+    startEntries(std::move(done));
 }
 
 void MinifluxSource::page(Stream stream, int offset, int expected, qint64 previousId, Callback<ItemBatch> done) {
     QUrlQuery query;
     query.addQueryItem("order", "id");
     query.addQueryItem("direction", "asc");
-    query.addQueryItem("limit", "100");
+    const bool ids = m_idsOnly && stream != Stream::Recent;
+    query.addQueryItem("limit", ids ? QStringLiteral("1000") : QString::number(m_pageSize));
     query.addQueryItem("offset", QString::number(offset));
     if (stream == Stream::Unread) query.addQueryItem("status", "unread");
     if (stream == Stream::Starred) query.addQueryItem("starred", "true");
     if (stream == Stream::Recent) query.addQueryItem("changed_after", QString::number(m_since));
-    m_client.get("entries", query, [this, stream, offset, expected, previousId, done](Result<QJsonDocument> response) {
+    m_client.get(ids ? "entries/ids" : "entries", query,
+                 [this, ids, stream, offset, expected, previousId, done](Result<QJsonDocument> response) {
         using Response = Result<ItemBatch>;
-        if (!response.ok) return done(Response::failure(response.error));
+        if (!response.ok) {
+            if (!ids && m_client.replyTooLarge() && m_pageSize > 1) {
+                m_pageSize /= 10;
+                return page(stream, offset, expected, previousId, done);
+            }
+            // Older versions only have the full entries endpoint.
+            if (ids && stream == Stream::Unread && !offset
+                && (m_client.lastStatus() == 404 || m_client.lastStatus() == 405 || m_client.lastStatus() == 400)) {
+                m_idsOnly = false;
+                return startEntries(done);
+            }
+            if (stream == Stream::Recent && m_client.lastStatus() == 400)
+                return done(Response::failure("Miniflux rejected the changed_after filter. Check the server version."));
+            return done(Response::failure(response.error));
+        }
         const auto body = response.value.object();
         const auto total = body.value("total").toInteger(-1);
-        const auto entries = body.value("entries");
+        const auto entries = body.value(ids ? "entry_ids" : "entries");
         const auto rows = entries.toArray();
         const auto next = offset + rows.size();
-        if (total > 100000) return done(Response::failure("Miniflux import too large."));
-        if (!entries.isArray() || total < next || (expected >= 0 && total != expected)
-            || (rows.isEmpty() && next < total))
+        if (total > 1000000)
+            return done(Response::failure("Over one million Miniflux entries. Reduce the list on the server and refresh."));
+        if (expected >= 0 && total >= 0 && total != expected) return drift(done);
+        if (!entries.isArray() || total < next || (rows.isEmpty() && next < total))
             return done(Response::failure("Incomplete Miniflux entry list."));
         auto last = previousId;
         for (const auto& value : rows) {
+            if (ids) {
+                const auto id = value.toInteger();
+                if (id <= last) return done(Response::failure("Invalid Miniflux state IDs."));
+                auto& set = stream == Stream::Unread ? m_state.unreadRemoteIds : m_state.starredRemoteIds;
+                set.insert(QString::number(id));
+                last = id;
+                continue;
+            }
             const auto row = value.toObject();
             const auto id = row.value("id").toInteger();
-            if (id <= last || !append(row, stream))
+            if (id <= last || !append(row, stream)) {
+                if (m_output.error() != QFileDevice::NoError)
+                    return done(Response::failure("Cannot stage Miniflux articles. Check temporary storage."));
+                if (id > 0 && (id <= last || m_seen.contains(id))) return drift(done);
                 return done(Response::failure("Invalid or inconsistent Miniflux entry."));
+            }
             last = id;
         }
         if (next < total) return page(stream, next, total, last, done);
         if (stream == Stream::Unread) return page(Stream::Starred, 0, -1, 0, done);
         if (stream == Stream::Starred) return page(Stream::Recent, 0, -1, 0, done);
-        // A state change between streams can make a complete-looking list
-        // contradict the other responses. Do not clear flags on that evidence.
-        for (const auto& item : std::as_const(m_items.remoteArticles)) {
-            if (item.isRead == m_state.unreadRemoteIds.contains(item.remoteId)
-                || item.isStarred != m_state.starredRemoteIds.contains(item.remoteId))
-                return done(Response::failure("Miniflux state changed during import. Refresh again."));
-        }
-        m_state.available = true;
-        done(Response::success(std::move(m_items)));
+        finishEntries(done);
     });
+}
+
+void MinifluxSource::finishEntries(Callback<ItemBatch> done) {
+    using Response = Result<ItemBatch>;
+    // A state change between streams can make a complete-looking list
+    // contradict the other responses. Do not clear flags on that evidence.
+    for (auto it = m_seen.cbegin(); it != m_seen.cend(); ++it) {
+        const auto id = QString::number(it.key());
+        if (it->read == m_state.unreadRemoteIds.contains(id)
+            || it->starred != m_state.starredRemoteIds.contains(id)) return drift(done);
+    }
+    if (m_idsOnly) {
+        // An older article can become starred after pruning. Never publish
+        // flags for a row that was neither cached nor in the recent window.
+        const auto cached = m_store.remoteIdsForAccount(m_account.id);
+        auto missing = [&](const QSet<QString>& ids) {
+            return std::any_of(ids.begin(), ids.end(), [&](const QString& id) {
+                return !cached.contains(id) && !m_seen.contains(id.toLongLong());
+            });
+        };
+        if (missing(m_state.unreadRemoteIds) || missing(m_state.starredRemoteIds)) {
+            m_idsOnly = false;
+            return startEntries(done);
+        }
+    }
+    if (!m_output.flush()) return done(Response::failure("Cannot stage Miniflux articles. Check temporary storage."));
+    m_output.close();
+    m_state.available = true;
+    ItemBatch batch;
+    batch.checkpoint = m_checkpoint;
+    batch.replay = [file = m_file, count = m_seen.size()](const ItemBatch::Visitor& visit) {
+        QFile input;
+        if (std::fseek(file.get(), 0, SEEK_SET) || !input.open(file.get(), QIODevice::ReadOnly)) return false;
+        QDataStream in(&input);
+        for (qsizetype i = 0; i < count; ++i) {
+            ArticleRecord a;
+            in >> a.remoteId >> a.feedRemoteId >> a.url >> a.publishedAt >> a.isRead >> a.isStarred
+               >> a.title >> a.author >> a.contentHtml;
+            if (in.status() != QDataStream::Ok) return false;
+            a.guid = a.remoteId;
+            a.title = HtmlText::titleText(a.title);
+            a.summary = HtmlText::summary(a.contentHtml);
+            if (!visit(std::move(a))) return false;
+        }
+        return true;
+    };
+    m_seen.clear();
+    done(Response::success(std::move(batch)));
 }
 
 bool MinifluxSource::append(const QJsonObject& entry, Stream stream) {
     ArticleRecord a;
     a.remoteId = a.guid = remoteId(entry.value("id"));
     a.feedRemoteId = remoteId(entry.value("feed_id"));
-    a.url = entry.value("url").toString();
-    if (!isWebUrl(QUrl(a.url))) return false;
+    // JSON Feed items can be linkless. Never pass non-web addresses to
+    // consumers, and keep treating missing or mistyped fields as corruption.
+    if (!entry.value("url").isString()) return false;
+    const auto link = entry.value("url").toString();
+    if (isWebUrl(QUrl(link))) a.url = link;
     const auto status = entry.value("status").toString();
     if (!m_feeds.contains(a.feedRemoteId) || (status != "read" && status != "unread")
         || !entry.value("starred").isBool()) return false;
@@ -173,19 +292,18 @@ bool MinifluxSource::append(const QJsonObject& entry, Stream stream) {
     if (!published.isValid() || published.timeSpec() == Qt::LocalTime || !entry.value("title").isString()
         || !entry.value("content").isString()) return false;
     a.publishedAt = published.toSecsSinceEpoch();
-    const auto prior = m_seen.constFind(a.remoteId);
+    const qint64 id = entry.value("id").toInteger();
+    const auto digest = QCryptographicHash::hash(link.toUtf8(), QCryptographicHash::Sha256);
+    const auto prior = m_seen.constFind(id);
     if (prior != m_seen.cend()) {
-        const auto& existing = m_items.remoteArticles.at(*prior);
-        return existing.feedRemoteId == a.feedRemoteId && existing.url == a.url
-            && existing.publishedAt == a.publishedAt && existing.isRead == a.isRead && existing.isStarred == a.isStarred;
+        return prior->feed == a.feedRemoteId.toLongLong() && prior->urlHash == digest
+            && prior->published == a.publishedAt && prior->read == a.isRead && prior->starred == a.isStarred;
     }
-    a.title = HtmlText::titleText(entry.value("title").toString());
-    a.author = entry.value("author").toString();
-    a.contentHtml = entry.value("content").toString();
-    a.summary = HtmlText::summary(a.contentHtml);
-    m_seen.insert(a.remoteId, m_items.remoteArticles.size());
-    m_items.remoteArticles.append(std::move(a));
-    return true;
+    m_seen.insert(id, {a.feedRemoteId.toLongLong(), a.publishedAt, digest, a.isRead, a.isStarred});
+    QDataStream out(&m_output);
+    out << a.remoteId << a.feedRemoteId << a.url << a.publishedAt << a.isRead << a.isStarred
+        << entry.value("title").toString() << entry.value("author").toString() << entry.value("content").toString();
+    return out.status() == QDataStream::Ok;
 }
 
 void MinifluxSource::fetchStateIds(Callback<StateSnapshot> done) {

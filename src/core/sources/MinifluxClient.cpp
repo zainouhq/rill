@@ -4,6 +4,7 @@
 #include <QJsonObject>
 #include <QNetworkReply>
 #include <QTimer>
+#include <QRegularExpression>
 #include <algorithm>
 
 namespace rill {
@@ -35,6 +36,8 @@ void MinifluxClient::cancel() {
 }
 
 void MinifluxClient::get(const QString& path, const QUrlQuery& query, Callback<QJsonDocument> done) {
+    m_replyTooLarge = false;
+    m_lastStatus = 0;
     if (m_current && !m_current())
         return done(Result<QJsonDocument>::failure("Account changed during import. Refresh again."));
     QUrl url(m_endpoint + "/v1/" + path);
@@ -51,8 +54,10 @@ void MinifluxClient::get(const QString& path, const QUrlQuery& query, Callback<Q
     // The transfer timeout only covers inactivity, not an endless trickle.
     QTimer::singleShot(m_deadlineMs, reply, [reply] { if (reply->isRunning()) reply->abort(); });
     connect(reply, &QNetworkReply::readyRead, this, [this, reply] {
-        if (reply->bytesAvailable() > std::min<qsizetype>(m_remaining, 64 * 1024 * 1024)) {
-            m_remaining = -1;
+        const auto size = reply->bytesAvailable();
+        if (size > std::min<qint64>(m_remaining, 64 * 1024 * 1024)) {
+            m_remaining -= size;
+            m_replyTooLarge = m_remaining >= 0;
             reply->abort();
         }
     });
@@ -60,17 +65,31 @@ void MinifluxClient::get(const QString& path, const QUrlQuery& query, Callback<Q
         m_active.clear();
         reply->deleteLater();
         using Response = Result<QJsonDocument>;
-        if (m_remaining < 0) return done(Response::failure("Miniflux import too large."));
+        if (m_remaining < 0) return done(Response::failure("Miniflux import too large. Reduce server history or article sizes and refresh."));
+        if (m_replyTooLarge) return done(Response::failure("Miniflux response exceeds 64 MiB."));
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        m_lastStatus = status;
         // Neither the response body nor network diagnostics are safe to display.
-        if (status == 401 || status == 403)
+        if (status == 401)
             return done(Response::failure("auth: Miniflux rejected the API key."));
+        if (status == 403)
+            return done(Response::failure("network: Access forbidden. Check server or proxy permissions."));
         if (reply->error() != QNetworkReply::NoError || status != 200)
             return done(Response::failure("network: Miniflux request failed."));
-        if (reply->hasRawHeader("Content-Range") || reply->hasRawHeader("Link"))
+        // A proxy may add preload or canonical links independently of pagination.
+        static const QRegularExpression pageLink(
+            R"re(;\s*rel\s*=\s*(?:"[^"]*\b(?:next|prev|previous|first|last)\b[^"]*"|(?:next|prev|previous|first|last)\b))re",
+            QRegularExpression::CaseInsensitiveOption);
+        if (reply->hasRawHeader("Content-Range") || pageLink.match(QString::fromLatin1(reply->rawHeader("Link"))).hasMatch())
             return done(Response::failure("Incomplete Miniflux response."));
+        if (!m_serverTime) {
+            auto stamp = reply->rawHeader("Date");
+            if (stamp.endsWith(" GMT")) stamp.replace(stamp.size() - 3, 3, "+0000");
+            const auto date = QDateTime::fromString(QString::fromLatin1(stamp), Qt::RFC2822Date);
+            if (date.isValid() && date.toSecsSinceEpoch() > 0) m_serverTime = date.toSecsSinceEpoch();
+        }
         m_remaining -= reply->bytesAvailable();
-        if (m_remaining < 0) return done(Response::failure("Miniflux import too large."));
+        if (m_remaining < 0) return done(Response::failure("Miniflux import too large. Reduce server history or article sizes and refresh."));
         const auto doc = QJsonDocument::fromJson(reply->readAll());
         if (doc.isNull()) return done(Response::failure("Invalid Miniflux response."));
         done(Response::success(doc));
