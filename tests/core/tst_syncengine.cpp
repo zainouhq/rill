@@ -196,6 +196,8 @@ private slots:
                 src->state.unreadRemoteIds.insert("42");
                 return src;
             });
+            if (secondId == "42")
+                QTest::ignoreMessage(QtWarningMsg, QRegularExpression("^Ambiguous article state for account [0-9]+ article [0-9]+$"));
             RUN_AND_WAIT(e, e.refreshAccount(account));
             QVERIFY(store.article(first)->isStarred && store.article(first)->isRead);
             QVERIFY(!store.article(second)->isStarred && !store.article(second)->isRead);
@@ -386,6 +388,7 @@ private slots:
         e.queue().record(a.accountId, first.id, "read", kNow);
         e.queue().record(a.accountId, first.id, "star", kNow);
         reconnect = true;
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression("^Article feed mismatch for account [0-9]+ feed [0-9]+$"));
         RUN_AND_WAIT(e, e.refreshFeed(a.id));
         QCOMPARE(pushed.size(), 2);
         for (const auto& action : pushed) QCOMPARE(action.accountId, a.accountId);

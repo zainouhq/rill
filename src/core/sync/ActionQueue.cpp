@@ -12,7 +12,7 @@ struct ActionQueue::Drain {
     DrainResult result;
     std::function<void(DrainResult)> done;
     bool pushing = false, completedInPush = false;
-    bool rejectedRead = false, deferredStream = false;
+    bool rejectedRead = false, deferredStream = false, warnedUnsupported = false;
 };
 
 ActionQueue::ActionQueue(Store& store, QObject* parent)
@@ -119,6 +119,10 @@ void ActionQueue::drainNext(const std::shared_ptr<Drain>& d) {
         // Keep unsupported intent for a capable provider, including stream ordering.
         const auto caps = d->source->capabilities();
         if (!caps.supportsAction(next->action)) {
+            if (!d->warnedUnsupported) {
+                qCWarning(rillSync) << "Deferring unsupported edits for account" << d->accountId;
+                d->warnedUnsupported = true;
+            }
             if (next->action == "mark_all_read") d->deferredStream = true;
             continue;
         }

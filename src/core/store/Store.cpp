@@ -1292,7 +1292,11 @@ RemoteStateResult Store::applyRemoteState(qint64 accountId, const QSet<QString>&
                 // A bare ID cannot describe independent flags for two feeds.
                 const auto before = seen.size();
                 seen.insert(rid);
-                if (before == seen.size()) { endBulk(false); return {}; }
+                if (before == seen.size()) {
+                    qCWarning(rillStore) << "Ambiguous article state for account" << accountId << "article" << id;
+                    endBulk(false);
+                    return {};
+                }
                 wantRead = !unread.contains(rid);
                 wantStar = starred.contains(rid);
             } else {

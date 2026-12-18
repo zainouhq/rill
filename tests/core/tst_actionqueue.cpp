@@ -26,6 +26,7 @@ private slots:
         q.record(acc, art2, "star", 4);
         FakeSource src;
         src.caps.markAllRead = false;
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression("^Deferring unsupported edits for account [0-9]+$"));
         q.drain(src, acc, [](auto result) { QCOMPARE(result.pushed, 1); });
         QCOMPARE(src.pushed.first().action, "star");
         QCOMPARE(store.pendingActions(acc).size(), 2);
