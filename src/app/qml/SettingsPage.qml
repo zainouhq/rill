@@ -6,8 +6,9 @@ FocusScope {
     id: page
     property bool open: false
     signal addFreshRss()
-    signal relogin(int accountId)
-    signal removeAccount(int accountId)
+    signal addMiniflux()
+    signal relogin(var accountId)
+    signal removeAccount(var accountId)
     signal closed()
     anchors.fill: parent
     visible: open || opacity > 0
@@ -99,15 +100,16 @@ FocusScope {
                             visible: model.accountId > 0
                             height: visible ? implicitHeight : 0
                             label: model.name
-                            hint: model.kind === "freshrss" ? "FreshRSS" : model.kind === "readlater" ? "Saved links"
+                            hint: model.kind === "miniflux" ? "Miniflux · read-only" : model.kind === "freshrss" ? "FreshRSS" : model.kind === "readlater" ? "Saved links"
                                   : accountRow.details.canRemove ? "Remote feeds" : "Local feeds"
                             Connections {
                                 target: App.accounts
                                 function onDataChanged() { accountRow.details = App.accountDetails(accountRow.model.accountId) }
                                 function onModelReset() { accountRow.details = App.accountDetails(accountRow.model.accountId) }
                             }
-                            Text { text: "mark read on scroll"; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11); anchors.verticalCenter: parent.verticalCenter }
+                            Text { visible: accountRow.model.kind !== "miniflux"; text: "mark read on scroll"; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11); anchors.verticalCenter: parent.verticalCenter }
                             Toggle {
+                                visible: accountRow.model.kind !== "miniflux"
                                 enabled: checked || accountRow.details.canMarkRead === true
                                 opacity: enabled ? 1 : 0.4
                                 checked: accountRow.on
@@ -119,11 +121,13 @@ FocusScope {
                                 }
                             }
                             ToolButton { visible: accountRow.details.canRemove === true; glyph: Icons.trash; label: "Remove account"; onClicked: page.removeAccount(accountRow.model.accountId) }
-                            ToolButton { visible: accountRow.details.needsLogin === true; glyph: Icons.user; label: "Sign in again"; onClicked: page.relogin(accountRow.model.accountId) }
+                            ToolButton { visible: accountRow.model.kind === "miniflux" || accountRow.details.needsLogin === true; glyph: Icons.user; label: "Sign in again"; onClicked: page.relogin(accountRow.model.accountId) }
                         }
                     }
                     SettingRow { label: "FreshRSS"; hint: "Sync with a FreshRSS server (Google Reader API)"
                         ToolButton { glyph: Icons.plus; label: "Add account…"; onClicked: page.addFreshRss() } }
+                    SettingRow { label: "Miniflux"; hint: "Import subscriptions and articles (read-only)"
+                        ToolButton { glyph: Icons.plus; label: "Add Miniflux account…"; onClicked: page.addMiniflux() } }
                 }
 
                 Column { width: parent.width; spacing: 0

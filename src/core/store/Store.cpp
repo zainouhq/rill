@@ -335,11 +335,31 @@ void Store::setAccountMarkReadOnScroll(qint64 id, bool on) {
     if (exec(q, "setAccountMarkReadOnScroll")) emit accountsChanged();
 }
 
-void Store::removeAccount(qint64 id) {
+bool Store::replaceCredential(const AccountRecord& previous, const QString& reference) {
+    QSqlQuery q(m_db);
+    q.prepare("UPDATE accounts SET auth_token=?, last_error=NULL WHERE id=? AND kind=? AND endpoint=? "
+              "AND username=? AND auth_token=?");
+    q.addBindValue(reference);
+    q.addBindValue(previous.id);
+    q.addBindValue(previous.kind);
+    q.addBindValue(previous.endpoint);
+    q.addBindValue(previous.username);
+    q.addBindValue(previous.authToken);
+    if (!exec(q, "replaceCredential") || q.numRowsAffected() != 1) return false;
+    emit accountsChanged();
+    return true;
+}
+
+bool Store::removeAccount(qint64 id) {
     QSqlQuery q(m_db);
     q.prepare("DELETE FROM accounts WHERE id = ?");
     q.addBindValue(id);
-    if (exec(q, "removeAccount")) { signalFeedsChanged(); signalArticlesChanged(); emit accountsChanged(); signalPendingActionsChanged(); }
+    if (!exec(q, "removeAccount") || q.numRowsAffected() != 1) return false;
+    signalFeedsChanged();
+    signalArticlesChanged();
+    emit accountsChanged();
+    signalPendingActionsChanged();
+    return true;
 }
 
 // ---- folders -----------------------------------------------------------

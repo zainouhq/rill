@@ -31,7 +31,7 @@ ApplicationWindow {
     readonly property bool modal: dialogs.open
     property bool browsingSidebar: false                      // J/K moving through the sidebar: select, don't navigate
     property string confirmAction: ""                         // what the open confirm dialog does: "markAllRead" | "removeAccount"
-    property int confirmAccountId: 0
+    property var confirmAccountId: 0
 
     // The article's web page in the article pane (Right from the list). In three-pane mode it hides
     // the accounts pane and sidebar for as long as it is open, without touching accountsVisible or
@@ -255,11 +255,11 @@ ApplicationWindow {
         id: dialogs
         anchors.fill: parent
         z: 50                                                  // above the Banner (40): the z values inside only order the modals
-        readonly property bool dialogOpen: addFeed.open || addUrl.open || confirm.open || editor.open || freshRss.open || shortcutsDlg.open
+        readonly property bool dialogOpen: addFeed.open || addUrl.open || confirm.open || editor.open || freshRss.open || miniflux.open || shortcutsDlg.open
         readonly property bool open: dialogOpen || settingsPage.open
         AddFeedDialog {
             id: addFeed
-            otherModalVisible: addUrl.visible || confirm.visible || editor.visible || freshRss.visible
+            otherModalVisible: addUrl.visible || confirm.visible || editor.visible || freshRss.visible || miniflux.visible
                                || shortcutsDlg.visible || settingsPage.visible || sidebar.menuOpen
             onClosed: win.restoreFocus()
         }
@@ -281,6 +281,7 @@ ApplicationWindow {
                 Qt.callLater(sidebar.revealSelection)
             }
         }
+        MinifluxDialog { id: miniflux; onClosed: win.restoreFocus() }
         FreshRssDialog { id: freshRss; onClosed: win.restoreFocus() }
         ShortcutsDialog { id: shortcutsDlg; onClosed: win.restoreFocus() }
         SettingsPage { id: settingsPage }
@@ -318,8 +319,8 @@ ApplicationWindow {
         } }
     Banner {
         id: banner
-        property int accountId: 0
-        onActionTriggered: { freshRss.accountId = banner.accountId; freshRss.show(); banner.hide() }
+        property var accountId: 0
+        onActionTriggered: { win.relogin(banner.accountId); banner.hide() }
     }
     // A new view or view mode closes the web page first (a mode change can keep the view, so no viewChanged).
     Connections { target: App
@@ -327,10 +328,16 @@ ApplicationWindow {
         function onViewChanged() { if (win.browserOpen) win.closeBrowser() }
         function onViewModeChanged() { if (win.browserOpen) win.closeBrowser() } }
     Connections { target: App; function onAuthRequired(accountId, name) { banner.accountId = accountId; banner.show("Sign-in expired for " + name, "Sign in again") } }
+    function relogin(id) {
+        const kind = App.accountDetails(id).kind
+        if (kind === "miniflux") { miniflux.accountId = id; miniflux.show() }
+        else if (kind === "freshrss") { freshRss.accountId = id; freshRss.show() }
+    }
     Connections { target: settingsPage
         function onClosed() { if (!dialogs.dialogOpen) win.focusPane(win.focusedPane) }   // keyboard focus back to the pane
         function onAddFreshRss() { freshRss.accountId = 0; freshRss.show() }
-        function onRelogin(id) { freshRss.accountId = id; freshRss.show() }
+        function onAddMiniflux() { miniflux.accountId = 0; miniflux.show() }
+        function onRelogin(id) { win.relogin(id) }
         function onRemoveAccount(id) { win.confirmAction = "removeAccount"; win.confirmAccountId = id; confirm.message = "Remove this account and its articles from Rill?"; confirm.show() } }
     Toast { id: toast }
     Connections { target: App; function onToast(message) { toast.show(message) } function onRaiseRequested() { win.raise(); win.requestActivate() } }
@@ -389,7 +396,7 @@ ApplicationWindow {
     // Dialogs first: one opened from Settings sits above it and must close before Settings does.
     Shortcut { sequences: ["Ctrl+,"]; enabled: !dialogs.dialogOpen; onActivated: settingsPage.open ? settingsPage.close() : settingsPage.show() }
     Shortcut { autoRepeat: false; sequences: ["Escape"]; enabled: !sidebar.pendingDrag; onActivated: {
-        if (shortcutsDlg.open) shortcutsDlg.close(); else if (addFeed.open) addFeed.close(); else if (addUrl.open) addUrl.close(); else if (confirm.open) confirm.close(); else if (editor.open) editor.close(); else if (freshRss.open) freshRss.close()
+        if (shortcutsDlg.open) shortcutsDlg.close(); else if (addFeed.open) addFeed.close(); else if (addUrl.open) addUrl.close(); else if (confirm.open) confirm.close(); else if (editor.open) editor.close(); else if (freshRss.open) freshRss.close(); else if (miniflux.open) miniflux.close()
         else if (settingsPage.open) settingsPage.close()
         else if (articleList.searchOpen) { articleList.closeSearch(); win.focusPane(2) }
         else if (win.typing) win.focusPane(win.focusedPane)

@@ -141,6 +141,8 @@ Item {
                 compare(root.Window.activeFocusItem, root.find(page, c => c.label === "Remove account" && c.visible))
                 keyClick(Qt.Key_Tab)
                 compare(root.Window.activeFocusItem, root.find(page, c => c.label === "Add account…" && c.visible))
+                keyClick(Qt.Key_Tab)
+                compare(root.Window.activeFocusItem.label, "Add Miniflux account…")
             } finally {
                 TestSeed.removeAccount(account)
             }

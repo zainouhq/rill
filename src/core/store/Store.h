@@ -83,7 +83,8 @@ public:
     std::optional<AccountRecord> account(qint64 id) const;
     std::optional<AccountRecord> accountByKind(const QString& kind) const;
     void updateAccount(const AccountRecord& a);
-    void removeAccount(qint64 id);
+    bool removeAccount(qint64 id);
+    bool replaceCredential(const AccountRecord& previous, const QString& reference);
     bool setAccountSyncResult(qint64 id, qint64 lastSyncAt, const QString& error);
     void setAccountAuthToken(qint64 id, const QString& token);
     void setAccountMarkReadOnScroll(qint64 id, bool on);

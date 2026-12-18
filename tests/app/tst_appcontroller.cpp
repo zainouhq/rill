@@ -18,6 +18,8 @@
 #include "sync/SyncEngine.h"
 #include "theme/ThemeProvider.h"
 #include "../core/FakeGReaderServer.h"
+#include "../core/FakeMinifluxServer.h"
+#include "../core/FakeKeyring.h"
 #include "../core/FakeHttpServer.h"
 #include "Url.h"
 #include "../core/FakeSource.h"
@@ -2603,6 +2605,79 @@ private slots:
         QTRY_COMPARE(finished.size(), 5);
         QVERIFY(second.items.first().starred && !second.items.first().read);
         QCOMPARE(e.store.pendingActionCount(), 0);
+    }
+    void minifluxAccountLifecycle() {
+        Env e;
+        FakeMinifluxServer server;
+        QNetworkAccessManager nam;
+        auto keys = std::make_shared<FakeKeyring>();
+        e.c.setMinifluxKeyring(keys);
+        e.engine.setProviders(appProviders(e.store, nam, keys));
+        QSignalSpy result(&e.c, &AppController::minifluxSetupFinished);
+        QSignalSpy synced(&e.engine, &SyncEngine::finished);
+        FakeGReaderServer fresh;
+        const QString url = "https://example.test/rss";
+        fresh.subscriptions << FakeGReaderServer::Subscription{"feed/" + url, "Other", url, url, {}};
+        e.c.addFreshRssAccount("Other", fresh.baseUrl(), fresh.email, fresh.password);
+        QTRY_COMPARE(synced.size(), 1);
+        synced.clear();
+        const auto freshAccount = e.store.accountByKind("freshrss");
+        QVERIFY(freshAccount && freshAccount->lastSyncAt);
+        const auto otherFeed = e.store.feeds(freshAccount->id).first();
+        const auto requests = fresh.requests().size();
+        auto submit = [&](qint64 id, bool testOnly = false) {
+            result.clear();
+            e.c.setupMiniflux(id, "Work", server.endpoint(), server.key, testOnly);
+            QTRY_COMPARE(result.size(), 1);
+            QVERIFY(!result.first().first().toString().contains(server.key));
+        };
+        submit(0, true);
+        QVERIFY(result.first().first().toString().isEmpty());
+        QVERIFY(!e.store.accountByKind("miniflux"));
+        QVERIFY(keys->values().isEmpty());
+        keys->available = false;
+        submit(0);
+        QVERIFY(result.first().first().toString().contains("keyring"));
+        QVERIFY(!e.store.accountByKind("miniflux"));
+        keys->available = true;
+        e.c.setupMiniflux(0, "Work", server.endpoint(), server.key, false);
+        e.c.cancelMinifluxSetup();
+        submit(0);
+        QTRY_COMPARE(synced.size(), 1);
+        const auto acc = e.store.accountByKind("miniflux");
+        QVERIFY(acc && acc->lastSyncAt);
+        QCOMPARE(e.store.accounts().size(), 4);
+        QVERIFY(!acc->authToken.contains(server.key));
+        QCOMPARE(keys->values().size(), 1);
+        const auto old = MinifluxKeyring::slotFor(*acc);
+        QVERIFY(keys->values().contains(old));
+        const auto item = e.store.articleByRemoteId(acc->id, "21");
+        QVERIFY(item);
+        e.c.setStarred(item->id, false);
+        QVERIFY(e.store.article(item->id)->isStarred);
+        QCOMPARE(e.store.pendingActionCount(), 0);
+        server.key = "rotated";
+        e.engine.refreshAccount(acc->id);
+        QTRY_COMPARE(synced.size(), 2);
+        QVERIFY(e.c.accountDetails(acc->id).value("needsLogin").toBool());
+        server.user = 8;
+        submit(acc->id);
+        QVERIFY(!result.first().first().toString().isEmpty());
+        QCOMPARE(e.store.account(acc->id)->authToken, acc->authToken);
+        server.user = 7;
+        submit(acc->id);
+        QTRY_COMPARE(synced.size(), 3);
+        QVERIFY(!e.c.accountDetails(acc->id).value("needsLogin").toBool());
+        QCOMPARE(e.store.articleByRemoteId(acc->id,"21")->id, item->id);
+        QTRY_VERIFY(!keys->values().contains(old));
+        e.c.setAccountFilter(acc->id);
+        QVERIFY(e.c.removeAccount(acc->id));
+        QCOMPARE(e.c.accountFilter(), 0);
+        QVERIFY(!e.store.account(acc->id));
+        QTRY_VERIFY(keys->values().isEmpty());
+        QCOMPARE(fresh.requests().size(), requests);
+        QCOMPARE(e.store.feed(otherFeed.id)->accountId, freshAccount->id);
+        QVERIFY(e.local());
     }
     void reloginReplacesToken() {
         Env e;

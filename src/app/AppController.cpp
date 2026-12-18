@@ -793,7 +793,11 @@ bool AppController::removeAccount(qint64 accountId) {
     const auto acc = m_store.account(accountId);
     if (!acc || acc->kind == "local" || acc->kind == "readlater") return false;
     if (m_accountFilter == accountId) setAccountFilter(0);
-    m_store.removeAccount(accountId);
+    if (!m_store.removeAccount(accountId)) {
+        emit toast("Could not remove the account.");
+        return false;
+    }
+    if (acc->kind == "miniflux") forgetMinifluxKey(*acc);
     return true;
 }
 
@@ -803,7 +807,7 @@ QVariantMap AppController::accountDetails(qint64 accountId) {
     const auto actions = articleActions(*a);
     return {{"canMarkRead", actions.read}, {"canStar", actions.star}, {"canRemove", actions.remote},
             {"id", a->id}, {"name", a->name}, {"kind", a->kind}, {"endpoint", a->endpoint}, {"username", a->username},
-            {"lastError", a->lastError}, {"lastSyncAt", a->lastSyncAt}, {"needsLogin", a->kind == "freshrss" && a->lastError.startsWith("auth:")}};
+            {"lastError", a->lastError}, {"lastSyncAt", a->lastSyncAt}, {"needsLogin", (a->kind == "freshrss" || a->kind == "miniflux") && a->lastError.startsWith("auth:")}};
 }
 
 void AppController::handleInstanceMessage(const QString& line) {
