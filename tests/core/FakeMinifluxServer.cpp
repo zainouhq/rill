@@ -18,6 +18,7 @@ FakeMinifluxServer::FakeMinifluxServer() {
         const QUrlQuery q(req.query);
         const int offset = q.queryItemValue("offset").toInt();
         const bool starred = q.queryItemValue("starred") == "true";
+        if (starred && omitStars) return {200, R"({"total":0,"entries":[]})", {}};
         const bool unread = q.queryItemValue("status") == "unread";
         const QList<qint64> ids = starred ? QList<qint64>{1, 21} : unread ? QList<qint64>{21, 22}
                                                                           : QList<qint64>{21, 22, 9007199254740993LL};

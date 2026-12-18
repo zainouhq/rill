@@ -10,6 +10,23 @@ using namespace rill;
 class tst_minifluxsource : public QObject {
     Q_OBJECT
 private slots:
+    void rejectRedirectAndPartialResponses() {
+        FakeHttpServer redirect;
+        FakeMinifluxServer server;
+        MinifluxClient client;
+        auto authenticate = [&] {
+            std::optional<Result<QString>> result;
+            client.authenticate(server.endpoint(), server.key.toUtf8(), [&](auto r) { result = r; });
+            QTRY_VERIFY(result.has_value());
+            QVERIFY(!result->ok);
+            QVERIFY(!result->error.contains(server.key));
+        };
+        server.routeStatic("/reader/v1/me", 302, {}, {{"Location", redirect.baseUrl()}});
+        authenticate();
+        QVERIFY(redirect.requests.isEmpty());
+        server.routeStatic("/reader/v1/me", 200, R"({"id":7})", {{"Content-Range", "bytes 0-7/100"}});
+        authenticate();
+    }
     void completeImportOrNothing() {
         QTemporaryDir dir;
         const auto db = dir.filePath("test.db");
@@ -31,7 +48,7 @@ private slots:
         QVERIFY(other);
         SyncEngine engine(store);
         auto keys = std::make_shared<FakeKeyring>();
-        keys->values.insert(MinifluxKeyring::slotFor(a), server.key.toUtf8());
+        keys->write(MinifluxKeyring::slotFor(a), server.key.toUtf8());
         engine.setProviders(appProviders(store, nam, keys));
         qint64 now = 1797552000;
         engine.setClock([&] { return now; });
@@ -72,6 +89,11 @@ private slots:
         refresh();
         QVERIFY(store.feed(missing));
         server.omitFeed = false;
+        server.omitStars = true;
+        refresh();
+        QVERIFY(store.feed(missing));
+        QVERIFY(store.article(old->id)->isStarred);
+        server.omitStars = false;
         server.key = "rejected";
         refresh();
         QVERIFY(store.account(a.id)->lastError.startsWith("auth:"));
@@ -101,7 +123,7 @@ private slots:
         QVERIFY(reopened.feed(missing));
         QCOMPARE(reopened.account(a.id)->lastSyncAt, now - 600);
         server.onPage = {};
-        keys->values.insert(MinifluxKeyring::slotFor(*reopened.account(a.id)), server.key.toUtf8());
+        keys->write(MinifluxKeyring::slotFor(*reopened.account(a.id)), server.key.toUtf8());
         refresh();
         QCOMPARE(reopened.account(a.id)->lastSyncAt, now);
         QVERIFY(!reopened.feed(missing));
@@ -110,7 +132,19 @@ private slots:
         QVERIFY(!reopened.article(other)->isStarred);
         QCOMPARE(reopened.account(fresh.id)->lastSyncAt, 0);
         QVERIFY(server.requests.last().query.contains("changed_after=" + QString::number(now - 900)));
-        server.onPage = [&] { reopened.removeAccount(a.id); };
+        // An explicitly empty complete account is different from a partial response.
+        server.routeStatic("/reader/v1/categories", 200, "[]");
+        server.routeStatic("/reader/v1/feeds", 200, "[]");
+        server.routeStatic("/reader/v1/entries", 200, R"({"total":0,"entries":[]})");
+        now += 60;
+        refresh();
+        QCOMPARE(reopened.account(a.id)->lastSyncAt, now);
+        QVERIFY(reopened.feeds(a.id).isEmpty());
+        QVERIFY(reopened.folders(a.id).isEmpty());
+        server.route("/reader/v1/entries", [&](const auto&) {
+            reopened.removeAccount(a.id);
+            return FakeHttpServer::Response{200, R"({"total":0,"entries":[]})", {}};
+        });
         refresh();
         QVERIFY(!store.account(a.id));
         QVERIFY(store.article(other));

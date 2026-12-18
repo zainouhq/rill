@@ -124,6 +124,13 @@ void MinifluxSource::page(Stream stream, int offset, int expected, qint64 previo
         if (next < total) return page(stream, next, total, last, done);
         if (stream == Stream::Unread) return page(Stream::Starred, 0, -1, 0, done);
         if (stream == Stream::Starred) return page(Stream::Recent, 0, -1, 0, done);
+        // A state change between streams can make a complete-looking list
+        // contradict the other responses. Do not clear flags on that evidence.
+        for (const auto& item : std::as_const(m_items.remoteArticles)) {
+            if (item.isRead == m_state.unreadRemoteIds.contains(item.remoteId)
+                || item.isStarred != m_state.starredRemoteIds.contains(item.remoteId))
+                return done(Response::failure("Miniflux state changed during import. Refresh again."));
+        }
         m_state.available = true;
         done(Response::success(std::move(m_items)));
     });

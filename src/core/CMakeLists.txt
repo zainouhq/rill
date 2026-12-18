@@ -23,7 +23,6 @@ qt_add_library(rillcore STATIC
 )
 target_include_directories(rillcore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(rillcore PUBLIC RILL_VERSION="${PROJECT_VERSION}")
-find_package(Qt6 REQUIRED COMPONENTS Concurrent)
 target_link_libraries(rillcore PUBLIC Qt6::Core Qt6::Network Qt6::Sql Qt6::Concurrent)
 if(APPLE)
     target_link_libraries(rillcore PRIVATE "-framework Security" "-framework CoreFoundation")
