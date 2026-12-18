@@ -224,7 +224,12 @@ int AppController::finishMarkRead(MarkAllReadResult result, const QString& scope
 }
 
 int AppController::undoMarkRead() {
-    if (!m_lastMarkRead.changed || !m_store.beginBulk(/*reserveWriter=*/true)) return 0;
+    if (!m_lastMarkRead.changed) return 0;
+    const auto failed = [this] {
+        emit toast(QStringLiteral("Couldn’t undo mark all read. Try again."));
+        return 0;
+    };
+    if (!m_store.beginBulk(/*reserveWriter=*/true)) return failed();
     const auto now = QDateTime::currentSecsSinceEpoch();
     int changed = 0;
     for (auto it = m_lastMarkRead.idsByAccount.cbegin(); it != m_lastMarkRead.idsByAccount.cend(); ++it) {
@@ -235,11 +240,11 @@ int AppController::undoMarkRead() {
         const auto result = m_store.undoMarkRead(it.key(), *it, m_lastMarkRead.unreadRevisions);
         if (!result || (actions.remote && !m_engine.queue().undoReads(it.key(), *result, m_readStreams.value(it.key()), now))) {
             m_store.endBulk(false);
-            return 0;
+            return failed();
         }
         changed += int(result->restored.size());
     }
-    if (!m_store.endBulk()) return 0;
+    if (!m_store.endBulk()) return failed();
     m_lastMarkRead = {};
     m_readStreams.clear();
     emit markReadUndoChanged(0);

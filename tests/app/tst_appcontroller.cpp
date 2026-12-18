@@ -1903,7 +1903,9 @@ private slots:
                 QVERIFY(q.exec("CREATE TRIGGER reject_undo BEFORE INSERT ON pending_actions "
                                "WHEN new.action='unread' BEGIN SELECT RAISE(ABORT,'stop'); END"));
                 QSignalSpy changed(&e.store, &Store::articlesChanged);
+                QSignalSpy failure(&e.c, &AppController::toast);
                 QCOMPARE(e.c.undoMarkRead(), 0);
+                QCOMPARE(failure.size(), 1);
                 QCOMPARE(changed.count(), 0);
                 QCOMPARE(other.pendingActionCount(), 0);
                 QCOMPARE(other.unreadCount({ViewKind::Feed, fx.feedA}), 0);
@@ -1919,6 +1921,75 @@ private slots:
         QCOMPARE(reopened.unreadCounts().perAccount.value(account), 2);
         QCOMPARE(reopened.pendingActions(account).size(), 2);
         for (const auto& action : reopened.pendingActions(account)) QCOMPARE(action.action, "unread");
+    }
+    void undoAcrossControllers_data() {
+        QTest::addColumn<bool>("confirmed");
+        QTest::addColumn<bool>("laterStream");
+        QTest::addColumn<bool>("edit");
+        QTest::newRow("stream-in-flight") << false << false << false;
+        QTest::newRow("ids-in-flight") << true << false << false;
+        QTest::newRow("edit-in-flight") << true << false << true;
+        QTest::newRow("later-stream") << false << true << true;
+        QTest::newRow("undo-both-streams") << false << true << false;
+    }
+    void undoAcrossControllers() {
+        QFETCH(bool, confirmed);
+        QFETCH(bool, laterStream);
+        QFETCH(bool, edit);
+        QTemporaryDir tmp;
+        const auto path = tmp.filePath("shared.db");
+        Env a(path);
+        FakeGReaderServer srv;
+        QNetworkAccessManager nam;
+        AccountRecord account; account.kind = "freshrss"; account.name = "FR";
+        account.endpoint = srv.baseUrl(); account.authToken = srv.validToken;
+        account.id = a.store.addAccount(account);
+        FeedRecord f; f.accountId = account.id; f.title = "Feed"; f.url = "https://example.test/items";
+        f.remoteId = "feed/" + f.url;
+        f.id = a.store.upsertFeed(f);
+        ArticleRecord item; item.feedId = f.id; item.title = "story";
+        item.guid = item.remoteId = "tag:google.com,2005:reader/item/0000000000000001";
+        item.fetchedAt = item.publishedAt = 1;
+        const auto id = a.store.insertRemoteArticle(item);
+        FakeGReaderServer::Item remote; remote.longId = item.remoteId; remote.feedStreamId = f.remoteId;
+        srv.items << remote;
+        a.c.selectView(int(ViewKind::Feed), f.id);
+        if (confirmed) {
+            QCOMPARE(a.c.prepareMarkAllRead(), 1);
+            QCOMPARE(a.c.confirmMarkAllRead(), 1);
+        } else QCOMPARE(a.c.markAllRead(int(ViewKind::Feed), f.id), 1);
+
+        Env b(path);
+        FreshRssSource source(&nam, account, b.store.feeds(account.id), {});
+        std::optional<ActionQueue::DrainResult> result;
+        const auto drain = [&] {
+            result.reset();
+            b.engine.queue().drain(source, account.id, [&](auto r) { result = r; });
+        };
+        if (laterStream) {
+            b.c.setRead(id, false);
+            QCOMPARE(b.c.markAllRead(int(ViewKind::Feed), f.id), 1);
+            if (edit) b.c.setRead(id, false);
+            QCOMPARE(a.c.undoMarkRead(), 0);
+            if (!edit) QCOMPARE(b.c.undoMarkRead(), 1);
+        } else {
+            drain();
+            QVERIFY(!result);
+            if (edit) a.c.setRead(id, false);
+            QCOMPARE(a.c.undoMarkRead(), edit ? 0 : 1);
+            QTRY_VERIFY(result);
+            QVERIFY(srv.items.first().read);
+        }
+        drain();
+        QTRY_VERIFY(result);
+        QVERIFY(a.store.pendingActions(account.id).isEmpty());
+        std::optional<Result<StateSnapshot>> state;
+        source.fetchStateIds([&](auto r) { state = r; });
+        QTRY_VERIFY(state);
+        QVERIFY(state->ok && state->value.available);
+        QVERIFY(a.store.applyRemoteState(account.id, state->value.unreadRemoteIds, state->value.starredRemoteIds).ok);
+        QVERIFY(!srv.items.first().read);
+        QVERIFY(!a.store.article(id)->isRead);
     }
     void undoRemoteReads_data() {
         QTest::addColumn<bool>("confirmed");

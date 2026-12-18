@@ -79,6 +79,7 @@ public:
 
     bool open(const QString& path, QString* error = nullptr);
     bool isOpen() const;
+    QString databasePath() const { return m_db.databaseName(); }
     // Changes only for commits by another connection. Compare on the same Store.
     std::optional<qint64> dataVersion() const;
     int schemaVersion() const;
