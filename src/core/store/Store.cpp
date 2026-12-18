@@ -166,6 +166,7 @@ bool Store::beginBulk(bool reserveWriter) {
         QSqlQuery begin(m_db);
         if (!begin.exec(reserveWriter ? "BEGIN IMMEDIATE" : "BEGIN")) {
             qCWarning(rillStore) << "beginBulk failed:" << begin.lastError().text();
+            emit bulkWriteFailed();
             return false;
         }
     }
@@ -191,7 +192,10 @@ bool Store::endBulk(bool success) {
     const bool queue = std::exchange(m_pendingQueueChanged, false);
     const auto removedActions = std::exchange(m_removedActions, {});
     const QSet<qint64> feedStates = std::exchange(m_pendingFeedStateChanged, {});
-    if (!committed) return false;
+    if (!committed) {
+        emit bulkWriteFailed();
+        return false;
+    }
     if (syncResult) emit accountsChanged();
     if (feeds) emit feedsChanged();
     if (articles) emit articlesChanged(markedUnread, flags);
@@ -397,11 +401,13 @@ void Store::setAccountAuthToken(qint64 id, const QString& token) {
     if (exec(q, "setAccountAuthToken")) emit accountsChanged();
 }
 
-void Store::setAccountMarkReadOnScroll(qint64 id, bool on) {
+bool Store::setAccountMarkReadOnScroll(qint64 id, bool on) {
     QSqlQuery q(m_db);
     q.prepare("UPDATE accounts SET mark_read_on_scroll = ? WHERE id = ?");
     q.addBindValue(on ? 1 : 0); q.addBindValue(id);
-    if (exec(q, "setAccountMarkReadOnScroll")) emit accountsChanged();
+    if (!exec(q, "setAccountMarkReadOnScroll") || !q.numRowsAffected()) return false;
+    emit accountsChanged();
+    return true;
 }
 
 bool Store::replaceCredential(const AccountRecord& previous, const QString& reference) {
@@ -1016,6 +1022,13 @@ QString ftsQuery(const QString& raw) {
     return terms.join(' ');
 }
 
+// IDs are internal integers. Even a large selection must fit SQLite's bind limit.
+QString includeIds(const QString& condition, const QList<qint64>& ids) {
+    if (ids.isEmpty()) return condition;
+    QStringList values;
+    for (auto id : ids) values << QString::number(id);
+    return "(" + condition + " OR a.id IN (" + values.join(',') + "))";
+}
 } // namespace
 
 QString Store::viewWhere(const ViewSelector& view, QVariantList& binds, const QSet<qint64>& sticky) const {
@@ -1033,14 +1046,7 @@ QString Store::viewWhere(const ViewSelector& view, QVariantList& binds, const QS
     }
     if (view.filter == ViewFilter::All) return where;
     QString filter = view.filter == ViewFilter::Unread ? "a.is_read = 0" : "a.is_starred = 1";
-    if (!sticky.isEmpty()) {
-        // Only decimal integer IDs from the model. A long reading session can exceed SQLite's
-        // variable limit. Sticky rows still have to match the view scope and the search.
-        QStringList ids;
-        for (auto id : sticky) ids << QString::number(id);
-        filter = "(" + filter + " OR a.id IN (" + ids.join(',') + "))";
-    }
-    where += " AND " + filter;
+    where += " AND " + includeIds(filter, sticky.values());
     return where;
 }
 
@@ -1244,15 +1250,16 @@ ArticlePage Store::newerArticles(const ViewSelector& view, const QString& query,
 }
 
 std::optional<ArticleRecord> Store::nextUnreadAfter(const ViewSelector& view, const QString& query, ArticleCursor after,
-                                                    const QSet<qint64>& hidden, const QSet<qint64>& sticky) const {
-    const auto hit = queryArticles(view, query, 1, 0, Fields::List, hidden, after, sticky, Scan::Unread);
+                                                    const QSet<qint64>& hidden, const QSet<qint64>& sticky,
+                                                    const QList<qint64>& alsoUnread) const {
+    const auto hit = queryArticles(view, query, 1, 0, Fields::List, hidden, after, sticky, Scan::Unread, alsoUnread);
     if (hit.rows.isEmpty()) return std::nullopt;
     return hit.rows.first();
 }
 
 ArticlePage Store::queryArticles(const ViewSelector& view, const QString& query, qint64 limit, int offset,
                                  Fields fields, const QSet<qint64>& hidden, std::optional<ArticleCursor> after,
-                                 const QSet<qint64>& sticky, Scan scan) const {
+                                 const QSet<qint64>& sticky, Scan scan, const QList<qint64>& alsoUnread) const {
     const auto match = ftsQuery(query);
     if (match.isEmpty() && !query.trimmed().isEmpty()) return {};
     QVariantList binds;
@@ -1262,7 +1269,7 @@ ArticlePage Store::queryArticles(const ViewSelector& view, const QString& query,
         binds << match;
     }
     QString where = viewWhere(view, binds, sticky);
-    if (scan == Scan::Unread) where += " AND a.is_read = 0";
+    if (scan == Scan::Unread) where += " AND " + includeIds("a.is_read = 0", alsoUnread);
     if (after) {
         where += scan == Scan::Newer ? " AND (a.published_at, a.id) > (?, ?)" : " AND (a.published_at, a.id) < (?, ?)";
         binds << after->publishedAt << after->id;
@@ -1341,17 +1348,29 @@ bool Store::setReaderHtml(qint64 articleId, const QString& url, const QString& h
 }
 
 QHash<qint64, qint64> Store::unreadSnapshot(const ViewSelector& view, qint64 cutoffFetchedAt,
-                                             const QString& query, const QSet<qint64>& excludedAccounts) const {
+                                             const QString& query, const QSet<qint64>& excludedAccounts,
+                                             const ArticleFlagPreviews& previews) const {
     QVariantList binds;
-    const QString where = unreadWhere(view, binds, query, excludedAccounts);
+    // Keep account, folder, search and cutoff in SQL. Include newly unread
+    // rows and check starred membership against the same flags as the UI.
+    auto scope = view;
+    if (!previews.unreadChanges.isEmpty() || !previews.star.isEmpty()) scope.filter = ViewFilter::All;
+    const auto where = unreadWhere(scope, binds, query, excludedAccounts);
+    const auto unread = includeIds("a.is_read = 0", previews.unreadChanges.keys());
     QSqlQuery q(m_db);
-    q.prepare(QStringLiteral("SELECT a.id, a.unread_revision FROM articles a "
-                             "WHERE a.is_read = 0 AND a.fetched_at <= ? AND %1").arg(where));
+    q.prepare(QStringLiteral("SELECT a.id, a.unread_revision, a.is_starred FROM articles a "
+                             "WHERE %1 AND a.fetched_at <= ? AND %2").arg(unread, where));
     q.addBindValue(cutoffFetchedAt);
     for (const auto& b : binds) q.addBindValue(b);
     if (!exec(q, "unreadSnapshot")) return {};
     QHash<qint64, qint64> revisions;
-    while (q.next()) revisions.insert(q.value(0).toLongLong(), q.value(1).toLongLong());
+    while (q.next()) {
+        const auto id = q.value(0).toLongLong();
+        if (previews.read.value(id)) continue;
+        if (view.filter == ViewFilter::Starred && !previews.star.value(id, q.value(2).toBool())) continue;
+        // Each earlier queued transition to unread fires articles_unread_revision.
+        revisions.insert(id, q.value(1).toLongLong() + previews.unreadChanges.value(id));
+    }
     if (q.lastError().isValid()) return {};
     return revisions;
 }

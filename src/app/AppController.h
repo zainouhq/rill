@@ -130,6 +130,7 @@ signals:
     void feedAddressChanged(qint64 accountId);
     void feedEditFinished(const QString& error);
     void feedRemovalRequested(const QVariant& feedId);
+    void scrollPreferenceRejected(qint64 accountId, bool on);
     void minifluxSetupFinished(const QString& error);
     void accountSetupFailed(const QString& message);
     void accountSetupSucceeded(qint64 accountId);
@@ -157,6 +158,7 @@ private:
 
     void flushImportEdits();
     QList<std::function<void()>> m_importEdits;
+    QHash<qint64, bool> m_pendingScroll;
     void forgetMinifluxKey(const rill::AccountRecord& account);
     std::shared_ptr<rill::MinifluxKeyring> m_minifluxKeys = rill::MinifluxKeyring::platform();
     quint64 m_minifluxSession = 0;

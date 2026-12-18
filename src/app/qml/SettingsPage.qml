@@ -107,6 +107,12 @@ FocusScope {
                                 function onDataChanged() { accountRow.details = App.accountDetails(accountRow.model.accountId) }
                                 function onModelReset() { accountRow.details = App.accountDetails(accountRow.model.accountId) }
                             }
+                            Connections {
+                                target: App
+                                function onScrollPreferenceRejected(accountId, on) {
+                                    if (accountId === accountRow.model.accountId) accountRow.on = on
+                                }
+                            }
                             Text { visible: accountRow.model.kind !== "miniflux"; text: "mark read on scroll"; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11); anchors.verticalCenter: parent.verticalCenter }
                             Toggle {
                                 visible: accountRow.model.kind !== "miniflux"

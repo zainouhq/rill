@@ -22,6 +22,12 @@ struct ArticlePage {
     bool ok = true;
 };
 
+// Changes accepted by the UI while the import owns the writer.
+struct ArticleFlagPreviews {
+    QHash<qint64, bool> read, star;
+    QHash<qint64, qint64> unreadChanges;
+};
+
 struct UnreadCounts {
     QHash<qint64, int> perFeed;
     QHash<qint64, int> perFolder;
@@ -88,7 +94,7 @@ public:
     bool replaceCredential(const AccountRecord& previous, const QString& reference);
     bool setAccountSyncResult(qint64 id, std::optional<qint64> lastSyncAt, const QString& error);
     void setAccountAuthToken(qint64 id, const QString& token);
-    void setAccountMarkReadOnScroll(qint64 id, bool on);
+    bool setAccountMarkReadOnScroll(qint64 id, bool on);
 
     // folders
     qint64 upsertFolder(const FolderRecord& f);
@@ -135,7 +141,8 @@ public:
     ArticlePage newerArticles(const ViewSelector& view, const QString& query, ArticleCursor before,
                               const QSet<qint64>& hidden, const QSet<qint64>& sticky, int limit = ArticlePage::size) const;
     std::optional<ArticleRecord> nextUnreadAfter(const ViewSelector& view, const QString& query, ArticleCursor after,
-                                                 const QSet<qint64>& hidden, const QSet<qint64>& sticky) const;
+                                                 const QSet<qint64>& hidden, const QSet<qint64>& sticky,
+                                                 const QList<qint64>& alsoUnread = {}) const;
     std::optional<ArticleRecord> article(qint64 id) const;
     std::optional<ArticleRecord> articleByRemoteId(qint64 accountId, const QString& remoteId,
                                                     std::optional<qint64> feedId = std::nullopt) const;
@@ -145,7 +152,8 @@ public:
     bool setReaderHtml(qint64 articleId, const QString& url, const QString& html);
     QHash<qint64, qint64> unreadSnapshot(const ViewSelector& view, qint64 cutoffFetchedAt,
                                         const QString& query = {},
-                                        const QSet<qint64>& excludedAccounts = {}) const;
+                                        const QSet<qint64>& excludedAccounts = {},
+                                        const ArticleFlagPreviews& previews = {}) const;
     MarkAllReadResult markReadByIds(const QList<qint64>& ids, const QHash<qint64, qint64>& revisions = {},
                                     const QSet<qint64>& excludedAccounts = {});
     // Marks every unread article in `view` that arrived (fetched_at) at or before `cutoffFetchedAt`.
@@ -196,7 +204,7 @@ public:
     // should wrap the loop in begin/endBulk so that models listening for these signals re-read once
     // instead of once per row.
     // Only pair a successful beginBulk with endBulk. SQL failures abort the batch.
-    // Pass false for other errors. Only a committed batch emits signals.
+    // Pass false for other errors. Only a committed batch emits change signals.
     bool beginBulk(bool reserveWriter = false);
     bool endBulk(bool success = true);
 
@@ -209,6 +217,7 @@ public:
 
 signals:
     void importReleased();
+    void bulkWriteFailed();
     void feedsChanged();
     // A nonempty flagsOnly set identifies all rows touched by a read/star-only batch.
     void articlesChanged(const QSet<qint64>& markedUnread, const QSet<qint64>& flagsOnly = {});
@@ -231,7 +240,8 @@ private:
     enum class Scan { Older, Newer, Unread };
     ArticlePage queryArticles(const ViewSelector& view, const QString& query, qint64 limit, int offset,
                               Fields fields, const QSet<qint64>& hidden, std::optional<ArticleCursor> after,
-                              const QSet<qint64>& sticky, Scan scan = Scan::Older) const;
+                              const QSet<qint64>& sticky, Scan scan = Scan::Older,
+                              const QList<qint64>& alsoUnread = {}) const;
     QString viewWhere(const ViewSelector& view, QVariantList& binds, const QSet<qint64>& sticky = {}) const;
     QString unreadWhere(const ViewSelector& view, QVariantList& binds, const QString& query,
                         const QSet<qint64>& excludedAccounts = {}) const;

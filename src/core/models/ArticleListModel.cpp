@@ -116,6 +116,7 @@ void ArticleListModel::setView(const ViewSelector& view) {
     m_current = 0;
     m_sticky.clear();
     m_hidden.clear();
+    m_clearedPreviews.clear();
     if (!m_query.isEmpty()) { m_query.clear(); emit searchQueryChanged(); }
     emit viewChanged();
     resetPages();
@@ -126,6 +127,7 @@ void ArticleListModel::setFilter(ViewFilter filter) {
     m_view.filter = filter;
     m_sticky.clear();
     m_hidden.clear();
+    m_clearedPreviews.clear();
     emit viewChanged();
     resetPages(true);
 }
@@ -147,20 +149,30 @@ qint64 ArticleListModel::articleIdAt(int row) const {
 }
 
 void ArticleListModel::previewFlag(qint64 id, bool readFlag, bool value) {
-    (readFlag ? m_pendingRead : m_pendingStar).insert(id, value);
+    (readFlag ? m_previews.read : m_previews.star).insert(id, value);
+    if (readFlag && !value) {
+        ++m_previews.unreadChanges[id];
+        if (m_hidden.remove(id)) reload();
+    }
     const int row = rowForArticle(id);
     if (row >= 0) emit dataChanged(index(row), index(row), {readFlag ? IsReadRole : IsStarredRole});
 }
 
 void ArticleListModel::previewReads(const QList<qint64>& ids) {
-    for (auto id : ids) m_pendingRead.insert(id, true);
+    for (auto id : ids) m_previews.read.insert(id, true);
     if (count()) emit dataChanged(index(0), index(count() - 1), {IsReadRole});
 }
 
 void ArticleListModel::clearFlagPreviews() {
-    if (m_pendingRead.isEmpty() && m_pendingStar.isEmpty()) return;
-    m_pendingRead.clear();
-    m_pendingStar.clear();
+    if (m_previews.read.isEmpty() && m_previews.star.isEmpty()) return;
+    m_previews = {};
+    if (!m_clearedPreviews.isEmpty()) {
+        // Clear Read hid provisional rows. Undo that hiding on rollback.
+        for (const auto& a : m_store.articlesByIds(m_clearedPreviews.values(), Store::Fields::List))
+            if (!a.isRead) m_hidden.remove(a.id);
+        m_clearedPreviews.clear();
+        reload();
+    }
     if (count()) emit dataChanged(index(0), index(count() - 1), {IsReadRole, IsStarredRole});
 }
 
@@ -176,7 +188,13 @@ int ArticleListModel::nextUnreadRow(int fromRow) {
     for (int i = std::max(0, fromRow + 1); i < count(); ++i)
         if (!isReadAt(i)) return i;
     if (!canFetchMore()) return -1;
-    const auto hit = m_store.nextUnreadAfter(m_view, m_query, *m_next, m_hidden, m_sticky);
+    auto hidden = m_hidden;
+    QList<qint64> alsoUnread;
+    for (auto it = m_previews.read.cbegin(); it != m_previews.read.cend(); ++it) {
+        if (it.value()) hidden.insert(it.key());
+        else alsoUnread.append(it.key());
+    }
+    const auto hit = m_store.nextUnreadAfter(m_view, m_query, *m_next, hidden, m_sticky, alsoUnread);
     if (!hit) return -1;
     // Keep adjacent navigation incremental. A distant hit uses the same window as
     // restoring a selection, without walking every intervening page on the UI thread.
@@ -288,7 +306,8 @@ void ArticleListModel::ensureRow(int row) {
 
 void ArticleListModel::clearRead() {
     for (const auto& row : std::as_const(m_rows)) {
-        if (!row.isRead) continue;
+        if (!displayedRead(row)) continue;
+        if (!row.isRead) m_clearedPreviews.insert(row.id);
         m_hidden.insert(row.id);
         m_sticky.remove(row.id);
     }

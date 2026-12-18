@@ -2723,7 +2723,106 @@ private slots:
         QVERIFY(e.c.removeAccount(fx.accA));
     }
 
+    void scrollPreferenceDuringImport_data() {
+        QTest::addColumn<bool>("on");
+        QTest::newRow("enable") << true;
+        QTest::newRow("disable") << false;
+    }
+
+    void scrollPreferenceDuringImport() {
+        QFETCH(bool, on);
+        QTemporaryDir dir;
+        Env e(dir.filePath("library.db"));
+        const auto fx = addRemoteAccounts(e.store);
+        e.c.setAccountFilter(fx.accA);
+        e.c.setMarkReadOnScroll(fx.accA, !on);
+        const auto first = e.c.articles()->articleIdAt(0);
+        bool finished = false;
+        e.store.publishImport(&e.engine, [] { return true; }, [](Store&) { return QString(); },
+                              [&](QString) { finished = true; });
+        e.c.setMarkReadOnScroll(fx.accA, on);
+        const bool shown = e.c.markReadOnScroll(fx.accA);
+        e.c.noteVisibleRows(0, 2);
+        e.c.markScrolledRows(1);
+        QTRY_VERIFY(finished);
+        QCOMPARE(e.store.account(fx.accA)->markReadOnScroll, on);
+        QCOMPARE(e.store.article(first)->isRead, on);
+        QCOMPARE(e.store.pendingActionsFor(fx.accA, first).size(), on ? 1 : 0);
+        QCOMPARE(shown, on);
+    }
+
+    void bulkAfterQueuedEdits_data() {
+        QTest::addColumn<bool>("starred");
+        QTest::newRow("toggle") << false;
+        QTest::newRow("starred") << true;
+    }
+
+    void bulkAfterQueuedEdits() {
+        QFETCH(bool, starred);
+        QTemporaryDir dir;
+        Env e(dir.filePath("library.db"));
+        const auto fx = addRemoteAccounts(e.store);
+        e.c.setAccountFilter(fx.accA);
+        auto rows = e.store.articles({ViewKind::Feed, fx.feedA});
+        const auto first = rows.first().id, last = rows.last().id;
+        if (starred) {
+            e.c.setStarred(first, true);
+            e.c.setViewMode(int(ViewFilter::Starred));
+        } else e.c.setRead(last, true);
+        bool finished = false;
+        e.store.publishImport(&e.engine, [] { return true; }, [](Store&) { return QString(); },
+                              [&](QString) { finished = true; });
+        if (starred) {
+            e.c.setStarred(first, false);
+            e.c.setStarred(last, true);
+        } else {
+            e.c.setRead(first, true);
+            e.c.setRead(first, false);
+            e.c.setRead(last, false);
+        }
+        const int count = e.c.unreadCountInView(e.c.viewKind(), e.c.viewId());
+        const int prepared = e.c.prepareMarkAllRead();
+        e.c.confirmMarkAllRead();
+        const int remaining = e.c.prepareMarkAllRead();
+        QTRY_VERIFY(finished);
+        QCOMPARE(e.store.article(first)->isRead, !starred);
+        QVERIFY(e.store.article(last)->isRead);
+        QCOMPARE(count, starred ? 1 : 3);
+        QCOMPARE(prepared, count);
+        QCOMPARE(remaining, 0);
+        QCOMPARE(e.store.unreadCount({ViewKind::Feed, fx.feedB}), 2);
+    }
+
+    void previewNavigationDuringImport() {
+        QTemporaryDir dir;
+        Env e(dir.filePath("library.db"));
+        const int count = ArticlePage::size + 5;
+        e.addFeedWithArticles("https://local.test/feed", count);
+        e.c.setViewMode(int(ViewFilter::All));
+        auto* list = e.c.articles();
+        QCOMPARE(list->count(), ArticlePage::size);
+        bool finished = false;
+        e.store.publishImport(&e.engine, [] { return true; }, [](Store&) { return QString(); },
+                              [&](QString) { finished = true; });
+        QCOMPARE(e.c.prepareMarkAllRead(), count);
+        e.c.confirmMarkAllRead();
+        const int next = list->nextUnreadRow(0);
+        list->clearRead();
+        const int visible = list->count();
+        QTRY_VERIFY(finished);
+        QCOMPARE(next, -1);
+        QCOMPARE(visible, 5);
+        QCOMPARE(list->count(), 5);
+    }
+
+    void pendingFlagFailureRollsBack_data() {
+        QTest::addColumn<bool>("bulk");
+        QTest::newRow("single") << false;
+        QTest::newRow("bulk") << true;
+    }
+
     void pendingFlagFailureRollsBack() {
+        QFETCH(bool, bulk);
         QTemporaryDir dir;
         const auto path = dir.filePath("library.db");
         Env e(path);
@@ -2741,10 +2840,18 @@ private slots:
         bool finished = false;
         e.store.publishImport(&e.engine, [] { return true; }, [](Store&) { return QString(); },
                               [&](QString) { finished = true; });
-        e.c.setStarred(remote, true);
-        QVERIFY(e.c.articleDetails(remote).value("isStarred").toBool());
+        if (bulk) {
+            QCOMPARE(e.c.prepareMarkAllRead(), 5);
+            e.c.confirmMarkAllRead();
+            e.c.articles()->clearRead();
+            QCOMPARE(e.c.articles()->count(), 0);
+        } else {
+            e.c.setStarred(remote, true);
+            QVERIFY(e.c.articleDetails(remote).value("isStarred").toBool());
+        }
         QTRY_VERIFY(finished);
         QCOMPARE(alerts.size(), 1);
+        QCOMPARE(e.c.articles()->count(), 5);
         QVERIFY(!e.c.articleDetails(remote).value("isStarred").toBool());
         QVERIFY(!e.store.article(remote)->isStarred);
         QCOMPARE(e.store.pendingActionCount(), 0);

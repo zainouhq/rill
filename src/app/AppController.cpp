@@ -219,6 +219,9 @@ int AppController::unreadCountInView(int viewKind, const QVariant& idValue) {
     const auto id = idValue.toLongLong();
     if (!validView(viewKind, id)) return 0;
     const ViewSelector v = scoped(viewKind, id);
+    if (m_store.publishingImport())
+        return int(m_store.unreadSnapshot(v, QDateTime::currentSecsSinceEpoch(), searchFor(v),
+                                          readOnlyAccounts(), m_articles.previews()).size());
     return m_store.unreadCount(v, searchFor(v), readOnlyAccounts());
 }
 
@@ -251,7 +254,8 @@ bool AppController::hasReadOnlyUnread() const {
 }
 
 int AppController::prepareMarkAllRead() {
-    m_confirmReadIds = m_store.unreadSnapshot(m_view, QDateTime::currentSecsSinceEpoch(), searchFor(m_view), readOnlyAccounts());
+    m_confirmReadIds = m_store.unreadSnapshot(m_view, QDateTime::currentSecsSinceEpoch(), searchFor(m_view),
+                                             readOnlyAccounts(), m_articles.previews());
     return int(m_confirmReadIds.size());
 }
 
@@ -263,7 +267,14 @@ int AppController::confirmMarkAllRead() {
 int AppController::markReadByIds(const QList<qint64>& ids, const QHash<qint64, qint64>& revisions) {
     if (m_store.publishingImport() && !ids.isEmpty()) {
         // Keep the confirmed IDs and unread revisions even if the view changes.
-        m_importEdits.append([this, ids, revisions] { markReadByIds(ids, revisions); });
+        m_importEdits.append([this, ids, revisions] {
+            // A zero count may simply mean every confirmed row changed.
+            // Report only a failed transaction, including a failed commit.
+            const auto failure = connect(&m_store, &Store::bulkWriteFailed, this,
+                                         [this] { emit toast("Could not save article changes"); });
+            markReadByIds(ids, revisions);
+            disconnect(failure);
+        });
         m_articles.previewReads(ids);
         emit articleDetailsChanged();
         return 0; // No rows have committed yet.
@@ -281,7 +292,7 @@ int AppController::markAllRead(int viewKind, const QVariant& idValue) {
     const ViewSelector v = scoped(viewKind, id);
     const qint64 now = QDateTime::currentSecsSinceEpoch();   // one cutoff for the local mark and the queued server call
     if (const auto query = searchFor(v); !query.isEmpty() || m_store.publishingImport()) {
-        const auto snapshot = m_store.unreadSnapshot(v, now, query, readOnlyAccounts());
+        const auto snapshot = m_store.unreadSnapshot(v, now, query, readOnlyAccounts(), m_articles.previews());
         return markReadByIds(snapshot.keys(), snapshot);
     }
     // The server's mark-all-as-read covers one stream of one account. All maps onto each account's
@@ -361,7 +372,7 @@ void AppController::markScrolledRows(int passed) {
     if (!passed || seen.isEmpty()) return;
     QHash<qint64, bool> enabled;
     for (const auto& account : m_store.accounts()) {
-        if (!account.markReadOnScroll) continue;
+        if (!m_pendingScroll.value(account.id, account.markReadOnScroll)) continue;
         const auto actions = articleActions(account);
         if (actions.read) enabled.insert(account.id, actions.remote);
     }
@@ -383,17 +394,24 @@ void AppController::markScrolledRows(int passed) {
 
 bool AppController::markReadOnScroll(qint64 accountId) {
     const auto acc = m_store.account(accountId);
-    return acc && acc->markReadOnScroll;
+    return acc && m_pendingScroll.value(accountId, acc->markReadOnScroll);
 }
 
 void AppController::setMarkReadOnScroll(qint64 accountId, bool on) {
+    const auto acc = m_store.account(accountId);
+    if (!acc || (on && !articleActions(*acc).read)) return;
     if (m_store.publishingImport()) {
-        m_importEdits.append([this, accountId, on] { setMarkReadOnScroll(accountId, on); });
+        // Only the final preference needs saving. Scrolls capture their IDs
+        // using the preference in effect when the rows pass the viewport.
+        if (!m_pendingScroll.contains(accountId))
+            m_importEdits.append([this, accountId] { setMarkReadOnScroll(accountId, m_pendingScroll.take(accountId)); });
+        m_pendingScroll.insert(accountId, on);
         return;
     }
-    const auto acc = m_store.account(accountId);
-    if (!acc || acc->markReadOnScroll == on || (on && !articleActions(*acc).read)) return;
-    m_store.setAccountMarkReadOnScroll(accountId, on);
+    if (acc->markReadOnScroll != on && !m_store.setAccountMarkReadOnScroll(accountId, on)) {
+        emit scrollPreferenceRejected(accountId, acc->markReadOnScroll);
+        emit toast("Could not save mark read on scroll");
+    }
 }
 
 void AppController::addFeed(const QString& input, const QString& title, bool selected, const QString& advertisedTitle) {
