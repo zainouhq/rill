@@ -130,10 +130,13 @@ qint64 ArticleListModel::accountIdAt(int row) const {
 }
 
 int ArticleListModel::nextUnreadRow(int fromRow) {
+    const int loaded = count();
     int i = std::max(0, fromRow + 1);
     for (;;) {
         for (; i < m_rows.size(); ++i) if (!m_rows[i].isRead) return i;
         if (!canFetchMore()) return -1;
+        // Probe once before walking a potentially long run of pages with no unread hits.
+        if (count() == loaded && !m_store.hasUnreadAfter(m_view, m_query, *m_next, m_hidden, m_sticky)) return -1;
         fetchMore();
     }
 }

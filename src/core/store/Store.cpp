@@ -1085,9 +1085,15 @@ ArticlePage Store::articlePage(const ViewSelector& view, const QString& query, s
     return page;
 }
 
+bool Store::hasUnreadAfter(const ViewSelector& view, const QString& query, ArticleCursor after,
+                           const QSet<qint64>& hidden, const QSet<qint64>& sticky) const {
+    // A continuation cursor exists only for a valid list or search.
+    return !queryArticles(view, ftsQuery(query), 1, 0, Fields::List, hidden, after, sticky, true).isEmpty();
+}
+
 QList<ArticleRecord> Store::queryArticles(const ViewSelector& view, const QString& match, qint64 limit, int offset,
                                           Fields fields, const QSet<qint64>& hidden, std::optional<ArticleCursor> after,
-                                          const QSet<qint64>& sticky) const {
+                                          const QSet<qint64>& sticky, bool unreadOnly) const {
     QVariantList binds;
     QString from = "articles a";
     if (!match.isEmpty()) {
@@ -1095,6 +1101,7 @@ QList<ArticleRecord> Store::queryArticles(const ViewSelector& view, const QStrin
         binds << match;
     }
     QString where = viewWhere(view, binds, sticky);
+    if (unreadOnly) where += " AND a.is_read = 0";
     if (after) {
         where += " AND (a.published_at, a.id) < (?, ?)";
         binds << after->publishedAt << after->id;

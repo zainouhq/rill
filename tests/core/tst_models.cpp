@@ -102,6 +102,30 @@ private slots:
         QCOMPARE(model.articleIdAt(200), expected[199].id);
     }
 
+    void nextUnreadDoesNotLoadAnAlreadyReadSearch() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = seed(s);
+        QList<ParsedItem> items;
+        for (int i = 0; i < 601; ++i) {
+            ParsedItem item; item.guid = QString::number(i); item.title = "Story";
+            items << item;
+        }
+        QCOMPARE(s.upsertArticles(f.feedA, items, 100).inserted, 601);
+        const ViewSelector view{ViewKind::Feed, f.feedA};
+        QCOMPARE(s.markAllRead(view, 100).changed, 603);
+        const auto hits = s.search(view, "story", -1);
+        s.setRead(hits.first().id, false);
+        ArticleListModel model(s);
+        model.setView(view);
+        model.setSearchQuery("story");
+        QCOMPARE(model.nextUnreadRow(0), -1);
+        QCOMPARE(model.count(), 200);
+        QVERIFY(model.canFetchMore());
+        s.setRead(hits.last().id, false);
+        QCOMPARE(model.nextUnreadRow(0), 600);
+        QCOMPARE(model.articleIdAt(600), hits.last().id);
+    }
+
     void clearingFullPageRevealsOlderUnread() {
         Store s; QVERIFY(s.open(":memory:"));
         const Fx f = seed(s);

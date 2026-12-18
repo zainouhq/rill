@@ -123,6 +123,8 @@ public:
     ArticlePage articlePage(const ViewSelector& view, const QString& query = {},
                             std::optional<ArticleCursor> after = {}, const QSet<qint64>& hidden = {},
                             const QSet<qint64>& sticky = {}, int limit = ArticlePage::size) const;
+    bool hasUnreadAfter(const ViewSelector& view, const QString& query, ArticleCursor after,
+                        const QSet<qint64>& hidden, const QSet<qint64>& sticky) const;
     std::optional<ArticleRecord> article(qint64 id) const;
     std::optional<ArticleRecord> articleByRemoteId(const QString& remoteId) const;
     QList<ArticleRecord> articlesByIds(const QList<qint64>& ids, Fields fields = Fields::Full) const;   // the existing articles among `ids`, in no order
@@ -203,7 +205,7 @@ private:
     bool validParent(qint64 accountId, qint64 parentId, qint64 movingId, int height) const;
     QList<ArticleRecord> queryArticles(const ViewSelector& view, const QString& match, qint64 limit, int offset,
                                        Fields fields, const QSet<qint64>& hidden, std::optional<ArticleCursor> after,
-                                       const QSet<qint64>& sticky) const;
+                                       const QSet<qint64>& sticky, bool unreadOnly = false) const;
     QString viewWhere(const ViewSelector& view, QVariantList& binds, const QSet<qint64>& sticky = {}) const;
     void signalFeedsChanged();
     void signalArticlesChanged(qint64 markedUnread = 0);
