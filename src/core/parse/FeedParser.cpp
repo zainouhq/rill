@@ -452,6 +452,15 @@ ParseResult FeedParser::parse(const QByteArray& data, const QUrl& feedUrl, const
                                                        QUrl::RemoveQuery | QUrl::RemoveFragment) << res.error;
         return res;
     }
+    // Check before finalization gives a blank entry an artificial title and GUID.
+    // A feed with no entries is valid.
+    const auto removed = res.feed.items.removeIf([](const ParsedItem& item) {
+        return item.guid.isEmpty() && item.title.trimmed().isEmpty() && item.contentHtml.trimmed().isEmpty()
+            && !isWebUrl(QUrl(item.url));
+    });
+    if (removed && (mode == Mode::Validate || res.feed.items.isEmpty()))
+        return {false, {}, QStringLiteral("Empty XML feed entry")};
+    res.feed.skippedItems = removed > 0;
     finalizeItems(res.feed, feedUrl);
     res.ok = true;
     return res;

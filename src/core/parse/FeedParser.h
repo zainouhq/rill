@@ -15,7 +15,7 @@ struct ParseResult {
 class FeedParser {
 public:
     // A malformed item blocks a new subscription. An existing subscription
-    // can still refresh the usable items in a well-formed JSON document.
+    // can still refresh the usable items in a well-formed document.
     enum class Mode { Validate, Refresh };
     // `feedUrl` is the base for relative links (pass the post-redirect URL). `charset` is the HTTP
     // Content-Type charset, used only when the document has no BOM and declares no encoding.

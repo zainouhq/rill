@@ -1055,9 +1055,31 @@ private slots:
         QCOMPARE(e.store.feeds(e.local()).first().title, "My title");
         QCOMPARE(added.size(), 1);
     }
+    void partialFeedCannotCreateSubscription() {
+        Env e;
+        FakeHttpServer server;
+        const QByteArray rss("<rss><channel/></rss>");
+        server.routeStatic("/partial", 206, rss, {{"ETag", "partial"}});
+        server.routeStatic("/range", 200, rss, {{"Content-Range", "bytes 0-20/4096"}});
+        QSignalSpy failed(&e.c, &AppController::feedSubscriptionFailed);
+        for (const auto path : {"/partial", "/range"}) {
+            e.c.addFeed(server.baseUrl() + path);
+            QTRY_COMPARE(failed.size(), 1);
+            QVERIFY(failed.takeFirst().first().toString().contains("partial"));
+            QVERIFY(e.store.feeds(e.local()).isEmpty());
+        }
+        server.routeStatic("/partial", 200, rss, {{"ETag", "complete"}});
+        e.c.addFeed(server.baseUrl() + "/partial");
+        QTRY_COMPARE(e.store.feeds(e.local()).size(), 1);
+        QCOMPARE(e.store.feeds(e.local()).first().etag, "complete");
+    }
     void invalidFeedStructure_data() {
         QTest::addColumn<QByteArray>("body");
         QTest::newRow("metadata") << QByteArray("<rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'><rdf:Description/></rdf:RDF>");
+        QTest::newRow("empty-rss-item") << QByteArray("<rss><channel><item/></channel></rss>");
+        QTest::newRow("empty-atom-entry") << QByteArray("<feed xmlns='http://www.w3.org/2005/Atom'><entry/></feed>");
+        QTest::newRow("mixed-rss") << QByteArray("<rss><channel><item><title>A</title></item><item><title> </title></item></channel></rss>");
+        QTest::newRow("empty-rdf-item") << QByteArray("<RDF><channel/><item/></RDF>");
         QTest::newRow("missing-channel") << QByteArray("<rss/>");
         QTest::newRow("missing-items") << QByteArray("{\"version\":\"https://jsonfeed.org/version/1.1\",\"title\":\"No items\"}");
         QTest::newRow("wrong-items") << QByteArray("{\"version\":\"https://jsonfeed.org/version/1\",\"items\":{}}");
