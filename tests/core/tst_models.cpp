@@ -155,6 +155,9 @@ private slots:
         model.setSearchQuery("rust");
         QSqlQuery q(QSqlDatabase::database(QSqlDatabase::connectionNames().filter("rill_").first()));
         QVERIFY(q.exec("ALTER TABLE articles_fts RENAME TO offline"));
+        model.reload();
+        QCOMPARE(model.count(), 200);
+        QCOMPARE(model.articleIdAt(0), expected.first().id);
         model.fetchMore();
         QCOMPARE(model.count(), 200);
         QVERIFY(model.canFetchMore());

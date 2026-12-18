@@ -3,6 +3,8 @@
 #include <QSet>
 #include <QSqlDatabase>
 #include <QHash>
+#include <compare>
+#include <optional>
 #include "Types.h"
 
 namespace rill {
@@ -128,7 +130,7 @@ public:
     ArticlePage newerArticles(const ViewSelector& view, const QString& query, ArticleCursor before,
                               const QSet<qint64>& hidden, const QSet<qint64>& sticky, int limit = ArticlePage::size) const;
     std::optional<ArticleRecord> nextUnreadAfter(const ViewSelector& view, const QString& query, ArticleCursor after,
-                        const QSet<qint64>& hidden, const QSet<qint64>& sticky) const;
+                                                 const QSet<qint64>& hidden, const QSet<qint64>& sticky) const;
     std::optional<ArticleRecord> article(qint64 id) const;
     std::optional<ArticleRecord> articleByRemoteId(const QString& remoteId) const;
     QList<ArticleRecord> articlesByIds(const QList<qint64>& ids, Fields fields = Fields::Full) const;   // the existing articles among `ids`, in no order

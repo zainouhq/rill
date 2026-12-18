@@ -30,6 +30,7 @@ Rectangle {
 
     function activate(row) {
         if (row < 0 || row >= list.count) return
+        pane.scrollAnchor = null
         list.currentIndex = row
         const id = App.articles.articleIdAt(row)
         if (id <= 0) return
@@ -63,6 +64,15 @@ Rectangle {
         target: App.articles
         function onViewChanged() { pane.keepScroll = false }
         function onSearchQueryChanged() { pane.keepScroll = false }
+        // At the first row Qt follows the highlight through the entire insertion.
+        // Keep the viewport still so arrivals never pass through read-on-scroll.
+        function onRowsAboutToBeInserted(parent, first, last) {
+            const y = list.contentY - list.originY
+            if (first === 0 && !pane.scrollAnchor && y >= 0 && y < Style.rowHeight && (y > 0 || list.currentIndex >= 0)) {
+                pane.scrollAnchor = { id: App.articles.articleIdAt(0), offset: y }
+                Qt.callLater(list.restoreAnchor)
+            }
+        }
         function onModelAboutToBeReset() {
             scrollMark.stop()
             const y = list.contentY - list.originY, row = Math.floor(y / Style.rowHeight)
@@ -70,13 +80,10 @@ Rectangle {
         }
         function onModelReset() {
             Qt.callLater(list.noteViewport)
-            const anchor = pane.keepScroll ? pane.scrollAnchor : null
-            pane.keepScroll = true; pane.scrollAnchor = null
+            if (!pane.keepScroll) pane.scrollAnchor = null
+            pane.keepScroll = true
             list.currentIndex = App.articles.rowForArticle(pane.currentArticleId)
-            const row = anchor ? App.articles.rowForArticle(anchor.id) : -1
-            if (row < 0) return
-            list.positionViewAtIndex(row, ListView.Beginning)
-            list.contentY = Math.min(list.contentY + anchor.offset, list.originY + Math.max(0, list.contentHeight - list.height))
+            list.restoreAnchor()
         }
     }
 
@@ -143,10 +150,19 @@ Rectangle {
         }
         onDragEnded: if (contentY < originY - 80) { App.refresh(); pane.pullRefreshing = App.syncing }
 
+        function restoreAnchor() {
+            const anchor = pane.scrollAnchor
+            pane.scrollAnchor = null
+            const row = anchor ? App.articles.rowForArticle(anchor.id) : -1
+            if (row < 0) return
+            positionViewAtIndex(row, ListView.Beginning)
+            contentY = Math.min(contentY + anchor.offset, originY + Math.max(0, contentHeight - height))
+        }
+
         // Record visible IDs after layout. A jump, prepend or recycled delegate must not
         // make every row above the viewport eligible for the debounced read batch.
         function noteViewport() {
-            if (!pane.trackScroll || height <= 0) return
+            if (pane.scrollAnchor || !pane.trackScroll || height <= 0) return
             const y = contentY - originY
             App.articles.setScrollAnchor(y > 0 ? Math.floor(y / Style.rowHeight) : -1)
             App.noteVisibleRows(Math.floor(y / Style.rowHeight), Math.ceil((y + height) / Style.rowHeight))

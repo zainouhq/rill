@@ -1104,7 +1104,7 @@ ArticlePage Store::newerArticles(const ViewSelector& view, const QString& query,
 }
 
 std::optional<ArticleRecord> Store::nextUnreadAfter(const ViewSelector& view, const QString& query, ArticleCursor after,
-                           const QSet<qint64>& hidden, const QSet<qint64>& sticky) const {
+                                                    const QSet<qint64>& hidden, const QSet<qint64>& sticky) const {
     const auto hit = queryArticles(view, query, 1, 0, Fields::List, hidden, after, sticky, Scan::Unread);
     if (hit.rows.isEmpty()) return std::nullopt;
     return hit.rows.first();

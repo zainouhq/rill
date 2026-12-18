@@ -120,6 +120,67 @@ TestCase {
         compare(pane.currentArticleId, adjacent)
     }
 
+    function test_prependAtTopKeepsUnreadAndPagesBackToNewest() {
+        bulkFeed = TestSeed.addFeedWithUnread(601)
+        App.viewMode = 1
+        App.selectView(5, bulkFeed)
+        const account = App.articles.accountIdAt(0)
+        const before = App.markReadOnScroll(account)
+        try {
+            App.setMarkReadOnScroll(account, true)
+            const pane = createTemporaryObject(shortComp, tc)
+            const lv = listView(pane)
+            pane.activate(0)
+            const selected = pane.currentArticleId
+            wait(350)
+            compare(lv.contentY, lv.originY)
+            TestSeed.addFeedWithUnread(1601)
+            wait(1200) // include the scroll debounce after any highlight motion
+            compare(App.unreadCountInView(5, bulkFeed), 1600)
+            compare(App.articles.articleIdAt(lv.currentIndex), selected)
+            compare(lv.contentY - lv.originY, 200 * Style.rowHeight)
+            for (let i = 0; i < 4; ++i) {
+                const count = App.articles.count
+                lv.contentY = lv.originY + 3 * Style.rowHeight
+                wait(100)
+                lv.flick(0, 1200)
+                tryCompare(App.articles, "count", count + 200)
+                lv.cancelFlick()
+                wait(350)
+            }
+            compare(App.articleDetails(App.articles.articleIdAt(0)).title, "Bulk 1600")
+            compare(App.articles.articleIdAt(lv.currentIndex), selected)
+        } finally {
+            App.setMarkReadOnScroll(account, before)
+        }
+    }
+
+    function test_previousAcrossRestoredFilterBoundary() {
+        bulkFeed = TestSeed.addFeedWithUnread(601)
+        App.selectView(5, bulkFeed)
+        const pane = createTemporaryObject(shortComp, tc)
+        const lv = listView(pane)
+        lv.positionViewAtEnd()
+        tryCompare(App.articles, "count", 400)
+        pane.activate(301)
+        const selected = pane.currentArticleId
+        const adjacent = App.articles.articleIdAt(300)
+        const precedingPage = App.articles.articleIdAt(101)
+        pane.toggleRead()
+        App.viewMode = 1
+        compare(App.articles.articleIdAt(lv.currentIndex), selected)
+        pane.previous()
+        compare(pane.currentArticleId, adjacent)
+        pane.activate(0)
+        pane.previous()
+        compare(pane.currentArticleId, precedingPage)
+        tryVerify(() => {
+            const y = lv.currentIndex * Style.rowHeight - (lv.contentY - lv.originY)
+            return y >= 0 && y < lv.height
+        })
+        compare(App.articles.articleIdAt(lv.currentIndex), precedingPage)
+    }
+
     function test_pagedRefresh_data() {
         return [{tag: "dark-small", dark: true, size: 12}, {tag: "light-large", dark: false, size: 20}]
     }
