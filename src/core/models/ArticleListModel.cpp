@@ -168,15 +168,30 @@ int ArticleListModel::nextUnreadRow(int fromRow) {
     if (m_query != query || count() <= before) return -1;
     const int row = rowForArticle(hit->id);
     if (row >= 0) return row;
+    return showPageAt(*hit);
+}
+
+// A backfill or a re-saved link can put the open article far from the viewport.
+// Keep the viewport on refresh and restore the open article only for navigation.
+int ArticleListModel::navigationRow(int currentIndex) {
+    if (!m_current || m_changing) return -1;
+    if (articleIdAt(currentIndex) == m_current) return currentIndex;
+    const int row = rowForArticle(m_current);
+    if (row >= 0) return row;
+    const auto selected = m_store.articlesByIds({m_current}, Store::Fields::List);
+    return selected.isEmpty() ? -1 : showPageAt(selected.first());
+}
+
+int ArticleListModel::showPageAt(const ArticleRecord& target) {
     ArticlePage page;
-    if (!pageAt(*hit, page)) return -1;
+    if (!pageAt(target, page)) return -1;
     QScopedValueRollback guard(m_changing, true);
     beginResetModel();
     m_rows = std::move(page.rows);
     m_next = page.next;
     endResetModel();
     emit countChanged();
-    return rowForArticle(hit->id);
+    return rowForArticle(target.id);
 }
 
 void ArticleListModel::rebuildFeedTitles() {
@@ -202,6 +217,7 @@ void ArticleListModel::resetPages(bool restore) {
     auto page = m_store.articlePage(m_view, m_query, {}, m_hidden, m_sticky);
     m_start.reset();
     m_loadFailed = !page.ok;
+    m_retryRestore = m_loadFailed && restore;
     m_anchor = 0;
     // Closing search or switching filter can put the open article far from the top.
     // Read a window around its key without walking every intervening page.
@@ -262,7 +278,7 @@ void ArticleListModel::clearRead() {
 }
 
 void ArticleListModel::reload() {
-    if (m_loadFailed) { resetPages(); return; }
+    if (m_loadFailed) { resetPages(m_retryRestore); return; }
     const auto version = m_store.dataVersion();
     if (m_view.filter != ViewFilter::All)
         for (const auto& r : std::as_const(m_rows))

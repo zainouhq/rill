@@ -155,6 +155,41 @@ TestCase {
         }
     }
 
+    function test_navigateAfterBackfillSeparatesOpenArticleFromViewport() {
+        const adjacent = TestSeed.addArticle("Oldest", "<p>Text</p>", "https://example.test/1")
+        const selected = TestSeed.addArticle("Open story", "<p>Text</p>", "https://example.test/2")
+        const fixture = App.articleDetails(selected).feedId
+        const account = App.articles.accountIdAt(0)
+        const before = App.markReadOnScroll(account)
+        try {
+            const pane = createTemporaryObject(shortComp, tc)
+            const lv = listView(pane)
+            pane.activate(5)
+            compare(pane.currentArticleId, selected)
+            wait(500)
+            lv.contentY = lv.originY + 3 * Style.rowHeight + 13
+            wait(100)
+            const anchor = App.articles.articleIdAt(3)
+            App.setMarkReadOnScroll(account, true)
+            bulkFeed = TestSeed.addFeedWithUnread(500)
+            wait(700)
+            compare(lv.contentY - lv.originY, 3 * Style.rowHeight + 13)
+            compare(App.articles.articleIdAt(3), anchor)
+            compare(pane.currentArticleId, selected)
+            pane.next()
+            compare(pane.currentArticleId, adjacent)
+            wait(1000)
+            compare(App.unreadCountInView(5, bulkFeed), 500)
+            pane.previous()
+            compare(pane.currentArticleId, selected)
+            pane.previous()
+            compare(App.articleDetails(pane.currentArticleId).title, "Bulk 0")
+        } finally {
+            App.setMarkReadOnScroll(account, before)
+            TestSeed.removeFeed(fixture)
+        }
+    }
+
     function test_previousAcrossRestoredFilterBoundary() {
         bulkFeed = TestSeed.addFeedWithUnread(601)
         App.selectView(5, bulkFeed)
@@ -172,13 +207,24 @@ TestCase {
         pane.previous()
         compare(pane.currentArticleId, adjacent)
         pane.activate(0)
-        pane.previous()
-        compare(pane.currentArticleId, precedingPage)
-        tryVerify(() => {
-            const y = lv.currentIndex * Style.rowHeight - (lv.contentY - lv.originY)
-            return y >= 0 && y < lv.height
-        })
-        compare(App.articles.articleIdAt(lv.currentIndex), precedingPage)
+        tryCompare(lv, "contentY", lv.originY)
+        const account = App.articles.accountIdAt(0)
+        const before = App.markReadOnScroll(account)
+        try {
+            App.setMarkReadOnScroll(account, true)
+            const unread = App.unreadCountInView(5, bulkFeed)
+            pane.previous()
+            compare(pane.currentArticleId, precedingPage)
+            tryVerify(() => {
+                const y = lv.currentIndex * Style.rowHeight - (lv.contentY - lv.originY)
+                return y >= 0 && y < lv.height
+            })
+            wait(800)
+            compare(App.articles.articleIdAt(lv.currentIndex), precedingPage)
+            compare(App.unreadCountInView(5, bulkFeed), unread - 1)
+        } finally {
+            App.setMarkReadOnScroll(account, before)
+        }
     }
 
     function test_pagedRefresh_data() {

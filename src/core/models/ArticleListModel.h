@@ -23,6 +23,7 @@ public:
     void fetchMore(const QModelIndex& parent = {}) override;
     Q_INVOKABLE void ensureRow(int row);
     Q_INVOKABLE int fetchNewer();
+    Q_INVOKABLE int navigationRow(int currentIndex);
     Q_INVOKABLE void setCurrentArticle(qint64 id) { m_current = id; }
     Q_INVOKABLE void setScrollAnchor(int row) { m_anchor = articleIdAt(row); }
     QVariant data(const QModelIndex& index, int role) const override;
@@ -60,6 +61,7 @@ signals:
 private:
     bool updateFlags(const QSet<qint64>& flags);
     void resetPages(bool restore = false);
+    int showPageAt(const ArticleRecord& target);
     bool pageAt(const ArticleRecord& target, ArticlePage& page);
     void rebuildFeedTitles();
 
@@ -72,6 +74,7 @@ private:
     qint64 m_anchor = 0;
     bool m_changing = false;
     bool m_loadFailed = false;
+    bool m_retryRestore = false;
     std::optional<qint64> m_dataVersion;
     QSet<qint64> m_sticky;
     QHash<qint64, QString> m_feedTitles;

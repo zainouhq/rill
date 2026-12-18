@@ -153,6 +153,10 @@ private slots:
         QCOMPARE(reading.count(), expected.size());
         for (int i = 0; i < expected.size(); ++i) QCOMPARE(reading.articleIdAt(i), expected[i].id);
         model.setSearchQuery("rust");
+        ArticleListModel restore(s);
+        restore.setView({ViewKind::Feed, f.feedA});
+        restore.setSearchQuery("rust");
+        restore.setCurrentArticle(old);
         QSqlQuery q(QSqlDatabase::database(QSqlDatabase::connectionNames().filter("rill_").first()));
         QVERIFY(q.exec("ALTER TABLE articles_fts RENAME TO offline"));
         model.reload();
@@ -166,7 +170,11 @@ private slots:
         retry.setSearchQuery("rust");
         QCOMPARE(retry.count(), 0);
         QVERIFY(retry.loadFailed());
+        restore.setFilter(ViewFilter::Unread);
+        QVERIFY(restore.loadFailed());
         QVERIFY(q.exec("ALTER TABLE offline RENAME TO articles_fts"));
+        restore.reload();
+        QVERIFY(restore.rowForArticle(old) >= 0);
         retry.setSearchQuery("rust");
         QCOMPARE(retry.count(), 200);
         QVERIFY(!retry.loadFailed());
@@ -204,6 +212,61 @@ private slots:
         s.setRead(rows[rows.size() - 2].id, true);
         QCOMPARE(s.prune(1, 1800000000), 1);
         QVERIFY(model.rowForArticle(oldest) >= 0);
+    }
+
+    void selectionSeparatedFromViewportByBackfill() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = seed(s);
+        QList<ParsedItem> items;
+        for (int i = 0; i < 601; ++i) {
+            ParsedItem a; a.guid = QString::number(i); a.title = "Story";
+            a.publishedAt = QDateTime::fromSecsSinceEpoch(1800000000 + 2 * i, QTimeZone::UTC);
+            items << a;
+        }
+        QCOMPARE(s.upsertArticles(f.feedA, items, 100).inserted, 601);
+        ArticleListModel model(s);
+        model.setView({ViewKind::Feed, f.feedA});
+        model.fetchMore();
+        const auto anchor = model.articleIdAt(100);
+        const auto selected = model.articleIdAt(102);
+        const auto next = model.articleIdAt(103);
+        model.setScrollAnchor(100);
+        model.setCurrentArticle(selected);
+        items.clear();
+        for (int i = 0; i < 500; ++i) {
+            ParsedItem a; a.guid = "new" + QString::number(i); a.title = "Story";
+            a.publishedAt = QDateTime::fromSecsSinceEpoch(1800000999, QTimeZone::UTC);
+            items << a;
+        }
+        QCOMPARE(s.upsertArticles(f.feedA, items, 200).inserted, 500);
+        QCOMPARE(model.articleIdAt(100), anchor);
+        QVERIFY(model.count() <= 600);
+        const auto row = model.navigationRow(-1);
+        QCOMPARE(model.articleIdAt(row), selected);
+        model.ensureRow(row + 1);
+        QCOMPARE(model.articleIdAt(row + 1), next);
+    }
+
+    void navigateFromReSavedDeepLink() {
+        Store s; QVERIFY(s.open(":memory:")); seed(s);
+        const auto feed = s.feeds(s.accountByKind("readlater")->id).first();
+        for (int i = 0; i < 601; ++i)
+            QVERIFY(s.saveReadLater(feed.id, "https://example.test/" + QString::number(i), i + 1));
+        ArticleListModel model(s);
+        model.setView({ViewKind::ReadLater});
+        const auto newest = model.articleIdAt(0);
+        model.setSearchQuery("example");
+        model.fetchMore();
+        model.fetchMore();
+        const auto selected = model.articleIdAt(500);
+        model.setCurrentArticle(selected);
+        model.setSearchQuery("");
+        QCOMPARE(model.rowForArticle(selected), 199);
+        QCOMPARE(s.saveReadLater(feed.id, "https://example.test/100", 1000), selected);
+        QCOMPARE(model.navigationRow(-1), 0);
+        QCOMPARE(model.articleIdAt(0), selected);
+        QCOMPARE(model.fetchNewer(), 0);
+        QCOMPARE(model.articleIdAt(1), newest);
     }
 
     void externalContentChangeBeforeLocalStar() {

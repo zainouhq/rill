@@ -28,22 +28,37 @@ Rectangle {
     property bool dragging: edgeDrag.active
     signal popRequested()
 
+    function holdPosition(id, offset) {
+        pane.scrollAnchor = { id: id, offset: offset }
+        Qt.callLater(list.restoreAnchor)
+    }
+    function navigationRow() {
+        const previousIndex = list.currentIndex
+        const row = App.articles.navigationRow(previousIndex)
+        if (row >= 0 && row !== previousIndex) holdPosition(currentArticleId, 0)
+        return row
+    }
     function activate(row) {
         if (row < 0 || row >= list.count) return
-        pane.scrollAnchor = null
         list.currentIndex = row
         const id = App.articles.articleIdAt(row)
         if (id <= 0) return
+        // A prepend or a jump to another page should only expose the final selection.
+        if (pane.scrollAnchor) holdPosition(id, 0)
         currentArticleId = id
         App.setRead(id, true)
         articleActivated(id)
     }
-    function next() { App.articles.ensureRow(list.currentIndex + 1); activate(list.currentIndex + 1) }
+    function next() {
+        const row = navigationRow() + 1
+        App.articles.ensureRow(row)
+        activate(row)
+    }
     function previous() {
-        const row = list.currentIndex
+        const row = navigationRow()
         activate(row === 0 ? App.articles.fetchNewer() - 1 : row - 1)
     }
-    function nextUnread() { const r = App.articles.nextUnreadRow(list.currentIndex); if (r >= 0) activate(r) }
+    function nextUnread() { const r = App.articles.nextUnreadRow(navigationRow()); if (r >= 0) activate(r) }
     function toggleRead() { if (currentArticleId > 0) App.setRead(currentArticleId, !App.articleDetails(currentArticleId).isRead) }
     function toggleStar() { if (currentArticleId > 0) App.setStarred(currentArticleId, !App.articleDetails(currentArticleId).isStarred) }
     function clearRead() { App.articles.clearRead(); list.currentIndex = App.articles.rowForArticle(pane.currentArticleId) }
@@ -69,9 +84,11 @@ Rectangle {
         function onRowsAboutToBeInserted(parent, first, last) {
             const y = list.contentY - list.originY
             if (first === 0 && !pane.scrollAnchor && y >= 0 && y < Style.rowHeight && (y > 0 || list.currentIndex >= 0)) {
-                pane.scrollAnchor = { id: App.articles.articleIdAt(0), offset: y }
-                Qt.callLater(list.restoreAnchor)
+                pane.holdPosition(App.articles.articleIdAt(0), y)
             }
+        }
+        function onRowsAboutToBeRemoved(parent, first, last) {
+            if (list.currentIndex >= first && list.currentIndex <= last) list.currentIndex = -1
         }
         function onModelAboutToBeReset() {
             scrollMark.stop()
