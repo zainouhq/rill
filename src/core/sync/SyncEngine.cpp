@@ -191,6 +191,10 @@ void SyncEngine::runAccount(const Job& job) {
         if (!m_store.account(account.id)) { finishAccount(source, account, {}); return; }
         source->fetchSubscriptions(m_store.feeds(account.id), [this, source, account, job, now](Result<SubscriptionSnapshot> subs) {
             if (!subs.ok) { finishAccount(source, account, subs.error); return; }
+            if (subs.value.atomicImport) {
+                fetchImport(source, account, subs.value, now);
+                return;
+            }
             QString error = QStringLiteral("Cannot save subscriptions");
             if (subs.value.authoritative && !reconcile(account, subs.value, source->capabilities().accountWideArticleIds, error)) {
                 finishAccount(source, account, error);
@@ -235,6 +239,35 @@ void SyncEngine::runAccount(const Job& job) {
                     finishAccount(source, account, QString(), fetchStartedAt);
                 });
             });
+        });
+    });
+}
+
+void SyncEngine::fetchImport(Source* source, const AccountRecord& account, const SubscriptionSnapshot& subs, qint64 startedAt) {
+    source->fetchItems(subs.feeds, {account.lastSyncAt, startedAt},
+        [this, source, account, subs, startedAt](Result<ItemBatch> items) {
+        if (!items.ok) return finishAccount(source, account, items.error);
+        source->fetchStateIds([this, source, account, subs, startedAt, batch = std::move(items.value)](Result<StateSnapshot> state) {
+            if (!state.ok) return finishAccount(source, account, state.error);
+            if (!state.value.available || state.value.byFeed || !source->capabilities().accountWideArticleIds
+                || !subs.authoritative || !m_store.beginBulk(true))
+                return finishAccount(source, account, "Cannot start account import");
+
+            // No writer lock during network I/O. Revalidate ownership and the
+            // checkpoint under the lock before applying an authoritative list.
+            const auto current = m_store.account(account.id);
+            const bool valid = current && current->authToken == account.authToken && current->kind == account.kind
+                && current->endpoint == account.endpoint && current->username == account.username
+                && current->lastSyncAt == account.lastSyncAt;
+            QString error = QStringLiteral("Cannot save account import");
+            const bool saved = valid && reconcile(account, subs, true, error) && applyBatch(account, batch, true)
+                && m_store.applyRemoteState(account.id, state.value.unreadRemoteIds, state.value.starredRemoteIds).ok
+                && m_store.setAccountSyncResult(account.id, startedAt, {});
+            const bool committed = m_store.endBulk(saved);
+            if (!committed && valid) return finishAccount(source, account, error);
+            emit accountFinished(account.id, {});
+            source->deleteLater();
+            runNext();
         });
     });
 }

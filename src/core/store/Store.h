@@ -235,6 +235,7 @@ private:
     QString m_connectionName;
     int m_bulkDepth = 0;
     mutable bool m_bulkFailed = false;  // failed lookups also invalidate the transaction
+    bool m_pendingSyncResult = false;
     bool m_pendingFeedsChanged = false;
     bool m_pendingArticlesChanged = false;
     bool m_pendingQueueChanged = false;

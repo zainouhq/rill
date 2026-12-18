@@ -10,6 +10,9 @@ qt_add_library(rillcore STATIC
     sources/Source.h sources/LocalSource.h sources/LocalSource.cpp
     sources/FeedRequest.h sources/FeedRequest.cpp
     sources/FeedDiscovery.h sources/FeedDiscovery.cpp
+    sources/MinifluxClient.h sources/MinifluxClient.cpp
+    sources/MinifluxKeyring.h sources/MinifluxKeyring.cpp
+    sources/MinifluxSource.h sources/MinifluxSource.cpp
     sources/FreshRssClient.h sources/FreshRssClient.cpp
     sources/FreshRssSource.h sources/FreshRssSource.cpp
     sync/ActionQueue.h sync/ActionQueue.cpp
@@ -20,7 +23,11 @@ qt_add_library(rillcore STATIC
 )
 target_include_directories(rillcore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(rillcore PUBLIC RILL_VERSION="${PROJECT_VERSION}")
-target_link_libraries(rillcore PUBLIC Qt6::Core Qt6::Network Qt6::Sql)
+find_package(Qt6 REQUIRED COMPONENTS Concurrent)
+target_link_libraries(rillcore PUBLIC Qt6::Core Qt6::Network Qt6::Sql Qt6::Concurrent)
+if(APPLE)
+    target_link_libraries(rillcore PRIVATE "-framework Security" "-framework CoreFoundation")
+endif()
 
 qt_add_library(rilltheme STATIC theme/ThemeProvider.h theme/ThemeProvider.cpp)
 target_include_directories(rilltheme PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

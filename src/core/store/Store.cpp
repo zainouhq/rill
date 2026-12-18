@@ -182,6 +182,7 @@ bool Store::endBulk(bool success) {
         if (!abort) qCWarning(rillStore) << "commit failed:" << m_db.lastError().text();
         m_db.rollback();
     }
+    const bool syncResult = std::exchange(m_pendingSyncResult, false);
     const bool feeds = std::exchange(m_pendingFeedsChanged, false);
     const bool articles = std::exchange(m_pendingArticlesChanged, false);
     const auto markedUnread = std::exchange(m_pendingUnread, {});
@@ -190,6 +191,7 @@ bool Store::endBulk(bool success) {
     const auto removedActions = std::exchange(m_removedActions, {});
     const QSet<qint64> feedStates = std::exchange(m_pendingFeedStateChanged, {});
     if (!committed) return false;
+    if (syncResult) emit accountsChanged();
     if (feeds) emit feedsChanged();
     if (articles) emit articlesChanged(markedUnread, flags);
     for (qint64 feedId : feedStates) emit feedStateChanged(feedId);
@@ -314,7 +316,8 @@ bool Store::setAccountSyncResult(qint64 id, qint64 lastSyncAt, const QString& er
     q.prepare("UPDATE accounts SET last_sync_at = ?, last_error = ? WHERE id = ?");
     q.addBindValue(lastSyncAt); q.addBindValue(nullIfEmpty(error)); q.addBindValue(id);
     if (!exec(q, "setAccountSyncResult") || q.numRowsAffected() != 1) return false;
-    emit accountsChanged();
+    if (m_bulkDepth) m_pendingSyncResult = true;
+    else emit accountsChanged();
     return true;
 }
 

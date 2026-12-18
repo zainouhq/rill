@@ -52,6 +52,7 @@ struct SubscriptionSnapshot {
     QList<FolderRecord> folders;
     QList<FeedRecord> feeds;
     QHash<QString, QString> feedFolderRemoteIds;   // feed remoteId -> folder remoteId
+    bool atomicImport = false;    // defer reconciliation until all items and account-wide state arrive
     bool authoritative = false;   // true: reconcile local subscriptions to this snapshot (FreshRSS)
 };
 
@@ -69,6 +70,7 @@ struct FeedFetchResult {
 
 struct SyncCursor {
     qint64 lastSyncAt = 0;
+    qint64 startedAt = 0;
 };
 
 struct ItemBatch {

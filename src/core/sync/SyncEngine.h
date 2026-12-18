@@ -52,6 +52,7 @@ private:
     bool resolveTargets(SubscriptionChange& change) const;
     void runChange(const SubscriptionChange& change, Callback<Unit> done);
     void runAccount(const Job& job);
+    void fetchImport(Source* source, const AccountRecord& account, const SubscriptionSnapshot& subs, qint64 startedAt);
     void finishAccount(Source* source, AccountRecord account, const QString& error, qint64 syncedAt = 0);
     bool reconcile(const AccountRecord& account, const SubscriptionSnapshot& snap, bool accountWideIds, QString& error);
     bool applyBatch(const AccountRecord& account, const ItemBatch& batch, bool accountWideIds);

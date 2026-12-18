@@ -1,0 +1,62 @@
+#include "MinifluxClient.h"
+#include "Url.h"
+#include <QHostAddress>
+#include <QJsonObject>
+#include <QNetworkReply>
+#include <algorithm>
+
+namespace rill {
+
+void MinifluxClient::authenticate(const QString& endpoint, const QByteArray& key, Callback<QString> done) {
+    QUrl url(endpoint.trimmed(), QUrl::StrictMode);
+    if (!isWebUrl(url) || !url.userInfo().isEmpty() || url.hasQuery() || url.hasFragment()
+        || (url.scheme() != "https" && !QHostAddress(url.host()).isLoopback() && url.host() != "localhost")) {
+        done(Result<QString>::failure("Enter the HTTPS base URL of your Miniflux server."));
+        return;
+    }
+    if (key.isEmpty() || !std::all_of(key.begin(), key.end(), [](uchar c) { return c > 32 && c < 127; })) {
+        done(Result<QString>::failure("Enter a valid Miniflux API key."));
+        return;
+    }
+    m_endpoint = url.toString(QUrl::StripTrailingSlash | QUrl::FullyEncoded);
+    m_key = key;
+    get("me", {}, [done](Result<QJsonDocument> response) {
+        if (!response.ok) return done(Result<QString>::failure(response.error));
+        const auto id = response.value.object().value("id").toInteger();
+        if (id <= 0) return done(Result<QString>::failure("Invalid Miniflux user response."));
+        done(Result<QString>::success(QString::number(id)));
+    });
+}
+
+void MinifluxClient::get(const QString& path, const QUrlQuery& query, Callback<QJsonDocument> done) {
+    QUrl url(m_endpoint + "/v1/" + path);
+    url.setQuery(query);
+    QNetworkRequest req(url);
+    req.setRawHeader("X-Auth-Token", m_key);
+    req.setRawHeader("Accept", "application/json");
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+    req.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
+    req.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
+    req.setTransferTimeout(30000);
+    auto* reply = m_network.get(req);
+    connect(reply, &QNetworkReply::readyRead, this, [reply] {
+        if (reply->bytesAvailable() > 64 * 1024 * 1024) reply->abort();
+    });
+    connect(reply, &QNetworkReply::finished, this, [reply, done] {
+        reply->deleteLater();
+        using Response = Result<QJsonDocument>;
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        // Neither the response body nor network diagnostics are safe to display.
+        if (status == 401 || status == 403)
+            return done(Response::failure("auth: Miniflux rejected the API key."));
+        if (reply->error() != QNetworkReply::NoError || status != 200)
+            return done(Response::failure("network: Miniflux request failed."));
+        if (reply->hasRawHeader("Content-Range") || reply->hasRawHeader("Link"))
+            return done(Response::failure("Incomplete Miniflux response."));
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        if (doc.isNull()) return done(Response::failure("Invalid Miniflux response."));
+        done(Response::success(doc));
+    });
+}
+
+}
