@@ -67,7 +67,7 @@ QVariant ArticleListModel::data(const QModelIndex& index, int role) const {
     if (!index.isValid() || index.row() >= m_rows.size()) return {};
     const ArticleRecord& a = m_rows[index.row()];
     switch (role) {
-    case ArticleIdRole: return a.id;
+    case ArticleIdRole: return itemKey(a.id);
     case TitleRole: return a.title;
     case FeedTitleRole: return m_feedTitles.value(a.feedId);
     case AuthorRole: return a.author;

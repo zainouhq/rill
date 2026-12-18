@@ -2,6 +2,7 @@
 #include <QAbstractListModel>
 #include <QSet>
 #include "store/Store.h"
+#include "ItemKey.h"
 
 namespace rill {
 
@@ -9,12 +10,6 @@ class SidebarModel : public QAbstractListModel {
     Q_OBJECT
     Q_PROPERTY(qint64 accountFilter READ accountFilter WRITE setAccountFilter NOTIFY accountFilterChanged)
 public:
-    // QML numbers lose integer precision above 2^53. Carry larger SQLite
-    // keys as decimal strings and convert QVariant directly back to qint64.
-    static QVariant itemKey(qint64 id) {
-        return id > 9007199254740991LL ? QVariant(QString::number(id)) : QVariant(id);
-    }
-
     enum Roles { KindRole = Qt::UserRole + 1, TitleRole, UnreadCountRole, DepthRole, ItemIdRole, ViewKindRole,
                  IconPathRole, HasErrorRole, ErrorTextRole, AccountIdRole, ExpandedRole };
 

@@ -172,12 +172,12 @@ void AppController::changeFlag(qint64 articleId, bool readFlag, bool value) {
     m_store.endBulk();
 }
 
-void AppController::setRead(qint64 articleId, bool read) {
-    changeFlag(articleId, true, read);
+void AppController::setRead(const QVariant& articleId, bool read) {
+    changeFlag(articleId.toLongLong(), true, read);
 }
 
-void AppController::setStarred(qint64 articleId, bool starred) {
-    changeFlag(articleId, false, starred);
+void AppController::setStarred(const QVariant& articleId, bool starred) {
+    changeFlag(articleId.toLongLong(), false, starred);
 }
 
 // A search applies to the whole result set, independent of how far the list has paged.
@@ -424,7 +424,7 @@ QVariantMap AppController::folderDetails(const QVariant& idValue) {
     if (!f || !f->remoteId.isEmpty()) return {};
     const auto account = m_store.account(f->accountId);
     if (!account || account->kind != "local") return {};
-    return {{"id", SidebarModel::itemKey(id)}, {"title", f->title}, {"parentId", SidebarModel::itemKey(f->parentId.value_or(0))}};
+    return {{"id", itemKey(id)}, {"title", f->title}, {"parentId", itemKey(f->parentId.value_or(0))}};
 }
 
 QVariantList AppController::folderChoices(const QVariant& excludeIdValue) {
@@ -440,7 +440,7 @@ QVariantList AppController::folderChoices(const QVariant& excludeIdValue) {
         for (const auto& f : children.value(parent)) {
             const int n = ++occurrences[f.title];
             const QString path = prefix + f.title + (n > 1 ? QStringLiteral(" (%1)").arg(n) : QString());
-            choices << QVariantMap{{"id", SidebarModel::itemKey(f.id)}, {"path", path}};
+            choices << QVariantMap{{"id", itemKey(f.id)}, {"path", path}};
             self(self, f.id, path + " › ");
         }
     };
@@ -597,9 +597,9 @@ QVariantMap AppController::feedDetails(const QVariant& feedIdValue) {
     const auto feedId = feedIdValue.toLongLong();
     const auto f = m_store.feed(feedId);
     if (!f) return {};
-    return {{"id", SidebarModel::itemKey(f->id)}, {"title", f->title}, {"url", f->url}, {"siteUrl", f->siteUrl}, {"alwaysReaderView", f->alwaysReaderView},
+    return {{"id", itemKey(f->id)}, {"title", f->title}, {"url", f->url}, {"siteUrl", f->siteUrl}, {"alwaysReaderView", f->alwaysReaderView},
             {"lastError", f->lastError}, {"accountId", f->accountId}, {"editable", isEditable(*f)},
-            {"folderId", SidebarModel::itemKey(f->folderId.value_or(0))}};
+            {"folderId", itemKey(f->folderId.value_or(0))}};
 }
 
 void AppController::setFeedAlwaysReaderView(qint64 feedId, bool on) {
@@ -611,7 +611,7 @@ void AppController::openFeedMenuAction(const QVariant& feedIdValue, const QStrin
     if (action == "refresh") { refreshFeed(feedId); return; }
     if (action == "remove") {
         const auto feed = m_store.feed(feedId);
-        if (feed && isEditable(*feed)) emit feedRemovalRequested(SidebarModel::itemKey(feedId));
+        if (feed && isEditable(*feed)) emit feedRemovalRequested(itemKey(feedId));
         else emit toast("Only local subscriptions can be removed.");
         return;
     }
@@ -660,13 +660,13 @@ QString AppController::exportOpml(const QString& path) {
     return QStringLiteral("Exported %1 feeds").arg(count);
 }
 
-QVariantMap AppController::articleDetails(qint64 id) {
-    const auto a = m_store.article(id);
+QVariantMap AppController::articleDetails(const QVariant& id) {
+    const auto a = m_store.article(id.toLongLong());
     if (!a) return {};
     const auto feed = m_store.feed(a->feedId);
     const auto account = feed ? m_store.account(feed->accountId) : std::nullopt;
     const auto actions = account ? articleActions(*account) : ArticleActions{};
-    return {{"canMarkRead", actions.read}, {"canStar", actions.star}, {"id", a->id}, {"title", a->title}, {"url", a->url}, {"author", a->author}, {"publishedAt", a->publishedAt},
+    return {{"canMarkRead", actions.read}, {"canStar", actions.star}, {"id", itemKey(a->id)}, {"title", a->title}, {"url", a->url}, {"author", a->author}, {"publishedAt", a->publishedAt},
             {"summary", a->summary}, {"feedTitle", feed ? displayTitle(*feed) : QString()}, {"feedId", a->feedId},
             {"accountId", feed ? feed->accountId : 0}, {"isRead", a->isRead}, {"isStarred", a->isStarred},
             {"hasReader", !a->readerHtml.isEmpty()}, {"alwaysReaderView", feed && feed->alwaysReaderView}};
@@ -681,12 +681,12 @@ ArticleDocumentOptions AppController::documentOptions() const {
     return opt;
 }
 
-QString AppController::articleHtml(qint64 id, bool readerView) {
+QString AppController::articleHtml(const QVariant& id, bool readerView) {
     return renderArticle(articleContent(id, readerView), false);
 }
 
-QVariantMap AppController::articleContent(qint64 id, bool readerView) {
-    const auto a = m_store.article(id);
+QVariantMap AppController::articleContent(const QVariant& id, bool readerView) {
+    const auto a = m_store.article(id.toLongLong());
     if (!a) return {};
     const QString body = (readerView && !a->readerHtml.isEmpty()) ? a->readerHtml : a->contentHtml;
     const QUrl base(a->url);
@@ -700,29 +700,30 @@ QString AppController::renderArticle(const QVariantMap& content, bool loadImages
     return articleDocument(content.value("body").toString(), content.value("baseUrl").toUrl(), m_theme, options);
 }
 
-bool AppController::hasReaderHtml(qint64 id) {
-    const auto a = m_store.article(id);
+bool AppController::hasReaderHtml(const QVariant& id) {
+    const auto a = m_store.article(id.toLongLong());
     return a && !a->readerHtml.isEmpty();
 }
 
-void AppController::requestReader(qint64 id) {
+void AppController::requestReader(const QVariant& idValue) {
+    const auto id = idValue.toLongLong();
     const auto a = m_store.article(id);
-    if (!a) { emit readerFailed(id, "unknown article"); return; }
-    if (!a->readerHtml.isEmpty()) { emit readerReady(id); return; }
+    if (!a) { emit readerFailed(itemKey(id), "unknown article"); return; }
+    if (!a->readerHtml.isEmpty()) { emit readerReady(itemKey(id)); return; }
     if (m_readerPending.contains(id)) return;
     if (!m_extractor || !isWebUrl(QUrl(a->url))) {   // feed-supplied: never fetch file: or other schemes
-        QTimer::singleShot(0, this, [this, id] { emit readerFailed(id, "Reader View is unavailable for this article"); });
+        QTimer::singleShot(0, this, [this, id] { emit readerFailed(itemKey(id), "Reader View is unavailable for this article"); });
         return;
     }
     m_readerPending.insert(id);
     m_extractor->extract(QUrl(a->url), [this, id, url = a->url](ExtractResult r) {
         m_readerPending.remove(id);
-        if (!r.ok) { emit readerFailed(id, r.error); return; }
+        if (!r.ok) { emit readerFailed(itemKey(id), r.error); return; }
         if (!m_store.setReaderHtml(id, url, r.contentHtml)) {
-            emit readerFailed(id, "Could not save Reader View for this article");
+            emit readerFailed(itemKey(id), "Could not save Reader View for this article");
             return;
         }
-        emit readerReady(id);
+        emit readerReady(itemKey(id));
     });
 }
 

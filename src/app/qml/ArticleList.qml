@@ -15,12 +15,12 @@ Rectangle {
             App.markScrolledRows(0) // discard the preceding viewport
         }
     }
-    property int currentArticleId: 0
+    property var currentArticleId: 0
     onCurrentArticleIdChanged: App.articles.setCurrentArticle(currentArticleId)
     property alias searchOpen: search.open
     property alias searchText: search.text
     property alias viewSwitch: viewSwitch
-    signal articleActivated(int id)
+    signal articleActivated(var id)
 
     // Stack mode: drag from the left edge to pop. Main.qml binds x: paneX + dragOffset.
     property bool stackMode: false

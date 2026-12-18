@@ -156,6 +156,16 @@ public:
         m_store.upsertArticles(feedId, items, 1600001000);
         return feedId;
     }
+    Q_INVOKABLE bool seedLargeArticleId(qint64 feedId, const QString& id) {
+        QSqlQuery q(QSqlDatabase::database(QSqlDatabase::connectionNames().first()));
+        // Update the title with the key to reindex the FTS row without advancing AUTOINCREMENT.
+        q.prepare("UPDATE articles SET id=?, title='Agentic' WHERE feed_id=?");
+        q.addBindValue(id.toLongLong());
+        q.addBindValue(feedId);
+        if (!q.exec() || q.numRowsAffected() != 1) return false;
+        emit m_store.articlesChanged({});
+        return true;
+    }
     Q_INVOKABLE void repeatSpace() {
         QTest::simulateEvent(QGuiApplication::focusWindow(), true, Qt::Key_Space, Qt::NoModifier, " ", true);
     }

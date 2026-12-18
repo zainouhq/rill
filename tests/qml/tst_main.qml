@@ -37,6 +37,35 @@ TestCase {
         App.viewMode = 0; App.selectView(3, 0); tryCompare(App.articles, "count", 5)
     }
 
+    function test_largeSearchHit_data() {
+        return [{tag: "aboveInt", key: 2147483648}, {tag: "aboveSafeInteger", key: "9007199254740993"}]
+    }
+    function test_largeSearchHit(data) {
+        const id = data.key
+        const win = makeWin(1400, false)
+        const pane = win.parts.list
+        bulkFeed = TestSeed.addFeedWithUnread(1)
+        verify(TestSeed.seedLargeArticleId(bulkFeed, String(id)))
+        App.selectView(5, bulkFeed)
+        pane.focusSearch()
+        pane.searchText = "agentc"
+        tryCompare(App.articles, "count", 1)
+        pane.activate(0)
+        compare(pane.currentArticleId, id)
+        compare(win.currentArticleId, id)
+        compare(win.parts.view.articleId, id)
+        compare(win.parts.view.info.title, "Agentic")
+        verify(App.articleContent(id, false).body.includes("Bulk 0"))
+        compare(App.articles.rowForArticle(id), 0)
+        compare(App.articleDetails(id).id, id)
+        compare(App.articleDetails(id).title, "Agentic")
+        verify(App.articles.isReadAt(0))
+        pane.toggleRead()
+        verify(!App.articles.isReadAt(0))
+        pane.toggleStar()
+        verify(App.articleDetails(id).isStarred)
+    }
+
     function test_loadOnceTakesPrecedenceOverListShortcuts() {
         try {
             App.settings.remoteImages = false

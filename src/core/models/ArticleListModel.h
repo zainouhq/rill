@@ -2,6 +2,7 @@
 #include <QAbstractListModel>
 #include <QSet>
 #include "store/Store.h"
+#include "ItemKey.h"
 
 namespace rill {
 
@@ -25,7 +26,7 @@ public:
     Q_INVOKABLE void ensureRow(int row);
     Q_INVOKABLE int fetchNewer();
     Q_INVOKABLE int navigationRow(int currentIndex);
-    Q_INVOKABLE void setCurrentArticle(qint64 id) { m_current = id; }
+    Q_INVOKABLE void setCurrentArticle(const QVariant& id) { m_current = id.toLongLong(); }
     Q_INVOKABLE void setScrollAnchor(int row) { m_anchor = articleIdAt(row); }
     QVariant data(const QModelIndex& index, int role) const override;
     QHash<int, QByteArray> roleNames() const override;
@@ -46,8 +47,10 @@ public:
     void setExactSearch(bool exact);
     void setSearchQuery(const QString& query);
 
-    Q_INVOKABLE int rowForArticle(qint64 id) const;
-    Q_INVOKABLE qint64 articleIdAt(int row) const;
+    Q_INVOKABLE int rowForArticle(const QVariant& id) const { return rowForArticle(id.toLongLong()); }
+    Q_INVOKABLE QVariant articleIdAt(const QVariant& row) const { return itemKey(articleIdAt(row.toInt())); }
+    int rowForArticle(qint64 id) const;
+    qint64 articleIdAt(int row) const;
     Q_INVOKABLE bool isReadAt(int row) const;
     Q_INVOKABLE qint64 accountIdAt(int row) const;
     Q_INVOKABLE int nextUnreadRow(int fromRow);

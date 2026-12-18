@@ -15,7 +15,7 @@ qt_add_library(rillcore STATIC
     sources/FreshRssSource.h sources/FreshRssSource.cpp
     sync/ActionQueue.h sync/ActionQueue.cpp
     sync/SyncEngine.h sync/SyncEngine.cpp
-    models/FeedTitle.h
+    models/FeedTitle.h models/ItemKey.h
     models/SidebarModel.h models/SidebarModel.cpp models/ArticleListModel.h models/ArticleListModel.cpp
     models/AccountsModel.h models/AccountsModel.cpp
 )
