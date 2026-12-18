@@ -16,7 +16,12 @@ public:
 
     explicit SyncEngine(Store& store, QObject* parent = nullptr);
 
-    void setSourceFactory(SourceFactory f) { m_factory = std::move(f); }
+    struct Provider { SourceCapabilities capabilities; SourceFactory create; };
+    void setProviders(const QHash<QString, Provider>& providers);
+    void setSourceFactory(SourceFactory f) { m_factory = std::move(f); m_capabilities.clear(); }
+    SourceCapabilities capabilities(const AccountRecord& account) const;
+    void applySubscriptionChange(SubscriptionChange change, Callback<Unit> done);
+    void refreshAccount(qint64 accountId);
     void setIntervalMinutes(int minutes);
     int intervalMinutes() const { return m_intervalMinutes; }
     void setRetentionDays(int days) { m_retentionDays = std::max(0, days); }
@@ -33,6 +38,7 @@ public slots:
 signals:
     void syncingChanged();
     void progress(qint64 accountId, int done, int total);
+    void accountStarted(qint64 accountId);
     void accountFinished(qint64 accountId, const QString& error);
     // Emitted when the drain discards actions that hit the poison cap, so the UI can tell the user (spec §17).
     void actionsDropped(qint64 accountId, int count);
@@ -43,23 +49,27 @@ private:
 
     void queueAccounts(bool force);
     void runNext();
+    bool resolveTargets(SubscriptionChange& change) const;
+    void runChange(const SubscriptionChange& change, Callback<Unit> done);
     void runAccount(const Job& job);
     void finishAccount(Source* source, AccountRecord account, const QString& error, qint64 syncedAt = 0);
-    bool reconcile(const AccountRecord& account, const SubscriptionSnapshot& snap);
-    bool applyBatch(const AccountRecord& account, const ItemBatch& batch);
+    bool reconcile(const AccountRecord& account, const SubscriptionSnapshot& snap, bool accountWideIds, QString& error);
+    bool applyBatch(const AccountRecord& account, const ItemBatch& batch, bool accountWideIds);
     void setSyncing(bool on);
     void maybePrune();
 
     Store& m_store;
     ActionQueue m_queue;
     SourceFactory m_factory;
+    QHash<QString, SourceCapabilities> m_capabilities;
     QTimer m_timer{this};
     int m_intervalMinutes = 15;
     int m_retentionDays = 30;
-    qint64 m_lastPruneAt = 0;
+    QHash<qint64, qint64> m_lastPruneAt;
     bool m_syncing = false;
     bool m_followUp = false, m_followUpForce = false;   // refreshAll() arrived mid-run: go again once it ends
-    QList<Job> m_jobs;
+    QSet<qint64> m_pruneAccounts;
+    QList<std::function<void()>> m_jobs;
     std::function<qint64()> m_now;
 };
 

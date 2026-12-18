@@ -14,6 +14,25 @@ SyncEngine::SyncEngine(Store& store, QObject* parent)
     connect(&m_timer, &QTimer::timeout, this, [this] { refreshAll(false); });
 }
 
+void SyncEngine::setProviders(const QHash<QString, Provider>& providers) {
+    setSourceFactory([providers](const AccountRecord& account, QObject* parent) -> Source* {
+        const auto provider = providers.constFind(account.kind);
+        if (provider == providers.cend() || !provider->create) return nullptr;
+        auto* source = provider->create(account, parent);
+        Q_ASSERT(!source || source->capabilities() == provider->capabilities);
+        return source;
+    });
+    // Avoid constructing a source and loading all subscriptions for each article click.
+    for (auto it = providers.cbegin(); it != providers.cend(); ++it)
+        m_capabilities.insert(it.key(), it->capabilities);
+}
+
+SourceCapabilities SyncEngine::capabilities(const AccountRecord& account) const {
+    if (!m_capabilities.isEmpty()) return m_capabilities.value(account.kind);
+    std::unique_ptr<Source> source(m_factory ? m_factory(account, nullptr) : nullptr);
+    return source ? source->capabilities() : SourceCapabilities{};
+}
+
 void SyncEngine::setIntervalMinutes(int minutes) {
     minutes = std::max(0, minutes);
     // AppController re-applies every setting on any settings change; restarting the timer each time
@@ -52,18 +71,75 @@ void SyncEngine::refreshAll(bool force) {
 
 void SyncEngine::queueAccounts(bool force) {
     for (const auto& acc : m_store.accounts()) {
+        m_pruneAccounts.insert(acc.id);
         // Signed-out accounts stay quiet until re-login (or a forced refresh) clears the error:
         // otherwise every cycle re-derives the same auth failure and burns a toast for nothing.
         if (!force && acc.lastError.startsWith("auth:")) continue;
-        m_jobs.append(Job{acc.id, std::nullopt, force});
+        m_jobs.append([this, id = acc.id, force] { runAccount({id, std::nullopt, force}); });
     }
 }
 
 void SyncEngine::refreshFeed(qint64 feedId) {
     const auto feed = m_store.feed(feedId);
     if (!feed) return;
-    m_jobs.append(Job{feed->accountId, feedId, true});
+    m_jobs.append([this, id = feed->accountId, feedId] { runAccount({id, feedId, true}); });
     if (!m_syncing) { setSyncing(true); runNext(); }
+}
+
+void SyncEngine::refreshAccount(qint64 accountId) {
+    m_jobs.append([this, accountId] { runAccount({accountId, std::nullopt, true}); });
+    if (!m_syncing) { setSyncing(true); runNext(); }
+}
+
+bool SyncEngine::resolveTargets(SubscriptionChange& change) const {
+    using Kind = SubscriptionChange::Kind;
+    const auto kind = change.kind;
+    const bool feedRequired = kind == Kind::RenameFeed || kind == Kind::MoveFeed || kind == Kind::Unsubscribe;
+    const bool folderRequired = kind == Kind::RenameFolder || kind == Kind::RemoveFolder;
+    if (feedRequired != (change.feedId != 0)) return false;
+    if (folderRequired && !change.folderId) return false;
+    if (change.folderId && !folderRequired && kind != Kind::Subscribe && kind != Kind::MoveFeed) return false;
+
+    // Bind the selection before waiting in the queue. A listing may reuse the same
+    // local row for a different remote stream while the edit waits.
+    const auto bind = [&](const auto& row, QString& remoteId) {
+        if (!row || row->accountId != change.accountId || row->remoteId.isEmpty()) return false;
+        if (remoteId.isEmpty()) remoteId = row->remoteId;
+        return remoteId == row->remoteId;
+    };
+    if (change.feedId && !bind(m_store.feed(change.feedId), change.feedRemoteId)) return false;
+    if (change.folderId && !bind(m_store.folder(change.folderId), change.folderRemoteId)) return false;
+    return (change.feedId || change.feedRemoteId.isEmpty()) && (change.folderId || change.folderRemoteId.isEmpty());
+}
+
+void SyncEngine::applySubscriptionChange(SubscriptionChange change, Callback<Unit> done) {
+    const auto account = m_store.account(change.accountId);
+    if (!account || account->kind == "local" || account->kind == "readlater" || !resolveTargets(change)) {
+        done(Result<Unit>::failure("Invalid subscription target"));
+        return;
+    }
+    m_jobs.append([this, change, done = std::move(done)] { runChange(change, done); });
+    if (!m_syncing) { setSyncing(true); runNext(); }
+}
+
+void SyncEngine::runChange(const SubscriptionChange& change, Callback<Unit> done) {
+    const auto account = m_store.account(change.accountId);
+    auto request = change;
+    const bool enabled = account && (m_capabilities.isEmpty()
+        || m_capabilities.value(account->kind).subscriptionChanges.contains(change.kind));
+    auto* source = enabled && m_factory && resolveTargets(request) ? m_factory(*account, this) : nullptr;
+    if (!source || !source->capabilities().subscriptionChanges.contains(change.kind)) {
+        if (source) source->deleteLater();
+        done(Result<Unit>::failure("Subscription change unavailable"));
+        runNext();
+        return;
+    }
+    source->applySubscriptionChange(request, [this, source, id = change.accountId, done = std::move(done)](Result<Unit> result) {
+        source->deleteLater();
+        if (!m_store.account(id)) result = Result<Unit>::failure("Account no longer exists");
+        done(std::move(result));
+        runNext();
+    });
 }
 
 void SyncEngine::runNext() {
@@ -77,21 +153,28 @@ void SyncEngine::runNext() {
         emit finished();
         return;
     }
-    const Job job = m_jobs.takeFirst();
-    runAccount(job);
+    auto run = m_jobs.takeFirst();
+    run();
 }
 
 void SyncEngine::maybePrune() {
-    if (m_retentionDays <= 0) return;
+    const auto refreshed = std::exchange(m_pruneAccounts, {});
+    if (m_retentionDays <= 0 || refreshed.isEmpty()) return;
     const qint64 now = m_now();
-    if (m_lastPruneAt != 0 && now - m_lastPruneAt < 86400) return;
-    m_lastPruneAt = now;
-    const int n = m_store.prune(m_retentionDays, now);
+    QList<qint64> due;
+    for (auto id : refreshed) {
+        if (m_lastPruneAt.contains(id) && now - m_lastPruneAt.value(id) < 86400) continue;
+        m_lastPruneAt.insert(id, now);
+        due << id;
+    }
+    if (due.isEmpty()) return;
+    const int n = m_store.prune(m_retentionDays, now, due);
     if (n > 0) qCInfo(rillSync) << "pruned" << n << "article(s) older than" << m_retentionDays << "days";
 }
 
 void SyncEngine::runAccount(const Job& job) {
     const auto accountOpt = m_store.account(job.accountId);
+    if (accountOpt) m_pruneAccounts.insert(job.accountId);
     Source* source = (accountOpt && m_factory) ? m_factory(*accountOpt, this) : nullptr;
     if (!source) { runNext(); return; }
     const AccountRecord account = *accountOpt;
@@ -101,16 +184,20 @@ void SyncEngine::runAccount(const Job& job) {
         emit progress(id, done, total);
     });
 
+    emit accountStarted(account.id);
     m_queue.drain(*source, account.id, [this, source, account, job, now](ActionQueue::DrainResult result) {
         if (result.dropped > 0) emit actionsDropped(account.id, result.dropped);
         if (!result.stoppedOn.isEmpty()) { finishAccount(source, account, result.stoppedOn); return; }
+        if (!m_store.account(account.id)) { finishAccount(source, account, {}); return; }
         source->fetchSubscriptions(m_store.feeds(account.id), [this, source, account, job, now](Result<SubscriptionSnapshot> subs) {
             if (!subs.ok) { finishAccount(source, account, subs.error); return; }
-            if (subs.value.authoritative && !reconcile(account, subs.value)) {
-                finishAccount(source, account, "Cannot save subscriptions");
+            QString error = QStringLiteral("Cannot save subscriptions");
+            if (subs.value.authoritative && !reconcile(account, subs.value, source->capabilities().accountWideArticleIds, error)) {
+                finishAccount(source, account, error);
                 return;
             }
 
+            if (!m_store.account(account.id)) { finishAccount(source, account, {}); return; }
             QList<FeedRecord> due;
             for (const auto& f : m_store.feeds(account.id)) {
                 if (job.onlyFeedId) { if (f.id == *job.onlyFeedId) due << f; continue; }
@@ -122,10 +209,11 @@ void SyncEngine::runAccount(const Job& job) {
             const qint64 fetchStartedAt = m_now();
             source->fetchItems(due, cursor, [this, source, account, fetchStartedAt](Result<ItemBatch> batch) {
                 if (!batch.ok) { finishAccount(source, account, batch.error); return; }
-                if (!applyBatch(account, batch.value)) {
+                if (!applyBatch(account, batch.value, source->capabilities().accountWideArticleIds)) {
                     finishAccount(source, account, "Cannot save articles");
                     return;
                 }
+                if (!m_store.account(account.id)) { finishAccount(source, account, {}); return; }
                 source->fetchStateIds([this, source, account, fetchStartedAt](Result<StateSnapshot> state) {
                     if (!state.ok && state.error.startsWith("auth:")) {
                         finishAccount(source, account, state.error);
@@ -133,7 +221,11 @@ void SyncEngine::runAccount(const Job& job) {
                     }
                     if (!state.ok) qCWarning(rillSync) << "fetching read/starred state for" << account.name << "failed:" << state.error;
                     else if (state.value.available && m_store.account(account.id)) {
-                        const auto r = m_store.applyRemoteState(account.id, state.value.unreadRemoteIds, state.value.starredRemoteIds);
+                        if (!state.value.byFeed && !source->capabilities().accountWideArticleIds) {
+                            finishAccount(source, account, "Missing feed scope for article state");
+                            return;
+                        }
+                        const auto r = m_store.applyRemoteState(account.id, state.value.unreadRemoteIds, state.value.starredRemoteIds, state.value.byFeed);
                         if (!r.ok) {
                             finishAccount(source, account, "Cannot save article state");
                             return;
@@ -169,7 +261,7 @@ void SyncEngine::finishAccount(Source* source, AccountRecord account, const QStr
     runNext();
 }
 
-bool SyncEngine::reconcile(const AccountRecord& account, const SubscriptionSnapshot& snap) {
+bool SyncEngine::reconcile(const AccountRecord& account, const SubscriptionSnapshot& snap, bool accountWideIds, QString& error) {
     if (!m_store.account(account.id)) return true;   // account removed mid-sync: nothing to reconcile against
     if (!m_store.beginBulk()) return false;   // one transaction and one round of model resets per snapshot, not one per row
     QHash<QString, qint64> folderIds;
@@ -190,15 +282,30 @@ bool SyncEngine::reconcile(const AccountRecord& account, const SubscriptionSnaps
         occupied.insert(feed.url);
     }
     for (const auto& feed : snap.feeds) {
-        if (!feed.remoteId.isEmpty()) incomingIds.insert(feed.remoteId);
+        // An authoritative listing must identify each destination exactly once.
+        if (feed.remoteId.isEmpty() || incomingIds.contains(feed.remoteId)
+            || feed.url.isEmpty() || destination.contains(feed.url))
+            return m_store.endBulk(false);
+        incomingIds.insert(feed.remoteId);
         destination.insert(feed.url, feed.remoteId);
         occupied.insert(feed.url);
     }
+    const auto pending = m_store.pendingFeedIds(account.id, !accountWideIds);
     for (auto feed : current) {
         const auto next = destination.constFind(feed.url);
         if (next == destination.cend() || *next == feed.remoteId) continue;
-        // If neither ID survives, retain the usual URL fallback.
-        if (!incomingIds.contains(feed.remoteId) && !existingIds.contains(*next)) continue;
+        if (!incomingIds.contains(feed.remoteId) && !existingIds.contains(*next)) {
+            // A legacy row without an ID can acquire its first mapping by URL.
+            if (feed.remoteId.isEmpty()) continue;
+            if (pending.contains(feed.id)) {
+                error = QStringLiteral("Waiting for pending edits before replacing a subscription");
+                return m_store.endBulk(false);
+            }
+            // Only account-wide articles can follow a replacement stream.
+            // Otherwise stage the outgoing row like a move, so the incoming
+            // stream gets a new identity and cannot inherit article flags.
+            if (accountWideIds) continue;
+        }
         feed.url = QStringLiteral("rill:staging/%1").arg(feed.id);
         while (occupied.contains(feed.url)) feed.url += '_';
         if (!m_store.updateFeed(feed)) return m_store.endBulk(false);
@@ -221,7 +328,7 @@ bool SyncEngine::reconcile(const AccountRecord& account, const SubscriptionSnaps
     return m_store.endBulk();
 }
 
-bool SyncEngine::applyBatch(const AccountRecord& account, const ItemBatch& batch) {
+bool SyncEngine::applyBatch(const AccountRecord& account, const ItemBatch& batch, bool accountWideIds) {
     if (!m_store.account(account.id)) return true;   // account removed mid-sync: nothing to write
     if (!m_store.beginBulk(/*reserveWriter=*/true)) return false;
     const qint64 now = m_now();
@@ -293,12 +400,21 @@ bool SyncEngine::applyBatch(const AccountRecord& account, const ItemBatch& batch
     }
     if (!batch.remoteArticles.isEmpty()) {
         QHash<QString, qint64> feedByRemote;
-        for (const auto& f : m_store.feeds(account.id)) feedByRemote[f.remoteId] = f.id;
+        QSet<qint64> owned;
+        for (const auto& f : m_store.feeds(account.id)) {
+            owned.insert(f.id);
+            if (!f.remoteId.isEmpty()) feedByRemote.insert(f.remoteId, f.id);
+        }
         for (auto art : batch.remoteArticles) {
             if (art.feedId == 0) art.feedId = feedByRemote.value(art.feedRemoteId, 0);
             if (art.feedId == 0) { qCWarning(rillSync) << "remote article without feed" << art.remoteId; continue; }
+            // A pre-resolved ID must agree with both the owner and any supplied stream.
+            if (!owned.contains(art.feedId) || (!art.feedRemoteId.isEmpty() && feedByRemote.value(art.feedRemoteId) != art.feedId)) {
+                qCWarning(rillSync) << "Article feed mismatch for account" << account.id << "feed" << art.feedId;
+                return m_store.endBulk(false);
+            }
             if (art.fetchedAt == 0) art.fetchedAt = now;
-            if (!m_store.insertRemoteArticle(art)) return m_store.endBulk(false);
+            if (!m_store.insertRemoteArticle(art, accountWideIds ? account.id : 0)) return m_store.endBulk(false);
         }
     }
     return m_store.endBulk();

@@ -18,7 +18,8 @@ public:
     void fetchItems(const QList<FeedRecord>& feeds, const SyncCursor& cursor, Callback<ItemBatch> done) override;
     void fetchStateIds(Callback<StateSnapshot> done) override;
     void pushAction(const PendingAction& action, const std::optional<ArticleRecord>& article, Callback<Unit> done) override;
-    bool supportsMarkAllRead() const override { return true; }
+    static SourceCapabilities providerCapabilities() { return {.markAllRead = true}; }
+    SourceCapabilities capabilities() const override { return providerCapabilities(); }
 
 private:
     void startNext();

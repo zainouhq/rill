@@ -4,6 +4,7 @@ qt_add_library(rillapp STATIC
     AppController.h AppController.cpp
     FaviconFetcher.h FaviconFetcher.cpp
     LaunchArgument.h LaunchArgument.cpp
+    Providers.h
     Settings.h Settings.cpp
     SingleInstance.h SingleInstance.cpp
 )

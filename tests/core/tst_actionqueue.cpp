@@ -18,6 +18,24 @@ class tst_actionqueue : public QObject {
         art1 = rows[0].id; art2 = rows[1].id;
     }
 private slots:
+    void unsupportedActionsWaitForCapabilityWithoutLosingOrder() {
+        Store store; QVERIFY(store.open(":memory:")); seed(store);
+        ActionQueue q(store);
+        q.recordMarkAllRead(acc, "all", 2, 2);
+        q.record(acc, art1, "unread", 3);
+        q.record(acc, art2, "star", 4);
+        FakeSource src;
+        src.caps.markAllRead = false;
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression("^Deferring unsupported edits for account [0-9]+$"));
+        q.drain(src, acc, [](auto result) { QCOMPARE(result.pushed, 1); });
+        QCOMPARE(src.pushed.first().action, "star");
+        QCOMPARE(store.pendingActions(acc).size(), 2);
+        src.caps.markAllRead = true;
+        q.drain(src, acc, [](auto result) { QCOMPARE(result.pushed, 2); });
+        QCOMPARE(src.pushed.at(1).action, "mark_all_read");
+        QCOMPARE(src.pushed.last().action, "unread");
+        QVERIFY(store.pendingActions(acc).isEmpty());
+    }
     void markAllReadSeparatesIndividualEdits() {
         Store s; QVERIFY(s.open(":memory:")); seed(s);
         ActionQueue q(s);

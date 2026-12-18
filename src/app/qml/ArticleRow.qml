@@ -20,6 +20,11 @@ Item {
     height: Style.rowHeight
     clip: true
 
+    // Resolve only during a gesture, not for each delegate while scrolling.
+    readonly property var swipeActions: (drag.active || wheelActive) && model.accountId ? App.accountDetails(model.accountId) : ({})
+    function swipeOffset(dx) {
+        return Math.max(swipeActions.canStar ? -140 : 0, Math.min(swipeActions.canMarkRead ? 140 : 0, dx))
+    }
     function actionFor(dx) {
         if (dx >= Style.swipeThreshold()) return "read"
         if (dx <= -Style.swipeThreshold()) return "star"
@@ -94,7 +99,7 @@ Item {
             id: drag
             target: null
             xAxis.enabled: true; yAxis.enabled: false
-            onTranslationChanged: if (active) row.offset = Math.max(-140, Math.min(140, translation.x))
+            onTranslationChanged: if (active) row.offset = row.swipeOffset(translation.x)
             onActiveChanged: if (!active) row.finishDrag(row.offset)
         }
         WheelHandler {
@@ -108,7 +113,7 @@ Item {
                 // vertical scroll (the common case) passes through to the list undisturbed.
                 if (Math.abs(dx) <= Math.abs(dy)) return
                 row.wheelActive = true
-                row.offset = Math.max(-140, Math.min(140, row.offset + dx))
+                row.offset = row.swipeOffset(row.offset + dx)
                 release.restart()
             }
         }

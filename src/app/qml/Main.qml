@@ -288,17 +288,23 @@ ApplicationWindow {
         // The confirmation threshold and action must use the same search snapshot.
         const searching = App.articles.searchQuery.trim().length > 0
         const n = searching ? App.prepareMarkAllRead() : App.unreadCountInView(App.viewKind, App.viewId)
-        if (n === 0) return
+        const skipped = App.hasReadOnlyUnread()
+        if (n === 0) {
+            if (skipped)
+                App.toast("None of the unread articles in this view can be marked as read.")
+            return
+        }
         if (n > 50) {
             const count = searching ? n : App.prepareMarkAllRead()
             if (!count) return
             confirmAction = "markAllRead"
             confirm.message = "Mark all " + count + " unread articles in this view as read?"
+                              + (skipped ? " Articles in read-only accounts will stay unread." : "")
             confirm.show()
             return
         }
-        if (searching) App.confirmMarkAllRead()
-        else App.markAllRead(App.viewKind, App.viewId)
+        const changed = searching ? App.confirmMarkAllRead() : App.markAllRead(App.viewKind, App.viewId)
+        if (changed > 0 && skipped) App.toast("Articles in read-only accounts stayed unread.")
     }
     // One action per open dialog: it is cleared on the first accept (and on close), so a second
     // accept from a double click does nothing instead of falling through to another action.
@@ -348,8 +354,8 @@ ApplicationWindow {
     Shortcut { sequences: ["P"]; enabled: win.keysEnabled; onActivated: sidebar.previous() }
     Shortcut { sequences: ["X"]; enabled: win.keysEnabled; onActivated: sidebar.toggleFolder() }
     // The open article, not the list's selection: a view switch clears the latter while the article stays shown.
-    Shortcut { sequences: ["M"]; enabled: win.keysEnabled; onActivated: articleView.toggleRead() }
-    Shortcut { sequences: ["S"]; enabled: win.keysEnabled; onActivated: articleView.toggleStar() }
+    Shortcut { sequences: ["M"]; enabled: win.keysEnabled && articleView.info.canMarkRead === true; onActivated: articleView.toggleRead() }
+    Shortcut { sequences: ["S"]; enabled: win.keysEnabled && articleView.info.canStar === true; onActivated: articleView.toggleStar() }
     Shortcut { sequences: ["R"]; enabled: win.keysEnabled; onActivated: App.refresh() }
     Shortcut { sequences: ["V"]; enabled: win.keysEnabled; onActivated: articleView.openInBrowser(false) }
     Shortcut { sequences: ["B"]; enabled: win.keysEnabled; onActivated: articleView.openInBrowser(true) }
@@ -360,7 +366,7 @@ ApplicationWindow {
     Shortcut { sequences: ["Space"]; enabled: win.keysEnabled; onActivated: articleView.pageDown() }
     Shortcut { sequences: ["Shift+Space"]; enabled: win.keysEnabled; onActivated: articleView.pageUp() }
     Shortcut { sequences: ["C"]; enabled: win.keysEnabled; onActivated: articleList.clearRead() }
-    Shortcut { sequences: ["A"]; enabled: win.keysEnabled; onActivated: win.markAllRead() }
+    Shortcut { sequences: ["A"]; autoRepeat: false; enabled: win.keysEnabled; onActivated: win.markAllRead() }
     Shortcut { sequences: ["/"]; enabled: win.keysEnabled; onActivated: { win.ensureFocusVisible(2); articleList.focusSearch() } }
     Shortcut { sequences: ["Ctrl+F"]; enabled: !win.modal; onActivated: { win.ensureFocusVisible(2); articleList.focusSearch() } }
     Shortcut { sequence: "Ctrl+Shift+N"; enabled: win.keysEnabled; onActivated: editor.begin(4, 0, false, 0) }

@@ -20,7 +20,10 @@ public:
     void pushAction(const PendingAction& action, const std::optional<ArticleRecord>& article, Callback<Unit> done) override;
     int readBatchSize() const override { return 100; }
     void pushReadBatch(const QStringList& remoteIds, Callback<Unit> done) override;
-    bool supportsMarkAllRead() const override { return true; }
+    static SourceCapabilities providerCapabilities() {
+        return {.syncRead = true, .syncStar = true, .markAllRead = true, .accountWideArticleIds = true};
+    }
+    SourceCapabilities capabilities() const override { return providerCapabilities(); }
 
     static ArticleRecord toArticle(const GReaderItem& item, qint64 now);
 

@@ -39,7 +39,7 @@ Rectangle {
             HoverHandler { id: hover }
             Text {
                 anchors.verticalCenter: parent.verticalCenter; x: 12
-                text: (model.kind === "all" ? Icons.users : model.kind === "readlater" ? Icons.bookmark : model.kind === "freshrss" ? Icons.globe : Icons.rss) + "  " + model.name
+                text: (model.kind === "all" ? Icons.users : model.kind === "readlater" ? Icons.bookmark : model.kind === "local" ? Icons.rss : Icons.globe) + "  " + model.name
                 textFormat: Text.PlainText
                 color: index === list.currentIndex ? Theme.brightForeground : Theme.foreground
                 font.family: Theme.fontFamily; font.pixelSize: Style.px(13)

@@ -24,8 +24,7 @@
 #include "Url.h"
 #include "Version.h"
 #include "reader/ReaderExtractor.h"
-#include "sources/FreshRssSource.h"
-#include "sources/LocalSource.h"
+#include "Providers.h"
 #include "store/Store.h"
 #include "sync/SyncEngine.h"
 #include "theme/ThemeProvider.h"
@@ -157,11 +156,7 @@ int main(int argc, char* argv[]) {
 
     QNetworkAccessManager nam;
     rill::SyncEngine engine(store);
-    engine.setSourceFactory([&nam, &store](const rill::AccountRecord& a, QObject* parent) -> rill::Source* {
-        if (a.kind == "local") return new rill::LocalSource(&nam, parent);
-        if (a.kind == "freshrss") return new rill::FreshRssSource(&nam, a, store.feeds(a.id), store.folders(a.id), parent);
-        return nullptr;
-    });
+    engine.setProviders(appProviders(store, nam));
     const QString cache = preview ? preview->path() : QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
     FaviconFetcher favicons(store, &nam, cache + "/icons");
     QObject::connect(&engine, &rill::SyncEngine::accountFinished, &favicons,

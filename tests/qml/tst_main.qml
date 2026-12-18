@@ -264,6 +264,104 @@ TestCase {
         p.view.toggleRead()
         verify(App.articleDetails(id).isRead); compare(p.view.info.isRead, true)
     }
+    SignalSpy { id: toastSpy; target: App; signalName: "toast" }
+    function test_mixedReadSupportExplainsSkippedRows() {
+        const win = makeWin(900, true)
+        activate(win)
+        const account = TestSeed.addRemoteAccount()
+        try {
+            const feed = TestSeed.addFeedWithUnread(2, account)
+            App.selectView(3, 0)
+            tryCompare(App.articles, "count", 7)
+            toastSpy.clear()
+            keyClick(Qt.Key_A)
+            compare(toastSpy.count, 1)
+            verify(toastSpy.signalArguments[0][0].includes("read-only"))
+            compare(App.unreadCountInView(3, 0), 0)
+            App.selectView(5, feed)
+            tryCompare(App.articles, "count", 2)
+            verify(!App.articles.isReadAt(0))
+        } finally {
+            App.selectView(3, 0)
+            TestSeed.removeAccount(account)
+        }
+    }
+    function test_mixedConfirmation_data() {
+        return [{tag: "dark12", dark: true, size: 12}, {tag: "light20", dark: false, size: 20},
+                {tag: "dark20", dark: true, size: 20}, {tag: "light12", dark: false, size: 12}]
+    }
+    function test_mixedConfirmation(data) {
+        const win = makeWin(600, true)
+        activate(win)
+        const account = TestSeed.addRemoteAccount()
+        try {
+            verify(TestSeed.setTheme(data.dark, data.size))
+            TestSeed.addFeedWithUnread(2, account)
+            bulkFeed = TestSeed.addFeedWithUnread(51)
+            App.selectView(3, 0)
+            toastSpy.clear()
+            keyClick(Qt.Key_A)
+            verify(win.confirmDialog.open)
+            verify(win.confirmDialog.message.includes("55 unread"))
+            verify(win.confirmDialog.message.includes("read-only"))
+            keyClick(Qt.Key_Escape)
+            verify(!win.confirmDialog.open)
+            compare(App.unreadCountInView(3, 0), 55)
+            compare(toastSpy.count, 0)
+            keyClick(Qt.Key_A)
+            keyClick(Qt.Key_Return)
+            compare(App.unreadCountInView(3, 0), 0)
+            verify(App.hasReadOnlyUnread())
+        } finally {
+            TestSeed.removeAccount(account)
+            TestSeed.setTheme(true, 12)
+        }
+    }
+    function test_registeredRemoteArticleKeys() {
+        const win = makeWin(900, true)
+        activate(win)
+        const account = TestSeed.addRemoteAccount(false, true)
+        try {
+            App.selectView(5, TestSeed.addFeedWithUnread(2, account))
+            tryCompare(App.articles, "count", 2)
+            win.parts.list.activate(0)
+            const id = win.currentArticleId
+            verify(App.articleDetails(id).isRead)
+            keyClick(Qt.Key_M)
+            keyClick(Qt.Key_S)
+            verify(!App.articleDetails(id).isRead)
+            verify(App.articleDetails(id).isStarred)
+        } finally {
+            App.selectView(3, 0)
+            TestSeed.removeAccount(account)
+        }
+    }
+    function test_unsupportedArticleKeys() {
+        const win = makeWin(900, true)
+        activate(win)
+        const account = TestSeed.addRemoteAccount()
+        try {
+            App.selectView(5, TestSeed.addFeedWithUnread(2, account))
+            tryCompare(App.articles, "count", 2)
+            win.parts.list.activate(0)
+            const id = win.currentArticleId
+            verify(id > 0)
+            keyClick(Qt.Key_M)
+            keyClick(Qt.Key_S)
+            toastSpy.clear()
+            keyClick(Qt.Key_A)
+            TestSeed.repeatKey(Qt.Key_A)
+            TestSeed.repeatKey(Qt.Key_A)
+            compare(toastSpy.count, 1)
+            verify(!App.articleDetails(id).isRead)
+            verify(!App.articleDetails(id).isStarred)
+            keyClick(Qt.Key_J)
+            compare(win.currentArticleId, App.articles.articleIdAt(1))
+        } finally {
+            App.selectView(3, 0)
+            TestSeed.removeAccount(account)
+        }
+    }
     // M6: after a view switch M/S acted on the list's (cleared) selection instead of the open article.
     function test_markKeysActOnTheOpenArticle() {
         const win = makeWin(1400, true)

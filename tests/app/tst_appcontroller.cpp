@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <thread>
 #include "AppController.h"
+#include "Providers.h"
 #include "Settings.h"
 #include "reader/ReaderExtractor.h"
 #include "sources/FreshRssSource.h"
@@ -74,7 +75,12 @@ class tst_appcontroller : public QObject {
         Settings settings{dir.path() + "/rill.conf"};
         ThemeProvider theme{dir.path()};
         AppController c{store, engine, settings, theme, nullptr};
-        explicit Env(const QString& path = ":memory:") : opened(store.open(path)) { Q_ASSERT(opened); theme.setFontResolver([](const QString&) { return "T"; }); c.ensureDefaultAccounts(); }
+        explicit Env(const QString& path = ":memory:") : opened(store.open(path)) {
+            Q_ASSERT(opened);
+            theme.setFontResolver([](const QString&) { return "T"; });
+            engine.setProviders({{"freshrss", {FreshRssSource::providerCapabilities(), {}}}});
+            c.ensureDefaultAccounts();
+        }
         qint64 local() { return store.accountByKind("local")->id; }
         qint64 addFeedWithArticles(const QString& url, int n) {
             FeedRecord feed; feed.accountId = local(); feed.url = url; feed.title = url;
@@ -1514,6 +1520,91 @@ private slots:
         }
         QSqlDatabase::removeDatabase("legacy");
     }
+    void partialCapabilitiesGateLocalWritesAndQueue() {
+        Env e;
+        const auto fx = addRemoteAccounts(e.store);
+        e.engine.setSourceFactory([&](const AccountRecord& a, QObject* parent) -> Source* {
+            if (a.kind != "freshrss") return nullptr;
+            auto* src = new FakeSource(parent);
+            src->caps.syncRead = a.id == fx.accA;
+            src->caps.syncStar = a.id == fx.accB;
+            return src;
+        });
+        const auto a = e.store.articles({ViewKind::Feed, fx.feedA}).first().id;
+        const auto b = e.store.articles({ViewKind::Feed, fx.feedB}).first().id;
+        e.c.setStarred(a, true); e.c.setRead(b, true);
+        QVERIFY(!e.store.article(a)->isStarred && !e.store.article(b)->isRead);
+        e.c.setStarred(b, true);
+        QVERIFY(e.store.article(b)->isStarred);
+        QVERIFY(!e.c.articleDetails(a).value("canStar").toBool());
+        QVERIFY(!e.c.accountDetails(fx.accB).value("canMarkRead").toBool());
+        e.c.articles()->setSearchQuery("rust");
+        QCOMPARE(e.c.unreadCountInView(int(ViewKind::All), 0), 1);
+        QVERIFY(e.c.hasReadOnlyUnread());
+        e.c.articles()->setSearchQuery("rust A");
+        QVERIFY(!e.c.hasReadOnlyUnread());
+        e.c.articles()->setSearchQuery({});
+        e.store.setAccountMarkReadOnScroll(fx.accB, true); // persisted before a capability change
+        e.c.noteVisibleRows(0, 5);
+        e.c.markScrolledRows(5);
+        QVERIFY(!e.store.article(b)->isRead);
+        QCOMPARE(e.c.prepareMarkAllRead(), 3);
+        QCOMPARE(e.c.confirmMarkAllRead(), 3);
+        QCOMPARE(e.c.markAllRead(int(ViewKind::Feed), fx.feedB), 0);
+        QVERIFY(e.store.article(a)->isRead && !e.store.article(b)->isRead);
+        QCOMPARE(e.store.pendingActions(fx.accB).size(), 1);
+        QCOMPARE(e.store.pendingActions(fx.accA).size(), 3);
+        e.engine.refreshAll(true);
+        QVERIFY(e.store.article(b)->isStarred && !e.store.article(b)->isRead);
+    }
+    void actionDuringSubscriptionEditCountsAfterFailedDrain() {
+        Env e;
+        const auto fx = addRemoteAccounts(e.store);
+        auto feed = *e.store.feed(fx.feedA); feed.remoteId = "stream";
+        QVERIFY(e.store.updateFeed(feed));
+        Callback<Unit> reply;
+        bool offline = true;
+        e.engine.setSourceFactory([&](const AccountRecord&, QObject* parent) {
+            auto* src = new FakeSource(parent);
+            src->caps.subscriptionChanges.insert(SubscriptionChange::Kind::RenameFeed);
+            src->onChange = [&](const SubscriptionChange&, Callback<Unit> done) { reply = std::move(done); };
+            if (offline) { src->failActions.insert("star"); src->failureMessage = "network: offline"; }
+            return src;
+        });
+        SubscriptionChange change{SubscriptionChange::Kind::RenameFeed};
+        change.accountId = fx.accA; change.feedId = fx.feedA; change.title = "New";
+        e.engine.applySubscriptionChange(change, [](Result<Unit> r) { QVERIFY(r.ok); });
+        QVERIFY(reply);
+        e.c.setStarred(e.store.articles({ViewKind::Feed, fx.feedA}).first().id, true);
+        e.engine.refreshAccount(fx.accA);
+        QCOMPARE(e.c.pendingCount(), 0);
+        reply(Result<Unit>::success({}));
+        QCOMPARE(e.c.pendingCount(), 1);
+        offline = false;
+        e.engine.refreshAccount(fx.accA);
+        QCOMPARE(e.c.pendingCount(), 0);
+    }
+    void providerWithoutStreamEditsQueuesExplicitReads() {
+        Env e;
+        AccountRecord a; a.kind = "fake"; a.name = "Fake"; a.id = e.store.addAccount(a);
+        FeedRecord f; f.accountId = a.id; f.url = "https://fake/rss"; f.id = e.store.upsertFeed(f);
+        ParsedItem item; item.guid = item.title = "item";
+        e.store.upsertArticles(f.id, {item}, 1);
+        const auto id = e.store.articles({ViewKind::Feed, f.id}).first().id;
+        e.engine.setSourceFactory([](const AccountRecord& account, QObject* parent) -> Source* {
+            if (account.kind != "fake") return nullptr;
+            auto* src = new FakeSource(parent);
+            src->caps.markAllRead = false;
+            return src;
+        });
+        e.c.setStarred(id, true);
+        QCOMPARE(e.store.pendingActions(a.id).size(), 1);
+        QCOMPARE(e.c.markAllRead(int(ViewKind::Feed), f.id), 1);
+        const auto pending = e.store.pendingActions(a.id);
+        QCOMPARE(pending.size(), 2);
+        QCOMPARE(pending.last().action, "read");
+        QCOMPARE(pending.last().articleId.value_or(0), id);
+    }
     void readStarQueueOnlyForRemoteAccounts() {
         Env e;
         const qint64 feed = e.addFeedWithArticles("https://x/feed", 1);
@@ -1650,6 +1741,19 @@ private slots:
         e.c.cancelMarkAllRead();
         QCOMPARE(e.c.confirmMarkAllRead(), 0);
         QVERIFY(e.store.pendingActions(fx.accB).isEmpty());
+    }
+    void readOnlyAccountsDoNotChangeTheCountForOtherFeeds() {
+        Env e;
+        const auto feed = e.addFeedWithArticles("https://example.test/feed", 1);
+        ParsedItem later; later.guid = "future"; later.title = "Future";
+        QVERIFY(e.store.upsertArticles(feed, {later}, QDateTime::currentSecsSinceEpoch() + 3600).ok);
+        QCOMPARE(e.c.unreadCountInView(int(ViewKind::Feed), feed), 2);
+        AccountRecord other; other.name = "Other"; other.kind = "unsupported";
+        const auto id = e.store.addAccount(other);
+        QVERIFY(id);
+        QCOMPARE(e.c.unreadCountInView(int(ViewKind::Feed), feed), 2);
+        QCOMPARE(e.c.markAllRead(int(ViewKind::Feed), feed), 1); // The write still respects the cutoff.
+        QCOMPARE(e.c.unreadCountInView(int(ViewKind::Feed), feed), 1);
     }
     void markAllReadCountsAndQueues() {
         Env e;
@@ -1864,6 +1968,28 @@ private slots:
         QCOMPARE(actions.first().articleId.value_or(0), stillUnread);
         QCOMPARE(e.store.unreadCount({ViewKind::Feed, fx.feedA}), 1);
         QVERIFY(e.store.pendingActions(fx.accB).isEmpty());
+    }
+    void mixedSearchAccountsBeyondTheFirstPage() {
+        Env e;
+        AccountRecord other; other.name = "Other"; other.kind = "unsupported";
+        FeedRecord remote; remote.accountId = e.store.addAccount(other); remote.url = "https://other.test/rss";
+        remote.id = e.store.upsertFeed(remote);
+        ParsedItem old; old.guid = "old"; old.title = "Old content";
+        old.publishedAt = QDateTime::fromSecsSinceEpoch(1);
+        QCOMPARE(e.store.upsertArticles(remote.id, {old}, 1).inserted, 1);
+        const auto local = e.addFeedWithArticles("https://x/feed", 401);
+        e.c.selectView(int(ViewKind::All), 0);
+        e.c.articles()->setSearchQuery("content");
+        QCOMPARE(e.c.articles()->count(), 200);
+        for (int i = 0; i < e.c.articles()->count(); ++i)
+            QCOMPARE(e.c.articles()->accountIdAt(i), e.local());
+        QVERIFY(e.c.hasReadOnlyUnread());
+        QCOMPARE(e.c.unreadCountInView(int(ViewKind::All), 0), 401);
+        QCOMPARE(e.c.prepareMarkAllRead(), 401);
+        QCOMPARE(e.c.confirmMarkAllRead(), 401);
+        QCOMPARE(e.store.unreadCount({ViewKind::Feed, local}), 0);
+        QCOMPARE(e.store.unreadCount({ViewKind::Feed, remote.id}), 1);
+        QCOMPARE(e.store.pendingActionCount(), 0);
     }
     void searchConfirmationIncludesLaterPagesAndExcludesArrivals() {
         Env e;
@@ -2421,6 +2547,62 @@ private slots:
         QVERIFY(!e.store.account(id).has_value());
         QVERIFY2(!e.c.statusMessage().contains("FR") && !e.c.statusMessage().contains(QString::number(id)), qPrintable(e.c.statusMessage()));
         QCOMPARE(toast.count(), 0);
+    }
+    void reconnectAndRemovalLeaveTheOtherServerAndLocalLibraryAlone() {
+        FakeGReaderServer first, second;
+        QNetworkAccessManager nam;
+        Env e;
+        e.engine.setProviders(appProviders(e.store, nam));
+        const QString url = "https://example.test/rss";
+        const QString remoteId = "tag:google.com,2005:reader/item/0000000000000001";
+        const auto local = e.addFeedWithArticles(url, 1);
+        const auto saved = e.store.feeds(e.store.accountByKind("readlater")->id).first();
+        const auto connectServer = [&](FakeGReaderServer& server, const QString& name) {
+            server.subscriptions << FakeGReaderServer::Subscription{"feed/" + url, name, url, url, {}};
+            FakeGReaderServer::Item item;
+            item.longId = remoteId; item.feedStreamId = "feed/" + url; item.title = name;
+            item.url = "https://example.test/post"; item.published = QDateTime::currentSecsSinceEpoch();
+            server.items << item;
+            e.c.addFreshRssAccount(name, server.baseUrl(), server.email, server.password);
+        };
+        QSignalSpy connected(&e.c, &AppController::accountSetupSucceeded);
+        QSignalSpy finished(&e.engine, &SyncEngine::finished);
+        connectServer(first, "First");
+        QTRY_COMPARE(finished.size(), 1);
+        connectServer(second, "Second");
+        QTRY_COMPARE(finished.size(), 2);
+        QCOMPARE(connected.size(), 2);
+        const auto a = connected.first().first().toLongLong(), b = connected.last().first().toLongLong();
+        const auto one = e.store.articleByRemoteId(a, remoteId), two = e.store.articleByRemoteId(b, remoteId);
+        QVERIFY(one && two && one->id != two->id);
+        const auto requests = second.requests().size();
+        e.c.setStarred(two->id, true); // pending offline edit must not drain during the other login
+        e.c.setRead(one->id, true);
+        e.c.setStarred(one->id, true);
+        first.validToken = "replacement";
+        e.c.reloginAccount(a, first.password);
+        QTRY_COMPARE(finished.size(), 3);
+        QVERIFY(first.items.first().read && first.items.first().starred);
+        QCOMPARE(e.store.account(a)->authToken, first.validToken);
+        const auto beforeRemoval = first.requests().size();
+        e.c.refreshFeed(one->feedId);
+        QVERIFY(e.engine.isSyncing());
+        QVERIFY(e.c.removeAccount(a));
+        QTRY_COMPARE(finished.size(), 4);
+        QVERIFY(!e.store.article(one->id));
+        QCOMPARE(first.requests().size(), beforeRemoval + 1);
+        QCOMPARE(second.requests().size(), requests);
+        QVERIFY(!second.items.first().read && !second.items.first().starred);
+        QCOMPARE(e.store.pendingActions(b).size(), 1);
+        QVERIFY(!e.store.article(two->id)->isRead && e.store.article(two->id)->isStarred);
+        QCOMPARE(e.store.feeds(b).first().id, two->feedId);
+        QCOMPARE(e.store.feeds(e.local()).first().id, local);
+        QCOMPARE(e.store.feed(local)->url, url);
+        QCOMPARE(e.store.feeds(saved.accountId).first().id, saved.id);
+        e.c.refreshFeed(two->feedId);
+        QTRY_COMPARE(finished.size(), 5);
+        QVERIFY(second.items.first().starred && !second.items.first().read);
+        QCOMPARE(e.store.pendingActionCount(), 0);
     }
     void reloginReplacesToken() {
         Env e;

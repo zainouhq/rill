@@ -12,7 +12,7 @@ struct ActionQueue::Drain {
     DrainResult result;
     std::function<void(DrainResult)> done;
     bool pushing = false, completedInPush = false;
-    bool rejectedRead = false, deferredStream = false;
+    bool rejectedRead = false, deferredStream = false, warnedUnsupported = false;
 };
 
 ActionQueue::ActionQueue(Store& store, QObject* parent)
@@ -116,6 +116,16 @@ void ActionQueue::drainNext(const std::shared_ptr<Drain>& d) {
         const auto start = d->next;
         const auto next = m_store.pendingAction(d->ids[d->next++]);
         if (!next || next->accountId != d->accountId) continue;
+        // Keep unsupported intent for a capable provider, including stream ordering.
+        const auto caps = d->source->capabilities();
+        if (!caps.supportsAction(next->action)) {
+            if (!d->warnedUnsupported) {
+                qCWarning(rillSync) << "Deferring unsupported edits for account" << d->accountId;
+                d->warnedUnsupported = true;
+            }
+            if (next->action == "mark_all_read") d->deferredStream = true;
+            continue;
+        }
         // Stream membership can change before retry. Keep read edits in order
         // across any outstanding stream boundary, letting stars drain independently.
         if (next->action == "mark_all_read" && d->rejectedRead) d->deferredStream = true;
@@ -124,7 +134,7 @@ void ActionQueue::drainNext(const std::shared_ptr<Drain>& d) {
         QList<qint64> ids;
         QStringList remoteIds;
         const int limit = d->source->readBatchSize();
-        if (next->action == "read" && limit > 1 && start >= d->singleUntil) {
+        if (caps.accountWideArticleIds && next->action == "read" && limit > 1 && start >= d->singleUntil) {
             const auto reads = m_store.pendingReads(next->accountId, next->id, d->ids.last(), limit);
             if (!reads.isEmpty() && reads.first().first != next->id) continue;
             for (const auto& [id, remoteId] : reads) {
@@ -154,6 +164,13 @@ void ActionQueue::drainNext(const std::shared_ptr<Drain>& d) {
                 ++d->result.dropped;
                 continue;
             }
+            if (!caps.accountWideArticleIds && feed->remoteId.isEmpty()) {
+                // Let the authoritative listing repair a missing mapping.
+                // Keep the edit and its order across later stream reads.
+                if (next->action == "read" || next->action == "unread") d->rejectedRead = true;
+                continue;
+            }
+            article->feedRemoteId = feed->remoteId;
         }
         m_inFlight = ids;
         d->pushing = true;

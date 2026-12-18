@@ -38,6 +38,445 @@ class tst_syncengine : public QObject {
         e.setIntervalMinutes(15);
     }
 private slots:
+    void missingFeedIdentityDefersEditUntilSubscriptionRefresh() {
+        Store store; QVERIFY(store.open(":memory:"));
+        AccountRecord a; a.kind = "fake"; a.name = "Server"; a.id = store.addAccount(a);
+        FeedRecord f; f.accountId = a.id; f.url = "https://example.test/rss"; f.id = store.upsertFeed(f);
+        ArticleRecord item; item.feedId = f.id; item.title = item.guid = item.remoteId = "42"; item.isStarred = true;
+        const auto id = store.insertRemoteArticle(item);
+        SyncEngine e(store);
+        e.queue().record(a.id, id, "star", kNow);
+        QList<PendingAction> pushed;
+        e.setSourceFactory([&](const AccountRecord&, QObject* parent) {
+            auto* src = new FakeSource(parent);
+            src->caps.accountWideArticleIds = false;
+            src->pushedSink = &pushed;
+            src->subs.authoritative = true;
+            auto listed = f; listed.remoteId = "10";
+            src->subs.feeds << listed;
+            return src;
+        });
+        RUN_AND_WAIT(e, e.refreshAccount(a.id));
+        QVERIFY(pushed.isEmpty());
+        QCOMPARE(store.feed(f.id)->remoteId, "10");
+        QCOMPARE(store.pendingActionCount(), 1);
+        QCOMPARE(store.pendingActions(a.id).first().attempts, 0);
+        RUN_AND_WAIT(e, e.refreshAccount(a.id));
+        QCOMPARE(pushed.size(), 1);
+        QCOMPARE(store.pendingActionCount(), 0);
+        QVERIFY(store.article(id)->isStarred);
+    }
+    void remoteManualRetentionIsPerAccount() {
+        Store store; QVERIFY(store.open(":memory:"));
+        AccountRecord a; a.kind = "freshrss"; a.name = "Server";
+        auto feed = [&] {
+            FeedRecord f; f.accountId = store.addAccount(a); f.url = "https://example.test/rss"; f.remoteId = "10";
+            return store.upsertFeed(f);
+        };
+        const auto first = feed(), second = feed();
+        auto add = [&](qint64 id, QString key, bool star = false) {
+            ArticleRecord item; item.feedId = id; item.remoteId = item.title = item.guid = key;
+            item.publishedAt = 1; item.isRead = true; item.isStarred = star;
+            return store.insertRemoteArticle(item);
+        };
+        const auto old = add(first, "old"), saved = add(first, "saved", true), other = add(second, "old");
+        qint64 now = kNow;
+        SyncEngine e(store); e.setIntervalMinutes(0); e.setClock([&] { return now; });
+        e.setSourceFactory([](const AccountRecord&, QObject* parent) { return new FakeSource(parent); });
+        RUN_AND_WAIT(e, e.refreshFeed(first));
+        QVERIFY(!store.article(old));
+        QVERIFY(store.article(other) && store.article(saved));
+        const auto next = add(first, "next");
+        now += 3600;
+        RUN_AND_WAIT(e, e.refreshFeed(second));
+        QVERIFY(!store.article(other));
+        RUN_AND_WAIT(e, e.refreshFeed(first));
+        QVERIFY(store.article(next));
+        now += 86400;
+        RUN_AND_WAIT(e, e.refreshFeed(first));
+        QVERIFY(!store.article(next) && store.article(saved));
+    }
+    void replacementStreamCannotInheritPendingStar_data() {
+        QTest::addColumn<QString>("incomingId");
+        QTest::addColumn<QString>("incomingUrl");
+        QTest::addColumn<int>("originalIndex"); // -1 when the original stream was omitted
+        QTest::newRow("replacement") << "11" << "https://example.test/rss" << -1;
+        QTest::newRow("missing ID") << "" << "https://example.test/rss" << -1;
+        QTest::newRow("missing URL") << "10" << "" << -1;
+        for (int index : {0, 1}) {
+            QTest::addRow("duplicate URL original at %d", index) << "11" << "https://example.test/rss" << index;
+            QTest::addRow("duplicate ID original at %d", index) << "10" << "https://example.test/other" << index;
+        }
+    }
+    void replacementStreamCannotInheritPendingStar() {
+        QFETCH(QString, incomingId);
+        QFETCH(QString, incomingUrl);
+        QFETCH(int, originalIndex);
+        QTemporaryDir dir; const auto path = dir.filePath("stream.db");
+        FeedRecord f; f.remoteId = "10"; f.url = "https://example.test/rss";
+        qint64 id = 0;
+        {
+            Store store; QVERIFY(store.open(path));
+            AccountRecord a; a.kind = "fake"; a.name = "Server";
+            f.accountId = store.addAccount(a); f.id = store.upsertFeed(f);
+            ArticleRecord item; item.feedId = f.id; item.title = item.guid = item.remoteId = "42";
+            id = store.insertRemoteArticle(item);
+            SyncEngine e(store);
+            struct Listing : FakeSource {
+                using FakeSource::FakeSource;
+                Callback<SubscriptionSnapshot> reply;
+                void fetchSubscriptions(const QList<FeedRecord>&, Callback<SubscriptionSnapshot> done) override {
+                    reply = std::move(done);
+                }
+            };
+            auto* src = new Listing(&e);
+            src->caps.accountWideArticleIds = false;
+            e.setSourceFactory([&](const AccountRecord&, QObject*) { return src; });
+            e.refreshAccount(f.accountId);
+            QVERIFY(src->reply);
+            store.setStarred(id, true);
+            e.queue().record(f.accountId, id, "star", kNow);
+            auto replacement = f; replacement.remoteId = incomingId; replacement.url = incomingUrl;
+            SubscriptionSnapshot snap; snap.authoritative = true; snap.feeds << replacement;
+            if (originalIndex >= 0) snap.feeds.insert(originalIndex, f);
+            src->reply(Result<SubscriptionSnapshot>::success(snap));
+            QVERIFY(!e.isSyncing());
+            QVERIFY(!store.account(f.accountId)->lastError.isEmpty());
+            QCOMPARE(store.account(f.accountId)->lastSyncAt, 0);
+        }
+        Store store; QVERIFY(store.open(path));
+        QCOMPARE(store.feeds(f.accountId).size(), 1);
+        QCOMPARE(store.feed(f.id)->remoteId, "10");
+        QCOMPARE(store.feed(f.id)->url, f.url);
+        QVERIFY(store.article(id)->isStarred);
+        QCOMPARE(store.pendingActionCount(), 1);
+        SyncEngine e(store);
+        struct Retry : FakeSource {
+            using FakeSource::FakeSource;
+            void pushAction(const PendingAction&, const std::optional<ArticleRecord>& item, Callback<Unit> done) override {
+                QCOMPARE(item->feedRemoteId, "10");
+                done(Result<Unit>::success({}));
+            }
+        };
+        const bool replaced = incomingId == "11" && originalIndex < 0;
+        auto incoming = f; incoming.remoteId = replaced ? "11" : "10";
+        FeedRecord other; other.remoteId = "12"; other.url = "https://example.test/other";
+        int fetches = 0;
+        e.setClock([] { return kNow; });
+        e.setSourceFactory([&](const AccountRecord&, QObject* parent) {
+            auto* src = new Retry(parent);
+            src->caps.accountWideArticleIds = false;
+            src->subs.authoritative = true;
+            src->subs.feeds = {incoming, other};
+            src->onFetchItems = [&] { ++fetches; };
+            ArticleRecord item; item.feedRemoteId = incoming.remoteId;
+            item.title = item.guid = item.remoteId = "42";
+            src->batch.remoteArticles << item;
+            return src;
+        });
+        for (int pass = 1; pass <= 2; ++pass) {
+            RUN_AND_WAIT(e, e.refreshAccount(f.accountId));
+            QCOMPARE(store.pendingActionCount(), 0);
+            QCOMPARE(fetches, pass);
+            QCOMPARE(store.account(f.accountId)->lastSyncAt, kNow);
+            QCOMPARE(store.feeds(f.accountId).size(), 2);
+            const auto article = store.articleByRemoteId(f.accountId, "42");
+            QVERIFY(article);
+            QCOMPARE(article->feedId == f.id, !replaced);
+            QCOMPARE(article->isStarred, !replaced);
+        }
+    }
+    void emptySnapshotScopeSurvivesReopen_data() {
+        QTest::addColumn<QString>("scope");
+        QTest::newRow("all feeds omitted") << "none";
+        QTest::newRow("complete empty feed") << "feed";
+        QTest::newRow("complete empty account") << "account";
+    }
+    void emptySnapshotScopeSurvivesReopen() {
+        QFETCH(QString, scope);
+        QTemporaryDir dir; const auto path = dir.filePath("state.db");
+        qint64 id;
+        {
+            Store store; QVERIFY(store.open(path));
+            AccountRecord a; a.kind = "fake"; a.name = "Server";
+            FeedRecord f; f.accountId = store.addAccount(a); f.remoteId = "10"; f.url = "https://example.test/rss";
+            ArticleRecord item; item.feedId = store.upsertFeed(f); item.guid = item.remoteId = "42";
+            item.title = "Article"; item.isStarred = true; item.publishedAt = kNow;
+            id = store.insertRemoteArticle(item);
+            SyncEngine engine(store); engine.setClock([] { return kNow; });
+            engine.setSourceFactory([&](const AccountRecord&, QObject* parent) {
+                auto* src = new FakeSource(parent);
+                src->state.available = true;
+                if (scope != "account") {
+                    QHash<QString, RemoteStateIds> feeds;
+                    if (scope == "feed") feeds.insert(f.remoteId, {});
+                    src->state.byFeed = feeds;
+                }
+                return src;
+            });
+            RUN_AND_WAIT(engine, engine.refreshAccount(f.accountId));
+            QCOMPARE(store.account(f.accountId)->lastSyncAt, kNow);
+        }
+        Store reopened; QVERIFY(reopened.open(path));
+        const auto row = reopened.article(id);
+        QVERIFY(row);
+        QCOMPARE(row->isRead, scope != "none");
+        QCOMPARE(row->isStarred, scope == "none");
+    }
+    void manualLocalRefreshRunsRetention() {
+        Store store; QVERIFY(store.open(":memory:"));
+        AccountRecord a; a.kind = "local"; a.name = "Local";
+        FeedRecord f; f.accountId = store.addAccount(a); f.url = "https://example.test/rss";
+        f.id = store.upsertFeed(f);
+        ParsedItem old; old.guid = old.title = "Old"; old.publishedAt = QDateTime::fromSecsSinceEpoch(1);
+        store.upsertArticles(f.id, {old}, 1);
+        const auto id = store.articles({ViewKind::Feed, f.id}).first().id;
+        store.setRead(id, true);
+        SyncEngine e(store); e.setIntervalMinutes(0); e.setClock([] { return kNow; });
+        e.setSourceFactory([](const AccountRecord&, QObject* parent) { return new FakeSource(parent); });
+        RUN_AND_WAIT(e, e.refreshFeed(f.id));
+        QVERIFY(!store.article(id));
+    }
+    void ambiguousStateCannotOverwriteFeedLocalFlags_data() {
+        QTest::addColumn<QString>("secondId");
+        QTest::newRow("cached collision") << "42";
+        QTest::newRow("uncached collision") << "43";
+    }
+    void ambiguousStateCannotOverwriteFeedLocalFlags() {
+        QFETCH(QString, secondId);
+        QTemporaryDir dir; const auto path = dir.filePath("local-ids.db");
+        qint64 account = 0, first = 0, second = 0;
+        {
+            Store store; QVERIFY(store.open(path));
+            AccountRecord a; a.kind = "fake"; a.name = "Server"; account = store.addAccount(a);
+            auto add = [&](QString stream, bool starred) {
+                FeedRecord f; f.accountId = account; f.remoteId = stream; f.url = "https://example.test/" + stream;
+                ArticleRecord item; item.feedId = store.upsertFeed(f); item.guid = item.remoteId = stream == "first" ? QStringLiteral("42") : secondId;
+                item.title = stream; item.isStarred = starred; item.isRead = starred;
+                return store.insertRemoteArticle(item);
+            };
+            first = add("first", true); second = add("second", false);
+            SyncEngine e(store);
+            e.setSourceFactory([&](const AccountRecord&, QObject* parent) {
+                auto* src = new FakeSource(parent);
+                src->caps.accountWideArticleIds = secondId == "42"; // inconsistent provider or incomplete cache
+                src->state.available = true;
+                src->state.unreadRemoteIds.insert("42");
+                return src;
+            });
+            if (secondId == "42")
+                QTest::ignoreMessage(QtWarningMsg, QRegularExpression("^Ambiguous article state for account [0-9]+ article [0-9]+$"));
+            RUN_AND_WAIT(e, e.refreshAccount(account));
+            QVERIFY(store.article(first)->isStarred && store.article(first)->isRead);
+            QVERIFY(!store.article(second)->isStarred && !store.article(second)->isRead);
+            QVERIFY(!store.account(account)->lastError.isEmpty());
+            e.queue().record(account, first, "read", kNow);
+            e.queue().record(account, second, "read", kNow);
+        }
+        Store store; QVERIFY(store.open(path));
+        QVERIFY(store.article(first)->isStarred);
+        SyncEngine e(store);
+        QStringList streams;
+        struct Server : FakeSource {
+            using FakeSource::FakeSource;
+            QStringList* streams = nullptr;
+            int readBatchSize() const override { return 100; }
+            void pushReadBatch(const QStringList&, Callback<Unit> done) override { done(Result<Unit>::success({})); }
+            void pushAction(const PendingAction&, const std::optional<ArticleRecord>& item, Callback<Unit> done) override {
+                *streams << item->feedRemoteId;
+                done(Result<Unit>::success({}));
+            }
+        };
+        e.setSourceFactory([&](const AccountRecord&, QObject* parent) {
+            auto* src = new Server(parent);
+            src->caps.accountWideArticleIds = false;
+            src->streams = &streams;
+            src->state.available = true;
+            auto& feeds = src->state.byFeed.emplace();
+            feeds["first"].unreadRemoteIds.insert("42");
+            feeds["second"].starredRemoteIds.insert(secondId);
+            return src;
+        });
+        RUN_AND_WAIT(e, e.refreshAccount(account));
+        QCOMPARE(streams, (QStringList{"first", "second"}));
+        QVERIFY(!store.article(first)->isRead && !store.article(first)->isStarred);
+        QVERIFY(store.article(second)->isRead && store.article(second)->isStarred);
+        QVERIFY(store.account(account)->lastError.isEmpty());
+        QVERIFY(store.pendingActions(account).isEmpty());
+    }
+    void waitingEditCannotFollowReassignedFeedOrForeignFolder() {
+        Store store; QVERIFY(store.open(":memory:"));
+        AccountRecord a; a.kind = "fake"; a.name = "Server"; a.id = store.addAccount(a);
+        FeedRecord f; f.accountId = a.id; f.remoteId = "10"; f.url = "https://example.test/rss";
+        f.id = store.upsertFeed(f);
+        FolderRecord folder; folder.accountId = store.addAccount(a); folder.remoteId = "33"; folder.title = "News";
+        SubscriptionChange change{SubscriptionChange::Kind::MoveFeed};
+        change.accountId = a.id; change.feedId = f.id; change.folderId = store.upsertFolder(folder);
+        SyncEngine e(store);
+        int failures = 0, calls = 0;
+        auto failed = [&](Result<Unit> result) { QVERIFY(!result.ok); ++failures; };
+        e.setSourceFactory([&](const AccountRecord&, QObject* parent) {
+            auto* src = new FakeSource(parent);
+            src->caps.subscriptionChanges.insert(change.kind);
+            src->onChange = [&](const SubscriptionChange&, Callback<Unit> done) {
+                ++calls; done(Result<Unit>::success({}));
+            };
+            src->onFetchItems = [&] {
+                e.applySubscriptionChange(change, failed);
+                f.remoteId = "11";
+                QCOMPARE(store.upsertFeed(f), f.id);
+            };
+            return src;
+        });
+        e.applySubscriptionChange(change, failed);
+        QCOMPARE(failures, 1);
+        change.folderId = 0;
+        RUN_AND_WAIT(e, e.refreshFeed(f.id));
+        QCOMPARE(failures, 2);
+        QCOMPARE(calls, 0);
+    }
+    void subscriptionChangesShareTheSyncQueue() {
+        Store store; QVERIFY(store.open(":memory:"));
+        AccountRecord a; a.kind = "fake"; a.name = "Server"; a.id = store.addAccount(a);
+        FeedRecord f; f.accountId = a.id; f.remoteId = "10"; f.url = "https://example.test/rss";
+        f.id = store.upsertFeed(f);
+        SyncEngine e(store);
+        SubscriptionChange change{SubscriptionChange::Kind::RenameFeed};
+        change.accountId = a.id; change.feedId = f.id; change.title = "Renamed";
+        QStringList events;
+        Callback<Unit> reply;
+        e.setSourceFactory([&](const AccountRecord&, QObject* parent) {
+            auto* src = new FakeSource(parent);
+            src->caps.subscriptionChanges.insert(SubscriptionChange::Kind::RenameFeed);
+            src->onFetchItems = [&] {
+                events << "fetch";
+                if (events.size() == 1) {
+                    e.applySubscriptionChange(change, [&](Result<Unit> result) {
+                        QVERIFY(result.ok);
+                        events << "done";
+                    });
+                    events << "fetched";
+                }
+            };
+            src->onChange = [&](const SubscriptionChange& request, Callback<Unit> done) {
+                QCOMPARE(request.feedRemoteId, "10");
+                QCOMPARE(request.title, "Renamed");
+                events << "rename";
+                reply = std::move(done);
+            };
+            return src;
+        });
+        e.refreshAll(true);
+        QCOMPARE(events, (QStringList{"fetch", "fetched", "rename"}));
+        e.refreshAll(true);
+        QVERIFY(e.isSyncing());
+        QVERIFY(reply);
+        reply(Result<Unit>::success({}));
+        QCOMPARE(events, (QStringList{"fetch", "fetched", "rename", "done", "fetch"}));
+        QVERIFY(!e.isSyncing());
+        QVERIFY(store.feed(f.id)->title != change.title); // only an authoritative listing can confirm it
+    }
+    void subscriptionChangesRejectUnsupportedForeignAndRemovedTargets() {
+        Store store; QVERIFY(store.open(":memory:"));
+        AccountRecord a; a.kind = "fake"; a.name = "Server"; a.id = store.addAccount(a);
+        const auto other = store.addAccount(a);
+        FeedRecord f; f.accountId = a.id; f.remoteId = "10"; f.url = "https://example.test/rss";
+        f.id = store.upsertFeed(f);
+        SyncEngine e(store);
+        int calls = 0, failures = 0;
+        Callback<Unit> reply;
+        e.setSourceFactory([&](const AccountRecord&, QObject* parent) {
+            auto* src = new FakeSource(parent);
+            src->caps.subscriptionChanges.insert(SubscriptionChange::Kind::Unsubscribe);
+            src->onChange = [&](const SubscriptionChange&, Callback<Unit> done) {
+                ++calls; reply = std::move(done);
+            };
+            return src;
+        });
+        auto failed = [&](Result<Unit> r) { QVERIFY(!r.ok); ++failures; };
+        SubscriptionChange change{SubscriptionChange::Kind::RenameFeed};
+        change.feedId = f.id; change.title = "Renamed"; change.accountId = a.id;
+        e.applySubscriptionChange(change, failed);
+        change.kind = SubscriptionChange::Kind::Unsubscribe;
+        change.accountId = other;
+        e.applySubscriptionChange(change, failed);
+        QCOMPARE(failures, 2);
+        QCOMPARE(calls, 0);
+        change.accountId = a.id;
+        e.applySubscriptionChange(change, failed);
+        e.applySubscriptionChange(change, failed);
+        QCOMPARE(calls, 1);
+        store.removeAccount(a.id);
+        QVERIFY(reply);
+        reply(Result<Unit>::success({}));
+        QCOMPARE(calls, 1);
+        QCOMPARE(failures, 4);
+        QVERIFY(!e.isSyncing());
+        QVERIFY(store.account(other));
+    }
+    void overlappingRemoteIdsStayWithTheirAccount() {
+        Store store; QVERIFY(store.open(":memory:"));
+        auto add = [&](QString kind, QString name) {
+            AccountRecord a; a.kind = kind; a.name = name; a.endpoint = "https://" + name;
+            FeedRecord f; f.accountId = store.addAccount(a); f.url = "https://example.test/rss";
+            if (kind != "local") f.remoteId = "10";
+            f.id = store.upsertFeed(f);
+            return f;
+        };
+        const auto local = add("local", "local");
+        const auto a = add("fake", "first"), b = add("fake", "second");
+        SyncEngine e(store); e.setRetentionDays(0);
+        QList<PendingAction> pushed;
+        bool reconnect = false, remove = false;
+        e.setSourceFactory([&](const AccountRecord& account, QObject* parent) -> Source* {
+            if (account.kind != "fake") return nullptr;
+            auto* src = new FakeSource(parent);
+            src->pushedSink = &pushed;
+            ArticleRecord item; item.feedRemoteId = "10"; item.remoteId = item.guid = "42";
+            item.title = account.name;
+            src->batch.remoteArticles << item;
+            if (account.id == a.accountId && reconnect) {
+                src->onFetchItems = [&] { store.setAccountAuthToken(a.accountId, "new"); };
+                // A stale pre-resolved row must not redirect this account's response.
+                item.feedId = b.id;
+                src->batch.remoteArticles << item;
+                item.feedId = local.id;
+                src->batch.remoteArticles << item;
+            }
+            if (account.id == a.accountId && remove)
+                src->onFetchItems = [&] { store.removeAccount(a.accountId); };
+            return src;
+        });
+        RUN_AND_WAIT(e, e.refreshAll(true));
+        const auto first = store.articles({ViewKind::Feed, a.id}).first();
+        const auto second = store.articles({ViewKind::Feed, b.id}).first();
+        QCOMPARE(store.articleByRemoteId(b.accountId, "42", b.id)->id, second.id);
+        QVERIFY(!store.articleByRemoteId(a.accountId, "42", b.id));
+        store.setRead(first.id, true); store.setStarred(first.id, true);
+        e.queue().record(a.accountId, first.id, "read", kNow);
+        e.queue().record(a.accountId, first.id, "star", kNow);
+        reconnect = true;
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression("^Article feed mismatch for account [0-9]+ feed [0-9]+$"));
+        RUN_AND_WAIT(e, e.refreshFeed(a.id));
+        QCOMPARE(pushed.size(), 2);
+        for (const auto& action : pushed) QCOMPARE(action.accountId, a.accountId);
+        QCOMPARE(store.account(a.accountId)->authToken, "new");
+        QCOMPARE(store.article(second.id)->title, "second");
+        QVERIFY(store.articles({ViewKind::Feed, local.id}).isEmpty());
+        QVERIFY(!store.account(a.accountId)->lastError.isEmpty());
+        reconnect = false;
+        RUN_AND_WAIT(e, e.refreshFeed(a.id));
+        QVERIFY(store.account(a.accountId)->lastError.isEmpty());
+        QVERIFY(store.article(first.id)->isRead && store.article(first.id)->isStarred);
+        remove = true;
+        RUN_AND_WAIT(e, e.refreshFeed(a.id));
+        QVERIFY(!store.account(a.accountId));
+        QVERIFY(!store.article(first.id));
+        QVERIFY(!store.article(second.id)->isRead);
+        QVERIFY(!store.article(second.id)->isStarred);
+        QCOMPARE(store.feeds(b.accountId).first().id, b.id);
+        QCOMPARE(store.feeds(local.accountId).first().id, local.id);
+    }
     void refreshFromOldAddressCannotOverwriteCorrection() {
         FakeHttpServer server;
         Store store; QVERIFY(store.open(":memory:"));

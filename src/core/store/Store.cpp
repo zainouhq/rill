@@ -951,6 +951,24 @@ QString Store::viewWhere(const ViewSelector& view, QVariantList& binds, const QS
     return where;
 }
 
+// Unread actions cover all matching pages, independently of sticky rows in the list.
+QString Store::unreadWhere(const ViewSelector& view, QVariantList& binds, const QString& query,
+                           const QSet<qint64>& excludedAccounts) const {
+    QString where = viewWhere(view, binds);
+    if (!query.isEmpty()) {
+        const auto match = ftsQuery(query);
+        if (match.isEmpty()) return where + " AND 0";
+        where += " AND a.id IN (SELECT rowid FROM articles_fts WHERE articles_fts MATCH ?)";
+        binds << match;
+    }
+    if (!excludedAccounts.isEmpty()) {
+        where += " AND a.feed_id NOT IN (SELECT id FROM feeds WHERE account_id IN ("
+            + QStringList(excludedAccounts.size(), "?").join(',') + "))";
+        for (auto id : excludedAccounts) binds << id;
+    }
+    return where;
+}
+
 UpsertResult Store::upsertArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 fetchedAt, bool complete) {
     UpsertResult result;
     if (!beginBulk()) return {};
@@ -1050,13 +1068,28 @@ bool Store::writeArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 
     return true;
 }
 
-qint64 Store::insertRemoteArticle(const ArticleRecord& a) {
+qint64 Store::insertRemoteArticle(const ArticleRecord& a, qint64 uniqueInAccount) {
+    // Check both keys in the existing lookup, before the batch can commit.
+    // The remote ID may already belong to a row from an earlier refresh.
     QSqlQuery find(m_db);
-    find.prepare("SELECT id FROM articles WHERE feed_id = ? AND guid = ?");
+    QString sql = QStringLiteral("SELECT id, feed_id, guid FROM articles WHERE (feed_id = ? AND guid = ?)");
+    const bool checkRemote = uniqueInAccount && !a.remoteId.isEmpty();
+    if (checkRemote)
+        sql += " OR (remote_id = ? AND EXISTS (SELECT 1 FROM feeds f WHERE f.id = articles.feed_id AND f.account_id = ?))";
+    find.prepare(sql);
     find.addBindValue(a.feedId); find.addBindValue(a.guid);
+    if (checkRemote) {
+        find.addBindValue(a.remoteId);
+        find.addBindValue(uniqueInAccount);
+    }
     const QString body = a.bodyText.isEmpty() ? HtmlText::toPlainText(a.contentHtml.isEmpty() ? a.readerHtml : a.contentHtml) : a.bodyText;
-    if (exec(find, "insertRemoteArticle/find") && find.next()) {
+    if (!exec(find, "insertRemoteArticle/find")) return 0;
+    if (find.next()) {
         const qint64 id = find.value(0).toLongLong();
+        if (checkRemote && (find.value(1).toLongLong() != a.feedId || find.value(2).toString() != a.guid || find.next())) {
+            qCWarning(rillStore) << "Conflicting remote article identity for account" << uniqueInAccount << "feed" << a.feedId;
+            return 0;
+        }
         QSqlQuery q(m_db);
         q.prepare("UPDATE articles SET remote_id=?, url=?, title=?, author=?, summary=?, content_html=?, body_text=?, "
                   "reader_html=COALESCE(?, CASE WHEN url IS ? THEN reader_html END) WHERE id=?");
@@ -1167,12 +1200,20 @@ QList<ArticleRecord> Store::articlesByIds(const QList<qint64>& ids, Fields field
     return out;
 }
 
-std::optional<ArticleRecord> Store::articleByRemoteId(const QString& remoteId) const {
+std::optional<ArticleRecord> Store::articleByRemoteId(qint64 accountId, const QString& remoteId,
+                                                      std::optional<qint64> feedId) const {
     QSqlQuery q(m_db);
-    q.prepare(QStringLiteral("SELECT %1 FROM articles WHERE remote_id = ?").arg(kArticleColumns));
+    q.prepare(QStringLiteral("SELECT %1 FROM articles WHERE remote_id = ? "
+                             "AND feed_id IN (SELECT id FROM feeds WHERE account_id = ?) "
+                             "AND (? IS NULL OR feed_id = ?) LIMIT 2").arg(kArticleColumns));
     q.addBindValue(remoteId);
-    if (exec(q, "articleByRemoteId") && q.next()) return articleFrom(q);
-    return std::nullopt;
+    q.addBindValue(accountId);
+    q.addBindValue(optId(feedId));
+    q.addBindValue(optId(feedId));
+    if (!exec(q, "articleByRemoteId") || !q.next()) return std::nullopt;
+    const auto article = articleFrom(q);
+    if (q.next()) return std::nullopt; // Ambiguous without a feed.
+    return article;
 }
 
 void Store::setRead(qint64 articleId, bool read) {
@@ -1199,15 +1240,9 @@ bool Store::setReaderHtml(qint64 articleId, const QString& url, const QString& h
 }
 
 QHash<qint64, qint64> Store::unreadSnapshot(const ViewSelector& view, qint64 cutoffFetchedAt,
-                                             const QString& query) const {
+                                             const QString& query, const QSet<qint64>& excludedAccounts) const {
     QVariantList binds;
-    QString where = viewWhere(view, binds);
-    if (!query.isEmpty()) {
-        const auto match = ftsQuery(query);
-        if (match.isEmpty()) return {};
-        where += " AND a.id IN (SELECT rowid FROM articles_fts WHERE articles_fts MATCH ?)";
-        binds << match;
-    }
+    const QString where = unreadWhere(view, binds, query, excludedAccounts);
     QSqlQuery q(m_db);
     q.prepare(QStringLiteral("SELECT a.id, a.unread_revision FROM articles a "
                              "WHERE a.is_read = 0 AND a.fetched_at <= ? AND %1").arg(where));
@@ -1220,12 +1255,13 @@ QHash<qint64, qint64> Store::unreadSnapshot(const ViewSelector& view, qint64 cut
     return revisions;
 }
 
-MarkAllReadResult Store::markAllRead(const ViewSelector& view, qint64 cutoffFetchedAt) {
-    const auto snapshot = unreadSnapshot(view, cutoffFetchedAt);
+MarkAllReadResult Store::markAllRead(const ViewSelector& view, qint64 cutoffFetchedAt, const QSet<qint64>& excludedAccounts) {
+    const auto snapshot = unreadSnapshot(view, cutoffFetchedAt, {}, excludedAccounts);
     return markReadByIds(snapshot.keys(), snapshot);
 }
 
-MarkAllReadResult Store::markReadByIds(const QList<qint64>& ids, const QHash<qint64, qint64>& revisions) {
+MarkAllReadResult Store::markReadByIds(const QList<qint64>& ids, const QHash<qint64, qint64>& revisions,
+                                       const QSet<qint64>& excludedAccounts) {
     MarkAllReadResult result;
     if (ids.isEmpty() || !beginBulk()) return {};
     constexpr int kChunk = 500;
@@ -1242,6 +1278,7 @@ MarkAllReadResult Store::markReadByIds(const QList<qint64>& ids, const QHash<qin
         QList<qint64> eligible;
         while (sel.next()) {
             const auto id = sel.value(0).toLongLong();
+            if (excludedAccounts.contains(sel.value(1).toLongLong())) continue;
             if (!revisions.isEmpty() && revisions.value(id, -1) != sel.value(2).toLongLong()) continue;
             eligible << id;
             result.idsByAccount[sel.value(1).toLongLong()] << id;
@@ -1302,8 +1339,11 @@ QSet<QString> Store::remoteIdsForAccount(qint64 accountId) const {
     return out;
 }
 
-RemoteStateResult Store::applyRemoteState(qint64 accountId, const QSet<QString>& unread, const QSet<QString>& starred) {
+RemoteStateResult Store::applyRemoteState(qint64 accountId, const QSet<QString>& unread, const QSet<QString>& starred,
+                                          const std::optional<QHash<QString, RemoteStateIds>>& byFeed) {
     RemoteStateResult result;
+    if (byFeed && (!unread.isEmpty() || !starred.isEmpty())) return {};
+    if (byFeed && byFeed->isEmpty()) return {.ok = true};
     if (!beginBulk()) return {};
 
     // A pending mark_all_read means the user's bulk "read" intent hasn't reached the server yet:
@@ -1329,14 +1369,32 @@ RemoteStateResult Store::applyRemoteState(qint64 accountId, const QSet<QString>&
     // A queued star should not prevent a remote read from arriving, or vice versa.
     q.prepare("SELECT a.id, a.remote_id, a.is_read, a.is_starred, a.feed_id, f.folder_id, "
               "EXISTS (SELECT 1 FROM pending_actions p WHERE p.article_id = a.id AND p.account_id = f.account_id AND p.action IN ('read','unread')), "
-              "EXISTS (SELECT 1 FROM pending_actions p WHERE p.article_id = a.id AND p.account_id = f.account_id AND p.action IN ('star','unstar')) "
+              "EXISTS (SELECT 1 FROM pending_actions p WHERE p.article_id = a.id AND p.account_id = f.account_id AND p.action IN ('star','unstar')), f.remote_id "
               "FROM articles a JOIN feeds f ON f.id = a.feed_id WHERE f.account_id = ? AND a.remote_id IS NOT NULL");
     q.addBindValue(accountId);
+    QSet<QString> seen;
     if (exec(q, "applyRemoteState/select")) {
         while (q.next()) {
             const qint64 id = q.value(0).toLongLong();
             const QString rid = q.value(1).toString();
-            const bool wantRead = !unread.contains(rid), wantStar = starred.contains(rid);
+            bool wantRead, wantStar;
+            if (!byFeed) {
+                // A bare ID cannot describe independent flags for two feeds.
+                const auto before = seen.size();
+                seen.insert(rid);
+                if (before == seen.size()) {
+                    qCWarning(rillStore) << "Ambiguous article state for account" << accountId << "article" << id;
+                    endBulk(false);
+                    return {};
+                }
+                wantRead = !unread.contains(rid);
+                wantStar = starred.contains(rid);
+            } else {
+                const auto feed = byFeed->constFind(q.value(8).toString());
+                if (feed == byFeed->cend()) continue;
+                wantRead = !feed->unreadRemoteIds.contains(rid);
+                wantStar = feed->starredRemoteIds.contains(rid);
+            }
             const bool readGated = gateAll || q.value(6).toBool() || gatedFeeds.contains(q.value(4).toLongLong())
                                    || (!q.value(5).isNull() && gatedFolders.contains(q.value(5).toLongLong()));
             if (!readGated && q.value(2).toBool() != wantRead) { setRead(id, wantRead); ++result.readChanged; }
@@ -1348,9 +1406,9 @@ RemoteStateResult Store::applyRemoteState(qint64 accountId, const QSet<QString>&
     return result;
 }
 
-int Store::unreadCount(const ViewSelector& view) const {
+int Store::unreadCount(const ViewSelector& view, const QString& query, const QSet<qint64>& excludedAccounts) const {
     QVariantList binds;
-    const QString where = viewWhere(view, binds);
+    const QString where = unreadWhere(view, binds, query, excludedAccounts);
     QSqlQuery q(m_db);
     q.prepare(QStringLiteral("SELECT COUNT(*) FROM articles a WHERE a.is_read = 0 AND %1").arg(where));
     for (const auto& b : binds) q.addBindValue(b);
@@ -1358,10 +1416,10 @@ int Store::unreadCount(const ViewSelector& view) const {
     return q.value(0).toInt();
 }
 
-QList<qint64> Store::unreadAccountIds(const ViewSelector& view) const {
+QList<qint64> Store::unreadAccountIds(const ViewSelector& view, const QString& query) const {
     QList<qint64> out;
     QVariantList binds;
-    const QString where = viewWhere(view, binds);
+    const QString where = unreadWhere(view, binds, query);
     QSqlQuery q(m_db);
     q.prepare(QStringLiteral("SELECT DISTINCT f.account_id FROM articles a JOIN feeds f ON f.id = a.feed_id "
                              "WHERE a.is_read = 0 AND %1").arg(where));
@@ -1455,12 +1513,15 @@ UnreadCounts Store::unreadCounts() const {
     return c;
 }
 
-int Store::prune(int retentionDays, qint64 now) {
+int Store::prune(int retentionDays, qint64 now, const QList<qint64>& accountIds) {
     // Rows with a queued action stay: the FK cascade would drop the action and the server would never learn.
-    const QString where = QStringLiteral(
+    QString where = QStringLiteral(
         "is_read = 1 AND is_starred = 0 AND published_at < ? AND feed_id NOT IN "
         "(SELECT f.id FROM feeds f JOIN accounts ac ON ac.id = f.account_id WHERE ac.kind = 'readlater') "
         "AND NOT EXISTS (SELECT 1 FROM pending_actions p WHERE p.article_id = articles.id)");
+    if (!accountIds.isEmpty())
+        where += " AND feed_id IN (SELECT id FROM feeds WHERE account_id IN ("
+            + QStringList(accountIds.size(), "?").join(',') + "))";
     const qint64 cutoff = now - qint64(retentionDays) * 86400;
     if (!beginBulk()) return 0;
     // Locally fetched rows (no remote id) leave a tombstone so the next fetch of a feed that still
@@ -1471,11 +1532,13 @@ int Store::prune(int retentionDays, qint64 now) {
                  "SELECT feed_id, COALESCE(source_guid, guid), ?, address_revision FROM articles WHERE remote_id IS NULL "
                  "AND address_revision = (SELECT address_revision FROM feeds WHERE id = articles.feed_id) AND " + where);
     mark.addBindValue(now); mark.addBindValue(cutoff);
+    for (auto id : accountIds) mark.addBindValue(id);
     int n = 0;
     if (exec(mark, "prune/tombstones")) {
         QSqlQuery q(m_db);
         q.prepare("DELETE FROM articles WHERE " + where);
         q.addBindValue(cutoff);
+        for (auto id : accountIds) q.addBindValue(id);
         if (exec(q, "prune")) n = q.numRowsAffected();
     }
     if (n > 0) signalArticlesChanged();
@@ -1546,6 +1609,24 @@ QList<QPair<qint64, QString>> Store::pendingReads(qint64 accountId, qint64 first
         out.append({q.value(0).toLongLong(), remoteId});
     }
     return out;
+}
+
+QSet<qint64> Store::pendingFeedIds(qint64 accountId, bool includeArticleEdits) const {
+    // Feed-scoped reads always depend on the stream. Single edits also do
+    // when the provider assigns article IDs within a feed.
+    QSqlQuery q(m_db);
+    q.prepare("SELECT p.scope, a.feed_id FROM pending_actions p LEFT JOIN articles a ON a.id = p.article_id "
+              "WHERE p.account_id = ? AND (p.action = 'mark_all_read' OR ?)");
+    q.addBindValue(accountId);
+    q.addBindValue(includeArticleEdits);
+    QSet<qint64> ids;
+    if (!exec(q, "pendingFeedIds")) return ids;
+    while (q.next()) {
+        const auto scope = q.value(0).toString();
+        if (scope.startsWith("feed:")) ids.insert(scope.section('|', 0, 0).mid(5).toLongLong());
+        if (!q.isNull(1)) ids.insert(q.value(1).toLongLong());
+    }
+    return ids;
 }
 
 QList<PendingAction> Store::pendingActions(qint64 accountId) const {

@@ -49,6 +49,63 @@ class tst_freshrsssource : public QObject {
                   << item("0000000000000004", "four", kNow - 300, false, false, "feed/https://other/feed");
     }
 private slots:
+    void conflictingArticleStreamRollsBackAndCorrectedRetryAdvances() {
+        Env e(&nam); seedServer(e.srv);
+        RUN_AND_WAIT(e.engine, e.engine.refreshAccount(e.acc));
+        const auto original = e.store.articleByRemoteId(e.acc, e.srv.items[0].longId);
+        QVERIFY(original);
+        const auto next = item("0000000000000005", "new", kNow + 1);
+        e.srv.items << next;
+        e.srv.items[0].feedStreamId = "feed/https://other/feed";
+        e.engine.setClock([] { return kNow + 60; });
+        RUN_AND_WAIT(e.engine, e.engine.refreshAccount(e.acc));
+        QVERIFY(!e.store.account(e.acc)->lastError.isEmpty());
+        QCOMPARE(e.store.account(e.acc)->lastSyncAt, kNow);
+        QVERIFY(!e.store.articleByRemoteId(e.acc, next.longId));
+        const auto kept = e.store.articleByRemoteId(e.acc, e.srv.items[0].longId);
+        QVERIFY(kept);
+        QCOMPARE(kept->id, original->id);
+        e.srv.items[0].feedStreamId = "feed/https://site/feed";
+        RUN_AND_WAIT(e.engine, e.engine.refreshAccount(e.acc));
+        QCOMPARE(e.store.account(e.acc)->lastError, QString());
+        QCOMPARE(e.store.account(e.acc)->lastSyncAt, kNow + 60);
+        QVERIFY(e.store.articleByRemoteId(e.acc, next.longId));
+    }
+    void pendingFeedReadCannotFollowReplacementStream() {
+        QTemporaryDir dir; const auto path = dir.filePath("pending.db");
+        FakeGReaderServer srv;
+        srv.subscriptions << FakeGReaderServer::Subscription{"feed/10", "Site", "https://site/feed", {}, {}};
+        AccountRecord a; a.kind = "freshrss"; a.name = "Server"; a.endpoint = srv.baseUrl(); a.authToken = srv.validToken;
+        const auto factory = [this](Store& store) {
+            return [this, &store](const AccountRecord& account, QObject* parent) {
+                return new FreshRssSource(&nam, account, store.feeds(account.id), store.folders(account.id), parent);
+            };
+        };
+        qint64 feedId;
+        {
+            Store store; QVERIFY(store.open(path));
+            a.id = store.addAccount(a);
+            SyncEngine engine(store); engine.setSourceFactory(factory(store));
+            RUN_AND_WAIT(engine, engine.refreshAccount(a.id));
+            QCOMPARE(store.feeds(a.id).size(), 1);
+            feedId = store.feeds(a.id).first().id;
+            srv.subscriptions.first().id = "feed/11";
+            engine.refreshAccount(a.id);
+            QVERIFY(engine.isSyncing());
+            QVERIFY(engine.queue().recordMarkAllRead(a.id, "feed:" + QString::number(feedId), kNow, kNow));
+            QTRY_VERIFY(!engine.isSyncing());
+            QCOMPARE(store.pendingActionCount(), 1);
+            QVERIFY(store.account(a.id)->lastError.contains("pending", Qt::CaseInsensitive));
+        }
+        Store store; QVERIFY(store.open(path));
+        SyncEngine engine(store); engine.setSourceFactory(factory(store));
+        RUN_AND_WAIT(engine, engine.refreshAccount(a.id));
+        QCOMPARE(srv.markAllCalls.size(), 1);
+        QCOMPARE(srv.markAllCalls.first().section('|', 0, 0), "feed/10");
+        QCOMPARE(store.pendingActionCount(), 0);
+        QVERIFY(store.account(a.id)->lastError.isEmpty());
+        QCOMPARE(store.feed(feedId)->remoteId, "feed/11");
+    }
     void partialSubscriptionsPreserveHistoryAndPendingActions() {
         Env e(&nam); seedServer(e.srv);
         RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
@@ -78,7 +135,7 @@ private slots:
         QFETCH(bool, range);
         Env e(&nam); seedServer(e.srv);
         RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
-        const auto other = e.store.articleByRemoteId("tag:google.com,2005:reader/item/0000000000000004");
+        const auto other = e.store.articleByRemoteId(e.acc, "tag:google.com,2005:reader/item/0000000000000004");
         QVERIFY(other);
         e.srv.overridePath = "/reader/api/0/subscription/list";
         e.srv.overrideStatus = status;
@@ -128,7 +185,7 @@ private slots:
         QVERIFY(e.store.articles({ViewKind::All}).isEmpty());
         RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
         QCOMPARE(e.store.account(e.acc)->lastSyncAt, kNow);
-        const auto retrieved = e.store.articleByRemoteId(old.longId);
+        const auto retrieved = e.store.articleByRemoteId(e.acc, old.longId);
         QVERIFY(retrieved && retrieved->isStarred);
         QCOMPARE(e.store.articles({ViewKind::All}).size(), 4);
     }
@@ -141,7 +198,7 @@ private slots:
         QFETCH(bool, read);
         Env e(&nam); seedServer(e.srv);
         RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
-        const auto id = e.store.articleByRemoteId(e.srv.items.first().longId)->id;
+        const auto id = e.store.articleByRemoteId(e.acc, e.srv.items.first().longId)->id;
         const auto edit = [&](bool on) {
             if (read) e.store.setRead(id, on);
             else e.store.setStarred(id, on);
@@ -198,7 +255,7 @@ private slots:
         QCOMPARE(site.remoteId, "feed/https://site/feed"); QCOMPARE(site.title, "Site"); QCOMPARE(site.siteUrl, "https://site/"); QCOMPARE(*site.folderId, folders[0].id);
         const auto all = e.store.articles({ViewKind::All});
         QCOMPARE(all.size(), 3);                                          // one, two, four; "three" is old and read
-        const auto two = *e.store.articleByRemoteId("tag:google.com,2005:reader/item/0000000000000002");
+        const auto two = *e.store.articleByRemoteId(e.acc, "tag:google.com,2005:reader/item/0000000000000002");
         QVERIFY(two.isRead); QVERIFY(two.isStarred); QCOMPARE(two.feedId, site.id); QCOMPARE(two.contentHtml, "<p>two</p>"); QCOMPARE(two.publishedAt, kNow - 200);
         QCOMPARE(e.store.unreadCounts().perAccount.value(e.acc), 2);
         QCOMPARE(e.store.account(e.acc)->lastSyncAt, kNow);
@@ -211,9 +268,9 @@ private slots:
         e.srv.items[0].read = true;                                        // "one" read elsewhere
         e.srv.items[1].starred = false;                                     // "two" unstarred elsewhere
         RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
-        QVERIFY(e.store.articleByRemoteId("tag:google.com,2005:reader/item/0000000000000005").has_value());
-        QVERIFY(e.store.articleByRemoteId("tag:google.com,2005:reader/item/0000000000000001")->isRead);
-        QVERIFY(!e.store.articleByRemoteId("tag:google.com,2005:reader/item/0000000000000002")->isStarred);
+        QVERIFY(e.store.articleByRemoteId(e.acc, "tag:google.com,2005:reader/item/0000000000000005").has_value());
+        QVERIFY(e.store.articleByRemoteId(e.acc, "tag:google.com,2005:reader/item/0000000000000001")->isRead);
+        QVERIFY(!e.store.articleByRemoteId(e.acc, "tag:google.com,2005:reader/item/0000000000000002")->isStarred);
         bool usedOt = false;
         for (int i = before; i < e.srv.requests().size(); ++i) if (e.srv.requests()[i].path.contains("stream/contents") && e.srv.requests()[i].query.contains("ot=")) usedOt = true;
         QVERIFY(usedOt);
@@ -222,22 +279,22 @@ private slots:
         Env e(&nam); seedServer(e.srv);
         RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
         QCOMPARE(e.store.feeds(e.acc).size(), 2);
-        QVERIFY(e.store.articleByRemoteId("tag:google.com,2005:reader/item/0000000000000001").has_value());   // "site" feed
-        QVERIFY(e.store.articleByRemoteId("tag:google.com,2005:reader/item/0000000000000004").has_value());   // "other" feed
+        QVERIFY(e.store.articleByRemoteId(e.acc, "tag:google.com,2005:reader/item/0000000000000001").has_value());   // "site" feed
+        QVERIFY(e.store.articleByRemoteId(e.acc, "tag:google.com,2005:reader/item/0000000000000004").has_value());   // "other" feed
         // Unsubscribe "site" on the server: the next reconcile should drop the feed and cascade its articles.
         e.srv.subscriptions.removeIf([](const FakeGReaderServer::Subscription& s) { return s.id == "feed/https://site/feed"; });
         RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
         const auto feeds = e.store.feeds(e.acc);
         QCOMPARE(feeds.size(), 1);
         QCOMPARE(feeds[0].url, "https://other/feed");
-        QVERIFY(!e.store.articleByRemoteId("tag:google.com,2005:reader/item/0000000000000001").has_value());
-        QVERIFY(!e.store.articleByRemoteId("tag:google.com,2005:reader/item/0000000000000002").has_value());
-        QVERIFY(e.store.articleByRemoteId("tag:google.com,2005:reader/item/0000000000000004").has_value());   // other feed's article remains
+        QVERIFY(!e.store.articleByRemoteId(e.acc, "tag:google.com,2005:reader/item/0000000000000001").has_value());
+        QVERIFY(!e.store.articleByRemoteId(e.acc, "tag:google.com,2005:reader/item/0000000000000002").has_value());
+        QVERIFY(e.store.articleByRemoteId(e.acc, "tag:google.com,2005:reader/item/0000000000000004").has_value());   // other feed's article remains
     }
     void pushesQueuedActionsBeforeFetching() {
         Env e(&nam); seedServer(e.srv);
         RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
-        const auto one = *e.store.articleByRemoteId("tag:google.com,2005:reader/item/0000000000000001");
+        const auto one = *e.store.articleByRemoteId(e.acc, "tag:google.com,2005:reader/item/0000000000000001");
         e.store.setRead(one.id, true);
         e.engine.queue().record(e.acc, one.id, "read", kNow);
         e.engine.queue().recordMarkAllRead(e.acc, "feed:" + QString::number(one.feedId), kNow - 50, kNow);
@@ -246,13 +303,13 @@ private slots:
         QCOMPARE(e.srv.markAllCalls.size(), 1);
         QVERIFY(e.srv.markAllCalls[0].startsWith("feed/https://site/feed|"));
         QCOMPARE(e.store.pendingActionCount(), 0);
-        QVERIFY(e.store.articleByRemoteId("tag:google.com,2005:reader/item/0000000000000001")->isRead);   // server agreed
+        QVERIFY(e.store.articleByRemoteId(e.acc, "tag:google.com,2005:reader/item/0000000000000001")->isRead);   // server agreed
     }
     void authFailureSurfacesAndKeepsQueue() {
         Env e(&nam); seedServer(e.srv);
         RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
         e.srv.validToken = "ROTATED";                                        // our stored token is now stale
-        const auto one = *e.store.articleByRemoteId("tag:google.com,2005:reader/item/0000000000000001");
+        const auto one = *e.store.articleByRemoteId(e.acc, "tag:google.com,2005:reader/item/0000000000000001");
         e.engine.queue().record(e.acc, one.id, "star", kNow);
         QSignalSpy finished(&e.engine, &SyncEngine::accountFinished);
         RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
@@ -346,14 +403,14 @@ private slots:
         late.crawled = kNow;
         e.srv.items << late;
         RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
-        QVERIFY(e.store.articleByRemoteId("tag:google.com,2005:reader/item/0000000000000009").has_value());
+        QVERIFY(e.store.articleByRemoteId(e.acc, "tag:google.com,2005:reader/item/0000000000000009").has_value());
     }
     void errorPrefixesPassThrough() {
         Env e(&nam); seedServer(e.srv);
         RUN_AND_WAIT(e.engine, e.engine.refreshAll(true));
         AccountRecord account = *e.store.account(e.acc);
         FreshRssSource src(&nam, account, e.store.feeds(e.acc), e.store.folders(e.acc));
-        const ArticleRecord one = *e.store.articleByRemoteId("tag:google.com,2005:reader/item/0000000000000001");
+        const ArticleRecord one = *e.store.articleByRemoteId(e.acc, "tag:google.com,2005:reader/item/0000000000000001");
         PendingAction star; star.accountId = e.acc; star.articleId = one.id; star.action = "star";
         const auto push = [&](int status) {
             e.srv.overridePath = "/reader/api/0/edit-tag"; e.srv.overrideStatus = status;

@@ -94,16 +94,26 @@ FocusScope {
                             visible: model.accountId > 0
                             height: visible ? implicitHeight : 0
                             label: model.name
-                            hint: model.kind === "freshrss" ? "FreshRSS" : model.kind === "readlater" ? "Saved links" : "Local feeds"
+                            hint: model.kind === "freshrss" ? "FreshRSS" : model.kind === "readlater" ? "Saved links"
+                                  : accountRow.details.canRemove ? "Remote feeds" : "Local feeds"
                             Connections {
                                 target: App.accounts
                                 function onDataChanged() { accountRow.details = App.accountDetails(accountRow.model.accountId) }
                                 function onModelReset() { accountRow.details = App.accountDetails(accountRow.model.accountId) }
                             }
                             Text { text: "mark read on scroll"; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11); anchors.verticalCenter: parent.verticalCenter }
-                            // Assign first: the App call can rebuild App.accounts and destroy this delegate.
-                            Toggle { checked: accountRow.on; onToggled: function(c) { accountRow.on = c; App.setMarkReadOnScroll(accountRow.model.accountId, c) } }
-                            ToolButton { visible: accountRow.model.kind === "freshrss"; glyph: Icons.trash; label: "Remove account"; onClicked: page.removeAccount(accountRow.model.accountId) }
+                            Toggle {
+                                enabled: checked || accountRow.details.canMarkRead === true
+                                opacity: enabled ? 1 : 0.4
+                                checked: accountRow.on
+                                onToggled: function(c) {
+                                    // Move focus before the last allowed toggle disables this control.
+                                    if (activeFocus && !c && !accountRow.details.canMarkRead) page.focusStep(1)
+                                    accountRow.on = c
+                                    App.setMarkReadOnScroll(accountRow.model.accountId, c)
+                                }
+                            }
+                            ToolButton { visible: accountRow.details.canRemove === true; glyph: Icons.trash; label: "Remove account"; onClicked: page.removeAccount(accountRow.model.accountId) }
                             ToolButton { visible: accountRow.details.needsLogin === true; glyph: Icons.user; label: "Sign in again"; onClicked: page.relogin(accountRow.model.accountId) }
                         }
                     }

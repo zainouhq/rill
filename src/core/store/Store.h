@@ -121,7 +121,8 @@ public:
     // List models need only metadata. Full records remain the default for other callers.
     enum class Fields { Full, List };
     UpsertResult upsertArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 fetchedAt, bool complete = true);
-    qint64 insertRemoteArticle(const ArticleRecord& a);      // FreshRSS/read-later rows; upsert on (feed_id, guid)
+    // A nonzero account also enforces account-wide remote ID uniqueness during sync.
+    qint64 insertRemoteArticle(const ArticleRecord& a, qint64 uniqueInAccount = 0);
     QList<ArticleRecord> articles(const ViewSelector& view, int limit = 500, int offset = 0, Fields fields = Fields::Full,
                                   const QSet<qint64>& hidden = {}) const;
     // Metadata only. A blank query lists the view. Sticky IDs bypass only its read/star filter.
@@ -134,18 +135,21 @@ public:
     std::optional<ArticleRecord> nextUnreadAfter(const ViewSelector& view, const QString& query, ArticleCursor after,
                                                  const QSet<qint64>& hidden, const QSet<qint64>& sticky) const;
     std::optional<ArticleRecord> article(qint64 id) const;
-    std::optional<ArticleRecord> articleByRemoteId(const QString& remoteId) const;
+    std::optional<ArticleRecord> articleByRemoteId(qint64 accountId, const QString& remoteId,
+                                                    std::optional<qint64> feedId = std::nullopt) const;
     QList<ArticleRecord> articlesByIds(const QList<qint64>& ids, Fields fields = Fields::Full) const;   // the existing articles among `ids`, in no order
     void setRead(qint64 articleId, bool read);
     void setStarred(qint64 articleId, bool starred);
     bool setReaderHtml(qint64 articleId, const QString& url, const QString& html);
     QHash<qint64, qint64> unreadSnapshot(const ViewSelector& view, qint64 cutoffFetchedAt,
-                                        const QString& query = {}) const;
-    MarkAllReadResult markReadByIds(const QList<qint64>& ids, const QHash<qint64, qint64>& revisions = {});
+                                        const QString& query = {},
+                                        const QSet<qint64>& excludedAccounts = {}) const;
+    MarkAllReadResult markReadByIds(const QList<qint64>& ids, const QHash<qint64, qint64>& revisions = {},
+                                    const QSet<qint64>& excludedAccounts = {});
     // Marks every unread article in `view` that arrived (fetched_at) at or before `cutoffFetchedAt`.
     // Arrival time, not published_at, so a future-dated item can still be cleared and the local
     // cut matches FreshRSS, whose mark-all-as-read `ts` compares crawl time.
-    MarkAllReadResult markAllRead(const ViewSelector& view, qint64 cutoffFetchedAt);
+    MarkAllReadResult markAllRead(const ViewSelector& view, qint64 cutoffFetchedAt, const QSet<qint64>& excludedAccounts = {});
     // Read Later, store-first: saveReadLater() writes (or revives as unread, dated `now`) a
     // link-only row for `url` before any network fetch and returns its id; once extraction
     // succeeds, setReadLaterContent() fills in the page. A failed extraction never downgrades
@@ -153,21 +157,23 @@ public:
     qint64 saveReadLater(qint64 feedId, const QString& url, qint64 now);
     void setReadLaterContent(qint64 articleId, const QString& title, const QString& author, const QString& html);
     QSet<QString> remoteIdsForAccount(qint64 accountId) const;
-    RemoteStateResult applyRemoteState(qint64 accountId, const QSet<QString>& unreadRemoteIds, const QSet<QString>& starredRemoteIds);
-    int unreadCount(const ViewSelector& view) const;
-    QList<qint64> unreadAccountIds(const ViewSelector& view) const;      // distinct accounts with an unread article in view
+    RemoteStateResult applyRemoteState(qint64 accountId, const QSet<QString>& unreadRemoteIds, const QSet<QString>& starredRemoteIds,
+                                       const std::optional<QHash<QString, RemoteStateIds>>& byFeed = {});
+    int unreadCount(const ViewSelector& view, const QString& query = {}, const QSet<qint64>& excludedAccounts = {}) const;
+    QList<qint64> unreadAccountIds(const ViewSelector& view, const QString& query = {}) const;      // distinct accounts with an unread article in view
     QList<ArticleRecord> search(const ViewSelector& view, const QString& query, int limit = 200, Fields fields = Fields::Full,
                                 int offset = 0, const QSet<qint64>& hidden = {}) const;
     QList<ArticleRecord> searchAmong(const QList<qint64>& ids, const QString& query, Fields fields = Fields::Full) const;   // the matches among `ids`
     UnreadCounts unreadCounts() const;
     // Deletes read, unstarred articles published before the retention cutoff, except Read Later and
     // rows a pending action still refers to; leaves a tombstone so a later fetch can't re-insert them.
-    int prune(int retentionDays, qint64 now);
+    int prune(int retentionDays, qint64 now, const QList<qint64>& accountIds = {});
 
     // pending actions
     qint64 enqueueAction(const PendingAction& a);
     bool enqueueReads(qint64 accountId, const QList<qint64>& articleIds, qint64 now);
     QList<PendingAction> pendingActions(qint64 accountId) const;
+    QSet<qint64> pendingFeedIds(qint64 accountId, bool includeArticleEdits) const;
     // Consecutive read actions in queue order, paired with the remote article IDs.
     QList<QPair<qint64, QString>> pendingReads(qint64 accountId, qint64 first, qint64 last, int limit) const;
     QList<PendingAction> pendingActionsFor(qint64 accountId, qint64 articleId) const;
@@ -217,6 +223,8 @@ private:
                               Fields fields, const QSet<qint64>& hidden, std::optional<ArticleCursor> after,
                               const QSet<qint64>& sticky, Scan scan = Scan::Older) const;
     QString viewWhere(const ViewSelector& view, QVariantList& binds, const QSet<qint64>& sticky = {}) const;
+    QString unreadWhere(const ViewSelector& view, QVariantList& binds, const QString& query,
+                        const QSet<qint64>& excludedAccounts = {}) const;
     void signalFeedsChanged();
     void signalArticlesChanged(qint64 markedUnread = 0, qint64 flagId = 0);
     void signalFeedStateChanged(qint64 feedId);

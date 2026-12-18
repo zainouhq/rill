@@ -97,6 +97,23 @@ Item {
             page.close(); page.show()
             compare(tf.text, saved); compare(App.settings.readingFont, saved)
         }
+        function test_canTurnOffSavedScrollSettingAfterLosingReadSupport() {
+            const account = TestSeed.addRemoteAccount(true)
+            try {
+                const toggle = () => root.find(root.find(page, c => c.label === "Remote"), c => c.toggled !== undefined && c.checked !== undefined)
+                verify(toggle().checked)
+                verify(toggle().enabled)
+                toggle().forceActiveFocus()
+                keyClick(Qt.Key_Space)
+                verify(!App.markReadOnScroll(account))
+                verify(!toggle().enabled)
+                compare(root.Window.activeFocusItem, root.find(page, c => c.label === "Remove account" && c.visible))
+                keyClick(Qt.Key_Tab)
+                compare(root.Window.activeFocusItem, root.find(page, c => c.label === "Add account…" && c.visible))
+            } finally {
+                TestSeed.removeAccount(account)
+            }
+        }
         function test_markReadToggle() {
             failOnWarning(/Invalid write/)
             const acc = localAccount(), before = App.markReadOnScroll(acc.id)
