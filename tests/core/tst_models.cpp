@@ -122,8 +122,10 @@ private slots:
         QCOMPARE(model.count(), 200);
         QVERIFY(model.canFetchMore());
         s.setRead(hits.last().id, false);
-        QCOMPARE(model.nextUnreadRow(0), 600);
-        QCOMPARE(model.articleIdAt(600), hits.last().id);
+        const int row = model.nextUnreadRow(0);
+        QVERIFY(row >= 0);
+        QCOMPARE(model.articleIdAt(row), hits.last().id);
+        QVERIFY(model.count() <= 400);
     }
 
     void largeRefreshAndFailedContinuation() {
@@ -156,10 +158,74 @@ private slots:
         model.fetchMore();
         QCOMPARE(model.count(), 200);
         QVERIFY(model.canFetchMore());
+        ArticleListModel retry(s);
+        retry.setView({ViewKind::Feed, f.feedA});
+        retry.setSearchQuery("rust");
+        QCOMPARE(retry.count(), 0);
+        QVERIFY(retry.loadFailed());
         QVERIFY(q.exec("ALTER TABLE offline RENAME TO articles_fts"));
+        retry.setSearchQuery("rust");
+        QCOMPARE(retry.count(), 200);
+        QVERIFY(!retry.loadFailed());
         while (model.canFetchMore()) model.fetchMore();
         QCOMPARE(model.count(), 1002);
         QCOMPARE(model.articleIdAt(1000), old);
+    }
+
+    void refreshKeepsReadingPositionAcrossBackfillAndPruning() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = seed(s);
+        auto add = [&](int n, int ts, int step, const QString& prefix) {
+            QList<ParsedItem> items;
+            for (int i = 0; i < n; ++i) {
+                ParsedItem item; item.guid = prefix + QString::number(i); item.title = "Story";
+                item.publishedAt = QDateTime::fromSecsSinceEpoch(ts + i * step, QTimeZone::UTC);
+                items << item;
+            }
+            return s.upsertArticles(f.feedB, items, 100).inserted;
+        };
+        QCOMPARE(add(601, 1700000000, 2, "seed"), 601);
+        ArticleListModel model(s);
+        model.setView({ViewKind::Feed, f.feedB});
+        model.fetchMore();
+        const auto selected = model.articleIdAt(20);
+        model.setCurrentArticle(selected);
+        QCOMPARE(add(500, 1700000999, 0, "backfill"), 500);
+        QVERIFY(model.rowForArticle(selected) >= 0);
+        const auto rows = s.articles({ViewKind::Feed, f.feedB}, -1);
+        const auto oldest = rows.last().id;
+        model.setSearchQuery("story");
+        model.setCurrentArticle(oldest);
+        model.setSearchQuery("");
+        QVERIFY(model.rowForArticle(oldest) >= 0);
+        s.setRead(rows[rows.size() - 2].id, true);
+        QCOMPARE(s.prune(1, 1800000000), 1);
+        QVERIFY(model.rowForArticle(oldest) >= 0);
+    }
+
+    void mixedBulkRefreshesRowsAsWellAsFlags() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = seed(s);
+        ArticleListModel model(s);
+        model.setView({ViewKind::Feed, f.feedA, f.acc, ViewFilter::Unread});
+        const auto old = model.articleIdAt(0);
+        QVERIFY(s.beginBulk());
+        s.setRead(old, true);
+        ParsedItem item; item.guid = "new"; item.title = "New arrival";
+        QCOMPARE(s.upsertArticles(f.feedA, {item}, 1900000000).inserted, 1);
+        s.setStarred(old, true);
+        QVERIFY(s.endBulk());
+        QCOMPARE(model.count(), 3);
+        QCOMPARE(model.rows().first().title, "New arrival");
+        QCOMPARE(model.articleIdAt(1), old);
+        QVERIFY(model.isReadAt(1));
+        QVERIFY(model.rows()[1].isStarred);
+        QVERIFY(s.beginBulk());
+        s.setRead(old, false);
+        QVERIFY(!s.endBulk(false));
+        s.setStarred(old, false);
+        QVERIFY(model.isReadAt(1));
+        QVERIFY(!model.rows()[1].isStarred);
     }
 
     void clearingFullPageRevealsOlderUnread() {

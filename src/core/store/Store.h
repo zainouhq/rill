@@ -127,7 +127,7 @@ public:
     // The nearest newer rows in display order. next is the first omitted key above them.
     ArticlePage newerArticles(const ViewSelector& view, const QString& query, ArticleCursor before,
                               const QSet<qint64>& hidden, const QSet<qint64>& sticky, int limit = ArticlePage::size) const;
-    bool hasUnreadAfter(const ViewSelector& view, const QString& query, ArticleCursor after,
+    std::optional<ArticleRecord> nextUnreadAfter(const ViewSelector& view, const QString& query, ArticleCursor after,
                         const QSet<qint64>& hidden, const QSet<qint64>& sticky) const;
     std::optional<ArticleRecord> article(qint64 id) const;
     std::optional<ArticleRecord> articleByRemoteId(const QString& remoteId) const;
@@ -190,7 +190,8 @@ public:
 
 signals:
     void feedsChanged();
-    void articlesChanged(const QSet<qint64>& markedUnread);
+    // A nonempty flagsOnly set identifies all rows touched by a read/star-only batch.
+    void articlesChanged(const QSet<qint64>& markedUnread, const QSet<qint64>& flagsOnly = {});
     void feedStateChanged(qint64 feedId);
     void accountsChanged();
     // A nonempty list means only those IDs were removed. Other changes,
@@ -213,7 +214,7 @@ private:
                               const QSet<qint64>& sticky, Scan scan = Scan::Older) const;
     QString viewWhere(const ViewSelector& view, QVariantList& binds, const QSet<qint64>& sticky = {}) const;
     void signalFeedsChanged();
-    void signalArticlesChanged(qint64 markedUnread = 0);
+    void signalArticlesChanged(qint64 markedUnread = 0, qint64 flagId = 0);
     void signalFeedStateChanged(qint64 feedId);
     void signalPendingActionsChanged();
     int removeScopedActions(const QString& scope);
@@ -226,7 +227,7 @@ private:
     bool m_pendingArticlesChanged = false;
     bool m_pendingQueueChanged = false;
     QList<qint64> m_removedActions;
-    QSet<qint64> m_pendingUnread;
+    QSet<qint64> m_pendingUnread, m_pendingFlags;
     QSet<qint64> m_pendingFeedStateChanged;
 };
 

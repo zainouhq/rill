@@ -179,12 +179,13 @@ bool Store::endBulk(bool success) {
     const bool feeds = std::exchange(m_pendingFeedsChanged, false);
     const bool articles = std::exchange(m_pendingArticlesChanged, false);
     const auto markedUnread = std::exchange(m_pendingUnread, {});
+    const auto flags = std::exchange(m_pendingFlags, {});
     const bool queue = std::exchange(m_pendingQueueChanged, false);
     const auto removedActions = std::exchange(m_removedActions, {});
     const QSet<qint64> feedStates = std::exchange(m_pendingFeedStateChanged, {});
     if (!committed) return false;
     if (feeds) emit feedsChanged();
-    if (articles) emit articlesChanged(markedUnread);
+    if (articles) emit articlesChanged(markedUnread, flags);
     for (qint64 feedId : feedStates) emit feedStateChanged(feedId);
     if (queue) emit pendingActionsChanged({});
     else if (!removedActions.isEmpty()) emit pendingActionsChanged(removedActions);
@@ -196,10 +197,13 @@ void Store::signalFeedsChanged() {
     emit feedsChanged();
 }
 
-void Store::signalArticlesChanged(qint64 markedUnread) {
+void Store::signalArticlesChanged(qint64 markedUnread, qint64 flagId) {
+    // A structural change anywhere in a bulk invalidates the narrow hint.
+    if (!flagId) m_pendingFlags.clear();
+    else if (!m_pendingArticlesChanged || !m_pendingFlags.isEmpty()) m_pendingFlags.insert(flagId);
     if (markedUnread) m_pendingUnread.insert(markedUnread);
     if (m_bulkDepth > 0) { m_pendingArticlesChanged = true; return; }
-    emit articlesChanged(std::exchange(m_pendingUnread, {}));
+    emit articlesChanged(std::exchange(m_pendingUnread, {}), std::exchange(m_pendingFlags, {}));
 }
 
 void Store::signalFeedStateChanged(qint64 feedId) {
@@ -1099,9 +1103,11 @@ ArticlePage Store::newerArticles(const ViewSelector& view, const QString& query,
     return page;
 }
 
-bool Store::hasUnreadAfter(const ViewSelector& view, const QString& query, ArticleCursor after,
+std::optional<ArticleRecord> Store::nextUnreadAfter(const ViewSelector& view, const QString& query, ArticleCursor after,
                            const QSet<qint64>& hidden, const QSet<qint64>& sticky) const {
-    return !queryArticles(view, query, 1, 0, Fields::List, hidden, after, sticky, Scan::Unread).rows.isEmpty();
+    const auto hit = queryArticles(view, query, 1, 0, Fields::List, hidden, after, sticky, Scan::Unread);
+    if (hit.rows.isEmpty()) return std::nullopt;
+    return hit.rows.first();
 }
 
 ArticlePage Store::queryArticles(const ViewSelector& view, const QString& query, qint64 limit, int offset,
@@ -1167,14 +1173,14 @@ void Store::setRead(qint64 articleId, bool read) {
     QSqlQuery q(m_db);
     q.prepare("UPDATE articles SET is_read = ? WHERE id = ?");
     q.addBindValue(read ? 1 : 0); q.addBindValue(articleId);
-    if (exec(q, "setRead")) signalArticlesChanged(read ? 0 : articleId);
+    if (exec(q, "setRead")) signalArticlesChanged(read ? 0 : articleId, articleId);
 }
 
 void Store::setStarred(qint64 articleId, bool starred) {
     QSqlQuery q(m_db);
     q.prepare("UPDATE articles SET is_starred = ? WHERE id = ?");
     q.addBindValue(starred ? 1 : 0); q.addBindValue(articleId);
-    if (exec(q, "setStarred")) signalArticlesChanged();
+    if (exec(q, "setStarred")) signalArticlesChanged(0, articleId);
 }
 
 bool Store::setReaderHtml(qint64 articleId, const QString& url, const QString& html) {

@@ -10,6 +10,7 @@ Rectangle {
     onTrackScrollChanged: {
         if (trackScroll) Qt.callLater(list.noteViewport)
         else {
+            list.cancelFlick()
             scrollMark.stop()
             App.markScrolledRows(0) // discard the preceding viewport
         }
@@ -147,7 +148,7 @@ Rectangle {
         function noteViewport() {
             if (!pane.trackScroll || height <= 0) return
             const y = contentY - originY
-            App.articles.setScrolled(y > 0)
+            App.articles.setScrollAnchor(y > 0 ? Math.floor(y / Style.rowHeight) : -1)
             App.noteVisibleRows(Math.floor(y / Style.rowHeight), Math.ceil((y + height) / Style.rowHeight))
         }
         function loadNewer() {
@@ -173,7 +174,12 @@ Rectangle {
     Text {
         anchors.centerIn: list
         visible: list.count === 0
-        text: search.open && search.text ? "No matches" : "Nothing here"
+        text: App.articles.loadFailed ? "Couldn’t load articles. Click to retry."
+                                      : search.open && search.text ? "No matches" : "Nothing here"
+        width: Math.min(implicitWidth, list.width)
+        wrapMode: Text.Wrap
+        horizontalAlignment: Text.AlignHCenter
+        TapHandler { enabled: App.articles.loadFailed; onTapped: App.articles.reload() }
         color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(13)
     }
 }
