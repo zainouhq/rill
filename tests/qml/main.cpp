@@ -166,6 +166,17 @@ public:
         emit m_store.articlesChanged({});
         return true;
     }
+    Q_INVOKABLE qint64 addCorrectionFeed() {
+        const auto feed = addFeedWithUnread(0);
+        QList<rill::ParsedItem> articles{item("Agentc", 1600000000)};
+        for (int i = 1; i <= 500; ++i)
+            articles << item(QStringLiteral("Agentic %1").arg(i), 1600000000 + i);
+        m_store.upsertArticles(feed, articles, 1600001000);
+        return feed;
+    }
+    Q_INVOKABLE void repeatExactShortcut() {
+        QTest::simulateEvent(QGuiApplication::focusWindow(), true, Qt::Key_E, Qt::ControlModifier, "e", true);
+    }
     Q_INVOKABLE void repeatSpace() {
         QTest::simulateEvent(QGuiApplication::focusWindow(), true, Qt::Key_Space, Qt::NoModifier, " ", true);
     }

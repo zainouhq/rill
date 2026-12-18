@@ -292,6 +292,8 @@ TestCase {
             compare(App.articles.count, 3)
             keyClick(Qt.Key_E, Qt.ControlModifier)
             compare(App.articles.exactSearch, true)
+            TestSeed.repeatExactShortcut()
+            compare(App.articles.exactSearch, true)
             compare(App.articles.count, 0)
             keyClick(Qt.Key_H); keyClick(Qt.Key_A)
             compare(App.articles.count, 3)
