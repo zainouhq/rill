@@ -62,6 +62,7 @@ private:
     bool applyBatch(const AccountRecord& account, const ItemBatch& batch, bool accountWideIds);
     void setSyncing(bool on);
     void maybePrune();
+    void pumpFullText();
 
     Store& m_store;
     ActionQueue m_queue;
@@ -75,6 +76,9 @@ private:
     bool m_followUp = false, m_followUpForce = false;   // refreshAll() arrived mid-run: go again once it ends
     QSet<qint64> m_pruneAccounts;
     QList<std::function<void()>> m_jobs;
+    struct FullTextRequest { qint64 articleId = 0; Callback<QString> done; };
+    QList<FullTextRequest> m_fullText;
+    int m_fullTextRunning = 0;
     std::function<qint64()> m_now;
 };
 

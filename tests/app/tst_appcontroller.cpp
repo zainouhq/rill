@@ -3672,6 +3672,62 @@ private slots:
         QCOMPARE(failed.last().at(1).toString(), "HTTP 404");
         QVERIFY(e.store.article(other)->readerHtml.isEmpty());
     }
+    void minifluxFullTextRunsTwoAtATimeNewestFirst() {
+        FakeEnv e;
+        FakeMinifluxServer server;
+        QNetworkAccessManager nam;
+        auto keys = std::make_shared<FakeKeyring>();
+        e.c.setMinifluxKeyring(keys);
+        auto providers = appProviders(e.store, nam, keys);
+        providers["miniflux"].create = [&](const AccountRecord& account, QObject* parent) {
+            auto* source = new MinifluxSource(e.store, account, keys, parent);
+            source->setDeadline(500);
+            return source;
+        };
+        e.engine.setProviders(providers);
+        AccountRecord a;
+        a.kind = "miniflux"; a.name = "Work"; a.endpoint = server.endpoint(); a.username = "7"; a.authToken = "slot";
+        a.id = e.store.addAccount(a);
+        keys->write(MinifluxKeyring::slotFor(a), server.key.toUtf8());
+        QSignalSpy synced(&e.engine, &SyncEngine::finished);
+        e.engine.refreshAccount(a.id);
+        QTRY_COMPARE(synced.size(), 1);
+        const QString newest = "9007199254740993";
+        QVERIFY(e.store.articleByRemoteId(a.id, newest));
+        QStringList fetched;
+        server.fallback = [&, handle = server.fallback](const FakeHttpServer::Request& req) {
+            if (!req.path.endsWith("/fetch-content")) return handle(req);
+            fetched << req.path.section('/', 4, 4);
+            // Only entry 22 answers; the scraper never answers for the others.
+            if (fetched.last() == "22") return FakeHttpServer::Response{200, server.fullText, {}};
+            return FakeHttpServer::Response{200, " ", {}, 100};
+        };
+        e.extractor.result.ok = true;
+        e.extractor.result.contentHtml = "<p>Local copy</p>";
+        QSignalSpy ready(&e.c, &AppController::readerReady);
+        for (const auto& remote : {QStringLiteral("21"), QStringLiteral("22"), QStringLiteral("1"), newest})
+            e.c.requestReader(itemKey(e.store.articleByRemoteId(a.id, remote)->id));
+        // Two run at once. When one ends, the newest request goes next, like local extraction.
+        QTRY_COMPARE(fetched.size(), 3);
+        QCOMPARE(QStringList(fetched.mid(0, 2)).join(',') == "21,22" || fetched.mid(0, 2).join(',') == "22,21", true);
+        QCOMPARE(fetched[2], newest);
+        QTest::qWait(200);
+        QCOMPARE(fetched.size(), 3);
+        QTRY_COMPARE_WITH_TIMEOUT(ready.size(), 4, 5000);
+        QCOMPARE(fetched, QStringList(fetched.mid(0, 3)) << "1");
+        QCOMPARE(e.extractor.calls, 3);
+        // A signed-out account goes straight to the local extractor.
+        QVERIFY(e.store.setAccountSyncResult(a.id, std::nullopt, "auth: Miniflux rejected the API key."));
+        FeedRecord feed = e.store.feeds(a.id).first();
+        ArticleRecord extra;
+        extra.feedId = feed.id; extra.guid = extra.remoteId = "23"; extra.url = "https://example.test/23"; extra.title = "Extra";
+        extra.fetchedAt = 1;
+        QVERIFY(e.store.insertRemoteArticle(extra, a.id, true));
+        e.c.requestReader(itemKey(e.store.articleByRemoteId(a.id, "23")->id));
+        QTRY_COMPARE(ready.size(), 5);
+        QCOMPARE(fetched.size(), 4);
+        QCOMPARE(e.extractor.calls, 4);
+    }
     void rotateDuringMinifluxRefresh() {
         Env e;
         FakeMinifluxServer server;

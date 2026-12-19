@@ -128,17 +128,32 @@ void SyncEngine::applySubscriptionChange(SubscriptionChange change, Callback<Uni
 }
 
 void SyncEngine::fetchFullText(qint64 articleId, Callback<QString> done) {
-    const auto article = m_store.article(articleId);
-    const auto feed = article ? m_store.feed(article->feedId) : std::nullopt;
-    const auto account = feed ? m_store.account(feed->accountId) : std::nullopt;
-    if (!account || article->remoteId.isEmpty() || !capabilities(*account).fullText || !m_factory)
-        return done(Result<QString>::failure("Full text unavailable"));
-    auto* source = m_factory(*account, this);
-    if (!source) return done(Result<QString>::failure("Full text unavailable"));
-    source->fetchFullText(*article, [source, done](Result<QString> result) {
-        source->deleteLater();
-        done(std::move(result));
-    });
+    m_fullText.append({articleId, std::move(done)});
+    pumpFullText();
+}
+
+void SyncEngine::pumpFullText() {
+    // Like local extraction: two at a time and newest first, so holding J in an
+    // always-Reader feed favours the article on screen over ones already passed.
+    while (m_fullTextRunning < 2 && !m_fullText.isEmpty()) {
+        auto request = m_fullText.takeLast();
+        const auto article = m_store.article(request.articleId);
+        const auto feed = article ? m_store.feed(article->feedId) : std::nullopt;
+        const auto account = feed ? m_store.account(feed->accountId) : std::nullopt;
+        auto* source = account && !article->remoteId.isEmpty() && capabilities(*account).fullText && m_factory
+            ? m_factory(*account, this) : nullptr;
+        if (!source) {
+            request.done(Result<QString>::failure("Full text unavailable"));
+            continue;
+        }
+        ++m_fullTextRunning;
+        source->fetchFullText(*article, [this, source, done = std::move(request.done)](Result<QString> result) {
+            source->deleteLater();
+            --m_fullTextRunning;
+            done(std::move(result));
+            pumpFullText();
+        });
+    }
 }
 
 void SyncEngine::runChange(const SubscriptionChange& change, Callback<Unit> done) {

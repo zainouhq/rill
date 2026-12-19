@@ -944,7 +944,9 @@ void AppController::requestReader(const QVariant& idValue, bool automatic) {
     }
     const auto feed = m_store.feed(a->feedId);
     const auto account = feed ? m_store.account(feed->accountId) : std::nullopt;
-    const bool server = account && !a->remoteId.isEmpty() && m_engine.capabilities(*account).fullText;
+    // A signed-out account would only fail; skip straight to the local extractor.
+    const bool server = account && !a->remoteId.isEmpty() && !account->lastError.startsWith("auth:")
+        && m_engine.capabilities(*account).fullText;
     const bool local = m_extractor && isWebUrl(QUrl(a->url));   // feed-supplied: never fetch file: or other schemes
     if (!server && !local) {
         QTimer::singleShot(0, this, [this, id] { emit readerFailed(itemKey(id), "Reader View is unavailable for this article"); });
