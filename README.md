@@ -48,6 +48,16 @@ Accounts stays hidden until you press `Left` on the subscriptions pane; `Right` 
   `Ctrl+3`) shows Starred, Unread or All. In Unread and Starred, subscriptions with nothing to
   show are hidden. The one you have open stays until you move to another, and failing feeds
   always show. The mode is remembered and Rill opens in it.
+- **Hide articles.** In Settings (`Ctrl+,`) → Hidden articles, choose **Add rule…** and enter a
+  word, phrase or regular expression to match in titles, summaries or both. Words and phrases
+  match whole words, and case is ignored (a regular expression can start with `(?-i)` to match
+  case). The editor previews what the rule hides before you save it, and rejects invalid
+  patterns and patterns too slow to run on every article. Hidden articles stay unread, here and
+  on a FreshRSS server, and are left out of lists, search, counts and Mark all read. Starred and
+  Read Later articles are never hidden. Switch a rule off or edit it to bring its articles back,
+  or turn on **Show hidden articles** to list them, marked “Hidden”. While shown, they count and
+  are marked read like other articles. Because hidden articles stay unread, “Keep read articles
+  for” never removes them; show them and mark them read to let them go.
 - **Keyboard.** `Left` / `Right` move between panes. `J` / `K` and `Down` / `Up` step through
   the focused pane; in the article pane, `Down` / `Up` scroll instead. `Space` pages down and moves
   on to the next unread article at the end. Press `A` to mark all read. Use
@@ -235,13 +245,15 @@ Website opens the live page automatically, including its remote resources,
 even when images in feed and Reader text are blocked. Press Left or Escape
 to close it. T and Right switch views without changing the default.
 
-Rill upgrades compatible version 1 and 2 databases to version 3 on first open.
+Rill upgrades compatible version 1, 2 and 3 databases to version 4 on first open.
 Quit all running copies and back up your library first. Feeds set to always use
 Reader View keep Reader as their default, and all other feeds use Feed. The
 version 1 upgrade records which queued edits may already have reached the
 server. Existing queued edits are treated as potentially sent so undo can
-correct them on the next sync. Failed upgrades roll back. Earlier builds cannot
-open a version 3 database.
+correct them on the next sync. Version 4 adds rules that hide articles; an
+upgraded library starts with none, so every article stays visible. Failed
+upgrades roll back. Earlier builds cannot open a version 4 database, and the
+`rill` query commands of an earlier build report it as created by a newer version.
 
 Incompatible development databases are left intact. Use a fresh path with
 `--db` to try this build. You can export

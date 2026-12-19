@@ -37,6 +37,15 @@ Combine with either `--unread` or `--starred`. A scope outside the requested
 account returns no rows. Search uses the GUI's expanded matching by default.
 Choose `--mode expanded` or `--mode exact` explicitly to override it.
 
+Like the GUI, `status`, `articles` and `search` leave out articles that a
+rule in Settings → Hidden articles hides. Starred and Read Later articles are
+never hidden. Add `--show-hidden` to those commands to include hidden articles,
+as the GUI's "Show hidden articles" setting does; the option does not follow
+that setting. `article ID` returns an article whether or not it is hidden.
+Rules run in the GUI, which stores each article's result when the article
+arrives or a rule changes, so a query sees the result of the last committed
+change.
+
 Results sort newest first, breaking ties by descending article ID.
 `--since SECONDS` includes the given Unix second (UTC). `--limit N` accepts
 1–1000, default 200. Pass the returned cursor to `--after` with the same
@@ -46,7 +55,8 @@ changes including new vocabulary can affect later pages.
 ## Output version 1
 
 Standard output is UTF-8. With `--json` it contains one object and a newline.
-Every response has numeric `version` 1 and string `command`. IDs are positive
+Every response has numeric `version` 1 and string `command`. Version 1 may
+gain fields; a change to an existing field's meaning raises the version. IDs are positive
 decimal strings for local SQLite rows, stable within this database. List
 accounts, folders and feeds to find IDs for `--account` and `--scope`. Never
 substitute remote provider IDs.
@@ -61,10 +71,11 @@ substitute remote provider IDs.
   `title`. Text columns are ID, account ID, folder ID (empty at the root) and
   title. As in the sidebar, an untitled feed shows its host.
 - `articles` and `search` return `items` with `id`, `feedId`, `title`,
-  numeric `publishedAt` (Unix seconds), and boolean `read` and `starred`.
+  numeric `publishedAt` (Unix seconds), and boolean `read`, `starred` and
+  `hidden` (a rule hides it; true only with `--show-hidden`).
   `next` is a cursor string or null. Text columns are ID, feed ID, publication
   time and title. A final row beginning with `next` gives the cursor if present.
-- `article ID` returns one `item` with the same fields plus `accountId`,
+- `article ID` returns one `item` with the same fields, including `hidden`, plus `accountId`,
   `author` and plain-text `body`. Text prints the title and body on separate
   lines.
 

@@ -2,7 +2,7 @@
 
 namespace rill::schema {
 
-inline constexpr int kVersion = 3;
+inline constexpr int kVersion = 4;
 // Keep the pre-release v1 baseline intact. New databases take the same
 // migration path as existing libraries.
 inline constexpr char kSchema[] = R"SQL(
@@ -123,6 +123,22 @@ inline constexpr char kUpgradeToV3[] = R"SQL(
 ALTER TABLE feeds RENAME COLUMN always_reader_view TO reading_mode;
 UPDATE feeds SET reading_mode = 1 WHERE reading_mode NOT IN (0, 1);
 UPDATE schema_version SET version = 3;
+)SQL";
+
+// Rules that hide articles, and each article's result. Visibility is
+// computed in C++ when an article or a rule changes, so every query, the
+// headless CLI included, filters with the same column.
+inline constexpr char kUpgradeToV4[] = R"SQL(
+CREATE TABLE filter_rules (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  pattern TEXT NOT NULL,
+  is_regex INTEGER NOT NULL DEFAULT 0,
+  match_title INTEGER NOT NULL DEFAULT 1,
+  match_summary INTEGER NOT NULL DEFAULT 1,
+  enabled INTEGER NOT NULL DEFAULT 1
+);
+ALTER TABLE articles ADD COLUMN filtered INTEGER NOT NULL DEFAULT 0;
+UPDATE schema_version SET version = 4;
 )SQL";
 
 }

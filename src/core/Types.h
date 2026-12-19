@@ -58,6 +58,9 @@ struct ArticleRecord {
     QString feedRemoteId;      // transient: remote feed id for rows produced by a Source, never stored
     qint64 publishedAt = 0, fetchedAt = 0;
     bool isRead = false, isStarred = false;
+    bool filtered = false;     // a rule matches; Read Later is never filtered
+    // Starring protects an article from rules. Matches Store's visibility predicate.
+    bool hiddenByRule() const { return filtered && !isStarred; }
 };
 
 struct RemoteStateIds {
@@ -88,6 +91,7 @@ struct ViewSelector {
     qint64 id = 0;             // folder or feed id for Folder/Feed
     qint64 accountId = 0;      // 0 = any account; otherwise restrict to that account's feeds
     ViewFilter filter = ViewFilter::All;
+    bool includeHidden = false;  // also list articles a rule hides
 };
 
 }

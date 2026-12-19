@@ -35,7 +35,8 @@ bool parse(const QStringList& arguments, Request& r) {
     parser.addOptions({{"db", "Library", "path"}, {"json", "JSON"}, {"account", "Account", "id"},
                        {"scope", "View", "scope"}, {"unread", "Unread"}, {"starred", "Starred"},
                        {"since", "Published since", "seconds"}, {"after", "Page cursor", "cursor"},
-                       {"limit", "Page size", "count"}, {"mode", "Search mode", "mode"}});
+                       {"limit", "Page size", "count"}, {"mode", "Search mode", "mode"},
+                       {"show-hidden", "Include articles that rules hide"}});
     if (!parser.parse(arguments)) return false;
     const auto args = parser.positionalArguments();
     r.command = args.value(0);
@@ -47,9 +48,12 @@ bool parse(const QStringList& arguments, Request& r) {
     for (const auto& option : parser.optionNames()) {
         if (parser.optionNames().count(option) != 1) return false;
         if (option == "db" || option == "json" || option == "account") continue;
+        if (option == "show-hidden" && r.command == "status") continue;
         if (!list || (option == "mode" && !search)) return false;
     }
     r.json = parser.isSet("json");
+    // As in the GUI, which shows them only when asked to.
+    r.view.includeHidden = parser.isSet("show-hidden");
     r.path = parser.isSet("db") ? parser.value("db")
         : QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/rill.db";
     if (r.path.isEmpty()) return false;
@@ -111,7 +115,7 @@ QString safeTitle(const QString& title, const QString& url) {
 
 QJsonObject metadata(const ArticleRecord& a) {
     return {{"id", QString::number(a.id)}, {"feedId", QString::number(a.feedId)}, {"title", safeTitle(a.title, a.url)},
-            {"publishedAt", a.publishedAt}, {"read", a.isRead}, {"starred", a.isStarred}};
+            {"publishedAt", a.publishedAt}, {"read", a.isRead}, {"starred", a.isStarred}, {"hidden", a.hiddenByRule()}};
 }
 
 bool query(Store& store, const Request& r, QJsonObject& result, QTextStream& text, QString& error) {
@@ -122,7 +126,7 @@ bool query(Store& store, const Request& r, QJsonObject& result, QTextStream& tex
         return false;
     }
     if (r.command == "status") {
-        const auto count = store.unreadTotal(account);
+        const auto count = store.unreadTotal(account, r.view.includeHidden);
         if (!count) return false;
         result["unread"] = *count;
         text << "Unread: " << *count << '\n';
@@ -207,6 +211,7 @@ bool query(Store& store, const Request& r, QJsonObject& result, QTextStream& tex
 void printUsage() {
     QTextStream(stderr)
         << "Usage: rill status|feeds|folders|accounts|articles|article ID|search TEXT [--json] [--db PATH] [--account ID]\n"
+           "  status, articles, search: [--show-hidden]\n"
            "  articles, search: [--scope all|read-later|feed:ID|folder:ID] [--unread|--starred]\n"
            "                    [--since SECONDS] [--after CURSOR] [--limit 1-1000]\n"
            "  search: [--mode expanded|exact]\n";

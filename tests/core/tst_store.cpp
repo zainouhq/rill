@@ -9,6 +9,7 @@
 #include <QSqlQuery>
 #include "store/Schema.h"
 #include "store/Store.h"
+#include "parse/HtmlText.h"
 
 using namespace rill;
 
@@ -50,7 +51,7 @@ private slots:
         const auto path = dir.filePath("subscriptions.db");
         {
             Store s; QVERIFY(s.open(path));
-            QCOMPARE(s.schemaVersion(), 3);
+            QCOMPARE(s.schemaVersion(), schema::kVersion);
             const auto f = makeFixture(&s);
             auto feed = *s.feed(f.feedA);
             feed.url = "https://new.example/feed";
@@ -61,7 +62,7 @@ private slots:
             s.setRead(article.id, false);
         }
         Store reopened; QVERIFY(reopened.open(path));
-        QCOMPARE(reopened.schemaVersion(), 3);
+        QCOMPARE(reopened.schemaVersion(), schema::kVersion);
         const auto article = reopened.articles({ViewKind::All}).first();
         QVERIFY(article.isStarred);
         QCOMPARE(reopened.feed(article.feedId)->addressRevision, 1);
@@ -111,7 +112,7 @@ private slots:
         QVERIFY(!q.next());
         QVERIFY(q.exec("DROP TABLE pending_actions"));
         Store retry; QVERIFY(retry.open(path));
-        QCOMPARE(retry.schemaVersion(), 3);
+        QCOMPARE(retry.schemaVersion(), schema::kVersion);
     }
     void readOnlySnapshotSummaries() {
         QTemporaryDir dir;
@@ -433,6 +434,8 @@ private slots:
             QVERIFY(db.open());
             QSqlQuery q(db);
             QVERIFY(q.exec("ALTER TABLE feeds RENAME COLUMN reading_mode TO always_reader_view"));
+            QVERIFY(q.exec("DROP TABLE filter_rules"));
+            QVERIFY(q.exec("ALTER TABLE articles DROP COLUMN filtered"));
             QVERIFY(q.exec(QString("UPDATE feeds SET always_reader_view=1 WHERE id=%1").arg(b)));
             // SQLite accepts any integer here; only canonical values may keep their meaning.
             QVERIFY(q.exec(QString("UPDATE feeds SET always_reader_view=2 WHERE id=%1").arg(c)));
@@ -471,6 +474,8 @@ private slots:
             QVERIFY(q.exec("ALTER TABLE feeds RENAME COLUMN reading_mode TO always_reader_view"));
             // The v1 queue had no delivery information, even for requests on the wire.
             QVERIFY(q.exec("ALTER TABLE pending_actions DROP COLUMN delivery_started"));
+            QVERIFY(q.exec("DROP TABLE filter_rules"));
+            QVERIFY(q.exec("ALTER TABLE articles DROP COLUMN filtered"));
             QVERIFY(q.exec("UPDATE schema_version SET version=1"));
             const QStringList seed = {
                 "INSERT INTO accounts(id, kind, name, auth_token, last_sync_at) VALUES (1, 'local', 'Local', NULL, 0), (2, 'freshrss', 'FR', 'tok', 1234)",
@@ -507,7 +512,7 @@ private slots:
         {
             Store s; QString err;
             QVERIFY2(s.open(path, &err), qPrintable(err));
-            QCOMPARE(s.schemaVersion(), 3);
+            QCOMPARE(s.schemaVersion(), schema::kVersion);
             QCOMPARE(s.accounts().size(), 2);
             QCOMPARE(s.account(2)->authToken, "tok");
             QCOMPARE(s.account(2)->lastSyncAt, 1234);
@@ -1315,6 +1320,51 @@ private slots:
         }
     }
 
+    void filterTimings_data() {
+        QTest::addColumn<int>("rows");
+        QTest::newRow("10k") << 10000;
+        QTest::newRow("100k") << 100000;
+    }
+    // Rule changes re-read the library on the UI thread. Record what that costs.
+    void filterTimings() {
+        QFETCH(int, rows);
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        constexpr int batch = 10000;
+        for (int start = 0; start < rows; start += batch) {
+            QList<ParsedItem> items;
+            for (int i = start; i < start + batch; ++i) {
+                const QString id = QString::number(i);
+                auto it = item(id, (i % 10 ? "Daily news " : "Sponsored story ") + id, 1 + i % 28);
+                it.summary = HtmlText::summary(QString("<p>%1</p>").arg(QString("words and more words ").repeated(20)));
+                items << it;
+            }
+            QCOMPARE(s.upsertArticles(f.feedA, items, 100).inserted, batch);
+        }
+        const auto time = [](const char* what, const auto& run) {
+            QElapsedTimer timer; timer.start();
+            run();
+            qInfo() << what << "ms" << timer.elapsed();
+        };
+        FilterRule plain; plain.pattern = "sponsored";
+        FilterRule regex; regex.pattern = "^(daily|weekly) news \\d*5$"; regex.regex = true;
+        time("preview plain", [&] { QCOMPARE(s.previewFilterRule(plain).count, rows / 10); });
+        time("save plain", [&] { QVERIFY(s.saveFilterRule(plain).error.isEmpty()); });
+        time("save regex", [&] { QVERIFY(s.saveFilterRule(regex).error.isEmpty()); });
+        time("counts", [&] { QCOMPARE(s.unreadCounts().total, rows - rows / 5); });
+        time("first page", [&] { QCOMPARE(s.articlePage({}).rows.size(), ArticlePage::size); });
+        // Without the visibility predicate, as before rules existed.
+        time("counts with hidden", [&] { QCOMPARE(s.unreadCounts(true).total, rows); });
+        ViewSelector all; all.includeHidden = true;
+        time("first page with hidden", [&] { QCOMPARE(s.articlePage(all).rows.size(), ArticlePage::size); });
+        time("new articles", [&] {
+            QList<ParsedItem> items;
+            for (int i = 0; i < 200; ++i) items << item("new" + QString::number(i), "Sponsored update", 1);
+            QCOMPARE(s.upsertArticles(f.feedB, items, 200).inserted, 200);
+        });
+        QCOMPARE(s.articles({ViewKind::Feed, f.feedB}).size(), 0);
+    }
+
     void searchUsesPrefixMatching() {
         Store s; QVERIFY(s.open(":memory:"));
         auto f = makeFixture(&s);
@@ -1835,6 +1885,324 @@ private slots:
         QVERIFY(s.article(a2)->isRead);
         QVERIFY(!s.article(a3)->isRead);                                   // outside both scopes: the server wins
         QCOMPARE(res.readChanged, 1);
+    }
+
+    // ---- rules that hide articles (RILL-38) ----------------------------------
+
+    void hiddenArticleUpgradeRollsBackAndRetries() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("v3.db");
+        qint64 article = 0;
+        {
+            Store s; QVERIFY(s.open(path));
+            const auto f = makeFixture(&s);
+            s.upsertArticles(f.feedA, {item("g1", "Crypto news", 1)}, 10);
+            article = s.articles({ViewKind::All}).first().id;
+        }
+        const auto cleanup = qScopeGuard([] { QSqlDatabase::removeDatabase("v3"); });
+        {
+            auto db = QSqlDatabase::addDatabase("QSQLITE", "v3");
+            db.setDatabaseName(path);
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            // The v3 library as RILL-50 left it.
+            QVERIFY(q.exec("DROP TABLE filter_rules"));
+            QVERIFY(q.exec("ALTER TABLE articles DROP COLUMN filtered"));
+            QVERIFY(q.exec("UPDATE schema_version SET version=3"));
+            QVERIFY(q.exec("CREATE TRIGGER reject_v4 BEFORE UPDATE ON schema_version BEGIN SELECT RAISE(ABORT,'stop'); END"));
+            {
+                Store failed; QString error;
+                QVERIFY(!failed.open(path, &error));
+                QVERIFY(!error.isEmpty());
+            }
+            QVERIFY(q.exec("SELECT version FROM schema_version"));
+            QVERIFY(q.next()); QCOMPARE(q.value(0).toInt(), 3);
+            q.finish();
+            QVERIFY(!q.exec("SELECT filtered FROM articles"));          // nothing half-applied
+            QVERIFY(!q.exec("SELECT id FROM filter_rules"));
+            {
+                Store snapshot; QString error;
+                QVERIFY(!snapshot.openSnapshot(path, &error));
+                QVERIFY2(error.contains("Open it once"), qPrintable(error));
+            }
+            QVERIFY(q.exec("DROP TRIGGER reject_v4"));
+            db.close();
+        }
+        {
+            Store s; QVERIFY(s.open(path));
+            QCOMPARE(s.schemaVersion(), schema::kVersion);
+            QCOMPARE(s.article(article)->title, "Crypto news");
+            QVERIFY(s.filterRules().isEmpty());
+            QCOMPARE(s.articles({ViewKind::All}).size(), 1);
+            FilterRule rule; rule.pattern = "crypto";
+            QVERIFY(s.saveFilterRule(rule).error.isEmpty());
+            QVERIFY(s.articles({ViewKind::All}).isEmpty());
+        }
+        Store snapshot; QString error;
+        QVERIFY2(snapshot.openSnapshot(path, &error), qPrintable(error));
+        QVERIFY(snapshot.articles({ViewKind::All}).isEmpty());
+        QCOMPARE(snapshot.unreadTotal(0), std::optional<qint64>(0));
+        ViewSelector all; all.includeHidden = true;
+        QCOMPARE(snapshot.articles(all).size(), 1);
+        QVERIFY(snapshot.articles(all).first().filtered);
+        QCOMPARE(snapshot.unreadTotal(0, true), std::optional<qint64>(1));
+    }
+    void snapshotRequiresHiddenArticleColumns() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("partial.db");
+        { Store s; QVERIFY(s.open(path)); }
+        const auto cleanup = qScopeGuard([] { QSqlDatabase::removeDatabase("partial4"); });
+        {
+            auto db = QSqlDatabase::addDatabase("QSQLITE", "partial4");
+            db.setDatabaseName(path);
+            QVERIFY(db.open());
+            QVERIFY(QSqlQuery(db).exec("ALTER TABLE articles DROP COLUMN filtered"));
+            db.close();
+        }
+        Store snapshot; QString error;
+        QVERIFY(!snapshot.openSnapshot(path, &error));
+        QVERIFY2(error.contains("Incompatible"), qPrintable(error));
+        Store writable;
+        QVERIFY(!writable.open(path, &error));
+    }
+    void rulesHideMatchesFromEveryQuery() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        s.upsertArticles(f.feedA, {item("a1", "Crypto winter", 1), item("a2", "Garden tips", 2), item("a3", "Crypto deal", 3)}, 1000);
+        s.upsertArticles(f.feedB, {item("b1", "Weekly roundup", 4, "<p>crypto inside</p>")}, 1000);
+        const auto saved = s.saveReadLater(f.readLaterFeed, "https://saved.example/", 100);
+        s.setReadLaterContent(saved, "Crypto saved for later", {}, "<p>Saved crypto text</p>");
+        const auto id = [&](const QString& guid) {
+            ViewSelector all; all.includeHidden = true;
+            for (const auto& a : s.articles(all)) if (a.guid == guid) return a.id;
+            return qint64(0);
+        };
+        s.setRead(id("a3"), true);
+        QCOMPARE(s.unreadCounts().total, 4);
+
+        QSignalSpy changed(&s, &Store::articlesChanged);
+        QSignalSpy rules(&s, &Store::filterRulesChanged);
+        FilterRule rule; rule.pattern = "crypto"; rule.summary = false;
+        const auto result = s.saveFilterRule(rule);
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        QVERIFY(result.id > 0);
+        QCOMPARE(changed.count(), 1);
+        QVERIFY(changed.first().at(1).value<QSet<qint64>>().isEmpty());   // a structural change: lists reload
+        QCOMPARE(rules.count(), 1);
+        QCOMPARE(s.filterRules().size(), 1);
+        QVERIFY(s.hasActiveFilters());
+
+        const ViewSelector all;
+        auto shown = s.articles(all);
+        QCOMPARE(shown.size(), 3);                                        // garden, roundup (summary not matched), saved
+        for (const auto& a : shown) QVERIFY(a.guid != "a1" && a.guid != "a3");
+        QCOMPARE(s.articles({ViewKind::Feed, f.feedA}).size(), 1);
+        QCOMPARE(s.articles({ViewKind::Folder, f.folder}).size(), 1);
+        QCOMPARE(s.articles({ViewKind::ReadLater}).size(), 1);               // Read Later is never hidden
+        QCOMPARE(s.unreadCount(all), 3);
+        QCOMPARE(s.unreadCount({ViewKind::Feed, f.feedA}), 1);
+        QCOMPARE(s.unreadTotal(0), std::optional<qint64>(3));
+        const auto counts = s.unreadCounts();
+        QCOMPARE(counts.total, 3);
+        QCOMPARE(counts.perFeed.value(f.feedA), 1);
+        QCOMPARE(counts.perFolder.value(f.folder), 1);
+        QCOMPARE(counts.perAccount.value(f.acc), 2);
+        QCOMPARE(counts.readLater, 1);
+        QCOMPARE(s.unreadCounts(true).total, 4);
+        QCOMPARE(s.search(all, "crypto").size(), 2);                         // the roundup's body and the saved article
+        QCOMPARE(s.search(all, "winter").size(), 0);
+        QCOMPARE(s.unreadAccountIds(all).size(), 2);
+        const auto next = s.nextUnreadAfter({ViewKind::Feed, f.feedA}, {}, {std::numeric_limits<qint64>::max(), 0}, {}, {});
+        QVERIFY(next && next->title == "Garden tips");
+        // The vocabulary comes only from visible rows.
+        QCOMPARE(s.search(all, "wintr").size(), 0);
+
+        ViewSelector revealed; revealed.includeHidden = true;
+        QCOMPARE(s.articles(revealed).size(), 5);
+        QCOMPARE(s.unreadCount(revealed), 4);
+        QCOMPARE(s.search(revealed, "winter").size(), 1);
+        QCOMPARE(s.search(revealed, "wintr").size(), 1);
+        for (const auto& a : s.articles(revealed))
+            QCOMPARE(a.filtered, a.guid == "a1" || a.guid == "a3");
+    }
+    void starringDisablingAndEditingRestoreVisibility() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        s.upsertArticles(f.feedA, {item("a1", "Crypto winter", 1), item("a2", "Garden", 2)}, 1000);
+        FilterRule rule; rule.pattern = "crypto";
+        const auto ruleId = s.saveFilterRule(rule).id;
+        const auto visible = [&] { QStringList out; for (const auto& a : s.articles({ViewKind::All})) out << a.guid; return out; };
+        QCOMPARE(visible(), QStringList{"a2"});
+        ViewSelector revealed; revealed.includeHidden = true;
+        const auto hidden = s.articles(revealed).last().id;
+
+        s.setStarred(hidden, true);
+        QCOMPARE(visible(), (QStringList{"a2", "a1"}));
+        QCOMPARE(s.unreadCounts().total, 2);
+        QCOMPARE(s.articles({ViewKind::All, 0, 0, ViewFilter::Starred}).size(), 1);
+        s.setStarred(hidden, false);
+        QCOMPARE(visible(), QStringList{"a2"});
+
+        QVERIFY(s.setFilterRuleEnabled(ruleId, false).isEmpty());
+        QCOMPARE(visible(), (QStringList{"a2", "a1"}));
+        QVERIFY(!s.hasActiveFilters());
+        QVERIFY(s.setFilterRuleEnabled(ruleId, true).isEmpty());
+        QCOMPARE(visible(), QStringList{"a2"});
+
+        // A publisher edits the title: the next refresh decides again.
+        QCOMPARE(s.upsertArticles(f.feedA, {item("a1", "Snow winter", 1)}, 2000).updated, 1);
+        QCOMPARE(visible(), (QStringList{"a2", "a1"}));
+        QCOMPARE(s.upsertArticles(f.feedA, {item("a2", "Garden crypto", 2)}, 3000).updated, 1);
+        QCOMPARE(visible(), QStringList{"a1"});
+
+        // Editing the rule itself re-evaluates every article.
+        rule.id = ruleId; rule.pattern = "snow";
+        QVERIFY(s.saveFilterRule(rule).error.isEmpty());
+        QCOMPARE(visible(), QStringList{"a2"});
+        QVERIFY(s.removeFilterRule(ruleId));
+        QCOMPARE(visible(), (QStringList{"a2", "a1"}));
+        QVERIFY(s.filterRules().isEmpty());
+    }
+    void remoteArticlesAreFilteredOnInsertAndUpdate() {
+        Store s; QVERIFY(s.open(":memory:"));
+        AccountRecord a; a.kind = "freshrss"; a.name = "R";
+        const auto acc = s.addAccount(a);
+        FeedRecord feed; feed.accountId = acc; feed.url = "https://r/feed"; feed.title = "R"; feed.remoteId = "feed/r";
+        const auto feedId = s.upsertFeed(feed);
+        FilterRule rule; rule.pattern = "sponsored"; rule.title = false;
+        QVERIFY(s.saveFilterRule(rule).error.isEmpty());
+        ArticleRecord r; r.feedId = feedId; r.remoteId = "tag:1"; r.guid = "tag:1"; r.title = "Deal"; r.summary = "Sponsored post";
+        r.publishedAt = 1; r.fetchedAt = 1;
+        const auto id = s.insertRemoteArticle(r, acc);
+        QVERIFY(id > 0);
+        QVERIFY(s.article(id)->filtered);
+        QVERIFY(s.articles({ViewKind::All}).isEmpty());
+        r.summary = "Editorial";
+        QCOMPARE(s.insertRemoteArticle(r, acc), id);
+        QVERIFY(!s.article(id)->filtered);
+        QCOMPARE(s.articles({ViewKind::All}).size(), 1);
+    }
+    void markAllReadLeavesHiddenArticlesUnread() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        s.upsertArticles(f.feedA, {item("a1", "Crypto winter", 1), item("a2", "Garden", 2)}, 1000);
+        FilterRule rule; rule.pattern = "crypto";
+        QVERIFY(s.saveFilterRule(rule).error.isEmpty());
+        ViewSelector revealed; revealed.includeHidden = true;
+        const auto rows = s.articles(revealed);
+        const auto hidden = rows.last().id, shown = rows.first().id;
+        const auto snapshot = s.unreadSnapshot({ViewKind::All}, 2000);
+        QCOMPARE(snapshot.keys(), QList<qint64>{shown});
+        const auto result = s.markAllRead({ViewKind::All}, 2000);
+        QCOMPARE(result.changed, 1);
+        QCOMPARE(result.idsByAccount.value(f.acc), QList<qint64>{shown});
+        QVERIFY(!s.article(hidden)->isRead);
+        // An ID captured before a rule changed is checked again in the write.
+        QCOMPARE(s.markReadByIds({hidden}).changed, 0);
+        QVERIFY(!s.article(hidden)->isRead);
+        QCOMPARE(s.markReadByIds({hidden}, {}, {}, true).changed, 1);
+        QVERIFY(s.article(hidden)->isRead);
+    }
+    void hiddenFirstPageStillReachesVisibleArticles() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        QList<ParsedItem> items;
+        for (int i = 0; i < 3; ++i) {
+            ParsedItem it; it.guid = QString("keep%1").arg(i); it.title = QString("Keep %1").arg(i);
+            it.publishedAt = QDateTime::fromSecsSinceEpoch(1000 + i); items << it;
+        }
+        for (int i = 0; i < ArticlePage::size + 50; ++i) {
+            ParsedItem it; it.guid = QString("ad%1").arg(i); it.title = QString("Advert %1").arg(i);
+            it.publishedAt = QDateTime::fromSecsSinceEpoch(5000 + i); items << it;
+        }
+        QVERIFY(s.upsertArticles(f.feedA, items, 9000).ok);
+        FilterRule rule; rule.pattern = "advert";
+        QVERIFY(s.saveFilterRule(rule).error.isEmpty());
+        const auto page = s.articlePage({ViewKind::Feed, f.feedA}, {}, {}, {}, {}, 2);
+        QCOMPARE(page.rows.size(), 2);
+        QCOMPARE(page.rows.first().title, "Keep 2");
+        QVERIFY(page.next);
+        const auto rest = s.articlePage({ViewKind::Feed, f.feedA}, {}, page.next, {}, {}, 2);
+        QCOMPARE(rest.rows.size(), 1);
+        QCOMPARE(rest.rows.first().title, "Keep 0");
+        QVERIFY(!rest.next);
+        QCOMPARE(s.articlePage({ViewKind::Feed, f.feedA}, SearchQuery("advert")).rows.size(), 0);
+    }
+    void invalidOrSlowRulesChangeNothing() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        s.upsertArticles(f.feedA, {item("a1", "aaaa", 1), item("a2", "aaaa again", 2), item("a3", "aaaa once more", 3)}, 1000);
+        QSignalSpy changed(&s, &Store::articlesChanged);
+        FilterRule bad; bad.pattern = "(unclosed"; bad.regex = true;
+        QVERIFY(s.saveFilterRule(bad).error.contains("Invalid regular expression"));
+        bad.pattern = "(a|aa)+$";
+        QVERIFY(s.saveFilterRule(bad).error.contains("too slow"));
+        QVERIFY(s.filterRules().isEmpty());
+        QCOMPARE(changed.count(), 0);
+
+        // Even a rule that passes the probes stops when articles make it slow.
+        FilterRule ok; ok.pattern = "aaaa";
+        const auto kept = s.saveFilterRule(ok);
+        QVERIFY(kept.error.isEmpty());
+        QVERIFY(s.articles({ViewKind::All}).isEmpty());
+        changed.clear();
+        Store::FilterBudget strict; strict.maxAverageNanos = 0; strict.minSamples = 1;
+        const auto previous = Store::setFilterBudget(strict);
+        const auto restore = qScopeGuard([&] { Store::setFilterBudget(previous); });
+        FilterRule other; other.pattern = "zzz";
+        const auto slow = s.saveFilterRule(other);
+        QVERIFY2(slow.error.contains("too slow"), qPrintable(slow.error));
+        QCOMPARE(s.filterRules().size(), 1);
+        QVERIFY(s.articles({ViewKind::All}).isEmpty());                    // flags unchanged
+        QCOMPARE(changed.count(), 0);
+        // Disabling only removes work, so it never needs the budget. Enabling does.
+        QVERIFY(s.setFilterRuleEnabled(kept.id, false).isEmpty());
+        QCOMPARE(changed.count(), 1);
+        QCOMPARE(s.articles({ViewKind::All}).size(), 3);
+        QVERIFY(s.setFilterRuleEnabled(kept.id, true).contains("too slow"));
+        QVERIFY(!s.filterRules().first().enabled);
+        QCOMPARE(s.articles({ViewKind::All}).size(), 3);
+    }
+    void secondConnectionUsesStoredRules() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("rules.db");
+        Store gui; QVERIFY(gui.open(path));
+        const auto f = makeFixture(&gui);
+        Store worker; QVERIFY(worker.open(path));
+        QVERIFY(worker.beginBulk());
+        QVERIFY(worker.upsertArticles(f.feedA, {item("w0", "Crypto before", 1)}, 10).ok);
+        QVERIFY(worker.endBulk());
+        FilterRule rule; rule.pattern = "crypto";
+        const auto id = gui.saveFilterRule(rule).id;
+        QVERIFY(gui.articles({ViewKind::All}).isEmpty());
+        QVERIFY(worker.upsertArticles(f.feedA, {item("w1", "Crypto again", 2)}, 20).ok);
+        QVERIFY(gui.articles({ViewKind::All}).isEmpty());
+        rule.id = id; rule.pattern = "again";
+        QVERIFY(gui.saveFilterRule(rule).error.isEmpty());
+        QVERIFY(worker.upsertArticles(f.feedA, {item("w2", "Crypto later", 3), item("w3", "Once again", 4)}, 30).ok);
+        QStringList titles;
+        for (const auto& a : gui.articles({ViewKind::All})) titles << a.title;
+        QCOMPARE(titles, (QStringList{"Crypto later", "Crypto before"}));
+    }
+    void previewCountsWithoutSaving() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        s.upsertArticles(f.feedA, {item("a1", "Crypto one", 1), item("a2", "Crypto two", 2), item("a3", "Garden", 3)}, 1000);
+        ViewSelector revealed; revealed.includeHidden = true;
+        s.setRead(s.articles(revealed).last().id, true);           // a1
+        const auto saved = s.saveReadLater(f.readLaterFeed, "https://saved.example/", 100);
+        s.setReadLaterContent(saved, "Crypto saved", {}, "<p>x</p>");
+        s.setStarred(s.articles(revealed).at(1).id, true);          // a2
+        FilterRule rule; rule.pattern = "crypto";
+        const auto preview = s.previewFilterRule(rule);
+        QVERIFY2(preview.error.isEmpty(), qPrintable(preview.error));
+        QCOMPARE(preview.count, 1);                                  // a2 is starred, the saved one is Read Later
+        QCOMPARE(preview.unread, 0);
+        QCOMPARE(preview.titles, QStringList{"Crypto one"});
+        QVERIFY(s.filterRules().isEmpty());
+        QCOMPARE(s.articles({ViewKind::All}).size(), 4);
+        rule.pattern = "(bad"; rule.regex = true;
+        QVERIFY(!s.previewFilterRule(rule).error.isEmpty());
     }
 
 private:

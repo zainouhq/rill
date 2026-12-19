@@ -3,6 +3,7 @@ import QtTest
 import Rill
 
 TestCase {
+    id: testCase
     name: "ArticleRow"
     when: windowShown
     width: 320; height: 100
@@ -34,6 +35,25 @@ TestCase {
             row.wheelActive = false
             row.model = original
             TestSeed.removeAccount(account)
+        }
+    }
+    function test_hiddenTagFollowsRole_data() { return [{ tag: "dark-small", dark: true, size: 12 }, { tag: "light-large", dark: false, size: 20 }] }
+    function test_hiddenTagFollowsRole(data) {
+        const original = row.model
+        try {
+            testCase.visible = true                 // effective visibility needs a visible ancestor
+            verify(TestSeed.setTheme(data.dark, data.size))
+            const tag = findChild(row, "hiddenTag")
+            verify(!tag.visible)
+            row.model = Object.assign({}, original, {hiddenByRule: true, feedTitle: "A feed with a long name that has to elide"})
+            verify(tag.visible)
+            const feedTitle = tag.parent.children[0]
+            verify(feedTitle.width + tag.width + 6 <= tag.parent.width + 1)
+            verify(tag.text.indexOf("Hidden") >= 0)
+        } finally {
+            testCase.visible = false
+            row.model = original
+            TestSeed.setTheme(true, 12)
         }
     }
     function test_actionThresholds() {
