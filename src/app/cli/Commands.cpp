@@ -94,7 +94,10 @@ bool parse(const QStringList& arguments, Request& r) {
     if (parser.isSet("starred")) r.view.filter = ViewFilter::Starred;
     const auto scope = parser.isSet("scope") ? parser.value("scope") : "all";
     if (scope == "read-later") r.view.kind = ViewKind::ReadLater;
-    else if (scope != "all") {
+    else if (scope == "today") {
+        r.view.kind = ViewKind::Today;   // as the GUI's Today row: this machine's local calendar day
+        r.view.day = localDay(QDateTime::currentDateTime());
+    } else if (scope != "all") {
         if (scope.startsWith("feed:")) r.view.kind = ViewKind::Feed;
         else if (scope.startsWith("folder:")) r.view.kind = ViewKind::Folder;
         else return false;
@@ -236,7 +239,7 @@ void printUsage() {
     QTextStream(stderr)
         << "Usage: rill status|feeds|folders|accounts|articles|article ID|search TEXT [--json] [--db PATH] [--account ID]\n"
            "  status, articles, search: [--show-hidden]\n"
-           "  articles, search: [--scope all|read-later|feed:ID|folder:ID] [--unread|--starred]\n"
+           "  articles, search: [--scope all|today|read-later|feed:ID|folder:ID] [--unread|--starred]\n"
            "                    [--since SECONDS] [--after CURSOR] [--limit 1-1000]\n"
            "  search: [--mode expanded|exact]\n"
            "       rill read|unread|star|unstar ID... [--account ID]\n"

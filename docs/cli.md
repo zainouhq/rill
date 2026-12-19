@@ -32,7 +32,10 @@ A bare word such as `help`, or a command combined with launch options such as
 feed links and OPML files still open or forward as before.
 
 For `articles` and `search`, choose `--scope all` (default, including saved
-articles), `read-later`, `feed:ID` or `folder:ID` (includes descendants).
+articles), `today`, `read-later`, `feed:ID` or `folder:ID` (includes descendants).
+`today` lists what the GUI's Today row lists: articles published from local
+midnight up to the next one, in this machine's time zone (set `TZ` to choose
+another), including links saved to Read Later that day.
 Combine with either `--unread` or `--starred`. A scope outside the requested
 account returns no rows. Search uses the GUI's expanded matching by default.
 Choose `--mode expanded` or `--mode exact` explicitly to override it.
