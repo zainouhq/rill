@@ -32,9 +32,9 @@ Rectangle {
         pane.scrollAnchor = { id: id, offset: offset }
         Qt.callLater(list.restoreAnchor)
     }
-    function navigationRow() {
+    function navigationRow(forward) {
         const previousIndex = list.currentIndex
-        const row = App.articles.navigationRow(previousIndex)
+        const row = App.articles.navigationRow(previousIndex, forward !== false)
         if (row >= 0 && row !== previousIndex) holdPosition(currentArticleId, 0)
         return row
     }
@@ -55,7 +55,7 @@ Rectangle {
         activate(row)
     }
     function previous() {
-        const row = navigationRow()
+        const row = navigationRow(false)
         activate(row === 0 ? App.articles.fetchNewer() - 1 : row - 1)
     }
     function nextUnread() { const r = App.articles.nextUnreadRow(navigationRow()); if (r >= 0) activate(r) }

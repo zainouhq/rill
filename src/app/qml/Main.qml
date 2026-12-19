@@ -266,11 +266,12 @@ ApplicationWindow {
         anchors.fill: parent
         z: 50                                                  // above the Banner (40): the z values inside only order the modals
         readonly property bool dialogOpen: addFeed.open || addUrl.open || confirm.open || editor.open || freshRss.open || miniflux.open || shortcutsDlg.open
+                                           || ruleEditor.open
         readonly property bool open: dialogOpen || settingsPage.open
         AddFeedDialog {
             id: addFeed
             otherModalVisible: addUrl.visible || confirm.visible || editor.visible || freshRss.visible || miniflux.visible
-                               || shortcutsDlg.visible || settingsPage.visible || sidebar.menuOpen
+                               || shortcutsDlg.visible || settingsPage.visible || sidebar.menuOpen || ruleEditor.visible
             onClosed: win.restoreFocus()
         }
         AddUrlDialog { id: addUrl; onClosed: win.restoreFocus() }
@@ -294,6 +295,7 @@ ApplicationWindow {
         MinifluxDialog { id: miniflux; onClosed: win.restoreFocus() }
         FreshRssDialog { id: freshRss; onClosed: win.restoreFocus() }
         ShortcutsDialog { id: shortcutsDlg; onClosed: win.restoreFocus() }
+        HideRuleDialog { id: ruleEditor; objectName: "ruleEditor"; onClosed: win.restoreFocus() }
         SettingsPage { id: settingsPage }
     }
     function markAllRead() {
@@ -348,6 +350,7 @@ ApplicationWindow {
         function onAddFreshRss() { freshRss.accountId = 0; freshRss.show() }
         function onAddMiniflux() { miniflux.accountId = 0; miniflux.show() }
         function onRelogin(id) { win.relogin(id) }
+        function onEditHideRule(rule) { ruleEditor.begin(rule) }
         function onRemoveAccount(id) { win.confirmAction = "removeAccount"; win.confirmAccountId = id; confirm.message = "Remove this account and its articles from Rill?"; confirm.show() } }
     Toast {
         id: toast

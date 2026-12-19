@@ -314,6 +314,150 @@ private slots:
         QVERIFY(!model.rows()[1].isStarred);
     }
 
+    void hiddenFirstPageLoadsNextVisibleArticle() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const Fx f = seed(s);
+        FeedRecord feed; feed.accountId = f.acc; feed.url = "https://ads/feed"; feed.title = "Ads";
+        const auto ads = s.upsertFeed(feed);
+        QList<ParsedItem> items;
+        for (int i = 0; i < ArticlePage::size * 2 + 7; ++i) {
+            ParsedItem item; item.guid = QString::number(i); item.title = QString("Sponsored %1").arg(i);
+            item.publishedAt = QDateTime::fromSecsSinceEpoch(1900000000 + i, QTimeZone::UTC);   // newer than the seed
+            items << item;
+        }
+        QVERIFY(s.upsertArticles(ads, items, 100).ok);
+        ArticleListModel model(s);
+        QAbstractItemModelTester tester(&model);
+        model.setView({ViewKind::All});
+        QCOMPARE(model.rowCount(), ArticlePage::size);
+        QVERIFY(role(model, 0, "title").toString().startsWith("Sponsored"));
+        FilterRule rule; rule.pattern = "sponsored";
+        QVERIFY(s.saveFilterRule(rule).error.isEmpty());
+        // The open list reloads: the next visible article is the first row.
+        QCOMPARE(model.rowCount(), 3);
+        QCOMPARE(role(model, 0, "title").toString(), "Gardening");
+        QVERIFY(!model.canFetchMore({}));
+        QCOMPARE(model.nextUnreadRow(-1), 0);
+        QVERIFY(!role(model, 0, "hiddenByRule").toBool());
+        // The same from a fresh model, paging from a cursor in the middle of hidden rows.
+        ArticleListModel fresh(s);
+        fresh.setView({ViewKind::All});
+        QCOMPARE(fresh.rowCount(), 3);
+
+        model.setIncludeHidden(true);
+        QCOMPARE(model.view().includeHidden, true);
+        QCOMPARE(model.rowCount(), ArticlePage::size);
+        QVERIFY(model.canFetchMore({}));
+        QVERIFY(role(model, 0, "hiddenByRule").toBool());
+        const auto starred = model.articleIdAt(0);
+        s.setStarred(starred, true);
+        QVERIFY(!role(model, 0, "hiddenByRule").toBool());
+        model.setIncludeHidden(false);
+        QCOMPARE(model.rowCount(), 4);                                // starring protects it
+        QCOMPARE(model.articleIdAt(0), starred);
+        model.setView(int(ViewKind::Feed), ads);                     // only the starred advert
+        QCOMPARE(model.rowCount(), 1);
+        model.setIncludeHidden(true);
+        model.setView(int(ViewKind::Feed), ads);                     // the choice outlives a view change
+        QCOMPARE(model.view().includeHidden, true);
+        QCOMPARE(model.rowCount(), ArticlePage::size);
+    }
+    void unstarringHidesAgainAndRuleChangesRemark() {
+        Store s; QVERIFY(s.open(":memory:"));
+        seed(s);
+        ArticleListModel model(s);
+        QAbstractItemModelTester tester(&model);
+        model.setView({ViewKind::All});
+        const auto titles = [&] { QStringList out; for (int i = 0; i < model.rowCount(); ++i) out << role(model, i, "title").toString(); return out; };
+        const auto rowOf = [&](const QString& title) { return titles().indexOf(title); };
+        FilterRule rule; rule.pattern = "rust";
+        const auto ruleId = s.saveFilterRule(rule).id;
+        QCOMPARE(titles(), QStringList({"Gardening"}));
+        // Starring through the shown list protects the article; unstarring hides it again.
+        model.setIncludeHidden(true);
+        const auto rust = model.articleIdAt(rowOf("Rust two"));
+        QVERIFY(role(model, rowOf("Rust two"), "hiddenByRule").toBool());
+        s.setStarred(rust, true);
+        model.setIncludeHidden(false);
+        QCOMPARE(titles(), QStringList({"Gardening", "Rust two"}));
+        s.setStarred(rust, false);
+        QCOMPARE(titles(), QStringList({"Gardening"}));
+        for (int i = 0; i < model.rowCount(); ++i) QVERIFY(!role(model, i, "hiddenByRule").toBool());
+        // The open article stays in place when unstarred, so J and K continue from it.
+        s.setStarred(rust, true);
+        QCOMPARE(titles(), QStringList({"Gardening", "Rust two"}));
+        model.setCurrentArticle(rust);
+        s.setStarred(rust, false);
+        QCOMPARE(titles(), QStringList({"Gardening", "Rust two"}));
+        QCOMPARE(model.navigationRow(rowOf("Rust two")), rowOf("Rust two"));
+        QVERIFY(role(model, rowOf("Rust two"), "hiddenByRule").toBool());
+        // A refresh before the reader moves on drops the row. J and K continue from where it was.
+        model.reload();
+        QCOMPARE(titles(), QStringList({"Gardening"}));
+        QCOMPARE(model.navigationRow(-1), 0);                         // J: the row after it, none here
+        QCOMPARE(model.navigationRow(-1, false), 1);                  // K: Gardening, the row before it
+        model.setCurrentArticle(model.articleIdAt(rowOf("Gardening")));
+        // While an import holds the writer, an unstar is a preview. It hides the row the same way.
+        s.setStarred(rust, true);
+        QCOMPARE(titles(), QStringList({"Gardening", "Rust two"}));
+        model.previewFlag(rust, false, false);
+        QCOMPARE(titles(), QStringList({"Gardening"}));
+        model.clearFlagPreviews();                                    // the queued edit failed: the star stands
+        QCOMPARE(titles(), QStringList({"Gardening", "Rust two"}));
+        model.setCurrentArticle(rust);
+        model.previewFlag(rust, false, false);                        // the open article stays
+        QCOMPARE(titles(), QStringList({"Gardening", "Rust two"}));
+        model.setCurrentArticle(model.articleIdAt(rowOf("Gardening")));
+        model.reload();                                               // and goes once the reader moved on
+        QCOMPARE(titles(), QStringList({"Gardening"}));
+        model.clearFlagPreviews();
+        QCOMPARE(titles(), QStringList({"Gardening", "Rust two"}));
+        model.setCurrentArticle(model.articleIdAt(rowOf("Gardening")));
+        model.previewFlag(rust, false, false);
+        model.previewFlag(rust, false, true);                         // starred again before the import ends
+        QCOMPARE(titles(), QStringList({"Gardening", "Rust two"}));
+        model.clearFlagPreviews();
+        // An unstar previewed while hidden articles are shown applies once they are hidden again.
+        model.setIncludeHidden(true);
+        model.previewFlag(rust, false, false);
+        QVERIFY(role(model, rowOf("Rust two"), "hiddenByRule").toBool());
+        model.setIncludeHidden(false);
+        QCOMPARE(titles(), QStringList({"Gardening"}));
+        model.clearFlagPreviews();
+        QCOMPARE(titles(), QStringList({"Gardening", "Rust two"}));
+        // While hidden articles are shown, a rule change re-marks rows that stay in place.
+        model.setIncludeHidden(true);
+        QCOMPARE(titles(), QStringList({"Gardening", "Rust two", "Rust one"}));
+        QSignalSpy changed(&model, &QAbstractItemModel::dataChanged);
+        rule.id = ruleId; rule.pattern = "gardening";
+        QVERIFY(s.saveFilterRule(rule).error.isEmpty());
+        QCOMPARE(titles(), QStringList({"Gardening", "Rust two", "Rust one"}));
+        QVERIFY(changed.count() > 0);
+        QVERIFY(role(model, rowOf("Gardening"), "hiddenByRule").toBool());
+        QVERIFY(!role(model, rowOf("Rust two"), "hiddenByRule").toBool());
+        QVERIFY(s.setFilterRuleEnabled(ruleId, false).isEmpty());
+        QVERIFY(!role(model, rowOf("Gardening"), "hiddenByRule").toBool());
+    }
+    void countsAndSidebarIgnoreHiddenArticles() {
+        Store s; QVERIFY(s.open(":memory:"));
+        seed(s);
+        SidebarModel m(s);
+        QAbstractItemModelTester tester(&m);
+        AccountsModel accounts(s);
+        m.setMode(ViewFilter::Unread);
+        QCOMPARE(titles(m), QStringList({"All Unread", "Read Later", "Local", "Tech", "Alpha", "Beta"}));
+        FilterRule rule; rule.pattern = "rust";
+        QVERIFY(s.saveFilterRule(rule).error.isEmpty());
+        QCOMPARE(titles(m), QStringList({"All Unread", "Read Later", "Local", "Beta"}));
+        QCOMPARE(role(m, 0, "unreadCount").toInt(), 1);
+        QCOMPARE(role(accounts, 0, "unreadCount").toInt(), 1);
+        QCOMPARE(role(accounts, 1, "unreadCount").toInt(), 1);
+        m.setIncludeHidden(true);
+        accounts.setIncludeHidden(true);
+        QCOMPARE(titles(m), QStringList({"All Unread", "Read Later", "Local", "Tech", "Alpha", "Beta"}));
+        QCOMPARE(role(m, 0, "unreadCount").toInt(), 3);
+        QCOMPARE(role(accounts, 0, "unreadCount").toInt(), 3);
+    }
     void clearingFullPageRevealsOlderUnread() {
         Store s; QVERIFY(s.open(":memory:"));
         const Fx f = seed(s);

@@ -21,12 +21,16 @@ public:
     QHash<int, QByteArray> roleNames() const override;
     Q_INVOKABLE int rowForAccount(qint64 accountId) const;
 
+    // Count articles that rules hide too, as the list does while it shows them.
+    void setIncludeHidden(bool include);
+
 public slots:
     void rebuild();
     void refreshCounts();
 
 private:
     Store& m_store;
+    bool m_includeHidden = false;
     QList<Row> m_rows;
 };
 

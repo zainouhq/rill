@@ -16,7 +16,8 @@ class ArticleListModel : public QAbstractListModel {
     Q_PROPERTY(int count READ count NOTIFY countChanged)
 public:
     enum Roles { ArticleIdRole = Qt::UserRole + 1, TitleRole, FeedTitleRole, AuthorRole, PublishedAtRole,
-                 SummaryRole, IsReadRole, IsStarredRole, UrlRole, FeedIdRole, AccountIdRole, HighlightedTitleRole };
+                 SummaryRole, IsReadRole, IsStarredRole, UrlRole, FeedIdRole, AccountIdRole, HighlightedTitleRole,
+                 HiddenByRuleRole };
 
     explicit ArticleListModel(Store& store, QObject* parent = nullptr);
 
@@ -25,7 +26,9 @@ public:
     void fetchMore(const QModelIndex& parent = {}) override;
     Q_INVOKABLE void ensureRow(int row);
     Q_INVOKABLE int fetchNewer();
-    Q_INVOKABLE int navigationRow(int currentIndex);
+    // The open article's row for J (forward) or K. When the article left the
+    // list, the row before (J) or after (K) the place it had.
+    Q_INVOKABLE int navigationRow(int currentIndex, bool forward = true);
     Q_INVOKABLE void setCurrentArticle(const QVariant& id) { m_current = id.toLongLong(); }
     Q_INVOKABLE void setScrollAnchor(int row) { m_anchor = articleIdAt(row); }
     QVariant data(const QModelIndex& index, int role) const override;
@@ -37,6 +40,8 @@ public:
     void setView(const ViewSelector& view);
     // Same view, another filter: the search stays; rows kept only by stickiness go.
     void setFilter(ViewFilter filter);
+    // Also list articles a rule hides, marked by hiddenByRule. Survives view changes.
+    void setIncludeHidden(bool include);
     ViewSelector view() const { return m_view; }
     int viewKind() const { return int(m_view.kind); }
     qint64 viewId() const { return m_view.id; }
@@ -107,6 +112,7 @@ private:
     std::optional<qint64> m_dataVersion;
     ArticleFlagPreviews m_previews;
     QSet<qint64> m_clearedPreviews, m_heldPreviews;
+    QSet<qint64> m_previewHidden;   // rows a pending unstar exposes to a rule
     QSet<qint64> m_sticky;
     QHash<qint64, QString> m_feedTitles;
     QSet<qint64> m_hidden;

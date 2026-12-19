@@ -14,6 +14,7 @@
 #include <QScopeGuard>
 #include <QThread>
 #include <algorithm>
+#include <atomic>
 
 namespace rill {
 
@@ -30,6 +31,17 @@ bool hasFeedPreferences(const QSqlDatabase& db) {
     QSqlQuery q(db);
     return q.exec("SELECT reading_mode FROM feeds LIMIT 0");
 }
+
+bool hasFilterColumns(const QSqlDatabase& db) {
+    QSqlQuery q(db);
+    return q.exec("SELECT a.filtered, r.id, r.pattern, r.is_regex, r.match_title, r.match_summary, r.enabled "
+                  "FROM articles a, filter_rules r LIMIT 0");
+}
+
+// Rules hide an article unless it is starred. Read Later rows are never flagged.
+constexpr auto kVisible = "(a.filtered = 0 OR a.is_starred = 1)";
+
+Store::FilterBudget s_filterBudget;
 
 bool hasQueueColumns(const QSqlDatabase& db) {
     QSqlQuery q(db);
@@ -134,7 +146,7 @@ Store::~Store() {
 }
 
 bool Store::connectDatabase(const QString& path, bool readOnly, QString* error) {
-    static int counter = 0;
+    static std::atomic<int> counter = 0;   // connections open on several threads
     m_connectionName = QStringLiteral("rill_%1").arg(++counter);
     m_db = QSqlDatabase::addDatabase("QSQLITE", m_connectionName);
     if (readOnly) m_db.setConnectOptions("QSQLITE_OPEN_READONLY");
@@ -164,7 +176,7 @@ bool Store::openSnapshot(const QString& path, QString* error) {
     q.finish();
     if (version < schema::kVersion) return fail("The library needs an upgrade. Open it once in Rill, then retry.");
     if (version > schema::kVersion) return fail("The library was created by a newer version of Rill.");
-    if (!hasLibraryColumns(m_db) || !hasFeedPreferences(m_db) || !hasQueueColumns(m_db))
+    if (!hasLibraryColumns(m_db) || !hasFeedPreferences(m_db) || !hasQueueColumns(m_db) || !hasFilterColumns(m_db))
         return fail("Incompatible library schema.");
     return true;
 }
@@ -177,7 +189,7 @@ void Store::removeIdleWal(const QString& path) {
     // checkpointed here, exactly as Rill's next open would recover it.
     const QFileInfo log(library + "-wal");
     if (library.isEmpty() || !log.exists() || log.size() != 0) return;
-    static int counter = 0;
+    static std::atomic<int> counter = 0;   // connections open on several threads
     const QString name = QStringLiteral("rill_idle_wal_%1").arg(++counter);
     {
         auto db = QSqlDatabase::addDatabase("QSQLITE", name);
@@ -191,9 +203,10 @@ void Store::removeIdleWal(const QString& path) {
     QSqlDatabase::removeDatabase(name);
 }
 
-std::optional<qint64> Store::unreadTotal(qint64 accountId) const {
+std::optional<qint64> Store::unreadTotal(qint64 accountId, bool includeHidden) const {
     QSqlQuery q(m_db);
     QString sql = "SELECT count(*) FROM articles a WHERE a.is_read = 0";
+    if (!includeHidden) sql += QStringLiteral(" AND ") + kVisible;
     if (accountId) sql += " AND a.feed_id IN (SELECT id FROM feeds WHERE account_id = ?)";
     if (!q.prepare(sql)) return {};
     if (accountId) q.addBindValue(accountId);
@@ -253,6 +266,7 @@ bool Store::exec(QSqlQuery& query, const char* what) const {
 bool Store::beginBulk(bool reserveWriter) {
     if (m_bulkFailed) return false;
     if (m_bulkDepth == 0) {
+        ++m_bulkSerial;   // rules read in an earlier transaction may be stale
         QSqlQuery begin(m_db);
         if (!begin.exec(reserveWriter ? "BEGIN IMMEDIATE" : "BEGIN")) {
             qCWarning(rillStore) << "beginBulk failed:" << begin.lastError().text();
@@ -280,12 +294,15 @@ bool Store::endBulk(bool success) {
     const auto markedUnread = std::exchange(m_pendingUnread, {});
     const auto flags = std::exchange(m_pendingFlags, {});
     const bool queue = std::exchange(m_pendingQueueChanged, false);
+    const bool rules = std::exchange(m_pendingRulesChanged, false);
     const auto removedActions = std::exchange(m_removedActions, {});
     const QSet<qint64> feedStates = std::exchange(m_pendingFeedStateChanged, {});
     if (!committed) {
+        m_filterSerial = 0;   // the cached rules may describe the rolled-back state
         emit bulkWriteFailed();
         return false;
     }
+    if (rules) emit filterRulesChanged();
     if (syncResult) emit accountsChanged();
     if (feeds) emit feedsChanged();
     if (articles) emit articlesChanged(markedUnread, flags);
@@ -421,8 +438,14 @@ bool Store::initializeSchema(QString* error) {
         for (const auto& stmt : splitStatements(QString::fromUtf8(schema::kUpgradeToV3)))
             if (!q.exec(stmt)) return fail(q.lastError().text());
     }
+    if (version < 4) {
+        for (const auto& stmt : splitStatements(QString::fromUtf8(schema::kUpgradeToV4)))
+            if (!q.exec(stmt)) return fail(q.lastError().text());
+    }
     if (!hasFeedPreferences(m_db))
         return fail(QStringLiteral("Incompatible feed preferences. Keep the original database as a backup."));
+    if (!hasFilterColumns(m_db))
+        return fail(QStringLiteral("Incompatible article rules. Keep the original database as a backup."));
     if (schemaVersion() != schema::kVersion || !hasQueueColumns(m_db))
         return fail(QStringLiteral("Incompatible action queue. Keep the original database as a backup."));
     q.finish();
@@ -1142,7 +1165,7 @@ namespace {
 
 const char* const kArticleColumns =
     "id, feed_id, remote_id, guid, url, title, author, published_at, summary, content_html, "
-    "body_text, reader_html, is_read, is_starred, fetched_at";
+    "body_text, reader_html, is_read, is_starred, fetched_at, filtered";
 
 ArticleRecord articleFrom(const QSqlQuery& q) {
     ArticleRecord a;
@@ -1161,6 +1184,7 @@ ArticleRecord articleFrom(const QSqlQuery& q) {
     a.isRead = q.value(12).toBool();
     a.isStarred = q.value(13).toBool();
     a.fetchedAt = q.value(14).toLongLong();
+    a.filtered = q.value(15).toBool();
     return a;
 }
 
@@ -1184,7 +1208,7 @@ ArticlePage readPage(QSqlQuery& q, bool highlight) {
     if (!runQuery(q, "readPage")) return {{}, {}, false};
     while (q.next()) {
         out.append(articleFrom(q));
-        if (highlight) out.last().markedTitle = q.value(15).toString();
+        if (highlight) out.last().markedTitle = q.value(16).toString();
     }
     if (q.lastError().isValid()) return {{}, {}, false};
     return page;
@@ -1194,7 +1218,7 @@ ArticlePage readPage(QSqlQuery& q, bool highlight) {
 QString aliasedColumns(Store::Fields fields) {
     if (fields == Store::Fields::List)
         return QStringLiteral("a.id, a.feed_id, NULL, NULL, a.url, a.title, a.author, a.published_at, a.summary, "
-                              "NULL, NULL, NULL, a.is_read, a.is_starred, a.fetched_at");
+                              "NULL, NULL, NULL, a.is_read, a.is_starred, a.fetched_at, a.filtered");
     return "a." + QString::fromLatin1(kArticleColumns).replace(", ", ", a.");
 }
 
@@ -1217,6 +1241,8 @@ QString Store::viewWhere(const ViewSelector& view, QVariantList& binds, const QS
         binds << view.accountId;
         where += " AND a.feed_id IN (SELECT id FROM feeds WHERE account_id = ?)";
     }
+    // Outside the sticky clause: a row kept on screen never brings back a hidden one.
+    if (!view.includeHidden) where += QStringLiteral(" AND ") + kVisible;
     if (view.filter == ViewFilter::All) return where;
     QString filter = view.filter == ViewFilter::Unread ? "a.is_read = 0" : "a.is_starred = 1";
     where += " AND " + includeIds(filter, sticky);
@@ -1293,10 +1319,12 @@ UpsertResult Store::upsertArticles(qint64 feedId, const QList<ParsedItem>& items
 
 bool Store::writeArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 fetchedAt, UpsertResult& result, bool complete) {
     const auto subscription = feed(feedId);
-    if (!subscription) return false;
+    const auto* rules = filterState();
+    if (!subscription || !rules) return false;
     const auto revision = subscription->addressRevision;
     for (const auto& it : items) {
         const qint64 published = it.publishedAt.isValid() ? it.publishedAt.toSecsSinceEpoch() : fetchedAt;
+        const bool filtered = rules->hides(feedId, it.title, it.summary);
         const QString body = HtmlText::toPlainText(it.contentHtml);
         const QVariant url = nullIfEmpty(it.url), author = nullIfEmpty(it.author);
         QSqlQuery find(m_db);
@@ -1337,11 +1365,12 @@ bool Store::writeArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 
         if (match) {
             QSqlQuery q(m_db);
             q.prepare("UPDATE articles SET reader_html=CASE WHEN url IS ? THEN reader_html END, "
-                      "url=?, title=?, author=?, summary=?, content_html=?, body_text=?, address_revision=? WHERE id=? "
+                      "url=?, title=?, author=?, summary=?, content_html=?, body_text=?, address_revision=?, filtered=? WHERE id=? "
                       "AND (url IS NOT ? OR title IS NOT ? OR author IS NOT ? OR content_html IS NOT ? OR address_revision<>?)");
             q.addBindValue(url);
             q.addBindValue(url); q.addBindValue(it.title); q.addBindValue(author); q.addBindValue(it.summary);
-            q.addBindValue(it.contentHtml); q.addBindValue(body); q.addBindValue(revision); q.addBindValue(match);
+            q.addBindValue(it.contentHtml); q.addBindValue(body); q.addBindValue(revision); q.addBindValue(filtered ? 1 : 0);
+            q.addBindValue(match);
             q.addBindValue(url); q.addBindValue(it.title); q.addBindValue(author); q.addBindValue(it.contentHtml);
             q.addBindValue(revision);
             if (!exec(q, "upsertArticles/update")) return false;
@@ -1361,11 +1390,11 @@ bool Store::writeArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 
         const auto guid = conflict ? QUuid::createUuid().toString(QUuid::WithoutBraces) : it.guid;
         QSqlQuery q(m_db);
         q.prepare("INSERT INTO articles(feed_id, guid, url, title, author, published_at, summary, content_html, body_text, "
-                  "fetched_at, address_revision, source_guid) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+                  "fetched_at, address_revision, source_guid, filtered) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
         q.addBindValue(feedId); q.addBindValue(guid); q.addBindValue(url); q.addBindValue(it.title);
         q.addBindValue(author); q.addBindValue(published); q.addBindValue(it.summary);
         q.addBindValue(it.contentHtml); q.addBindValue(body); q.addBindValue(fetchedAt);
-        q.addBindValue(revision); q.addBindValue(conflict ? QVariant(it.guid) : QVariant());
+        q.addBindValue(revision); q.addBindValue(conflict ? QVariant(it.guid) : QVariant()); q.addBindValue(filtered ? 1 : 0);
         if (!exec(q, "upsertArticles/insert") || q.numRowsAffected() != 1) return false;
         ++result.inserted;
     }
@@ -1395,6 +1424,9 @@ qint64 Store::insertRemoteArticle(const ArticleRecord& a, qint64 uniqueInAccount
         find.addBindValue(uniqueInAccount);
     }
     const QString body = a.bodyText.isEmpty() ? HtmlText::toPlainText(a.contentHtml.isEmpty() ? a.readerHtml : a.contentHtml) : a.bodyText;
+    const auto* rules = filterState();
+    if (!rules) return 0;
+    const bool filtered = rules->hides(a.feedId, a.title, a.summary);
     if (!exec(find, "insertRemoteArticle/find")) return 0;
     if (find.next()) {
         const qint64 id = find.value(0).toLongLong();
@@ -1412,21 +1444,23 @@ qint64 Store::insertRemoteArticle(const ArticleRecord& a, qint64 uniqueInAccount
         if (unchanged) return id;
         QSqlQuery q(m_db);
         q.prepare("UPDATE articles SET remote_id=?, url=?, title=?, author=?, summary=?, content_html=?, body_text=?, "
-                  "reader_html=COALESCE(?, CASE WHEN url IS ? THEN reader_html END) WHERE id=?");
+                  "reader_html=COALESCE(?, CASE WHEN url IS ? THEN reader_html END), filtered=? WHERE id=?");
         q.addBindValue(nullIfEmpty(a.remoteId)); q.addBindValue(nullIfEmpty(url)); q.addBindValue(a.title);
         q.addBindValue(nullIfEmpty(a.author)); q.addBindValue(a.summary); q.addBindValue(a.contentHtml); q.addBindValue(body);
-        q.addBindValue(nullIfEmpty(a.readerHtml)); q.addBindValue(nullIfEmpty(url)); q.addBindValue(id);
+        q.addBindValue(nullIfEmpty(a.readerHtml)); q.addBindValue(nullIfEmpty(url)); q.addBindValue(filtered ? 1 : 0);
+        q.addBindValue(id);
         if (!exec(q, "insertRemoteArticle/update")) return 0;
         signalArticlesChanged();
         return id;
     }
     QSqlQuery q(m_db);
     q.prepare("INSERT INTO articles(feed_id, remote_id, guid, url, title, author, published_at, summary, content_html, body_text, "
-              "reader_html, is_read, is_starred, fetched_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+              "reader_html, is_read, is_starred, fetched_at, filtered) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
     q.addBindValue(a.feedId); q.addBindValue(nullIfEmpty(a.remoteId)); q.addBindValue(a.guid); q.addBindValue(nullIfEmpty(a.url));
     q.addBindValue(a.title); q.addBindValue(nullIfEmpty(a.author)); q.addBindValue(a.publishedAt); q.addBindValue(a.summary);
     q.addBindValue(a.contentHtml); q.addBindValue(body); q.addBindValue(nullIfEmpty(a.readerHtml));
     q.addBindValue(a.isRead ? 1 : 0); q.addBindValue(a.isStarred ? 1 : 0); q.addBindValue(a.fetchedAt);
+    q.addBindValue(filtered ? 1 : 0);
     if (!exec(q, "insertRemoteArticle/insert")) return 0;
     signalArticlesChanged();
     return q.lastInsertId().toLongLong();
@@ -1639,11 +1673,11 @@ QHash<qint64, qint64> Store::unreadSnapshot(const ViewSelector& view, qint64 cut
 
 MarkAllReadResult Store::markAllRead(const ViewSelector& view, qint64 cutoffFetchedAt, const QSet<qint64>& excludedAccounts) {
     const auto snapshot = unreadSnapshot(view, cutoffFetchedAt, {}, excludedAccounts);
-    return markReadByIds(snapshot.keys(), snapshot);
+    return markReadByIds(snapshot.keys(), snapshot, {}, view.includeHidden);
 }
 
 MarkAllReadResult Store::markReadByIds(const QList<qint64>& ids, const QHash<qint64, qint64>& revisions,
-                                       const QSet<qint64>& excludedAccounts) {
+                                       const QSet<qint64>& excludedAccounts, bool includeHidden) {
     MarkAllReadResult result;
     // Share the confirmation snapshot. Only idsByAccount determines membership.
     result.unreadRevisions = revisions;
@@ -1655,8 +1689,10 @@ MarkAllReadResult Store::markReadByIds(const QList<qint64>& ids, const QHash<qin
         // A refresh may have deleted or read some rows since the confirmation opened.
         // Recheck inside the write transaction so only changed rows queue a remote read.
         QSqlQuery sel(m_db);
+        // A rule may have hidden a confirmed row since. It stays unread.
         sel.prepare(QStringLiteral("SELECT a.id, f.account_id, a.unread_revision FROM articles a JOIN feeds f ON f.id = a.feed_id "
-                                   "WHERE a.is_read = 0 AND a.id IN (%1)").arg(marks));
+                                   "WHERE a.is_read = 0 AND a.id IN (%1)%2")
+                        .arg(marks, includeHidden ? QString() : QStringLiteral(" AND ") + kVisible));
         for (qint64 id : chunk) sel.addBindValue(id);
         if (!exec(sel, "markReadByIds/select")) { endBulk(false); return {}; }
         QList<qint64> eligible;
@@ -1896,7 +1932,7 @@ QList<ArticleRecord> Store::searchAmong(const QList<qint64>& ids, const SearchQu
     return out;
 }
 
-UnreadCounts Store::unreadCounts() const {
+UnreadCounts Store::unreadCounts(bool includeHidden) const {
     UnreadCounts c;
     QHash<qint64, qint64> parents;
     {
@@ -1928,7 +1964,8 @@ UnreadCounts Store::unreadCounts() const {
         }
     };
     QSqlQuery q(m_db);
-    q.prepare("SELECT feed_id, COUNT(*) FROM articles WHERE is_read = 0 GROUP BY feed_id");
+    q.prepare(QStringLiteral("SELECT a.feed_id, COUNT(*) FROM articles a WHERE a.is_read = 0%1 GROUP BY a.feed_id")
+                  .arg(includeHidden ? QString() : QStringLiteral(" AND ") + kVisible));
     exec(q, "unreadCounts/perFeed");
     while (q.next()) {
         const qint64 feedId = q.value(0).toLongLong();
@@ -1984,6 +2021,229 @@ int Store::prune(int retentionDays, qint64 now, const QList<qint64>& accountIds)
     }
     if (n > 0) signalArticlesChanged();
     return endBulk() ? n : 0;
+}
+
+// ---- rules that hide articles ------------------------------------------
+
+namespace {
+QString busy() { return QStringLiteral("The library is busy. Try again in a moment."); }
+QString tooSlow(const FilterRule& rule) {
+    return QStringLiteral("“%1” is too slow to run on every article. Simplify the pattern.").arg(rule.pattern);
+}
+// The first rule whose matches cost more than the budget allows, if any. The
+// slowest match is left out, so one pause of the thread cannot reject a rule.
+std::optional<qint64> overBudget(const ContentFilter::Stats& stats, const Store::FilterBudget& budget) {
+    for (auto it = stats.cbegin(); it != stats.cend(); ++it) {
+        const auto samples = it->evaluations - 1;
+        if (samples >= std::max(budget.minSamples, 1) && it->nanos - it->worstNanos > budget.maxAverageNanos * samples)
+            return it.key();
+    }
+    return std::nullopt;
+}
+FilterRule normalized(FilterRule rule) {
+    if (!rule.regex) rule.pattern = rule.pattern.simplified();
+    return rule;
+}
+}
+
+Store::FilterBudget Store::setFilterBudget(FilterBudget budget) { return std::exchange(s_filterBudget, budget); }
+
+bool Store::FilterState::hides(qint64 feedId, const QString& title, const QString& summary) const {
+    return !filter.isEmpty() && !readLaterFeeds.contains(feedId) && filter.matchingRule(title, summary).has_value();
+}
+
+std::optional<QList<FilterRule>> Store::loadFilterRules() const {
+    QSqlQuery q(m_db);
+    q.setForwardOnly(true);
+    if (!q.exec("SELECT id, pattern, is_regex, match_title, match_summary, enabled FROM filter_rules ORDER BY id")) {
+        qCWarning(rillStore) << "filterRules failed:" << q.lastError().text();
+        return std::nullopt;
+    }
+    QList<FilterRule> rules;
+    while (q.next()) {
+        FilterRule r;
+        r.id = q.value(0).toLongLong();
+        r.pattern = q.value(1).toString();
+        r.regex = q.value(2).toBool();
+        r.title = q.value(3).toBool();
+        r.summary = q.value(4).toBool();
+        r.enabled = q.value(5).toBool();
+        rules << r;
+    }
+    if (q.lastError().isValid()) return std::nullopt;
+    return rules;
+}
+
+QList<FilterRule> Store::filterRules() const { return loadFilterRules().value_or(QList<FilterRule>{}); }
+
+bool Store::hasActiveFilters() const {
+    QSqlQuery q(m_db);
+    if (!q.exec("SELECT EXISTS (SELECT 1 FROM filter_rules WHERE enabled = 1)") || !q.next()) return true;
+    return q.value(0).toBool();
+}
+
+std::optional<qint64> Store::hiddenCount() const {
+    QSqlQuery q(m_db);
+    if (!q.exec(QStringLiteral("SELECT COUNT(*) FROM articles a WHERE NOT ") + kVisible) || !q.next()) return std::nullopt;
+    return q.value(0).toLongLong();
+}
+
+// Another connection may change the rules between transactions. Inside one,
+// the rules read first are the rules every write of that transaction sees.
+const Store::FilterState* Store::filterState() const {
+    if (m_filterState && m_bulkDepth > 0 && m_filterSerial == m_bulkSerial) return m_filterState.get();
+    const auto rules = loadFilterRules();
+    if (!rules) return nullptr;
+    QSqlQuery q(m_db);
+    if (!q.exec("SELECT f.id FROM feeds f JOIN accounts ac ON ac.id = f.account_id WHERE ac.kind = 'readlater'")) return nullptr;
+    QSet<qint64> readLater;
+    while (q.next()) readLater.insert(q.value(0).toLongLong());
+    if (q.lastError().isValid()) return nullptr;
+    auto state = std::make_shared<FilterState>();
+    state->rules = *rules;
+    // Compile the rules only when they change.
+    state->filter = m_filterState && m_filterState->rules == *rules ? m_filterState->filter : ContentFilter(*rules);
+    state->readLaterFeeds = std::move(readLater);
+    m_filterState = std::move(state);
+    m_filterSerial = m_bulkDepth > 0 ? m_bulkSerial : 0;
+    return m_filterState.get();
+}
+
+QString Store::applyFilterRules(bool enforceBudget) {
+    Q_ASSERT(m_bulkDepth > 0);
+    m_filterSerial = 0;
+    const auto* state = filterState();
+    if (!state) return busy();
+    const auto budget = s_filterBudget;
+    ContentFilter::Stats stats;
+    QList<qint64> hide, show;
+    QSqlQuery q(m_db);
+    q.setForwardOnly(true);
+    if (!q.exec("SELECT a.id, a.feed_id, a.title, a.summary, a.filtered FROM articles a")) return busy();
+    int row = 0;
+    while (q.next()) {
+        const auto id = q.value(0).toLongLong(), feedId = q.value(1).toLongLong();
+        const bool want = !state->readLaterFeeds.contains(feedId)
+            && state->filter.matchingRule(q.value(2).toString(), q.value(3).toString(), enforceBudget ? &stats : nullptr);
+        if (want != q.value(4).toBool()) (want ? hide : show) << id;
+        if (enforceBudget && ++row % 32 == 0) {
+            if (const auto slow = overBudget(stats, budget)) {
+                for (const auto& rule : state->rules) if (rule.id == *slow) return tooSlow(rule);
+                return tooSlow({});
+            }
+        }
+    }
+    if (q.lastError().isValid()) return busy();
+    q.finish();
+    if (enforceBudget) {
+        if (const auto slow = overBudget(stats, budget)) {
+            for (const auto& rule : state->rules) if (rule.id == *slow) return tooSlow(rule);
+            return tooSlow({});
+        }
+    }
+    constexpr int kChunk = 500;
+    for (const auto& [ids, value] : {std::pair{&hide, 1}, std::pair{&show, 0}}) {
+        for (qsizetype i = 0; i < ids->size(); i += kChunk) {
+            const auto chunk = ids->mid(i, kChunk);
+            QSqlQuery update(m_db);
+            update.prepare(QStringLiteral("UPDATE articles SET filtered = %1 WHERE id IN (%2)").arg(value).arg(articleIds(chunk)));
+            if (!exec(update, "applyFilterRules")) return busy();
+        }
+    }
+    if (!hide.isEmpty() || !show.isEmpty()) signalArticlesChanged();
+    return {};
+}
+
+// Writes and re-evaluates in one reserved transaction, so a rejected rule
+// leaves the stored rules and every article as they were.
+QString Store::changeFilterRules(const std::function<QString()>& write, bool enforceBudget) {
+    if (!beginBulk(/*reserveWriter=*/true)) return busy();
+    auto error = write();
+    if (error.isEmpty()) error = applyFilterRules(enforceBudget);
+    if (error.isEmpty()) m_pendingRulesChanged = true;
+    if (!endBulk(error.isEmpty()) && error.isEmpty()) error = busy();
+    m_filterSerial = 0;
+    return error;
+}
+
+FilterSaveResult Store::saveFilterRule(const FilterRule& input) {
+    const auto rule = normalized(input);
+    if (auto error = ContentFilter::validate(rule); !error.isEmpty()) return {0, error};
+    qint64 id = rule.id;
+    const auto error = changeFilterRules([&]() -> QString {
+        QSqlQuery q(m_db);
+        if (id) q.prepare("UPDATE filter_rules SET pattern=?, is_regex=?, match_title=?, match_summary=?, enabled=? WHERE id=?");
+        else q.prepare("INSERT INTO filter_rules(pattern, is_regex, match_title, match_summary, enabled) VALUES (?, ?, ?, ?, ?)");
+        q.addBindValue(rule.pattern); q.addBindValue(rule.regex ? 1 : 0); q.addBindValue(rule.title ? 1 : 0);
+        q.addBindValue(rule.summary ? 1 : 0); q.addBindValue(rule.enabled ? 1 : 0);
+        if (id) q.addBindValue(id);
+        if (!exec(q, "saveFilterRule")) return busy();
+        if (id && q.numRowsAffected() != 1) return QStringLiteral("This rule was removed.");
+        if (!id) id = q.lastInsertId().toLongLong();
+        return {};
+    }, rule.enabled);
+    if (!error.isEmpty()) return {0, error};
+    return {id, {}};
+}
+
+QString Store::setFilterRuleEnabled(qint64 id, bool enabled) {
+    return changeFilterRules([&]() -> QString {
+        if (enabled) {
+            const auto rules = loadFilterRules();
+            if (!rules) return busy();
+            const auto it = std::find_if(rules->cbegin(), rules->cend(), [id](const FilterRule& r) { return r.id == id; });
+            if (it == rules->cend()) return QStringLiteral("This rule was removed.");
+            if (auto error = ContentFilter::validate(*it); !error.isEmpty()) return error;
+        }
+        QSqlQuery q(m_db);
+        q.prepare("UPDATE filter_rules SET enabled = ? WHERE id = ?");
+        q.addBindValue(enabled ? 1 : 0); q.addBindValue(id);
+        if (!exec(q, "setFilterRuleEnabled")) return busy();
+        if (q.numRowsAffected() != 1) return QStringLiteral("This rule was removed.");
+        return {};
+    }, enabled);   // disabling only reveals articles
+}
+
+bool Store::removeFilterRule(qint64 id) {
+    return changeFilterRules([&]() -> QString {
+        QSqlQuery q(m_db);
+        q.prepare("DELETE FROM filter_rules WHERE id = ?");
+        q.addBindValue(id);
+        if (!exec(q, "removeFilterRule")) return busy();
+        return q.numRowsAffected() == 1 ? QString() : QStringLiteral("This rule was removed.");
+    }, false).isEmpty();
+}
+
+FilterPreview Store::previewFilterRule(const FilterRule& input, int samples) const {
+    auto rule = normalized(input);
+    rule.enabled = true;
+    FilterPreview preview;
+    if (preview.error = ContentFilter::validate(rule); !preview.error.isEmpty()) return preview;
+    const ContentFilter filter({rule});
+    const auto budget = s_filterBudget;
+    ContentFilter::Stats stats;
+    QSqlQuery q(m_db);
+    q.setForwardOnly(true);
+    // Starred and Read Later articles are never hidden.
+    if (!q.exec("SELECT a.title, a.summary, a.is_read FROM articles a JOIN feeds f ON f.id = a.feed_id "
+                "JOIN accounts ac ON ac.id = f.account_id WHERE ac.kind <> 'readlater' AND a.is_starred = 0 "
+                "ORDER BY a.published_at DESC, a.id DESC")) {
+        preview.error = busy();
+        return preview;
+    }
+    int row = 0;
+    while (q.next()) {
+        const auto title = q.value(0).toString();
+        if (filter.matchingRule(title, q.value(1).toString(), &stats)) {
+            ++preview.count;
+            if (!q.value(2).toBool()) ++preview.unread;
+            if (preview.titles.size() < samples) preview.titles << title;
+        }
+        if (++row % 32 == 0 && overBudget(stats, budget)) return {0, 0, {}, tooSlow(rule)};
+    }
+    if (q.lastError().isValid()) return {0, 0, {}, busy()};
+    if (overBudget(stats, budget)) return {0, 0, {}, tooSlow(rule)};
+    return preview;
 }
 
 // ---- pending actions ---------------------------------------------------

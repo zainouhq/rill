@@ -8,6 +8,8 @@
 #include <optional>
 #include "Types.h"
 #include "SearchQuery.h"
+#include "parse/ContentFilter.h"
+#include <memory>
 
 namespace rill {
 
@@ -74,6 +76,18 @@ struct MarkAllReadResult {
     QHash<qint64, QList<qint64>> idsByAccount;   // account id -> article ids this call marked read
 };
 
+struct FilterSaveResult {
+    qint64 id = 0;
+    QString error;     // empty on success
+};
+
+// What a rule would hide now, among articles it may hide (not starred, not Read Later).
+struct FilterPreview {
+    int count = 0, unread = 0;
+    QStringList titles;    // newest first
+    QString error;
+};
+
 struct UndoReadResult {
     QList<qint64> restored, keptRead;
     QSet<qint64> keptUnread;
@@ -91,7 +105,7 @@ public:
     // Remove an empty WAL log and shared memory left by read-only connections
     // when no other connection has the library open.
     static void removeIdleWal(const QString& path);
-    std::optional<qint64> unreadTotal(qint64 accountId = 0) const;
+    std::optional<qint64> unreadTotal(qint64 accountId = 0, bool includeHidden = false) const;
     bool isOpen() const;
     QString databasePath() const { return m_db.databaseName(); }
     // Changes only for commits by another connection. Compare on the same Store.
@@ -182,8 +196,9 @@ public:
                                         const SearchQuery& query = {},
                                         const QSet<qint64>& excludedAccounts = {},
                                         const ArticleFlagPreviews& previews = {}, bool* ok = nullptr) const;
+    // Rows a rule hides stay unread unless includeHidden says they were shown.
     MarkAllReadResult markReadByIds(const QList<qint64>& ids, const QHash<qint64, qint64>& revisions = {},
-                                    const QSet<qint64>& excludedAccounts = {});
+                                    const QSet<qint64>& excludedAccounts = {}, bool includeHidden = false);
     std::optional<UndoReadResult> undoMarkRead(qint64 accountId, const QList<qint64>& ids,
                                                 const QHash<qint64, qint64>& revisions);
     // Marks every unread article in `view` that arrived (fetched_at) at or before `cutoffFetchedAt`.
@@ -207,10 +222,26 @@ public:
                                 int offset = 0, const QSet<qint64>& hidden = {}, bool* ok = nullptr) const;
     QList<ArticleRecord> searchAmong(const QList<qint64>& ids, const SearchQuery& query,
                                      Fields fields = Fields::Full, bool* ok = nullptr) const;
-    UnreadCounts unreadCounts() const;
+    UnreadCounts unreadCounts(bool includeHidden = false) const;
     // Deletes read, unstarred articles published before the retention cutoff, except Read Later and
     // rows a pending action still refers to; leaves a tombstone so a later fetch can't re-insert them.
     int prune(int retentionDays, qint64 now, const QList<qint64>& accountIds = {});
+
+    // Rules that hide articles. Each change re-evaluates the library in one
+    // transaction and either applies completely or leaves everything as it was.
+    QList<FilterRule> filterRules() const;
+    // Whether any rule is enabled. A failed lookup also answers true.
+    bool hasActiveFilters() const;
+    // Articles rules hide now, read or not.
+    std::optional<qint64> hiddenCount() const;
+    // A zero id adds the rule. The error explains a rejected or failed change.
+    FilterSaveResult saveFilterRule(const FilterRule& rule);
+    QString setFilterRuleEnabled(qint64 id, bool enabled);
+    bool removeFilterRule(qint64 id);
+    FilterPreview previewFilterRule(const FilterRule& rule, int samples = 5) const;
+    // A rule whose average match on this library takes longer is too slow to enable.
+    struct FilterBudget { qint64 maxAverageNanos = 100'000; int minSamples = 100; };
+    static FilterBudget setFilterBudget(FilterBudget budget);   // returns the previous budget
 
     // pending actions
     qint64 enqueueAction(const PendingAction& a);
@@ -260,6 +291,7 @@ signals:
     // A nonempty list means only those IDs were removed. Other changes,
     // including unknown deletions by cascade, require a fresh snapshot.
     void pendingActionsChanged(const QList<qint64>& removedIds);
+    void filterRulesChanged();
 
 private:
     bool exec(QSqlQuery& query, const char* what) const;
@@ -287,12 +319,28 @@ private:
     void signalFeedStateChanged(qint64 feedId);
     void signalPendingActionsChanged();
     int removeScopedActions(const QString& scope);
+    struct FilterState {
+        QList<FilterRule> rules;
+        ContentFilter filter;
+        QSet<qint64> readLaterFeeds;
+        bool hides(qint64 feedId, const QString& title, const QString& summary) const;
+    };
+    // Current rules as seen by this connection's transaction, or nullptr on failure.
+    const FilterState* filterState() const;
+    std::optional<QList<FilterRule>> loadFilterRules() const;
+    // Recompute every article's flag for the stored rules inside the caller's transaction.
+    QString applyFilterRules(bool enforceBudget);
+    QString changeFilterRules(const std::function<QString()>& write, bool enforceBudget);
 
     QThread* m_importThread = nullptr;
     int m_busyTimeout = 0;
     QSqlDatabase m_db;
     QString m_connectionName;
     int m_bulkDepth = 0;
+    quint64 m_bulkSerial = 0;
+    mutable quint64 m_filterSerial = 0;     // m_bulkSerial when m_filterState was read, 0 = stale
+    mutable std::shared_ptr<const FilterState> m_filterState;
+    bool m_pendingRulesChanged = false;
     mutable bool m_bulkFailed = false;  // failed lookups also invalidate the transaction
     bool m_pendingSyncResult = false;
     bool m_pendingFeedsChanged = false;

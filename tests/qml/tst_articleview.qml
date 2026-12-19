@@ -806,8 +806,10 @@ Item {
             const id = fixture("Status", "<p>Feed</p>", url)
             App.openFeedMenuAction(fixtureFeed, "reading:website")
             view.articleId = id
-            tryVerify(() => view.browser !== null && view.browser.url.toString() === url && !view.browser.loading, 15000)
-            wait(50)
+            // WebEngine can clear `loading` before it reports the finished load. Wait until the
+            // view has handled that report, or a later failure still counts as the first load.
+            tryVerify(() => view.browser !== null && view.browser.url.toString() === url && !view.browser.loading
+                            && !view.websiteFallback, 15000)
             verify(view.browserOpen && !view.browserFailed)
             view.browser.url = TestSeed.closedUrl()
             tryVerify(() => view.browserFailed, 15000)
