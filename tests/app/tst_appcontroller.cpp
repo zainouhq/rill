@@ -3622,18 +3622,24 @@ private slots:
         QTest::addColumn<int>("status");
         QTest::addColumn<QByteArray>("reply");
         QTest::addColumn<QString>("expected");
+        QTest::addColumn<QString>("stored");
         const QByteArray full = R"({"content":"<article><p>Full story from the server.</p></article>"})";
-        QTest::newRow("server text") << 200 << full << "<article><p>Full story from the server.</p></article>";
-        QTest::newRow("scraper failed") << 500 << QByteArray(R"({"error_message":"scraper: timeout"})") << "<p>Local copy</p>";
+        const QString article = "<p>Article</p>";
+        QTest::newRow("server text") << 200 << full << "<article><p>Full story from the server.</p></article>" << article;
+        QTest::newRow("scraper failed") << 500 << QByteArray(R"({"error_message":"scraper: timeout"})") << "<p>Local copy</p>" << article;
         // Miniflux answers with the stored entry when its scraper finds nothing.
-        QTest::newRow("stored copy") << 200 << QByteArray(R"({"content":"<p>Article</p>"})") << "<p>Local copy</p>";
-        QTest::newRow("empty") << 200 << QByteArray(R"({"content":""})") << "<p>Local copy</p>";
-        QTest::newRow("garbled") << 200 << QByteArray("<html>proxy</html>") << "<p>Local copy</p>";
+        QTest::newRow("stored copy") << 200 << QByteArray(R"({"content":"<p>Article</p>"})") << "<p>Local copy</p>" << article;
+        // Refreshes skip content edits, so the server's copy can be newer than Rill's.
+        QTest::newRow("newer stored copy") << 200 << QByteArray(R"({"content":"<p>Article, edited later.</p>"})")
+                                           << "<p>Local copy</p>" << "<p>Article, edited later.</p>";
+        QTest::newRow("empty") << 200 << QByteArray(R"({"content":""})") << "<p>Local copy</p>" << article;
+        QTest::newRow("garbled") << 200 << QByteArray("<html>proxy</html>") << "<p>Local copy</p>" << article;
     }
     void minifluxReaderPrefersServerFullText() {
         QFETCH(int, status);
         QFETCH(QByteArray, reply);
         QFETCH(QString, expected);
+        QFETCH(QString, stored);
         FakeEnv e;
         FakeMinifluxServer server;
         QNetworkAccessManager nam;
@@ -3650,6 +3656,7 @@ private slots:
         const auto id = e.store.articleByRemoteId(a.id, "21")->id;
         server.fullTextStatus = status;
         server.fullText = reply;
+        server.stored = stored;
         e.extractor.result.ok = true;
         e.extractor.result.contentHtml = "<p>Local copy</p>";
         QSignalSpy ready(&e.c, &AppController::readerReady), failed(&e.c, &AppController::readerFailed);

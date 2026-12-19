@@ -14,7 +14,8 @@ Dialog {
     property var choices: []
     property var originalParentId: 0
     // Miniflux deletes a category's feeds with it: only an empty one may be removed.
-    readonly property bool blocked: removing && !feed && !!remote && !!remote.removalDeletesFeeds && remote.feeds > 0
+    readonly property bool blocked: removing && !feed && !!remote && !!remote.removalDeletesFeeds
+                                    && (remote.feeds > 0 || !!remote.lastCategory)
     title: removing ? (feed ? "Remove subscription?" : remote ? "Remove category?" : "Remove folder?")
                     : feed ? "Edit subscription" : remote ? "Edit category" : itemId ? "Edit folder" : "New local folder"
 
@@ -164,6 +165,8 @@ Dialog {
             ? (dlg.remote ? "Unsubscribe on " + dlg.remote.accountName + " and delete local copies of "
                           : "Permanently delete this subscription and ") + dlg.counts.articles
                 + (dlg.counts.articles === 1 ? " article" : " articles") + " (" + dlg.counts.starred + " starred)?"
+            : dlg.blocked && !dlg.remote.feeds ? dlg.remote.provider
+                            + " needs at least one category. Create another before removing this one."
             : dlg.blocked ? dlg.remote.provider + " would delete "
                             + (dlg.remote.feeds === 1 ? "its feed" : "its " + dlg.remote.feeds + " feeds")
                             + " and their articles, including starred ones, with this category. Move or unsubscribe "

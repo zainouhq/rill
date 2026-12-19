@@ -223,7 +223,9 @@ Item {
             const account = TestSeed.addRemoteAccount(false, false, "miniflux")
             const full = TestSeed.addRemoteCategory(account, "World")
             const empty = TestSeed.addRemoteCategory(account, "Spare", false)
-            verify(full > 0 && empty > 0)
+            const lone = TestSeed.addRemoteAccount(false, false, "miniflux")
+            const only = TestSeed.addRemoteCategory(lone, "All", false)
+            verify(full > 0 && empty > 0 && only > 0)
             const win = createTemporaryObject(windowComponent, root)
             verify(win)
             win.requestActivate()
@@ -251,12 +253,25 @@ Item {
                 verify(win.modal)
                 verify(message.text.indexOf("Delete this empty category") >= 0)
                 verify(message.text.indexOf("default category") < 0)
+                verify(findChild(win.contentItem, "removalConfirm").enabled)
+                keyClick(Qt.Key_Escape)
+                tryVerify(() => !win.modal)
+                // Miniflux needs at least one category, even an empty one.
+                App.accountFilter = lone
+                App.selectView(4, only)
+                win.focusPane(1)
+                tryVerify(() => win.parts.sidebar.activeFocus)
+                keyClick(Qt.Key_Delete)
+                verify(win.modal)
+                verify(message.text.indexOf("at least one category") >= 0)
+                verify(!findChild(win.contentItem, "removalConfirm").enabled)
                 keyClick(Qt.Key_Escape)
                 tryVerify(() => !win.modal)
             } finally {
                 App.accountFilter = 0
                 App.selectView(3, 0)
                 TestSeed.removeAccount(account)
+                TestSeed.removeAccount(lone)
             }
         }
         function test_createRenameAndMoveFolder() {

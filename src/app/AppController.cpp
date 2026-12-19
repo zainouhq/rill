@@ -510,13 +510,16 @@ QVariantMap AppController::remoteFolderDetails(const QVariant& idValue) {
     const bool rename = caps.subscriptionChanges.contains(SubscriptionChange::Kind::RenameFolder);
     const bool remove = caps.subscriptionChanges.contains(SubscriptionChange::Kind::RemoveFolder);
     if (!rename && !remove) return {};
-    int feeds = 0;
+    int feeds = 0, categories = 0;
     for (const auto& feed : m_store.feeds(account->id)) feeds += feed.folderId == folder->id;
-    // Where removal would delete the feeds too, only an empty category can go.
+    for (const auto& other : m_store.folders(account->id)) categories += !other.remoteId.isEmpty();
+    // Where removal would delete the feeds too, only an empty category can go,
+    // and never the last one: such a server keeps every feed in a category.
     return {{"id", itemKey(folder->id)}, {"title", folder->title}, {"stream", folder->remoteId},
             {"accountName", accountLabel(*account)}, {"provider", providerName(*account)},
             {"canRename", rename}, {"canRemove", remove}, {"feeds", feeds},
-            {"removalDeletesFeeds", caps.folderRemovalDeletesFeeds}};
+            {"removalDeletesFeeds", caps.folderRemovalDeletesFeeds},
+            {"lastCategory", caps.folderRemovalDeletesFeeds && categories <= 1}};
 }
 
 void AppController::changeRemoteFolder(const QVariant& id, const QString& stream, const QString& title, bool removing) {

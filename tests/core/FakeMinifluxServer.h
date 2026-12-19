@@ -25,6 +25,7 @@ public:
     qint64 nextId = 100;
     int toggles = 0;                 // applied bookmark toggles
     QList<Request> writes;           // every PUT, POST and DELETE, applied or rejected
+    QString stored = "<p>Article</p>";   // the server's current copy of each entry's content
     QByteArray fullText = R"({"content":"<article><p>Full story from the server.</p></article>"})";
     int fullTextStatus = 200;
     // After a write is applied: stall the reply (lost reply) or answer with this status.
