@@ -163,9 +163,11 @@ Write commands never create a library: open Rill once, or create one with
 - `refresh` fetches every account now, or only `--account ID` or `--feed ID`,
   and waits until it finishes. `sync` sends queued changes to remote accounts
   and fetches from them, all or `--account ID`.
-- `open ID` shows the article in the Rill window and brings the window
-  forward. It selects the article's feed (Read Later for a saved link) and
-  opens any folder that hides it. An account filter that hides the article
+- `open ID` shows the article in the Rill window and asks for the window to
+  come forward. A compositor may keep focus where it is (Hyprland does at
+  times): `--json` names the window's process, for asking the compositor.
+  It selects the article's feed (Read Later for a saved link) and opens any
+  folder that hides it. An account filter that hides the article
   is lifted, and Starred gives way to Unread for an unstarred article, or
   Unread to All for a read one, in this window only: Rill still opens in the
   mode you chose. The article is marked read, as choosing it in the list
@@ -203,7 +205,8 @@ queries.
 - `export FILE` returns numeric `exported`. Text prints `Exported N feeds`.
   Without `FILE`, standard output is the OPML document and `--json` is a
   usage error.
-- `open` returns `item` with the article's `id`. Text prints the ID.
+- `open` returns `item` with the article's `id`, and `window` with the `pid`
+  (a number) of the Rill process that shows it. Text prints the ID.
 - `refresh` and `sync` return `accounts` with `id` and boolean `ok` for each
   account that ran. `sync` also returns the number of changes still
   `pending`. Text columns are ID and `ok` or `failed`, then `pending` and the
@@ -231,5 +234,6 @@ them exit 1 until it is restarted.
 `integrations/omarchy-bar` is an optional Omarchy shell plugin that shows unread stories in the bar
 and offers open, star, read and refresh. It uses only the commands and JSON documented here: `status`,
 `accounts`, `feeds`, `articles`, `read`, `star`, `unstar`, `open` and `refresh`, always with `--json`.
+After `open` it asks Hyprland, through `hyprctl`, to focus the window that `open` names.
 It supports output version 1, and reports any other version, or a Rill without these commands, as
 unsupported instead of guessing. See its README for installing and removing it.

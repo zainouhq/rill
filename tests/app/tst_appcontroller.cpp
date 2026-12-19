@@ -4447,6 +4447,7 @@ private slots:
         const auto reply = script(service, {{"command", "open"}, {"article", QString::number(id)}, {"account", QString::number(e.local())}});
         QCOMPARE(reply.exit, 0);
         QCOMPARE(reply.result.value("item").toObject().value("id").toString(), QString::number(id));
+        QCOMPARE(reply.result.value("window").toObject().value("pid").toInteger(), QCoreApplication::applicationPid());
         QCOMPARE(e.c.accountFilter(), 0);
         QCOMPARE(e.c.viewKind(), int(ViewKind::Feed));
         QCOMPARE(e.c.viewId(), feed);

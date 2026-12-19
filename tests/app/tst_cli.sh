@@ -625,10 +625,11 @@ assert lock_owner() is None
 start = time.monotonic()
 p = subprocess.run([app, 'open', target, '--db', W, '--json'], env=gui_env, capture_output=True, timeout=60)
 assert p.returncode == 0, p
-assert json.loads(p.stdout) == {'command': 'open', 'item': {'id': target}, 'version': 1}, p
 assert time.monotonic() - start < 30
 window = lock_owner()
 assert window, 'open started no window'
+# It names the window's process, which some compositors must be asked to focus.
+assert json.loads(p.stdout) == {'command': 'open', 'item': {'id': target}, 'window': {'pid': window}, 'version': 1}, p
 try:
     assert target not in ids('--unread')
     # The window that is open now gets the next request, and stays the only writer.

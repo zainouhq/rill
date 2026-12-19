@@ -3,6 +3,7 @@
   "refreshing": "Refreshing…",
   "empty": "No unread stories",
   "tooltip.unread": { "one": "%1 unread story · %2", "other": "%1 unread stories · %2" },
+  "panel.unread": { "one": "%1 unread story", "other": "%1 unread stories" },
   "filter.label": "Show",
   "filter.all": "All accounts",
   "filter.account": "Account",

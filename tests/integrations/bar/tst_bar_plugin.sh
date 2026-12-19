@@ -17,10 +17,14 @@ mkdir -p "$work/home" "$work/run" "$work/shell"
 # Quickshell imports only from inside its config folder: run the harness beside a copy of the plugin.
 cp "$here/harness.qml" "$work/shell/"
 cp -R "$plugin" "$work/shell/plugin"
-for scenario in normal empty malformed unsupported old nolibrary slowquery slow hung offline environment noopen accountgone; do
+for scenario in normal empty malformed unsupported old nolibrary slowquery slow hung offline environment noopen accountgone legacyhypr; do
     mkdir -p "$work/bin/$scenario"
     ln -s "$here/fake-rill" "$work/bin/$scenario/rill"
 done
+
+# Hyprland's command, so that the plugin's focus step focuses nothing here.
+mkdir -p "$work/path"
+ln -s "$here/fake-hyprctl" "$work/path/hyprctl"
 
 # The plugin must reach Rill through its command line only: no database file, no SQL.
 if grep -rIl -i -E 'sqlite|\.db\b|LocalStorage|rill\.db' "$plugin" --exclude=README.md; then
@@ -31,7 +35,7 @@ fi
 status=0
 output=$(env -u WAYLAND_DISPLAY -u DISPLAY HOME="$work/home" XDG_RUNTIME_DIR="$work/run" \
     XDG_CONFIG_HOME="$work/home/config" XDG_STATE_HOME="$work/home/state" XDG_CACHE_HOME="$work/home/cache" \
-    QT_QPA_PLATFORM=offscreen FAKE_RILL_DIR="$work" FAKE_RILL_BIN="$work/bin" \
+    PATH="$work/path:$PATH" QT_QPA_PLATFORM=offscreen FAKE_RILL_DIR="$work" FAKE_RILL_BIN="$work/bin" \
     MALLOC_CONF=background_thread:true QT_NO_XDG_DESKTOP_PORTAL=1 QT_QPA_PLATFORMTHEME= \
     OMARCHY_CHILD_QT_QPA_PLATFORMTHEME=qtengine \
     timeout 150 quickshell --no-color -p "$work/shell/harness.qml" 2>&1) || status=$?

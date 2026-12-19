@@ -36,7 +36,9 @@ run the same `cp` again from a newer checkout: the bar reloads a plugin when its
 omarchy plugin remove zainou.rill
 ```
 
-This takes the widget off the bar and deletes the plugin's folder. Rill and its library are untouched.
+This takes the widget off the bar and moves the plugin's folder to a hidden backup beside it,
+`~/.config/omarchy/plugins/.zainou.rill.bak.<date>`, which you can delete. Rill and its library are
+untouched.
 
 ## Using it
 
@@ -47,7 +49,7 @@ This takes the widget off the bar and deletes the plugin's folder. Rill and its 
 - **Show** chooses all accounts, one account or one feed. The count follows it. The bar shows at most
   `999+`.
 
-Opening a story starts Rill if it is not running. If a refresh holds the library, the open waits for
+Opening a story starts Rill if it is not running, and focuses the Rill window, on its own workspace. If a refresh holds the library, the open waits for
 it for up to `refreshTimeoutSec` plus 15 seconds (40 by default), which covers the bar's own refresh. A
 longer refresh started from a terminal may outlast it. Starring and marking read update an open Rill
 window at once, without bringing it forward. When the panel is closed, a failed action shows a
@@ -75,7 +77,9 @@ or the screen is locked, and when the widget is taken off the bar or the plugin 
 that arrive close together become one check, and a check never overlaps another.
 
 Only the actions change the library: `rill star`, `unstar`, `read`, `open` and `refresh`. Refresh is
-the only one that reaches the network. When no Rill window is open, a refresh runs in the
+the only one that reaches the network. After `open`, the plugin runs `hyprctl dispatch` to focus the
+window whose process `rill open` names, as Omarchy's own `omarchy-hyprland-focus-app` does: Hyprland
+does not always let Rill take focus itself. When no Rill window is open, a refresh runs in the
 background, and opening the window, from the bar or the launcher, waits for it. `refreshTimeoutSec`
 bounds that wait.
 

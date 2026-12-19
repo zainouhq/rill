@@ -4,6 +4,7 @@
 #include "sources/FeedDiscovery.h"
 #include "store/Store.h"
 #include "sync/SyncEngine.h"
+#include <QCoreApplication>
 #include <QDir>
 #include <QJsonArray>
 #include <QPointer>
@@ -164,7 +165,10 @@ void ScriptService::open(const JobPtr& job) {
         return finish(job, reply);
     }
     const auto result = m_controller.openArticle(article, account);
-    finish(job, result.ok ? ScriptReply{0, {{"item", QJsonObject{{"id", id(article)}}}}, {}, {}} : failure(result.error));
+    if (!result.ok) return finish(job, failure(result.error));
+    // A compositor may keep focus where it is (Hyprland does at times): the caller can ask them to focus this process's window.
+    const QJsonObject window{{"pid", QCoreApplication::applicationPid()}};
+    finish(job, ScriptReply{0, {{"item", QJsonObject{{"id", id(article)}}}, {"window", window}}, {}, {}});
 }
 
 void ScriptService::save(const JobPtr& job) {

@@ -188,6 +188,23 @@ function parseRefresh(text) {
     return { ok: true, failed: failed }
 }
 
+// The process of the window that `open` showed the story in, or 0 when the reply names none (a window from
+// before RILL-48's focus step). Linux process IDs stay below 2^22; anything else is not one.
+function parseOpenedPid(text) {
+    var r = parse(text, "open")
+    if (!r.ok || !r.value.window || typeof r.value.window !== "object") return 0
+    var pid = r.value.window.pid
+    return typeof pid === "number" && Math.floor(pid) === pid && pid > 1 && pid <= 4194304 ? pid : 0
+}
+
+// Hyprland's commands to focus a process's window: its Lua dispatcher first (0.57 has it), then the
+// dispatcher before it, as omarchy-hyprland-focus-app does. Argument lists, never a shell string.
+function focusCommands(pid) {
+    if (typeof pid !== "number" || Math.floor(pid) !== pid || pid <= 1) return []
+    return [["hyprctl", "dispatch", 'hl.dsp.focus({ window = "pid:' + pid + '" })'],
+            ["hyprctl", "dispatch", "focuswindow", "pid:" + pid]]
+}
+
 // Why a command produced no usable reply. run: { started, timedOut, code, stderr }.
 function failure(run) {
     if (!run || run.started !== true || run.code === 127) return { problem: "missing", detail: "" }
@@ -290,6 +307,7 @@ if (typeof module !== "undefined") {
         isId: isId, plainLine: plainLine, actionTimeout: actionTimeout, config: config, statusArgs: statusArgs, storiesArgs: storiesArgs,
         listArgs: listArgs, actionArgs: actionArgs, refreshArgs: refreshArgs, parse: parse, parseStatus: parseStatus,
         parseStories: parseStories, parseFeeds: parseFeeds, parseAccounts: parseAccounts, parseRefresh: parseRefresh,
+        parseOpenedPid: parseOpenedPid, focusCommands: focusCommands,
         failure: failure, childEnvironment: childEnvironment, keepSelection: keepSelection, fill: fill, countLabel: countLabel, age: age, feedTitles: feedTitles, filterOptions: filterOptions,
         filterFrom: filterFrom, filterValue: filterValue
     }

@@ -128,6 +128,7 @@ Scope {
         noteFailure(Model.failure(r))
       }
     } else if (r.code === 0 && r.started && !r.timedOut && Model.parse(r.stdout, action.kind).ok) {
+      if (action.kind === "open") focusWindow(Model.parseOpenedPid(r.stdout))
       client.libraryChanged()
     } else {
       var f = r.started && !r.timedOut && r.code === 0 ? { problem: "malformed", detail: "" } : Model.failure(r)
@@ -231,9 +232,23 @@ Scope {
     if (client._again) Qt.callLater(function() { client.update(true) })
   }
 
-  // Run one command. done({ started, timedOut, code, stdout, stderr }) runs exactly once.
-  function run(args, timeoutMs, done) {
-    var proc = jobComponent.createObject(client, { command: [client.cfg.command].concat(args), timeoutMs: timeoutMs,
+  // Hyprland may leave focus where it is when Rill asks for it, so ask Hyprland to focus the window that
+  // showed the story. Its older dispatcher only when the newer one failed; neither failing is worth a notice.
+  function focusWindow(pid) {
+    var commands = Model.focusCommands(pid)
+    var attempt = function(i) {
+      if (i >= commands.length) return
+      runArgv(commands[i], commands[i], 5000, function(r) { if (!(r.started && !r.timedOut && r.code === 0)) attempt(i + 1) })
+    }
+    attempt(0)
+  }
+
+  // Run one Rill command. done({ started, timedOut, code, stdout, stderr }) runs exactly once.
+  function run(args, timeoutMs, done) { runArgv([client.cfg.command].concat(args), args, timeoutMs, done) }
+
+  // Run argv; commandFinished reports it as args.
+  function runArgv(argv, args, timeoutMs, done) {
+    var proc = jobComponent.createObject(client, { command: argv, timeoutMs: timeoutMs,
                                                    environment: client.childEnvironment })
     if (!proc) {
       done({ started: false, timedOut: false, code: -1, stdout: "", stderr: "" })

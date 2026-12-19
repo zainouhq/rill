@@ -206,12 +206,37 @@ ShellRoot {
         if (!c.star("12", true) || !c.stories[0].starred) return fail("star not shown at once")
         if (!c.markRead("11") || c.stories.length !== 1 || c.unread !== 1) return fail("read not shown at once")
         if (!c.open("12")) return fail("open refused")
-        waitFor(function() { return named("open").length === 1 && root.libraryChanges === 3 && !c.updating }, 5000, function() {
+        waitFor(function() { return named("open").length === 1 && root.libraryChanges === 3 && !c.updating
+                                    && named("hyprctl").length === 1 }, 5000, function() {
           var expected = ["star 12 --json --timeout 15", "read 11 --json --timeout 15", "open 12 --json --timeout 40"]
           var actions = root.calls.filter(function(r) { return ["star", "read", "open"].indexOf(r.args[0]) >= 0 })
           if (JSON.stringify(actions.map(function(r) { return r.args.join(" ") })) !== JSON.stringify(expected))
             return fail(JSON.stringify(actions))
+          // Hyprland is asked to focus the window that open named.
+          var focus = named("hyprctl")[0]
+          if (JSON.stringify(focus.args) !== JSON.stringify(["hyprctl", "dispatch", 'hl.dsp.focus({ window = "pid:4242" })'])
+              || focus.code !== 0) return fail(JSON.stringify(focus))
           next()
+        }, fail)
+      }, fail)
+    } },
+    { name: "open falls back to Hyprland's older dispatcher, and focuses only a window it is told of", run: function(next, fail) {
+      var c = make("legacyhypr")
+      waitFor(function() { return c.loaded && !c.updating }, 5000, function() {
+        root.calls = []
+        c.open("12")
+        waitFor(function() { return named("hyprctl").length === 2 }, 5000, function() {
+          var tried = named("hyprctl").map(function(r) { return r.args.slice(2).join(" ") + " → " + r.code })
+          var expected = ['hl.dsp.focus({ window = "pid:4242" }) → 1', "focuswindow pid:4242 → 0"]
+          if (JSON.stringify(tried) !== JSON.stringify(expected)) return fail(JSON.stringify(tried))
+          if (c.notice) return fail("a focus failure showed " + JSON.stringify(c.notice))
+          c.open("11")   // a window that names no process
+          waitFor(function() { return named("open").length === 2 && !c.updating }, 5000, function() {
+            wait(500, function() {
+              Quickshell.execDetached(["rm", "-f", Quickshell.env("FAKE_RILL_DIR") + "/hyprctl-legacy"])
+              named("hyprctl").length === 2 ? next() : fail("focused a window open did not name")
+            })
+          }, fail)
         }, fail)
       }, fail)
     } },

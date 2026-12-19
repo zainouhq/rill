@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# A stand-in for Hyprland's hyprctl: it logs each call to $FAKE_RILL_DIR/hyprctl and focuses nothing. After
+# fake-rill's "legacyhypr" scenario it answers like a Hyprland from before the Lua dispatcher.
+set -u
+printf '%s\n' "$*" >>"${FAKE_RILL_DIR:?}/hyprctl"
+if [[ -e $FAKE_RILL_DIR/hyprctl-legacy && ${2:-} == hl.dsp.* ]]; then
+    echo "Invalid dispatcher" >&2
+    exit 1
+fi
+echo ok

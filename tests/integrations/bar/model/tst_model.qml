@@ -151,6 +151,22 @@ TestCase {
         compare(Model.parseRefresh('{"command":"refresh","version":1}').problem, "malformed")
     }
 
+    function test_open() {
+        const reply = '{"command":"open","item":{"id":"12"},"window":{"pid":4242},"version":1}'
+        compare(Model.parseOpenedPid(reply), 4242)
+        compare(Model.parseOpenedPid('{"command":"open","item":{"id":"12"},"version":1}'), 0)   // a window from before
+        compare(Model.parseOpenedPid('{"command":"open","window":{"pid":"4242"},"version":1}'), 0)
+        compare(Model.parseOpenedPid('{"command":"open","window":{"pid":1},"version":1}'), 0)   // init is never Rill
+        compare(Model.parseOpenedPid('{"command":"open","window":{"pid":42.5},"version":1}'), 0)
+        compare(Model.parseOpenedPid('{"command":"open","window":{"pid":99999999},"version":1}'), 0)
+        compare(Model.parseOpenedPid('{"command":"star","window":{"pid":4242},"version":1}'), 0)
+        compare(Model.parseOpenedPid('{"command":"open","window":{"pid":4242},"version":2}'), 0)
+        compare(Model.focusCommands(4242), [["hyprctl", "dispatch", 'hl.dsp.focus({ window = "pid:4242" })'],
+                                            ["hyprctl", "dispatch", "focuswindow", "pid:4242"]])
+        compare(Model.focusCommands(0), [])
+        compare(Model.focusCommands("4242; rm"), [])
+    }
+
     function test_failure() {
         compare(Model.failure({ started: false }).problem, "missing")
         compare(Model.failure({ started: true, code: 127, stderr: "" }).problem, "missing")

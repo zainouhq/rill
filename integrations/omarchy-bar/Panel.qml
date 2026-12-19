@@ -103,10 +103,12 @@ Panel {
     if (a.unit === "now") return strings.t("age.now")
     return strings.tn("age." + a.unit, a.value).arg(Commons.I18n.formatNumber(a.value))
   }
-  function tooltip() {
+  // The bar's tooltip names the filter; the panel's dropdown shows it already.
+  function tooltip(withFilter) {
     if (root.unavailable) return root.problemText()
     if (!rill.loaded) return strings.t("loading")
     var count = rill.unreadCapped ? root.countText : Commons.I18n.formatNumber(rill.unread)
+    if (withFilter === false) return Model.fill(strings.tn("panel.unread", rill.unread), [count])
     return Model.fill(strings.tn("tooltip.unread", rill.unread), [count, root.filterLabel])
   }
 
@@ -293,7 +295,7 @@ Panel {
             Text {
               Layout.fillWidth: true
               textFormat: Text.PlainText
-              text: rill.refreshing ? strings.t("refreshing") : root.tooltip()
+              text: rill.refreshing ? strings.t("refreshing") : root.tooltip(false)
               color: root.unavailable ? root.urgent : root.dim
               font.family: root.fontFamily
               font.pixelSize: Style.font.bodySmall

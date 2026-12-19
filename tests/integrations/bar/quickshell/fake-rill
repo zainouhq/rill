@@ -38,7 +38,12 @@ open)
         echo "Unknown command: open. Run 'rill -- open' to save it as a web address." >&2
         exit 2
     fi
-    envelope "\"item\":{\"id\":\"$2\"}," ;;
+    [[ $scenario == legacyhypr ]] && touch "$FAKE_RILL_DIR/hyprctl-legacy"
+    if [[ $2 == 11 ]]; then   # a window from before it named its process
+        envelope "\"item\":{\"id\":\"$2\"},"
+    else
+        envelope "\"item\":{\"id\":\"$2\"},\"window\":{\"pid\":4242},"
+    fi ;;
 refresh)
     case "$scenario" in
     hung) exec -a "$0 hung" sleep 120 ;;   # ignores --timeout: only the plugin's watchdog ends it
