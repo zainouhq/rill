@@ -1693,9 +1693,32 @@ private slots:
         time("stale account", all);
         ViewSelector archived; archived.kind = ViewKind::Folder; archived.id = archiveId;
         time("archive folder", archived);
+        // A stale account with one huge feed and many small ones.
+        AccountRecord lopsided; lopsided.kind = "freshrss"; lopsided.name = "Lopsided"; const qint64 lopsidedAcc = s.addAccount(lopsided);
+        QHash<qint64, QList<ParsedItem>> skewed;
+        for (int i = 0; i < 300; ++i) {
+            FeedRecord f; f.accountId = lopsidedAcc; f.url = QString("https://lopsided/%1").arg(i); f.title = f.url;
+            const qint64 feed = s.upsertFeed(f);
+            for (int j = 0; j < (i == 0 ? 30000 : 5); ++j) {
+                auto it = item(QString("l%1-%2").arg(i).arg(j), "Lopsided", 1);
+                it.publishedAt = QDateTime::fromSecsSinceEpoch(1500000000 + qint64(j) * 600 + i, QTimeZone::UTC);
+                skewed[feed] << it;
+            }
+        }
+        for (auto it = skewed.cbegin(); it != skewed.cend(); ++it) QVERIFY(s.upsertArticles(it.key(), *it, 100).ok);
+        all.accountId = lopsidedAcc;
+        time("one huge feed among small ones", all);
+        // A refresh deep in the big account: the list holds 3000 rows.
+        all.accountId = bigAcc;
+        {
+            QElapsedTimer timer; timer.start();
+            const auto deep = s.articlePage(all, {}, {}, {}, {}, 3000);
+            QCOMPARE(deep.rows.size(), 3000);
+            qInfo() << "big account 3000-row refresh ms" << timer.elapsed();
+        }
         // A reader who keeps up: about one article in 500 is unread, spread over the years, and the
         // list holds the rows read during this visit (Unread keeps them until left).
-        QVERIFY(s.markAllRead({ViewKind::All}, 1000).changed == rows + 30000);
+        QVERIFY(s.markAllRead({ViewKind::All}, 1000).changed == rows + 30000 + 30000 + 299 * 5);
         const auto everything = s.articles({ViewKind::All}, rows, 0, Store::Fields::List);
         QSet<qint64> kept;
         for (int i = 0; i < everything.size(); ++i) {

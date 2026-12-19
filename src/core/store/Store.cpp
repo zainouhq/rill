@@ -1543,11 +1543,14 @@ ArticlePage Store::queryArticles(const ViewSelector& view, const SearchQuery& qu
     // sorts all of its articles for every page. First take the newest rows of the whole library,
     // in list order, and keep the scope's. A full page from that window is exact: every row of
     // the scope above its last one is in the window too. So is a short page from a window that
-    // reached the end of the list. Otherwise the scope is sparse and falls through. A very deep
-    // refresh would read a window too large to pay off and skips it.
+    // reached the end of the list. Otherwise the scope is sparse and falls through. The window
+    // is at most 32768 rows, and a version 4 library, without the index that orders it, skips it.
     const bool scoped = view.kind == ViewKind::Folder || (view.kind == ViewKind::All && view.accountId != 0);
-    const qint64 window = std::max<qint64>(s_orderedWindow, 16 * limit);
-    if (scoped && match->isEmpty() && offset <= 0 && limit > 0 && window <= std::max(s_orderedWindow, 32768)) {
+    if (scoped && match->isEmpty() && offset <= 0 && limit > 0 && hasOrderedIndex()) {
+        // The window and its size must come from one snapshot, or deletions in between could
+        // make a short page look like the end of the list.
+        if (!snapshot.isActive() && !pinSnapshot(snapshot)) return {{}, {}, false};
+        const qint64 window = std::clamp<qint64>(16 * limit, s_orderedWindow, std::max(s_orderedWindow, 32768));
         QVariantList recentBinds;
         QString recent = QStringLiteral("SELECT id FROM articles");
         if (after) {
@@ -1574,9 +1577,9 @@ ArticlePage Store::queryArticles(const ViewSelector& view, const SearchQuery& qu
     }
     // A large scope that is thin among the newest rows (an account that stopped syncing, an
     // archive folder) would still sort all of its articles. Each feed's own index yields its
-    // newest rows in list order, so merging them reads at most `limit` rows per feed. Many small
-    // feeds would make that slower than the sort, so only a scope with several times more
-    // articles than the merge would read takes it. Flag filters keep their own indexes.
+    // newest rows in list order, so merging them reads at most `limit` rows per feed. Feeds
+    // smaller than that would be read whole either way, so the merge runs only when the scope
+    // holds clearly more articles than it would read. Flag filters keep their own indexes.
     if (scoped && match->isEmpty() && offset <= 0 && limit > 0 && view.filter == ViewFilter::All && scan != Scan::Unread) {
         if (!snapshot.isActive() && !pinSnapshot(snapshot)) return {{}, {}, false};   // one snapshot for every feed
         QString feedsSql = QStringLiteral("SELECT id FROM feeds WHERE 1 = 1");
@@ -1590,31 +1593,36 @@ ArticlePage Store::queryArticles(const ViewSelector& view, const SearchQuery& qu
         QList<qint64> scopeFeeds;
         while (scope.next()) scopeFeeds << scope.value(0).toLongLong();
         if (scope.lastError().isValid()) return {{}, {}, false};
+        // The scope's articles, and how many of them the merge would read: up to a page per feed.
         QSqlQuery size(m_db);
-        size.prepare("SELECT COUNT(*) FROM articles WHERE feed_id IN (" + feedsSql + ')');
+        size.prepare("SELECT SUM(n), SUM(MIN(n, ?)) FROM (SELECT COUNT(*) AS n FROM articles WHERE feed_id IN ("
+                     + feedsSql + ") GROUP BY feed_id)");
+        size.addBindValue(limit);
         for (const auto& b : feedBinds) size.addBindValue(b);
         if (!exec(size, "queryArticles/scopeSize") || !size.next()) return {{}, {}, false};
-        if (size.value(0).toLongLong() > 4 * qint64(scopeFeeds.size()) * limit) {
+        if (size.value(0).toLongLong() > 3 * size.value(1).toLongLong() / 2) {
             // Only keys per feed: the page's rows are read once, at the end.
             QList<ArticleCursor> merged;
+            ViewSelector one = view;
+            one.kind = ViewKind::Feed; one.accountId = 0;
+            QVariantList oneBinds;                       // the feed id first, then any filter values
+            QString oneWhere = viewWhere(one, oneBinds, sticky);
+            if (!hidden.isEmpty()) oneWhere += " AND a.id NOT IN (" + articleIds(hidden) + ')';
+            if (after) {
+                oneWhere += scan == Scan::Newer ? " AND (a.published_at, a.id) > (?, ?)" : " AND (a.published_at, a.id) < (?, ?)";
+                oneBinds << after->publishedAt << after->id;
+            }
+            oneBinds << limit;
             QSqlQuery keys(m_db);
             keys.setForwardOnly(true);
+            keys.prepare(QStringLiteral("SELECT a.published_at, a.id FROM articles a WHERE %1 ORDER BY %2 LIMIT ?").arg(oneWhere, order));
             for (const auto feed : std::as_const(scopeFeeds)) {
-                ViewSelector one = view;
-                one.kind = ViewKind::Feed; one.id = feed; one.accountId = 0;
-                QVariantList oneBinds;
-                QString oneWhere = viewWhere(one, oneBinds, sticky);
-                if (!hidden.isEmpty()) oneWhere += " AND a.id NOT IN (" + articleIds(hidden) + ')';
-                if (after) {
-                    oneWhere += scan == Scan::Newer ? " AND (a.published_at, a.id) > (?, ?)" : " AND (a.published_at, a.id) < (?, ?)";
-                    oneBinds << after->publishedAt << after->id;
-                }
-                keys.prepare(QStringLiteral("SELECT a.published_at, a.id FROM articles a WHERE %1 ORDER BY %2 LIMIT ?").arg(oneWhere, order));
-                for (const auto& b : oneBinds) keys.addBindValue(b);
-                keys.addBindValue(limit);
+                oneBinds[0] = feed;
+                for (int i = 0; i < oneBinds.size(); ++i) keys.bindValue(i, oneBinds[i]);
                 if (!exec(keys, "queryArticles/feedKeys")) return {{}, {}, false};
                 while (keys.next()) merged << ArticleCursor{keys.value(0).toLongLong(), keys.value(1).toLongLong()};
                 if (keys.lastError().isValid()) return {{}, {}, false};
+                keys.finish();
             }
             if (scan == Scan::Newer) std::sort(merged.begin(), merged.end());
             else std::sort(merged.begin(), merged.end(), std::greater<>());
@@ -2169,6 +2177,15 @@ FilterRule normalized(FilterRule rule) {
 
 Store::FilterBudget Store::setFilterBudget(FilterBudget budget) { return std::exchange(s_filterBudget, budget); }
 int Store::setOrderedWindow(int rows) { return std::exchange(s_orderedWindow, std::max(rows, 1)); }
+
+bool Store::hasOrderedIndex() const {
+    if (!m_orderedIndex) {
+        QSqlQuery q(m_db);
+        if (!q.exec("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'articles_published'")) return false;
+        m_orderedIndex = q.next();
+    }
+    return *m_orderedIndex;
+}
 
 bool Store::FilterState::hides(qint64 feedId, const QString& title, const QString& summary) const {
     return !filter.isEmpty() && !readLaterFeeds.contains(feedId) && filter.matchingRule(title, summary).has_value();

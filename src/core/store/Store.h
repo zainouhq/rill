@@ -247,8 +247,8 @@ public:
     struct FilterBudget { qint64 maxAverageNanos = 100'000; int minSamples = 100; };
     static FilterBudget setFilterBudget(FilterBudget budget);   // returns the previous budget
     // How many of the library's newest rows an account or folder page reads before it falls back to
-    // its feeds' index: at least 16 times the page, and none for a page above 2048 rows (unless this
-    // is larger). Returns the previous value.
+    // its feeds' index: 16 times the page, at least this and at most 32768 (or this, if larger).
+    // Returns the previous value.
     static int setOrderedWindow(int rows);
 
     // pending actions
@@ -319,6 +319,7 @@ private:
                               const QSet<qint64>& sticky, Scan scan = Scan::Older,
                               const QList<qint64>& alsoUnread = {}) const;
     QString viewWhere(const ViewSelector& view, QVariantList& binds, const QSet<qint64>& sticky = {}) const;
+    bool hasOrderedIndex() const;   // schema version 5's articles_published, absent from a version 4 snapshot
     std::optional<QString> searchMatch(QSqlQuery& snapshot, const ViewSelector& view, const SearchQuery& query,
                                        const QSet<qint64>& hidden = {}, const QSet<qint64>& sticky = {}) const;
     std::optional<QString> unreadWhere(QSqlQuery& snapshot, const ViewSelector& view, QVariantList& binds, const SearchQuery& query,
@@ -351,6 +352,7 @@ private:
     mutable std::shared_ptr<const FilterState> m_filterState;
     bool m_pendingRulesChanged = false;
     mutable bool m_bulkFailed = false;  // failed lookups also invalidate the transaction
+    mutable std::optional<bool> m_orderedIndex;
     bool m_pendingSyncResult = false;
     bool m_pendingFeedsChanged = false;
     bool m_pendingArticlesChanged = false;
