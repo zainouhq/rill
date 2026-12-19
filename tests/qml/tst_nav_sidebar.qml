@@ -178,6 +178,47 @@ Item {
                 TestSeed.removeFolder(parent)
             }
         }
+        function test_remoteCategoryEditor() {
+            const account = TestSeed.addRemoteAccount(false, true)
+            const id = TestSeed.addRemoteCategory(account, "World")
+            verify(id > 0)
+            const win = createTemporaryObject(windowComponent, root)
+            verify(win)
+            win.requestActivate()
+            tryVerify(() => win.active)
+            try {
+                App.accountFilter = account
+                App.selectView(4, id)
+                compare(App.viewId, id)
+                win.focusPane(1)
+                tryVerify(() => win.parts.sidebar.activeFocus)
+                // F2 renames the category; there is no local folder list to pick from.
+                keyClick(Qt.Key_F2)
+                verify(win.modal)
+                const title = findChild(win.contentItem, "subscriptionTitle")
+                tryVerify(() => title.inputFocused)
+                compare(title.text, "World")
+                verify(!findChild(win.contentItem, "subscriptionCategory").visible)
+                title.text = " "
+                keyClick(Qt.Key_Return)
+                verify(win.modal)
+                keyClick(Qt.Key_Escape)
+                tryVerify(() => !win.modal && win.parts.sidebar.activeFocus)
+                // Delete previews where the feeds go.
+                keyClick(Qt.Key_Delete)
+                verify(win.modal)
+                const message = findChild(win.contentItem, "removalMessage")
+                verify(message.text.indexOf("Its feed moves to the default category") >= 0)
+                verify(message.text.indexOf("No articles are deleted") >= 0)
+                keyClick(Qt.Key_Escape)
+                tryVerify(() => !win.modal && win.parts.sidebar.activeFocus)
+                compare(App.viewId, id)
+            } finally {
+                App.accountFilter = 0
+                App.selectView(3, 0)
+                TestSeed.removeAccount(account)
+            }
+        }
         function test_createRenameAndMoveFolder() {
             const win = createTemporaryObject(windowComponent, root)
             verify(win)

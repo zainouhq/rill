@@ -1,6 +1,7 @@
 #pragma once
 #include <QJsonArray>
 #include <QJsonObject>
+#include <functional>
 #include "FakeHttpServer.h"
 
 // Minimal FreshRSS "Google Reader API" emulation for tests.
@@ -22,6 +23,11 @@ public:
     QList<Item> items;
     QList<QString> editCalls;                                // "add:<tag>|<ids>" / "remove:<tag>|<ids>"
     QList<QString> markAllCalls;                             // "<stream>|<ts>"
+    int subscriptionWrites = 0, editStatus = 200;
+    QString subscribeStoresUrl;                              // e.g. a permanent redirect target FreshRSS keeps
+    std::function<void()> onSubscriptionEdit;                // runs after an edit is applied, before the reply
+    QPair<QString, QString> defaultCategory{"user/-/label/Uncategorized", "Uncategorized"};
+    Qt::CaseSensitivity labelCase = Qt::CaseInsensitive;      // MySQL; SQLite and PostgreSQL compare names exactly
     int loginCalls = 0, tokenCalls = 0;
     // When overridePath matches an authorized request's path (after letting overrideSkip such requests through),
     // respond with overrideStatus/Body/Headers instead of the normal handling, then reset every override field so later

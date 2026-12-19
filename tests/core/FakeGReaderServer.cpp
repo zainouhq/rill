@@ -31,6 +31,8 @@ static void newestFirst(QList<FakeGReaderServer::Item>& items) {
 FakeGReaderServer::FakeGReaderServer(QObject* parent) : QObject(parent) {
     const auto h = [this](const FakeHttpServer::Request& r) { return handle(r); };
     for (const char* path : {"/api/greader.php/accounts/ClientLogin", "/api/greader.php/reader/api/0/token",
+                             "/api/greader.php/reader/api/0/subscription/edit",
+                             "/api/greader.php/reader/api/0/rename-tag", "/api/greader.php/reader/api/0/disable-tag",
                              "/api/greader.php/reader/api/0/subscription/list", "/api/greader.php/reader/api/0/stream/items/ids",
                              "/api/greader.php/reader/api/0/stream/items/contents", "/api/greader.php/reader/api/0/edit-tag",
                              "/api/greader.php/reader/api/0/mark-all-as-read",
@@ -76,7 +78,13 @@ FakeHttpServer::Response FakeGReaderServer::handle(const FakeHttpServer::Request
         QJsonArray subs;
         for (const auto& s : subscriptions) {
             QJsonArray cats; for (const auto& c : s.categories) cats << QJsonObject{{"id", c.first}, {"label", c.second}};
-            subs << QJsonObject{{"id", s.id}, {"title", s.title}, {"url", s.url}, {"htmlUrl", s.htmlUrl}, {"categories", cats}};
+            // FreshRSS lists titles through escapeToUnicodeAlternative().
+            QString title = s.title;
+            for (const auto& [from, to] : QList<std::pair<QString, QString>>{{"&", "＆"}, {"<", "＜"}, {">", "＞"}, {"'", "’"},
+                                                                             {"\"", "＂"}, {"^", "＾"}, {"?", "？"}, {"\\", "＼"},
+                                                                             {"/", "／"}, {",", "，"}, {";", "；"}})
+                title.replace(from, to);
+            subs << QJsonObject{{"id", s.id}, {"title", title}, {"url", s.url}, {"htmlUrl", s.htmlUrl}, {"categories", cats}};
         }
         return json({{"subscriptions", subs}});
     }
@@ -117,8 +125,53 @@ FakeHttpServer::Response FakeGReaderServer::handle(const FakeHttpServer::Request
         const QString continuation = (offset + page.size() < matched.size()) ? QString::number(offset + page.size()) : QString();
         return json({{"items", out}, {"continuation", continuation}});
     }
-    if (path == "/reader/api/0/edit-tag" || path == "/reader/api/0/mark-all-as-read") {
+    if (path == "/reader/api/0/subscription/edit" || path == "/reader/api/0/edit-tag" || path == "/reader/api/0/mark-all-as-read"
+        || path == "/reader/api/0/rename-tag" || path == "/reader/api/0/disable-tag") {
         if (form.value("T").value(0) != writeToken || rejectWriteTokenOnce) { rejectWriteTokenOnce = false; res.status = 401; res.body = "Unauthorized"; return res; }
+        if (path == "/reader/api/0/subscription/edit") {
+            ++subscriptionWrites;
+            const auto stream = form.value("s").value(0), action = form.value("ac").value(0);
+            const auto title = form.value("t").value(0), label = form.value("a").value(0);
+            if (action == "subscribe" && stream.startsWith("feed/")) {
+                const auto url = subscribeStoresUrl.isEmpty() ? stream.mid(5) : subscribeStoresUrl;
+                subscriptions.append({"feed/" + url, title, url, {}, {}});
+            }
+            else if (action == "unsubscribe")
+                subscriptions.removeIf([&](const Subscription& sub) { return sub.id == stream; });
+            else if (action == "edit") {
+                for (auto& sub : subscriptions) if (sub.id == stream) {
+                    if (!title.isEmpty()) sub.title = title;
+                    if (label.isEmpty() && form.value("r").value(0).startsWith("user/-/label/")) sub.categories = {defaultCategory};
+                    if (label.isEmpty()) continue;
+                    // FreshRSS on MySQL finds an existing category by name regardless of case.
+                    auto category = std::pair{label, label.mid(13)};
+                    for (const auto& other : std::as_const(subscriptions))
+                        for (const auto& existing : other.categories)
+                            if (existing.first.compare(label, labelCase) == 0) category = existing;
+                    sub.categories = {category};
+                }
+            }
+            if (onSubscriptionEdit) onSubscriptionEdit();
+            res.status = editStatus;
+            res.body = editReply;
+            return res;
+        }
+        if (path == "/reader/api/0/rename-tag" || path == "/reader/api/0/disable-tag") {
+            // Like FreshRSS: only categories in use here, matched by name (regardless of case on MySQL).
+            ++subscriptionWrites;
+            const auto from = form.value("s").value(0), dest = form.value("dest").value(0);
+            bool found = false;
+            for (auto& sub : subscriptions) for (auto& category : sub.categories) {
+                if (category.first.compare(from, labelCase) != 0) continue;
+                found = true;
+                if (path.endsWith("rename-tag")) category = {dest, dest.mid(13)};
+                else category = defaultCategory;
+            }
+            if (onSubscriptionEdit) onSubscriptionEdit();
+            res.status = found ? editStatus : 400;
+            res.body = found ? editReply : QByteArray("Bad Request!");
+            return res;
+        }
         if (path == "/reader/api/0/edit-tag") {
             const QStringList ids = form.value("i");
             for (const auto& tag : form.value("a")) { editCalls << "add:" + tag + "|" + ids.join(","); for (auto& it : items) if (ids.contains(it.longId)) { if (tag.endsWith("/read")) it.read = true; if (tag.endsWith("/starred")) it.starred = true; } }

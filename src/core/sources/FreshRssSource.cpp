@@ -1,5 +1,6 @@
 #include "FreshRssSource.h"
 #include "Log.h"
+#include "Url.h"
 #include "parse/HtmlText.h"
 #include <QDateTime>
 #include <QSet>
@@ -21,7 +22,10 @@ FreshRssSource::FreshRssSource(QNetworkAccessManager* nam, const AccountRecord& 
     : Source(parent), m_client(nam, this) {
     m_client.setEndpoint(account.endpoint);
     m_client.setAuthToken(account.authToken);
-    for (const auto& f : feeds) m_feedStreams[f.id] = f.remoteId;
+    for (const auto& f : feeds) {
+        m_feedStreams[f.id] = f.remoteId;
+        if (f.folderId && !f.remoteId.isEmpty()) m_folderFeeds[*f.folderId] << f.remoteId;
+    }
     for (const auto& f : folders) m_folderStreams[f.id] = f.remoteId;
     m_now = [] { return QDateTime::currentSecsSinceEpoch(); };
 }
@@ -43,6 +47,164 @@ void FreshRssSource::fetchSubscriptions(const QList<FeedRecord>&, Callback<Subsc
             }
         }
         done(Result<SubscriptionSnapshot>::success(snap));
+    });
+}
+
+// subscription/list passes titles through FreshRSS's escapeToUnicodeAlternative($title, true).
+static QString listedTitle(QString title) {
+    static const QList<std::pair<QChar, QChar>> kReplacements{
+        {u'&', u'\uFF06'}, {u'<', u'\uFF1C'}, {u'>', u'\uFF1E'}, {u'\'', u'\u2019'}, {u'"', u'\uFF02'},
+        {u'^', u'\uFF3E'}, {u'?', u'\uFF1F'}, {u'\\', u'\uFF3C'}, {u'/', u'\uFF0F'}, {u',', u'\uFF0C'}, {u';', u'\uFF1B'}};
+    for (const auto& [from, to] : kReplacements) title.replace(from, to);
+    return title.trimmed();
+}
+
+void FreshRssSource::applySubscriptionChange(const SubscriptionChange& request, Callback<Unit> done) {
+    using Kind = SubscriptionChange::Kind;
+    m_confirmedSubscriptions.reset();
+    auto change = request;
+    change.title = change.title.trimmed();
+    if (change.kind == Kind::Subscribe) change.url = subscriptionUrl(change.url).toString(QUrl::FullyEncoded);
+    if (change.kind == Kind::MoveFeed && !change.folderId && !change.category.trimmed().isEmpty())
+        change.folderRemoteId = "user/-/label/" + change.category.trimmed();
+    const bool folderChange = change.kind == Kind::RenameFolder || change.kind == Kind::RemoveFolder;
+    const bool feedChange = change.kind != Kind::Subscribe && !folderChange;
+    // A move without a destination leaves the current category for FreshRSS's default one.
+    const bool unfile = change.kind == Kind::MoveFeed && change.folderRemoteId.isEmpty();
+    if (!capabilities().subscriptionChanges.contains(change.kind)
+        || (feedChange && (change.feedRemoteId.isEmpty() || m_feedStreams.value(change.feedId) != change.feedRemoteId))
+        || (folderChange && (change.folderRemoteId.isEmpty() || m_folderStreams.value(change.folderId) != change.folderRemoteId))
+        || (change.kind == Kind::Subscribe && change.url.isEmpty())
+        || ((change.kind == Kind::RenameFeed || change.kind == Kind::RenameFolder) && change.title.isEmpty())
+        || (!change.folderRemoteId.isEmpty() && !change.folderRemoteId.startsWith("user/-/label/"))) {
+        done(Result<Unit>::failure("Invalid FreshRSS subscription change"));
+        return;
+    }
+
+    // FreshRSS may store the permanent redirect target instead of the requested address.
+    const auto sameFeed = [change](const FeedRecord& feed) {
+        if (change.kind != Kind::Subscribe) return feed.remoteId == change.feedRemoteId;
+        const auto url = subscriptionUrl(feed.url);
+        return url == subscriptionUrl(change.url)
+            || (!change.resolvedUrlHash.isEmpty() && subscriptionHash(url) == change.resolvedUrlHash);
+    };
+    // FreshRSS finds categories by name, without regard to case on MySQL.
+    const auto sameLabel = [](const QString& a, const QString& b) { return a.compare(b, Qt::CaseInsensitive) == 0; };
+    // A previous attempt may have committed even if the response never arrived.
+    fetchSubscriptions({}, [this, change, unfile, sameFeed, sameLabel, done](Result<SubscriptionSnapshot> before) {
+        if (!before.ok) { done(Result<Unit>::failure(before.error)); return; }
+        QSet<QString> required(m_feedStreams.cbegin(), m_feedStreams.cend());
+        required.remove(QString());
+        auto absent = required;
+        for (const auto& feed : before.value.feeds) absent.remove(feed.remoteId);
+        if (change.kind == Kind::Unsubscribe) absent.remove(change.feedRemoteId);
+        if (!absent.isEmpty()) {
+            done(Result<Unit>::failure("FreshRSS subscriptions changed. Refresh before editing."));
+            return;
+        }
+        for (const auto& feed : before.value.feeds) required.insert(feed.remoteId);
+        if (change.kind == Kind::Unsubscribe) required.remove(change.feedRemoteId);
+
+        const auto& categories = before.value.feedFolderRemoteIds;
+        // Category changes cover the feeds in the category; leaving one starts from the current category.
+        QSet<QString> members;
+        for (auto it = categories.cbegin(); it != categories.cend(); ++it)
+            if (!change.folderRemoteId.isEmpty() && it.value() == change.folderRemoteId) members.insert(it.key());
+        const QString from = unfile ? categories.value(change.feedRemoteId) : change.folderRemoteId;
+        const QString dest = change.kind == Kind::RenameFolder ? "user/-/label/" + change.title : QString();
+        const auto name = [](const QString& label) { return label.mid(QStringLiteral("user/-/label/").size()); };
+
+        const auto confirm = [this, change, unfile, sameFeed, sameLabel, required, members, from, dest, name, done](SubscriptionSnapshot snapshot) {
+            auto missing = required;
+            const auto& listed = snapshot.feedFolderRemoteIds;
+            bool matched = change.kind == Kind::Unsubscribe || change.kind == Kind::RenameFolder || change.kind == Kind::RemoveFolder;
+            bool kept = false;   // the category FreshRSS should have left still holds the feed
+            for (const auto& feed : snapshot.feeds) {
+                missing.remove(feed.remoteId);
+                const auto category = listed.value(feed.remoteId);
+                if (change.kind == Kind::RenameFolder) {
+                    if (category == from || (members.contains(feed.remoteId) && !sameLabel(category, dest))) matched = false;
+                    if (members.contains(feed.remoteId) && category == from) kept = true;
+                    continue;
+                }
+                if (change.kind == Kind::RemoveFolder) {
+                    // Another category may differ only in case where FreshRSS stores names case-sensitively.
+                    if (category == from || (members.contains(feed.remoteId) && sameLabel(category, from))) matched = false, kept = true;
+                    continue;
+                }
+                if (!sameFeed(feed)) continue;
+                if (unfile && sameLabel(category, from)) kept = true;
+                matched = change.kind == Kind::Subscribe
+                    || (change.kind != Kind::Unsubscribe
+                        && (change.title.isEmpty() || feed.title == change.title || feed.title == listedTitle(change.title))
+                        && (unfile ? !sameLabel(category, from)
+                                   : change.folderRemoteId.isEmpty() || sameLabel(category, change.folderRemoteId)));
+            }
+            if (!matched || !missing.isEmpty()) {
+                // FreshRSS answers OK even when it keeps its default category or refuses a name.
+                QString error = QStringLiteral("FreshRSS did not confirm the change. Refresh and retry.");
+                if (kept && missing.isEmpty() && change.kind == Kind::RenameFolder)
+                    error = QStringLiteral("FreshRSS kept the name “%1”. Another category or label may already be named “%2”.")
+                                .arg(name(from), change.title);
+                else if (kept && missing.isEmpty())
+                    error = (unfile ? QStringLiteral("FreshRSS kept the feed in “%1”, probably its default category.")
+                                    : QStringLiteral("FreshRSS kept “%1”, probably because it is the default category."))
+                                .arg(name(from));
+                done(Result<Unit>::failure(error));
+                return;
+            }
+            m_confirmedSubscriptions = std::move(snapshot);
+            done(Result<Unit>::success({}));
+        };
+
+        bool exists = false;
+        if (change.kind == Kind::RenameFolder || change.kind == Kind::RemoveFolder) exists = !members.isEmpty();
+        else for (const auto& feed : before.value.feeds) exists = exists || sameFeed(feed);
+        // A retry after a lost reply finds the change already made: the category is gone,
+        // or the feeds Rill has in it are all under the new name.
+        const auto local = m_folderFeeds.value(change.folderId);
+        bool renamed = change.kind == Kind::RenameFolder && !local.isEmpty();
+        for (const auto& stream : local) renamed = renamed && sameLabel(categories.value(stream), dest);
+        if ((change.kind == Kind::Subscribe && exists) || (change.kind == Kind::RemoveFolder && !exists)
+            || (change.kind == Kind::RenameFolder && !exists && renamed)) {
+            confirm(before.value);
+            return;
+        }
+        // Never delete a local feed based on a single unexpected omission.
+        if (change.kind == Kind::Unsubscribe && !exists) {
+            fetchSubscriptions({}, [confirm, done](Result<SubscriptionSnapshot> after) {
+                if (!after.ok) { done(Result<Unit>::failure(after.error)); return; }
+                confirm(std::move(after.value));
+            });
+            return;
+        }
+        if (change.kind != Kind::Subscribe && (!exists || (unfile && from.isEmpty()))) {
+            done(Result<Unit>::failure(change.kind == Kind::RenameFolder || change.kind == Kind::RemoveFolder
+                                           ? "Category no longer available" : "Subscription no longer available"));
+            return;
+        }
+        if (change.kind == Kind::RenameFolder) {
+            for (const auto& category : categories)
+                if (category != from && sameLabel(category, dest)) {
+                    done(Result<Unit>::failure(QStringLiteral("FreshRSS already has a category named “%1”.").arg(name(category))));
+                    return;
+                }
+        }
+        if (change.cancelled && change.cancelled()) {
+            done(Result<Unit>::failure("Subscription change cancelled"));
+            return;
+        }
+        m_client.editSubscription(change, unfile ? from : QString(), [this, confirm, done](Result<Unit> result) {
+            // A lost or garbled reply may follow an applied write. Let the listing decide.
+            if (!result.ok && !result.error.startsWith("network:") && !result.error.startsWith("bad response:")) {
+                done(result);
+                return;
+            }
+            fetchSubscriptions({}, [confirm, done](Result<SubscriptionSnapshot> after) {
+                if (!after.ok) { done(Result<Unit>::failure(after.error)); return; }
+                confirm(std::move(after.value));
+            });
+        });
     });
 }
 

@@ -51,6 +51,8 @@ private:
     void runNext();
     bool resolveTargets(SubscriptionChange& change) const;
     void runChange(const SubscriptionChange& change, Callback<Unit> done);
+    Result<Unit> commitChange(const AccountRecord& account, const SubscriptionChange& change, const Source& source);
+    QString pendingConflict(qint64 accountId, const SubscriptionChange& change) const;
     void runAccount(const Job& job);
     void fetchImport(Source* source, const AccountRecord& account, const SubscriptionSnapshot& subs, SyncCursor cursor);
     void finishAccount(Source* source, AccountRecord account, const QString& error, qint64 syncedAt = 0);

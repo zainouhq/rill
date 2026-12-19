@@ -73,8 +73,13 @@ public:
     Q_INVOKABLE bool markReadOnScroll(qint64 accountId);
     Q_INVOKABLE void setMarkReadOnScroll(qint64 accountId, bool on);
     Q_INVOKABLE void addFeed(const QString& url, const QString& title = {}, bool selected = false,
-                             const QString& advertisedTitle = {});
-    Q_INVOKABLE void cancelFeedDiscovery() { m_discovery.cancel(); }
+                             const QString& advertisedTitle = {}, const QVariant& destination = {});
+    Q_INVOKABLE QVariantList subscriptionAccounts();
+    Q_INVOKABLE void changeRemoteFeed(const QVariant& id, const QString& stream, const QString& title,
+                                      const QVariant& category, const QVariantMap& removal);
+    Q_INVOKABLE QVariantMap remoteFolderDetails(const QVariant& id);
+    Q_INVOKABLE void changeRemoteFolder(const QVariant& id, const QString& stream, const QString& title, bool removing);
+    Q_INVOKABLE void cancelFeedDiscovery() { ++m_addGeneration; m_discovery.cancel(); }
     Q_INVOKABLE QVariantList folderChoices(const QVariant& excludeIdValue = 0);
     Q_INVOKABLE QVariantMap folderDetails(const QVariant& idValue);
     qint64 saveFolder(qint64 id, const QString& title, qint64 parentId);
@@ -83,7 +88,7 @@ public:
     }
     Q_INVOKABLE bool removeFolder(const QVariant& idValue);
     Q_INVOKABLE void editFeed(const QVariant& idValue, const QString& title, const QString& url, const QVariant& folderIdValue);
-    Q_INVOKABLE void cancelFeedEdit() { m_editDiscovery.cancel(); }
+    Q_INVOKABLE void cancelFeedEdit() { ++m_editGeneration; m_editDiscovery.cancel(); }
     Q_INVOKABLE QVariantMap removalCounts(const QVariant& feedIdValue);
     Q_INVOKABLE bool removeFeed(const QVariant& feedIdValue, const QVariantMap& expected);
     Q_INVOKABLE void revealCreatedFolder(const QVariant& folderId);
@@ -144,6 +149,7 @@ private:
     static bool validView(int viewKind, qint64 id);
     qint64 saveFolderInTransaction(qint64 id, const QString& title, qint64 parentId);
     bool validDestination(qint64 accountId, qint64 folderId) const;
+    void runRemoteEdit(rill::SubscriptionChange change);
     bool isEditable(const rill::FeedRecord& feed) const;
     struct ArticleActions { bool read = false, star = false, remote = false; };
     ArticleActions articleActions(const rill::AccountRecord& account) const;
@@ -173,6 +179,7 @@ private:
     rill::ThemeProvider& m_theme;
     rill::ReaderExtractor* m_extractor;
     QNetworkAccessManager* m_nam = nullptr;
+    quint64 m_addGeneration = 0, m_editGeneration = 0;
     rill::FeedDiscovery m_discovery, m_editDiscovery;
     rill::SidebarModel m_sidebar;
     rill::ArticleListModel m_articles;

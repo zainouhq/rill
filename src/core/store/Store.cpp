@@ -627,6 +627,13 @@ std::optional<FolderRecord> Store::folder(qint64 id) const {
     return std::nullopt;
 }
 
+bool Store::setFolderRemoteId(qint64 id, const QString& remoteId) {
+    QSqlQuery q(m_db);
+    q.prepare("UPDATE folders SET remote_id = ? WHERE id = ? AND remote_id IS NOT NULL");
+    q.addBindValue(remoteId); q.addBindValue(id);
+    return exec(q, "setFolderRemoteId") && q.numRowsAffected() == 1;
+}
+
 bool Store::moveFolder(qint64 id, std::optional<qint64> parentId, const QString& newTitle) {
     // Reserve the writer before reading either side of the move. An enclosing bulk
     // transaction already keeps the reads and the update in the same snapshot.
