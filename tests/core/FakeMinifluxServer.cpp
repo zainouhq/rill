@@ -90,6 +90,8 @@ FakeMinifluxServer::FakeMinifluxServer() {
 FakeHttpServer::Response FakeMinifluxServer::write(const Request& req) {
     writes.append(req);
     if (rejectWrites) return error(rejectWrites, "unavailable");
+    if (const int status = refuse ? refuse(req) : 0; status < 0) return {200, " ", {}, 100};
+    else if (status) return error(status, "The feed title cannot be used.");
     const auto parts = req.path.mid(QStringLiteral("/reader/v1/").size()).split('/');
     const auto body = QJsonDocument::fromJson(req.body).object();
     const auto id = parts.value(1).toLongLong();

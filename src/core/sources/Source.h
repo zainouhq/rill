@@ -13,7 +13,10 @@ struct Result {
     bool ok = false;
     T value{};
     QString error;
-    static Result success(T v) { Result r; r.ok = true; r.value = std::move(v); return r; }
+    QString notice;   // a success the user should hear more about, such as a part the server did not apply
+    static Result success(T v, QString notice = {}) {
+        Result r; r.ok = true; r.value = std::move(v); r.notice = std::move(notice); return r;
+    }
     static Result failure(QString e) { Result r; r.error = std::move(e); return r; }
 };
 

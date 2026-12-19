@@ -32,6 +32,8 @@ public:
     std::function<bool(const Request&)> stallAfterApply;
     int statusAfterApply = 0;
     int rejectWrites = 0;            // answer writes with this status without applying them (offline)
+    // Per request, before applying: a status to refuse with, -1 to stall without applying (lost request), 0 to go on.
+    std::function<int(const Request&)> refuse;
     std::function<void(const Request&)> onWrite;   // runs after a write is applied, before the reply
 
     QList<qint64> entryIds() const { return {1, 21, 22, 9007199254740993LL}; }

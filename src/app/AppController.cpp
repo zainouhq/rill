@@ -593,8 +593,9 @@ void AppController::addFeed(const QString& input, const QString& title, bool sel
             change.cancelled = [this, generation = m_addGeneration] { return generation != m_addGeneration; };
             m_engine.applySubscriptionChange(change, [this, accountId, generation = m_addGeneration](Result<Unit> result) {
                 if (result.ok) m_engine.refreshAccount(accountId);
-                if (generation != m_addGeneration) emit toast(result.ok ? "Subscribed" : result.error);
-                else if (result.ok) emit feedSubscribed(accountId);
+                const auto message = result.notice.isEmpty() ? QStringLiteral("Subscribed") : result.notice;
+                if (generation != m_addGeneration) emit toast(result.ok ? message : result.error);
+                else if (result.ok) emit feedSubscribed(accountId, result.notice);
                 else emit feedSubscriptionFailed(result.error);
             });
             return;

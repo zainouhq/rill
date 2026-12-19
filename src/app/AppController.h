@@ -135,7 +135,7 @@ signals:
     void subscriptionRequested(const QString& url, const QString& displayUrl);
     void feedChoicesReady(const QVariantList& choices);
     void feedSubscriptionFailed(const QString& error);
-    void feedSubscribed(qint64 accountId);
+    void feedSubscribed(qint64 accountId, const QString& notice = {});   // notice: something the server did differently
     void feedAddressChanged(qint64 accountId);
     void feedEditFinished(const QString& error);
     void feedRemovalRequested(const QVariant& feedId);

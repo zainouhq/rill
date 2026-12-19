@@ -426,6 +426,9 @@ struct MinifluxSource::Edit {
     QString created;          // feed ID returned by a subscription
     bool posted = false;      // this attempt sent the subscription
     bool titled = false;      // a subscription's chosen title has been sent
+    bool retitled = false;    // and sent once more after its request was lost
+    bool refused = false;     // the last write was definitely refused
+    QString reason;           // the server's explanation of that refusal
 };
 
 namespace {
@@ -599,7 +602,9 @@ void MinifluxSource::writeChange(const std::shared_ptr<Edit>& edit, const QByteA
         // A definite refusal created nothing, including a proxy's 403 that is reported as a
         // network problem. Only an answered or lost write may own the feed listed next.
         const int status = m_client.lastStatus();
-        if (!result.ok && status >= 400 && status < 500 && status != 408 && status != 429) edit->posted = false;
+        edit->refused = !result.ok && status >= 400 && status < 500 && status != 408 && status != 429;
+        edit->reason = edit->refused ? m_client.lastErrorMessage() : QString();
+        if (edit->refused && !edit->titled) edit->posted = false;
         if (const auto id = remoteId(result.value.object().value("feed_id")); result.ok && !id.isEmpty()) edit->created = id;
         // A lost or garbled reply may follow an applied write, and Miniflux may already
         // hold the requested state. Let a fresh listing decide.
@@ -648,16 +653,26 @@ void MinifluxSource::confirmChange(const std::shared_ptr<Edit>& edit, const Subs
                                           : QStringLiteral("Miniflux did not confirm the change. Refresh and retry.")));
     }
     // Miniflux takes no title when subscribing. Send the chosen one once the feed this
-    // attempt subscribed is listed, never to a feed that was already there. The
-    // subscription stands even if the server refuses the name or the user cancels.
-    if (subscribed && edit->posted && !change.title.isEmpty() && subscribed->title != change.title && !edit->titled
-        && !(change.cancelled && change.cancelled())) {
-        edit->titled = true;
-        edit->created = subscribed->remoteId;
-        return writeChange(edit, "PUT", "feeds/" + subscribed->remoteId, {{"title", change.title}}, done);
+    // attempt subscribed is listed, never to a feed that was already there, and once
+    // more if that request was lost. The subscription stands either way, so say what
+    // the server kept instead.
+    QString notice;
+    const bool retitle = subscribed && !change.title.isEmpty() && subscribed->title != change.title;
+    if (subscribed && !edit->posted) {
+        notice = QStringLiteral("Miniflux already had this feed as “%1”.").arg(subscribed->title);
+        if (retitle) notice += QStringLiteral(" Rename it to “%1” in Edit subscription.").arg(change.title);
+    } else if (retitle && !(change.cancelled && change.cancelled())) {
+        if (!edit->titled || (!edit->refused && !edit->retitled)) {
+            edit->retitled = edit->titled;
+            edit->titled = true;
+            edit->created = subscribed->remoteId;
+            return writeChange(edit, "PUT", "feeds/" + subscribed->remoteId, {{"title", change.title}}, done);
+        }
+        notice = QStringLiteral("Subscribed. Miniflux kept the name “%1”%2.")
+                     .arg(subscribed->title, edit->reason.isEmpty() ? QString() : ": " + edit->reason.chopped(edit->reason.endsWith('.')));
     }
     m_confirmedSubscriptions = snapshot;
-    done(Result<Unit>::success({}));
+    done(Result<Unit>::success({}, notice));
 }
 
 

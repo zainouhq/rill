@@ -203,7 +203,11 @@ void SyncEngine::runChange(const SubscriptionChange& change, Callback<Unit> done
             else if (!result.ok && result.error == "Subscription change cancelled")
                 if (const auto conflict = pendingConflict(account.id, request); !conflict.isEmpty())
                     result = Result<Unit>::failure(conflict);
-            if (result.ok && source->confirmedSubscriptions()) result = commitChange(account, request, *source);
+            if (result.ok && source->confirmedSubscriptions()) {
+                auto notice = std::move(result.notice);
+                result = commitChange(account, request, *source);
+                if (result.ok) result.notice = std::move(notice);
+            }
             done(result);
             // Let an expired session reach the same sign-in recovery as a refresh.
             if (result.error.startsWith("auth:")) { finishAccount(source, account, result.error); return; }

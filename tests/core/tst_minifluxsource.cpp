@@ -868,6 +868,9 @@ private slots:
         QCOMPARE(e.server.feeds.last().title, "Theirs");
         QCOMPARE(e.store.feed(e.feed("50"))->title, "Theirs");
         QCOMPARE(e.writes("PUT").size(), 1);
+        // Say so instead of a plain success, and that the typed title was not applied.
+        QVERIFY2(reply.notice.contains("already") && reply.notice.contains("“Theirs”") && reply.notice.contains("“Mine”"),
+                 qPrintable(reply.notice));
         // Nor is one another client adds between Rill's listing and its rejected POST.
         e.server.route("/reader/v1/feeds", [&](const FakeHttpServer::Request& req) {
             if (req.method == "POST") e.server.feeds.append({60, "Racer", "https://example.test/race", 2});
@@ -896,13 +899,35 @@ private slots:
         QVERIFY2(reply.ok, qPrintable(reply.error));
         QCOMPARE(e.server.feeds.last().title, "Guarded");
         QCOMPARE(e.writes("PUT").size(), 1);
+        // A title request lost before it reached the server is sent once more.
+        int lost = 1;
+        e.server.refuse = [&](const auto& req) { return req.method == "PUT" && lost-- > 0 ? -1 : 0; };
+        SubscriptionChange retried{Kind::Subscribe};
+        retried.url = "https://example.test/retried";
+        retried.title = "Again";
+        reply = e.change(retried);
+        QVERIFY2(reply.ok && reply.notice.isEmpty(), qPrintable(reply.error + reply.notice));
+        QCOMPARE(e.server.feeds.last().title, "Again");
+        QCOMPARE(e.store.feed(e.feed(QString::number(e.server.feeds.last().id)))->title, "Again");
+        // A refused title keeps the subscription and says which name Miniflux kept.
+        e.server.refuse = [](const auto& req) { return req.method == "PUT" ? 400 : 0; };
+        SubscriptionChange refused{Kind::Subscribe};
+        refused.url = "https://example.test/refused";
+        refused.title = "Bad";
+        reply = e.change(refused);
+        e.server.refuse = nullptr;
+        QVERIFY2(reply.ok, qPrintable(reply.error));
+        QVERIFY2(reply.notice.contains("“New feed”") && reply.notice.contains("cannot be used"), qPrintable(reply.notice));
+        QVERIFY(e.feed(QString::number(e.server.feeds.last().id)));
+        const auto puts = e.writes("PUT").size();
         // Without a title, Miniflux keeps the feed's own.
         SubscriptionChange plain{Kind::Subscribe};
         plain.url = "https://example.test/plain";
         reply = e.change(plain);
         QVERIFY2(reply.ok, qPrintable(reply.error));
         QCOMPARE(e.server.feeds.last().title, "New feed");
-        QCOMPARE(e.writes("PUT").size(), 1);
+        QCOMPARE(e.writes("PUT").size(), puts);
+        QVERIFY(reply.notice.isEmpty());
     }
 
     void renameAndMoveFeeds() {
