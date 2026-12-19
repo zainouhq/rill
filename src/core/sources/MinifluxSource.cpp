@@ -659,7 +659,8 @@ void MinifluxSource::confirmChange(const std::shared_ptr<Edit>& edit, const Subs
     QString notice;
     const bool retitle = subscribed && !change.title.isEmpty() && subscribed->title != change.title;
     if (subscribed && !edit->posted) {
-        notice = QStringLiteral("Miniflux already had this feed as “%1”.").arg(subscribed->title);
+        // Possibly from an earlier attempt whose reply was lost: never rename what may be another client's feed.
+        notice = QStringLiteral("This feed is already on Miniflux as “%1”.").arg(subscribed->title);
         if (retitle) notice += QStringLiteral(" Rename it to “%1” in Edit subscription.").arg(change.title);
     } else if (retitle && change.cancelled && change.cancelled()) {
         notice = QStringLiteral("Subscribed. Miniflux kept the name “%1”.").arg(subscribed->title);

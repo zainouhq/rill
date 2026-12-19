@@ -870,7 +870,7 @@ private slots:
         QCOMPARE(e.store.feed(e.feed("50"))->title, "Theirs");
         QCOMPARE(e.writes("PUT").size(), 1);
         // Say so instead of a plain success, and that the typed title was not applied.
-        QVERIFY2(reply.notice.contains("already") && reply.notice.contains("“Theirs”") && reply.notice.contains("“Mine”"),
+        QVERIFY2(reply.notice.contains("already on Miniflux") && reply.notice.contains("“Theirs”") && reply.notice.contains("“Mine”"),
                  qPrintable(reply.notice));
         // Nor is one another client adds between Rill's listing and its rejected POST.
         e.server.route("/reader/v1/feeds", [&](const FakeHttpServer::Request& req) {
@@ -910,6 +910,18 @@ private slots:
         QVERIFY2(reply.ok && reply.notice.isEmpty(), qPrintable(reply.error + reply.notice));
         QCOMPARE(e.server.feeds.last().title, "Again");
         QCOMPARE(e.store.feed(e.feed(QString::number(e.server.feeds.last().id)))->title, "Again");
+        // A title lost twice is not sent a third time; the dialog hears which name Miniflux kept.
+        lost = 2;
+        e.server.refuse = [&](const auto& req) { return req.method == "PUT" && lost-- > 0 ? -1 : 0; };
+        SubscriptionChange twice{Kind::Subscribe};
+        twice.url = "https://example.test/twice";
+        twice.title = "Twice";
+        const auto putsBefore = e.writes("PUT").size();
+        reply = e.change(twice);
+        QVERIFY2(reply.ok, qPrintable(reply.error));
+        QCOMPARE(e.writes("PUT").size(), putsBefore + 2);
+        QCOMPARE(e.server.feeds.last().title, "New feed");
+        QVERIFY2(reply.notice.contains("kept the name “New feed”"), qPrintable(reply.notice));
         // A refused title keeps the subscription and says which name Miniflux kept.
         e.server.refuse = [](const auto& req) { return req.method == "PUT" ? 400 : 0; };
         SubscriptionChange refused{Kind::Subscribe};

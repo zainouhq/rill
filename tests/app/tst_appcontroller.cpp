@@ -3572,7 +3572,7 @@ private slots:
         QSignalSpy added(&e.c, &AppController::feedSubscribed);
         e.c.addFeed(site.baseUrl() + "/feed", "Mine", false, {}, a.id);
         QTRY_COMPARE(added.size(), 1);
-        QVERIFY2(added.first().at(1).toString().contains("already had this feed as “Theirs”"),
+        QVERIFY2(added.first().at(1).toString().contains("already on Miniflux as “Theirs”"),
                  qPrintable(added.first().at(1).toString()));
         QCOMPARE(server.writes.size(), 2);
         QTRY_VERIFY(!e.engine.isSyncing());
@@ -3658,6 +3658,8 @@ private slots:
         QTest::newRow("crawler excerpt") << 200 << crawled << "<article><p>Crawled full story.</p></article>"
                                          << "<p>Excerpt.</p>" << true;
         QTest::newRow("crawler scrape failed") << 500 << QByteArray("{}") << local << "<p>Excerpt.</p>" << true;
+        // A crawler feed whose stored copy is still the feed's summary, returned unchanged by the scraper.
+        QTest::newRow("crawler summary") << 200 << QByteArray(R"({"content":"<p>Article</p>"})") << local << article << true;
     }
     void minifluxReaderPrefersServerFullText() {
         QFETCH(int, status);
