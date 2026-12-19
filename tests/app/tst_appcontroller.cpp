@@ -3614,6 +3614,8 @@ private slots:
         QCOMPARE(e.store.pendingActionCount(), 0);
         QCOMPARE(server.unread, (QSet<qint64>{21, 22}));
         QVERIFY(!e.store.article(first)->isRead && !e.store.article(second)->isRead);
+        // The undo's corrections travel together, like the reads they reverse.
+        QCOMPARE(QString::fromUtf8(server.writes.last().body), R"({"entry_ids":[21,22],"status":"unread"})");
         for (const auto& w : server.writes) QVERIFY(!w.path.contains("mark-all-as-read"));
         QVERIFY(other.writes.isEmpty());
         QVERIFY(!e.store.articleByRemoteId(home, "21")->isRead);

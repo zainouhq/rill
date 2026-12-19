@@ -373,16 +373,16 @@ void MinifluxSource::pushAction(const PendingAction& action, const std::optional
     });
 }
 
-void MinifluxSource::pushReadBatch(const QStringList& remoteIds, Callback<Unit> done) {
+void MinifluxSource::pushStatus(const QStringList& remoteIds, const QString& status, Callback<Unit> done) {
     QList<qint64> entries;
     for (const auto& id : remoteIds) {
         const auto entry = id.toLongLong();
         if (entry <= 0) return done(Result<Unit>::failure("Invalid Miniflux entry"));
         entries << entry;
     }
-    connectAccount([this, entries, done](Result<Unit> connected) {
+    connectAccount([this, entries, status, done](Result<Unit> connected) {
         if (!connected.ok) return done(connected);
-        setStatus(entries, "read", done);
+        setStatus(entries, status, done);
     });
 }
 

@@ -2030,7 +2030,8 @@ bool Store::enqueueReads(qint64 accountId, const QList<qint64>& articleIds, qint
     return endBulk();
 }
 
-QList<QPair<qint64, QString>> Store::pendingReads(qint64 accountId, qint64 first, qint64 last, int limit) const {
+QList<QPair<qint64, QString>> Store::pendingReads(qint64 accountId, qint64 first, qint64 last, int limit,
+                                                  const QString& action) const {
     // Limit before checking the action type. An intervening edit is an ordering
     // barrier, even if a later read targets another article.
     QSqlQuery q(m_db);
@@ -2042,7 +2043,7 @@ QList<QPair<qint64, QString>> Store::pendingReads(qint64 accountId, qint64 first
     QList<QPair<qint64, QString>> out;
     while (q.next()) {
         const auto remoteId = q.value(2).toString();
-        if (q.value(1).toString() != "read" || remoteId.isEmpty() || q.value(3).toLongLong() != accountId) break;
+        if (q.value(1).toString() != action || remoteId.isEmpty() || q.value(3).toLongLong() != accountId) break;
         out.append({q.value(0).toLongLong(), remoteId});
     }
     return out;

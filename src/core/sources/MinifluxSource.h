@@ -28,7 +28,9 @@ public:
     void fetchStateIds(Callback<StateSnapshot> done) override;
     void pushAction(const PendingAction& action, const std::optional<ArticleRecord>& article, Callback<Unit> done) override;
     int readBatchSize() const override { return 100; }
-    void pushReadBatch(const QStringList& remoteIds, Callback<Unit> done) override;
+    void pushReadBatch(const QStringList& remoteIds, Callback<Unit> done) override { pushStatus(remoteIds, "read", std::move(done)); }
+    int unreadBatchSize() const override { return 100; }
+    void pushUnreadBatch(const QStringList& remoteIds, Callback<Unit> done) override { pushStatus(remoteIds, "unread", std::move(done)); }
     void applySubscriptionChange(const SubscriptionChange& change, Callback<Unit> done) override;
     void fetchFullText(const ArticleRecord& article, Callback<QString> done) override;
 
@@ -39,6 +41,7 @@ private:
     // Reads the key and checks it still belongs to the account's user, once per source.
     void connectAccount(Callback<Unit> done);
     void setStatus(const QList<qint64>& entries, const QString& status, Callback<Unit> done);
+    void pushStatus(const QStringList& remoteIds, const QString& status, Callback<Unit> done);
     void setStarred(qint64 entry, bool starred, Callback<Unit> done);
     struct Edit;
     void planChange(const std::shared_ptr<Edit>& edit, const SubscriptionSnapshot& before, Callback<Unit> done);

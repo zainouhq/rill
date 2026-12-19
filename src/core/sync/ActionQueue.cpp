@@ -174,9 +174,10 @@ void ActionQueue::drainNext(const std::shared_ptr<Drain>& d) {
             continue;
         QList<qint64> ids;
         QStringList remoteIds;
-        const int limit = d->source->readBatchSize();
-        if (caps.accountWideArticleIds && next->action == "read" && limit > 1 && start >= d->singleUntil) {
-            const auto reads = m_store.pendingReads(next->accountId, next->id, d->ids.last(), limit);
+        const bool readEdit = next->action == "read" || next->action == "unread";
+        const int limit = next->action == "read" ? d->source->readBatchSize() : d->source->unreadBatchSize();
+        if (caps.accountWideArticleIds && readEdit && limit > 1 && start >= d->singleUntil) {
+            const auto reads = m_store.pendingReads(next->accountId, next->id, d->ids.last(), limit, next->action);
             if (!reads.isEmpty() && reads.first().first != next->id) continue;
             for (const auto& [id, remoteId] : reads) {
                 ids << id;
@@ -252,7 +253,9 @@ void ActionQueue::drainNext(const std::shared_ptr<Drain>& d) {
             if (d->pushing) d->completedInPush = true;
             else drainNext(d);
         };
-        if (remoteIds.size() > 1) {
+        if (remoteIds.size() > 1 && next->action == "unread") {
+            d->source->pushUnreadBatch(remoteIds, std::move(complete));
+        } else if (remoteIds.size() > 1) {
             d->source->pushReadBatch(remoteIds, std::move(complete));
         } else {
             d->source->pushAction(*next, article, std::move(complete));

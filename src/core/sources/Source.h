@@ -125,6 +125,11 @@ public:
     virtual void pushReadBatch(const QStringList&, Callback<Unit> done) {
         done(Result<Unit>::failure("Read batches unsupported"));
     }
+    // The same for unread edits, such as the corrections an undo queues.
+    virtual int unreadBatchSize() const { return 1; }
+    virtual void pushUnreadBatch(const QStringList&, Callback<Unit> done) {
+        done(Result<Unit>::failure("Unread batches unsupported"));
+    }
     // A superseded job must not publish an import or overwrite a newer sync result.
     virtual bool isCurrent() const { return true; }
     virtual SourceCapabilities capabilities() const { return {}; }
