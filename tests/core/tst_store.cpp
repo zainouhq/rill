@@ -1628,6 +1628,81 @@ private slots:
         }
         QVERIFY(checked > 2000);
     }
+    // A feed with a few unread articles in a library with a large unread backlog elsewhere: its
+    // pages, Starred and Next unread must list exactly its rows, and stay quick.
+    void feedPagesIgnoreTheLibraryBacklog() {
+        Store s; QVERIFY(s.open(":memory:"));
+        AccountRecord a; a.kind = "local"; a.name = "A"; const qint64 acc = s.addAccount(a);
+        FeedRecord quiet; quiet.accountId = acc; quiet.url = "https://quiet/feed"; quiet.title = "Quiet";
+        const qint64 quietFeed = s.upsertFeed(quiet);
+        FeedRecord busy; busy.accountId = acc; busy.url = "https://busy/feed"; busy.title = "Busy";
+        const qint64 busyFeed = s.upsertFeed(busy);
+        QList<ParsedItem> quietItems, busyItems;
+        for (int i = 0; i < 3000; ++i) {
+            auto it = item("q" + QString::number(i), "Quiet " + QString::number(i), 1);
+            it.publishedAt = QDateTime::fromSecsSinceEpoch(1700000000 + qint64(i / 3) * 60, QTimeZone::UTC);   // equal dates
+            quietItems << it;
+        }
+        for (int i = 0; i < 60000; ++i) {
+            auto it = item("b" + QString::number(i), "Busy " + QString::number(i), 1);
+            it.publishedAt = QDateTime::fromSecsSinceEpoch(1700000000 + qint64(i) * 30, QTimeZone::UTC);
+            busyItems << it;
+        }
+        QVERIFY(s.upsertArticles(quietFeed, quietItems, 100).ok);
+        QVERIFY(s.upsertArticles(busyFeed, busyItems, 100).ok);
+        // The quiet feed is read except every 400th article, and a few of its read ones are starred.
+        ViewSelector quietAll; quietAll.kind = ViewKind::Feed; quietAll.id = quietFeed;
+        const auto rows = s.articles(quietAll, 5000, 0, Store::Fields::List);
+        QCOMPARE(rows.size(), 3000);
+        QSet<qint64> held;
+        QList<qint64> revived;
+        for (int i = 0; i < rows.size(); ++i) {
+            if (i % 400 != 7) s.setRead(rows[i].id, true);
+            if (i % 500 == 11) s.setStarred(rows[i].id, true);
+            if (i % 700 == 13) held.insert(rows[i].id);
+            if (i % 900 == 17) revived << rows[i].id;
+        }
+        const auto all = s.articles(quietAll, 5000, 0, Store::Fields::List);   // the All filter, after the edits
+        for (const auto filter : {ViewFilter::Unread, ViewFilter::Starred}) {
+            for (const bool sets : {false, true}) {
+                ViewSelector view = quietAll; view.filter = filter;
+                const auto sticky = sets ? held : QSet<qint64>();
+                QList<qint64> want, wantUnread;
+                for (const auto& row : all) {
+                    if ((filter == ViewFilter::Unread ? !row.isRead : row.isStarred) || sticky.contains(row.id)) want << row.id;
+                    if ((filter == ViewFilter::Unread ? !row.isRead : row.isStarred) || sticky.contains(row.id)) {
+                        if (!row.isRead || (sets && revived.contains(row.id))) wantUnread << row.id;
+                    }
+                }
+                QElapsedTimer timer; timer.start();
+                QList<qint64> got;
+                std::optional<ArticleCursor> cursor;
+                do {
+                    const auto page = s.articlePage(view, {}, cursor, {}, sticky, 3);
+                    QVERIFY(page.ok);
+                    for (const auto& row : page.rows) got << row.id;
+                    cursor = page.next;
+                } while (cursor);
+                const auto pages = timer.elapsed();
+                QCOMPARE(got, want);
+                timer.restart();
+                QList<qint64> unread;
+                ArticleCursor from{std::numeric_limits<qint64>::max(), std::numeric_limits<qint64>::max()};
+                while (const auto hit = s.nextUnreadAfter(view, {}, from, {}, sticky, sets ? revived : QList<qint64>())) {
+                    unread << hit->id;
+                    from = {hit->publishedAt, hit->id};
+                }
+                QCOMPARE(unread, wantUnread);
+                qInfo() << (filter == ViewFilter::Unread ? "unread" : "starred") << (sets ? "with id sets" : "")
+                        << "pages ms" << pages << "next unread walk ms" << timer.elapsed();
+            }
+        }
+        // Next unread from the All filter of the quiet feed.
+        QElapsedTimer timer; timer.start();
+        const auto hit = s.nextUnreadAfter(quietAll, {}, {std::numeric_limits<qint64>::max(), 0}, {}, {});
+        QVERIFY(hit && !hit->isRead);
+        qInfo() << "all filter next unread ms" << timer.elapsed();
+    }
     // The first page of an account or folder: one that holds most of the library, and one that holds
     // a small part of it.
     void scopedPageTimings() {

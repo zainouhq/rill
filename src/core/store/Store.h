@@ -319,7 +319,12 @@ private:
                               const QSet<qint64>& sticky, Scan scan = Scan::Older,
                               const QList<qint64>& alsoUnread = {}) const;
     QString viewWhere(const ViewSelector& view, QVariantList& binds, const QSet<qint64>& sticky = {}) const;
-    bool hasOrderedIndex() const;   // schema version 5's articles_published, absent from a version 4 snapshot
+    bool hasOrderedIndex() const;
+    // Whether the library holds over twice as many rows with the filter's flag (Starred: starred,
+    // otherwise unread) as the feeds feedsSql selects, which then walk their own index instead.
+    // Costs about the smaller of the two counts. Feeds with more than 131072 articles, behind a
+    // backlog at least twice that, keep the flag's index.
+    std::optional<bool> flaggedBacklogExceeds(ViewFilter filter, const QString& feedsSql, const QVariantList& feedBinds) const;   // schema version 5's articles_published, absent from a version 4 snapshot
     std::optional<QString> searchMatch(QSqlQuery& snapshot, const ViewSelector& view, const SearchQuery& query,
                                        const QSet<qint64>& hidden = {}, const QSet<qint64>& sticky = {}) const;
     std::optional<QString> unreadWhere(QSqlQuery& snapshot, const ViewSelector& view, QVariantList& binds, const SearchQuery& query,

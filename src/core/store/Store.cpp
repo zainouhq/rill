@@ -1528,6 +1528,15 @@ ArticlePage Store::queryArticles(const ViewSelector& view, const SearchQuery& qu
         from = searchSource(*match);
         binds << *match;
     }
+    const bool flagged = view.filter != ViewFilter::All || scan == Scan::Unread;
+    // A feed under Unread, Starred or Next unread: SQLite reads the flag's index, which walks every
+    // flagged row of the library to find the feed's few. Behind a large backlog elsewhere, the
+    // feed's own index is the shorter walk.
+    if (match->isEmpty() && view.kind == ViewKind::Feed && flagged) {
+        const auto backlog = flaggedBacklogExceeds(view.filter, QStringLiteral("SELECT ?"), {view.id});
+        if (!backlog) return {{}, {}, false};
+        if (*backlog) from = QStringLiteral("articles a INDEXED BY articles_feed_pub");
+    }
     QString where = viewWhere(view, binds, sticky);
     const bool highlight = !match->isEmpty() && fields == Fields::List;
     const bool filterIds = highlight && limit > 0 && hidden.size() > limit;
@@ -1583,7 +1592,6 @@ ArticlePage Store::queryArticles(const ViewSelector& view, const SearchQuery& qu
     // the scope holds clearly more articles than it would read. Unread, Starred and Next unread
     // otherwise walk every flagged row of the library through the flag's index; the merge walks
     // at most the scope's rows, so it runs when the library has over twice as many flagged rows.
-    const bool flagged = view.filter != ViewFilter::All || scan == Scan::Unread;
     if (scoped && match->isEmpty() && offset <= 0 && limit > 0) {
         if (!snapshot.isActive() && !pinSnapshot(snapshot)) return {{}, {}, false};   // one snapshot for every feed
         QString feedsSql = QStringLiteral("SELECT id FROM feeds WHERE 1 = 1");
@@ -1608,21 +1616,9 @@ ArticlePage Store::queryArticles(const ViewSelector& view, const SearchQuery& qu
             if (!exec(size, "queryArticles/scopeSize") || !size.next()) return {{}, {}, false};
             merge = size.value(0).toLongLong() > 3 * size.value(1).toLongLong() / 2;
         } else {
-            // The library's flagged rows first: few of them (a reader who keeps up) settle it at
-            // once. Otherwise count the scope only as far as half of them.
-            QSqlQuery backlog(m_db);
-            backlog.prepare(view.filter == ViewFilter::Starred ? "SELECT COUNT(*) FROM articles WHERE is_starred = 1"
-                                                                : "SELECT COUNT(*) FROM articles WHERE is_read = 0");
-            if (!exec(backlog, "queryArticles/flagged") || !backlog.next()) return {{}, {}, false};
-            const qint64 half = backlog.value(0).toLongLong() / 2;
-            if (half > 0) {
-                QSqlQuery size(m_db);
-                size.prepare("SELECT COUNT(*) FROM (SELECT 1 FROM articles WHERE feed_id IN (" + feedsSql + ") LIMIT ?)");
-                for (const auto& b : feedBinds) size.addBindValue(b);
-                size.addBindValue(half + 1);
-                if (!exec(size, "queryArticles/scopeSize") || !size.next()) return {{}, {}, false};
-                merge = size.value(0).toLongLong() <= half;
-            }
+            const auto backlog = flaggedBacklogExceeds(view.filter, feedsSql, feedBinds);
+            if (!backlog) return {{}, {}, false};
+            merge = *backlog;
         }
         if (merge) {
             // Only keys per feed: the page's rows are read once, at the end.
@@ -2204,6 +2200,32 @@ FilterRule normalized(FilterRule rule) {
 
 Store::FilterBudget Store::setFilterBudget(FilterBudget budget) { return std::exchange(s_filterBudget, budget); }
 int Store::setOrderedWindow(int rows) { return std::exchange(s_orderedWindow, std::max(rows, 1)); }
+
+std::optional<bool> Store::flaggedBacklogExceeds(ViewFilter filter, const QString& feedsSql, const QVariantList& feedBinds) const {
+    // Count both sides through their indexes, each only up to a bound that doubles until one of
+    // them is counted whole. That costs about the smaller side, so neither a large scope nor a
+    // large backlog is read just to decide. Past the cap, the walk the merge or the feed's index
+    // would make is too long to pay off, and the flag's index stays.
+    constexpr qint64 cap = 131072;
+    QSqlQuery size(m_db), backlog(m_db);
+    size.prepare("SELECT COUNT(*) FROM (SELECT 1 FROM articles WHERE feed_id IN (" + feedsSql + ") LIMIT ?)");
+    backlog.prepare(filter == ViewFilter::Starred ? "SELECT COUNT(*) FROM (SELECT 1 FROM articles WHERE is_starred = 1 LIMIT ?)"
+                                                  : "SELECT COUNT(*) FROM (SELECT 1 FROM articles WHERE is_read = 0 LIMIT ?)");
+    for (qint64 bound = 1024; bound <= cap; bound *= 2) {
+        for (int i = 0; i < feedBinds.size(); ++i) size.bindValue(i, feedBinds[i]);
+        size.bindValue(int(feedBinds.size()), bound + 1);
+        if (!exec(size, "flaggedBacklog/scope") || !size.next()) return std::nullopt;
+        const qint64 rows = size.value(0).toLongLong();
+        size.finish();
+        backlog.bindValue(0, 2 * bound + 1);
+        if (!exec(backlog, "flaggedBacklog") || !backlog.next()) return std::nullopt;
+        const qint64 flagged = backlog.value(0).toLongLong();
+        backlog.finish();
+        if (rows <= bound) return flagged > 2 * rows;    // the scope counted whole; the backlog up to past twice it
+        if (flagged <= 2 * bound) return false;          // the backlog counted whole, and the scope holds over half of it
+    }
+    return false;
+}
 
 bool Store::hasOrderedIndex() const {
     if (!m_orderedIndex) {
