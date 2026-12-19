@@ -179,11 +179,17 @@ static QString libraryKey(const QString& path) {
 
 // Qt writes the holder's machine ID on the lock's fourth line; hostnames can change while it runs.
 static bool fromAnotherMachine(const QString& path, const QLockFile& lock) {
-    QFile file(path);
-    if (file.open(QIODevice::ReadOnly)) {
+    // Like the socket record: never through a link, and never block on something that is not a file.
+    const int fd = ::open(QFile::encodeName(path).constData(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    QFile file;
+    struct stat st;
+    if (fd >= 0 && file.open(fd, QIODevice::ReadOnly, QFileDevice::AutoCloseHandle) && ::fstat(fd, &st) == 0
+        && S_ISREG(st.st_mode)) {
         const auto lines = file.read(4096).split('\n');
         const QByteArray machine = lines.value(3).trimmed(), ours = QSysInfo::machineUniqueId();
         if (!machine.isEmpty() && !ours.isEmpty()) return machine != ours;
+    } else if (fd >= 0 && !file.isOpen()) {
+        ::close(fd);
     }
     qint64 pid = 0;
     QString hostname, application;
