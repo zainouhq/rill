@@ -1,6 +1,5 @@
 #include "SingleInstance.h"
 #include <QCryptographicHash>
-#include <QDateTime>
 #include <QDeadlineTimer>
 #include <QDir>
 #include <QFile>
@@ -24,7 +23,8 @@ static QString absolute(const QString& path) { return QFileInfo(path).absoluteFi
 // macOS. With UserAccessOption the server first binds <parent>/XXXXXX/s and renames it into place, so
 // the parent must leave room for those 9 bytes too. Past either limit a deep XDG_RUNTIME_DIR or --socket
 // path would leave every later launch unable to reach the first.
-static constexpr qint64 kAckMarginMs = 250;   // an acknowledgement sent this close to the deadline may arrive late
+// Milliseconds on the system-wide monotonic clock, which wall-clock changes do not move.
+static qint64 steadyMs() { return QDeadlineTimer::current().deadlineNSecs() / 1000000; }
 static constexpr qsizetype kMaxSocketPath = qsizetype(sizeof(sockaddr_un::sun_path)) - 2;
 static QString& aliasRoot() { static QString root = QStringLiteral("/tmp"); return root; }
 
@@ -137,7 +137,7 @@ void SingleInstance::handleRequest(QLocalSocket* sock, const QByteArray& line) {
     // A primary whose event loop stalled may read a request its client has given up on. Starting it then
     // would apply a change the client already reported as failed. Keep a margin for the acknowledgement's trip.
     const auto ackBy = body.value("ackBy").toInteger(std::numeric_limits<qint64>::max());
-    if (sock->state() != QLocalSocket::ConnectedState || QDateTime::currentMSecsSinceEpoch() > ackBy - kAckMarginMs) {
+    if (sock->state() != QLocalSocket::ConnectedState || steadyMs() > ackBy) {
         reply({{"done", true}, {"exit", 1}, {"error", "The request arrived too late and was not applied."}});
         return;
     }
@@ -250,7 +250,10 @@ SingleInstance::Response SingleInstance::request(const QString& socketPath, QJso
     const QDeadlineTimer ackDeadline(std::min(ackTimeoutMs, timeoutMs));
     body["version"] = ProtocolVersion;
     body["id"] = id;
-    body["ackBy"] = QDateTime::currentMSecsSinceEpoch() + std::min(ackTimeoutMs, timeoutMs);   // same machine, same clock
+    // The latest time the primary may still start the request, on the steady clock both share on one machine.
+    // The margin leaves the acknowledgement time to arrive: up to 250 ms, less for a short wait.
+    const qint64 margin = std::min<qint64>(250, std::min(ackTimeoutMs, timeoutMs) / 8);
+    body["ackBy"] = ackDeadline.deadlineNSecs() / 1000000 - margin;
     const QByteArray line = QJsonDocument(body).toJson(QJsonDocument::Compact) + '\n';
     QString error;
     const QString path = socketAddress(absolute(socketPath), &error);
@@ -278,8 +281,10 @@ SingleInstance::Response SingleInstance::request(const QString& socketPath, QJso
             return out;
         }
         const QDeadlineTimer& limit = acked ? deadline : ackDeadline;
+        // A client that was itself paused may find the answer waiting: read it before giving up.
+        if (limit.hasExpired() && sock.waitForReadyRead(0)) continue;
         if (limit.hasExpired()) {
-            out.status = acked || ackTimeoutMs >= timeoutMs ? Response::TimedOut : Response::NoAck;
+            out.status = acked ? Response::TimedOut : Response::NoAck;   // unacknowledged: never started
             return out;
         }
         sock.waitForReadyRead(int(limit.remainingTime()));

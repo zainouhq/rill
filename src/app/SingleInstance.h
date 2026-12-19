@@ -43,7 +43,8 @@ public:
     enum class Delivery { Delivered, Busy, Failed };
     struct Response {
         // Unreachable: nothing listens. Closed: the primary hung up before acknowledging, as one that is
-        // exiting does, so the request did not start. NoAck: the primary predates versioned requests.
+        // exiting does, so the request did not start. NoAck: no acknowledgement in time, from a primary that
+        // predates versioned requests or one stalled past the deadline; either way it never starts the request.
         // Lost: it hung up after acknowledging. TimedOut: no answer before the deadline.
         enum Status { Done, Unreachable, Closed, NoAck, Lost, TimedOut };
         Status status = Unreachable;

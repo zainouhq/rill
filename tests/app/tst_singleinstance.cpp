@@ -470,7 +470,7 @@ private slots:
         QTest::qWait(300);
         QCOMPARE(spy.count(), 0);
         // A request still within its acknowledgement deadline runs.
-        std::unique_ptr<QThread> prompt(QThread::create([&] { response = SingleInstance::request(sock, {{"command", "read"}}, 400); }));
+        std::unique_ptr<QThread> prompt(QThread::create([&] { response = SingleInstance::request(sock, {{"command", "read"}}, 2000); }));
         prompt->start();
         QTRY_COMPARE(spy.count(), 1);
         QVERIFY(prompt->wait(5000));

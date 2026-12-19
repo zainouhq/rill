@@ -293,7 +293,8 @@ int runLibraryQuery(const QStringList& arguments) {
 
 // Write commands (RILL-47). They change the library or reach the network, so they run in whichever process
 // owns the library: the window if it is open on the same database, otherwise this process, which takes the
-// single-instance lock and serves other command-line requests until its own work and theirs are done.
+// single-instance lock and serves other command-line requests until its own work ends. Requests it has not
+// finished then are handed back to their clients.
 namespace {
 struct Action {
     QString command, path, file, url, title;
@@ -559,11 +560,13 @@ int runWrite(const Action& a, char* program) {
     const QString defaultDb = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/rill.db";
     const QString socket = SingleInstance::socketForDatabase(a.path, defaultDb);
     const QJsonObject request = requestFor(a);
-    if (QJsonDocument(request).toJson(QJsonDocument::Compact).size() > SingleInstance::MaxRequestSize / 2)
+    // Leave room for the fields the instance protocol adds.
+    if (QJsonDocument(request).toJson(QJsonDocument::Compact).size() > SingleInstance::MaxRequestSize - 256)
         return fail(2, "The request is too large.");
     // A command-line primary stops listening a moment before it releases the lock. Keep trying to take
     // the lock for a while before deciding that a primary holds it without listening.
-    const QDeadlineTimer reach(std::min(5000, a.timeoutMs));
+    QDeadlineTimer reach(std::min(5000, a.timeoutMs));
+    const auto timedOut = [&] { return fail(1, QStringLiteral("Timed out after %1 s.").arg(a.timeoutMs / 1000)); };
     for (;;) {
         SingleInstance instance(socket);
         const auto role = instance.tryListen();
@@ -572,12 +575,16 @@ int runWrite(const Action& a, char* program) {
             return serve(instance, a, request, deadline);
         if (role == SingleInstance::Error)
             return fail(1, "Cannot take the single-instance lock: " + instance.errorString());
+        // The primary refuses a request it reads after the acknowledgement margin: that is a timeout.
+        if (deadline.remainingTime() < 300) return timedOut();
         const auto response = SingleInstance::request(socket, request, int(std::max<qint64>(1, deadline.remainingTime())),
                                                       std::min(5000, a.timeoutMs));
         switch (response.status) {
         case SingleInstance::Response::Done: {
             auto reply = ScriptReply::fromJson(response.body);
-            if (reply.retry && !deadline.hasExpired()) {   // a command-line Rill exited before finishing it
+            if (reply.retry) {   // a command-line Rill exited before finishing it: it releases the lock next
+                if (deadline.hasExpired()) return timedOut();
+                reach = QDeadlineTimer(std::min(5000, a.timeoutMs));
                 QThread::msleep(50);
                 continue;
             }
@@ -586,7 +593,8 @@ int runWrite(const Action& a, char* program) {
         }
         case SingleInstance::Response::Closed:
             // A command-line Rill was exiting: the lock is about to be free.
-            if (deadline.hasExpired()) return fail(1, QStringLiteral("Timed out after %1 s.").arg(a.timeoutMs / 1000));
+            if (deadline.hasExpired()) return timedOut();
+            reach = QDeadlineTimer(std::min(5000, a.timeoutMs));
             QThread::msleep(50);
             continue;
         case SingleInstance::Response::Unreachable:
