@@ -37,7 +37,7 @@ QString articleCss(const ThemeProvider& theme, const ArticleDocumentOptions& opt
 :root { color-scheme: %12; }
 html { background: %1; color: %2; }
 body { margin: 0; padding: 32px 24px 64px; font-family: "%3", sans-serif; font-size: %4px; line-height: %13; }
-.rill-body { max-width: %14; margin: 0 auto; }
+.rill-body { max-width: %14; margin: 0 auto; overflow-wrap: anywhere; }
 h1, h2, h3, h4, h5, h6 { color: %5; line-height: 1.25; font-weight: 700; }
 a { color: %6; text-decoration: none; border-bottom: 1px solid %6; }
 a:hover { border-bottom-width: 2px; }

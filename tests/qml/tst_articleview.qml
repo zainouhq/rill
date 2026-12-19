@@ -856,6 +856,8 @@ Item {
                            + '<pre id="code">' + "const value = 'a very long line of code';".repeat(40) + "</pre>"
                            + '<img id="img" src="' + image + '" width="2000" height="400">'
                            + '<div dir="rtl"><p id="rtl">' + "שלום עולם טקסט בעברית ".repeat(30) + '</p><blockquote id="quote">ציטוט</blockquote></div>'
+                           + '<p id="long">See https://example.test/' + "a-very-long-path-segment".repeat(12) + " and " + "Donaudampfschifffahrtsgesellschaft".repeat(6)
+                           + " or <code>" + "unbroken_identifier_".repeat(15) + "</code>.</p>"
                 open(fixture("Layout", html, "https://example.test/layout"))
                 tryVerify(() => appJs("innerWidth") <= data.width, 3000)
                 const m = appJs("(function(){const col=document.querySelector('.rill-body'),c=col.getBoundingClientRect(),r=e=>document.getElementById(e).getBoundingClientRect(),"
@@ -866,6 +868,7 @@ Item {
                               + "rtlRight:r('rtl').right,rtlLeft:r('rtl').left,ltrLeft:r('ltr').left,quoteRight:q.borderRightWidth,quoteLeft:q.borderLeftWidth,"
                               + "lineHeight:getComputedStyle(document.getElementById('ltr')).lineHeight,bionic:document.querySelectorAll('b.rb').length}})()")
                 verify(m.page <= m.inner, "page scrolls sideways: " + JSON.stringify(m))
+                verify(appJs("document.getElementById('long').getBoundingClientRect().right") <= m.colRight + 0.5, "long words stay in the column")
                 const available = m.inner - 48
                 const expected = data.measure === 0 ? Math.min(680, available) : data.measure < 0 ? available : Math.min(data.measure * m.ch, available)
                 verify(Math.abs(m.colWidth - expected) < 1.5, "column " + m.colWidth + " expected " + expected)

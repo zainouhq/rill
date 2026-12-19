@@ -63,12 +63,12 @@ private slots:
         QTest::addColumn<QString>("bodyRule");
         QTest::addColumn<QString>("columnRule");
         const QString body = u"body { margin: 0; padding: 32px 24px 64px; font-family: \"Literata\", sans-serif; font-size: 19px; line-height: %1; }"_s;
-        QTest::newRow("defaults") << 160 << 0 << body.arg("1.6") << u".rill-body { max-width: 680px; margin: 0 auto; }"_s;
-        QTest::newRow("tight 60") << 140 << 60 << body.arg("1.4") << u".rill-body { max-width: 60ch; margin: 0 auto; }"_s;
-        QTest::newRow("72") << 160 << 72 << body.arg("1.6") << u".rill-body { max-width: 72ch; margin: 0 auto; }"_s;
-        QTest::newRow("loose 84") << 180 << 84 << body.arg("1.8") << u".rill-body { max-width: 84ch; margin: 0 auto; }"_s;
-        QTest::newRow("fluid") << 180 << kMeasureFluid << body.arg("1.8") << u".rill-body { max-width: none; margin: 0 auto; }"_s;
-        QTest::newRow("hand-edited") << 145 << -7 << body.arg("1.45") << u".rill-body { max-width: 680px; margin: 0 auto; }"_s;
+        QTest::newRow("defaults") << 160 << 0 << body.arg("1.6") << u".rill-body { max-width: 680px; margin: 0 auto; overflow-wrap: anywhere; }"_s;
+        QTest::newRow("tight 60") << 140 << 60 << body.arg("1.4") << u".rill-body { max-width: 60ch; margin: 0 auto; overflow-wrap: anywhere; }"_s;
+        QTest::newRow("72") << 160 << 72 << body.arg("1.6") << u".rill-body { max-width: 72ch; margin: 0 auto; overflow-wrap: anywhere; }"_s;
+        QTest::newRow("loose 84") << 180 << 84 << body.arg("1.8") << u".rill-body { max-width: 84ch; margin: 0 auto; overflow-wrap: anywhere; }"_s;
+        QTest::newRow("fluid") << 180 << kMeasureFluid << body.arg("1.8") << u".rill-body { max-width: none; margin: 0 auto; overflow-wrap: anywhere; }"_s;
+        QTest::newRow("hand-edited") << 145 << -7 << body.arg("1.45") << u".rill-body { max-width: 680px; margin: 0 auto; overflow-wrap: anywhere; }"_s;
     }
     void cssAppliesLineSpacingAndColumnWidth() {
         QFETCH(int, lineHeight);
