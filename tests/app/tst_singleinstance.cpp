@@ -2,7 +2,12 @@
 #include <QTemporaryDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLocalServer>
 #include <QLocalSocket>
+#include <QPointer>
 #include <QProcess>
 #include <QThread>
 #include <cstdio>
@@ -396,6 +401,160 @@ private slots:
         QVERIFY(!perms.testFlag(QFileDevice::WriteGroup));
         QVERIFY(!perms.testFlag(QFileDevice::ReadOther));
         QVERIFY(!perms.testFlag(QFileDevice::WriteOther));
+    }
+
+    // Versioned requests: the primary acknowledges at once and answers when the work is done.
+    void requestIsAcknowledgedThenAnswered() {
+        QTemporaryDir dir;
+        const QString sock = dir.path() + "/rill.sock";
+        SingleInstance a(sock);
+        QCOMPARE(a.tryListen(), SingleInstance::Primary);
+        QJsonObject seen;
+        connect(&a, &SingleInstance::requestReceived, this, [&](InstanceRequest* request) {
+            seen = request->body();
+            QTimer::singleShot(200, request, [request] { request->finish({{"exit", 0}, {"result", QJsonObject{{"changed", 2}}}}); });
+        });
+        QStringList ids;
+        for (int i = 1; i <= 1000; ++i) ids << QString::number(9007199254740993LL + i);   // far above the legacy line limit
+        SingleInstance::Response response;
+        const QJsonObject body{{"command", "read"}, {"ids", QJsonArray::fromStringList(ids)}};
+        std::unique_ptr<QThread> client(QThread::create([&] { response = SingleInstance::request(sock, body, 5000); }));
+        client->start();
+        QTRY_VERIFY(client->isFinished());
+        QCOMPARE(response.status, SingleInstance::Response::Done);
+        QCOMPARE(response.body.value("result").toObject().value("changed").toInt(), 2);
+        QCOMPARE(seen.value("command").toString(), "read");
+        QCOMPARE(seen.value("ids").toArray().size(), 1000);
+        QCOMPARE(seen.value("version").toInt(), SingleInstance::ProtocolVersion);
+    }
+    void requestTimeoutAbandonsTheWork() {
+        QTemporaryDir dir;
+        const QString sock = dir.path() + "/rill.sock";
+        SingleInstance a(sock);
+        QCOMPARE(a.tryListen(), SingleInstance::Primary);
+        QPointer<InstanceRequest> pending;
+        int abandoned = 0;
+        connect(&a, &SingleInstance::requestReceived, this, [&](InstanceRequest* request) {
+            pending = request;
+            connect(request, &InstanceRequest::abandoned, this, [&] { ++abandoned; });
+        });
+        SingleInstance::Response response;
+        QElapsedTimer timer;
+        timer.start();
+        std::unique_ptr<QThread> client(QThread::create([&] { response = SingleInstance::request(sock, {{"command", "refresh"}}, 400); }));
+        client->start();
+        QTRY_VERIFY(client->isFinished());
+        QCOMPARE(response.status, SingleInstance::Response::TimedOut);
+        QVERIFY(timer.elapsed() < 3000);
+        QTRY_COMPARE(abandoned, 1);
+        if (pending) {
+            QVERIFY(!pending->isOpen());
+            pending->finish({{"exit", 0}});   // a late answer goes nowhere
+        }
+    }
+    void unsupportedRequestVersionIsRefused() {
+        QTemporaryDir dir;
+        const QString sock = dir.path() + "/rill.sock";
+        SingleInstance a(sock);
+        QCOMPARE(a.tryListen(), SingleInstance::Primary);
+        QSignalSpy spy(&a, &SingleInstance::requestReceived);
+        QLocalSocket client;
+        client.connectToServer(sock);
+        QVERIFY(client.waitForConnected(1000));
+        client.write("{\"version\":2,\"id\":\"x\",\"command\":\"read\"}\n");
+        QTRY_VERIFY(client.canReadLine());
+        const auto reply = QJsonDocument::fromJson(client.readLine()).object();
+        QCOMPARE(reply.value("id").toString(), "x");
+        QVERIFY(reply.value("done").toBool());
+        QCOMPARE(reply.value("exit").toInt(), 1);
+        QCOMPARE(spy.count(), 0);
+    }
+    void primaryWithoutRequestsGivesNoAcknowledgement() {
+        // A Rill from before versioned requests reads the line and ignores it.
+        QTemporaryDir dir;
+        const QString sock = dir.path() + "/rill.sock";
+        QLocalServer old;
+        QVERIFY(old.listen(sock));
+        connect(&old, &QLocalServer::newConnection, this, [&] {
+            auto* s = old.nextPendingConnection();
+            connect(s, &QLocalSocket::readyRead, s, [s] { s->readAll(); });
+        });
+        SingleInstance::Response response;
+        std::unique_ptr<QThread> client(QThread::create([&] { response = SingleInstance::request(sock, {{"command", "read"}}, 5000, 300); }));
+        client->start();
+        QTRY_VERIFY(client->isFinished());
+        QCOMPARE(response.status, SingleInstance::Response::NoAck);
+    }
+    void closedBeforeAcknowledgementCanBeRetried() {
+        // A command-line primary that is exiting closes without answering: the lock is about to be free.
+        QTemporaryDir dir;
+        const QString sock = dir.path() + "/rill.sock";
+        QLocalServer closing;
+        QVERIFY(closing.listen(sock));
+        connect(&closing, &QLocalServer::newConnection, this, [&] {
+            auto* s = closing.nextPendingConnection();
+            connect(s, &QLocalSocket::readyRead, s, [s] { s->abort(); s->deleteLater(); });
+        });
+        SingleInstance::Response response;
+        std::unique_ptr<QThread> client(QThread::create([&] { response = SingleInstance::request(sock, {{"command", "read"}}, 3000); }));
+        client->start();
+        QTRY_VERIFY(client->isFinished());
+        QCOMPARE(response.status, SingleInstance::Response::Closed);
+        QCOMPARE(SingleInstance::request(dir.path() + "/none.sock", {{"command", "read"}}, 200).status,
+                 SingleInstance::Response::Unreachable);
+    }
+    void oversizedRequestIsDropped() {
+        QTemporaryDir dir;
+        const QString sock = dir.path() + "/rill.sock";
+        SingleInstance a(sock);
+        QCOMPARE(a.tryListen(), SingleInstance::Primary);
+        QSignalSpy spy(&a, &SingleInstance::requestReceived);
+        QLocalSocket client;
+        client.connectToServer(sock);
+        QVERIFY(client.waitForConnected(1000));
+        client.write("{\"version\":1,\"pad\":\"" + QByteArray(SingleInstance::MaxRequestSize, 'x'));
+        QVERIFY(client.waitForBytesWritten(3000));
+        QTRY_VERIFY(client.state() == QLocalSocket::UnconnectedState);
+        QCOMPARE(spy.count(), 0);
+    }
+    // Launch forwarding keeps its one-line messages. A primary that serves only command-line work says so.
+    void launchForwardingReportsABusyPrimary() {
+        QTemporaryDir dir;
+        const QString sock = dir.path() + "/rill.sock";
+        SingleInstance a(sock);
+        QCOMPARE(a.tryListen(), SingleInstance::Primary);
+        QSignalSpy spy(&a, &SingleInstance::messageReceived);
+        SingleInstance::Delivery delivery = SingleInstance::Delivery::Failed;
+        const auto forward = [&] {
+            std::unique_ptr<QThread> client(QThread::create([&] { delivery = SingleInstance::forward(sock, "raise", 3000); }));
+            client->start();
+            QTRY_VERIFY(client->isFinished());
+        };
+        forward();
+        QCOMPARE(delivery, SingleInstance::Delivery::Delivered);
+        QCOMPARE(spy.count(), 1);
+        a.setLegacyMessages(false);
+        forward();
+        QCOMPARE(delivery, SingleInstance::Delivery::Busy);
+        QCOMPARE(spy.count(), 1);
+        QCOMPARE(SingleInstance::forward(dir.path() + "/none.sock", "raise", 200), SingleInstance::Delivery::Failed);
+    }
+    void launchForwardingToAnOlderPrimarySucceedsWithoutReply() {
+        QTemporaryDir dir;
+        const QString sock = dir.path() + "/rill.sock";
+        QLocalServer old;
+        QVERIFY(old.listen(sock));
+        QByteArray received;
+        connect(&old, &QLocalServer::newConnection, this, [&] {
+            auto* s = old.nextPendingConnection();
+            connect(s, &QLocalSocket::readyRead, s, [s, &received] { received += s->readAll(); });
+        });
+        SingleInstance::Delivery delivery = SingleInstance::Delivery::Failed;
+        std::unique_ptr<QThread> client(QThread::create([&] { delivery = SingleInstance::forward(sock, "add https://example.org", 300); }));
+        client->start();
+        QTRY_VERIFY(client->isFinished());
+        QCOMPARE(delivery, SingleInstance::Delivery::Delivered);
+        QCOMPARE(received, QByteArray("add https://example.org\n"));
     }
 };
 // `tst_singleinstance --contend <socket> <holdMs> <aliasRoot>`: reports "ready", waits for a byte on stdin (the
