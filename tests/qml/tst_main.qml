@@ -1051,6 +1051,71 @@ TestCase {
         compare(App.unreadCountInView(3, 0), 4)
         win.confirmDialog.close()
     }
+    // Read Later tags (RILL-54): G edits the open saved article's tags; spelling and case variants
+    // land on one tag, a suggestion is picked with the arrows, and each change shows in the header.
+    function test_tagSavedArticleFromKeyboard() {
+        const win = makeWin(1400, true)
+        activate(win)
+        const saved = TestSeed.saveLink("https://saved.example/tagged", "Tag me")
+        const other = TestSeed.saveLink("https://saved.example/other", "Already tagged")
+        try {
+            App.tagArticle(other, "Languages")
+            const dialog = findItem(win.contentItem, c => c.objectName === "tagsDialog", "children")
+            let feedArticle = 0
+            for (let row = 0; row < App.articles.count && !feedArticle; ++row)
+                if (App.articleDetails(App.articles.articleIdAt(row)).saved === false) feedArticle = App.articles.articleIdAt(row)
+            verify(feedArticle > 0)
+            win.currentArticleId = feedArticle                         // a feed article: no tags
+            win.focusPane(2)
+            tryVerify(() => win.parts.view.info.id !== undefined)
+            verify(win.parts.view.info.saved !== true)
+            keyClick(Qt.Key_G)
+            verify(!dialog.open)
+
+            win.currentArticleId = saved
+            tryCompare(win.parts.view.info, "saved", true)
+            keyClick(Qt.Key_G)
+            tryVerify(() => dialog.open)
+            const input = findItem(dialog, c => c.objectName === "tagInput", "children")
+            verify(input.inputFocused)
+            keyClick(Qt.Key_Space); keyClick(Qt.Key_R); keyClick(Qt.Key_U); keyClick(Qt.Key_S); keyClick(Qt.Key_T); keyClick(Qt.Key_Space)
+            keyClick(Qt.Key_Return)
+            tryCompare(dialog.current, "length", 1)
+            compare(dialog.current[0].label, "rust")
+            compare(input.text, "")
+            input.text = "RUST"
+            keyClick(Qt.Key_Return)
+            compare(dialog.current.length, 1)                            // the same tag, not a second one
+            compare(App.tags().length, 2)
+            // Up/Down picks a suggestion; Enter adds it.
+            input.text = "lang"
+            compare(dialog.suggestions.length, 1)
+            keyClick(Qt.Key_Down)
+            compare(dialog.picked, 0)
+            keyClick(Qt.Key_Return)
+            tryCompare(dialog.current, "length", 2)
+            compare(App.tagDetails(App.articleTags(other)[0].id).items, 2)
+            const tags = findItem(win.contentItem, c => c.objectName === "articleTags", "children")
+            tryVerify(() => tags.visible && tags.text.indexOf("Languages, rust") >= 0)
+            // A tag's remove button takes it off this article only.
+            const remove = findItem(dialog, c => c.objectName === "removeTag" && c.label.indexOf("“Languages”") >= 0, "children")
+            remove.clicked()
+            tryCompare(dialog.current, "length", 1)
+            compare(App.articleTags(other).length, 1)
+            verify(input.inputFocused)
+            input.text = "   "
+            keyClick(Qt.Key_Return)
+            compare(dialog.current.length, 1)
+            keyClick(Qt.Key_Escape)
+            tryVerify(() => !dialog.open)
+            compare(win.focusedPane, 2)
+            verify(win.parts.list.activeFocus)
+            compare(App.articleDetails(saved).tags, ["rust"])
+        } finally {
+            win.currentArticleId = 0
+            TestSeed.clearReadLater()
+        }
+    }
     function findItem(it, pred, prop) {
         if (pred(it)) return it
         const ch = it[prop || "children"] || []

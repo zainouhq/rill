@@ -196,6 +196,7 @@ ApplicationWindow {
             onViewSelected: function(kind, id) { if (!win.browsingSidebar && win.mode !== 3) win.ensureFocusVisible(2) }
             onReorderStarted: win.focusPane(1)
             onManageRequested: function(kind, itemId, removing, parentId) { editor.begin(kind, itemId, removing, parentId) }
+            onTagManageRequested: function(tagId, removing) { tagEditor.begin(tagId, removing) }
             Behavior on x { enabled: panes.animate; NumberAnimation { duration: Style.d(win.mode === 1 ? Style.stackPush : win.mode === 2 ? Style.overlaySlide : Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
             Behavior on width { enabled: panes.animate; NumberAnimation { duration: Style.d(Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
             Behavior on opacity { NumberAnimation { duration: Style.d(Style.fade) } }
@@ -232,6 +233,7 @@ ApplicationWindow {
                 if (returnFocus && back === 2 && win.focusedPane === 3 && win.mode !== 1) win.ensureFocusVisible(2)
             }
             onReachedEnd: articleList.nextUnread()
+            onTagsRequested: tagsDlg.begin(articleView.articleId)
             onPopRequested: win.popStack()
             Behavior on x { enabled: panes.animate; NumberAnimation { duration: Style.d(win.mode === 1 ? Style.stackPush : Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
             Behavior on width { enabled: panes.animate; NumberAnimation { duration: Style.d(Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
@@ -276,12 +278,13 @@ ApplicationWindow {
         anchors.fill: parent
         z: 50                                                  // above the Banner (40): the z values inside only order the modals
         readonly property bool dialogOpen: addFeed.open || addUrl.open || confirm.open || editor.open || freshRss.open || miniflux.open || shortcutsDlg.open
-                                           || ruleEditor.open
+                                           || ruleEditor.open || tagsDlg.open || tagEditor.open
         readonly property bool open: dialogOpen || settingsPage.open
         AddFeedDialog {
             id: addFeed
             otherModalVisible: addUrl.visible || confirm.visible || editor.visible || freshRss.visible || miniflux.visible
                                || shortcutsDlg.visible || settingsPage.visible || sidebar.menuOpen || ruleEditor.visible
+                               || tagsDlg.visible || tagEditor.visible
             onClosed: win.restoreFocus()
         }
         AddUrlDialog { id: addUrl; onClosed: win.restoreFocus() }
@@ -306,6 +309,8 @@ ApplicationWindow {
         FreshRssDialog { id: freshRss; onClosed: win.restoreFocus() }
         ShortcutsDialog { id: shortcutsDlg; onClosed: win.restoreFocus() }
         HideRuleDialog { id: ruleEditor; objectName: "ruleEditor"; onClosed: win.restoreFocus() }
+        TagsDialog { id: tagsDlg; onClosed: win.restoreFocus() }
+        TagDialog { id: tagEditor; onClosed: win.restoreFocus() }
         SettingsPage { id: settingsPage }
     }
     function markAllRead() {
@@ -408,6 +413,7 @@ ApplicationWindow {
     Shortcut { sequences: ["T"]; enabled: win.keysEnabled; onActivated: articleView.toggleReader() }
     Shortcut { sequences: ["Shift+B"]; enabled: win.keysEnabled; onActivated: articleView.toggleBionic() }
     Shortcut { sequences: ["L"]; enabled: win.keysEnabled; onActivated: articleView.addToReadLater() }
+    Shortcut { sequences: ["G"]; enabled: win.keysEnabled && articleView.info.saved === true; onActivated: articleView.editTags() }
     Shortcut { sequences: ["Space"]; enabled: win.keysEnabled; onActivated: articleView.pageDown() }
     Shortcut { sequences: ["Shift+Space"]; enabled: win.keysEnabled; onActivated: articleView.pageUp() }
     Shortcut { sequences: ["C"]; enabled: win.keysEnabled; onActivated: articleList.clearRead() }
@@ -435,6 +441,7 @@ ApplicationWindow {
     Shortcut { sequences: ["Ctrl+,"]; enabled: !dialogs.dialogOpen; onActivated: settingsPage.open ? settingsPage.close() : settingsPage.show() }
     Shortcut { autoRepeat: false; sequences: ["Escape"]; enabled: !sidebar.pendingDrag; onActivated: {
         if (shortcutsDlg.open) shortcutsDlg.close(); else if (addFeed.open) addFeed.close(); else if (addUrl.open) addUrl.close(); else if (confirm.open) confirm.close(); else if (editor.open) editor.close(); else if (freshRss.open) freshRss.close(); else if (miniflux.open) miniflux.close()
+        else if (tagsDlg.open) tagsDlg.close(); else if (tagEditor.open) tagEditor.close()
         else if (settingsPage.open) settingsPage.close()
         else if (articleList.searchOpen) { articleList.closeSearch(); win.focusPane(2) }
         else if (win.typing) win.focusPane(win.focusedPane)

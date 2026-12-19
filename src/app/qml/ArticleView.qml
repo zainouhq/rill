@@ -21,6 +21,7 @@ Rectangle {
     property bool readerAutomatic: false     // readerLoading waits only on the feed's Reader default, not on T
     property bool loadFailed: false          // the article document itself failed to load (e.g. over Chromium's ~2 MB data: URL cap)
     signal articleFocusRequested()
+    signal tagsRequested()                   // the tag editor for the open saved article
     // The feed's Website default opened the page, or that page closed. `returnFocus` is false when
     // the reader stays on the story (T shows it as Reader View instead).
     signal automaticWebsiteOpened()
@@ -94,6 +95,7 @@ Rectangle {
     function openInBrowser(background) { if (info.url) App.openInBrowser(info.url, background) }
     function copyLink() { if (info.url) App.copyLink(info.url) }
     function addToReadLater() { if (info.url) App.addReadLater(info.url) }
+    function editTags() { if (articleId > 0 && !articleRemoved && info.saved === true) tagsRequested() }
     // Toggle from the store's current state, then re-read it: the open article need not be in the
     // current list (or may just have left it), so no list-model signal is guaranteed to refresh `info`.
     function toggleRead() { if (articleId > 0 && !articleRemoved) { App.setRead(articleId, !App.articleDetails(articleId).isRead); reload() } }
@@ -404,6 +406,16 @@ Rectangle {
                 textFormat: Text.PlainText
                 color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(12)
             }
+            Text {
+                objectName: "articleTags"
+                width: parent.width; elide: Text.ElideRight
+                visible: pane.info.saved === true && (pane.info.tags || []).length > 0
+                text: Icons.tag + "  " + (pane.info.tags || []).join(", ")
+                textFormat: Text.PlainText
+                color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(12)
+                TapHandler { onTapped: pane.editTags() }
+                HoverHandler { cursorShape: Qt.PointingHandCursor }
+            }
         }
         ArticleToolbar {
             id: toolbar
@@ -422,6 +434,7 @@ Rectangle {
             onOpenRequested: function(background) { pane.openInBrowser(background) }
             onCopyRequested: pane.copyLink()
             onReadLaterRequested: pane.addToReadLater()
+            onTagsRequested: pane.editTags()
         }
         ToolButton {
             objectName: "loadImagesOnce"

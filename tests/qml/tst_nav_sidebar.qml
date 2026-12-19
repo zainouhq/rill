@@ -98,6 +98,67 @@ Item {
             keyClick(Qt.Key_Escape)
             tryVerify(() => !win.modal && win.parts.sidebar.activeFocus)
         }
+        // Read Later tags (RILL-54): F2 renames, renaming onto another tag's name asks to merge, Delete
+        // removes the tag. The articles stay, and the open view follows the tag it joined, then Read Later.
+        function test_renameMergeAndDeleteTag() {
+            const win = activeWindow()
+            const first = TestSeed.saveLink("https://saved.example/rust", "Ownership")
+            const second = TestSeed.saveLink("https://saved.example/lang", "Grammars")
+            try {
+                const rust = App.tagArticle(first, "Rust").id
+                const lang = App.tagArticle(second, "Languages").id
+                App.tagArticle(second, "Rust")
+                tryVerify(() => rowOf("tag", "Rust") > rowOf("smart", "Read Later"))
+                compare(rowOf("tag", "Languages"), rowOf("smart", "Read Later") + 1)    // by name, under Read Later
+                win.parts.sidebar.selectRow(rowOf("tag", "Rust"))
+                compare(App.viewKind, 7)
+                win.ensureFocusVisible(1)
+                keyClick(Qt.Key_F2)
+                const dialog = findChild(win.contentItem, "tagDialog")
+                verify(dialog.open)
+                const name = findChild(dialog, "tagName")
+                verify(name.inputFocused)
+                compare(name.text, "Rust")
+                name.text = "  rust  "                                   // another spelling of itself: a rename
+                keyClick(Qt.Key_Return)
+                tryVerify(() => !dialog.open)
+                tryVerify(() => rowOf("tag", "rust") >= 0)
+                compare(App.viewId, rust)
+                keyClick(Qt.Key_F2)
+                tryVerify(() => dialog.open)
+                name.text = "LANGUAGES"
+                keyClick(Qt.Key_Return)
+                verify(dialog.open)                                      // another tag's name: asks first
+                compare(dialog.title, "Merge tags?")
+                verify(findChild(dialog, "tagMessage").text.indexOf("“Languages”") >= 0)
+                verify(findChild(dialog, "tagConfirm").activeFocus)
+                compare(rowOf("tag", "rust") >= 0, true)
+                keyClick(Qt.Key_Return)
+                tryVerify(() => !dialog.open && win.parts.sidebar.activeFocus)
+                compare(rowOf("tag", "rust"), -1)
+                compare(App.viewKind, 7)
+                compare(App.viewId, lang)
+                compare(win.parts.sidebar.currentRow, rowOf("tag", "Languages"))
+                compare(App.tagDetails(lang).items, 2)                   // the article with both is counted once
+                keyClick(Qt.Key_Delete)
+                tryVerify(() => dialog.open)
+                compare(dialog.title, "Delete tag?")
+                verify(findChild(dialog, "tagMessage").text.indexOf("2 saved articles") >= 0)
+                keyClick(Qt.Key_Escape)                                  // cancel keeps it
+                tryVerify(() => !dialog.open)
+                verify(rowOf("tag", "Languages") >= 0)
+                keyClick(Qt.Key_Delete)
+                tryVerify(() => dialog.open)
+                keyClick(Qt.Key_Return)
+                tryVerify(() => rowOf("tag", "Languages") < 0)
+                compare(App.viewKind, 2)
+                compare(App.articleDetails(first).title, "Ownership")      // no article deleted
+                compare(App.articleDetails(second).title, "Grammars")
+                compare(App.tags().length, 0)
+            } finally {
+                TestSeed.clearReadLater()
+            }
+        }
         function test_largeFeedId() {
             const win = activeWindow()
             verify(TestSeed.seedLargeFeedId())

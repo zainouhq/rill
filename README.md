@@ -54,6 +54,13 @@ Accounts stays hidden until you press `Left` on the subscriptions pane; `Right` 
   mode you have chosen. As in All Articles, that includes links saved to Read Later today. It
   moves to the new day at midnight, after the computer wakes and when the time zone changes.
   Mark all read there marks only those articles, on a server too.
+- **Tag saved articles.** Open a Read Later article and press `G` (or the tag button in its
+  toolbar) to edit its tags. Type a name and press Enter, or pick an existing tag with Up / Down.
+  A name you have used before, in any case or spacing, adds the same tag. Tags are listed under
+  Read Later in the sidebar. Select one to see its articles; search and Starred, Unread or All
+  narrow within it. In the sidebar, `F2` renames a tag. Renaming it to another tag's name offers
+  to merge the two. `Delete` removes a tag. Removing or merging tags never deletes an article,
+  and saving a link again keeps its tags.
 - **Hide articles.** In Settings (`Ctrl+,`) → Hidden articles, choose **Add rule…** and enter a
   word, phrase or regular expression to match in titles, summaries or both. Words and phrases
   match whole words, and case is ignored (a regular expression can start with `(?-i)` to match
