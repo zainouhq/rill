@@ -19,6 +19,9 @@ FocusScope {
     // forceActiveFocus() on the page later (e.g. after a dialog opened from here closes) returns to the last focused control.
     function show() { fontField.text = App.settings.readingFont; hiddenCount = App.hideRuleSummary().hidden; open = true; content.forceActiveFocus() }
     function close() { if (!open) return; open = false; closed() }
+    // Text buttons in a row of choices: at least as wide as the number buttons.
+    FontMetrics { id: buttonFont; font.family: Theme.fontFamily; font.pixelSize: Style.px(13) }
+    function choiceWidth(glyph) { return Math.max(Style.fit(36), Math.ceil(buttonFont.advanceWidth(glyph)) + 16) }
 
     // Tab order: every visible, enabled tab stop on the page, wrapping, so focus never reaches the panes behind.
     function focusStep(step) {
@@ -91,6 +94,58 @@ FocusScope {
                         Row { spacing: 4
                             Repeater { model: [15, 17, 19, 21]
                                 ToolButton { required property int modelData; width: Style.fit(36); glyph: modelData + ""; active: App.settings.readingFontSize === modelData; onClicked: App.settings.readingFontSize = modelData } } } }
+                    SettingRow { label: "Line spacing"
+                        Row { spacing: 4
+                            Repeater { model: [140, 160, 180]
+                                ToolButton { required property int modelData; objectName: "lineSpacing"; width: Style.fit(36); glyph: (modelData / 100).toFixed(1); label: "Line spacing " + glyph
+                                             active: App.settings.readingLineHeight === modelData; onClicked: App.settings.readingLineHeight = modelData } } } }
+                    SettingRow { id: measureRow; label: "Column width"; hint: "characters per line; 680 px is the classic column, Fluid fills the pane"
+                        // Wraps under the label in a narrow window or with large text.
+                        Flow { spacing: 4
+                            readonly property var choices: [{ value: 0, glyph: "680 px" }, { value: 60, glyph: "60" }, { value: 72, glyph: "72" }, { value: 84, glyph: "84" }, { value: -1, glyph: "Fluid" }]
+                            width: Math.min(choices.reduce((sum, c) => sum + page.choiceWidth(c.glyph), 0) + spacing * (choices.length - 1), measureRow.width)
+                            Repeater { model: parent.choices
+                                ToolButton { required property var modelData; objectName: "columnWidth"; width: page.choiceWidth(modelData.glyph); glyph: modelData.glyph
+                                             label: modelData.value > 0 ? modelData.value + " characters per line" : modelData.value < 0 ? "As wide as the pane" : "The classic 680 px column"
+                                             active: App.settings.readingMeasure === modelData.value; onClicked: App.settings.readingMeasure = modelData.value } } } }
+                    // What the next article looks like: font, size and line spacing as the article
+                    // renders them, wrapped at the column width where this page has room for it.
+                    Item {
+                        width: parent.width
+                        height: preview.height + 24
+                        Text {
+                            id: preview
+                            objectName: "typographyPreview"
+                            y: 12
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            readonly property int measure: App.settings.readingMeasure
+                            width: Math.min(parent.width, measure === 0 ? 680 : measure < 0 ? parent.width : Math.ceil(measure * previewFont.advanceWidth("0")))
+                            text: "Rill keeps your place in the article while the type changes. This sample uses the article font, size and line spacing, and wraps at the column width as far as this page allows."
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            color: Theme.foreground
+                            font.family: App.settings.readingFont || Theme.readingFontFamily
+                            font.pixelSize: App.settings.readingFontSize
+                            lineHeightMode: Text.FixedHeight
+                            lineHeight: App.settings.readingFontSize * App.settings.readingLineHeight / 100
+                            FontMetrics { id: previewFont; font: preview.font }
+                        }
+                        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.withAlpha(Theme.foreground, 0.08) }
+                    }
+                    SettingRow { label: "Reset typography"; hint: "article font, size, line spacing and column width"
+                        ToolButton {
+                            objectName: "resetTypography"
+                            width: page.choiceWidth(glyph)
+                            glyph: "Reset"; label: "Reset article typography"
+                            enabled: !App.settings.readingTypographyIsDefault
+                            onClicked: {
+                                if (!enabled) return
+                                if (activeFocus) page.focusStep(-1)      // before this button disables itself
+                                App.settings.resetReadingTypography()
+                                fontField.text = App.settings.readingFont
+                            }
+                        }
+                    }
                     SettingRow {
                         label: "Load remote images"
                         hint: "Applies to Feed and Reader. When off, remote audio, video, embedded players and other external resources stay blocked, even after Load images once. The original website is separate and always connects to the site."

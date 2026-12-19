@@ -21,7 +21,9 @@ Rill fills in the address and waits for you to choose the account.
 
 The interface follows Omarchy’s desktop text size (9–20 px, default 12). The `base-size`
 setting under `[font]` in `~/.config/omarchy/shell.toml` overrides the active theme. To change
-the font or size of article text independently, open Settings (`Ctrl+,`) → Reading.
+the font, size, line spacing or column width of article text independently, open Settings
+(`Ctrl+,`) → Reading. Changes apply to the open article at once and keep your place in it;
+**Reset** returns all four to the defaults.
 
 ## Using Rill
 
