@@ -1,5 +1,6 @@
 #include "SingleInstance.h"
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QDeadlineTimer>
 #include <QDir>
 #include <QFile>
@@ -10,6 +11,7 @@
 #include <QThread>
 #include <QUuid>
 #include <cerrno>
+#include <limits>
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -22,6 +24,7 @@ static QString absolute(const QString& path) { return QFileInfo(path).absoluteFi
 // macOS. With UserAccessOption the server first binds <parent>/XXXXXX/s and renames it into place, so
 // the parent must leave room for those 9 bytes too. Past either limit a deep XDG_RUNTIME_DIR or --socket
 // path would leave every later launch unable to reach the first.
+static constexpr qint64 kAckMarginMs = 250;   // an acknowledgement sent this close to the deadline may arrive late
 static constexpr qsizetype kMaxSocketPath = qsizetype(sizeof(sockaddr_un::sun_path)) - 2;
 static QString& aliasRoot() { static QString root = QStringLiteral("/tmp"); return root; }
 
@@ -131,6 +134,13 @@ void SingleInstance::handleRequest(QLocalSocket* sock, const QByteArray& line) {
         reply({{"done", true}, {"exit", 1}, {"error", "The running Rill does not support this request version."}});
         return;
     }
+    // A primary whose event loop stalled may read a request its client has given up on. Starting it then
+    // would apply a change the client already reported as failed. Keep a margin for the acknowledgement's trip.
+    const auto ackBy = body.value("ackBy").toInteger(std::numeric_limits<qint64>::max());
+    if (sock->state() != QLocalSocket::ConnectedState || QDateTime::currentMSecsSinceEpoch() > ackBy - kAckMarginMs) {
+        reply({{"done", true}, {"exit", 1}, {"error", "The request arrived too late and was not applied."}});
+        return;
+    }
     reply({{"ack", true}});
     emit requestReceived(new InstanceRequest(sock, body));
 }
@@ -236,13 +246,14 @@ SingleInstance::Response SingleInstance::request(const QString& socketPath, QJso
                                                  int connectTimeoutMs) {
     Response out;
     const QString id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    const QDeadlineTimer deadline(timeoutMs);
+    const QDeadlineTimer ackDeadline(std::min(ackTimeoutMs, timeoutMs));
     body["version"] = ProtocolVersion;
     body["id"] = id;
+    body["ackBy"] = QDateTime::currentMSecsSinceEpoch() + std::min(ackTimeoutMs, timeoutMs);   // same machine, same clock
     const QByteArray line = QJsonDocument(body).toJson(QJsonDocument::Compact) + '\n';
     QString error;
     const QString path = socketAddress(absolute(socketPath), &error);
-    const QDeadlineTimer deadline(timeoutMs);
-    const QDeadlineTimer ackDeadline(std::min(ackTimeoutMs, timeoutMs));
     QLocalSocket sock;
     const QDeadlineTimer connectDeadline(std::min(connectTimeoutMs, timeoutMs));
     if (line.size() > MaxRequestSize + 1 || path.isEmpty() || !connectBefore(sock, path, connectDeadline)) return out;

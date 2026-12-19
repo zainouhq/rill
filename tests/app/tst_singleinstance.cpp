@@ -452,6 +452,29 @@ private slots:
             pending->finish({{"exit", 0}});   // a late answer goes nowhere
         }
     }
+    void requestReadAfterTheClientGaveUpIsNotRun() {
+        // The primary's event loop is stalled (here: blocked in wait()) past the client's acknowledgement
+        // timeout. When it runs again, the buffered request must not start.
+        QTemporaryDir dir;
+        const QString sock = dir.path() + "/rill.sock";
+        SingleInstance a(sock);
+        QCOMPARE(a.tryListen(), SingleInstance::Primary);
+        QSignalSpy spy(&a, &SingleInstance::requestReceived);
+        SingleInstance::Response response;
+        std::unique_ptr<QThread> client(QThread::create([&] {
+            response = SingleInstance::request(sock, {{"command", "unsubscribe"}}, 5000, 300);
+        }));
+        client->start();
+        QVERIFY(client->wait(5000));
+        QCOMPARE(response.status, SingleInstance::Response::NoAck);
+        QTest::qWait(300);
+        QCOMPARE(spy.count(), 0);
+        // A request still within its acknowledgement deadline runs.
+        std::unique_ptr<QThread> prompt(QThread::create([&] { response = SingleInstance::request(sock, {{"command", "read"}}, 400); }));
+        prompt->start();
+        QTRY_COMPARE(spy.count(), 1);
+        QVERIFY(prompt->wait(5000));
+    }
     void unsupportedRequestVersionIsRefused() {
         QTemporaryDir dir;
         const QString sock = dir.path() + "/rill.sock";
