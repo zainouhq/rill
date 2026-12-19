@@ -1964,20 +1964,35 @@ void Store::setReadLaterContent(qint64 articleId, const QString& title, const QS
 // ---- Read Later tags --------------------------------------------------
 
 namespace {
-// Zero-width joiners hold emoji sequences and some scripts' letters together: the only invisible
-// characters a label keeps.
-bool joiner(QChar c) { return c.unicode() == 0x200C || c.unicode() == 0x200D; }
+// Zero-width joiners hold emoji sequences and some scripts' letters together. Tag characters
+// (U+E0020-E007F) spell out subdivision flags such as Scotland's after a black flag. Those are the
+// only invisible characters a label keeps.
+bool joiner(char32_t c) { return c == 0x200C || c == 0x200D; }
+bool tagCharacter(char32_t c) { return c >= 0xE0020 && c <= 0xE007F; }
 }
 
 QString Store::tagLabel(const QString& text) {
-    // Control and format characters (zero-width spaces, byte order marks, direction overrides) would
-    // make a tag that looks like another, or like nothing.
-    QString label = text.normalized(QString::NormalizationForm_C).simplified();
-    label.removeIf([](QChar c) {
-        return c.category() == QChar::Other_Control || (c.category() == QChar::Other_Format && !joiner(c));
-    });
-    label = label.simplified();
-    return std::all_of(label.cbegin(), label.cend(), [](QChar c) { return joiner(c) || c.isSpace(); }) ? QString() : label;
+    // Control and format characters (zero-width spaces, byte order marks, direction overrides,
+    // stray tag characters) would make a tag that looks like another, or like nothing. Whole code
+    // points: format characters beyond the Basic Multilingual Plane come as surrogate pairs.
+    const auto points = text.normalized(QString::NormalizationForm_C).simplified().toUcs4();
+    QList<char32_t> kept;
+    kept.reserve(points.size());
+    bool flag = false;                  // inside a black flag's tag sequence
+    for (const char32_t c : points) {
+        const auto category = QChar::category(c);
+        if (tagCharacter(c)) {
+            if (flag) kept << c;
+            flag = flag && c != 0xE007F;    // CANCEL TAG ends the sequence
+            continue;
+        }
+        flag = c == 0x1F3F4;
+        if (category == QChar::Other_Control || (category == QChar::Other_Format && !joiner(c))) continue;
+        kept << c;
+    }
+    if (std::all_of(kept.cbegin(), kept.cend(), [](char32_t c) { return joiner(c) || QChar::isSpace(c); })) return {};
+    // A dropped character can leave a letter and its accent apart: compose them again.
+    return QString::fromUcs4(kept.constData(), kept.size()).simplified().normalized(QString::NormalizationForm_C);
 }
 
 QString Store::tagKey(const QString& text) {
