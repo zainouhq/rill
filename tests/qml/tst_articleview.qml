@@ -298,6 +298,7 @@ Item {
             compare(TestSeed.imageRequests().length, start + 5)
             try {
                 const changes = [() => view.toggleBionic(), () => { App.settings.readingFontSize = 19 },
+                                 () => { App.settings.readingLineHeight = 180 }, () => { App.settings.readingMeasure = 60 },
                                  () => verify(TestSeed.setTheme(false, 12))]
                 for (const change of changes) {
                     const before = TestSeed.imageRequests().length
@@ -650,6 +651,28 @@ Item {
                 view.renderedKeyChanged.disconnect(next)
             }
             tryVerify(() => topParagraph() === "p70", 3000, "top paragraph " + topParagraph())
+        }
+        // A restyle right as the previous one finishes loading starts from the restored place, and
+        // the snapshot stays up until the document is back there.
+        function test_typographyChangeAsRestyleLoads() {
+            Style.reduceMotion = false
+            open(fixture("Loaded", paragraphs(), "https://example.test/loaded"))
+            appJs("document.getElementById('p70').scrollIntoView(); scrollBy(0, 40); 1")
+            tryVerify(() => topParagraph() === "p70", 3000)
+            let opacityAtLoad = -1
+            const again = function(c) {
+                if (c.status !== WebEngineView.LoadSucceededStatus) return
+                web().loadingChanged.disconnect(again)
+                opacityAtLoad = snapshot().opacity
+                App.settings.readingMeasure = 72
+                view.rerender()
+            }
+            web().loadingChanged.connect(again)
+            App.settings.readingLineHeight = 180
+            tryVerify(() => App.settings.readingMeasure === 72 && view.renderedKey === view.renderKey && !view.transitioning && !web().loading, 5000)
+            compare(opacityAtLoad, 1)
+            tryVerify(() => topParagraph() === "p70", 3000, "top paragraph " + topParagraph())
+            tryCompare(snapshot(), "opacity", 0, 2000)
         }
         // Reader View wraps the article in a div (Readability's "page"), and images and code keep
         // their height while text reflows. In the margin between two paragraphs the reader is just

@@ -122,6 +122,8 @@ Rectangle {
     }
     // A page that never answers (its renderer just stopped, say) still gets restyled, from the top.
     Timer { id: positionTimeout; interval: 1000; property var proceed: null; onTriggered: if (proceed) proceed(null) }
+    // Fades the snapshot even if the restore never answers.
+    Timer { id: fadeFallback; interval: 300; property int generation: -1; onTriggered: if (generation === pane.renderGeneration) snapshotFade.restart() }
 
     // A restyle reflows the article. Before it, readingPosition notes the innermost block at the top
     // of the viewport by its index among the article's blocks, and how far into it the reader is. In
@@ -192,6 +194,7 @@ Rectangle {
         ++renderGeneration
         transitioning = false
         positionTimeout.stop()
+        fadeFallback.stop()
         pendingPosition = position && articleId > 0 ? { id: articleId, generation: renderGeneration, position: position } : null
         imagesOnce = once
         imagePolicy.setImagePolicy(!!displayedContent && automaticImages, once)
@@ -422,9 +425,20 @@ Rectangle {
                 pane.loadFailed = change.status === WebEngineView.LoadFailedStatus && pane.articleId > 0
                 const restore = pane.pendingPosition
                 pane.pendingPosition = null
-                if (restore && change.status === WebEngineView.LoadSucceededStatus && restore.id === pane.articleId && restore.generation === pane.renderGeneration)
-                    runJavaScript(pane.restorePosition(restore.position), WebEngineScript.ApplicationWorld)
-                if (pane.fadeFor > 0 && pane.fadeFor === pane.articleId) { pane.fadeFor = 0; snapshotFade.restart() }
+                const fade = pane.fadeFor > 0 && pane.fadeFor === pane.articleId
+                if (fade) pane.fadeFor = 0
+                if (restore && change.status === WebEngineView.LoadSucceededStatus && restore.id === pane.articleId && restore.generation === pane.renderGeneration) {
+                    // The snapshot covers the new document until it is back at the reader's place.
+                    const generation = pane.renderGeneration
+                    if (fade) { fadeFallback.generation = generation; fadeFallback.restart() }
+                    runJavaScript(pane.restorePosition(restore.position), WebEngineScript.ApplicationWorld, function() {
+                        if (!fade || generation !== pane.renderGeneration || !fadeFallback.running) return
+                        fadeFallback.stop()
+                        snapshotFade.restart()
+                    })
+                } else if (fade) {
+                    snapshotFade.restart()
+                }
             }
         }
         Image {
