@@ -1,3 +1,4 @@
+#include <QSqlQuery>
 #include <QtTest>
 #include <QTemporaryDir>
 #include <QNetworkAccessManager>
@@ -257,7 +258,9 @@ private slots:
         QVERIFY(fx.store.feed(fx.feed)->iconPath.isEmpty());
         QVERIFY(QDir(cache.path()).isEmpty());
     }
-    void reportsWriteFailures() {
+    // A failed save stays missing without retrying by itself; the next normal check
+    // downloads again, saves once and then has nothing left to fetch.
+    void cacheWriteFailureCanRetry() {
         FakeHttpServer srv;
         srv.routeStatic("/favicon.ico", 200, kPng, {{"Content-Type", "image/png"}});
         QTemporaryDir cache;
@@ -267,12 +270,105 @@ private slots:
         QVERIFY(blocked.open(QIODevice::WriteOnly));
         blocked.close();
         FaviconFetcher fetcher(fx.store, &nam, blocked.fileName());
-        QSignalSpy spy(&fetcher, &FaviconFetcher::fetched);
+        QSignalSpy saved(&fetcher, &FaviconFetcher::fetched);
+        QSignalSpy done(&nam, &QNetworkAccessManager::finished);
         fetcher.fetchMissing(fx.account);
-        QTRY_COMPARE_WITH_TIMEOUT(srv.requests.size(), 1, 5000);
-        QTest::qWait(300);
-        QCOMPARE(spy.count(), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 5000);
+        QTest::qWait(200);
+        QCOMPARE(srv.requests.size(), 1);
+        QCOMPARE(saved.size(), 0);
         QVERIFY(fx.store.feed(fx.feed)->iconPath.isEmpty());
+        QVERIFY(blocked.remove());
+        fetcher.fetchMissing(fx.account);
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 1, 5000);
+        const QString path = fx.store.feed(fx.feed)->iconPath;
+        QCOMPARE(saved.first().at(1).toString(), path);
+        QVERIFY(path.startsWith(blocked.fileName() + "/"));
+        QVERIFY(QFileInfo::exists(path));
+        fetcher.fetchMissing(fx.account);
+        QTest::qWait(200);
+        QCOMPARE(srv.requests.size(), 2);
+        QCOMPARE(saved.size(), 1);
+    }
+    void databaseWriteFailureCanRetry() {
+        FakeHttpServer srv;
+        srv.routeStatic("/favicon.ico", 200, kPng);
+        QTemporaryDir cache;
+        Fixture f(srv.baseUrl());
+        FaviconFetcher fetcher(f.store, &nam, cache.path());
+        QSignalSpy saved(&fetcher, &FaviconFetcher::fetched);
+        QSignalSpy done(&nam, &QNetworkAccessManager::finished);
+        const QStringList connections = QSqlDatabase::connectionNames().filter("rill_");
+        QCOMPARE(connections.size(), 1);
+        QSqlQuery q(QSqlDatabase::database(connections.first()));
+        QVERIFY(q.exec("CREATE TRIGGER stop BEFORE UPDATE OF icon_path ON feeds BEGIN SELECT RAISE(ABORT,'stop'); END"));
+        fetcher.fetchMissing(f.account);
+        QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 5000);
+        QTest::qWait(200);
+        QCOMPARE(srv.requests.size(), 1);
+        QCOMPARE(saved.size(), 0);
+        QVERIFY(f.store.feed(f.feed)->iconPath.isEmpty());
+        QVERIFY(q.exec("DROP TRIGGER stop"));
+        fetcher.fetchMissing(f.account);
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 1, 5000);
+        const QString path = f.store.feed(f.feed)->iconPath;
+        QCOMPARE(saved.first().at(1).toString(), path);
+        QVERIFY(QFileInfo::exists(path));
+        fetcher.fetchMissing(f.account);
+        QTest::qWait(200);
+        QCOMPARE(srv.requests.size(), 2);
+        QCOMPARE(saved.size(), 1);
+    }
+    // The same failures while an import holds the writer, where the database save waits for release.
+    void saveFailureDuringImportCanRetry_data() {
+        QTest::addColumn<bool>("blockCache");
+        QTest::newRow("cache") << true;
+        QTest::newRow("database") << false;
+    }
+    void saveFailureDuringImportCanRetry() {
+        QFETCH(bool, blockCache);
+        FakeHttpServer srv;
+        srv.routeStatic("/favicon.ico", 200, kPng);
+        QTemporaryDir dir;
+        Fixture f(srv.baseUrl(), dir.filePath("library.db"));
+        QFile blocked(dir.filePath("icons"));
+        if (blockCache) {
+            QVERIFY(blocked.open(QIODevice::WriteOnly));
+            blocked.close();
+        }
+        FaviconFetcher fetcher(f.store, &nam, blocked.fileName());
+        QSignalSpy saved(&fetcher, &FaviconFetcher::fetched);
+        QSignalSpy network(&nam, &QNetworkAccessManager::finished);
+        const QStringList connections = QSqlDatabase::connectionNames().filter("rill_");
+        QCOMPARE(connections.size(), 1);
+        QSqlQuery q(QSqlDatabase::database(connections.first()));
+        if (!blockCache)
+            QVERIFY(q.exec("CREATE TRIGGER stop BEFORE UPDATE OF icon_path ON feeds BEGIN SELECT RAISE(ABORT,'stop'); END"));
+        auto release = std::make_shared<QSemaphore>();
+        QString result;
+        bool finished = false;
+        fetcher.fetchMissing(f.account);
+        f.store.publishImport(this, [] { return true; }, [=](Store&) {
+            return release->tryAcquire(1, 5000) ? QString() : QString("timeout");
+        }, [&](QString error) { result = error; finished = true; });
+        QTRY_COMPARE_WITH_TIMEOUT(network.size(), 1, 5000);
+        QVERIFY(f.store.publishingImport());
+        release->release();
+        QTRY_VERIFY(finished);
+        QCOMPARE(result, QString());
+        QTest::qWait(200);
+        QCOMPARE(srv.requests.size(), 1);
+        QCOMPARE(saved.size(), 0);
+        QVERIFY(f.store.feed(f.feed)->iconPath.isEmpty());
+        if (blockCache) QVERIFY(blocked.remove());
+        else QVERIFY(q.exec("DROP TRIGGER stop"));
+        fetcher.fetchMissing(f.account);
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 1, 5000);
+        QVERIFY(QFileInfo::exists(f.store.feed(f.feed)->iconPath));
+        fetcher.fetchMissing(f.account);
+        QTest::qWait(200);
+        QCOMPARE(srv.requests.size(), 2);
+        QCOMPARE(saved.size(), 1);
     }
     void stopsAnEndlessIcon() {
         StreamServer endless(kStreamHead, QByteArray(64 * 1024, '\0'), 1);
