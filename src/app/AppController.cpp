@@ -1366,14 +1366,18 @@ void AppController::requestHideRulePreview(const QVariantMap& map) {
         QTimer::singleShot(0, this, [report, preview = m_store.previewFilterRule(rule)] { report(preview); });
         return;
     }
-    // A read-only snapshot of its own lets typing continue during the scan.
+    // A read-only snapshot of its own lets typing continue during the scan. A scan that finishes
+    // before then() attaches would run the continuation on the caller's stack, before an edit
+    // could cancel it, so the result always arrives on a later turn of the event loop.
     QtConcurrent::run([path, rule, latest = m_previewGeneration, generation] {
         if (*latest != generation) return FilterPreview{};   // superseded while queued
         Store snapshot;
         QString error;
         if (!snapshot.openSnapshot(path, &error)) return FilterPreview{0, 0, {}, error};
         return snapshot.previewFilterRule(rule);
-    }).then(this, report);
+    }).then(this, [this, report](const FilterPreview& preview) {
+        QTimer::singleShot(0, this, [report, preview] { report(preview); });
+    });
 }
 
 QString AppController::saveHideRule(const QVariantMap& rule) {

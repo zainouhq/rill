@@ -2048,9 +2048,12 @@ private slots:
         QTest::qWait(100);
         QCOMPARE(ready.count(), 1);
         QCOMPARE(ready.takeFirst().first().toMap().value("titles").toStringList(), QStringList{"T2"});
-        // A closed editor drops a pending result.
-        e.c.requestHideRulePreview({{"pattern", "t2"}});
-        e.c.cancelHideRulePreview();
+        // A closed editor drops a pending result, even one whose scan finished at once.
+        for (int i = 0; i < 20; ++i) {
+            e.c.requestHideRulePreview({{"pattern", "t2"}});
+            QVERIFY(ready.isEmpty());                                 // never on the caller's stack
+            e.c.cancelHideRulePreview();
+        }
         QTest::qWait(200);
         QVERIFY(ready.isEmpty());
         e.c.requestHideRulePreview({{"pattern", "(t"}, {"regex", true}, {"title", true}, {"summary", true}});
