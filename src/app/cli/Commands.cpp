@@ -566,7 +566,9 @@ QString startWindow(const Action& a) {
         return QStringLiteral("Rill is not running, and there is no display to open it on.");
 #endif
     QProcess window;
-    window.setProgram(QCoreApplication::applicationFilePath());
+    // Inside an AppImage this binary lives in the image's mount, which ends with this command: start the image.
+    const QString image = qEnvironmentVariable("APPIMAGE");
+    window.setProgram(!image.isEmpty() && QFileInfo(image).isExecutable() ? image : QCoreApplication::applicationFilePath());
     // The same spelling of the library as this command, so the window listens on the socket it computes.
     window.setArguments({QStringLiteral("--db"), a.path});
     // The window outlives this command: it must not hold the caller's pipes open, or a caller reading
@@ -644,6 +646,9 @@ int openInWindow(const Action& a, char* program) {
                 continue;
             }
             if (!response.body.contains("result") && reply.error.isEmpty()) reply.error = "The running Rill sent no result.";
+            // A window from before this command knows the other write commands only.
+            if (reply.exit == 2 && reply.error == QLatin1String("Unknown command."))
+                return fail(1, "The running Rill is too old to open articles. Restart it, then retry.");
             return report(a, reply);
         }
         case SingleInstance::Response::Closed:

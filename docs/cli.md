@@ -164,14 +164,21 @@ Write commands never create a library: open Rill once, or create one with
   and waits until it finishes. `sync` sends queued changes to remote accounts
   and fetches from them, all or `--account ID`.
 - `open ID` shows the article in the Rill window and brings the window
-  forward. It selects the article's feed (Read Later for a saved link),
-  lifting an account filter that hides it, and marks the article read, as
-  choosing it in the list does. It closes Settings and the web page view to
+  forward. It selects the article's feed (Read Later for a saved link) and
+  opens any folder that hides it. An account filter that hides the article
+  is lifted, and Starred gives way to Unread for an unstarred article, or
+  Unread to All for a read one. The article is marked read, as choosing it
+  in the list does. It closes Settings and the web page view to
   show it, but leaves an open dialog alone. `--account ID` limits it to one
-  account. Without a window on the library it starts Rill, which needs a
-  display, and the started window keeps none of the command's input or
-  output. A command-line Rill holding the library is waited for, as a launch
-  of the window does. An unknown article starts nothing and exits 1.
+  account. Without a window on the library it starts Rill (the AppImage
+  itself when run from one), which needs a display, and the started window
+  keeps none of the command's input or output. A command-line Rill holding
+  the library is waited for, as a launch of the window does. An unknown
+  article starts nothing and exits 1. `open` reads the article first, so a
+  library from an older Rill must be opened in Rill once, as for the
+  queries. A window from before `open` makes it exit 1 until restarted.
+  An AppImage run with `APPIMAGE_EXTRACT_AND_RUN` removes its files when the
+  command exits: open the window first.
 
 ## Write output version 1
 

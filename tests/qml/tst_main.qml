@@ -37,42 +37,64 @@ TestCase {
         App.viewMode = 0; App.selectView(3, 0); tryCompare(App.articles, "count", 5)
     }
 
-    // rill open (RILL-48): the window shows the article in its feed, selected, read and in focus.
+    // rill open (RILL-48): the window shows the article in its feed, selected, read and in focus, in every view
+    // mode and inside a collapsed folder, and the next key moves on from it.
     SignalSpy { id: raiseSpy; target: App; signalName: "raiseRequested" }
-    function test_openArticleFromCommandLine() {
+    function folderRows() {
+        const rows = []
+        for (let row = 0; row < App.sidebar.rowCount(); ++row)
+            if (App.sidebar.data(App.sidebar.index(row, 0), Qt.UserRole + 1) === "folder")
+                rows.push(App.sidebar.data(App.sidebar.index(row, 0), Qt.UserRole + 5))
+        return rows
+    }
+    function test_openArticleFromCommandLine_data() {
+        return [{ tag: "all", mode: 0, after: 0 }, { tag: "unread", mode: 1, after: 1 },
+                { tag: "starred, unstarred article", mode: 2, after: 1 }]
+    }
+    function test_openArticleFromCommandLine(data) {
         const win = makeWin(1400, true)
         activate(win)
-        let target = 0
-        for (let row = App.articles.count - 1; row > 0 && !target; --row)
-            if (!App.articleDetails(App.articles.articleIdAt(row)).isRead) target = App.articles.articleIdAt(row)
-        const other = App.articles.articleIdAt(0)
-        verify(target > 0 && target !== other)
-        const feed = App.articleDetails(target).feedId
-        verify(!App.articleDetails(target).isRead)
-        win.focusPane(1)
-        win.parts.settings.show()
-        raiseSpy.clear()
-        verify(!TestSeed.openArticle(987654))                     // unknown: nothing changes
-        verify(win.parts.settings.open)
-        compare(raiseSpy.count, 0)
+        const collapsed = folderRows().filter(id => !App.sidebar.isCollapsed(id))
+        try {
+            for (const id of collapsed) App.sidebar.toggleFolder(id)
+            // An unread, unstarred article whose feed a collapsed folder hides ("Alpha two").
+            let target = 0
+            for (let row = App.articles.count - 1; row > 0 && !target; --row) {
+                const d = App.articleDetails(App.articles.articleIdAt(row))
+                if (!d.isRead && !d.isStarred && App.sidebar.hiddenParentRow(5, d.feedId) >= 0) target = App.articles.articleIdAt(row)
+            }
+            verify(target > 0)
+            const feed = App.articleDetails(target).feedId
+            App.viewMode = data.mode
+            win.focusPane(1)
+            win.parts.settings.show()
+            raiseSpy.clear()
+            verify(!TestSeed.openArticle(987654))                     // unknown: nothing changes
+            verify(win.parts.settings.open)
+            compare(raiseSpy.count, 0)
 
-        verify(TestSeed.openArticle(target))
-        compare(raiseSpy.count, 1)
-        compare(App.viewKind, 5)
-        compare(App.viewId, feed)
-        verify(!win.parts.settings.open)
-        compare(win.currentArticleId, target)
-        compare(win.parts.list.currentArticleId, target)
-        tryCompare(win.parts.list, "currentIndex", App.articles.rowForArticle(target))
-        verify(win.parts.list.currentIndex >= 0)
-        compare(win.focusedPane, 2)
-        verify(App.articleDetails(target).isRead)
-
-        // A second request moves on from the open article, as choosing another one in the list does.
-        verify(TestSeed.openArticle(other))
-        compare(win.currentArticleId, other)
-        compare(App.viewId, App.articleDetails(other).feedId)
-        tryCompare(win.parts.list, "currentIndex", App.articles.rowForArticle(other))
+            verify(TestSeed.openArticle(target))
+            compare(raiseSpy.count, 1)
+            compare(App.viewMode, data.after)                         // Starred would not list an unstarred article
+            compare(App.viewKind, 5)
+            compare(App.viewId, feed)
+            compare(App.sidebar.hiddenParentRow(5, feed), -1)          // its folder is open
+            verify(!win.parts.settings.open)
+            compare(win.currentArticleId, target)
+            compare(win.parts.list.currentArticleId, target)
+            const row = App.articles.rowForArticle(target)
+            verify(row >= 0)                                           // still listed, read, as when chosen in the list
+            tryCompare(win.parts.list, "currentIndex", row)
+            compare(win.focusedPane, 2)
+            verify(App.articleDetails(target).isRead)
+            if (row + 1 < App.articles.count) {
+                const next = App.articles.articleIdAt(row + 1)
+                keyClick(Qt.Key_J)
+                compare(win.currentArticleId, next)
+            }
+        } finally {
+            for (const id of collapsed) if (App.sidebar.isCollapsed(id)) App.sidebar.toggleFolder(id)
+        }
     }
     function test_hideRuleFromSettings() {
         try {
