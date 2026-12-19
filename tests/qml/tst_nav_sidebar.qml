@@ -836,6 +836,14 @@ Item {
             }
         }
 
+        function test_todayFollowsTheTopRow() {
+            compare(App.viewKind, 3)
+            sb.next()
+            compare(App.viewKind, 6); compare(sb.currentRow, rowOf("smart", "Today"))
+            compare(App.articles.count, 0)                           // the seeded articles are from 2025
+            sb.next(); compare(App.viewKind, 2)
+            sb.previous(); compare(App.viewKind, 6)
+        }
         function test_selectionSurvivesFolderToggle() {
             sb.selectRow(rowOf("feed", "Beta"))
             setTechExpanded(false)

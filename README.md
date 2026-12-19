@@ -48,6 +48,9 @@ Accounts stays hidden until you press `Left` on the subscriptions pane; `Right` 
   `Ctrl+3`) shows Starred, Unread or All. In Unread and Starred, subscriptions with nothing to
   show are hidden. The one you have open stays until you move to another, and failing feeds
   always show. The mode is remembered and Rill opens in it.
+- **Today.** The Today row lists articles published on the current local day, in the account and
+  mode you have chosen, and moves to the new day at midnight, after the computer wakes and when
+  the time zone changes. Mark all read there marks only those articles, on a server too.
 - **Hide articles.** In Settings (`Ctrl+,`) → Hidden articles, choose **Add rule…** and enter a
   word, phrase or regular expression to match in titles, summaries or both. Words and phrases
   match whole words, and case is ignored (a regular expression can start with `(?-i)` to match

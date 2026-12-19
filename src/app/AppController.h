@@ -1,9 +1,12 @@
 #pragma once
 #include <QHash>
 #include <atomic>
+#include <functional>
 #include <memory>
+#include <QDateTime>
 #include <QObject>
 #include <QSet>
+#include <QTimer>
 #include <optional>
 #include <QVariantMap>
 #include "Settings.h"
@@ -114,6 +117,11 @@ public:
     Q_INVOKABLE bool addReadLater(const QString& url);
     Q_INVOKABLE void handleInstanceMessage(const QString& line);
     void setMinifluxKeyring(std::shared_ptr<rill::MinifluxKeyring> keys) { m_minifluxKeys = std::move(keys); }
+    // Today follows this clock's calendar day, in the time zone of the times it returns. The day is
+    // checked at its end, every interval in between (a resumed machine or a new time zone) and
+    // before each Today count or bulk action.
+    void setClock(std::function<QDateTime()> clock);
+    void setDayCheckInterval(int ms);
     // How long Reader View waits on a server's full text before also extracting locally: from
     // when the request reaches the server, and at most `queued` from when it was made.
     void setReaderHeadStart(int ms, int queued = 10000) { m_readerHeadStartMs = ms; m_readerQueueLimitMs = queued; }
@@ -204,6 +212,8 @@ private:
     void applySettings();
     rill::ArticleDocumentOptions documentOptions() const;
     rill::ViewSelector scoped(int viewKind, qint64 id) const;
+    void checkDay();                            // moves Today to the clock's current day
+    void scheduleDayCheck();
     void openView(int viewKind, qint64 id);     // selectView without the checks; holds the view's sidebar row
     QNetworkAccessManager* networkManager();
 
@@ -244,5 +254,9 @@ private:
     QHash<qint64, bool> m_readerPending;  // true if explicitly requested with T
     QSet<qint64> m_offlineAccounts;                 // accounts whose last sync failed with a "network:" error
     int m_appliedInterval = -1;
+    std::function<QDateTime()> m_clock = [] { return QDateTime::currentDateTime(); };
+    rill::DayInterval m_today;
+    QTimer m_dayTimer;
+    int m_dayCheckMs = 60 * 1000;
     std::optional<QString> m_appliedFont;
 };
