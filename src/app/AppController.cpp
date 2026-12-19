@@ -165,8 +165,9 @@ void AppController::setDayCheckInterval(int ms) {
     scheduleDayCheck();
 }
 
-void AppController::checkDay() {
+bool AppController::checkDay() {
     const auto day = localDay(m_clock());
+    const bool moved = day != m_today && m_view.kind == ViewKind::Today;
     if (day != m_today) {
         m_today = day;
         m_sidebar.setToday(day);
@@ -179,6 +180,15 @@ void AppController::checkDay() {
         }
     }
     scheduleDayCheck();
+    return moved;
+}
+
+// The list on screen belonged to the previous day: an action the user started on it must not
+// apply to the new day's articles, which they have not seen yet.
+bool AppController::todayMovedUnderAction(int viewKind) {
+    if (!checkDay() || viewKind != int(ViewKind::Today)) return false;
+    emit toast(QStringLiteral("The day changed, so nothing was marked as read."));
+    return true;
 }
 
 // Timers stop while a machine sleeps and a time zone can change at any moment, so the wait is
@@ -288,8 +298,7 @@ SearchQuery AppController::searchFor(const ViewSelector& view) const {
 
 int AppController::unreadCountInView(int viewKind, const QVariant& idValue) {
     const auto id = idValue.toLongLong();
-    if (!validView(viewKind, id)) return 0;
-    checkDay();
+    if (!validView(viewKind, id) || todayMovedUnderAction(viewKind)) return 0;
     const ViewSelector v = scoped(viewKind, id);
     if (m_store.publishingImport())
         return int(m_store.unreadSnapshot(v, QDateTime::currentSecsSinceEpoch(), searchFor(v),
@@ -364,8 +373,11 @@ bool AppController::hasReadOnlyUnread() const {
 }
 
 int AppController::prepareMarkAllRead() {
-    checkDay();
     m_confirmExpired = false;
+    if (todayMovedUnderAction(int(m_view.kind))) {
+        m_confirmReadIds.clear();
+        return 0;
+    }
     m_confirmReadIds = m_store.unreadSnapshot(m_view, QDateTime::currentSecsSinceEpoch(), searchFor(m_view),
                                              readOnlyAccounts(), m_articles.previews());
     m_confirmIncludesHidden = m_view.includeHidden;
@@ -405,8 +417,7 @@ int AppController::markReadByIds(const QList<qint64>& ids, const QHash<qint64, q
 
 int AppController::markAllRead(int viewKind, const QVariant& idValue) {
     const auto id = idValue.toLongLong();
-    if (!validView(viewKind, id)) return 0;
-    checkDay();
+    if (!validView(viewKind, id) || todayMovedUnderAction(viewKind)) return 0;
     const ViewSelector v = scoped(viewKind, id);
     const qint64 now = QDateTime::currentSecsSinceEpoch();   // one cutoff for the local mark and the queued server call
     if (const auto query = searchFor(v); !query.isEmpty() || m_store.publishingImport()) {
