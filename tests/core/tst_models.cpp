@@ -394,6 +394,22 @@ private slots:
         model.setCurrentArticle(model.articleIdAt(rowOf("Gardening")));
         model.reload();                                               // the next refresh after moving on
         QCOMPARE(titles(), QStringList({"Gardening"}));
+        // While an import holds the writer, an unstar is a preview. It hides the row the same way.
+        s.setStarred(rust, true);
+        QCOMPARE(titles(), QStringList({"Gardening", "Rust two"}));
+        model.previewFlag(rust, false, false);
+        QCOMPARE(titles(), QStringList({"Gardening"}));
+        model.clearFlagPreviews();                                    // the queued edit failed: the star stands
+        QCOMPARE(titles(), QStringList({"Gardening", "Rust two"}));
+        model.setCurrentArticle(rust);
+        model.previewFlag(rust, false, false);                        // the open article stays
+        QCOMPARE(titles(), QStringList({"Gardening", "Rust two"}));
+        model.clearFlagPreviews();
+        model.setCurrentArticle(model.articleIdAt(rowOf("Gardening")));
+        model.previewFlag(rust, false, false);
+        model.previewFlag(rust, false, true);                         // starred again before the import ends
+        QCOMPARE(titles(), QStringList({"Gardening", "Rust two"}));
+        model.clearFlagPreviews();
         // While hidden articles are shown, a rule change re-marks rows that stay in place.
         model.setIncludeHidden(true);
         QCOMPARE(titles(), QStringList({"Gardening", "Rust two", "Rust one"}));

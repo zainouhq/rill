@@ -174,6 +174,7 @@ void ArticleListModel::holdStoredRow(const ArticleRecord& row, QSet<qint64>& sti
 // Only override the flag predicate. The store still applies account, view,
 // search and cursor restrictions, and Clear Read always takes precedence.
 ArticleListModel::PageMembership ArticleListModel::pageMembership(PageMembership page) const {
+    if (!m_view.includeHidden) page.hidden.unite(m_previewHidden);
     if (m_view.filter == ViewFilter::All) return page;
     page.sticky.unite(m_heldPreviews);
     const bool starred = m_view.filter == ViewFilter::Starred;
@@ -190,6 +191,12 @@ void ArticleListModel::previewFlag(qint64 id, bool readFlag, bool value) {
     if (readFlag && !value) ++m_previews.unreadChanges[id];
     const bool revived = readFlag && !value && m_hidden.remove(id);
     const int row = rowForArticle(id);
+    // Until the import commits, the stored star still protects a row a rule
+    // matches. Hide it as the store will, except the open article.
+    if (!readFlag) {
+        const bool hides = !value && !m_view.includeHidden && row >= 0 && m_rows[row].filtered && id != m_current;
+        if (hides ? (m_previewHidden.insert(id), true) : m_previewHidden.remove(id)) return reload();
+    }
     const bool affectsFilter = m_view.filter == (readFlag ? ViewFilter::Unread : ViewFilter::Starred);
     if (row >= 0) {
         if (affectsFilter) m_heldPreviews.insert(id);
@@ -207,11 +214,12 @@ void ArticleListModel::previewReads(const QList<qint64>& ids) {
 
 void ArticleListModel::clearFlagPreviews() {
     if (m_previews.read.isEmpty() && m_previews.star.isEmpty()) return;
-    const bool refresh = !m_clearedPreviews.isEmpty() ||
+    const bool refresh = !m_clearedPreviews.isEmpty() || !m_previewHidden.isEmpty() ||
                          (m_view.filter == ViewFilter::Unread && !m_previews.read.isEmpty()) ||
                          (m_view.filter == ViewFilter::Starred && !m_previews.star.isEmpty());
     m_previews = {};
     m_heldPreviews.clear();
+    m_previewHidden.clear();
     if (!m_clearedPreviews.isEmpty()) {
         // Clear Read hid provisional rows. Undo that hiding on rollback.
         for (const auto& a : m_store.articlesByIds(m_clearedPreviews.values(), Store::Fields::List))

@@ -110,6 +110,7 @@ private:
     std::optional<qint64> m_dataVersion;
     ArticleFlagPreviews m_previews;
     QSet<qint64> m_clearedPreviews, m_heldPreviews;
+    QSet<qint64> m_previewHidden;   // rows a pending unstar exposes to a rule
     QSet<qint64> m_sticky;
     QHash<qint64, QString> m_feedTitles;
     QSet<qint64> m_hidden;
