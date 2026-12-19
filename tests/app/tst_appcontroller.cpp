@@ -4463,6 +4463,31 @@ private slots:
         QCOMPARE(opened.size(), 2);
         QCOMPARE(opened.last().first().toLongLong(), saved);
     }
+    // A view mode that would not list the article gives way for this window only; one that lists it stays.
+    void scriptOpenKeepsTheSavedViewMode() {
+        Env e;
+        QNetworkAccessManager nam;
+        ScriptService service(e.c, e.store, e.engine, &nam);
+        service.setHasWindow(true);
+        const auto feed = e.addFeedWithArticles("https://example.test/feed", 3);
+        const qint64 unread = article(e.store, feed, 0), starred = article(e.store, feed, 1), read = article(e.store, feed, 2);
+        e.c.setStarred(starred, true);
+        e.c.setRead(read, true);
+        const auto open = [&](qint64 id) { return script(service, {{"command", "open"}, {"article", QString::number(id)}}).exit; };
+
+        e.c.setViewMode(int(ViewFilter::Starred));
+        QCOMPARE(open(starred), 0);
+        QCOMPARE(e.c.viewMode(), int(ViewFilter::Starred));
+        QCOMPARE(open(unread), 0);
+        QCOMPARE(e.c.viewMode(), int(ViewFilter::Unread));
+        QCOMPARE(e.settings.viewMode(), int(ViewFilter::Starred));   // the saved mode is the user's own
+
+        e.c.setViewMode(int(ViewFilter::Unread));
+        QCOMPARE(open(read), 0);
+        QCOMPARE(e.c.viewMode(), int(ViewFilter::All));
+        QCOMPARE(e.settings.viewMode(), int(ViewFilter::Unread));
+        QCOMPARE(e.c.viewId(), feed);
+    }
     void scriptOpenWithoutAWindowAsksAgain() {
         Env e;
         QNetworkAccessManager nam;

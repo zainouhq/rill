@@ -211,6 +211,7 @@ private:
     rill::ArticleDocumentOptions documentOptions() const;
     rill::ViewSelector scoped(int viewKind, qint64 id) const;
     void openView(int viewKind, qint64 id);     // selectView without the checks; holds the view's sidebar row
+    void applyViewMode(int mode, bool remember);   // remember: save it as the mode Rill opens in
     QNetworkAccessManager* networkManager();
 
     void flushImportEdits();

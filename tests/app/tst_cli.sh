@@ -645,23 +645,28 @@ finally:
             break
         time.sleep(0.05)
 # Run from an AppImage, open starts the image, not the binary in the image's mount that goes away with it.
+# An installed Rill run from another AppImage's terminal sees that image's APPIMAGE and APPDIR: it ignores them.
 image = work / 'Rill.AppImage'
 image.write_text(f'#!/bin/sh\necho "$@" > "{work}/image-started"\nexec "{app}" "$@"\n')
 image.chmod(0o755)
-assert js('unread', follow)['changed'] == 1
-p = subprocess.run([app, 'open', follow, '--db', W], env=dict(gui_env, APPIMAGE=str(image)), capture_output=True, timeout=60)
-window = lock_owner()
-try:
-    assert p.returncode == 0, p
-    assert (work / 'image-started').read_text().split() == ['--db', W]
-    assert window and follow not in ids('--unread')
-finally:
-    if window: os.kill(window, signal.SIGTERM)
-    for _ in range(100):
-        try:
-            os.kill(window, 0)
-        except ProcessLookupError:
-            break
-        time.sleep(0.05)
+for appdir, from_image in ((str(work), False), (os.path.dirname(os.path.dirname(app)), True)):
+    (work / 'image-started').unlink(missing_ok=True)
+    assert js('unread', follow)['changed'] == 1
+    p = subprocess.run([app, 'open', follow, '--db', W], env=dict(gui_env, APPIMAGE=str(image), APPDIR=appdir),
+                       capture_output=True, timeout=60)
+    window = lock_owner()
+    try:
+        assert p.returncode == 0, p
+        assert (work / 'image-started').exists() == from_image, appdir
+        if from_image: assert (work / 'image-started').read_text().split() == ['--db', W]
+        assert window and follow not in ids('--unread')
+    finally:
+        if window: os.kill(window, signal.SIGTERM)
+        for _ in range(100):
+            try:
+                os.kill(window, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
 server.shutdown()
 PY

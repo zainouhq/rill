@@ -167,8 +167,9 @@ Write commands never create a library: open Rill once, or create one with
   forward. It selects the article's feed (Read Later for a saved link) and
   opens any folder that hides it. An account filter that hides the article
   is lifted, and Starred gives way to Unread for an unstarred article, or
-  Unread to All for a read one. The article is marked read, as choosing it
-  in the list does. It closes Settings and the web page view to
+  Unread to All for a read one, in this window only: Rill still opens in the
+  mode you chose. The article is marked read, as choosing it in the list
+  does. It closes Settings and the web page view to
   show it, but leaves an open dialog alone. `--account ID` limits it to one
   account. Without a window on the library it starts Rill (the AppImage
   itself when run from one), which needs a display, and the started window

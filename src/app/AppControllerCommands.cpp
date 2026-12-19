@@ -15,12 +15,12 @@ Result<Unit> AppController::openArticle(qint64 id, qint64 accountId) {
     if (!account || (accountId && account->id != accountId))
         return Result<Unit>::failure("No article with that ID in the selected accounts.");
     if (m_accountFilter && m_accountFilter != account->id) setAccountFilter(0);
-    // A mode that would not list the article gives way, as the account filter does: Starred for an unstarred
-    // article, Unread for a read one.
+    // A mode that would not list the article gives way in this window, as the account filter does: Starred for
+    // an unstarred article, Unread for a read one. The mode Rill opens in stays the user's.
     const bool read = m_articles.displayedRead(*article), starred = m_articles.displayedStar(*article);
     const auto mode = ViewFilter(viewMode());
     if ((mode == ViewFilter::Starred && !starred) || (mode == ViewFilter::Unread && read))
-        setViewMode(int(read ? ViewFilter::All : ViewFilter::Unread));
+        applyViewMode(int(read ? ViewFilter::All : ViewFilter::Unread), false);
     if (account->kind == "readlater") {
         openView(int(ViewKind::ReadLater), 0);
     } else if (m_sidebar.contains(ViewKind::Feed, feed->id)) {

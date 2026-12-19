@@ -567,8 +567,13 @@ QString startWindow(const Action& a) {
 #endif
     QProcess window;
     // Inside an AppImage this binary lives in the image's mount, which ends with this command: start the image.
+    // The runtime exports APPIMAGE and APPDIR to everything it starts, so only trust them for a binary inside
+    // that mount, not an installed Rill run from another AppImage's terminal.
+    const QString self = QFileInfo(QCoreApplication::applicationFilePath()).canonicalFilePath();
     const QString image = qEnvironmentVariable("APPIMAGE");
-    window.setProgram(!image.isEmpty() && QFileInfo(image).isExecutable() ? image : QCoreApplication::applicationFilePath());
+    const QString mount = QFileInfo(qEnvironmentVariable("APPDIR")).canonicalFilePath();
+    const bool fromImage = !mount.isEmpty() && self.startsWith(mount + '/') && QFileInfo(image).isExecutable();
+    window.setProgram(fromImage ? image : QCoreApplication::applicationFilePath());
     // The same spelling of the library as this command, so the window listens on the socket it computes.
     window.setArguments({QStringLiteral("--db"), a.path});
     // The window outlives this command: it must not hold the caller's pipes open, or a caller reading
