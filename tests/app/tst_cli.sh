@@ -537,6 +537,50 @@ finally:
     gui.terminate()
     gui.wait(timeout=5)
 
+# A window started with --socket still owns the library: commands and other launches go to it
+# instead of opening the library a second time.
+def library_owner():
+    try:
+        return int(Path(os.path.realpath(W) + '.rill-lock').read_text().split()[0])
+    except (OSError, ValueError, IndexError):
+        return None
+custom = os.path.join(os.environ['XDG_RUNTIME_DIR'], 'custom.sock')
+gui = subprocess.Popen([app, '--db', W, '--socket', custom], env=gui_env)
+try:
+    for _ in range(200):
+        assert gui.poll() is None
+        if library_owner() == gui.pid: break
+        time.sleep(0.05)
+    assert library_owner() == gui.pid
+    # A paused window cannot apply the star: a second writer would have.
+    gui.send_signal(signal.SIGSTOP)
+    try:
+        p = cli('star', second, '--timeout', '1', code=1)
+        assert 'did not acknowledge' in p.stderr.decode(), p
+    finally:
+        gui.send_signal(signal.SIGCONT)
+    time.sleep(0.5)
+    assert second not in ids('--starred')
+    assert js('star', second)['changed'] == 1
+    assert second in ids('--starred')
+    assert js('unstar', second)['changed'] == 1
+    before = len(ids('--scope', 'read-later'))
+    for socket_args in (['--socket', os.path.join(os.environ['XDG_RUNTIME_DIR'], 'other.sock')], []):
+        launch = subprocess.run([app, '--db', W, *socket_args, '--add', f'{base}/missing?{len(socket_args)}'],
+                                env=gui_env, capture_output=True, timeout=30)
+        assert launch.returncode == 0, launch
+    for _ in range(100):
+        if len(ids('--scope', 'read-later')) == before + 2: break
+        time.sleep(0.05)
+    assert len(ids('--scope', 'read-later')) == before + 2
+    assert library_owner() == gui.pid and gui.poll() is None
+finally:
+    gui.terminate()
+    gui.wait(timeout=5)
+# A killed window leaves its lock stale and its socket record behind: the next command takes the library.
+assert js('star', second)['changed'] == 1
+assert js('unstar', second)['changed'] == 1
+
 # Launching the window while a command runs waits for it, then opens the window as usual.
 before = len(ids('--scope', 'read-later'))
 busy = subprocess.Popen([app, 'refresh', '--feed', slow, '--db', W], env=env, stdout=subprocess.PIPE)

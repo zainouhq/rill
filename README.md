@@ -225,7 +225,9 @@ Useful flags:
 - `--socket <path>` — override the single-instance socket path. A path Qt cannot bind as a Unix
   socket (over 106 bytes on Linux or 102 on macOS, or one in a directory within 9 bytes of that)
   is reached through a short alias in `/tmp/rill-<uid>`, a directory only you own, so a deep
-  `XDG_RUNTIME_DIR` still works.
+  `XDG_RUNTIME_DIR` still works. One process still writes each library: the instance that has it
+  open records its socket in `<database>.rill-socket`, beside its `<database>.rill-lock`, and later
+  launches and commands on that database reach it there, whatever socket they were started with.
 - `--width <px>` — set the initial window width (mainly a testing aid).
 
 The full keyboard map is documented inside the app: press `?`, or open Settings (`Ctrl+,`) and

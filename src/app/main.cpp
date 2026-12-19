@@ -149,47 +149,49 @@ int main(int argc, char* argv[]) {
     const QString dbPath = preview ? QStringLiteral(":memory:") : parser.isSet(dbOpt) ? parser.value(dbOpt) : defaultDb;
     const QString socketPath = preview ? preview->filePath("rill.sock") : parser.isSet(socketOpt) ? parser.value(socketOpt)
                               : SingleInstance::socketForDatabase(dbPath, defaultDb);
-    SingleInstance instance(socketPath);   // holds the single-instance lock until exit
-    switch (instance.tryListen()) {
-    case SingleInstance::Primary: break;
-    case SingleInstance::Error:
-        QTextStream(stderr) << "Warning: running without single-instance support: " << instance.errorString() << '\n';
-        break;
-    case SingleInstance::Forward: {
-        // A running instance already owns the store: forward the request over the socket
-        // instead of opening a second process against the same database file. A command-line Rill
-        // holds the library only briefly and has no window: wait for it, then start as the primary.
-        // It stops listening a moment before it releases the lock, so an unreachable primary may be one leaving.
+    if (dbPath == defaultDb) QDir().mkpath(QFileInfo(dbPath).absolutePath());   // for the library's lock too
+    SingleInstance instance(socketPath);   // holds the single-instance and library locks until exit
+    {
+        // A running instance already owns the store: forward the request over its socket instead of
+        // opening a second process against the same database file. That may be another socket than ours
+        // when it was started with --socket: the library's lock says which. A command-line Rill holds the
+        // library only briefly and has no window: wait for it, then start as the primary. It stops
+        // listening a moment before it releases the lock, so an unreachable primary may be one leaving.
         const QDeadlineTimer patience(30000);
         QDeadlineTimer reach(5000);
         bool waiting = false;
-        SingleInstance::Role role = SingleInstance::Forward;
-        while (role == SingleInstance::Forward) {
-            const auto delivery = SingleInstance::forward(socketPath, message, 2000);
+        for (;;) {
+            const auto role = instance.tryListen();
+            QString target = socketPath;
+            if (role != SingleInstance::Forward) {
+                if (preview || instance.claimLibrary(dbPath, &target)) {
+                    if (role == SingleInstance::Error)
+                        QTextStream(stderr) << "Warning: running without single-instance support: " << instance.errorString() << '\n';
+                    break;
+                }
+            }
+            // An owner still starting has not recorded its socket yet.
+            const auto delivery = target.isEmpty() ? SingleInstance::Delivery::Failed
+                                                   : SingleInstance::forward(target, message, 2000);
             if (delivery == SingleInstance::Delivery::Delivered) return 0;
             // A refused alias directory for an over-long socket path is recorded already: say why.
-            if (delivery == SingleInstance::Delivery::Failed && (reach.hasExpired() || !instance.errorString().isEmpty()))
-                return fail("cannot reach the running Rill instance at " + socketPath
-                            + (instance.errorString().isEmpty() ? QString() : ": " + instance.errorString()));
+            const bool ours = target == socketPath;
+            if (delivery == SingleInstance::Delivery::Failed && (reach.hasExpired() || (ours && !instance.errorString().isEmpty())))
+                return fail("cannot reach the running Rill instance at " + (target.isEmpty() ? socketPath : target)
+                            + (ours && !instance.errorString().isEmpty() ? ": " + instance.errorString() : QString()));
             if (patience.hasExpired()) return fail("a Rill command is still running; try again when it finishes");
             if (delivery == SingleInstance::Delivery::Busy) {
                 reach = QDeadlineTimer(5000);   // its exit may come long after this launch started waiting
                 if (!std::exchange(waiting, true)) QTextStream(stderr) << "Waiting for a Rill command to finish...\n";
             }
             QThread::msleep(delivery == SingleInstance::Delivery::Busy ? 200 : 50);
-            role = instance.tryListen();
         }
-        if (role == SingleInstance::Error)
-            QTextStream(stderr) << "Warning: running without single-instance support: " << instance.errorString() << '\n';
-        break;
-    }
     }
 
 #ifdef Q_OS_LINUX
     if (headless && importPath.isEmpty() && !preview)
         return fail("a display or running Rill instance is required");
 #endif
-    if (dbPath == defaultDb) QDir().mkpath(QFileInfo(dbPath).absolutePath());
     rill::Store store;
     QString error;
     if (!store.open(dbPath, &error)) {

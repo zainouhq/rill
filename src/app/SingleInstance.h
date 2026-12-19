@@ -4,6 +4,7 @@
 #include <QLockFile>
 #include <QObject>
 #include <QPointer>
+#include <memory>
 
 class QLocalSocket;
 
@@ -56,12 +57,19 @@ public:
     static constexpr int ProtocolVersion = 1;
 
     explicit SingleInstance(const QString& socketPath, QObject* parent = nullptr);
+    ~SingleInstance() override;
     Role tryListen();
     // The lock is ours: no other process can open the library through this socket path.
     bool ownsLock() const { return m_lock.isLocked(); }
     QString errorString() const { return m_error; }
     // Stop accepting connections. The lock stays held until destruction.
     void stopListening() { m_server.close(); }
+    // After tryListen(): take the library's own lock, so that one process writes it whatever socket each
+    // was started with (--socket). The holder records its socket beside the library. On false, another
+    // process writes the library: this one has given up its socket, and owner names the socket to forward
+    // to, or is empty while that process is still starting. A library without a writable lock file is not
+    // guarded, as before.
+    bool claimLibrary(const QString& databasePath, QString* owner);
     // false: answer launch messages "busy" and drop them, for a primary without a window.
     void setLegacyMessages(bool accept) { m_legacy = accept; }
 
@@ -87,6 +95,8 @@ private:
     void handleRequest(QLocalSocket* socket, const QByteArray& line);
 
     QString m_path, m_address, m_error;   // configured path (and lock name), socket actually used
+    std::unique_ptr<QLockFile> m_library;   // released after the socket lock: declared first
+    QString m_ownerFile;                     // the socket record this process wrote, removed on exit
     QLockFile m_lock;          // declared before m_server so the socket closes before the lock is released
     QLocalServer m_server;
     bool m_legacy = true;

@@ -499,6 +499,41 @@ private slots:
         QVERIFY(send("timely", now + 5000).value("ack").toBool());
         QCOMPARE(spy.count(), 1);
     }
+    void oneProcessWritesALibraryWhateverItsSocket() {
+        // A window started with --socket and a command using the database's own socket take different
+        // socket locks. The library's lock still lets only one of them write, and names its socket.
+        QTemporaryDir dir;
+        const QString db = dir.path() + "/feeds.db";
+        QVERIFY(QFile(db).open(QIODevice::WriteOnly));
+        auto window = std::make_unique<SingleInstance>(dir.path() + "/custom.sock");
+        QCOMPARE(window->tryListen(), SingleInstance::Primary);
+        QString owner;
+        QVERIFY(window->claimLibrary(db, &owner));
+        {
+            SingleInstance command(dir.path() + "/derived.sock");
+            QCOMPARE(command.tryListen(), SingleInstance::Primary);
+            QVERIFY(!command.claimLibrary(QDir(dir.path()).filePath("./feeds.db"), &owner));
+            QCOMPARE(owner, QFileInfo(dir.path() + "/custom.sock").absoluteFilePath());
+            QVERIFY(!command.ownsLock());   // it gave up its socket, so the next command reaches the owner too
+            SingleInstance next(dir.path() + "/derived.sock");
+            QCOMPARE(next.tryListen(), SingleInstance::Primary);
+        }
+        // Another library is not affected, and the library is free once its writer exits.
+        const QString other = dir.path() + "/other.db";
+        QVERIFY(QFile(other).open(QIODevice::WriteOnly));
+        SingleInstance second(dir.path() + "/other.sock");
+        QCOMPARE(second.tryListen(), SingleInstance::Primary);
+        QVERIFY(second.claimLibrary(other, &owner));
+        {
+            SingleInstance gone(dir.path() + "/gone.sock");
+            QCOMPARE(gone.tryListen(), SingleInstance::Primary);
+            QVERIFY(!gone.claimLibrary(db, &owner));
+        }
+        window.reset();
+        SingleInstance after(dir.path() + "/derived.sock");
+        QCOMPARE(after.tryListen(), SingleInstance::Primary);
+        QVERIFY(after.claimLibrary(db, &owner));
+    }
     void unsupportedRequestVersionIsRefused() {
         QTemporaryDir dir;
         const QString sock = dir.path() + "/rill.sock";

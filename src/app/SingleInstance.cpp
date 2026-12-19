@@ -6,6 +6,7 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QLocalSocket>
+#include <QSaveFile>
 #include <QStandardPaths>
 #include <QThread>
 #include <QUuid>
@@ -143,6 +144,40 @@ void SingleInstance::handleRequest(QLocalSocket* sock, const QByteArray& line) {
     }
     reply({{"ack", true}});
     emit requestReceived(new InstanceRequest(sock, body));
+}
+
+SingleInstance::~SingleInstance() {
+    // Remove the socket record while the library lock still keeps others from writing a new one.
+    if (!m_ownerFile.isEmpty()) QFile::remove(m_ownerFile);
+}
+
+// One spelling per library file, whatever path or symlink names it, as socketForDatabase() resolves it.
+static QString libraryKey(const QString& path) {
+    const QFileInfo file(path);
+    if (file.exists()) return file.canonicalFilePath();
+    const auto dir = file.absoluteDir().canonicalPath();
+    return dir.isEmpty() ? file.absoluteFilePath() : QDir(dir).filePath(file.fileName());
+}
+
+bool SingleInstance::claimLibrary(const QString& databasePath, QString* owner) {
+    owner->clear();
+    const QString key = libraryKey(databasePath);
+    auto lock = std::make_unique<QLockFile>(key + ".rill-lock");
+    lock->setStaleLockTime(0);   // held for the whole session: only a dead holder's lock is stale
+    if (lock->tryLock()) {
+        m_library = std::move(lock);
+        QSaveFile record(key + ".rill-socket");
+        if (record.open(QIODevice::WriteOnly) && record.write(QFile::encodeName(m_path)) >= 0 && record.commit())
+            m_ownerFile = key + ".rill-socket";
+        return true;
+    }
+    if (lock->error() != QLockFile::LockFailedError) return true;   // no lock file possible: unguarded, as before
+    // Another process writes this library through another socket. Leave ours to whoever reaches it next.
+    m_server.close();
+    m_lock.unlock();
+    QFile record(key + ".rill-socket");
+    if (record.open(QIODevice::ReadOnly)) *owner = QFile::decodeName(record.readAll().trimmed());
+    return false;
 }
 
 QString SingleInstance::defaultSocketPath() {

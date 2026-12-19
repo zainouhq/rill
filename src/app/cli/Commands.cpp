@@ -582,7 +582,10 @@ int runWrite(const Action& a, char* program) {
     // the lock for a while before deciding that a primary holds it without listening.
     QDeadlineTimer reach(std::min(5000, a.timeoutMs));
     const auto timedOut = [&] { return fail(1, QStringLiteral("Timed out after %1 s.").arg(a.timeoutMs / 1000)); };
-    const auto unreachable = [&] { return fail(1, "Cannot reach the running Rill instance at " + socket); };
+    QString target = socket;   // where the process writing the library listens
+    const auto unreachable = [&] {
+        return fail(1, "Cannot reach the running Rill instance at " + (target.isEmpty() ? socket : target));
+    };
     const auto notAcknowledged = [] {
         return fail(1, "The running Rill did not acknowledge the request in time, so it will not apply it. "
                        "If Rill predates this command, restart it.");
@@ -591,15 +594,19 @@ int runWrite(const Action& a, char* program) {
     for (;;) {
         SingleInstance instance(socket);
         const auto role = instance.tryListen();
-        // Without a usable socket the lock still keeps other processes off the library.
-        if (role == SingleInstance::Primary || (role == SingleInstance::Error && instance.ownsLock()))
-            return serve(instance, a, request, deadline);
-        if (role == SingleInstance::Error)
+        target = socket;
+        // Without a usable socket the lock still keeps other processes off the library. A window started
+        // with --socket may hold the library through another socket: then the request goes there.
+        if (role == SingleInstance::Primary || (role == SingleInstance::Error && instance.ownsLock())) {
+            if (instance.claimLibrary(a.path, &target)) return serve(instance, a, request, deadline);
+        } else if (role == SingleInstance::Error) {
             return fail(1, "Cannot take the single-instance lock: " + instance.errorString());
+        }
         // The primary refuses a request it reads after the acknowledgement margin: that is a timeout.
         if (deadline.remainingTime() < 300) return reached ? timedOut() : unreachable();
-        const auto response = SingleInstance::request(socket, request, int(std::max<qint64>(1, deadline.remainingTime())),
-                                                      std::min(5000, a.timeoutMs));
+        // An owner still starting has not recorded its socket yet: like an unreachable one, try again.
+        const auto response = target.isEmpty() ? SingleInstance::Response{}
+            : SingleInstance::request(target, request, int(std::max<qint64>(1, deadline.remainingTime())), std::min(5000, a.timeoutMs));
         switch (response.status) {
         case SingleInstance::Response::Done: {
             // Refused for arriving after its acknowledgement deadline: the same outcome as no acknowledgement.
