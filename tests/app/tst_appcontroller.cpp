@@ -3,6 +3,7 @@
 #include <QDesktopServices>
 #include <QJSEngine>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkAccessManager>
 #include <QTemporaryDir>
@@ -3898,8 +3899,22 @@ private slots:
         QTRY_VERIFY(!e.engine.isSyncing());
         QCOMPARE(server.subscriptionWrites, 1);
         QCOMPARE(e.store.feeds(account).size(), 1);
+        QCOMPARE(first->result.value("item").toObject().value("id").toString().toLongLong(), e.store.feeds(account).first().id);
         QCOMPARE(script(service, request).exit, 1);
         QCOMPARE(server.subscriptionWrites, 1);
+        // FreshRSS keeps the address a feed redirects to. The answer still names the feed it saved.
+        site.routeStatic("/moved", 301, {}, {{"Location", site.baseUrl() + "/target"}});
+        site.routeStatic("/target", 200, "<rss><channel><title>Moved</title><item><guid>7</guid><title>Here</title></item></channel></rss>");
+        server.subscribeStoresUrl = site.baseUrl() + "/target";
+        const auto moved = script(service, {{"command", "subscribe"}, {"url", site.baseUrl() + "/moved"}, {"account", QString::number(account)}});
+        QCOMPARE(moved.exit, 0);
+        const auto movedId = moved.result.value("item").toObject().value("id");
+        QVERIFY2(movedId.isString(), qPrintable(QJsonDocument(moved.result).toJson()));
+        QCOMPARE(e.store.feed(movedId.toString().toLongLong())->url, site.baseUrl() + "/target");
+        QTRY_VERIFY(!e.engine.isSyncing());
+        server.subscribeStoresUrl.clear();
+        QCOMPARE(script(service, {{"command", "unsubscribe"}, {"feed", movedId.toString()}, {"yes", true}}).exit, 0);
+        QTRY_VERIFY(!e.engine.isSyncing());
         // Unsubscribing a remote feed goes through the server.
         const auto feed = e.store.feeds(account).first().id;
         QCOMPARE(script(service, {{"command", "unsubscribe"}, {"feed", QString::number(feed)}}).exit, 2);

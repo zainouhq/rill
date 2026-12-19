@@ -580,10 +580,12 @@ void AppController::commitSubscription(qint64 accountId, const FeedCandidate& ca
     // Recheck the final URL after redirects and any imports during the request.
     const auto& response = *candidate.validated;
     const auto account = m_store.account(accountId);
-    const auto duplicate = [this, accountId, url = response.requestedUrl, hash = response.resolvedUrlHash,
-                            legacy = response.legacyRootHash] {
-        return m_store.subscribed(accountId, QUrl(url), 0, hash, legacy);
+    // The saved feed, by its requested address or the one its redirects led to.
+    const auto existing = [this, accountId, url = response.requestedUrl, hash = response.resolvedUrlHash,
+                           legacy = response.legacyRootHash] {
+        return m_store.subscribedFeed(accountId, QUrl(url), 0, hash, legacy);
     };
+    const auto duplicate = [existing] { return existing().has_value(); };
     if (!account || duplicate()) {
         done(Result<qint64>::failure("Already subscribed or invalid URL"));
         return;
@@ -597,14 +599,11 @@ void AppController::commitSubscription(qint64 accountId, const FeedCandidate& ca
         // A second request for the same feed, from a retry or the window, waits behind the first.
         // Once the first has been saved, it is dropped before anything is sent.
         change.cancelled = [cancelled, duplicate] { return (cancelled && cancelled()) || duplicate(); };
-        m_engine.applySubscriptionChange(change, [this, accountId, duplicate, url = response.requestedUrl,
-                                                  done = std::move(done)](Result<Unit> result) {
+        m_engine.applySubscriptionChange(change, [this, accountId, existing, done = std::move(done)](Result<Unit> result) {
             if (result.ok) m_engine.refreshAccount(accountId);
-            else if (duplicate()) return done(Result<qint64>::failure("Already subscribed or invalid URL"));
+            else if (existing()) return done(Result<qint64>::failure("Already subscribed or invalid URL"));
             if (!result.ok) return done(Result<qint64>::failure(result.error));
-            qint64 id = 0;
-            for (const auto& feed : m_store.feeds(accountId)) if (feed.url == url) id = feed.id;
-            done(Result<qint64>::success(id));
+            done(Result<qint64>::success(existing().value_or(0)));   // 0 until the account lists it
         });
         return;
     }
@@ -629,9 +628,7 @@ void AppController::commitSubscription(qint64 accountId, const FeedCandidate& ca
         done(Result<qint64>::failure("Could not save this subscription"));
         return;
     }
-    qint64 id = 0;
-    for (const auto& saved : m_store.feeds(accountId)) if (saved.url == feed.url) id = saved.id;
-    done(Result<qint64>::success(id));
+    done(Result<qint64>::success(existing().value_or(0)));
 }
 
 // Only the local account's subscriptions are Rill's to change. A FreshRSS feed removed here comes
