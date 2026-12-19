@@ -4673,6 +4673,31 @@ private slots:
         QCOMPARE(send(SingleInstance::libraryIdentity(dir.path() + "/./feeds.db")).value("exit").toInt(), 0);
         QVERIFY(e.store.article(id.toLongLong())->isStarred);
     }
+    void scriptSubscribeReportsTheServersNotice() {
+        // A server can subscribe but do something differently, such as keep its own title. The command
+        // succeeds and says so on standard error, as the window's toast does.
+        Env e;
+        FakeHttpServer site;
+        site.routeStatic("/feed", 200, "<rss><channel><title>Site</title><item><guid>1</guid><title>First</title></item></channel></rss>");
+        QNetworkAccessManager nam;
+        AccountRecord a; a.kind = "freshrss"; a.name = "Remote";
+        const auto account = e.store.addAccount(a);
+        e.engine.setSourceFactory([](const AccountRecord& acc, QObject* parent) -> Source* {
+            if (acc.kind != "freshrss") return nullptr;
+            auto* src = new FakeSource(parent);
+            src->caps.subscriptionChanges = {SubscriptionChange::Kind::Subscribe};
+            src->onChange = [](const SubscriptionChange&, Callback<Unit> done) {
+                done(Result<Unit>::success({}, "The server kept its own title."));
+            };
+            return src;
+        });
+        ScriptService service(e.c, e.store, e.engine, &nam);
+        const auto reply = script(service, {{"command", "subscribe"}, {"url", site.baseUrl() + "/feed"},
+                                            {"account", QString::number(account)}, {"title", "Mine"}});
+        QCOMPARE(reply.exit, 0);
+        QCOMPARE(reply.warnings, QStringList{"The server kept its own title."});
+        QTRY_VERIFY(!e.engine.isSyncing());
+    }
     void scriptUnsubscribeNeedsConfirmation() {
         Env e;
         QNetworkAccessManager nam;

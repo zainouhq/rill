@@ -210,7 +210,9 @@ void ScriptService::subscribe(const JobPtr& job) {
             return self->finish(job, failure(website ? r.error + " Run 'rill discover URL' and subscribe to one of its feeds." : r.error));
         }
         const QJsonValue feed = r.value ? QJsonValue(id(r.value)) : QJsonValue(QJsonValue::Null);
-        self->finish(job, {0, {{"item", QJsonObject{{"id", feed}, {"accountId", id(account)}}}}, {}, {}});
+        // Something the server did differently, such as keeping its own title: on standard error.
+        self->finish(job, {0, {{"item", QJsonObject{{"id", feed}, {"accountId", id(account)}}}}, {},
+                           r.notice.isEmpty() ? QStringList() : QStringList{r.notice}});
     });
 }
 

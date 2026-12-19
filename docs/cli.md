@@ -149,6 +149,8 @@ Write commands never create a library: open Rill once, or create one with
 - `subscribe URL` needs a direct feed URL. Run `discover` for a website first.
   It subscribes Local unless `--account` names a remote account that can
   subscribe. `--title` names the feed. An existing subscription exits 1.
+  When the server subscribes but does something differently, such as keeping
+  its own title, the command still exits 0 and says so on standard error.
 - `unsubscribe FEED_ID --yes` removes a subscription with its articles,
   including starred ones. Without `--yes` it exits 2. Remote subscriptions are
   removed on the server.
