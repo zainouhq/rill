@@ -3900,16 +3900,27 @@ private slots:
         // Once the deadline marks the server offline, a successful refresh lets Reader View ask it again.
         QTRY_COMPARE_WITH_TIMEOUT(ready.size(), 3, 8000);
         hung = false;
-        QTest::qWait(3500);   // past the deadline: the hung requests fail and the queued one is sent and answered
         const auto fetches = [&] {
             return std::count_if(server.requests.cbegin(), server.requests.cend(),
                                  [](const auto& r) { return r.path.endsWith("/fetch-content"); });
         };
+        // Past the deadline the hung requests fail and mark the server unreachable. The request
+        // that waited behind them is then not sent at all.
+        QTest::qWait(3500);
+        QCOMPARE(fetches(), 2);
+        // While paused, a new article skips the server.
+        ArticleRecord extra;
+        extra.feedId = e.store.feeds(a.id).first().id; extra.guid = extra.remoteId = "23";
+        extra.url = "https://example.test/23"; extra.title = "Extra"; extra.fetchedAt = 1;
+        QVERIFY(e.store.insertRemoteArticle(extra, a.id, true));
+        e.c.requestReader(itemKey(e.store.articleByRemoteId(a.id, "23")->id));
+        QTRY_COMPARE(ready.size(), 4);
+        QCOMPARE(fetches(), 2);
         const auto before = fetches();
         e.engine.refreshAccount(a.id);
         QTRY_COMPARE(synced.size(), 2);
         e.c.requestReader(itemKey(e.store.articleByRemoteId(a.id, "9007199254740993")->id));
-        QTRY_COMPARE(ready.size(), 4);
+        QTRY_COMPARE(ready.size(), 5);
         QCOMPARE(fetches(), before + 1);
     }
     void readerRaceKeepsOneResult_data() {
@@ -3924,6 +3935,8 @@ private slots:
         QTest::newRow("server first") << 150 << true << 400 << true << "<p>Server</p>";
         QTest::newRow("local first") << 600 << true << 0 << true << "<p>Local</p>";
         QTest::newRow("both fail") << 300 << false << 0 << false << "";
+        // Local fails at once; a slow server outlasts the queue bound, which must not extract again.
+        QTest::newRow("slow server after local failure") << 700 << true << 0 << false << "<p>Server</p>";
     }
     void readerRaceKeepsOneResult() {
         QFETCH(int, serverMs);
@@ -3957,7 +3970,7 @@ private slots:
         ArticleRecord item; item.feedId = f.id; item.title = "Item"; item.guid = item.remoteId = "item/1";
         item.url = "https://example.test/item"; item.fetchedAt = item.publishedAt = 1;
         const auto id = e.store.insertRemoteArticle(item);
-        e.c.setReaderHeadStart(50);
+        e.c.setReaderHeadStart(50, 200);
         e.extractor.delayMs = localMs;
         e.extractor.result.ok = localOk;
         e.extractor.result.contentHtml = "<p>Local</p>";
@@ -4013,7 +4026,8 @@ private slots:
         QTest::qWait(200);
         QCOMPARE(fetched.size(), 3);
         QTRY_COMPARE_WITH_TIMEOUT(ready.size(), 4, 5000);
-        QCOMPARE(fetched, QStringList(fetched.mid(0, 3)) << "1");
+        // The stalled requests marked the server unreachable, so the one still queued is not sent.
+        QCOMPARE(fetched.size(), 3);
         QCOMPARE(e.extractor.calls, 3);
         // A signed-out account goes straight to the local extractor.
         QVERIFY(e.store.setAccountSyncResult(a.id, std::nullopt, "auth: Miniflux rejected the API key."));
@@ -4024,7 +4038,7 @@ private slots:
         QVERIFY(e.store.insertRemoteArticle(extra, a.id, true));
         e.c.requestReader(itemKey(e.store.articleByRemoteId(a.id, "23")->id));
         QTRY_COMPARE(ready.size(), 5);
-        QCOMPARE(fetched.size(), 4);
+        QCOMPARE(fetched.size(), 3);
         QCOMPARE(e.extractor.calls, 4);
         // So does an account whose server could not be reached: never wait for its deadline.
         QVERIFY(e.store.setAccountSyncResult(a.id, std::nullopt, "network: Miniflux request failed."));
@@ -4032,7 +4046,7 @@ private slots:
         QVERIFY(e.store.insertRemoteArticle(extra, a.id, true));
         e.c.requestReader(itemKey(e.store.articleByRemoteId(a.id, "24")->id));
         QTRY_COMPARE(ready.size(), 6);
-        QCOMPARE(fetched.size(), 4);
+        QCOMPARE(fetched.size(), 3);
         QCOMPARE(e.extractor.calls, 5);
     }
     void rotateDuringMinifluxRefresh() {

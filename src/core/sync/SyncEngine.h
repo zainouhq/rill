@@ -22,8 +22,9 @@ public:
     SourceCapabilities capabilities(const AccountRecord& account) const;
     void applySubscriptionChange(SubscriptionChange change, Callback<Unit> done);
     // Server-side extraction for a remote article. It runs beside sync jobs, not in their queue,
-    // two at a time. `started` runs when the request leaves that queue for the server.
-    void fetchFullText(qint64 articleId, Callback<QString> done, std::function<void()> started = {});
+    // two at a time. `started` runs when the request leaves that queue; returning false
+    // withdraws it, and `done` then fails as if the server were unreachable.
+    void fetchFullText(qint64 articleId, Callback<QString> done, std::function<bool()> started = {});
     void refreshAccount(qint64 accountId);
     void setIntervalMinutes(int minutes);
     int intervalMinutes() const { return m_intervalMinutes; }
@@ -77,7 +78,7 @@ private:
     bool m_followUp = false, m_followUpForce = false;   // refreshAll() arrived mid-run: go again once it ends
     QSet<qint64> m_pruneAccounts;
     QList<std::function<void()>> m_jobs;
-    struct FullTextRequest { qint64 articleId = 0; Callback<QString> done; std::function<void()> started; };
+    struct FullTextRequest { qint64 articleId = 0; Callback<QString> done; std::function<bool()> started; };
     QList<FullTextRequest> m_fullText;
     int m_fullTextRunning = 0;
     std::function<qint64()> m_now;

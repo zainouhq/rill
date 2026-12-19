@@ -127,7 +127,7 @@ void SyncEngine::applySubscriptionChange(SubscriptionChange change, Callback<Uni
     if (!m_syncing) { setSyncing(true); runNext(); }
 }
 
-void SyncEngine::fetchFullText(qint64 articleId, Callback<QString> done, std::function<void()> started) {
+void SyncEngine::fetchFullText(qint64 articleId, Callback<QString> done, std::function<bool()> started) {
     m_fullText.append({articleId, std::move(done), std::move(started)});
     pumpFullText();
 }
@@ -146,8 +146,12 @@ void SyncEngine::pumpFullText() {
             request.done(Result<QString>::failure("Full text unavailable"));
             continue;
         }
+        if (request.started && !request.started()) {
+            source->deleteLater();
+            request.done(Result<QString>::failure("network: Server unreachable"));
+            continue;
+        }
         ++m_fullTextRunning;
-        if (request.started) request.started();
         source->fetchFullText(*article, [this, source, done = std::move(request.done)](Result<QString> result) {
             source->deleteLater();
             --m_fullTextRunning;

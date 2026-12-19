@@ -978,7 +978,7 @@ void AppController::requestReader(const QVariant& idValue, bool automatic) {
     };
     // The first success wins. When both fail, the local extractor's reason is shown.
     struct Race {
-        bool settled = false, server = false, local = false;
+        bool settled = false, server = false, local = false, tried = false;
         std::optional<ExtractResult> localFailure;
         QString fallback;   // an unverified server copy, shown only if nothing better succeeds
     };
@@ -993,8 +993,9 @@ void AppController::requestReader(const QVariant& idValue, bool automatic) {
         finish(std::move(r));
     };
     auto extract = [this, race, settle, url = a->url] {
-        if (race->local || race->settled) return;
-        race->local = true;
+        // Several timers can call this. Extract at most once per request.
+        if (race->tried || race->settled) return;
+        race->tried = race->local = true;
         m_extractor->extract(QUrl(url), [race, settle](ExtractResult r) {
             race->local = false;
             if (r.ok || !race->server) return settle(std::move(r));
@@ -1025,12 +1026,12 @@ void AppController::requestReader(const QVariant& idValue, bool automatic) {
             ? QStringLiteral("Miniflux could not fetch the full text") : r.error;
         settle(failed);
     }, [self = QPointer(this), extract, local, accountId = account->id] {
+        // If the server was found unreachable while this request waited, do not send it.
+        if (!self || self->m_fullTextOfflineUntil.value(accountId) > QDateTime::currentSecsSinceEpoch()) return false;
         // Count the head start from when the request reaches the server, not from a
-        // place in the queue behind other articles' requests. If the server was found
-        // unreachable while this request waited, do not wait on it at all.
-        if (!self || !local) return;
-        const bool offline = self->m_fullTextOfflineUntil.value(accountId) > QDateTime::currentSecsSinceEpoch();
-        QTimer::singleShot(offline ? 0 : self->m_readerHeadStartMs, self, extract);
+        // place in the queue behind other articles' requests.
+        if (local) QTimer::singleShot(self->m_readerHeadStartMs, self, extract);
+        return true;
     });
     // A hung server can hold both slots until its deadline. Bound the wait in the queue too.
     if (local) QTimer::singleShot(m_readerQueueLimitMs, this, extract);
