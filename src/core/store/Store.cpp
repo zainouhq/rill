@@ -176,7 +176,7 @@ bool Store::openSnapshot(const QString& path, QString* error) {
     const int version = q.value(0).toInt();
     q.finish();
     if (version < schema::kOldestReadable)
-        return fail("The library needs an upgrade. Open it once in Rill, then retry. If Rill is already open, quit it first.");
+        return fail("The library needs an upgrade. Quit any running Rill first. Open it once in Rill, then retry.");
     if (version > schema::kVersion) return fail("The library was created by a newer version of Rill.");
     if (!hasLibraryColumns(m_db) || !hasFeedPreferences(m_db) || !hasQueueColumns(m_db) || !hasFilterColumns(m_db))
         return fail("Incompatible library schema.");
@@ -1542,27 +1542,35 @@ ArticlePage Store::queryArticles(const ViewSelector& view, const SearchQuery& qu
     // An account or folder can hold most of the library. Its feeds' own index then collects and
     // sorts all of its articles for every page. First take the newest rows of the whole library,
     // in list order, and keep the scope's. A full page from that window is exact: every row of
-    // the scope above its last one is in the window too. A sparse scope falls through.
+    // the scope above its last one is in the window too. So is a short page from a window that
+    // reached the end of the list. Otherwise the scope is sparse and falls through. A very deep
+    // refresh would read a window too large to pay off and skips it.
     const bool scoped = view.kind == ViewKind::Folder || (view.kind == ViewKind::All && view.accountId != 0);
-    if (scoped && match->isEmpty() && offset <= 0 && limit > 0) {
-        QVariantList windowed;
+    const qint64 window = std::max<qint64>(s_orderedWindow, 16 * limit);
+    if (scoped && match->isEmpty() && offset <= 0 && limit > 0 && window <= std::max(s_orderedWindow, 32768)) {
+        QVariantList recentBinds;
         QString recent = QStringLiteral("SELECT id FROM articles");
         if (after) {
             recent += scan == Scan::Newer ? " WHERE (published_at, id) > (?, ?)" : " WHERE (published_at, id) < (?, ?)";
-            windowed << after->publishedAt << after->id;
+            recentBinds << after->publishedAt << after->id;
         }
         recent += scan == Scan::Newer ? " ORDER BY published_at, id LIMIT ?" : " ORDER BY published_at DESC, id DESC LIMIT ?";
-        windowed << std::max<qint64>(s_orderedWindow, 16 * limit);
-        windowed.append(binds);
-        windowed << limit;
+        recentBinds << window;
         QSqlQuery w(m_db);
         w.setForwardOnly(true);
         // CROSS JOIN keeps the window as the outer loop.
         w.prepare(QStringLiteral("SELECT %1 FROM (%2) w CROSS JOIN articles a ON a.id = w.id WHERE %3 ORDER BY %4 LIMIT ?")
                       .arg(aliasedColumns(fields), recent, where, order));
-        for (const auto& b : windowed) w.addBindValue(b);
+        for (const auto& b : recentBinds) w.addBindValue(b);
+        for (const auto& b : binds) w.addBindValue(b);
+        w.addBindValue(limit);
         auto page = readPage(w, false);
         if (!page.ok || page.rows.size() >= limit) return page;
+        QSqlQuery size(m_db);
+        size.prepare("SELECT COUNT(*) FROM (" + recent + ')');
+        for (const auto& b : recentBinds) size.addBindValue(b);
+        if (!exec(size, "queryArticles/window") || !size.next()) return {{}, {}, false};
+        if (size.value(0).toLongLong() < window) return page;
     }
     QSqlQuery q(m_db);
     q.setForwardOnly(true);

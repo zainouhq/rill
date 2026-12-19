@@ -1,5 +1,6 @@
 #include <QtTest>
 #include <thread>
+#include <limits>
 #include <ctime>
 #include <QTemporaryDir>
 #include <QFile>
@@ -1545,28 +1546,46 @@ private slots:
         const QList<Scope> scopes = {{"account A", ViewKind::All, 0, accA, {0, 1, 2, 3, 4}}, {"account B", ViewKind::All, 0, accB, {5}},
                                      {"top folder", ViewKind::Folder, topId, 0, {0, 1, 2, 3}}, {"sub folder", ViewKind::Folder, subId, 0, {2, 3}},
                                      {"sub folder in A", ViewKind::Folder, subId, accA, {2, 3}}};
+        // Rows a reader cleared (hidden), keeps on screen (sticky) and has marked unread meanwhile.
+        QSet<qint64> skipped, held;
+        QList<qint64> alsoUnread;
+        for (const auto& row : s.articles({ViewKind::All, 0, 0, ViewFilter::All, true}, 1000)) {
+            if (row.id % 11 == 0) skipped.insert(row.id);
+            else if (row.id % 7 == 0) held.insert(row.id);
+            else if (row.id % 9 == 0) alsoUnread << row.id;
+        }
         int checked = 0;
         for (const auto& scope : scopes) {
             for (const auto filter : {ViewFilter::All, ViewFilter::Unread, ViewFilter::Starred}) {
                 for (const bool hidden : {false, true}) {
+                  for (const bool sets : {false, true}) {
+                    const auto hide = sets ? skipped : QSet<qint64>();
+                    const auto sticky = sets ? held : QSet<qint64>();
+                    const auto revived = sets ? alsoUnread : QList<qint64>();
                     ViewSelector view; view.kind = scope.kind; view.id = scope.id; view.accountId = scope.account;
                     view.filter = filter; view.includeHidden = hidden;
                     // The expected list, from single-feed pages.
                     QList<ArticleRecord> expected;
                     for (const int f : scope.feeds) {
                         ViewSelector one = view; one.kind = ViewKind::Feed; one.id = feeds[f]; one.accountId = 0;
-                        expected << s.articles(one, 1000);
+                        const auto page = s.articlePage(one, {}, {}, hide, sticky, 1000);
+                        QVERIFY(page.ok && !page.next);
+                        expected << page.rows;
                     }
                     std::sort(expected.begin(), expected.end(), [](const auto& x, const auto& y) {
                         return std::tie(x.publishedAt, x.id) > std::tie(y.publishedAt, y.id);
                     });
-                    QList<qint64> want;
-                    for (const auto& row : expected) want << row.id;
-                    const QByteArray what = QByteArray(scope.name) + " filter " + QByteArray::number(int(filter)) + (hidden ? " with hidden" : "");
+                    QList<qint64> want, wantUnread;
+                    for (const auto& row : expected) {
+                        want << row.id;
+                        if (!row.isRead || revived.contains(row.id)) wantUnread << row.id;
+                    }
+                    const QByteArray what = QByteArray(scope.name) + " filter " + QByteArray::number(int(filter))
+                        + (hidden ? " with hidden" : "") + (sets ? " with id sets" : "");
                     QList<qint64> older;
                     std::optional<ArticleCursor> cursor;
                     do {
-                        const auto page = s.articlePage(view, {}, cursor, {}, {}, 7);
+                        const auto page = s.articlePage(view, {}, cursor, hide, sticky, 7);
                         QVERIFY2(page.ok, what.constData());
                         for (const auto& row : page.rows) older << row.id;
                         cursor = page.next;
@@ -1576,7 +1595,7 @@ private slots:
                     QList<qint64> newer;
                     std::optional<ArticleCursor> before = ArticleCursor{0, 0};
                     while (before) {
-                        const auto page = s.newerArticles(view, {}, *before, {}, {}, 7);
+                        const auto page = s.newerArticles(view, {}, *before, hide, sticky, 7);
                         QVERIFY2(page.ok, what.constData());
                         for (auto row = page.rows.crbegin(); row != page.rows.crend(); ++row) newer << row->id;
                         before = page.rows.isEmpty() || !page.next ? std::nullopt
@@ -1584,7 +1603,16 @@ private slots:
                     }
                     std::reverse(newer.begin(), newer.end());
                     QVERIFY2(newer == want, what.constData());
+                    // N from the top: each next unread article, including those marked unread meanwhile.
+                    QList<qint64> unread;
+                    ArticleCursor from{std::numeric_limits<qint64>::max(), std::numeric_limits<qint64>::max()};
+                    while (const auto hit = s.nextUnreadAfter(view, {}, from, hide, sticky, revived)) {
+                        unread << hit->id;
+                        from = {hit->publishedAt, hit->id};
+                    }
+                    QVERIFY2(unread == wantUnread, what.constData());
                     checked += want.size();
+                  }
                 }
             }
         }
@@ -1634,6 +1662,40 @@ private slots:
         time("small folder", folder);
         folder.id = most; folder.filter = ViewFilter::Unread;
         time("big folder unread", folder);
+        // A reader who keeps up: about one article in 500 is unread, spread over the years, and the
+        // list holds the rows read during this visit (Unread keeps them until left).
+        QVERIFY(s.markAllRead({ViewKind::All}, 1000).changed == rows);
+        const auto everything = s.articles({ViewKind::All}, rows, 0, Store::Fields::List);
+        QSet<qint64> kept;
+        for (int i = 0; i < everything.size(); ++i) {
+            if (i % 499 == 3) s.setRead(everything[i].id, false);
+            else if (i < 40 && i % 2) kept.insert(everything[i].id);
+        }
+        const auto timeAny = [&](const char* what, ViewSelector view) {
+            for (const bool keeping : {false, true}) {
+            const auto held = keeping ? kept : QSet<qint64>();
+            QElapsedTimer timer; timer.start();
+            auto page = s.articlePage(view, {}, {}, {}, held);
+            QVERIFY(page.ok);
+            const auto first = timer.elapsed();
+            timer.restart();
+            if (page.next) QVERIFY(s.articlePage(view, {}, page.next, {}, held).ok);
+            const auto second = timer.elapsed();
+            timer.restart();
+            const auto unread = s.nextUnreadAfter(view, {}, {everything[rows / 2].publishedAt, everything[rows / 2].id}, {}, held);
+            QVERIFY(unread || view.accountId == smallAcc || view.filter == ViewFilter::Starred);
+            qInfo() << what << (keeping ? "holding rows," : "") << "few unread: first page" << page.rows.size() << "rows ms" << first
+                    << "second page ms" << second << "next unread ms" << timer.elapsed();
+            }
+        };
+        all.accountId = bigAcc; all.filter = ViewFilter::Unread;
+        timeAny("big account", all);
+        all.accountId = smallAcc;
+        timeAny("small account", all);
+        folder.id = most;
+        timeAny("big folder", folder);
+        folder.filter = ViewFilter::Starred;
+        timeAny("big folder starred", folder);
     }
     void searchUsesPrefixMatching() {
         Store s; QVERIFY(s.open(":memory:"));
@@ -2268,7 +2330,7 @@ private slots:
                 QVERIFY(q.exec("UPDATE schema_version SET version=3"));
                 Store snapshot; QString error;
                 QVERIFY(!snapshot.openSnapshot(path, &error));
-                QVERIFY2(error.contains("Open it once") && error.contains("quit it first"), qPrintable(error));
+                QVERIFY2(error.contains("Open it once") && error.contains("Quit any running Rill first"), qPrintable(error));
                 QVERIFY(q.exec("UPDATE schema_version SET version=4"));
             }
             db.close();
