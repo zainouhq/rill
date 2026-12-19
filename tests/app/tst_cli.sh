@@ -607,5 +607,67 @@ finally:
     gui.terminate()
     gui.wait(timeout=5)
 assert b'Waiting for a Rill command' in gui.stderr.read()
+
+# rill open (RILL-48) shows an article in the window, which marks it read and comes forward. Without a
+# window it starts one, but never without a display, and never for an unknown article.
+pair = sorted(ids(), key=int)[:2]
+assert js('unread', *pair)['changed'] >= 0 and set(pair) <= set(ids('--unread'))
+target, follow = pair
+assert 'No article with that ID' in cli('open', '999999', code=1).stderr.decode()
+assert cli('open', 'x', code=2)
+p = cli('open', target, code=1)   # this environment has no display
+assert b'no display' in p.stderr and lock_owner() is None and target in ids('--unread'), p
+readlater = [a['id'] for a in js('accounts')['items'] if a['kind'] == 'readlater'][0]
+assert 'No article with that ID' in cli('open', target, '--account', readlater, code=1).stderr.decode()
+assert lock_owner() is None
+# The started window outlives the command, which must not leave it holding the caller's pipes:
+# capture_output reads them to the end.
+start = time.monotonic()
+p = subprocess.run([app, 'open', target, '--db', W, '--json'], env=gui_env, capture_output=True, timeout=60)
+assert p.returncode == 0, p
+assert time.monotonic() - start < 30
+window = lock_owner()
+assert window, 'open started no window'
+# It names the window's process, which some compositors must be asked to focus.
+assert json.loads(p.stdout) == {'command': 'open', 'item': {'id': target}, 'window': {'pid': window}, 'version': 1}, p
+try:
+    assert target not in ids('--unread')
+    # The window that is open now gets the next request, and stays the only writer.
+    p = subprocess.run([app, 'open', follow, '--db', W], env=env, capture_output=True, timeout=60)
+    assert p.returncode == 0 and p.stdout.decode() == follow + '\n', p
+    assert follow not in ids('--unread') and lock_owner() == window
+    assert 'No article with that ID' in cli('open', '999999', code=1).stderr.decode()
+finally:
+    os.kill(window, signal.SIGTERM)
+    for _ in range(100):
+        try:
+            os.kill(window, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.05)
+# Run from an AppImage, open starts the image, not the binary in the image's mount that goes away with it.
+# An installed Rill run from another AppImage's terminal sees that image's APPIMAGE and APPDIR: it ignores them.
+image = work / 'Rill.AppImage'
+image.write_text(f'#!/bin/sh\necho "$@" > "{work}/image-started"\nexec "{app}" "$@"\n')
+image.chmod(0o755)
+for appdir, from_image in ((str(work), False), (os.path.dirname(os.path.dirname(app)), True)):
+    (work / 'image-started').unlink(missing_ok=True)
+    assert js('unread', follow)['changed'] == 1
+    p = subprocess.run([app, 'open', follow, '--db', W], env=dict(gui_env, APPIMAGE=str(image), APPDIR=appdir),
+                       capture_output=True, timeout=60)
+    window = lock_owner()
+    try:
+        assert p.returncode == 0, p
+        assert (work / 'image-started').exists() == from_image, appdir
+        if from_image: assert (work / 'image-started').read_text().split() == ['--db', W]
+        assert window and follow not in ids('--unread')
+    finally:
+        if window: os.kill(window, signal.SIGTERM)
+        for _ in range(100):
+            try:
+                os.kill(window, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
 server.shutdown()
 PY

@@ -117,6 +117,9 @@ public:
         return m_store.moveFolder(child, id) ? id : 0;
     }
     Q_INVOKABLE void removeFolder(qint64 id) { m_store.removeFolder(id); }
+    // As a command-line "rill open" request does in the window.
+    void setController(AppController* controller) { m_controller = controller; }
+    Q_INVOKABLE bool openArticle(qint64 id, qint64 accountId = 0) { return m_controller && m_controller->openArticle(id, accountId).ok; }
 
     Q_INVOKABLE qint64 addRemoteAccount(bool markOnScroll = false, bool supported = false, const QString& kind = {}) {
         rill::AccountRecord account; account.kind = !kind.isEmpty() ? kind : supported ? "freshrss" : "unsupported"; account.name = "Remote";
@@ -338,6 +341,7 @@ private:
     rill::ThemeProvider& m_theme;
     QString m_themeDir;
     LoopbackReader& m_reader;
+    AppController* m_controller = nullptr;
     QStringList m_opened;
 };
 }
@@ -367,6 +371,7 @@ int main(int argc, char** argv) {
 
     const qint64 localAccountId = store.accountByKind("local")->id;
     TestSeed testSeed(store, localAccountId, seedIds, theme, tmp.filePath("theme"), reader);
+    testSeed.setController(&controller);
 
     qmlRegisterSingletonInstance("Rill", 1, 0, "Theme", &theme);
     qmlRegisterSingletonInstance("Rill", 1, 0, "App", &controller);

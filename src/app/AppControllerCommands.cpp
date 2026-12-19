@@ -8,6 +8,37 @@
 
 using namespace rill;
 
+Result<Unit> AppController::openArticle(qint64 id, qint64 accountId) {
+    const auto article = m_store.article(id);
+    const auto feed = article ? m_store.feed(article->feedId) : std::nullopt;
+    const auto account = feed ? m_store.account(feed->accountId) : std::nullopt;
+    if (!account || (accountId && account->id != accountId))
+        return Result<Unit>::failure("No article with that ID in the selected accounts.");
+    if (m_accountFilter && m_accountFilter != account->id) setAccountFilter(0);
+    // A mode that would not list the article gives way in this window, as the account filter does: Starred for
+    // an unstarred article, Unread for a read one. The mode Rill opens in stays the user's.
+    const bool read = m_articles.displayedRead(*article), starred = m_articles.displayedStar(*article);
+    const auto mode = ViewFilter(viewMode());
+    if ((mode == ViewFilter::Starred && !starred) || (mode == ViewFilter::Unread && read))
+        applyViewMode(int(read ? ViewFilter::All : ViewFilter::Unread), false);
+    if (account->kind == "readlater") {
+        openView(int(ViewKind::ReadLater), 0);
+    } else if (m_sidebar.contains(ViewKind::Feed, feed->id)) {
+        // Held, so its row shows whatever the mode, and revealed in any collapsed folder.
+        const int kind = int(ViewKind::Feed);
+        openView(kind, feed->id);
+        for (int row = m_sidebar.hiddenParentRow(kind, feed->id); row >= 0; row = m_sidebar.hiddenParentRow(kind, feed->id))
+            m_sidebar.toggleFolder(m_sidebar.rows().at(row).itemId);
+    } else {
+        openView(int(ViewKind::All), 0);
+    }
+    // As choosing it in the list does. An account that cannot change read state keeps it unread.
+    (void)setArticleFlags({id}, true, true);
+    emit articleOpenRequested(itemKey(id));
+    emit raiseRequested();
+    return Result<Unit>::success({});
+}
+
 Result<int> AppController::setArticleFlags(const QList<qint64>& ids, bool readFlag, bool value, qint64 accountId) {
     using R = Result<int>;
     const QString verb = readFlag ? (value ? "marked read" : "marked unread") : (value ? "starred" : "unstarred");

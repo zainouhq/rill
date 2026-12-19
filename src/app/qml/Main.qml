@@ -98,6 +98,16 @@ ApplicationWindow {
         currentArticleId = id
         if (mode === 1) { stackDepth = 3; focusPane(3) }
     }
+    // rill open: App.openArticle has selected the article's view and marked it read. Show it as if it had been
+    // chosen in the list, on top of Settings or the web page. A dialog keeps its input and focus.
+    function openArticle(id) {
+        articleList.select(id)
+        if (dialogs.dialogOpen) { currentArticleId = id; return }
+        if (settingsPage.open) settingsPage.close()
+        if (browserOpen) closeBrowser()
+        showArticle(id)
+        ensureFocusVisible(mode === 1 ? 3 : 2)
+    }
     function toggleAccounts() {
         accountsVisible = !accountsVisible
         if (accountsVisible) ensureFocusVisible(0); else ensureFocusVisible()
@@ -365,7 +375,8 @@ ApplicationWindow {
             else toast.dismissUndo()
         }
     }
-    Connections { target: App; function onToast(message) { toast.show(message) } function onRaiseRequested() { win.raise(); win.requestActivate() } }
+    Connections { target: App; function onToast(message) { toast.show(message) } function onRaiseRequested() { win.raise(); win.requestActivate() }
+        function onArticleOpenRequested(id) { win.openArticle(id) } }
 
     // ---- keyboard map -----------------------------------------------------------
     readonly property bool keysEnabled: !typing && !modal

@@ -36,7 +36,7 @@ const QStringList kQtValues{"-platform", "-platformpluginpath", "-platformtheme"
 
 const QStringList& writeCommands() {
     static const QStringList commands{"read", "unread", "star", "unstar", "save", "discover", "subscribe",
-                                      "unsubscribe", "import", "export", "refresh", "sync"};
+                                      "unsubscribe", "import", "export", "refresh", "sync", "open"};
     return commands;
 }
 

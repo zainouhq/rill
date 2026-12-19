@@ -20,6 +20,7 @@ Rectangle {
     property alias searchOpen: search.open
     property alias searchText: search.text
     property alias viewSwitch: viewSwitch
+    readonly property int currentIndex: list.currentIndex
     signal articleActivated(var id)
 
     // Stack mode: drag from the left edge to pop. Main.qml binds x: paneX + dragOffset.
@@ -57,6 +58,13 @@ Rectangle {
     function previous() {
         const row = navigationRow(false)
         activate(row === 0 ? App.articles.fetchNewer() - 1 : row - 1)
+    }
+    // Select an article chosen outside the list (rill open), in the view that already shows it. An article on a
+    // page the list has not loaded stays unselected until a reset finds it; the article pane shows it anyway.
+    function select(id) {
+        currentArticleId = id
+        list.currentIndex = App.articles.rowForArticle(id)
+        if (list.currentIndex >= 0) list.positionViewAtIndex(list.currentIndex, ListView.Contain)
     }
     function nextUnread() { const r = App.articles.nextUnreadRow(navigationRow()); if (r >= 0) activate(r) }
     function toggleRead() { if (currentArticleId > 0) App.setRead(currentArticleId, !App.articleDetails(currentArticleId).isRead) }
