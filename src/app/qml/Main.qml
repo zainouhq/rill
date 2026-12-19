@@ -22,6 +22,7 @@ ApplicationWindow {
     property int stackDepth: 2                                 // 0 accounts, 1 sidebar, 2 list, 3 article
     property int focusedPane: 2
     property var currentArticleId: 0
+    property int paneBeforeWebsite: -1                         // focused when the Website default took focus
     property alias confirmDialog: confirm
     property alias banner: banner
     property alias shortcutsDialog: shortcutsDlg
@@ -211,6 +212,15 @@ ApplicationWindow {
             stackMode: win.mode === 1
             articleId: win.currentArticleId
             onArticleFocusRequested: win.ensureFocusVisible(3)
+            // An automatic page takes focus like Right does. When it closes itself (the next story
+            // is not Website, or the load failed), focus goes back to the list it came from, so
+            // the next keys walk the list and Right can reopen it. Stack mode stays on the story.
+            onAutomaticWebsiteOpened: { win.paneBeforeWebsite = win.focusedPane; win.ensureFocusVisible(3) }
+            onAutomaticWebsiteClosed: function(returnFocus) {
+                const back = win.paneBeforeWebsite
+                win.paneBeforeWebsite = -1
+                if (returnFocus && back === 2 && win.focusedPane === 3 && win.mode !== 1) win.ensureFocusVisible(2)
+            }
             onReachedEnd: articleList.nextUnread()
             onPopRequested: win.popStack()
             Behavior on x { enabled: panes.animate; NumberAnimation { duration: Style.d(win.mode === 1 ? Style.stackPush : Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }

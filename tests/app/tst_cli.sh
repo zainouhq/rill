@@ -193,6 +193,12 @@ with db:
     db.execute('ALTER TABLE pending_actions RENAME COLUMN legacy TO delivery_started')
 assert query('status')['unread'] == 2
 with db:
+    db.execute('ALTER TABLE feeds RENAME COLUMN reading_mode TO legacy')
+run('status',code=1)
+with db:
+    db.execute('ALTER TABLE feeds RENAME COLUMN legacy TO reading_mode')
+assert query('status')['unread'] == 2
+with db:
     db.execute('ALTER TABLE folders RENAME COLUMN parent_id TO legacy')
 run('status',code=1)
 with db:
