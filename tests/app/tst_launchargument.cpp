@@ -9,6 +9,7 @@ private slots:
         QVERIFY(isLibraryQuery({"rill", "--db", "feeds", "status"}));
         QVERIFY(!isLibraryQuery({"rill", "--db", "status"}));
         QVERIFY(isLibraryQuery({"rill", "--account", "1", "--scope=feed:2", "--unread", "--limit", "search", "articles"}));
+        QVERIFY(isLibraryQuery({"rill", "--show-hidden", "status"}));
         QVERIFY(!isLibraryQuery({"rill", "--limit", "5", "https://host/status"}));
         QVERIFY(!isLibraryQuery({"rill", "--", "status"}));
         QVERIFY(isLibraryQuery({"rill", "folders"}) && isLibraryQuery({"rill", "--json", "accounts"}));
