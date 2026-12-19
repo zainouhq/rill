@@ -79,7 +79,7 @@ Panel {
   function selectedStory() { return storyIndex >= 0 ? rill.stories[storyIndex] : null }
   function problemText() {
     switch (rill.problem) {
-    case "missing": return strings.t("problem.missing").arg(rill.cfg.command)
+    case "missing": return Model.fill(strings.t("problem.missing"), [rill.cfg.command])
     case "unsupported": return strings.t("problem.unsupported")
     case "malformed": return strings.t("problem.malformed")
     case "timeout": return strings.t("problem.timeout")
@@ -91,10 +91,11 @@ Panel {
     var n = rill.notice
     if (!n) return ""
     if (n.code === "refreshed") return strings.t("notice.refreshed")
-    if (n.code === "refreshFailed") return strings.tn("notice.refreshFailed", n.names.length).arg(n.names.join(", "))
+    if (n.code === "refreshFailed") return Model.fill(strings.tn("notice.refreshFailed", n.names.length), [n.names.join(", ")])
     if (n.code === "timeout") return strings.t("problem.timeout")
-    if (n.code === "missing") return strings.t("problem.missing").arg(rill.cfg.command)
+    if (n.code === "missing") return Model.fill(strings.t("problem.missing"), [rill.cfg.command])
     if (n.code === "unsupported") return strings.t("problem.unsupported")
+    if (n.code === "openUnsupported") return strings.t("notice.openUnsupported")
     return n.detail ? n.detail : strings.t("notice.failed")
   }
   function ageText(publishedAt) {
@@ -106,7 +107,14 @@ Panel {
     if (root.unavailable) return root.problemText()
     if (!rill.loaded) return strings.t("loading")
     var count = rill.unreadCapped ? root.countText : Commons.I18n.formatNumber(rill.unread)
-    return strings.tn("tooltip.unread", rill.unread).arg(count).arg(root.filterLabel)
+    return Model.fill(strings.tn("tooltip.unread", rill.unread), [count, root.filterLabel])
+  }
+
+  // The shell's own notifications show the body as plain text. Without them, the command reads markup unless
+  // told the body is plain.
+  function notify(text) {
+    if (IpcRegistry.call("notifications", "notify", ["Rill", text, "normal"]).ran) return
+    Util.execArgv(["omarchy-notification-send", "-u", "normal", "--body-text", text, "Rill"])
   }
 
   // Bare `rill` starts the window, or brings an open one forward.
@@ -121,10 +129,15 @@ Panel {
     if (rill.open(story.id)) root.close()
   }
   function toggleStar(story) { if (story) rill.star(story.id, !story.starred) }
+  // The cursor moves to the next story on the same button, so pressing Enter on "mark read" again reads that
+  // one too, as holding m does. Removing the row resets the button, as a poll does: put it back.
   function markRead(story) {
     if (!story) return
     var next = rill.stories[storyIndex + 1] || rill.stories[storyIndex - 1] || null
-    if (rill.markRead(story.id)) root.selectedId = next ? next.id : ""
+    var stop = root.storyStop
+    if (!rill.markRead(story.id)) return
+    root.selectedId = next ? next.id : ""
+    root.storyStop = next ? stop : 0
   }
 
   function moveCursor(dx, dy) {
@@ -183,7 +196,7 @@ Panel {
     // Opening a story closes the panel, and a refresh can start from the bar: say what went wrong anyway.
     function onNoticeChanged() {
       if (!rill.notice || rill.notice.code === "refreshed" || root.opened) return
-      Util.notify("Rill", Model.notificationText(root.noticeText()), "normal")
+      root.notify(root.noticeText())
     }
   }
   onStoryIndexChanged: {
@@ -421,7 +434,8 @@ Panel {
         Text {
           Layout.fillWidth: true
           textFormat: Text.PlainText
-          text: row.story ? strings.t("story.meta").arg(rill.feedTitles[row.story.feedId] || strings.t("story.unknownFeed")).arg(root.ageText(row.story.publishedAt)) : ""
+          text: row.story ? Model.fill(strings.t("story.meta"), [rill.feedTitles[row.story.feedId] || strings.t("story.unknownFeed"),
+                                                                 root.ageText(row.story.publishedAt)]) : ""
           color: root.dim
           font.family: root.fontFamily
           font.pixelSize: Style.font.caption

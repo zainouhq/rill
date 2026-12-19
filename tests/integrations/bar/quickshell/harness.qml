@@ -169,6 +169,24 @@ ShellRoot {
         }, fail)
       }, fail)
     } },
+    { name: "a Rill from before rill open says so, and keeps working", run: function(next, fail) {
+      var c = make("noopen")
+      waitFor(function() { return c.loaded && !c.updating }, 5000, function() {
+        c.open("12")
+        waitFor(function() { return named("open").length === 1 && c.notice && !c.updating }, 5000, function() {
+          if (c.notice.code !== "openUnsupported") return fail(JSON.stringify(c.notice))
+          if (c.problem !== "" || !c.loaded) return fail("listing broke: " + c.problem)
+          next()
+        }, fail)
+      }, fail)
+    } },
+    { name: "an account that has gone resets the filter", run: function(next, fail) {
+      var c = make("normal", { account: "9" })
+      waitFor(function() { return c.filter.account === "" && c.loaded && !c.updating }, 5000, function() {
+        if (c.problem !== "" || c.unread !== 2) return fail(c.problem + " " + c.unread)
+        next()
+      }, fail)
+    } },
     { name: "star, read and open", run: function(next, fail) {
       var c = make("normal")
       waitFor(function() { return c.loaded && !c.updating }, 5000, function() {
@@ -192,7 +210,8 @@ ShellRoot {
         if (!c.refresh() || !c.refreshing || c.refresh()) return fail("refresh not single")
         root.calls = []
         c.requestUpdate()   // queries carry on during the refresh
-        waitFor(function() { return named("status").length === 1 }, 1800, function() {
+        c.open("12")        // and so do the story actions
+        waitFor(function() { return named("status").length === 1 && named("open").length === 1 }, 1800, function() {
           if (!c.refreshing) return fail("refresh ended early")
           waitFor(function() { return !c.refreshing && c.notice }, 8000, function() {
             if (c.notice.code !== "failed" || c.notice.detail !== "Timed out after 1 s.") return fail(JSON.stringify(c.notice))
@@ -219,6 +238,7 @@ ShellRoot {
         c.refresh()
         waitFor(function() { return !c.refreshing && c.notice }, 5000, function() {
           if (c.notice.code !== "refreshFailed" || JSON.stringify(c.notice.names) !== '["Remote"]') return fail(JSON.stringify(c.notice))
+          if (root.libraryChanges !== 1) return fail("the other monitors were not told: " + root.libraryChanges)
           if (c.problem !== "") return fail("an offline account is not a broken plugin: " + c.problem)
           next()
         }, fail)

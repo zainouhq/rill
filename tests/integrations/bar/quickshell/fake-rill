@@ -17,6 +17,7 @@ accounts) envelope '"items":[{"id":"1","kind":"local","name":"Local"},{"id":"2",
 feeds) envelope '"items":[{"accountId":"2","folderId":null,"id":"1","title":"Read Later"},{"accountId":"1","folderId":null,"id":"3","title":"Tech"},{"accountId":"5","folderId":null,"id":"4","title":"News"}],' ;;
 status)
     [[ $scenario == slowquery ]] && sleep 1
+    if [[ " $* " == *" --account 9 "* ]]; then echo "No account with that ID." >&2; exit 1; fi
     if [[ $scenario == empty ]]; then envelope '"unread":0,'; else envelope '"unread":2,'; fi ;;
 articles)
     if [[ $scenario == empty ]]; then envelope '"items":[],"next":null,'
@@ -25,7 +26,12 @@ articles)
     else envelope '"items":[{"feedId":"3","hidden":false,"id":"12","publishedAt":1700000100,"read":false,"starred":false,"title":"<b>Bold</b> <img src=\"https://example.invalid/t\">"},{"feedId":"4","hidden":false,"id":"11","publishedAt":1700000000,"read":false,"starred":true,"title":"Second"}],"next":null,'
     fi ;;
 star|unstar|read|unread) envelope '"changed":1,' ;;
-open) envelope "\"item\":{\"id\":\"$2\"}," ;;
+open)
+    if [[ $scenario == noopen ]]; then   # a Rill from before `rill open`
+        echo "Unknown command: open. Run 'rill -- open' to save it as a web address." >&2
+        exit 2
+    fi
+    envelope "\"item\":{\"id\":\"$2\"}," ;;
 refresh)
     case "$scenario" in
     hung) exec -a "$0 hung" sleep 120 ;;   # ignores --timeout: only the plugin's watchdog ends it

@@ -32,7 +32,8 @@ Scope {
   property bool updating: false
   property bool refreshing: false
   // The outcome of the last action, for a short while: { code, detail, names }. Codes: "refreshed",
-  // "refreshFailed" (names of failed accounts), "timeout", "failed", "missing", "unsupported".
+  // "refreshFailed" (names of failed accounts), "timeout", "failed", "missing", "unsupported" and
+  // "openUnsupported" (a Rill that lists and changes stories but predates `rill open`).
   property var notice: null
 
   // An action changed the library: copies of the widget on other monitors should update too.
@@ -65,12 +66,14 @@ Scope {
   function markRead(id) { return act("read", id) }
   function open(id) { return act("open", id) }
 
+  // A refresh runs beside the story actions, not ahead of them: Rill serves both at once, and opening a story
+  // must not wait for every feed to answer. At most one refresh runs.
   function refresh() {
     if (client.refreshing) return false
     client.refreshing = true
-    var args = Model.refreshArgs(client.cfg, client.filter, client.accounts, client.feeds)
-    // Rill stops at its own --timeout; the watchdog only catches a command that does not.
-    enqueue({ kind: "refresh", args: args, timeoutMs: (client.cfg.refreshTimeoutSec + 10) * 1000 })
+    var action = { kind: "refresh", args: Model.refreshArgs(client.cfg, client.filter, client.accounts, client.feeds),
+                   timeoutMs: (client.cfg.refreshTimeoutSec + 10) * 1000 }   // Rill stops at its own --timeout first
+    run(action.args, action.timeoutMs, function(r) { finishAction(action, r) })
     return true
   }
 
@@ -117,6 +120,7 @@ Scope {
       // A failed account still exits 1 and lists every account that ran.
       if (parsed.ok && (r.code === 0 || (r.code === 1 && parsed.failed.length > 0))) {
         showNotice(parsed.failed.length === 0 ? { code: "refreshed" } : { code: "refreshFailed", names: accountNames(parsed.failed) })
+        client.libraryChanged()   // new stories for the other monitors' copies too
       } else if (r.started && !r.timedOut && r.code === 0) {
         showNotice({ code: "failed", detail: "" })
       } else {
@@ -125,7 +129,9 @@ Scope {
     } else if (r.code === 0 && r.started && !r.timedOut && Model.parse(r.stdout, action.kind).ok) {
       client.libraryChanged()
     } else {
-      noteFailure(r.started && !r.timedOut && r.code === 0 ? { problem: "malformed", detail: "" } : Model.failure(r))
+      var f = r.started && !r.timedOut && r.code === 0 ? { problem: "malformed", detail: "" } : Model.failure(r)
+      if (action.kind === "open" && f.problem === "unsupported") showNotice({ code: "openUnsupported" })
+      else noteFailure(f)
     }
     update(true)
   }
@@ -211,6 +217,10 @@ Scope {
         // The lists may not have arrived either: ask again next time.
         client._listsWanted = client._listsWanted || client.accounts.length === 0
       }
+      // An account that has gone (status --account fails for it) takes the filter back to everything too.
+      if (Model.isId(client.filter.account) && client.accounts.length > 0
+          && !client.accounts.some(function(a) { return a.id === client.filter.account }))
+        Qt.callLater(function() { client.setFilter({}) })
       client.problem = outcome.problem
       client.problemDetail = outcome.detail
     } else if (generation !== client._generation) {

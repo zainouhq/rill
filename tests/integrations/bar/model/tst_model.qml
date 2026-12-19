@@ -181,10 +181,12 @@ TestCase {
         compare(Model.childEnvironment(undefined).QT_QPA_PLATFORMTHEME, null)
     }
 
-    // Notification bodies are markup: text from Rill must stay text.
-    function test_notificationText() {
-        compare(Model.notificationText("Feed 3: <b>gone</b> & <img src=x>"), "Feed 3: &lt;b&gt;gone&lt;/b&gt; &amp; &lt;img src=x&gt;")
-        compare(Model.notificationText(""), "")
+    // Placeholders filled in one pass: a feed title with %2 in it keeps it, and never takes the next value.
+    function test_fill() {
+        compare(Model.fill("%1 · %2", ["100%2F off", "5 min"]), "100%2F off · 5 min")
+        compare(Model.fill("%1 · %2", ["%1", "x"]), "%1 · x")
+        compare(Model.fill("%2 then %1", ["a", "b"]), "b then a")
+        compare(Model.fill("%1 and %3", ["a"]), "a and %3")
     }
 
     function test_labels() {

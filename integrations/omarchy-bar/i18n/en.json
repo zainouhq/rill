@@ -24,6 +24,7 @@
   "notice.refreshed": "Refreshed",
   "notice.refreshFailed": { "one": "Could not refresh %1", "other": "Could not refresh %1" },
   "notice.failed": "Rill could not do that",
+  "notice.openUnsupported": "This Rill is too old to open stories from the bar. Update Rill.",
   "problem.missing": "Rill isn't installed: no %1 command was found.",
   "problem.unsupported": "This Rill is too old for the bar. Install a Rill with the command line (output version 1).",
   "problem.malformed": "Rill answered in a way the bar can't read.",

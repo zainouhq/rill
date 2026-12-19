@@ -216,9 +216,13 @@ function childEnvironment(savedTheme) {
              QT_QPA_PLATFORMTHEME: typeof savedTheme === "string" && savedTheme !== "" ? savedTheme : null }
 }
 
-// A notification body is markup: escape text from Rill so it shows as written.
-function notificationText(text) {
-    return String(text || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+// A translated string with its %1, %2... placeholders filled in one pass, so a value that itself contains
+// "%2" (a feed title, an account name) is never filled again.
+function fill(template, values) {
+    return String(template).replace(/%([1-9])/g, function(match, n) {
+        var v = values[Number(n) - 1]
+        return v === undefined ? match : String(v)
+    })
 }
 
 function countLabel(count, capped) {
@@ -280,7 +284,7 @@ if (typeof module !== "undefined") {
         isId: isId, plainLine: plainLine, config: config, statusArgs: statusArgs, storiesArgs: storiesArgs,
         listArgs: listArgs, actionArgs: actionArgs, refreshArgs: refreshArgs, parse: parse, parseStatus: parseStatus,
         parseStories: parseStories, parseFeeds: parseFeeds, parseAccounts: parseAccounts, parseRefresh: parseRefresh,
-        failure: failure, childEnvironment: childEnvironment, keepSelection: keepSelection, notificationText: notificationText, countLabel: countLabel, age: age, feedTitles: feedTitles, filterOptions: filterOptions,
+        failure: failure, childEnvironment: childEnvironment, keepSelection: keepSelection, fill: fill, countLabel: countLabel, age: age, feedTitles: feedTitles, filterOptions: filterOptions,
         filterFrom: filterFrom, filterValue: filterValue
     }
 }

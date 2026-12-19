@@ -22,12 +22,13 @@ Rill's library or any other file.
 From a Rill checkout:
 
 ```bash
-cp -r integrations/omarchy-bar ~/.config/omarchy/plugins/zainou.rill
+mkdir -p ~/.config/omarchy/plugins/zainou.rill
+cp -r integrations/omarchy-bar/. ~/.config/omarchy/plugins/zainou.rill/
 omarchy plugin enable zainou.rill --section right
 ```
 
 To place it next to another widget, use `omarchy bar put zainou.rill --after omarchy.clock`. To update,
-copy the folder again: the bar reloads a plugin when its files change.
+run the same `cp` again from a newer checkout: the bar reloads a plugin when its files change.
 
 ## Remove
 
