@@ -63,11 +63,11 @@ Dialog {
             if (feeds.visible) { feeds.forceActiveFocus(); feeds.positionViewAtIndex(feeds.currentIndex, ListView.Contain) }
             else url.focusInput()
         }
-        function onFeedSubscribed() {
+        function onFeedSubscribed(accountId, notice) {
             if (!dlg.busy) return
             dlg.busy = false
             dlg.close()
-            App.toast("Subscribed")
+            App.toast(notice || "Subscribed")
         }
     }
 

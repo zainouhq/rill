@@ -13,6 +13,9 @@ Dialog {
     property var counts: ({})
     property var choices: []
     property var originalParentId: 0
+    // Miniflux deletes a category's feeds with it: only an empty one may be removed.
+    readonly property bool blocked: removing && !feed && !!remote && !!remote.removalDeletesFeeds
+                                    && (remote.feeds > 0 || !!remote.lastCategory)
     title: removing ? (feed ? "Remove subscription?" : remote ? "Remove category?" : "Remove folder?")
                     : feed ? "Edit subscription" : remote ? "Edit category" : itemId ? "Edit folder" : "New local folder"
 
@@ -41,7 +44,8 @@ Dialog {
             folders.currentIndex = choices.findIndex(c => c.id === originalParentId)
         }
         show()
-        if (remove) confirm.forceActiveFocus()
+        if (blocked) cancel.forceActiveFocus()
+        else if (remove) confirm.forceActiveFocus()
         else {
             name.focusInput()
             if (!remote) folders.positionViewAtIndex(folders.currentIndex, ListView.Contain)
@@ -57,7 +61,7 @@ Dialog {
     function finish() { committed = true; close() }
 
     function submit() {
-        if (!open || busy) return
+        if (!open || busy || blocked) return
         error.text = ""
         if (remote && !feed) {
             const title = name.text.trim()
@@ -75,8 +79,12 @@ Dialog {
                 error.text = "Enter a non-empty name."
                 return
             }
+            if (!removing && move && !category.text.trim() && !remote.defaultCategory) {
+                error.text = "Enter a category name."
+                return
+            }
             busy = true
-            // An empty category moves the feed to the account's default category.
+            // An empty category moves a FreshRSS feed to the account's default category.
             App.changeRemoteFeed(itemId, remote.stream, rename ? name.text : "", move ? category.text.trim() : null, removing ? counts : {})
             return
         }
@@ -157,6 +165,13 @@ Dialog {
             ? (dlg.remote ? "Unsubscribe on " + dlg.remote.accountName + " and delete local copies of "
                           : "Permanently delete this subscription and ") + dlg.counts.articles
                 + (dlg.counts.articles === 1 ? " article" : " articles") + " (" + dlg.counts.starred + " starred)?"
+            : dlg.blocked && !dlg.remote.feeds ? dlg.remote.provider
+                            + " needs at least one category. Create another before removing this one."
+            : dlg.blocked ? dlg.remote.provider + " would delete "
+                            + (dlg.remote.feeds === 1 ? "its feed" : "its " + dlg.remote.feeds + " feeds")
+                            + " and their articles, including starred ones, with this category. Move or unsubscribe "
+                            + (dlg.remote.feeds === 1 ? "it" : "them") + " first."
+            : dlg.remote && dlg.remote.removalDeletesFeeds ? "Delete this empty category on " + dlg.remote.accountName + "?"
             : dlg.remote ? "Delete this category on " + dlg.remote.accountName + "? "
                            + (dlg.remote.feeds === 1 ? "Its feed moves" : "Its " + dlg.remote.feeds + " feeds move")
                            + " to the default category. No articles are deleted."
@@ -187,8 +202,8 @@ Dialog {
     Caption {
         visible: !!dlg.remote && !dlg.removing
         text: !dlg.remote ? "" : dlg.feed
-            ? "Change the feed address in FreshRSS. Enter an existing or new category for " + dlg.remote.accountName
-              + ", or leave it empty for the default category."
+            ? "Change the feed address in " + dlg.remote.provider + ". Enter an existing or new category for "
+              + dlg.remote.accountName + (dlg.remote.defaultCategory ? ", or leave it empty for the default category." : ".")
             : "Renames the category on " + dlg.remote.accountName + " for all its feeds."
     }
     TextField {
@@ -246,13 +261,14 @@ Dialog {
         id: actions
         spacing: 8
         anchors.right: parent.right
-        ToolButton { glyph: Icons.close; label: "Cancel (Esc)"; onClicked: dlg.close() }
+        ToolButton { id: cancel; glyph: Icons.close; label: "Cancel (Esc)"; onClicked: dlg.close() }
         ToolButton {
             id: confirm
+            objectName: "removalConfirm"
             glyph: dlg.removing ? Icons.trash : Icons.check
             label: dlg.removing ? "Remove (Enter)" : "Save (Enter)"
             active: true
-            enabled: !dlg.busy
+            enabled: !dlg.busy && !dlg.blocked
             onClicked: dlg.submit()
         }
     }

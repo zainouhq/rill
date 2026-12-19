@@ -21,6 +21,10 @@ public:
     void setSourceFactory(SourceFactory f) { m_factory = std::move(f); m_capabilities.clear(); }
     SourceCapabilities capabilities(const AccountRecord& account) const;
     void applySubscriptionChange(SubscriptionChange change, Callback<Unit> done);
+    // Server-side extraction for a remote article. It runs beside sync jobs, not in their queue,
+    // two at a time. `started` runs when the request leaves that queue; returning false
+    // withdraws it, and `done` then fails as if the server were unreachable.
+    void fetchFullText(qint64 articleId, Callback<QString> done, std::function<bool()> started = {});
     // Reports how this one job ended: its error, empty on success, or nullopt if the account has no source.
     using JobDone = std::function<void(const std::optional<QString>& error)>;
     void refreshAccount(qint64 accountId, JobDone done = {});
@@ -62,6 +66,7 @@ private:
     bool applyBatch(const AccountRecord& account, const ItemBatch& batch, bool accountWideIds);
     void setSyncing(bool on);
     void maybePrune();
+    void pumpFullText();
 
     Store& m_store;
     ActionQueue m_queue;
@@ -75,6 +80,9 @@ private:
     bool m_followUp = false, m_followUpForce = false;   // refreshAll() arrived mid-run: go again once it ends
     QSet<qint64> m_pruneAccounts;
     QList<std::function<void()>> m_jobs;
+    struct FullTextRequest { qint64 articleId = 0; Callback<QString> done; std::function<bool()> started; };
+    QList<FullTextRequest> m_fullText;
+    int m_fullTextRunning = 0;
     std::function<qint64()> m_now;
     JobDone m_jobDone;   // the running account job's, if it asked for one
 };

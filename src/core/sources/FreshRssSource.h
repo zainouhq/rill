@@ -20,6 +20,8 @@ public:
     void pushAction(const PendingAction& action, const std::optional<ArticleRecord>& article, Callback<Unit> done) override;
     int readBatchSize() const override { return 100; }
     void pushReadBatch(const QStringList& remoteIds, Callback<Unit> done) override;
+    int unreadBatchSize() const override { return 100; }
+    void pushUnreadBatch(const QStringList& remoteIds, Callback<Unit> done) override;
     void applySubscriptionChange(const SubscriptionChange& change, Callback<Unit> done) override;
     static SourceCapabilities providerCapabilities() {
         using Kind = SubscriptionChange::Kind;

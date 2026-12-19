@@ -47,8 +47,9 @@ bool MinifluxSource::isCurrent() const {
         && m_version && m_store.dataVersion() == m_version;
 }
 
-void MinifluxSource::fetchSubscriptions(const QList<FeedRecord>&, Callback<SubscriptionSnapshot> done) {
-    using Response = Result<SubscriptionSnapshot>;
+void MinifluxSource::connectAccount(Callback<Unit> done) {
+    using Response = Result<Unit>;
+    if (m_connected) return done(Response::success({}));
     // A native keychain prompt can outlive the account job. Only the first
     // completion may release the queue, and a late key must never be used.
     auto* timer = new QTimer(this);
@@ -73,8 +74,16 @@ void MinifluxSource::fetchSubscriptions(const QList<FeedRecord>&, Callback<Subsc
             if (!result.ok) return done(Response::failure(result.error));
             if (result.value != m_account.username)
                 return done(Response::failure("auth: This key belongs to a different Miniflux user."));
-            listSubscriptions(done);
+            m_connected = true;
+            done(Response::success({}));
         });
+    });
+}
+
+void MinifluxSource::fetchSubscriptions(const QList<FeedRecord>&, Callback<SubscriptionSnapshot> done) {
+    connectAccount([this, done](Result<Unit> connected) {
+        if (!connected.ok) return done(Result<SubscriptionSnapshot>::failure(connected.error));
+        listSubscriptions(done);
     });
 }
 
@@ -348,4 +357,368 @@ void MinifluxSource::fetchStateIds(Callback<StateSnapshot> done) {
     done(Result<StateSnapshot>::success(std::move(m_state)));
 }
 
+
+void MinifluxSource::pushAction(const PendingAction& action, const std::optional<ArticleRecord>& article, Callback<Unit> done) {
+    // Map each intent to the state it asks for, never to a blind toggle.
+    const bool read = action.action == "read" || action.action == "unread";
+    const bool star = action.action == "star" || action.action == "unstar";
+    if (!read && !star) return done(Result<Unit>::failure("Unsupported Miniflux change " + action.action));
+    if (!article || article->remoteId.isEmpty()) return done(Result<Unit>::success({}));
+    const auto entry = article->remoteId.toLongLong();
+    if (entry <= 0) return done(Result<Unit>::failure("Invalid Miniflux entry"));
+    connectAccount([this, action, read, entry, done](Result<Unit> connected) {
+        if (!connected.ok) return done(connected);
+        if (read) setStatus({entry}, action.action, done);
+        else setStarred(entry, action.action == "star", done);
+    });
+}
+
+void MinifluxSource::pushStatus(const QStringList& remoteIds, const QString& status, Callback<Unit> done) {
+    QList<qint64> entries;
+    for (const auto& id : remoteIds) {
+        const auto entry = id.toLongLong();
+        if (entry <= 0) return done(Result<Unit>::failure("Invalid Miniflux entry"));
+        entries << entry;
+    }
+    connectAccount([this, entries, status, done](Result<Unit> connected) {
+        if (!connected.ok) return done(connected);
+        setStatus(entries, status, done);
+    });
+}
+
+void MinifluxSource::setStatus(const QList<qint64>& entries, const QString& status, Callback<Unit> done) {
+    // Setting a status is idempotent, so a retry after a lost reply is harmless.
+    QJsonArray ids;
+    for (auto entry : entries) ids.append(entry);
+    m_client.send("PUT", "entries", QJsonObject{{"entry_ids", ids}, {"status", status}}, [done](Result<QJsonDocument> r) {
+        done(r.ok ? Result<Unit>::success({}) : Result<Unit>::failure(r.error));
+    });
+}
+
+void MinifluxSource::setStarred(qint64 entry, bool starred, Callback<Unit> done) {
+    // The bookmark endpoint only toggles. A previous attempt may have been applied
+    // even though its reply was lost, so read the current flag before every toggle.
+    const auto path = "entries/" + QString::number(entry);
+    m_client.get(path, {}, [this, entry, starred, path, done](Result<QJsonDocument> current) {
+        if (!current.ok) {
+            // Miniflux answers in JSON when the entry is gone, for example after
+            // cleanup. Nothing remains to change, and a refresh drops the row.
+            if (m_client.lastStatus() == 404 && !m_client.lastErrorMessage().isEmpty())
+                return done(Result<Unit>::success({}));
+            return done(Result<Unit>::failure(current.error));
+        }
+        const auto row = current.value.object();
+        if (row.value("id").toInteger() != entry || !row.value("starred").isBool())
+            return done(Result<Unit>::failure("bad response: Invalid Miniflux entry."));
+        if (row.value("starred").toBool() == starred) return done(Result<Unit>::success({}));
+        m_client.send("PUT", path + "/bookmark", {}, [done](Result<QJsonDocument> r) {
+            done(r.ok ? Result<Unit>::success({}) : Result<Unit>::failure(r.error));
+        });
+    });
+}
+
+
+struct MinifluxSource::Edit {
+    explicit Edit(SubscriptionChange request) : change(std::move(request)) {}
+    SubscriptionChange change;
+    QSet<QString> required;   // feeds that must still be listed after the write
+    QString category;         // MoveFeed destination
+    QString created;          // feed ID returned by a subscription
+    bool posted = false;      // this attempt sent the subscription
+    bool titled = false;      // a subscription's chosen title has been sent
+    bool retitled = false;    // and sent once more after its request was lost
+    bool refused = false;     // the last write was definitely refused
+    QString reason;           // the server's explanation of that refusal
+};
+
+namespace {
+bool validId(const QString& id) {
+    const auto value = id.toLongLong();
+    return value > 0 && QString::number(value) == id;
+}
+const FolderRecord* categoryNamed(const SubscriptionSnapshot& snapshot, const QString& title, const QString& except = {}) {
+    // Miniflux compares category names without regard to case.
+    for (const auto& folder : snapshot.folders)
+        if (folder.remoteId != except && folder.title.compare(title, Qt::CaseInsensitive) == 0) return &folder;
+    return nullptr;
+}
+const FeedRecord* listedFeed(const SubscriptionSnapshot& snapshot, const QString& remoteId) {
+    for (const auto& feed : snapshot.feeds)
+        if (feed.remoteId == remoteId) return &feed;
+    return nullptr;
+}
+const FolderRecord* listedCategory(const SubscriptionSnapshot& snapshot, const QString& remoteId) {
+    for (const auto& folder : snapshot.folders)
+        if (folder.remoteId == remoteId) return &folder;
+    return nullptr;
+}
+}
+
+void MinifluxSource::applySubscriptionChange(const SubscriptionChange& request, Callback<Unit> done) {
+    using Kind = SubscriptionChange::Kind;
+    using Response = Result<Unit>;
+    m_confirmedSubscriptions.reset();
+    auto edit = std::make_shared<Edit>(request);
+    auto& change = edit->change;
+    change.title = change.title.trimmed();
+    change.category = change.category.trimmed();
+    if (change.kind == Kind::Subscribe) change.url = subscriptionUrl(change.url).toString(QUrl::FullyEncoded);
+    const bool folderChange = change.kind == Kind::RenameFolder || change.kind == Kind::RemoveFolder;
+    const bool feedChange = change.kind != Kind::Subscribe && !folderChange;
+    // Only this account's rows, bound to the remote IDs chosen when the edit was queued.
+    const auto feed = change.feedId ? m_store.feed(change.feedId) : std::nullopt;
+    const auto folder = change.folderId ? m_store.folder(change.folderId) : std::nullopt;
+    if (!capabilities().subscriptionChanges.contains(change.kind)
+        || (feedChange && (!feed || feed->accountId != m_account.id || feed->remoteId != change.feedRemoteId
+                           || !validId(change.feedRemoteId)))
+        || ((folderChange || change.folderId) && (!folder || folder->accountId != m_account.id
+                                                  || folder->remoteId != change.folderRemoteId
+                                                  || !validId(change.folderRemoteId)))
+        || (change.kind == Kind::Subscribe && change.url.isEmpty())
+        || ((change.kind == Kind::RenameFeed || change.kind == Kind::RenameFolder) && change.title.isEmpty()))
+        return done(Response::failure("Invalid Miniflux subscription change"));
+    if (change.kind == Kind::MoveFeed && change.folderRemoteId.isEmpty() && change.category.isEmpty())
+        return done(Response::failure("Miniflux keeps every feed in a category. Enter a category name."));
+    connectAccount([this, edit, done](Result<Unit> connected) {
+        if (!connected.ok) return done(connected);
+        // A previous attempt may have committed even if its reply never arrived.
+        listSubscriptions([this, edit, done](Result<SubscriptionSnapshot> before) {
+            if (!before.ok) return done(Response::failure(before.error));
+            planChange(edit, before.value, done);
+        });
+    });
+}
+
+void MinifluxSource::planChange(const std::shared_ptr<Edit>& edit, const SubscriptionSnapshot& before, Callback<Unit> done) {
+    using Kind = SubscriptionChange::Kind;
+    using Response = Result<Unit>;
+    const auto& change = edit->change;
+    QSet<QString> listed;
+    for (const auto& feed : before.feeds) listed.insert(feed.remoteId);
+    for (const auto& feed : m_store.feeds(m_account.id))
+        if (!feed.remoteId.isEmpty() && !listed.contains(feed.remoteId)
+            && (change.kind != Kind::Unsubscribe || feed.remoteId != change.feedRemoteId))
+            return done(Response::failure("Miniflux subscriptions changed. Refresh before editing."));
+    edit->required = listed;
+    if (change.kind == Kind::Unsubscribe) edit->required.remove(change.feedRemoteId);
+
+    const auto* feed = listedFeed(before, change.feedRemoteId);
+    const auto* category = listedCategory(before, change.folderRemoteId);
+    const auto name = category ? category->title : QString();
+    switch (change.kind) {
+    case Kind::Subscribe: {
+        const auto url = subscriptionUrl(change.url);
+        for (const auto& listed : before.feeds) {
+            const auto existing = subscriptionUrl(listed.url);
+            if (existing == url || (!change.resolvedUrlHash.isEmpty() && subscriptionHash(existing) == change.resolvedUrlHash))
+                return confirmChange(edit, before, {}, done);
+        }
+        if (!change.folderRemoteId.isEmpty() && !category) return done(Response::failure("Category no longer available"));
+        QJsonObject body{{"feed_url", change.url}};
+        if (category) body.insert("category_id", category->remoteId.toLongLong());
+        edit->posted = true;
+        return writeChange(edit, "POST", "feeds", body, done);
+    }
+    case Kind::RenameFeed:
+        if (!feed) return done(Response::failure("Subscription no longer available"));
+        if (feed->title == change.title) return confirmChange(edit, before, {}, done);
+        return writeChange(edit, "PUT", "feeds/" + change.feedRemoteId, {{"title", change.title}}, done);
+    case Kind::MoveFeed:
+        if (!feed) return done(Response::failure("Subscription no longer available"));
+        return moveFeed(edit, before, done);
+    case Kind::Unsubscribe:
+        if (!feed) {
+            // Never delete a local feed based on a single unexpected omission.
+            return listSubscriptions([this, edit, done](Result<SubscriptionSnapshot> after) {
+                if (!after.ok) return done(Response::failure(after.error));
+                confirmChange(edit, after.value, {}, done);
+            });
+        }
+        return writeChange(edit, "DELETE", "feeds/" + change.feedRemoteId, {}, done);
+    case Kind::RenameFolder:
+        if (!category) return done(Response::failure("Category no longer available"));
+        if (category->title == change.title) return confirmChange(edit, before, {}, done);
+        if (const auto* taken = categoryNamed(before, change.title, change.folderRemoteId))
+            return done(Response::failure(QStringLiteral("Miniflux already has a category named “%1”.").arg(taken->title)));
+        return writeChange(edit, "PUT", "categories/" + change.folderRemoteId, {{"title", change.title}}, done);
+    case Kind::RemoveFolder: {
+        if (!category) return confirmChange(edit, before, {}, done);
+        // Miniflux deletes a category's feeds and all their entries, starred ones included.
+        // Refuse unless the server lists the category as empty.
+        int feeds = 0;
+        for (auto it = before.feedFolderRemoteIds.cbegin(); it != before.feedFolderRemoteIds.cend(); ++it)
+            feeds += it.value() == change.folderRemoteId;
+        if (feeds)
+            return done(Response::failure(QStringLiteral("Miniflux would delete %1 with “%2”. Move or unsubscribe %3 first.")
+                                              .arg(feeds == 1 ? QStringLiteral("its feed") : QStringLiteral("its %1 feeds").arg(feeds),
+                                                   name, feeds == 1 ? QStringLiteral("it") : QStringLiteral("them"))));
+        if (before.folders.size() <= 1)
+            return done(Response::failure("Miniflux needs at least one category. Create another before removing this one."));
+        return writeChange(edit, "DELETE", "categories/" + change.folderRemoteId, {}, done);
+    }
+    case Kind::CreateFolder:
+        break;
+    }
+    done(Response::failure("Invalid Miniflux subscription change"));
+}
+
+void MinifluxSource::moveFeed(const std::shared_ptr<Edit>& edit, const SubscriptionSnapshot& before, Callback<Unit> done) {
+    using Response = Result<Unit>;
+    const auto& change = edit->change;
+    const auto* destination = change.folderRemoteId.isEmpty() ? categoryNamed(before, change.category)
+                                                              : listedCategory(before, change.folderRemoteId);
+    if (!destination && !change.folderRemoteId.isEmpty()) return done(Response::failure("Category no longer available"));
+    if (!destination) {
+        // A lost reply may follow a created category. Look it up by name before moving.
+        if (change.cancelled && change.cancelled()) return done(Response::failure("Subscription change cancelled"));
+        return m_client.send("POST", "categories", {{"title", change.category}}, [this, edit, done](Result<QJsonDocument> created) {
+            if (!created.ok && created.error.startsWith("auth:")) return done(Response::failure(created.error));
+            listSubscriptions([this, edit, done, created](Result<SubscriptionSnapshot> after) {
+                if (!after.ok) return done(Response::failure(created.ok ? after.error : created.error));
+                if (!categoryNamed(after.value, edit->change.category))
+                    return done(Response::failure(created.ok ? QStringLiteral("Miniflux did not confirm the new category. Refresh and retry.")
+                                                             : created.error));
+                moveFeed(edit, after.value, done);
+            });
+        });
+    }
+    edit->category = destination->remoteId;
+    const auto* feed = listedFeed(before, change.feedRemoteId);
+    if (!feed) return done(Response::failure("Subscription no longer available"));
+    const bool titleMatches = change.title.isEmpty() || feed->title == change.title;
+    if (titleMatches && before.feedFolderRemoteIds.value(feed->remoteId) == edit->category)
+        return confirmChange(edit, before, {}, done);
+    QJsonObject body{{"category_id", edit->category.toLongLong()}};
+    if (!change.title.isEmpty()) body.insert("title", change.title);
+    writeChange(edit, "PUT", "feeds/" + change.feedRemoteId, body, done);
+}
+
+void MinifluxSource::writeChange(const std::shared_ptr<Edit>& edit, const QByteArray& verb, const QString& path,
+                                 const QJsonObject& body, Callback<Unit> done) {
+    using Response = Result<Unit>;
+    if (edit->change.cancelled && edit->change.cancelled()) return done(Response::failure("Subscription change cancelled"));
+    m_client.send(verb, path, body, [this, edit, done](Result<QJsonDocument> result) {
+        if (!result.ok && result.error.startsWith("auth:")) return done(Response::failure(result.error));
+        // A definite refusal created nothing, including a proxy's 403 that is reported as a
+        // network problem. Only an answered or lost write may own the feed listed next.
+        const int status = m_client.lastStatus();
+        edit->refused = !result.ok && status >= 400 && status < 500 && status != 408 && status != 429;
+        edit->reason = edit->refused ? m_client.lastErrorMessage() : QString();
+        if (edit->refused && !edit->titled) edit->posted = false;
+        if (const auto id = remoteId(result.value.object().value("feed_id")); result.ok && !id.isEmpty()) edit->created = id;
+        // A lost or garbled reply may follow an applied write, and Miniflux may already
+        // hold the requested state. Let a fresh listing decide.
+        listSubscriptions([this, edit, done, error = result.ok ? QString() : result.error](Result<SubscriptionSnapshot> after) {
+            if (!after.ok) return done(Response::failure(error.isEmpty() ? after.error : error));
+            confirmChange(edit, after.value, error, done);
+        });
+    });
+}
+
+void MinifluxSource::confirmChange(const std::shared_ptr<Edit>& edit, const SubscriptionSnapshot& snapshot,
+                                   const QString& writeError, Callback<Unit> done) {
+    using Kind = SubscriptionChange::Kind;
+    const auto& change = edit->change;
+    auto missing = edit->required;
+    for (const auto& feed : snapshot.feeds) missing.remove(feed.remoteId);
+    const auto* feed = listedFeed(snapshot, change.feedRemoteId);
+    const auto* category = listedCategory(snapshot, change.folderRemoteId);
+    bool matched = false;
+    const FeedRecord* subscribed = nullptr;
+    switch (change.kind) {
+    case Kind::Subscribe: {
+        const auto url = subscriptionUrl(change.url);
+        for (const auto& listed : snapshot.feeds) {
+            const auto existing = subscriptionUrl(listed.url);
+            if (listed.remoteId == edit->created || existing == url
+                || (!change.resolvedUrlHash.isEmpty() && subscriptionHash(existing) == change.resolvedUrlHash))
+                subscribed = &listed;
+        }
+        matched = subscribed;
+        break;
+    }
+    case Kind::RenameFeed: matched = feed && feed->title == change.title; break;
+    case Kind::MoveFeed:
+        matched = feed && snapshot.feedFolderRemoteIds.value(feed->remoteId) == edit->category
+            && (change.title.isEmpty() || feed->title == change.title);
+        break;
+    case Kind::Unsubscribe: matched = !feed; break;
+    case Kind::RenameFolder: matched = category && category->title == change.title; break;
+    case Kind::RemoveFolder: matched = !category; break;
+    case Kind::CreateFolder: break;
+    }
+    if (!matched || !missing.isEmpty()) {
+        const bool definite = !writeError.isEmpty() && !writeError.startsWith("network:") && !writeError.startsWith("bad response:");
+        return done(Result<Unit>::failure(definite || (!writeError.isEmpty() && missing.isEmpty()) ? writeError
+                                          : QStringLiteral("Miniflux did not confirm the change. Refresh and retry.")));
+    }
+    // Miniflux takes no title when subscribing. Send the chosen one once the feed this
+    // attempt subscribed is listed, never to a feed that was already there, and once
+    // more if that request was lost. The subscription stands either way, so say what
+    // the server kept instead.
+    QString notice;
+    const bool retitle = subscribed && !change.title.isEmpty() && subscribed->title != change.title;
+    if (subscribed && !edit->posted) {
+        // Possibly from an earlier attempt whose reply was lost: never rename what may be another client's feed.
+        notice = QStringLiteral("This feed is already on Miniflux as “%1”.").arg(subscribed->title);
+        if (retitle) notice += QStringLiteral(" Rename it to “%1” in Edit subscription.").arg(change.title);
+    } else if (retitle && change.cancelled && change.cancelled()) {
+        notice = QStringLiteral("Subscribed. Miniflux kept the name “%1”.").arg(subscribed->title);
+    } else if (retitle) {
+        if (!edit->titled || (!edit->refused && !edit->retitled)) {
+            edit->retitled = edit->titled;
+            edit->titled = true;
+            edit->created = subscribed->remoteId;
+            return writeChange(edit, "PUT", "feeds/" + subscribed->remoteId, {{"title", change.title}}, done);
+        }
+        notice = QStringLiteral("Subscribed. Miniflux kept the name “%1”%2.")
+                     .arg(subscribed->title, edit->reason.isEmpty() ? QString() : ": " + edit->reason.chopped(edit->reason.endsWith('.')));
+    }
+    m_confirmedSubscriptions = snapshot;
+    done(Result<Unit>::success({}, notice));
+}
+
+
+void MinifluxSource::fetchFullText(const ArticleRecord& article, Callback<QString> done) {
+    using Response = Result<QString>;
+    const auto entry = article.remoteId.toLongLong();
+    if (entry <= 0) return done(Response::failure("Invalid Miniflux entry"));
+    const auto path = "entries/" + QString::number(entry);
+    connectAccount([this, path, feedText = HtmlText::toPlainText(article.contentHtml), done](Result<Unit> connected) {
+        if (!connected.ok) return done(Response::failure(connected.error));
+        // Without update_content the server only reads the page; the stored entry stays as it is.
+        // An error status, such as the 500 Miniflux sends when its scraper fails, concerns this
+        // article alone. Only a missing or stalled response says the server is unreachable.
+        const auto failed = [this](const QString& error) {
+            return error.startsWith("network:") && m_client.lastStatus() >= 400
+                ? QStringLiteral("Miniflux could not extract this article") : error;
+        };
+        m_client.get(path + "/fetch-content", {}, [this, path, feedText, failed, done](Result<QJsonDocument> result) {
+            if (!result.ok) return done(Response::failure(failed(result.error)));
+            const auto content = result.value.object().value("content");
+            const auto text = content.isString() ? HtmlText::toPlainText(content.toString()) : QString();
+            if (text.isEmpty()) return done(Response::failure("Miniflux found no full text"));
+            // When its scraper finds nothing, Miniflux returns the stored entry instead. Refreshes
+            // skip content edits, so compare with the server's copy, not only with Rill's.
+            m_client.get(path, {}, [text, feedText, failed, html = content.toString(), done](Result<QJsonDocument> stored) {
+                // A copy Rill cannot check stays a fallback behind its own extractor.
+                const auto fallback = [&](const QString& error, bool keep) {
+                    auto r = Response::failure(error);
+                    if (keep && text != feedText) r.value = html;
+                    return r;
+                };
+                if (!stored.ok) return done(fallback(failed(stored.error), true));
+                const auto row = stored.value.object();
+                const auto current = row.value("content");
+                if (!current.isString()) return done(fallback(QStringLiteral("Invalid Miniflux entry."), true));
+                if (HtmlText::toPlainText(current.toString()) != text && text != feedText) return done(Response::success(html));
+                // A crawler feed's stored copy is either the crawled article or, after a failed
+                // crawl, the summary. Nothing tells them apart, so offer it only as a fallback.
+                auto r = Response::failure(QStringLiteral("Miniflux found no full text"));
+                if (row.value("feed").toObject().value("crawler").toBool()) r.value = current.toString();
+                done(r);
+            });
+        });
+    });
+}
 }

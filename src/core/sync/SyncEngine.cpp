@@ -130,6 +130,40 @@ void SyncEngine::applySubscriptionChange(SubscriptionChange change, Callback<Uni
     if (!m_syncing) { setSyncing(true); runNext(); }
 }
 
+void SyncEngine::fetchFullText(qint64 articleId, Callback<QString> done, std::function<bool()> started) {
+    m_fullText.append({articleId, std::move(done), std::move(started)});
+    pumpFullText();
+}
+
+void SyncEngine::pumpFullText() {
+    // Like local extraction: two at a time and newest first, so holding J in an
+    // always-Reader feed favours the article on screen over ones already passed.
+    while (m_fullTextRunning < 2 && !m_fullText.isEmpty()) {
+        auto request = m_fullText.takeLast();
+        const auto article = m_store.article(request.articleId);
+        const auto feed = article ? m_store.feed(article->feedId) : std::nullopt;
+        const auto account = feed ? m_store.account(feed->accountId) : std::nullopt;
+        auto* source = account && !article->remoteId.isEmpty() && capabilities(*account).fullText && m_factory
+            ? m_factory(*account, this) : nullptr;
+        if (!source) {
+            request.done(Result<QString>::failure("Full text unavailable"));
+            continue;
+        }
+        if (request.started && !request.started()) {
+            source->deleteLater();
+            request.done(Result<QString>::failure("network: Server unreachable"));
+            continue;
+        }
+        ++m_fullTextRunning;
+        source->fetchFullText(*article, [this, source, done = std::move(request.done)](Result<QString> result) {
+            source->deleteLater();
+            --m_fullTextRunning;
+            done(std::move(result));
+            pumpFullText();
+        });
+    }
+}
+
 void SyncEngine::runChange(const SubscriptionChange& change, Callback<Unit> done) {
     const auto account = m_store.account(change.accountId);
     auto request = change;
@@ -177,7 +211,11 @@ void SyncEngine::runChange(const SubscriptionChange& change, Callback<Unit> done
             else if (!result.ok && result.error == "Subscription change cancelled")
                 if (const auto conflict = pendingConflict(account.id, request); !conflict.isEmpty())
                     result = Result<Unit>::failure(conflict);
-            if (result.ok && source->confirmedSubscriptions()) result = commitChange(account, request, *source);
+            if (result.ok && source->confirmedSubscriptions()) {
+                auto notice = std::move(result.notice);
+                result = commitChange(account, request, *source);
+                if (result.ok) result.notice = std::move(notice);
+            }
             done(result);
             // Let an expired session reach the same sign-in recovery as a refresh.
             if (result.error.startsWith("auth:")) { finishAccount(source, account, result.error); return; }
@@ -199,10 +237,11 @@ Result<Unit> SyncEngine::commitChange(const AccountRecord& account, const Subscr
     for (const auto& feed : m_store.feeds(account.id))
         if (feed.id != removing && !feed.remoteId.isEmpty() && !listed.contains(feed.remoteId))
             error = QStringLiteral("Subscriptions changed during the edit. Refresh to reconcile.");
-    // FreshRSS has the change by now. An edit queued meanwhile must not lose its
+    // The server has the change by now. An edit queued meanwhile must not lose its
     // feed or folder locally before it is sent, so leave the snapshot to a refresh.
     if (error.isEmpty() && !pendingConflict(account.id, change).isEmpty())
-        error = QStringLiteral("FreshRSS saved the change. Refresh to update Rill after queued edits are sent.");
+        error = QStringLiteral("%1 saved the change. Refresh to update Rill after queued edits are sent.")
+                    .arg(account.kind == "miniflux" ? QStringLiteral("Miniflux") : QStringLiteral("FreshRSS"));
     if (error.isEmpty() && change.kind == SubscriptionChange::Kind::RenameFolder) {
         // Carry the folder over to its new stream instead of replacing it.
         const auto dest = QStringLiteral("user/-/label/") + change.title.trimmed();
