@@ -3,6 +3,10 @@
 namespace rill::schema {
 
 inline constexpr int kVersion = 5;
+// The oldest version the read-only query commands read. Version 5 only adds an
+// index, so a library an older window still holds at version 4 reads the same.
+// Raise it with any change that queries depend on.
+inline constexpr int kOldestReadable = 4;
 // Keep the pre-release v1 baseline intact. New databases take the same
 // migration path as existing libraries.
 inline constexpr char kSchema[] = R"SQL(

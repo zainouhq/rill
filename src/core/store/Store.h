@@ -103,7 +103,7 @@ public:
     ~Store() override;
 
     bool open(const QString& path, QString* error = nullptr);
-    // One read-only snapshot of an existing, current library. No migrations.
+    // One read-only snapshot of an existing library at schema::kOldestReadable or later. No migrations.
     bool openSnapshot(const QString& path, QString* error = nullptr);
     // Remove an empty WAL log and shared memory left by read-only connections
     // when no other connection has the library open.

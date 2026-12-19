@@ -1,6 +1,9 @@
 # Query the local library
 
-Use an existing library created by the current Rill schema. Queries read one
+Use an existing library created by the current Rill schema. Queries also read
+a version 4 library, which differs only by an index, so they keep working while
+an older Rill window that is still open holds the library at version 4. An older
+schema needs the upgrade: quit any running Rill and open Rill once. Queries read one
 committed SQLite snapshot, even with Rill open. They never start the GUI,
 refresh feeds, forward requests, migrate the library or mark articles read.
 Unsaved GUI changes become visible after commit. SQLite may use WAL shared

@@ -311,6 +311,12 @@ run('status',code=1)
 with db:
     db.execute('ALTER TABLE articles RENAME COLUMN legacy TO filtered')
 assert query('status')['unread'] == 2
+# A version 4 library, as an older window that is still open keeps it after a package upgrade.
+with db:
+    db.execute('DROP INDEX articles_published')
+    db.execute('UPDATE schema_version SET version=4')
+assert query('status')['unread'] == 2
+assert db.execute('SELECT version FROM schema_version').fetchone() == (4,)
 with db:
     db.execute('UPDATE schema_version SET version=1')
 assert 'Open it once' in run('status',code=1)

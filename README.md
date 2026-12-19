@@ -289,9 +289,11 @@ version 1 upgrade records which queued edits may already have reached the
 server. Existing queued edits are treated as potentially sent so undo can
 correct them on the next sync. Version 4 adds rules that hide articles; an
 upgraded library starts with none, so every article stays visible. Version 5
-adds an index that keeps the first page of All Articles and Today quick in large
-libraries when no account is selected; it changes no articles, flags or queued
-edits. Failed upgrades roll back. Earlier builds cannot open a version 5
+adds an index that keeps the first page of All Articles, Today, accounts and
+folders quick in large libraries; it changes no articles, flags or queued edits.
+The query commands also read a version 4 library, so they keep working while an
+older Rill window is still open after a package upgrade; quit that window to
+upgrade. Failed upgrades roll back. Earlier builds cannot open a version 5
 database: their window reports an incompatible development database, and their
 `rill` query commands report one created by a newer version. Use this build, or
 restore the backup you made before upgrading as described below.

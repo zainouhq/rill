@@ -2253,11 +2253,24 @@ private slots:
             q.finish();
             QVERIFY(!indexed(q));                                        // nothing half-applied
             {
+                // Queries still read it: an older window may keep the library at version 4
+                // after the package was upgraded, and launching Rill only raises that window.
                 Store snapshot; QString error;
-                QVERIFY(!snapshot.openSnapshot(path, &error));
-                QVERIFY2(error.contains("Open it once"), qPrintable(error));
+                QVERIFY2(snapshot.openSnapshot(path, &error), qPrintable(error));
+                QCOMPARE(snapshot.articles({ViewKind::All}).size(), 2);
+                ViewSelector account; account.accountId = snapshot.accounts().first().id;
+                QCOMPARE(snapshot.articlePage(account).rows.size(), 2);
+                QCOMPARE(snapshot.schemaVersion(), 4);
             }
             QVERIFY(q.exec("DROP TRIGGER reject_v5"));
+            {
+                // An older schema still needs the upgrade, which an older open window keeps from running.
+                QVERIFY(q.exec("UPDATE schema_version SET version=3"));
+                Store snapshot; QString error;
+                QVERIFY(!snapshot.openSnapshot(path, &error));
+                QVERIFY2(error.contains("Open it once") && error.contains("quit it first"), qPrintable(error));
+                QVERIFY(q.exec("UPDATE schema_version SET version=4"));
+            }
             db.close();
         }
         {

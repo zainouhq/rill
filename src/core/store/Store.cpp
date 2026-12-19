@@ -175,7 +175,8 @@ bool Store::openSnapshot(const QString& path, QString* error) {
         return fail("Cannot read the library: " + q.lastError().text());
     const int version = q.value(0).toInt();
     q.finish();
-    if (version < schema::kVersion) return fail("The library needs an upgrade. Open it once in Rill, then retry.");
+    if (version < schema::kOldestReadable)
+        return fail("The library needs an upgrade. Open it once in Rill, then retry. If Rill is already open, quit it first.");
     if (version > schema::kVersion) return fail("The library was created by a newer version of Rill.");
     if (!hasLibraryColumns(m_db) || !hasFeedPreferences(m_db) || !hasQueueColumns(m_db) || !hasFilterColumns(m_db))
         return fail("Incompatible library schema.");
