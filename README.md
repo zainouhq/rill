@@ -56,7 +56,8 @@ Accounts stays hidden until you press `Left` on the subscriptions pane; `Right` 
   on a FreshRSS server, and are left out of lists, search, counts and Mark all read. Starred and
   Read Later articles are never hidden. Switch a rule off or edit it to bring its articles back,
   or turn on **Show hidden articles** to list them, marked “Hidden”. While shown, they count and
-  are marked read like other articles.
+  are marked read like other articles. Because hidden articles stay unread, “Keep read articles
+  for” never removes them; show them and mark them read to let them go.
 - **Keyboard.** `Left` / `Right` move between panes. `J` / `K` and `Down` / `Up` step through
   the focused pane; in the article pane, `Down` / `Up` scroll instead. `Space` pages down and moves
   on to the next unread article at the end. Press `A` to mark all read. Use

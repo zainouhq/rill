@@ -41,7 +41,8 @@ public:
     static QRegularExpression compile(const FilterRule& rule);
 
     ContentFilter() = default;
-    // Keeps enabled rules that pass validate(), in the given order.
+    // Keeps enabled rules that pass validate()'s checks other than timing, in
+    // the given order. Every match stays bounded by the backtracking limit.
     explicit ContentFilter(const QList<FilterRule>& rules);
 
     bool isEmpty() const { return m_rules.isEmpty(); }

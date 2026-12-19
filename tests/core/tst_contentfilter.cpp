@@ -97,7 +97,20 @@ private slots:
         const auto error = ContentFilter::validate(rule);
         QVERIFY2(error.contains(reason), qPrintable(error));
         QVERIFY2(timer.elapsed() < 2000, "validation must not freeze");
-        QVERIFY(ContentFilter({rule}).isEmpty());
+        // Building a filter skips only the timing probe; the match limit bounds those rules.
+        QCOMPARE(ContentFilter({rule}).isEmpty(), !error.startsWith("This pattern is too slow"));
+    }
+    void storedRulesNeverDependOnTiming() {
+        // A rule saved earlier must keep hiding articles even when this
+        // machine would time its probes differently now.
+        const auto rule = regex("(a|aa)+$");
+        QVERIFY(ContentFilter::validate(rule).startsWith("This pattern is too slow"));
+        const ContentFilter filter({rule});
+        QVERIFY(!filter.isEmpty());
+        QVERIFY(filter.matchingRule("aaaa", {}));
+        QVERIFY(!filter.matchingRule("aaab", {}));
+        for (int i = 0; i < 200; ++i)
+            QVERIFY(!ContentFilter({regex("\\b(bitcoin|ethereum|nft)s?\\b")}).isEmpty());
     }
     void validationNeedsAField() {
         QVERIFY(ContentFilter::validate(plain("x", false, false)).contains("title or summary"));

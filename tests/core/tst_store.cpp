@@ -2131,7 +2131,7 @@ private slots:
     void invalidOrSlowRulesChangeNothing() {
         Store s; QVERIFY(s.open(":memory:"));
         const auto f = makeFixture(&s);
-        s.upsertArticles(f.feedA, {item("a1", "aaaa", 1)}, 1000);
+        s.upsertArticles(f.feedA, {item("a1", "aaaa", 1), item("a2", "aaaa again", 2), item("a3", "aaaa once more", 3)}, 1000);
         QSignalSpy changed(&s, &Store::articlesChanged);
         FilterRule bad; bad.pattern = "(unclosed"; bad.regex = true;
         QVERIFY(s.saveFilterRule(bad).error.contains("Invalid regular expression"));
@@ -2158,10 +2158,10 @@ private slots:
         // Disabling only removes work, so it never needs the budget. Enabling does.
         QVERIFY(s.setFilterRuleEnabled(kept.id, false).isEmpty());
         QCOMPARE(changed.count(), 1);
-        QCOMPARE(s.articles({ViewKind::All}).size(), 1);
+        QCOMPARE(s.articles({ViewKind::All}).size(), 3);
         QVERIFY(s.setFilterRuleEnabled(kept.id, true).contains("too slow"));
         QVERIFY(!s.filterRules().first().enabled);
-        QCOMPARE(s.articles({ViewKind::All}).size(), 1);
+        QCOMPARE(s.articles({ViewKind::All}).size(), 3);
     }
     void secondConnectionUsesStoredRules() {
         QTemporaryDir dir;

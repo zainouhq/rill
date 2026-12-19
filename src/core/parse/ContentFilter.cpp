@@ -1,6 +1,7 @@
 #include "ContentFilter.h"
 #include <QElapsedTimer>
 #include <QSet>
+#include <limits>
 
 namespace rill {
 
@@ -164,9 +165,8 @@ QStringList probes(const QString& pattern) {
     return out;
 }
 
-}
-
-QString ContentFilter::validate(const FilterRule& rule) {
+// Everything validate() checks except timing, which depends on machine load.
+QString checkStructure(const FilterRule& rule) {
     const auto pattern = rule.regex ? rule.pattern : rule.pattern.simplified();
     if (pattern.trimmed().isEmpty()) return QStringLiteral("Enter a word, phrase or regular expression.");
     if (pattern.size() > ContentFilter::kMaxPatternLength)
@@ -183,23 +183,34 @@ QString ContentFilter::validate(const FilterRule& rule) {
     if (!expression.isValid()) return QStringLiteral("Invalid regular expression: %1").arg(expression.errorString());
     if (expression.match(QString()).hasMatch())
         return QStringLiteral("This pattern matches empty text, so it would hide every article.");
-    if (!rule.regex) return {};
+    return {};
+}
+
+}
+
+QString ContentFilter::validate(const FilterRule& rule) {
+    if (auto error = checkStructure(rule); !error.isEmpty() || !rule.regex) return error;
+    const auto pattern = rule.pattern;
+    const auto expression = compile(rule);
     // Qt reports a match that hit the backtracking limit as no match. Time
     // each probe under two limits instead: an ordinary pattern stops long
     // before either, while one that runs until stopped takes about four
-    // times longer under the larger limit, on any machine.
+    // times longer under the larger limit, on any machine. The fastest of
+    // three runs ignores a thread that was paused once.
     QRegularExpression wider(limited(pattern, kMatchLimit * 4), kOptions);
     wider.optimize();
+    (void)expression.match(QStringLiteral("x"));   // compile both before timing
+    (void)wider.match(QStringLiteral("x"));
     QElapsedTimer timer;
     for (const auto& text : probes(pattern)) {
-        qint64 narrowNanos = 0, wideNanos = 0;
-        for (int round = 0; round < 2; ++round) {   // the first round also compiles both
+        qint64 narrowNanos = std::numeric_limits<qint64>::max(), wideNanos = narrowNanos;
+        for (int round = 0; round < 3; ++round) {
             timer.start();
             (void)expression.match(text);
-            narrowNanos = timer.nsecsElapsed();
+            narrowNanos = std::min(narrowNanos, timer.nsecsElapsed());
             timer.start();
             (void)wider.match(text);
-            wideNanos = timer.nsecsElapsed();
+            wideNanos = std::min(wideNanos, timer.nsecsElapsed());
         }
         if (wideNanos > 100'000 && wideNanos > 2 * narrowNanos)
             return QStringLiteral("This pattern is too slow to run on every article. Simplify repeated or alternative parts.");
@@ -227,7 +238,9 @@ QRegularExpression ContentFilter::compile(const FilterRule& rule) {
 
 ContentFilter::ContentFilter(const QList<FilterRule>& rules) {
     for (const auto& rule : rules) {
-        if (!rule.enabled || !validate(rule).isEmpty()) continue;
+        // Stored rules passed validate() when saved. Its timing probe could drop
+        // one under load, so only the deterministic checks apply here.
+        if (!rule.enabled || !checkStructure(rule).isEmpty()) continue;
         m_rules.append({rule.id, compile(rule), rule.title, rule.summary});
     }
 }

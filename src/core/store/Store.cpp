@@ -2024,10 +2024,14 @@ QString busy() { return QStringLiteral("The library is busy. Try again in a mome
 QString tooSlow(const FilterRule& rule) {
     return QStringLiteral("“%1” is too slow to run on every article. Simplify the pattern.").arg(rule.pattern);
 }
-// The first rule whose matches cost more than the budget allows, if any.
+// The first rule whose matches cost more than the budget allows, if any. The
+// slowest match is left out, so one pause of the thread cannot reject a rule.
 std::optional<qint64> overBudget(const ContentFilter::Stats& stats, const Store::FilterBudget& budget) {
-    for (auto it = stats.cbegin(); it != stats.cend(); ++it)
-        if (it->evaluations >= budget.minSamples && it->nanos > budget.maxAverageNanos * it->evaluations) return it.key();
+    for (auto it = stats.cbegin(); it != stats.cend(); ++it) {
+        const auto samples = it->evaluations - 1;
+        if (samples >= std::max(budget.minSamples, 1) && it->nanos - it->worstNanos > budget.maxAverageNanos * samples)
+            return it.key();
+    }
     return std::nullopt;
 }
 FilterRule normalized(FilterRule rule) {
