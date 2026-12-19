@@ -1236,6 +1236,11 @@ QString Store::viewWhere(const ViewSelector& view, QVariantList& binds, const QS
         where = "a.feed_id IN (SELECT f.id FROM feeds f JOIN accounts ac ON ac.id = f.account_id WHERE ac.kind = 'readlater')"; break;
     case ViewKind::Folder: binds << view.id; where = "a.feed_id IN (" + folderFeeds + ")"; break;
     case ViewKind::Feed: binds << view.id; where = "a.feed_id = ?"; break;
+    // Outside the sticky clause too: a row kept on screen leaves with its day.
+    case ViewKind::Today:
+        binds << view.day.start << view.day.end;
+        where = "a.published_at >= ? AND a.published_at < ?";
+        break;
     }
     if (view.accountId != 0) {
         binds << view.accountId;
@@ -1932,7 +1937,7 @@ QList<ArticleRecord> Store::searchAmong(const QList<qint64>& ids, const SearchQu
     return out;
 }
 
-UnreadCounts Store::unreadCounts(bool includeHidden) const {
+UnreadCounts Store::unreadCounts(bool includeHidden, std::optional<DayInterval> today) const {
     UnreadCounts c;
     QHash<qint64, qint64> parents;
     {
@@ -1987,6 +1992,24 @@ UnreadCounts Store::unreadCounts(bool includeHidden) const {
         addToFolders(c.starredPerFolder, feedId, n);
         if (feedIsReadLater.value(feedId)) c.readLaterStarred += n;
         c.starredPerAccount[feedAccount.value(feedId)] += n;
+    }
+    if (!today) return c;
+    // Both scans use the flag's (flag, published_at) index.
+    const auto visible = includeHidden ? QString() : QStringLiteral(" AND ") + kVisible;
+    for (const bool starred : {false, true}) {
+        QSqlQuery day(m_db);
+        day.prepare(QStringLiteral("SELECT a.feed_id, COUNT(*) FROM articles a WHERE %1 "
+                                   "AND a.published_at >= ? AND a.published_at < ?%2 GROUP BY a.feed_id")
+                        .arg(starred ? QStringLiteral("a.is_starred = 1") : QStringLiteral("a.is_read = 0"),
+                             starred ? QString() : visible));
+        day.addBindValue(today->start);
+        day.addBindValue(today->end);
+        exec(day, "unreadCounts/today");
+        while (day.next()) {
+            const int n = day.value(1).toInt();
+            (starred ? c.todayStarred : c.today) += n;
+            (starred ? c.todayStarredPerAccount : c.todayPerAccount)[feedAccount.value(day.value(0).toLongLong())] += n;
+        }
     }
     return c;
 }

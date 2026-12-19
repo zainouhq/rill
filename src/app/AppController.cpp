@@ -365,6 +365,8 @@ int AppController::markAllRead(int viewKind, const QVariant& idValue) {
         case ViewKind::All: scope = "all"; break;
         case ViewKind::Feed: scope = "feed:" + QString::number(v.id); break;
         case ViewKind::Folder: scope = "folder:" + QString::number(v.id); break;
+        // A server marks a stream read up to a time, never from one: it would clear earlier days too.
+        case ViewKind::Today:
         case ViewKind::ReadLater: break;
         }
     }

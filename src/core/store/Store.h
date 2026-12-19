@@ -43,6 +43,9 @@ struct UnreadCounts {
     QHash<qint64, int> starredPerAccount;
     int starred = 0;
     int readLaterStarred = 0;
+    // Within the day passed to unreadCounts(): unread, and starred read or not.
+    int today = 0, todayStarred = 0;
+    QHash<qint64, int> todayPerAccount, todayStarredPerAccount;
 };
 
 // One account, in display order within each parent. Key 0 holds the roots.
@@ -222,7 +225,8 @@ public:
                                 int offset = 0, const QSet<qint64>& hidden = {}, bool* ok = nullptr) const;
     QList<ArticleRecord> searchAmong(const QList<qint64>& ids, const SearchQuery& query,
                                      Fields fields = Fields::Full, bool* ok = nullptr) const;
-    UnreadCounts unreadCounts(bool includeHidden = false) const;
+    // With a day, also counts the articles published within it, as the Today view lists them.
+    UnreadCounts unreadCounts(bool includeHidden = false, std::optional<DayInterval> today = {}) const;
     // Deletes read, unstarred articles published before the retention cutoff, except Read Later and
     // rows a pending action still refers to; leaves a tombstone so a later fetch can't re-insert them.
     int prune(int retentionDays, qint64 now, const QList<qint64>& accountIds = {});

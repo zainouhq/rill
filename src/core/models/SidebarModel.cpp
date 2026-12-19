@@ -109,7 +109,7 @@ bool SidebarModel::shownSetChanged() const {
 int SidebarModel::rowForView(int viewKind, const QVariant& itemIdValue) const {
     const auto itemId = itemIdValue.toLongLong();
     for (int i = 0; i < m_rows.size(); ++i)
-        if (m_rows[i].viewKind == viewKind && (viewKind < int(ViewKind::Folder) || m_rows[i].itemId == itemId)) return i;
+        if (m_rows[i].viewKind == viewKind && (m_rows[i].kind == "smart" || m_rows[i].itemId == itemId)) return i;
     return -1;
 }
 
@@ -201,6 +201,9 @@ int SidebarModel::countFor(const Row& row, const UnreadCounts& counts) const {
         switch (ViewKind(row.viewKind)) {
         case ViewKind::All:
             return m_accountFilter ? perAccount.value(m_accountFilter) : starred ? counts.starred : counts.total;
+        case ViewKind::Today:
+            if (m_accountFilter) return (starred ? counts.todayStarredPerAccount : counts.todayPerAccount).value(m_accountFilter);
+            return starred ? counts.todayStarred : counts.today;
         // Read Later rows belong to their own account, so any other filter leaves the view empty.
         case ViewKind::ReadLater:
             if (m_accountFilter != 0 && m_accountFilter != m_readLaterAccount) return 0;
@@ -246,7 +249,7 @@ void SidebarModel::rebuild() {
     // Read counts and membership from one snapshot. Leave the current rows
     // and lookup sets together if any part of the read fails.
     if (!m_store.beginBulk()) return;
-    const auto counts = m_store.unreadCounts(m_includeHidden);
+    const auto counts = m_store.unreadCounts(m_includeHidden, m_today);
     const auto accounts = m_store.accounts();
     QHash<qint64, SubscriptionTree> trees;
     for (const auto& acc : accounts)
@@ -256,7 +259,7 @@ void SidebarModel::rebuild() {
     QList<Row> rows;
     const auto smart = [](const QString& title, ViewKind k) { Row r; r.kind = "smart"; r.title = title; r.viewKind = int(k); return r; };
     const QString top = m_mode == ViewFilter::Unread ? "All Unread" : m_mode == ViewFilter::Starred ? "All Starred" : "All Articles";
-    rows << smart(top, ViewKind::All) << smart("Read Later", ViewKind::ReadLater);
+    rows << smart(top, ViewKind::All) << smart("Today", ViewKind::Today) << smart("Read Later", ViewKind::ReadLater);
 
     m_nonEmpty = withSomethingToShow(counts);
     m_failing.clear();
@@ -318,7 +321,7 @@ void SidebarModel::rebuild() {
 }
 
 void SidebarModel::refreshCounts() {
-    const auto counts = m_store.unreadCounts(m_includeHidden);
+    const auto counts = m_store.unreadCounts(m_includeHidden, m_today);
     m_nonEmpty = withSomethingToShow(counts);
     if (shownSetChanged()) { rebuild(); return; }   // a feed gained or lost its last article to show
     for (int i = 0; i < m_rows.size(); ++i) {
@@ -365,7 +368,7 @@ void SidebarModel::toggleFolder(const QVariant& folderIdValue) {
     } else {
         QList<Row> children;
         appendChildren(children, m_store.subscriptions(folder.accountId), folderId, folder.depth + 1);
-        const auto counts = m_store.unreadCounts(m_includeHidden);
+        const auto counts = m_store.unreadCounts(m_includeHidden);   // feeds and folders only
         for (auto& r : children) r.unread = countFor(r, counts);
         if (!children.isEmpty()) {
             beginInsertRows({}, folderRow + 1, folderRow + children.size());
@@ -376,6 +379,12 @@ void SidebarModel::toggleFolder(const QVariant& folderIdValue) {
         m_rows[folderRow].expanded = true;
     }
     emit dataChanged(index(folderRow), index(folderRow), {ExpandedRole});
+}
+
+void SidebarModel::setToday(DayInterval day) {
+    if (day == m_today) return;
+    m_today = day;
+    refreshCounts();
 }
 
 void SidebarModel::setIncludeHidden(bool include) {

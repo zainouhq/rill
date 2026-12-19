@@ -829,6 +829,100 @@ private slots:
         QCOMPARE(s.unreadAccountIds(sel(ViewKind::All, 0, ViewFilter::Starred)).size(), 0);
         QCOMPARE(s.unreadAccountIds(sel(ViewKind::All, 0, ViewFilter::Unread)).size(), 1);
     }
+    void localDaySpansTheCalendarDay_data() {
+        QTest::addColumn<QDate>("date");
+        QTest::addColumn<int>("hours");
+        QTest::newRow("spring forward") << QDate(2026, 3, 29) << 23;
+        QTest::newRow("ordinary") << QDate(2026, 6, 15) << 24;
+        QTest::newRow("fall back") << QDate(2026, 10, 25) << 25;
+    }
+    void localDaySpansTheCalendarDay() {
+        QFETCH(QDate, date);
+        QFETCH(int, hours);
+        const QTimeZone zone("Europe/Bratislava");
+        QVERIFY(zone.isValid());
+        for (const QTime time : {QTime(0, 0), QTime(2, 30), QTime(12, 0), QTime(23, 59, 59)}) {
+            const auto day = localDay(QDateTime(date, time, zone));
+            QCOMPARE(QDateTime::fromSecsSinceEpoch(day.start, zone), QDateTime(date, {0, 0}, zone));
+            QCOMPARE(QDateTime::fromSecsSinceEpoch(day.end, zone), QDateTime(date.addDays(1), {0, 0}, zone));
+            QCOMPARE(day.end - day.start, qint64(hours) * 3600);
+            QCOMPARE(localDay(QDateTime::fromSecsSinceEpoch(day.end - 1, zone)), day);
+            QCOMPARE(localDay(QDateTime::fromSecsSinceEpoch(day.end, zone)).start, day.end);
+        }
+    }
+    void localDayStartsAtTheFirstMomentOfTheDay() {
+        // Where a clock change skips midnight, the day starts at the first local time that exists.
+        for (const auto* name : {"America/Santiago", "America/Havana", "Asia/Beirut", "Pacific/Kiritimati", "UTC"}) {
+            const QTimeZone zone(name);
+            if (!zone.isValid()) continue;
+            for (QDate date(2026, 1, 1); date.year() == 2026; date = date.addDays(1)) {
+                const auto day = localDay(QDateTime(date, {12, 0}, zone));
+                QCOMPARE(QDateTime::fromSecsSinceEpoch(day.start, zone).date(), date);
+                QCOMPARE(QDateTime::fromSecsSinceEpoch(day.start - 1, zone).date(), date.addDays(-1));
+                QCOMPARE(QDateTime::fromSecsSinceEpoch(day.end, zone).date(), date.addDays(1));
+            }
+        }
+    }
+    void todayViewCoversOneLocalDay_data() { localDaySpansTheCalendarDay_data(); }
+    void todayViewCoversOneLocalDay() {
+        QFETCH(QDate, date);
+        const QTimeZone zone("Europe/Bratislava");
+        const auto day = localDay(QDateTime(date, {12, 0}, zone));   // the fixed clock
+        Store s; QVERIFY(s.open(":memory:"));
+        auto f = makeFixture(&s);
+        AccountRecord other; other.kind = "freshrss"; other.name = "FR"; const qint64 accB = s.addAccount(other);
+        FeedRecord fb; fb.accountId = accB; fb.url = "https://fr/feed"; fb.title = "FR"; const qint64 feedFr = s.upsertFeed(fb);
+        const auto at = [](const QString& guid, qint64 secs) {
+            auto it = item(guid, "Story " + guid, 1);
+            it.publishedAt = QDateTime::fromSecsSinceEpoch(secs, QTimeZone::UTC);
+            return it;
+        };
+        // The hour the clocks change falls between midnight and three in the morning.
+        s.upsertArticles(f.feedA, {at("yesterday", day.start - 1), at("midnight", day.start), at("night", day.start + 9000),
+                                   at("late", day.end - 1), at("tomorrow", day.end), at("future", day.end + 3 * 86400)}, 1000);
+        s.upsertArticles(feedFr, {at("remote", day.start + 43200)}, 1000);
+        const auto guids = [](const QList<ArticleRecord>& rows) {
+            QStringList out;
+            for (const auto& a : rows) out << a.title.section(' ', 1);   // list pages leave out the guid
+            return out;
+        };
+        const auto id = [&](const QString& guid) { for (const auto& a : s.articles({ViewKind::All})) if (a.guid == guid) return a.id; return qint64(0); };
+        const auto today = [&](ViewFilter filter = ViewFilter::All, qint64 account = 0) {
+            ViewSelector v; v.kind = ViewKind::Today; v.accountId = account; v.filter = filter; v.day = day;
+            return v;
+        };
+        QCOMPARE(guids(s.articles(today())), QStringList({"late", "remote", "night", "midnight"}));
+        QCOMPARE(guids(s.articlePage(today()).rows), QStringList({"late", "remote", "night", "midnight"}));
+        QCOMPARE(guids(s.search(today(), "story")), QStringList({"late", "remote", "night", "midnight"}));
+        QCOMPARE(guids(s.search(today(), "yesterday")), QStringList());
+        QCOMPARE(s.unreadCount(today()), 4);
+        QCOMPARE(guids(s.articles(today(ViewFilter::All, accB))), QStringList({"remote"}));
+        QVERIFY(s.articles(ViewSelector{ViewKind::Today}).isEmpty());   // no day, no articles
+
+        s.setRead(id("night"), true);
+        s.setStarred(id("late"), true);
+        s.setStarred(id("tomorrow"), true);
+        QCOMPARE(guids(s.articles(today(ViewFilter::Unread))), QStringList({"late", "remote", "midnight"}));
+        QCOMPARE(guids(s.articles(today(ViewFilter::Starred))), QStringList({"late"}));
+        QCOMPARE(guids(s.articles(today(ViewFilter::Unread, f.acc))), QStringList({"late", "midnight"}));
+
+        const auto c = s.unreadCounts(false, day);
+        QCOMPARE(c.today, 3);
+        QCOMPARE(c.todayPerAccount.value(f.acc), 2);
+        QCOMPARE(c.todayPerAccount.value(accB), 1);
+        QCOMPARE(c.todayStarred, 1);
+        QCOMPARE(c.todayStarredPerAccount.value(f.acc), 1);
+        QCOMPARE(c.total, 6);
+        QCOMPARE(s.unreadCounts().today, 0);   // without a day there is no Today count
+
+        const auto marked = s.markAllRead(today(ViewFilter::Unread, f.acc), 2000);
+        QCOMPARE(marked.changed, 2);
+        QCOMPARE(marked.idsByAccount.value(f.acc).size(), 2);
+        for (const auto* guid : {"yesterday", "tomorrow", "future", "remote"}) QVERIFY2(!s.article(id(guid))->isRead, guid);
+        QCOMPARE(s.markAllRead(today(), 2000).changed, 1);
+        for (const auto* guid : {"yesterday", "tomorrow", "future"}) QVERIFY2(!s.article(id(guid))->isRead, guid);
+        QCOMPARE(s.unreadCounts(false, day).today, 0);
+    }
     void markAllReadRespectsCutoff() {
         // The cut is arrival time (fetched_at), not published_at: it matches FreshRSS's crawl-time ts.
         Store s; QVERIFY(s.open(":memory:"));
@@ -1353,6 +1447,14 @@ private slots:
         time("save regex", [&] { QVERIFY(s.saveFilterRule(regex).error.isEmpty()); });
         time("counts", [&] { QCOMPARE(s.unreadCounts().total, rows - rows / 5); });
         time("first page", [&] { QCOMPARE(s.articlePage({}).rows.size(), ArticlePage::size); });
+        // The sidebar's counts with a Today badge, and the Today list, for one day of 28.
+        ViewSelector today; today.kind = ViewKind::Today; today.day = localDay(QDateTime({2025, 9, 14}, {0, 0}, QTimeZone::UTC));
+        int published = 0;
+        for (int i = 0; i < rows; ++i) published += i % 28 == 13 && i % 10 != 0 && i % 10 != 5;
+        time("counts with today", [&] { QCOMPARE(s.unreadCounts(false, today.day).today, published); });
+        time("today first page", [&] { QCOMPARE(s.articlePage(today).rows.size(), ArticlePage::size); });
+        today.filter = ViewFilter::Unread;
+        time("today unread first page", [&] { QCOMPARE(s.articlePage(today).rows.size(), ArticlePage::size); });
         // Without the visibility predicate, as before rules existed.
         time("counts with hidden", [&] { QCOMPARE(s.unreadCounts(true).total, rows); });
         ViewSelector all; all.includeHidden = true;

@@ -128,6 +128,12 @@ void ArticleListModel::setFilter(ViewFilter filter) {
     resetPages(true);
 }
 
+void ArticleListModel::setDay(DayInterval day) {
+    if (day == m_view.day) return;
+    m_view.day = day;
+    reload();
+}
+
 void ArticleListModel::setIncludeHidden(bool include) {
     if (include == m_view.includeHidden) return;
     m_view.includeHidden = include;

@@ -61,6 +61,9 @@ public:
 
     // Count articles that rules hide too, as the list does while it shows them.
     void setIncludeHidden(bool include);
+    // The local day the Today row counts. A new day updates the badge in place.
+    void setToday(DayInterval day);
+    DayInterval today() const { return m_today; }
 
 public slots:
     void rebuild();
@@ -82,6 +85,7 @@ private:
 
     Store& m_store;
     bool m_includeHidden = false;
+    DayInterval m_today;
     QList<Row> m_rows;
     QSet<qint64> m_collapsed, m_localAccounts;
     qint64 m_accountFilter = 0;
