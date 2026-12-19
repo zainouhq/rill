@@ -541,8 +541,7 @@ finally:
 # instead of opening the library a second time.
 def library_owner():
     try:
-        digest = hashlib.sha256(os.path.realpath(W).encode()).hexdigest()[:16]
-        return int(Path(os.environ['XDG_RUNTIME_DIR'], f'rill-library-{digest}.lock').read_text().split()[0])
+        return int(Path(os.path.realpath(W) + '.rill.lock').read_text().split()[0])
     except (OSError, ValueError, IndexError):
         return None
 custom = os.path.join(os.environ['XDG_RUNTIME_DIR'], 'custom.sock')
@@ -565,6 +564,16 @@ try:
     assert js('star', second)['changed'] == 1
     assert second in ids('--starred')
     assert js('unstar', second)['changed'] == 1
+    # A command from another environment (cron, su) derives another socket and still reaches the window.
+    gui.send_signal(signal.SIGSTOP)
+    try:
+        p = subprocess.run([app, 'star', second, '--timeout', '1', '--db', W], capture_output=True, timeout=30,
+                           env={k: v for k, v in env.items() if k != 'XDG_RUNTIME_DIR'})
+        assert p.returncode == 1 and b'did not acknowledge' in p.stderr, p
+    finally:
+        gui.send_signal(signal.SIGCONT)
+    time.sleep(0.5)
+    assert second not in ids('--starred')
     before = len(ids('--scope', 'read-later'))
     for socket_args in (['--socket', os.path.join(os.environ['XDG_RUNTIME_DIR'], 'other.sock')], []):
         launch = subprocess.run([app, '--db', W, *socket_args, '--add', f'{base}/missing?{len(socket_args)}'],

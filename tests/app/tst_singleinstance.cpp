@@ -520,10 +520,10 @@ private slots:
             QVERIFY(!command.ownsLock());   // it gave up its socket, so the next command reaches the owner too
             SingleInstance next(dir.path() + "/derived.sock");
             QCOMPARE(next.tryListen(), SingleInstance::Primary);
-            // The record lives in the private runtime directory, readable by this user only. One that names
-            // no absolute path is not followed.
+            // The record sits beside a library in a directory only this user can write, readable by this
+            // user only. One that names no absolute path is not followed.
             const QString record = SingleInstance::libraryFiles(db) + ".socket";
-            QVERIFY(record.startsWith(qEnvironmentVariable("XDG_RUNTIME_DIR") + '/'));
+            QCOMPARE(record, QFileInfo(db).canonicalFilePath() + ".rill.socket");
             QCOMPARE(QFileInfo(record).permissions() & ~(QFile::ReadOwner | QFile::WriteOwner | QFile::ReadUser | QFile::WriteUser),
                      QFile::Permissions());
             QVERIFY(!next.claimLibrary(db, &owner));
@@ -559,6 +559,37 @@ private slots:
         SingleInstance after(dir.path() + "/derived.sock");
         QCOMPARE(after.tryListen(), SingleInstance::Primary);
         QVERIFY(after.claimLibrary(db, &owner));
+    }
+    void libraryLockIgnoresTheEnvironment() {
+        // A window from the desktop session and a command from cron or su see different XDG_RUNTIME_DIR
+        // values, and so different sockets. They must still find the same library lock.
+        QTemporaryDir dir;
+        const QString db = dir.path() + "/feeds.db";
+        QVERIFY(QFile(db).open(QIODevice::WriteOnly));
+        QVERIFY(QDir(dir.path()).mkdir("session"));
+        const QByteArray runtime = qgetenv("XDG_RUNTIME_DIR");
+        QString owner;
+        qputenv("XDG_RUNTIME_DIR", QFile::encodeName(dir.path() + "/session"));
+        SingleInstance window(SingleInstance::socketForDatabase(db, dir.path() + "/default.db"));
+        QCOMPARE(window.tryListen(), SingleInstance::Primary);
+        QVERIFY(window.claimLibrary(db, &owner));
+        qunsetenv("XDG_RUNTIME_DIR");
+        const QString elsewhere = SingleInstance::socketForDatabase(db, dir.path() + "/default.db");
+        qputenv("XDG_RUNTIME_DIR", runtime);
+        SingleInstance command(dir.path() + "/cron.sock");
+        QCOMPARE(command.tryListen(), SingleInstance::Primary);
+        QVERIFY(!command.claimLibrary(db, &owner));
+        QVERIFY(!owner.isEmpty() && owner != elsewhere);
+        // A library in a directory others can write to keeps its lock in the private /tmp/rill-<uid> instead.
+        QDir(dir.path()).mkdir("shared");
+        QVERIFY(QFile::setPermissions(dir.path() + "/shared", QFile::Permissions(0x7777)));
+        const QString shared = dir.path() + "/shared/feeds.db";
+        QVERIFY(QFile(shared).open(QIODevice::WriteOnly));
+        QVERIFY(SingleInstance::libraryFiles(shared).startsWith(m_root.path() + QStringLiteral("/rill-%1/").arg(::getuid())));
+        SingleInstance first(dir.path() + "/first.sock"), second(dir.path() + "/second.sock");
+        QVERIFY(first.tryListen() == SingleInstance::Primary && first.claimLibrary(shared, &owner));
+        QVERIFY(second.tryListen() == SingleInstance::Primary && !second.claimLibrary(shared, &owner));
+        QCOMPARE(owner, QFileInfo(dir.path() + "/first.sock").absoluteFilePath());
     }
     void libraryLockSurvivesAHostnameChange() {
         // A hostname can change while the window runs (a new network on a laptop). Its lock still counts.

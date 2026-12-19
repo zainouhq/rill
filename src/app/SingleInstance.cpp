@@ -38,16 +38,9 @@ void SingleInstance::setAliasRootForTesting(const QString& root) { aliasRoot() =
 // named after its hash in /tmp/rill-<uid>, a directory only this user owns, as tmux does. The root is
 // fixed rather than taken from TMPDIR so that launches from different environments agree on it. An empty
 // result means the alias directory is unsafe or unusable, and `error` says why.
-static QString socketAddress(const QString& path, QString* error) {
-    // Decide on the resolved spelling: spellings through a symlink open the same lock file, so they
-    // must reach the same socket even when only one of them is too long.
-    const QFileInfo file(path);
-    const QString parent = file.dir().canonicalPath();
-    const QString resolved = parent.isEmpty() ? path : QDir(parent).filePath(file.fileName());
-    if (QFile::encodeName(resolved).size() <= kMaxSocketPath
-        && QFile::encodeName(QFileInfo(resolved).path()).size() + 9 <= kMaxSocketPath)
-        return resolved;
-    const auto hash = QCryptographicHash::hash(resolved.toUtf8(), QCryptographicHash::Sha256).toHex().left(16);
+// /tmp/rill-<uid>, created mode 0700. Its root is fixed rather than taken from TMPDIR or XDG_RUNTIME_DIR so
+// that processes started from different environments agree on it. Empty, with error set, if it is unusable.
+static QString privateDirectory(QString* error) {
     const QString dir = aliasRoot() + QStringLiteral("/rill-%1").arg(::getuid());
     const QByteArray encoded = QFile::encodeName(dir);
     if (::mkdir(encoded.constData(), 0700) != 0 && errno != EEXIST) {
@@ -61,7 +54,21 @@ static QString socketAddress(const QString& path, QString* error) {
         *error = QStringLiteral("%1 is not a private directory of this user").arg(dir);
         return {};
     }
-    return dir + '/' + QString::fromLatin1(hash) + ".sock";
+    return dir;
+}
+
+static QString socketAddress(const QString& path, QString* error) {
+    // Decide on the resolved spelling: spellings through a symlink open the same lock file, so they
+    // must reach the same socket even when only one of them is too long.
+    const QFileInfo file(path);
+    const QString parent = file.dir().canonicalPath();
+    const QString resolved = parent.isEmpty() ? path : QDir(parent).filePath(file.fileName());
+    if (QFile::encodeName(resolved).size() <= kMaxSocketPath
+        && QFile::encodeName(QFileInfo(resolved).path()).size() + 9 <= kMaxSocketPath)
+        return resolved;
+    const auto hash = QCryptographicHash::hash(resolved.toUtf8(), QCryptographicHash::Sha256).toHex().left(16);
+    const QString dir = privateDirectory(error);
+    return dir.isEmpty() ? QString() : dir + '/' + QString::fromLatin1(hash) + ".sock";
 }
 
 InstanceRequest::InstanceRequest(QLocalSocket* socket, QJsonObject body)
@@ -149,9 +156,16 @@ void SingleInstance::handleRequest(QLocalSocket* sock, const QByteArray& line) {
     emit requestReceived(new InstanceRequest(sock, body));
 }
 
-SingleInstance::~SingleInstance() {
-    // Remove the socket record while the library lock still keeps others from writing a new one.
-    if (!m_ownerFile.isEmpty()) QFile::remove(m_ownerFile);
+SingleInstance::~SingleInstance() { release(); }
+
+void SingleInstance::release() {
+    m_server.close();
+    // Remove the socket record while the library lock still keeps others from writing a new one. Free the
+    // library before the socket: a process on another socket can take it at once, and one on this socket
+    // finds it free as soon as it gets the socket.
+    if (const auto record = std::exchange(m_ownerFile, {}); !record.isEmpty()) QFile::remove(record);
+    m_library.reset();
+    m_lock.unlock();
 }
 
 // One spelling per library file, whatever path or symlink names it, even before the first launch creates
@@ -179,8 +193,19 @@ static bool fromAnotherMachine(const QString& path, const QLockFile& lock) {
 QString SingleInstance::libraryIdentity(const QString& databasePath) { return libraryKey(databasePath); }
 
 QString SingleInstance::libraryFiles(const QString& databasePath) {
-    const auto hash = QCryptographicHash::hash(libraryKey(databasePath).toUtf8(), QCryptographicHash::Sha256).toHex().left(16);
-    return QFileInfo(defaultSocketPath()).absolutePath() + "/rill-library-" + QString::fromLatin1(hash);
+    // Every process must find the same files whatever its environment (XDG_RUNTIME_DIR differs between a
+    // desktop session, cron and su), and no other user may plant them. Beside the library when only this
+    // user can write its directory; otherwise in the private /tmp/rill-<uid>.
+    const QString key = libraryKey(databasePath);
+    struct stat st;
+    if (::stat(QFile::encodeName(QFileInfo(key).absolutePath()).constData(), &st) == 0 && S_ISDIR(st.st_mode)
+        && st.st_uid == ::getuid() && (st.st_mode & 022) == 0)
+        return key + ".rill";
+    QString error;
+    const QString dir = privateDirectory(&error);
+    if (dir.isEmpty()) return {};
+    const auto hash = QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha256).toHex().left(16);
+    return dir + "/library-" + QString::fromLatin1(hash);
 }
 
 // Record where this process listens, beside the library's lock it holds.
@@ -195,9 +220,8 @@ bool SingleInstance::claimRecord(const QString& recordPath) {
 
 bool SingleInstance::claimLibrary(const QString& databasePath, QString* owner) {
     owner->clear();
-    // In this user's private runtime directory, beside the sockets: no other user can plant these files,
-    // as they could beside a library in a shared directory.
     const QString base = libraryFiles(databasePath);
+    if (base.isEmpty()) return true;   // nowhere private to keep the lock: unguarded, as before
     auto lock = std::make_unique<QLockFile>(base + ".lock");
     lock->setStaleLockTime(0);   // held for the whole session: only a dead holder's lock is stale
     const QString recordPath = base + ".socket";

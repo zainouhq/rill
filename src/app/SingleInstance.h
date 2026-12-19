@@ -64,14 +64,16 @@ public:
     QString errorString() const { return m_error; }
     // Stop accepting connections. The lock stays held until destruction.
     void stopListening() { m_server.close(); }
+    // Stop listening and give up the library and the socket, before a slow shutdown. Also on destruction.
+    void release();
     // After tryListen(): take the library's own lock, so that one process writes it whatever socket each
     // was started with (--socket). The holder records its socket next to the lock. On false, another
     // process writes the library: this one has given up its socket, and owner names the socket to forward
     // to, or is empty while that process is still starting. A lock left by another machine is taken over.
     // Without a usable lock file the library is not guarded, as before.
     bool claimLibrary(const QString& databasePath, QString* owner);
-    // The library's lock (<base>.lock) and socket record (<base>.socket): in this user's private runtime
-    // directory, beside the default socket, keyed by the resolved database path.
+    // The library's lock (<base>.lock) and socket record (<base>.socket): beside the library when only this
+    // user can write its directory, otherwise in the private /tmp/rill-<uid>. Never environment-dependent.
     static QString libraryFiles(const QString& databasePath);
     // The one spelling of a library file that requests carry, so a primary can refuse one meant for another.
     static QString libraryIdentity(const QString& databasePath);

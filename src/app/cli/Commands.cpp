@@ -506,41 +506,45 @@ int exportSubscriptions(const Action& a) {
 // No window shares the library: open it here, run the request, and answer other command-line requests that
 // arrive meanwhile. Launches of the window are told "busy" and wait for the lock.
 int serve(SingleInstance& instance, const Action& a, const QJsonObject& request, const QDeadlineTimer& deadline) {
-    Store store;
-    QString error;
-    if (!store.open(a.path, &error)) return fail(1, QStringLiteral("Cannot open database %1: %2").arg(a.path, error));
+    // Outlive the library: the next process may take it while WebEngine is still shutting down here.
     QNetworkAccessManager nam;
-    SyncEngine engine(store);
-    engine.setProviders(appProviders(store, nam));
-    Settings settings(Settings::defaultPath());
-    ThemeProvider theme;
     ReaderExtractor extractor(&nam);
-    AppController controller(store, engine, settings, theme, &extractor, &nam);
-    controller.ensureDefaultAccounts();
-    engine.setIntervalMinutes(0);   // no background refresh in a short-lived process
-    ScriptService service(controller, store, engine, &nam);
-    instance.setLegacyMessages(false);
-    service.serve(instance);
-
-    // This process exits as soon as its own request ends, so that its own timeout holds. Requests it took
-    // over and has not finished are told to ask again: their clients then take the lock themselves.
     std::optional<ScriptReply> own;
     bool timedOut = false;
-    const auto cancel = service.run(request, [&](const ScriptReply& reply) {
-        own = reply;
+    {
+        Store store;
+        QString error;
+        if (!store.open(a.path, &error)) return fail(1, QStringLiteral("Cannot open database %1: %2").arg(a.path, error));
+        SyncEngine engine(store);
+        engine.setProviders(appProviders(store, nam));
+        Settings settings(Settings::defaultPath());
+        ThemeProvider theme;
+        AppController controller(store, engine, settings, theme, &extractor, &nam);
+        controller.ensureDefaultAccounts();
+        engine.setIntervalMinutes(0);   // no background refresh in a short-lived process
+        ScriptService service(controller, store, engine, &nam);
+        instance.setLegacyMessages(false);
+        service.serve(instance);
+
+        // This process exits as soon as its own request ends, so that its own timeout holds. Requests it took
+        // over and has not finished are told to ask again: their clients then take the lock themselves.
+        const auto cancel = service.run(request, [&](const ScriptReply& reply) {
+            own = reply;
+            instance.stopListening();
+            QCoreApplication::quit();
+        });
+        QTimer timer;
+        timer.setSingleShot(true);
+        QObject::connect(&timer, &QTimer::timeout, &service, [&] {
+            timedOut = !own;
+            cancel();
+        });
+        timer.start(std::max<qint64>(0, deadline.remainingTime()));
+        if (!own) QCoreApplication::exec();
         instance.stopListening();
-        QCoreApplication::quit();
-    });
-    QTimer timer;
-    timer.setSingleShot(true);
-    QObject::connect(&timer, &QTimer::timeout, &service, [&] {
-        timedOut = !own;
-        cancel();
-    });
-    timer.start(std::max<qint64>(0, deadline.remainingTime()));
-    if (!own) QCoreApplication::exec();
-    instance.stopListening();
-    service.handOff();
+        service.handOff();
+    }
+    instance.release();   // the library is closed: let the next process have it now
     if (timedOut) return fail(1, QStringLiteral("Timed out after %1 s.").arg(a.timeoutMs / 1000));
     return report(a, *own);
 }
@@ -610,7 +614,8 @@ int runWrite(const Action& a, char* program) {
         if (deadline.remainingTime() < 300) return reached ? timedOut() : unreachable();
         // An owner still starting has not recorded its socket yet: like an unreachable one, try again.
         const auto response = target.isEmpty() ? SingleInstance::Response{}
-            : SingleInstance::request(target, request, int(std::max<qint64>(1, deadline.remainingTime())), std::min(5000, a.timeoutMs));
+            : SingleInstance::request(target, request, int(std::max<qint64>(1, deadline.remainingTime())), std::min(5000, a.timeoutMs),
+                                      250);   // short: this loop goes back to taking the lock, which a leaving primary frees
         switch (response.status) {
         case SingleInstance::Response::Done: {
             // Refused for arriving after its acknowledgement deadline: the same outcome as no acknowledgement.
