@@ -193,6 +193,11 @@ function failure(run) {
     return { problem: "failed", detail: "" }
 }
 
+// A notification body is markup: escape text from Rill so it shows as written.
+function notificationText(text) {
+    return String(text || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+}
+
 function countLabel(count, capped) {
     if (!(count > 0)) return ""
     if (count > 999) return "999+"
@@ -252,7 +257,7 @@ if (typeof module !== "undefined") {
         isId: isId, plainLine: plainLine, config: config, statusArgs: statusArgs, storiesArgs: storiesArgs,
         listArgs: listArgs, actionArgs: actionArgs, refreshArgs: refreshArgs, parse: parse, parseStatus: parseStatus,
         parseStories: parseStories, parseFeeds: parseFeeds, parseAccounts: parseAccounts, parseRefresh: parseRefresh,
-        failure: failure, countLabel: countLabel, age: age, feedTitles: feedTitles, filterOptions: filterOptions,
+        failure: failure, notificationText: notificationText, countLabel: countLabel, age: age, feedTitles: feedTitles, filterOptions: filterOptions,
         filterFrom: filterFrom, filterValue: filterValue
     }
 }

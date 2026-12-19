@@ -4454,6 +4454,14 @@ private slots:
         QCOMPARE(opened.size(), 1);
         QCOMPARE(opened.first().first().toLongLong(), id);
         QCOMPARE(raise.size(), 1);
+
+        // A saved link opens in Read Later, which has no feed row of its own.
+        const auto saved = e.store.saveReadLater(e.store.feeds(readLater).first().id, "https://example.test/saved", 1700000000);
+        QVERIFY(saved > 0);
+        QCOMPARE(script(service, {{"command", "open"}, {"article", QString::number(saved)}}).exit, 0);
+        QCOMPARE(e.c.viewKind(), int(ViewKind::ReadLater));
+        QCOMPARE(opened.size(), 2);
+        QCOMPARE(opened.last().first().toLongLong(), saved);
     }
     void scriptOpenWithoutAWindowAsksAgain() {
         Env e;

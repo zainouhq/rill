@@ -178,6 +178,11 @@ Panel {
   Connections {
     target: rill
     function onStoriesChanged() { if (root.opened) root.ensureCursor() }
+    // Opening a story closes the panel, and a refresh can start from the bar: say what went wrong anyway.
+    function onNoticeChanged() {
+      if (!rill.notice || rill.notice.code === "refreshed" || root.opened) return
+      Util.notify("Rill", Model.notificationText(root.noticeText()), "normal")
+    }
   }
   onStoryIndexChanged: if (root.storyList && root.storyIndex >= 0) root.storyList.positionViewAtIndex(root.storyIndex, ListView.Contain)
 
