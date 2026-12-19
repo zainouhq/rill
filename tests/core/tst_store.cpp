@@ -1744,6 +1744,21 @@ private slots:
         };
         all.accountId = bigAcc; all.filter = ViewFilter::Unread;
         timeAny("big account", all);
+        // A backlog elsewhere: the lopsided account's 31k articles stay unread.
+        {
+            ViewSelector backlog; backlog.accountId = lopsidedAcc;
+            QSet<qint64> lopsidedIds;
+            for (const auto& row : s.articles(backlog, 40000, 0, Store::Fields::List)) s.setRead(row.id, false);
+            ViewSelector few; few.kind = ViewKind::Folder; few.id = archiveId; few.filter = ViewFilter::Unread;
+            QElapsedTimer timer; timer.start();
+            const auto page = s.articlePage(few);
+            QVERIFY(page.ok);
+            const auto first = timer.elapsed();
+            timer.restart();
+            const auto next = s.nextUnreadAfter(few, {}, {std::numeric_limits<qint64>::max(), 0}, {}, {});
+            qInfo() << "archive folder unread, backlog elsewhere: first page" << page.rows.size() << "rows ms" << first
+                    << "next unread ms" << timer.elapsed() << bool(next);
+        }
         all.accountId = smallAcc;
         timeAny("small account", all);
         folder.id = most;

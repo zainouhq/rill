@@ -1578,9 +1578,12 @@ ArticlePage Store::queryArticles(const ViewSelector& view, const SearchQuery& qu
     // A large scope that is thin among the newest rows (an account that stopped syncing, an
     // archive folder) would still sort all of its articles. Each feed's own index yields its
     // newest rows in list order, so merging them reads at most `limit` rows per feed. Feeds
-    // smaller than that would be read whole either way, so the merge runs only when the scope
-    // holds clearly more articles than it would read. Flag filters keep their own indexes.
-    if (scoped && match->isEmpty() && offset <= 0 && limit > 0 && view.filter == ViewFilter::All && scan != Scan::Unread) {
+    // smaller than that would be read whole either way, so under All the merge runs only when
+    // the scope holds clearly more articles than it would read. Unread, Starred and Next unread
+    // otherwise walk every flagged row of the library through the flag's index; the merge walks
+    // at most the scope's rows, so it runs when the library has more flagged rows than that.
+    const bool flagged = view.filter != ViewFilter::All || scan == Scan::Unread;
+    if (scoped && match->isEmpty() && offset <= 0 && limit > 0) {
         if (!snapshot.isActive() && !pinSnapshot(snapshot)) return {{}, {}, false};   // one snapshot for every feed
         QString feedsSql = QStringLiteral("SELECT id FROM feeds WHERE 1 = 1");
         QVariantList feedBinds;
@@ -1600,7 +1603,16 @@ ArticlePage Store::queryArticles(const ViewSelector& view, const SearchQuery& qu
         size.addBindValue(limit);
         for (const auto& b : feedBinds) size.addBindValue(b);
         if (!exec(size, "queryArticles/scopeSize") || !size.next()) return {{}, {}, false};
-        if (size.value(0).toLongLong() > 3 * size.value(1).toLongLong() / 2) {
+        const qint64 scopeSize = size.value(0).toLongLong();
+        bool merge = scopeSize > 3 * size.value(1).toLongLong() / 2;
+        if (flagged) {
+            QSqlQuery backlog(m_db);
+            backlog.prepare(view.filter == ViewFilter::Starred ? "SELECT COUNT(*) FROM articles WHERE is_starred = 1"
+                                                                : "SELECT COUNT(*) FROM articles WHERE is_read = 0");
+            if (!exec(backlog, "queryArticles/flagged") || !backlog.next()) return {{}, {}, false};
+            merge = backlog.value(0).toLongLong() > 2 * scopeSize;
+        }
+        if (merge) {
             // Only keys per feed: the page's rows are read once, at the end.
             QList<ArticleCursor> merged;
             ViewSelector one = view;
@@ -1608,6 +1620,7 @@ ArticlePage Store::queryArticles(const ViewSelector& view, const SearchQuery& qu
             QVariantList oneBinds;                       // the feed id first, then any filter values
             QString oneWhere = viewWhere(one, oneBinds, sticky);
             if (!hidden.isEmpty()) oneWhere += " AND a.id NOT IN (" + articleIds(hidden) + ')';
+            if (scan == Scan::Unread) oneWhere += " AND " + includeIds("a.is_read = 0", alsoUnread);
             if (after) {
                 oneWhere += scan == Scan::Newer ? " AND (a.published_at, a.id) > (?, ?)" : " AND (a.published_at, a.id) < (?, ?)";
                 oneBinds << after->publishedAt << after->id;
@@ -1615,7 +1628,9 @@ ArticlePage Store::queryArticles(const ViewSelector& view, const SearchQuery& qu
             oneBinds << limit;
             QSqlQuery keys(m_db);
             keys.setForwardOnly(true);
-            keys.prepare(QStringLiteral("SELECT a.published_at, a.id FROM articles a WHERE %1 ORDER BY %2 LIMIT ?").arg(oneWhere, order));
+            // The feed's index, never a flag's: a flag index would walk the whole library per feed.
+            keys.prepare(QStringLiteral("SELECT a.published_at, a.id FROM articles a INDEXED BY articles_feed_pub "
+                                        "WHERE %1 ORDER BY %2 LIMIT ?").arg(oneWhere, order));
             for (const auto feed : std::as_const(scopeFeeds)) {
                 oneBinds[0] = feed;
                 for (int i = 0; i < oneBinds.size(); ++i) keys.bindValue(i, oneBinds[i]);
