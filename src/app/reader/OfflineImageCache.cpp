@@ -147,7 +147,8 @@ void OfflineImageCache::scan() {
     }
 }
 
-void OfflineImageCache::restore(bool enabled, bool downloadsAllowed) {
+void OfflineImageCache::restore(bool enabled, bool downloadsAllowed, qint64 limit) {
+    m_limit = std::max<qint64>(0, limit);
     m_downloadsAllowed = downloadsAllowed;
     m_enabled = enabled;
     if (!enabled) removeAll();
@@ -382,7 +383,7 @@ void OfflineImageCache::removeOrphansInSteps(std::function<void()> done) {
                    ++seen;
                    walk->after = page.id;
                    for (const QUrl& url : pageImages(page)) walk->candidates.remove(keyFor(page.accountId, url));
-                   return true;
+                   return !walk->candidates.isEmpty();       // all shown: no need to read further
                });
         if (read && seen == kPages && !walk->candidates.isEmpty()) {
             // The pending call owns the walk; the walk only refers to itself weakly.

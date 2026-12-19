@@ -262,7 +262,7 @@ Rectangle {
         positionTimeout.stop()
         imagesOnce = once
         const html = displayedContent ? App.renderArticle(displayedContent, once) : ""
-        shownCopies = html.match(/rill-image:\/[0-9]+\/[0-9a-f]{64}/g) || []
+        shownCopies = displayedContent ? App.renderedCopies() : []
         imagePolicy.setImagePolicy(!!displayedContent && automaticImages, once, savedAccount, shownCopies)
         renderedKey = renderKey
         restyleQueued = false

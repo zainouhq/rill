@@ -95,9 +95,10 @@ private slots:
             <img srcset="/one.png, /two.png 2x"><img alt="none"><textarea><img src="/raw.png"></textarea>
             <!-- <img src="/comment.png"> --><picture><source srcset="/wide.webp"><img src="/fallback.png"></picture>
             <noscript><img src="/noscript.png"></noscript><xmp><img src="/xmp.png"></xmp><iframe><img src="/frame.png"></iframe>
-            <template><div><img src="/template.png"></div></template>)";
+            <template><div><img src="/template.png"></div></template><template shadowrootmode="open"><img src="/shadow.png"></template>)";
         QCOMPARE(documentImages(html, base), (QList<QUrl>{QUrl("https://example.com/img/a.png?x=1&y=2"), QUrl("https://example.com/l.png"),
-                                                          QUrl("https://example.com/two.png"), QUrl("https://example.com/fallback.png")}));
+                                                          QUrl("https://example.com/two.png"), QUrl("https://example.com/fallback.png"),
+                                                          QUrl("https://example.com/shadow.png")}));
         QVERIFY(documentImages("<img src=\"/a.png\">", QUrl()).isEmpty());   // nothing to resolve against
     }
 

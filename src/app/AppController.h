@@ -117,6 +117,9 @@ public:
     Q_INVOKABLE QString renderArticle(const QVariantMap& content, bool loadImagesOnce);
     // A saved page was opened: fetch the images it has no stored copy of (OfflineImageCache).
     Q_INVOKABLE void cacheSavedPage(const QVariant& id);
+    // The stored copies the latest renderArticle() put in its document: the only ones that
+    // document may load. Text in the page naming others does not count.
+    Q_INVOKABLE QStringList renderedCopies() const { return m_renderedCopies; }
     Q_INVOKABLE bool hasReaderHtml(const QVariant& id);
     // `automatic`: started by a feed's Reader default, not by T. readerReady or readerFailed follows.
     Q_INVOKABLE void requestReader(const QVariant& id, bool automatic = false);
@@ -253,6 +256,7 @@ private:
     rill::ThemeProvider& m_theme;
     rill::ReaderExtractor* m_extractor;
     rill::OfflineImageCache* m_offline = nullptr;
+    QStringList m_renderedCopies;
     QNetworkAccessManager* m_nam = nullptr;
     quint64 m_addGeneration = 0, m_editGeneration = 0;
     rill::FeedDiscovery m_discovery, m_editDiscovery;

@@ -129,7 +129,7 @@ void AppController::setOfflineImages(OfflineImageCache* cache) {
     if (!cache) return;
     // A start is not a change of setting: it does not fill the cache. Copies no page shows go
     // before the limit takes any. That reads every saved page, so it runs a few at a time.
-    cache->restore(m_settings.offlineImages(), m_settings.remoteImages());
+    cache->restore(m_settings.offlineImages(), m_settings.remoteImages(), qint64(m_settings.offlineImageLimitMB()) * 1024 * 1024);
     cache->removeOrphansInSteps([this, cache] {
         if (m_offline == cache) cache->setLimit(qint64(m_settings.offlineImageLimitMB()) * 1024 * 1024);
     });
@@ -1108,8 +1108,13 @@ QString AppController::renderArticle(const QVariantMap& content, bool loadImages
     auto options = documentOptions();
     options.loadImagesOnce = loadImagesOnce;
     const qint64 saved = content.value("savedAccount").toLongLong();
+    m_renderedCopies.clear();
     if (m_offline && saved > 0 && m_offline->enabled() && options.remoteImages)
-        options.localImage = [cache = m_offline, saved](const QUrl& url) { return cache->localUrl(saved, url).toString(); };
+        options.localImage = [this, saved](const QUrl& url) {
+            const QString local = m_offline->localUrl(saved, url).toString();
+            if (!local.isEmpty() && !m_renderedCopies.contains(local)) m_renderedCopies.append(local);
+            return local;
+        };
     return articleDocument(content.value("body").toString(), content.value("baseUrl").toUrl(), m_theme, options);
 }
 
@@ -1158,8 +1163,11 @@ void AppController::requestReader(const QVariant& idValue, bool automatic) {
             if (!self) return;
             self->m_readerPending.remove(id);
             if (!r.ok) return emit self->readerFailed(itemKey(id), r.error);
+            const auto before = self->savedPageImages(id);
             if (!self->m_store.setReaderHtml(id, url, r.contentHtml))
                 return emit self->readerFailed(itemKey(id), "Could not save Reader View for this article");
+            // A saved page's new Reader text may name images it has no copy of yet.
+            self->savedPageChanged(id, before);
             emit self->readerReady(itemKey(id));
         };
         if (self->m_store.publishingImport()) self->m_importEdits.append(std::move(save));

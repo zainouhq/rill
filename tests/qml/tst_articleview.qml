@@ -223,12 +223,12 @@ Item {
                 const otherLocal = TestSeed.offlineImageUrl(page.replace(/\/page\d+$/, "/images/framed/other"))
                 verify(otherLocal.startsWith("rill-image:/"))
                 // A frame from another site asks for the page's own copy, one from the same site
-                // for the other page's copy. Neither gets it.
+                // for the other page's copy, which the page names in a comment. Neither gets it.
                 const frame = TestSeed.servePage('<img alt="Probe" src="' + local + '">').replace("127.0.0.1", "localhost")
                 const sameSite = TestSeed.servePage('<img alt="Probe" src="' + otherLocal + '">')
                 framing = TestSeed.savePage(TestSeed.servePage("Framing story"),
                                             '<p>Framing text</p><img alt="Lake" src="' + image + '"><iframe src="' + frame + '"></iframe>'
-                                            + '<iframe src="' + sameSite + '"></iframe>')
+                                            + '<iframe src="' + sameSite + '"></iframe><!-- ' + otherLocal + ' -->')
                 tryVerify(() => TestSeed.offlineDownloads() === 0, 5000)
                 const served = TestSeed.offlineServed()
                 open(framing)

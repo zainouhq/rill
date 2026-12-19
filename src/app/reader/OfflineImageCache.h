@@ -45,8 +45,9 @@ public:
     ~OfflineImageCache() override;
 
     QString directory() const { return m_dir; }
-    // The settings at startup: like the setters, but turning on does not fill the cache.
-    void restore(bool enabled, bool downloadsAllowed);
+    // The settings at startup: like the setters, but turning on does not fill the cache, and a
+    // limit already exceeded evicts nothing until setLimit() (after removing orphans, say).
+    void restore(bool enabled, bool downloadsAllowed, qint64 limit);
     // Off deletes every copy and stops downloads; on (with downloads allowed) fills the cache.
     void setEnabled(bool enabled);
     bool enabled() const { return m_enabled; }
