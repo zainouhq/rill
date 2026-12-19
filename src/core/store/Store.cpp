@@ -2002,7 +2002,7 @@ QString Store::tagKey(const QString& text) {
     QString key = tagLabel(text).normalized(QString::NormalizationForm_KC).toUpper().toCaseFolded()
         .normalized(QString::NormalizationForm_KC);
     key.removeIf([](QChar c) { return joiner(c.unicode()); });
-    return key;
+    return key.simplified();    // a joiner beside a space leaves no second space
 }
 
 // The article becomes a saved item if it belongs to Read Later. savedAt 0 dates it by its arrival.
