@@ -564,45 +564,74 @@ void AppController::addFeed(const QString& input, const QString& title, bool sel
             return;
         }
 
-        // Recheck the final URL after redirects and any imports during the request.
-        const auto& response = *candidate.validated;
-        if (!m_store.account(accountId)
-            || m_store.subscribed(accountId, QUrl(response.requestedUrl), 0, response.resolvedUrlHash, response.legacyRootHash)) {
-            emit feedSubscriptionFailed("Already subscribed or invalid URL");
-            return;
-        }
-        if (remote) {
-            SubscriptionChange change{SubscriptionChange::Kind::Subscribe};
-            change.accountId = accountId;
-            change.url = response.requestedUrl;
-            change.resolvedUrlHash = response.resolvedUrlHash;
-            change.title = title.trimmed();
-            change.cancelled = [this, generation = m_addGeneration] { return generation != m_addGeneration; };
-            m_engine.applySubscriptionChange(change, [this, accountId, generation = m_addGeneration](Result<Unit> result) {
-                if (result.ok) m_engine.refreshAccount(accountId);
-                if (generation != m_addGeneration) emit toast(result.ok ? "Subscribed" : result.error);
-                else if (result.ok) emit feedSubscribed(accountId);
-                else emit feedSubscriptionFailed(result.error);
-            });
-            return;
-        }
-        // Keep the response we validated, including the first articles and cache
-        // headers. A second request could return a different document.
-        FeedRecord feed;
-        feed.accountId = accountId;
-        feed.url = response.requestedUrl;
-        feed.resolvedUrlHash = response.resolvedUrlHash;
-        feed.title = title.trimmed();
-        if (feed.title.isEmpty()) feed.title = candidate.title.trimmed();
-        if (feed.title.isEmpty() && selected) feed.title = advertisedTitle.trimmed();
-        feed.siteUrl = response.feed.siteUrl;
-        feed.etag = response.etag;
-        feed.lastModified = response.lastModified;
-        if (m_store.saveValidatedFeed(feed, response.feed.items, QDateTime::currentSecsSinceEpoch(),
-                                      false, response.legacyRootHash))
-            emit feedSubscribed(accountId);
-        else emit feedSubscriptionFailed("Could not save this subscription");
+        const auto generation = m_addGeneration;
+        commitSubscription(accountId, candidate, title, selected ? advertisedTitle : QString(),
+                           [this, generation] { return generation != m_addGeneration; },
+                           [this, accountId, remote, generation](Result<qint64> result) {
+            if (remote && generation != m_addGeneration) emit toast(result.ok ? "Subscribed" : result.error);
+            else if (result.ok) emit feedSubscribed(accountId);
+            else emit feedSubscriptionFailed(result.error);
+        });
     });
+}
+
+void AppController::commitSubscription(qint64 accountId, const FeedCandidate& candidate, const QString& title,
+                                       const QString& fallbackTitle, std::function<bool()> cancelled, Callback<qint64> done) {
+    // Recheck the final URL after redirects and any imports during the request.
+    const auto& response = *candidate.validated;
+    const auto account = m_store.account(accountId);
+    const auto duplicate = [this, accountId, url = response.requestedUrl, hash = response.resolvedUrlHash,
+                            legacy = response.legacyRootHash] {
+        return m_store.subscribed(accountId, QUrl(url), 0, hash, legacy);
+    };
+    if (!account || duplicate()) {
+        done(Result<qint64>::failure("Already subscribed or invalid URL"));
+        return;
+    }
+    if (account->kind != "local") {
+        SubscriptionChange change{SubscriptionChange::Kind::Subscribe};
+        change.accountId = accountId;
+        change.url = response.requestedUrl;
+        change.resolvedUrlHash = response.resolvedUrlHash;
+        change.title = title.trimmed();
+        // A second request for the same feed, from a retry or the window, waits behind the first.
+        // Once the first has been saved, it is dropped before anything is sent.
+        change.cancelled = [cancelled, duplicate] { return (cancelled && cancelled()) || duplicate(); };
+        m_engine.applySubscriptionChange(change, [this, accountId, duplicate, url = response.requestedUrl,
+                                                  done = std::move(done)](Result<Unit> result) {
+            if (result.ok) m_engine.refreshAccount(accountId);
+            else if (duplicate()) return done(Result<qint64>::failure("Already subscribed or invalid URL"));
+            if (!result.ok) return done(Result<qint64>::failure(result.error));
+            qint64 id = 0;
+            for (const auto& feed : m_store.feeds(accountId)) if (feed.url == url) id = feed.id;
+            done(Result<qint64>::success(id));
+        });
+        return;
+    }
+    if (cancelled && cancelled()) {
+        done(Result<qint64>::failure("Subscription cancelled"));
+        return;
+    }
+    // Keep the response we validated, including the first articles and cache
+    // headers. A second request could return a different document.
+    FeedRecord feed;
+    feed.accountId = accountId;
+    feed.url = response.requestedUrl;
+    feed.resolvedUrlHash = response.resolvedUrlHash;
+    feed.title = title.trimmed();
+    if (feed.title.isEmpty()) feed.title = candidate.title.trimmed();
+    if (feed.title.isEmpty()) feed.title = fallbackTitle.trimmed();
+    feed.siteUrl = response.feed.siteUrl;
+    feed.etag = response.etag;
+    feed.lastModified = response.lastModified;
+    if (!m_store.saveValidatedFeed(feed, response.feed.items, QDateTime::currentSecsSinceEpoch(), false,
+                                   response.legacyRootHash)) {
+        done(Result<qint64>::failure("Could not save this subscription"));
+        return;
+    }
+    qint64 id = 0;
+    for (const auto& saved : m_store.feeds(accountId)) if (saved.url == feed.url) id = saved.id;
+    done(Result<qint64>::success(id));
 }
 
 // Only the local account's subscriptions are Rill's to change. A FreshRSS feed removed here comes
@@ -835,26 +864,33 @@ void AppController::openFeedMenuAction(const QVariant& feedIdValue, const QStrin
     if (action.startsWith("rename:")) { renameFeed(feedId, action.mid(7)); return; }
 }
 
-QString AppController::importOpml(const QString& path, bool refreshAfter) {
+std::optional<OpmlImportResult> AppController::importOpmlFile(const QString& path, QString* error) {
     QFile file(path);
-    if (!file.open(QIODevice::ReadOnly)) return QStringLiteral("Error: cannot open %1").arg(path);
-    OpmlDocument doc; QString err;
-    if (!Opml::parse(file.readAll(), doc, &err)) return QStringLiteral("Error: %1").arg(err);
+    if (!file.open(QIODevice::ReadOnly)) { *error = QStringLiteral("cannot open %1").arg(path); return {}; }
+    OpmlDocument doc;
+    if (!Opml::parse(file.readAll(), doc, error)) return {};
     const auto local = m_store.accountByKind("local");
-    if (!local) return QStringLiteral("Error: no local account");
+    if (!local) { *error = QStringLiteral("no local account"); return {}; }
     const auto result = m_store.importOpml(local->id, doc);
-    if (!result) return QStringLiteral("Error: could not save OPML subscriptions");
+    if (!result) *error = QStringLiteral("could not save OPML subscriptions");
+    return result;
+}
+
+QString AppController::importOpml(const QString& path, bool refreshAfter) {
+    QString error;
+    const auto result = importOpmlFile(path, &error);
+    if (!result) return QStringLiteral("Error: %1").arg(error);
     if (refreshAfter && result->imported > 0) m_engine.refreshAll(true);
     return QStringLiteral("Imported %1 feeds in %2 folders (%3 skipped)")
         .arg(result->imported).arg(result->folders).arg(result->skipped);
 }
 
-QString AppController::exportOpml(const QString& path) {
-    const auto local = m_store.accountByKind("local");
-    if (!local) return QStringLiteral("Error: no local account");
+std::optional<QByteArray> AppController::subscriptionsOpml(const Store& store, int* feeds) {
+    const auto local = store.accountByKind("local");
+    if (!local) return {};
     OpmlDocument doc;
     doc.title = "Rill subscriptions";
-    const auto tree = m_store.subscriptions(local->id);
+    const auto tree = store.subscriptions(local->id);
     int count = 0;
     const auto exportChildren = [&](auto& self, qint64 parent, QList<OpmlFeed>& feeds, QList<OpmlFolder>& folders) -> void {
         for (const auto& f : tree.feeds.value(parent)) {
@@ -868,10 +904,17 @@ QString AppController::exportOpml(const QString& path) {
         }
     };
     exportChildren(exportChildren, 0, doc.rootFeeds, doc.folders);
+    if (feeds) *feeds = count;
+    return Opml::write(doc);
+}
+
+QString AppController::exportOpml(const QString& path) {
+    int count = 0;
+    const auto xml = subscriptionsOpml(m_store, &count);
+    if (!xml) return QStringLiteral("Error: no local account");
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly)) return QStringLiteral("Error: cannot write %1").arg(path);
-    const QByteArray xml = Opml::write(doc);
-    if (file.write(xml) != xml.size() || !file.commit()) return QStringLiteral("Error: cannot write %1: %2").arg(path, file.errorString());
+    if (file.write(*xml) != xml->size() || !file.commit()) return QStringLiteral("Error: cannot write %1: %2").arg(path, file.errorString());
     return QStringLiteral("Exported %1 feeds").arg(count);
 }
 
@@ -950,35 +993,45 @@ void AppController::requestReader(const QVariant& idValue, bool automatic) {
 // Store-first (spec §12): the link is saved, unread, before the page is fetched, so quitting
 // during the up-to-45 s extraction loses nothing. Content only ever replaces the link-only
 // placeholder on success, so a failed re-add never downgrades an article saved earlier.
-bool AppController::addReadLater(const QString& url) {
+bool AppController::saveReadLater(const QString& url, Callback<SavedLink> done) {
     const QUrl target = normalizeWebUrl(url);
-    if (target.isEmpty()) { emit toast("Not a valid URL"); return false; }
+    if (target.isEmpty()) { done(Result<SavedLink>::failure("Not a valid URL")); return false; }
     const auto rl = m_store.accountByKind("readlater");
     const auto feeds = rl ? m_store.feeds(rl->id) : QList<FeedRecord>();
-    if (feeds.isEmpty()) { emit toast("Read Later is not set up"); return false; }
+    if (feeds.isEmpty()) { done(Result<SavedLink>::failure("Read Later is not set up")); return false; }
     if (m_store.publishingImport()) {
-        m_importEdits.append([this, url] { addReadLater(url); });
-        emit toast("Saving link after import");
+        m_importEdits.append([this, url, done] { saveReadLater(url, done); });
         return true;
     }
     const qint64 id = m_store.saveReadLater(feeds[0].id, target.toString(), QDateTime::currentSecsSinceEpoch());
-    if (id <= 0) { emit toast("Could not save the link"); return false; }
-    if (!m_extractor) { emit toast("Saved link only: reader unavailable"); return true; }
-    m_extractor->extract(target, [this, id](ExtractResult r) {
+    if (id <= 0) { done(Result<SavedLink>::failure("Could not save the link")); return false; }
+    if (!m_extractor) { done(Result<SavedLink>::success({id, false, false, "reader unavailable"})); return true; }
+    m_extractor->extract(target, [this, id, done](ExtractResult r) {
         if (r.ok) {
-            auto save = [this, id, r = std::move(r)] {
+            auto save = [this, id, done, r = std::move(r)] {
                 m_store.setReadLaterContent(id, r.title, r.byline, r.contentHtml);
-                emit toast("Saved to Read Later");
+                done(Result<SavedLink>::success({id, true, false, {}}));
             };
             if (m_store.publishingImport()) m_importEdits.append(std::move(save));
             else save();
             return;
         }
         const auto saved = m_store.article(id);
-        emit toast(saved && !saved->readerHtml.isEmpty() ? QStringLiteral("Saved to Read Later (kept the earlier copy: %1)").arg(r.error)
-                                                         : QStringLiteral("Saved link only: %1").arg(r.error));
+        done(Result<SavedLink>::success({id, false, saved && !saved->readerHtml.isEmpty(), r.error}));
     });
     return true;
+}
+
+bool AppController::addReadLater(const QString& url) {
+    const bool waiting = m_store.publishingImport();
+    const bool accepted = saveReadLater(url, [this](Result<SavedLink> r) {
+        if (!r.ok) return emit toast(r.error);
+        if (r.value.extracted) return emit toast("Saved to Read Later");
+        emit toast(r.value.keptEarlier ? QStringLiteral("Saved to Read Later (kept the earlier copy: %1)").arg(r.value.error)
+                                       : QStringLiteral("Saved link only: %1").arg(r.value.error));
+    });
+    if (accepted && waiting) emit toast("Saving link after import");
+    return accepted;
 }
 
 QNetworkAccessManager* AppController::networkManager() {
