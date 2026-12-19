@@ -12,6 +12,8 @@ class Settings : public QObject {
     Q_PROPERTY(int readingMeasure READ readingMeasure WRITE setReadingMeasure NOTIFY changed)
     Q_PROPERTY(bool readingTypographyIsDefault READ readingTypographyIsDefault NOTIFY changed)
     Q_PROPERTY(bool remoteImages READ remoteImages WRITE setRemoteImages NOTIFY changed)
+    Q_PROPERTY(bool offlineImages READ offlineImages WRITE setOfflineImages NOTIFY changed)
+    Q_PROPERTY(int offlineImageLimitMB READ offlineImageLimitMB WRITE setOfflineImageLimitMB NOTIFY changed)
     Q_PROPERTY(bool bionic READ bionic WRITE setBionic NOTIFY changed)
     Q_PROPERTY(bool reduceMotion READ reduceMotion WRITE setReduceMotion NOTIFY changed)
     Q_PROPERTY(bool showHidden READ showHidden WRITE setShowHidden NOTIFY changed)
@@ -50,6 +52,17 @@ public:
         return value == u"true" || value == u"1" || value == u"yes" || value == u"on";
     }
     void setRemoteImages(bool v) { if (v != remoteImages()) set("reading/remoteImages", v); }
+    // Keep copies of Read Later pages' images for offline reading (OfflineImageCache). Off unless
+    // the file says a positive value, as for remoteImages.
+    bool offlineImages() const {
+        const auto value = get("reading/offlineImages", false).toString().trimmed().toLower();
+        return value == u"true" || value == u"1" || value == u"yes" || value == u"on";
+    }
+    void setOfflineImages(bool v) { if (v != offlineImages()) set("reading/offlineImages", v); }
+    // The copies' storage limit in megabytes: 100, 250 (the default), 500 or 1000. Any other value
+    // reads as the default, and setting one does nothing.
+    int offlineImageLimitMB() const;
+    void setOfflineImageLimitMB(int v);
     bool bionic() const { return get("reading/bionic", false).toBool(); }
     void setBionic(bool v) { if (v == bionic()) return; set("reading/bionic", v); }
     bool reduceMotion() const { return get("ui/reduceMotion", false).toBool(); }

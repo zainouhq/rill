@@ -1,23 +1,29 @@
 #pragma once
 #include <QObject>
 #include <QQuickWebEngineProfile>
+#include <QVariant>
 #include <QWebEngineUrlRequestInfo>
 #include <QWebEngineUrlRequestInterceptor>
 #include <QtQml/qqmlregistration.h>
 #include <atomic>
+#include "reader/OfflineImageCache.h"
 
 // Each rendered article pane owns its guard. Website has a separate, unfiltered profile.
 class ArticleImagePolicy : public QObject {
     Q_OBJECT
     QML_ELEMENT
 public:
-    Q_INVOKABLE void install(QQuickWebEngineProfile* profile) {
+    // `images` serves the stored copies of saved pages' images, when there is a cache.
+    Q_INVOKABLE void install(QQuickWebEngineProfile* profile, rill::OfflineImageCache* images = nullptr) {
         m_guard = new Guard(profile);
         profile->setUrlRequestInterceptor(m_guard);
+        if (images) profile->installUrlSchemeHandler(rill::OfflineImageCache::kScheme, images->schemeHandler());
     }
 
-    Q_INVOKABLE void setImagePolicy(bool automatic, bool once) {
+    // `savedAccount`: the Read Later account of the page shown, whose stored copies it may load.
+    Q_INVOKABLE void setImagePolicy(bool automatic, bool once, const QVariant& savedAccount = QVariant()) {
         m_guard->policy = automatic ? Automatic : once ? ImagesOnly : Blocked;
+        m_guard->savedAccount = savedAccount.toLongLong();
     }
 
 private:
@@ -25,11 +31,21 @@ private:
     struct Guard : QWebEngineUrlRequestInterceptor {
         using QWebEngineUrlRequestInterceptor::QWebEngineUrlRequestInterceptor;
         std::atomic<Policy> policy{Blocked};
+        std::atomic<qint64> savedAccount{0};
 
         void interceptRequest(QWebEngineUrlRequestInfo& request) override {
             const Policy mode = policy.load();
+            const auto url = request.requestUrl();
+            const auto scheme = url.scheme();
+            // A stored copy is an image of the saved page shown, while images load automatically.
+            // Anything else naming one (a feed's own markup, say) is refused.
+            if (scheme == QLatin1String(rill::OfflineImageCache::kScheme)) {
+                const qint64 account = savedAccount.load();
+                const bool own = account > 0 && url.path().startsWith(u'/' + QString::number(account) + u'/');
+                request.block(!(mode == Automatic && own && request.resourceType() == QWebEngineUrlRequestInfo::ResourceTypeImage));
+                return;
+            }
             if (mode == Automatic) return;
-            const auto scheme = request.requestUrl().scheme();
             if (scheme == u"data" || scheme == u"about") return;
             if (mode == ImagesOnly && request.resourceType() == QWebEngineUrlRequestInfo::ResourceTypeImage
                 && (scheme == u"http" || scheme == u"https")) return;

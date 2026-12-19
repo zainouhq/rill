@@ -121,6 +121,30 @@ void AppController::applySettings() {
     const QString font = m_settings.readingFont();
     if (font != m_appliedFont) { m_appliedFont = font; m_theme.setReadingFontOverride(font); }
     applyShowHidden();
+    applyOfflineImages();
+}
+
+void AppController::setOfflineImages(OfflineImageCache* cache) {
+    m_offline = cache;
+    if (!cache) return;
+    cache->setLimit(qint64(m_settings.offlineImageLimitMB()) * 1024 * 1024);
+    // A start is not a change of setting: it does not fill the cache.
+    cache->restore(m_settings.offlineImages(), m_settings.remoteImages());
+    cache->removeOrphans();
+}
+
+void AppController::applyOfflineImages() {
+    if (!m_offline) return;
+    m_offline->setLimit(qint64(m_settings.offlineImageLimitMB()) * 1024 * 1024);
+    m_offline->setDownloadsAllowed(m_settings.remoteImages());
+    m_offline->setEnabled(m_settings.offlineImages());
+}
+
+// A save or re-save stored a new copy of the page: fetch its images and forget those it dropped.
+void AppController::savedPageChanged(qint64 articleId) {
+    if (!m_offline) return;
+    m_offline->removeOrphans();
+    m_offline->cachePage(articleId);
 }
 
 // Hidden articles appear in the list, the badges and bulk actions together.
@@ -1061,18 +1085,29 @@ QString AppController::articleHtml(const QVariant& id, bool readerView) {
     return renderArticle(articleContent(id, readerView), false);
 }
 
+// savedAccount: the Read Later account of a saved page, whose images may have stored copies.
 QVariantMap AppController::articleContent(const QVariant& id, bool readerView) {
     const auto a = m_store.article(id.toLongLong());
     if (!a) return {};
     const QString body = (readerView && !a->readerHtml.isEmpty()) ? a->readerHtml : a->contentHtml;
     const QUrl base(a->url);
-    return {{"body", body}, {"baseUrl", isWebUrl(base) ? base : QUrl()}};
+    const auto feed = m_store.feed(a->feedId);
+    const auto account = feed ? m_store.account(feed->accountId) : std::nullopt;
+    const bool saved = account && account->kind == "readlater";
+    return {{"id", itemKey(a->id)}, {"body", body}, {"baseUrl", isWebUrl(base) ? base : QUrl()},
+            {"savedAccount", saved ? itemKey(account->id) : QVariant(0)}};
 }
 
 QString AppController::renderArticle(const QVariantMap& content, bool loadImagesOnce) {
     if (content.isEmpty()) return {};
     auto options = documentOptions();
     options.loadImagesOnce = loadImagesOnce;
+    const qint64 saved = content.value("savedAccount").toLongLong();
+    if (m_offline && saved > 0 && m_offline->enabled() && options.remoteImages) {
+        options.localImage = [cache = m_offline, saved](const QUrl& url) { return cache->localUrl(saved, url).toString(); };
+        // Opening a saved page fetches the images it has no copy of, for next time.
+        m_offline->cachePage(content.value("id").toLongLong());
+    }
     return articleDocument(content.value("body").toString(), content.value("baseUrl").toUrl(), m_theme, options);
 }
 
@@ -1199,6 +1234,7 @@ bool AppController::saveReadLater(const QString& url, Callback<SavedLink> done) 
         if (r.ok) {
             auto save = [this, id, done, r = std::move(r)] {
                 m_store.setReadLaterContent(id, r.title, r.byline, r.contentHtml);
+                savedPageChanged(id);
                 done(Result<SavedLink>::success({id, true, false, {}}));
             };
             if (m_store.publishingImport()) m_importEdits.append(std::move(save));

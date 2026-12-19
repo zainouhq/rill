@@ -14,6 +14,7 @@
 #include "models/ArticleListModel.h"
 #include "models/SidebarModel.h"
 #include "reader/ArticleDocument.h"
+#include "reader/OfflineImageCache.h"
 #include "reader/ReaderExtractor.h"
 #include "sources/FeedDiscovery.h"
 #include "sources/MinifluxKeyring.h"
@@ -29,6 +30,8 @@ class AppController : public QObject {
     Q_PROPERTY(rill::ArticleListModel* articles READ articles CONSTANT)
     Q_PROPERTY(rill::AccountsModel* accounts READ accounts CONSTANT)
     Q_PROPERTY(Settings* settings READ settings CONSTANT)
+    // Copies of Read Later pages' images, or null without one. Set before QML loads.
+    Q_PROPERTY(rill::OfflineImageCache* offlineImages READ offlineImages CONSTANT)
     Q_PROPERTY(bool syncing READ syncing NOTIFY syncingChanged)
     Q_PROPERTY(int pendingCount READ pendingCount NOTIFY pendingCountChanged)
     Q_PROPERTY(QString statusMessage READ statusMessage NOTIFY statusMessageChanged)
@@ -49,6 +52,9 @@ public:
     rill::ArticleListModel* articles() { return &m_articles; }
     rill::AccountsModel* accounts() { return &m_accounts; }
     Settings* settings() { return &m_settings; }
+    rill::OfflineImageCache* offlineImages() const { return m_offline; }
+    // Follows the offline image settings from now on, removing copies no saved page shows.
+    void setOfflineImages(rill::OfflineImageCache* cache);
     bool syncing() const { return m_engine.isSyncing(); }
     int pendingCount() const { return m_pendingCount; }
     QString statusMessage() const { return m_status; }
@@ -217,6 +223,8 @@ private:
     void updatePendingCount(const QList<qint64>& removedIds = {});
     void setStatus(const QString& s);
     void applySettings();
+    void applyOfflineImages();
+    void savedPageChanged(qint64 articleId);
     rill::ArticleDocumentOptions documentOptions() const;
     rill::ViewSelector scoped(int viewKind, qint64 id) const;
     bool checkDay();                            // moves Today to the clock's current day; true if the open Today view moved
@@ -241,6 +249,7 @@ private:
     Settings& m_settings;
     rill::ThemeProvider& m_theme;
     rill::ReaderExtractor* m_extractor;
+    rill::OfflineImageCache* m_offline = nullptr;
     QNetworkAccessManager* m_nam = nullptr;
     quint64 m_addGeneration = 0, m_editGeneration = 0;
     rill::FeedDiscovery m_discovery, m_editDiscovery;

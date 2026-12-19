@@ -3384,6 +3384,48 @@ private slots:
         for (const auto& a : arts) if (a.url == "https://example.com/b") { QCOMPARE(a.title, a.url); found = true; }
         QVERIFY(found);
     }
+    // Saving a page stores its images for offline reading and a re-save that drops one forgets it.
+    // A saved page renders its copies, only while remote images load. Blocked, nothing is fetched.
+    void savedPageImagesFollowSaves() {
+        FakeEnv e;
+        FakeHttpServer site;
+        const QByteArray gif = QByteArray::fromBase64("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==");
+        for (const char* name : {"/a.gif", "/b.gif", "/c.gif"}) site.routeStatic(name, 200, gif + name, {{"Content-Type", "image/gif"}});
+        QNetworkAccessManager nam;
+        OfflineImageCache cache(e.store, &nam, e.dir.filePath("images"));
+        e.settings.setOfflineImages(true);
+        e.c.setOfflineImages(&cache);
+        QVERIFY(cache.enabled() && cache.downloadsAllowed());
+        const qint64 account = e.store.accountByKind("readlater")->id;
+        QSignalSpy toast(&e.c, &AppController::toast);
+        e.extractor.result = ExtractResult{true, "Page", QString(), "<p>Text</p><img src=\"/a.gif\"><img src=\"/b.gif\">", QString()};
+        QVERIFY(e.c.addReadLater(site.baseUrl() + "/page"));
+        QTRY_COMPARE(toast.count(), 1);
+        QTRY_COMPARE(cache.imageCount(), 2);
+        e.extractor.result.contentHtml = "<p>Text</p><img src=\"/a.gif\">";
+        QVERIFY(e.c.addReadLater(site.baseUrl() + "/page"));
+        QTRY_COMPARE(toast.count(), 2);
+        QCOMPARE(cache.imageCount(), 1);
+        const QUrl a(site.baseUrl() + "/a.gif");
+        QVERIFY(!cache.localUrl(account, a).isEmpty());
+        const qint64 id = e.store.articles({ViewKind::ReadLater, 0}).first().id;
+        QVERIFY(e.c.renderArticle(e.c.articleContent(id, false), false).contains("src=\"" + cache.localUrl(account, a).toString() + "\""));
+
+        e.settings.setRemoteImages(false);
+        QVERIFY(!e.c.renderArticle(e.c.articleContent(id, false), false).contains("rill-image:"));
+        const auto requests = site.requests.size();
+        e.extractor.result.contentHtml = "<p>Other</p><img src=\"/c.gif\">";
+        QVERIFY(e.c.addReadLater(site.baseUrl() + "/other"));
+        QTRY_COMPARE(toast.count(), 3);
+        QTest::qWait(100);
+        QCOMPARE(site.requests.size(), requests);
+        QCOMPARE(cache.imageCount(), 1);
+        // Feed articles never use the copies.
+        e.settings.setRemoteImages(true);
+        const qint64 feed = e.addFeedWithArticles("https://feed.test/feed", 1);
+        const qint64 article = e.store.articles({ViewKind::Feed, feed}).first().id;
+        QCOMPARE(e.c.articleContent(article, false).value("savedAccount").toLongLong(), 0);
+    }
     void addReadLaterIsStoreFirst() {
         FakeEnv e;
         e.extractor.result = ExtractResult{true, "Great Article", "Alice", "<p>full content</p>", QString()};

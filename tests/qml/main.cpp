@@ -274,6 +274,32 @@ public:
     }
     Q_INVOKABLE bool hintConnected() const { return m_hints.hasPendingConnections(); }
     Q_INVOKABLE QStringList imageRequests() const { return m_images; }
+    // Image requests still count, but the connection drops without an answer: no network.
+    Q_INVOKABLE void setImagesOffline(bool offline) { m_imagesOffline = offline; }
+    // A Read Later page saved now with `html` as its stored copy, as a successful save leaves it.
+    Q_INVOKABLE qint64 savePage(const QString& url, const QString& html) {
+        const auto account = m_store.accountByKind("readlater");
+        const auto feeds = account ? m_store.feeds(account->id) : QList<rill::FeedRecord>();
+        if (feeds.isEmpty()) return 0;
+        const qint64 id = m_store.saveReadLater(feeds.first().id, url, QDateTime::currentSecsSinceEpoch());
+        m_store.setReadLaterContent(id, QStringLiteral("Saved page"), {}, html);
+        return id;
+    }
+    Q_INVOKABLE bool removeArticle(qint64 id) {
+        QSqlQuery q(QSqlDatabase::database(QSqlDatabase::connectionNames().filter("rill_").first()));
+        q.prepare("DELETE FROM articles WHERE id = ?");
+        q.addBindValue(id);
+        if (!q.exec()) return false;
+        emit m_store.articlesChanged({});
+        return true;
+    }
+    Q_INVOKABLE void cacheSavedPage(qint64 id) { m_controller->offlineImages()->cachePage(id); }
+    Q_INVOKABLE int offlineDownloads() const { return m_controller->offlineImages()->pendingDownloads(); }
+    // The local address of the stored copy of `url` for the Read Later account, or "".
+    Q_INVOKABLE QString offlineImageUrl(const QString& url) const {
+        const auto account = m_store.accountByKind("readlater");
+        return account ? m_controller->offlineImages()->localUrl(account->id, rill::normalizedImageUrl(QUrl(url))).toString() : QString();
+    }
     // The User-Agent of every request the server has answered.
     Q_INVOKABLE QStringList userAgents() const { return m_agents; }
     // A loopback URL nothing listens on: loading it fails with "connection refused".
@@ -310,6 +336,7 @@ private:
         }
         if (path.startsWith("/images/")) {
             m_images << QString::fromUtf8(path);
+            if (m_imagesOffline) { s->abort(); return; }
             if (path.endsWith("/redirect")) {
                 s->write("HTTP/1.1 302 Found\r\nLocation: " + path + "-target\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
             } else {
@@ -333,6 +360,7 @@ private:
     QHash<QString, QByteArray> m_pages;
     QHash<QTcpSocket*, QByteArray> m_requests;
     QStringList m_agents, m_images;
+    bool m_imagesOffline = false;
     QList<QPointer<QTcpSocket>> m_hung;
     int m_hungCount = 0, m_hungReleased = 0;
     rill::Store& m_store;
@@ -347,6 +375,7 @@ private:
 }
 
 int main(int argc, char** argv) {
+    rill::OfflineImageCache::registerScheme();
     QtWebEngineQuick::initialize();
     QGuiApplication app(argc, argv);
     QGuiApplication::setApplicationName("rill-qml-tests");
@@ -365,8 +394,10 @@ int main(int argc, char** argv) {
     providers.remove("local"); // Never fetch the fixture's local feeds.
     engine.setProviders(providers);
     LoopbackReader reader(&nam);
+    rill::OfflineImageCache offlineImages(store, &nam, tmp.filePath("offline-images"));
     AppController controller(store, engine, settings, theme, &reader);
     controller.ensureDefaultAccounts();
+    controller.setOfflineImages(&offlineImages);
     const QList<qint64> seedIds = seed(store);
 
     const qint64 localAccountId = store.accountByKind("local")->id;

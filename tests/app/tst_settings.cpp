@@ -41,6 +41,31 @@ private slots:
         QVERIFY(!reopened.remoteImages());
         QCOMPARE(reopened.readingFontSize(), 21);
     }
+    // Offline copies of saved images are opt-in, and only the offered limits are taken.
+    void offlineImagesAreOptIn() {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("rill.conf");
+        {
+            Settings s(path);
+            QVERIFY(!s.offlineImages());
+            QCOMPARE(s.offlineImageLimitMB(), 250);
+            QSignalSpy changed(&s, &Settings::changed);
+            s.setOfflineImages(true);
+            s.setOfflineImages(true);
+            s.setOfflineImageLimitMB(500);
+            s.setOfflineImageLimitMB(333);
+            QCOMPARE(changed.count(), 2);
+        }
+        {
+            Settings reopened(path);
+            QVERIFY(reopened.offlineImages());
+            QCOMPARE(reopened.offlineImageLimitMB(), 500);
+        }
+        { QSettings raw(path, QSettings::IniFormat); raw.setValue("reading/offlineImages", "off"); raw.setValue("reading/offlineImageLimit", 7); }
+        Settings edited(path);
+        QVERIFY(!edited.offlineImages());
+        QCOMPARE(edited.offlineImageLimitMB(), 250);
+    }
     // An existing configuration keeps its font and size and gets the classic spacing and column.
     void typographyUpgradesAndSurvivesRestart() {
         QTemporaryDir dir;

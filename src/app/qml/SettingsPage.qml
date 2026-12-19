@@ -22,6 +22,7 @@ FocusScope {
     // Text buttons in a row of choices: at least as wide as the number buttons.
     FontMetrics { id: buttonFont; font.family: Theme.fontFamily; font.pixelSize: Style.px(13) }
     function choiceWidth(glyph) { return Math.max(Style.fit(36), Math.ceil(buttonFont.advanceWidth(glyph)) + 16) }
+    function megabytes(bytes) { return bytes > 0 && bytes < 100 * 1024 ? "under 0.1 MB" : (bytes / (1024 * 1024)).toFixed(1) + " MB" }
 
     // Tab order: every visible, enabled tab stop on the page, wrapping, so focus never reaches the panes behind.
     function focusStep(step) {
@@ -164,6 +165,40 @@ FocusScope {
                         label: "Load remote images"
                         hint: "Applies to Feed and Reader. When off, remote audio, video, embedded players and other external resources stay blocked, even after Load images once. The original website is separate and always connects to the site."
                         Toggle { objectName: "remoteImages"; checked: App.settings.remoteImages; onToggled: function(c) { App.settings.remoteImages = c } }
+                    }
+                    SettingRow {
+                        label: "Keep saved images offline"
+                        hint: "Read Later pages keep copies of their images, so they show without a connection. Rill downloads them when you save or open a page, "
+                              + "and when you turn this on." + (App.settings.remoteImages ? "" : " Needs Load remote images: nothing is downloaded or shown while it is off.")
+                        Toggle { objectName: "offlineImages"; checked: App.settings.offlineImages; onToggled: function(c) { App.settings.offlineImages = c } }
+                    }
+                    SettingRow { id: offlineLimitRow; label: "Offline image storage"; hint: "the least recently viewed images go first when it is full"
+                        Flow { spacing: 4
+                            readonly property var choices: [{ value: 100, glyph: "100 MB" }, { value: 250, glyph: "250 MB" }, { value: 500, glyph: "500 MB" }, { value: 1000, glyph: "1 GB" }]
+                            width: Math.min(choices.reduce((sum, c) => sum + page.choiceWidth(c.glyph), 0) + spacing * (choices.length - 1), offlineLimitRow.width)
+                            Repeater { model: parent.choices
+                                ToolButton { required property var modelData; objectName: "offlineLimit"; width: page.choiceWidth(modelData.glyph); glyph: modelData.glyph
+                                             label: "Store up to " + modelData.glyph + " of images"
+                                             active: App.settings.offlineImageLimitMB === modelData.value; onClicked: App.settings.offlineImageLimitMB = modelData.value } } } }
+                    SettingRow {
+                        readonly property var cache: App.offlineImages
+                        visible: !!cache
+                        labelName: "offlineImageUsage"
+                        label: !cache || cache.imageCount === 0 ? "No images stored"
+                             : (cache.imageCount === 1 ? "1 image" : cache.imageCount + " images") + ", " + page.megabytes(cache.sizeBytes)
+                               + " of " + (App.settings.offlineImageLimitMB >= 1000 ? "1 GB" : App.settings.offlineImageLimitMB + " MB")
+                        hint: "Clearing keeps the pages and their text"
+                        ToolButton {
+                            objectName: "clearOfflineImages"
+                            width: page.choiceWidth(glyph)
+                            glyph: "Clear"; label: "Delete the stored images"
+                            enabled: !!App.offlineImages && App.offlineImages.imageCount > 0
+                            onClicked: {
+                                if (!enabled) return
+                                if (activeFocus) page.focusStep(-1)      // before this button disables itself
+                                App.offlineImages.clear()
+                            }
+                        }
                     }
                     SettingRow { label: "Bionic Reading"; hint: "Shift+B toggles this setting"
                         Toggle { checked: App.settings.bionic; onToggled: function(c) { App.settings.bionic = c } } }

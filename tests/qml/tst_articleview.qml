@@ -132,6 +132,52 @@ Item {
             compare(TestSeed.imageRequests().slice(afterReader).sort(), paths("website"))
         }
 
+        // A saved page shows the stored copies of its images without a network, and only while
+        // remote images load automatically. No other article can load a copy.
+        function test_savedPageImagesShowOffline() {
+            App.settings.remoteImages = true
+            const page = TestSeed.servePage("Saved story")
+            const image = page.replace(/\/page\d+$/, "/images/saved/plain")
+            const id = TestSeed.savePage(page, '<p>Saved text</p><img alt="Lake" src="/images/saved/plain">')
+            verify(id > 0)
+            try {
+                App.settings.offlineImages = true                       // fills the cache
+                tryVerify(() => TestSeed.offlineDownloads() === 0, 5000)
+                const local = TestSeed.offlineImageUrl(image)
+                verify(local.startsWith("rill-image:/"), local)
+                TestSeed.setImagesOffline(true)
+                const start = TestSeed.imageRequests().length
+                open(id)
+                verify(appJs("document.body.innerText.includes('Saved text')"))
+                compare(appJs("document.images[0].src"), local)
+                compare(appJs("document.images[0].naturalWidth"), 1)
+                compare(TestSeed.imageRequests().slice(start), [])
+
+                // A feed article naming the copy gets nothing.
+                open(fixture("Probe", '<p>Feed text</p><img alt="Probe" src="' + local + '">', TestSeed.servePage("Feed")))
+                compare(appJs("document.images[0].naturalWidth"), 0)
+
+                // With remote images off the copy is not shown either, and nothing is requested.
+                open(id)
+                expectLoad(() => { App.settings.remoteImages = false })
+                compare(appJs("document.images[0].getAttribute('src')"), "/images/saved/plain")
+                compare(appJs("document.images[0].naturalWidth"), 0)
+                compare(TestSeed.imageRequests().slice(start), [])
+
+                // Clearing shows the image's own address again, and the text stays.
+                expectLoad(() => { App.settings.remoteImages = true })
+                compare(appJs("document.images[0].src"), local)
+                expectLoad(() => App.offlineImages.clear())
+                compare(appJs("document.images[0].getAttribute('src')"), "/images/saved/plain")
+                verify(appJs("document.body.innerText.includes('Saved text')"))
+                compare(App.offlineImages.imageCount, 0)
+            } finally {
+                TestSeed.setImagesOffline(false)
+                App.settings.offlineImages = false
+                TestSeed.removeArticle(id)
+            }
+        }
+
         function test_loadOnceUsesDisplayedReaderAfterRefresh() {
             App.settings.remoteImages = false
             const url = TestSeed.servePage("Old")

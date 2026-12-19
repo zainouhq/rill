@@ -76,6 +76,13 @@ Accounts stays hidden until you press `Left` on the subscriptions pane; `Right` 
   and can't download files. Links and videos work with the mouse, and links that want a new
   window open in your browser. Typing into a page's forms isn't supported: Rill keeps the keys
   for its shortcuts.
+- **Saved pages offline.** Turn on Settings (`Ctrl+,`) → Reading → **Keep saved images offline** to
+  store copies of the images on Read Later pages, so a saved page shows its pictures without a
+  connection. Rill downloads them when you save or open a page and when you turn the setting on,
+  only while **Load remote images** is on, and never for other articles. Choose how much space they
+  may use, from 100 MB to 1 GB; when it is full, the images viewed least recently go first.
+  **Clear** deletes the copies and keeps the pages and their text, and turning the setting off
+  deletes them too. They are kept under Rill's cache directory (`~/.cache/rill/offline-images` on Linux).
 - **Browser.** `V` opens the article in your default browser. `B` opens it in the background:
   on macOS the browser stays behind; on Hyprland Rill takes focus back once the browser has opened
   the link.
