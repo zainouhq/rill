@@ -393,6 +393,54 @@ private slots:
         QCOMPARE(left.first().articleId.value_or(0), ids[1]);
         QCOMPARE(left.first().attempts, 1);
     }
+    void unreadCorrectionsBatchLikeReads() {
+        Store s; QVERIFY(s.open(":memory:")); seed(s);
+        const auto feed = s.article(art1)->feedId;
+        ArticleRecord a; a.feedId = feed; a.title = "Item";
+        QList<qint64> ids;
+        for (const auto& remote : {"u1", "u2", "r3", "bad", "u4"}) {
+            a.remoteId = a.guid = remote;
+            ids << s.insertRemoteArticle(a);
+        }
+        struct SourceWithBatches : FakeSource {
+            QStringList calls;
+            int readBatchSize() const override { return 100; }
+            int unreadBatchSize() const override { return 100; }
+            void pushReadBatch(const QStringList& remote, Callback<Unit> done) override {
+                calls << "read-batch:" + remote.join("+");
+                done(Result<Unit>::success({}));
+            }
+            void pushUnreadBatch(const QStringList& remote, Callback<Unit> done) override {
+                calls << "unread-batch:" + remote.join("+");
+                done(remote.contains("bad") ? Result<Unit>::failure("invalid item") : Result<Unit>::success({}));
+            }
+            void pushAction(const PendingAction& action, const std::optional<ArticleRecord>& item, Callback<Unit> done) override {
+                calls << action.action + ":" + item->remoteId;
+                done(item->remoteId == "bad" ? Result<Unit>::failure("invalid item") : Result<Unit>::success({}));
+            }
+        } src;
+        ActionQueue q(s);
+        // Undo queues one unread correction per article. A read in between keeps its place.
+        QVERIFY(q.recordReads(acc, {ids[0], ids[1]}, 1, false));
+        q.record(acc, ids[2], "read", 2);
+        QVERIFY(q.recordReads(acc, {ids[3], ids[4]}, 3, false));
+        std::optional<ActionQueue::DrainResult> result;
+        q.drain(src, acc, [&](auto r) { result = r; });
+        QVERIFY(result);
+        QCOMPARE(src.calls, (QStringList{"unread-batch:u1+u2", "read:r3", "unread-batch:bad+u4", "unread:bad", "unread:u4"}));
+        QCOMPARE(result->pushed, 4);
+        QCOMPARE(result->failed, 1);
+        QCOMPARE(s.pendingActions(acc).size(), 1);
+        // A source without unread batches still gets one edit at a time.
+        struct ReadsOnly : FakeSource { int readBatchSize() const override { return 100; } } plain;
+        QVERIFY(s.removeActions({s.pendingActions(acc).first().id}));
+        QVERIFY(q.recordReads(acc, {ids[0], ids[1]}, 4, false));
+        result.reset();
+        q.drain(plain, acc, [&](auto r) { result = r; });
+        QVERIFY(result);
+        QCOMPARE(plain.pushed.size(), 2);
+        QCOMPARE(result->pushed, 2);
+    }
     void recordsMarkAllRead() {
         Store s; QVERIFY(s.open(":memory:")); seed(s);
         ActionQueue q(s);
@@ -560,6 +608,43 @@ private slots:
         QTRY_VERIFY(result.has_value());
         QCOMPARE(result->pushed, 2);
         QCOMPARE(s.pendingActionCount(), 0);
+    }
+    void stopsAtKeyringOrSupersededSourceWithoutBurningAttempts_data() {
+        QTest::addColumn<QString>("error");
+        QTest::addColumn<bool>("current");
+        QTest::newRow("locked keyring") << "keyring: Unlock the keyring or sign in again." << true;
+        QTest::newRow("account changed") << "Account changed during import. Refresh again." << false;
+    }
+    void stopsAtKeyringOrSupersededSourceWithoutBurningAttempts() {
+        QFETCH(QString, error);
+        QFETCH(bool, current);
+        Store s; QVERIFY(s.open(":memory:")); seed(s);
+        ActionQueue q(s);
+        q.record(acc, art1, "read", 1);
+        q.record(acc, art2, "star", 2);
+        FakeSource src;
+        src.failActions = {"read", "star"};
+        src.failureMessage = error;
+        src.current = current;
+        for (int cycle = 0; cycle < ActionQueue::kMaxAttempts + 2; ++cycle) {
+            std::optional<ActionQueue::DrainResult> result;
+            q.drain(src, acc, [&](ActionQueue::DrainResult r) { result = r; });
+            QTRY_VERIFY(result.has_value());
+            QCOMPARE(result->stoppedOn, error);
+            QCOMPARE(result->failed, 1);
+        }
+        const auto left = s.pendingActions(acc);
+        QCOMPARE(left.size(), 2);
+        QCOMPARE(left[0].attempts, 0);
+        QCOMPARE(left[1].attempts, 0);
+        // The same text from a current source is a definite rejection.
+        src.current = true;
+        src.failureMessage = "Account changed during import. Refresh again.";
+        std::optional<ActionQueue::DrainResult> result;
+        q.drain(src, acc, [&](ActionQueue::DrainResult r) { result = r; });
+        QTRY_VERIFY(result.has_value());
+        QVERIFY(result->stoppedOn.isEmpty());
+        QCOMPARE(s.pendingActions(acc)[0].attempts, 1);
     }
     void skipsRowsCoalescedAwayMidDrain_data() {
         QTest::addColumn<bool>("disk");

@@ -13,7 +13,10 @@ struct Result {
     bool ok = false;
     T value{};
     QString error;
-    static Result success(T v) { Result r; r.ok = true; r.value = std::move(v); return r; }
+    QString notice;   // a success the user should hear more about, such as a part the server did not apply
+    static Result success(T v, QString notice = {}) {
+        Result r; r.ok = true; r.value = std::move(v); r.notice = std::move(notice); return r;
+    }
     static Result failure(QString e) { Result r; r.error = std::move(e); return r; }
 };
 
@@ -42,6 +45,11 @@ struct SourceCapabilities {
     // may use bare article IDs for state snapshots and batched edits.
     bool accountWideArticleIds = false;
     QSet<SubscriptionChange::Kind> subscriptionChanges{};
+    // The server deletes a folder's feeds and their articles along with it, so
+    // RemoveFolder applies only to an empty folder.
+    bool folderRemovalDeletesFeeds = false;
+    // fetchFullText asks the server to extract the article's web page.
+    bool fullText = false;
 
     bool operator==(const SourceCapabilities&) const = default;
     bool supportsAction(const QString& action) const {
@@ -95,16 +103,17 @@ struct StateSnapshot : RemoteStateIds {
 };
 
 // Ownership: a Source is created by SyncEngine's factory, parented to the SyncEngine, and lives
-// only for the duration of one account's sync job; SyncEngine calls deleteLater() on it once its
+// only for the duration of one account's sync job or one full-text request; SyncEngine calls deleteLater() on it once its
 // full callback chain (drain -> fetchSubscriptions -> fetchItems) has completed. Implementations
 // must bind every asynchronous completion (network replies, timers, etc.) with `this` as the
 // QObject context, so that if the Source is destroyed early no queued callback can outlive it.
 // Callers must not assume completion is asynchronous: a callback may be invoked synchronously,
 // from within the call that started the operation, or asynchronously, from a later event-loop turn.
 // Failure text is classified by prefix: "auth: …" means the credentials were rejected; "network: …"
-// is transient (no HTTP response, timeout, abort, HTTP 5xx or 429, an unfollowed 3xx). Neither
-// counts against a queued action's poison cap, and both end the account's run. Anything else is
-// permanent.
+// is transient (no HTTP response, timeout, abort, HTTP 5xx or 429, an unfollowed 3xx); "keyring: …"
+// means the stored credentials could not be read. None of them counts against a queued action's
+// poison cap, and each ends the account's run, as does any failure after isCurrent() turns false.
+// "bad response: …" may follow an applied write. Anything else is permanent.
 class Source : public QObject {
     Q_OBJECT
 public:
@@ -119,11 +128,22 @@ public:
     virtual void pushReadBatch(const QStringList&, Callback<Unit> done) {
         done(Result<Unit>::failure("Read batches unsupported"));
     }
+    // The same for unread edits, such as the corrections an undo queues.
+    virtual int unreadBatchSize() const { return 1; }
+    virtual void pushUnreadBatch(const QStringList&, Callback<Unit> done) {
+        done(Result<Unit>::failure("Unread batches unsupported"));
+    }
     // A superseded job must not publish an import or overwrite a newer sync result.
     virtual bool isCurrent() const { return true; }
     virtual SourceCapabilities capabilities() const { return {}; }
     virtual void applySubscriptionChange(const SubscriptionChange&, Callback<Unit> done) {
         done(Result<Unit>::failure("Subscription change unsupported"));
+    }
+    // Article HTML extracted by the server from the article's page. It must not
+    // change server state. A failure lets Rill fall back to its own extractor; its
+    // value may hold an unverified server copy to show only if that fails too.
+    virtual void fetchFullText(const ArticleRecord&, Callback<QString> done) {
+        done(Result<QString>::failure("Full text unsupported"));
     }
 
     const std::optional<SubscriptionSnapshot>& confirmedSubscriptions() const { return m_confirmedSubscriptions; }

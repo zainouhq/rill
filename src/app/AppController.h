@@ -114,6 +114,9 @@ public:
     Q_INVOKABLE bool addReadLater(const QString& url);
     Q_INVOKABLE void handleInstanceMessage(const QString& line);
     void setMinifluxKeyring(std::shared_ptr<rill::MinifluxKeyring> keys) { m_minifluxKeys = std::move(keys); }
+    // How long Reader View waits on a server's full text before also extracting locally: from
+    // when the request reaches the server, and at most `queued` from when it was made.
+    void setReaderHeadStart(int ms, int queued = 10000) { m_readerHeadStartMs = ms; m_readerQueueLimitMs = queued; }
     Q_INVOKABLE void setupMiniflux(qint64 accountId, const QString& name, const QString& endpoint,
                                   const QString& key, bool testOnly);
     Q_INVOKABLE void cancelMinifluxSetup();
@@ -151,7 +154,7 @@ signals:
     void subscriptionRequested(const QString& url, const QString& displayUrl);
     void feedChoicesReady(const QVariantList& choices);
     void feedSubscriptionFailed(const QString& error);
-    void feedSubscribed(qint64 accountId);
+    void feedSubscribed(qint64 accountId, const QString& notice = {});   // notice: something the server did differently
     void feedAddressChanged(qint64 accountId);
     void feedEditFinished(const QString& error);
     void feedRemovalRequested(const QVariant& feedId);
@@ -190,6 +193,9 @@ private:
     QHash<qint64, bool> m_pendingScroll;
     void forgetMinifluxKey(const rill::AccountRecord& account);
     std::shared_ptr<rill::MinifluxKeyring> m_minifluxKeys = rill::MinifluxKeyring::platform();
+    int m_readerHeadStartMs = 4000;
+    int m_readerQueueLimitMs = 10000;
+    QHash<qint64, qint64> m_fullTextOfflineUntil;   // account -> when to ask its server for full text again
     quint64 m_minifluxSession = 0;
     qint64 m_rotatingMiniflux = 0;
     rill::Store& m_store;

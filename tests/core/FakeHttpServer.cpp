@@ -19,7 +19,7 @@ void FakeHttpServer::routeStatic(const QString& path, int status, const QByteArr
 
 static const char* reason(int status) {
     switch (status) {
-    case 200: return "OK"; case 301: return "Moved Permanently"; case 302: return "Found";
+    case 200: return "OK"; case 201: return "Created"; case 204: return "No Content"; case 301: return "Moved Permanently"; case 302: return "Found";
     case 304: return "Not Modified"; case 400: return "Bad Request"; case 401: return "Unauthorized";
     case 403: return "Forbidden"; case 404: return "Not Found"; case 500: return "Internal Server Error";
     default: return "Unknown";
@@ -59,6 +59,7 @@ void FakeHttpServer::onNewConnection() {
 
             Response res;
             if (m_routes.contains(req.path)) res = m_routes[req.path](req);
+            else if (fallback) res = fallback(req);
             else { res.status = 404; res.body = "not found"; }
 
             QByteArray out = "HTTP/1.1 " + QByteArray::number(res.status) + ' ' + reason(res.status) + "\r\n";

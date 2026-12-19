@@ -17,6 +17,74 @@ class tst_minifluxsource : public QObject {
         }}}};
     }
 
+
+    // One account on a fake server, refreshed through a SyncEngine whose
+    // sources give up on a stalled reply quickly.
+    struct Env {
+        Store store;
+        FakeMinifluxServer server;
+        std::shared_ptr<FakeKeyring> keys = std::make_shared<FakeKeyring>();
+        SyncEngine engine{store};
+        qint64 id = 0;
+        QSignalSpy finished{&engine, &SyncEngine::finished};
+        Env() {
+            if (!store.open(":memory:")) qFatal("store");
+            id = add(server, "Work");
+            engine.setClock([] { return 1797555600; });
+            auto providers = providersFor(store, keys);
+            providers["miniflux"].create = [this](const AccountRecord& account, QObject* parent) {
+                auto* source = new MinifluxSource(store, account, keys, parent);
+                source->setDeadline(250);
+                return source;
+            };
+            engine.setProviders(providers);
+        }
+        qint64 add(FakeMinifluxServer& on, const QString& name) {
+            AccountRecord a;
+            a.kind = "miniflux"; a.name = name; a.endpoint = on.endpoint(); a.username = "7"; a.authToken = "slot-" + name;
+            a.id = store.addAccount(a);
+            keys->write(MinifluxKeyring::slotFor(a), on.key.toUtf8());
+            return a.id;
+        }
+        bool refresh() {
+            const auto n = finished.size();
+            engine.refreshAll(true);
+            return QTest::qWaitFor([&] { return finished.size() > n; }, 10000);
+        }
+        qint64 article(const QString& remoteId, qint64 account = 0) {
+            const auto a = store.articleByRemoteId(account ? account : id, remoteId);
+            return a ? a->id : 0;
+        }
+        void queue(const QString& remoteId, const QString& action, qint64 account = 0) {
+            const auto articleId = article(remoteId, account);
+            if (action == "star" || action == "unstar") store.setStarred(articleId, action == "star");
+            else store.setRead(articleId, action == "read");
+            engine.queue().record(account ? account : id, articleId, action, 1797555600);
+        }
+        Result<Unit> change(SubscriptionChange c, qint64 account = 0) {
+            c.accountId = account ? account : id;
+            std::optional<Result<Unit>> reply;
+            engine.applySubscriptionChange(c, [&](Result<Unit> r) { reply = r; });
+            if (!QTest::qWaitFor([&] { return reply.has_value() && !engine.isSyncing(); }, 10000))
+                return Result<Unit>::failure("timed out");
+            return *reply;
+        }
+        qint64 feed(const QString& remoteId, qint64 account = 0) {
+            for (const auto& f : store.feeds(account ? account : id)) if (f.remoteId == remoteId) return f.id;
+            return 0;
+        }
+        qint64 folder(const QString& remoteId, qint64 account = 0) {
+            for (const auto& f : store.folders(account ? account : id)) if (f.remoteId == remoteId) return f.id;
+            return 0;
+        }
+        QStringList writes(const QString& method) const {
+            QStringList out;
+            for (const auto& w : server.writes)
+                if (w.method == method) out << w.path.mid(QStringLiteral("/reader/v1/").size()) + ' ' + QString::fromUtf8(w.body);
+            return out;
+        }
+    };
+
 private slots:
     void fullPagesAndUnchangedRefresh() {
         QTemporaryDir dir;
@@ -640,6 +708,359 @@ private slots:
         refresh();
         QVERIFY(!store.account(a.id));
         QVERIFY(store.article(other));
+    }
+
+    void starSurvivesLostReply() {
+        Env e;
+        QVERIFY(e.refresh());
+        QVERIFY(!e.store.account(e.id)->lastError.size());
+        e.queue("22", "star");
+        // The server stars the entry, but its reply never arrives.
+        e.server.stallAfterApply = [](const auto& req) { return req.path.endsWith("/bookmark"); };
+        QVERIFY(e.refresh());
+        QCOMPARE(e.server.toggles, 1);
+        QVERIFY(e.server.starred.contains(22));
+        QVERIFY(e.store.account(e.id)->lastError.startsWith("network:"));
+        QCOMPARE(e.store.pendingActions(e.id).size(), 1);
+        QCOMPARE(e.store.pendingActions(e.id).first().attempts, 0);
+        // The retry finds the star already set and leaves it alone.
+        e.server.stallAfterApply = nullptr;
+        QVERIFY(e.refresh());
+        QCOMPARE(e.server.toggles, 1);
+        QVERIFY(e.server.starred.contains(22));
+        QCOMPARE(e.store.pendingActionCount(), 0);
+        QVERIFY(e.store.article(e.article("22"))->isStarred);
+        QVERIFY(e.store.account(e.id)->lastError.isEmpty());
+        // Unstarring toggles once more, and an entry already in the desired state is not toggled.
+        e.queue("22", "unstar");
+        e.queue("21", "star");
+        QVERIFY(e.refresh());
+        QCOMPARE(e.server.toggles, 2);
+        QVERIFY(!e.server.starred.contains(22));
+        QVERIFY(e.server.starred.contains(21));
+        QCOMPARE(e.store.pendingActionCount(), 0);
+        QVERIFY(!e.store.article(e.article("22"))->isStarred);
+    }
+
+    void starOnDeletedEntryIsDropped() {
+        Env e;
+        QVERIFY(e.refresh());
+        e.queue("22", "star");
+        e.server.route("/reader/v1/entries/22", [](const auto&) {
+            return FakeHttpServer::Response{404, R"({"error_message":"resource not found"})", {}};
+        });
+        QVERIFY(e.refresh());
+        QCOMPARE(e.server.toggles, 0);
+        QCOMPARE(e.store.pendingActionCount(), 0);
+        // A proxy's plain 404 is no evidence about the entry.
+        e.queue("21", "unstar");
+        e.server.route("/reader/v1/entries/21", [](const auto&) {
+            return FakeHttpServer::Response{404, "404 page not found", {}};
+        });
+        QVERIFY(e.refresh());
+        QCOMPARE(e.server.toggles, 0);
+        QCOMPARE(e.store.pendingActionCount(), 1);
+    }
+
+    void readStateIsSetNotToggled() {
+        Env e;
+        QVERIFY(e.refresh());
+        e.queue("21", "read");
+        e.queue("22", "read");
+        // The server applies the batch, then the reply is lost.
+        int stalls = 1;
+        e.server.stallAfterApply = [&](const auto& req) { return req.path.endsWith("/v1/entries") && stalls-- > 0; };
+        QVERIFY(e.refresh());
+        QVERIFY(e.server.unread.isEmpty());
+        QCOMPARE(e.store.pendingActionCount(), 2);
+        QVERIFY(e.refresh());
+        QCOMPARE(e.store.pendingActionCount(), 0);
+        QVERIFY(e.server.unread.isEmpty());
+        QCOMPARE(e.writes("PUT"), QStringList({R"(entries {"entry_ids":[21,22],"status":"read"})",
+                                               R"(entries {"entry_ids":[21,22],"status":"read"})"}));
+        e.queue("21", "unread");
+        QVERIFY(e.refresh());
+        QCOMPARE(e.server.unread, QSet<qint64>{21});
+        QCOMPARE(e.writes("PUT").last(), R"(entries {"entry_ids":[21],"status":"unread"})");
+        QVERIFY(!e.store.article(e.article("21"))->isRead);
+        QVERIFY(e.store.article(e.article("22"))->isRead);
+        for (const auto& w : e.server.writes) QCOMPARE(w.headers.value("content-type"), "application/json");
+    }
+
+    void lockedKeyringKeepsQueuedEdits() {
+        Env e;
+        QVERIFY(e.refresh());
+        e.queue("22", "star");
+        e.keys->available = false;
+        QVERIFY(e.refresh());
+        QVERIFY(e.store.account(e.id)->lastError.startsWith("keyring:"));
+        QCOMPARE(e.store.pendingActions(e.id).size(), 1);
+        QCOMPARE(e.store.pendingActions(e.id).first().attempts, 0);
+        QVERIFY(e.server.writes.isEmpty());
+        e.keys->available = true;
+        QVERIFY(e.refresh());
+        QCOMPARE(e.store.pendingActionCount(), 0);
+        QVERIFY(e.server.starred.contains(22));
+    }
+
+    void editsStayWithTheirAccount() {
+        Env e;
+        FakeMinifluxServer other;
+        const auto second = e.add(other, "Home");
+        QVERIFY(e.refresh());
+        QVERIFY(e.article("22", second) && e.article("22", second) != e.article("22"));
+        e.queue("22", "star");
+        e.queue("21", "read");
+        QVERIFY(e.refresh());
+        QVERIFY(e.server.starred.contains(22));
+        QVERIFY(!e.server.unread.contains(21));
+        QVERIFY(other.writes.isEmpty());
+        QCOMPARE(other.starred, (QSet<qint64>{1, 21}));
+        QCOMPARE(other.unread, (QSet<qint64>{21, 22}));
+        QVERIFY(!e.store.article(e.article("22", second))->isStarred);
+        QVERIFY(!e.store.article(e.article("21", second))->isRead);
+    }
+
+    void subscribeAfterLostReplyAddsOneFeed() {
+        using Kind = SubscriptionChange::Kind;
+        Env e;
+        QVERIFY(e.refresh());
+        SubscriptionChange add{Kind::Subscribe};
+        add.url = "https://example.test/new";
+        add.title = " Morning ";
+        e.server.stallAfterApply = [](const auto& req) { return req.method == "POST"; };
+        auto reply = e.change(add);
+        QVERIFY2(reply.ok, qPrintable(reply.error));
+        QCOMPARE(e.server.feeds.size(), 2);
+        QVERIFY(e.feed("100"));
+        // The chosen title follows the subscription, as on FreshRSS.
+        QCOMPARE(e.server.feeds.last().title, "Morning");
+        QCOMPARE(e.store.feed(e.feed("100"))->title, "Morning");
+        QCOMPARE(e.store.feed(e.feed("100"))->folderId, e.folder("2"));
+        // Repeating the request finds the subscription instead of adding another.
+        e.server.stallAfterApply = nullptr;
+        reply = e.change(add);
+        QVERIFY2(reply.ok, qPrintable(reply.error));
+        QCOMPARE(e.writes("POST").size(), 1);
+        QCOMPARE(e.writes("PUT").size(), 1);
+        QCOMPARE(e.server.feeds.size(), 2);
+        QCOMPARE(e.store.feeds(e.id).size(), 2);
+        // Closing the dialog after the feed was created still reports and keeps the subscription.
+        SubscriptionChange late{Kind::Subscribe};
+        late.url = "https://example.test/late";
+        late.title = "Evening";
+        bool closed = false;
+        late.cancelled = [&] { return closed; };
+        e.server.onWrite = [&](const auto& req) { if (req.method == "POST") closed = true; };
+        reply = e.change(late);
+        e.server.onWrite = nullptr;
+        QVERIFY2(reply.ok, qPrintable(reply.error));
+        QCOMPARE(e.server.feeds.last().title, "New feed");
+        QVERIFY(e.feed(QString::number(e.server.feeds.last().id)));
+        QCOMPARE(e.writes("PUT").size(), 1);
+        QVERIFY2(reply.notice.contains("kept the name “New feed”"), qPrintable(reply.notice));
+        // A feed another client added is never renamed by a stale subscribe.
+        e.server.feeds.append({50, "Theirs", "https://example.test/theirs", 2});
+        SubscriptionChange stale{Kind::Subscribe};
+        stale.url = "https://example.test/theirs";
+        stale.title = "Mine";
+        reply = e.change(stale);
+        QVERIFY2(reply.ok, qPrintable(reply.error));
+        QCOMPARE(e.server.feeds.last().title, "Theirs");
+        QCOMPARE(e.store.feed(e.feed("50"))->title, "Theirs");
+        QCOMPARE(e.writes("PUT").size(), 1);
+        // Say so instead of a plain success, and that the typed title was not applied.
+        QVERIFY2(reply.notice.contains("already on Miniflux") && reply.notice.contains("“Theirs”") && reply.notice.contains("“Mine”"),
+                 qPrintable(reply.notice));
+        // Nor is one another client adds between Rill's listing and its rejected POST.
+        e.server.route("/reader/v1/feeds", [&](const FakeHttpServer::Request& req) {
+            if (req.method == "POST") e.server.feeds.append({60, "Racer", "https://example.test/race", 2});
+            return e.server.fallback(req);
+        });
+        SubscriptionChange race{Kind::Subscribe};
+        race.url = "https://example.test/race";
+        race.title = "Mine";
+        reply = e.change(race);
+        e.server.route("/reader/v1/feeds", e.server.fallback);
+        QVERIFY2(reply.ok, qPrintable(reply.error));
+        QCOMPARE(e.server.feeds.last().title, "Racer");
+        QCOMPARE(e.store.feed(e.feed("60"))->title, "Racer");
+        QCOMPARE(e.writes("PUT").size(), 1);
+        // A proxy's 403 is a definite refusal too, even though Rill reports it as a network problem.
+        e.server.route("/reader/v1/feeds", [&](const FakeHttpServer::Request& req) {
+            if (req.method != "POST") return e.server.fallback(req);
+            e.server.feeds.append({61, "Guarded", "https://example.test/guarded", 2});
+            return FakeHttpServer::Response{403, "forbidden", {}};
+        });
+        SubscriptionChange guarded{Kind::Subscribe};
+        guarded.url = "https://example.test/guarded";
+        guarded.title = "Mine";
+        reply = e.change(guarded);
+        e.server.route("/reader/v1/feeds", e.server.fallback);
+        QVERIFY2(reply.ok, qPrintable(reply.error));
+        QCOMPARE(e.server.feeds.last().title, "Guarded");
+        QCOMPARE(e.writes("PUT").size(), 1);
+        // A title request lost before it reached the server is sent once more.
+        int lost = 1;
+        e.server.refuse = [&](const auto& req) { return req.method == "PUT" && lost-- > 0 ? -1 : 0; };
+        SubscriptionChange retried{Kind::Subscribe};
+        retried.url = "https://example.test/retried";
+        retried.title = "Again";
+        reply = e.change(retried);
+        QVERIFY2(reply.ok && reply.notice.isEmpty(), qPrintable(reply.error + reply.notice));
+        QCOMPARE(e.server.feeds.last().title, "Again");
+        QCOMPARE(e.store.feed(e.feed(QString::number(e.server.feeds.last().id)))->title, "Again");
+        // A title lost twice is not sent a third time; the dialog hears which name Miniflux kept.
+        lost = 2;
+        e.server.refuse = [&](const auto& req) { return req.method == "PUT" && lost-- > 0 ? -1 : 0; };
+        SubscriptionChange twice{Kind::Subscribe};
+        twice.url = "https://example.test/twice";
+        twice.title = "Twice";
+        const auto putsBefore = e.writes("PUT").size();
+        reply = e.change(twice);
+        QVERIFY2(reply.ok, qPrintable(reply.error));
+        QCOMPARE(e.writes("PUT").size(), putsBefore + 2);
+        QCOMPARE(e.server.feeds.last().title, "New feed");
+        QVERIFY2(reply.notice.contains("kept the name “New feed”"), qPrintable(reply.notice));
+        // A refused title keeps the subscription and says which name Miniflux kept.
+        e.server.refuse = [](const auto& req) { return req.method == "PUT" ? 400 : 0; };
+        SubscriptionChange refused{Kind::Subscribe};
+        refused.url = "https://example.test/refused";
+        refused.title = "Bad";
+        reply = e.change(refused);
+        e.server.refuse = nullptr;
+        QVERIFY2(reply.ok, qPrintable(reply.error));
+        QVERIFY2(reply.notice.contains("“New feed”") && reply.notice.contains("cannot be used"), qPrintable(reply.notice));
+        QVERIFY(e.feed(QString::number(e.server.feeds.last().id)));
+        const auto puts = e.writes("PUT").size();
+        // Without a title, Miniflux keeps the feed's own.
+        SubscriptionChange plain{Kind::Subscribe};
+        plain.url = "https://example.test/plain";
+        reply = e.change(plain);
+        QVERIFY2(reply.ok, qPrintable(reply.error));
+        QCOMPARE(e.server.feeds.last().title, "New feed");
+        QCOMPARE(e.writes("PUT").size(), puts);
+        QVERIFY(reply.notice.isEmpty());
+    }
+
+    void renameAndMoveFeeds() {
+        using Kind = SubscriptionChange::Kind;
+        Env e;
+        e.server.categories.insert(5, "Tech");
+        QVERIFY(e.refresh());
+        const auto daily = e.feed("3");
+        auto edit = [&](Kind kind, const QString& title, const QString& category) {
+            SubscriptionChange c{kind};
+            c.feedId = daily;
+            c.title = title;
+            c.category = category;
+            return e.change(c);
+        };
+        auto reply = edit(Kind::RenameFeed, " Morning ", {});
+        QVERIFY2(reply.ok, qPrintable(reply.error));
+        QCOMPARE(e.server.feeds.first().title, "Morning");
+        QCOMPARE(e.store.feed(daily)->title, "Morning");
+        // Miniflux matches category names without regard to case.
+        reply = edit(Kind::MoveFeed, {}, "tech");
+        QVERIFY2(reply.ok, qPrintable(reply.error));
+        QCOMPARE(e.server.feeds.first().category, 5);
+        QCOMPARE(e.store.feed(daily)->folderId, e.folder("5"));
+        QVERIFY(e.writes("POST").isEmpty());
+        // A new category is created once, even when the reply is lost.
+        e.server.stallAfterApply = [](const auto& req) { return req.method == "POST"; };
+        reply = edit(Kind::MoveFeed, "Evening", "Science");
+        QVERIFY2(reply.ok, qPrintable(reply.error));
+        e.server.stallAfterApply = nullptr;
+        QCOMPARE(e.writes("POST").size(), 1);
+        QCOMPARE(e.server.categories.size(), 3);
+        QCOMPARE(e.server.feeds.first().category, 100);
+        QCOMPARE(e.server.feeds.first().title, "Evening");
+        QCOMPARE(e.store.folder(*e.store.feed(daily)->folderId)->title, "Science");
+        QCOMPARE(e.store.feed(daily)->id, daily);
+        // Miniflux has no default category to fall back to.
+        const auto before = e.server.writes.size();
+        reply = edit(Kind::MoveFeed, {}, "");
+        QVERIFY(!reply.ok);
+        QVERIFY2(reply.error.contains("category"), qPrintable(reply.error));
+        QCOMPARE(e.server.writes.size(), before);
+        QCOMPARE(e.store.feed(daily)->folderId, e.folder("100"));
+    }
+
+    void categoryRemovalNeverDeletesFeeds() {
+        using Kind = SubscriptionChange::Kind;
+        Env e;
+        e.server.categories.insert(5, "Empty");
+        QVERIFY(e.refresh());
+        const auto article = e.article("21");
+        auto folderChange = [&](Kind kind, const QString& remote, const QString& title = {}) {
+            SubscriptionChange c{kind};
+            c.folderId = e.folder(remote);
+            c.title = title;
+            return e.change(c);
+        };
+        // Deleting a Miniflux category deletes its feeds and their starred entries.
+        auto reply = folderChange(Kind::RemoveFolder, "2");
+        QVERIFY(!reply.ok);
+        QVERIFY2(reply.error.contains("Move or unsubscribe"), qPrintable(reply.error));
+        QVERIFY(e.server.writes.isEmpty());
+        QCOMPARE(e.server.feeds.size(), 1);
+        QVERIFY(e.folder("2") && e.feed("3") && e.store.article(article));
+        // The server is checked too: a feed added elsewhere protects the category.
+        e.server.feeds.append({4, "Elsewhere", "https://example.test/else", 5});
+        reply = folderChange(Kind::RemoveFolder, "5");
+        QVERIFY(!reply.ok);
+        QVERIFY(e.server.writes.isEmpty());
+        e.server.feeds.removeLast();
+        reply = folderChange(Kind::RenameFolder, "2", "empty");
+        QVERIFY(!reply.ok);
+        QVERIFY2(reply.error.contains("already has a category"), qPrintable(reply.error));
+        reply = folderChange(Kind::RenameFolder, "2", "Headlines");
+        QVERIFY2(reply.ok, qPrintable(reply.error));
+        QCOMPARE(e.server.categories.value(2), "Headlines");
+        QCOMPARE(e.store.folder(e.folder("2"))->title, "Headlines");
+        e.server.stallAfterApply = [](const auto& req) { return req.method == "DELETE"; };
+        reply = folderChange(Kind::RemoveFolder, "5");
+        QVERIFY2(reply.ok, qPrintable(reply.error));
+        QVERIFY(!e.server.categories.contains(5));
+        QVERIFY(!e.folder("5"));
+        // Unsubscribing empties the last category, which Miniflux needs to keep.
+        SubscriptionChange drop{Kind::Unsubscribe};
+        drop.feedId = e.feed("3");
+        reply = e.change(drop);
+        QVERIFY2(reply.ok, qPrintable(reply.error));
+        QVERIFY(e.server.feeds.isEmpty());
+        QVERIFY(!e.feed("3"));
+        e.server.stallAfterApply = nullptr;
+        const auto writes = e.server.writes.size();
+        reply = folderChange(Kind::RemoveFolder, "2");
+        QVERIFY(!reply.ok);
+        QVERIFY2(reply.error.contains("at least one category"), qPrintable(reply.error));
+        QCOMPARE(e.server.writes.size(), writes);
+        QVERIFY(e.folder("2"));
+    }
+
+    void subscriptionEditsStayWithTheirAccount() {
+        using Kind = SubscriptionChange::Kind;
+        Env e;
+        FakeMinifluxServer other;
+        const auto second = e.add(other, "Home");
+        QVERIFY(e.refresh());
+        SubscriptionChange move{Kind::MoveFeed};
+        move.feedId = e.feed("3");
+        move.category = "Elsewhere";
+        auto reply = e.change(move);
+        QVERIFY2(reply.ok, qPrintable(reply.error));
+        QCOMPARE(e.server.categories.size(), 2);
+        QVERIFY(other.writes.isEmpty());
+        QCOMPARE(other.categories.size(), 1);
+        QCOMPARE(e.store.folders(second).size(), 1);
+        QCOMPARE(e.store.feed(e.feed("3", second))->folderId, e.folder("2", second));
+        // A feed from the other account is never a valid target.
+        move.feedId = e.feed("3", second);
+        reply = e.change(move);
+        QVERIFY(!reply.ok);
+        QVERIFY(other.writes.isEmpty());
+        QCOMPARE(e.server.writes.size(), 2);
     }
 };
 QTEST_GUILESS_MAIN(tst_minifluxsource)

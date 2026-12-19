@@ -1,4 +1,6 @@
 #include "AppController.h"
+#include <QPointer>
+#include <optional>
 #include "Log.h"
 #include "models/FeedTitle.h"
 #include "parse/Opml.h"
@@ -43,6 +45,7 @@ AppController::AppController(Store& store, SyncEngine& engine, Settings& setting
         for (const auto& p : m_store.pendingActions(accountId)) if (p.id <= m_pendingAtJobStart) survivors.insert(p.id);
         if (survivors.isEmpty()) m_survivors.remove(accountId); else m_survivors.insert(accountId, survivors);
         updatePendingCount();
+        if (error.isEmpty()) m_fullTextOfflineUntil.remove(accountId);   // reachable again, including after a key rotation
         const auto acc = m_store.account(accountId);
         if (!acc || accountId == m_rotatingMiniflux) return;   // removed or replaced while its sync was in flight: nothing was updated
         setStatus(error.isEmpty() ? QStringLiteral("Updated %1 at %2").arg(acc->name, QDateTime::currentDateTime().toString("HH:mm"))
@@ -469,6 +472,12 @@ void AppController::setMarkReadOnScroll(qint64 accountId, bool on) {
     }
 }
 
+static QString providerName(const AccountRecord& account) {
+    if (account.kind == "freshrss") return QStringLiteral("FreshRSS");
+    if (account.kind == "miniflux") return QStringLiteral("Miniflux");
+    return account.name;
+}
+
 // Two accounts can share a name and host. The user and endpoint tell them apart.
 static QString accountLabel(const AccountRecord& account) {
     QString where = QUrl(account.endpoint).adjusted(QUrl::RemoveScheme | QUrl::RemoveUserInfo).toDisplayString().mid(2);
@@ -520,14 +529,20 @@ QVariantMap AppController::remoteFolderDetails(const QVariant& idValue) {
     const auto folder = m_store.folder(idValue.toLongLong());
     const auto account = folder && !folder->remoteId.isEmpty() ? m_store.account(folder->accountId) : std::nullopt;
     if (!account) return {};
-    const auto edits = m_engine.capabilities(*account).subscriptionChanges;
-    const bool rename = edits.contains(SubscriptionChange::Kind::RenameFolder);
-    const bool remove = edits.contains(SubscriptionChange::Kind::RemoveFolder);
+    const auto caps = m_engine.capabilities(*account);
+    const bool rename = caps.subscriptionChanges.contains(SubscriptionChange::Kind::RenameFolder);
+    const bool remove = caps.subscriptionChanges.contains(SubscriptionChange::Kind::RemoveFolder);
     if (!rename && !remove) return {};
-    int feeds = 0;
+    int feeds = 0, categories = 0;
     for (const auto& feed : m_store.feeds(account->id)) feeds += feed.folderId == folder->id;
+    for (const auto& other : m_store.folders(account->id)) categories += !other.remoteId.isEmpty();
+    // Where removal would delete the feeds too, only an empty category can go,
+    // and never the last one: such a server keeps every feed in a category.
     return {{"id", itemKey(folder->id)}, {"title", folder->title}, {"stream", folder->remoteId},
-            {"accountName", accountLabel(*account)}, {"canRename", rename}, {"canRemove", remove}, {"feeds", feeds}};
+            {"accountName", accountLabel(*account)}, {"provider", providerName(*account)},
+            {"canRename", rename}, {"canRemove", remove}, {"feeds", feeds},
+            {"removalDeletesFeeds", caps.folderRemovalDeletesFeeds},
+            {"lastCategory", caps.folderRemovalDeletesFeeds && categories <= 1}};
 }
 
 void AppController::changeRemoteFolder(const QVariant& id, const QString& stream, const QString& title, bool removing) {
@@ -601,8 +616,9 @@ void AppController::addFeed(const QString& input, const QString& title, bool sel
             change.cancelled = [this, generation = m_addGeneration] { return generation != m_addGeneration; };
             m_engine.applySubscriptionChange(change, [this, accountId, generation = m_addGeneration](Result<Unit> result) {
                 if (result.ok) m_engine.refreshAccount(accountId);
-                if (generation != m_addGeneration) emit toast(result.ok ? "Subscribed" : result.error);
-                else if (result.ok) emit feedSubscribed(accountId);
+                const auto message = result.notice.isEmpty() ? QStringLiteral("Subscribed") : result.notice;
+                if (generation != m_addGeneration) emit toast(result.ok ? message : result.error);
+                else if (result.ok) emit feedSubscribed(accountId, result.notice);
                 else emit feedSubscriptionFailed(result.error);
             });
             return;
@@ -831,6 +847,9 @@ QVariantMap AppController::feedDetails(const QVariant& feedIdValue) {
     const auto folder = f->folderId ? m_store.folder(*f->folderId) : std::nullopt;
     return {{"stream", f->remoteId}, {"category", folder ? folder->title : QString()},
             {"accountName", account ? accountLabel(*account) : QString()},
+            {"provider", account ? providerName(*account) : QString()},
+            // FreshRSS keeps a default category. Miniflux files every feed under a named one.
+            {"defaultCategory", account && account->kind == "freshrss"},
             {"canRename", edits.contains(SubscriptionChange::Kind::RenameFeed)},
             {"canMove", edits.contains(SubscriptionChange::Kind::MoveFeed)},
             {"canUnsubscribe", edits.contains(SubscriptionChange::Kind::Unsubscribe)},
@@ -950,22 +969,93 @@ void AppController::requestReader(const QVariant& idValue, bool automatic) {
         if (!automatic) m_readerPending[id] = true;
         return;
     }
-    if (!m_extractor || !isWebUrl(QUrl(a->url))) {   // feed-supplied: never fetch file: or other schemes
+    const auto feed = m_store.feed(a->feedId);
+    const auto account = feed ? m_store.account(feed->accountId) : std::nullopt;
+    // A signed-out, locked or unreachable account would only fail, perhaps after a long
+    // deadline. Go straight to the local extractor until a refresh succeeds again.
+    const auto& last = account ? account->lastError : QString();
+    const auto now = QDateTime::currentSecsSinceEpoch();
+    const bool server = account && !a->remoteId.isEmpty() && !last.startsWith("auth:") && !last.startsWith("network:")
+        && !last.startsWith("keyring:") && m_fullTextOfflineUntil.value(account->id) <= now
+        && m_engine.capabilities(*account).fullText;
+    const bool local = m_extractor && isWebUrl(QUrl(a->url));   // feed-supplied: never fetch file: or other schemes
+    if (!server && !local) {
         QTimer::singleShot(0, this, [this, id] { emit readerFailed(itemKey(id), "Reader View is unavailable for this article"); });
         return;
     }
     m_readerPending.insert(id, !automatic);
-    m_extractor->extract(QUrl(a->url), [this, id, url = a->url](ExtractResult r) {
-        auto save = [this, id, url, r = std::move(r)] {
-            m_readerPending.remove(id);
-            if (!r.ok) return emit readerFailed(itemKey(id), r.error);
-            if (!m_store.setReaderHtml(id, url, r.contentHtml))
-                return emit readerFailed(itemKey(id), "Could not save Reader View for this article");
-            emit readerReady(itemKey(id));
+    auto finish = [self = QPointer(this), id, url = a->url](ExtractResult r) {
+        if (!self) return;
+        auto save = [self, id, url, r = std::move(r)] {
+            if (!self) return;
+            self->m_readerPending.remove(id);
+            if (!r.ok) return emit self->readerFailed(itemKey(id), r.error);
+            if (!self->m_store.setReaderHtml(id, url, r.contentHtml))
+                return emit self->readerFailed(itemKey(id), "Could not save Reader View for this article");
+            emit self->readerReady(itemKey(id));
         };
-        if (m_store.publishingImport()) m_importEdits.append(std::move(save));
+        if (self->m_store.publishingImport()) self->m_importEdits.append(std::move(save));
         else save();
+    };
+    // The first success wins. When both fail, the local extractor's reason is shown.
+    struct Race {
+        bool settled = false, server = false, local = false, tried = false;
+        std::optional<ExtractResult> localFailure;
+        QString fallback;   // an unverified server copy, shown only if nothing better succeeds
+    };
+    auto race = std::make_shared<Race>();
+    race->server = server;
+    auto settle = [race, finish](ExtractResult r) {
+        if (std::exchange(race->settled, true)) return;
+        if (!r.ok && !race->fallback.isEmpty()) {
+            r.ok = true;
+            r.contentHtml = race->fallback;
+        }
+        finish(std::move(r));
+    };
+    auto extract = [this, race, settle, url = a->url] {
+        // Several timers can call this. Extract at most once per request.
+        if (race->tried || race->settled) return;
+        race->tried = race->local = true;
+        m_extractor->extract(QUrl(url), [race, settle](ExtractResult r) {
+            race->local = false;
+            if (r.ok || !race->server) return settle(std::move(r));
+            race->localFailure = std::move(r);   // the server may still succeed
+        });
+    };
+    if (!server) return extract();
+    // Prefer the server's extraction. Its scraper may reach pages that need its cookies
+    // or rules. A slow or unreachable server only delays the local extractor briefly.
+    m_engine.fetchFullText(id, [self = QPointer(this), race, settle, extract, local, accountId = account->id](Result<QString> r) {
+        if (!self) return;
+        race->server = false;
+        // An unreachable server would hold up the next articles too. Leave it alone for a while.
+        if (r.error.startsWith("network:"))
+            self->m_fullTextOfflineUntil.insert(accountId, QDateTime::currentSecsSinceEpoch() + 300);
+        if (r.ok) {
+            ExtractResult text;
+            text.ok = true;
+            text.contentHtml = r.value;
+            return settle(text);
+        }
+        race->fallback = r.value;
+        if (race->localFailure) return settle(*race->localFailure);
+        if (race->local) return;   // its result settles the request
+        if (local) return extract();
+        ExtractResult failed;
+        failed.error = r.error.startsWith("auth:") || r.error.startsWith("keyring:") || r.error.startsWith("network:")
+            ? QStringLiteral("Miniflux could not fetch the full text") : r.error;
+        settle(failed);
+    }, [self = QPointer(this), extract, local, accountId = account->id] {
+        // If the server was found unreachable while this request waited, do not send it.
+        if (!self || self->m_fullTextOfflineUntil.value(accountId) > QDateTime::currentSecsSinceEpoch()) return false;
+        // Count the head start from when the request reaches the server, not from a
+        // place in the queue behind other articles' requests.
+        if (local) QTimer::singleShot(self->m_readerHeadStartMs, self, extract);
+        return true;
     });
+    // A hung server can hold both slots until its deadline. Bound the wait in the queue too.
+    if (local) QTimer::singleShot(m_readerQueueLimitMs, this, extract);
 }
 
 // Store-first (spec §12): the link is saved, unread, before the page is fetched, so quitting
@@ -1046,6 +1136,7 @@ void AppController::reloginAccount(qint64 accountId, const QString& password) {
 }
 
 bool AppController::removeAccount(qint64 accountId) {
+    m_fullTextOfflineUntil.remove(accountId);
     const auto acc = m_store.account(accountId);
     if (!acc || acc->kind == "local" || acc->kind == "readlater") return false;
     if (!m_store.removeAccount(accountId, acc->authToken)) {

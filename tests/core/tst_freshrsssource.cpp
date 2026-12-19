@@ -147,6 +147,24 @@ private slots:
         QCOMPARE(e.store.pendingActionCount(), 0);
         QCOMPARE(e.srv.editCalls.size(), 2);
     }
+    void unreadCorrectionsGoInOneEdit() {
+        QNetworkAccessManager nam;
+        Env e(&nam);
+        seedServer(e.srv);
+        e.srv.items[0].read = e.srv.items[3].read = true;
+        RUN_AND_WAIT(e.engine, e.engine.refreshAccount(e.acc));
+        const auto two = e.store.articleByRemoteId(e.acc, "tag:google.com,2005:reader/item/0000000000000001");
+        const auto three = e.store.articleByRemoteId(e.acc, "tag:google.com,2005:reader/item/0000000000000004");
+        QVERIFY(two && three && two->isRead && three->isRead);
+        e.store.setRead(two->id, false);
+        e.store.setRead(three->id, false);
+        QVERIFY(e.engine.queue().recordReads(e.acc, {two->id, three->id}, kNow, false));
+        e.srv.editCalls.clear();
+        RUN_AND_WAIT(e.engine, e.engine.refreshAccount(e.acc));
+        QCOMPARE(e.srv.editCalls, QStringList{"remove:user/-/state/com.google/read|" + two->remoteId + "," + three->remoteId});
+        QVERIFY(!e.srv.items[0].read && !e.srv.items[3].read);
+        QCOMPARE(e.store.pendingActionCount(), 0);
+    }
     void folderReadIsDeliveredBeforeMovingItsFeed() {
         Env e(&nam); seedServer(e.srv);
         RUN_AND_WAIT(e.engine, e.engine.refreshAccount(e.acc));
