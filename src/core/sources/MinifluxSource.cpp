@@ -424,6 +424,7 @@ struct MinifluxSource::Edit {
     QSet<QString> required;   // feeds that must still be listed after the write
     QString category;         // MoveFeed destination
     QString created;          // feed ID returned by a subscription
+    bool posted = false;      // this attempt sent the subscription
     bool titled = false;      // a subscription's chosen title has been sent
 };
 
@@ -512,6 +513,7 @@ void MinifluxSource::planChange(const std::shared_ptr<Edit>& edit, const Subscri
         if (!change.folderRemoteId.isEmpty() && !category) return done(Response::failure("Category no longer available"));
         QJsonObject body{{"feed_url", change.url}};
         if (category) body.insert("category_id", category->remoteId.toLongLong());
+        edit->posted = true;
         return writeChange(edit, "POST", "feeds", body, done);
     }
     case Kind::RenameFeed:
@@ -641,10 +643,10 @@ void MinifluxSource::confirmChange(const std::shared_ptr<Edit>& edit, const Subs
         return done(Result<Unit>::failure(definite || (!writeError.isEmpty() && missing.isEmpty()) ? writeError
                                           : QStringLiteral("Miniflux did not confirm the change. Refresh and retry.")));
     }
-    // Miniflux takes no title when subscribing. Send the chosen one once the feed
-    // exists; the subscription stands even if the server refuses the name or the
-    // user cancels after the feed was created.
-    if (subscribed && !change.title.isEmpty() && subscribed->title != change.title && !edit->titled
+    // Miniflux takes no title when subscribing. Send the chosen one once the feed this
+    // attempt subscribed is listed, never to a feed that was already there. The
+    // subscription stands even if the server refuses the name or the user cancels.
+    if (subscribed && edit->posted && !change.title.isEmpty() && subscribed->title != change.title && !edit->titled
         && !(change.cancelled && change.cancelled())) {
         edit->titled = true;
         edit->created = subscribed->remoteId;

@@ -858,6 +858,16 @@ private slots:
         QCOMPARE(e.server.feeds.last().title, "New feed");
         QVERIFY(e.feed(QString::number(e.server.feeds.last().id)));
         QCOMPARE(e.writes("PUT").size(), 1);
+        // A feed another client added is never renamed by a stale subscribe.
+        e.server.feeds.append({50, "Theirs", "https://example.test/theirs", 2});
+        SubscriptionChange stale{Kind::Subscribe};
+        stale.url = "https://example.test/theirs";
+        stale.title = "Mine";
+        reply = e.change(stale);
+        QVERIFY2(reply.ok, qPrintable(reply.error));
+        QCOMPARE(e.server.feeds.last().title, "Theirs");
+        QCOMPARE(e.store.feed(e.feed("50"))->title, "Theirs");
+        QCOMPARE(e.writes("PUT").size(), 1);
         // Without a title, Miniflux keeps the feed's own.
         SubscriptionChange plain{Kind::Subscribe};
         plain.url = "https://example.test/plain";
