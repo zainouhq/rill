@@ -330,10 +330,12 @@ correct them on the next sync. Version 4 adds rules that hide articles; an
 upgraded library starts with none, so every article stays visible. Version 5
 adds an index that keeps the first page of All Articles and Today quick in large
 libraries, and that of an account or folder with many recent articles; it
-changes no articles, flags or queued edits. The query commands also read a
-version 4 library, more slowly, so they keep working while an older Rill window
-is still open after a package upgrade. Quit that window and open Rill once to
-upgrade. Failed upgrades roll back. Earlier builds cannot open a version 5
+changes no articles, flags or queued edits. Version 6 adds Read Later tags and
+gives every saved link a lasting ID; an upgraded library starts with no tags and
+changes no articles, flags or queued edits. The query commands also read version 4
+and 5 libraries (version 4 more slowly), so they keep working while an older Rill
+window is still open after a package upgrade. Quit that window and open Rill once
+to upgrade. Failed upgrades roll back. Earlier builds cannot open a version 6
 database: their window reports an incompatible development database, and their
 `rill` query commands report one created by a newer version. Use this build, or
 restore the backup you made before upgrading as described below.
