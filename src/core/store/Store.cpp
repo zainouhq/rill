@@ -15,6 +15,7 @@
 #include <QScopeGuard>
 #include <QThread>
 #include <algorithm>
+#include <tuple>
 #include <atomic>
 
 namespace rill {
@@ -1562,6 +1563,12 @@ ArticlePage Store::queryArticles(const ViewSelector& view, const SearchQuery& qu
         if (!backlog) return {{}, {}, false};
         if (*backlog) from = QStringLiteral("articles a INDEXED BY articles_feed_pub");
     }
+    // A tag holds a few saved articles. Under a flag SQLite would walk the flag's index over the
+    // whole library to find them; starting from the tag's links reads only its own rows.
+    if (match->isEmpty() && view.kind == ViewKind::Tag) {
+        from = QStringLiteral("saved_item_tags l CROSS JOIN articles a ON a.id = l.article_id AND l.tag_id = ?");
+        binds << view.id;
+    }
     QString where = viewWhere(view, binds, sticky);
     const bool highlight = !match->isEmpty() && fields == Fields::List;
     const bool filterIds = highlight && limit > 0 && hidden.size() > limit;
@@ -1956,10 +1963,21 @@ void Store::setReadLaterContent(qint64 articleId, const QString& title, const QS
 
 // ---- Read Later tags --------------------------------------------------
 
+namespace {
+// Zero-width joiners hold emoji sequences and some scripts' letters together: the only invisible
+// characters a label keeps.
+bool joiner(QChar c) { return c.unicode() == 0x200C || c.unicode() == 0x200D; }
+}
+
 QString Store::tagLabel(const QString& text) {
+    // Control and format characters (zero-width spaces, byte order marks, direction overrides) would
+    // make a tag that looks like another, or like nothing.
     QString label = text.normalized(QString::NormalizationForm_C).simplified();
-    label.removeIf([](QChar c) { return c.category() == QChar::Other_Control; });
-    return label.simplified();
+    label.removeIf([](QChar c) {
+        return c.category() == QChar::Other_Control || (c.category() == QChar::Other_Format && !joiner(c));
+    });
+    label = label.simplified();
+    return std::all_of(label.cbegin(), label.cend(), [](QChar c) { return joiner(c) || c.isSpace(); }) ? QString() : label;
 }
 
 QString Store::tagKey(const QString& text) {
@@ -1995,26 +2013,47 @@ std::optional<QString> Store::savedItemUid(qint64 articleId) const {
     return QString();
 }
 
+namespace {
+// Tags list by name the same way in every locale: accented letters beside their base letter, then
+// by the full key, then oldest first.
+void sortTags(QList<TagRecord>& tags) {
+    struct Keyed { QString base, key; TagRecord tag; };
+    std::vector<Keyed> keyed;
+    keyed.reserve(tags.size());
+    for (auto& tag : tags) {
+        const QString key = Store::tagKey(tag.label);
+        QString base = key.normalized(QString::NormalizationForm_KD);
+        base.removeIf([](QChar c) { return c.category() == QChar::Mark_NonSpacing; });
+        keyed.push_back({std::move(base), key, std::move(tag)});
+    }
+    std::sort(keyed.begin(), keyed.end(), [](const Keyed& a, const Keyed& b) {
+        return std::tie(a.base, a.key, a.tag.id) < std::tie(b.base, b.key, b.tag.id);
+    });
+    tags.clear();
+    for (auto& k : keyed) tags.append(std::move(k.tag));
+}
+}
+
 std::optional<QList<TagRecord>> Store::tags() const {
     QSqlQuery q(m_db);
-    q.prepare("SELECT t.id, t.label, COUNT(l.article_id) FROM tags t LEFT JOIN saved_item_tags l ON l.tag_id = t.id "
-              "GROUP BY t.id ORDER BY t.key, t.id");
+    q.prepare("SELECT t.id, t.label, COUNT(l.article_id) FROM tags t LEFT JOIN saved_item_tags l ON l.tag_id = t.id GROUP BY t.id");
     if (!exec(q, "tags")) return std::nullopt;
     QList<TagRecord> out;
     while (q.next()) out.append({q.value(0).toLongLong(), q.value(1).toString(), q.value(2).toInt()});
     if (q.lastError().isValid()) return std::nullopt;
+    sortTags(out);
     return out;
 }
 
 std::optional<QList<TagRecord>> Store::articleTags(qint64 articleId) const {
     QSqlQuery q(m_db);
-    q.prepare("SELECT t.id, t.label FROM saved_item_tags l JOIN tags t ON t.id = l.tag_id WHERE l.article_id = ? "
-              "ORDER BY t.key, t.id");
+    q.prepare("SELECT t.id, t.label FROM saved_item_tags l JOIN tags t ON t.id = l.tag_id WHERE l.article_id = ?");
     q.addBindValue(articleId);
     if (!exec(q, "articleTags")) return std::nullopt;
     QList<TagRecord> out;
     while (q.next()) out.append({q.value(0).toLongLong(), q.value(1).toString(), 1});
     if (q.lastError().isValid()) return std::nullopt;
+    sortTags(out);
     return out;
 }
 
@@ -2029,7 +2068,7 @@ std::optional<qint64> Store::tagIdByKey(const QString& key) const {
 namespace {
 QString tagLabelError(const QString& label) {
     if (Store::tagKey(label).isEmpty()) return QStringLiteral("Enter a tag name.");
-    if (Store::tagLabel(label).size() > Store::kMaxTagLength)
+    if (Store::tagLabel(label).toUcs4().size() > Store::kMaxTagLength)
         return QStringLiteral("Tag names can be at most %1 characters long.").arg(Store::kMaxTagLength);
     return {};
 }
@@ -2375,7 +2414,8 @@ UnreadCounts Store::unreadCounts(bool includeHidden, std::optional<DayInterval> 
     }
     for (const bool starred : {false, true}) {
         QSqlQuery tagged(m_db);
-        tagged.prepare(QStringLiteral("SELECT l.tag_id, COUNT(*) FROM saved_item_tags l JOIN articles a ON a.id = l.article_id "
+        // The links drive the join: from the flag's side it would read every unread article, tags or not.
+        tagged.prepare(QStringLiteral("SELECT l.tag_id, COUNT(*) FROM saved_item_tags l CROSS JOIN articles a ON a.id = l.article_id "
                                       "WHERE %1 GROUP BY l.tag_id")
                            .arg(starred ? QStringLiteral("a.is_starred = 1")
                                         : QStringLiteral("a.is_read = 0") + (includeHidden ? QString() : QStringLiteral(" AND ") + kVisible)));

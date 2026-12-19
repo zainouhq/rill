@@ -231,7 +231,7 @@ public:
     // saving the link again revives the same row. Tags belong to saved articles only. Each change is
     // one transaction and emits tagsChanged and, when it changes which articles a tag lists,
     // articlesChanged.
-    static constexpr int kMaxTagLength = 64;
+    static constexpr int kMaxTagLength = 64;     // characters (code points) of the label
     // The label as stored: Unicode composed, control characters dropped, whitespace trimmed and collapsed.
     static QString tagLabel(const QString& text);
     // What makes two labels one tag: the label folded for case and compatibility forms. Empty for no label.

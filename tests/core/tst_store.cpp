@@ -2972,6 +2972,15 @@ private slots:
         QCOMPARE(Store::tagKey(QString::fromUtf8("Cafe\xcc\x81")), Store::tagKey(QString::fromUtf8("caf\xc3\xa9")));   // composed or not
         QCOMPARE(Store::tagKey(QString::fromUtf8("\xef\xbc\xb2ust")), Store::tagKey("rust"));   // full-width letters
         QVERIFY(Store::tagKey(" \t ").isEmpty());
+        // Invisible characters make no second tag that looks like the first, and no blank one.
+        QCOMPARE(Store::tagKey(QString::fromUtf8("Rus\xe2\x80\x8bt")), Store::tagKey("Rust"));        // zero-width space
+        QCOMPARE(Store::tagKey(QString::fromUtf8("\xef\xbb\xbfRust")), Store::tagKey("Rust"));        // byte order mark
+        QCOMPARE(Store::tagLabel(QString::fromUtf8("R\xe2\x80\xaeust")), "Rust");                     // direction override
+        QVERIFY(Store::tagKey(QString::fromUtf8("\xe2\x80\x8b")).isEmpty());
+        QVERIFY(Store::tagKey(QString::fromUtf8("\xe2\x80\x8d \xe2\x80\x8c")).isEmpty());
+        const QString coder = QString::fromUtf8("\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x92\xbb");   // woman technologist
+        QCOMPARE(Store::tagLabel(coder), coder);                                                      // its joiner stays
+        QCOMPARE(Store::tagKey(QString::fromUtf8("Ru\xc2\xadst")), Store::tagKey("Rust"));                  // soft hyphen
         QVERIFY(Store::tagKey("rust") != Store::tagKey("rusty"));
 
         Store s; QVERIFY(s.open(":memory:"));
@@ -2996,6 +3005,11 @@ private slots:
         QVERIFY(!s.createTag(QString(65, 'x')).ok());
         QVERIFY(s.createTag(QString(64, 'x')).ok());
         QCOMPARE(s.tags()->size(), 2);
+        // The limit counts characters: 64 emoji fit, though each takes two UTF-16 units.
+        const QString grin = QString::fromUtf8("\xf0\x9f\x98\x80");
+        QVERIFY(s.createTag(grin.repeated(64)).ok());
+        QVERIFY(!s.createTag(grin.repeated(65)).ok());
+        QCOMPARE(s.tags()->size(), 3);
         // Only saved articles take tags.
         s.upsertArticles(f.feedA, {item("g1", "Feed news", 1)}, 10);
         qint64 feedArticle = 0;
@@ -3003,10 +3017,17 @@ private slots:
         QVERIFY(!s.tagArticle(feedArticle, "Rust").ok());
         QVERIFY(!s.tagArticle(999999, "Rust").ok());
         QCOMPARE(s.tags()->first().items, 2);
+        // Names sort beside their base letter in every locale, ignoring case.
+        for (const auto* name : {"Zeta", "\xc3\xa9" "clair", "alpha", "\xc4\x8c""aj", "Ebb"}) QVERIFY(s.createTag(QString::fromUtf8(name)).ok());
+        QStringList order;
+        const auto named = *s.tags();
+        for (const auto& tag : named) if (!tag.label.startsWith('x') && !tag.label.startsWith(grin)) order << tag.label;
+        QCOMPARE(order, QStringList({"alpha", QString::fromUtf8("\xc4\x8c""aj"), "Ebb", QString::fromUtf8("\xc3\xa9" "clair"), "Rust", "Zeta"}));
         // An empty tag lists with no items; untagging the last item keeps the tag.
         QVERIFY(s.untagArticle(a, created.id));
         QVERIFY(s.untagArticle(b, created.id));
-        QCOMPARE(s.tags()->size(), 2);
+        QCOMPARE(s.tags()->size(), 8);
+        QCOMPARE(s.tagArticle(a, "rust").id, created.id);
         QCOMPARE(s.articles({ViewKind::ReadLater}).size(), 2);
     }
     void renameAndMergeTagsCountEachItemOnce() {
@@ -3112,6 +3133,19 @@ private slots:
         const auto rl = s.feeds(s.accountByKind("readlater")->id).first().id;
         QCOMPARE(s.saveReadLater(rl, "https://saved.example/post", 900), id);
         QCOMPARE(s.articleTags(id)->size(), 1);
+        // Rename, merge and removal commit on the file's WAL library too, and persist.
+        const auto other = s.saveReadLater(rl, "https://saved.example/other", 950);
+        const auto lang = s.tagArticle(other, "Languages").id;
+        QCOMPARE(s.tagArticle(id, "Languages").id, lang);
+        QVERIFY(s.renameTag(rust, "Rust lang").ok());
+        QVERIFY(s.mergeTags(lang, rust));
+        const auto spare = s.createTag("Spare").id;
+        QVERIFY(s.removeTag(spare));
+        Store reopened; QVERIFY(reopened.open(path));
+        QCOMPARE(reopened.tags()->size(), 1);
+        QCOMPARE(reopened.tags()->first().label, "Rust lang");
+        QCOMPARE(reopened.tags()->first().items, 2);
+        QCOMPARE(reopened.articleTags(other)->first().id, rust);
     }
     void tagViewCombinesWithModesAndSearch() {
         Store s; QVERIFY(s.open(":memory:"));
@@ -3138,6 +3172,19 @@ private slots:
         QCOMPARE(s.search(sel(ViewFilter::Unread), "borrow").size(), 0);
         QCOMPARE(s.articlePage(sel(ViewFilter::All), s.resolveSearch(sel(ViewFilter::All), SearchQuery("ownership"))).rows.size(), 2);
         QCOMPARE(s.unreadCount(sel(ViewFilter::All), SearchQuery("ownership")), 1);
+        // Pages walk the tag's rows in list order, and a sticky row stays under its flag filter.
+        const auto first = s.articlePage(sel(ViewFilter::All), {}, {}, {}, {}, 1);
+        QCOMPARE(first.rows.size(), 1);
+        QCOMPARE(first.rows.first().id, rustStar);
+        QVERIFY(first.next);
+        const auto second = s.articlePage(sel(ViewFilter::All), {}, first.next, {}, {}, 1);
+        QCOMPARE(second.rows.size(), 1);
+        QCOMPARE(second.rows.first().id, rustRead);
+        QVERIFY(s.articlePage(sel(ViewFilter::All), {}, ArticleCursor{second.rows.first().publishedAt, rustRead}).rows.isEmpty());
+        QCOMPARE(s.articlePage(sel(ViewFilter::Unread), {}, {}, {}, {rustRead}).rows.size(), 2);
+        QCOMPARE(s.articlePage(sel(ViewFilter::Unread), {}, {}, {rustStar}).rows.size(), 0);   // hidden by the list
+        QCOMPARE(s.newerArticles(sel(ViewFilter::All), {}, ArticleCursor{second.rows.first().publishedAt, rustRead}, {}, {}).rows.size(), 1);
+        QCOMPARE(s.nextUnreadAfter(sel(ViewFilter::All), {}, ArticleCursor{first.rows.first().publishedAt + 1, 0}, {}, {})->id, rustStar);
         // An account filter on Read Later keeps the tag's rows; another account's filter leaves none.
         auto scoped = sel(ViewFilter::All);
         scoped.accountId = f.readLaterAcc;
