@@ -98,7 +98,7 @@ so articles that arrived since the last refresh stay unread. Edits made
 offline or while the keyring is locked wait until the next refresh.
 
 Choose a Miniflux account in **Add subscription** to subscribe on the server;
-Miniflux files the feed under your first category. **Edit subscription**
+Miniflux files the feed under the first category by name. **Edit subscription**
 renames a feed or moves it to an existing or new category. Miniflux keeps every
 feed in a named category, so the category cannot be left empty. **Edit
 folder** renames a category. Miniflux deletes a category's feeds and all their

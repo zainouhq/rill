@@ -89,6 +89,7 @@ FakeMinifluxServer::FakeMinifluxServer() {
 
 FakeHttpServer::Response FakeMinifluxServer::write(const Request& req) {
     writes.append(req);
+    if (rejectWrites) return error(rejectWrites, "unavailable");
     const auto parts = req.path.mid(QStringLiteral("/reader/v1/").size()).split('/');
     const auto body = QJsonDocument::fromJson(req.body).object();
     const auto id = parts.value(1).toLongLong();

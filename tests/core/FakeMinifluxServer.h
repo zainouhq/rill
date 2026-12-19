@@ -30,6 +30,7 @@ public:
     // After a write is applied: stall the reply (lost reply) or answer with this status.
     std::function<bool(const Request&)> stallAfterApply;
     int statusAfterApply = 0;
+    int rejectWrites = 0;            // answer writes with this status without applying them (offline)
     std::function<void(const Request&)> onWrite;   // runs after a write is applied, before the reply
 
     QList<qint64> entryIds() const { return {1, 21, 22, 9007199254740993LL}; }

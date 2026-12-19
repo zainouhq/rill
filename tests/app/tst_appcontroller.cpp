@@ -3565,6 +3565,59 @@ private slots:
         QVERIFY(edited.last().first().toString().contains("category"));
         QCOMPARE(server.writes.size(), 2);
     }
+    void minifluxBulkUndoAcrossReconnect_data() {
+        QTest::addColumn<bool>("delivered");
+        QTest::newRow("reads still queued") << false;
+        QTest::newRow("reads delivered") << true;
+    }
+    void minifluxBulkUndoAcrossReconnect() {
+        QFETCH(bool, delivered);
+        Env e;
+        FakeMinifluxServer server, other;
+        QNetworkAccessManager nam;
+        auto keys = std::make_shared<FakeKeyring>();
+        e.c.setMinifluxKeyring(keys);
+        e.engine.setProviders(appProviders(e.store, nam, keys));
+        auto add = [&](FakeMinifluxServer& on, const QString& name) {
+            AccountRecord a;
+            a.kind = "miniflux"; a.name = name; a.endpoint = on.endpoint(); a.username = "7"; a.authToken = "slot-" + name;
+            a.id = e.store.addAccount(a);
+            keys->write(MinifluxKeyring::slotFor(a), on.key.toUtf8());
+            return a.id;
+        };
+        const auto work = add(server, "Work"), home = add(other, "Home");
+        QSignalSpy synced(&e.engine, &SyncEngine::finished);
+        auto refresh = [&] {
+            const auto n = synced.size();
+            e.engine.refreshAll(true);
+            QTRY_COMPARE(synced.size(), n + 1);
+        };
+        refresh();
+        const auto feed = e.store.feeds(work).first();
+        const auto first = e.store.articleByRemoteId(work, "21")->id, second = e.store.articleByRemoteId(work, "22")->id;
+        // Mark all read sends the IDs the user saw, never Miniflux's cutoff-less stream call.
+        QCOMPARE(e.c.markAllRead(int(ViewKind::Feed), feed.id), 2);
+        QVERIFY(e.store.article(first)->isRead && e.store.article(second)->isRead);
+        if (!delivered) server.rejectWrites = 503;
+        refresh();
+        QCOMPARE(server.unread.isEmpty(), delivered);
+        QVERIFY(e.store.account(work)->lastError.startsWith("network:") != delivered);
+        QCOMPARE(e.c.undoMarkRead(), 2);
+        QVERIFY(!e.store.article(first)->isRead && !e.store.article(second)->isRead);
+        // Offline: a refresh neither delivers the undo nor reverts it locally.
+        server.rejectWrites = 503;
+        refresh();
+        QVERIFY(!e.store.article(first)->isRead && !e.store.article(second)->isRead);
+        QVERIFY(e.store.pendingActionCount() > 0);
+        server.rejectWrites = 0;
+        refresh();
+        QCOMPARE(e.store.pendingActionCount(), 0);
+        QCOMPARE(server.unread, (QSet<qint64>{21, 22}));
+        QVERIFY(!e.store.article(first)->isRead && !e.store.article(second)->isRead);
+        for (const auto& w : server.writes) QVERIFY(!w.path.contains("mark-all-as-read"));
+        QVERIFY(other.writes.isEmpty());
+        QVERIFY(!e.store.articleByRemoteId(home, "21")->isRead);
+    }
     void rotateDuringMinifluxRefresh() {
         Env e;
         FakeMinifluxServer server;
