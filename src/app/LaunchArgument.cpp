@@ -24,8 +24,9 @@ LaunchArgument classifyLaunchArgument(const QString& arg) {
 }
 
 namespace {
-const QStringList kQueryValues{"--db", "--account", "--scope", "--since", "--after", "--limit", "--mode"};
-const QStringList kQueryFlags{"--json", "--unread", "--starred"};
+const QStringList kQueryValues{"--db", "--account", "--scope", "--since", "--after", "--limit", "--mode",
+                                "--timeout", "--feed", "--title"};
+const QStringList kQueryFlags{"--json", "--unread", "--starred", "--yes", "--full"};
 const QStringList kLaunchValues{"--db", "--import", "--add", "--socket", "--width"};
 const QStringList kLaunchFlags{"-h", "--help", "--help-all", "-v", "--version"};
 // QGuiApplication consumes these before Rill parses its own options. Qt accepts one or two dashes.
@@ -33,20 +34,39 @@ const QStringList kQtValues{"-platform", "-platformpluginpath", "-platformtheme"
                             "-qwindowicon", "-qwindowtitle", "-session", "-display", "-geometry"};
 }
 
-const QStringList& libraryCommands() {
-    static const QStringList commands{"status", "feeds", "folders", "accounts", "articles", "article", "search"};
+const QStringList& writeCommands() {
+    static const QStringList commands{"read", "unread", "star", "unstar", "save", "discover", "subscribe",
+                                      "unsubscribe", "import", "export", "refresh", "sync"};
     return commands;
 }
 
-bool isLibraryQuery(const QStringList& arguments) {
-    // Query options may precede the command. Skip their values, which can be command names.
+const QStringList& libraryCommands() {
+    static const QStringList commands = QStringList{"status", "feeds", "folders", "accounts", "articles", "article", "search"}
+                                        + writeCommands();
+    return commands;
+}
+
+// The command word, after any command options and their values, which can be command names.
+static QString commandWord(const QStringList& arguments) {
     for (int i = 1; i < arguments.size(); ++i) {
         const auto& arg = arguments[i];
         if (kQueryValues.contains(arg)) { ++i; continue; }
         if (kQueryFlags.contains(arg.section('=', 0, 0)) || kQueryValues.contains(arg.section('=', 0, 0))) continue;
-        return libraryCommands().contains(arg);
+        return arg;
     }
-    return false;
+    return {};
+}
+
+bool isLibraryQuery(const QStringList& arguments) {
+    return libraryCommands().contains(commandWord(arguments));
+}
+
+bool isWriteCommand(const QStringList& arguments) {
+    const auto word = commandWord(arguments);
+    if (writeCommands().contains(word)) return true;
+    // Full article retrieval extracts and stores the page. "--" ends the options.
+    const auto end = arguments.indexOf(QStringLiteral("--"));
+    return word == "article" && arguments.mid(0, end < 0 ? arguments.size() : end).contains(QStringLiteral("--full"));
 }
 
 bool isBareWord(const QString& arg) {

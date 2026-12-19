@@ -1,4 +1,5 @@
 #include <QCommandLineParser>
+#include <QDeadlineTimer>
 #include <QDir>
 #include <QFileInfo>
 #include <QGuiApplication>
@@ -11,6 +12,7 @@
 #include <QStyleHints>
 #include <QTemporaryDir>
 #include <QTextStream>
+#include <QThread>
 #include <QTimer>
 #include <QtQml>
 #include <QtQml/qqmlextensionplugin.h>
@@ -20,6 +22,7 @@
 #include "FaviconFetcher.h"
 #include "LaunchArgument.h"
 #include "cli/Commands.h"
+#include "cli/Service.h"
 #include "Settings.h"
 #include "SingleInstance.h"
 #include "Url.h"
@@ -64,11 +67,7 @@ static void capturePreview(QQuickWindow* window, const QString& path) {
 int main(int argc, char* argv[]) {
     QStringList arguments;
     for (int i = 0; i < argc; ++i) arguments << QString::fromLocal8Bit(argv[i]);
-    if (isLibraryQuery(arguments)) {
-        QCoreApplication app(argc, argv);
-        QCoreApplication::setApplicationName("rill");
-        return runLibraryQuery(arguments);
-    }
+    if (isLibraryQuery(arguments)) return runCommand(argc, argv, arguments);
     if (const auto word = unknownCommand(arguments); !word.isEmpty()) {
         QCoreApplication app(argc, argv);
         return rejectUnknownCommand(word);
@@ -156,13 +155,29 @@ int main(int argc, char* argv[]) {
     case SingleInstance::Error:
         QTextStream(stderr) << "Warning: running without single-instance support: " << instance.errorString() << '\n';
         break;
-    case SingleInstance::Forward:
+    case SingleInstance::Forward: {
         // A running instance already owns the store: forward the request over the socket
-        // instead of opening a second process against the same database file.
-        if (SingleInstance::sendToPrimary(socketPath, message)) return 0;
-        // A refused alias directory for an over-long socket path is recorded already: say why.
-        return fail("cannot reach the running Rill instance at " + socketPath
-                    + (instance.errorString().isEmpty() ? QString() : ": " + instance.errorString()));
+        // instead of opening a second process against the same database file. A command-line Rill
+        // holds the library only briefly and has no window: wait for it, then start as the primary.
+        const QDeadlineTimer patience(30000);
+        bool waiting = false;
+        SingleInstance::Role role = SingleInstance::Forward;
+        while (role == SingleInstance::Forward) {
+            const auto delivery = SingleInstance::forward(socketPath, message, 2000);
+            if (delivery == SingleInstance::Delivery::Delivered) return 0;
+            // A refused alias directory for an over-long socket path is recorded already: say why.
+            if (delivery == SingleInstance::Delivery::Failed)
+                return fail("cannot reach the running Rill instance at " + socketPath
+                            + (instance.errorString().isEmpty() ? QString() : ": " + instance.errorString()));
+            if (patience.hasExpired()) return fail("a Rill command is still running; try again when it finishes");
+            if (!std::exchange(waiting, true)) QTextStream(stderr) << "Waiting for a Rill command to finish...\n";
+            QThread::msleep(200);
+            role = instance.tryListen();
+        }
+        if (role == SingleInstance::Error)
+            QTextStream(stderr) << "Warning: running without single-instance support: " << instance.errorString() << '\n';
+        break;
+    }
     }
 
 #ifdef Q_OS_LINUX
@@ -204,6 +219,9 @@ int main(int argc, char* argv[]) {
 
     QObject::connect(&instance, &SingleInstance::messageReceived, &controller,
                      [&controller](const QByteArray& line) { controller.handleInstanceMessage(QString::fromUtf8(line)); });
+    // Command-line write requests use the window's services; the window updates but is never raised.
+    ScriptService scripts(controller, store, engine, &nam);
+    scripts.serve(instance);
 
     qmlRegisterSingletonInstance("Rill", 1, 0, "Theme", &theme);
     qmlRegisterSingletonInstance("Rill", 1, 0, "App", &controller);

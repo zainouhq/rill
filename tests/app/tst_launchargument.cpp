@@ -13,6 +13,22 @@ private slots:
         QVERIFY(!isLibraryQuery({"rill", "--", "status"}));
         QVERIFY(isLibraryQuery({"rill", "folders"}) && isLibraryQuery({"rill", "--json", "accounts"}));
     }
+    void writeCommandDispatch() {
+        for (const char* word : {"read", "unread", "star", "unstar", "save", "discover", "subscribe", "unsubscribe",
+                                 "import", "export", "refresh", "sync"}) {
+            QVERIFY(isLibraryQuery({"rill", word}));
+            QVERIFY(isWriteCommand({"rill", word}));
+        }
+        QVERIFY(isWriteCommand({"rill", "--yes", "--timeout", "5", "unsubscribe", "3"}));
+        QVERIFY(isWriteCommand({"rill", "--title", "status", "subscribe", "https://example.org/feed"}));
+        QVERIFY(isWriteCommand({"rill", "article", "3", "--full"}) && isWriteCommand({"rill", "--full", "article", "3"}));
+        QVERIFY(!isWriteCommand({"rill", "article", "3"}) && !isWriteCommand({"rill", "status"}));
+        QVERIFY(!isWriteCommand({"rill", "search", "--", "--full"}));
+        // Launches keep their meaning: a URL, an OPML file, or a word after "--".
+        QVERIFY(!isLibraryQuery({"rill", "https://example.org/save"}) && !isLibraryQuery({"rill", "--", "save"}));
+        QVERIFY(!isLibraryQuery({"rill", "--import", "star.opml"}));
+        QVERIFY(unknownCommand({"rill", "--yes", "help"}) == QStringLiteral("help"));
+    }
     void unknownCommandWords() {
         QCOMPARE(unknownCommand({"rill", "help"}), QStringLiteral("help"));
         QCOMPARE(unknownCommand({"rill", "--width", "800", "status"}), QStringLiteral("status"));

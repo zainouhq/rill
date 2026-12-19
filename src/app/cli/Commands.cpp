@@ -1,9 +1,30 @@
 #include "Commands.h"
+#include "AppController.h"
 #include "LaunchArgument.h"
+#include "Providers.h"
+#include "Service.h"
+#include "Settings.h"
+#include "SingleInstance.h"
 #include "Url.h"
+#include "Version.h"
+#include "reader/ReaderExtractor.h"
+#include "sources/FeedDiscovery.h"
+#include "sync/SyncEngine.h"
+#include "theme/ThemeProvider.h"
 #include "models/FeedTitle.h"
+#include "parse/HtmlText.h"
 #include "store/Store.h"
 #include <QCommandLineParser>
+#include <QDeadlineTimer>
+#include <QEventLoop>
+#include <QFileInfo>
+#include <QGuiApplication>
+#include <QNetworkAccessManager>
+#include <QPointer>
+#include <QSaveFile>
+#include <QThread>
+#include <QTimer>
+#include <QtWebEngineQuick/qtwebenginequickglobal.h>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -22,7 +43,10 @@ struct Request {
     qint64 article = 0;
     int limit = ArticlePage::size;
     bool json = false;
+    bool full = false;   // the article's extracted page as its body
 };
+
+const QStringList kQueries{"status", "feeds", "folders", "accounts", "articles", "article", "search"};
 
 bool integer(const QString& text, qint64& value) {
     bool ok;
@@ -39,7 +63,7 @@ bool parse(const QStringList& arguments, Request& r) {
     if (!parser.parse(arguments)) return false;
     const auto args = parser.positionalArguments();
     r.command = args.value(0);
-    if (!libraryCommands().contains(r.command)) return false;
+    if (!kQueries.contains(r.command)) return false;
     const bool search = r.command == "search";
     const bool detail = r.command == "article";
     const bool list = search || r.command == "articles";
@@ -175,7 +199,7 @@ bool query(Store& store, const Request& r, QJsonObject& result, QTextStream& tex
         if (!owner) return false;
         // The link-only fallback is the private URL converted to plain text.
         const bool linkOnly = owner->kind == "readlater" && a->readerHtml.isEmpty();
-        const QString body = linkOnly ? QString() : a->bodyText;
+        const QString body = r.full ? HtmlText::toPlainText(a->readerHtml) : linkOnly ? QString() : a->bodyText;
         item["body"] = body;
         item["author"] = a->author;
         result["item"] = item;
@@ -209,7 +233,12 @@ void printUsage() {
         << "Usage: rill status|feeds|folders|accounts|articles|article ID|search TEXT [--json] [--db PATH] [--account ID]\n"
            "  articles, search: [--scope all|read-later|feed:ID|folder:ID] [--unread|--starred]\n"
            "                    [--since SECONDS] [--after CURSOR] [--limit 1-1000]\n"
-           "  search: [--mode expanded|exact]\n";
+           "  search: [--mode expanded|exact]\n"
+           "       rill read|unread|star|unstar ID... [--account ID]\n"
+           "       rill save URL | discover URL | subscribe URL [--account ID] [--title TEXT]\n"
+           "       rill unsubscribe FEED_ID --yes | import FILE | export [FILE] [--yes]\n"
+           "       rill refresh [--account ID|--feed ID] | sync [--account ID] | article ID --full\n"
+           "  write commands: [--json] [--db PATH] [--timeout 1-600]\n";
 }
 }
 
@@ -223,12 +252,12 @@ int rejectUnknownCommand(const QString& word) {
     return 2;
 }
 
-int runLibraryQuery(const QStringList& arguments) {
-    Request request;
-    if (!parse(arguments, request)) {
-        printUsage();
-        return 2;
-    }
+namespace {
+bool writeOut(const QByteArray& bytes) {
+    return fwrite(bytes.constData(), 1, bytes.size(), stdout) == size_t(bytes.size()) && !fflush(stdout);
+}
+
+int runQuery(const Request& request) {
     QJsonObject result{{"version", 1}, {"command", request.command}};
     QString output;
     QTextStream text(&output);
@@ -245,9 +274,347 @@ int runLibraryQuery(const QStringList& arguments) {
         return 1;
     }
     const auto bytes = request.json ? QJsonDocument(result).toJson(QJsonDocument::Compact) + '\n' : output.toUtf8();
-    if (fwrite(bytes.constData(), 1, bytes.size(), stdout) != size_t(bytes.size()) || fflush(stdout)) {
+    if (!writeOut(bytes)) {
         QTextStream(stderr) << "Cannot write query result.\n";
         return 1;
     }
     return 0;
+}
+}
+
+int runLibraryQuery(const QStringList& arguments) {
+    Request request;
+    if (!parse(arguments, request)) {
+        printUsage();
+        return 2;
+    }
+    return runQuery(request);
+}
+
+// Write commands (RILL-47). They change the library or reach the network, so they run in whichever process
+// owns the library: the window if it is open on the same database, otherwise this process, which takes the
+// single-instance lock and serves other command-line requests until its own work and theirs are done.
+namespace {
+struct Action {
+    QString command, path, file, url, title;
+    QJsonArray ids;
+    qint64 account = 0, feed = 0, article = 0;
+    int timeoutMs = 0;
+    bool json = false, yes = false;
+};
+
+const QStringList kNetworkCommands{"save", "discover", "subscribe", "unsubscribe", "refresh", "sync", "article"};
+
+bool positiveId(const QString& text, qint64& value) { return integer(text, value) && value > 0; }
+
+bool parseAction(const QStringList& arguments, Action& a) {
+    QCommandLineParser parser;
+    parser.addOptions({{"db", "Library", "path"}, {"json", "JSON"}, {"timeout", "Seconds", "seconds"},
+                       {"account", "Account", "id"}, {"feed", "Feed", "id"}, {"title", "Title", "text"},
+                       {"yes", "Confirm"}, {"full", "Full article"}});
+    if (!parser.parse(arguments)) return false;
+    const auto args = parser.positionalArguments();
+    a.command = args.value(0);
+    const auto rest = args.mid(1);
+    const auto names = parser.optionNames();
+    QStringList allowed{"db", "json", "timeout"};
+    const auto flags = QStringList{"read", "unread", "star", "unstar"}.contains(a.command);
+    if (flags) {
+        if (rest.isEmpty() || rest.size() > 1000) return false;
+        for (const auto& text : rest) {
+            qint64 id;
+            if (!positiveId(text, id)) return false;
+            a.ids << QString::number(id);
+        }
+        allowed << "account";
+    } else if (a.command == "save" || a.command == "discover" || a.command == "subscribe") {
+        if (rest.size() != 1 || rest[0].trimmed().isEmpty()) return false;
+        a.url = rest[0];
+        if (a.command == "subscribe") allowed << "account" << "title";
+    } else if (a.command == "unsubscribe") {
+        if (rest.size() != 1 || !positiveId(rest[0], a.feed)) return false;
+        allowed << "yes";
+    } else if (a.command == "import") {
+        if (rest.size() != 1 || rest[0].isEmpty()) return false;
+        a.file = QFileInfo(rest[0]).absoluteFilePath();   // the window has its own working directory
+    } else if (a.command == "export") {
+        if (rest.size() > 1 || (rest.size() == 1 && rest[0].isEmpty())) return false;
+        a.file = rest.value(0);
+        allowed = QStringList{"db", "json", "yes"};
+        if (parser.isSet("json") && a.file.isEmpty()) return false;   // without FILE, standard output is the OPML
+    } else if (a.command == "refresh" || a.command == "sync") {
+        if (!rest.isEmpty()) return false;
+        allowed << "account";
+        if (a.command == "refresh") allowed << "feed";
+    } else if (a.command == "article") {
+        if (rest.size() != 1 || !positiveId(rest[0], a.article) || !parser.isSet("full")) return false;
+        allowed << "account" << "full";
+    } else {
+        return false;
+    }
+    for (const auto& name : names)
+        if (names.count(name) != 1 || !allowed.contains(name)) return false;
+    if (parser.isSet("account") && !positiveId(parser.value("account"), a.account)) return false;
+    if (parser.isSet("feed") && !positiveId(parser.value("feed"), a.feed)) return false;
+    if (a.account && a.feed && a.command == "refresh") return false;
+    a.json = parser.isSet("json");
+    a.yes = parser.isSet("yes");
+    a.title = parser.value("title");
+    a.path = parser.isSet("db") ? parser.value("db")
+        : QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/rill.db";
+    if (a.path.isEmpty()) return false;
+    qint64 seconds = kNetworkCommands.contains(a.command) ? 120 : 30;
+    if (parser.isSet("timeout") && (!integer(parser.value("timeout"), seconds) || seconds < 1 || seconds > 600)) return false;
+    a.timeoutMs = int(seconds * 1000);
+    return true;
+}
+
+QJsonObject requestFor(const Action& a) {
+    QJsonObject request{{"command", a.command == "article" ? QStringLiteral("extract") : a.command}};
+    const auto id = [](qint64 value) { return QString::number(value); };
+    if (!a.ids.isEmpty()) request["ids"] = a.ids;
+    if (a.account) request["account"] = id(a.account);
+    if (a.feed) request["feed"] = id(a.feed);
+    if (a.article) request["article"] = id(a.article);
+    if (!a.url.isEmpty()) request["url"] = a.url;
+    if (!a.title.isEmpty()) request["title"] = a.title;
+    if (!a.file.isEmpty()) request["path"] = a.file;
+    if (a.yes) request["yes"] = true;
+    return request;
+}
+
+QTextStream& err() {
+    static QTextStream stream(stderr);
+    return stream;
+}
+
+int fail(int code, const QString& message) {
+    err() << message << Qt::endl;
+    return code;
+}
+
+// Print a finished request's result. Refresh and sync also print the accounts that failed.
+int report(const Action& a, const ScriptReply& reply) {
+    for (const auto& warning : reply.warnings) err() << line(warning) << Qt::endl;
+    const bool partial = a.command == "refresh" || a.command == "sync";
+    if (reply.exit != 0 && !(partial && reply.exit == 1 && reply.result.contains("accounts")))
+        return fail(reply.exit, reply.error.isEmpty() ? QStringLiteral("The request failed.") : reply.error);
+    if (a.command == "article") {
+        Request query;
+        query.command = "article";
+        query.path = a.path;
+        query.article = a.article;
+        query.view.accountId = a.account;
+        query.json = a.json;
+        query.full = true;
+        return runQuery(query);
+    }
+    QJsonObject json{{"version", 1}, {"command", a.command}};
+    for (auto it = reply.result.begin(); it != reply.result.end(); ++it) json.insert(it.key(), it.value());
+    QString text;
+    QTextStream out(&text);
+    const auto& r = reply.result;
+    if (r.contains("changed")) {
+        out << "Changed: " << r.value("changed").toInt() << '\n';
+    } else if (a.command == "save") {
+        const auto item = r.value("item").toObject();
+        out << item.value("id").toString() << '\t' << (item.value("extracted").toBool() ? "extracted" : "link") << '\n';
+    } else if (a.command == "subscribe") {
+        const auto item = r.value("item").toObject();
+        out << item.value("id").toString() << '\t' << item.value("accountId").toString() << '\n';
+    } else if (a.command == "unsubscribe") {
+        const auto item = r.value("item").toObject();
+        out << item.value("id").toString() << '\t' << item.value("articles").toInt() << '\t'
+            << item.value("starred").toInt() << '\n';
+    } else if (a.command == "import") {
+        out << "Imported " << r.value("imported").toInt() << " feeds in " << r.value("folders").toInt() << " folders ("
+            << r.value("skipped").toInt() << " skipped)\n";
+    } else if (partial) {
+        for (const auto& value : r.value("accounts").toArray()) {
+            const auto account = value.toObject();
+            out << account.value("id").toString() << '\t' << (account.value("ok").toBool() ? "ok" : "failed") << '\n';
+        }
+        if (a.command == "sync") out << "pending\t" << r.value("pending").toInt() << '\n';
+    }
+    out.flush();
+    if (!writeOut(a.json ? QJsonDocument(json).toJson(QJsonDocument::Compact) + '\n' : text.toUtf8()))
+        return fail(1, "Cannot write the result.");
+    if (reply.exit != 0) err() << reply.error << Qt::endl;
+    return reply.exit;
+}
+
+int discover(const Action& a) {
+    QNetworkAccessManager nam;
+    FeedDiscovery discovery(&nam);
+    discovery.setRequestTimeout(a.timeoutMs);
+    std::optional<Result<QList<FeedCandidate>>> found;
+    QEventLoop loop;
+    discovery.discover(subscriptionUrl(a.url), [&](Result<QList<FeedCandidate>> r) { found = std::move(r); loop.quit(); });
+    if (!found) {
+        QTimer::singleShot(a.timeoutMs, &loop, &QEventLoop::quit);
+        loop.exec();
+    }
+    if (!found) return fail(1, QStringLiteral("Timed out after %1 s.").arg(a.timeoutMs / 1000));
+    if (!found->ok) return fail(1, found->error);
+    QJsonArray items;
+    QString text;
+    for (const auto& candidate : found->value) {
+        const auto url = candidate.url.toString();
+        items << QJsonObject{{"url", url}, {"title", candidate.title}, {"feed", candidate.validated.has_value()}};
+        text += QStringLiteral("%1\t%2\t%3\n").arg(candidate.validated ? "feed" : "link", line(url), line(candidate.title));
+    }
+    const QJsonObject json{{"version", 1}, {"command", "discover"}, {"items", items}};
+    if (!writeOut(a.json ? QJsonDocument(json).toJson(QJsonDocument::Compact) + '\n' : text.toUtf8()))
+        return fail(1, "Cannot write the result.");
+    return 0;
+}
+
+// Export reads one snapshot, like the queries, so it needs neither the window nor the lock.
+int exportSubscriptions(const Action& a) {
+    if (!a.file.isEmpty() && QFileInfo::exists(a.file) && !a.yes)
+        return fail(2, QStringLiteral("%1 exists. Add --yes to replace it.").arg(a.file));
+    std::optional<QByteArray> xml;
+    int feeds = 0;
+    QString error;
+    {
+        Store store;
+        if (store.openSnapshot(a.path, &error)) xml = AppController::subscriptionsOpml(store, &feeds);
+    }
+    Store::removeIdleWal(a.path);
+    if (!xml) return fail(1, error.isEmpty() ? QStringLiteral("Cannot read the library.") : error);
+    if (a.file.isEmpty()) return writeOut(*xml) ? 0 : fail(1, "Cannot write the result.");
+    QSaveFile file(a.file);
+    if (!file.open(QIODevice::WriteOnly) || file.write(*xml) != xml->size() || !file.commit())
+        return fail(1, QStringLiteral("Cannot write %1: %2").arg(a.file, file.errorString()));
+    const QJsonObject json{{"version", 1}, {"command", "export"}, {"exported", feeds}};
+    const QByteArray text = QStringLiteral("Exported %1 feeds\n").arg(feeds).toUtf8();
+    return writeOut(a.json ? QJsonDocument(json).toJson(QJsonDocument::Compact) + '\n' : text) ? 0
+                                                                                                : fail(1, "Cannot write the result.");
+}
+
+// No window shares the library: open it here, run the request, and answer other command-line requests that
+// arrive meanwhile. Launches of the window are told "busy" and wait for the lock.
+int serve(SingleInstance& instance, const Action& a, const QJsonObject& request, const QDeadlineTimer& deadline) {
+    Store store;
+    QString error;
+    if (!store.open(a.path, &error)) return fail(1, QStringLiteral("Cannot open database %1: %2").arg(a.path, error));
+    QNetworkAccessManager nam;
+    SyncEngine engine(store);
+    engine.setProviders(appProviders(store, nam));
+    Settings settings(Settings::defaultPath());
+    ThemeProvider theme;
+    ReaderExtractor extractor(&nam);
+    AppController controller(store, engine, settings, theme, &extractor, &nam);
+    controller.ensureDefaultAccounts();
+    engine.setIntervalMinutes(0);   // no background refresh in a short-lived process
+    ScriptService service(controller, store, engine, &nam);
+    instance.setLegacyMessages(false);
+    service.serve(instance);
+
+    std::optional<ScriptReply> own;
+    bool timedOut = false;
+    const auto stop = [&] {
+        if (!own || !service.isIdle()) return;
+        instance.stopListening();
+        QCoreApplication::quit();
+    };
+    QObject::connect(&service, &ScriptService::idle, &service, stop);
+    const auto cancel = service.run(request, [&](const ScriptReply& reply) {
+        own = reply;
+        stop();
+    });
+    QTimer timer;
+    timer.setSingleShot(true);
+    QObject::connect(&timer, &QTimer::timeout, &service, [&] {
+        timedOut = !own;
+        cancel();
+    });
+    timer.start(std::max<qint64>(0, deadline.remainingTime()));
+    if (!own || !service.isIdle()) QCoreApplication::exec();
+    instance.stopListening();
+    // After a timeout, a server change already sent completes and is saved, so that a retry finds it.
+    if (timedOut && engine.isSyncing()) {
+        QEventLoop drain;
+        QObject::connect(&engine, &SyncEngine::finished, &drain, &QEventLoop::quit);
+        QTimer::singleShot(30000, &drain, &QEventLoop::quit);
+        drain.exec();
+    }
+    if (timedOut) return fail(1, QStringLiteral("Timed out after %1 s.").arg(a.timeoutMs / 1000));
+    return report(a, *own);
+}
+
+int runWrite(const Action& a, char* program) {
+    if (a.command == "discover" || a.command == "export") {
+        int argc = 1;
+        char* argv[] = {program, nullptr};
+        QCoreApplication app(argc, argv);
+        QCoreApplication::setApplicationName("rill");
+        return a.command == "discover" ? discover(a) : exportSubscriptions(a);
+    }
+    if (!QFileInfo::exists(a.path))
+        return fail(1, QStringLiteral("No library at %1. Start Rill once, or import with rill --import FILE.").arg(a.path));
+#ifdef Q_OS_LINUX
+    // Never shows a window: stay off the display server, even one QT_QPA_PLATFORM names, and work over SSH.
+    qputenv("QT_QPA_PLATFORM", "offscreen");
+    qunsetenv("QT_QPA_PLATFORMTHEME");
+#endif
+    QtWebEngineQuick::initialize();   // extraction runs Readability in a hidden page
+    static int argc = 1;
+    static char* argv[] = {program, nullptr};
+    QGuiApplication app(argc, argv);
+    QCoreApplication::setApplicationName("rill");
+    QCoreApplication::setApplicationVersion(rill::version());
+    const QDeadlineTimer deadline(a.timeoutMs);
+    const QString defaultDb = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/rill.db";
+    const QString socket = SingleInstance::socketForDatabase(a.path, defaultDb);
+    const QJsonObject request = requestFor(a);
+    for (;;) {
+        SingleInstance instance(socket);
+        const auto role = instance.tryListen();
+        // Without a usable socket the lock still keeps other processes off the library.
+        if (role == SingleInstance::Primary || (role == SingleInstance::Error && instance.ownsLock()))
+            return serve(instance, a, request, deadline);
+        if (role == SingleInstance::Error)
+            return fail(1, "Cannot take the single-instance lock: " + instance.errorString());
+        const auto response = SingleInstance::request(socket, request, int(std::max<qint64>(1, deadline.remainingTime())),
+                                                      std::min(5000, a.timeoutMs));
+        switch (response.status) {
+        case SingleInstance::Response::Done: {
+            auto reply = ScriptReply::fromJson(response.body);
+            if (!response.body.contains("result") && reply.error.isEmpty()) reply.error = "The running Rill sent no result.";
+            return report(a, reply);
+        }
+        case SingleInstance::Response::Closed:
+            // A command-line Rill was exiting: the lock is about to be free.
+            if (deadline.hasExpired()) return fail(1, QStringLiteral("Timed out after %1 s.").arg(a.timeoutMs / 1000));
+            QThread::msleep(50);
+            continue;
+        case SingleInstance::Response::Unreachable:
+            return fail(1, "Cannot reach the running Rill instance at " + socket);
+        case SingleInstance::Response::NoAck:
+            return fail(1, "The running Rill did not acknowledge the request. If it predates this command, restart it.");
+        case SingleInstance::Response::Lost:
+            return fail(1, "The running Rill closed the connection before answering. The request may have completed.");
+        case SingleInstance::Response::TimedOut:
+            return fail(1, QStringLiteral("Timed out after %1 s. Rill may still finish the request.").arg(a.timeoutMs / 1000));
+        }
+    }
+}
+}
+
+int runCommand(int argc, char* argv[], const QStringList& arguments) {
+    if (!isWriteCommand(arguments)) {
+        QCoreApplication app(argc, argv);
+        QCoreApplication::setApplicationName("rill");
+        return runLibraryQuery(arguments);
+    }
+    QCoreApplication::setApplicationName("rill");   // the default library path
+    Action action;
+    if (!parseAction(arguments, action)) {
+        printUsage();
+        return 2;
+    }
+    if (action.command == "unsubscribe" && !action.yes)
+        return fail(2, "Unsubscribing deletes the feed's articles, including starred ones. Add --yes to confirm.");
+    return runWrite(action, argv[0]);
 }

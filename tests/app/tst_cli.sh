@@ -223,3 +223,233 @@ with db:
 assert 'Open it once' in run('status',code=1)
 assert db.execute('SELECT version FROM schema_version').fetchone() == (1,)
 PY
+
+# Write commands (RILL-47) run in the open window or, without one, in the command-line process itself.
+python3 - "$app" "$opml" "$home" <<'PY'
+import hashlib, json, os, shutil, subprocess, sys, threading, time
+import xml.etree.ElementTree as ET
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+app, opml, home = sys.argv[1:]
+W = os.path.join(home, 'write.db')
+env = {k: v for k, v in os.environ.items() if k != 'QT_QPA_PLATFORM'}   # no display: the CLI goes offscreen itself
+env['QT_QUICK_BACKEND'] = 'software'
+if os.getuid() == 0:
+    env['QTWEBENGINE_CHROMIUM_FLAGS'] = '--no-sandbox --disable-gpu'
+gui_env = dict(env, QT_QPA_PLATFORM='offscreen')
+
+paragraph = ('<p>The telescope array recorded a faint signal from the outer edge of the galaxy, and the team spent '
+             'several weeks ruling out interference from satellites, weather and their own equipment.</p>')
+article = ('<html><head><title>Signal report</title></head><body><article><h1>Signal report</h1>'
+           + paragraph * 12 + '</article></body></html>').encode()
+def rss(title, base, guid):
+    return (f'<rss><channel><title>{title}</title><item><guid>{guid}-1</guid><title>First {title}</title>'
+            f'<link>{base}/article.html</link><description>Short</description></item>'
+            f'<item><guid>{guid}-2</guid><title>Second {title}</title><link>{base}/missing</link></item>'
+            '</channel></rss>').encode()
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args): pass
+    def do_GET(self):
+        path = self.path.split('?')[0]
+        if path.startswith('/slow'): time.sleep(3)
+        routes = {
+            '/feed.xml': (rss('Site', base, 'f'), 'application/rss+xml'),
+            '/other.xml': (rss('Other', base, 'o'), 'application/rss+xml'),
+            '/third.xml': (rss('Third', base, 't'), 'application/rss+xml'),
+            '/slow.xml': (rss('Slow', base, 's'), 'application/rss+xml'),
+            '/slow2.xml': (rss('Slow two', base, 's2'), 'application/rss+xml'),
+            '/page.html': (b'<html><head><link rel="alternate" type="application/rss+xml" title="Site feed" '
+                           b'href="/feed.xml"></head><body>Home</body></html>', 'text/html'),
+            '/article.html': (article, 'text/html'),
+        }
+        if path not in routes:
+            self.send_response(404); self.send_header('Content-Length', '0'); self.end_headers(); return
+        body, kind = routes[path]
+        self.send_response(200)
+        self.send_header('Content-Type', kind)
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass   # a client that timed out
+
+server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+base = f'http://127.0.0.1:{server.server_port}'
+
+def cli(*args, code=0, db=W, cwd=None):
+    p = subprocess.run([app, *args, '--db', db], capture_output=True, env=env, cwd=cwd, timeout=150)
+    assert p.returncode == code, (args, p)
+    if code == 2:
+        assert not p.stdout and p.stderr, (args, p)
+    return p
+def js(*args, **kw):
+    out = json.loads(cli(*args, '--json', **kw).stdout)
+    assert out['version'] == 1, out
+    return out
+def ids(*args):
+    return [row['id'] for row in js('articles', *args)['items']]
+def feed_ids(url):
+    return [row['id'] for row in js('feeds')['items'] if row['title'] == url]
+
+# A missing library is never created, and nothing reaches the network for it.
+cli('star', '1', code=1, db=os.path.join(home, 'missing.db'))
+assert not os.path.exists(os.path.join(home, 'missing.db'))
+assert subprocess.run([app, '--db', W, '--import', opml], env=env, capture_output=True).returncode == 0
+
+# Usage errors exit 2 before touching the library.
+for args in [('star',), ('star', 'x'), ('star', '0'), ('read', '1', '--timeout', '0'), ('read', '1', '--timeout', '601'),
+             ('star', '1', '--yes'), ('unsubscribe', '3'), ('refresh', '--account', '1', '--feed', '1'),
+             ('sync', '--feed', '1'), ('export', '--json'), ('article', '1', '--full', '--unread'), ('save',),
+             ('subscribe', 'https://example.org', '--feed', '1'), ('import',)]:
+    cli(*args, code=2)
+
+# Without a window: discover, subscribe, flags, save and full articles.
+found = js('discover', f'{base}/page.html')['items']
+assert found == [{'url': f'{base}/feed.xml', 'title': 'Site feed', 'feed': False}], found
+assert js('discover', f'{base}/feed.xml')['items'][0]['feed'] is True
+assert cli('discover', f'{base}/page.html').stdout.decode() == f'link\t{base}/feed.xml\tSite feed\n'
+assert 'discover' in cli('subscribe', f'{base}/page.html', code=1).stderr.decode()
+sub = js('subscribe', f'{base}/feed.xml')
+feed = sub['item']['id']
+assert sub['command'] == 'subscribe' and sub['item']['accountId'] == '1', sub
+assert 'Already subscribed' in cli('subscribe', f'{base}/feed.xml', code=1).stderr.decode()
+assert len([f for f in js('feeds')['items'] if f['id'] == feed]) == 1
+first, second = sorted(ids('--scope', f'feed:{feed}'), key=int)
+
+assert '999999' in cli('star', first, second, '999999', code=1).stderr.decode()
+assert ids('--starred') == []
+assert js('star', first, second, second) == {'version': 1, 'command': 'star', 'changed': 2}
+assert js('star', first)['changed'] == 0
+assert cli('read', first).stdout.decode() == 'Changed: 1\n'
+assert js('unread', first, '--account', '1')['changed'] == 1
+cli('read', first, '--account', '2', code=1)
+assert js('status')['unread'] == 2
+
+full = js('article', first, '--full')['item']
+assert 'telescope array' in full['body'] and full['id'] == first, full
+assert 'telescope array' not in js('article', second)['item']['body']
+assert 'No article' in cli('article', '999999', '--full', code=1).stderr.decode()
+cli('article', second, '--full', code=1)   # the page is missing: nothing stored
+assert js('article', second)['item']['body'] == ''
+
+saved = js('save', f'{base}/article.html')['item']
+assert saved['extracted'] is True, saved
+assert 'telescope array' in js('article', saved['id'])['item']['body']
+p = cli('save', f'{base}/missing', '--json')
+link = json.loads(p.stdout)['item']
+assert link['extracted'] is False and 'Saved the link only' in p.stderr.decode(), p
+assert link['id'] in ids('--scope', 'read-later')
+assert cli('save', f'{base}/article.html').stdout.decode() == f'{saved["id"]}\textracted\n'
+
+# Import resolves a relative path against the caller; export writes OPML, and replaces a file only with --yes.
+work = Path(home, 'work'); work.mkdir()
+(work / 'more.opml').write_text(f'<opml version="2.0"><body><outline text="Third" xmlUrl="{base}/third.xml"/></body></opml>')
+assert js('import', 'more.opml', cwd=work) == {'version': 1, 'command': 'import', 'imported': 1, 'folders': 0, 'skipped': 0}
+assert cli('import', 'more.opml', cwd=work).stdout.decode() == 'Imported 0 feeds in 0 folders (1 skipped)\n'
+cli('import', 'absent.opml', code=1, cwd=work)
+urls = {o.get('xmlUrl') for o in ET.fromstring(cli('export').stdout).iter('outline') if o.get('xmlUrl')}
+assert f'{base}/feed.xml' in urls and f'{base}/third.xml' in urls and len(urls) == 5, urls
+out = work / 'subs.opml'
+assert js('export', str(out))['exported'] == 5
+cli('export', str(out), code=2)
+assert cli('export', str(out), '--yes').stdout.decode() == 'Exported 5 feeds\n'
+
+refreshed = js('refresh', '--feed', feed)
+assert refreshed['accounts'] == [{'id': '1', 'ok': True}], refreshed
+assert js('sync') == {'version': 1, 'command': 'sync', 'accounts': [], 'pending': 0}
+cli('sync', '--account', '1', code=1)
+
+third = [f['id'] for f in js('feeds')['items'] if f['title'] == 'Third'][0]
+assert js('refresh', '--feed', third)['accounts'][0]['ok']   # an import does not fetch
+cli('star', sorted(ids('--scope', f'feed:{third}'), key=int)[0])
+gone = js('unsubscribe', third, '--yes')['item']
+assert gone == {'id': third, 'articles': 2, 'starred': 1}, gone
+assert third not in [f['id'] for f in js('feeds')['items']]
+cli('unsubscribe', third, '--yes', code=1)
+
+# A timeout is bounded, and a retry cannot subscribe twice.
+start = time.monotonic()
+assert 'Timed out' in cli('subscribe', f'{base}/slow.xml', '--timeout', '1', code=1).stderr.decode()
+assert time.monotonic() - start < 10
+assert js('subscribe', f'{base}/slow.xml')['item']['id']
+assert len([f for f in js('feeds')['items'] if f['title'] == 'Slow']) == 1
+
+# While one command-line Rill owns the library, another one's request is served by it, not queued behind it.
+slow = [f['id'] for f in js('feeds')['items'] if f['title'] == 'Slow'][0]
+busy = subprocess.Popen([app, 'refresh', '--feed', slow, '--db', W], env=env, stdout=subprocess.PIPE)
+time.sleep(0.8)
+start = time.monotonic()
+assert js('unstar', second)['changed'] == 1
+assert time.monotonic() - start < 2.5
+assert busy.wait(timeout=30) == 0
+
+def lock_owner():
+    key = os.path.realpath(W)
+    sock = os.path.join(os.environ['XDG_RUNTIME_DIR'], 'rill.sock-' + hashlib.sha256(key.encode()).hexdigest()[:16])
+    try:
+        return int(Path(sock + '.lock').read_text().split()[0])
+    except (OSError, ValueError, IndexError):
+        return None
+def wait_for_window(gui):
+    for _ in range(200):
+        assert gui.poll() is None
+        if lock_owner() == gui.pid: return
+        time.sleep(0.05)
+    raise AssertionError('the window never took the lock')
+
+# With the window open, every command is forwarded to it, and the window stays open.
+gui = subprocess.Popen([app, '--db', W], env=gui_env)
+try:
+    wait_for_window(gui)
+    assert '999999' in cli('unstar', first, '999999', code=1).stderr.decode()
+    assert js('unstar', first, second)['changed'] == 1
+    assert ids('--starred') == []
+    assert js('subscribe', f'{base}/other.xml')['item']['id']
+    assert 'Already subscribed' in cli('subscribe', f'{base}/other.xml', code=1).stderr.decode()
+    assert 'Timed out' in cli('subscribe', f'{base}/slow2.xml', '--timeout', '1', code=1).stderr.decode()
+    time.sleep(3)   # the window dropped the abandoned request
+    assert len([f for f in js('feeds')['items'] if f['title'] == 'Slow two']) == 0
+    assert js('subscribe', f'{base}/slow2.xml')['item']['id']
+    assert len([f for f in js('feeds')['items'] if f['title'] == 'Slow two']) == 1
+    other = [f['id'] for f in js('feeds')['items'] if f['title'] == 'Other'][0]
+    entry = sorted(ids('--scope', f'feed:{other}'), key=int)[0]
+    assert 'telescope array' in js('article', entry, '--full')['item']['body']
+    later = js('save', f'{base}/missing')['item']
+    assert later['extracted'] is False and later['id'] in ids('--scope', 'read-later')
+    assert js('refresh', '--feed', other)['accounts'] == [{'id': '1', 'ok': True}]
+    assert js('sync')['pending'] == 0
+    (work / 'again.opml').write_text(f'<opml version="2.0"><body><outline text="T" xmlUrl="{base}/third.xml"/></body></opml>')
+    assert js('import', 'again.opml', cwd=work)['imported'] == 1
+    third = [f['id'] for f in js('feeds')['items'] if f['title'] == 'T'][0]
+    assert js('unsubscribe', third, '--yes')['item']['articles'] == 0
+    racers = [subprocess.Popen([app, verb, first, '--db', W, '--json'], env=env, stdout=subprocess.PIPE)
+              for verb in ('star', 'read', 'star', 'read')]
+    assert all(r.wait(timeout=30) == 0 for r in racers)
+    assert first in ids('--starred') and first not in ids('--unread')
+    assert gui.poll() is None
+finally:
+    gui.terminate()
+    gui.wait(timeout=5)
+
+# Launching the window while a command runs waits for it, then opens the window as usual.
+before = len(ids('--scope', 'read-later'))
+busy = subprocess.Popen([app, 'refresh', '--feed', slow, '--db', W], env=env, stdout=subprocess.PIPE)
+time.sleep(0.8)
+gui = subprocess.Popen([app, '--db', W, '--add', f'{base}/missing?launch'], env=gui_env, stderr=subprocess.PIPE)
+try:
+    assert busy.wait(timeout=30) == 0
+    wait_for_window(gui)
+    for _ in range(100):
+        if len(ids('--scope', 'read-later')) == before + 1: break
+        time.sleep(0.05)
+    assert len(ids('--scope', 'read-later')) == before + 1
+finally:
+    gui.terminate()
+    gui.wait(timeout=5)
+assert b'Waiting for a Rill command' in gui.stderr.read()
+server.shutdown()
+PY
