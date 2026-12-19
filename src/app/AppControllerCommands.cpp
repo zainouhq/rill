@@ -8,6 +8,24 @@
 
 using namespace rill;
 
+Result<Unit> AppController::openArticle(qint64 id, qint64 accountId) {
+    const auto article = m_store.article(id);
+    const auto feed = article ? m_store.feed(article->feedId) : std::nullopt;
+    const auto account = feed ? m_store.account(feed->accountId) : std::nullopt;
+    if (!account || (accountId && account->id != accountId))
+        return Result<Unit>::failure("No article with that ID in the selected accounts.");
+    if (m_accountFilter && m_accountFilter != account->id) setAccountFilter(0);
+    // Read Later articles live in the Read Later view; any other in its feed. A feed the sidebar does not show
+    // leaves the All view, which lists every article.
+    if (account->kind == "readlater") selectView(int(ViewKind::ReadLater), 0);
+    else selectView(int(ViewKind::Feed), feed->id);
+    // As selecting it in the list does. An account that cannot change read state keeps it unread.
+    (void)setArticleFlags({id}, true, true);
+    emit articleOpenRequested(itemKey(id));
+    emit raiseRequested();
+    return Result<Unit>::success({});
+}
+
 Result<int> AppController::setArticleFlags(const QList<qint64>& ids, bool readFlag, bool value, qint64 accountId) {
     using R = Result<int>;
     const QString verb = readFlag ? (value ? "marked read" : "marked unread") : (value ? "starred" : "unstarred");

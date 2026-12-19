@@ -99,7 +99,7 @@ files, because SQLite cannot create them there. Query a writable copy instead.
 
 Write commands change the library or reach the network. If Rill is open on
 the same library, the command runs there: the window updates but is never
-raised or focused. Otherwise the command opens the library itself, without a
+raised or focused, except by `open`. Otherwise the command opens the library itself, without a
 window or display, and answers other commands that arrive while it runs.
 Opening the window meanwhile waits for it, up to 30 seconds. Only one process
 ever writes a library: the one holding `<database>.rill.lock` records its
@@ -124,11 +124,12 @@ rill export > subscriptions.opml
 rill export subscriptions.opml --yes
 rill refresh --feed 7
 rill sync --account 3 --json
+rill open 42
 ```
 
 All write commands accept `--json`, `--db PATH` and `--timeout SECONDS`
 (1–600). The default timeout is 30 seconds for `read`, `unread`, `star`,
-`unstar` and `import`, and 120 seconds for commands that reach the network.
+`unstar`, `import` and `open`, and 120 seconds for commands that reach the network.
 Write commands never create a library: open Rill once, or create one with
 `rill --import FILE`. They upgrade an older library as the window does.
 
@@ -162,6 +163,15 @@ Write commands never create a library: open Rill once, or create one with
 - `refresh` fetches every account now, or only `--account ID` or `--feed ID`,
   and waits until it finishes. `sync` sends queued changes to remote accounts
   and fetches from them, all or `--account ID`.
+- `open ID` shows the article in the Rill window and brings the window
+  forward. It selects the article's feed (Read Later for a saved link),
+  lifting an account filter that hides it, and marks the article read, as
+  choosing it in the list does. It closes Settings and the web page view to
+  show it, but leaves an open dialog alone. `--account ID` limits it to one
+  account. Without a window on the library it starts Rill, which needs a
+  display, and the started window keeps none of the command's input or
+  output. A command-line Rill holding the library is waited for, as a launch
+  of the window does. An unknown article starts nothing and exits 1.
 
 ## Write output version 1
 
@@ -185,6 +195,7 @@ queries.
 - `export FILE` returns numeric `exported`. Text prints `Exported N feeds`.
   Without `FILE`, standard output is the OPML document and `--json` is a
   usage error.
+- `open` returns `item` with the article's `id`. Text prints the ID.
 - `refresh` and `sync` return `accounts` with `id` and boolean `ok` for each
   account that ran. `sync` also returns the number of changes still
   `pending`. Text columns are ID and `ok` or `failed`, then `pending` and the

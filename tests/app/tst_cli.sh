@@ -607,5 +607,42 @@ finally:
     gui.terminate()
     gui.wait(timeout=5)
 assert b'Waiting for a Rill command' in gui.stderr.read()
+
+# rill open (RILL-48) shows an article in the window, which marks it read and comes forward. Without a
+# window it starts one, but never without a display, and never for an unknown article.
+pair = sorted(ids(), key=int)[:2]
+assert js('unread', *pair)['changed'] >= 0 and set(pair) <= set(ids('--unread'))
+target, follow = pair
+assert 'No article with that ID' in cli('open', '999999', code=1).stderr.decode()
+assert cli('open', 'x', code=2)
+p = cli('open', target, code=1)   # this environment has no display
+assert b'no display' in p.stderr and lock_owner() is None and target in ids('--unread'), p
+readlater = [a['id'] for a in js('accounts')['items'] if a['kind'] == 'readlater'][0]
+assert 'No article with that ID' in cli('open', target, '--account', readlater, code=1).stderr.decode()
+assert lock_owner() is None
+# The started window outlives the command, which must not leave it holding the caller's pipes:
+# capture_output reads them to the end.
+start = time.monotonic()
+p = subprocess.run([app, 'open', target, '--db', W, '--json'], env=gui_env, capture_output=True, timeout=60)
+assert p.returncode == 0, p
+assert json.loads(p.stdout) == {'command': 'open', 'item': {'id': target}, 'version': 1}, p
+assert time.monotonic() - start < 30
+window = lock_owner()
+assert window, 'open started no window'
+try:
+    assert target not in ids('--unread')
+    # The window that is open now gets the next request, and stays the only writer.
+    p = subprocess.run([app, 'open', follow, '--db', W], env=env, capture_output=True, timeout=60)
+    assert p.returncode == 0 and p.stdout.decode() == follow + '\n', p
+    assert follow not in ids('--unread') and lock_owner() == window
+    assert 'No article with that ID' in cli('open', '999999', code=1).stderr.decode()
+finally:
+    os.kill(window, signal.SIGTERM)
+    for _ in range(100):
+        try:
+            os.kill(window, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.05)
 server.shutdown()
 PY

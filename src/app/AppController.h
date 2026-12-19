@@ -143,6 +143,10 @@ public:
     // All or nothing: one unknown article, one outside accountId (0 for any) or one its account cannot change
     // rejects the batch. The result counts the articles that changed.
     rill::Result<int> setArticleFlags(const QList<qint64>& ids, bool readFlag, bool value, qint64 accountId = 0);
+    // The one exception to the rule above (rill open): show an article in the window and bring it forward.
+    // It selects the article's feed, lifting an account filter that hides it, marks it read as opening it in
+    // the list does, then asks the window to show it. Fails for an unknown article or one outside accountId.
+    rill::Result<rill::Unit> openArticle(qint64 id, qint64 accountId = 0);
     // Store-first like addReadLater. done follows extraction; a failure to store the link fails it.
     bool saveReadLater(const QString& url, rill::Callback<SavedLink> done);
     void extractArticle(qint64 id, rill::Callback<rill::Unit> done);
@@ -168,6 +172,7 @@ signals:
     void markReadUndoFailed();
     void toast(const QString& message);
     void raiseRequested();
+    void articleOpenRequested(const QVariant& articleId);   // after openArticle selected its feed: show and focus it
     void subscriptionRequested(const QString& url, const QString& displayUrl);
     void feedChoicesReady(const QVariantList& choices);
     void feedSubscriptionFailed(const QString& error);

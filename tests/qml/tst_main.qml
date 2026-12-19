@@ -37,6 +37,43 @@ TestCase {
         App.viewMode = 0; App.selectView(3, 0); tryCompare(App.articles, "count", 5)
     }
 
+    // rill open (RILL-48): the window shows the article in its feed, selected, read and in focus.
+    SignalSpy { id: raiseSpy; target: App; signalName: "raiseRequested" }
+    function test_openArticleFromCommandLine() {
+        const win = makeWin(1400, true)
+        activate(win)
+        let target = 0
+        for (let row = App.articles.count - 1; row > 0 && !target; --row)
+            if (!App.articleDetails(App.articles.articleIdAt(row)).isRead) target = App.articles.articleIdAt(row)
+        const other = App.articles.articleIdAt(0)
+        verify(target > 0 && target !== other)
+        const feed = App.articleDetails(target).feedId
+        verify(!App.articleDetails(target).isRead)
+        win.focusPane(1)
+        win.parts.settings.show()
+        raiseSpy.clear()
+        verify(!TestSeed.openArticle(987654))                     // unknown: nothing changes
+        verify(win.parts.settings.open)
+        compare(raiseSpy.count, 0)
+
+        verify(TestSeed.openArticle(target))
+        compare(raiseSpy.count, 1)
+        compare(App.viewKind, 5)
+        compare(App.viewId, feed)
+        verify(!win.parts.settings.open)
+        compare(win.currentArticleId, target)
+        compare(win.parts.list.currentArticleId, target)
+        tryCompare(win.parts.list, "currentIndex", App.articles.rowForArticle(target))
+        verify(win.parts.list.currentIndex >= 0)
+        compare(win.focusedPane, 2)
+        verify(App.articleDetails(target).isRead)
+
+        // A second request moves on from the open article, as choosing another one in the list does.
+        verify(TestSeed.openArticle(other))
+        compare(win.currentArticleId, other)
+        compare(App.viewId, App.articleDetails(other).feedId)
+        tryCompare(win.parts.list, "currentIndex", App.articles.rowForArticle(other))
+    }
     function test_hideRuleFromSettings() {
         try {
             const win = makeWin(1400, true)

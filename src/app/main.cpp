@@ -230,8 +230,9 @@ int main(int argc, char* argv[]) {
 
     QObject::connect(&instance, &SingleInstance::messageReceived, &controller,
                      [&controller](const QByteArray& line) { controller.handleInstanceMessage(QString::fromUtf8(line)); });
-    // Command-line write requests use the window's services; the window updates but is never raised.
+    // Command-line write requests use the window's services; the window updates but is raised only by open.
     ScriptService scripts(controller, store, engine, &nam);
+    scripts.setHasWindow(true);
     scripts.serve(instance);
 
     qmlRegisterSingletonInstance("Rill", 1, 0, "Theme", &theme);
