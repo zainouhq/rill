@@ -8,6 +8,9 @@ class Settings : public QObject {
     Q_PROPERTY(int retentionDays READ retentionDays WRITE setRetentionDays NOTIFY changed)
     Q_PROPERTY(QString readingFont READ readingFont WRITE setReadingFont NOTIFY changed)
     Q_PROPERTY(int readingFontSize READ readingFontSize WRITE setReadingFontSize NOTIFY changed)
+    Q_PROPERTY(int readingLineHeight READ readingLineHeight WRITE setReadingLineHeight NOTIFY changed)
+    Q_PROPERTY(int readingMeasure READ readingMeasure WRITE setReadingMeasure NOTIFY changed)
+    Q_PROPERTY(bool readingTypographyIsDefault READ readingTypographyIsDefault NOTIFY changed)
     Q_PROPERTY(bool remoteImages READ remoteImages WRITE setRemoteImages NOTIFY changed)
     Q_PROPERTY(bool bionic READ bionic WRITE setBionic NOTIFY changed)
     Q_PROPERTY(bool reduceMotion READ reduceMotion WRITE setReduceMotion NOTIFY changed)
@@ -31,6 +34,16 @@ public:
     void setReadingFont(const QString& v) { if (v == readingFont()) return; set("reading/font", v); }
     int readingFontSize() const { return getInt(FontSize); }
     void setReadingFontSize(int v) { setInt(FontSize, v); }
+    // Line spacing in percent of the article font size.
+    int readingLineHeight() const { return getInt(LineHeight); }
+    void setReadingLineHeight(int v) { setInt(LineHeight, v); }
+    // Column width in characters per line (60, 72 or 84), 0 for the classic 680 px column or -1 to
+    // fill the pane. Any other value reads as the classic column, and setting one does nothing.
+    int readingMeasure() const;
+    void setReadingMeasure(int v);
+    bool readingTypographyIsDefault() const;
+    // Article font, size, line spacing and column width back to their defaults, as one change.
+    Q_INVOKABLE void resetReadingTypography();
     bool remoteImages() const {
         // QVariant::toBool treats even "off" as true. Require a positive value when present.
         const auto value = get("reading/remoteImages", true).toString().trimmed().toLower();
@@ -64,6 +77,8 @@ private:
     static constexpr IntKey RefreshInterval{"sync/refreshIntervalMinutes", 15, 0, 1440};   // 0 = manual only
     static constexpr IntKey RetentionDays{"sync/retentionDays", 30, 0, 3650};              // 0 = never prune
     static constexpr IntKey FontSize{"reading/fontSize", 17, 10, 40};
+    static constexpr IntKey LineHeight{"reading/lineHeight", 160, 120, 200};
+    static constexpr const char* MeasureKey = "reading/measure";
     static constexpr IntKey AccountsWidth{"ui/accountsWidth", 180, 140, 260};              // pane ranges: spec §13
     static constexpr IntKey SidebarWidth{"ui/sidebarWidth", 240, 180, 360};
     static constexpr IntKey ListWidth{"ui/listWidth", 320, 260, 480};
