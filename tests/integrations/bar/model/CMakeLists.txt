@@ -1,0 +1,8 @@
+qt_add_executable(tst_bar_model main.cpp)
+target_link_libraries(tst_bar_model PRIVATE Qt6::QuickTest Qt6::Qml)
+target_compile_definitions(tst_bar_model PRIVATE QUICK_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+if(APPLE)
+    add_test(NAME tst_bar_model COMMAND tst_bar_model)
+else()
+    add_test(NAME tst_bar_model COMMAND tst_bar_model -platform offscreen)
+endif()

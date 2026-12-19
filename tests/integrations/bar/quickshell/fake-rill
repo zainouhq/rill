@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# A stand-in for rill: it answers as docs/cli.md describes, in the scenario named by the directory it is
+# linked from, and logs each call to $FAKE_RILL_DIR/calls. It never touches a database.
+set -u
+scenario=$(basename "$(dirname "$0")")
+printf '%s\n' "$*" >>"${FAKE_RILL_DIR:?}/calls"
+command=${1:-}
+envelope() { printf '{"command":"%s",%s"version":1}\n' "$command" "$1"; }
+case "$scenario" in
+malformed) echo '{"command":"status","unread":'; exit 0 ;;
+unsupported) printf '{"command":"%s","version":2}\n' "$command"; exit 0 ;;
+old) echo "rill: Unknown option 'json'." >&2; exit 1 ;;   # the packaged Rill before the command-line interface
+nolibrary) echo "Cannot open the library read-only: unable to open database file Error opening database" >&2; exit 1 ;;
+esac
+case "$command" in
+accounts) envelope '"items":[{"id":"1","kind":"local","name":"Local"},{"id":"2","kind":"readlater","name":"Read Later"},{"id":"5","kind":"freshrss","name":"Remote"}],' ;;
+feeds) envelope '"items":[{"accountId":"2","folderId":null,"id":"1","title":"Read Later"},{"accountId":"1","folderId":null,"id":"3","title":"Tech"},{"accountId":"5","folderId":null,"id":"4","title":"News"}],' ;;
+status)
+    [[ $scenario == slowquery ]] && sleep 1
+    if [[ $scenario == empty ]]; then envelope '"unread":0,'; else envelope '"unread":2,'; fi ;;
+articles)
+    if [[ $scenario == empty ]]; then envelope '"items":[],"next":null,'
+    else envelope '"items":[{"feedId":"3","hidden":false,"id":"12","publishedAt":1700000100,"read":false,"starred":false,"title":"<b>Bold</b> <img src=\"https://example.invalid/t\">"},{"feedId":"4","hidden":false,"id":"11","publishedAt":1700000000,"read":false,"starred":true,"title":"Second"}],"next":null,'
+    fi ;;
+star|unstar|read|unread) envelope '"changed":1,' ;;
+open) envelope "\"item\":{\"id\":\"$2\"}," ;;
+refresh)
+    case "$scenario" in
+    hung) exec sleep 120 ;;   # ignores --timeout: only the plugin's watchdog ends it
+    slow) sleep 2; echo "Timed out after 1 s." >&2; exit 1 ;;
+    offline)
+        envelope '"accounts":[{"id":"1","ok":true},{"id":"5","ok":false}],'
+        echo "Account 5 (Remote): network: request failed (error 1)" >&2
+        exit 1 ;;
+    *) envelope '"accounts":[{"id":"1","ok":true}],' ;;
+    esac ;;
+*) echo "Usage: rill ..." >&2; exit 2 ;;
+esac

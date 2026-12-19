@@ -240,7 +240,8 @@ monospace font and the icons show as boxes. Shortcuts written with `Ctrl` use `â
 ./build/src/app/rill
 ```
 
-For read-only library queries without a display, see the [CLI reference](docs/cli.md).
+For read-only library queries without a display, see the [CLI reference](docs/cli.md). To show unread
+stories in the Omarchy bar, see the [bar plugin](integrations/omarchy-bar/README.md).
 
 Useful flags:
 

@@ -217,3 +217,11 @@ library itself exits when its own work ends. A command it was serving then
 takes over the library and finishes its own work. `export` accepts
 `--timeout` but reads its snapshot without waiting. A Rill too old to answer these commands makes
 them exit 1 until it is restarted.
+
+## Omarchy bar
+
+`integrations/omarchy-bar` is an optional Omarchy shell plugin that shows unread stories in the bar
+and offers open, star, read and refresh. It uses only the commands and JSON documented here: `status`,
+`accounts`, `feeds`, `articles`, `read`, `star`, `unstar`, `open` and `refresh`, always with `--json`.
+It supports output version 1, and reports any other version, or a Rill without these commands, as
+unsupported instead of guessing. See its README for installing and removing it.

@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 1,
+  "id": "zainou.rill",
+  "name": "Rill",
+  "version": "1.0.0",
+  "author": "zainou",
+  "license": "MIT",
+  "description": "Unread stories from the Rill RSS reader in the Omarchy bar, through Rill's command line.",
+  "kinds": ["bar-widget"],
+  "entryPoints": { "barWidget": "Panel.qml" },
+  "barWidget": {
+    "displayName": "Rill",
+    "description": "Unread count and the newest unread stories. Open, star or mark a story read, and refresh.",
+    "category": "Tools",
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "showCount": true,
+      "limit": 10,
+      "pollSeconds": 60,
+      "refreshTimeoutSec": 25,
+      "account": "",
+      "feed": "",
+      "command": "rill",
+      "database": ""
+    },
+    "schema": [
+      { "key": "showCount", "type": "boolean", "label": "Show the unread count beside the icon", "defaultValue": true },
+      { "key": "limit", "type": "integer", "label": "Stories in the panel", "min": 1, "max": 50, "step": 1, "defaultValue": 10 },
+      { "key": "pollSeconds", "type": "integer", "label": "Check for new stories (seconds)", "description": "0 checks only when the panel opens or after an action. Checks read Rill's library; they never fetch feeds.", "min": 0, "max": 3600, "step": 15, "defaultValue": 60 },
+      { "key": "refreshTimeoutSec", "type": "integer", "label": "Refresh time limit (seconds)", "description": "While a refresh runs without the Rill window, opening the window waits for it.", "min": 5, "max": 600, "step": 5, "defaultValue": 25 },
+      { "key": "account", "type": "string", "label": "Account ID to show at first", "description": "From `rill accounts`. Empty for all accounts." },
+      { "key": "feed", "type": "string", "label": "Feed ID to show at first", "description": "From `rill feeds`. Empty for all feeds." },
+      { "key": "command", "type": "string", "label": "Rill command", "defaultValue": "rill" },
+      { "key": "database", "type": "string", "label": "Library file", "description": "Empty for Rill's default library." }
+    ]
+  }
+}
