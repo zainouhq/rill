@@ -4,8 +4,10 @@ set -euo pipefail
 app=$1
 opml=$2
 home=$(mktemp -d)
-trap 'rm -rf -- "$home"' EXIT
-export HOME="$home" XDG_RUNTIME_DIR="$home" XDG_CONFIG_HOME="$home/config"
+# A short runtime dir under /tmp whatever TMPDIR is, so the socket never needs the /tmp/rill-<uid> alias.
+run=$(mktemp -d /tmp/rill-cli-XXXXXX)
+trap 'rm -rf -- "$home" "$run"' EXIT
+export HOME="$home" XDG_RUNTIME_DIR="$run" XDG_CONFIG_HOME="$home/config"
 export XDG_DATA_HOME="$home/data" XDG_CACHE_HOME="$home/cache"
 unset DISPLAY WAYLAND_DISPLAY QT_QPA_PLATFORM OMARCHY_LOOK_SCREENSHOT
 

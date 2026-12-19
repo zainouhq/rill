@@ -17,16 +17,52 @@
 namespace {
 // Launches this test binary in its --contend helper mode (see main()). Real processes rather than fork():
 // on macOS a forked child of a process that has touched CoreFoundation must not use it before exec().
-std::unique_ptr<QProcess> contender(const QString& sock, int holdMs) {
+std::unique_ptr<QProcess> contender(const QString& sock, int holdMs, const QString& aliasRoot = QDir::tempPath()) {
     auto p = std::make_unique<QProcess>();
-    p->start(QCoreApplication::applicationFilePath(), {"--contend", sock, QString::number(holdMs)});
+    p->start(QCoreApplication::applicationFilePath(), {"--contend", sock, QString::number(holdMs), aliasRoot});
     return p;
 }
+
+// The longest socket path Qt accepts (sun_path less two bytes), and a path of exactly `length` bytes.
+constexpr qsizetype kMaxSocketPath = qsizetype(sizeof(sockaddr_un::sun_path)) - 2;
+QString pathOfLength(const QString& dir, qsizetype length) {
+    Q_ASSERT(length > dir.size() + 1);
+    return dir + '/' + QString(length - dir.size() - 1, 'x');
+}
+
+// A short private root under /tmp, whatever TMPDIR says, holding both the alias directory (rill-<uid>)
+// and the long socket paths built for a test: the real /tmp/rill-<uid> is never touched.
+struct AliasRoot {
+    QTemporaryDir dir{QStringLiteral("/tmp/rsi-XXXXXX")};
+    QString base = QFileInfo(dir.path()).canonicalFilePath();   // /private/tmp/... on macOS: lengths count from here
+    AliasRoot() { SingleInstance::setAliasRootForTesting(dir.path()); }
+    ~AliasRoot() { SingleInstance::setAliasRootForTesting(QDir::tempPath()); }   // the suite's root
+    QString aliasDir() const { return dir.path() + QStringLiteral("/rill-%1").arg(::getuid()); }
+    QStringList aliases() const { return QDir(aliasDir()).entryList(QDir::System | QDir::NoDotAndDotDot); }
+    QString subdir(const QString& name) const {   // a directory under the root
+        const QString path = base + '/' + name;
+        QDir().mkpath(path);
+        return path;
+    }
+};
 }
 
 class tst_singleinstance : public QObject {
     Q_OBJECT
+    // Every QTemporaryDir and the default alias root live in a short private directory under /tmp, so
+    // the paths the tests build keep their intended lengths whatever TMPDIR the runner sets (macOS, CI).
+    QTemporaryDir m_root{QStringLiteral("/tmp/rsi-XXXXXX")};
+    QByteArray m_oldTmp = qgetenv("TMPDIR");
 private slots:
+    void initTestCase() {
+        QVERIFY(m_root.isValid());
+        qputenv("TMPDIR", m_root.path().toLocal8Bit());
+        SingleInstance::setAliasRootForTesting(m_root.path());
+    }
+    void cleanupTestCase() {
+        if (m_oldTmp.isEmpty()) qunsetenv("TMPDIR"); else qputenv("TMPDIR", m_oldTmp);
+        SingleInstance::setAliasRootForTesting(QStringLiteral("/tmp"));
+    }
     void firstListensSecondForwards() {
         QTemporaryDir dir;
         const QString sock = dir.path() + "/rill.sock";
@@ -142,10 +178,167 @@ private slots:
         SingleInstance missingDir("/nonexistent-rill-dir/rill.sock");
         QCOMPARE(missingDir.tryListen(), SingleInstance::Error);
         QVERIFY(!missingDir.errorString().isEmpty());
-        QTemporaryDir dir;
-        SingleInstance tooLong(dir.path() + '/' + QString(120, 'x') + ".sock");   // past sun_path (108 bytes; 104 on macOS)
-        QCOMPARE(tooLong.tryListen(), SingleInstance::Error);
-        QVERIFY(!tooLong.errorString().isEmpty());
+    }
+    void longPathIsReachedThroughAPrivateAlias() {
+        // Regression: past sun_path the primary only warned and kept the lock, so every later launch,
+        // --add and feed: link failed with "cannot reach the running Rill instance".
+        AliasRoot root;
+        const QString sock = pathOfLength(root.subdir(QString(60, 'd')), 160);
+        SingleInstance a(sock);
+        QCOMPARE(a.tryListen(), SingleInstance::Primary);
+        QVERIFY2(a.errorString().isEmpty(), qPrintable(a.errorString()));
+        QVERIFY(QFileInfo::exists(sock + ".lock"));   // the election still runs on the configured path
+        QVERIFY(!QFileInfo::exists(sock));
+        QCOMPARE(root.aliases().size(), 1);
+        QVERIFY(root.aliases().first().endsWith(".sock"));
+        const auto open = QFileDevice::ReadGroup | QFileDevice::WriteGroup | QFileDevice::ExeGroup
+                        | QFileDevice::ReadOther | QFileDevice::WriteOther | QFileDevice::ExeOther;
+        QCOMPARE(QFileInfo(root.aliasDir()).permissions() & open, QFileDevice::Permissions());
+        SingleInstance b(sock);
+        QCOMPARE(b.tryListen(), SingleInstance::Forward);
+        QSignalSpy spy(&a, &SingleInstance::messageReceived);
+        QVERIFY(SingleInstance::sendToPrimary(sock, "add https://example.com/post"));
+        QTRY_COMPARE(spy.count(), 1);
+        QCOMPARE(spy[0][0].toByteArray(), QByteArray("add https://example.com/post"));
+        // Another long path gets its own socket rather than reaching this primary.
+        QVERIFY(!SingleInstance::sendToPrimary(sock + "2", "raise", 200));
+    }
+    void aliasIgnoresTheSendersTempDir() {
+        // Regression: the alias once lived under each process's TMPDIR, so a launch from a shell with
+        // another TMPDIR (nix-shell, pam_tmpdir) looked in the wrong directory.
+        AliasRoot root;
+        const QString sock = pathOfLength(root.base, 150);
+        SingleInstance a(sock);
+        QCOMPARE(a.tryListen(), SingleInstance::Primary);
+        QSignalSpy spy(&a, &SingleInstance::messageReceived);
+        QTemporaryDir other;
+        const QByteArray old = qgetenv("TMPDIR");
+        qputenv("TMPDIR", other.path().toLocal8Bit());
+        const bool sent = SingleInstance::sendToPrimary(sock, "raise");
+        if (old.isEmpty()) qunsetenv("TMPDIR"); else qputenv("TMPDIR", old);
+        QVERIFY(sent);
+        QTRY_COMPARE(spy.count(), 1);
+    }
+    void symlinkedSpellingReachesTheSameAlias() {
+        // Both spellings open the same lock file, so the second must forward to the first's socket.
+        AliasRoot root;
+        const QString real = root.subdir("real"), link = root.base + "/link";
+        QVERIFY(QFile::link(real, link));
+        const QString name = QString(120, 'n');
+        SingleInstance a(real + '/' + name);
+        QCOMPARE(a.tryListen(), SingleInstance::Primary);
+        SingleInstance b(link + '/' + name);
+        QCOMPARE(b.tryListen(), SingleInstance::Forward);
+        QSignalSpy spy(&a, &SingleInstance::messageReceived);
+        QVERIFY(SingleInstance::sendToPrimary(link + '/' + name, "raise"));
+        QTRY_COMPARE(spy.count(), 1);
+    }
+    void shortAndLongSpellingsOfOneSocketMeet() {
+        // A short real directory and a long symlink to it: one spelling fits, the other is past the
+        // limit or inside the 9-byte band. Each must reach the other as primary, in either order.
+        AliasRoot root;
+        const QString real = root.subdir("r");
+        for (const qsizetype linkLength : {kMaxSocketPath - 6, kMaxSocketPath + 20}) {
+            const QString link = pathOfLength(root.base, linkLength);
+            QVERIFY(QFile::link(real, link));
+            for (const bool shortFirst : {true, false}) {
+                const QString shortSock = real + "/s", longSock = link + "/s";
+                SingleInstance a(shortFirst ? shortSock : longSock);
+                QCOMPARE(a.tryListen(), SingleInstance::Primary);
+                const QString other = shortFirst ? longSock : shortSock;
+                SingleInstance b(other);
+                QCOMPARE(b.tryListen(), SingleInstance::Forward);
+                QSignalSpy spy(&a, &SingleInstance::messageReceived);
+                QVERIFY2(SingleInstance::sendToPrimary(other, "raise"),
+                         qPrintable(QStringLiteral("link %1 bytes, short first %2").arg(linkLength).arg(shortFirst)));
+                QTRY_COMPARE(spy.count(), 1);
+            }
+            QVERIFY(QFile::remove(link));
+        }
+    }
+    void socketPathAtTheLimitIsUsedAsIs() {
+        AliasRoot root;
+        const QString fits = pathOfLength(root.base, kMaxSocketPath);
+        SingleInstance a(fits);
+        QCOMPARE(a.tryListen(), SingleInstance::Primary);
+        QVERIFY(QFileInfo::exists(fits));
+        QVERIFY(!QFileInfo::exists(root.aliasDir()));
+        const QString over = pathOfLength(root.base, kMaxSocketPath + 1);
+        SingleInstance b(over);
+        QCOMPARE(b.tryListen(), SingleInstance::Primary);
+        QVERIFY(!QFileInfo::exists(over));
+        QCOMPARE(root.aliases().size(), 1);
+    }
+    void shortNameInADeepDirectoryIsAliased() {
+        // Qt binds <parent>/XXXXXX/s first, so a parent past the limit less 9 bytes fails even when
+        // the whole path fits: `--socket <98-byte dir>/s` is 100 bytes and still cannot be bound.
+        AliasRoot root;
+        const QString parent = pathOfLength(root.base, kMaxSocketPath - 8);
+        QVERIFY(QDir().mkpath(parent));
+        const QString sock = parent + "/s";
+        QVERIFY(sock.size() <= kMaxSocketPath);
+        SingleInstance a(sock);
+        QCOMPARE(a.tryListen(), SingleInstance::Primary);
+        QCOMPARE(root.aliases().size(), 1);
+        QSignalSpy spy(&a, &SingleInstance::messageReceived);
+        QVERIFY(SingleInstance::sendToPrimary(sock, "raise"));
+        QTRY_COMPARE(spy.count(), 1);
+        const QString roomy = pathOfLength(root.base, kMaxSocketPath - 9) + "/s";   // parent leaves the 9 bytes
+        QVERIFY(QDir().mkpath(QFileInfo(roomy).path()));
+        SingleInstance b(roomy);
+        QCOMPARE(b.tryListen(), SingleInstance::Primary);
+        QVERIFY(QFileInfo::exists(roomy));
+    }
+    void crashedLongPathPrimaryIsReplaced() {
+        AliasRoot root;
+        const QString sock = pathOfLength(root.base, 150);
+        const auto c = contender(sock, 0, root.dir.path());   // leaves its lock and alias socket behind
+        QVERIFY(c->waitForStarted(5000));
+        c->write("g");
+        QVERIFY(c->waitForFinished(10000));
+        QCOMPARE(c->exitCode(), int(SingleInstance::Primary));
+        QCOMPARE(root.aliases().size(), 1);
+        SingleInstance a(sock);
+        QCOMPARE(a.tryListen(), SingleInstance::Primary);
+        QSignalSpy spy(&a, &SingleInstance::messageReceived);
+        QVERIFY(SingleInstance::sendToPrimary(sock, "raise"));
+        QTRY_COMPARE(spy.count(), 1);
+    }
+    void regularFileAtTheAliasIsKept() {
+        AliasRoot root;
+        const QString sock = pathOfLength(root.base, 150);
+        QString alias;
+        {
+            SingleInstance first(sock);
+            QCOMPARE(first.tryListen(), SingleInstance::Primary);
+            QCOMPARE(root.aliases().size(), 1);
+            alias = root.aliasDir() + '/' + root.aliases().first();
+        }   // a clean exit removes the socket
+        QVERIFY(!QFileInfo::exists(alias));
+        QFile notes(alias); QVERIFY(notes.open(QIODevice::WriteOnly)); notes.write("keep me"); notes.close();
+        SingleInstance a(sock);
+        QCOMPARE(a.tryListen(), SingleInstance::Error);
+        QVERIFY2(a.errorString().contains("not a socket"), qPrintable(a.errorString()));
+        QVERIFY(notes.open(QIODevice::ReadOnly));
+        QCOMPARE(notes.readAll(), QByteArray("keep me"));
+    }
+    void sharedAliasDirectoryIsRefusedButStillLocks() {
+        // Someone else's or a world-writable directory could hold an impostor socket that reads the URLs.
+        AliasRoot root;
+        const QString sock = pathOfLength(root.base, 150);
+        QVERIFY(QDir().mkpath(root.aliasDir()));
+        QVERIFY(QFile::setPermissions(root.aliasDir(), QFileDevice::Permissions(0x7777)));
+        SingleInstance a(sock);
+        QCOMPARE(a.tryListen(), SingleInstance::Error);
+        QVERIFY2(a.errorString().contains("not a private directory"), qPrintable(a.errorString()));
+        SingleInstance b(sock);
+        QCOMPARE(b.tryListen(), SingleInstance::Forward);   // the lock still keeps a second Rill off the library
+        QVERIFY(!SingleInstance::sendToPrimary(sock, "raise", 200));
+        QVERIFY(root.aliases().isEmpty());
+        QVERIFY(QDir().rmdir(root.aliasDir()));
+        QVERIFY(QFile::link(root.base, root.aliasDir()));   // a symlink, even to a private directory of ours
+        SingleInstance c(pathOfLength(root.base, 151));
+        QCOMPARE(c.tryListen(), SingleInstance::Error);
     }
     void databaseOverridesUseDistinctSockets() {
         QTemporaryDir dir;
@@ -205,12 +398,13 @@ private slots:
         QVERIFY(!perms.testFlag(QFileDevice::WriteOther));
     }
 };
-// `tst_singleinstance --contend <socket> <holdMs>`: reports "ready", waits for a byte on stdin (the
+// `tst_singleinstance --contend <socket> <holdMs> <aliasRoot>`: reports "ready", waits for a byte on stdin (the
 // release), tries to become primary, holds the role for holdMs, then exits with it via _Exit(), skipping
 // every destructor exactly as a crash would.
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
-    if (argc == 4 && qstrcmp(argv[1], "--contend") == 0) {
+    if (argc == 5 && qstrcmp(argv[1], "--contend") == 0) {
+        SingleInstance::setAliasRootForTesting(QString::fromLocal8Bit(argv[4]));
         std::fputs("ready\n", stdout);
         std::fflush(stdout);
         char go = 0;
