@@ -2095,7 +2095,7 @@ const Store::FilterState* Store::filterState() const {
     if (q.lastError().isValid()) return nullptr;
     auto state = std::make_shared<FilterState>();
     state->rules = *rules;
-    // Compile and probe the rules only when they change.
+    // Compile the rules only when they change.
     state->filter = m_filterState && m_filterState->rules == *rules ? m_filterState->filter : ContentFilter(*rules);
     state->readLaterFeeds = std::move(readLater);
     m_filterState = std::move(state);

@@ -168,9 +168,18 @@ Item {
                 keyClick(Qt.Key_Space)
                 verify(!App.settings.showHidden)
                 compare(App.articles.count, 3)
+                // Starring protects an article, and the open page counts again.
+                App.settings.showHidden = true
+                let beta = -1
+                for (let i = 0; i < App.articles.count && beta < 0; ++i)
+                    if (App.articles.data(App.articles.index(i, 0), Qt.UserRole + 2).startsWith("Beta")) beta = i
+                verify(beta >= 0)
+                App.setStarred(App.articles.articleIdAt(beta), true)
+                tryVerify(() => row.hint.indexOf("1 article is hidden now") === 0, 1000, row.hint)
             } finally {
                 App.settings.showHidden = false
                 TestSeed.clearHideRules()
+                TestSeed.resetArticles()
             }
         }
         function test_ruleRowsKeepKeyboardFocus_data() { return [{ tag: "dark-small", dark: true, size: 12 }, { tag: "light-large", dark: false, size: 20 }] }

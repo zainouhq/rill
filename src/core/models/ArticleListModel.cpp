@@ -51,8 +51,10 @@ bool ArticleListModel::updateFlags(const QSet<qint64>& flags) {
     // A different connection can change even body-only FTS membership without a
     // Store signal. In that case the local flags do not describe the whole change.
     if (updated.size() != flags.size() || !m_dataVersion || m_store.dataVersion() != m_dataVersion) return false;
-    // Losing a star exposes a row to the rules again. Let the query decide.
-    if (!m_view.includeHidden && std::any_of(updated.cbegin(), updated.cend(), [](const auto& a) { return a.hiddenByRule(); }))
+    // Losing a star exposes a row to the rules again. Let the query decide,
+    // except for the open article: it stays in place until the reader moves on.
+    if (!m_view.includeHidden && std::any_of(updated.cbegin(), updated.cend(),
+                                             [this](const auto& a) { return a.hiddenByRule() && a.id != m_current; }))
         return false;
     for (const auto& a : updated) {
         const int i = positions.value(a.id);

@@ -383,6 +383,17 @@ private slots:
         s.setStarred(rust, false);
         QCOMPARE(titles(), QStringList({"Gardening"}));
         for (int i = 0; i < model.rowCount(); ++i) QVERIFY(!role(model, i, "hiddenByRule").toBool());
+        // The open article stays in place when unstarred, so J and K continue from it.
+        s.setStarred(rust, true);
+        QCOMPARE(titles(), QStringList({"Gardening", "Rust two"}));
+        model.setCurrentArticle(rust);
+        s.setStarred(rust, false);
+        QCOMPARE(titles(), QStringList({"Gardening", "Rust two"}));
+        QCOMPARE(model.navigationRow(rowOf("Rust two")), rowOf("Rust two"));
+        QVERIFY(role(model, rowOf("Rust two"), "hiddenByRule").toBool());
+        model.setCurrentArticle(model.articleIdAt(rowOf("Gardening")));
+        model.reload();                                               // the next refresh after moving on
+        QCOMPARE(titles(), QStringList({"Gardening"}));
         // While hidden articles are shown, a rule change re-marks rows that stay in place.
         model.setIncludeHidden(true);
         QCOMPARE(titles(), QStringList({"Gardening", "Rust two", "Rust one"}));
