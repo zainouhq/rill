@@ -14,6 +14,7 @@ Rectangle {
     signal openRequested(bool background)
     signal copyRequested()
     signal readLaterRequested()
+    signal tagsRequested()
 
     height: Style.toolbarHeight
     color: Theme.background
@@ -29,6 +30,7 @@ Rectangle {
         ToolButton { enabled: bar.info.canStar === true; glyph: bar.info.isStarred ? Icons.star : Icons.starOutline; label: enabled ? "Star (S)" : "Starring unavailable for this account"; active: bar.info.isStarred === true; onClicked: bar.starToggled() }
         ToolButton { enabled: bar.info.canMarkRead === true; glyph: bar.info.isRead ? Icons.circle : Icons.check; label: !enabled ? "Read changes unavailable for this account" : bar.info.isRead ? "Mark unread (M)" : "Mark read (M)"; onClicked: bar.readToggled() }
         ToolButton { glyph: Icons.bookmark; label: "Read Later (L)"; onClicked: bar.readLaterRequested() }
+        ToolButton { objectName: "tagsButton"; visible: bar.info.saved === true; glyph: Icons.tag; label: "Tags (G)"; onClicked: bar.tagsRequested() }
     }
     Row {
         id: links

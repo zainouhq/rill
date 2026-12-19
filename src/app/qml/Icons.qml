@@ -33,4 +33,5 @@ QtObject {
     readonly property string clock: ""
     readonly property string pencil: "\uf040"
     readonly property string eyeSlash: "\uf070"
+    readonly property string tag: "\uf02b"
 }

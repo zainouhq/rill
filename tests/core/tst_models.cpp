@@ -1532,6 +1532,72 @@ private slots:
         QCOMPARE(m.rowForView(int(ViewKind::Today), 0), 1);
         QCOMPARE(m.rowForView(int(ViewKind::ReadLater), 0), 2);
     }
+    void sidebarListsTagsUnderReadLater() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const Fx f = seed(s);
+        const auto rl = *s.accountByKind("readlater");
+        const auto rlFeed = s.feeds(rl.id).first().id;
+        const auto unread = s.saveReadLater(rlFeed, "https://saved.example/1", 100);
+        const auto read = s.saveReadLater(rlFeed, "https://saved.example/2", 200);
+        s.setRead(read, true);
+        const auto zeta = s.tagArticle(unread, "Zeta").id;
+        QCOMPARE(s.tagArticle(read, "zeta").id, zeta);
+        const auto alpha = s.tagArticle(read, "alpha").id;
+        SidebarModel m(s);
+        QAbstractItemModelTester tester(&m);
+        QCOMPARE(titles(m), QStringList({"All Articles", "Today", "Read Later", "alpha", "Zeta", "Local", "Tech", "Alpha", "Beta"}));
+        const int tagRow = m.rowForView(int(ViewKind::Tag), zeta);
+        QCOMPARE(tagRow, 4);
+        QCOMPARE(role(m, tagRow, "kind").toString(), "tag");
+        QCOMPARE(role(m, tagRow, "depth").toInt(), 1);
+        QCOMPARE(role(m, tagRow, "itemId").toLongLong(), zeta);
+        QCOMPARE(role(m, tagRow, "unreadCount").toInt(), 1);
+        QCOMPARE(role(m, 3, "unreadCount").toInt(), 0);
+        QCOMPARE(role(m, 2, "unreadCount").toInt(), 1);              // Read Later counts each article once
+        QVERIFY(m.contains(ViewKind::Tag, zeta));
+        QVERIFY(!m.contains(ViewKind::Tag, 999));
+        QVERIFY(m.shows(ViewKind::Tag, alpha));
+        QCOMPARE(m.nextSelectableRow(2, 1), 3);
+        QVERIFY(!m.canDrag(tagRow));
+
+        // Unread and Starred leave out a tag with nothing to show, unless it is held.
+        m.setMode(ViewFilter::Unread);
+        QCOMPARE(titles(m).mid(0, 5), QStringList({"All Unread", "Today", "Read Later", "Zeta", "Local"}));
+        QVERIFY(!m.shows(ViewKind::Tag, alpha));
+        QVERIFY(m.contains(ViewKind::Tag, alpha));
+        m.setHeld(ViewKind::Tag, alpha);
+        QCOMPARE(m.rowForView(int(ViewKind::Tag), alpha), 3);
+        m.setHeld(ViewKind::Tag, zeta);
+        s.setRead(unread, true);                                     // read to zero under the cursor: stays
+        QCOMPARE(m.rowForView(int(ViewKind::Tag), zeta), 3);
+        QCOMPARE(role(m, 3, "unreadCount").toInt(), 0);
+        QCOMPARE(m.rowForView(int(ViewKind::Tag), alpha), -1);
+        m.setMode(ViewFilter::Starred);
+        QCOMPARE(m.rowForView(int(ViewKind::Tag), zeta), -1);
+        s.setStarred(read, true);
+        QCOMPARE(m.rowForView(int(ViewKind::Tag), zeta), 4);
+        QCOMPARE(role(m, 4, "unreadCount").toInt(), 1);
+        m.setMode(ViewFilter::All);
+
+        // Another account's filter leaves no tag rows; Read Later's keeps them.
+        m.setAccountFilter(f.acc);
+        QCOMPARE(m.rowForView(int(ViewKind::Tag), zeta), -1);
+        QVERIFY(!m.contains(ViewKind::Tag, zeta));
+        m.setAccountFilter(rl.id);
+        QCOMPARE(m.rowForView(int(ViewKind::Tag), zeta), 4);
+        m.setAccountFilter(0);
+
+        // Renames, merges and removals rebuild the rows, which stay sorted by name.
+        QVERIFY(s.renameTag(alpha, "Omega").ok());
+        QCOMPARE(titles(m).mid(3, 2), QStringList({"Omega", "Zeta"}));
+        QVERIFY(s.mergeTags(alpha, zeta));
+        QCOMPARE(titles(m).mid(2, 3), QStringList({"Read Later", "Zeta", "Local"}));
+        QCOMPARE(role(m, 3, "unreadCount").toInt(), 0);
+        QVERIFY(!m.contains(ViewKind::Tag, alpha));
+        QVERIFY(s.removeTag(zeta));
+        QCOMPARE(titles(m).mid(2, 2), QStringList({"Read Later", "Local"}));
+        QCOMPARE(s.articles({ViewKind::ReadLater}).size(), 2);
+    }
     void sidebarUnreadModeHidesEmptyFeeds() {
         Store s; QVERIFY(s.open(":memory:"));
         const Fx f = seed(s);

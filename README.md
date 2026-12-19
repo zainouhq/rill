@@ -54,6 +54,13 @@ Accounts stays hidden until you press `Left` on the subscriptions pane; `Right` 
   mode you have chosen. As in All Articles, that includes links saved to Read Later today. It
   moves to the new day at midnight, after the computer wakes and when the time zone changes.
   Mark all read there marks only those articles, on a server too.
+- **Tag saved articles.** Open a Read Later article and press `G` (or the tag button in its
+  toolbar) to edit its tags. Type a name and press Enter, or pick an existing tag with Up / Down.
+  A name you have used before, in any case or spacing, adds the same tag. Tags are listed under
+  Read Later in the sidebar. Select one to see its articles; search and Starred, Unread or All
+  narrow within it. In the sidebar, `F2` renames a tag. Renaming it to another tag's name offers
+  to merge the two. `Delete` removes a tag. Removing or merging tags never deletes an article,
+  and saving a link again keeps its tags.
 - **Hide articles.** In Settings (`Ctrl+,`) → Hidden articles, choose **Add rule…** and enter a
   word, phrase or regular expression to match in titles, summaries or both. Words and phrases
   match whole words, and case is ignored (a regular expression can start with `(?-i)` to match
@@ -314,7 +321,7 @@ Website opens the live page automatically, including its remote resources,
 even when images in feed and Reader text are blocked. Press Left or Escape
 to close it. T and Right switch views without changing the default.
 
-Rill upgrades compatible version 1, 2, 3 and 4 databases to version 5 on first open.
+Rill upgrades compatible version 1, 2, 3, 4 and 5 databases to version 6 on first open.
 Quit all running copies and back up your library first. Feeds set to always use
 Reader View keep Reader as their default, and all other feeds use Feed. The
 version 1 upgrade records which queued edits may already have reached the
@@ -323,10 +330,12 @@ correct them on the next sync. Version 4 adds rules that hide articles; an
 upgraded library starts with none, so every article stays visible. Version 5
 adds an index that keeps the first page of All Articles and Today quick in large
 libraries, and that of an account or folder with many recent articles; it
-changes no articles, flags or queued edits. The query commands also read a
-version 4 library, more slowly, so they keep working while an older Rill window
-is still open after a package upgrade. Quit that window and open Rill once to
-upgrade. Failed upgrades roll back. Earlier builds cannot open a version 5
+changes no articles, flags or queued edits. Version 6 adds Read Later tags and
+gives every saved link a lasting ID; an upgraded library starts with no tags and
+changes no articles, flags or queued edits. The query commands also read version 4
+and 5 libraries (version 4 more slowly), so they keep working while an older Rill
+window is still open after a package upgrade. Quit that window and open Rill once
+to upgrade. Failed upgrades roll back. Earlier builds cannot open a version 6
 database: their window reports an incompatible development database, and their
 `rill` query commands report one created by a newer version. Use this build, or
 restore the backup you made before upgrading as described below.

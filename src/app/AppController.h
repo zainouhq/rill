@@ -116,6 +116,21 @@ public:
     // that one; an automatic one is adopted only while the feed's default is still Reader.
     Q_INVOKABLE bool manualReaderPending(const QVariant& id) const { return m_readerPending.value(id.toLongLong()); }
     Q_INVOKABLE bool addReadLater(const QString& url);
+    // Read Later tags (AppControllerTags.cpp). Writes answer an error, empty on success ({id, error}
+    // where they make or find a tag), and are refused while an import holds the library.
+    Q_INVOKABLE QVariantList tags();                                    // [{id, label, items}] by name
+    Q_INVOKABLE QVariantList articleTags(const QVariant& articleId);    // [{id, label}] by name
+    Q_INVOKABLE QVariantMap tagDetails(const QVariant& tagId);          // {id, label, items}; empty when gone
+    Q_INVOKABLE QVariantMap createTag(const QString& label);
+    // Creates the tag if no tag has the label's name, in any case or spacing. Saved articles only.
+    Q_INVOKABLE QVariantMap tagArticle(const QVariant& articleId, const QString& label);
+    Q_INVOKABLE QString untagArticle(const QVariant& articleId, const QVariant& tagId);
+    // A label naming another tag is refused with {conflictId, conflictLabel}: mergeTags() joins them.
+    Q_INVOKABLE QVariantMap renameTag(const QVariant& tagId, const QString& label);
+    // An open view of `from` moves to `into`. No article is deleted.
+    Q_INVOKABLE QString mergeTags(const QVariant& fromId, const QVariant& intoId);
+    // An open view of the tag moves to Read Later. No article is deleted.
+    Q_INVOKABLE QString removeTag(const QVariant& tagId);
     Q_INVOKABLE void handleInstanceMessage(const QString& line);
     void setMinifluxKeyring(std::shared_ptr<rill::MinifluxKeyring> keys) { m_minifluxKeys = std::move(keys); }
     // Today follows this clock's calendar day, in the time zone of the times it returns. The day is
@@ -223,6 +238,8 @@ private:
     bool todayMovedUnderAction(int viewKind);   // checkDay for an action on viewKind; says so when Today moved
     void scheduleDayCheck();
     void openView(int viewKind, qint64 id);     // selectView without the checks; holds the view's sidebar row
+    void leaveRemovedTag();
+    qint64 m_tagSuccessor = 0;                  // during mergeTags: where an open view of the merged tag goes
     void applyViewMode(int mode, bool remember);   // remember: save it as the mode Rill opens in
     QNetworkAccessManager* networkManager();
 
