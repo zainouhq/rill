@@ -75,6 +75,8 @@ AppController::AppController(Store& store, SyncEngine& engine, Settings& setting
     connect(&m_settings, &Settings::changed, this, &AppController::applySettings);
     connect(&m_store, &Store::filterRulesChanged, this, &AppController::hideRulesChanged);
     connect(&m_articles, &QAbstractItemModel::modelReset, this, [this] { m_seenArticles.clear(); });
+    // A search is typed into the list directly. It must not start from a day that has ended.
+    connect(&m_articles, &ArticleListModel::searchQueryChanged, this, &AppController::checkDay);
     m_dayTimer.setSingleShot(true);
     m_dayTimer.setTimerType(Qt::PreciseTimer);   // a coarse timer may fire just before midnight
     connect(&m_dayTimer, &QTimer::timeout, this, &AppController::checkDay);
@@ -163,9 +165,10 @@ void AppController::setDayCheckInterval(int ms) {
     scheduleDayCheck();
 }
 
-void AppController::checkDay() {
+bool AppController::checkDay() {
     const auto day = localDay(m_clock());
-    if (day != m_today) {
+    const bool changed = day != m_today;
+    if (changed) {
         m_today = day;
         m_sidebar.setToday(day);
         if (m_view.kind == ViewKind::Today) {
@@ -176,6 +179,7 @@ void AppController::checkDay() {
         }
     }
     scheduleDayCheck();
+    return changed;
 }
 
 // Timers stop while a machine sleeps and a time zone can change at any moment, so the wait is
@@ -195,6 +199,7 @@ void AppController::setAccountFilter(qint64 accountId) {
 
 void AppController::setViewMode(int mode) {
     if (mode < int(ViewFilter::All) || mode > int(ViewFilter::Starred) || mode == viewMode()) return;
+    checkDay();
     m_view.filter = ViewFilter(mode);
     m_settings.setViewMode(mode);
     m_sidebar.setMode(m_view.filter);
@@ -368,7 +373,10 @@ int AppController::prepareMarkAllRead() {
 }
 
 int AppController::confirmMarkAllRead() {
-    checkDay();
+    if (checkDay() && m_view.kind == ViewKind::Today && m_confirmReadIds.isEmpty()) {
+        emit toast(QStringLiteral("The day changed, so nothing was marked as read."));
+        return 0;
+    }
     const auto snapshot = std::exchange(m_confirmReadIds, {});
     return markReadByIds(snapshot.keys(), snapshot, m_confirmIncludesHidden);
 }

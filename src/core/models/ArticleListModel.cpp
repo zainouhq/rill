@@ -130,8 +130,14 @@ void ArticleListModel::setFilter(ViewFilter filter) {
 
 void ArticleListModel::setDay(DayInterval day) {
     if (day == m_view.day) return;
+    // Every loaded row left with the old day. Start the new one from its newest article, as
+    // another filter does, rather than at the old window's place.
     m_view.day = day;
-    reload();
+    m_sticky.clear();
+    m_heldPreviews.clear();
+    m_hidden.clear();
+    m_clearedPreviews.clear();
+    resetPages(true);
 }
 
 void ArticleListModel::setIncludeHidden(bool include) {

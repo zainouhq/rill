@@ -789,7 +789,7 @@ private slots:
         QAbstractItemModelTester tester(&m);
         QCOMPARE(m.rowCount(), 7);
         const QStringList titles = {"All Articles", "Today", "Read Later", "Local", "Tech", "Alpha", "Beta"};
-        for (int i = 0; i < 6; ++i) QCOMPARE(role(m, i, "title").toString(), titles[i]);
+        for (int i = 0; i < titles.size(); ++i) QCOMPARE(role(m, i, "title").toString(), titles[i]);
         QCOMPARE(role(m, 0, "viewKind").toInt(), int(ViewKind::All));
         QCOMPARE(role(m, 2, "viewKind").toInt(), int(ViewKind::ReadLater));
         QCOMPARE(role(m, 3, "kind").toString(), "account");
@@ -925,6 +925,33 @@ private slots:
         QCOMPARE(view.count(), 0);                                   // still the same view
         m.setDay(day(4));
         QCOMPARE(m.rowCount(), 0);
+    }
+    void articleModelTodayStartsTheNewDayAtItsNewestArticle() {
+        // Overnight, more articles arrive than the open window holds. The list must start at the newest.
+        Store s; QVERIFY(s.open(":memory:"));
+        const Fx f = seed(s);
+        const auto day = [](int d) { return localDay(QDateTime({2025, 10, d}, {8, 0}, QTimeZone::UTC)); };
+        QList<ParsedItem> items;
+        for (int i = 0; i < 3; ++i) {
+            ParsedItem it; it.guid = "yesterday" + QString::number(i); it.title = it.guid;
+            it.publishedAt = QDateTime({2025, 10, 1}, {20, i}, QTimeZone::UTC); items << it;
+        }
+        for (int i = 0; i < 500; ++i) {
+            ParsedItem it; it.guid = "today" + QString::number(i); it.title = it.guid;
+            it.publishedAt = QDateTime({2025, 10, 2}, {0, 0}, QTimeZone::UTC).addSecs(60 * i); items << it;
+        }
+        s.upsertArticles(f.feedB, items, 100);
+        ArticleListModel m(s);
+        QAbstractItemModelTester tester(&m);
+        ViewSelector today; today.kind = ViewKind::Today; today.day = day(1);
+        m.setView(today);
+        QCOMPARE(m.rowCount(), 3);
+        m.setCurrentArticle(m.articleIdAt(QVariant(1)));            // reading yesterday's middle article
+        m.setScrollAnchor(1);
+        m.setDay(day(2));
+        QCOMPARE(role(m, 0, "title").toString(), "today499");
+        QVERIFY(!m.fetchNewer());                                    // nothing newer above the first row
+        QCOMPARE(m.rowCount(), ArticlePage::size);
     }
     void sidebarUnchangedStructureUpdatesInPlace() {
         Store s; QVERIFY(s.open(":memory:"));

@@ -212,7 +212,7 @@ private:
     void applySettings();
     rill::ArticleDocumentOptions documentOptions() const;
     rill::ViewSelector scoped(int viewKind, qint64 id) const;
-    void checkDay();                            // moves Today to the clock's current day
+    bool checkDay();                            // moves Today to the clock's current day; true if it moved
     void scheduleDayCheck();
     void openView(int viewKind, qint64 id);     // selectView without the checks; holds the view's sidebar row
     QNetworkAccessManager* networkManager();

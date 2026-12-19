@@ -40,7 +40,8 @@ public:
     void setView(const ViewSelector& view);
     // Same view, another filter: the search stays; rows kept only by stickiness go.
     void setFilter(ViewFilter filter);
-    // Today moved to another local day: the search and the reading position stay where they can.
+    // Today moved to another local day: the search stays and the list starts at the day's newest
+    // article, keeping the open one only if it belongs to the new day.
     void setDay(DayInterval day);
     // Also list articles a rule hides, marked by hiddenByRule. Survives view changes.
     void setIncludeHidden(bool include);

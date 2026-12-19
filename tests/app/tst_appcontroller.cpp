@@ -2143,6 +2143,29 @@ private slots:
         QCOMPARE(listed(*e.c.articles()), QStringList({"tuesday"}));
         QCOMPARE(e.c.sidebar()->rows().at(e.c.sidebar()->rowForView(int(ViewKind::Today), 0)).unread, 1);
     }
+    void switchingModeOrSearchingUsesTheCurrentDay() {
+        Env e;
+        const QTimeZone zone("Europe/Bratislava");
+        QDateTime now({2026, 6, 15}, {22, 0}, zone);
+        e.c.setDayCheckInterval(3600 * 1000);                        // the timer is still waiting after a resume
+        e.c.setClock([&now] { return now; });
+        addDated(e.store, e.local(), "https://x/feed", {
+            {"monday story", QDateTime({2026, 6, 15}, {9, 0}, zone)},
+            {"tuesday story", QDateTime({2026, 6, 16}, {9, 0}, zone)},
+        });
+        e.store.setStarred(idOf(e.store, "monday story"), true);
+        e.store.setStarred(idOf(e.store, "tuesday story"), true);
+        e.c.selectView(int(ViewKind::Today), 0);
+        QCOMPARE(listed(*e.c.articles()), QStringList({"monday story"}));
+        now = QDateTime({2026, 6, 16}, {10, 0}, zone);
+        QVERIFY(e.c.viewMode() != int(ViewFilter::Starred));
+        e.c.setViewMode(int(ViewFilter::Starred));                   // the first key after waking up
+        QCOMPARE(listed(*e.c.articles()), QStringList({"tuesday story"}));
+        now = QDateTime({2026, 6, 17}, {10, 0}, zone);
+        e.c.articles()->setSearchQuery("story");
+        QCOMPARE(e.c.articles()->view().day, localDay(now));
+        QVERIFY(listed(*e.c.articles()).isEmpty());
+    }
     void todayFollowsATimeZoneChange() {
         Env e;
         QDateTime now({2026, 6, 15}, {23, 30}, QTimeZone("Europe/Bratislava"));   // 21:30 UTC
@@ -2210,7 +2233,10 @@ private slots:
         e.c.selectView(int(ViewKind::Today), 0);
         QCOMPARE(e.c.prepareMarkAllRead(), 1);
         now = QDateTime({2026, 3, 29}, {0, 1}, zone);
+        QSignalSpy toast(&e.c, &AppController::toast);
         QCOMPARE(e.c.confirmMarkAllRead(), 0);                       // the dialog counted yesterday
+        QCOMPARE(toast.count(), 1);
+        QVERIFY(toast.first().first().toString().contains("day changed"));
         QVERIFY(!e.store.article(idOf(e.store, "saturday"))->isRead);
         QVERIFY(!e.store.article(idOf(e.store, "sunday"))->isRead);
         QCOMPARE(listed(*e.c.articles()), QStringList({"sunday"}));
