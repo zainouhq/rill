@@ -1519,10 +1519,13 @@ private slots:
         AccountRecord b; b.kind = "freshrss"; b.name = "B"; const qint64 accB = s.addAccount(b);
         FolderRecord top; top.accountId = accA; top.title = "Top"; const qint64 topId = s.upsertFolder(top);
         FolderRecord sub; sub.accountId = accA; sub.title = "Sub"; sub.parentId = topId; const qint64 subId = s.upsertFolder(sub);
+        // Account C stopped syncing: all of its articles are older than everyone else's.
+        AccountRecord c; c.kind = "freshrss"; c.name = "C"; const qint64 accC = s.addAccount(c);
+        FolderRecord archive; archive.accountId = accC; archive.title = "Archive"; const qint64 archiveId = s.upsertFolder(archive);
         QList<qint64> feeds;
-        for (int i = 0; i < 6; ++i) {
-            FeedRecord f; f.accountId = i < 5 ? accA : accB; f.url = QString("https://f/%1").arg(i); f.title = f.url;
-            if (i < 2) f.folderId = topId; else if (i < 4) f.folderId = subId;
+        for (int i = 0; i < 8; ++i) {
+            FeedRecord f; f.accountId = i < 5 ? accA : i == 5 ? accB : accC; f.url = QString("https://f/%1").arg(i); f.title = f.url;
+            if (i < 2) f.folderId = topId; else if (i < 4) f.folderId = subId; else if (i == 6) f.folderId = archiveId;
             feeds << s.upsertFeed(f);
         }
         quint32 seed = 7;
@@ -1535,6 +1538,11 @@ private slots:
             it.publishedAt = QDateTime::fromSecsSinceEpoch(1700000000 + qint64(next() % 120) * 60, QTimeZone::UTC);
             byFeed[feeds[f]] << it;
         }
+        for (int i = 0; i < 160; ++i) {
+            auto it = item("stale" + QString::number(i), (next() % 5 == 0 ? "Sponsored " : "Old ") + QString::number(i), 1);
+            it.publishedAt = QDateTime::fromSecsSinceEpoch(1600000000 + qint64(next() % 60) * 60, QTimeZone::UTC);
+            byFeed[feeds[6 + i % 2]] << it;
+        }
         for (auto it = byFeed.cbegin(); it != byFeed.cend(); ++it) QVERIFY(s.upsertArticles(it.key(), *it, 100).ok);
         for (const auto& row : s.articles({ViewKind::All}, 1000)) {
             if (next() % 3 == 0) s.setRead(row.id, true);
@@ -1545,11 +1553,13 @@ private slots:
         struct Scope { const char* name; ViewKind kind; qint64 id, account; QList<int> feeds; };
         const QList<Scope> scopes = {{"account A", ViewKind::All, 0, accA, {0, 1, 2, 3, 4}}, {"account B", ViewKind::All, 0, accB, {5}},
                                      {"top folder", ViewKind::Folder, topId, 0, {0, 1, 2, 3}}, {"sub folder", ViewKind::Folder, subId, 0, {2, 3}},
-                                     {"sub folder in A", ViewKind::Folder, subId, accA, {2, 3}}};
+                                     {"sub folder in A", ViewKind::Folder, subId, accA, {2, 3}},
+                                     {"stale account C", ViewKind::All, 0, accC, {6, 7}}, {"archive folder", ViewKind::Folder, archiveId, 0, {6}},
+                                     {"archive folder in C", ViewKind::Folder, archiveId, accC, {6}}};
         // Rows a reader cleared (hidden), keeps on screen (sticky) and has marked unread meanwhile.
         QSet<qint64> skipped, held;
         QList<qint64> alsoUnread;
-        for (const auto& row : s.articles({ViewKind::All, 0, 0, ViewFilter::All, true}, 1000)) {
+        for (const auto& row : s.articles({ViewKind::All, 0, 0, ViewFilter::All, true}, 2000)) {
             if (row.id % 11 == 0) skipped.insert(row.id);
             else if (row.id % 7 == 0) held.insert(row.id);
             else if (row.id % 9 == 0) alsoUnread << row.id;
@@ -1616,7 +1626,7 @@ private slots:
                 }
             }
         }
-        QVERIFY(checked > 1000);
+        QVERIFY(checked > 2000);
     }
     // The first page of an account or folder: one that holds most of the library, and one that holds
     // a small part of it.
@@ -1662,9 +1672,30 @@ private slots:
         time("small folder", folder);
         folder.id = most; folder.filter = ViewFilter::Unread;
         time("big folder unread", folder);
+        // An account that stopped syncing, and its archive folder: 20 feeds, 30k articles, all older
+        // than everything above.
+        AccountRecord stale; stale.kind = "freshrss"; stale.name = "Stale"; const qint64 staleAcc = s.addAccount(stale);
+        fo.accountId = staleAcc; fo.title = "Archive"; const qint64 archiveId = s.upsertFolder(fo);
+        QHash<qint64, QList<ParsedItem>> old;
+        QList<qint64> staleFeeds;
+        for (int i = 0; i < 20; ++i) {
+            FeedRecord f; f.accountId = staleAcc; f.url = QString("https://stale/%1").arg(i); f.title = f.url;
+            if (i < 10) f.folderId = archiveId;
+            staleFeeds << s.upsertFeed(f);
+        }
+        for (int i = 0; i < 30000; ++i) {
+            auto it = item("old" + QString::number(i), "Old " + QString::number(i), 1);
+            it.publishedAt = QDateTime::fromSecsSinceEpoch(1600000000 + qint64(i) * 900, QTimeZone::UTC);
+            old[staleFeeds[i % 20]] << it;
+        }
+        for (auto it = old.cbegin(); it != old.cend(); ++it) QVERIFY(s.upsertArticles(it.key(), *it, 100).ok);
+        all.accountId = staleAcc; all.filter = ViewFilter::All;
+        time("stale account", all);
+        ViewSelector archived; archived.kind = ViewKind::Folder; archived.id = archiveId;
+        time("archive folder", archived);
         // A reader who keeps up: about one article in 500 is unread, spread over the years, and the
         // list holds the rows read during this visit (Unread keeps them until left).
-        QVERIFY(s.markAllRead({ViewKind::All}, 1000).changed == rows);
+        QVERIFY(s.markAllRead({ViewKind::All}, 1000).changed == rows + 30000);
         const auto everything = s.articles({ViewKind::All}, rows, 0, Store::Fields::List);
         QSet<qint64> kept;
         for (int i = 0; i < everything.size(); ++i) {

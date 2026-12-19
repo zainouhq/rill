@@ -1572,6 +1572,65 @@ ArticlePage Store::queryArticles(const ViewSelector& view, const SearchQuery& qu
         if (!exec(size, "queryArticles/window") || !size.next()) return {{}, {}, false};
         if (size.value(0).toLongLong() < window) return page;
     }
+    // A large scope that is thin among the newest rows (an account that stopped syncing, an
+    // archive folder) would still sort all of its articles. Each feed's own index yields its
+    // newest rows in list order, so merging them reads at most `limit` rows per feed. Many small
+    // feeds would make that slower than the sort, so only a scope with several times more
+    // articles than the merge would read takes it. Flag filters keep their own indexes.
+    if (scoped && match->isEmpty() && offset <= 0 && limit > 0 && view.filter == ViewFilter::All && scan != Scan::Unread) {
+        if (!snapshot.isActive() && !pinSnapshot(snapshot)) return {{}, {}, false};   // one snapshot for every feed
+        QString feedsSql = QStringLiteral("SELECT id FROM feeds WHERE 1 = 1");
+        QVariantList feedBinds;
+        if (view.kind == ViewKind::Folder) { feedsSql += " AND id IN (" + folderFeeds + ')'; feedBinds << view.id; }
+        if (view.accountId != 0) { feedsSql += " AND account_id = ?"; feedBinds << view.accountId; }
+        QSqlQuery scope(m_db);
+        scope.prepare(feedsSql);
+        for (const auto& b : feedBinds) scope.addBindValue(b);
+        if (!exec(scope, "queryArticles/scopeFeeds")) return {{}, {}, false};
+        QList<qint64> scopeFeeds;
+        while (scope.next()) scopeFeeds << scope.value(0).toLongLong();
+        if (scope.lastError().isValid()) return {{}, {}, false};
+        QSqlQuery size(m_db);
+        size.prepare("SELECT COUNT(*) FROM articles WHERE feed_id IN (" + feedsSql + ')');
+        for (const auto& b : feedBinds) size.addBindValue(b);
+        if (!exec(size, "queryArticles/scopeSize") || !size.next()) return {{}, {}, false};
+        if (size.value(0).toLongLong() > 4 * qint64(scopeFeeds.size()) * limit) {
+            // Only keys per feed: the page's rows are read once, at the end.
+            QList<ArticleCursor> merged;
+            QSqlQuery keys(m_db);
+            keys.setForwardOnly(true);
+            for (const auto feed : std::as_const(scopeFeeds)) {
+                ViewSelector one = view;
+                one.kind = ViewKind::Feed; one.id = feed; one.accountId = 0;
+                QVariantList oneBinds;
+                QString oneWhere = viewWhere(one, oneBinds, sticky);
+                if (!hidden.isEmpty()) oneWhere += " AND a.id NOT IN (" + articleIds(hidden) + ')';
+                if (after) {
+                    oneWhere += scan == Scan::Newer ? " AND (a.published_at, a.id) > (?, ?)" : " AND (a.published_at, a.id) < (?, ?)";
+                    oneBinds << after->publishedAt << after->id;
+                }
+                keys.prepare(QStringLiteral("SELECT a.published_at, a.id FROM articles a WHERE %1 ORDER BY %2 LIMIT ?").arg(oneWhere, order));
+                for (const auto& b : oneBinds) keys.addBindValue(b);
+                keys.addBindValue(limit);
+                if (!exec(keys, "queryArticles/feedKeys")) return {{}, {}, false};
+                while (keys.next()) merged << ArticleCursor{keys.value(0).toLongLong(), keys.value(1).toLongLong()};
+                if (keys.lastError().isValid()) return {{}, {}, false};
+            }
+            if (scan == Scan::Newer) std::sort(merged.begin(), merged.end());
+            else std::sort(merged.begin(), merged.end(), std::greater<>());
+            if (merged.size() > limit) merged.resize(limit);
+            QList<qint64> ids;
+            for (const auto& key : std::as_const(merged)) ids << key.id;
+            QHash<qint64, ArticleRecord> rows;
+            for (auto& row : articlesByIds(ids, fields)) rows.insert(row.id, std::move(row));
+            ArticlePage page;
+            for (const auto id : std::as_const(ids)) {
+                if (!rows.contains(id)) return {{}, {}, false};   // the snapshot holds every key read above
+                page.rows << rows.take(id);
+            }
+            return page;
+        }
+    }
     QSqlQuery q(m_db);
     q.setForwardOnly(true);
     auto sql = QStringLiteral("SELECT %1 FROM %2 WHERE %3 ORDER BY %4 LIMIT ?")
