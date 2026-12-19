@@ -7,6 +7,7 @@ import "plugin"
 ShellRoot {
   id: root
   property int changes: 0
+  property int focusRequests: 0
   property var acted: ({})
 
   RillClient {
@@ -14,6 +15,7 @@ ShellRoot {
     debounceMs: 50
     settings: ({ command: Quickshell.env("RILL_BIN"), database: Quickshell.env("RILL_DB"), pollSeconds: 0 })
     onLibraryChanged: root.changes++
+    onCommandFinished: function(run) { if (run.args[0] === "hyprctl") root.focusRequests++ }
   }
 
   function finish(message) {
@@ -46,7 +48,8 @@ ShellRoot {
         if (rill.notice.code !== "refreshed") return root.finish("refresh " + JSON.stringify(rill.notice))
         rill.requestUpdate()
         root.step = 3
-      } else if (root.step === 3 && !rill.updating && rill.unread === 1 && rill.stories.length === 1) {
+      } else if (root.step === 3 && !rill.updating && rill.unread === 1 && rill.stories.length === 1
+                 && root.focusRequests > 0) {
         if (rill.stories[0].id !== root.acted.star || !rill.stories[0].starred) return root.finish("left " + JSON.stringify(rill.stories))
         root.finish("")
       }

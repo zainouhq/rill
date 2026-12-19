@@ -49,9 +49,10 @@ untouched.
 - **Show** chooses all accounts, one account or one feed. The count follows it. The bar shows at most
   `999+`.
 
-Opening a story starts Rill if it is not running, and focuses the Rill window, on its own workspace. If a refresh holds the library, the open waits for
-it for up to `refreshTimeoutSec` plus 15 seconds (40 by default), which covers the bar's own refresh. A
-longer refresh started from a terminal may outlast it. Starring and marking read update an open Rill
+Opening a story starts Rill if it is not running and focuses the Rill window, on its own workspace. If
+a refresh holds the library, the open waits for it for up to `refreshTimeoutSec` plus 15 seconds (40 by
+default), which covers the bar's own refresh, but then leaves focus alone if it took more than 10
+seconds. A longer refresh started from a terminal may outlast it. Starring and marking read update an open Rill
 window at once, without bringing it forward. When the panel is closed, a failed action shows a
 notification.
 

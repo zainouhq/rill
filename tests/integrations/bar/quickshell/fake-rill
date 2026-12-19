@@ -38,7 +38,8 @@ open)
         echo "Unknown command: open. Run 'rill -- open' to save it as a web address." >&2
         exit 2
     fi
-    [[ $scenario == legacyhypr ]] && touch "$FAKE_RILL_DIR/hyprctl-legacy"
+    if [[ $scenario == legacyhypr ]]; then touch "$FAKE_RILL_DIR/hyprctl-legacy"; else rm -f "$FAKE_RILL_DIR/hyprctl-legacy"; fi
+    [[ $scenario == slowopen ]] && sleep 1
     if [[ $2 == 11 ]]; then   # a window from before it named its process
         envelope "\"item\":{\"id\":\"$2\"},"
     else

@@ -79,7 +79,7 @@ check "$star" 0 1
 check "$read" 1 0
 check "$open" 1 0
 kill -0 "$gui" && [[ $(owner "$lock") == "$gui" ]] || { echo "the window stopped being the library's writer" >&2; exit 1; }
-# After open, Hyprland is asked to focus the window that showed the story.
-grep -qxF "dispatch hl.dsp.focus({ window = \"pid:$gui\" })" "$work/hyprctl" ||
+# After open, Hyprland is asked once to focus the window that showed the story.
+[[ $(cat "$work/hyprctl" 2>/dev/null) == "dispatch hl.dsp.focus({ window = \"pid:$gui\" })" ]] ||
     { echo "open did not ask Hyprland to focus window $gui: $(cat "$work/hyprctl" 2>/dev/null)" >&2; exit 1; }
 echo "window $gui applied star $star, read $read and open $open"

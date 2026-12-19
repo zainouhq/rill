@@ -176,6 +176,7 @@ ShellRoot {
         waitFor(function() { return named("open").length === 1 && c.notice && !c.updating }, 5000, function() {
           if (c.notice.code !== "openUnsupported") return fail(JSON.stringify(c.notice))
           if (c.problem !== "" || !c.loaded) return fail("listing broke: " + c.problem)
+          if (named("hyprctl").length !== 0) return fail("a failed open asked for focus")
           next()
         }, fail)
       }, fail)
@@ -212,11 +213,14 @@ ShellRoot {
           var actions = root.calls.filter(function(r) { return ["star", "read", "open"].indexOf(r.args[0]) >= 0 })
           if (JSON.stringify(actions.map(function(r) { return r.args.join(" ") })) !== JSON.stringify(expected))
             return fail(JSON.stringify(actions))
-          // Hyprland is asked to focus the window that open named.
-          var focus = named("hyprctl")[0]
-          if (JSON.stringify(focus.args) !== JSON.stringify(["hyprctl", "dispatch", 'hl.dsp.focus({ window = "pid:4242" })'])
-              || focus.code !== 0) return fail(JSON.stringify(focus))
-          next()
+          // Hyprland is asked once to focus the window that open named.
+          wait(500, function() {
+            var focus = named("hyprctl")
+            if (focus.length !== 1 || focus[0].code !== 0
+                || JSON.stringify(focus[0].args) !== JSON.stringify(["hyprctl", "dispatch", 'hl.dsp.focus({ window = "pid:4242" })']))
+              return fail(JSON.stringify(focus))
+            next()
+          })
         }, fail)
       }, fail)
     } },
@@ -226,17 +230,25 @@ ShellRoot {
         root.calls = []
         c.open("12")
         waitFor(function() { return named("hyprctl").length === 2 }, 5000, function() {
-          var tried = named("hyprctl").map(function(r) { return r.args.slice(2).join(" ") + " → " + r.code })
-          var expected = ['hl.dsp.focus({ window = "pid:4242" }) → 1', "focuswindow pid:4242 → 0"]
+          var tried = named("hyprctl").map(function(r) { return r.args.slice(2).join(" ") })
+          var expected = ['hl.dsp.focus({ window = "pid:4242" })', "focuswindow pid:4242"]   // refused with status 0
           if (JSON.stringify(tried) !== JSON.stringify(expected)) return fail(JSON.stringify(tried))
           if (c.notice) return fail("a focus failure showed " + JSON.stringify(c.notice))
           c.open("11")   // a window that names no process
           waitFor(function() { return named("open").length === 2 && !c.updating }, 5000, function() {
-            wait(500, function() {
-              Quickshell.execDetached(["rm", "-f", Quickshell.env("FAKE_RILL_DIR") + "/hyprctl-legacy"])
-              named("hyprctl").length === 2 ? next() : fail("focused a window open did not name")
-            })
+            wait(500, function() { named("hyprctl").length === 2 ? next() : fail("focused a window open did not name") })
           }, fail)
+        }, fail)
+      }, fail)
+    } },
+    { name: "an open that answers late leaves focus alone", run: function(next, fail) {
+      var c = make("slowopen")
+      c.focusWithinMs = 300   // the fixture's open takes a second
+      waitFor(function() { return c.loaded && !c.updating }, 5000, function() {
+        root.calls = []
+        c.open("12")
+        waitFor(function() { return named("open").length === 1 && !c.updating }, 5000, function() {
+          wait(500, function() { named("hyprctl").length === 0 ? next() : fail("focused after a late answer") })
         }, fail)
       }, fail)
     } },

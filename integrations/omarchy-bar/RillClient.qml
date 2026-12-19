@@ -6,6 +6,7 @@ import "Model.js" as Model
 // Runs Rill's documented commands (docs/cli.md) for the bar widget and keeps what they report. It never reads
 // Rill's database: every value comes from the command's JSON. Commands run with an argument list, never
 // through a shell. At most one query, one story action and one refresh run at a time, each under a watchdog.
+// After opening a story it asks Hyprland (hyprctl) to focus the Rill window.
 // Requests for an update are debounced, and polling stops while `active` is false or the client is destroyed
 // with the widget.
 Scope {
@@ -17,6 +18,8 @@ Scope {
   // { account, feed }: decimal ID strings, "" for all. Starts from the settings; setFilter changes it.
   property var filter: ({ account: client.cfg.account, feed: client.cfg.feed })
   property int debounceMs: 250
+  // An open that answers later than this leaves focus alone: the user has likely moved on.
+  property int focusWithinMs: 10000
   property int pollMs: Math.max(15, client.cfg.pollSeconds) * 1000
   readonly property var childEnvironment: Model.childEnvironment(Quickshell.env("OMARCHY_CHILD_QT_QPA_PLATFORMTHEME"))
 
@@ -93,7 +96,8 @@ Scope {
       break
     }
     client.stories = list
-    enqueue({ kind: verb, id: id, args: args, timeoutMs: (Model.actionTimeout(client.cfg, verb) + 10) * 1000 })
+    enqueue({ kind: verb, id: id, args: args, timeoutMs: (Model.actionTimeout(client.cfg, verb) + 10) * 1000,
+              at: Date.now() })
     return true
   }
 
@@ -128,7 +132,7 @@ Scope {
         noteFailure(Model.failure(r))
       }
     } else if (r.code === 0 && r.started && !r.timedOut && Model.parse(r.stdout, action.kind).ok) {
-      if (action.kind === "open") focusWindow(Model.parseOpenedPid(r.stdout))
+      if (action.kind === "open" && Date.now() - action.at <= client.focusWithinMs) focusWindow(Model.parseOpenedPid(r.stdout))
       client.libraryChanged()
     } else {
       var f = r.started && !r.timedOut && r.code === 0 ? { problem: "malformed", detail: "" } : Model.failure(r)
@@ -233,12 +237,15 @@ Scope {
   }
 
   // Hyprland may leave focus where it is when Rill asks for it, so ask Hyprland to focus the window that
-  // showed the story. Its older dispatcher only when the newer one failed; neither failing is worth a notice.
+  // showed the story. Its older dispatcher only when hyprctl ran and refused the newer one: a missing or hung
+  // hyprctl is not asked again. Neither failing is worth a notice.
   function focusWindow(pid) {
     var commands = Model.focusCommands(pid)
     var attempt = function(i) {
       if (i >= commands.length) return
-      runArgv(commands[i], commands[i], 5000, function(r) { if (!(r.started && !r.timedOut && r.code === 0)) attempt(i + 1) })
+      runArgv(commands[i], commands[i], 5000, function(r) {
+        if (r.started && !r.timedOut && !Model.focusDone(r)) attempt(i + 1)
+      })
     }
     attempt(0)
   }

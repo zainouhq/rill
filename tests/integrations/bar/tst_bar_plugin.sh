@@ -17,7 +17,7 @@ mkdir -p "$work/home" "$work/run" "$work/shell"
 # Quickshell imports only from inside its config folder: run the harness beside a copy of the plugin.
 cp "$here/harness.qml" "$work/shell/"
 cp -R "$plugin" "$work/shell/plugin"
-for scenario in normal empty malformed unsupported old nolibrary slowquery slow hung offline environment noopen accountgone legacyhypr; do
+for scenario in normal empty malformed unsupported old nolibrary slowquery slow hung offline environment noopen accountgone legacyhypr slowopen; do
     mkdir -p "$work/bin/$scenario"
     ln -s "$here/fake-rill" "$work/bin/$scenario/rill"
 done

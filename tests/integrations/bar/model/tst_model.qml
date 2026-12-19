@@ -165,6 +165,13 @@ TestCase {
                                             ["hyprctl", "dispatch", "focuswindow", "pid:4242"]])
         compare(Model.focusCommands(0), [])
         compare(Model.focusCommands("4242; rm"), [])
+        compare(Model.focusCommands(1e21), [])
+        compare(Model.focusCommands(4194305), [])
+        verify(Model.focusDone({ started: true, timedOut: false, code: 0, stdout: "ok\n" }))
+        verify(!Model.focusDone({ started: true, timedOut: false, code: 0, stdout: "Invalid dispatcher\n" }))
+        verify(!Model.focusDone({ started: true, timedOut: false, code: 7, stdout: "" }))
+        verify(!Model.focusDone({ started: true, timedOut: true, code: -1, stdout: "" }))
+        verify(!Model.focusDone({ started: false, timedOut: false, code: -1, stdout: "" }))
     }
 
     function test_failure() {

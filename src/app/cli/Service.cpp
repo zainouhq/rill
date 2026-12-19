@@ -166,7 +166,7 @@ void ScriptService::open(const JobPtr& job) {
     }
     const auto result = m_controller.openArticle(article, account);
     if (!result.ok) return finish(job, failure(result.error));
-    // A compositor may keep focus where it is (Hyprland does at times): the caller can ask them to focus this process's window.
+    // A compositor may keep focus where it is (Hyprland does at times): the caller can ask it to focus this process's window.
     const QJsonObject window{{"pid", QCoreApplication::applicationPid()}};
     finish(job, ScriptReply{0, {{"item", QJsonObject{{"id", id(article)}}}, {"window", window}}, {}, {}});
 }
