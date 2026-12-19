@@ -321,7 +321,7 @@ Website opens the live page automatically, including its remote resources,
 even when images in feed and Reader text are blocked. Press Left or Escape
 to close it. T and Right switch views without changing the default.
 
-Rill upgrades compatible version 1, 2, 3 and 4 databases to version 5 on first open.
+Rill upgrades compatible version 1, 2, 3, 4 and 5 databases to version 6 on first open.
 Quit all running copies and back up your library first. Feeds set to always use
 Reader View keep Reader as their default, and all other feeds use Feed. The
 version 1 upgrade records which queued edits may already have reached the
