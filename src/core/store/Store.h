@@ -232,9 +232,11 @@ public:
     // one transaction and emits tagsChanged and, when it changes which articles a tag lists,
     // articlesChanged.
     static constexpr int kMaxTagLength = 64;     // characters (code points) of the label
-    // The label as stored: Unicode composed, control characters dropped, whitespace trimmed and collapsed.
+    // The label as stored: Unicode composed, control and invisible format characters dropped (zero-width
+    // joiners and a flag's tag characters stay), whitespace trimmed and collapsed. Empty for no label.
     static QString tagLabel(const QString& text);
-    // What makes two labels one tag: the label folded for case and compatibility forms. Empty for no label.
+    // What makes two labels one tag: the label folded for case and compatibility forms, without
+    // zero-width joiners. Empty for no label.
     static QString tagKey(const QString& text);
     // The saved article's library-independent id; empty for an article that is not a saved one.
     std::optional<QString> savedItemUid(qint64 articleId) const;

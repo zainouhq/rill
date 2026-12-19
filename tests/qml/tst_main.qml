@@ -1112,6 +1112,17 @@ TestCase {
             input.text = "   "
             keyClick(Qt.Key_Return)
             compare(dialog.current.length, 1)
+            // The longest name fits the editor: its chip is cut short and the remove button stays in reach.
+            input.text = "x".repeat(64)
+            keyClick(Qt.Key_Return)
+            tryCompare(dialog.current, "length", 2)
+            const long = findItem(dialog, c => c.objectName === "tagChip" && c.label.length === 64, "children")
+            const flow = long.parent
+            verify(long.width <= flow.width)
+            const longRemove = findItem(long, c => c.objectName === "removeTag", "children")
+            verify(longRemove.mapToItem(flow, 0, 0).x + longRemove.width <= flow.width + 0.5)
+            longRemove.clicked()
+            tryCompare(dialog.current, "length", 1)
             keyClick(Qt.Key_Escape)
             tryVerify(() => !dialog.open)
             compare(win.focusedPane, 2)

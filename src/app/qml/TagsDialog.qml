@@ -21,7 +21,7 @@ Dialog {
 
     function begin(id) {
         const details = App.articleDetails(id)
-        if (details.saved !== true) { App.toast("Save the article to Read Later (L) to tag it."); return }
+        if (details.saved !== true) { App.toast("Tags are for Read Later. Save this article with L, then tag the saved copy there."); return }
         articleId = id
         articleTitle = details.title || ""
         error.text = ""

@@ -2980,6 +2980,7 @@ private slots:
         QVERIFY(Store::tagKey(QString::fromUtf8("\xe2\x80\x8d \xe2\x80\x8c")).isEmpty());
         const QString coder = QString::fromUtf8("\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x92\xbb");   // woman technologist
         QCOMPARE(Store::tagLabel(coder), coder);                                                      // its joiner stays
+        QCOMPARE(Store::tagKey(QString::fromUtf8("Ru\xe2\x80\x8dst\xe2\x80\x8c")), Store::tagKey("Rust"));   // but makes no other tag
         QCOMPARE(Store::tagKey(QString::fromUtf8("Ru\xc2\xadst")), Store::tagKey("Rust"));                  // soft hyphen
         // Beyond the Basic Multilingual Plane too: stray tag characters, but not a flag's.
         const auto tagA = QString::fromUcs4(U"\U000E0041"), black = QString::fromUcs4(U"\U0001F3F4");

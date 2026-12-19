@@ -1998,8 +1998,11 @@ QString Store::tagLabel(const QString& text) {
 QString Store::tagKey(const QString& text) {
     // Compatibility forms (full-width letters, ligatures) and case, including ß and SS, fold together.
     // Upper-casing first applies the full mappings that folding one character at a time would miss.
-    return tagLabel(text).normalized(QString::NormalizationForm_KC).toUpper().toCaseFolded()
+    // Joiners change how a label draws, never which word it is: "Ru<ZWJ>st" is Rust.
+    QString key = tagLabel(text).normalized(QString::NormalizationForm_KC).toUpper().toCaseFolded()
         .normalized(QString::NormalizationForm_KC);
+    key.removeIf([](QChar c) { return joiner(c.unicode()); });
+    return key;
 }
 
 // The article becomes a saved item if it belongs to Read Later. savedAt 0 dates it by its arrival.
