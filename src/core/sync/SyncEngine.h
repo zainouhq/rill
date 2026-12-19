@@ -21,6 +21,8 @@ public:
     void setSourceFactory(SourceFactory f) { m_factory = std::move(f); m_capabilities.clear(); }
     SourceCapabilities capabilities(const AccountRecord& account) const;
     void applySubscriptionChange(SubscriptionChange change, Callback<Unit> done);
+    // Server-side extraction for a remote article. It runs beside sync jobs, not in their queue.
+    void fetchFullText(qint64 articleId, Callback<QString> done);
     void refreshAccount(qint64 accountId);
     void setIntervalMinutes(int minutes);
     int intervalMinutes() const { return m_intervalMinutes; }

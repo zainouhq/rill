@@ -3618,6 +3618,60 @@ private slots:
         QVERIFY(other.writes.isEmpty());
         QVERIFY(!e.store.articleByRemoteId(home, "21")->isRead);
     }
+    void minifluxReaderPrefersServerFullText_data() {
+        QTest::addColumn<int>("status");
+        QTest::addColumn<QByteArray>("reply");
+        QTest::addColumn<QString>("expected");
+        const QByteArray full = R"({"content":"<article><p>Full story from the server.</p></article>"})";
+        QTest::newRow("server text") << 200 << full << "<article><p>Full story from the server.</p></article>";
+        QTest::newRow("scraper failed") << 500 << QByteArray(R"({"error_message":"scraper: timeout"})") << "<p>Local copy</p>";
+        // Miniflux answers with the stored entry when its scraper finds nothing.
+        QTest::newRow("stored copy") << 200 << QByteArray(R"({"content":"<p>Article</p>"})") << "<p>Local copy</p>";
+        QTest::newRow("empty") << 200 << QByteArray(R"({"content":""})") << "<p>Local copy</p>";
+        QTest::newRow("garbled") << 200 << QByteArray("<html>proxy</html>") << "<p>Local copy</p>";
+    }
+    void minifluxReaderPrefersServerFullText() {
+        QFETCH(int, status);
+        QFETCH(QByteArray, reply);
+        QFETCH(QString, expected);
+        FakeEnv e;
+        FakeMinifluxServer server;
+        QNetworkAccessManager nam;
+        auto keys = std::make_shared<FakeKeyring>();
+        e.c.setMinifluxKeyring(keys);
+        e.engine.setProviders(appProviders(e.store, nam, keys));
+        AccountRecord a;
+        a.kind = "miniflux"; a.name = "Work"; a.endpoint = server.endpoint(); a.username = "7"; a.authToken = "slot";
+        a.id = e.store.addAccount(a);
+        keys->write(MinifluxKeyring::slotFor(a), server.key.toUtf8());
+        QSignalSpy synced(&e.engine, &SyncEngine::finished);
+        e.engine.refreshAccount(a.id);
+        QTRY_COMPARE(synced.size(), 1);
+        const auto id = e.store.articleByRemoteId(a.id, "21")->id;
+        server.fullTextStatus = status;
+        server.fullText = reply;
+        e.extractor.result.ok = true;
+        e.extractor.result.contentHtml = "<p>Local copy</p>";
+        QSignalSpy ready(&e.c, &AppController::readerReady), failed(&e.c, &AppController::readerFailed);
+        e.c.requestReader(itemKey(id));
+        QTRY_COMPARE(ready.size() + failed.size(), 1);
+        QCOMPARE(ready.size(), 1);
+        QCOMPARE(e.store.article(id)->readerHtml, expected);
+        QCOMPARE(e.extractor.calls, expected == "<p>Local copy</p>" ? 1 : 0);
+        const auto fetched = std::count_if(server.requests.cbegin(), server.requests.cend(), [](const auto& r) {
+            return r.path == "/reader/v1/entries/21/fetch-content";
+        });
+        QCOMPARE(fetched, 1);
+        QVERIFY(server.writes.isEmpty());
+        // When both fail, the local extractor's reason is shown.
+        const auto other = e.store.articleByRemoteId(a.id, "22")->id;
+        server.fullTextStatus = 500;
+        e.extractor.result = {.ok = false, .error = "HTTP 404"};
+        e.c.requestReader(itemKey(other));
+        QTRY_COMPARE(failed.size(), 1);
+        QCOMPARE(failed.last().at(1).toString(), "HTTP 404");
+        QVERIFY(e.store.article(other)->readerHtml.isEmpty());
+    }
     void rotateDuringMinifluxRefresh() {
         Env e;
         FakeMinifluxServer server;

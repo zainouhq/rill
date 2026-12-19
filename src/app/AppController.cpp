@@ -1,4 +1,5 @@
 #include "AppController.h"
+#include <QPointer>
 #include "Log.h"
 #include "models/FeedTitle.h"
 #include "parse/Opml.h"
@@ -941,21 +942,40 @@ void AppController::requestReader(const QVariant& idValue, bool automatic) {
         if (!automatic) m_readerPending[id] = true;
         return;
     }
-    if (!m_extractor || !isWebUrl(QUrl(a->url))) {   // feed-supplied: never fetch file: or other schemes
+    const auto feed = m_store.feed(a->feedId);
+    const auto account = feed ? m_store.account(feed->accountId) : std::nullopt;
+    const bool server = account && !a->remoteId.isEmpty() && m_engine.capabilities(*account).fullText;
+    const bool local = m_extractor && isWebUrl(QUrl(a->url));   // feed-supplied: never fetch file: or other schemes
+    if (!server && !local) {
         QTimer::singleShot(0, this, [this, id] { emit readerFailed(itemKey(id), "Reader View is unavailable for this article"); });
         return;
     }
     m_readerPending.insert(id, !automatic);
-    m_extractor->extract(QUrl(a->url), [this, id, url = a->url](ExtractResult r) {
-        auto save = [this, id, url, r = std::move(r)] {
-            m_readerPending.remove(id);
-            if (!r.ok) return emit readerFailed(itemKey(id), r.error);
-            if (!m_store.setReaderHtml(id, url, r.contentHtml))
-                return emit readerFailed(itemKey(id), "Could not save Reader View for this article");
-            emit readerReady(itemKey(id));
+    auto finish = [self = QPointer(this), id, url = a->url](ExtractResult r) {
+        if (!self) return;
+        auto save = [self, id, url, r = std::move(r)] {
+            if (!self) return;
+            self->m_readerPending.remove(id);
+            if (!r.ok) return emit self->readerFailed(itemKey(id), r.error);
+            if (!self->m_store.setReaderHtml(id, url, r.contentHtml))
+                return emit self->readerFailed(itemKey(id), "Could not save Reader View for this article");
+            emit self->readerReady(itemKey(id));
         };
-        if (m_store.publishingImport()) m_importEdits.append(std::move(save));
+        if (self->m_store.publishingImport()) self->m_importEdits.append(std::move(save));
         else save();
+    };
+    auto extract = [this, local, url = a->url, finish](const QString& serverError) {
+        if (!local) return finish({.ok = false, .error = serverError});
+        m_extractor->extract(QUrl(url), finish);
+    };
+    if (!server) return extract({});
+    // Prefer the server's extraction. Its scraper may reach pages that need its
+    // cookies or rules, and the local extractor still covers any failure.
+    m_engine.fetchFullText(id, [self = QPointer(this), extract, finish](Result<QString> r) {
+        if (!self) return;
+        if (r.ok) finish({.ok = true, .contentHtml = r.value});
+        else extract(r.error.startsWith("auth:") || r.error.startsWith("keyring:") || r.error.startsWith("network:")
+                         ? QStringLiteral("Miniflux could not fetch the full text") : r.error);
     });
 }
 

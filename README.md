@@ -107,6 +107,10 @@ removes an empty category and never the last one. Move or unsubscribe its feeds
 first. Rill checks the server before and after each change, so retrying after a
 lost reply does not add a second feed or category.
 
+Reader View (`T`) first asks Miniflux to fetch the article's full text, using
+the feed's scraper rules, without changing the stored entry. If the server
+cannot extract it, Rill falls back to its own Reader View extractor.
+
 Rill imports unread and starred articles of any age,
 plus entries changed in the last 30 days on first sync. Subsequent refreshes
 use the server's HTTP Date when available and overlap the previous checkpoint

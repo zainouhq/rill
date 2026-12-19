@@ -45,6 +45,8 @@ struct SourceCapabilities {
     // The server deletes a folder's feeds and their articles along with it, so
     // RemoveFolder applies only to an empty folder.
     bool folderRemovalDeletesFeeds = false;
+    // fetchFullText asks the server to extract the article's web page.
+    bool fullText = false;
 
     bool operator==(const SourceCapabilities&) const = default;
     bool supportsAction(const QString& action) const {
@@ -98,7 +100,7 @@ struct StateSnapshot : RemoteStateIds {
 };
 
 // Ownership: a Source is created by SyncEngine's factory, parented to the SyncEngine, and lives
-// only for the duration of one account's sync job; SyncEngine calls deleteLater() on it once its
+// only for the duration of one account's sync job or one full-text request; SyncEngine calls deleteLater() on it once its
 // full callback chain (drain -> fetchSubscriptions -> fetchItems) has completed. Implementations
 // must bind every asynchronous completion (network replies, timers, etc.) with `this` as the
 // QObject context, so that if the Source is destroyed early no queued callback can outlive it.
@@ -128,6 +130,11 @@ public:
     virtual SourceCapabilities capabilities() const { return {}; }
     virtual void applySubscriptionChange(const SubscriptionChange&, Callback<Unit> done) {
         done(Result<Unit>::failure("Subscription change unsupported"));
+    }
+    // Article HTML extracted by the server from the article's page. It must not
+    // change server state. A failure lets Rill fall back to its own extractor.
+    virtual void fetchFullText(const ArticleRecord&, Callback<QString> done) {
+        done(Result<QString>::failure("Full text unsupported"));
     }
 
     const std::optional<SubscriptionSnapshot>& confirmedSubscriptions() const { return m_confirmedSubscriptions; }

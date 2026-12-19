@@ -18,7 +18,7 @@ public:
         return {.syncRead = true, .syncStar = true, .markAllRead = false, .accountWideArticleIds = true,
                 .subscriptionChanges = {Kind::Subscribe, Kind::RenameFeed, Kind::MoveFeed, Kind::Unsubscribe,
                                         Kind::RenameFolder, Kind::RemoveFolder},
-                .folderRemovalDeletesFeeds = true};
+                .folderRemovalDeletesFeeds = true, .fullText = true};
     }
     SourceCapabilities capabilities() const override { return providerCapabilities(); }
     void setDeadline(int ms) { m_client.setDeadline(ms); m_lookupDeadline = ms; }
@@ -30,6 +30,7 @@ public:
     int readBatchSize() const override { return 100; }
     void pushReadBatch(const QStringList& remoteIds, Callback<Unit> done) override;
     void applySubscriptionChange(const SubscriptionChange& change, Callback<Unit> done) override;
+    void fetchFullText(const ArticleRecord& article, Callback<QString> done) override;
 
 private:
     enum class Stream { Unread, Starred, Recent };

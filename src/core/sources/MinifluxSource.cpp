@@ -641,4 +641,24 @@ void MinifluxSource::confirmChange(const std::shared_ptr<Edit>& edit, const Subs
     done(Result<Unit>::success({}));
 }
 
+
+void MinifluxSource::fetchFullText(const ArticleRecord& article, Callback<QString> done) {
+    using Response = Result<QString>;
+    const auto entry = article.remoteId.toLongLong();
+    if (entry <= 0) return done(Response::failure("Invalid Miniflux entry"));
+    connectAccount([this, entry, feedText = HtmlText::toPlainText(article.contentHtml), done](Result<Unit> connected) {
+        if (!connected.ok) return done(Response::failure(connected.error));
+        // Without update_content the server only reads the page; the stored entry stays as it is.
+        m_client.get("entries/" + QString::number(entry) + "/fetch-content", {},
+                     [feedText, done](Result<QJsonDocument> result) {
+            if (!result.ok) return done(Response::failure(result.error));
+            const auto content = result.value.object().value("content");
+            // When its scraper finds nothing, Miniflux returns the stored entry instead.
+            const auto text = content.isString() ? HtmlText::toPlainText(content.toString()) : QString();
+            if (text.isEmpty() || text == feedText) return done(Response::failure("Miniflux found no full text"));
+            done(Response::success(content.toString()));
+        });
+    });
+}
+
 }

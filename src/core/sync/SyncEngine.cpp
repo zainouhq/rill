@@ -127,6 +127,20 @@ void SyncEngine::applySubscriptionChange(SubscriptionChange change, Callback<Uni
     if (!m_syncing) { setSyncing(true); runNext(); }
 }
 
+void SyncEngine::fetchFullText(qint64 articleId, Callback<QString> done) {
+    const auto article = m_store.article(articleId);
+    const auto feed = article ? m_store.feed(article->feedId) : std::nullopt;
+    const auto account = feed ? m_store.account(feed->accountId) : std::nullopt;
+    if (!account || article->remoteId.isEmpty() || !capabilities(*account).fullText || !m_factory)
+        return done(Result<QString>::failure("Full text unavailable"));
+    auto* source = m_factory(*account, this);
+    if (!source) return done(Result<QString>::failure("Full text unavailable"));
+    source->fetchFullText(*article, [source, done](Result<QString> result) {
+        source->deleteLater();
+        done(std::move(result));
+    });
+}
+
 void SyncEngine::runChange(const SubscriptionChange& change, Callback<Unit> done) {
     const auto account = m_store.account(change.accountId);
     auto request = change;
