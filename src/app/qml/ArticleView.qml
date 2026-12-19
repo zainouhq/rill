@@ -103,11 +103,13 @@ Rectangle {
     // carries over, and the reader stays at the same place in the article (see readingPosition).
     function rerender() {
         if (articleId <= 0 || renderKey === renderedKey) return
-        // A restyle whose document has not finished loading (pendingPosition is cleared once it has)
-        // has not restored its position yet: the next one carries it on, even before Chromium
-        // reports the load as started.
-        const loading = pendingPosition && pendingPosition.id === articleId ? pendingPosition.position : null
-        if (loading || !displayedContent || web.loading || loadFailed || rendererStopped) { crossFade(true, loading); return }
+        // Chromium can drop or merge a load that replaces one still in flight, so a restyle waits for
+        // the current document to finish loading and then restyles once to the latest settings.
+        if (documentLoading) { restyleQueued = true; restyleWait.restart(); return }
+        // Until a restyle's document is back at the reader's place, the shown document may still be
+        // at its top: the next restyle carries that place on instead of reading it again.
+        const pending = pendingPosition && pendingPosition.id === articleId ? pendingPosition.position : null
+        if (pending || !displayedContent || web.loading || loadFailed || rendererStopped) { crossFade(true, pending); return }
         transitioning = true
         const id = articleId
         const generation = ++renderGeneration
@@ -120,17 +122,22 @@ Rectangle {
         positionTimeout.restart()
         web.runJavaScript(readingPosition, WebEngineScript.ApplicationWorld, proceed)
     }
+    property bool documentLoading: false     // a render's document has not finished loading yet
+    property bool restyleQueued: false
+    // A load that never reports its end does not hold restyles back for good.
+    Timer { id: restyleWait; interval: 2000; onTriggered: if (pane.restyleQueued) { pane.documentLoading = false; pane.restyleQueued = false; pane.rerender() } }
     // A page that never answers (its renderer just stopped, say) still gets restyled, from the top.
     Timer { id: positionTimeout; interval: 1000; property var proceed: null; onTriggered: if (proceed) proceed(null) }
-    // Fades the snapshot even if the restore never answers.
-    Timer { id: fadeFallback; interval: 300; property int generation: -1; onTriggered: if (generation === pane.renderGeneration) snapshotFade.restart() }
+    // Fades the snapshot even if the restore never answers, as the load itself used to.
+    Timer { id: fadeFallback; interval: 300; onTriggered: snapshotFade.restart() }
 
-    // A restyle reflows the article. Before it, readingPosition notes the innermost block at the top
-    // of the viewport by its index among the article's blocks, and how far into it the reader is. In
-    // the gap above the next block (also inside a wrapper such as Reader View's page div, whose
-    // images and code do not reflow) it notes how far above that block the top is instead. The new
-    // document scrolls back there once it has loaded. Bionic's markup is inline, so the blocks and their order stay the same with it on
-    // or off. Both run in the ApplicationWorld, which the document's script-src 'none' does not govern.
+    // A restyle reflows the article. Before it, readingPosition notes the innermost block at the
+    // top of the viewport by its index among the article's blocks, and how far into it the reader
+    // is. In the gap above the next block (also inside a wrapper such as Reader View's page div,
+    // whose images and code do not reflow) it notes how far above that block the top is instead.
+    // The new document scrolls back there once it has loaded. Bionic's markup is inline, so the
+    // blocks and their order stay the same with it on or off. Both scripts run in the
+    // ApplicationWorld, which the document's script-src 'none' does not govern.
     readonly property string blockSelector: ".rill-body :is(p, li, dt, dd, h1, h2, h3, h4, h5, h6, pre, blockquote, figure, figcaption, img, video, iframe, table, tr, hr, div, section, article, header, footer, aside)"
     // Writable only as a test seam, like browserLoads.
     property string readingPosition: "(function(){const r=document.scrollingElement||document.documentElement;if(r.scrollTop<=0)return null;"
@@ -140,14 +147,18 @@ Rectangle {
         + "if(at>=0&&!(next>=0&&all[at].contains(all[next]))){const b=all[at].getBoundingClientRect();return {index:at,count:all.length,into:-b.top/b.height}}"
         + "if(next>=0)return {index:next,count:all.length,gap:nextTop};"
         + "return {fraction:r.scrollTop/r.scrollHeight}})()"
-    function restorePosition(position) {
-        return "(function(p){const r=document.scrollingElement||document.documentElement;"
-             + "if(p.fraction!==undefined){r.scrollTop=p.fraction*r.scrollHeight;return}"
-             + "const all=document.querySelectorAll('" + blockSelector + "');if(all.length!==p.count||!all[p.index])return;"
+    // Answers whether `document` (a render's mark) is the document it ran in; only then is it restored.
+    function restorePosition(position, document) {
+        return "(function(p,d){const m=document.querySelector('head meta[name=\"rill-document\"]');if(!m||m.content!==String(d))return false;"
+             + "const r=document.scrollingElement||document.documentElement;"
+             + "if(p.fraction!==undefined){r.scrollTop=p.fraction*r.scrollHeight;return true}"
+             + "const all=document.querySelectorAll('" + blockSelector + "');if(all.length!==p.count||!all[p.index])return true;"
              + "const b=all[p.index].getBoundingClientRect(),y=r.scrollTop+b.top;"
-             + "r.scrollTop=p.gap!==undefined?y-p.gap:y+p.into*b.height})(" + JSON.stringify(position) + ")"
+             + "r.scrollTop=p.gap!==undefined?y-p.gap:y+p.into*b.height;return true})(" + JSON.stringify(position) + "," + document + ")"
     }
-    property var pendingPosition: null       // {id, generation, position} for the document now loading
+    // {id, position, document}: the reader's place in this article, set by a restyle's render and
+    // kept until that render's own document has been scrolled back there. Any other render clears it.
+    property var pendingPosition: null
     function toggleReader() {
         // From the web page, T closes it and shows the Reader View (already shown: just close).
         if (browserOpen) { closeBrowser(true); if (readerView) return }
@@ -194,13 +205,18 @@ Rectangle {
         ++renderGeneration
         transitioning = false
         positionTimeout.stop()
-        fadeFallback.stop()
-        pendingPosition = position && articleId > 0 ? { id: articleId, generation: renderGeneration, position: position } : null
+        pendingPosition = position && articleId > 0 ? { id: articleId, position: position, document: renderGeneration } : null
         imagesOnce = once
         imagePolicy.setImagePolicy(!!displayedContent && automaticImages, once)
         renderedKey = renderKey
+        restyleQueued = false
+        restyleWait.stop()
+        documentLoading = !!displayedContent
         if (!displayedContent) { web.loadHtml("", ""); return }
-        web.loadHtml(App.renderArticle(displayedContent, once), displayedContent.baseUrl)
+        // The rill-document mark tells a restore which render's document it is running in: a load
+        // can report success after the next render has already replaced its document.
+        web.loadHtml(App.renderArticle(displayedContent, once).replace("<head>", '<head><meta name="rill-document" content="' + renderGeneration + '">'),
+                     displayedContent.baseUrl)
     }
 
     // Theme, reading font, size, line spacing, column width and Bionic changes re-render the open article (spec §15). App.settings
@@ -423,22 +439,26 @@ Rectangle {
                 if (change.status === WebEngineView.LoadStartedStatus) { pane.loadFailed = false; pane.rendererStopped = false; return }
                 if (change.status === WebEngineView.LoadStoppedStatus) return          // superseded by a newer load
                 pane.loadFailed = change.status === WebEngineView.LoadFailedStatus && pane.articleId > 0
+                pane.documentLoading = false
                 const restore = pane.pendingPosition
-                pane.pendingPosition = null
                 const fade = pane.fadeFor > 0 && pane.fadeFor === pane.articleId
                 if (fade) pane.fadeFor = 0
-                if (restore && change.status === WebEngineView.LoadSucceededStatus && restore.id === pane.articleId && restore.generation === pane.renderGeneration) {
+                if (restore && change.status === WebEngineView.LoadSucceededStatus && restore.id === pane.articleId) {
                     // The snapshot covers the new document until it is back at the reader's place.
-                    const generation = pane.renderGeneration
-                    if (fade) { fadeFallback.generation = generation; fadeFallback.restart() }
-                    runJavaScript(pane.restorePosition(restore.position), WebEngineScript.ApplicationWorld, function() {
-                        if (!fade || generation !== pane.renderGeneration || !fadeFallback.running) return
+                    if (fade) fadeFallback.restart()
+                    runJavaScript(pane.restorePosition(restore.position, restore.document), WebEngineScript.ApplicationWorld, function(restored) {
+                        if (restored !== true) return            // an older document; its successor restores
+                        if (pane.pendingPosition === restore) pane.pendingPosition = null
+                        if (!fade) return
                         fadeFallback.stop()
                         snapshotFade.restart()
                     })
-                } else if (fade) {
-                    snapshotFade.restart()
+                } else {
+                    if (restore && change.status === WebEngineView.LoadFailedStatus) pane.pendingPosition = null
+                    if (fade) snapshotFade.restart()
                 }
+                // After the restore above: the queued restyle carries the same place on.
+                if (pane.restyleQueued) { pane.restyleQueued = false; restyleWait.stop(); Qt.callLater(pane.rerender) }
             }
         }
         Image {

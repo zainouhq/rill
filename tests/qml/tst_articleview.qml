@@ -285,7 +285,7 @@ Item {
             else compare(loaded.length, 5)
         }
 
-        // Theme, font, size and Bionic only restyle the copy the reader granted.
+        // Theme, font, size, line spacing, column width and Bionic only restyle the copy the reader granted.
         function test_presentationKeepsGrant() {
             App.settings.remoteImages = false
             const bionic = App.settings.bionic
@@ -673,6 +673,60 @@ Item {
             compare(opacityAtLoad, 1)
             tryVerify(() => topParagraph() === "p70", 3000, "top paragraph " + topParagraph())
             tryCompare(snapshot(), "opacity", 0, 2000)
+        }
+        // Clicking through the choices: changes land while a capture, a snapshot, a load or a restore
+        // of the previous one is under way, at many different moments. The place survives them all.
+        function test_typographyRapidChanges_data() { return [{ tag: "cross-fade", reduce: false }, { tag: "reduced motion", reduce: true }] }
+        function test_typographyRapidChanges(data) {
+            const bionic = App.settings.bionic
+            try {
+                Style.reduceMotion = data.reduce
+                open(fixture("Rapid", paragraphs(), "https://example.test/rapid"))
+                appJs("document.getElementById('p70').scrollIntoView(); scrollBy(0, 40); 1")
+                tryVerify(() => topParagraph() === "p70", 3000)
+                const changes = [() => { App.settings.readingLineHeight = 180 }, () => { App.settings.readingMeasure = 60 },
+                                 () => { App.settings.readingLineHeight = 140 }, () => view.toggleBionic(),
+                                 () => { App.settings.readingMeasure = -1 }, () => { App.settings.readingFontSize = 21 },
+                                 () => { App.settings.readingLineHeight = 160 }, () => { App.settings.readingMeasure = 84 }]
+                for (let round = 0; round < 3; ++round) {
+                    for (let i = 0; i < changes.length; ++i) {
+                        changes[i]()
+                        wait((i * 7 + round * 13) % 60)
+                    }
+                    tryVerify(() => view.renderedKey === view.renderKey && !view.transitioning && !web().loading && view.pendingPosition === null, 8000,
+                              "round " + round + " did not settle: " + JSON.stringify({ rendered: view.renderedKey === view.renderKey, transitioning: view.transitioning,
+                                                                                         loading: web().loading, pending: view.pendingPosition }))
+                    tryVerify(() => topParagraph() === "p70", 3000, "round " + round + ": top paragraph " + topParagraph())
+                    App.settings.readingFontSize = 17
+                }
+            } finally {
+                App.settings.bionic = bionic
+            }
+        }
+        // Another render right as a restyle's document loads (Load images once, T) never leaves the
+        // old snapshot over the article.
+        function test_typographySnapshotNeverStays_data() { return [{ tag: "load images once", act: () => view.render(true) }, { tag: "reader toggle", act: () => view.toggleReader() }] }
+        function test_typographySnapshotNeverStays(data) {
+            Style.reduceMotion = false
+            const url = TestSeed.servePage("Story")
+            const id = fixture("Stuck", paragraphs(), url)
+            verify(TestSeed.cacheReader(id, url, paragraphs()))
+            open(id)
+            appJs("document.getElementById('p70').scrollIntoView(); scrollBy(0, 40); 1")
+            tryVerify(() => topParagraph() === "p70", 3000)
+            let opacityAtLoad = -1
+            const again = function(c) {
+                if (c.status !== WebEngineView.LoadSucceededStatus) return
+                web().loadingChanged.disconnect(again)
+                opacityAtLoad = snapshot().opacity
+                data.act()
+            }
+            web().loadingChanged.connect(again)
+            statuses = []
+            App.settings.readingLineHeight = 180
+            tryVerify(() => statuses.filter(s => s === WebEngineView.LoadSucceededStatus).length >= 2, 5000)
+            compare(opacityAtLoad, 1)
+            tryCompare(snapshot(), "opacity", 0, 1500)
         }
         // Reader View wraps the article in a div (Readability's "page"), and images and code keep
         // their height while text reflows. In the margin between two paragraphs the reader is just
