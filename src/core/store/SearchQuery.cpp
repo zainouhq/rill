@@ -165,4 +165,12 @@ std::optional<QString> SearchQuery::match(const QSqlDatabase& db, const QString&
     return groups.join(" AND ");
 }
 
+QString searchSource(const QString& match) {
+    // FTS5 rebuilds a prefix phrase's merged doclist on every lookup by rowid.
+    // Keep the MATCH scan outermost so a selective filter or the published_at
+    // index cannot turn that cost into one rebuild per candidate article.
+    return match.contains(QLatin1String("\"*")) ? QStringLiteral("articles_fts f CROSS JOIN articles a ON a.id = f.rowid")
+                                                 : QStringLiteral("articles_fts f JOIN articles a ON a.id = f.rowid");
+}
+
 }

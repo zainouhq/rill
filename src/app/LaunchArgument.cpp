@@ -1,6 +1,7 @@
 #include "LaunchArgument.h"
 
 #include <QFileInfo>
+#include <QRegularExpression>
 #include <QUrl>
 #include "Url.h"
 
@@ -20,4 +21,56 @@ LaunchArgument classifyLaunchArgument(const QString& arg) {
     const QUrl web = rill::normalizeWebUrl(arg);
     if (web.isEmpty()) return {LaunchArgument::None, QString()};
     return {feedLink ? LaunchArgument::Subscribe : LaunchArgument::AddUrl, web.toString()};
+}
+
+namespace {
+const QStringList kQueryValues{"--db", "--account", "--scope", "--since", "--after", "--limit", "--mode"};
+const QStringList kQueryFlags{"--json", "--unread", "--starred"};
+const QStringList kLaunchValues{"--db", "--import", "--add", "--socket", "--width"};
+const QStringList kLaunchFlags{"-h", "--help", "--help-all", "-v", "--version"};
+// QGuiApplication consumes these before Rill parses its own options. Qt accepts one or two dashes.
+const QStringList kQtValues{"-platform", "-platformpluginpath", "-platformtheme", "-plugin", "-qwindowgeometry",
+                            "-qwindowicon", "-qwindowtitle", "-session", "-display", "-geometry"};
+}
+
+const QStringList& libraryCommands() {
+    static const QStringList commands{"status", "feeds", "folders", "accounts", "articles", "article", "search"};
+    return commands;
+}
+
+bool isLibraryQuery(const QStringList& arguments) {
+    // Query options may precede the command. Skip their values, which can be command names.
+    for (int i = 1; i < arguments.size(); ++i) {
+        const auto& arg = arguments[i];
+        if (kQueryValues.contains(arg)) { ++i; continue; }
+        if (kQueryFlags.contains(arg.section('=', 0, 0)) || kQueryValues.contains(arg.section('=', 0, 0))) continue;
+        return libraryCommands().contains(arg);
+    }
+    return false;
+}
+
+bool isBareWord(const QString& arg) {
+    // A dotless name, as normalizeWebUrl trims it, including Unicode letters and underscores.
+    static const QRegularExpression word(QStringLiteral(R"(^\s*[\p{L}_][\p{L}\p{M}\p{N}_-]*\s*$)"),
+                                         QRegularExpression::UseUnicodePropertiesOption);
+    return word.match(arg).hasMatch();
+}
+
+QString unknownCommand(const QStringList& arguments) {
+    for (int i = 1; i < arguments.size(); ++i) {
+        const auto& arg = arguments[i];
+        if (arg == "--") return {};
+        if (arg.startsWith('-')) {
+            const auto name = arg.section('=', 0, 0);
+            const bool valued = kLaunchValues.contains(name) || kQueryValues.contains(name)
+                                || kQtValues.contains(name.startsWith("--") ? name.mid(1) : name);
+            // Another option may take a value. Leave the launch to Qt and the GUI parser, which checks the
+            // positional argument again once Qt has removed its own options.
+            if (!valued && !kQueryFlags.contains(name) && !kLaunchFlags.contains(name)) return {};
+            if (valued && !arg.contains('=')) ++i;
+            continue;
+        }
+        return isBareWord(arg) ? arg : QString();
+    }
+    return {};
 }

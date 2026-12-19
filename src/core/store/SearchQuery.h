@@ -38,4 +38,7 @@ private:
     std::optional<QString> m_expression;
 };
 
+// The FROM clause joining an FTS MATCH string to its articles.
+QString searchSource(const QString& match);
+
 }

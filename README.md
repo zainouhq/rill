@@ -129,6 +129,8 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
 cmake --build build
 ```
 
+The Linux CLI tests use Python 3 with its standard SQLite module.
+
 Run `scripts/check.sh [build-dir]` to validate packaging metadata, configure, build and run
 the tests. On Arch the checks also need `desktop-file-utils`, `appstream` and `libxml2`.
 Install a Nerd Font for the interface icons if your desktop does not include one.
@@ -200,6 +202,8 @@ monospace font and the icons show as boxes. Shortcuts written with `Ctrl` use `�
 ./build/src/app/rill
 ```
 
+For read-only library queries without a display, see the [CLI reference](docs/cli.md).
+
 Useful flags:
 
 - `--db <path>` — use a separate SQLite database and running instance. Settings and
@@ -208,7 +212,10 @@ Useful flags:
   without a display. An open instance handles the import and refreshes the new feeds.
 - `--add <url>` — save a URL to Read Later; if Rill is already running, this is forwarded to
   the running instance instead of starting a second one.
-- `--socket <path>` — override the single-instance socket path.
+- `--socket <path>` — override the single-instance socket path. A path Qt cannot bind as a Unix
+  socket (over 106 bytes on Linux or 102 on macOS, or one in a directory within 9 bytes of that)
+  is reached through a short alias in `/tmp/rill-<uid>`, a directory only you own, so a deep
+  `XDG_RUNTIME_DIR` still works.
 - `--width <px>` — set the initial window width (mainly a testing aid).
 
 The full keyboard map is documented inside the app: press `?`, or open Settings (`Ctrl+,`) and

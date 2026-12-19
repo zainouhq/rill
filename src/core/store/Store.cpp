@@ -9,6 +9,8 @@
 #include <QSqlQuery>
 #include <QVariant>
 #include <QFile>
+#include <QFileInfo>
+#include <QUrl>
 #include <QScopeGuard>
 #include <QThread>
 #include <algorithm>
@@ -16,6 +18,23 @@
 namespace rill {
 
 namespace {
+
+bool hasLibraryColumns(const QSqlDatabase& db) {
+    QSqlQuery q(db);
+    return q.exec("SELECT f.address_revision, f.resolved_url_hash, a.unread_revision, a.source_guid, "
+                  "a.address_revision, p.address_revision, d.parent_id "
+                  "FROM feeds f, articles a, pruned_articles p, folders d LIMIT 0");
+}
+
+bool hasFeedPreferences(const QSqlDatabase& db) {
+    QSqlQuery q(db);
+    return q.exec("SELECT reading_mode FROM feeds LIMIT 0");
+}
+
+bool hasQueueColumns(const QSqlDatabase& db) {
+    QSqlQuery q(db);
+    return q.exec("SELECT id, account_id, article_id, action, scope, created_at, attempts, delivery_started FROM pending_actions LIMIT 0");
+}
 
 // The auth token lives in this database (accounts.auth_token); keep the file and its WAL/SHM
 // siblings readable/writable only by the owner, regardless of the process umask.
@@ -114,15 +133,76 @@ Store::~Store() {
     if (!m_connectionName.isEmpty()) QSqlDatabase::removeDatabase(m_connectionName);
 }
 
-bool Store::open(const QString& path, QString* error) {
+bool Store::connectDatabase(const QString& path, bool readOnly, QString* error) {
     static int counter = 0;
     m_connectionName = QStringLiteral("rill_%1").arg(++counter);
     m_db = QSqlDatabase::addDatabase("QSQLITE", m_connectionName);
+    if (readOnly) m_db.setConnectOptions("QSQLITE_OPEN_READONLY");
     m_db.setDatabaseName(path);
     if (!m_db.open()) {
         if (error) *error = m_db.lastError().text();
         return false;
     }
+    return true;
+}
+
+bool Store::openSnapshot(const QString& path, QString* error) {
+    const auto fail = [&](const QString& message) {
+        if (error) *error = message;
+        m_db.close();
+        return false;
+    };
+    QString reason;
+    if (!connectDatabase(path, true, &reason)) return fail("Cannot open the library read-only: " + reason);
+    // The first read fixes the snapshot. A lock, or a WAL library in a read-only
+    // directory without its shared-memory file, fails here.
+    QSqlQuery q(m_db);
+    if (!m_db.transaction()) return fail("Cannot read the library: " + m_db.lastError().text());
+    if (!q.exec("SELECT version FROM schema_version") || !q.next())
+        return fail("Cannot read the library: " + q.lastError().text());
+    const int version = q.value(0).toInt();
+    q.finish();
+    if (version < schema::kVersion) return fail("The library needs an upgrade. Open it once in Rill, then retry.");
+    if (version > schema::kVersion) return fail("The library was created by a newer version of Rill.");
+    if (!hasLibraryColumns(m_db) || !hasFeedPreferences(m_db) || !hasQueueColumns(m_db))
+        return fail("Incompatible library schema.");
+    return true;
+}
+
+void Store::removeIdleWal(const QString& path) {
+    // SQLite keeps its files beside the target of a symbolic link.
+    const QString library = QFileInfo(path).canonicalFilePath();
+    // A writable close checkpoints the log, so only touch an empty one. A writer
+    // that commits and crashes after this check has its committed log
+    // checkpointed here, exactly as Rill's next open would recover it.
+    const QFileInfo log(library + "-wal");
+    if (library.isEmpty() || !log.exists() || log.size() != 0) return;
+    static int counter = 0;
+    const QString name = QStringLiteral("rill_idle_wal_%1").arg(++counter);
+    {
+        auto db = QSqlDatabase::addDatabase("QSQLITE", name);
+        db.setConnectOptions("QSQLITE_OPEN_URI");
+        db.setDatabaseName(QUrl::fromLocalFile(library).toString(QUrl::FullyEncoded) + "?mode=rw");
+        // The last connection to close removes the log and shared memory.
+        // SQLite keeps both while any other connection has the library open.
+        if (db.open()) QSqlQuery(db).exec("SELECT 1 FROM sqlite_master LIMIT 1");
+        db.close();
+    }
+    QSqlDatabase::removeDatabase(name);
+}
+
+std::optional<qint64> Store::unreadTotal(qint64 accountId) const {
+    QSqlQuery q(m_db);
+    QString sql = "SELECT count(*) FROM articles a WHERE a.is_read = 0";
+    if (accountId) sql += " AND a.feed_id IN (SELECT id FROM feeds WHERE account_id = ?)";
+    if (!q.prepare(sql)) return {};
+    if (accountId) q.addBindValue(accountId);
+    if (!q.exec() || !q.next()) return {};
+    return q.value(0).toLongLong();
+}
+
+bool Store::open(const QString& path, QString* error) {
+    if (!connectDatabase(path, false, error)) return false;
     if (path != ":memory:") restrictPermissions(path);
     QSqlQuery q(m_db);
     if (!q.exec("PRAGMA foreign_keys = ON"))
@@ -326,12 +406,8 @@ bool Store::initializeSchema(QString* error) {
     if (exists) {
         // Old development builds also used version 1. Check both feature sets
         // before any writes, including when opening a sibling branch's database.
-        if ((version < 1 || version > schema::kVersion) ||
-            !q.exec("SELECT f.address_revision, f.resolved_url_hash, a.unread_revision, a.source_guid, "
-                    "a.address_revision, p.address_revision, d.parent_id "
-                    "FROM feeds f, articles a, pruned_articles p, folders d LIMIT 0"))
+        if ((version < 1 || version > schema::kVersion) || !hasLibraryColumns(m_db))
             return fail(QStringLiteral("Incompatible development database. Keep it as a backup and use a new --db path."));
-        q.finish();
     } else {
         for (const QString& stmt : splitStatements(QString::fromUtf8(schema::kSchema))) {
             if (!q.exec(stmt)) return fail(q.lastError().text());
@@ -345,10 +421,9 @@ bool Store::initializeSchema(QString* error) {
         for (const auto& stmt : splitStatements(QString::fromUtf8(schema::kUpgradeToV3)))
             if (!q.exec(stmt)) return fail(q.lastError().text());
     }
-    if (!q.exec("SELECT reading_mode FROM feeds LIMIT 0"))
+    if (!hasFeedPreferences(m_db))
         return fail(QStringLiteral("Incompatible feed preferences. Keep the original database as a backup."));
-    if (schemaVersion() != schema::kVersion ||
-        !q.exec("SELECT id, account_id, article_id, action, scope, created_at, attempts, delivery_started FROM pending_actions LIMIT 0"))
+    if (schemaVersion() != schema::kVersion || !hasQueueColumns(m_db))
         return fail(QStringLiteral("Incompatible action queue. Keep the original database as a backup."));
     q.finish();
     if (!m_db.commit()) return fail(m_db.lastError().text());
@@ -809,6 +884,71 @@ QList<FeedRecord> Store::feeds(std::optional<qint64> accountId) const {
     exec(q, "feeds");
     while (q.next()) out.append(feedFrom(q));
     return out;
+}
+
+std::optional<QList<FeedRecord>> Store::feedSummaries(qint64 accountId) const {
+    // As in the sidebar, a stale or foreign parent means a root subscription.
+    QString sql = "SELECT f.id, f.account_id, d.id, f.title, f.url FROM feeds f "
+                  "LEFT JOIN folders d ON d.id = f.folder_id AND d.account_id = f.account_id ";
+    if (accountId) sql += "WHERE f.account_id = ? ";
+    sql += "ORDER BY f.account_id, f.sort_order, f.title COLLATE NOCASE, f.id";
+    QSqlQuery q(m_db);
+    if (!q.prepare(sql)) return {};
+    if (accountId) q.addBindValue(accountId);
+    if (!q.exec()) return {};
+    QList<FeedRecord> rows;
+    while (q.next()) {
+        FeedRecord f;
+        f.id = q.value(0).toLongLong();
+        f.accountId = q.value(1).toLongLong();
+        if (!q.value(2).isNull()) f.folderId = q.value(2).toLongLong();
+        f.title = q.value(3).toString();
+        f.url = q.value(4).toString();
+        rows.append(f);
+    }
+    if (q.lastError().isValid()) return {};
+    return rows;
+}
+
+std::optional<QList<FolderRecord>> Store::folderSummaries(qint64 accountId) const {
+    // As in the sidebar, a stale or foreign parent means a root folder.
+    QString sql = "SELECT d.id, d.account_id, p.id, d.title FROM folders d "
+                  "LEFT JOIN folders p ON p.id = d.parent_id AND p.account_id = d.account_id ";
+    if (accountId) sql += "WHERE d.account_id = ? ";
+    sql += "ORDER BY d.account_id, d.sort_order, d.id";
+    QSqlQuery q(m_db);
+    if (!q.prepare(sql)) return {};
+    if (accountId) q.addBindValue(accountId);
+    if (!q.exec()) return {};
+    QList<FolderRecord> rows;
+    while (q.next()) {
+        FolderRecord f;
+        f.id = q.value(0).toLongLong();
+        f.accountId = q.value(1).toLongLong();
+        if (!q.value(2).isNull()) f.parentId = q.value(2).toLongLong();
+        f.title = q.value(3).toString();
+        rows.append(f);
+    }
+    if (q.lastError().isValid()) return {};
+    return rows;
+}
+
+std::optional<QList<AccountRecord>> Store::accountSummaries(qint64 accountId) const {
+    QSqlQuery q(m_db);
+    if (!q.prepare(accountId ? "SELECT id, kind, name FROM accounts WHERE id = ?" : "SELECT id, kind, name FROM accounts ORDER BY id"))
+        return {};
+    if (accountId) q.addBindValue(accountId);
+    if (!q.exec()) return {};
+    QList<AccountRecord> rows;
+    while (q.next()) {
+        AccountRecord a;
+        a.id = q.value(0).toLongLong();
+        a.kind = q.value(1).toString();
+        a.name = q.value(2).toString();
+        rows.append(a);
+    }
+    if (q.lastError().isValid()) return {};
+    return rows;
 }
 
 std::optional<FeedRecord> Store::feed(qint64 id) const {
@@ -1335,7 +1475,7 @@ ArticlePage Store::queryArticles(const ViewSelector& view, const SearchQuery& qu
     QVariantList binds;
     QString from = "articles a";
     if (!match->isEmpty()) {
-        from = "articles_fts f JOIN articles a ON a.id = f.rowid";
+        from = searchSource(*match);
         binds << *match;
     }
     QString where = viewWhere(view, binds, sticky);

@@ -19,6 +19,7 @@
 #include "AppController.h"
 #include "FaviconFetcher.h"
 #include "LaunchArgument.h"
+#include "cli/Commands.h"
 #include "Settings.h"
 #include "SingleInstance.h"
 #include "Url.h"
@@ -61,6 +62,17 @@ static void capturePreview(QQuickWindow* window, const QString& path) {
 }
 
 int main(int argc, char* argv[]) {
+    QStringList arguments;
+    for (int i = 0; i < argc; ++i) arguments << QString::fromLocal8Bit(argv[i]);
+    if (isLibraryQuery(arguments)) {
+        QCoreApplication app(argc, argv);
+        QCoreApplication::setApplicationName("rill");
+        return runLibraryQuery(arguments);
+    }
+    if (const auto word = unknownCommand(arguments); !word.isEmpty()) {
+        QCoreApplication app(argc, argv);
+        return rejectUnknownCommand(word);
+    }
 #ifdef Q_OS_LINUX
     // Allow imports and command help over SSH without a display server.
     const bool headless = qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM") && qEnvironmentVariableIsEmpty("DISPLAY")
@@ -97,6 +109,15 @@ int main(int argc, char* argv[]) {
     if (parser.isSet(widthOpt) && parser.value(widthOpt).toInt() <= 0) return fail("width must be a positive integer");
     for (const QString& s : {parser.value(importOpt), parser.value(addOpt), positional.value(0)})
         if (s.contains('\n') || s.contains('\r')) return fail("the path or URL must not contain line breaks");   // the instance protocol is line-based
+
+    // Qt has removed its own options by now, including ones the early check cannot know because they
+    // depend on the platform (-reverse everywhere, -nograb or -name on X11). A bare word still left as the
+    // positional argument is a mistyped command unless it follows "--".
+    if (const QStringList remaining = QCoreApplication::arguments(); !positional.isEmpty()) {
+        const qsizetype separator = remaining.indexOf(QStringLiteral("--"));
+        if ((separator < 0 || separator == remaining.size() - 1) && isBareWord(positional.first()))
+            return rejectUnknownCommand(positional.first());
+    }
 
     // One request per launch: an OPML import, a Read Later URL or a feed subscription.
     QString importPath = parser.value(importOpt), addUrl, subscribeUrl;
@@ -139,7 +160,9 @@ int main(int argc, char* argv[]) {
         // A running instance already owns the store: forward the request over the socket
         // instead of opening a second process against the same database file.
         if (SingleInstance::sendToPrimary(socketPath, message)) return 0;
-        return fail("cannot reach the running Rill instance at " + socketPath);
+        // A refused alias directory for an over-long socket path is recorded already: say why.
+        return fail("cannot reach the running Rill instance at " + socketPath
+                    + (instance.errorString().isEmpty() ? QString() : ": " + instance.errorString()));
     }
 
 #ifdef Q_OS_LINUX

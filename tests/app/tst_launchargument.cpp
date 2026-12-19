@@ -5,6 +5,38 @@
 class tst_launchargument : public QObject {
     Q_OBJECT
 private slots:
+    void libraryQueryDispatch() {
+        QVERIFY(isLibraryQuery({"rill", "--db", "feeds", "status"}));
+        QVERIFY(!isLibraryQuery({"rill", "--db", "status"}));
+        QVERIFY(isLibraryQuery({"rill", "--account", "1", "--scope=feed:2", "--unread", "--limit", "search", "articles"}));
+        QVERIFY(!isLibraryQuery({"rill", "--limit", "5", "https://host/status"}));
+        QVERIFY(!isLibraryQuery({"rill", "--", "status"}));
+        QVERIFY(isLibraryQuery({"rill", "folders"}) && isLibraryQuery({"rill", "--json", "accounts"}));
+    }
+    void unknownCommandWords() {
+        QCOMPARE(unknownCommand({"rill", "help"}), QStringLiteral("help"));
+        QCOMPARE(unknownCommand({"rill", "--width", "800", "status"}), QStringLiteral("status"));
+        QCOMPARE(unknownCommand({"rill", "--import", "a.opml", "Feeds"}), QStringLiteral("Feeds"));
+        QCOMPARE(unknownCommand({"rill", "-platform", "offscreen", "help"}), QStringLiteral("help"));
+        for (const auto word : {"my_feed", "h\u00e9llo", "na\u00efve", " help", "help "})
+            QCOMPARE(unknownCommand({"rill", word}), QString::fromUtf8(word));
+        QVERIFY(isLibraryQuery({"rill", "--json=1", "status"}));
+        // Qt removes some valued options itself, two-dash forms included and depending on the platform
+        // (--name and --title on X11): their values must not be taken for a command.
+        for (const QStringList& args : QList<QStringList>{{"rill", "--name", "feeds"}, {"rill", "--title", "status", "https://h/a"},
+                                                         {"rill", "--jsn", "status"}, {"rill", "--reverse", "status"}})
+            QVERIFY2(!isLibraryQuery(args), qPrintable(args.join(' ')));
+        // URLs, dotted hosts, ports, paths, option values and anything after "--" keep the launch path.
+        for (const QStringList& args : QList<QStringList>{{"rill"}, {"rill", "--", "help"}, {"rill", "example.org"},
+                                                         {"rill", "intranet:8080"}, {"rill", "./help"}, {"rill", "a.opml"},
+                                                         {"rill", "feed:https://h/f"}, {"rill", "--add", "help"},
+                                                         {"rill", "--db=help"}, {"rill", "--help"},
+                                                         {"rill", "-platform", "xcb"}, {"rill", "--platformtheme", "gtk3"},
+                                                         {"rill", "-qwindowtitle", "Rill"}, {"rill", "-reverse", "help"}})
+            QVERIFY2(unknownCommand(args).isEmpty(), qPrintable(args.join(' ')));
+        for (const auto arg : {"search.opml", "feed://host/status", "https://host/articles", "--add", "--import"})
+            QVERIFY(!isLibraryQuery({"rill", arg, "search"}));
+    }
     void fileUriIsImportOpml() {
         const LaunchArgument a = classifyLaunchArgument("file:///tmp/a.opml");
         QCOMPARE(a.kind, LaunchArgument::ImportOpml);

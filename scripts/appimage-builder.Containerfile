@@ -4,7 +4,7 @@ FROM docker.io/library/ubuntu:24.04
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        ca-certificates curl git 7zip file desktop-file-utils \
+        ca-certificates curl git python3 7zip file desktop-file-utils \
         build-essential cmake ninja-build pkg-config librsvg2-bin \
         libgl-dev libegl-dev libvulkan-dev libxkbcommon-dev libxkbcommon-x11-0 \
         libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libxcb-xinerama0 \
