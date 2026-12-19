@@ -2222,7 +2222,9 @@ std::optional<bool> Store::walksOwnFeeds(const ViewSelector& view) const {
     for (const auto& b : std::as_const(binds)) key += '|' + b.toString();
     // The answer only picks an index, never rows. It holds until this Store writes articles or
     // feeds or another connection commits. One that took many index rows to count is kept a while
-    // longer, so a sync committing feed after feed does not pay for it on every page.
+    // longer, so a sync committing feed after feed does not pay for it on every page. After a
+    // drastic change (the backlog read, a large import) such an answer can pick the slower index
+    // until it expires: no worse than that page cost before the choice existed, or the original walk.
     const auto version = dataVersion();
     const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
     if (const auto known = m_backlogDecisions.constFind(key); known != m_backlogDecisions.cend()) {
@@ -2241,9 +2243,10 @@ Store::DecisionReuse Store::setDecisionReuse(DecisionReuse reuse) { return std::
 std::optional<std::pair<bool, qint64>> Store::flaggedBacklogExceeds(ViewFilter filter, const QString& feedsSql,
                                                                     const QVariantList& feedBinds) const {
     // Count both sides through their indexes, each only up to a bound that doubles until one of
-    // them is counted whole. That reads a few times the smaller of the scope and half the backlog,
-    // so neither a large scope nor a large backlog is read whole just to decide. Past the last bound both sides exceed a million
-    // rows: the scope's own index reads at most the scope, so it is preferred. (A scope that holds
+    // them is counted whole. That reads up to about twelve times the smaller of the scope and half
+    // the backlog, so neither a large scope nor a large backlog is read whole just to decide. Past
+    // the last bound both sides exceed a million rows: the scope's own index reads at most the
+    // scope, so it is preferred. (A scope that holds
     // most of such a backlog would have done better with the flag's index; at that size neither
     // count is affordable on every change.) The second value is how many index rows were read.
     const qint64 cap = s_decisionReuse.cap;

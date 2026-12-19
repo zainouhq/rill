@@ -258,7 +258,9 @@ public:
     std::optional<bool> walksOwnFeeds(const ViewSelector& view) const;
     // cap: past it, with the backlog past twice it, the scope's index is taken without counting on.
     struct DecisionReuse { qint64 minRead = 65536; qint64 maxAgeMs = 30000; qint64 cap = 1 << 20; };
-    static DecisionReuse setDecisionReuse(DecisionReuse reuse);   // returns the previous setting; applies to later decisions
+    // Returns the previous setting. minRead and maxAgeMs apply to kept answers at their next lookup,
+    // cap to answers counted afterwards.
+    static DecisionReuse setDecisionReuse(DecisionReuse reuse);
 
     // pending actions
     qint64 enqueueAction(const PendingAction& a);
