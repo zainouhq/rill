@@ -31,7 +31,6 @@ struct ScriptService::Job {
     Done done;
     bool finished = false, cancelled = false;
     QList<std::function<void()>> onCancel, cleanup;
-    QList<QMetaObject::Connection> connections;
 };
 
 namespace {
@@ -68,7 +67,6 @@ ScriptService::ScriptService(AppController& controller, Store& store, SyncEngine
 ScriptService::~ScriptService() {
     for (const auto& job : m_jobs) {
         job->finished = true;
-        for (const auto& connection : job->connections) disconnect(connection);
         for (const auto& clean : job->cleanup) clean();
     }
 }
@@ -101,7 +99,6 @@ void ScriptService::serve(SingleInstance& instance) {
 void ScriptService::finish(const JobPtr& job, ScriptReply reply) {
     if (job->finished) return;
     job->finished = true;
-    for (const auto& connection : job->connections) disconnect(connection);
     for (const auto& clean : job->cleanup) clean();
     m_jobs.removeOne(job);
     m_waiting.removeOne(job);
@@ -270,15 +267,17 @@ void ScriptService::refresh(const JobPtr& job, bool sync) {
         finish(job, {errors.isEmpty() ? 0 : 1, result, errors.join('\n'), {}});
     };
     if (targets.isEmpty()) return report({});
-    // The engine runs one job at a time and reports finished once its queue is empty, so the last
-    // outcome per account before that is this request's.
-    auto outcome = std::make_shared<QHash<qint64, QString>>();
-    job->connections << connect(&m_engine, &SyncEngine::accountFinished, this, [outcome, targets](qint64 account, const QString& error) {
-        if (targets.contains(account)) outcome->insert(account, error);
-    });
-    job->connections << connect(&m_engine, &SyncEngine::finished, this, [outcome, report] { report(*outcome); });
-    if (feed) m_engine.refreshFeed(feed);
-    else if (account) m_engine.refreshAccount(account);
-    else if (!sync) m_engine.refreshAll(true);
-    else for (const auto target : targets) m_engine.refreshAccount(target);
+    // Each job reports its own end, so a refresh queued by the window or another command meanwhile
+    // neither delays this answer nor decides its outcome.
+    struct Progress { QHash<qint64, QString> outcome; int waiting = 0; };
+    auto progress = std::make_shared<Progress>();
+    progress->waiting = int(targets.size());
+    const auto ended = [self = QPointer(this), job, progress, report](qint64 target) {
+        return [self, job, progress, report, target](const std::optional<QString>& error) {
+            if (error) progress->outcome.insert(target, *error);   // nullopt: no source, nothing ran
+            if (--progress->waiting == 0 && self && !job->finished) report(progress->outcome);
+        };
+    };
+    if (feed) return m_engine.refreshFeed(feed, ended(targets.first()));
+    for (const auto target : targets) m_engine.refreshAccount(target, ended(target));
 }

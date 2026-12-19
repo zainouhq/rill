@@ -179,5 +179,8 @@ then. Invalid syntax, including a destructive command without `--yes`, exits
 
 A timed-out command may still complete in the open window. A request the
 window has not started yet is dropped, and a subscription is never sent
-twice, so it is safe to retry. A Rill too old to answer these commands makes
+twice, so it is safe to retry. Without the window, a timed-out command stops
+at once, except that a subscription change already sent to a server gets up
+to 30 more seconds to complete and be saved. `export` accepts `--timeout`
+but reads its snapshot without waiting. A Rill too old to answer these commands makes
 them exit 1 until it is restarted.

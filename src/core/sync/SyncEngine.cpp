@@ -80,19 +80,22 @@ void SyncEngine::queueAccounts(bool force) {
             if (acc.kind == "miniflux") m_pruneAccounts.remove(acc.id);
             continue;
         }
-        m_jobs.append([this, id = acc.id, force] { runAccount({id, std::nullopt, force}); });
+        m_jobs.append([this, id = acc.id, force] { runAccount({id, std::nullopt, force, {}}); });
     }
 }
 
-void SyncEngine::refreshFeed(qint64 feedId) {
+void SyncEngine::refreshFeed(qint64 feedId, JobDone done) {
     const auto feed = m_store.feed(feedId);
-    if (!feed) return;
-    m_jobs.append([this, id = feed->accountId, feedId] { runAccount({id, feedId, true}); });
+    if (!feed) {
+        if (done) done(std::nullopt);
+        return;
+    }
+    m_jobs.append([this, id = feed->accountId, feedId, done = std::move(done)] { runAccount({id, feedId, true, done}); });
     if (!m_syncing) { setSyncing(true); runNext(); }
 }
 
-void SyncEngine::refreshAccount(qint64 accountId) {
-    m_jobs.append([this, accountId] { runAccount({accountId, std::nullopt, true}); });
+void SyncEngine::refreshAccount(qint64 accountId, JobDone done) {
+    m_jobs.append([this, accountId, done = std::move(done)] { runAccount({accountId, std::nullopt, true, done}); });
     if (!m_syncing) { setSyncing(true); runNext(); }
 }
 
@@ -271,7 +274,12 @@ void SyncEngine::runAccount(const Job& job) {
     if (accountOpt && accountOpt->kind == "local") m_pruneAccounts.insert(job.accountId);
     else m_pruneAccounts.remove(job.accountId);
     Source* source = (accountOpt && m_factory) ? m_factory(*accountOpt, this) : nullptr;
-    if (!source) { runNext(); return; }
+    if (!source) {
+        if (job.done) job.done(std::nullopt);
+        runNext();
+        return;
+    }
+    m_jobDone = job.done;   // account jobs run one at a time and each ends in finishAccount()
     const AccountRecord account = *accountOpt;
     // Keep the last complete snapshot until the new server flags commit.
     if (account.kind == "miniflux") m_pruneAccounts.remove(account.id);
@@ -407,6 +415,7 @@ void SyncEngine::finishAccount(Source* source, AccountRecord account, const QStr
         report = QStringLiteral("Cannot save sync error. Refresh again.");
     }
     if (!report.isEmpty()) qCWarning(rillSync) << "account" << account.name << "failed:" << report;
+    if (const auto done = std::exchange(m_jobDone, {})) done(report);
     emit accountFinished(account.id, report);
     source->deleteLater();
     runNext();

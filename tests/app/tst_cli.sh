@@ -37,6 +37,10 @@ status=0
 test "$status" = 1 && test ! -e "$home/missing" && test ! -s "$home/out" && test -s "$home/err" || exit 1
 test "$("$app" --db "$home/feeds.db" articles --json)" = '{"command":"articles","items":[],"next":null,"version":1}'
 
+# Write commands open the library without a display, whatever QT_QPA_PLATFORM says, also in the packaged app.
+expect_result 1 "No article 999999" star 999999
+expect_result 0 "<opml" export --timeout 5
+
 # The packaging job already ran the fixture suite before bundling. Avoid
 # extracting the entire AppImage again for every synthetic query.
 if [[ ${APPIMAGE_EXTRACT_AND_RUN:-} == 1 ]]; then exit 0; fi
@@ -372,6 +376,11 @@ assert third not in [f['id'] for f in js('feeds')['items']]
 cli('unsubscribe', third, '--yes', code=1)
 
 # A timeout is bounded, and a retry cannot subscribe twice.
+slow_feed = js('subscribe', f'{base}/slow2.xml', '--timeout', '30')['item']['id']
+start = time.monotonic()
+assert 'Timed out' in cli('refresh', '--feed', slow_feed, '--timeout', '1', code=1).stderr.decode()
+assert time.monotonic() - start < 2.5
+js('unsubscribe', slow_feed, '--yes')
 start = time.monotonic()
 assert 'Timed out' in cli('subscribe', f'{base}/slow.xml', '--timeout', '1', code=1).stderr.decode()
 assert time.monotonic() - start < 10

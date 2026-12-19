@@ -3972,6 +3972,18 @@ private slots:
         QCOMPARE(script(service, {{"command", "refresh"}, {"account", QString::number(e.local())}}).exit, 0);
         QCOMPARE(script(service, {{"command", "refresh"}, {"account", "999"}}).exit, 1);
         QCOMPARE(script(service, {{"command", "refresh"}, {"account", "1"}, {"feed", "1"}}).exit, 2);
+        // The answer follows this request's own job, not a slower one queued after it.
+        site.route("/endless", [](const FakeHttpServer::Request&) {
+            FakeHttpServer::Response r; r.body = "<rss><channel>"; r.streamIntervalMs = 50; return r;
+        });
+        f.url = site.baseUrl() + "/endless"; f.title = "Endless";
+        const auto endless = e.store.upsertFeed(f);
+        std::optional<ScriptReply> own;
+        service.run({{"command", "refresh"}, {"feed", QString::number(ok)}}, [&](const ScriptReply& r) { own = r; });
+        e.engine.refreshFeed(endless);
+        QTRY_VERIFY_WITH_TIMEOUT(own.has_value(), 5000);
+        QCOMPARE(own->exit, 0);
+        QVERIFY(e.engine.isSyncing());   // the endless feed is still being read
         // Without remote accounts there is nothing to sync, and Local cannot be synced.
         reply = script(service, {{"command", "sync"}});
         QCOMPARE(reply.exit, 0);

@@ -340,7 +340,7 @@ bool parseAction(const QStringList& arguments, Action& a) {
     } else if (a.command == "export") {
         if (rest.size() > 1 || (rest.size() == 1 && rest[0].isEmpty())) return false;
         a.file = rest.value(0);
-        allowed = QStringList{"db", "json", "yes"};
+        allowed << "yes";   // reads one snapshot: --timeout has nothing to bound
         if (parser.isSet("json") && a.file.isEmpty()) return false;   // without FILE, standard output is the OPML
     } else if (a.command == "refresh" || a.command == "sync") {
         if (!rest.isEmpty()) return false;
@@ -532,8 +532,9 @@ int serve(SingleInstance& instance, const Action& a, const QJsonObject& request,
     timer.start(std::max<qint64>(0, deadline.remainingTime()));
     if (!own || !service.isIdle()) QCoreApplication::exec();
     instance.stopListening();
-    // After a timeout, a server change already sent completes and is saved, so that a retry finds it.
-    if (timedOut && engine.isSyncing()) {
+    // After a timed-out subscription change, one already sent to a server completes and is saved, so that
+    // a retry finds it. Anything else ends with this process.
+    if (timedOut && (a.command == "subscribe" || a.command == "unsubscribe") && engine.isSyncing()) {
         QEventLoop drain;
         QObject::connect(&engine, &SyncEngine::finished, &drain, &QEventLoop::quit);
         QTimer::singleShot(30000, &drain, &QEventLoop::quit);
@@ -568,6 +569,8 @@ int runWrite(const Action& a, char* program) {
     const QString defaultDb = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/rill.db";
     const QString socket = SingleInstance::socketForDatabase(a.path, defaultDb);
     const QJsonObject request = requestFor(a);
+    if (QJsonDocument(request).toJson(QJsonDocument::Compact).size() > SingleInstance::MaxRequestSize / 2)
+        return fail(2, "The request is too large.");
     // A command-line primary stops listening a moment before it releases the lock. Keep trying to take
     // the lock for a while before deciding that a primary holds it without listening.
     const QDeadlineTimer reach(std::min(5000, a.timeoutMs));
