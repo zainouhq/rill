@@ -14,6 +14,7 @@
 #include <QtWebEngineQuick/qtwebenginequickglobal.h>
 #include <QTcpServer>
 #include <QTcpSocket>
+#include <QPointer>
 #include "store/Store.h"
 #include "sync/SyncEngine.h"
 #include "theme/ThemeProvider.h"
@@ -246,6 +247,17 @@ public:
         m_pages.insert(path, html.toUtf8());
         return QStringLiteral("http://127.0.0.1:%1%2").arg(m_server.serverPort()).arg(path);
     }
+    // A URL whose response never comes until releaseHung(): an image or frame that keeps the
+    // article's load from finishing while its text is already shown.
+    Q_INVOKABLE QString hungUrl() {
+        const QString page = servePage(QString());
+        return page.left(page.lastIndexOf(u'/')) + QStringLiteral("/hung/%1").arg(m_hungCount++);
+    }
+    // Answers the held requests, and any retry of them, with an image.
+    Q_INVOKABLE void releaseHung() {
+        m_hungReleased = m_hungCount;
+        for (const auto& s : std::exchange(m_hung, {})) if (s) respondGif(s);
+    }
     Q_INVOKABLE bool cacheReader(qint64 id, const QString& url, const QString& html) {
         return m_store.setReaderHtml(id, url, html);
     }
@@ -274,6 +286,12 @@ public slots:
     void openUrl(const QUrl& url) { m_opened << url.toString(); }
 
 private:
+    static void respondGif(QTcpSocket* s) {
+        const auto gif = QByteArray::fromBase64("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==");
+        s->write("HTTP/1.1 200 OK\r\nContent-Type: image/gif\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: "
+                 + QByteArray::number(gif.size()) + "\r\n\r\n" + gif);
+        s->disconnectFromHost();
+    }
     void respond(QTcpSocket* s) {
         QByteArray& buf = m_requests[s];
         buf += s->readAll();
@@ -283,6 +301,10 @@ private:
         for (const QByteArray& line : lines)
             if (line.toLower().startsWith("user-agent:")) m_agents << QString::fromUtf8(line.mid(11).trimmed());
         m_requests.remove(s);
+        if (path.startsWith("/hung/")) {
+            if (path.mid(6).toInt() < m_hungReleased) respondGif(s); else m_hung.append(s);
+            return;
+        }
         if (path.startsWith("/images/")) {
             m_images << QString::fromUtf8(path);
             if (path.endsWith("/redirect")) {
@@ -308,6 +330,8 @@ private:
     QHash<QString, QByteArray> m_pages;
     QHash<QTcpSocket*, QByteArray> m_requests;
     QStringList m_agents, m_images;
+    QList<QPointer<QTcpSocket>> m_hung;
+    int m_hungCount = 0, m_hungReleased = 0;
     rill::Store& m_store;
     qint64 m_accountId;
     QList<qint64> m_seedIds;

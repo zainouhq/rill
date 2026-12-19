@@ -45,7 +45,12 @@ Item {
             view.articleId = id
             tryVerify(() => statuses.indexOf(WebEngineView.LoadSucceededStatus) >= 0 || statuses.indexOf(WebEngineView.LoadFailedStatus) >= 0, 15000)
         }
-        function initTestCase() { web().loadingChanged.connect(function(c) { tc.statuses.push(c.status) }) }
+        // The snapshot's opacity each time a rendered document settles (is shown and back in place).
+        property var settleOpacities: []
+        function initTestCase() {
+            web().loadingChanged.connect(function(c) { tc.statuses.push(c.status) })
+            view.settlingChanged.connect(function() { if (view.settling === null) tc.settleOpacities.push(snapshot().opacity) })
+        }
         function init() { TestSeed.resetArticles(); TestSeed.clearOpenedUrls(); toastSpy.clear(); endSpy.clear(); Style.reduceMotion = false }
         function cleanup() {
             view.closeBrowser()
@@ -549,22 +554,19 @@ Item {
             verify(!view.loadFailed)
         }
         // L8 + L7: reading settings re-render the open article (unrelated settings do not), and the
-        // cross-fade snapshot stays fully opaque until the new document has loaded, then fades out.
+        // cross-fade snapshot stays fully opaque until the new document is shown, then fades out.
         function test_readingSettingsRerender() {
             open(App.articles.articleIdAt(0))
             wait(300)
-            let opacityAtLoad = -1
-            const onLoad = function(c) { if (c.status === WebEngineView.LoadSucceededStatus) opacityAtLoad = snapshot().opacity }
-            web().loadingChanged.connect(onLoad)
             statuses = []
             App.settings.listWidth = 300
             wait(300)
             compare(statuses, [])
+            settleOpacities = []
             App.settings.readingFontSize = 21
             tryVerify(() => statuses.indexOf(WebEngineView.LoadSucceededStatus) >= 0, 5000)
-            web().loadingChanged.disconnect(onLoad)
-            compare(opacityAtLoad, 1)
             tryCompare(snapshot(), "opacity", 0, 2000)
+            compare(settleOpacities, [1])
             compare(statuses.filter(s => s === WebEngineView.LoadStartedStatus).length, 1)
         }
 
@@ -659,20 +661,19 @@ Item {
             open(fixture("Loaded", paragraphs(), "https://example.test/loaded"))
             appJs("document.getElementById('p70').scrollIntoView(); scrollBy(0, 40); 1")
             tryVerify(() => topParagraph() === "p70", 3000)
-            let opacityAtLoad = -1
             const again = function(c) {
                 if (c.status !== WebEngineView.LoadSucceededStatus) return
                 web().loadingChanged.disconnect(again)
-                opacityAtLoad = snapshot().opacity
                 App.settings.readingMeasure = 72
                 view.rerender()
             }
             web().loadingChanged.connect(again)
+            settleOpacities = []
             App.settings.readingLineHeight = 180
-            tryVerify(() => App.settings.readingMeasure === 72 && view.renderedKey === view.renderKey && !view.transitioning && !web().loading, 5000)
-            compare(opacityAtLoad, 1)
+            tryVerify(() => App.settings.readingMeasure === 72 && view.renderedKey === view.renderKey && !view.transitioning && view.settling === null, 5000)
             tryVerify(() => topParagraph() === "p70", 3000, "top paragraph " + topParagraph())
             tryCompare(snapshot(), "opacity", 0, 2000)
+            compare(settleOpacities, [1, 1])                    // each restyled document settled under a full snapshot
         }
         // Clicking through the choices: changes land while a capture, a snapshot, a load or a restore
         // of the previous one is under way, at many different moments. The place survives them all.
@@ -693,9 +694,9 @@ Item {
                         changes[i]()
                         wait((i * 7 + round * 13) % 60)
                     }
-                    tryVerify(() => view.renderedKey === view.renderKey && !view.transitioning && !web().loading && view.pendingPosition === null, 8000,
+                    tryVerify(() => view.renderedKey === view.renderKey && !view.transitioning && view.settling === null, 8000,
                               "round " + round + " did not settle: " + JSON.stringify({ rendered: view.renderedKey === view.renderKey, transitioning: view.transitioning,
-                                                                                         loading: web().loading, pending: view.pendingPosition }))
+                                                                                         settling: view.settling }))
                     tryVerify(() => topParagraph() === "p70", 3000, "round " + round + ": top paragraph " + topParagraph())
                     App.settings.readingFontSize = 17
                 }
@@ -714,19 +715,42 @@ Item {
             open(id)
             appJs("document.getElementById('p70').scrollIntoView(); scrollBy(0, 40); 1")
             tryVerify(() => topParagraph() === "p70", 3000)
-            let opacityAtLoad = -1
             const again = function(c) {
                 if (c.status !== WebEngineView.LoadSucceededStatus) return
                 web().loadingChanged.disconnect(again)
-                opacityAtLoad = snapshot().opacity
                 data.act()
             }
             web().loadingChanged.connect(again)
             statuses = []
             App.settings.readingLineHeight = 180
             tryVerify(() => statuses.filter(s => s === WebEngineView.LoadSucceededStatus).length >= 2, 5000)
-            compare(opacityAtLoad, 1)
             tryCompare(snapshot(), "opacity", 0, 1500)
+        }
+        // An image or embed that never finishes keeps the article's load open while its text is shown.
+        // A restyle still applies at once and keeps the place.
+        function test_typographyWhileAnImageLoads_data() { return [{ tag: "cross-fade", reduce: false }, { tag: "reduced motion", reduce: true }] }
+        function test_typographyWhileAnImageLoads(data) {
+            try {
+                Style.reduceMotion = data.reduce
+                const html = '<img src="' + TestSeed.hungUrl() + '" width="400" height="300">' + paragraphs() + '<img src="' + TestSeed.hungUrl() + '">'
+                view.articleId = fixture("Hung", html, "https://example.test/hung")
+                // A script sent while the document commits can go unanswered: wait for the view to settle.
+                tryVerify(() => view.settling === null, 5000)
+                tryVerify(() => appJs("document.readyState") !== "loading" && appJs("!!document.getElementById('p119')") === true, 10000)
+                verify(web().loading)                           // the hung images keep the load open
+                appJs("document.getElementById('p70').scrollIntoView(); scrollBy(0, 40); 1")
+                tryVerify(() => topParagraph() === "p70", 3000)
+                App.settings.readingLineHeight = 180
+                tryVerify(() => appJs("getComputedStyle(document.body).lineHeight") === (17 * 1.8) + "px", 1000)
+                tryVerify(() => topParagraph() === "p70", 1000, "top paragraph " + topParagraph())
+                // And again, while the restyled copy's images hang too.
+                App.settings.readingMeasure = 60
+                tryVerify(() => appJs("getComputedStyle(document.querySelector('.rill-body')).maxWidth") !== "680px", 1000)
+                tryVerify(() => topParagraph() === "p70", 1000, "top paragraph " + topParagraph())
+                if (!data.reduce) tryCompare(snapshot(), "opacity", 0, 1000)
+            } finally {
+                TestSeed.releaseHung()
+            }
         }
         // Reader View wraps the article in a div (Readability's "page"), and images and code keep
         // their height while text reflows. In the margin between two paragraphs the reader is just
