@@ -156,7 +156,8 @@ UPDATE schema_version SET version = 5;
 // Read Later's saved items and their tags. Each save keeps its article row for
 // good (saving the link again revives it), so the article id is the item's
 // local id; uid identifies it beyond this library. Tags are one per key: the
-// label folded for case, width and composition with whitespace collapsed.
+// label folded for case, width and composition, without invisible characters,
+// whitespace collapsed (Store::tagKey).
 // saved_at is when the link was first saved, or for a library saved into
 // before this version, when it was last saved.
 inline constexpr char kUpgradeToV6[] = R"SQL(

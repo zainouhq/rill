@@ -1969,6 +1969,8 @@ namespace {
 // only invisible characters a label keeps.
 bool joiner(char32_t c) { return c == 0x200C || c == 0x200D; }
 bool tagCharacter(char32_t c) { return c >= 0xE0020 && c <= 0xE007F; }
+// A subdivision flag spells its region in tag digits and small letters, then CANCEL TAG.
+bool regionTag(char32_t c) { return (c >= 0xE0030 && c <= 0xE0039) || (c >= 0xE0061 && c <= 0xE007A); }
 }
 
 QString Store::tagLabel(const QString& text) {
@@ -1976,17 +1978,20 @@ QString Store::tagLabel(const QString& text) {
     // stray tag characters) would make a tag that looks like another, or like nothing. Whole code
     // points: format characters beyond the Basic Multilingual Plane come as surrogate pairs.
     const auto points = text.normalized(QString::NormalizationForm_C).simplified().toUcs4();
-    QList<char32_t> kept;
+    QList<char32_t> kept, region;
     kept.reserve(points.size());
-    bool flag = false;                  // inside a black flag's tag sequence
+    bool flag = false;                  // after a black flag, collecting its region in `region`
     for (const char32_t c : points) {
         const auto category = QChar::category(c);
         if (tagCharacter(c)) {
-            if (flag) kept << c;
-            flag = flag && c != 0xE007F;    // CANCEL TAG ends the sequence
+            // Only a whole, well-formed region after a black flag stays; any other tag characters go.
+            if (flag && c == 0xE007F && !region.isEmpty()) kept << region << c;
+            if (flag && regionTag(c)) region << c;
+            else { flag = false; region.clear(); }
             continue;
         }
         flag = c == 0x1F3F4;
+        region.clear();
         if (category == QChar::Other_Control || (category == QChar::Other_Format && !joiner(c))) continue;
         kept << c;
     }
@@ -1996,13 +2001,15 @@ QString Store::tagLabel(const QString& text) {
 }
 
 QString Store::tagKey(const QString& text) {
-    // Compatibility forms (full-width letters, ligatures) and case, including ß and SS, fold together.
-    // Upper-casing first applies the full mappings that folding one character at a time would miss.
-    // Joiners change how a label draws, never which word it is: "Ru<ZWJ>st" is Rust.
-    QString key = tagLabel(text).normalized(QString::NormalizationForm_KC).toUpper().toCaseFolded()
-        .normalized(QString::NormalizationForm_KC);
+    // Joiners change how a label draws, never which word it is: "Ru<ZWJ>st" is Rust. They go first,
+    // so a letter and an accent they kept apart compose. Emoji they join (👩‍💻) key as their parts.
+    QString key = tagLabel(text);
     key.removeIf([](QChar c) { return joiner(c.unicode()); });
-    return key.simplified();    // a joiner beside a space leaves no second space
+    // Compatibility forms (full-width letters, ligatures) and case, including ß, ẞ and SS, fold
+    // together. Folding, upper-casing and folding again applies the full mappings that folding
+    // one character at a time would miss.
+    return key.simplified().normalized(QString::NormalizationForm_KC).toCaseFolded().toUpper().toCaseFolded()
+        .normalized(QString::NormalizationForm_KC);
 }
 
 // The article becomes a saved item if it belongs to Read Later. savedAt 0 dates it by its arrival.

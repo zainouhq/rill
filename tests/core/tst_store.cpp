@@ -2983,6 +2983,10 @@ private slots:
         QCOMPARE(Store::tagKey(QString::fromUtf8("Ru\xe2\x80\x8dst\xe2\x80\x8c")), Store::tagKey("Rust"));   // but makes no other tag
         QCOMPARE(Store::tagKey(QString::fromUtf8("a \xe2\x80\x8d b")), Store::tagKey("a b"));
         QCOMPARE(Store::tagKey(QString::fromUtf8("\xe2\x80\x8d rust")), Store::tagKey("Rust"));
+        QCOMPARE(Store::tagKey(QString::fromUtf8("e\xe2\x80\x8d\xcc\x81")), Store::tagKey(QString::fromUtf8("\xc3\xa9")));   // joiner inside a letter
+        QCOMPARE(Store::tagKey(QString::fromUtf8("STRA\xe1\xba\x9e" "E")), Store::tagKey(QString::fromUtf8("Stra\xc3\x9f" "e")));   // capital sharp s
+        // Joined emoji key as their parts: one tag, whichever was named first.
+        QCOMPARE(Store::tagKey(coder), Store::tagKey(QString::fromUtf8("\xf0\x9f\x91\xa9\xf0\x9f\x92\xbb")));
         QCOMPARE(Store::tagKey(QString::fromUtf8("Ru\xc2\xadst")), Store::tagKey("Rust"));                  // soft hyphen
         // Beyond the Basic Multilingual Plane too: stray tag characters, but not a flag's.
         const auto tagA = QString::fromUcs4(U"\U000E0041"), black = QString::fromUcs4(U"\U0001F3F4");
@@ -2991,6 +2995,13 @@ private slots:
         QCOMPARE(Store::tagKey(QString::fromUcs4(U"\U0001BCA0") + "news"), Store::tagKey("news"));      // shorthand format control
         const auto scotland = black + QString::fromUcs4(U"\U000E0067\U000E0062\U000E0073\U000E0063\U000E0074\U000E007F");
         QCOMPARE(Store::tagLabel(scotland), scotland);
+        QCOMPARE(Store::tagLabel(scotland + scotland), scotland + scotland);
+        // Unfinished or malformed flag sequences draw as a bare black flag, and key as one.
+        const auto cancel = QString::fromUcs4(U"\U000E007F");
+        QCOMPARE(Store::tagLabel(black + QString::fromUcs4(U"\U000E0061")), black);
+        QCOMPARE(Store::tagLabel(black + cancel), black);
+        QCOMPARE(Store::tagLabel(black + tagA + cancel), black);                                        // capital: no region
+        QCOMPARE(Store::tagLabel(black + QString::fromUcs4(U"\U000E0061") + "x"), black + "x");
         QCOMPARE(Store::tagLabel(QString::fromUtf8("e\xe2\x80\x8b\xcc\x81")), QString::fromUtf8("\xc3\xa9"));   // composed again
         QVERIFY(Store::tagKey("rust") != Store::tagKey("rusty"));
 
