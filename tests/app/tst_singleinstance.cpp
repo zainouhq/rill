@@ -517,6 +517,22 @@ private slots:
             QVERIFY(!command.ownsLock());   // it gave up its socket, so the next command reaches the owner too
             SingleInstance next(dir.path() + "/derived.sock");
             QCOMPARE(next.tryListen(), SingleInstance::Primary);
+            // A record others could have written, or one that names no absolute path, is not followed.
+            const QString record = QFileInfo(db).canonicalFilePath() + ".rill-socket";
+            QCOMPARE(QFileInfo(record).permissions() & ~(QFile::ReadOwner | QFile::WriteOwner | QFile::ReadUser | QFile::WriteUser),
+                     QFile::Permissions());
+            QVERIFY(QFile::setPermissions(record, QFile::ReadOwner | QFile::WriteOwner | QFile::WriteOther));
+            QVERIFY(!next.claimLibrary(db, &owner));
+            QVERIFY(owner.isEmpty());
+            QVERIFY(QFile::setPermissions(record, QFile::ReadOwner | QFile::WriteOwner));
+            QVERIFY(next.tryListen() == SingleInstance::Primary && !next.claimLibrary(db, &owner));
+            QCOMPARE(owner, QFileInfo(dir.path() + "/custom.sock").absoluteFilePath());
+            QFile relative(record);
+            QVERIFY(relative.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            relative.write("custom.sock");
+            relative.close();
+            QVERIFY(next.tryListen() == SingleInstance::Primary && !next.claimLibrary(db, &owner));
+            QVERIFY(owner.isEmpty());
         }
         // Another library is not affected, and the library is free once its writer exits.
         const QString other = dir.path() + "/other.db";
@@ -533,6 +549,25 @@ private slots:
         SingleInstance after(dir.path() + "/derived.sock");
         QCOMPARE(after.tryListen(), SingleInstance::Primary);
         QVERIFY(after.claimLibrary(db, &owner));
+    }
+    void libraryLockFromAnotherMachineIsIgnored() {
+        // A synced or network home can carry a lock written on another machine. It never goes stale here
+        // and its socket is unreachable from here, so it must not lock the library out.
+        QTemporaryDir dir;
+        const QString db = dir.path() + "/feeds.db";
+        QVERIFY(QFile(db).open(QIODevice::WriteOnly));
+        QFile lock(QFileInfo(db).canonicalFilePath() + ".rill-lock");
+        QVERIFY(lock.open(QIODevice::WriteOnly));
+        lock.write("4242\nrill\nanother-machine\n0123456789abcdef0123456789abcdef\nfedcba9876543210fedcba9876543210\n");
+        lock.close();
+        QLockFile probe(lock.fileName());
+        probe.setStaleLockTime(0);
+        QVERIFY(!probe.tryLock());   // Qt keeps such a lock: the case this guards against
+        SingleInstance here(dir.path() + "/rill.sock");
+        QCOMPARE(here.tryListen(), SingleInstance::Primary);
+        QString owner;
+        QVERIFY(here.claimLibrary(db, &owner));
+        QVERIFY(here.ownsLock());
     }
     void unsupportedRequestVersionIsRefused() {
         QTemporaryDir dir;

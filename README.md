@@ -228,6 +228,8 @@ Useful flags:
   `XDG_RUNTIME_DIR` still works. One process still writes each library: the instance that has it
   open records its socket in `<database>.rill-socket`, beside its `<database>.rill-lock`, and later
   launches and commands on that database reach it there, whatever socket they were started with.
+  An older Rill does not take that lock, so restart a window started with `--socket` after
+  upgrading. A lock file owned by another user or left by another machine is ignored.
 - `--width <px>` — set the initial window width (mainly a testing aid).
 
 The full keyboard map is documented inside the app: press `?`, or open Settings (`Ctrl+,`) and

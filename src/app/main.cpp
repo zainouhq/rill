@@ -176,9 +176,13 @@ int main(int argc, char* argv[]) {
             if (delivery == SingleInstance::Delivery::Delivered) return 0;
             // A refused alias directory for an over-long socket path is recorded already: say why.
             const bool ours = target == socketPath;
-            if (delivery == SingleInstance::Delivery::Failed && (reach.hasExpired() || (ours && !instance.errorString().isEmpty())))
-                return fail("cannot reach the running Rill instance at " + (target.isEmpty() ? socketPath : target)
+            if (delivery == SingleInstance::Delivery::Failed && (reach.hasExpired() || (ours && !instance.errorString().isEmpty()))) {
+                if (target.isEmpty())   // the library's lock is held, and its holder has not said where it listens
+                    return fail("another Rill process holds this library (" + QFileInfo(dbPath).absoluteFilePath()
+                                + ".rill-lock) and cannot be reached");
+                return fail("cannot reach the running Rill instance at " + target
                             + (ours && !instance.errorString().isEmpty() ? ": " + instance.errorString() : QString()));
+            }
             if (patience.hasExpired()) return fail("a Rill command is still running; try again when it finishes");
             if (delivery == SingleInstance::Delivery::Busy) {
                 reach = QDeadlineTimer(5000);   // its exit may come long after this launch started waiting

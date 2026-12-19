@@ -8,10 +8,12 @@
 #include <QLocalSocket>
 #include <QSaveFile>
 #include <QStandardPaths>
+#include <QSysInfo>
 #include <QThread>
 #include <QUuid>
 #include <cerrno>
 #include <limits>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -151,7 +153,8 @@ SingleInstance::~SingleInstance() {
     if (!m_ownerFile.isEmpty()) QFile::remove(m_ownerFile);
 }
 
-// One spelling per library file, whatever path or symlink names it, as socketForDatabase() resolves it.
+// One spelling per library file, whatever path or symlink names it, even before the first launch creates
+// it. The socket and the library's lock both derive from it.
 static QString libraryKey(const QString& path) {
     const QFileInfo file(path);
     if (file.exists()) return file.canonicalFilePath();
@@ -164,19 +167,35 @@ bool SingleInstance::claimLibrary(const QString& databasePath, QString* owner) {
     const QString key = libraryKey(databasePath);
     auto lock = std::make_unique<QLockFile>(key + ".rill-lock");
     lock->setStaleLockTime(0);   // held for the whole session: only a dead holder's lock is stale
+    const QString recordPath = key + ".rill-socket";
     if (lock->tryLock()) {
         m_library = std::move(lock);
-        QSaveFile record(key + ".rill-socket");
-        if (record.open(QIODevice::WriteOnly) && record.write(QFile::encodeName(m_path)) >= 0 && record.commit())
-            m_ownerFile = key + ".rill-socket";
+        QSaveFile record(recordPath);
+        if (record.open(QIODevice::WriteOnly) && record.write(QFile::encodeName(m_path)) >= 0 && record.commit()
+            && QFile::setPermissions(recordPath, QFile::ReadOwner | QFile::WriteOwner))
+            m_ownerFile = recordPath;
         return true;
     }
     if (lock->error() != QLockFile::LockFailedError) return true;   // no lock file possible: unguarded, as before
+    // A library in a directory others can write to may hold their lock file: that is not ours to obey.
+    struct stat st;
+    if (::lstat(QFile::encodeName(key + ".rill-lock").constData(), &st) == 0 && st.st_uid != ::getuid()) return true;
+    // A lock from another machine (a shared or synced home) never goes stale here, and its socket is not
+    // reachable from here: leave such a library unguarded, as before.
+    qint64 pid = 0;
+    QString hostname, application;
+    if (lock->getLockInfo(&pid, &hostname, &application) && !hostname.isEmpty() && hostname != QSysInfo::machineHostName())
+        return true;
     // Another process writes this library through another socket. Leave ours to whoever reaches it next.
     m_server.close();
     m_lock.unlock();
-    QFile record(key + ".rill-socket");
-    if (record.open(QIODevice::ReadOnly)) *owner = QFile::decodeName(record.readAll().trimmed());
+    // Trust the record only if this user alone can have written it, and it names a socket path.
+    QFile record(recordPath);
+    if (record.open(QIODevice::ReadOnly) && ::fstat(record.handle(), &st) == 0 && S_ISREG(st.st_mode)
+        && st.st_uid == ::getuid() && (st.st_mode & 022) == 0) {
+        const QString path = QFile::decodeName(record.read(MaxMessageSize).trimmed());
+        if (QDir::isAbsolutePath(path)) *owner = path;
+    }
     return false;
 }
 
@@ -191,15 +210,8 @@ QString SingleInstance::defaultSocketPath() {
 }
 
 QString SingleInstance::socketForDatabase(const QString& path, const QString& defaultPath) {
-    // Resolve parent symlinks even before the first launch creates the database.
-    const auto resolved = [](const QString& name) {
-        const QFileInfo file(name);
-        if (file.exists()) return file.canonicalFilePath();
-        const auto dir = file.absoluteDir().canonicalPath();
-        return dir.isEmpty() ? file.absoluteFilePath() : QDir(dir).filePath(file.fileName());
-    };
-    const auto key = resolved(path);
-    if (key == resolved(defaultPath)) return defaultSocketPath();
+    const auto key = libraryKey(path);
+    if (key == libraryKey(defaultPath)) return defaultSocketPath();
     const auto hash = QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha256).toHex().left(16);
     return defaultSocketPath() + "-" + QString::fromLatin1(hash);
 }
@@ -228,6 +240,35 @@ SingleInstance::Role SingleInstance::tryListen() {
     return Error;
 }
 
+// Only a process of this user may receive a request or answer it. A socket named by a record beside the
+// library, or a path in a shared directory, could belong to anyone.
+static bool peerIsThisUser(const QLocalSocket& sock) {
+    const int fd = int(sock.socketDescriptor());
+    if (fd < 0) return false;
+#ifdef Q_OS_LINUX
+    ucred peer{};
+    socklen_t size = sizeof peer;
+    return ::getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &size) == 0 && peer.uid == ::getuid();
+#else
+    uid_t uid = 0;
+    gid_t gid = 0;
+    return ::getpeereid(fd, &uid, &gid) == 0 && uid == ::getuid();
+#endif
+}
+
+// Connect, retrying while the primary holds the lock but does not listen yet.
+static bool connectBefore(QLocalSocket& sock, const QString& path, const QDeadlineTimer& deadline) {
+    sock.connectToServer(path);
+    while (!sock.waitForConnected(int(deadline.remainingTime()))) {
+        if (deadline.hasExpired()) return false;
+        QThread::msleep(25);
+        sock.connectToServer(path);
+    }
+    if (peerIsThisUser(sock)) return true;
+    sock.abort();
+    return false;
+}
+
 bool SingleInstance::sendToPrimary(const QString& socketPath, const QByteArray& message, int timeoutMs) {
     const QByteArray line = message.endsWith('\n') ? message : message + '\n';
     if (line.size() > MaxMessageSize + 1) return false;   // the primary drops longer lines
@@ -237,27 +278,11 @@ bool SingleInstance::sendToPrimary(const QString& socketPath, const QByteArray& 
     // The primary may hold the lock but not listen yet: keep retrying the connect until the deadline.
     const QDeadlineTimer deadline(timeoutMs);
     QLocalSocket sock;
-    sock.connectToServer(path);
-    while (!sock.waitForConnected(int(deadline.remainingTime()))) {
-        if (deadline.hasExpired()) return false;
-        QThread::msleep(25);
-        sock.connectToServer(path);
-    }
+    if (!connectBefore(sock, path, deadline)) return false;
     const bool ok = sock.write(line) == line.size() && sock.waitForBytesWritten(timeoutMs);
     sock.disconnectFromServer();
     if (sock.state() != QLocalSocket::UnconnectedState) sock.waitForDisconnected(timeoutMs);
     return ok;
-}
-
-// Connect to the primary, which may hold the lock but not listen yet: keep retrying until the deadline.
-static bool connectBefore(QLocalSocket& sock, const QString& path, const QDeadlineTimer& deadline) {
-    sock.connectToServer(path);
-    while (!sock.waitForConnected(int(deadline.remainingTime()))) {
-        if (deadline.hasExpired()) return false;
-        QThread::msleep(25);
-        sock.connectToServer(path);
-    }
-    return true;
 }
 
 SingleInstance::Delivery SingleInstance::forward(const QString& socketPath, const QByteArray& message, int timeoutMs) {

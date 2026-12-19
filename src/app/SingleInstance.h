@@ -67,8 +67,8 @@ public:
     // After tryListen(): take the library's own lock, so that one process writes it whatever socket each
     // was started with (--socket). The holder records its socket beside the library. On false, another
     // process writes the library: this one has given up its socket, and owner names the socket to forward
-    // to, or is empty while that process is still starting. A library without a writable lock file is not
-    // guarded, as before.
+    // to, or is empty while that process is still starting. A library without a writable lock file, or
+    // one locked by another user or another machine, is not guarded, as before.
     bool claimLibrary(const QString& databasePath, QString* owner);
     // false: answer launch messages "busy" and drop them, for a primary without a window.
     void setLegacyMessages(bool accept) { m_legacy = accept; }

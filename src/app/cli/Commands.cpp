@@ -584,7 +584,10 @@ int runWrite(const Action& a, char* program) {
     const auto timedOut = [&] { return fail(1, QStringLiteral("Timed out after %1 s.").arg(a.timeoutMs / 1000)); };
     QString target = socket;   // where the process writing the library listens
     const auto unreachable = [&] {
-        return fail(1, "Cannot reach the running Rill instance at " + (target.isEmpty() ? socket : target));
+        if (target.isEmpty())   // the library's lock is held, and its holder has not said where it listens
+            return fail(1, QStringLiteral("Another Rill process holds this library (%1.rill-lock) and cannot be reached.")
+                               .arg(QFileInfo(a.path).absoluteFilePath()));
+        return fail(1, "Cannot reach the running Rill instance at " + target);
     };
     const auto notAcknowledged = [] {
         return fail(1, "The running Rill did not acknowledge the request in time, so it will not apply it. "
