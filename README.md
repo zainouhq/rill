@@ -282,15 +282,17 @@ Website opens the live page automatically, including its remote resources,
 even when images in feed and Reader text are blocked. Press Left or Escape
 to close it. T and Right switch views without changing the default.
 
-Rill upgrades compatible version 1, 2 and 3 databases to version 4 on first open.
+Rill upgrades compatible version 1, 2, 3 and 4 databases to version 5 on first open.
 Quit all running copies and back up your library first. Feeds set to always use
 Reader View keep Reader as their default, and all other feeds use Feed. The
 version 1 upgrade records which queued edits may already have reached the
 server. Existing queued edits are treated as potentially sent so undo can
 correct them on the next sync. Version 4 adds rules that hide articles; an
-upgraded library starts with none, so every article stays visible. Failed
-upgrades roll back. Earlier builds cannot open a version 4 database, and the
-`rill` query commands of an earlier build report it as created by a newer version.
+upgraded library starts with none, so every article stays visible. Version 5
+adds an index that keeps All Articles and Today quick in large libraries; it
+changes no articles, flags or queued edits. Failed upgrades roll back. Earlier
+builds cannot open a version 5 database, and the `rill` query commands of an
+earlier build report it as created by a newer version.
 
 Incompatible development databases are left intact. Use a fresh path with
 `--db` to try this build. You can export

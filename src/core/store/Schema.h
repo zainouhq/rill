@@ -2,7 +2,7 @@
 
 namespace rill::schema {
 
-inline constexpr int kVersion = 4;
+inline constexpr int kVersion = 5;
 // Keep the pre-release v1 baseline intact. New databases take the same
 // migration path as existing libraries.
 inline constexpr char kSchema[] = R"SQL(
@@ -139,6 +139,13 @@ CREATE TABLE filter_rules (
 );
 ALTER TABLE articles ADD COLUMN filtered INTEGER NOT NULL DEFAULT 0;
 UPDATE schema_version SET version = 4;
+)SQL";
+
+// All and Today list newest first, breaking ties by id. Without an index on
+// that order every first page sorts the whole library.
+inline constexpr char kUpgradeToV5[] = R"SQL(
+CREATE INDEX IF NOT EXISTS articles_published ON articles(published_at DESC, id DESC);
+UPDATE schema_version SET version = 5;
 )SQL";
 
 }

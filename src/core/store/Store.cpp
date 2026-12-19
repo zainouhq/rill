@@ -442,6 +442,10 @@ bool Store::initializeSchema(QString* error) {
         for (const auto& stmt : splitStatements(QString::fromUtf8(schema::kUpgradeToV4)))
             if (!q.exec(stmt)) return fail(q.lastError().text());
     }
+    if (version < 5) {
+        for (const auto& stmt : splitStatements(QString::fromUtf8(schema::kUpgradeToV5)))
+            if (!q.exec(stmt)) return fail(q.lastError().text());
+    }
     if (!hasFeedPreferences(m_db))
         return fail(QStringLiteral("Incompatible feed preferences. Keep the original database as a backup."));
     if (!hasFilterColumns(m_db))

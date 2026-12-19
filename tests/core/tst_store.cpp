@@ -477,6 +477,7 @@ private slots:
             QVERIFY(q.exec("ALTER TABLE pending_actions DROP COLUMN delivery_started"));
             QVERIFY(q.exec("DROP TABLE filter_rules"));
             QVERIFY(q.exec("ALTER TABLE articles DROP COLUMN filtered"));
+            QVERIFY(q.exec("DROP INDEX articles_published"));
             QVERIFY(q.exec("UPDATE schema_version SET version=1"));
             const QStringList seed = {
                 "INSERT INTO accounts(id, kind, name, auth_token, last_sync_at) VALUES (1, 'local', 'Local', NULL, 0), (2, 'freshrss', 'FR', 'tok', 1234)",
@@ -569,9 +570,10 @@ private slots:
             while (q.next()) { ++tables; QVERIFY2(q.value(1).toString().contains("AUTOINCREMENT"), qPrintable(q.value(0).toString())); }
             QCOMPARE(tables, 5);
             QVERIFY(q.exec("SELECT COUNT(*) FROM sqlite_master WHERE (type = 'trigger' AND tbl_name = 'articles') OR "
-                           "(type = 'index' AND name IN ('articles_feed_pub', 'articles_unread', 'articles_starred', 'articles_remote'))"));
+                           "(type = 'index' AND name IN ('articles_feed_pub', 'articles_unread', 'articles_starred', 'articles_remote', "
+                           "'articles_published'))"));
             QVERIFY(q.next());
-            QCOMPARE(q.value(0).toInt(), 8);
+            QCOMPARE(q.value(0).toInt(), 9);
             QVERIFY(q.exec("SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%_new'"));
             QVERIFY(q.next());
             QCOMPARE(q.value(0).toInt(), 0);
@@ -2081,6 +2083,73 @@ private slots:
         QCOMPARE(snapshot.articles(all).size(), 1);
         QVERIFY(snapshot.articles(all).first().filtered);
         QCOMPARE(snapshot.unreadTotal(0, true), std::optional<qint64>(1));
+    }
+    void publishedIndexUpgradeRollsBackAndRetries() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("v4.db");
+        qint64 starred = 0;
+        {
+            Store s; QVERIFY(s.open(path));
+            const auto f = makeFixture(&s);
+            s.upsertArticles(f.feedA, {item("g1", "Old news", 1), item("g2", "Starred news", 2)}, 10);
+            starred = s.articles({ViewKind::All}).first().id;
+            s.setStarred(starred, true);
+            s.setRead(starred, true);
+            QVERIFY(s.enqueueAction({0, f.acc, starred, "star", {}, 5}) > 0);
+        }
+        const auto cleanup = qScopeGuard([] { QSqlDatabase::removeDatabase("v4"); });
+        const auto indexed = [](QSqlQuery& q) {
+            return q.exec("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'articles_published'") && q.next();
+        };
+        {
+            auto db = QSqlDatabase::addDatabase("QSQLITE", "v4");
+            db.setDatabaseName(path);
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            // The v4 library as RILL-38 left it.
+            QVERIFY(q.exec("DROP INDEX articles_published"));
+            QVERIFY(q.exec("UPDATE schema_version SET version=4"));
+            QVERIFY(q.exec("CREATE TRIGGER reject_v5 BEFORE UPDATE ON schema_version BEGIN SELECT RAISE(ABORT,'stop'); END"));
+            {
+                Store failed; QString error;
+                QVERIFY(!failed.open(path, &error));
+                QVERIFY(!error.isEmpty());
+            }
+            QVERIFY(q.exec("SELECT version FROM schema_version"));
+            QVERIFY(q.next()); QCOMPARE(q.value(0).toInt(), 4);
+            q.finish();
+            QVERIFY(!indexed(q));                                        // nothing half-applied
+            {
+                Store snapshot; QString error;
+                QVERIFY(!snapshot.openSnapshot(path, &error));
+                QVERIFY2(error.contains("Open it once"), qPrintable(error));
+            }
+            QVERIFY(q.exec("DROP TRIGGER reject_v5"));
+            db.close();
+        }
+        {
+            Store s; QVERIFY(s.open(path));
+            QCOMPARE(s.schemaVersion(), schema::kVersion);
+            QCOMPARE(s.articles({ViewKind::All}).size(), 2);
+            const auto kept = *s.article(starred);
+            QVERIFY(kept.isStarred && kept.isRead);
+            QCOMPARE(s.pendingActionsFor(s.feed(kept.feedId)->accountId, starred).size(), 1);
+        }
+        auto db = QSqlDatabase::database("v4");
+        QVERIFY(db.open());
+        QSqlQuery q(db);
+        QVERIFY(indexed(q));
+        // The newest-first page walks the index instead of sorting the library.
+        QVERIFY(q.exec("EXPLAIN QUERY PLAN SELECT a.id FROM articles a WHERE (a.filtered = 0 OR a.is_starred = 1) "
+                       "ORDER BY a.published_at DESC, a.id DESC LIMIT 201"));
+        QStringList plan;
+        while (q.next()) plan << q.value(3).toString();
+        QVERIFY2(plan.join('\n').contains("articles_published") && !plan.join('\n').contains("TEMP B-TREE"), qPrintable(plan.join('\n')));
+        q.finish();
+        db.close();
+        Store snapshot; QString error;
+        QVERIFY2(snapshot.openSnapshot(path, &error), qPrintable(error));
+        QCOMPARE(snapshot.articles({ViewKind::All}).size(), 2);
     }
     void snapshotRequiresHiddenArticleColumns() {
         QTemporaryDir dir;
