@@ -66,9 +66,10 @@ public:
     Q_INVOKABLE void refreshFeed(qint64 feedId);
     Q_INVOKABLE void setRead(const QVariant& articleId, bool read);
     Q_INVOKABLE void setStarred(const QVariant& articleId, bool starred);
+    // -1 when Today just moved to a new day: the action stops and a toast says why.
     Q_INVOKABLE int unreadCountInView(int viewKind, const QVariant& idValue);
     Q_INVOKABLE bool hasReadOnlyUnread() const;
-    Q_INVOKABLE int prepareMarkAllRead();
+    Q_INVOKABLE int prepareMarkAllRead();      // -1 as unreadCountInView
     Q_INVOKABLE int confirmMarkAllRead();
     Q_INVOKABLE void cancelMarkAllRead() { m_confirmReadIds.clear(); m_confirmExpired = false; }
     Q_INVOKABLE int undoMarkRead();

@@ -299,7 +299,8 @@ SearchQuery AppController::searchFor(const ViewSelector& view) const {
 
 int AppController::unreadCountInView(int viewKind, const QVariant& idValue) {
     const auto id = idValue.toLongLong();
-    if (!validView(viewKind, id) || todayMovedUnderAction(viewKind)) return 0;
+    if (!validView(viewKind, id)) return 0;
+    if (todayMovedUnderAction(viewKind)) return -1;
     const ViewSelector v = scoped(viewKind, id);
     if (m_store.publishingImport())
         return int(m_store.unreadSnapshot(v, QDateTime::currentSecsSinceEpoch(), searchFor(v),
@@ -377,7 +378,7 @@ int AppController::prepareMarkAllRead() {
     m_confirmExpired = false;
     if (todayMovedUnderAction(int(m_view.kind))) {
         m_confirmReadIds.clear();
-        return 0;
+        return -1;
     }
     m_confirmReadIds = m_store.unreadSnapshot(m_view, QDateTime::currentSecsSinceEpoch(), searchFor(m_view),
                                              readOnlyAccounts(), m_articles.previews());

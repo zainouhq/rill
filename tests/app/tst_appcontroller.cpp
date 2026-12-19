@@ -2242,7 +2242,7 @@ private slots:
         QCOMPARE(listed(*e.c.articles()), QStringList({"sunday"}));
         // Counting and marking check the day themselves.
         now = QDateTime({2026, 3, 30}, {0, 1}, zone);
-        QCOMPARE(e.c.unreadCountInView(int(ViewKind::Today), 0), 0);
+        QCOMPARE(e.c.unreadCountInView(int(ViewKind::Today), 0), -1);
         QCOMPARE(e.c.markAllRead(int(ViewKind::Today), 0), 0);
         QVERIFY(!e.store.article(idOf(e.store, "sunday"))->isRead);
         QVERIFY(listed(*e.c.articles()).isEmpty());
@@ -2287,12 +2287,14 @@ private slots:
         addDated(e.store, e.local(), "https://x/feed", {
             {"monday", QDateTime({2026, 6, 15}, {9, 0}, zone)},
             {"tuesday", QDateTime({2026, 6, 16}, {6, 0}, zone)},
+            {"wednesday", QDateTime({2026, 6, 17}, {7, 0}, zone)},
+            {"monday again", QDateTime({2026, 6, 19}, {7, 0}, zone)},
         });
         e.c.selectView(int(ViewKind::Today), 0);
         QCOMPARE(listed(*e.c.articles()), QStringList({"monday"}));
         now = QDateTime({2026, 6, 16}, {8, 0}, zone);               // the user presses A on yesterday's list
         QSignalSpy toast(&e.c, &AppController::toast);
-        QCOMPARE(e.c.unreadCountInView(int(ViewKind::Today), 0), 0);
+        QCOMPARE(e.c.unreadCountInView(int(ViewKind::Today), 0), -1);   // Main.qml stops there
         QCOMPARE(toast.count(), 1);
         QVERIFY(toast.first().first().toString().contains("day changed"));
         QCOMPARE(listed(*e.c.articles()), QStringList({"tuesday"}));
@@ -2305,18 +2307,20 @@ private slots:
         // The same holds when the count is skipped or a search confirms at once.
         now = QDateTime({2026, 6, 17}, {8, 0}, zone);
         QCOMPARE(e.c.markAllRead(int(ViewKind::Today), 0), 0);
+        QVERIFY(!e.store.article(idOf(e.store, "wednesday"))->isRead);
         now = QDateTime({2026, 6, 18}, {8, 0}, zone);
         e.c.articles()->setSearchQuery("monday");
         now = QDateTime({2026, 6, 19}, {8, 0}, zone);
-        QCOMPARE(e.c.prepareMarkAllRead(), 0);
+        QCOMPARE(e.c.prepareMarkAllRead(), -1);
         QCOMPARE(e.c.confirmMarkAllRead(), 0);
         QCOMPARE(toast.count(), 3);
         QVERIFY(!e.store.article(idOf(e.store, "monday"))->isRead);
+        QVERIFY(!e.store.article(idOf(e.store, "monday again"))->isRead);
         // Another view is not affected by Today's day.
         e.c.articles()->setSearchQuery({});
         e.c.selectView(int(ViewKind::All), 0);
         now = QDateTime({2026, 6, 20}, {8, 0}, zone);
-        QCOMPARE(e.c.unreadCountInView(int(ViewKind::All), 0), 1);
+        QCOMPARE(e.c.unreadCountInView(int(ViewKind::All), 0), 3);
         QCOMPARE(toast.count(), 3);
     }
     void markAllReadCountsAndQueues() {
