@@ -40,6 +40,35 @@ test "$("$app" --db "$home/feeds.db" articles --json)" = '{"command":"articles",
 # Write commands open the library without a display, whatever QT_QPA_PLATFORM says, also in the packaged app.
 expect_result 1 "No article 999999" star 999999
 expect_result 0 "<opml" export --timeout 5
+# A save extracts the page with the bundled WebEngine and Readability, still without a display. Its own
+# library keeps the query fixtures below empty.
+env -u QT_QPA_PLATFORM "$app" --db "$home/packaged.db" --import "$opml" >/dev/null
+python3 - "$app" "$home/packaged.db" <<'PY'
+import json, os, subprocess, sys, threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+app, db = sys.argv[1:]
+page = ('<html><head><title>Packaged</title></head><body><article><h1>Packaged</h1>'
+        + '<p>The bundled reader extracted this paragraph about tidal patterns along the northern coast.</p>' * 12
+        + '</article></body></html>').encode()
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args): pass
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/html')
+        self.send_header('Content-Length', str(len(page)))
+        self.end_headers()
+        self.wfile.write(page)
+server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+env = dict(os.environ)
+if os.getuid() == 0:
+    env['QTWEBENGINE_CHROMIUM_FLAGS'] = '--no-sandbox --disable-gpu'
+p = subprocess.run([app, 'save', f'http://127.0.0.1:{server.server_port}/post', '--db', db, '--json'],
+                   env=env, capture_output=True, timeout=120)
+assert p.returncode == 0, p
+assert json.loads(p.stdout)['item']['extracted'] is True, p
+server.shutdown()
+PY
 
 # The packaging job already ran the fixture suite before bundling. Avoid
 # extracting the entire AppImage again for every synthetic query.

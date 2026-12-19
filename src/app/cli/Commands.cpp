@@ -291,6 +291,10 @@ int runLibraryQuery(const QStringList& arguments) {
     return runQuery(request);
 }
 
+#ifdef Q_OS_MACOS
+void keepOutOfDock();   // MacBackground.mm
+#endif
+
 // Write commands (RILL-47). They change the library or reach the network, so they run in whichever process
 // owns the library: the window if it is open on the same database, otherwise this process, which takes the
 // single-instance lock and serves other command-line requests until its own work ends. Requests it has not
@@ -549,11 +553,17 @@ int runWrite(const Action& a, char* program) {
     // Never shows a window: stay off the display server, even one QT_QPA_PLATFORM names, and work over SSH.
     qputenv("QT_QPA_PLATFORM", "offscreen");
     qunsetenv("QT_QPA_PLATFORMTHEME");
+#elif defined(Q_OS_MACOS)
+    // The bundle ships only the Cocoa platform. Do not turn this run into a foreground app.
+    qputenv("QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM", "1");
 #endif
     QtWebEngineQuick::initialize();   // extraction runs Readability in a hidden page
     static int argc = 1;
     static char* argv[] = {program, nullptr};
     QGuiApplication app(argc, argv);
+#ifdef Q_OS_MACOS
+    keepOutOfDock();
+#endif
     QCoreApplication::setApplicationName("rill");
     QCoreApplication::setApplicationVersion(rill::version());
     const QDeadlineTimer deadline(a.timeoutMs);
