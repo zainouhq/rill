@@ -1915,7 +1915,9 @@ std::optional<UndoReadResult> Store::undoMarkRead(qint64 accountId, const QList<
 
 qint64 Store::saveReadLater(qint64 feedId, const QString& url, qint64 now) {
     // The row and its saved item commit together, so a save never leaves an article without its uid.
-    if (!beginBulk()) return 0;
+    // Each of these writes reads first: take the writer up front, so another connection's commit in
+    // between cannot fail the write. The same holds for the tag changes below.
+    if (!beginBulk(true)) return 0;
     qint64 id = 0;
     QSqlQuery find(m_db);
     find.prepare("SELECT id FROM articles WHERE feed_id = ? AND guid = ?");
@@ -2054,7 +2056,7 @@ TagChange Store::findOrCreateTag(const QString& label) {
 
 TagChange Store::createTag(const QString& label) {
     if (const auto error = tagLabelError(label); !error.isEmpty()) return tagRefused(error);
-    if (!beginBulk()) return tagRefused(kTagWriteFailed);
+    if (!beginBulk(true)) return tagRefused(kTagWriteFailed);
     auto result = findOrCreateTag(label);
     if (!endBulk(result.ok()) && result.ok()) return tagRefused(kTagWriteFailed);
     return result;
@@ -2062,7 +2064,7 @@ TagChange Store::createTag(const QString& label) {
 
 TagChange Store::tagArticle(qint64 articleId, const QString& label) {
     if (const auto error = tagLabelError(label); !error.isEmpty()) return tagRefused(error);
-    if (!beginBulk()) return tagRefused(kTagWriteFailed);
+    if (!beginBulk(true)) return tagRefused(kTagWriteFailed);
     if (!ensureSavedItem(articleId)) {
         // Nothing was written unless the lookup itself failed.
         const bool failed = m_bulkFailed;
@@ -2083,7 +2085,7 @@ TagChange Store::tagArticle(qint64 articleId, const QString& label) {
 }
 
 bool Store::untagArticle(qint64 articleId, qint64 tagId) {
-    if (!beginBulk()) return false;
+    if (!beginBulk(true)) return false;
     QSqlQuery q(m_db);
     q.prepare("DELETE FROM saved_item_tags WHERE article_id = ? AND tag_id = ?");
     q.addBindValue(articleId);
@@ -2095,7 +2097,7 @@ bool Store::untagArticle(qint64 articleId, qint64 tagId) {
 
 TagChange Store::renameTag(qint64 id, const QString& label) {
     if (const auto error = tagLabelError(label); !error.isEmpty()) return tagRefused(error);
-    if (!beginBulk()) return tagRefused(kTagWriteFailed);
+    if (!beginBulk(true)) return tagRefused(kTagWriteFailed);
     const QString key = tagKey(label);
     auto result = tagFound(id);
     QSqlQuery current(m_db);
@@ -2132,7 +2134,7 @@ TagChange Store::renameTag(qint64 id, const QString& label) {
 }
 
 bool Store::mergeTags(qint64 from, qint64 into) {
-    if (from == into || !beginBulk()) return false;
+    if (from == into || !beginBulk(true)) return false;
     QSqlQuery both(m_db);
     both.prepare("SELECT COUNT(*) FROM tags WHERE id IN (?, ?)");
     both.addBindValue(from);
@@ -2159,7 +2161,7 @@ bool Store::mergeTags(qint64 from, qint64 into) {
 }
 
 bool Store::removeTag(qint64 id) {
-    if (!beginBulk()) return false;
+    if (!beginBulk(true)) return false;
     QSqlQuery unlink(m_db);
     unlink.prepare("DELETE FROM saved_item_tags WHERE tag_id = ?");
     unlink.addBindValue(id);
