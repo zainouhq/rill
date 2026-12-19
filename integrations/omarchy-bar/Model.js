@@ -188,12 +188,13 @@ function parseRefresh(text) {
     return { ok: true, failed: failed }
 }
 
-// The process of the window that `open` showed the story in, or 0 when the reply names none (a window from
-// before RILL-48's focus step). Linux process IDs stay below 2^22; anything else is not one.
+// Linux process IDs stay below 2^22; anything else is not one. 1 is init, never Rill.
 function isPid(value) {
     return typeof value === "number" && Math.floor(value) === value && value > 1 && value <= 4194304
 }
 
+// The process of the window that `open` showed the story in, or 0 when the reply names none (a window from
+// before RILL-48's focus step).
 function parseOpenedPid(text) {
     var r = parse(text, "open")
     if (!r.ok || !r.value.window || typeof r.value.window !== "object") return 0

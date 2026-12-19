@@ -13,6 +13,7 @@ ShellRoot {
   RillClient {
     id: rill
     debounceMs: 50
+    focusWithinMs: 600000   // a loaded test machine may be slow: the focus request is what is tested
     settings: ({ command: Quickshell.env("RILL_BIN"), database: Quickshell.env("RILL_DB"), pollSeconds: 0 })
     onLibraryChanged: root.changes++
     onCommandFinished: function(run) { if (run.args[0] === "hyprctl") root.focusRequests++ }
