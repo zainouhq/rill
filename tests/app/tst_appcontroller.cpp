@@ -2247,6 +2247,36 @@ private slots:
         QVERIFY(!e.store.article(idOf(e.store, "sunday"))->isRead);
         QVERIFY(listed(*e.c.articles()).isEmpty());
     }
+    void todayConfirmationExpiredByTheTimerSaysSo() {
+        // The usual case: the window is awake with the dialog open, and the timer moves Today first.
+        Env e;
+        const QTimeZone zone("Europe/Bratislava");
+        QDateTime now({2026, 10, 25}, {23, 59}, zone);
+        e.c.setDayCheckInterval(10);
+        e.c.setClock([&now] { return now; });
+        addDated(e.store, e.local(), "https://x/feed", {
+            {"sunday", QDateTime({2026, 10, 25}, {23, 0}, zone)},
+            {"monday", QDateTime({2026, 10, 26}, {0, 0, 30}, zone)},
+        });
+        e.c.selectView(int(ViewKind::Today), 0);
+        QCOMPARE(e.c.prepareMarkAllRead(), 1);
+        now = QDateTime({2026, 10, 26}, {0, 1}, zone);
+        QTRY_COMPARE(listed(*e.c.articles()), QStringList({"monday"}));
+        QSignalSpy toast(&e.c, &AppController::toast);
+        QCOMPARE(e.c.confirmMarkAllRead(), 0);
+        QCOMPARE(toast.count(), 1);
+        QVERIFY(!e.store.article(idOf(e.store, "sunday"))->isRead);
+        QVERIFY(!e.store.article(idOf(e.store, "monday"))->isRead);
+        // A cancelled or answered confirmation leaves nothing behind for the next one.
+        QCOMPARE(e.c.confirmMarkAllRead(), 0);
+        QCOMPARE(toast.count(), 1);
+        QCOMPARE(e.c.prepareMarkAllRead(), 1);
+        e.c.cancelMarkAllRead();
+        now = QDateTime({2026, 10, 27}, {0, 1}, zone);
+        QTRY_VERIFY(listed(*e.c.articles()).isEmpty());
+        QCOMPARE(e.c.confirmMarkAllRead(), 0);
+        QCOMPARE(toast.count(), 1);
+    }
     void markAllReadCountsAndQueues() {
         Env e;
         const qint64 feed = e.addFeedWithArticles("https://x/feed", 3);

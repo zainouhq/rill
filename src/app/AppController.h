@@ -70,7 +70,7 @@ public:
     Q_INVOKABLE bool hasReadOnlyUnread() const;
     Q_INVOKABLE int prepareMarkAllRead();
     Q_INVOKABLE int confirmMarkAllRead();
-    Q_INVOKABLE void cancelMarkAllRead() { m_confirmReadIds.clear(); }
+    Q_INVOKABLE void cancelMarkAllRead() { m_confirmReadIds.clear(); m_confirmExpired = false; }
     Q_INVOKABLE int undoMarkRead();
     Q_INVOKABLE int markAllRead(int viewKind, const QVariant& idValue);
     Q_INVOKABLE void openInBrowser(const QString& url, bool background);
@@ -212,7 +212,7 @@ private:
     void applySettings();
     rill::ArticleDocumentOptions documentOptions() const;
     rill::ViewSelector scoped(int viewKind, qint64 id) const;
-    bool checkDay();                            // moves Today to the clock's current day; true if it moved
+    void checkDay();                            // moves Today to the clock's current day
     void scheduleDayCheck();
     void openView(int viewKind, qint64 id);     // selectView without the checks; holds the view's sidebar row
     QNetworkAccessManager* networkManager();
@@ -242,6 +242,7 @@ private:
     rill::ViewSelector m_view;
     QHash<qint64, qint64> m_confirmReadIds;
     bool m_confirmIncludesHidden = false;
+    bool m_confirmExpired = false;          // Today moved to a new day while a confirmation was open
     // Shared with preview workers, so a superseded request skips its scan.
     std::shared_ptr<std::atomic<quint64>> m_previewGeneration = std::make_shared<std::atomic<quint64>>(0);
     rill::MarkAllReadResult m_lastMarkRead;

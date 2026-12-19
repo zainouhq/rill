@@ -165,21 +165,20 @@ void AppController::setDayCheckInterval(int ms) {
     scheduleDayCheck();
 }
 
-bool AppController::checkDay() {
+void AppController::checkDay() {
     const auto day = localDay(m_clock());
-    const bool changed = day != m_today;
-    if (changed) {
+    if (day != m_today) {
         m_today = day;
         m_sidebar.setToday(day);
         if (m_view.kind == ViewKind::Today) {
-            // A confirmation counted the previous day's articles.
+            // A confirmation counted the previous day's articles. Accepting it says so.
+            if (!m_confirmReadIds.isEmpty()) m_confirmExpired = true;
             m_confirmReadIds.clear();
             m_view.day = day;
             m_articles.setDay(day);
         }
     }
     scheduleDayCheck();
-    return changed;
 }
 
 // Timers stop while a machine sleeps and a time zone can change at any moment, so the wait is
@@ -366,6 +365,7 @@ bool AppController::hasReadOnlyUnread() const {
 
 int AppController::prepareMarkAllRead() {
     checkDay();
+    m_confirmExpired = false;
     m_confirmReadIds = m_store.unreadSnapshot(m_view, QDateTime::currentSecsSinceEpoch(), searchFor(m_view),
                                              readOnlyAccounts(), m_articles.previews());
     m_confirmIncludesHidden = m_view.includeHidden;
@@ -373,7 +373,8 @@ int AppController::prepareMarkAllRead() {
 }
 
 int AppController::confirmMarkAllRead() {
-    if (checkDay() && m_view.kind == ViewKind::Today && m_confirmReadIds.isEmpty()) {
+    checkDay();
+    if (std::exchange(m_confirmExpired, false)) {
         emit toast(QStringLiteral("The day changed, so nothing was marked as read."));
         return 0;
     }
