@@ -1,0 +1,254 @@
+#include "ContentFilter.h"
+#include <QElapsedTimer>
+#include <QSet>
+
+namespace rill {
+
+namespace {
+
+// PCRE2 lets a pattern lower, never raise, its backtracking limit. A match
+// that reaches it fails instead of running on, after well under a millisecond.
+constexpr int kMatchLimit = 200000;
+// A bound this large backtracks like an unbounded repeat.
+constexpr int kLargeBound = 100;
+constexpr int kProbeLength = 300;
+
+QString limited(const QString& body, int matchLimit) {
+    return QStringLiteral("(*LIMIT_MATCH=%1)(*LIMIT_DEPTH=2000)").arg(matchLimit) + body;
+}
+
+constexpr auto kOptions = QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption
+    | QRegularExpression::DontCaptureOption;
+
+QString backReference() { return QStringLiteral("Back-references aren't supported in rules."); }
+QString recursion() { return QStringLiteral("Recursion and subroutine calls aren't supported in rules."); }
+QString nested() {
+    return QStringLiteral("Nested repetition such as (a+)+ is too slow to run on every article. Repeat the inner part only once.");
+}
+
+bool isWordChar(QChar c) { return c.isLetterOrNumber() || c.isMark() || c == u'_'; }
+
+struct Quantifier { bool present = false, multiple = false, unbounded = false; };
+
+// Reads a quantifier at `i`, including a lazy or possessive suffix. A brace
+// that does not form a valid quantifier is a literal, as in PCRE2.
+Quantifier readQuantifier(const QString& p, qsizetype& i) {
+    Quantifier q;
+    if (i >= p.size()) return q;
+    const QChar c = p[i];
+    if (c == u'*' || c == u'+') {
+        q = {true, true, true};
+        ++i;
+    } else if (c == u'?') {
+        q = {true, false, false};
+        ++i;
+    } else if (c == u'{') {
+        static const QRegularExpression brace(QStringLiteral("^\\{\\s*(\\d*)\\s*(,\\s*(\\d*)\\s*)?\\}"));
+        const auto m = brace.matchView(QStringView(p).mid(i));
+        if (!m.hasMatch() || (m.capturedView(1).isEmpty() && (!m.hasCaptured(2) || m.capturedView(3).isEmpty())))
+            return q;
+        const bool comma = m.hasCaptured(2);
+        const auto upper = comma ? m.capturedView(3) : m.capturedView(1);
+        const qint64 max = upper.isEmpty() ? -1 : upper.toLongLong();
+        q.present = true;
+        q.unbounded = max < 0 || max > kLargeBound;
+        q.multiple = q.unbounded || max > 1;
+        i += m.capturedLength(0);
+    }
+    if (q.present && i < p.size() && (p[i] == u'?' || p[i] == u'+')) ++i;
+    return q;
+}
+
+// Rejects constructs whose cost grows exponentially with the text, and those
+// whose meaning depends on more than the text at one position.
+QString structureError(const QString& p) {
+    // One entry per open group: whether anything inside repeats without bound.
+    QList<bool> groups{false};
+    qsizetype i = 0;
+    const auto repeatAtom = [&](bool innerUnbounded) -> QString {
+        const auto q = readQuantifier(p, i);
+        if (innerUnbounded && q.multiple) return nested();
+        if (innerUnbounded || q.unbounded) groups.last() = true;
+        return {};
+    };
+    while (i < p.size()) {
+        const QChar c = p[i];
+        if (c == u'\\') {
+            const QChar d = i + 1 < p.size() ? p[i + 1] : QChar();
+            if ((d.isDigit() && d != u'0') || d == u'k' || d == u'g') return backReference();
+            if (d == u'Q') {
+                const auto end = p.indexOf(QStringLiteral("\\E"), i + 2);
+                i = end < 0 ? p.size() : end + 2;
+                continue;   // a quantifier after \E applies only to the last literal
+            }
+            i += 2;
+            if (i < p.size() && p[i] == u'{' && QStringLiteral("pPxoN").contains(d)) {
+                const auto end = p.indexOf(u'}', i);
+                i = end < 0 ? p.size() : end + 1;
+            }
+            if (const auto error = repeatAtom(false); !error.isEmpty()) return error;
+            continue;
+        }
+        if (c == u'[') {
+            qsizetype j = i + 1;
+            if (j < p.size() && p[j] == u'^') ++j;
+            if (j < p.size() && p[j] == u']') ++j;
+            while (j < p.size() && p[j] != u']') {
+                if (p[j] == u'\\') j += 2;
+                else if (p[j] == u'[' && j + 1 < p.size() && p[j + 1] == u':') {
+                    const auto end = p.indexOf(QStringLiteral(":]"), j + 2);
+                    j = end < 0 ? p.size() : end + 2;
+                } else ++j;
+            }
+            i = j + 1;
+            if (const auto error = repeatAtom(false); !error.isEmpty()) return error;
+            continue;
+        }
+        if (c == u'(') {
+            const QStringView rest = QStringView(p).mid(i + 1);
+            if (rest.startsWith(u'*')) return QStringLiteral("Pattern control verbs such as (*FAIL) aren't supported in rules.");
+            if (rest.startsWith(u'?')) {
+                const QStringView after = rest.mid(1);
+                if (after.startsWith(u'C')) return QStringLiteral("Callouts aren't supported in rules.");
+                if (after.startsWith(u'R') || after.startsWith(u'&') || after.startsWith(u"P>")
+                    || (!after.isEmpty() && (after[0].isDigit() || ((after[0] == u'+' || after[0] == u'-') && after.size() > 1 && after[1].isDigit()))))
+                    return recursion();
+                if (after.startsWith(u"P=")) return backReference();
+                qsizetype j = i + 2;
+                if (after.startsWith(u"<=") || after.startsWith(u"<!")) j += 2;
+                else if (after.startsWith(u'<') || after.startsWith(u'\'') || after.startsWith(u"P<")) {
+                    const auto end = p.indexOf(after.startsWith(u'\'') ? u'\'' : u'>', j + (after.startsWith(u'\'') ? 1 : 0) + 1);
+                    if (end < 0) return {};   // the compiler reports the syntax error
+                    j = end + 1;
+                } else if (!after.isEmpty() && QStringLiteral(":=!>|").contains(after[0])) ++j;
+                else {
+                    // Inline options, alone (?i) or scoping a group (?i:...).
+                    while (j < p.size() && (p[j].isLetter() || p[j] == u'-' || p[j] == u'^')) ++j;
+                    if (j < p.size() && p[j] == u')') { i = j + 1; continue; }
+                    ++j;
+                }
+                i = j;
+            } else ++i;
+            groups.append(false);
+            continue;
+        }
+        if (c == u')') {
+            ++i;
+            if (groups.size() < 2) continue;   // the compiler reports the syntax error
+            const bool inner = groups.takeLast();
+            if (const auto error = repeatAtom(inner); !error.isEmpty()) return error;
+            continue;
+        }
+        ++i;
+        if (c == u'|' || c == u'^' || c == u'$') continue;
+        if (const auto error = repeatAtom(false); !error.isEmpty()) return error;
+    }
+    return {};
+}
+
+// Strings made of the pattern's own characters make an ambiguous pattern
+// backtrack. Each ends in a character no ordinary rule expects.
+QStringList probes(const QString& pattern) {
+    QSet<QChar> seen;
+    QString chars = QStringLiteral("a1 ");
+    for (const QChar c : pattern) {
+        const QChar lower = c.toLower();
+        if ((lower.isLetterOrNumber() || lower == u'_') && !seen.contains(lower) && chars.size() < 12) {
+            seen.insert(lower);
+            chars += lower;
+        }
+    }
+    QStringList out;
+    for (const QChar c : chars) out << QString(kProbeLength, c) + QChar(0x1);
+    out << QStringLiteral("ab ").repeated(kProbeLength / 3) + QChar(0x1);
+    return out;
+}
+
+}
+
+QString ContentFilter::validate(const FilterRule& rule) {
+    const auto pattern = rule.regex ? rule.pattern : rule.pattern.simplified();
+    if (pattern.trimmed().isEmpty()) return QStringLiteral("Enter a word, phrase or regular expression.");
+    if (pattern.size() > ContentFilter::kMaxPatternLength)
+        return QStringLiteral("Use at most %1 characters.").arg(ContentFilter::kMaxPatternLength);
+    if (!rule.title && !rule.summary) return QStringLiteral("Match the title or summary, or both.");
+    if (rule.regex) {
+        const QRegularExpression syntax(pattern);
+        if (!syntax.isValid())
+            return QStringLiteral("Invalid regular expression at character %1: %2")
+                .arg(syntax.patternErrorOffset() + 1).arg(syntax.errorString());
+        if (const auto error = structureError(pattern); !error.isEmpty()) return error;
+    }
+    const auto expression = ContentFilter::compile(rule);
+    if (!expression.isValid()) return QStringLiteral("Invalid regular expression: %1").arg(expression.errorString());
+    if (expression.match(QString()).hasMatch())
+        return QStringLiteral("This pattern matches empty text, so it would hide every article.");
+    if (!rule.regex) return {};
+    // Qt reports a match that hit the backtracking limit as no match. Time
+    // each probe under two limits instead: an ordinary pattern stops long
+    // before either, while one that runs until stopped takes about four
+    // times longer under the larger limit, on any machine.
+    QRegularExpression wider(limited(pattern, kMatchLimit * 4), kOptions);
+    wider.optimize();
+    QElapsedTimer timer;
+    for (const auto& text : probes(pattern)) {
+        qint64 narrowNanos = 0, wideNanos = 0;
+        for (int round = 0; round < 2; ++round) {   // the first round also compiles both
+            timer.start();
+            (void)expression.match(text);
+            narrowNanos = timer.nsecsElapsed();
+            timer.start();
+            (void)wider.match(text);
+            wideNanos = timer.nsecsElapsed();
+        }
+        if (wideNanos > 100'000 && wideNanos > 2 * narrowNanos)
+            return QStringLiteral("This pattern is too slow to run on every article. Simplify repeated or alternative parts.");
+    }
+    return {};
+}
+
+QRegularExpression ContentFilter::compile(const FilterRule& rule) {
+    QString body;
+    if (rule.regex) {
+        body = rule.pattern;
+    } else {
+        const auto words = rule.pattern.simplified();
+        QStringList parts;
+        for (const auto& word : words.split(u' ', Qt::SkipEmptyParts)) parts << QRegularExpression::escape(word);
+        body = parts.join(QStringLiteral("\\s+"));
+        // A word edge needs a boundary; a symbol such as + in C++ does not.
+        if (!words.isEmpty() && isWordChar(words.front())) body.prepend(QStringLiteral("(?<![\\w\\p{M}])"));
+        if (!words.isEmpty() && isWordChar(words.back())) body.append(QStringLiteral("(?![\\w\\p{M}])"));
+    }
+    QRegularExpression expression(limited(body, kMatchLimit), kOptions);
+    expression.optimize();
+    return expression;
+}
+
+ContentFilter::ContentFilter(const QList<FilterRule>& rules) {
+    for (const auto& rule : rules) {
+        if (!rule.enabled || !validate(rule).isEmpty()) continue;
+        m_rules.append({rule.id, compile(rule), rule.title, rule.summary});
+    }
+}
+
+std::optional<qint64> ContentFilter::matchingRule(const QString& title, const QString& summary, Stats* stats) const {
+    const QStringView t = QStringView(title).left(kMaxFieldLength), s = QStringView(summary).left(kMaxFieldLength);
+    QElapsedTimer timer;
+    for (const auto& rule : m_rules) {
+        if (stats) timer.start();
+        const bool hit = (rule.title && rule.expression.matchView(t).hasMatch())
+            || (rule.summary && rule.expression.matchView(s).hasMatch());
+        if (stats) {
+            auto& entry = (*stats)[rule.id];
+            const auto spent = timer.nsecsElapsed();
+            ++entry.evaluations;
+            entry.nanos += spent;
+            entry.worstNanos = std::max(entry.worstNanos, spent);
+        }
+        if (hit) return rule.id;
+    }
+    return std::nullopt;
+}
+
+}
