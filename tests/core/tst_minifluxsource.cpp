@@ -61,6 +61,22 @@ class tst_minifluxsource : public QObject {
             else store.setRead(articleId, action == "read");
             engine.queue().record(account ? account : id, articleId, action, 1797555600);
         }
+        Result<Unit> change(SubscriptionChange c, qint64 account = 0) {
+            c.accountId = account ? account : id;
+            std::optional<Result<Unit>> reply;
+            engine.applySubscriptionChange(c, [&](Result<Unit> r) { reply = r; });
+            if (!QTest::qWaitFor([&] { return reply.has_value() && !engine.isSyncing(); }, 10000))
+                return Result<Unit>::failure("timed out");
+            return *reply;
+        }
+        qint64 feed(const QString& remoteId, qint64 account = 0) {
+            for (const auto& f : store.feeds(account ? account : id)) if (f.remoteId == remoteId) return f.id;
+            return 0;
+        }
+        qint64 folder(const QString& remoteId, qint64 account = 0) {
+            for (const auto& f : store.folders(account ? account : id)) if (f.remoteId == remoteId) return f.id;
+            return 0;
+        }
         QStringList writes(const QString& method) const {
             QStringList out;
             for (const auto& w : server.writes)
@@ -803,6 +819,147 @@ private slots:
         QCOMPARE(other.unread, (QSet<qint64>{21, 22}));
         QVERIFY(!e.store.article(e.article("22", second))->isStarred);
         QVERIFY(!e.store.article(e.article("21", second))->isRead);
+    }
+
+    void subscribeAfterLostReplyAddsOneFeed() {
+        using Kind = SubscriptionChange::Kind;
+        Env e;
+        QVERIFY(e.refresh());
+        SubscriptionChange add{Kind::Subscribe};
+        add.url = "https://example.test/new";
+        e.server.stallAfterApply = [](const auto& req) { return req.method == "POST"; };
+        auto reply = e.change(add);
+        QVERIFY2(reply.ok, qPrintable(reply.error));
+        QCOMPARE(e.server.feeds.size(), 2);
+        QVERIFY(e.feed("100"));
+        QCOMPARE(e.store.feed(e.feed("100"))->folderId, e.folder("2"));
+        // Repeating the request finds the subscription instead of adding another.
+        e.server.stallAfterApply = nullptr;
+        reply = e.change(add);
+        QVERIFY2(reply.ok, qPrintable(reply.error));
+        QCOMPARE(e.writes("POST").size(), 1);
+        QCOMPARE(e.server.feeds.size(), 2);
+        QCOMPARE(e.store.feeds(e.id).size(), 2);
+    }
+
+    void renameAndMoveFeeds() {
+        using Kind = SubscriptionChange::Kind;
+        Env e;
+        e.server.categories.insert(5, "Tech");
+        QVERIFY(e.refresh());
+        const auto daily = e.feed("3");
+        auto edit = [&](Kind kind, const QString& title, const QString& category) {
+            SubscriptionChange c{kind};
+            c.feedId = daily;
+            c.title = title;
+            c.category = category;
+            return e.change(c);
+        };
+        auto reply = edit(Kind::RenameFeed, " Morning ", {});
+        QVERIFY2(reply.ok, qPrintable(reply.error));
+        QCOMPARE(e.server.feeds.first().title, "Morning");
+        QCOMPARE(e.store.feed(daily)->title, "Morning");
+        // Miniflux matches category names without regard to case.
+        reply = edit(Kind::MoveFeed, {}, "tech");
+        QVERIFY2(reply.ok, qPrintable(reply.error));
+        QCOMPARE(e.server.feeds.first().category, 5);
+        QCOMPARE(e.store.feed(daily)->folderId, e.folder("5"));
+        QVERIFY(e.writes("POST").isEmpty());
+        // A new category is created once, even when the reply is lost.
+        e.server.stallAfterApply = [](const auto& req) { return req.method == "POST"; };
+        reply = edit(Kind::MoveFeed, "Evening", "Science");
+        QVERIFY2(reply.ok, qPrintable(reply.error));
+        e.server.stallAfterApply = nullptr;
+        QCOMPARE(e.writes("POST").size(), 1);
+        QCOMPARE(e.server.categories.size(), 3);
+        QCOMPARE(e.server.feeds.first().category, 100);
+        QCOMPARE(e.server.feeds.first().title, "Evening");
+        QCOMPARE(e.store.folder(*e.store.feed(daily)->folderId)->title, "Science");
+        QCOMPARE(e.store.feed(daily)->id, daily);
+        // Miniflux has no default category to fall back to.
+        const auto before = e.server.writes.size();
+        reply = edit(Kind::MoveFeed, {}, "");
+        QVERIFY(!reply.ok);
+        QVERIFY2(reply.error.contains("category"), qPrintable(reply.error));
+        QCOMPARE(e.server.writes.size(), before);
+        QCOMPARE(e.store.feed(daily)->folderId, e.folder("100"));
+    }
+
+    void categoryRemovalNeverDeletesFeeds() {
+        using Kind = SubscriptionChange::Kind;
+        Env e;
+        e.server.categories.insert(5, "Empty");
+        QVERIFY(e.refresh());
+        const auto article = e.article("21");
+        auto folderChange = [&](Kind kind, const QString& remote, const QString& title = {}) {
+            SubscriptionChange c{kind};
+            c.folderId = e.folder(remote);
+            c.title = title;
+            return e.change(c);
+        };
+        // Deleting a Miniflux category deletes its feeds and their starred entries.
+        auto reply = folderChange(Kind::RemoveFolder, "2");
+        QVERIFY(!reply.ok);
+        QVERIFY2(reply.error.contains("Move or unsubscribe"), qPrintable(reply.error));
+        QVERIFY(e.server.writes.isEmpty());
+        QCOMPARE(e.server.feeds.size(), 1);
+        QVERIFY(e.folder("2") && e.feed("3") && e.store.article(article));
+        // The server is checked too: a feed added elsewhere protects the category.
+        e.server.feeds.append({4, "Elsewhere", "https://example.test/else", 5});
+        reply = folderChange(Kind::RemoveFolder, "5");
+        QVERIFY(!reply.ok);
+        QVERIFY(e.server.writes.isEmpty());
+        e.server.feeds.removeLast();
+        reply = folderChange(Kind::RenameFolder, "2", "empty");
+        QVERIFY(!reply.ok);
+        QVERIFY2(reply.error.contains("already has a category"), qPrintable(reply.error));
+        reply = folderChange(Kind::RenameFolder, "2", "Headlines");
+        QVERIFY2(reply.ok, qPrintable(reply.error));
+        QCOMPARE(e.server.categories.value(2), "Headlines");
+        QCOMPARE(e.store.folder(e.folder("2"))->title, "Headlines");
+        e.server.stallAfterApply = [](const auto& req) { return req.method == "DELETE"; };
+        reply = folderChange(Kind::RemoveFolder, "5");
+        QVERIFY2(reply.ok, qPrintable(reply.error));
+        QVERIFY(!e.server.categories.contains(5));
+        QVERIFY(!e.folder("5"));
+        // Unsubscribing empties the last category, which Miniflux needs to keep.
+        SubscriptionChange drop{Kind::Unsubscribe};
+        drop.feedId = e.feed("3");
+        reply = e.change(drop);
+        QVERIFY2(reply.ok, qPrintable(reply.error));
+        QVERIFY(e.server.feeds.isEmpty());
+        QVERIFY(!e.feed("3"));
+        e.server.stallAfterApply = nullptr;
+        const auto writes = e.server.writes.size();
+        reply = folderChange(Kind::RemoveFolder, "2");
+        QVERIFY(!reply.ok);
+        QVERIFY2(reply.error.contains("at least one category"), qPrintable(reply.error));
+        QCOMPARE(e.server.writes.size(), writes);
+        QVERIFY(e.folder("2"));
+    }
+
+    void subscriptionEditsStayWithTheirAccount() {
+        using Kind = SubscriptionChange::Kind;
+        Env e;
+        FakeMinifluxServer other;
+        const auto second = e.add(other, "Home");
+        QVERIFY(e.refresh());
+        SubscriptionChange move{Kind::MoveFeed};
+        move.feedId = e.feed("3");
+        move.category = "Elsewhere";
+        auto reply = e.change(move);
+        QVERIFY2(reply.ok, qPrintable(reply.error));
+        QCOMPARE(e.server.categories.size(), 2);
+        QVERIFY(other.writes.isEmpty());
+        QCOMPARE(other.categories.size(), 1);
+        QCOMPARE(e.store.folders(second).size(), 1);
+        QCOMPARE(e.store.feed(e.feed("3", second))->folderId, e.folder("2", second));
+        // A feed from the other account is never a valid target.
+        move.feedId = e.feed("3", second);
+        reply = e.change(move);
+        QVERIFY(!reply.ok);
+        QVERIFY(other.writes.isEmpty());
+        QCOMPARE(e.server.writes.size(), 2);
     }
 };
 QTEST_GUILESS_MAIN(tst_minifluxsource)

@@ -196,10 +196,11 @@ Result<Unit> SyncEngine::commitChange(const AccountRecord& account, const Subscr
     for (const auto& feed : m_store.feeds(account.id))
         if (feed.id != removing && !feed.remoteId.isEmpty() && !listed.contains(feed.remoteId))
             error = QStringLiteral("Subscriptions changed during the edit. Refresh to reconcile.");
-    // FreshRSS has the change by now. An edit queued meanwhile must not lose its
+    // The server has the change by now. An edit queued meanwhile must not lose its
     // feed or folder locally before it is sent, so leave the snapshot to a refresh.
     if (error.isEmpty() && !pendingConflict(account.id, change).isEmpty())
-        error = QStringLiteral("FreshRSS saved the change. Refresh to update Rill after queued edits are sent.");
+        error = QStringLiteral("%1 saved the change. Refresh to update Rill after queued edits are sent.")
+                    .arg(account.kind == "miniflux" ? QStringLiteral("Miniflux") : QStringLiteral("FreshRSS"));
     if (error.isEmpty() && change.kind == SubscriptionChange::Kind::RenameFolder) {
         // Carry the folder over to its new stream instead of replacing it.
         const auto dest = QStringLiteral("user/-/label/") + change.title.trimmed();

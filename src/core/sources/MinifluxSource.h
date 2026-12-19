@@ -14,7 +14,11 @@ public:
     // Miniflux marks whole streams read without a cutoff, so mark-all-read
     // queues the explicit entry IDs the user saw instead.
     static SourceCapabilities providerCapabilities() {
-        return {.syncRead = true, .syncStar = true, .markAllRead = false, .accountWideArticleIds = true};
+        using Kind = SubscriptionChange::Kind;
+        return {.syncRead = true, .syncStar = true, .markAllRead = false, .accountWideArticleIds = true,
+                .subscriptionChanges = {Kind::Subscribe, Kind::RenameFeed, Kind::MoveFeed, Kind::Unsubscribe,
+                                        Kind::RenameFolder, Kind::RemoveFolder},
+                .folderRemovalDeletesFeeds = true};
     }
     SourceCapabilities capabilities() const override { return providerCapabilities(); }
     void setDeadline(int ms) { m_client.setDeadline(ms); m_lookupDeadline = ms; }
@@ -25,6 +29,7 @@ public:
     void pushAction(const PendingAction& action, const std::optional<ArticleRecord>& article, Callback<Unit> done) override;
     int readBatchSize() const override { return 100; }
     void pushReadBatch(const QStringList& remoteIds, Callback<Unit> done) override;
+    void applySubscriptionChange(const SubscriptionChange& change, Callback<Unit> done) override;
 
 private:
     enum class Stream { Unread, Starred, Recent };
@@ -34,6 +39,13 @@ private:
     void connectAccount(Callback<Unit> done);
     void setStatus(const QList<qint64>& entries, const QString& status, Callback<Unit> done);
     void setStarred(qint64 entry, bool starred, Callback<Unit> done);
+    struct Edit;
+    void planChange(const std::shared_ptr<Edit>& edit, const SubscriptionSnapshot& before, Callback<Unit> done);
+    void moveFeed(const std::shared_ptr<Edit>& edit, const SubscriptionSnapshot& before, Callback<Unit> done);
+    void writeChange(const std::shared_ptr<Edit>& edit, const QByteArray& verb, const QString& path,
+                     const QJsonObject& body, Callback<Unit> done);
+    void confirmChange(const std::shared_ptr<Edit>& edit, const SubscriptionSnapshot& snapshot,
+                       const QString& writeError, Callback<Unit> done);
     void listSubscriptions(Callback<SubscriptionSnapshot> done);
     void page(Stream stream, int offset, int expected, qint64 previousId, Callback<ItemBatch> done, bool single = false);
     bool append(const QJsonObject& entry, Stream stream);

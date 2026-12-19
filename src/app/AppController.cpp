@@ -448,6 +448,12 @@ void AppController::setMarkReadOnScroll(qint64 accountId, bool on) {
     }
 }
 
+static QString providerName(const AccountRecord& account) {
+    if (account.kind == "freshrss") return QStringLiteral("FreshRSS");
+    if (account.kind == "miniflux") return QStringLiteral("Miniflux");
+    return account.name;
+}
+
 // Two accounts can share a name and host. The user and endpoint tell them apart.
 static QString accountLabel(const AccountRecord& account) {
     QString where = QUrl(account.endpoint).adjusted(QUrl::RemoveScheme | QUrl::RemoveUserInfo).toDisplayString().mid(2);
@@ -499,14 +505,17 @@ QVariantMap AppController::remoteFolderDetails(const QVariant& idValue) {
     const auto folder = m_store.folder(idValue.toLongLong());
     const auto account = folder && !folder->remoteId.isEmpty() ? m_store.account(folder->accountId) : std::nullopt;
     if (!account) return {};
-    const auto edits = m_engine.capabilities(*account).subscriptionChanges;
-    const bool rename = edits.contains(SubscriptionChange::Kind::RenameFolder);
-    const bool remove = edits.contains(SubscriptionChange::Kind::RemoveFolder);
+    const auto caps = m_engine.capabilities(*account);
+    const bool rename = caps.subscriptionChanges.contains(SubscriptionChange::Kind::RenameFolder);
+    const bool remove = caps.subscriptionChanges.contains(SubscriptionChange::Kind::RemoveFolder);
     if (!rename && !remove) return {};
     int feeds = 0;
     for (const auto& feed : m_store.feeds(account->id)) feeds += feed.folderId == folder->id;
+    // Where removal would delete the feeds too, only an empty category can go.
     return {{"id", itemKey(folder->id)}, {"title", folder->title}, {"stream", folder->remoteId},
-            {"accountName", accountLabel(*account)}, {"canRename", rename}, {"canRemove", remove}, {"feeds", feeds}};
+            {"accountName", accountLabel(*account)}, {"provider", providerName(*account)},
+            {"canRename", rename}, {"canRemove", remove}, {"feeds", feeds},
+            {"removalDeletesFeeds", caps.folderRemovalDeletesFeeds}};
 }
 
 void AppController::changeRemoteFolder(const QVariant& id, const QString& stream, const QString& title, bool removing) {
@@ -810,6 +819,9 @@ QVariantMap AppController::feedDetails(const QVariant& feedIdValue) {
     const auto folder = f->folderId ? m_store.folder(*f->folderId) : std::nullopt;
     return {{"stream", f->remoteId}, {"category", folder ? folder->title : QString()},
             {"accountName", account ? accountLabel(*account) : QString()},
+            {"provider", account ? providerName(*account) : QString()},
+            // FreshRSS keeps a default category. Miniflux files every feed under a named one.
+            {"defaultCategory", account && account->kind == "freshrss"},
             {"canRename", edits.contains(SubscriptionChange::Kind::RenameFeed)},
             {"canMove", edits.contains(SubscriptionChange::Kind::MoveFeed)},
             {"canUnsubscribe", edits.contains(SubscriptionChange::Kind::Unsubscribe)},

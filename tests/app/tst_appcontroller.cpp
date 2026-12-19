@@ -3522,6 +3522,49 @@ private slots:
         QCOMPARE(reopened.articles({ViewKind::ReadLater}).size(), 1);
     }
 
+    void minifluxSubscriptionsFromTheApp() {
+        Env e;
+        FakeMinifluxServer server;
+        QNetworkAccessManager nam;
+        auto keys = std::make_shared<FakeKeyring>();
+        e.c.setMinifluxKeyring(keys);
+        e.engine.setProviders(appProviders(e.store, nam, keys));
+        AccountRecord a;
+        a.kind = "miniflux"; a.name = "Work"; a.endpoint = server.endpoint(); a.username = "7"; a.authToken = "slot";
+        a.id = e.store.addAccount(a);
+        keys->write(MinifluxKeyring::slotFor(a), server.key.toUtf8());
+        QSignalSpy synced(&e.engine, &SyncEngine::finished);
+        e.engine.refreshAccount(a.id);
+        QTRY_COMPARE(synced.size(), 1);
+        const auto feed = e.store.feeds(a.id).first();
+        const auto choices = e.c.subscriptionAccounts();
+        QVERIFY(std::any_of(choices.cbegin(), choices.cend(), [&](const QVariant& c) {
+            return c.toMap().value("id") == itemKey(a.id);
+        }));
+        const auto details = e.c.feedDetails(feed.id);
+        QVERIFY(details.value("canRename").toBool() && details.value("canMove").toBool() && details.value("canUnsubscribe").toBool());
+        QCOMPARE(details.value("provider").toString(), "Miniflux");
+        QVERIFY(!details.value("defaultCategory").toBool());
+        const auto folder = e.c.remoteFolderDetails(*feed.folderId);
+        QVERIFY(folder.value("removalDeletesFeeds").toBool());
+        QCOMPARE(folder.value("feeds").toInt(), 1);
+        QSignalSpy edited(&e.c, &AppController::feedEditFinished);
+        // Category protection holds even if the dialog is bypassed.
+        e.c.changeRemoteFolder(*feed.folderId, folder.value("stream").toString(), {}, true);
+        QTRY_COMPARE(edited.size(), 1);
+        QVERIFY(edited.last().first().toString().contains("Move or unsubscribe"));
+        QVERIFY(server.writes.isEmpty());
+        QVERIFY(e.store.feed(feed.id));
+        e.c.changeRemoteFeed(feed.id, feed.remoteId, {}, QStringLiteral("Tech"), {});
+        QTRY_COMPARE(edited.size(), 2);
+        QVERIFY2(edited.last().first().toString().isEmpty(), qPrintable(edited.last().first().toString()));
+        QCOMPARE(server.feeds.first().category, 100);
+        QCOMPARE(e.store.folder(*e.store.feed(feed.id)->folderId)->title, "Tech");
+        e.c.changeRemoteFeed(feed.id, feed.remoteId, {}, QString(""), {});
+        QTRY_COMPARE(edited.size(), 3);
+        QVERIFY(edited.last().first().toString().contains("category"));
+        QCOMPARE(server.writes.size(), 2);
+    }
     void rotateDuringMinifluxRefresh() {
         Env e;
         FakeMinifluxServer server;

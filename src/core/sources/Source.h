@@ -42,6 +42,9 @@ struct SourceCapabilities {
     // may use bare article IDs for state snapshots and batched edits.
     bool accountWideArticleIds = false;
     QSet<SubscriptionChange::Kind> subscriptionChanges{};
+    // The server deletes a folder's feeds and their articles along with it, so
+    // RemoveFolder applies only to an empty folder.
+    bool folderRemovalDeletesFeeds = false;
 
     bool operator==(const SourceCapabilities&) const = default;
     bool supportsAction(const QString& action) const {
