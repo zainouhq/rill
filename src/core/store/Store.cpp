@@ -303,6 +303,7 @@ bool Store::endBulk(bool success) {
     const QSet<qint64> feedStates = std::exchange(m_pendingFeedStateChanged, {});
     if (!committed) {
         m_filterSerial = 0;   // the cached rules may describe the rolled-back state
+        ++m_writeStamp;       // and so may index choices made inside the batch
         emit bulkWriteFailed();
         return false;
     }
@@ -2240,12 +2241,12 @@ Store::DecisionReuse Store::setDecisionReuse(DecisionReuse reuse) { return std::
 std::optional<std::pair<bool, qint64>> Store::flaggedBacklogExceeds(ViewFilter filter, const QString& feedsSql,
                                                                     const QVariantList& feedBinds) const {
     // Count both sides through their indexes, each only up to a bound that doubles until one of
-    // them is counted whole. That costs about the smaller side, so neither a large scope nor a
-    // large backlog is read whole just to decide. Past the last bound both sides exceed a million
+    // them is counted whole. That reads a few times the smaller of the scope and half the backlog,
+    // so neither a large scope nor a large backlog is read whole just to decide. Past the last bound both sides exceed a million
     // rows: the scope's own index reads at most the scope, so it is preferred. (A scope that holds
     // most of such a backlog would have done better with the flag's index; at that size neither
     // count is affordable on every change.) The second value is how many index rows were read.
-    constexpr qint64 cap = 1 << 20;
+    const qint64 cap = s_decisionReuse.cap;
     QSqlQuery size(m_db), backlog(m_db);
     size.prepare("SELECT COUNT(*) FROM (SELECT 1 FROM articles WHERE feed_id IN (" + feedsSql + ") LIMIT ?)");
     backlog.prepare(filter == ViewFilter::Starred ? "SELECT COUNT(*) FROM (SELECT 1 FROM articles WHERE is_starred = 1 LIMIT ?)"

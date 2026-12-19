@@ -1782,6 +1782,12 @@ private slots:
         Store::setDecisionReuse({0, 0});
         QCOMPARE(s.walksOwnFeeds(quietUnread), std::optional<bool>(true));
         QCOMPARE(s.articlePage(quietUnread).rows.size(), 0);
+        // Past the cap, the scope's own index is taken without counting: the folder holds more
+        // than twice the backlog, which otherwise keeps the flag's index.
+        QCOMPARE(s.walksOwnFeeds(folder), std::optional<bool>(false));
+        Store::setDecisionReuse({0, 0, 512});   // below the first bound; applies to the next decision
+        s.setStarred(s.articles(quietAll, 1).first().id, true);
+        QCOMPARE(s.walksOwnFeeds(folder), std::optional<bool>(true));
     }
     // The first page of an account or folder: one that holds most of the library, and one that holds
     // a small part of it.

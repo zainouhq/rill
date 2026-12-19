@@ -256,8 +256,9 @@ public:
     // writes articles or feeds or another connection commits; an answer that read more than
     // minRead index rows is kept up to maxAgeMs regardless.
     std::optional<bool> walksOwnFeeds(const ViewSelector& view) const;
-    struct DecisionReuse { qint64 minRead = 65536; qint64 maxAgeMs = 30000; };
-    static DecisionReuse setDecisionReuse(DecisionReuse reuse);   // returns the previous setting
+    // cap: past it, with the backlog past twice it, the scope's index is taken without counting on.
+    struct DecisionReuse { qint64 minRead = 65536; qint64 maxAgeMs = 30000; qint64 cap = 1 << 20; };
+    static DecisionReuse setDecisionReuse(DecisionReuse reuse);   // returns the previous setting; applies to later decisions
 
     // pending actions
     qint64 enqueueAction(const PendingAction& a);
@@ -332,7 +333,7 @@ private:
     QString scopeFeeds(const ViewSelector& view, QVariantList& binds) const;
     // Whether the feeds feedsSql selects should walk their own index: the library holds over twice
     // as many rows with the filter's flag (Starred: starred, otherwise unread), or both sides
-    // exceed a million rows. Also how many index rows deciding read.
+    // exceed the cap (a million rows by default). Also how many index rows deciding read.
     std::optional<std::pair<bool, qint64>> flaggedBacklogExceeds(ViewFilter filter, const QString& feedsSql,
                                                                  const QVariantList& feedBinds) const;
     std::optional<QString> searchMatch(QSqlQuery& snapshot, const ViewSelector& view, const SearchQuery& query,
