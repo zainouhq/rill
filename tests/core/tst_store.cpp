@@ -9,6 +9,8 @@
 #include <QSqlDatabase>
 #include <QSqlError>
 #include <QSqlQuery>
+#include <QSignalSpy>
+#include <QRegularExpression>
 #include "store/Schema.h"
 #include "store/Store.h"
 #include "parse/HtmlText.h"
@@ -441,6 +443,9 @@ private slots:
             QVERIFY(q.exec(QString("UPDATE feeds SET always_reader_view=1 WHERE id=%1").arg(b)));
             // SQLite accepts any integer here; only canonical values may keep their meaning.
             QVERIFY(q.exec(QString("UPDATE feeds SET always_reader_view=2 WHERE id=%1").arg(c)));
+            QVERIFY(q.exec("DROP TABLE saved_item_tags"));
+            QVERIFY(q.exec("DROP TABLE tags"));
+            QVERIFY(q.exec("DROP TABLE saved_items"));
             QVERIFY(q.exec("UPDATE schema_version SET version=2"));
             QVERIFY(q.exec("CREATE TRIGGER reject_v3 BEFORE UPDATE ON schema_version BEGIN SELECT RAISE(ABORT,'stop'); END"));
             Store failed;
@@ -479,6 +484,9 @@ private slots:
             QVERIFY(q.exec("DROP TABLE filter_rules"));
             QVERIFY(q.exec("ALTER TABLE articles DROP COLUMN filtered"));
             QVERIFY(q.exec("DROP INDEX articles_published"));
+            QVERIFY(q.exec("DROP TABLE saved_item_tags"));
+            QVERIFY(q.exec("DROP TABLE tags"));
+            QVERIFY(q.exec("DROP TABLE saved_items"));
             QVERIFY(q.exec("UPDATE schema_version SET version=1"));
             const QStringList seed = {
                 "INSERT INTO accounts(id, kind, name, auth_token, last_sync_at) VALUES (1, 'local', 'Local', NULL, 0), (2, 'freshrss', 'FR', 'tok', 1234)",
@@ -2480,6 +2488,9 @@ private slots:
             // The v3 library as RILL-50 left it.
             QVERIFY(q.exec("DROP TABLE filter_rules"));
             QVERIFY(q.exec("ALTER TABLE articles DROP COLUMN filtered"));
+            QVERIFY(q.exec("DROP TABLE saved_item_tags"));
+            QVERIFY(q.exec("DROP TABLE tags"));
+            QVERIFY(q.exec("DROP TABLE saved_items"));
             QVERIFY(q.exec("UPDATE schema_version SET version=3"));
             QVERIFY(q.exec("CREATE TRIGGER reject_v4 BEFORE UPDATE ON schema_version BEGIN SELECT RAISE(ABORT,'stop'); END"));
             {
@@ -2543,6 +2554,9 @@ private slots:
             QSqlQuery q(db);
             // The v4 library as RILL-38 left it.
             QVERIFY(q.exec("DROP INDEX articles_published"));
+            QVERIFY(q.exec("DROP TABLE saved_item_tags"));
+            QVERIFY(q.exec("DROP TABLE tags"));
+            QVERIFY(q.exec("DROP TABLE saved_items"));
             QVERIFY(q.exec("UPDATE schema_version SET version=4"));
             QVERIFY(q.exec("CREATE TRIGGER reject_v5 BEFORE UPDATE ON schema_version BEGIN SELECT RAISE(ABORT,'stop'); END"));
             {
@@ -2873,6 +2887,336 @@ private slots:
         QCOMPARE(s.articles({ViewKind::All}).size(), 4);
         rule.pattern = "(bad"; rule.regex = true;
         QVERIFY(!s.previewFilterRule(rule).error.isEmpty());
+    }
+
+    // ---- Read Later tags ----------------------------------------------------
+
+    void savedItemsUpgradeRollsBackAndRetries() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("v5.db");
+        qint64 first = 0, second = 0, feedArticle = 0, count = 0;
+        {
+            Store s; QVERIFY(s.open(path));
+            const auto f = makeFixture(&s);
+            first = s.saveReadLater(f.readLaterFeed, "https://saved.example/one", 100);
+            second = s.saveReadLater(f.readLaterFeed, "https://saved.example/two", 200);
+            s.setReadLaterContent(second, "Two", {}, "<p>Second</p>");
+            s.setStarred(second, true);
+            s.upsertArticles(f.feedA, {item("g1", "Feed news", 1)}, 10);
+            for (const auto& a : s.articles({ViewKind::All})) if (a.feedId == f.feedA) feedArticle = a.id;
+            count = s.articles({ViewKind::All}).size();
+        }
+        const auto cleanup = qScopeGuard([] { QSqlDatabase::removeDatabase("v5"); });
+        {
+            auto db = QSqlDatabase::addDatabase("QSQLITE", "v5");
+            db.setDatabaseName(path);
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            // The v5 library as master left it.
+            QVERIFY(q.exec("DROP TABLE saved_item_tags"));
+            QVERIFY(q.exec("DROP TABLE tags"));
+            QVERIFY(q.exec("DROP TABLE saved_items"));
+            QVERIFY(q.exec("UPDATE schema_version SET version=5"));
+            QVERIFY(q.exec("CREATE TRIGGER reject_v6 BEFORE UPDATE ON schema_version BEGIN SELECT RAISE(ABORT,'stop'); END"));
+            {
+                Store failed; QString error;
+                QVERIFY(!failed.open(path, &error));
+                QVERIFY(!error.isEmpty());
+            }
+            QVERIFY(q.exec("SELECT version FROM schema_version"));
+            QVERIFY(q.next()); QCOMPARE(q.value(0).toInt(), 5);
+            q.finish();
+            QVERIFY(!q.exec("SELECT uid FROM saved_items"));              // nothing half-applied
+            QVERIFY(!q.exec("SELECT id FROM tags"));
+            {
+                // The read-only commands still read a version 5 library: tags are not part of them.
+                Store snapshot; QString error;
+                QVERIFY2(snapshot.openSnapshot(path, &error), qPrintable(error));
+                QCOMPARE(snapshot.articles({ViewKind::ReadLater}).size(), 2);
+            }
+            QVERIFY(q.exec("DROP TRIGGER reject_v6"));
+            db.close();
+        }
+        QString firstUid, secondUid;
+        {
+            Store s; QVERIFY(s.open(path));
+            QCOMPARE(s.schemaVersion(), schema::kVersion);
+            QCOMPARE(s.articles({ViewKind::All}).size(), count);         // no article lost or added
+            firstUid = s.savedItemUid(first).value_or(QString());
+            secondUid = s.savedItemUid(second).value_or(QString());
+            static const QRegularExpression hex("^[0-9a-f]{32}$");
+            QVERIFY2(hex.match(firstUid).hasMatch(), qPrintable(firstUid));
+            QVERIFY(hex.match(secondUid).hasMatch());
+            QVERIFY(firstUid != secondUid);
+            QCOMPARE(s.savedItemUid(feedArticle), std::optional<QString>(QString()));   // only saves get an item
+            QVERIFY(s.article(second)->isStarred);
+            QCOMPARE(s.article(second)->title, "Two");
+            QVERIFY(s.tagArticle(first, "Later").ok());
+            // Re-saving a migrated link keeps its row, its item and its tags.
+            const auto rl = s.feeds(s.accountByKind("readlater")->id).first().id;
+            QCOMPARE(s.saveReadLater(rl, "https://saved.example/one", 900), first);
+            QCOMPARE(s.savedItemUid(first).value_or(QString()), firstUid);
+        }
+        Store reopened; QVERIFY(reopened.open(path));
+        QCOMPARE(reopened.savedItemUid(first).value_or(QString()), firstUid);
+        QCOMPARE(reopened.savedItemUid(second).value_or(QString()), secondUid);
+        QCOMPARE(reopened.articleTags(first)->size(), 1);
+        Store snapshot; QString error;
+        QVERIFY2(snapshot.openSnapshot(path, &error), qPrintable(error));
+        QCOMPARE(snapshot.articles({ViewKind::ReadLater}).size(), 2);
+    }
+    void tagLabelsNormalize() {
+        QCOMPARE(Store::tagLabel("  Rust \t lang\n"), "Rust lang");
+        QCOMPARE(Store::tagKey("  Rust \t lang\n"), Store::tagKey("rust LANG"));
+        QCOMPARE(Store::tagKey("Straße"), Store::tagKey("STRASSE"));                   // full case folding
+        QCOMPARE(Store::tagKey(QString::fromUtf8("Cafe\xcc\x81")), Store::tagKey(QString::fromUtf8("caf\xc3\xa9")));   // composed or not
+        QCOMPARE(Store::tagKey(QString::fromUtf8("\xef\xbc\xb2ust")), Store::tagKey("rust"));   // full-width letters
+        QVERIFY(Store::tagKey(" \t ").isEmpty());
+        // Invisible characters make no second tag that looks like the first, and no blank one.
+        QCOMPARE(Store::tagKey(QString::fromUtf8("Rus\xe2\x80\x8bt")), Store::tagKey("Rust"));        // zero-width space
+        QCOMPARE(Store::tagKey(QString::fromUtf8("\xef\xbb\xbfRust")), Store::tagKey("Rust"));        // byte order mark
+        QCOMPARE(Store::tagLabel(QString::fromUtf8("R\xe2\x80\xaeust")), "Rust");                     // direction override
+        QVERIFY(Store::tagKey(QString::fromUtf8("\xe2\x80\x8b")).isEmpty());
+        QVERIFY(Store::tagKey(QString::fromUtf8("\xe2\x80\x8d \xe2\x80\x8c")).isEmpty());
+        const QString coder = QString::fromUtf8("\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x92\xbb");   // woman technologist
+        QCOMPARE(Store::tagLabel(coder), coder);                                                      // its joiner stays
+        QCOMPARE(Store::tagKey(QString::fromUtf8("Ru\xe2\x80\x8dst\xe2\x80\x8c")), Store::tagKey("Rust"));   // but makes no other tag
+        QCOMPARE(Store::tagKey(QString::fromUtf8("a \xe2\x80\x8d b")), Store::tagKey("a b"));
+        QCOMPARE(Store::tagKey(QString::fromUtf8("\xe2\x80\x8d rust")), Store::tagKey("Rust"));
+        QCOMPARE(Store::tagKey(QString::fromUtf8("e\xe2\x80\x8d\xcc\x81")), Store::tagKey(QString::fromUtf8("\xc3\xa9")));   // joiner inside a letter
+        QCOMPARE(Store::tagKey(QString::fromUtf8("STRA\xe1\xba\x9e" "E")), Store::tagKey(QString::fromUtf8("Stra\xc3\x9f" "e")));   // capital sharp s
+        // Joined emoji key as their parts: one tag, whichever was named first.
+        QCOMPARE(Store::tagKey(coder), Store::tagKey(QString::fromUtf8("\xf0\x9f\x91\xa9\xf0\x9f\x92\xbb")));
+        QCOMPARE(Store::tagKey(QString::fromUtf8("Ru\xc2\xadst")), Store::tagKey("Rust"));                  // soft hyphen
+        // Beyond the Basic Multilingual Plane too: stray tag characters, but not a flag's.
+        const auto tagA = QString::fromUcs4(U"\U000E0041"), black = QString::fromUcs4(U"\U0001F3F4");
+        QVERIFY(Store::tagKey(tagA + tagA).isEmpty());
+        QCOMPARE(Store::tagKey("news" + tagA), Store::tagKey("news"));
+        QCOMPARE(Store::tagKey(QString::fromUcs4(U"\U0001BCA0") + "news"), Store::tagKey("news"));      // shorthand format control
+        const auto scotland = black + QString::fromUcs4(U"\U000E0067\U000E0062\U000E0073\U000E0063\U000E0074\U000E007F");
+        QCOMPARE(Store::tagLabel(scotland), scotland);
+        QCOMPARE(Store::tagLabel(scotland + scotland), scotland + scotland);
+        // Unfinished or malformed flag sequences draw as a bare black flag, and key as one.
+        const auto cancel = QString::fromUcs4(U"\U000E007F");
+        QCOMPARE(Store::tagLabel(black + QString::fromUcs4(U"\U000E0061")), black);
+        QCOMPARE(Store::tagLabel(black + cancel), black);
+        QCOMPARE(Store::tagLabel(black + tagA + cancel), black);                                        // capital: no region
+        QCOMPARE(Store::tagLabel(black + QString::fromUcs4(U"\U000E0061") + "x"), black + "x");
+        QCOMPARE(Store::tagLabel(QString::fromUtf8("e\xe2\x80\x8b\xcc\x81")), QString::fromUtf8("\xc3\xa9"));   // composed again
+        QVERIFY(Store::tagKey("rust") != Store::tagKey("rusty"));
+
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        const auto a = s.saveReadLater(f.readLaterFeed, "https://saved.example/a", 100);
+        const auto b = s.saveReadLater(f.readLaterFeed, "https://saved.example/b", 200);
+        QSignalSpy tagsChanged(&s, &Store::tagsChanged);
+        const auto created = s.tagArticle(a, " Rust ");
+        QVERIFY2(created.ok(), qPrintable(created.error));
+        QCOMPARE(tagsChanged.count(), 1);
+        // Whitespace and case variants find the same tag; the first spelling stays.
+        QCOMPARE(s.tagArticle(a, "rust").id, created.id);
+        QCOMPARE(s.tagArticle(b, "RUST").id, created.id);
+        QCOMPARE(s.createTag("rUsT  ").id, created.id);
+        const auto tags = *s.tags();
+        QCOMPARE(tags.size(), 1);
+        QCOMPARE(tags.first().label, "Rust");
+        QCOMPARE(tags.first().items, 2);
+        QCOMPARE(s.articleTags(a)->size(), 1);                                    // tagged once, not three times
+        // A label with nothing in it, or too long, is refused and creates nothing.
+        QVERIFY(!s.tagArticle(a, "   ").ok());
+        QVERIFY(!s.createTag(QString(65, 'x')).ok());
+        QVERIFY(s.createTag(QString(64, 'x')).ok());
+        QCOMPARE(s.tags()->size(), 2);
+        // The limit counts characters: 64 emoji fit, though each takes two UTF-16 units.
+        const QString grin = QString::fromUtf8("\xf0\x9f\x98\x80");
+        QVERIFY(s.createTag(grin.repeated(64)).ok());
+        QVERIFY(!s.createTag(grin.repeated(65)).ok());
+        QCOMPARE(s.tags()->size(), 3);
+        // Only saved articles take tags.
+        s.upsertArticles(f.feedA, {item("g1", "Feed news", 1)}, 10);
+        qint64 feedArticle = 0;
+        for (const auto& r : s.articles({ViewKind::All})) if (r.feedId == f.feedA) feedArticle = r.id;
+        QVERIFY(!s.tagArticle(feedArticle, "Rust").ok());
+        QVERIFY(!s.tagArticle(999999, "Rust").ok());
+        QCOMPARE(s.tags()->first().items, 2);
+        // Names sort beside their base letter in every locale, ignoring case.
+        for (const auto* name : {"Zeta", "\xc3\xa9" "clair", "alpha", "\xc4\x8c""aj", "Ebb"}) QVERIFY(s.createTag(QString::fromUtf8(name)).ok());
+        QStringList order;
+        const auto named = *s.tags();
+        for (const auto& tag : named) if (!tag.label.startsWith('x') && !tag.label.startsWith(grin)) order << tag.label;
+        QCOMPARE(order, QStringList({"alpha", QString::fromUtf8("\xc4\x8c""aj"), "Ebb", QString::fromUtf8("\xc3\xa9" "clair"), "Rust", "Zeta"}));
+        // An empty tag lists with no items; untagging the last item keeps the tag.
+        QVERIFY(s.untagArticle(a, created.id));
+        QVERIFY(s.untagArticle(b, created.id));
+        QCOMPARE(s.tags()->size(), 8);
+        QCOMPARE(s.tagArticle(a, "rust").id, created.id);
+        QCOMPARE(s.articles({ViewKind::ReadLater}).size(), 2);
+    }
+    void renameAndMergeTagsCountEachItemOnce() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        const auto one = s.saveReadLater(f.readLaterFeed, "https://saved.example/1", 100);
+        const auto two = s.saveReadLater(f.readLaterFeed, "https://saved.example/2", 200);
+        const auto three = s.saveReadLater(f.readLaterFeed, "https://saved.example/3", 300);
+        s.setRead(three, true);
+        s.setStarred(two, true);
+        const auto rust = s.tagArticle(one, "Rust").id;
+        QCOMPARE(s.tagArticle(two, "Rust").id, rust);
+        const auto lang = s.tagArticle(two, "Languages").id;
+        QCOMPARE(s.tagArticle(three, "Languages").id, lang);
+        // Renaming to another spelling of the same name keeps the tag.
+        auto renamed = s.renameTag(rust, "  rust ");
+        QVERIFY2(renamed.ok(), qPrintable(renamed.error));
+        QCOMPARE(renamed.id, rust);
+        QCOMPARE(s.tags()->last().label, "rust");                    // by name: Languages, rust
+        // Renaming onto another tag's name does not merge on its own: it names the other tag.
+        renamed = s.renameTag(rust, "LANGUAGES");
+        QVERIFY(!renamed.ok());
+        QCOMPARE(renamed.conflictId, lang);
+        QCOMPARE(renamed.conflictLabel, "Languages");
+        QCOMPARE(s.tags()->size(), 2);
+        QVERIFY(!s.renameTag(rust, " ").ok());
+        QVERIFY(!s.renameTag(424242, "Other").ok());
+
+        const auto counts = s.unreadCounts();
+        QCOMPARE(counts.perTag.value(rust), 2);
+        QCOMPARE(counts.perTag.value(lang), 1);                      // three is read
+        QCOMPARE(counts.starredPerTag.value(lang), 1);
+        const auto before = s.articles({ViewKind::All}).size();
+        QSignalSpy tagsChanged(&s, &Store::tagsChanged);
+        QVERIFY(s.mergeTags(rust, lang));
+        QCOMPARE(tagsChanged.count(), 1);
+        const auto tags = *s.tags();
+        QCOMPARE(tags.size(), 1);
+        QCOMPARE(tags.first().id, lang);
+        QCOMPARE(tags.first().items, 3);                            // two carried both tags: counted once
+        QCOMPARE(s.articleTags(two)->size(), 1);
+        ViewSelector tag; tag.kind = ViewKind::Tag; tag.id = lang;
+        QCOMPARE(s.articles(tag).size(), 3);
+        QCOMPARE(s.unreadCount(tag), 2);
+        const auto merged = s.unreadCounts();
+        QCOMPARE(merged.perTag.value(lang), 2);
+        QCOMPARE(merged.starredPerTag.value(lang), 1);
+        QVERIFY(!merged.perTag.contains(rust));
+        QCOMPARE(s.articles({ViewKind::All}).size(), before);      // no article deleted
+        QVERIFY(!s.mergeTags(lang, lang));
+        QVERIFY(!s.mergeTags(rust, lang));                          // gone already
+        ViewSelector gone; gone.kind = ViewKind::Tag; gone.id = rust;
+        QVERIFY(s.articles(gone).isEmpty());
+    }
+    void removingTagKeepsArticles() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        const auto one = s.saveReadLater(f.readLaterFeed, "https://saved.example/1", 100);
+        const auto two = s.saveReadLater(f.readLaterFeed, "https://saved.example/2", 200);
+        const auto keep = s.tagArticle(one, "Keep").id;
+        const auto drop = s.tagArticle(one, "Drop").id;
+        QCOMPARE(s.tagArticle(two, "drop").id, drop);
+        s.setStarred(two, true);
+        QVERIFY(s.removeTag(drop));
+        QCOMPARE(s.articles({ViewKind::ReadLater}).size(), 2);
+        QVERIFY(s.article(two)->isStarred);
+        QCOMPARE(s.tags()->size(), 1);
+        QCOMPARE(s.articleTags(one)->size(), 1);
+        QCOMPARE(s.articleTags(one)->first().id, keep);
+        QVERIFY(s.articleTags(two)->isEmpty());
+        QVERIFY(!s.unreadCounts().perTag.contains(drop));
+        QVERIFY(!s.removeTag(drop));
+        // The name is free again, as a new tag.
+        const auto again = s.tagArticle(two, "Drop").id;
+        QVERIFY(again > 0 && again != drop);
+    }
+    void tagsSurviveResavingAndRestarting() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("tags.db");
+        qint64 id = 0, rust = 0;
+        QString uid;
+        {
+            Store s; QVERIFY(s.open(path));
+            const auto f = makeFixture(&s);
+            id = s.saveReadLater(f.readLaterFeed, "https://saved.example/post", 100);
+            uid = s.savedItemUid(id).value_or(QString());
+            QVERIFY(!uid.isEmpty());
+            rust = s.tagArticle(id, "Rust").id;
+            s.setReadLaterContent(id, "Post", {}, "<p>Body</p>");
+            s.setRead(id, true);
+            // Saving the same link again revives the row: same article, same item, same tags.
+            QCOMPARE(s.saveReadLater(f.readLaterFeed, "https://saved.example/post", 500), id);
+            QVERIFY(!s.article(id)->isRead);
+            QCOMPARE(s.savedItemUid(id).value_or(QString()), uid);
+            QCOMPARE(s.articleTags(id)->first().id, rust);
+            QCOMPARE(s.articles({ViewKind::ReadLater}).size(), 1);
+        }
+        Store s; QVERIFY(s.open(path));
+        QCOMPARE(s.savedItemUid(id).value_or(QString()), uid);
+        QCOMPARE(s.articleTags(id)->size(), 1);
+        QCOMPARE(s.tags()->first().label, "Rust");
+        QCOMPARE(s.unreadCounts().perTag.value(rust), 1);
+        const auto rl = s.feeds(s.accountByKind("readlater")->id).first().id;
+        QCOMPARE(s.saveReadLater(rl, "https://saved.example/post", 900), id);
+        QCOMPARE(s.articleTags(id)->size(), 1);
+        // Rename, merge and removal commit on the file's WAL library too, and persist.
+        const auto other = s.saveReadLater(rl, "https://saved.example/other", 950);
+        const auto lang = s.tagArticle(other, "Languages").id;
+        QCOMPARE(s.tagArticle(id, "Languages").id, lang);
+        QVERIFY(s.renameTag(rust, "Rust lang").ok());
+        QVERIFY(s.mergeTags(lang, rust));
+        const auto spare = s.createTag("Spare").id;
+        QVERIFY(s.removeTag(spare));
+        Store reopened; QVERIFY(reopened.open(path));
+        QCOMPARE(reopened.tags()->size(), 1);
+        QCOMPARE(reopened.tags()->first().label, "Rust lang");
+        QCOMPARE(reopened.tags()->first().items, 2);
+        QCOMPARE(reopened.articleTags(other)->first().id, rust);
+    }
+    void tagViewCombinesWithModesAndSearch() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        const auto rustRead = s.saveReadLater(f.readLaterFeed, "https://saved.example/1", 100);
+        const auto rustStar = s.saveReadLater(f.readLaterFeed, "https://saved.example/2", 200);
+        const auto other = s.saveReadLater(f.readLaterFeed, "https://saved.example/3", 300);
+        s.setReadLaterContent(rustRead, "Borrow checker", {}, "<p>ownership</p>");
+        s.setReadLaterContent(rustStar, "Async traits", {}, "<p>ownership again</p>");
+        s.setReadLaterContent(other, "Gardening", {}, "<p>ownership of plants</p>");
+        s.setRead(rustRead, true);
+        s.setStarred(rustStar, true);
+        const auto rust = s.tagArticle(rustRead, "Rust").id;
+        s.tagArticle(rustStar, "Rust");
+        s.tagArticle(other, "Garden");
+        s.upsertArticles(f.feedA, {item("g1", "Ownership news", 1)}, 10);   // a feed article never shows under a tag
+        const auto sel = [&](ViewFilter filter) { ViewSelector v; v.kind = ViewKind::Tag; v.id = rust; v.filter = filter; return v; };
+        QCOMPARE(s.articles(sel(ViewFilter::All)).size(), 2);
+        QCOMPARE(s.articles(sel(ViewFilter::Unread)).size(), 1);
+        QCOMPARE(s.articles(sel(ViewFilter::Unread)).first().id, rustStar);
+        QCOMPARE(s.articles(sel(ViewFilter::Starred)).size(), 1);
+        QCOMPARE(s.search(sel(ViewFilter::All), "ownership").size(), 2);
+        QCOMPARE(s.search(sel(ViewFilter::All), "borrow").size(), 1);
+        QCOMPARE(s.search(sel(ViewFilter::Unread), "borrow").size(), 0);
+        QCOMPARE(s.articlePage(sel(ViewFilter::All), s.resolveSearch(sel(ViewFilter::All), SearchQuery("ownership"))).rows.size(), 2);
+        QCOMPARE(s.unreadCount(sel(ViewFilter::All), SearchQuery("ownership")), 1);
+        // Pages walk the tag's rows in list order, and a sticky row stays under its flag filter.
+        const auto first = s.articlePage(sel(ViewFilter::All), {}, {}, {}, {}, 1);
+        QCOMPARE(first.rows.size(), 1);
+        QCOMPARE(first.rows.first().id, rustStar);
+        QVERIFY(first.next);
+        const auto second = s.articlePage(sel(ViewFilter::All), {}, first.next, {}, {}, 1);
+        QCOMPARE(second.rows.size(), 1);
+        QCOMPARE(second.rows.first().id, rustRead);
+        QVERIFY(s.articlePage(sel(ViewFilter::All), {}, ArticleCursor{second.rows.first().publishedAt, rustRead}).rows.isEmpty());
+        QCOMPARE(s.articlePage(sel(ViewFilter::Unread), {}, {}, {}, {rustRead}).rows.size(), 2);
+        QCOMPARE(s.articlePage(sel(ViewFilter::Unread), {}, {}, {rustStar}).rows.size(), 0);   // hidden by the list
+        QCOMPARE(s.newerArticles(sel(ViewFilter::All), {}, ArticleCursor{second.rows.first().publishedAt, rustRead}, {}, {}).rows.size(), 1);
+        QCOMPARE(s.nextUnreadAfter(sel(ViewFilter::All), {}, ArticleCursor{first.rows.first().publishedAt + 1, 0}, {}, {})->id, rustStar);
+        // An account filter on Read Later keeps the tag's rows; another account's filter leaves none.
+        auto scoped = sel(ViewFilter::All);
+        scoped.accountId = f.readLaterAcc;
+        QCOMPARE(s.articles(scoped).size(), 2);
+        scoped.accountId = f.acc;
+        QVERIFY(s.articles(scoped).isEmpty());
+        // Mark all read in the tag touches only its articles.
+        QCOMPARE(s.markAllRead(sel(ViewFilter::All), 5000).changed, 1);
+        QVERIFY(s.article(rustStar)->isRead);
+        QVERIFY(!s.article(other)->isRead);
     }
 
 private:

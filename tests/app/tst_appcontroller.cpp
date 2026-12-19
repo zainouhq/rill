@@ -3359,6 +3359,133 @@ private slots:
         QCOMPARE(failed[0][0].toLongLong(), id);
         QCOMPARE(failed[0][1].toString(), "boom");
     }
+    void tagViewCombinesWithModesSearchAndActions() {
+        Env e;
+        const qint64 rlFeed = e.store.feeds(e.store.accountByKind("readlater")->id)[0].id;
+        const auto a = e.store.saveReadLater(rlFeed, "https://saved.test/a", 100);
+        const auto b = e.store.saveReadLater(rlFeed, "https://saved.test/b", 200);
+        const auto other = e.store.saveReadLater(rlFeed, "https://saved.test/c", 300);
+        e.store.setReadLaterContent(a, "Borrow checker", {}, "<p>ownership</p>");
+        e.store.setReadLaterContent(b, "Async traits", {}, "<p>ownership</p>");
+        e.store.setReadLaterContent(other, "Gardening", {}, "<p>ownership</p>");
+        const auto feed = e.addFeedWithArticles("https://local.test/feed", 2);
+        const auto feedArticle = e.store.articles({ViewKind::Feed, feed}).first().id;
+
+        const auto created = e.c.tagArticle(a, " Rust ");
+        QVERIFY2(created.value("error").toString().isEmpty(), qPrintable(created.value("error").toString()));
+        const auto rust = created.value("id").toLongLong();
+        QCOMPARE(e.c.tagArticle(b, "RUST").value("id").toLongLong(), rust);
+        e.c.tagArticle(other, "Garden");
+        QCOMPARE(e.c.tags().size(), 2);
+        QCOMPARE(e.c.tags().first().toMap().value("label").toString(), "Garden");
+        QCOMPARE(e.c.tagDetails(rust).value("items").toInt(), 2);
+        QCOMPARE(e.c.articleTags(a).size(), 1);
+        // Only saved articles take tags; the article pane says which can.
+        QVERIFY(!e.c.tagArticle(feedArticle, "Rust").value("error").toString().isEmpty());
+        QVERIFY(!e.c.articleDetails(feedArticle).value("saved").toBool());
+        QVERIFY(e.c.articleDetails(a).value("saved").toBool());
+        QCOMPARE(e.c.articleDetails(a).value("tags").toStringList(), QStringList{"Rust"});
+
+        e.c.selectView(int(ViewKind::Tag), rust);
+        QCOMPARE(e.c.viewKind(), int(ViewKind::Tag));
+        QCOMPARE(e.c.viewId(), rust);
+        QCOMPARE(e.c.sidebar()->rowForView(int(ViewKind::Tag), rust), 4);    // under Read Later, after Garden
+        QTRY_COMPARE(listed(*e.c.articles()), QStringList({"Async traits", "Borrow checker"}));
+        e.c.articles()->setSearchQuery("borrow");
+        QTRY_COMPARE(listed(*e.c.articles()), QStringList({"Borrow checker"}));
+        QCOMPARE(e.c.unreadCountInView(int(ViewKind::Tag), rust), 1);
+        e.c.articles()->setSearchQuery({});
+        e.c.setRead(a, true);
+        e.c.setViewMode(int(ViewFilter::Unread));
+        QCOMPARE(e.c.viewKind(), int(ViewKind::Tag));               // the tag still has unread: it stays open
+        e.c.selectView(int(ViewKind::Tag), rust);
+        QTRY_COMPARE(listed(*e.c.articles()), QStringList({"Async traits"}));
+        // Mark all read in the tag leaves the rest of Read Later alone.
+        QCOMPARE(e.c.markAllRead(int(ViewKind::Tag), rust), 1);
+        QVERIFY(e.store.article(b)->isRead);
+        QVERIFY(!e.store.article(other)->isRead);
+        QVERIFY(e.store.pendingActions(e.store.accountByKind("readlater")->id).isEmpty());
+        e.c.setViewMode(int(ViewFilter::All));
+        // Another account's filter has no tags: the view falls back to the top row.
+        e.c.selectView(int(ViewKind::Tag), rust);
+        e.c.setAccountFilter(e.local());
+        QCOMPARE(e.c.viewKind(), int(ViewKind::All));
+        e.c.setAccountFilter(0);
+        e.c.selectView(int(ViewKind::Tag), 999);
+        QCOMPARE(e.c.viewKind(), int(ViewKind::All));
+    }
+    void renamingMergingAndRemovingTagsKeepArticles() {
+        Env e;
+        const qint64 rlFeed = e.store.feeds(e.store.accountByKind("readlater")->id)[0].id;
+        const auto one = e.store.saveReadLater(rlFeed, "https://saved.test/1", 100);
+        const auto two = e.store.saveReadLater(rlFeed, "https://saved.test/2", 200);
+        const auto rust = e.c.tagArticle(one, "Rust").value("id").toLongLong();
+        e.c.tagArticle(two, "Rust");
+        const auto lang = e.c.tagArticle(two, "Languages").value("id").toLongLong();
+        QSignalSpy details(&e.c, &AppController::articleDetailsChanged);
+        QVERIFY(e.c.renameTag(rust, "rust ").value("error").toString().isEmpty());
+        QVERIFY(details.count() > 0);                                // the article pane shows the new spelling
+        QCOMPARE(e.c.articleDetails(one).value("tags").toStringList(), QStringList{"rust"});
+        const auto conflict = e.c.renameTag(rust, "languages");
+        QVERIFY(!conflict.value("error").toString().isEmpty());
+        QCOMPARE(conflict.value("conflictId").toLongLong(), lang);
+        QCOMPARE(conflict.value("conflictLabel").toString(), "Languages");
+
+        // Merging the open tag shows the tag it joined; each article is listed once.
+        e.c.selectView(int(ViewKind::Tag), rust);
+        QCOMPARE(e.c.mergeTags(rust, lang), QString());
+        QCOMPARE(e.c.viewKind(), int(ViewKind::Tag));
+        QCOMPARE(e.c.viewId(), lang);
+        QTRY_COMPARE(e.c.articles()->rows().size(), 2);
+        QCOMPARE(e.c.tags().size(), 1);
+        QCOMPARE(e.c.tagDetails(lang).value("items").toInt(), 2);
+        QVERIFY(e.c.tagDetails(rust).isEmpty());
+        QCOMPARE(e.c.sidebar()->data(e.c.sidebar()->index(3), SidebarModel::UnreadCountRole).toInt(), 2);
+        // Removing the open tag returns to Read Later with every article kept.
+        QCOMPARE(e.c.removeTag(lang), QString());
+        QCOMPARE(e.c.viewKind(), int(ViewKind::ReadLater));
+        QCOMPARE(e.store.articles({ViewKind::ReadLater}).size(), 2);
+        QVERIFY(e.c.tags().isEmpty());
+        QVERIFY(e.c.articleTags(one).isEmpty());
+        QVERIFY(!e.c.removeTag(lang).isEmpty());
+        // A tag created on its own lists with no articles.
+        const auto empty = e.c.createTag("Someday");
+        QVERIFY(empty.value("error").toString().isEmpty());
+        QCOMPARE(e.c.tagDetails(empty.value("id")).value("items").toInt(), 0);
+        QCOMPARE(e.c.createTag(" someday ").value("id"), empty.value("id"));
+        QCOMPARE(e.c.untagArticle(one, empty.value("id")), QString());   // not on it: nothing to do
+    }
+    void tagWritesWaitForAnImport() {
+        QTemporaryDir dir;
+        Env e(dir.filePath("library.db"));
+        const qint64 rlFeed = e.store.feeds(e.store.accountByKind("readlater")->id)[0].id;
+        const auto saved = e.store.saveReadLater(rlFeed, "https://saved.test/1", 100);
+        const auto tag = e.c.tagArticle(saved, "Rust").value("id").toLongLong();
+        auto release = std::make_shared<QSemaphore>();
+        bool finished = false;
+        e.store.publishImport(&e.engine, [] { return true; }, [release](Store&) {
+            release->tryAcquire(1, 2000);
+            return QString();
+        }, [&](QString) { finished = true; });
+        QSignalSpy toast(&e.c, &AppController::toast);
+        QElapsedTimer clock;
+        clock.start();
+        QVERIFY(!e.c.tagArticle(saved, "Later").value("error").toString().isEmpty());
+        QVERIFY(!e.c.renameTag(tag, "Go").value("error").toString().isEmpty());
+        QVERIFY(!e.c.createTag("Later").value("error").toString().isEmpty());
+        QVERIFY(!e.c.removeTag(tag).isEmpty());
+        QVERIFY(!e.c.untagArticle(saved, tag).isEmpty());
+        QVERIFY(!e.c.mergeTags(tag, tag).isEmpty());
+        QCOMPARE(e.c.articleTags(saved).size(), 1);                  // reads still answer
+        QVERIFY2(clock.elapsed() < 500, "Tag changes blocked on the import writer");
+        QCOMPARE(toast.count(), 0);                                   // refusals are answered, not toasted
+        release->release();
+        QTRY_VERIFY(finished);
+        QVERIFY(e.c.tagArticle(saved, "Later").value("error").toString().isEmpty());
+        Store reopened; QVERIFY(reopened.open(dir.filePath("library.db")));
+        QCOMPARE(reopened.articleTags(saved)->size(), 2);
+        QCOMPARE(reopened.tags()->first().label, "Later");
+    }
     void addReadLaterInsertsArticle() {
         FakeEnv e;
         e.extractor.result = ExtractResult{true, "Saved title", QString(), "<p>content</p>", QString()};

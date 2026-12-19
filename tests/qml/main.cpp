@@ -233,6 +233,22 @@ public:
         for (const auto& a : rows) if (a.title == title) return a.id;
         return 0;
     }
+    // A saved Read Later link with a title. clearReadLater() takes every saved link and tag away again.
+    Q_INVOKABLE qint64 saveLink(const QString& url, const QString& title) {
+        const auto rl = m_store.accountByKind("readlater");
+        const auto feeds = rl ? m_store.feeds(rl->id) : QList<rill::FeedRecord>();
+        if (feeds.isEmpty()) return 0;
+        const auto id = m_store.saveReadLater(feeds.first().id, url, 1700000500);
+        if (id > 0) m_store.setReadLaterContent(id, title, {}, "<p>" + title.toHtmlEscaped() + "</p>");
+        return id;
+    }
+    Q_INVOKABLE void clearReadLater() {
+        for (const auto& tag : m_store.tags().value_or(QList<rill::TagRecord>())) m_store.removeTag(tag.id);
+        QSqlQuery q(QSqlDatabase::database(QSqlDatabase::connectionNames().filter("rill_").first()));
+        q.exec("DELETE FROM articles WHERE feed_id IN (SELECT f.id FROM feeds f JOIN accounts a ON a.id = f.account_id "
+               "WHERE a.kind = 'readlater')");
+        emit m_store.articlesChanged({});
+    }
     Q_INVOKABLE QStringList openedUrls() const { return m_opened; }
     Q_INVOKABLE void clearOpenedUrls() { m_opened.clear(); }
     // Serves `html` at a new path on 127.0.0.1 and returns its URL.

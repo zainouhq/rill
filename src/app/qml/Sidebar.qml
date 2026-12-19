@@ -10,6 +10,7 @@ Rectangle {
     readonly property bool menuOpen: feedMenu.opened             // the context menu keeps the arrow keys
     signal viewSelected(int viewKind, var itemId)
     signal manageRequested(int kind, var itemId, bool removing, var parentId)
+    signal tagManageRequested(var tagId, bool removing)
 
     // Keep the source identity across hover expansion and delegate recycling.
     // A structural reset cancels the gesture rather than reusing a stale target.
@@ -124,6 +125,8 @@ Rectangle {
     function manageCurrent(removing) {
         if (list.currentIndex >= 0 && (App.viewKind === 4 || App.viewKind === 5))
             manageRequested(App.viewKind, App.viewId, removing, 0)
+        else if (list.currentIndex >= 0 && App.viewKind === 7)
+            tagManageRequested(App.viewId, removing)
     }
     function revealSelection() {
         syncSelection()
@@ -200,6 +203,13 @@ Rectangle {
             onActivated: if (!drag.cancelled) pane.selectRow(index)
             onToggled: if (!drag.cancelled) App.sidebar.toggleFolder(model.itemId)
             onMenuRequested: function(x, y) {
+                feedMenu.isTag = model.kind === "tag"
+                if (feedMenu.isTag) {
+                    feedMenu.feedId = model.itemId; feedMenu.isFeed = false; feedMenu.isFolder = false; feedMenu.error = ""
+                    feedMenu.editable = false; feedMenu.remoteEdit = false; feedMenu.remoteRemove = false
+                    feedMenu.popup()
+                    return
+                }
                 const isFeed = model.kind === "feed", d = isFeed ? App.feedDetails(model.itemId) : App.folderDetails(model.itemId)
                 feedMenu.isFolder = model.kind === "folder"
                 feedMenu.feedId = model.itemId; feedMenu.isFeed = isFeed; feedMenu.readingMode = d.readingMode ?? "feed"; feedMenu.error = d.lastError ?? ""
@@ -314,6 +324,7 @@ Rectangle {
         property var feedId: 0
         property bool isFeed: false
         property bool isFolder: false
+        property bool isTag: false
         property string readingMode: "feed"
         property bool remoteEdit: false
         property bool remoteRemove: false
@@ -348,7 +359,7 @@ Rectangle {
         }
         StyledItem {
             text: feedMenu.isFolder ? "New subfolder…" : "New folder…"
-            visible: feedMenu.editable || (!feedMenu.isFeed && !feedMenu.isFolder)
+            visible: feedMenu.editable || (!feedMenu.isFeed && !feedMenu.isFolder && !feedMenu.isTag)
             onTriggered: pane.manageRequested(4, 0, false, feedMenu.isFolder ? feedMenu.feedId : 0)
         }
         StyledItem {
@@ -360,5 +371,7 @@ Rectangle {
             }
         }
         StyledItem { text: "Collapse / expand"; visible: feedMenu.isFolder; onTriggered: App.sidebar.toggleFolder(feedMenu.feedId) }
+        StyledItem { text: "Rename tag…"; visible: feedMenu.isTag; onTriggered: pane.tagManageRequested(feedMenu.feedId, false) }
+        StyledItem { text: "Delete tag…"; visible: feedMenu.isTag; onTriggered: pane.tagManageRequested(feedMenu.feedId, true) }
     }
 }
