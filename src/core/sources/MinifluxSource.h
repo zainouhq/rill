@@ -11,20 +11,29 @@ class Store;
 class MinifluxSource final : public Source {
 public:
     MinifluxSource(const Store& store, AccountRecord account, std::shared_ptr<MinifluxKeyring> keys, QObject* parent);
-    static SourceCapabilities providerCapabilities() { return {.accountWideArticleIds = true}; }
+    // Miniflux marks whole streams read without a cutoff, so mark-all-read
+    // queues the explicit entry IDs the user saw instead.
+    static SourceCapabilities providerCapabilities() {
+        return {.syncRead = true, .syncStar = true, .markAllRead = false, .accountWideArticleIds = true};
+    }
     SourceCapabilities capabilities() const override { return providerCapabilities(); }
     void setDeadline(int ms) { m_client.setDeadline(ms); m_lookupDeadline = ms; }
     bool isCurrent() const override;
     void fetchSubscriptions(const QList<FeedRecord>&, Callback<SubscriptionSnapshot> done) override;
     void fetchItems(const QList<FeedRecord>&, const SyncCursor& cursor, Callback<ItemBatch> done) override;
     void fetchStateIds(Callback<StateSnapshot> done) override;
-    void pushAction(const PendingAction&, const std::optional<ArticleRecord>&, Callback<Unit> done) override {
-        done(Result<Unit>::failure("Miniflux changes unsupported"));
-    }
+    void pushAction(const PendingAction& action, const std::optional<ArticleRecord>& article, Callback<Unit> done) override;
+    int readBatchSize() const override { return 100; }
+    void pushReadBatch(const QStringList& remoteIds, Callback<Unit> done) override;
 
 private:
     enum class Stream { Unread, Starred, Recent };
     int m_lookupDeadline = 30000;
+    bool m_connected = false;
+    // Reads the key and checks it still belongs to the account's user, once per source.
+    void connectAccount(Callback<Unit> done);
+    void setStatus(const QList<qint64>& entries, const QString& status, Callback<Unit> done);
+    void setStarred(qint64 entry, bool starred, Callback<Unit> done);
     void listSubscriptions(Callback<SubscriptionSnapshot> done);
     void page(Stream stream, int offset, int expected, qint64 previousId, Callback<ItemBatch> done, bool single = false);
     bool append(const QJsonObject& entry, Stream stream);

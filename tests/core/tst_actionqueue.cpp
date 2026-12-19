@@ -561,6 +561,43 @@ private slots:
         QCOMPARE(result->pushed, 2);
         QCOMPARE(s.pendingActionCount(), 0);
     }
+    void stopsAtKeyringOrSupersededSourceWithoutBurningAttempts_data() {
+        QTest::addColumn<QString>("error");
+        QTest::addColumn<bool>("current");
+        QTest::newRow("locked keyring") << "keyring: Unlock the keyring or sign in again." << true;
+        QTest::newRow("account changed") << "Account changed during import. Refresh again." << false;
+    }
+    void stopsAtKeyringOrSupersededSourceWithoutBurningAttempts() {
+        QFETCH(QString, error);
+        QFETCH(bool, current);
+        Store s; QVERIFY(s.open(":memory:")); seed(s);
+        ActionQueue q(s);
+        q.record(acc, art1, "read", 1);
+        q.record(acc, art2, "star", 2);
+        FakeSource src;
+        src.failActions = {"read", "star"};
+        src.failureMessage = error;
+        src.current = current;
+        for (int cycle = 0; cycle < ActionQueue::kMaxAttempts + 2; ++cycle) {
+            std::optional<ActionQueue::DrainResult> result;
+            q.drain(src, acc, [&](ActionQueue::DrainResult r) { result = r; });
+            QTRY_VERIFY(result.has_value());
+            QCOMPARE(result->stoppedOn, error);
+            QCOMPARE(result->failed, 1);
+        }
+        const auto left = s.pendingActions(acc);
+        QCOMPARE(left.size(), 2);
+        QCOMPARE(left[0].attempts, 0);
+        QCOMPARE(left[1].attempts, 0);
+        // The same text from a current source is a definite rejection.
+        src.current = true;
+        src.failureMessage = "Account changed during import. Refresh again.";
+        std::optional<ActionQueue::DrainResult> result;
+        q.drain(src, acc, [&](ActionQueue::DrainResult r) { result = r; });
+        QTRY_VERIFY(result.has_value());
+        QVERIFY(result->stoppedOn.isEmpty());
+        QCOMPARE(s.pendingActions(acc)[0].attempts, 1);
+    }
     void skipsRowsCoalescedAwayMidDrain_data() {
         QTest::addColumn<bool>("disk");
         QTest::newRow("memory") << false;

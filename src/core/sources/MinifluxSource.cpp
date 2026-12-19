@@ -47,8 +47,9 @@ bool MinifluxSource::isCurrent() const {
         && m_version && m_store.dataVersion() == m_version;
 }
 
-void MinifluxSource::fetchSubscriptions(const QList<FeedRecord>&, Callback<SubscriptionSnapshot> done) {
-    using Response = Result<SubscriptionSnapshot>;
+void MinifluxSource::connectAccount(Callback<Unit> done) {
+    using Response = Result<Unit>;
+    if (m_connected) return done(Response::success({}));
     // A native keychain prompt can outlive the account job. Only the first
     // completion may release the queue, and a late key must never be used.
     auto* timer = new QTimer(this);
@@ -73,8 +74,16 @@ void MinifluxSource::fetchSubscriptions(const QList<FeedRecord>&, Callback<Subsc
             if (!result.ok) return done(Response::failure(result.error));
             if (result.value != m_account.username)
                 return done(Response::failure("auth: This key belongs to a different Miniflux user."));
-            listSubscriptions(done);
+            m_connected = true;
+            done(Response::success({}));
         });
+    });
+}
+
+void MinifluxSource::fetchSubscriptions(const QList<FeedRecord>&, Callback<SubscriptionSnapshot> done) {
+    connectAccount([this, done](Result<Unit> connected) {
+        if (!connected.ok) return done(Result<SubscriptionSnapshot>::failure(connected.error));
+        listSubscriptions(done);
     });
 }
 
@@ -346,6 +355,66 @@ bool MinifluxSource::append(const QJsonObject& entry, Stream stream) {
 
 void MinifluxSource::fetchStateIds(Callback<StateSnapshot> done) {
     done(Result<StateSnapshot>::success(std::move(m_state)));
+}
+
+
+void MinifluxSource::pushAction(const PendingAction& action, const std::optional<ArticleRecord>& article, Callback<Unit> done) {
+    // Map each intent to the state it asks for, never to a blind toggle.
+    const bool read = action.action == "read" || action.action == "unread";
+    const bool star = action.action == "star" || action.action == "unstar";
+    if (!read && !star) return done(Result<Unit>::failure("Unsupported Miniflux change " + action.action));
+    if (!article || article->remoteId.isEmpty()) return done(Result<Unit>::success({}));
+    const auto entry = article->remoteId.toLongLong();
+    if (entry <= 0) return done(Result<Unit>::failure("Invalid Miniflux entry"));
+    connectAccount([this, action, read, entry, done](Result<Unit> connected) {
+        if (!connected.ok) return done(connected);
+        if (read) setStatus({entry}, action.action, done);
+        else setStarred(entry, action.action == "star", done);
+    });
+}
+
+void MinifluxSource::pushReadBatch(const QStringList& remoteIds, Callback<Unit> done) {
+    QList<qint64> entries;
+    for (const auto& id : remoteIds) {
+        const auto entry = id.toLongLong();
+        if (entry <= 0) return done(Result<Unit>::failure("Invalid Miniflux entry"));
+        entries << entry;
+    }
+    connectAccount([this, entries, done](Result<Unit> connected) {
+        if (!connected.ok) return done(connected);
+        setStatus(entries, "read", done);
+    });
+}
+
+void MinifluxSource::setStatus(const QList<qint64>& entries, const QString& status, Callback<Unit> done) {
+    // Setting a status is idempotent, so a retry after a lost reply is harmless.
+    QJsonArray ids;
+    for (auto entry : entries) ids.append(entry);
+    m_client.send("PUT", "entries", QJsonObject{{"entry_ids", ids}, {"status", status}}, [done](Result<QJsonDocument> r) {
+        done(r.ok ? Result<Unit>::success({}) : Result<Unit>::failure(r.error));
+    });
+}
+
+void MinifluxSource::setStarred(qint64 entry, bool starred, Callback<Unit> done) {
+    // The bookmark endpoint only toggles. A previous attempt may have been applied
+    // even though its reply was lost, so read the current flag before every toggle.
+    const auto path = "entries/" + QString::number(entry);
+    m_client.get(path, {}, [this, entry, starred, path, done](Result<QJsonDocument> current) {
+        if (!current.ok) {
+            // Miniflux answers in JSON when the entry is gone, for example after
+            // cleanup. Nothing remains to change, and a refresh drops the row.
+            if (m_client.lastStatus() == 404 && !m_client.lastErrorMessage().isEmpty())
+                return done(Result<Unit>::success({}));
+            return done(Result<Unit>::failure(current.error));
+        }
+        const auto row = current.value.object();
+        if (row.value("id").toInteger() != entry || !row.value("starred").isBool())
+            return done(Result<Unit>::failure("bad response: Invalid Miniflux entry."));
+        if (row.value("starred").toBool() == starred) return done(Result<Unit>::success({}));
+        m_client.send("PUT", path + "/bookmark", {}, [done](Result<QJsonDocument> r) {
+            done(r.ok ? Result<Unit>::success({}) : Result<Unit>::failure(r.error));
+        });
+    });
 }
 
 }

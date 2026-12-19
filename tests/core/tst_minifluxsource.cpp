@@ -17,6 +17,58 @@ class tst_minifluxsource : public QObject {
         }}}};
     }
 
+
+    // One account on a fake server, refreshed through a SyncEngine whose
+    // sources give up on a stalled reply quickly.
+    struct Env {
+        Store store;
+        FakeMinifluxServer server;
+        std::shared_ptr<FakeKeyring> keys = std::make_shared<FakeKeyring>();
+        SyncEngine engine{store};
+        qint64 id = 0;
+        QSignalSpy finished{&engine, &SyncEngine::finished};
+        Env() {
+            if (!store.open(":memory:")) qFatal("store");
+            id = add(server, "Work");
+            engine.setClock([] { return 1797555600; });
+            auto providers = providersFor(store, keys);
+            providers["miniflux"].create = [this](const AccountRecord& account, QObject* parent) {
+                auto* source = new MinifluxSource(store, account, keys, parent);
+                source->setDeadline(250);
+                return source;
+            };
+            engine.setProviders(providers);
+        }
+        qint64 add(FakeMinifluxServer& on, const QString& name) {
+            AccountRecord a;
+            a.kind = "miniflux"; a.name = name; a.endpoint = on.endpoint(); a.username = "7"; a.authToken = "slot-" + name;
+            a.id = store.addAccount(a);
+            keys->write(MinifluxKeyring::slotFor(a), on.key.toUtf8());
+            return a.id;
+        }
+        bool refresh() {
+            const auto n = finished.size();
+            engine.refreshAll(true);
+            return QTest::qWaitFor([&] { return finished.size() > n; }, 10000);
+        }
+        qint64 article(const QString& remoteId, qint64 account = 0) {
+            const auto a = store.articleByRemoteId(account ? account : id, remoteId);
+            return a ? a->id : 0;
+        }
+        void queue(const QString& remoteId, const QString& action, qint64 account = 0) {
+            const auto articleId = article(remoteId, account);
+            if (action == "star" || action == "unstar") store.setStarred(articleId, action == "star");
+            else store.setRead(articleId, action == "read");
+            engine.queue().record(account ? account : id, articleId, action, 1797555600);
+        }
+        QStringList writes(const QString& method) const {
+            QStringList out;
+            for (const auto& w : server.writes)
+                if (w.method == method) out << w.path.mid(QStringLiteral("/reader/v1/").size()) + ' ' + QString::fromUtf8(w.body);
+            return out;
+        }
+    };
+
 private slots:
     void fullPagesAndUnchangedRefresh() {
         QTemporaryDir dir;
@@ -640,6 +692,117 @@ private slots:
         refresh();
         QVERIFY(!store.account(a.id));
         QVERIFY(store.article(other));
+    }
+
+    void starSurvivesLostReply() {
+        Env e;
+        QVERIFY(e.refresh());
+        QVERIFY(!e.store.account(e.id)->lastError.size());
+        e.queue("22", "star");
+        // The server stars the entry, but its reply never arrives.
+        e.server.stallAfterApply = [](const auto& req) { return req.path.endsWith("/bookmark"); };
+        QVERIFY(e.refresh());
+        QCOMPARE(e.server.toggles, 1);
+        QVERIFY(e.server.starred.contains(22));
+        QVERIFY(e.store.account(e.id)->lastError.startsWith("network:"));
+        QCOMPARE(e.store.pendingActions(e.id).size(), 1);
+        QCOMPARE(e.store.pendingActions(e.id).first().attempts, 0);
+        // The retry finds the star already set and leaves it alone.
+        e.server.stallAfterApply = nullptr;
+        QVERIFY(e.refresh());
+        QCOMPARE(e.server.toggles, 1);
+        QVERIFY(e.server.starred.contains(22));
+        QCOMPARE(e.store.pendingActionCount(), 0);
+        QVERIFY(e.store.article(e.article("22"))->isStarred);
+        QVERIFY(e.store.account(e.id)->lastError.isEmpty());
+        // Unstarring toggles once more, and an entry already in the desired state is not toggled.
+        e.queue("22", "unstar");
+        e.queue("21", "star");
+        QVERIFY(e.refresh());
+        QCOMPARE(e.server.toggles, 2);
+        QVERIFY(!e.server.starred.contains(22));
+        QVERIFY(e.server.starred.contains(21));
+        QCOMPARE(e.store.pendingActionCount(), 0);
+        QVERIFY(!e.store.article(e.article("22"))->isStarred);
+    }
+
+    void starOnDeletedEntryIsDropped() {
+        Env e;
+        QVERIFY(e.refresh());
+        e.queue("22", "star");
+        e.server.route("/reader/v1/entries/22", [](const auto&) {
+            return FakeHttpServer::Response{404, R"({"error_message":"resource not found"})", {}};
+        });
+        QVERIFY(e.refresh());
+        QCOMPARE(e.server.toggles, 0);
+        QCOMPARE(e.store.pendingActionCount(), 0);
+        // A proxy's plain 404 is no evidence about the entry.
+        e.queue("21", "unstar");
+        e.server.route("/reader/v1/entries/21", [](const auto&) {
+            return FakeHttpServer::Response{404, "404 page not found", {}};
+        });
+        QVERIFY(e.refresh());
+        QCOMPARE(e.server.toggles, 0);
+        QCOMPARE(e.store.pendingActionCount(), 1);
+    }
+
+    void readStateIsSetNotToggled() {
+        Env e;
+        QVERIFY(e.refresh());
+        e.queue("21", "read");
+        e.queue("22", "read");
+        // The server applies the batch, then the reply is lost.
+        int stalls = 1;
+        e.server.stallAfterApply = [&](const auto& req) { return req.path.endsWith("/v1/entries") && stalls-- > 0; };
+        QVERIFY(e.refresh());
+        QVERIFY(e.server.unread.isEmpty());
+        QCOMPARE(e.store.pendingActionCount(), 2);
+        QVERIFY(e.refresh());
+        QCOMPARE(e.store.pendingActionCount(), 0);
+        QVERIFY(e.server.unread.isEmpty());
+        QCOMPARE(e.writes("PUT"), QStringList({R"(entries {"entry_ids":[21,22],"status":"read"})",
+                                               R"(entries {"entry_ids":[21,22],"status":"read"})"}));
+        e.queue("21", "unread");
+        QVERIFY(e.refresh());
+        QCOMPARE(e.server.unread, QSet<qint64>{21});
+        QCOMPARE(e.writes("PUT").last(), R"(entries {"entry_ids":[21],"status":"unread"})");
+        QVERIFY(!e.store.article(e.article("21"))->isRead);
+        QVERIFY(e.store.article(e.article("22"))->isRead);
+        for (const auto& w : e.server.writes) QCOMPARE(w.headers.value("content-type"), "application/json");
+    }
+
+    void lockedKeyringKeepsQueuedEdits() {
+        Env e;
+        QVERIFY(e.refresh());
+        e.queue("22", "star");
+        e.keys->available = false;
+        QVERIFY(e.refresh());
+        QVERIFY(e.store.account(e.id)->lastError.startsWith("keyring:"));
+        QCOMPARE(e.store.pendingActions(e.id).size(), 1);
+        QCOMPARE(e.store.pendingActions(e.id).first().attempts, 0);
+        QVERIFY(e.server.writes.isEmpty());
+        e.keys->available = true;
+        QVERIFY(e.refresh());
+        QCOMPARE(e.store.pendingActionCount(), 0);
+        QVERIFY(e.server.starred.contains(22));
+    }
+
+    void editsStayWithTheirAccount() {
+        Env e;
+        FakeMinifluxServer other;
+        const auto second = e.add(other, "Home");
+        QVERIFY(e.refresh());
+        QVERIFY(e.article("22", second) && e.article("22", second) != e.article("22"));
+        e.queue("22", "star");
+        e.queue("21", "read");
+        QVERIFY(e.refresh());
+        QVERIFY(e.server.starred.contains(22));
+        QVERIFY(!e.server.unread.contains(21));
+        QVERIFY(other.writes.isEmpty());
+        QCOMPARE(other.starred, (QSet<qint64>{1, 21}));
+        QCOMPARE(other.unread, (QSet<qint64>{21, 22}));
+        QVERIFY(!e.store.article(e.article("22", second))->isStarred);
+        QVERIFY(!e.store.article(e.article("21", second))->isRead);
     }
 };
 QTEST_GUILESS_MAIN(tst_minifluxsource)

@@ -102,9 +102,10 @@ struct StateSnapshot : RemoteStateIds {
 // Callers must not assume completion is asynchronous: a callback may be invoked synchronously,
 // from within the call that started the operation, or asynchronously, from a later event-loop turn.
 // Failure text is classified by prefix: "auth: …" means the credentials were rejected; "network: …"
-// is transient (no HTTP response, timeout, abort, HTTP 5xx or 429, an unfollowed 3xx). Neither
-// counts against a queued action's poison cap, and both end the account's run. Anything else is
-// permanent.
+// is transient (no HTTP response, timeout, abort, HTTP 5xx or 429, an unfollowed 3xx); "keyring: …"
+// means the stored credentials could not be read. None of them counts against a queued action's
+// poison cap, and each ends the account's run, as does any failure after isCurrent() turns false.
+// "bad response: …" may follow an applied write. Anything else is permanent.
 class Source : public QObject {
     Q_OBJECT
 public:

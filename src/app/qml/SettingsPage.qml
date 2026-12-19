@@ -100,7 +100,7 @@ FocusScope {
                             visible: model.accountId > 0
                             height: visible ? implicitHeight : 0
                             label: model.name
-                            hint: model.kind === "miniflux" ? "Miniflux · read-only" : model.kind === "freshrss" ? "FreshRSS" : model.kind === "readlater" ? "Saved links"
+                            hint: model.kind === "miniflux" ? "Miniflux" : model.kind === "freshrss" ? "FreshRSS" : model.kind === "readlater" ? "Saved links"
                                   : accountRow.details.canRemove ? "Remote feeds" : "Local feeds"
                             Connections {
                                 target: App.accounts
@@ -113,9 +113,8 @@ FocusScope {
                                     if (accountId === accountRow.model.accountId) accountRow.on = on
                                 }
                             }
-                            Text { visible: accountRow.model.kind !== "miniflux"; text: "mark read on scroll"; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11); anchors.verticalCenter: parent.verticalCenter }
+                            Text { text: "mark read on scroll"; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11); anchors.verticalCenter: parent.verticalCenter }
                             Toggle {
-                                visible: accountRow.model.kind !== "miniflux"
                                 enabled: checked || accountRow.details.canMarkRead === true
                                 opacity: enabled ? 1 : 0.4
                                 checked: accountRow.on
@@ -132,7 +131,7 @@ FocusScope {
                     }
                     SettingRow { label: "FreshRSS"; hint: "Sync with a FreshRSS server (Google Reader API)"
                         ToolButton { glyph: Icons.plus; label: "Add account…"; onClicked: page.addFreshRss() } }
-                    SettingRow { label: "Miniflux"; hint: "Import subscriptions and articles (read-only)"
+                    SettingRow { label: "Miniflux"; hint: "Sync with a Miniflux server (API key)"
                         ToolButton { glyph: Icons.plus; label: "Add Miniflux account…"; onClicked: page.addMiniflux() } }
                 }
 

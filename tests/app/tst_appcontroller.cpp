@@ -3619,13 +3619,16 @@ private slots:
         QVERIFY(keys->values().contains(old));
         const auto item = e.store.articleByRemoteId(acc->id, "21");
         QVERIFY(item);
+        // Stars and read state sync now. An edit made while the key is rejected waits for sign-in.
         e.c.setStarred(item->id, false);
-        QVERIFY(e.store.article(item->id)->isStarred);
-        QCOMPARE(e.store.pendingActionCount(), 0);
+        QVERIFY(!e.store.article(item->id)->isStarred);
+        QCOMPARE(e.store.pendingActionCount(), 1);
         server.key = "rotated";
         e.engine.refreshAccount(acc->id);
         QTRY_COMPARE(synced.size(), 2);
         QVERIFY(e.c.accountDetails(acc->id).value("needsLogin").toBool());
+        QCOMPARE(e.store.pendingActionCount(), 1);
+        QVERIFY(server.starred.contains(21));
         server.user = 8;
         submit(acc->id);
         QVERIFY(!result.first().first().toString().isEmpty());
@@ -3635,6 +3638,10 @@ private slots:
         QTRY_COMPARE(synced.size(), 3);
         QVERIFY(!e.c.accountDetails(acc->id).value("needsLogin").toBool());
         QCOMPARE(e.store.articleByRemoteId(acc->id,"21")->id, item->id);
+        QCOMPARE(e.store.pendingActionCount(), 0);
+        QVERIFY(!server.starred.contains(21));
+        QCOMPARE(server.toggles, 1);
+        QVERIFY(!e.store.article(item->id)->isStarred);
         QTRY_VERIFY(!keys->values().contains(old));
         e.c.setAccountFilter(acc->id);
         QVERIFY(e.c.removeAccount(acc->id));

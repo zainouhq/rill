@@ -90,7 +90,14 @@ is supported only on loopback. On Linux, install `secret-tool` (Arch package
 `libsecret`, Ubuntu package `libsecret-tools`) and unlock a Secret Service
 keyring. This also applies to the AppImage. On macOS, Rill uses Keychain.
 
-Imports are read-only. Rill imports unread and starred articles of any age,
+Read state and stars sync both ways. Rill sends the state you chose, so a
+retry after a lost reply cannot undo a change: before starring or unstarring
+it checks the entry, because Miniflux only offers a star toggle. Mark all
+read sends the IDs of the articles you saw, never the whole server stream,
+so articles that arrived since the last refresh stay unread. Edits made
+offline or while the keyring is locked wait until the next refresh.
+
+Rill imports unread and starred articles of any age,
 plus entries changed in the last 30 days on first sync. Subsequent refreshes
 use the server's HTTP Date when available and overlap the previous checkpoint
 by five minutes. The server must support category feed counts and the

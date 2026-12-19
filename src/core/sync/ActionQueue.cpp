@@ -226,8 +226,10 @@ void ActionQueue::drainNext(const std::shared_ptr<Drain>& d) {
                     d->result.stoppedOn = "Cannot save sync progress";
                     d->next = d->ids.size();
                 }
-            } else if (r.error.startsWith("auth:") || r.error.startsWith("network:")) {
-                // Leave the entire batch intact for a retry without charging attempts.
+            } else if (r.error.startsWith("auth:") || r.error.startsWith("network:") || r.error.startsWith("keyring:")
+                       || !d->source->isCurrent()) {
+                // Leave the entire batch intact for a retry without charging attempts. A source
+                // superseded by an account change cannot tell whether the edit was rejected.
                 d->result.failed += int(ids.size());
                 d->result.stoppedOn = r.error;
                 d->next = d->ids.size();

@@ -19,6 +19,8 @@ public:
     void routeStatic(const QString& path, int status, const QByteArray& body, const QHash<QString, QString>& headers = {});
 
     QList<Request> requests;
+    // Answers paths without an exact route, e.g. ones that carry an ID.
+    Handler fallback;
 
 private:
     void onNewConnection();

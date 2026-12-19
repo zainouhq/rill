@@ -22,6 +22,8 @@ public:
     std::function<void(const rill::PendingAction&)> onPush;   // invoked at the start of pushAction, while it is in flight
     int fetchItemsCalls = 0;
     int subsCalls = 0;
+    bool current = true;                         // isCurrent(): false once an account change supersedes the job
+    bool isCurrent() const override { return current; }
 
     void fetchSubscriptions(const QList<rill::FeedRecord>& current,
                             rill::Callback<rill::SubscriptionSnapshot> done) override {
