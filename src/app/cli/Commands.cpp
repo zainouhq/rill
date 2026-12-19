@@ -578,6 +578,10 @@ int runWrite(const Action& a, char* program) {
     QDeadlineTimer reach(std::min(5000, a.timeoutMs));
     const auto timedOut = [&] { return fail(1, QStringLiteral("Timed out after %1 s.").arg(a.timeoutMs / 1000)); };
     const auto unreachable = [&] { return fail(1, "Cannot reach the running Rill instance at " + socket); };
+    const auto notAcknowledged = [] {
+        return fail(1, "The running Rill did not acknowledge the request in time, so it will not apply it. "
+                       "If Rill predates this command, restart it.");
+    };
     bool reached = true;   // the last attempt connected to a primary
     for (;;) {
         SingleInstance instance(socket);
@@ -593,9 +597,8 @@ int runWrite(const Action& a, char* program) {
                                                       std::min(5000, a.timeoutMs));
         switch (response.status) {
         case SingleInstance::Response::Done: {
-            // Refused for arriving after its acknowledgement deadline: a timeout that changed nothing.
-            if (response.body.value("late").toBool())
-                return fail(1, QStringLiteral("Timed out after %1 s. Rill did not apply the request.").arg(a.timeoutMs / 1000));
+            // Refused for arriving after its acknowledgement deadline: the same outcome as no acknowledgement.
+            if (response.body.value("late").toBool()) return notAcknowledged();
             auto reply = ScriptReply::fromJson(response.body);
             if (reply.retry) {   // a command-line Rill exited before finishing it: it releases the lock next
                 if (deadline.hasExpired()) return timedOut();
@@ -620,8 +623,7 @@ int runWrite(const Action& a, char* program) {
             QThread::msleep(50);
             continue;
         case SingleInstance::Response::NoAck:
-            return fail(1, "The running Rill did not acknowledge the request in time, so it will not apply it. "
-                           "If Rill predates this command, restart it.");
+            return notAcknowledged();
         case SingleInstance::Response::Lost:
             return fail(1, "The running Rill closed the connection before answering. The request may have completed.");
         case SingleInstance::Response::TimedOut:

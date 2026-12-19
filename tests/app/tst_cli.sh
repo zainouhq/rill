@@ -63,7 +63,7 @@ threading.Thread(target=server.serve_forever, daemon=True).start()
 env = dict(os.environ)
 if os.getuid() == 0:
     env['QTWEBENGINE_CHROMIUM_FLAGS'] = '--no-sandbox --disable-gpu'
-p = subprocess.run([app, 'save', f'http://127.0.0.1:{server.server_port}/post', '--db', db, '--json'],
+p = subprocess.run([app, 'save', f'http://127.0.0.1:{server.server_port}/post', '--db', db, '--json', '--timeout', '90'],
                    env=env, capture_output=True, timeout=120)
 assert p.returncode == 0, p
 assert json.loads(p.stdout)['item']['extracted'] is True, p
@@ -259,7 +259,7 @@ PY
 
 # Write commands (RILL-47) run in the open window or, without one, in the command-line process itself.
 python3 - "$app" "$opml" "$home" <<'PY'
-import hashlib, json, os, shutil, subprocess, sys, threading, time
+import hashlib, json, os, shutil, signal, subprocess, sys, threading, time
 import xml.etree.ElementTree as ET
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -494,6 +494,16 @@ try:
               for verb in ('star', 'read', 'star', 'read')]
     assert all(r.wait(timeout=30) == 0 for r in racers)
     assert first in ids('--starred') and first not in ids('--unread')
+    # A window too busy to acknowledge in time never applies the request, and the command says so.
+    gui.send_signal(signal.SIGSTOP)
+    try:
+        p = cli('star', second, '--timeout', '1', code=1)
+        assert p.stderr.decode().startswith('The running Rill did not acknowledge the request in time, so it will not apply it.'), p
+        time.sleep(2)
+    finally:
+        gui.send_signal(signal.SIGCONT)
+    time.sleep(0.5)
+    assert second not in ids('--starred')
     assert gui.poll() is None
 finally:
     gui.terminate()
