@@ -39,6 +39,9 @@ public:
     // reports the cancellation at once. Work already sent to a server still completes.
     std::function<void()> run(const QJsonObject& request, Done done);
     bool isIdle() const { return m_jobs.isEmpty(); }
+    // A window shows the requests that need one (open). Without it, such a request is handed back to its
+    // client to ask again once a window holds the library.
+    void setHasWindow(bool window) { m_window = window; }
     // A command-line primary is exiting: drop every unfinished request, telling its client to ask again.
     void handOff();
     // Answer the requests other processes send to this primary. A client that gives up cancels its request.
@@ -59,10 +62,12 @@ private:
     void unsubscribe(const JobPtr& job);
     void import(const JobPtr& job);
     void refresh(const JobPtr& job, bool sync);
+    void open(const JobPtr& job);
 
     AppController& m_controller;
     rill::Store& m_store;
     rill::SyncEngine& m_engine;
     QNetworkAccessManager* m_nam;
+    bool m_window = false;
     QList<JobPtr> m_jobs, m_waiting;   // running, and waiting for an import to release the writer
 };

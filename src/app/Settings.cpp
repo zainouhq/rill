@@ -43,6 +43,34 @@ void Settings::setInt(const IntKey& k, int v) {
     if (v != getInt(k)) set(k.key, v);
 }
 
+namespace {
+constexpr int kMeasures[] = {0, 60, 72, 84, -1};
+bool offeredMeasure(int v) { return std::find(std::begin(kMeasures), std::end(kMeasures), v) != std::end(kMeasures); }
+}
+
+int Settings::readingMeasure() const {
+    bool ok = false;
+    const int v = get(MeasureKey, 0).toInt(&ok);
+    return ok && offeredMeasure(v) ? v : 0;
+}
+
+void Settings::setReadingMeasure(int v) {
+    if (offeredMeasure(v) && v != readingMeasure()) set(MeasureKey, v);
+}
+
+bool Settings::readingTypographyIsDefault() const {
+    return readingFont().isEmpty() && readingFontSize() == FontSize.fallback
+        && readingLineHeight() == LineHeight.fallback && readingMeasure() == 0;
+}
+
+void Settings::resetReadingTypography() {
+    if (readingTypographyIsDefault()) return;
+    for (const char* key : {"reading/font", FontSize.key, LineHeight.key, MeasureKey}) m_settings.remove(QLatin1String(key));
+    m_settings.sync();
+    restrictPermissions();
+    emit changed();
+}
+
 void Settings::set(const char* key, const QVariant& value) {
     m_settings.setValue(QLatin1String(key), value);
     m_settings.sync();

@@ -4686,6 +4686,90 @@ private slots:
         QCOMPARE(raise.size(), 0);
         QCOMPARE(toast.size(), 0);
     }
+    // rill open (RILL-48): the window shows the article, read, in its feed, and comes forward.
+    void scriptOpenShowsTheArticleInTheWindow() {
+        Env e;
+        QNetworkAccessManager nam;
+        ScriptService service(e.c, e.store, e.engine, &nam);
+        service.setHasWindow(true);
+        const auto feed = e.addFeedWithArticles("https://example.test/feed", 2);
+        const auto other = e.addFeedWithArticles("https://example.test/other", 1);
+        const qint64 id = article(e.store, feed, 1);
+        const auto readLater = e.store.accountByKind("readlater")->id;
+        e.c.selectView(int(ViewKind::Feed), other);
+        QSignalSpy raise(&e.c, &AppController::raiseRequested), opened(&e.c, &AppController::articleOpenRequested);
+
+        // Nothing happens for an unknown article, one in another account or a malformed ID.
+        QCOMPARE(script(service, {{"command", "open"}, {"article", "999999"}}).exit, 1);
+        QCOMPARE(script(service, {{"command", "open"}, {"article", QString::number(id)}, {"account", QString::number(readLater)}}).exit, 1);
+        QCOMPARE(script(service, {{"command", "open"}, {"article", "x"}}).exit, 2);
+        QCOMPARE(script(service, {{"command", "open"}}).exit, 2);
+        QCOMPARE(opened.size(), 0);
+        QCOMPARE(raise.size(), 0);
+        QCOMPARE(e.c.viewId(), other);
+        QVERIFY(!e.store.article(id)->isRead);
+
+        // An account filter that hides the article is lifted.
+        e.c.setAccountFilter(readLater);
+        const auto reply = script(service, {{"command", "open"}, {"article", QString::number(id)}, {"account", QString::number(e.local())}});
+        QCOMPARE(reply.exit, 0);
+        QCOMPARE(reply.result.value("item").toObject().value("id").toString(), QString::number(id));
+        QCOMPARE(reply.result.value("window").toObject().value("pid").toInteger(), QCoreApplication::applicationPid());
+        QCOMPARE(e.c.accountFilter(), 0);
+        QCOMPARE(e.c.viewKind(), int(ViewKind::Feed));
+        QCOMPARE(e.c.viewId(), feed);
+        QVERIFY(e.store.article(id)->isRead);
+        QCOMPARE(opened.size(), 1);
+        QCOMPARE(opened.first().first().toLongLong(), id);
+        QCOMPARE(raise.size(), 1);
+
+        // A saved link opens in Read Later, which has no feed row of its own.
+        const auto saved = e.store.saveReadLater(e.store.feeds(readLater).first().id, "https://example.test/saved", 1700000000);
+        QVERIFY(saved > 0);
+        QCOMPARE(script(service, {{"command", "open"}, {"article", QString::number(saved)}}).exit, 0);
+        QCOMPARE(e.c.viewKind(), int(ViewKind::ReadLater));
+        QCOMPARE(opened.size(), 2);
+        QCOMPARE(opened.last().first().toLongLong(), saved);
+    }
+    // A view mode that would not list the article gives way for this window only; one that lists it stays.
+    void scriptOpenKeepsTheSavedViewMode() {
+        Env e;
+        QNetworkAccessManager nam;
+        ScriptService service(e.c, e.store, e.engine, &nam);
+        service.setHasWindow(true);
+        const auto feed = e.addFeedWithArticles("https://example.test/feed", 3);
+        const qint64 unread = article(e.store, feed, 0), starred = article(e.store, feed, 1), read = article(e.store, feed, 2);
+        e.c.setStarred(starred, true);
+        e.c.setRead(read, true);
+        const auto open = [&](qint64 id) { return script(service, {{"command", "open"}, {"article", QString::number(id)}}).exit; };
+
+        e.c.setViewMode(int(ViewFilter::Starred));
+        QCOMPARE(open(starred), 0);
+        QCOMPARE(e.c.viewMode(), int(ViewFilter::Starred));
+        QCOMPARE(open(unread), 0);
+        QCOMPARE(e.c.viewMode(), int(ViewFilter::Unread));
+        QCOMPARE(e.settings.viewMode(), int(ViewFilter::Starred));   // the saved mode is the user's own
+
+        e.c.setViewMode(int(ViewFilter::Unread));
+        QCOMPARE(open(read), 0);
+        QCOMPARE(e.c.viewMode(), int(ViewFilter::All));
+        QCOMPARE(e.settings.viewMode(), int(ViewFilter::Unread));
+        QCOMPARE(e.c.viewId(), feed);
+    }
+    void scriptOpenWithoutAWindowAsksAgain() {
+        Env e;
+        QNetworkAccessManager nam;
+        ScriptService service(e.c, e.store, e.engine, &nam);   // a command-line process: no window to show it in
+        const auto feed = e.addFeedWithArticles("https://example.test/feed", 1);
+        const qint64 id = article(e.store, feed, 0);
+        QSignalSpy raise(&e.c, &AppController::raiseRequested), opened(&e.c, &AppController::articleOpenRequested);
+        const auto reply = script(service, {{"command", "open"}, {"article", QString::number(id)}});
+        QCOMPARE(reply.exit, 1);
+        QVERIFY(reply.retry);
+        QCOMPARE(opened.size(), 0);
+        QCOMPARE(raise.size(), 0);
+        QVERIFY(!e.store.article(id)->isRead);
+    }
     void scriptOfflineWritesQueueOnceAndUpdateTheWindow() {
         Env e;
         QNetworkAccessManager nam;

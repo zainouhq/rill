@@ -207,11 +207,15 @@ void AppController::setAccountFilter(qint64 accountId) {
     selectView(int(m_view.kind), m_view.id);
 }
 
-void AppController::setViewMode(int mode) {
-    if (mode < int(ViewFilter::All) || mode > int(ViewFilter::Starred) || mode == viewMode()) return;
+void AppController::setViewMode(int mode) { applyViewMode(mode, true); }
+
+// remember: the user chose it, so Rill opens in it. rill open switches only this window.
+void AppController::applyViewMode(int mode, bool remember) {
+    if (mode < int(ViewFilter::All) || mode > int(ViewFilter::Starred)) return;
+    if (remember) m_settings.setViewMode(mode);   // also when this window already shows it after rill open
+    if (mode == viewMode()) return;
     checkDay();
     m_view.filter = ViewFilter(mode);
-    m_settings.setViewMode(mode);
     m_sidebar.setMode(m_view.filter);
     emit viewModeChanged();
     // A feed or folder the new mode still shows stays selected, and with it an open search and the
@@ -1046,6 +1050,8 @@ ArticleDocumentOptions AppController::documentOptions() const {
     ArticleDocumentOptions opt;
     opt.readingFont = m_settings.readingFont();
     opt.fontSize = m_settings.readingFontSize();
+    opt.lineHeight = m_settings.readingLineHeight();
+    opt.measure = m_settings.readingMeasure();
     opt.bionic = m_settings.bionic();
     opt.remoteImages = m_settings.remoteImages();
     return opt;

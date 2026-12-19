@@ -21,6 +21,7 @@
 #include <QGuiApplication>
 #include <QNetworkAccessManager>
 #include <QPointer>
+#include <QProcess>
 #include <QSaveFile>
 #include <QThread>
 #include <QTimer>
@@ -246,6 +247,7 @@ void printUsage() {
            "       rill save URL | discover URL | subscribe URL [--account ID] [--title TEXT]\n"
            "       rill unsubscribe FEED_ID --yes | import FILE | export [FILE] [--yes]\n"
            "       rill refresh [--account ID|--feed ID] | sync [--account ID] | article ID --full\n"
+           "       rill open ID [--account ID]\n"
            "  write commands: [--json] [--db PATH] [--timeout 1-600]\n";
 }
 }
@@ -362,6 +364,9 @@ bool parseAction(const QStringList& arguments, Action& a) {
     } else if (a.command == "article") {
         if (rest.size() != 1 || !positiveId(rest[0], a.article) || !parser.isSet("full")) return false;
         allowed << "account" << "full";
+    } else if (a.command == "open") {
+        if (rest.size() != 1 || !positiveId(rest[0], a.article)) return false;
+        allowed << "account";
     } else {
         return false;
     }
@@ -437,6 +442,8 @@ int report(const Action& a, const ScriptReply& reply) {
     } else if (a.command == "subscribe") {
         const auto item = r.value("item").toObject();
         out << item.value("id").toString() << '\t' << item.value("accountId").toString() << '\n';
+    } else if (a.command == "open") {
+        out << r.value("item").toObject().value("id").toString() << '\n';
     } else if (a.command == "unsubscribe") {
         const auto item = r.value("item").toObject();
         out << item.value("id").toString() << '\t' << item.value("articles").toInt() << '\t'
@@ -552,7 +559,134 @@ int serve(SingleInstance& instance, const Action& a, const QJsonObject& request,
     return report(a, *own);
 }
 
+// rill open (RILL-48) needs a window: the one that holds the library, or one this command starts. Unlike the
+// other write commands it never opens the library itself. A command-line Rill holding it answers "retry", and
+// this command waits for it within its timeout, as a launch of the window does.
+QString startWindow(const Action& a) {
+#ifdef Q_OS_LINUX
+    if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM") && qEnvironmentVariableIsEmpty("DISPLAY")
+        && qEnvironmentVariableIsEmpty("WAYLAND_DISPLAY"))
+        return QStringLiteral("Rill is not running, and there is no display to open it on.");
+#endif
+    QProcess window;
+    // Inside an AppImage this binary lives in the image's mount, which ends with this command: start the image.
+    // The runtime exports APPIMAGE and APPDIR to everything it starts, so only trust them for a binary inside
+    // that mount, not an installed Rill run from another AppImage's terminal.
+    const QString self = QFileInfo(QCoreApplication::applicationFilePath()).canonicalFilePath();
+    const QString image = qEnvironmentVariable("APPIMAGE");
+    const QString mount = QFileInfo(qEnvironmentVariable("APPDIR")).canonicalFilePath();
+    const bool fromImage = !mount.isEmpty() && self.startsWith(mount + '/') && QFileInfo(image).isExecutable();
+    window.setProgram(fromImage ? image : QCoreApplication::applicationFilePath());
+    // The same spelling of the library as this command, so the window listens on the socket it computes.
+    window.setArguments({QStringLiteral("--db"), a.path});
+    // The window outlives this command: it must not hold the caller's pipes open, or a caller reading
+    // standard output to its end waits for the window to close.
+    window.setStandardInputFile(QProcess::nullDevice());
+    window.setStandardOutputFile(QProcess::nullDevice());
+    window.setStandardErrorFile(QProcess::nullDevice());
+    if (!window.startDetached()) return QStringLiteral("Cannot start Rill: %1").arg(window.errorString());
+    return {};
+}
+
+int openInWindow(const Action& a, char* program) {
+    static int argc = 1;
+    static char* argv[] = {program, nullptr};
+    QCoreApplication app(argc, argv);
+    QCoreApplication::setApplicationName("rill");
+    if (!QFileInfo::exists(a.path))
+        return fail(1, QStringLiteral("No library at %1. Start Rill once, or import with rill --import FILE.").arg(a.path));
+    // An unknown article starts nothing. The window checks again: the article may go meanwhile.
+    {
+        QString error;
+        bool found = false;
+        {
+            Store store;
+            if (store.openSnapshot(a.path, &error)) {
+                const auto article = store.article(a.article);
+                const auto feed = article ? store.feed(article->feedId) : std::nullopt;
+                found = feed && (!a.account || feed->accountId == a.account);
+            }
+        }
+        Store::removeIdleWal(a.path);
+        if (!error.isEmpty()) return fail(1, error);
+        if (!found) return fail(1, QStringLiteral("No article with that ID in the selected accounts."));
+    }
+    const QDeadlineTimer deadline(a.timeoutMs);
+    const QString defaultDb = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/rill.db";
+    const QString socket = SingleInstance::socketForDatabase(a.path, defaultDb);
+    const QJsonObject request = requestFor(a);
+    const auto timedOut = [&] { return fail(1, QStringLiteral("Timed out after %1 s.").arg(a.timeoutMs / 1000)); };
+    QDeadlineTimer reach(std::min(5000, a.timeoutMs));
+    QString target = socket;
+    bool started = false;   // this command started the window: give it the whole timeout to start listening
+    for (;;) {
+        if (!started) {
+            SingleInstance instance(socket);
+            const auto role = instance.tryListen();
+            target = socket;
+            if (role == SingleInstance::Primary || (role == SingleInstance::Error && instance.ownsLock())) {
+                if (instance.claimLibrary(a.path, &target)) {
+                    instance.release();   // nothing holds the library: let the window have it
+                    if (const auto error = startWindow(a); !error.isEmpty()) return fail(1, error);
+                    started = true;
+                    target = socket;
+                    reach = deadline;
+                    continue;
+                }
+            } else if (role == SingleInstance::Error) {
+                return fail(1, "Cannot take the single-instance lock: " + instance.errorString());
+            }
+        }
+        if (deadline.remainingTime() < 300) return timedOut();
+        const int remaining = int(std::max<qint64>(1, deadline.remainingTime()));
+        const auto response = target.isEmpty() ? SingleInstance::Response{}
+            : SingleInstance::request(target, request, remaining, started ? remaining : std::min(5000, a.timeoutMs), 250);
+        switch (response.status) {
+        case SingleInstance::Response::Done: {
+            if (response.body.value("late").toBool())
+                return fail(1, "The running Rill did not acknowledge the request in time, so it will not apply it. "
+                               "If Rill predates this command, restart it.");
+            auto reply = ScriptReply::fromJson(response.body);
+            if (reply.retry) {   // a command-line Rill holds the library: wait for it to let go
+                if (deadline.hasExpired()) return timedOut();
+                reach = QDeadlineTimer(std::min(5000, a.timeoutMs));
+                QThread::msleep(200);
+                continue;
+            }
+            if (!response.body.contains("result") && reply.error.isEmpty()) reply.error = "The running Rill sent no result.";
+            // A window from before this command knows the other write commands only.
+            if (reply.exit == 2 && reply.error == QLatin1String("Unknown command."))
+                return fail(1, "The running Rill is too old to open articles. Restart it, then retry.");
+            return report(a, reply);
+        }
+        case SingleInstance::Response::Closed:
+            if (deadline.hasExpired()) return timedOut();
+            reach = QDeadlineTimer(std::min(5000, a.timeoutMs));
+            QThread::msleep(50);
+            continue;
+        case SingleInstance::Response::Unreachable:
+            if (reach.hasExpired() || deadline.hasExpired()) {
+                if (started) return fail(1, QStringLiteral("Started Rill, but it did not answer within %1 s.").arg(a.timeoutMs / 1000));
+                if (target.isEmpty())
+                    return fail(1, QStringLiteral("Another Rill process holds this library (%1.lock) and cannot be reached.")
+                                       .arg(SingleInstance::libraryFiles(a.path)));
+                return fail(1, "Cannot reach the running Rill instance at " + target);
+            }
+            QThread::msleep(50);
+            continue;
+        case SingleInstance::Response::NoAck:
+            return fail(1, "The running Rill did not acknowledge the request in time, so it will not apply it. "
+                           "If Rill predates this command, restart it.");
+        case SingleInstance::Response::Lost:
+            return fail(1, "The running Rill closed the connection before answering. The request may have completed.");
+        case SingleInstance::Response::TimedOut:
+            return fail(1, QStringLiteral("Timed out after %1 s. Rill may still finish the request.").arg(a.timeoutMs / 1000));
+        }
+    }
+}
+
 int runWrite(const Action& a, char* program) {
+    if (a.command == "open") return openInWindow(a, program);
     if (a.command == "discover" || a.command == "export") {
         int argc = 1;
         char* argv[] = {program, nullptr};

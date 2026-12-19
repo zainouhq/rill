@@ -4,6 +4,7 @@
 #include "sources/FeedDiscovery.h"
 #include "store/Store.h"
 #include "sync/SyncEngine.h"
+#include <QCoreApplication>
 #include <QDir>
 #include <QJsonArray>
 #include <QPointer>
@@ -135,6 +136,7 @@ void ScriptService::start(const JobPtr& job) {
     if (command == "unsubscribe") return unsubscribe(job);
     if (command == "import") return import(job);
     if (command == "refresh" || command == "sync") return refresh(job, command == "sync");
+    if (command == "open") return open(job);
     finish(job, usage("Unknown command."));
 }
 
@@ -150,6 +152,23 @@ void ScriptService::flags(const JobPtr& job, bool readFlag, bool value) {
     if (account && !m_store.account(account)) return finish(job, failure("No account with that ID."));
     const auto result = m_controller.setArticleFlags(ids, readFlag, value, account);
     finish(job, result.ok ? ScriptReply{0, {{"changed", result.value}}, {}, {}} : failure(result.error));
+}
+
+void ScriptService::open(const JobPtr& job) {
+    qint64 article = 0;
+    qint64 account = 0;
+    if (!positive(job->request.value("article"), article) || !optionalId(job->request, "account", account))
+        return finish(job, usage("Article and account IDs are positive integers."));
+    if (!m_window) {   // a command-line Rill holds the library: its client opens the window once it exits
+        ScriptReply reply = failure("A Rill command is still running.");
+        reply.retry = true;
+        return finish(job, reply);
+    }
+    const auto result = m_controller.openArticle(article, account);
+    if (!result.ok) return finish(job, failure(result.error));
+    // A compositor may keep focus where it is (Hyprland does at times): the caller can ask it to focus this process's window.
+    const QJsonObject window{{"pid", QCoreApplication::applicationPid()}};
+    finish(job, ScriptReply{0, {{"item", QJsonObject{{"id", id(article)}}}, {"window", window}}, {}, {}});
 }
 
 void ScriptService::save(const JobPtr& job) {

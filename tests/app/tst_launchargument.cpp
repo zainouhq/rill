@@ -16,7 +16,7 @@ private slots:
     }
     void writeCommandDispatch() {
         for (const char* word : {"read", "unread", "star", "unstar", "save", "discover", "subscribe", "unsubscribe",
-                                 "import", "export", "refresh", "sync"}) {
+                                 "import", "export", "refresh", "sync", "open"}) {
             QVERIFY(isLibraryQuery({"rill", word}));
             QVERIFY(isWriteCommand({"rill", word}));
         }
@@ -25,6 +25,8 @@ private slots:
         QVERIFY(isWriteCommand({"rill", "article", "3", "--full"}) && isWriteCommand({"rill", "--full", "article", "3"}));
         QVERIFY(!isWriteCommand({"rill", "article", "3"}) && !isWriteCommand({"rill", "status"}));
         QVERIFY(!isWriteCommand({"rill", "search", "--", "--full"}));
+        QVERIFY(isWriteCommand({"rill", "--timeout", "5", "open", "42"}) && isWriteCommand({"rill", "open", "42", "--json"}));
+        QVERIFY(!isLibraryQuery({"rill", "--", "open"}));   // still saves https://open
         // Launches keep their meaning: a URL, an OPML file, or a word after "--".
         QVERIFY(!isLibraryQuery({"rill", "https://example.org/save"}) && !isLibraryQuery({"rill", "--", "save"}));
         QVERIFY(!isLibraryQuery({"rill", "--import", "star.opml"}));
