@@ -1058,17 +1058,22 @@ bool Store::setFeedIcon(const FeedRecord& f, const QString& path) {
 
 bool Store::subscribed(qint64 accountId, const QUrl& url, qint64 exceptId, const QByteArray& resolved,
                        const QByteArray& legacyResolved) const {
+    return subscribedFeed(accountId, url, exceptId, resolved, legacyResolved).has_value();
+}
+
+std::optional<qint64> Store::subscribedFeed(qint64 accountId, const QUrl& url, qint64 exceptId, const QByteArray& resolved,
+                                            const QByteArray& legacyResolved) const {
     const auto requested = subscriptionHash(url);
     const auto legacyRequested = legacyRootHash(url);
     for (const auto& f : feeds(accountId)) {
         if (f.id == exceptId) continue;
         const auto stored = subscriptionHash(subscriptionUrl(f.url));
         if (!f.resolvedUrlHash.isEmpty() && (f.resolvedUrlHash == legacyRequested || f.resolvedUrlHash == legacyResolved))
-            return true;
+            return f.id;
         if (stored == requested || f.resolvedUrlHash == requested
-            || (!resolved.isEmpty() && (stored == resolved || f.resolvedUrlHash == resolved))) return true;
+            || (!resolved.isEmpty() && (stored == resolved || f.resolvedUrlHash == resolved))) return f.id;
     }
-    return false;
+    return std::nullopt;
 }
 
 bool Store::saveValidatedFeed(const FeedRecord& f, const QList<ParsedItem>& items, qint64 fetchedAt, bool move,

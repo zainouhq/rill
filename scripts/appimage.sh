@@ -48,7 +48,7 @@ chmod +x "$dist/$name"
 # Exercise the final image without FUSE or a display. Only the container's
 # offscreen smoke test needs Chromium's root-user flags.
 export APPIMAGE_EXTRACT_AND_RUN=1
-timeout 90 bash tests/app/tst_cli.sh "$dist/$name" tests/fixtures/opml/nested.opml
+timeout 240 bash tests/app/tst_cli.sh "$dist/$name" tests/fixtures/opml/nested.opml
 rm -f "$build/preview.png"
 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
     QTWEBENGINE_CHROMIUM_FLAGS="--no-sandbox --disable-gpu" \

@@ -154,6 +154,9 @@ public:
     bool setFeedIcon(const FeedRecord& feed, const QString& path);
     bool subscribed(qint64 accountId, const QUrl& url, qint64 exceptId = 0, const QByteArray& resolved = {},
                     const QByteArray& legacyResolved = {}) const;
+    // The feed subscribed() finds: requested or resolved address, including a redirect target the server kept.
+    std::optional<qint64> subscribedFeed(qint64 accountId, const QUrl& url, qint64 exceptId = 0, const QByteArray& resolved = {},
+                                         const QByteArray& legacyResolved = {}) const;
     // Persist the validated response and its cache headers as one unit. Zero id creates a feed.
     bool saveValidatedFeed(const FeedRecord& f, const QList<ParsedItem>& items, qint64 fetchedAt, bool move = false,
                            const QByteArray& legacyResolved = {});

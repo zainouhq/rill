@@ -94,3 +94,115 @@ older Rill once in the GUI before querying it.
 
 A library copied into a read-only directory also needs its `-wal` and `-shm`
 files, because SQLite cannot create them there. Query a writable copy instead.
+
+# Change the library
+
+Write commands change the library or reach the network. If Rill is open on
+the same library, the command runs there: the window updates but is never
+raised or focused. Otherwise the command opens the library itself, without a
+window or display, and answers other commands that arrive while it runs.
+Opening the window meanwhile waits for it, up to 30 seconds. Only one process
+ever writes a library: the one holding `<database>.rill.lock` records its
+socket in `<database>.rill.socket`, or keeps both in `/tmp/rill-<uid>` when
+others can write to the library's folder. Commands reach it even if it was
+started with `--socket` or another `XDG_RUNTIME_DIR`. A lock left by
+another machine, in a synced home, is taken over. A Rill started before this
+version does not take that lock, so restart a window started with `--socket`
+after upgrading.
+
+```sh
+rill star 42 43 --json
+rill read 42 --account 1
+rill save https://example.org/post
+rill article 42 --full
+rill discover https://example.org
+rill subscribe https://example.org/feed.xml --title Example
+rill subscribe https://example.org/feed.xml --account 3
+rill unsubscribe 7 --yes
+rill import subscriptions.opml
+rill export > subscriptions.opml
+rill export subscriptions.opml --yes
+rill refresh --feed 7
+rill sync --account 3 --json
+```
+
+All write commands accept `--json`, `--db PATH` and `--timeout SECONDS`
+(1–600). The default timeout is 30 seconds for `read`, `unread`, `star`,
+`unstar` and `import`, and 120 seconds for commands that reach the network.
+Write commands never create a library: open Rill once, or create one with
+`rill --import FILE`. They upgrade an older library as the window does.
+
+- `read`, `unread`, `star` and `unstar` take 1–1000 article IDs and optional
+  `--account ID`. If any ID is unknown, belongs to another account or cannot
+  take the change in its account, the command exits 1 and changes nothing.
+  Remote accounts queue one change per article for the next sync. Repeating
+  a command adds nothing, and an unsent opposite change cancels it.
+- `save URL` stores the link in Read Later first, then extracts the page.
+  `extracted` says whether the saved article has its page text. A failed
+  extraction still exits 0, keeps the link and any copy extracted earlier,
+  and gives the reason on standard error.
+- `article ID --full` extracts the article's page if Rill has not stored it
+  yet and prints the article as `article ID` does, with the page's text as
+  `body`. If extraction fails, it exits 1 and the stored article is unchanged.
+- `discover URL` lists the feeds a page advertises, or the URL itself if it is
+  a feed. It reads nothing from the library.
+- `subscribe URL` needs a direct feed URL. Run `discover` for a website first.
+  It subscribes Local unless `--account` names a remote account that can
+  subscribe. `--title` names the feed. An existing subscription exits 1.
+  When the server subscribes but does something differently, such as keeping
+  its own title, the command still exits 0 and says so on standard error.
+- `unsubscribe FEED_ID --yes` removes a subscription with its articles,
+  including starred ones. Without `--yes` it exits 2. Remote subscriptions are
+  removed on the server.
+- `import FILE` adds an OPML file's feeds to Local without fetching them.
+  Run `refresh` afterwards.
+- `export` writes Local's subscriptions as OPML to standard output, or to
+  `FILE`. Replacing an existing file needs `--yes`. Export reads one snapshot,
+  like the queries.
+- `refresh` fetches every account now, or only `--account ID` or `--feed ID`,
+  and waits until it finishes. `sync` sends queued changes to remote accounts
+  and fetches from them, all or `--account ID`.
+
+## Write output version 1
+
+With `--json`, standard output contains one object and a newline, with
+numeric `version` 1 and string `command`. IDs are decimal strings as in the
+queries.
+
+- `read`, `unread`, `star` and `unstar` return the number of articles whose
+  state `changed`. Text prints `Changed: N`.
+- `save` returns `item` with `id` and boolean `extracted`. Text columns are
+  ID and `extracted` or `link`.
+- `discover` returns `items` with `url`, `title` and boolean `feed`, which is
+  false for a feed a page advertises without Rill having fetched it. Text
+  columns are `feed` or `link`, URL and title.
+- `subscribe` returns `item` with `id` and `accountId`. A remote feed's `id`
+  is null until the account lists it. Text columns are feed ID and account ID.
+- `unsubscribe` returns `item` with `id` and the numbers of `articles` and
+  `starred` articles removed. Text columns are ID, articles and starred.
+- `import` returns numeric `imported`, `folders` and `skipped`. Text prints
+  `Imported N feeds in N folders (N skipped)`.
+- `export FILE` returns numeric `exported`. Text prints `Exported N feeds`.
+  Without `FILE`, standard output is the OPML document and `--json` is a
+  usage error.
+- `refresh` and `sync` return `accounts` with `id` and boolean `ok` for each
+  account that ran. `sync` also returns the number of changes still
+  `pending`. Text columns are ID and `ok` or `failed`, then `pending` and the
+  count for `sync`. Feeds that fail inside a working account leave it `ok`,
+  except the feed `--feed` names.
+
+Success exits 0. An unknown ID, a failed save, a refused change, a failed
+account or a timeout exits 1. `refresh` and `sync` still print their result
+then. Invalid syntax, including a destructive command without `--yes`, exits
+2. Diagnostics go to standard error.
+
+A timed-out command may still complete in the open window. A request the
+window has not started yet is dropped, and a subscription is never sent
+twice, so it is safe to retry. A request the window reads only after its
+command gave up waiting for the acknowledgement is not applied. Without the
+window, a timed-out command stops at once, and a subscription already sent
+to a server appears with the account's next sync. A command that opened the
+library itself exits when its own work ends. A command it was serving then
+takes over the library and finishes its own work. `export` accepts
+`--timeout` but reads its snapshot without waiting. A Rill too old to answer these commands makes
+them exit 1 until it is restarted.

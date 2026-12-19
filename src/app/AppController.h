@@ -137,6 +137,23 @@ public:
     // {hidden}: how many articles rules hide now.
     Q_INVOKABLE QVariantMap hideRuleSummary() const;
 
+    // Services for command-line requests (AppControllerCommands.cpp). They answer through their result or
+    // callback: none raises the window, shows a toast or reaches a dialog.
+    struct SavedLink { qint64 id = 0; bool extracted = false; bool keptEarlier = false; QString error; };
+    // All or nothing: one unknown article, one outside accountId (0 for any) or one its account cannot change
+    // rejects the batch. The result counts the articles that changed.
+    rill::Result<int> setArticleFlags(const QList<qint64>& ids, bool readFlag, bool value, qint64 accountId = 0);
+    // Store-first like addReadLater. done follows extraction; a failure to store the link fails it.
+    bool saveReadLater(const QString& url, rill::Callback<SavedLink> done);
+    void extractArticle(qint64 id, rill::Callback<rill::Unit> done);
+    // A direct feed URL only. The result is the new feed's ID, or 0 for a remote feed not listed yet.
+    void subscribeFeed(const QString& url, qint64 accountId, const QString& title, rill::FeedDiscovery& discovery,
+                       std::function<bool()> cancelled, rill::Callback<qint64> done);
+    void unsubscribeFeed(qint64 feedId, std::function<bool()> cancelled, rill::Callback<rill::Store::FeedCounts> done);
+    std::optional<rill::OpmlImportResult> importOpmlFile(const QString& path, QString* error);
+    // Local's subscriptions as OPML. Reads only, so a read-only snapshot will do.
+    static std::optional<QByteArray> subscriptionsOpml(const rill::Store& store, int* feeds = nullptr);
+
 signals:
     void syncingChanged();
     void pendingCountChanged();
@@ -171,6 +188,8 @@ private:
     qint64 saveFolderInTransaction(qint64 id, const QString& title, qint64 parentId);
     bool validDestination(qint64 accountId, qint64 folderId) const;
     void runRemoteEdit(rill::SubscriptionChange change);
+    void commitSubscription(qint64 accountId, const rill::FeedCandidate& candidate, const QString& title,
+                            const QString& fallbackTitle, std::function<bool()> cancelled, rill::Callback<qint64> done);
     bool isEditable(const rill::FeedRecord& feed) const;
     struct ArticleActions { bool read = false, star = false, remote = false; };
     ArticleActions articleActions(const rill::AccountRecord& account) const;

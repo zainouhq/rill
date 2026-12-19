@@ -25,7 +25,9 @@ public:
     // two at a time. `started` runs when the request leaves that queue; returning false
     // withdraws it, and `done` then fails as if the server were unreachable.
     void fetchFullText(qint64 articleId, Callback<QString> done, std::function<bool()> started = {});
-    void refreshAccount(qint64 accountId);
+    // Reports how this one job ended: its error, empty on success, or nullopt if the account has no source.
+    using JobDone = std::function<void(const std::optional<QString>& error)>;
+    void refreshAccount(qint64 accountId, JobDone done = {});
     void setIntervalMinutes(int minutes);
     int intervalMinutes() const { return m_intervalMinutes; }
     void setRetentionDays(int days) { m_retentionDays = std::max(0, days); }
@@ -37,7 +39,7 @@ public:
 
 public slots:
     void refreshAll(bool force = false);
-    void refreshFeed(qint64 feedId);
+    void refreshFeed(qint64 feedId, JobDone done = {});
 
 signals:
     void syncingChanged();
@@ -49,7 +51,7 @@ signals:
     void finished();
 
 private:
-    struct Job { qint64 accountId = 0; std::optional<qint64> onlyFeedId; bool force = false; };
+    struct Job { qint64 accountId = 0; std::optional<qint64> onlyFeedId; bool force = false; JobDone done; };
 
     void queueAccounts(bool force);
     void runNext();
@@ -82,6 +84,7 @@ private:
     QList<FullTextRequest> m_fullText;
     int m_fullTextRunning = 0;
     std::function<qint64()> m_now;
+    JobDone m_jobDone;   // the running account job's, if it asked for one
 };
 
 }

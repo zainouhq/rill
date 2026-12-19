@@ -2,6 +2,9 @@
 #include <QAbstractItemModelTester>
 #include <QDesktopServices>
 #include <QJSEngine>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QNetworkAccessManager>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -9,6 +12,8 @@
 #include <algorithm>
 #include <thread>
 #include "AppController.h"
+#include "SingleInstance.h"
+#include "cli/Service.h"
 #include "Providers.h"
 #include "Settings.h"
 #include "reader/ReaderExtractor.h"
@@ -4342,6 +4347,437 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(ok.count(), 1, 5000);
         QCOMPARE(e.store.account(id)->authToken, "AUTHTOKEN");
         QCOMPARE(e.store.account(id)->lastError, QString());
+    }
+    // Command-line write requests (RILL-47): the window's services, reported to the caller instead of the UI.
+    static ScriptReply script(ScriptService& service, const QJsonObject& request, int timeoutMs = 15000) {
+        std::optional<ScriptReply> reply;
+        int replies = 0;
+        service.run(request, [&](const ScriptReply& r) { ++replies; reply = r; });
+        (void)QTest::qWaitFor([&] { return reply.has_value(); }, timeoutMs);
+        if (replies > 1) return {-2, {}, "answered twice", {}};
+        return reply.value_or(ScriptReply{-1, {}, "no reply", {}});
+    }
+    static QJsonArray idList(std::initializer_list<qint64> ids) {
+        QJsonArray list;
+        for (const auto id : ids) list << QString::number(id);
+        return list;
+    }
+    static qint64 article(Store& store, qint64 feedId, int index) {
+        ViewSelector v; v.kind = ViewKind::Feed; v.id = feedId;
+        auto rows = store.articles(v);
+        std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.id < b.id; });
+        return rows.value(index).id;
+    }
+    void scriptFlagBatchIsAtomic() {
+        Env e;
+        QNetworkAccessManager nam;
+        ScriptService service(e.c, e.store, e.engine, &nam);
+        // A Miniflux-like account that syncs read state but not stars.
+        e.engine.setProviders({{"freshrss", {FreshRssSource::providerCapabilities(), {}}},
+                               {"miniflux", {SourceCapabilities{.syncRead = true}, {}}}});
+        const auto feed = e.addFeedWithArticles("https://example.test/feed", 3);
+        const qint64 a1 = article(e.store, feed, 0), a2 = article(e.store, feed, 1);
+        AccountRecord acc; acc.kind = "miniflux"; acc.name = "M";
+        const auto remote = e.store.addAccount(acc);
+        FeedRecord rf; rf.accountId = remote; rf.url = "https://remote.test/feed"; rf.title = "R";
+        const auto remoteFeed = e.store.upsertFeed(rf);
+        ParsedItem item; item.guid = "r1"; item.title = "Remote";
+        e.store.upsertArticles(remoteFeed, {item}, 1);
+        const qint64 r1 = article(e.store, remoteFeed, 0);
+        QSignalSpy raise(&e.c, &AppController::raiseRequested), toast(&e.c, &AppController::toast);
+
+        auto reply = script(service, {{"command", "star"}, {"ids", idList({a1, a2, 999999})}});
+        QCOMPARE(reply.exit, 1);
+        QVERIFY2(reply.error.contains("999999"), qPrintable(reply.error));
+        reply = script(service, {{"command", "star"}, {"ids", idList({a1, r1})}});
+        QCOMPARE(reply.exit, 1);
+        QVERIFY2(reply.error.contains(QString::number(r1)), qPrintable(reply.error));
+        reply = script(service, {{"command", "read"}, {"ids", idList({a1, r1})}, {"account", QString::number(remote)}});
+        QCOMPARE(reply.exit, 1);
+        QCOMPARE(script(service, {{"command", "star"}, {"ids", QJsonArray{"1", "x"}}}).exit, 2);
+        QCOMPARE(script(service, {{"command", "star"}, {"ids", QJsonArray{}}}).exit, 2);
+        for (const auto id : {a1, a2, r1}) {
+            QVERIFY(!e.store.article(id)->isStarred);
+            QVERIFY(!e.store.article(id)->isRead);
+        }
+        QVERIFY(e.store.pendingActions(remote).isEmpty());
+
+        reply = script(service, {{"command", "star"}, {"ids", idList({a1, a2, a2})}});
+        QCOMPARE(reply.exit, 0);
+        QCOMPARE(reply.result.value("changed").toInt(), 2);
+        QCOMPARE(script(service, {{"command", "star"}, {"ids", idList({a1, a2})}}).result.value("changed").toInt(), 0);
+        reply = script(service, {{"command", "read"}, {"ids", idList({a1, r1})}, {"account", "0"}});
+        QCOMPARE(reply.exit, 2);   // account IDs are positive
+        reply = script(service, {{"command", "read"}, {"ids", idList({a1, r1})}});
+        QCOMPARE(reply.exit, 0);
+        QCOMPARE(reply.result.value("changed").toInt(), 2);
+        QVERIFY(e.store.article(a1)->isRead && e.store.article(r1)->isRead);
+        QCOMPARE(e.store.pendingActions(remote).size(), 1);
+        QCOMPARE(script(service, {{"command", "unread"}, {"ids", idList({r1})}, {"account", QString::number(remote)}}).exit, 0);
+        QVERIFY(!e.store.article(r1)->isRead);
+        QVERIFY(e.store.pendingActions(remote).isEmpty());   // the unsent pair cancels out
+        QCOMPARE(raise.size(), 0);
+        QCOMPARE(toast.size(), 0);
+    }
+    void scriptOfflineWritesQueueOnceAndUpdateTheWindow() {
+        Env e;
+        QNetworkAccessManager nam;
+        ScriptService service(e.c, e.store, e.engine, &nam);
+        const auto fx = addRemoteAccounts(e.store);
+        const auto id = article(e.store, fx.feedA, 0);
+        e.c.selectView(int(ViewKind::Feed), fx.feedA);
+        QSignalSpy raise(&e.c, &AppController::raiseRequested), view(&e.c, &AppController::viewChanged);
+        QVERIFY(!e.c.articleDetails(id)["isStarred"].toBool());
+        QCOMPARE(script(service, {{"command", "star"}, {"ids", idList({id})}}).exit, 0);
+        QVERIFY(e.c.articleDetails(id)["isStarred"].toBool());
+        QCOMPARE(e.store.pendingActions(fx.accA).size(), 1);
+        // The server is unreachable: the queued star stays, once, through a failed sync and a repeat.
+        e.engine.setSourceFactory([](const AccountRecord& acc, QObject* parent) -> Source* {
+            if (acc.kind != "freshrss") return nullptr;
+            auto* src = new FakeSource(parent);
+            src->failActions = {"star"};
+            src->failureMessage = "network: offline";
+            return src;
+        });
+        const auto reply = script(service, {{"command", "sync"}, {"account", QString::number(fx.accA)}});
+        QCOMPARE(reply.exit, 1);
+        QCOMPARE(reply.result.value("pending").toInt(), 1);
+        QCOMPARE(reply.result.value("accounts").toArray().first().toObject().value("ok").toBool(), false);
+        QCOMPARE(script(service, {{"command", "star"}, {"ids", idList({id})}}).result.value("changed").toInt(), 0);
+        const auto pending = e.store.pendingActions(fx.accA);
+        QCOMPARE(pending.size(), 1);
+        QCOMPARE(pending.first().action, "star");
+        QCOMPARE(pending.first().articleId, id);
+        QCOMPARE(raise.size(), 0);
+        QCOMPARE(view.size(), 0);   // the open feed stays selected
+        QCOMPARE(e.c.viewId(), fx.feedA);
+    }
+    void scriptSaveKeepsTheLinkWhenExtractionFails() {
+        FakeEnv e;
+        QNetworkAccessManager nam;
+        ScriptService service(e.c, e.store, e.engine, &nam);
+        QSignalSpy raise(&e.c, &AppController::raiseRequested), toast(&e.c, &AppController::toast);
+        e.extractor.result.ok = false;
+        e.extractor.result.error = "HTTP 500";
+        auto reply = script(service, {{"command", "save"}, {"url", "https://example.test/post"}});
+        QCOMPARE(reply.exit, 0);
+        auto item = reply.result.value("item").toObject();
+        const auto id = item.value("id").toString().toLongLong();
+        QVERIFY(id > 0);
+        QCOMPARE(item.value("extracted").toBool(), false);
+        QVERIFY(reply.warnings.join(' ').contains("HTTP 500"));
+        QCOMPARE(e.store.article(id)->url, "https://example.test/post");
+        QVERIFY(e.store.article(id)->readerHtml.isEmpty());
+
+        e.extractor.result = {true, "Real title", "Ann", "<p>Body</p>", {}};
+        reply = script(service, {{"command", "save"}, {"url", "https://example.test/post"}});
+        QCOMPARE(reply.exit, 0);
+        QCOMPARE(reply.result.value("item").toObject().value("id").toString().toLongLong(), id);
+        QCOMPARE(reply.result.value("item").toObject().value("extracted").toBool(), true);
+        QVERIFY(reply.warnings.isEmpty());
+        QCOMPARE(e.store.article(id)->title, "Real title");
+
+        e.extractor.result = {false, {}, {}, {}, "timed out"};
+        reply = script(service, {{"command", "save"}, {"url", "https://example.test/post"}});
+        QCOMPARE(reply.exit, 0);
+        QCOMPARE(reply.result.value("item").toObject().value("extracted").toBool(), true);   // the earlier copy stays
+        QVERIFY(reply.warnings.join(' ').contains("timed out"));
+        QCOMPARE(e.store.article(id)->readerHtml, "<p>Body</p>");
+        QCOMPARE(script(service, {{"command", "save"}, {"url", "mailto:me@example.test"}}).exit, 1);
+        QCOMPARE(raise.size(), 0);
+        QCOMPARE(toast.size(), 0);
+    }
+    void scriptFullArticleRetrievalKeepsStoredContentOnFailure() {
+        FakeEnv e;
+        QNetworkAccessManager nam;
+        ScriptService service(e.c, e.store, e.engine, &nam);
+        const auto feed = e.addFeedWithArticles("https://example.test/feed", 2);
+        const auto id = article(e.store, feed, 0);
+        e.extractor.result.ok = false;
+        e.extractor.result.error = "HTTP 404";
+        auto reply = script(service, {{"command", "extract"}, {"article", QString::number(id)}});
+        QCOMPARE(reply.exit, 1);
+        QVERIFY(reply.error.contains("HTTP 404"));
+        QVERIFY(e.store.article(id)->readerHtml.isEmpty());
+        QCOMPARE(e.store.article(id)->contentHtml, "<p>content 0</p>");
+        e.extractor.result = {true, "T", {}, "<p>Full text</p>", {}};
+        QCOMPARE(script(service, {{"command", "extract"}, {"article", QString::number(id)}}).exit, 0);
+        QCOMPARE(e.store.article(id)->readerHtml, "<p>Full text</p>");
+        const int calls = e.extractor.calls;
+        e.extractor.result = {false, {}, {}, {}, "HTTP 500"};
+        QCOMPARE(script(service, {{"command", "extract"}, {"article", QString::number(id)}}).exit, 0);   // already stored
+        QCOMPARE(e.extractor.calls, calls);
+        QCOMPARE(script(service, {{"command", "extract"}, {"article", "999999"}}).exit, 1);
+        QCOMPARE(script(service, {{"command", "extract"}, {"article", "-1"}}).exit, 2);
+        // A Read Later link takes the page's title and text when extracted later.
+        const auto rl = e.store.feeds(e.store.accountByKind("readlater")->id).first().id;
+        const auto saved = e.store.saveReadLater(rl, "https://example.test/later", 1);
+        e.extractor.result = {true, "Later", "Bo", "<p>Later text</p>", {}};
+        QCOMPARE(script(service, {{"command", "extract"}, {"article", QString::number(saved)}}).exit, 0);
+        QCOMPARE(e.store.article(saved)->title, "Later");
+        QCOMPARE(e.store.article(saved)->bodyText, "Later text");
+    }
+    void scriptSubscribeCannotDuplicateLocalFeeds() {
+        Env e;
+        QNetworkAccessManager nam;
+        e.engine.setProviders(appProviders(e.store, nam));
+        ScriptService service(e.c, e.store, e.engine, &nam);
+        FakeHttpServer site;
+        const QByteArray rss = "<rss><channel><title>Site</title><item><guid>1</guid><title>First</title></item></channel></rss>";
+        site.routeStatic("/feed", 200, rss);
+        site.routeStatic("/other", 200, rss);
+        site.routeStatic("/page", 200, "<html><head><link rel=alternate type=application/rss+xml href=/feed></head></html>");
+        QSignalSpy subscribed(&e.c, &AppController::feedSubscribed), failed(&e.c, &AppController::feedSubscriptionFailed);
+        // A retry after a timeout arrives while the first request is still running.
+        std::optional<ScriptReply> first, second;
+        service.run({{"command", "subscribe"}, {"url", site.baseUrl() + "/feed"}}, [&](const ScriptReply& r) { first = r; });
+        service.run({{"command", "subscribe"}, {"url", site.baseUrl() + "/feed"}}, [&](const ScriptReply& r) { second = r; });
+        QTRY_VERIFY(first && second);
+        QCOMPARE(first->exit + second->exit, 1);
+        const auto& won = first->exit == 0 ? *first : *second;
+        const auto& lost = first->exit == 0 ? *second : *first;
+        QVERIFY2(lost.error.contains("Already subscribed"), qPrintable(lost.error));
+        const auto feeds = e.store.feeds(e.local());
+        QCOMPARE(feeds.size(), 1);
+        QCOMPARE(won.result.value("item").toObject().value("id").toString().toLongLong(), feeds.first().id);
+        QCOMPARE(won.result.value("item").toObject().value("accountId").toString().toLongLong(), e.local());
+        QCOMPARE(feeds.first().title, "Site");
+        // A client that gives up before the feed is saved leaves nothing behind.
+        std::optional<ScriptReply> cancelled;
+        auto cancel = service.run({{"command", "subscribe"}, {"url", site.baseUrl() + "/other"}},
+                                  [&](const ScriptReply& r) { cancelled = r; });
+        cancel();
+        QTRY_VERIFY(cancelled.has_value());
+        QCOMPARE(cancelled->exit, 1);
+        QTest::qWait(300);
+        QCOMPARE(e.store.feeds(e.local()).size(), 1);
+        QTRY_VERIFY(service.isIdle());
+        // A website is not a feed. The caller discovers its feeds first.
+        auto reply = script(service, {{"command", "subscribe"}, {"url", site.baseUrl() + "/page"}});
+        QCOMPARE(reply.exit, 1);
+        QVERIFY2(reply.error.contains("discover"), qPrintable(reply.error));
+        reply = script(service, {{"command", "subscribe"}, {"url", site.baseUrl() + "/other"}, {"title", "Mine"}});
+        QCOMPARE(reply.exit, 0);
+        QCOMPARE(e.store.feed(reply.result.value("item").toObject().value("id").toString().toLongLong())->title, "Mine");
+        QCOMPARE(script(service, {{"command", "subscribe"}, {"url", site.baseUrl() + "/feed"}, {"account", "999"}}).exit, 1);
+        QCOMPARE(script(service, {{"command", "subscribe"}, {"url", site.baseUrl() + "/feed"},
+                                  {"account", QString::number(e.store.accountByKind("readlater")->id)}}).exit, 1);
+        QCOMPARE(subscribed.size(), 0);   // the Add Feed dialog never hears about these
+        QCOMPARE(failed.size(), 0);
+    }
+    void scriptSubscribeCannotDuplicateRemoteFeeds() {
+        Env e;
+        FakeHttpServer site;
+        site.routeStatic("/feed", 200, "<rss><channel><title>Site</title><item><guid>42</guid><title>First</title></item></channel></rss>");
+        FakeGReaderServer server;
+        QNetworkAccessManager nam;
+        e.engine.setProviders(appProviders(e.store, nam));
+        ScriptService service(e.c, e.store, e.engine, &nam);
+        AccountRecord a; a.kind = "freshrss"; a.name = "One"; a.authToken = server.validToken; a.endpoint = server.baseUrl();
+        const auto account = e.store.addAccount(a);
+        const QJsonObject request{{"command", "subscribe"}, {"url", site.baseUrl() + "/feed"}, {"account", QString::number(account)}};
+        std::optional<ScriptReply> first, second;
+        service.run(request, [&](const ScriptReply& r) { first = r; });
+        service.run(request, [&](const ScriptReply& r) { second = r; });
+        QTRY_VERIFY_WITH_TIMEOUT(first && second, 15000);
+        QCOMPARE(first->exit, 0);
+        QCOMPARE(second->exit, 1);
+        QVERIFY2(second->error.contains("Already subscribed"), qPrintable(second->error));
+        QTRY_VERIFY(!e.engine.isSyncing());
+        QCOMPARE(server.subscriptionWrites, 1);
+        QCOMPARE(e.store.feeds(account).size(), 1);
+        QCOMPARE(first->result.value("item").toObject().value("id").toString().toLongLong(), e.store.feeds(account).first().id);
+        QCOMPARE(script(service, request).exit, 1);
+        QCOMPARE(server.subscriptionWrites, 1);
+        // FreshRSS keeps the address a feed redirects to. The answer still names the feed it saved.
+        site.routeStatic("/moved", 301, {}, {{"Location", site.baseUrl() + "/target"}});
+        site.routeStatic("/target", 200, "<rss><channel><title>Moved</title><item><guid>7</guid><title>Here</title></item></channel></rss>");
+        server.subscribeStoresUrl = site.baseUrl() + "/target";
+        const auto moved = script(service, {{"command", "subscribe"}, {"url", site.baseUrl() + "/moved"}, {"account", QString::number(account)}});
+        QCOMPARE(moved.exit, 0);
+        const auto movedId = moved.result.value("item").toObject().value("id");
+        QVERIFY2(movedId.isString(), qPrintable(QJsonDocument(moved.result).toJson()));
+        QCOMPARE(e.store.feed(movedId.toString().toLongLong())->url, site.baseUrl() + "/target");
+        QTRY_VERIFY(!e.engine.isSyncing());
+        server.subscribeStoresUrl.clear();
+        QCOMPARE(script(service, {{"command", "unsubscribe"}, {"feed", movedId.toString()}, {"yes", true}}).exit, 0);
+        QTRY_VERIFY(!e.engine.isSyncing());
+        // Unsubscribing a remote feed goes through the server.
+        const auto feed = e.store.feeds(account).first().id;
+        QCOMPARE(script(service, {{"command", "unsubscribe"}, {"feed", QString::number(feed)}}).exit, 2);
+        const auto reply = script(service, {{"command", "unsubscribe"}, {"feed", QString::number(feed)}, {"yes", true}});
+        QCOMPARE(reply.exit, 0);
+        QTRY_VERIFY(!e.engine.isSyncing());
+        QVERIFY(server.subscriptions.isEmpty());
+        QVERIFY(!e.store.feed(feed));
+    }
+    void scriptSyncReportsAnAtomicImport() {
+        // Miniflux publishes its sync as one import, which ends without the usual account finish path.
+        Env e;
+        FakeMinifluxServer server;
+        QNetworkAccessManager nam;
+        auto keys = std::make_shared<FakeKeyring>();
+        e.c.setMinifluxKeyring(keys);
+        e.engine.setProviders(appProviders(e.store, nam, keys));
+        ScriptService service(e.c, e.store, e.engine, &nam);
+        QSignalSpy setup(&e.c, &AppController::minifluxSetupFinished);
+        e.c.setupMiniflux(0, "Work", server.endpoint(), server.key, false);
+        QTRY_COMPARE(setup.size(), 1);
+        QTRY_VERIFY(!e.engine.isSyncing());
+        const auto account = e.store.accountByKind("miniflux");
+        QVERIFY(account && account->lastSyncAt);
+        for (int i = 0; i < 2; ++i) {
+            const auto reply = script(service, {{"command", "sync"}, {"account", QString::number(account->id)}});
+            QCOMPARE(reply.exit, 0);
+            QCOMPARE(reply.result.value("accounts").toArray(),
+                     (QJsonArray{QJsonObject{{"id", QString::number(account->id)}, {"ok", true}}}));
+        }
+        // The next job's outcome is its own: a failing account after the import reports the failure.
+        AccountRecord broken; broken.kind = "freshrss"; broken.name = "Down"; broken.endpoint = "http://127.0.0.1:1";
+        broken.authToken = "x";
+        const auto down = e.store.addAccount(broken);
+        const auto reply = script(service, {{"command", "sync"}});
+        QCOMPARE(reply.exit, 1);
+        const auto accounts = reply.result.value("accounts").toArray();
+        QCOMPARE(accounts.size(), 2);
+        for (const auto& row : accounts) {
+            const auto object = row.toObject();
+            QCOMPARE(object.value("ok").toBool(), object.value("id").toString() != QString::number(down));
+        }
+    }
+    void scriptRequestForAnotherLibraryIsRefused() {
+        // A request reaches whichever primary its socket names. It runs only where its library is open.
+        QTemporaryDir dir;
+        Env e(dir.path() + "/feeds.db");
+        QNetworkAccessManager nam;
+        ScriptService service(e.c, e.store, e.engine, &nam);
+        SingleInstance instance(dir.path() + "/rill.sock");
+        QCOMPARE(instance.tryListen(), SingleInstance::Primary);
+        service.serve(instance);
+        const auto feed = e.addFeedWithArticles("https://example.test/feed", 1);
+        const auto id = QString::number(article(e.store, feed, 0));
+        const auto send = [&](const QString& library) -> QJsonObject {
+            SingleInstance::Response response;
+            std::unique_ptr<QThread> client(QThread::create([&] {
+                response = SingleInstance::request(dir.path() + "/rill.sock",
+                                                   {{"command", "star"}, {"ids", QJsonArray{id}}, {"library", library}}, 5000);
+            }));
+            client->start();
+            if (!QTest::qWaitFor([&] { return client->isFinished(); }, 10000)) return {};
+            return response.body;
+        };
+        const auto refused = send(SingleInstance::libraryIdentity(dir.path() + "/other.db"));
+        QCOMPARE(refused.value("exit").toInt(), 1);
+        QVERIFY(refused.value("error").toString().contains("another library"));
+        QVERIFY(!e.store.article(id.toLongLong())->isStarred);
+        QCOMPARE(send(SingleInstance::libraryIdentity(dir.path() + "/./feeds.db")).value("exit").toInt(), 0);
+        QVERIFY(e.store.article(id.toLongLong())->isStarred);
+    }
+    void scriptSubscribeReportsTheServersNotice() {
+        // A server can subscribe but do something differently, such as keep its own title. The command
+        // succeeds and says so on standard error, as the window's toast does.
+        Env e;
+        FakeHttpServer site;
+        site.routeStatic("/feed", 200, "<rss><channel><title>Site</title><item><guid>1</guid><title>First</title></item></channel></rss>");
+        QNetworkAccessManager nam;
+        AccountRecord a; a.kind = "freshrss"; a.name = "Remote";
+        const auto account = e.store.addAccount(a);
+        e.engine.setSourceFactory([](const AccountRecord& acc, QObject* parent) -> Source* {
+            if (acc.kind != "freshrss") return nullptr;
+            auto* src = new FakeSource(parent);
+            src->caps.subscriptionChanges = {SubscriptionChange::Kind::Subscribe};
+            src->onChange = [](const SubscriptionChange&, Callback<Unit> done) {
+                done(Result<Unit>::success({}, "The server kept its own title."));
+            };
+            return src;
+        });
+        ScriptService service(e.c, e.store, e.engine, &nam);
+        const auto reply = script(service, {{"command", "subscribe"}, {"url", site.baseUrl() + "/feed"},
+                                            {"account", QString::number(account)}, {"title", "Mine"}});
+        QCOMPARE(reply.exit, 0);
+        QCOMPARE(reply.warnings, QStringList{"The server kept its own title."});
+        QTRY_VERIFY(!e.engine.isSyncing());
+    }
+    void scriptUnsubscribeNeedsConfirmation() {
+        Env e;
+        QNetworkAccessManager nam;
+        ScriptService service(e.c, e.store, e.engine, &nam);
+        const auto feed = e.addFeedWithArticles("https://example.test/feed", 3);
+        e.store.setStarred(article(e.store, feed, 0), true);
+        QCOMPARE(script(service, {{"command", "unsubscribe"}, {"feed", QString::number(feed)}}).exit, 2);
+        QCOMPARE(script(service, {{"command", "unsubscribe"}, {"feed", QString::number(feed)}, {"yes", false}}).exit, 2);
+        QVERIFY(e.store.feed(feed));
+        const auto reply = script(service, {{"command", "unsubscribe"}, {"feed", QString::number(feed)}, {"yes", true}});
+        QCOMPARE(reply.exit, 0);
+        const auto item = reply.result.value("item").toObject();
+        QCOMPARE(item.value("id").toString().toLongLong(), feed);
+        QCOMPARE(item.value("articles").toInt(), 3);
+        QCOMPARE(item.value("starred").toInt(), 1);
+        QVERIFY(!e.store.feed(feed));
+        QCOMPARE(script(service, {{"command", "unsubscribe"}, {"feed", QString::number(feed)}, {"yes", true}}).exit, 1);
+        const auto rl = e.store.feeds(e.store.accountByKind("readlater")->id).first().id;
+        QCOMPARE(script(service, {{"command", "unsubscribe"}, {"feed", QString::number(rl)}, {"yes", true}}).exit, 1);
+        QVERIFY(e.store.feed(rl));
+    }
+    void scriptImportReportsCountsWithoutFetching() {
+        Env e;
+        QNetworkAccessManager nam;
+        ScriptService service(e.c, e.store, e.engine, &nam);
+        QSignalSpy sync(&e.engine, &SyncEngine::syncingChanged), raise(&e.c, &AppController::raiseRequested);
+        const QString path = QStringLiteral(RILL_FIXTURES_DIR "/opml/nested.opml");
+        auto reply = script(service, {{"command", "import"}, {"path", path}});
+        QCOMPARE(reply.exit, 0);
+        QCOMPARE(reply.result, (QJsonObject{{"imported", 3}, {"folders", 3}, {"skipped", 0}}));
+        reply = script(service, {{"command", "import"}, {"path", path}});
+        QCOMPARE(reply.result.value("skipped").toInt(), 3);
+        QCOMPARE(script(service, {{"command", "import"}, {"path", "/nonexistent.opml"}}).exit, 1);
+        QCOMPARE(script(service, {{"command", "import"}, {"path", "relative.opml"}}).exit, 2);
+        QCOMPARE(sync.size(), 0);
+        QCOMPARE(raise.size(), 0);
+        QCOMPARE(script(service, {{"command", "bogus"}}).exit, 2);
+    }
+    void scriptRefreshWaitsForTheFetch() {
+        Env e;
+        QNetworkAccessManager nam;
+        e.engine.setProviders(appProviders(e.store, nam));
+        ScriptService service(e.c, e.store, e.engine, &nam);
+        FakeHttpServer site;
+        site.routeStatic("/ok", 200, "<rss><channel><title>Ok</title><item><guid>n1</guid><title>New</title></item></channel></rss>");
+        site.routeStatic("/bad", 500, "down");
+        FeedRecord f; f.accountId = e.local(); f.url = site.baseUrl() + "/ok"; f.title = "Ok";
+        const auto ok = e.store.upsertFeed(f);
+        f.url = site.baseUrl() + "/bad"; f.title = "Bad";
+        const auto bad = e.store.upsertFeed(f);
+        auto reply = script(service, {{"command", "refresh"}});
+        QCOMPARE(reply.exit, 0);
+        QCOMPARE(reply.result.value("accounts").toArray(),
+                 (QJsonArray{QJsonObject{{"id", QString::number(e.local())}, {"ok", true}}}));
+        QCOMPARE(e.store.articles(ViewSelector{ViewKind::Feed, ok}).size(), 1);
+        QVERIFY(!e.engine.isSyncing());
+        reply = script(service, {{"command", "refresh"}, {"feed", QString::number(bad)}});
+        QCOMPARE(reply.exit, 1);
+        QVERIFY2(reply.error.contains(QString::number(bad)), qPrintable(reply.error));
+        QCOMPARE(script(service, {{"command", "refresh"}, {"feed", QString::number(ok)}}).exit, 0);
+        QCOMPARE(script(service, {{"command", "refresh"}, {"account", QString::number(e.local())}}).exit, 0);
+        QCOMPARE(script(service, {{"command", "refresh"}, {"account", "999"}}).exit, 1);
+        QCOMPARE(script(service, {{"command", "refresh"}, {"account", "1"}, {"feed", "1"}}).exit, 2);
+        // The answer follows this request's own job, not a slower one queued after it.
+        site.route("/endless", [](const FakeHttpServer::Request&) {
+            FakeHttpServer::Response r; r.body = "<rss><channel>"; r.streamIntervalMs = 50; return r;
+        });
+        f.url = site.baseUrl() + "/endless"; f.title = "Endless";
+        const auto endless = e.store.upsertFeed(f);
+        std::optional<ScriptReply> own;
+        service.run({{"command", "refresh"}, {"feed", QString::number(ok)}}, [&](const ScriptReply& r) { own = r; });
+        e.engine.refreshFeed(endless);
+        QTRY_VERIFY_WITH_TIMEOUT(own.has_value(), 5000);
+        QCOMPARE(own->exit, 0);
+        QVERIFY(e.engine.isSyncing());   // the endless feed is still being read
+        // Without remote accounts there is nothing to sync, and Local cannot be synced.
+        reply = script(service, {{"command", "sync"}});
+        QCOMPARE(reply.exit, 0);
+        QCOMPARE(reply.result, (QJsonObject{{"accounts", QJsonArray{}}, {"pending", 0}}));
+        QCOMPARE(script(service, {{"command", "sync"}, {"account", QString::number(e.local())}}).exit, 1);
     }
     void removeAccountRefusesBuiltIns() {
         Env e;

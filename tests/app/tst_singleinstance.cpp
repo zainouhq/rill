@@ -2,7 +2,12 @@
 #include <QTemporaryDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLocalServer>
 #include <QLocalSocket>
+#include <QPointer>
 #include <QProcess>
 #include <QThread>
 #include <cstdio>
@@ -10,6 +15,7 @@
 #include <memory>
 #include <vector>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 #include "SingleInstance.h"
@@ -52,15 +58,17 @@ class tst_singleinstance : public QObject {
     // Every QTemporaryDir and the default alias root live in a short private directory under /tmp, so
     // the paths the tests build keep their intended lengths whatever TMPDIR the runner sets (macOS, CI).
     QTemporaryDir m_root{QStringLiteral("/tmp/rsi-XXXXXX")};
-    QByteArray m_oldTmp = qgetenv("TMPDIR");
+    QByteArray m_oldTmp = qgetenv("TMPDIR"), m_oldRuntime = qgetenv("XDG_RUNTIME_DIR");
 private slots:
     void initTestCase() {
         QVERIFY(m_root.isValid());
         qputenv("TMPDIR", m_root.path().toLocal8Bit());
+        qputenv("XDG_RUNTIME_DIR", m_root.path().toLocal8Bit());   // library locks: never the user's own
         SingleInstance::setAliasRootForTesting(m_root.path());
     }
     void cleanupTestCase() {
         if (m_oldTmp.isEmpty()) qunsetenv("TMPDIR"); else qputenv("TMPDIR", m_oldTmp);
+        if (m_oldRuntime.isEmpty()) qunsetenv("XDG_RUNTIME_DIR"); else qputenv("XDG_RUNTIME_DIR", m_oldRuntime);
         SingleInstance::setAliasRootForTesting(QStringLiteral("/tmp"));
     }
     void firstListensSecondForwards() {
@@ -396,6 +404,365 @@ private slots:
         QVERIFY(!perms.testFlag(QFileDevice::WriteGroup));
         QVERIFY(!perms.testFlag(QFileDevice::ReadOther));
         QVERIFY(!perms.testFlag(QFileDevice::WriteOther));
+    }
+
+    // Versioned requests: the primary acknowledges at once and answers when the work is done.
+    void requestIsAcknowledgedThenAnswered() {
+        QTemporaryDir dir;
+        const QString sock = dir.path() + "/rill.sock";
+        SingleInstance a(sock);
+        QCOMPARE(a.tryListen(), SingleInstance::Primary);
+        QJsonObject seen;
+        connect(&a, &SingleInstance::requestReceived, this, [&](InstanceRequest* request) {
+            seen = request->body();
+            QTimer::singleShot(200, request, [request] { request->finish({{"exit", 0}, {"result", QJsonObject{{"changed", 2}}}}); });
+        });
+        QStringList ids;
+        for (int i = 1; i <= 1000; ++i) ids << QString::number(9007199254740993LL + i);   // far above the legacy line limit
+        SingleInstance::Response response;
+        const QJsonObject body{{"command", "read"}, {"ids", QJsonArray::fromStringList(ids)}};
+        std::unique_ptr<QThread> client(QThread::create([&] { response = SingleInstance::request(sock, body, 5000); }));
+        client->start();
+        QTRY_VERIFY(client->isFinished());
+        QCOMPARE(response.status, SingleInstance::Response::Done);
+        QCOMPARE(response.body.value("result").toObject().value("changed").toInt(), 2);
+        QCOMPARE(seen.value("command").toString(), "read");
+        QCOMPARE(seen.value("ids").toArray().size(), 1000);
+        QCOMPARE(seen.value("version").toInt(), SingleInstance::ProtocolVersion);
+    }
+    void requestTimeoutAbandonsTheWork() {
+        QTemporaryDir dir;
+        const QString sock = dir.path() + "/rill.sock";
+        SingleInstance a(sock);
+        QCOMPARE(a.tryListen(), SingleInstance::Primary);
+        QPointer<InstanceRequest> pending;
+        int abandoned = 0;
+        connect(&a, &SingleInstance::requestReceived, this, [&](InstanceRequest* request) {
+            pending = request;
+            connect(request, &InstanceRequest::abandoned, this, [&] { ++abandoned; });
+        });
+        SingleInstance::Response response;
+        QElapsedTimer timer;
+        timer.start();
+        std::unique_ptr<QThread> client(QThread::create([&] { response = SingleInstance::request(sock, {{"command", "refresh"}}, 400); }));
+        client->start();
+        QTRY_VERIFY(client->isFinished());
+        QCOMPARE(response.status, SingleInstance::Response::TimedOut);
+        QVERIFY(timer.elapsed() < 3000);
+        QTRY_COMPARE(abandoned, 1);
+        if (pending) {
+            QVERIFY(!pending->isOpen());
+            pending->finish({{"exit", 0}});   // a late answer goes nowhere
+        }
+    }
+    void requestReadAfterTheClientGaveUpIsNotRun() {
+        // The primary's event loop is stalled (here: blocked in wait()) past the client's acknowledgement
+        // timeout. When it runs again, the buffered request must not start.
+        QTemporaryDir dir;
+        const QString sock = dir.path() + "/rill.sock";
+        SingleInstance a(sock);
+        QCOMPARE(a.tryListen(), SingleInstance::Primary);
+        QSignalSpy spy(&a, &SingleInstance::requestReceived);
+        SingleInstance::Response response;
+        std::unique_ptr<QThread> client(QThread::create([&] {
+            response = SingleInstance::request(sock, {{"command", "unsubscribe"}}, 5000, 300);
+        }));
+        client->start();
+        QVERIFY(client->wait(5000));
+        QCOMPARE(response.status, SingleInstance::Response::NoAck);
+        QTest::qWait(300);
+        QCOMPARE(spy.count(), 0);
+        // A request still within its acknowledgement deadline runs.
+        std::unique_ptr<QThread> prompt(QThread::create([&] { response = SingleInstance::request(sock, {{"command", "read"}}, 2000); }));
+        prompt->start();
+        QTRY_COMPARE(spy.count(), 1);
+        QVERIFY(prompt->wait(5000));
+    }
+    void requestPastItsSteadyClockDeadlineIsRefused() {
+        // The client is still connected, so only the deadline, on the steady clock both processes share, refuses it.
+        QTemporaryDir dir;
+        const QString sock = dir.path() + "/rill.sock";
+        SingleInstance a(sock);
+        QCOMPARE(a.tryListen(), SingleInstance::Primary);
+        QSignalSpy spy(&a, &SingleInstance::requestReceived);
+        QLocalSocket client;
+        client.connectToServer(sock);
+        QVERIFY(client.waitForConnected(1000));
+        const auto now = QDeadlineTimer::current().deadlineNSecs() / 1000000;
+        const auto send = [&](const QString& id, qint64 ackBy) -> QJsonObject {
+            client.write(QJsonDocument(QJsonObject{{"version", 1}, {"id", id}, {"command", "read"}, {"ackBy", ackBy}})
+                             .toJson(QJsonDocument::Compact) + '\n');
+            if (!QTest::qWaitFor([&] { return client.canReadLine(); }, 3000)) return {};
+            return QJsonDocument::fromJson(client.readLine()).object();
+        };
+        const auto late = send("late", now - 1000);
+        QVERIFY(late.value("done").toBool() && late.value("late").toBool());
+        QCOMPARE(late.value("exit").toInt(), 1);
+        QCOMPARE(spy.count(), 0);
+        QVERIFY(send("timely", now + 5000).value("ack").toBool());
+        QCOMPARE(spy.count(), 1);
+    }
+    void oneProcessWritesALibraryWhateverItsSocket() {
+        // A window started with --socket and a command using the database's own socket take different
+        // socket locks. The library's lock still lets only one of them write, and names its socket.
+        QTemporaryDir dir;
+        const QString db = dir.path() + "/feeds.db";
+        QVERIFY(QFile(db).open(QIODevice::WriteOnly));
+        auto window = std::make_unique<SingleInstance>(dir.path() + "/custom.sock");
+        QCOMPARE(window->tryListen(), SingleInstance::Primary);
+        QString owner;
+        QVERIFY(window->claimLibrary(db, &owner));
+        {
+            SingleInstance command(dir.path() + "/derived.sock");
+            QCOMPARE(command.tryListen(), SingleInstance::Primary);
+            QVERIFY(!command.claimLibrary(QDir(dir.path()).filePath("./feeds.db"), &owner));
+            QCOMPARE(owner, QFileInfo(dir.path() + "/custom.sock").absoluteFilePath());
+            QVERIFY(!command.ownsLock());   // it gave up its socket, so the next command reaches the owner too
+            SingleInstance next(dir.path() + "/derived.sock");
+            QCOMPARE(next.tryListen(), SingleInstance::Primary);
+            // The record sits beside a library in a directory only this user can write, readable by this
+            // user only. One that names no absolute path is not followed.
+            const QString record = SingleInstance::libraryFiles(db) + ".socket";
+            QCOMPARE(record, QFileInfo(db).canonicalFilePath() + ".rill.socket");
+            QCOMPARE(QFileInfo(record).permissions() & ~(QFile::ReadOwner | QFile::WriteOwner | QFile::ReadUser | QFile::WriteUser),
+                     QFile::Permissions());
+            QVERIFY(!next.claimLibrary(db, &owner));
+            QCOMPARE(owner, QFileInfo(dir.path() + "/custom.sock").absoluteFilePath());
+            QFile relative(record);
+            QVERIFY(relative.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            relative.write("custom.sock");
+            relative.close();
+            QVERIFY(next.tryListen() == SingleInstance::Primary && !next.claimLibrary(db, &owner));
+            QVERIFY(owner.isEmpty());
+            // Nor is a link, even to a file of ours that names an absolute socket path.
+            QFile target(dir.path() + "/elsewhere");
+            QVERIFY(target.open(QIODevice::WriteOnly));
+            target.write(QFile::encodeName(dir.path() + "/custom.sock"));
+            target.close();
+            QVERIFY(QFile::setPermissions(target.fileName(), QFile::ReadOwner | QFile::WriteOwner));
+            QVERIFY(QFile::remove(record) && QFile::link(target.fileName(), record));
+            QVERIFY(next.tryListen() == SingleInstance::Primary && !next.claimLibrary(db, &owner));
+            QVERIFY(owner.isEmpty());
+        }
+        // Another library is not affected, and the library is free once its writer exits.
+        const QString other = dir.path() + "/other.db";
+        QVERIFY(QFile(other).open(QIODevice::WriteOnly));
+        SingleInstance second(dir.path() + "/other.sock");
+        QCOMPARE(second.tryListen(), SingleInstance::Primary);
+        QVERIFY(second.claimLibrary(other, &owner));
+        {
+            SingleInstance gone(dir.path() + "/gone.sock");
+            QCOMPARE(gone.tryListen(), SingleInstance::Primary);
+            QVERIFY(!gone.claimLibrary(db, &owner));
+        }
+        window.reset();
+        SingleInstance after(dir.path() + "/derived.sock");
+        QCOMPARE(after.tryListen(), SingleInstance::Primary);
+        QVERIFY(after.claimLibrary(db, &owner));
+    }
+    void libraryLockIgnoresTheEnvironment() {
+        // A window from the desktop session and a command from cron or su see different XDG_RUNTIME_DIR
+        // values, and so different sockets. They must still find the same library lock.
+        QTemporaryDir dir;
+        const QString db = dir.path() + "/feeds.db";
+        QVERIFY(QFile(db).open(QIODevice::WriteOnly));
+        QVERIFY(QDir(dir.path()).mkdir("session"));
+        const QByteArray runtime = qgetenv("XDG_RUNTIME_DIR");
+        QString owner;
+        qputenv("XDG_RUNTIME_DIR", QFile::encodeName(dir.path() + "/session"));
+        SingleInstance window(SingleInstance::socketForDatabase(db, dir.path() + "/default.db"));
+        QCOMPARE(window.tryListen(), SingleInstance::Primary);
+        QVERIFY(window.claimLibrary(db, &owner));
+        qunsetenv("XDG_RUNTIME_DIR");
+        const QString elsewhere = SingleInstance::socketForDatabase(db, dir.path() + "/default.db");
+        qputenv("XDG_RUNTIME_DIR", runtime);
+        SingleInstance command(dir.path() + "/cron.sock");
+        QCOMPARE(command.tryListen(), SingleInstance::Primary);
+        QVERIFY(!command.claimLibrary(db, &owner));
+        QVERIFY(!owner.isEmpty() && owner != elsewhere);
+        // A library in a directory others can write to keeps its lock in the private /tmp/rill-<uid> instead.
+        QDir(dir.path()).mkdir("shared");
+        QVERIFY(QFile::setPermissions(dir.path() + "/shared", QFile::Permissions(0x7777)));
+        const QString shared = dir.path() + "/shared/feeds.db";
+        QVERIFY(QFile(shared).open(QIODevice::WriteOnly));
+        QVERIFY(SingleInstance::libraryFiles(shared).startsWith(m_root.path() + QStringLiteral("/rill-%1/").arg(::getuid())));
+        SingleInstance first(dir.path() + "/first.sock"), second(dir.path() + "/second.sock");
+        QVERIFY(first.tryListen() == SingleInstance::Primary && first.claimLibrary(shared, &owner));
+        QVERIFY(second.tryListen() == SingleInstance::Primary && !second.claimLibrary(shared, &owner));
+        QCOMPARE(owner, QFileInfo(dir.path() + "/first.sock").absoluteFilePath());
+    }
+    void libraryLockSurvivesAHostnameChange() {
+        // A hostname can change while the window runs (a new network on a laptop). Its lock still counts.
+        QTemporaryDir dir;
+        const QString db = dir.path() + "/feeds.db";
+        QVERIFY(QFile(db).open(QIODevice::WriteOnly));
+        SingleInstance window(dir.path() + "/window.sock");
+        QCOMPARE(window.tryListen(), SingleInstance::Primary);
+        QString owner;
+        QVERIFY(window.claimLibrary(db, &owner));
+        QFile lock(SingleInstance::libraryFiles(db) + ".lock");
+        QVERIFY(lock.open(QIODevice::ReadWrite));
+        auto lines = lock.readAll().split('\n');
+        QVERIFY(lines.size() > 3);
+        lines[2] = "renamed-host";
+        QVERIFY(lock.resize(0) && lock.seek(0));
+        lock.write(lines.join('\n'));
+        lock.close();
+        SingleInstance command(dir.path() + "/command.sock");
+        QCOMPARE(command.tryListen(), SingleInstance::Primary);
+        QVERIFY(!command.claimLibrary(db, &owner));
+        QCOMPARE(owner, QFileInfo(dir.path() + "/window.sock").absoluteFilePath());
+    }
+    void unusualSocketRecordsAreNotFollowed() {
+        // A FIFO would block the reader; a second name for another library's record would misroute it.
+        QTemporaryDir dir;
+        const QString db = dir.path() + "/feeds.db", other = dir.path() + "/other.db";
+        QVERIFY(QFile(db).open(QIODevice::WriteOnly) && QFile(other).open(QIODevice::WriteOnly));
+        SingleInstance window(dir.path() + "/window.sock"), second(dir.path() + "/second.sock");
+        QString owner;
+        QVERIFY(window.tryListen() == SingleInstance::Primary && window.claimLibrary(db, &owner));
+        QVERIFY(second.tryListen() == SingleInstance::Primary && second.claimLibrary(other, &owner));
+        const QString record = SingleInstance::libraryFiles(db) + ".socket";
+        QVERIFY(QFile::remove(record));
+        QCOMPARE(::mkfifo(QFile::encodeName(record).constData(), 0600), 0);
+        SingleInstance command(dir.path() + "/command.sock");
+        QElapsedTimer timer;
+        timer.start();
+        QVERIFY(command.tryListen() == SingleInstance::Primary && !command.claimLibrary(db, &owner));
+        QVERIFY(owner.isEmpty() && timer.elapsed() < 2000);
+        QVERIFY(QFile::remove(record));
+        QCOMPARE(::link(QFile::encodeName(SingleInstance::libraryFiles(other) + ".socket").constData(),
+                        QFile::encodeName(record).constData()), 0);
+        QVERIFY(command.tryListen() == SingleInstance::Primary && !command.claimLibrary(db, &owner));
+        QVERIFY(owner.isEmpty());
+    }
+    void libraryLockFromAnotherMachineIsTakenOver() {
+        // A synced or network home can carry a lock written on another machine. It never goes stale here
+        // and its socket is unreachable from here, so it must not lock the library out. Taking it over
+        // keeps one writer on this machine.
+        QTemporaryDir dir;
+        const QString db = dir.path() + "/feeds.db";
+        QVERIFY(QFile(db).open(QIODevice::WriteOnly));
+        QFile lock(SingleInstance::libraryFiles(db) + ".lock");
+        QVERIFY(lock.open(QIODevice::WriteOnly));
+        lock.write("4242\nrill\nanother-machine\n0123456789abcdef0123456789abcdef\nfedcba9876543210fedcba9876543210\n");
+        lock.close();
+        QLockFile probe(lock.fileName());
+        probe.setStaleLockTime(0);
+        QVERIFY(!probe.tryLock());   // Qt keeps such a lock: the case this guards against
+        SingleInstance here(dir.path() + "/rill.sock");
+        QCOMPARE(here.tryListen(), SingleInstance::Primary);
+        QString owner;
+        QVERIFY(here.claimLibrary(db, &owner));
+        QVERIFY(here.ownsLock());
+        SingleInstance other(dir.path() + "/other.sock");
+        QCOMPARE(other.tryListen(), SingleInstance::Primary);
+        QVERIFY(!other.claimLibrary(db, &owner));
+        QCOMPARE(owner, QFileInfo(dir.path() + "/rill.sock").absoluteFilePath());
+    }
+    void unsupportedRequestVersionIsRefused() {
+        QTemporaryDir dir;
+        const QString sock = dir.path() + "/rill.sock";
+        SingleInstance a(sock);
+        QCOMPARE(a.tryListen(), SingleInstance::Primary);
+        QSignalSpy spy(&a, &SingleInstance::requestReceived);
+        QLocalSocket client;
+        client.connectToServer(sock);
+        QVERIFY(client.waitForConnected(1000));
+        client.write("{\"version\":2,\"id\":\"x\",\"command\":\"read\"}\n");
+        QTRY_VERIFY(client.canReadLine());
+        const auto reply = QJsonDocument::fromJson(client.readLine()).object();
+        QCOMPARE(reply.value("id").toString(), "x");
+        QVERIFY(reply.value("done").toBool());
+        QCOMPARE(reply.value("exit").toInt(), 1);
+        QCOMPARE(spy.count(), 0);
+    }
+    void primaryWithoutRequestsGivesNoAcknowledgement() {
+        // A Rill from before versioned requests reads the line and ignores it.
+        QTemporaryDir dir;
+        const QString sock = dir.path() + "/rill.sock";
+        QLocalServer old;
+        QVERIFY(old.listen(sock));
+        connect(&old, &QLocalServer::newConnection, this, [&] {
+            auto* s = old.nextPendingConnection();
+            connect(s, &QLocalSocket::readyRead, s, [s] { s->readAll(); });
+        });
+        SingleInstance::Response response;
+        std::unique_ptr<QThread> client(QThread::create([&] { response = SingleInstance::request(sock, {{"command", "read"}}, 5000, 300); }));
+        client->start();
+        QTRY_VERIFY(client->isFinished());
+        QCOMPARE(response.status, SingleInstance::Response::NoAck);
+    }
+    void closedBeforeAcknowledgementCanBeRetried() {
+        // A command-line primary that is exiting closes without answering: the lock is about to be free.
+        QTemporaryDir dir;
+        const QString sock = dir.path() + "/rill.sock";
+        QLocalServer closing;
+        QVERIFY(closing.listen(sock));
+        connect(&closing, &QLocalServer::newConnection, this, [&] {
+            auto* s = closing.nextPendingConnection();
+            connect(s, &QLocalSocket::readyRead, s, [s] { s->abort(); s->deleteLater(); });
+        });
+        SingleInstance::Response response;
+        std::unique_ptr<QThread> client(QThread::create([&] { response = SingleInstance::request(sock, {{"command", "read"}}, 3000); }));
+        client->start();
+        QTRY_VERIFY(client->isFinished());
+        QCOMPARE(response.status, SingleInstance::Response::Closed);
+        QCOMPARE(SingleInstance::request(dir.path() + "/none.sock", {{"command", "read"}}, 200).status,
+                 SingleInstance::Response::Unreachable);
+    }
+    void oversizedRequestIsDropped() {
+        QTemporaryDir dir;
+        const QString sock = dir.path() + "/rill.sock";
+        SingleInstance a(sock);
+        QCOMPARE(a.tryListen(), SingleInstance::Primary);
+        QSignalSpy spy(&a, &SingleInstance::requestReceived);
+        QLocalSocket client;
+        client.connectToServer(sock);
+        QVERIFY(client.waitForConnected(1000));
+        client.write("{\"version\":1,\"pad\":\"" + QByteArray(SingleInstance::MaxRequestSize, 'x'));
+        QVERIFY(client.waitForBytesWritten(3000));
+        QTRY_VERIFY(client.state() == QLocalSocket::UnconnectedState);
+        QCOMPARE(spy.count(), 0);
+    }
+    // Launch forwarding keeps its one-line messages. A primary that serves only command-line work says so.
+    void launchForwardingReportsABusyPrimary() {
+        QTemporaryDir dir;
+        const QString sock = dir.path() + "/rill.sock";
+        SingleInstance a(sock);
+        QCOMPARE(a.tryListen(), SingleInstance::Primary);
+        QSignalSpy spy(&a, &SingleInstance::messageReceived);
+        SingleInstance::Delivery delivery = SingleInstance::Delivery::Failed;
+        const auto forward = [&] {
+            std::unique_ptr<QThread> client(QThread::create([&] { delivery = SingleInstance::forward(sock, "raise", 3000); }));
+            client->start();
+            QTRY_VERIFY(client->isFinished());
+        };
+        forward();
+        QCOMPARE(delivery, SingleInstance::Delivery::Delivered);
+        QCOMPARE(spy.count(), 1);
+        a.setLegacyMessages(false);
+        forward();
+        QCOMPARE(delivery, SingleInstance::Delivery::Busy);
+        QCOMPARE(spy.count(), 1);
+        QCOMPARE(SingleInstance::forward(dir.path() + "/none.sock", "raise", 200), SingleInstance::Delivery::Failed);
+    }
+    void launchForwardingToAnOlderPrimarySucceedsWithoutReply() {
+        QTemporaryDir dir;
+        const QString sock = dir.path() + "/rill.sock";
+        QLocalServer old;
+        QVERIFY(old.listen(sock));
+        QByteArray received;
+        connect(&old, &QLocalServer::newConnection, this, [&] {
+            auto* s = old.nextPendingConnection();
+            connect(s, &QLocalSocket::readyRead, s, [s, &received] { received += s->readAll(); });
+        });
+        SingleInstance::Delivery delivery = SingleInstance::Delivery::Failed;
+        std::unique_ptr<QThread> client(QThread::create([&] { delivery = SingleInstance::forward(sock, "add https://example.org", 300); }));
+        client->start();
+        QTRY_VERIFY(client->isFinished());
+        QCOMPARE(delivery, SingleInstance::Delivery::Delivered);
+        QCOMPARE(received, QByteArray("add https://example.org\n"));
     }
 };
 // `tst_singleinstance --contend <socket> <holdMs> <aliasRoot>`: reports "ready", waits for a byte on stdin (the

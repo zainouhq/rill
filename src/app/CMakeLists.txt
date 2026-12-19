@@ -1,7 +1,8 @@
 add_subdirectory(reader)
 
 qt_add_library(rillapp STATIC
-    AppController.h AppController.cpp AppControllerMiniflux.cpp
+    AppController.h AppController.cpp AppControllerCommands.cpp AppControllerMiniflux.cpp
+    cli/Service.h cli/Service.cpp
     FaviconFetcher.h FaviconFetcher.cpp
     LaunchArgument.h LaunchArgument.cpp
     Providers.h
@@ -15,6 +16,11 @@ add_subdirectory(qml)
 
 qt_add_executable(rill main.cpp cli/Commands.cpp cli/Commands.h)
 target_link_libraries(rill PRIVATE rillapp rillqmlplugin Qt6::Gui Qt6::Quick Qt6::WebEngineQuick)
+if(APPLE)
+    enable_language(OBJCXX)
+    target_sources(rill PRIVATE cli/MacBackground.mm)
+    target_link_libraries(rill PRIVATE "-framework AppKit")
+endif()
 rill_add_reader_resources(rill)
 
 if(APPLE)
