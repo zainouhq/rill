@@ -1596,21 +1596,32 @@ ArticlePage Store::queryArticles(const ViewSelector& view, const SearchQuery& qu
         QList<qint64> scopeFeeds;
         while (scope.next()) scopeFeeds << scope.value(0).toLongLong();
         if (scope.lastError().isValid()) return {{}, {}, false};
-        // The scope's articles, and how many of them the merge would read: up to a page per feed.
-        QSqlQuery size(m_db);
-        size.prepare("SELECT SUM(n), SUM(MIN(n, ?)) FROM (SELECT COUNT(*) AS n FROM articles WHERE feed_id IN ("
-                     + feedsSql + ") GROUP BY feed_id)");
-        size.addBindValue(limit);
-        for (const auto& b : feedBinds) size.addBindValue(b);
-        if (!exec(size, "queryArticles/scopeSize") || !size.next()) return {{}, {}, false};
-        const qint64 scopeSize = size.value(0).toLongLong();
-        bool merge = scopeSize > 3 * size.value(1).toLongLong() / 2;
-        if (flagged) {
+        bool merge = false;
+        if (!flagged) {
+            // The scope's articles, and how many of them the merge would read: up to a page per feed.
+            QSqlQuery size(m_db);
+            size.prepare("SELECT SUM(n), SUM(MIN(n, ?)) FROM (SELECT COUNT(*) AS n FROM articles WHERE feed_id IN ("
+                         + feedsSql + ") GROUP BY feed_id)");
+            size.addBindValue(limit);
+            for (const auto& b : feedBinds) size.addBindValue(b);
+            if (!exec(size, "queryArticles/scopeSize") || !size.next()) return {{}, {}, false};
+            merge = size.value(0).toLongLong() > 3 * size.value(1).toLongLong() / 2;
+        } else {
+            // The library's flagged rows first: few of them (a reader who keeps up) settle it at
+            // once. Otherwise count the scope only as far as half of them.
             QSqlQuery backlog(m_db);
             backlog.prepare(view.filter == ViewFilter::Starred ? "SELECT COUNT(*) FROM articles WHERE is_starred = 1"
                                                                 : "SELECT COUNT(*) FROM articles WHERE is_read = 0");
             if (!exec(backlog, "queryArticles/flagged") || !backlog.next()) return {{}, {}, false};
-            merge = backlog.value(0).toLongLong() > 2 * scopeSize;
+            const qint64 half = backlog.value(0).toLongLong() / 2;
+            if (half > 0) {
+                QSqlQuery size(m_db);
+                size.prepare("SELECT COUNT(*) FROM (SELECT 1 FROM articles WHERE feed_id IN (" + feedsSql + ") LIMIT ?)");
+                for (const auto& b : feedBinds) size.addBindValue(b);
+                size.addBindValue(half + 1);
+                if (!exec(size, "queryArticles/scopeSize") || !size.next()) return {{}, {}, false};
+                merge = size.value(0).toLongLong() <= half;
+            }
         }
         if (merge) {
             // Only keys per feed: the page's rows are read once, at the end.
