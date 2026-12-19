@@ -110,6 +110,15 @@ int main(int argc, char* argv[]) {
     for (const QString& s : {parser.value(importOpt), parser.value(addOpt), positional.value(0)})
         if (s.contains('\n') || s.contains('\r')) return fail("the path or URL must not contain line breaks");   // the instance protocol is line-based
 
+    // Qt has removed its own options by now, including ones the early check cannot know because they
+    // depend on the platform (-reverse everywhere, -nograb or -name on X11). A bare word still left as the
+    // positional argument is a mistyped command unless it follows "--".
+    if (const QStringList remaining = QCoreApplication::arguments(); !positional.isEmpty()) {
+        const qsizetype separator = remaining.indexOf(QStringLiteral("--"));
+        if ((separator < 0 || separator == remaining.size() - 1) && isBareWord(positional.first()))
+            return rejectUnknownCommand(positional.first());
+    }
+
     // One request per launch: an OPML import, a Read Later URL or a feed subscription.
     QString importPath = parser.value(importOpt), addUrl, subscribeUrl;
     if (!importPath.isEmpty()) importPath = QFileInfo(importPath).absoluteFilePath();   // the primary has its own cwd

@@ -26,6 +26,9 @@ expect_result 0 "Imported 3 feeds" --import "$opml"
 test -s "$home/feeds.db"
 expect_result 0 "3 skipped" "$opml"
 expect_result 1 "a display or running Rill instance is required"
+# Qt removes some options itself, depending on the platform: the GUI parser catches the word after them.
+expect_result 2 "cannot be combined with status" -reverse status
+expect_result 2 "Unknown command: help" -reverse help
 
 # A query must never initialize Qt Quick or create/migrate a database.
 export QT_QPA_PLATFORM=invalid
@@ -182,6 +185,15 @@ try:
         assert b'SECRET' not in subprocess.check_output([app,'article',item['id'],*options])
     assert query('status')['unread'] == 2
     assert query('search','planet','--limit','1')['next'] == '100:9007199254740993'
+    # Never forwarded to the primary either, while "--" still saves the word as a host.
+    saved = lambda: len(json.loads(subprocess.check_output([app,'articles','--scope','read-later','--json']))['items'])
+    before = saved()
+    assert subprocess.run([app,'-reverse','help'],env=env,capture_output=True).returncode == 2
+    assert subprocess.run([app,'-reverse','--','status'],env=env,capture_output=True).returncode == 0
+    for _ in range(100):
+        if saved() == before + 1: break
+        time.sleep(0.05)
+    assert saved() == before + 1
     assert gui.poll() is None
 finally:
     gui.terminate()

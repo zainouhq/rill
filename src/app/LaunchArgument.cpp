@@ -49,10 +49,14 @@ bool isLibraryQuery(const QStringList& arguments) {
     return false;
 }
 
-QString unknownCommand(const QStringList& arguments) {
+bool isBareWord(const QString& arg) {
     // A dotless name, as normalizeWebUrl trims it, including Unicode letters and underscores.
     static const QRegularExpression word(QStringLiteral(R"(^\s*[\p{L}_][\p{L}\p{M}\p{N}_-]*\s*$)"),
                                          QRegularExpression::UseUnicodePropertiesOption);
+    return word.match(arg).hasMatch();
+}
+
+QString unknownCommand(const QStringList& arguments) {
     for (int i = 1; i < arguments.size(); ++i) {
         const auto& arg = arguments[i];
         if (arg == "--") return {};
@@ -60,12 +64,13 @@ QString unknownCommand(const QStringList& arguments) {
             const auto name = arg.section('=', 0, 0);
             const bool valued = kLaunchValues.contains(name) || kQueryValues.contains(name)
                                 || kQtValues.contains(name.startsWith("--") ? name.mid(1) : name);
-            // Another option may take a value. Leave the whole launch to Qt and the GUI parser.
+            // Another option may take a value. Leave the launch to Qt and the GUI parser, which checks the
+            // positional argument again once Qt has removed its own options.
             if (!valued && !kQueryFlags.contains(name) && !kLaunchFlags.contains(name)) return {};
             if (valued && !arg.contains('=')) ++i;
             continue;
         }
-        return word.match(arg).hasMatch() ? arg : QString();
+        return isBareWord(arg) ? arg : QString();
     }
     return {};
 }
