@@ -232,7 +232,8 @@ SingleInstance::Delivery SingleInstance::forward(const QString& socketPath, cons
     return sock.readLine().trimmed() == "busy" ? Delivery::Busy : Delivery::Delivered;
 }
 
-SingleInstance::Response SingleInstance::request(const QString& socketPath, QJsonObject body, int timeoutMs, int ackTimeoutMs) {
+SingleInstance::Response SingleInstance::request(const QString& socketPath, QJsonObject body, int timeoutMs, int ackTimeoutMs,
+                                                 int connectTimeoutMs) {
     Response out;
     const QString id = QUuid::createUuid().toString(QUuid::WithoutBraces);
     body["version"] = ProtocolVersion;
@@ -243,7 +244,8 @@ SingleInstance::Response SingleInstance::request(const QString& socketPath, QJso
     const QDeadlineTimer deadline(timeoutMs);
     const QDeadlineTimer ackDeadline(std::min(ackTimeoutMs, timeoutMs));
     QLocalSocket sock;
-    if (line.size() > MaxRequestSize + 1 || path.isEmpty() || !connectBefore(sock, path, ackDeadline)) return out;
+    const QDeadlineTimer connectDeadline(std::min(connectTimeoutMs, timeoutMs));
+    if (line.size() > MaxRequestSize + 1 || path.isEmpty() || !connectBefore(sock, path, connectDeadline)) return out;
     if (sock.write(line) != line.size() || !sock.waitForBytesWritten(int(ackDeadline.remainingTime()))) {
         out.status = Response::Closed;
         return out;

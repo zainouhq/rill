@@ -568,6 +568,9 @@ int runWrite(const Action& a, char* program) {
     const QString defaultDb = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/rill.db";
     const QString socket = SingleInstance::socketForDatabase(a.path, defaultDb);
     const QJsonObject request = requestFor(a);
+    // A command-line primary stops listening a moment before it releases the lock. Keep trying to take
+    // the lock for a while before deciding that a primary holds it without listening.
+    const QDeadlineTimer reach(std::min(5000, a.timeoutMs));
     for (;;) {
         SingleInstance instance(socket);
         const auto role = instance.tryListen();
@@ -590,7 +593,9 @@ int runWrite(const Action& a, char* program) {
             QThread::msleep(50);
             continue;
         case SingleInstance::Response::Unreachable:
-            return fail(1, "Cannot reach the running Rill instance at " + socket);
+            if (reach.hasExpired() || deadline.hasExpired()) return fail(1, "Cannot reach the running Rill instance at " + socket);
+            QThread::msleep(50);
+            continue;
         case SingleInstance::Response::NoAck:
             return fail(1, "The running Rill did not acknowledge the request. If it predates this command, restart it.");
         case SingleInstance::Response::Lost:

@@ -387,6 +387,16 @@ assert js('unstar', second)['changed'] == 1
 assert time.monotonic() - start < 2.5
 assert busy.wait(timeout=30) == 0
 
+# Commands racing without a window: each one either owns the library or reaches the one that does,
+# including one that is just exiting.
+for _ in range(3):
+    racers = [subprocess.Popen([app, ('star', 'unstar')[i % 2], first, '--db', W], env=env,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) for i in range(8)]
+    for r in racers:
+        out, err = r.communicate(timeout=60)
+        assert r.returncode == 0, (out, err)
+cli('star', first)   # a known state again
+
 def lock_owner():
     key = os.path.realpath(W)
     sock = os.path.join(os.environ['XDG_RUNTIME_DIR'], 'rill.sock-' + hashlib.sha256(key.encode()).hexdigest()[:16])

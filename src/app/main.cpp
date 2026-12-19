@@ -159,19 +159,21 @@ int main(int argc, char* argv[]) {
         // A running instance already owns the store: forward the request over the socket
         // instead of opening a second process against the same database file. A command-line Rill
         // holds the library only briefly and has no window: wait for it, then start as the primary.
-        const QDeadlineTimer patience(30000);
+        // It stops listening a moment before it releases the lock, so an unreachable primary may be one leaving.
+        const QDeadlineTimer patience(30000), reach(5000);
         bool waiting = false;
         SingleInstance::Role role = SingleInstance::Forward;
         while (role == SingleInstance::Forward) {
             const auto delivery = SingleInstance::forward(socketPath, message, 2000);
             if (delivery == SingleInstance::Delivery::Delivered) return 0;
             // A refused alias directory for an over-long socket path is recorded already: say why.
-            if (delivery == SingleInstance::Delivery::Failed)
+            if (delivery == SingleInstance::Delivery::Failed && (reach.hasExpired() || !instance.errorString().isEmpty()))
                 return fail("cannot reach the running Rill instance at " + socketPath
                             + (instance.errorString().isEmpty() ? QString() : ": " + instance.errorString()));
             if (patience.hasExpired()) return fail("a Rill command is still running; try again when it finishes");
-            if (!std::exchange(waiting, true)) QTextStream(stderr) << "Waiting for a Rill command to finish...\n";
-            QThread::msleep(200);
+            if (delivery == SingleInstance::Delivery::Busy && !std::exchange(waiting, true))
+                QTextStream(stderr) << "Waiting for a Rill command to finish...\n";
+            QThread::msleep(delivery == SingleInstance::Delivery::Busy ? 200 : 50);
             role = instance.tryListen();
         }
         if (role == SingleInstance::Error)

@@ -67,9 +67,11 @@ public:
     // Send a launch message and wait up to timeoutMs for the primary's answer. No answer counts as
     // delivered: a primary from an older build never answers.
     static Delivery forward(const QString& socketPath, const QByteArray& message, int timeoutMs = 1000);
-    // Send one versioned request ("version" and "id" are added) and wait for its answer. The primary must
-    // acknowledge within ackTimeoutMs; the whole exchange ends after timeoutMs.
-    static Response request(const QString& socketPath, QJsonObject request, int timeoutMs, int ackTimeoutMs = 5000);
+    // Send one versioned request ("version" and "id" are added) and wait for its answer. Connecting may take
+    // connectTimeoutMs and the acknowledgement ackTimeoutMs; the whole exchange ends after timeoutMs.
+    // Unreachable can mean a primary on its way out that still holds the lock: try tryListen() again.
+    static Response request(const QString& socketPath, QJsonObject request, int timeoutMs, int ackTimeoutMs = 5000,
+                            int connectTimeoutMs = 1000);
     static QString defaultSocketPath();
     static QString socketForDatabase(const QString& path, const QString& defaultPath);
     static void setAliasRootForTesting(const QString& root);   // where rill-<uid> lives; /tmp by default
