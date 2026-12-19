@@ -121,8 +121,10 @@ public:
     Q_INVOKABLE QVariantMap accountDetails(qint64 accountId);
 
     QVariantList hideRules() const;
-    // {count, unread, titles, error} for a rule that has not been saved.
-    Q_INVOKABLE QVariantMap previewHideRule(const QVariantMap& rule) const;
+    // Scans the library for a rule that has not been saved, away from the UI
+    // thread. Only the latest request reports, with hideRulePreviewReady.
+    Q_INVOKABLE void requestHideRulePreview(const QVariantMap& rule);
+    Q_INVOKABLE void cancelHideRulePreview() { ++m_previewGeneration; }
     // An empty string on success, otherwise why the rule was not saved. A missing id adds the rule.
     Q_INVOKABLE QString saveHideRule(const QVariantMap& rule);
     Q_INVOKABLE QString setHideRuleEnabled(const QVariant& id, bool enabled);
@@ -157,6 +159,7 @@ signals:
     void accountSetupSucceeded(qint64 accountId);
     void authRequired(qint64 accountId, const QString& name);
     void hideRulesChanged();
+    void hideRulePreviewReady(const QVariantMap& preview);   // {count, unread, titles, error}
 
 private:
     static bool validView(int viewKind, qint64 id);
@@ -202,6 +205,7 @@ private:
     rill::ViewSelector m_view;
     QHash<qint64, qint64> m_confirmReadIds;
     bool m_confirmIncludesHidden = false;
+    quint64 m_previewGeneration = 0;
     rill::MarkAllReadResult m_lastMarkRead;
     QHash<qint64, qint64> m_readStreams; // account -> queued stream action id
     qint64 m_accountFilter = 0;

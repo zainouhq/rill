@@ -1994,15 +1994,39 @@ private slots:
         AppController restarted(e.store, e.engine, settings, e.theme, nullptr);
         QCOMPARE(restarted.articles()->view().includeHidden, true);
     }
-    void hideRuleApiValidatesAndPreviews() {
-        Env e;
+    void hideRulePreviewRunsOffTheUiThread_data() {
+        QTest::addColumn<bool>("file");
+        QTest::newRow("library file") << true;
+        QTest::newRow("memory") << false;
+    }
+    void hideRulePreviewRunsOffTheUiThread() {
+        QFETCH(bool, file);
+        QTemporaryDir tmp;
+        Env e(file ? tmp.filePath("preview.db") : QStringLiteral(":memory:"));
         e.addFeedWithArticles("https://x/feed", 3);
-        auto preview = e.c.previewHideRule({{"pattern", "t1"}, {"regex", false}, {"title", true}, {"summary", true}});
+        QSignalSpy ready(&e.c, &AppController::hideRulePreviewReady);
+        e.c.requestHideRulePreview({{"pattern", "t0"}, {"regex", false}, {"title", true}, {"summary", true}});
+        e.c.requestHideRulePreview({{"pattern", "t1"}, {"regex", false}, {"title", true}, {"summary", true}});
+        QVERIFY(ready.isEmpty());                                     // never on the caller's stack
+        QTRY_COMPARE(ready.count(), 1);
+        QTest::qWait(100);
+        QCOMPARE(ready.count(), 1);                                   // the superseded request never reports
+        auto preview = ready.takeFirst().first().toMap();
         QCOMPARE(preview.value("error").toString(), QString());
         QCOMPARE(preview.value("count").toInt(), 1);
         QCOMPARE(preview.value("titles").toStringList(), QStringList{"T1"});
-        preview = e.c.previewHideRule({{"pattern", "(t"}, {"regex", true}, {"title", true}, {"summary", true}});
-        QVERIFY(preview.value("error").toString().contains("Invalid"));
+        // A closed editor drops a pending result.
+        e.c.requestHideRulePreview({{"pattern", "t2"}});
+        e.c.cancelHideRulePreview();
+        QTest::qWait(200);
+        QVERIFY(ready.isEmpty());
+        e.c.requestHideRulePreview({{"pattern", "(t"}, {"regex", true}, {"title", true}, {"summary", true}});
+        QTRY_COMPARE(ready.count(), 1);
+        QVERIFY(ready.first().first().toMap().value("error").toString().contains("Invalid"));
+    }
+    void hideRuleApiValidatesAndPreviews() {
+        Env e;
+        e.addFeedWithArticles("https://x/feed", 3);
         QVERIFY(e.c.saveHideRule({{"pattern", "(t"}, {"regex", true}, {"title", true}, {"summary", true}, {"enabled", true}}).contains("Invalid"));
         QVERIFY(e.c.hideRules().isEmpty());
         QVERIFY(e.c.saveHideRule({{"pattern", "t1"}, {"regex", false}, {"title", true}, {"summary", true}, {"enabled", true}}).isEmpty());

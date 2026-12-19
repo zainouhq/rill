@@ -14,6 +14,7 @@
 #include <QScopeGuard>
 #include <QThread>
 #include <algorithm>
+#include <atomic>
 
 namespace rill {
 
@@ -145,7 +146,7 @@ Store::~Store() {
 }
 
 bool Store::connectDatabase(const QString& path, bool readOnly, QString* error) {
-    static int counter = 0;
+    static std::atomic<int> counter = 0;   // connections open on several threads
     m_connectionName = QStringLiteral("rill_%1").arg(++counter);
     m_db = QSqlDatabase::addDatabase("QSQLITE", m_connectionName);
     if (readOnly) m_db.setConnectOptions("QSQLITE_OPEN_READONLY");
@@ -188,7 +189,7 @@ void Store::removeIdleWal(const QString& path) {
     // checkpointed here, exactly as Rill's next open would recover it.
     const QFileInfo log(library + "-wal");
     if (library.isEmpty() || !log.exists() || log.size() != 0) return;
-    static int counter = 0;
+    static std::atomic<int> counter = 0;   // connections open on several threads
     const QString name = QStringLiteral("rill_idle_wal_%1").arg(++counter);
     {
         auto db = QSqlDatabase::addDatabase("QSQLITE", name);

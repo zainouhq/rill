@@ -20,6 +20,7 @@
 #include <QSet>
 #include <QStandardPaths>
 #include <QTimer>
+#include <QtConcurrentRun>
 #include <QUrl>
 #include <QUrlQuery>
 
@@ -1135,9 +1136,27 @@ QVariantList AppController::hideRules() const {
     return out;
 }
 
-QVariantMap AppController::previewHideRule(const QVariantMap& rule) const {
-    const auto preview = m_store.previewFilterRule(ruleFrom(rule));
-    return {{"count", preview.count}, {"unread", preview.unread}, {"titles", preview.titles}, {"error", preview.error}};
+void AppController::requestHideRulePreview(const QVariantMap& map) {
+    const auto generation = ++m_previewGeneration;
+    const auto rule = ruleFrom(map);
+    const auto report = [this, generation](const FilterPreview& p) {
+        if (generation != m_previewGeneration) return;   // superseded or cancelled
+        emit hideRulePreviewReady({{"count", p.count}, {"unread", p.unread}, {"titles", p.titles}, {"error", p.error}});
+    };
+    const auto path = m_store.databasePath();
+    // A private in-memory library has no second connection. Its scan stays
+    // here, but still reports after the caller returns.
+    if (path.isEmpty() || path == ":memory:") {
+        QTimer::singleShot(0, this, [report, preview = m_store.previewFilterRule(rule)] { report(preview); });
+        return;
+    }
+    // A read-only snapshot of its own lets typing continue during the scan.
+    QtConcurrent::run([path, rule] {
+        Store snapshot;
+        QString error;
+        if (!snapshot.openSnapshot(path, &error)) return FilterPreview{0, 0, {}, error};
+        return snapshot.previewFilterRule(rule);
+    }).then(this, report);
 }
 
 QString AppController::saveHideRule(const QVariantMap& rule) {

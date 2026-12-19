@@ -40,12 +40,19 @@ Dialog {
         committed = true
         close()
     }
-    onClosed: previewTimer.stop()
+    onClosed: { previewTimer.stop(); App.cancelHideRulePreview() }
 
     Timer {
         id: previewTimer
         interval: 250
-        onTriggered: dlg.preview = pattern.text.trim() ? App.previewHideRule(dlg.current()) : ({})
+        onTriggered: {
+            if (pattern.text.trim()) App.requestHideRulePreview(dlg.current())
+            else { App.cancelHideRulePreview(); dlg.preview = ({}) }
+        }
+    }
+    Connections {
+        target: App
+        function onHideRulePreviewReady(preview) { if (dlg.open) dlg.preview = preview }
     }
 
     component Caption: Text {
