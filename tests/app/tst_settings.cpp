@@ -13,6 +13,9 @@ private slots:
         QCOMPARE(s.retentionDays(), 30);
         QCOMPARE(s.readingFont(), QString());
         QCOMPARE(s.readingFontSize(), 17);
+        QCOMPARE(s.readingLineHeight(), 160);
+        QCOMPARE(s.readingMeasure(), 0);          // the classic 680 px column
+        QVERIFY(s.readingTypographyIsDefault());
         QVERIFY(!s.bionic());
         QVERIFY(!s.reduceMotion());
         QVERIFY(!s.showHidden());
@@ -37,6 +40,88 @@ private slots:
         Settings reopened(path);
         QVERIFY(!reopened.remoteImages());
         QCOMPARE(reopened.readingFontSize(), 21);
+    }
+    // An existing configuration keeps its font and size and gets the classic spacing and column.
+    void typographyUpgradesAndSurvivesRestart() {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("rill.conf");
+        { QSettings old(path, QSettings::IniFormat); old.setValue("reading/font", "Literata"); old.setValue("reading/fontSize", 21); }
+        {
+            Settings s(path);
+            QCOMPARE(s.readingFont(), "Literata");
+            QCOMPARE(s.readingFontSize(), 21);
+            QCOMPARE(s.readingLineHeight(), 160);
+            QCOMPARE(s.readingMeasure(), 0);
+            QVERIFY(!s.readingTypographyIsDefault());
+            QSignalSpy changed(&s, &Settings::changed);
+            s.setReadingLineHeight(180);
+            s.setReadingLineHeight(180);
+            s.setReadingMeasure(72);
+            s.setReadingMeasure(72);
+            QCOMPARE(changed.count(), 2);
+        }
+        {
+            Settings s(path);
+            QCOMPARE(s.readingLineHeight(), 180);
+            QCOMPARE(s.readingMeasure(), 72);
+            QCOMPARE(s.readingFont(), "Literata");
+            QCOMPARE(s.readingFontSize(), 21);
+            s.setReadingMeasure(-1);
+        }
+        QCOMPARE(Settings(path).readingMeasure(), -1);  // fluid
+    }
+    // Reset restores the article font, size, spacing and column in one change and leaves the rest.
+    void resetTypographyRestoresDefaults() {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("rill.conf");
+        {
+            Settings s(path);
+            s.setReadingFont("Literata");
+            s.setReadingFontSize(21);
+            s.setReadingLineHeight(140);
+            s.setReadingMeasure(60);
+            s.setBionic(true);
+            s.setRemoteImages(false);
+            QSignalSpy changed(&s, &Settings::changed);
+            s.resetReadingTypography();
+            QCOMPARE(changed.count(), 1);
+            QVERIFY(s.readingTypographyIsDefault());
+            s.resetReadingTypography();
+            QCOMPARE(changed.count(), 1);                // nothing left to reset
+        }
+        Settings s(path);
+        QCOMPARE(s.readingFont(), QString());
+        QCOMPARE(s.readingFontSize(), 17);
+        QCOMPARE(s.readingLineHeight(), 160);
+        QCOMPARE(s.readingMeasure(), 0);
+        QVERIFY(s.bionic());
+        QVERIFY(!s.remoteImages());
+    }
+    void handEditedTypography_data() {
+        QTest::addColumn<QVariant>("lineHeight");
+        QTest::addColumn<QVariant>("measure");
+        QTest::addColumn<int>("expectedLineHeight");
+        QTest::addColumn<int>("expectedMeasure");
+        QTest::newRow("choices") << QVariant(140) << QVariant(84) << 140 << 84;
+        QTest::newRow("clamped spacing") << QVariant(500) << QVariant(60) << 200 << 60;
+        QTest::newRow("tight spacing") << QVariant(10) << QVariant(-1) << 120 << -1;
+        QTest::newRow("unknown width") << QVariant(160) << QVariant(66) << 160 << 0;
+        QTest::newRow("garbage") << QVariant("loose") << QVariant("wide") << 160 << 0;
+    }
+    void handEditedTypography() {
+        QFETCH(QVariant, lineHeight);
+        QFETCH(QVariant, measure);
+        QFETCH(int, expectedLineHeight);
+        QFETCH(int, expectedMeasure);
+        QTemporaryDir dir;
+        const QString path = dir.filePath("rill.conf");
+        { QSettings raw(path, QSettings::IniFormat); raw.setValue("reading/lineHeight", lineHeight); raw.setValue("reading/measure", measure); }
+        Settings s(path);
+        QCOMPARE(s.readingLineHeight(), expectedLineHeight);
+        QCOMPARE(s.readingMeasure(), expectedMeasure);
+        // A setter ignores widths the reader does not offer.
+        s.setReadingMeasure(66);
+        QCOMPARE(s.readingMeasure(), expectedMeasure);
     }
     void persistsAndRestrictsPermissions() {
         QTemporaryDir dir;

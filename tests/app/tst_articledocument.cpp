@@ -55,6 +55,54 @@ private slots:
         ArticleDocumentOptions fallback;
         QVERIFY(articleCss(theme, fallback).contains("font-family: \"TestSans\""));
     }
+    // Line spacing and column width: the defaults keep the classic look, the choices replace only
+    // the body's line-height and the column's max-width.
+    void cssAppliesLineSpacingAndColumnWidth_data() {
+        QTest::addColumn<int>("lineHeight");
+        QTest::addColumn<int>("measure");
+        QTest::addColumn<QString>("bodyRule");
+        QTest::addColumn<QString>("columnRule");
+        const QString body = u"body { margin: 0; padding: 32px 24px 64px; font-family: \"Literata\", sans-serif; font-size: 19px; line-height: %1; }"_s;
+        QTest::newRow("defaults") << 160 << 0 << body.arg("1.6") << u".rill-body { max-width: 680px; margin: 0 auto; overflow-wrap: anywhere; }"_s;
+        QTest::newRow("tight 60") << 140 << 60 << body.arg("1.4") << u".rill-body { max-width: 60ch; margin: 0 auto; overflow-wrap: anywhere; }"_s;
+        QTest::newRow("72") << 160 << 72 << body.arg("1.6") << u".rill-body { max-width: 72ch; margin: 0 auto; overflow-wrap: anywhere; }"_s;
+        QTest::newRow("loose 84") << 180 << 84 << body.arg("1.8") << u".rill-body { max-width: 84ch; margin: 0 auto; overflow-wrap: anywhere; }"_s;
+        QTest::newRow("fluid") << 180 << kMeasureFluid << body.arg("1.8") << u".rill-body { max-width: none; margin: 0 auto; overflow-wrap: anywhere; }"_s;
+        QTest::newRow("hand-edited") << 145 << -7 << body.arg("1.45") << u".rill-body { max-width: 680px; margin: 0 auto; overflow-wrap: anywhere; }"_s;
+    }
+    void cssAppliesLineSpacingAndColumnWidth() {
+        QFETCH(int, lineHeight);
+        QFETCH(int, measure);
+        QFETCH(QString, bodyRule);
+        QFETCH(QString, columnRule);
+        QTemporaryDir dir;
+        ThemeProvider theme(dir.path());
+        ArticleDocumentOptions opt;
+        opt.readingFont = "Literata"; opt.fontSize = 19; opt.lineHeight = lineHeight; opt.measure = measure;
+        const QString css = articleCss(theme, opt);
+        QVERIFY2(css.contains(bodyRule), qPrintable(css));
+        QVERIFY2(css.contains(columnRule), qPrintable(css));
+        QVERIFY(css.contains("line-height: 1.25"));          // headings keep their own spacing
+        // Bionic Reading only adds markup: the same typography applies around it.
+        opt.bionic = true;
+        const QString doc = articleDocument("<p>Body text here</p>", {}, theme, opt);
+        QVERIFY(doc.contains(bodyRule) && doc.contains(columnRule));
+        QVERIFY(doc.contains("<b class=\"rb\">Bo</b>dy"));
+    }
+    void defaultOptionsKeepTheClassicColumn() {
+        const ArticleDocumentOptions opt;
+        QCOMPARE(opt.lineHeight, 160);
+        QCOMPARE(opt.measure, kMeasureClassic);
+    }
+    // Quotes and table cells follow the text direction, so right-to-left articles read correctly.
+    void cssFollowsTextDirection() {
+        QTemporaryDir dir;
+        ThemeProvider theme(dir.path());
+        const QString css = articleCss(theme, {});
+        QVERIFY(css.contains("padding: 0; padding-inline-start: 16px; border-inline-start: 2px solid"));
+        QVERIFY(css.contains("text-align: start;"));
+        QVERIFY(!css.contains("border-left") && !css.contains("text-align: left"));
+    }
     void cssFollowsThemeModeAndKeepsEmbedsInProportion() {
         QTemporaryDir dir;
         ThemeProvider theme(dir.path());

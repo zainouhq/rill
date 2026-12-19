@@ -26,6 +26,12 @@ Item {
         for (let i = 0; i < it.children.length; ++i) { const r = find(it.children[i], pred); if (r) return r }
         return null
     }
+    // Scrolls Settings so `item` is in view, as Tab does, for a mouse click.
+    function reveal(item) {
+        const flick = find(page, c => c.contentY !== undefined && c.contentItem !== undefined)
+        const y = item.mapToItem(flick.contentItem, 0, 0).y
+        flick.contentY = Math.max(0, Math.min(y - flick.height / 2, flick.contentHeight - flick.height))
+    }
     function inside(item, ancestor) { for (let p = item; p; p = p.parent) if (p === ancestor) return true; return false }
     function localAccount() {
         for (let i = 0; i < App.accounts.rowCount(); ++i)
@@ -129,6 +135,98 @@ Item {
             compare(tf.text, saved + "Xy")
             page.close(); page.show()
             compare(tf.text, saved); compare(App.settings.readingFont, saved)
+        }
+        // RILL-51: line spacing and column width beside the article font and size, previewed at once,
+        // with one Reset for all four.
+        function choice(name, glyph) { return find(page, c => c.objectName === name && c.glyph === glyph) }
+        function test_typographyChoicesPreviewAndReset() {
+            const font = App.settings.readingFont, size = App.settings.readingFontSize
+            App.settings.resetReadingTypography()
+            page.close(); page.show()
+            try {
+                const reset = findChild(page, "resetTypography")
+                const preview = findChild(page, "typographyPreview")
+                const tf = find(page, c => c.placeholder === "Font family")
+                verify(!reset.enabled, "nothing to reset")
+                verify(choice("lineSpacing", "1.6").active && choice("columnWidth", "680 px").active)
+                compare(preview.font.pixelSize, 17)
+                compare(preview.lineHeight, 17 * 1.6)
+                const column = preview.parent.width
+                compare(preview.width, Math.min(column, 680))
+                const caption = findChild(page, "typographyColumn")
+                compare(caption.text, "Column: 680 px")
+                // Each choice applies at once, to the setting and the preview.
+                mouseClick(choice("lineSpacing", "1.8"))
+                compare(App.settings.readingLineHeight, 180)
+                verify(choice("lineSpacing", "1.8").active && !choice("lineSpacing", "1.6").active)
+                compare(preview.lineHeight, 17 * 1.8)
+                mouseClick(choice("columnWidth", "Fluid"))
+                compare(App.settings.readingMeasure, -1)
+                compare(preview.width, column)
+                compare(caption.text, "Column: as wide as the article pane")
+                App.settings.readingFontSize = 15
+                mouseClick(choice("columnWidth", "60"))
+                compare(App.settings.readingMeasure, 60)
+                const zero = Qt.createQmlObject('import QtQuick; FontMetrics {}', root)
+                zero.font = preview.font
+                compare(preview.width, Math.min(column, Math.ceil(60 * zero.advanceWidth("0"))))
+                verify(preview.width < column, "60 characters at 15 px are narrower than Settings")
+                compare(caption.text, "Column: 60 characters, about " + Math.round(60 * zero.advanceWidth("0")) + " px")
+                zero.destroy()
+                compare(preview.lineHeight, 15 * 1.8)
+                // The keyboard reaches every choice.
+                const tight = tabTo(f => f && f.objectName === "lineSpacing" && f.glyph === "1.4")
+                verify(tight, "1.4 is reachable with Tab")
+                keyClick(Qt.Key_Return)
+                compare(App.settings.readingLineHeight, 140)
+                const fluid = tabTo(f => f && f.objectName === "columnWidth" && f.glyph === "Fluid")
+                verify(fluid, "Fluid is reachable with Tab")
+                keyClick(Qt.Key_Space)
+                compare(App.settings.readingMeasure, -1)
+                tf.text = "Literata"; tf.focusInput(); keyClick(Qt.Key_Return)
+                compare(App.settings.readingFont, "Literata")
+                compare(preview.font.family, "Literata")
+                // Reset from the keyboard: everything back, and focus stays inside Settings.
+                verify(reset.enabled)
+                verify(tabTo(f => f === reset), "Reset is reachable with Tab")
+                keyClick(Qt.Key_Return)
+                compare(App.settings.readingFont, "")
+                compare(App.settings.readingFontSize, 17)
+                compare(App.settings.readingLineHeight, 160)
+                compare(App.settings.readingMeasure, 0)
+                compare(tf.text, "")
+                verify(!reset.enabled)
+                verify(inside(root.Window.activeFocusItem, page) && root.Window.activeFocusItem !== reset)
+                verify(choice("lineSpacing", "1.6").active && choice("columnWidth", "680 px").active)
+            } finally {
+                App.settings.resetReadingTypography()
+                App.settings.readingFont = font
+                App.settings.readingFontSize = size
+            }
+        }
+        // Narrow windows and large interface text keep every choice inside its row.
+        function test_typographyRowsFitNarrowWindows_data() { return [{ tag: "small text", dark: true, size: 12 }, { tag: "large text", dark: false, size: 20 }] }
+        function test_typographyRowsFitNarrowWindows(data) {
+            try {
+                verify(TestSeed.setTheme(data.dark, data.size))
+                for (const width of [1000, 360]) {
+                    root.width = width
+                    for (const label of ["Line spacing", "Column width", "Reset typography"]) {
+                        const row = find(page, c => c.label === label && c.hint !== undefined)
+                        verify(row, label)
+                        const buttons = []
+                        ;(function walk(it) { for (let i = 0; i < it.children.length; ++i) { const c = it.children[i]; if (c.glyph !== undefined && c.clicked !== undefined) buttons.push(c); walk(c) } })(row)
+                        verify(buttons.length > 0, label)
+                        tryVerify(() => buttons.every(b => { const p = b.mapToItem(row, 0, 0); return p.x >= 0 && p.x + b.width <= row.width + 0.5 && p.y >= 0 && p.y + b.height <= row.height + 0.5 }),
+                                  1000, label + " at " + width)
+                    }
+                    const preview = findChild(page, "typographyPreview")
+                    verify(preview.width <= preview.parent.width)
+                }
+            } finally {
+                root.width = 1000
+                TestSeed.setTheme(true, 12)
+            }
         }
         function test_canTurnOffSavedScrollSettingAfterLosingReadSupport() {
             const account = TestSeed.addRemoteAccount(true)
@@ -291,6 +389,7 @@ Item {
         function test_markReadToggle() {
             failOnWarning(/Invalid write/)
             const acc = localAccount(), before = App.markReadOnScroll(acc.id)
+            reveal(accountToggle(acc.name))                             // the page is taller than the window
             mouseClick(accountToggle(acc.name))
             compare(App.markReadOnScroll(acc.id), !before)
             tryCompare(accountToggle(acc.name), "checked", !before)

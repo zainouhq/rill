@@ -45,7 +45,12 @@ Item {
             view.articleId = id
             tryVerify(() => statuses.indexOf(WebEngineView.LoadSucceededStatus) >= 0 || statuses.indexOf(WebEngineView.LoadFailedStatus) >= 0, 15000)
         }
-        function initTestCase() { web().loadingChanged.connect(function(c) { tc.statuses.push(c.status) }) }
+        // The snapshot's opacity each time a rendered document settles (is shown and back in place).
+        property var settleOpacities: []
+        function initTestCase() {
+            web().loadingChanged.connect(function(c) { tc.statuses.push(c.status) })
+            view.settlingChanged.connect(function() { if (view.settling === null) tc.settleOpacities.push(snapshot().opacity) })
+        }
         function init() { TestSeed.resetArticles(); TestSeed.clearOpenedUrls(); toastSpy.clear(); endSpy.clear(); Style.reduceMotion = false }
         function cleanup() {
             view.closeBrowser()
@@ -56,6 +61,8 @@ Item {
             web().settings.javascriptCanOpenWindows = false
             if (fixtureFeed > 0) { TestSeed.removeFeed(fixtureFeed); fixtureFeed = 0 }
             App.settings.readingFontSize = 17; App.settings.listWidth = 320
+            App.settings.readingLineHeight = 160; App.settings.readingMeasure = 0
+            root.width = 900
         }
 
         function images(prefix) {
@@ -283,7 +290,7 @@ Item {
             else compare(loaded.length, 5)
         }
 
-        // Theme, font, size and Bionic only restyle the copy the reader granted.
+        // Theme, font, size, line spacing, column width and Bionic only restyle the copy the reader granted.
         function test_presentationKeepsGrant() {
             App.settings.remoteImages = false
             const bionic = App.settings.bionic
@@ -296,6 +303,7 @@ Item {
             compare(TestSeed.imageRequests().length, start + 5)
             try {
                 const changes = [() => view.toggleBionic(), () => { App.settings.readingFontSize = 19 },
+                                 () => { App.settings.readingLineHeight = 180 }, () => { App.settings.readingMeasure = 60 },
                                  () => verify(TestSeed.setTheme(false, 12))]
                 for (const change of changes) {
                     const before = TestSeed.imageRequests().length
@@ -546,23 +554,469 @@ Item {
             verify(!view.loadFailed)
         }
         // L8 + L7: reading settings re-render the open article (unrelated settings do not), and the
-        // cross-fade snapshot stays fully opaque until the new document has loaded, then fades out.
+        // cross-fade snapshot stays fully opaque until the new document is shown, then fades out.
         function test_readingSettingsRerender() {
             open(App.articles.articleIdAt(0))
             wait(300)
-            let opacityAtLoad = -1
-            const onLoad = function(c) { if (c.status === WebEngineView.LoadSucceededStatus) opacityAtLoad = snapshot().opacity }
-            web().loadingChanged.connect(onLoad)
             statuses = []
             App.settings.listWidth = 300
             wait(300)
             compare(statuses, [])
+            settleOpacities = []
             App.settings.readingFontSize = 21
             tryVerify(() => statuses.indexOf(WebEngineView.LoadSucceededStatus) >= 0, 5000)
-            web().loadingChanged.disconnect(onLoad)
-            compare(opacityAtLoad, 1)
             tryCompare(snapshot(), "opacity", 0, 2000)
+            compare(settleOpacities, [1])
             compare(statuses.filter(s => s === WebEngineView.LoadStartedStatus).length, 1)
+        }
+
+        // RILL-51: line spacing, column width, font size and Bionic restyle the article in place.
+        // The paragraph at the top of the viewport stays there, with and without the cross-fade.
+        function paragraphs() {
+            let html = ""
+            for (let i = 0; i < 120; ++i)
+                html += '<p id="p' + i + '">Paragraph ' + i + " " + "reading position words flow across several lines ".repeat(6) + "</p>"
+            return html
+        }
+        function topParagraph() {
+            return appJs("(function(){for(const p of document.querySelectorAll('p')){const r=p.getBoundingClientRect();if(r.bottom>1)return p.id}return ''})()")
+        }
+        function test_typographyKeepsReadingPosition_data() {
+            const changes = [
+                { tag: "line spacing", change: () => { App.settings.readingLineHeight = 180 } },
+                { tag: "column width", change: () => { App.settings.readingMeasure = 60 } },
+                { tag: "fluid", change: () => { App.settings.readingMeasure = -1 } },
+                { tag: "font size", change: () => { App.settings.readingFontSize = 21 } },
+                { tag: "bionic", change: () => view.toggleBionic() },
+            ]
+            const rows = []
+            for (const c of changes) for (const reduce of [false, true])
+                rows.push({ tag: c.tag + (reduce ? " reduced motion" : ""), change: c.change, reduce: reduce })
+            return rows
+        }
+        function test_typographyKeepsReadingPosition(data) {
+            const bionic = App.settings.bionic
+            try {
+                Style.reduceMotion = data.reduce
+                open(fixture("Position", paragraphs(), "https://example.test/position"))
+                appJs("document.getElementById('p70').scrollIntoView(); scrollBy(0, document.getElementById('p70').offsetHeight * 0.4); 1")
+                tryVerify(() => topParagraph() === "p70", 3000)
+                const before = appJs("document.scrollingElement.scrollTop")
+                verify(before > 0)
+                expectLoad(data.change)
+                tryVerify(() => topParagraph() === "p70", 3000, "top paragraph " + topParagraph())
+                // Inside the paragraph, the reader keeps roughly the same part of it in view.
+                const into = appJs("(function(){const r=document.getElementById('p70').getBoundingClientRect();return -r.top/r.height})()")
+                verify(into > 0.2 && into < 0.6, "fraction " + into)
+                // A second change while the first restyle is still loading keeps the same place.
+                const again = function(c) {
+                    if (c.status !== WebEngineView.LoadStartedStatus) return
+                    web().loadingChanged.disconnect(again)
+                    App.settings.readingMeasure = 72
+                    view.rerender()
+                }
+                web().loadingChanged.connect(again)
+                expectLoad(() => { App.settings.readingLineHeight = 150 })
+                tryVerify(() => App.settings.readingMeasure === 72 && view.renderedKey === view.renderKey && !web().loading, 3000)
+                tryVerify(() => topParagraph() === "p70", 3000, "top paragraph after two changes " + topParagraph())
+                // The next restyle starts from the restored position too.
+                expectLoad(() => { App.settings.readingLineHeight = 140 })
+                tryVerify(() => topParagraph() === "p70", 3000, "top paragraph " + topParagraph())
+                // The top of the article stays the top.
+                appJs("scrollTo(0, 0); 1")
+                expectLoad(() => { App.settings.readingMeasure = 84 })
+                wait(100)
+                compare(appJs("document.scrollingElement.scrollTop"), 0)
+            } finally {
+                App.settings.bionic = bionic
+            }
+        }
+        // A change queued right after the restyle's document was handed over, before Chromium reports
+        // the load as started, carries the same position on too.
+        function test_typographyChangeRightAfterRestyle_data() { return [{ tag: "cross-fade", reduce: false }, { tag: "reduced motion", reduce: true }] }
+        function test_typographyChangeRightAfterRestyle(data) {
+            Style.reduceMotion = data.reduce
+            open(fixture("Queued", paragraphs(), "https://example.test/queued"))
+            appJs("document.getElementById('p70').scrollIntoView(); scrollBy(0, 40); 1")
+            tryVerify(() => topParagraph() === "p70", 3000)
+            let queued = false
+            const next = function() {
+                if (queued) return
+                queued = true
+                Qt.callLater(function() { App.settings.readingMeasure = 72; view.rerender() })
+            }
+            view.renderedKeyChanged.connect(next)
+            try {
+                App.settings.readingLineHeight = 180
+                tryVerify(() => queued && App.settings.readingMeasure === 72 && view.renderedKey === view.renderKey && !view.transitioning && !web().loading, 5000)
+            } finally {
+                view.renderedKeyChanged.disconnect(next)
+            }
+            tryVerify(() => topParagraph() === "p70", 3000, "top paragraph " + topParagraph())
+        }
+        // A restyle right as the previous one finishes loading starts from the restored place, and
+        // the snapshot stays up until the document is back there.
+        function test_typographyChangeAsRestyleLoads() {
+            Style.reduceMotion = false
+            open(fixture("Loaded", paragraphs(), "https://example.test/loaded"))
+            appJs("document.getElementById('p70').scrollIntoView(); scrollBy(0, 40); 1")
+            tryVerify(() => topParagraph() === "p70", 3000)
+            const again = function(c) {
+                if (c.status !== WebEngineView.LoadSucceededStatus) return
+                web().loadingChanged.disconnect(again)
+                App.settings.readingMeasure = 72
+                view.rerender()
+            }
+            web().loadingChanged.connect(again)
+            settleOpacities = []
+            App.settings.readingLineHeight = 180
+            tryVerify(() => App.settings.readingMeasure === 72 && view.renderedKey === view.renderKey && !view.transitioning && view.settling === null, 5000)
+            tryVerify(() => topParagraph() === "p70", 3000, "top paragraph " + topParagraph())
+            tryCompare(snapshot(), "opacity", 0, 2000)
+            compare(settleOpacities, [1, 1])                    // each restyled document settled under a full snapshot
+        }
+        // Clicking through the choices: changes land while a capture, a snapshot, a load or a restore
+        // of the previous one is under way, at many different moments. The place survives them all.
+        function test_typographyRapidChanges_data() { return [{ tag: "cross-fade", reduce: false }, { tag: "reduced motion", reduce: true }] }
+        function test_typographyRapidChanges(data) {
+            const bionic = App.settings.bionic
+            try {
+                Style.reduceMotion = data.reduce
+                open(fixture("Rapid", paragraphs(), "https://example.test/rapid"))
+                appJs("document.getElementById('p70').scrollIntoView(); scrollBy(0, 40); 1")
+                tryVerify(() => topParagraph() === "p70", 3000)
+                const changes = [() => { App.settings.readingLineHeight = 180 }, () => { App.settings.readingMeasure = 60 },
+                                 () => { App.settings.readingLineHeight = 140 }, () => view.toggleBionic(),
+                                 () => { App.settings.readingMeasure = -1 }, () => { App.settings.readingFontSize = 21 },
+                                 () => { App.settings.readingLineHeight = 160 }, () => { App.settings.readingMeasure = 84 }]
+                for (let round = 0; round < 3; ++round) {
+                    for (let i = 0; i < changes.length; ++i) {
+                        changes[i]()
+                        wait((i * 7 + round * 13) % 60)
+                    }
+                    tryVerify(() => view.renderedKey === view.renderKey && !view.transitioning && view.settling === null, 8000,
+                              "round " + round + " did not settle: " + JSON.stringify({ rendered: view.renderedKey === view.renderKey, transitioning: view.transitioning,
+                                                                                         settling: view.settling }))
+                    tryVerify(() => topParagraph() === "p70", 3000, "round " + round + ": top paragraph " + topParagraph())
+                    App.settings.readingFontSize = 17
+                }
+            } finally {
+                App.settings.bionic = bionic
+            }
+        }
+        // Another render right as a restyle's document loads (Load images once, T) never leaves the
+        // old snapshot over the article.
+        function test_typographySnapshotNeverStays_data() { return [{ tag: "load images once", act: () => view.render(true) }, { tag: "reader toggle", act: () => view.toggleReader() }] }
+        function test_typographySnapshotNeverStays(data) {
+            Style.reduceMotion = false
+            const url = TestSeed.servePage("Story")
+            const id = fixture("Stuck", paragraphs(), url)
+            verify(TestSeed.cacheReader(id, url, paragraphs()))
+            open(id)
+            appJs("document.getElementById('p70').scrollIntoView(); scrollBy(0, 40); 1")
+            tryVerify(() => topParagraph() === "p70", 3000)
+            const again = function(c) {
+                if (c.status !== WebEngineView.LoadSucceededStatus) return
+                web().loadingChanged.disconnect(again)
+                data.act()
+            }
+            web().loadingChanged.connect(again)
+            statuses = []
+            App.settings.readingLineHeight = 180
+            tryVerify(() => statuses.filter(s => s === WebEngineView.LoadSucceededStatus).length >= 2, 5000)
+            tryCompare(snapshot(), "opacity", 0, 1500)
+        }
+        // An image or embed that never finishes keeps the article's load open while its text is shown.
+        // A restyle still applies at once and keeps the place.
+        function test_typographyWhileAnImageLoads_data() { return [{ tag: "cross-fade", reduce: false }, { tag: "reduced motion", reduce: true }] }
+        function test_typographyWhileAnImageLoads(data) {
+            try {
+                Style.reduceMotion = data.reduce
+                const html = '<img src="' + TestSeed.hungUrl() + '" width="400" height="300">' + paragraphs() + '<img src="' + TestSeed.hungUrl() + '">'
+                view.articleId = fixture("Hung", html, "https://example.test/hung")
+                // A script sent while the document commits can go unanswered: wait for the view to settle.
+                tryVerify(() => view.settling === null, 5000)
+                tryVerify(() => appJs("document.readyState") !== "loading" && appJs("!!document.getElementById('p119')") === true, 10000)
+                verify(web().loading)                           // the hung images keep the load open
+                appJs("document.getElementById('p70').scrollIntoView(); scrollBy(0, 40); 1")
+                tryVerify(() => topParagraph() === "p70", 3000)
+                App.settings.readingLineHeight = 180
+                tryVerify(() => appJs("getComputedStyle(document.body).lineHeight") === (17 * 1.8) + "px", 1000)
+                tryVerify(() => topParagraph() === "p70", 1000, "top paragraph " + topParagraph())
+                // And again, while the restyled copy's images hang too.
+                App.settings.readingMeasure = 60
+                tryVerify(() => appJs("getComputedStyle(document.querySelector('.rill-body')).maxWidth") !== "680px", 1000)
+                tryVerify(() => topParagraph() === "p70", 1000, "top paragraph " + topParagraph())
+                if (!data.reduce) tryCompare(snapshot(), "opacity", 0, 1000)
+            } finally {
+                TestSeed.releaseHung()
+            }
+        }
+        // Re-rendering the same article for anything but a new selection keeps the reader's place too:
+        // the remote-image setting, Load images once, leaving the article with a grant, T and a
+        // Reader View that finishes extracting. Reader View has other markup, so there the place
+        // is found by the paragraph's text.
+        function readerCopy() {
+            return '<div id="readability-page-1" class="page"><h1>Fixture title</h1><p>A lead paragraph that only the Reader copy has, before the story.</p>'
+                 + paragraphs() + "</div>"
+        }
+        function settledAtP70(what) {
+            tryVerify(() => !view.transitioning && view.settling === null && !view.restyleQueued, 5000, what + " did not settle")
+            tryVerify(() => topParagraph() === "p70", 3000, what + ": top paragraph " + topParagraph())
+        }
+        function test_placeKeptAcrossRenders_data() {
+            const rows = []
+            for (const reduce of [false, true]) {
+                const m = reduce ? " reduced motion" : ""
+                rows.push({ tag: "remote images on" + m, reduce: reduce, images: false, act: () => { App.settings.remoteImages = true } })
+                rows.push({ tag: "remote images off" + m, reduce: reduce, images: true, act: () => { App.settings.remoteImages = false } })
+                rows.push({ tag: "load images once" + m, reduce: reduce, images: false, act: () => mouseClick(findChild(view, "loadImagesOnce")),
+                            check: () => verify(view.imagesOnce) })
+                rows.push({ tag: "reader view and back" + m, reduce: reduce, images: true, reader: true })
+                rows.push({ tag: "leaving with a grant" + m, reduce: reduce, images: false, grant: true })
+                rows.push({ tag: "reader extraction" + m, reduce: reduce, images: true, held: true })
+            }
+            return rows
+        }
+        function test_placeKeptAcrossRenders(data) {
+            Style.reduceMotion = data.reduce
+            App.settings.remoteImages = data.images
+            const body = paragraphs() + '<img alt="Lake" src="/images/place">'
+            let url = TestSeed.servePage("Place")
+            if (data.held) url = url.replace(/\/page\d+$/, "/held/place")
+            const id = fixture("Place", body, url)
+            if (data.reader) verify(TestSeed.cacheReader(id, url, readerCopy()))
+            open(id)
+            appJs("document.getElementById('p70').scrollIntoView(); scrollBy(0, 40); 1")
+            tryVerify(() => topParagraph() === "p70", 3000)
+            if (data.act) {
+                expectLoad(data.act)
+                settledAtP70(data.tag)
+                if (data.check) data.check()
+            } else if (data.reader) {
+                expectLoad(() => view.toggleReader())
+                verify(view.readerView)
+                settledAtP70("Reader View")
+                compare(appJs("document.querySelector('h1') && document.querySelector('h1').textContent"), "Fixture title")
+                expectLoad(() => view.toggleReader())
+                verify(!view.readerView)
+                settledAtP70("back to the feed text")
+            } else if (data.grant) {
+                expectLoad(() => mouseClick(findChild(view, "loadImagesOnce")))
+                settledAtP70("the grant")
+                verify(view.imagesOnce)
+                view.browserLoads = false
+                expectLoad(() => verify(view.openBrowser()))     // leaving ends the grant in place
+                verify(!view.imagesOnce)
+                settledAtP70("leaving")
+                view.closeBrowser()
+                compare(topParagraph(), "p70")
+            } else if (data.held) {
+                view.toggleReader()
+                verify(view.readerLoading)
+                tryVerify(() => TestSeed.heldReaders() === 1, 3000)
+                expectLoad(() => verify(TestSeed.releaseReader(true, readerCopy())))
+                verify(view.readerView)
+                settledAtP70("the extracted Reader View")
+            }
+        }
+        // T keeps the place when the top of the view is a one-word heading or an image, which have no
+        // text of their own to find in the other copy: the next paragraph is the anchor.
+        function test_readerKeepsPlaceAtShortBlocks_data() {
+            return [{ tag: "heading", top: "news", after: "p70" }, { tag: "image", top: "photo", after: "p80" }]
+        }
+        function test_readerKeepsPlaceAtShortBlocks(data) {
+            Style.reduceMotion = true
+            const image = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"/>')
+            const feed = paragraphs().replace('<p id="p70">', '<h2 id="news">News</h2><p id="p70">')
+                                     .replace('<p id="p80">', '<img id="photo" src="' + image + '" width="400" height="300"><p id="p80">')
+            const reader = '<div id="readability-page-1" class="page"><h1>Fixture title</h1><p>A lead paragraph that only the Reader copy has, before the story.</p>'
+                         + feed + "</div>"
+            const url = TestSeed.servePage("Short")
+            const id = fixture("Short", feed, url)
+            verify(TestSeed.cacheReader(id, url, reader))
+            open(id)
+            appJs("document.getElementById('" + data.top + "').scrollIntoView(); scrollBy(0, 2); 1")
+            tryVerify(() => topParagraph() === data.after, 3000)
+            const where = "Math.round(document.getElementById('" + data.after + "').getBoundingClientRect().top)"
+            const before = appJs(where)
+            expectLoad(() => view.toggleReader())
+            verify(view.readerView)
+            tryVerify(() => !view.transitioning && view.settling === null, 5000)
+            tryVerify(() => topParagraph() === data.after, 3000, "Reader View: top paragraph " + topParagraph())
+            verify(Math.abs(appJs(where) - before) <= 2, "paragraph moved from " + before + " to " + appJs(where))
+            expectLoad(() => view.toggleReader())
+            tryVerify(() => !view.transitioning && view.settling === null, 5000)
+            tryVerify(() => topParagraph() === data.after, 3000, "feed text: top paragraph " + topParagraph())
+        }
+        // An emoji (two UTF-16 units) cut by the text's 80-character limit must not lose the place.
+        function test_placeKeptWithAnEmojiAtTheCut() {
+            Style.reduceMotion = true
+            let html = ""
+            for (let i = 0; i < 120; ++i)
+                html += '<p id="p' + i + '">' + ("Paragraph " + i + " ").padEnd(79, "x") + "\u{1F600} and more words " + "flow ".repeat(60) + "</p>"
+            open(fixture("Emoji", html, "https://example.test/emoji"))
+            appJs("document.getElementById('p70').scrollIntoView(); scrollBy(0, 20); 1")
+            tryVerify(() => topParagraph() === "p70", 3000)
+            expectLoad(() => { App.settings.readingLineHeight = 180 })
+            settledAtP70("the restyle")
+        }
+        // A Load images once whose place is still being read when the reader leaves the article
+        // grants nothing: leaving ends the request as it ends a grant.
+        function test_loadOnceEndsWhenLeavingWhileThePlaceIsRead() {
+            const script = view.readingPosition
+            App.settings.remoteImages = false
+            try {
+                Style.reduceMotion = true
+                const id = fixture("Leaving", paragraphs() + '<img alt="Lake" src="/images/leaving">', TestSeed.servePage("Leaving"))
+                open(id)
+                tryVerify(() => view.settling === null, 3000)     // the place is read from a settled document
+                const start = TestSeed.imageRequests().length
+                view.readingPosition = "(function(){const t=Date.now();while(Date.now()-t<400);return null})()"
+                mouseClick(findChild(view, "loadImagesOnce"))
+                verify(view.transitioning)
+                view.browserLoads = false
+                verify(view.openBrowser())
+                tryVerify(() => !view.transitioning && view.settling === null, 5000)
+                verify(!view.imagesOnce)
+                view.closeBrowser()
+                wait(200)
+                verify(!view.imagesOnce)
+                compare(TestSeed.imageRequests().slice(start), [])
+            } finally {
+                view.readingPosition = script
+            }
+        }
+        // Reader View wraps the article in a div (Readability's "page"), and images and code keep
+        // their height while text reflows. In the margin between two paragraphs the reader is just
+        // above the next one, not a fraction of the way through the wrapper.
+        function test_typographyKeepsPositionInWrappedGaps_data() {
+            return [{ tag: "in a gap", into: -6, top: "p70" }, { tag: "inside", into: 30, top: "p70" }]
+        }
+        function test_typographyKeepsPositionInWrappedGaps(data) {
+            Style.reduceMotion = true
+            const image = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="600"/>')
+            const html = '<div id="readability-page-1" class="page">' + ('<img src="' + image + '" width="400" height="600">').repeat(10) + paragraphs() + "</div>"
+            open(fixture("Wrapped", html, "https://example.test/wrapped"))
+            appJs("document.getElementById('p70').scrollIntoView(); scrollBy(0, " + data.into + "); 1")
+            const where = "(function(){const r=document.getElementById('p70').getBoundingClientRect();return Math.round(r.top)})()"
+            compare(appJs(where), -data.into)
+            expectLoad(() => { App.settings.readingLineHeight = 180 })
+            tryVerify(() => topParagraph() === data.top, 3000, "top paragraph " + topParagraph() + " at " + appJs(where))
+            if (data.into < 0) compare(appJs(where), -data.into)          // still just below the viewport top
+        }
+        // A restyle never follows the reader to another article: the next one opens at its top.
+        // Neither the pending answer nor its timeout restyles or scrolls the next article later.
+        function test_typographyPositionStaysWithItsArticle() {
+            Style.reduceMotion = false
+            const first = fixture("Kept", paragraphs(), "https://example.test/kept")
+            const second = fixture("Other", paragraphs(), "https://example.test/other")
+            open(first)
+            appJs("document.getElementById('p70').scrollIntoView(); 1")
+            App.settings.readingLineHeight = 180
+            view.rerender()
+            verify(view.transitioning)
+            open(second)
+            compare(appJs("document.scrollingElement.scrollTop"), 0)
+            appJs("document.getElementById('p30').scrollIntoView(); 1")
+            tryVerify(() => topParagraph() === "p30", 3000)
+            statuses = []
+            wait(1500)                                          // past the position timeout
+            compare(statuses, [])
+            compare(topParagraph(), "p30")
+            compare(view.articleId, second)
+            verify(!view.transitioning)
+        }
+        // A page that does not answer in time is still restyled once, from the top.
+        function test_typographyRestylesWhenThePageDoesNotAnswer() {
+            const script = view.readingPosition
+            try {
+                Style.reduceMotion = true
+                open(fixture("Busy", paragraphs(), "https://example.test/busy"))
+                appJs("document.getElementById('p70').scrollIntoView(); 1")
+                view.readingPosition = "(function(){const t=Date.now();while(Date.now()-t<1500);return {fraction:0.5}})()"
+                statuses = []
+                App.settings.readingLineHeight = 180
+                view.rerender()
+                verify(view.transitioning)
+                tryVerify(() => statuses.indexOf(WebEngineView.LoadSucceededStatus) >= 0, 5000)
+                wait(500)                                       // the late answer changes nothing
+                compare(statuses.filter(s => s === WebEngineView.LoadStartedStatus).length, 1)
+                verify(!view.transitioning)
+                compare(appJs("getComputedStyle(document.body).lineHeight"), (17 * 1.8) + "px")
+                compare(appJs("document.scrollingElement.scrollTop"), 0)
+            } finally {
+                view.readingPosition = script
+            }
+        }
+        // Article typography is the rendered copy's own stylesheet; the live website keeps its own.
+        function test_typographyLeavesWebsiteAlone() {
+            Style.reduceMotion = true
+            const url = TestSeed.servePage('<title>site</title><style>body { line-height: 22px; max-width: 500px }</style><p id="x">site text</p>')
+            openPage(url)
+            waitLoaded()
+            const style = "(function(){const s=getComputedStyle(document.body);return s.lineHeight+' '+s.maxWidth+' '+document.styleSheets.length})()"
+            const before = browserJs(style)
+            compare(before, "22px 500px 1")
+            pageStatuses = []
+            statuses = []
+            App.settings.readingLineHeight = 180
+            App.settings.readingMeasure = 60
+            tryVerify(() => statuses.indexOf(WebEngineView.LoadSucceededStatus) >= 0, 5000)    // the rendered copy restyles underneath
+            wait(300)
+            compare(pageStatuses, [])
+            compare(browserJs("document.URL"), url)
+            compare(browserJs(style), before)
+            // The rendered copy carries the new typography for when the page closes.
+            compare(appJs("getComputedStyle(document.body).lineHeight"), (17 * 1.8) + "px")
+        }
+        // Each column width at a wide and a narrow window: no sideways page scroll, long code
+        // scrolls inside its block, images fit the column, and right-to-left text keeps its side.
+        function test_typographyLayout_data() {
+            const rows = []
+            for (const width of [900, 360]) for (const measure of [0, 60, 72, 84, -1]) for (const bionic of [false, true])
+                rows.push({ tag: width + " " + measure + (bionic ? " bionic" : ""), width: width, measure: measure, bionic: bionic })
+            return rows
+        }
+        function test_typographyLayout(data) {
+            const bionic = App.settings.bionic
+            try {
+                Style.reduceMotion = true
+                App.settings.bionic = data.bionic
+                App.settings.readingMeasure = data.measure
+                App.settings.readingLineHeight = 140
+                root.width = data.width
+                const image = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="2000" height="400"/>')
+                const html = '<p id="ltr">' + "words in a paragraph that wraps ".repeat(30) + "</p>"
+                           + '<pre id="code">' + "const value = 'a very long line of code';".repeat(40) + "</pre>"
+                           + '<img id="img" src="' + image + '" width="2000" height="400">'
+                           + '<div dir="rtl"><p id="rtl">' + "שלום עולם טקסט בעברית ".repeat(30) + '</p><blockquote id="quote">ציטוט</blockquote></div>'
+                           + '<p id="long">See https://example.test/' + "a-very-long-path-segment".repeat(12) + " and " + "Donaudampfschifffahrtsgesellschaft".repeat(6)
+                           + " or <code>" + "unbroken_identifier_".repeat(15) + "</code>.</p>"
+                open(fixture("Layout", html, "https://example.test/layout"))
+                tryVerify(() => appJs("innerWidth") <= data.width, 3000)
+                const m = appJs("(function(){const col=document.querySelector('.rill-body'),c=col.getBoundingClientRect(),r=e=>document.getElementById(e).getBoundingClientRect(),"
+                              + "pre=document.getElementById('code'),q=getComputedStyle(document.getElementById('quote')),probe=document.createElement('span');"
+                              + "probe.style.cssText='position:absolute;width:1ch';col.appendChild(probe);const ch=probe.getBoundingClientRect().width;probe.remove();"
+                              + "return {page:document.scrollingElement.scrollWidth,inner:innerWidth,colLeft:c.left,colRight:c.right,colWidth:c.width,ch:ch,"
+                              + "preWidth:r('code').width,preScrolls:pre.scrollWidth>pre.clientWidth,imgWidth:r('img').width,imgRight:r('img').right,"
+                              + "rtlRight:r('rtl').right,rtlLeft:r('rtl').left,ltrLeft:r('ltr').left,quoteRight:q.borderRightWidth,quoteLeft:q.borderLeftWidth,"
+                              + "lineHeight:getComputedStyle(document.getElementById('ltr')).lineHeight,bionic:document.querySelectorAll('b.rb').length}})()")
+                verify(m.page <= m.inner, "page scrolls sideways: " + JSON.stringify(m))
+                verify(appJs("(function(){const e=document.getElementById('long');return e.scrollWidth<=e.clientWidth})()"), "long words stay in the column")
+                const available = m.inner - 48
+                const expected = data.measure === 0 ? Math.min(680, available) : data.measure < 0 ? available : Math.min(data.measure * m.ch, available)
+                verify(Math.abs(m.colWidth - expected) < 1.5, "column " + m.colWidth + " expected " + expected)
+                verify(Math.abs((m.colLeft + m.colRight) / 2 - m.inner / 2) < 1.5, "column is centered")
+                verify(m.preWidth <= m.colWidth + 0.5 && m.preScrolls, "code block: " + JSON.stringify(m))
+                verify(m.imgWidth <= m.colWidth + 0.5 && m.imgRight <= m.colRight + 0.5, "image: " + JSON.stringify(m))
+                verify(Math.abs(m.rtlRight - m.colRight) < 1 && Math.abs(m.ltrLeft - m.colLeft) < 1, "text sides: " + JSON.stringify(m))
+                compare(m.quoteRight, "2px"); compare(m.quoteLeft, "0px")
+                compare(m.lineHeight, (17 * 1.4).toFixed(1).replace(/\.0$/, "") + "px")
+                compare(m.bionic > 0, data.bionic)
+            } finally {
+                App.settings.bionic = bionic
+            }
         }
 
         // ---- browser view (Right from the list: the article's own web page) -----------------
@@ -660,6 +1114,29 @@ Item {
             verify(!msg())
             web().renderProcessTerminated(WebEngineView.NormalTerminationStatus, 0)   // a normal exit is not a crash
             wait(50); verify(!msg())
+        }
+        // A renderer that dies while a restyle settles answers no poll: the snapshot goes at once,
+        // not after the 3 s give-up.
+        function test_rendererCrashDuringRestyleDropsTheSnapshot() {
+            Style.reduceMotion = false
+            open(fixture("Crash restyle", paragraphs(), "https://example.test/crash-restyle"))
+            let crashedAt = -1, settlingAfter = "unset"
+            const crash = function() {
+                if (view.settling === null || crashedAt >= 0) return
+                crashedAt = snapshot().opacity
+                web().renderProcessTerminated(WebEngineView.CrashedTerminationStatus, 11)
+                settlingAfter = view.settling
+            }
+            view.settlingChanged.connect(crash)
+            try {
+                App.settings.readingLineHeight = 180
+                tryVerify(() => crashedAt >= 0, 3000)
+                compare(crashedAt, 1)
+                compare(settlingAfter, null)                    // ended at the crash, not by a later poll
+                tryCompare(snapshot(), "opacity", 0, 600)        // (the real renderer lives on and loads the restyle)
+            } finally {
+                view.settlingChanged.disconnect(crash)
+            }
         }
         function test_browserRendererCrashShowsAMessageAndReloads() {
             const url = TestSeed.servePage("<title>live</title><p>live</p>")

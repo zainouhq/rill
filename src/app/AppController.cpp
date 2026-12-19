@@ -972,6 +972,8 @@ ArticleDocumentOptions AppController::documentOptions() const {
     ArticleDocumentOptions opt;
     opt.readingFont = m_settings.readingFont();
     opt.fontSize = m_settings.readingFontSize();
+    opt.lineHeight = m_settings.readingLineHeight();
+    opt.measure = m_settings.readingMeasure();
     opt.bionic = m_settings.bionic();
     opt.remoteImages = m_settings.remoteImages();
     return opt;
