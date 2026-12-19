@@ -165,6 +165,28 @@ db.execute('UPDATE articles SET is_read=1')
 assert query('status')['unread'] == 2
 db.rollback()
 
+# The GUI stores each article's rule result. Queries hide the same articles
+# unless asked, and a star still protects one.
+with db:
+    db.execute("INSERT INTO filter_rules(pattern) VALUES('hidden')")
+    db.executemany("""INSERT INTO articles(id,feed_id,guid,title,published_at,fetched_at,is_read,is_starred,filtered)
+                      VALUES(?,99,?,?,50,100,0,?,1)""", [(30,'h','Hidden ad',0),(31,'s','Hidden but starred',1)])
+assert query('status')['unread'] == 3
+assert query('status','--show-hidden')['unread'] == 4
+assert json.loads(run('--show-hidden','--json','status'))['unread'] == 4
+listed = {a['id']: a['hidden'] for a in query('articles','--account','99')['items']}
+assert '30' not in listed and listed['31'] is False
+listed = {a['id']: a['hidden'] for a in query('articles','--account','99','--show-hidden')['items']}
+assert listed['30'] is True and listed['31'] is False
+assert not query('search','ad','--mode','exact')['items']
+assert [a['id'] for a in query('search','ad','--mode','exact','--show-hidden')['items']] == ['30']
+assert query('article','30')['item']['hidden'] is True
+for args in [('feeds','--show-hidden'),('article','30','--show-hidden')]:
+    run(*args,code=2)
+with db:
+    db.execute('DELETE FROM articles WHERE id IN (30,31)')
+    db.execute('DELETE FROM filter_rules')
+
 # A running primary on the default database must not receive query requests.
 env = dict(os.environ, QT_QPA_PLATFORM='offscreen', QT_QUICK_BACKEND='software')
 if os.getuid() == 0:
@@ -217,6 +239,12 @@ with db:
 run('status',code=1)
 with db:
     db.execute('ALTER TABLE folders RENAME COLUMN legacy TO parent_id')
+assert query('status')['unread'] == 2
+with db:
+    db.execute('ALTER TABLE articles RENAME COLUMN filtered TO legacy')
+run('status',code=1)
+with db:
+    db.execute('ALTER TABLE articles RENAME COLUMN legacy TO filtered')
 assert query('status')['unread'] == 2
 with db:
     db.execute('UPDATE schema_version SET version=1')

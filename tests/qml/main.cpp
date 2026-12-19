@@ -159,6 +159,9 @@ public:
         emit m_store.feedsChanged();
         return true;
     }
+    Q_INVOKABLE void clearHideRules() {
+        for (const auto& rule : m_store.filterRules()) m_store.removeFilterRule(rule.id);
+    }
     Q_INVOKABLE qint64 addFeedWithUnread(int count, qint64 accountId = 0) {
         rill::FeedRecord f;
         f.accountId = accountId ? accountId : m_accountId;

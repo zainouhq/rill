@@ -37,6 +37,33 @@ TestCase {
         App.viewMode = 0; App.selectView(3, 0); tryCompare(App.articles, "count", 5)
     }
 
+    function test_hideRuleFromSettings() {
+        try {
+            const win = makeWin(1400, true)
+            activate(win)
+            win.parts.settings.show()
+            const add = findItem(win.parts.settings, c => c.label === "Add rule…", "children")
+            add.forceActiveFocus()
+            tryCompare(add, "activeFocus", true)                      // the window's focus arrives asynchronously
+            keyClick(Qt.Key_Return)
+            const editor = findItem(win.contentItem, c => c.objectName === "ruleEditor", "children")
+            verify(editor)
+            tryVerify(() => editor.open)
+            verify(win.modal)
+            keyClick("b"); keyClick("e"); keyClick("t"); keyClick("a")
+            keyClick("a")                                             // no global shortcut fires while typing a rule
+            compare(App.articles.count, 5)
+            keyClick(Qt.Key_Backspace)
+            keyClick(Qt.Key_Return)
+            tryVerify(() => !editor.open)
+            compare(App.articles.count, 3)
+            verify(win.parts.settings.open)
+            tryCompare(add, "activeFocus", true)                      // back where the rule was added
+            win.parts.settings.close()
+        } finally {
+            TestSeed.clearHideRules()
+        }
+    }
     function test_websiteFocusFromSidebar() {
         const win = makeWin(1400, true)
         activate(win)

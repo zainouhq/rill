@@ -77,6 +77,7 @@ void FaviconFetcher::fetchOne(const FeedRecord& feed) {
         QDir().mkpath(m_cacheDir);
         QSaveFile file(path);
         if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit()) {
+            m_attempted.remove(feedId);
             qCWarning(rillSync) << "cannot save favicon" << path << file.errorString();
             return;
         }

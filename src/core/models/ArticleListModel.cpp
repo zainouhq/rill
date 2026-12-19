@@ -51,6 +51,12 @@ bool ArticleListModel::updateFlags(const QSet<qint64>& flags) {
     // A different connection can change even body-only FTS membership without a
     // Store signal. In that case the local flags do not describe the whole change.
     if (updated.size() != flags.size() || !m_dataVersion || m_store.dataVersion() != m_dataVersion) return false;
+    // Losing a star exposes a row to the rules again. Let the query decide,
+    // except for the open article: it stays until the next reload, and J and K
+    // continue from its place after that (navigationRow).
+    if (!m_view.includeHidden && std::any_of(updated.cbegin(), updated.cend(),
+                                             [this](const auto& a) { return a.hiddenByRule() && a.id != m_current; }))
+        return false;
     for (const auto& a : updated) {
         const int i = positions.value(a.id);
         auto& row = m_rows[i];
@@ -58,7 +64,7 @@ bool ArticleListModel::updateFlags(const QSet<qint64>& flags) {
         holdStoredRow(row, m_sticky);
         row.isRead = a.isRead;
         row.isStarred = a.isStarred;
-        emit dataChanged(index(i), index(i), {IsReadRole, IsStarredRole});
+        emit dataChanged(index(i), index(i), {IsReadRole, IsStarredRole, HiddenByRuleRole});
     }
     return true;
 }
@@ -81,6 +87,7 @@ QVariant ArticleListModel::data(const QModelIndex& index, int role) const {
     case FeedIdRole: return a.feedId;
     case AccountIdRole: return m_feedAccounts.value(a.feedId);
     case HighlightedTitleRole: return highlightTitle(a);
+    case HiddenByRuleRole: return a.filtered && !displayedStar(a);
     }
     return {};
 }
@@ -89,11 +96,12 @@ QHash<int, QByteArray> ArticleListModel::roleNames() const {
     return {{ArticleIdRole, "articleId"}, {TitleRole, "title"}, {FeedTitleRole, "feedTitle"}, {AuthorRole, "author"},
             {PublishedAtRole, "publishedAt"}, {SummaryRole, "summary"}, {IsReadRole, "isRead"},
             {IsStarredRole, "isStarred"}, {UrlRole, "url"}, {FeedIdRole, "feedId"}, {AccountIdRole, "accountId"},
-            {HighlightedTitleRole, "highlightedTitle"}};
+            {HighlightedTitleRole, "highlightedTitle"}, {HiddenByRuleRole, "hiddenByRule"}};
 }
 
 void ArticleListModel::setView(int viewKind, qint64 id, qint64 accountId) {
     ViewSelector v; v.kind = ViewKind(viewKind); v.id = id; v.accountId = accountId; v.filter = m_view.filter;
+    v.includeHidden = m_view.includeHidden;
     setView(v);
 }
 
@@ -112,6 +120,17 @@ void ArticleListModel::setView(const ViewSelector& view) {
 void ArticleListModel::setFilter(ViewFilter filter) {
     if (filter == m_view.filter) return;
     m_view.filter = filter;
+    m_sticky.clear();
+    m_heldPreviews.clear();
+    m_hidden.clear();
+    m_clearedPreviews.clear();
+    emit viewChanged();
+    resetPages(true);
+}
+
+void ArticleListModel::setIncludeHidden(bool include) {
+    if (include == m_view.includeHidden) return;
+    m_view.includeHidden = include;
     m_sticky.clear();
     m_heldPreviews.clear();
     m_hidden.clear();
@@ -156,6 +175,11 @@ void ArticleListModel::holdStoredRow(const ArticleRecord& row, QSet<qint64>& sti
 // Only override the flag predicate. The store still applies account, view,
 // search and cursor restrictions, and Clear Read always takes precedence.
 ArticleListModel::PageMembership ArticleListModel::pageMembership(PageMembership page) const {
+    if (!m_view.includeHidden) {
+        auto pending = m_previewHidden;
+        pending.remove(m_current);   // the open article stays until the reader moves on
+        page.hidden.unite(pending);
+    }
     if (m_view.filter == ViewFilter::All) return page;
     page.sticky.unite(m_heldPreviews);
     const bool starred = m_view.filter == ViewFilter::Starred;
@@ -172,10 +196,20 @@ void ArticleListModel::previewFlag(qint64 id, bool readFlag, bool value) {
     if (readFlag && !value) ++m_previews.unreadChanges[id];
     const bool revived = readFlag && !value && m_hidden.remove(id);
     const int row = rowForArticle(id);
+    // Until the import commits, the stored star still protects a row a rule
+    // matches. Hide it as the store will, except the open article.
+    // Recorded while hidden articles are shown too: it applies once they are
+    // not. The open article is recorded but kept until the reader moves on.
+    if (!readFlag) {
+        const bool hides = !value && row >= 0 && m_rows[row].filtered;
+        if ((hides ? (m_previewHidden.insert(id), true) : m_previewHidden.remove(id)) && !m_view.includeHidden
+            && id != m_current)
+            return reload();
+    }
     const bool affectsFilter = m_view.filter == (readFlag ? ViewFilter::Unread : ViewFilter::Starred);
     if (row >= 0) {
         if (affectsFilter) m_heldPreviews.insert(id);
-        emit dataChanged(index(row), index(row), {readFlag ? IsReadRole : IsStarredRole});
+        emit dataChanged(index(row), index(row), {readFlag ? IsReadRole : IsStarredRole, HiddenByRuleRole});
     } else if (revived || (affectsFilter && value != readFlag)) reload();
 }
 
@@ -189,11 +223,12 @@ void ArticleListModel::previewReads(const QList<qint64>& ids) {
 
 void ArticleListModel::clearFlagPreviews() {
     if (m_previews.read.isEmpty() && m_previews.star.isEmpty()) return;
-    const bool refresh = !m_clearedPreviews.isEmpty() ||
+    const bool refresh = !m_clearedPreviews.isEmpty() || !m_previewHidden.isEmpty() ||
                          (m_view.filter == ViewFilter::Unread && !m_previews.read.isEmpty()) ||
                          (m_view.filter == ViewFilter::Starred && !m_previews.star.isEmpty());
     m_previews = {};
     m_heldPreviews.clear();
+    m_previewHidden.clear();
     if (!m_clearedPreviews.isEmpty()) {
         // Clear Read hid provisional rows. Undo that hiding on rollback.
         for (const auto& a : m_store.articlesByIds(m_clearedPreviews.values(), Store::Fields::List))
@@ -201,7 +236,7 @@ void ArticleListModel::clearFlagPreviews() {
         m_clearedPreviews.clear();
     }
     if (refresh) reload();
-    if (count()) emit dataChanged(index(0), index(count() - 1), {IsReadRole, IsStarredRole});
+    if (count()) emit dataChanged(index(0), index(count() - 1), {IsReadRole, IsStarredRole, HiddenByRuleRole});
 }
 
 bool ArticleListModel::isReadAt(int row) const {
@@ -237,13 +272,21 @@ int ArticleListModel::nextUnreadRow(int fromRow) {
 
 // A backfill or a re-saved link can put the open article far from the viewport.
 // Keep the viewport on refresh and restore the open article only for navigation.
-int ArticleListModel::navigationRow(int currentIndex) {
+int ArticleListModel::navigationRow(int currentIndex, bool forward) {
     if (!m_current || m_changing) return -1;
     if (articleIdAt(currentIndex) == m_current) return currentIndex;
     const int row = rowForArticle(m_current);
     if (row >= 0) return row;
     const auto selected = m_store.articlesByIds({m_current}, Store::Fields::List);
-    return selected.isEmpty() ? -1 : showPageAt(selected.first());
+    if (selected.isEmpty()) return -1;
+    if (const int shown = showPageAt(selected.first()); shown >= 0) return shown;
+    // The list no longer has the open article, for example after a rule hid
+    // it. Within the loaded rows, continue from the place it had.
+    const auto at = key(selected.first());
+    if (m_rows.isEmpty() || (m_next && at < key(m_rows.last()))) return -1;
+    const auto older = std::find_if(m_rows.cbegin(), m_rows.cend(), [&](const auto& a) { return key(a) < at; });
+    const int place = int(older - m_rows.cbegin());
+    return forward ? place - 1 : place;
 }
 
 int ArticleListModel::showPageAt(const ArticleRecord& target) {
@@ -493,7 +536,7 @@ void ArticleListModel::reload() {
     for (qsizetype i = 0; i < fresh.size(); ++i) {
         const ArticleRecord& a = fresh[i];
         const ArticleRecord& b = m_rows[i];
-        if (a.isRead == b.isRead && a.isStarred == b.isStarred && a.title == b.title && a.markedTitle == b.markedTitle
+        if (a.isRead == b.isRead && a.isStarred == b.isStarred && a.filtered == b.filtered && a.title == b.title && a.markedTitle == b.markedTitle
             && a.summary == b.summary
             && a.author == b.author && a.url == b.url && a.publishedAt == b.publishedAt) continue;
         m_rows[i] = a;

@@ -18,6 +18,8 @@ Item {
 
     SettingsPage { id: page }
     SignalSpy { id: closedSpy; target: page; signalName: "closed" }
+    SignalSpy { id: editSpy; target: page; signalName: "editHideRule" }
+    HideRuleDialog { id: ruleDialog }
 
     function find(it, pred) {
         if (pred(it)) return it
@@ -145,6 +147,145 @@ Item {
                 compare(root.Window.activeFocusItem.label, "Add Miniflux account…")
             } finally {
                 TestSeed.removeAccount(account)
+            }
+        }
+        function tabTo(pred) {
+            for (let i = 0; i < 60; ++i) { if (pred(root.Window.activeFocusItem)) return root.Window.activeFocusItem; keyClick(Qt.Key_Tab) }
+            return null
+        }
+        function test_showHiddenArticles() {
+            try {
+                compare(App.articles.count, 5)
+                compare(App.saveHideRule({pattern: "beta", regex: false, title: true, summary: true, enabled: true}), "")
+                compare(App.articles.count, 3)
+                const toggle = tabTo(f => f && f.objectName === "showHidden")
+                verify(toggle, "Show hidden articles is reachable with Tab")
+                const row = find(page, c => c.label === "Show hidden articles" && c.hint !== undefined)
+                tryVerify(() => row.hint.indexOf("2 articles are hidden now") === 0, 1000, row.hint)
+                keyClick(Qt.Key_Space)
+                verify(App.settings.showHidden)
+                compare(App.articles.count, 5)
+                keyClick(Qt.Key_Space)
+                verify(!App.settings.showHidden)
+                compare(App.articles.count, 3)
+                // Starring protects an article, and the open page counts again.
+                App.settings.showHidden = true
+                let beta = -1
+                for (let i = 0; i < App.articles.count && beta < 0; ++i)
+                    if (App.articles.data(App.articles.index(i, 0), Qt.UserRole + 2).startsWith("Beta")) beta = i
+                verify(beta >= 0)
+                App.setStarred(App.articles.articleIdAt(beta), true)
+                tryVerify(() => row.hint.indexOf("1 article is hidden now") === 0, 1000, row.hint)
+            } finally {
+                App.settings.showHidden = false
+                TestSeed.clearHideRules()
+                TestSeed.resetArticles()
+            }
+        }
+        function test_ruleRowsKeepKeyboardFocus_data() { return [{ tag: "dark-small", dark: true, size: 12 }, { tag: "light-large", dark: false, size: 20 }] }
+        function test_ruleRowsKeepKeyboardFocus(data) {
+            try {
+                verify(TestSeed.setTheme(data.dark, data.size))
+                compare(App.saveHideRule({pattern: "alpha one", regex: false, title: true, summary: false, enabled: true}), "")
+                compare(App.saveHideRule({pattern: "^beta", regex: true, title: true, summary: true, enabled: true}), "")
+                const labels = () => { const out = []; (function walk(it) { for (let i = 0; i < it.children.length; ++i) { const c = it.children[i]; if (c.objectName === "hideRule") out.push(c.text); walk(c) } })(page); return out }
+                tryCompare(labels(), "length", 2)
+                compare(labels()[0], "alpha one")
+                const second = find(page, c => c.label === "^beta" && c.hint !== undefined)
+                compare(second.hint, "Regular expression in titles and summaries")
+                const toggle = tabTo(f => f && f.objectName === "hideRuleEnabled" && inside(f, find(page, c => c.label === "^beta" && c.hint !== undefined)))
+                verify(toggle, "the rule's switch is reachable with Tab")
+                keyClick(Qt.Key_Space)
+                verify(!App.hideRules[1].enabled)
+                const after = root.Window.activeFocusItem
+                verify(after && after.objectName === "hideRuleEnabled" && !after.checked, "focus stays on the rebuilt switch")
+                verify(find(page, c => c.label === "^beta" && c.hint !== undefined).hint.indexOf("off") > 0)
+                keyClick(Qt.Key_Space)
+                verify(App.hideRules[1].enabled)
+                keyClick(Qt.Key_Tab)
+                compare(root.Window.activeFocusItem.label, "Edit rule…")
+                keyClick(Qt.Key_Return)
+                compare(editSpy.count, 1)
+                compare(editSpy.signalArguments[0][0].pattern, "^beta")
+                keyClick(Qt.Key_Tab)
+                compare(root.Window.activeFocusItem.label, "Remove rule")
+                keyClick(Qt.Key_Return)
+                compare(App.hideRules.length, 1)
+                compare(root.Window.activeFocusItem.label, "Add rule…")
+                keyClick(Qt.Key_Return)
+                compare(editSpy.count, 2)
+                compare(editSpy.signalArguments[1][0], null)
+                // Narrow windows stack the controls under the rule.
+                root.width = 360
+                const row = find(page, c => c.label === "alpha one" && c.hint !== undefined)
+                tryVerify(() => row.stacked)
+                const remove = find(row, c => c.label === "Remove rule")
+                verify(remove.mapToItem(row, 0, 0).x + remove.width <= row.width)
+            } finally {
+                root.width = 1000
+                editSpy.clear()
+                TestSeed.clearHideRules()
+                TestSeed.setTheme(true, 12)
+            }
+        }
+        function test_ruleDialogValidatesPreviewsAndSaves() {
+            page.close()
+            try {
+                ruleDialog.begin(null)
+                tryCompare(ruleDialog, "opacity", 1)
+                const pattern = findChild(ruleDialog, "rulePattern")
+                verify(pattern.inputFocused)
+                keyClick("("); keyClick("b")
+                keyClick(Qt.Key_Tab)
+                verify(root.Window.activeFocusItem.objectName === "ruleRegex")
+                keyClick(Qt.Key_Space)
+                verify(ruleDialog.regex)
+                const preview = findChild(ruleDialog, "rulePreview")
+                tryVerify(() => preview.text.indexOf("Invalid regular expression") === 0, 2000, preview.text)
+                pattern.focusInput()
+                keyClick(Qt.Key_Return)
+                verify(ruleDialog.open)
+                verify(findChild(ruleDialog, "ruleError").text.indexOf("Invalid") === 0)
+                compare(App.hideRules.length, 0)
+                // A pattern that matches nothing yet is valid.
+                pattern.text = "(a+)+$"
+                keyClick(Qt.Key_Return)
+                verify(findChild(ruleDialog, "ruleError").text.indexOf("Nested repetition") === 0)
+                pattern.text = "beta"
+                findChild(ruleDialog, "ruleRegex").forceActiveFocus()
+                keyClick(Qt.Key_Space)
+                verify(!ruleDialog.regex)
+                compare(findChild(ruleDialog, "ruleError").text, "")
+                tryVerify(() => preview.text.indexOf("Hides 2 articles (2 unread), such as:") === 0, 2000, preview.text)
+                verify(preview.text.indexOf("• Beta one") > 0)
+                compare(App.articles.count, 5)                            // a preview hides nothing
+                pattern.focusInput()
+                keyClick(Qt.Key_Return)
+                tryVerify(() => !ruleDialog.open)
+                verify(ruleDialog.committed)
+                compare(App.hideRules.length, 1)
+                compare(App.articles.count, 3)
+                // Editing keeps the rule's identity.
+                const id = App.hideRules[0].id
+                ruleDialog.begin(App.hideRules[0])
+                compare(ruleDialog.title, "Edit rule")
+                compare(pattern.text, "beta")
+                pattern.text = "beta one"
+                keyClick(Qt.Key_Return)
+                tryVerify(() => !ruleDialog.open)
+                compare(App.hideRules.length, 1)
+                compare(App.hideRules[0].id, id)
+                compare(App.articles.count, 4)
+                // Escape leaves the stored rule alone.
+                ruleDialog.begin(App.hideRules[0])
+                pattern.text = "alpha"
+                keyClick(Qt.Key_Escape)
+                tryVerify(() => !ruleDialog.open)
+                verify(!ruleDialog.committed)
+                compare(App.hideRules[0].pattern, "beta one")
+            } finally {
+                ruleDialog.close()
+                TestSeed.clearHideRules()
             }
         }
         function test_markReadToggle() {
