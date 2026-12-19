@@ -99,9 +99,9 @@ offline or while the keyring is locked wait until the next refresh.
 
 Choose a Miniflux account in **Add subscription** to subscribe on the server;
 Miniflux files the feed under the first category by name. A title you type is
-applied once the feed exists. If Miniflux keeps its own name, or already had the
-feed, Rill says so. **Edit subscription**
-renames a feed or moves it to an existing or new category. Miniflux keeps every
+applied once the feed exists. If Miniflux keeps its own name, or the feed was
+already there, Rill says so. **Edit subscription** renames a feed or moves it
+to an existing or new category. Miniflux keeps every
 feed in a named category, so the category cannot be left empty. **Edit
 folder** renames a category. Miniflux deletes a category's feeds and all their
 articles, starred ones included, when the category is deleted, so Rill only
@@ -115,9 +115,8 @@ cannot extract the article, or has not answered within a few seconds, Rill also
 runs its own Reader View extractor and shows whichever succeeds first. When the
 server cannot be reached, Rill leaves it out of Reader View until the next
 successful refresh, or for five minutes. For feeds set to fetch original
-content, Miniflux's stored copy is used only when it differs from the copy Rill
-imported. Rill cannot tell a crawled copy from a failed crawl's summary, so in
-that case its own extractor runs.
+content, Miniflux's stored copy may be the crawled article or a failed crawl's
+summary, so Rill shows it only when its own extractor fails.
 
 Rill imports unread and starred articles of any age,
 plus entries changed in the last 30 days on first sync. Subsequent refreshes

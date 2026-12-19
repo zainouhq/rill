@@ -697,20 +697,26 @@ void MinifluxSource::fetchFullText(const ArticleRecord& article, Callback<QStrin
             if (!result.ok) return done(Response::failure(failed(result.error)));
             const auto content = result.value.object().value("content");
             const auto text = content.isString() ? HtmlText::toPlainText(content.toString()) : QString();
-            if (text.isEmpty() || text == feedText) return done(Response::failure("Miniflux found no full text"));
+            if (text.isEmpty()) return done(Response::failure("Miniflux found no full text"));
             // When its scraper finds nothing, Miniflux returns the stored entry instead. Refreshes
             // skip content edits, so compare with the server's copy, not only with Rill's.
-            // Without the stored copy, the text cannot be told apart from it: let the local extractor run.
-            m_client.get(path, {}, [text, html = content.toString(), failed, done](Result<QJsonDocument> stored) {
-                if (!stored.ok) return done(Response::failure(failed(stored.error)));
+            m_client.get(path, {}, [text, feedText, failed, html = content.toString(), done](Result<QJsonDocument> stored) {
+                // A copy Rill cannot check stays a fallback behind its own extractor.
+                const auto fallback = [&](const QString& error, bool keep) {
+                    auto r = Response::failure(error);
+                    if (keep && text != feedText) r.value = html;
+                    return r;
+                };
+                if (!stored.ok) return done(fallback(failed(stored.error), true));
                 const auto row = stored.value.object();
                 const auto current = row.value("content");
-                if (!current.isString()) return done(Response::failure("Invalid Miniflux entry."));
-                if (HtmlText::toPlainText(current.toString()) != text) return done(Response::success(html));
-                // A feed set to fetch original content stores the crawled article, so its
-                // copy is full text. Other feeds store only what the feed supplied.
-                if (row.value("feed").toObject().value("crawler").toBool()) return done(Response::success(html));
-                done(Response::failure("Miniflux found no full text"));
+                if (!current.isString()) return done(fallback(QStringLiteral("Invalid Miniflux entry."), true));
+                if (HtmlText::toPlainText(current.toString()) != text && text != feedText) return done(Response::success(html));
+                // A crawler feed's stored copy is either the crawled article or, after a failed
+                // crawl, the summary. Nothing tells them apart, so offer it only as a fallback.
+                auto r = Response::failure(QStringLiteral("Miniflux found no full text"));
+                if (row.value("feed").toObject().value("crawler").toBool()) r.value = current.toString();
+                done(r);
             });
         });
     });

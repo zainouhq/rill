@@ -977,11 +977,19 @@ void AppController::requestReader(const QVariant& idValue, bool automatic) {
         else save();
     };
     // The first success wins. When both fail, the local extractor's reason is shown.
-    struct Race { bool settled = false, server = false, local = false; std::optional<ExtractResult> localFailure; };
+    struct Race {
+        bool settled = false, server = false, local = false;
+        std::optional<ExtractResult> localFailure;
+        QString fallback;   // an unverified server copy, shown only if nothing better succeeds
+    };
     auto race = std::make_shared<Race>();
     race->server = server;
     auto settle = [race, finish](ExtractResult r) {
         if (std::exchange(race->settled, true)) return;
+        if (!r.ok && !race->fallback.isEmpty()) {
+            r.ok = true;
+            r.contentHtml = race->fallback;
+        }
         finish(std::move(r));
     };
     auto extract = [this, race, settle, url = a->url] {
@@ -1008,6 +1016,7 @@ void AppController::requestReader(const QVariant& idValue, bool automatic) {
             text.contentHtml = r.value;
             return settle(text);
         }
+        race->fallback = r.value;
         if (race->localFailure) return settle(*race->localFailure);
         if (race->local) return;   // its result settles the request
         if (local) return extract();

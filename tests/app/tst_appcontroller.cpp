@@ -3650,9 +3650,10 @@ private slots:
                                            << local << "<p>Article, edited later.</p>" << false;
         QTest::newRow("empty") << 200 << QByteArray(R"({"content":""})") << local << article << false;
         QTest::newRow("garbled") << 200 << QByteArray("<html>proxy</html>") << local << article << false;
-        // With the feed's crawler on, the stored copy Miniflux returns is the crawled article.
+        // With the feed's crawler on, the stored copy may be the crawled article or a failed crawl's
+        // summary. Rill's extractor goes first; the copy is only a fallback (see the next test).
         const QByteArray crawled = R"({"content":"<article><p>Crawled full story.</p></article>"})";
-        QTest::newRow("crawled feed") << 200 << crawled << "<article><p>Crawled full story.</p></article>"
+        QTest::newRow("crawled feed") << 200 << crawled << local
                                       << "<article><p>Crawled full story.</p></article>" << true;
         // A crawl can fail, or predate the setting: then the store holds only the excerpt.
         QTest::newRow("crawler excerpt") << 200 << crawled << "<article><p>Crawled full story.</p></article>"
@@ -3717,6 +3718,60 @@ private slots:
         e.c.requestReader(itemKey(e.store.articleByRemoteId(a.id, "1")->id));
         QTRY_COMPARE(failed.size(), 2);
         QCOMPARE(count(), asked + 1);
+    }
+    void minifluxReaderShowsServerCopyWhenLocalFails_data() {
+        QTest::addColumn<bool>("crawler");
+        QTest::addColumn<QByteArray>("reply");
+        QTest::addColumn<int>("entryStatus");
+        QTest::addColumn<QString>("expected");
+        // A crawler feed's stored copy, identical to what Rill imported.
+        QTest::newRow("crawled copy") << true << QByteArray(R"({"content":"<p>Article</p>"})") << 200 << "<p>Article</p>";
+        // Without the crawler, the stored copy is only the feed's own text.
+        QTest::newRow("feed text") << false << QByteArray(R"({"content":"<p>Article</p>"})") << 200 << "";
+        // A new scrape whose stored entry could not be read to compare.
+        QTest::newRow("unchecked scrape") << false << QByteArray(R"({"content":"<p>Scraped story.</p>"})") << 500
+                                          << "<p>Scraped story.</p>";
+    }
+    void minifluxReaderShowsServerCopyWhenLocalFails() {
+        QFETCH(bool, crawler);
+        QFETCH(QByteArray, reply);
+        QFETCH(int, entryStatus);
+        QFETCH(QString, expected);
+        FakeEnv e;
+        FakeMinifluxServer server;
+        QNetworkAccessManager nam;
+        auto keys = std::make_shared<FakeKeyring>();
+        e.c.setMinifluxKeyring(keys);
+        e.engine.setProviders(appProviders(e.store, nam, keys));
+        AccountRecord a;
+        a.kind = "miniflux"; a.name = "Work"; a.endpoint = server.endpoint(); a.username = "7"; a.authToken = "slot";
+        a.id = e.store.addAccount(a);
+        keys->write(MinifluxKeyring::slotFor(a), server.key.toUtf8());
+        QSignalSpy synced(&e.engine, &SyncEngine::finished);
+        e.engine.refreshAccount(a.id);
+        QTRY_COMPARE(synced.size(), 1);
+        server.crawler = crawler;
+        server.fullText = reply;
+        if (entryStatus != 200)
+            server.route("/reader/v1/entries/21", [](const auto&) { return FakeHttpServer::Response{500, "{}", {}}; });
+        e.extractor.result = {};
+        e.extractor.result.error = "HTTP 403";
+        const auto id = e.store.articleByRemoteId(a.id, "21")->id;
+        QSignalSpy ready(&e.c, &AppController::readerReady), failed(&e.c, &AppController::readerFailed);
+        e.c.requestReader(itemKey(id));
+        QTRY_COMPARE(ready.size() + failed.size(), 1);
+        QCOMPARE(e.extractor.calls, 1);
+        QCOMPARE(e.store.article(id)->readerHtml, expected);
+        if (expected.isEmpty()) QCOMPARE(failed.first().at(1).toString(), "HTTP 403");
+        // When the local extractor works, its result wins over the unverified copy.
+        const auto other = e.store.articleByRemoteId(a.id, "22")->id;
+        e.extractor.result.ok = true;
+        e.extractor.result.contentHtml = "<p>Local copy</p>";
+        if (entryStatus != 200)
+            server.route("/reader/v1/entries/22", [](const auto&) { return FakeHttpServer::Response{500, "{}", {}}; });
+        e.c.requestReader(itemKey(other));
+        QTRY_COMPARE(ready.size() + failed.size(), 2);
+        QCOMPARE(e.store.article(other)->readerHtml, "<p>Local copy</p>");
     }
     void minifluxReaderDoesNotWaitForASlowServer() {
         FakeEnv e;

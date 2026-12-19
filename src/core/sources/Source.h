@@ -140,7 +140,8 @@ public:
         done(Result<Unit>::failure("Subscription change unsupported"));
     }
     // Article HTML extracted by the server from the article's page. It must not
-    // change server state. A failure lets Rill fall back to its own extractor.
+    // change server state. A failure lets Rill fall back to its own extractor; its
+    // value may hold an unverified server copy to show only if that fails too.
     virtual void fetchFullText(const ArticleRecord&, Callback<QString> done) {
         done(Result<QString>::failure("Full text unsupported"));
     }
