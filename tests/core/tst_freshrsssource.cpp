@@ -4,6 +4,7 @@
 #include "sync/SyncEngine.h"
 #include "sources/FreshRssSource.h"
 #include "FakeGReaderServer.h"
+#include "Url.h"
 
 using namespace rill;
 
@@ -49,6 +50,422 @@ class tst_freshrsssource : public QObject {
                   << item("0000000000000004", "four", kNow - 300, false, false, "feed/https://other/feed");
     }
 private slots:
+    void subscriptionEditsRequireConfirmation() {
+        Env e(&nam); seedServer(e.srv);
+        RUN_AND_WAIT(e.engine, e.engine.refreshAccount(e.acc));
+        using Kind = SubscriptionChange::Kind;
+        const auto article = *e.store.articleByRemoteId(e.acc, e.srv.items.first().longId);
+        e.engine.queue().record(e.acc, article.id, "star", kNow);
+        SubscriptionChange change{Kind::RenameFeed};
+        change.accountId = e.acc;
+        change.feedId = article.feedId;
+        change.title = "R&D/<Lab>, café's news?";
+        auto apply = [&](bool success) {
+            std::optional<Result<Unit>> reply;
+            RUN_AND_WAIT(e.engine, e.engine.applySubscriptionChange(change, [&](auto r) { reply = r; }));
+            QVERIFY(reply);
+            QCOMPARE(reply->ok, success);
+        };
+        // An expired session sends nothing, keeps the queue and asks for sign-in like a refresh.
+        e.srv.validToken = "expired";
+        QSignalSpy finished(&e.engine, &SyncEngine::accountFinished);
+        apply(false);
+        QCOMPARE(finished.size(), 1);
+        QVERIFY(finished.first().at(1).toString().startsWith("auth:"));
+        QVERIFY(e.store.account(e.acc)->lastError.startsWith("auth:"));
+        e.srv.validToken = "AUTHTOKEN";
+        QVERIFY(e.store.article(article.id));
+        QCOMPARE(e.store.pendingActionCount(), 1);
+        QVERIFY(e.srv.editCalls.isEmpty());
+        QCOMPARE(e.srv.subscriptionWrites, 0);
+        // Queued edits are delivered before the subscription changes.
+        for (int status : {400, 200}) {
+            e.srv.overridePath = "/reader/api/0/subscription/edit";
+            e.srv.overrideStatus = status;
+            e.srv.overrideBody = "OK";
+            apply(false);
+            QCOMPARE(e.store.feed(article.feedId)->title, "Site");
+        }
+        QVERIFY(e.store.article(article.id));
+        QCOMPARE(e.store.pendingActionCount(), 0);
+        QCOMPARE(e.srv.editCalls.size(), 1);
+        // Expiry with nothing queued is reported by the listing itself.
+        e.srv.validToken = "expired";
+        finished.clear();
+        apply(false);
+        QCOMPARE(finished.size(), 1);
+        QVERIFY(finished.first().at(1).toString().startsWith("auth:"));
+        e.srv.validToken = "AUTHTOKEN";
+        e.srv.rejectWriteTokenOnce = true;
+        apply(true);
+        // FreshRSS lists punctuation as full-width look-alikes.
+        QCOMPARE(e.store.feed(article.feedId)->title, QStringLiteral("R＆D／＜Lab＞， café’s news？"));
+        // A garbled reply can follow an applied write.
+        change.title = "Plain";
+        e.srv.editReply = "<html>proxy</html>";
+        apply(true);
+        e.srv.editReply = "OK";
+        QCOMPARE(e.store.feed(article.feedId)->title, change.title);
+        change = SubscriptionChange{Kind::Subscribe};
+        change.accountId = e.acc;
+        change.url = "https://new/feed?a=1&b=2";
+        change.title = "New";
+        e.srv.editStatus = 504; // committed before the gateway timed out
+        apply(true);
+        e.srv.editStatus = 200;
+        apply(true);
+        QCOMPARE(e.srv.subscriptionWrites, 3);
+        // A rejected edit stays queued, and unsubscribing would delete it.
+        e.engine.queue().record(e.acc, article.id, "unstar", kNow);
+        e.srv.overridePath = "/reader/api/0/edit-tag";
+        e.srv.overrideStatus = 400;
+        change = SubscriptionChange{Kind::Unsubscribe};
+        change.accountId = e.acc;
+        change.feedId = article.feedId;
+        apply(false);
+        QCOMPARE(e.srv.subscriptionWrites, 3);
+        QVERIFY(e.store.article(article.id));
+        QCOMPARE(e.store.pendingActionCount(), 1);
+        QCOMPARE(e.store.feeds(e.acc).size(), 3);
+        change = SubscriptionChange{Kind::MoveFeed};
+        change.accountId = e.acc;
+        for (const auto& f : e.store.feeds(e.acc)) if (f.url == "https://new/feed?a=1&b=2") change.feedId = f.id;
+        QVERIFY(change.feedId);
+        change.folderId = e.store.folders(e.acc).first().id;
+        apply(true);
+        QCOMPARE(e.store.feed(change.feedId)->folderId.value_or(0), change.folderId);
+        change.kind = Kind::Unsubscribe;
+        change.folderId = 0;
+        e.srv.overridePath = "/reader/api/0/subscription/list";
+        e.srv.overrideSkip = 1;
+        e.srv.overrideBody = R"({"subscriptions":[]})";
+        apply(false);
+        QVERIFY(e.store.feed(change.feedId));
+        apply(true);
+        QVERIFY(!e.store.feed(change.feedId));
+        QVERIFY(e.store.article(article.id));
+        QCOMPARE(e.store.pendingActionCount(), 0);
+        QCOMPARE(e.srv.editCalls.size(), 2);
+    }
+    void folderReadIsDeliveredBeforeMovingItsFeed() {
+        Env e(&nam); seedServer(e.srv);
+        RUN_AND_WAIT(e.engine, e.engine.refreshAccount(e.acc));
+        const auto folder = e.store.folders(e.acc).first();
+        const auto site = *e.store.articleByRemoteId(e.acc, e.srv.items.first().longId);
+        QVERIFY(e.store.feed(site.feedId)->folderId == folder.id);
+        QVERIFY(e.engine.queue().recordMarkAllRead(e.acc, "folder:" + QString::number(folder.id), kNow, kNow));
+        SubscriptionChange change{SubscriptionChange::Kind::MoveFeed};
+        change.accountId = e.acc;
+        change.feedId = site.feedId;
+        change.category = "Elsewhere";
+        int writesAtMarkAll = -1;
+        change.cancelled = [&] { writesAtMarkAll = e.srv.markAllCalls.size(); return false; };
+        std::optional<Result<Unit>> reply;
+        RUN_AND_WAIT(e.engine, e.engine.applySubscriptionChange(change, [&](auto r) { reply = r; }));
+        QVERIFY(reply && reply->ok);
+        QCOMPARE(writesAtMarkAll, 1);
+        QVERIFY(e.srv.markAllCalls.first().startsWith("user/-/label/News|"));
+        QCOMPARE(e.store.pendingActionCount(), 0);
+        QVERIFY(e.store.feed(site.feedId)->folderId != folder.id);
+        const auto moved = *e.store.feed(site.feedId)->folderId;
+        const auto writes = e.srv.subscriptionWrites;
+        QSignalSpy started(&e.engine, &SyncEngine::accountStarted);
+        // A folder read the server rejected stays queued, so its articles cannot change yet.
+        QVERIFY(e.engine.queue().recordMarkAllRead(e.acc, "folder:" + QString::number(moved), kNow, kNow));
+        e.srv.overridePath = "/reader/api/0/mark-all-as-read";
+        e.srv.overrideStatus = 400;
+        change.category = "News";
+        change.cancelled = {};
+        reply.reset();
+        RUN_AND_WAIT(e.engine, e.engine.applySubscriptionChange(change, [&](auto r) { reply = r; }));
+        QVERIFY(reply && !reply->ok);
+        QCOMPARE(started.size(), 1);
+        QCOMPARE(e.srv.subscriptionWrites, writes);
+        QCOMPARE(e.store.pendingActionCount(), 1);
+        // One queued after the drain stops the write.
+        change.cancelled = [&] {
+            if (e.store.pendingActionCount() == 0)
+                e.engine.queue().recordMarkAllRead(e.acc, "folder:" + QString::number(moved), kNow, kNow);
+            return false;
+        };
+        reply.reset();
+        RUN_AND_WAIT(e.engine, e.engine.applySubscriptionChange(change, [&](auto r) { reply = r; }));
+        QVERIFY(reply && !reply->ok);
+        QCOMPARE(reply->error, "Sync pending folder changes first.");
+        QCOMPARE(e.srv.subscriptionWrites, writes);
+        QCOMPARE(e.store.pendingActionCount(), 1);
+        // One queued while the write is in flight blocks the local commit.
+        change.cancelled = {};
+        e.srv.onSubscriptionEdit = [&] {
+            if (e.store.pendingActionCount() == 0)
+                e.engine.queue().recordMarkAllRead(e.acc, "folder:" + QString::number(moved), kNow, kNow);
+        };
+        reply.reset();
+        RUN_AND_WAIT(e.engine, e.engine.applySubscriptionChange(change, [&](auto r) { reply = r; }));
+        QVERIFY(reply && !reply->ok);
+        QVERIFY(reply->error.startsWith("FreshRSS saved the change"));
+        QCOMPARE(e.srv.subscriptionWrites, writes + 1);
+        QCOMPARE(*e.store.feed(site.feedId)->folderId, moved);
+        QCOMPARE(e.store.pendingActionCount(), 1);
+    }
+    void categoryRenameKeepsTheFolder() {
+        Env e(&nam); seedServer(e.srv);
+        e.srv.subscriptions[1].categories = {{"user/-/label/Other", "Other"}};
+        RUN_AND_WAIT(e.engine, e.engine.refreshAccount(e.acc));
+        FolderRecord news;
+        for (const auto& f : e.store.folders(e.acc)) if (f.title == "News") news = f;
+        const auto site = *e.store.articleByRemoteId(e.acc, e.srv.items.first().longId);
+        SubscriptionChange change{SubscriptionChange::Kind::RenameFolder};
+        change.accountId = e.acc;
+        change.folderId = news.id;
+        std::optional<Result<Unit>> reply;
+        const auto apply = [&] {
+            reply.reset();
+            RUN_AND_WAIT(e.engine, e.engine.applySubscriptionChange(change, [&](auto r) { reply = r; }));
+            QVERIFY(reply);
+        };
+        // Another category already has the name, regardless of case.
+        change.title = "other";
+        apply();
+        QCOMPARE(reply->error, "FreshRSS already has a category named “Other”.");
+        QCOMPARE(e.srv.subscriptionWrites, 0);
+        // Applied, but answered with an error: the retry confirms without a second write.
+        change.title = "Tech & World";
+        e.srv.editStatus = 400;
+        apply();
+        QVERIFY(!reply->ok);
+        QCOMPARE(e.store.folder(news.id)->title, "News");
+        e.srv.editStatus = 200;
+        apply();
+        QVERIFY2(reply->ok, qPrintable(reply->error));
+        QCOMPARE(e.srv.subscriptionWrites, 1);
+        const auto renamed = e.store.folder(news.id);
+        QVERIFY(renamed);
+        QCOMPARE(renamed->title, "Tech & World");
+        QCOMPARE(renamed->remoteId, "user/-/label/Tech & World");
+        QCOMPARE(e.store.feed(site.feedId)->folderId.value_or(0), news.id);
+        QVERIFY(e.store.article(site.id));
+        // FreshRSS answers OK but keeps the name when it cannot rename, e.g. an empty category already has it.
+        change.folderRemoteId = renamed->remoteId;
+        change.title = "Archive";
+        e.srv.onSubscriptionEdit = [&] { e.srv.subscriptions[0].categories = {{renamed->remoteId, renamed->title}}; };
+        apply();
+        QCOMPARE(reply->error, "FreshRSS kept the name “Tech & World”. Another category or label may already be named “Archive”.");
+        QCOMPARE(e.store.folder(news.id)->title, "Tech & World");
+    }
+    void categoryRenameChecksTheFeedsItHolds() {
+        Env e(&nam); seedServer(e.srv);
+        e.srv.subscriptions[1].categories = {{"user/-/label/Tech", "Tech"}};
+        RUN_AND_WAIT(e.engine, e.engine.refreshAccount(e.acc));
+        FolderRecord news, tech;
+        for (const auto& f : e.store.folders(e.acc)) (f.title == "News" ? news : tech) = f;
+        QVERIFY(news.id && tech.id);
+        SubscriptionChange change{SubscriptionChange::Kind::RenameFolder};
+        change.accountId = e.acc;
+        change.folderId = news.id;
+        change.folderRemoteId = news.remoteId;
+        change.title = "Tech";
+        std::optional<Result<Unit>> reply;
+        const auto apply = [&] {
+            reply.reset();
+            RUN_AND_WAIT(e.engine, e.engine.applySubscriptionChange(change, [&](auto r) { reply = r; }));
+            QVERIFY(reply);
+        };
+        // News was deleted elsewhere and its feed went to the default category. Tech holding
+        // other feeds is no sign that this rename already happened.
+        e.srv.subscriptions[0].categories = {e.srv.defaultCategory};
+        apply();
+        QCOMPARE(reply->error, "Category no longer available");
+        QCOMPARE(e.srv.subscriptionWrites, 0);
+        QCOMPARE(e.store.folder(news.id)->remoteId, news.remoteId);
+        // Tech was deleted elsewhere instead, but Rill still has its row.
+        e.srv.subscriptions[0].categories = {{news.remoteId, "News"}};
+        e.srv.subscriptions[1].categories = {e.srv.defaultCategory};
+        apply();
+        QVERIFY2(reply->ok, qPrintable(reply->error));
+        QCOMPARE(e.srv.subscriptionWrites, 1);
+        QCOMPARE(e.store.folder(news.id)->remoteId, "user/-/label/Tech");
+        QVERIFY(!e.store.folder(tech.id));
+        FeedRecord other;
+        for (const auto& f : e.store.feeds(e.acc)) if (f.remoteId == "feed/https://other/feed") other = f;
+        QVERIFY(other.folderId && *other.folderId != news.id);
+        QCOMPARE(e.store.folder(*other.folderId)->title, "Uncategorized");
+    }
+    void categoryRemovalMovesFeedsToDefault() {
+        Env e(&nam); seedServer(e.srv);
+        RUN_AND_WAIT(e.engine, e.engine.refreshAccount(e.acc));
+        const auto news = e.store.folders(e.acc).first();
+        const auto starred = *e.store.articleByRemoteId(e.acc, e.srv.items[1].longId);
+        QVERIFY(starred.isStarred);
+        SubscriptionChange change{SubscriptionChange::Kind::RemoveFolder};
+        change.accountId = e.acc;
+        change.folderId = news.id;
+        std::optional<Result<Unit>> reply;
+        const auto apply = [&] {
+            reply.reset();
+            RUN_AND_WAIT(e.engine, e.engine.applySubscriptionChange(change, [&](auto r) { reply = r; }));
+            QVERIFY(reply);
+        };
+        // A folder read still queued would follow the feeds into another category.
+        QVERIFY(e.engine.queue().recordMarkAllRead(e.acc, "folder:" + QString::number(news.id), kNow, kNow));
+        e.srv.overridePath = "/reader/api/0/mark-all-as-read";
+        e.srv.overrideStatus = 400;
+        apply();
+        QCOMPARE(reply->error, "Sync pending folder changes first.");
+        QCOMPARE(e.srv.subscriptionWrites, 0);
+        // The queued read goes out first this time. FreshRSS deletes the category but answers
+        // with an error; the retry finds it gone and confirms without a second write.
+        e.srv.editStatus = 400;
+        apply();
+        QVERIFY(!reply->ok);
+        QCOMPARE(e.srv.subscriptionWrites, 1);
+        QVERIFY(e.store.folder(news.id));
+        e.srv.editStatus = 200;
+        apply();
+        QVERIFY2(reply->ok, qPrintable(reply->error));
+        QCOMPARE(e.srv.subscriptionWrites, 1);
+        QVERIFY(!e.store.folder(news.id));
+        const auto feed = e.store.feed(starred.feedId);
+        QVERIFY(feed && feed->folderId);
+        QCOMPARE(e.store.folder(*feed->folderId)->title, "Uncategorized");
+        QVERIFY(e.store.article(starred.id)->isStarred);
+        // FreshRSS answers OK for its default category but keeps it.
+        change.folderId = *feed->folderId;
+        apply();
+        QCOMPARE(reply->error, "FreshRSS kept “Uncategorized”, probably because it is the default category.");
+        QVERIFY(e.store.folder(change.folderId));
+    }
+    void categoryRemovalLeavesAnotherCaseAlone() {
+        // FreshRSS on SQLite or PostgreSQL keeps "News" and "news" apart.
+        Env e(&nam); seedServer(e.srv);
+        e.srv.labelCase = Qt::CaseSensitive;
+        e.srv.subscriptions[1].categories = {{"user/-/label/news", "news"}};
+        RUN_AND_WAIT(e.engine, e.engine.refreshAccount(e.acc));
+        FolderRecord news;
+        for (const auto& f : e.store.folders(e.acc)) if (f.title == "News") news = f;
+        QVERIFY(news.id);
+        SubscriptionChange change{SubscriptionChange::Kind::RemoveFolder};
+        change.accountId = e.acc;
+        change.folderId = news.id;
+        change.folderRemoteId = news.remoteId;
+        std::optional<Result<Unit>> reply;
+        RUN_AND_WAIT(e.engine, e.engine.applySubscriptionChange(change, [&](auto r) { reply = r; }));
+        QVERIFY2(reply && reply->ok, qPrintable(reply ? reply->error : QString()));
+        QVERIFY(!e.store.folder(news.id));
+        QStringList titles;
+        for (const auto& f : e.store.folders(e.acc)) titles << f.title;
+        titles.sort();
+        QCOMPARE(titles, QStringList({"Uncategorized", "news"}));
+    }
+    void feedLeavesItsCategoryForTheDefault() {
+        Env e(&nam); seedServer(e.srv);
+        RUN_AND_WAIT(e.engine, e.engine.refreshAccount(e.acc));
+        const auto news = e.store.folders(e.acc).first();
+        const auto site = *e.store.articleByRemoteId(e.acc, e.srv.items.first().longId);
+        SubscriptionChange change{SubscriptionChange::Kind::MoveFeed};
+        change.accountId = e.acc;
+        change.feedId = site.feedId;
+        std::optional<Result<Unit>> reply;
+        RUN_AND_WAIT(e.engine, e.engine.applySubscriptionChange(change, [&](auto r) { reply = r; }));
+        QVERIFY2(reply && reply->ok, qPrintable(reply ? reply->error : QString()));
+        const auto moved = e.store.feed(site.feedId)->folderId;
+        QVERIFY(moved && *moved != news.id);
+        QCOMPARE(e.store.folder(*moved)->title, "Uncategorized");
+        reply.reset();
+        RUN_AND_WAIT(e.engine, e.engine.applySubscriptionChange(change, [&](auto r) { reply = r; }));
+        QCOMPARE(reply->error, "FreshRSS kept the feed in “Uncategorized”, probably its default category.");
+    }
+    void moveConfirmsCategoryFoundWithoutCase() {
+        Env e(&nam); seedServer(e.srv);
+        RUN_AND_WAIT(e.engine, e.engine.refreshAccount(e.acc));
+        const auto news = e.store.folders(e.acc).first();
+        FeedRecord other;
+        for (const auto& f : e.store.feeds(e.acc)) if (f.remoteId == "feed/https://other/feed") other = f;
+        QVERIFY(other.id && !other.folderId);
+        SubscriptionChange change{SubscriptionChange::Kind::MoveFeed};
+        change.accountId = e.acc;
+        change.feedId = other.id;
+        change.category = "news";
+        std::optional<Result<Unit>> reply;
+        RUN_AND_WAIT(e.engine, e.engine.applySubscriptionChange(change, [&](auto r) { reply = r; }));
+        QVERIFY(reply && reply->ok);
+        QCOMPARE(e.store.feed(other.id)->folderId.value_or(0), news.id);
+        QCOMPARE(e.store.folders(e.acc).size(), 1);
+    }
+    void subscriptionChangeStopsBeforeWriteWhenCancelled() {
+        Env e(&nam); seedServer(e.srv);
+        RUN_AND_WAIT(e.engine, e.engine.refreshAccount(e.acc));
+        const auto feed = e.store.feeds(e.acc).first();
+        SubscriptionChange change{SubscriptionChange::Kind::Unsubscribe};
+        change.accountId = e.acc;
+        change.feedId = feed.id;
+        // Checked when the job starts and again just before the write.
+        const auto attempt = [&](std::function<bool(int)> cancelledOnCall, int expectedCalls, bool network) {
+            int calls = 0;
+            change.cancelled = [&calls, cancelledOnCall] { return cancelledOnCall(++calls); };
+            std::optional<Result<Unit>> reply;
+            const auto requests = e.srv.requests().size();
+            RUN_AND_WAIT(e.engine, e.engine.applySubscriptionChange(change, [&](auto r) { reply = r; }));
+            QVERIFY(reply && !reply->ok);
+            QCOMPARE(calls, expectedCalls);
+            QCOMPARE(e.srv.requests().size() > requests, network);
+            QCOMPARE(e.srv.subscriptionWrites, 0);
+        };
+        attempt([](int) { return true; }, 1, false);
+        // The dialog closed while the listing was in flight.
+        attempt([](int call) { return call > 1; }, 2, true);
+        // The account was removed while the listing was in flight.
+        attempt([&](int call) { if (call > 1) e.store.removeAccount(e.acc); return false; }, 2, true);
+        QCOMPARE(e.srv.subscriptions.size(), 2);
+    }
+    void confirmationKeepsFeedsAddedByAnotherWriter() {
+        Env e(&nam); seedServer(e.srv);
+        RUN_AND_WAIT(e.engine, e.engine.refreshAccount(e.acc));
+        const auto feed = e.store.feeds(e.acc).first();
+        SubscriptionChange change{SubscriptionChange::Kind::RenameFeed};
+        change.accountId = e.acc;
+        change.feedId = feed.id;
+        change.title = "Renamed";
+        qint64 added = 0;
+        // Another connection syncs a new subscription while the edit is in flight.
+        change.cancelled = [&] {
+            if (!added) {
+                FeedRecord f; f.accountId = e.acc; f.remoteId = "feed/https://third/feed"; f.url = "https://third/feed"; f.title = "Third";
+                added = e.store.upsertFeed(f);
+            }
+            return false;
+        };
+        std::optional<Result<Unit>> reply;
+        RUN_AND_WAIT(e.engine, e.engine.applySubscriptionChange(change, [&](auto r) { reply = r; }));
+        QVERIFY(reply && !reply->ok);
+        QVERIFY(added && e.store.feed(added));
+        QCOMPARE(e.srv.subscriptionWrites, 1);
+        QCOMPARE(e.store.feed(feed.id)->title, feed.title);
+        // The adjacent case: nothing else changed, so the confirmation is applied.
+        change.cancelled = {};
+        e.srv.subscriptions << FakeGReaderServer::Subscription{"feed/https://third/feed", "Third", "https://third/feed", {}, {}};
+        reply.reset();
+        RUN_AND_WAIT(e.engine, e.engine.applySubscriptionChange(change, [&](auto r) { reply = r; }));
+        QVERIFY(reply && reply->ok);
+        QCOMPARE(e.store.feed(feed.id)->title, "Renamed");
+        QVERIFY(e.store.feed(added));
+    }
+    void subscribeConfirmsRedirectTarget() {
+        Env e(&nam); seedServer(e.srv);
+        RUN_AND_WAIT(e.engine, e.engine.refreshAccount(e.acc));
+        e.srv.subscribeStoresUrl = "https://moved/feed";
+        SubscriptionChange change{SubscriptionChange::Kind::Subscribe};
+        change.accountId = e.acc;
+        change.url = "https://old/feed";
+        change.resolvedUrlHash = subscriptionHash(subscriptionUrl("https://moved/feed"));
+        for (int writes : {1, 1}) {
+            std::optional<Result<Unit>> reply;
+            RUN_AND_WAIT(e.engine, e.engine.applySubscriptionChange(change, [&](auto r) { reply = r; }));
+            QVERIFY(reply && reply->ok);
+            QCOMPARE(e.srv.subscriptionWrites, writes);
+        }
+        QCOMPARE(e.store.feeds(e.acc).size(), 3);
+    }
     void conflictingArticleStreamRollsBackAndCorrectedRetryAdvances() {
         Env e(&nam); seedServer(e.srv);
         RUN_AND_WAIT(e.engine, e.engine.refreshAccount(e.acc));

@@ -52,6 +52,34 @@ Item {
             tryVerify(() => !confirm.visible && !fresh.visible && !addUrl.visible && !addFeed.visible, 2000)
         }
 
+        function test_subscriptionAccount_data() {
+            return test_compactChooserFollowsSelectionAndCancelsOnEdit_data()
+        }
+        function test_subscriptionAccount(data) {
+            const account = TestSeed.addRemoteAccount(false, true)
+            const unsupported = TestSeed.addRemoteAccount()
+            const w = root.width
+            try {
+                verify(TestSeed.setTheme(data.dark, data.size))
+                root.width = 360
+                addFeed.show()
+                const destination = findChild(addFeed, "subscriptionAccount")
+                compare(destination.count, 2)
+                compare(destination.currentValue, localAccountId())
+                destination.forceActiveFocus()
+                keyClick(Qt.Key_Down)
+                tryCompare(destination, "currentValue", account)
+                addFeed.close()
+                addFeed.show()
+                compare(destination.currentValue, localAccountId())
+            } finally {
+                root.width = w
+                TestSeed.removeAccount(account)
+                TestSeed.removeAccount(unsupported)
+                TestSeed.setTheme(true, 12)
+            }
+        }
+
         function test_backdropClosesAndSwallowsInput() {
             confirm.show(); tryCompare(confirm, "opacity", 1)
             mouseClick(root, 5, 300)
@@ -235,6 +263,45 @@ Item {
             const retried = TestSeed.localFeedId(privateUrl)
             verify(retried > 0)
             TestSeed.removeFeed(retried)
+        }
+        function test_forwardedFeedWaitsForDestination() {
+            const account = TestSeed.addRemoteAccount(false, true)
+            const feed = TestSeed.servePage("<rss><channel/></rss>")
+            const privateUrl = feed.replace("://", "://demo:sample@")
+            const u = field(addFeed, "Website or feed URL")
+            const destination = findChild(addFeed, "subscriptionAccount")
+            try {
+                App.handleInstanceMessage("subscribe " + privateUrl)
+                tryCompare(addFeed, "open", true)
+                compare(u.text, feed)
+                verify(!addFeed.busy)
+                compare(TestSeed.localFeedId(privateUrl), 0)
+                // Choosing a destination keeps the forwarded address and its credentials.
+                destination.forceActiveFocus()
+                keyClick(Qt.Key_Down)
+                tryCompare(destination, "currentValue", account)
+                keyClick(Qt.Key_Up)
+                tryCompare(destination, "currentValue", localAccountId())
+                // Enter in the open list picks an account without submitting.
+                keyClick(Qt.Key_Space)
+                tryCompare(destination.popup, "opened", true)
+                keyClick(Qt.Key_Down)
+                keyClick(Qt.Key_Return)
+                tryCompare(destination.popup, "visible", false)
+                compare(destination.currentValue, account)
+                verify(addFeed.open && !addFeed.busy)
+                keyClick(Qt.Key_Up)
+                tryCompare(destination, "currentValue", localAccountId())
+                verify(!addFeed.busy)
+                keyClick(Qt.Key_Return)
+                tryCompare(addFeed, "open", false)
+                const id = TestSeed.localFeedId(privateUrl)
+                verify(id > 0)
+                TestSeed.removeFeed(id)
+            } finally {
+                if (addFeed.open) addFeed.close()
+                TestSeed.removeAccount(account)
+            }
         }
         function test_forwardedCredentialsClearedOnEdit() {
             const bad = TestSeed.servePage("<html>No links</html>")

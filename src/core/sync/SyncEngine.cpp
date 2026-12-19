@@ -133,18 +133,105 @@ void SyncEngine::runChange(const SubscriptionChange& change, Callback<Unit> done
     const bool enabled = account && (m_capabilities.isEmpty()
         || m_capabilities.value(account->kind).subscriptionChanges.contains(change.kind));
     auto* source = enabled && m_factory && resolveTargets(request) ? m_factory(*account, this) : nullptr;
-    if (!source || !source->capabilities().subscriptionChanges.contains(change.kind)) {
+    const auto fail = [this, source, &done](const QString& error) {
         if (source) source->deleteLater();
-        done(Result<Unit>::failure("Subscription change unavailable"));
+        done(Result<Unit>::failure(error));
         runNext();
+    };
+    if (!source || !source->capabilities().subscriptionChanges.contains(change.kind)) {
+        fail("Subscription change unavailable");
         return;
     }
-    source->applySubscriptionChange(request, [this, source, id = change.accountId, done = std::move(done)](Result<Unit> result) {
-        source->deleteLater();
-        if (!m_store.account(id)) result = Result<Unit>::failure("Account no longer exists");
-        done(std::move(result));
-        runNext();
+    if (change.cancelled && change.cancelled()) {
+        fail("Subscription change cancelled");
+        return;
+    }
+    // The account can be removed, or a conflicting edit queued, while a listing is in flight.
+    // Never write in either case.
+    request.cancelled = [this, id = account->id, change] {
+        return (change.cancelled && change.cancelled()) || !m_store.account(id) || !pendingConflict(id, change).isEmpty();
+    };
+    // Queued edits name feeds and folders whose membership this change can alter.
+    // Deliver them first, as a refresh would, so they apply to the articles the user saw.
+    emit accountStarted(account->id);
+    m_queue.drain(*source, account->id, [this, source, account = *account, request, done = std::move(done)](ActionQueue::DrainResult drained) mutable {
+        if (drained.dropped > 0) emit actionsDropped(account.id, drained.dropped);
+        if (!drained.stoppedOn.isEmpty()) {
+            done(Result<Unit>::failure(drained.stoppedOn));
+            if (drained.stoppedOn.startsWith("auth:")) { finishAccount(source, account, drained.stoppedOn); return; }
+            source->deleteLater();
+            runNext();
+            return;
+        }
+        if (const auto error = pendingConflict(account.id, request); !error.isEmpty()) {
+            source->deleteLater();
+            done(Result<Unit>::failure(error));
+            runNext();
+            return;
+        }
+        source->applySubscriptionChange(request, [this, source, account, request, done = std::move(done)](Result<Unit> result) {
+            if (!m_store.account(account.id)) result = Result<Unit>::failure("Account no longer exists");
+            else if (!result.ok && result.error == "Subscription change cancelled")
+                if (const auto conflict = pendingConflict(account.id, request); !conflict.isEmpty())
+                    result = Result<Unit>::failure(conflict);
+            if (result.ok && source->confirmedSubscriptions()) result = commitChange(account, request, *source);
+            done(result);
+            // Let an expired session reach the same sign-in recovery as a refresh.
+            if (result.error.startsWith("auth:")) { finishAccount(source, account, result.error); return; }
+            source->deleteLater();
+            runNext();
+        });
     });
+}
+
+Result<Unit> SyncEngine::commitChange(const AccountRecord& account, const SubscriptionChange& change, const Source& source) {
+    const auto& snapshot = *source.confirmedSubscriptions();
+    const auto removing = change.kind == SubscriptionChange::Kind::Unsubscribe ? change.feedId : 0;
+    // Another connection may have synced since the listing was requested.
+    // Reconcile only if the listing still covers every feed except the one removed.
+    if (!m_store.beginBulk(/*reserveWriter=*/true)) return Result<Unit>::failure("Cannot save subscriptions. Refresh and retry.");
+    QSet<QString> listed;
+    for (const auto& feed : snapshot.feeds) listed.insert(feed.remoteId);
+    QString error;
+    for (const auto& feed : m_store.feeds(account.id))
+        if (feed.id != removing && !feed.remoteId.isEmpty() && !listed.contains(feed.remoteId))
+            error = QStringLiteral("Subscriptions changed during the edit. Refresh to reconcile.");
+    // FreshRSS has the change by now. An edit queued meanwhile must not lose its
+    // feed or folder locally before it is sent, so leave the snapshot to a refresh.
+    if (error.isEmpty() && !pendingConflict(account.id, change).isEmpty())
+        error = QStringLiteral("FreshRSS saved the change. Refresh to update Rill after queued edits are sent.");
+    if (error.isEmpty() && change.kind == SubscriptionChange::Kind::RenameFolder) {
+        // Carry the folder over to its new stream instead of replacing it.
+        const auto dest = QStringLiteral("user/-/label/") + change.title.trimmed();
+        for (const auto& folder : snapshot.folders) {
+            if (folder.remoteId.compare(dest, Qt::CaseInsensitive) != 0 || folder.remoteId == change.folderRemoteId) continue;
+            // A row left over from a category deleted elsewhere may still hold the new stream.
+            for (const auto& stale : m_store.folders(account.id))
+                if (stale.id != change.folderId && stale.remoteId == folder.remoteId && !m_store.removeFolder(stale.id))
+                    error = QStringLiteral("Cannot save subscriptions. Refresh and retry.");
+            if (error.isEmpty() && !m_store.setFolderRemoteId(change.folderId, folder.remoteId))
+                error = QStringLiteral("Cannot save subscriptions. Refresh and retry.");
+        }
+    }
+    if (error.isEmpty()) {
+        error = QStringLiteral("Cannot save subscriptions. Refresh and retry.");
+        if (reconcile(account, snapshot, source.capabilities().accountWideArticleIds, error)) error.clear();
+    }
+    if (!m_store.endBulk(error.isEmpty()) && error.isEmpty()) error = QStringLiteral("Cannot save subscriptions. Refresh and retry.");
+    return error.isEmpty() ? Result<Unit>::success({}) : Result<Unit>::failure(error);
+}
+
+// Queued edits that this change would apply to other articles or delete with their feed or folder.
+QString SyncEngine::pendingConflict(qint64 accountId, const SubscriptionChange& change) const {
+    using Kind = SubscriptionChange::Kind;
+    if (change.kind != Kind::Unsubscribe && change.kind != Kind::MoveFeed
+        && change.kind != Kind::RenameFolder && change.kind != Kind::RemoveFolder) return {};
+    if (change.kind == Kind::Unsubscribe && m_store.pendingFeedIds(accountId, true).contains(change.feedId))
+        return QStringLiteral("Sync pending changes before unsubscribing.");
+    for (const auto& action : m_store.pendingActions(accountId))
+        if (action.action == "mark_all_read" && action.scope.startsWith("folder:"))
+            return QStringLiteral("Sync pending folder changes first.");
+    return {};
 }
 
 void SyncEngine::runNext() {

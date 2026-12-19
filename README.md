@@ -16,7 +16,8 @@ This builds a Release binary from the checkout and installs `rill`, its desktop 
 and AppStream metadata under `/usr`. Launch it from the Omarchy menu (Super+Space → Rill) or run
 `rill`. `rill <file.opml>` imports subscriptions; `rill <url>` saves a page to Read Later;
 `rill feed://example.com/feed.xml` (or a `feed:` link opened from the browser, which the desktop
-entry registers Rill for) subscribes to the feed.
+entry registers Rill for) subscribes to the feed. If a FreshRSS account can also receive it,
+Rill fills in the address and waits for you to choose the account.
 
 The interface follows Omarchy’s desktop text size (9–20 px, default 12). The `base-size`
 setting under `[font]` in `~/.config/omarchy/shell.toml` overrides the active theme. To change
@@ -28,7 +29,7 @@ The window has up to four panes: Accounts, subscriptions, the article list and t
 Accounts stays hidden until you press `Left` on the subscriptions pane; `Right` puts it away.
 
 - **Subscribe.** Press `Ctrl+N` (`⌘N` on macOS), paste a website or a direct feed URL,
-  and press Enter. Rill adds a valid direct feed to Local immediately. If a website
+  and press Enter. Choose the destination account before submitting. Local is the default. If a website
   advertises RSS, Atom or JSON feeds, choose one with the arrow keys and press Enter.
   The chooser lists up to 50 distinct feeds. If yours is missing, paste its URL into
   the same field. Esc cancels the request.
@@ -70,6 +71,15 @@ Reader compatible API: enable it in FreshRSS under Settings → Authentication a
 password. Rill stores only the auth token it receives at sign-in, never the password. When a
 token stops working, a banner offers "Sign in again"; queued read/star changes are pushed on
 the next successful sync.
+
+Choose a FreshRSS account in **Add subscription** to send the feed address to that server.
+Use **Edit subscription** in the sidebar (or `F2`) to rename a feed or type an existing or
+new category. Clear the category to move the feed to FreshRSS's default category. Use
+**Edit folder** to rename a category for all its feeds, and **Remove folder** to delete it;
+its feeds move to the default category and keep their articles. FreshRSS keeps its default
+category. Change feed addresses in FreshRSS. Removing a subscription affects the server
+and deletes its local articles, including stars. Sync pending changes first. Closing a
+dialog cannot undo a write already sent to the server.
 
 ## Miniflux
 

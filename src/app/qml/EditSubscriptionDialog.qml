@@ -9,15 +9,20 @@ Dialog {
     property bool feed: false
     property bool removing: false
     property bool busy: false
+    property var remote: null
     property var counts: ({})
     property var choices: []
     property var originalParentId: 0
-    title: removing ? (feed ? "Remove subscription?" : "Remove folder?")
-                    : feed ? "Edit subscription" : itemId ? "Edit folder" : "New local folder"
+    title: removing ? (feed ? "Remove subscription?" : remote ? "Remove category?" : "Remove folder?")
+                    : feed ? "Edit subscription" : remote ? "Edit category" : itemId ? "Edit folder" : "New local folder"
 
     function begin(kind, id, remove, parentId) {
-        const details = kind === 5 ? App.feedDetails(id) : id ? App.folderDetails(id) : { parentId: parentId }
-        if (kind === 5 ? !details.editable : id && !details.id) return
+        const remoteFolder = kind === 4 && id ? App.remoteFolderDetails(id) : ({})
+        const details = kind === 5 ? App.feedDetails(id) : remoteFolder.id ? remoteFolder : id ? App.folderDetails(id) : { parentId: parentId }
+        remote = (kind === 5 && !details.editable) || remoteFolder.id ? details : null
+        if (remote && !(remove ? details.canUnsubscribe || details.canRemove : details.canRename || details.canMove)) return
+        if (kind !== 5 && id && !details.id) return
+        category.text = details.category || ""
         committed = false
         feed = kind === 5
         itemId = id
@@ -30,7 +35,7 @@ Dialog {
             if (snapshot.articles === undefined) { App.toast("Could not count articles."); return }
             showSnapshot(snapshot)
         }
-        if (!remove) {
+        if (!remove && !remote) {
             choices = App.folderChoices(feed ? 0 : id)
             originalParentId = feed ? details.folderId : details.parentId
             folders.currentIndex = choices.findIndex(c => c.id === originalParentId)
@@ -39,7 +44,7 @@ Dialog {
         if (remove) confirm.forceActiveFocus()
         else {
             name.focusInput()
-            folders.positionViewAtIndex(folders.currentIndex, ListView.Contain)
+            if (!remote) folders.positionViewAtIndex(folders.currentIndex, ListView.Contain)
         }
     }
 
@@ -54,6 +59,27 @@ Dialog {
     function submit() {
         if (!open || busy) return
         error.text = ""
+        if (remote && !feed) {
+            const title = name.text.trim()
+            if (!removing && !title) { error.text = "Enter a category name."; return }
+            if (!removing && title === remote.title) { finish(); return }
+            busy = true
+            App.changeRemoteFolder(itemId, remote.stream, removing ? "" : title, removing)
+            return
+        }
+        if (remote) {
+            const rename = name.text.trim() !== remote.title
+            const move = category.text.trim() !== remote.category
+            if (!removing && !rename && !move) { finish(); return }
+            if (!removing && rename && !name.text.trim()) {
+                error.text = "Enter a non-empty name."
+                return
+            }
+            busy = true
+            // An empty category moves the feed to the account's default category.
+            App.changeRemoteFeed(itemId, remote.stream, rename ? name.text : "", move ? category.text.trim() : null, removing ? counts : {})
+            return
+        }
         if (removing) {
             if (feed ? App.removeFeed(itemId, counts) : App.removeFolder(itemId)) {
                 finish()
@@ -95,8 +121,16 @@ Dialog {
             if (!dlg.busy) return
             dlg.busy = false
             if (!message) { dlg.finish(); return }
+            if (dlg.removing && dlg.remote && dlg.feed) {
+                // Show what a confirmation would now remove.
+                const latest = App.removalCounts(dlg.itemId)
+                if (latest.articles === undefined) { App.toast(message); dlg.close(); return }
+                if (latest.token !== dlg.counts.token) dlg.showSnapshot(latest)
+            }
             error.text = message
-            url.focusInput()
+            if (dlg.removing) confirm.forceActiveFocus()
+            else if (dlg.remote) name.focusInput()
+            else url.focusInput()
         }
     }
 
@@ -120,25 +154,29 @@ Dialog {
         objectName: "removalMessage"
         visible: dlg.removing
         text: !visible ? "" : dlg.feed
-            ? "Permanently delete this subscription and " + dlg.counts.articles
+            ? (dlg.remote ? "Unsubscribe on " + dlg.remote.accountName + " and delete local copies of "
+                          : "Permanently delete this subscription and ") + dlg.counts.articles
                 + (dlg.counts.articles === 1 ? " article" : " articles") + " (" + dlg.counts.starred + " starred)?"
+            : dlg.remote ? "Delete this category on " + dlg.remote.accountName + "? "
+                           + (dlg.remote.feeds === 1 ? "Its feed moves" : "Its " + dlg.remote.feeds + " feeds move")
+                           + " to the default category. No articles are deleted."
             : "Its feeds and subfolders will move up one level."
     }
     TextField {
         id: name
         objectName: "subscriptionTitle"
         visible: !dlg.removing
-        enabled: !dlg.busy
+        enabled: !dlg.busy && (!dlg.remote || dlg.remote.canRename)
         width: parent.width
         height: Style.fit(32)
-        placeholder: dlg.feed ? "Title (optional)" : "Folder name"
+        placeholder: dlg.feed ? "Title (optional)" : dlg.remote ? "Category name" : "Folder name"
         onTextChanged: error.text = ""
         onAccepted: dlg.submit()
     }
     TextField {
         id: url
         objectName: "subscriptionUrl"
-        visible: dlg.feed && !dlg.removing
+        visible: dlg.feed && !dlg.removing && !dlg.remote
         enabled: !dlg.busy
         width: parent.width
         height: Style.fit(32)
@@ -146,10 +184,27 @@ Dialog {
         onTextChanged: error.text = ""
         onAccepted: dlg.submit()
     }
-    Caption { id: label; visible: !dlg.removing; text: "Destination folder" }
+    Caption {
+        visible: !!dlg.remote && !dlg.removing
+        text: !dlg.remote ? "" : dlg.feed
+            ? "Change the feed address in FreshRSS. Enter an existing or new category for " + dlg.remote.accountName
+              + ", or leave it empty for the default category."
+            : "Renames the category on " + dlg.remote.accountName + " for all its feeds."
+    }
+    TextField {
+        id: category
+        objectName: "subscriptionCategory"
+        visible: !!dlg.remote && dlg.remote.canMove && !dlg.removing
+        enabled: !dlg.busy
+        width: parent.width
+        height: Style.fit(32)
+        placeholder: "Category"
+        onAccepted: dlg.submit()
+    }
+    Caption { id: label; visible: !dlg.removing && !dlg.remote; text: "Destination folder" }
     ListView {
         id: folders
-        visible: !dlg.removing
+        visible: !dlg.removing && !dlg.remote
         enabled: !dlg.busy
         activeFocusOnTab: true
         width: parent.width
@@ -185,7 +240,7 @@ Dialog {
             TapHandler { onTapped: { folders.currentIndex = row.index; folders.forceActiveFocus() } }
         }
     }
-    Caption { visible: dlg.busy; text: "Checking feed…" }
+    Caption { visible: dlg.busy; text: dlg.remote ? "Saving…" : "Checking feed…" }
     Caption { id: error; visible: text !== ""; color: Theme.red }
     Row {
         id: actions

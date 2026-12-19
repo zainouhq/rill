@@ -1,6 +1,7 @@
 #include <QtTest>
 #include <QAbstractItemModelTester>
 #include <QDesktopServices>
+#include <QJSEngine>
 #include <QNetworkAccessManager>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -118,6 +119,110 @@ class tst_appcontroller : public QObject {
         }
     };
 private slots:
+    void remoteSubscriptionFollowsSelectedAccount() {
+        Env e;
+        FakeHttpServer site;
+        site.routeStatic("/feed", 200, "<rss><channel><title>Site</title><item><guid>42</guid><title>First</title></item></channel></rss>");
+        const auto url = site.baseUrl() + "/feed";
+        const auto local = e.addFeedWithArticles(url, 2);
+        FakeGReaderServer first, second;
+        QNetworkAccessManager nam;
+        e.engine.setProviders(appProviders(e.store, nam));
+        AccountRecord a; a.kind = "freshrss"; a.name = "One"; a.authToken = first.validToken;
+        a.endpoint = first.baseUrl();
+        const auto other = e.store.addAccount(a);
+        a.name = "Two"; a.endpoint = second.baseUrl();
+        const auto account = e.store.addAccount(a);
+        QCOMPARE(e.c.subscriptionAccounts().size(), 3);
+        QSignalSpy added(&e.c, &AppController::feedSubscribed);
+        e.c.addFeed(url, "Test", false, {}, account);
+        QTRY_COMPARE(added.size(), 1);
+        QTRY_VERIFY(!e.engine.isSyncing());
+        QCOMPARE(added.first().first().toLongLong(), account);
+        QCOMPARE(e.store.feeds(account).size(), 1);
+        const auto feed = e.store.feeds(account).first();
+        const auto details = e.c.feedDetails(feed.id);
+        QVERIFY(details["canMove"].toBool() && details["canUnsubscribe"].toBool());
+        const auto before = e.c.removalCounts(feed.id);
+        QVERIFY(!before.isEmpty());
+        QVERIFY(!e.c.removeFeed(feed.id, before));
+        QSignalSpy edited(&e.c, &AppController::feedEditFinished);
+        // Esc while the edit waits behind a refresh sends nothing.
+        e.engine.refreshAccount(account);
+        e.c.changeRemoteFeed(feed.id, feed.remoteId, "Cancelled", {}, {});
+        e.c.cancelFeedEdit();
+        QTRY_VERIFY(!e.engine.isSyncing());
+        QCOMPARE(second.subscriptionWrites, 1);
+        QCOMPARE(e.store.feed(feed.id)->title, feed.title);
+        QVERIFY(edited.isEmpty());
+        e.c.changeRemoteFeed(feed.id, feed.remoteId, "Edited", "R&D + news", {});
+        QTRY_COMPARE(edited.size(), 1);
+        QCOMPARE(edited.takeFirst().first().toString(), "");
+        QCOMPARE(e.c.feedDetails(feed.id)["category"].toString(), "R&D + news");
+        // Rename the category while it is open: the folder and the selection stay.
+        const auto folderId = *e.store.feed(feed.id)->folderId;
+        QVERIFY(e.c.folderDetails(folderId).isEmpty());
+        auto category = e.c.remoteFolderDetails(folderId);
+        QVERIFY(category["canRename"].toBool() && category["canRemove"].toBool());
+        QCOMPARE(category["feeds"].toInt(), 1);
+        e.c.setAccountFilter(account);
+        e.c.setViewMode(0);
+        e.c.selectView(int(ViewKind::Folder), folderId);
+        QCOMPARE(e.c.viewId(), folderId);
+        e.c.changeRemoteFolder(folderId, category["stream"].toString(), "Research", false);
+        QTRY_COMPARE(edited.size(), 1);
+        QCOMPARE(edited.takeFirst().first().toString(), "");
+        QCOMPARE(e.c.remoteFolderDetails(folderId)["title"].toString(), "Research");
+        QCOMPARE(e.c.viewKind(), int(ViewKind::Folder));
+        QCOMPARE(e.c.viewId(), folderId);
+        // The editor passes JavaScript null when only the name changes.
+        QJSEngine js;
+        QJSEngine::setObjectOwnership(&e.c, QJSEngine::CppOwnership);
+        js.globalObject().setProperty("app", js.newQObject(&e.c));
+        js.globalObject().setProperty("feedId", double(feed.id));
+        js.globalObject().setProperty("stream", feed.remoteId);
+        QVERIFY(!js.evaluate("app.changeRemoteFeed(feedId, stream, 'Renamed', null, {})").isError());
+        QTRY_COMPARE(edited.size(), 1);
+        QCOMPARE(edited.takeFirst().first().toString(), "");
+        QCOMPARE(e.store.feed(feed.id)->title, "Renamed");
+        QCOMPARE(e.store.feed(feed.id)->folderId.value_or(0), folderId);
+        // A null category keeps it; an empty one moves the feed to the default category.
+        e.c.changeRemoteFeed(feed.id, feed.remoteId, {}, QString(""), {});
+        QTRY_COMPARE(edited.size(), 1);
+        QCOMPARE(edited.takeFirst().first().toString(), "");
+        QCOMPARE(e.c.feedDetails(feed.id)["category"].toString(), "Uncategorized");
+        QVERIFY(!e.store.folder(folderId));
+        QCOMPARE(e.c.viewKind(), int(ViewKind::All));
+        // Deleting the default category is refused by FreshRSS and reported.
+        const auto fallback = *e.store.feed(feed.id)->folderId;
+        e.c.changeRemoteFolder(fallback, e.c.remoteFolderDetails(fallback)["stream"].toString(), {}, true);
+        QTRY_COMPARE(edited.size(), 1);
+        QVERIFY(edited.takeFirst().first().toString().startsWith("FreshRSS kept “Uncategorized”"));
+        e.c.changeRemoteFeed(feed.id, feed.remoteId, {}, {}, before);
+        QCOMPARE(edited.takeFirst().first().toString(), "Subscription changed. Review before confirming.");
+        QVERIFY(e.store.feed(feed.id));
+        e.c.changeRemoteFeed(feed.id, feed.remoteId, {}, {}, e.c.removalCounts(feed.id));
+        QTRY_COMPARE(edited.size(), 1);
+        QVERIFY(!e.store.feed(feed.id));
+        QCOMPARE(e.store.feedCounts(local)->articles, 2);
+        QVERIFY(e.store.feeds(other).isEmpty());
+        QVERIFY(first.requests().isEmpty());
+    }
+    void subscriptionAccountsAreDistinguishable() {
+        Env e;
+        AccountRecord a; a.kind = "freshrss"; a.name = "FreshRSS"; a.endpoint = "https://rss.example/sub"; a.username = "ana";
+        const auto first = e.store.addAccount(a);
+        a.username = "ben";
+        e.store.addAccount(a);
+        a.username.clear(); a.endpoint = "https://rss.example:8443/sub";
+        e.store.addAccount(a);
+        QStringList names;
+        for (const auto& choice : e.c.subscriptionAccounts()) names << choice.toMap()["name"].toString();
+        QCOMPARE(names, (QStringList{"Local", "FreshRSS · ana@rss.example/sub", "FreshRSS · ben@rss.example/sub",
+                                     "FreshRSS · rss.example:8443/sub"}));
+        FeedRecord f; f.accountId = first; f.remoteId = "feed/1"; f.url = "https://site/feed"; f.title = "Site";
+        QCOMPARE(e.c.feedDetails(e.store.upsertFeed(f))["accountName"].toString(), names[1]);
+    }
     void refreshReservesDirectDestinationBeforeAliases_data() {
         QTest::addColumn<bool>("aliasFirst");
         QTest::newRow("alias first") << true;
@@ -1954,7 +2059,9 @@ private slots:
         };
         Delayed* active = nullptr;
         a.engine.setProviders({{"freshrss", {FreshRssSource::providerCapabilities(), [&](const AccountRecord&, QObject* parent) {
-            return active = new Delayed(parent);
+            active = new Delayed(parent);
+            active->caps = FreshRssSource::providerCapabilities();
+            return active;
         }}}});
         QCOMPARE(a.c.markAllRead(int(ViewKind::Feed), f.id), 1);
         a.engine.refreshAccount(account.id);

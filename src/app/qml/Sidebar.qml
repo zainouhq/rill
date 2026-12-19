@@ -203,6 +203,9 @@ Rectangle {
                 const isFeed = model.kind === "feed", d = isFeed ? App.feedDetails(model.itemId) : App.folderDetails(model.itemId)
                 feedMenu.isFolder = model.kind === "folder"
                 feedMenu.feedId = model.itemId; feedMenu.isFeed = isFeed; feedMenu.readingMode = d.readingMode ?? "feed"; feedMenu.error = d.lastError ?? ""
+                const r = isFeed ? d : feedMenu.isFolder ? App.remoteFolderDetails(model.itemId) : ({})
+                feedMenu.remoteEdit = !!(isFeed ? r.canRename || r.canMove : r.canRename)
+                feedMenu.remoteRemove = !!(isFeed ? r.canUnsubscribe : r.canRemove)
                 feedMenu.editable = isFeed ? d.editable === true : !!d.id
                 feedMenu.popup()
             }
@@ -312,6 +315,8 @@ Rectangle {
         property bool isFeed: false
         property bool isFolder: false
         property string readingMode: "feed"
+        property bool remoteEdit: false
+        property bool remoteRemove: false
         property bool editable: false
         property string error: ""
         background: Rectangle { implicitWidth: 220; color: Theme.darkBackground; border.width: 1; border.color: Theme.withAlpha(Theme.foreground, Style.borderAlpha) }
@@ -329,7 +334,7 @@ Rectangle {
         ReadingChoice { mode: "website"; label: "Website" }
         StyledItem {
             text: feedMenu.isFeed ? "Edit subscription…" : "Edit folder…"
-            visible: feedMenu.editable
+            visible: feedMenu.editable || feedMenu.remoteEdit
             onTriggered: pane.manageRequested(feedMenu.isFeed ? 5 : 4, feedMenu.feedId, false, 0)
         }
         StyledItem {
@@ -348,7 +353,7 @@ Rectangle {
         }
         StyledItem {
             text: feedMenu.isFeed ? "Remove subscription…" : "Remove folder…"
-            visible: feedMenu.editable
+            visible: feedMenu.editable || feedMenu.remoteRemove
             onTriggered: {
                 if (feedMenu.isFeed) App.openFeedMenuAction(feedMenu.feedId, "remove")
                 else pane.manageRequested(4, feedMenu.feedId, true, 0)

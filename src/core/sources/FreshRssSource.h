@@ -20,8 +20,12 @@ public:
     void pushAction(const PendingAction& action, const std::optional<ArticleRecord>& article, Callback<Unit> done) override;
     int readBatchSize() const override { return 100; }
     void pushReadBatch(const QStringList& remoteIds, Callback<Unit> done) override;
+    void applySubscriptionChange(const SubscriptionChange& change, Callback<Unit> done) override;
     static SourceCapabilities providerCapabilities() {
-        return {.syncRead = true, .syncStar = true, .markAllRead = true, .accountWideArticleIds = true};
+        using Kind = SubscriptionChange::Kind;
+        return {.syncRead = true, .syncStar = true, .markAllRead = true, .accountWideArticleIds = true,
+                .subscriptionChanges = {Kind::Subscribe, Kind::RenameFeed, Kind::MoveFeed, Kind::Unsubscribe,
+                                        Kind::RenameFolder, Kind::RemoveFolder}};
     }
     SourceCapabilities capabilities() const override { return providerCapabilities(); }
 
@@ -37,6 +41,7 @@ private:
 
     FreshRssClient m_client;
     QHash<qint64, QString> m_feedStreams, m_folderStreams;
+    QHash<qint64, QStringList> m_folderFeeds;   // local folder id -> streams of the feeds Rill has in it
     std::function<qint64()> m_now;
     int m_idPageSize = 10000;
 };
