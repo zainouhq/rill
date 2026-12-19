@@ -953,6 +953,35 @@ private slots:
         QVERIFY(!m.fetchNewer());                                    // nothing newer above the first row
         QCOMPARE(m.rowCount(), ArticlePage::size);
     }
+    void articleModelTodayNavigatesTheNewDayFromTheTop() {
+        // Yesterday's open article is below every row of the new day. J and K must not continue from it.
+        Store s; QVERIFY(s.open(":memory:"));
+        const Fx f = seed(s);
+        const auto utc = [](int day, int hour) { return QDateTime({2025, 10, day}, {hour, 0}, QTimeZone::UTC); };
+        QList<ParsedItem> items;
+        for (const auto& [guid, at] : QList<QPair<QString, QDateTime>>{{"yesterday", utc(1, 20)}, {"early", utc(2, 1)},
+                                                                       {"noon", utc(2, 12)}, {"late", utc(2, 22)}}) {
+            ParsedItem it; it.guid = guid; it.title = guid; it.publishedAt = at; items << it;
+        }
+        s.upsertArticles(f.feedB, items, 100);
+        ArticleListModel m(s);
+        ViewSelector today; today.kind = ViewKind::Today;
+        today.day = localDay(utc(1, 8));
+        m.setView(today);
+        QCOMPARE(role(m, 0, "title").toString(), "yesterday");
+        m.setCurrentArticle(m.articleIdAt(QVariant(0)));
+        m.setDay(localDay(utc(2, 8)));
+        QCOMPARE(m.rowCount(), 3);
+        QCOMPARE(m.navigationRow(-1), -1);                           // J opens row 0, the newest
+        QCOMPARE(m.navigationRow(-1, false), -1);
+        // An open article that belongs to the new day stays the place to continue from.
+        const auto noon = m.articleIdAt(QVariant(1));
+        m.setCurrentArticle(noon);
+        ViewSelector shifted = today;
+        shifted.day = {localDay(utc(2, 8)).start - 3600, localDay(utc(2, 8)).end - 3600};
+        m.setDay(shifted.day);
+        QCOMPARE(m.navigationRow(-1), m.rowForArticle(noon));
+    }
     void sidebarUnchangedStructureUpdatesInPlace() {
         Store s; QVERIFY(s.open(":memory:"));
         const Fx f = seed(s);

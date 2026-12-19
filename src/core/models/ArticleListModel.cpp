@@ -138,6 +138,9 @@ void ArticleListModel::setDay(DayInterval day) {
     m_hidden.clear();
     m_clearedPreviews.clear();
     resetPages(true);
+    // An open article from the previous day sits below every row of this one. J and K start
+    // from the top instead of continuing from its place.
+    if (!m_loadFailed && rowForArticle(m_current) < 0) m_current = 0;
 }
 
 void ArticleListModel::setIncludeHidden(bool include) {

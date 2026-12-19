@@ -2115,7 +2115,7 @@ private slots:
         // A long interval leaves only the timer armed for midnight.
         Env e;
         const QTimeZone zone("Europe/Bratislava");
-        const QDateTime start({2026, 10, 25}, {23, 59, 59, 700}, zone);
+        const QDateTime start({2026, 10, 25}, {23, 59, 58}, zone);   // room for a slow setup
         QElapsedTimer elapsed;
         elapsed.start();
         e.c.setDayCheckInterval(3600 * 1000);

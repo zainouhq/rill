@@ -90,11 +90,14 @@ struct DayInterval {
 };
 
 // The calendar day containing now, in now's own time zone: 23 or 25 hours across a clock change.
-// Where a change skips midnight, the day starts at its first moment.
+// Where a change skips midnight, the day starts at its first moment. It ends where the next day
+// that exists starts: a zone crossing the date line can skip a whole date.
 inline DayInterval localDay(const QDateTime& now) {
     const auto zone = now.timeRepresentation();
     const auto date = now.date();
-    return {date.startOfDay(zone).toSecsSinceEpoch(), date.addDays(1).startOfDay(zone).toSecsSinceEpoch()};
+    auto end = date.addDays(1).startOfDay(zone);
+    for (int skipped = 2; !end.isValid() && skipped <= 3; ++skipped) end = date.addDays(skipped).startOfDay(zone);
+    return {date.startOfDay(zone).toSecsSinceEpoch(), end.toSecsSinceEpoch()};
 }
 
 // Which of a view's articles are listed: the Starred / Unread / All switch. Values match the

@@ -21,8 +21,8 @@ public:
         bool operator==(const Row&) const = default;
     };
 
-    // Starts in mode, with nothing held.
-    explicit SidebarModel(Store& store, ViewFilter mode = ViewFilter::All, QObject* parent = nullptr);
+    // Starts in mode, with nothing held, counting today for the Today row.
+    explicit SidebarModel(Store& store, ViewFilter mode = ViewFilter::All, DayInterval today = {}, QObject* parent = nullptr);
 
     int rowCount(const QModelIndex& parent = {}) const override;
     QVariant data(const QModelIndex& index, int role) const override;

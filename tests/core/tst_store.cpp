@@ -1,5 +1,6 @@
 #include <QtTest>
 #include <thread>
+#include <ctime>
 #include <QTemporaryDir>
 #include <QFile>
 #include <QFileInfo>
@@ -862,6 +863,38 @@ private slots:
                 QCOMPARE(QDateTime::fromSecsSinceEpoch(day.end, zone).date(), date.addDays(1));
             }
         }
+    }
+    void localDayEndsAtTheNextDayThatExists() {
+        // Samoa skipped 30 December 2011 when it crossed the date line.
+        const QTimeZone zone("Pacific/Apia");
+        if (!zone.isValid()) QSKIP("no Pacific/Apia time zone data");
+        const auto day = localDay(QDateTime({2011, 12, 29}, {12, 0}, zone));
+        QCOMPARE(QDateTime::fromSecsSinceEpoch(day.start, zone), QDateTime({2011, 12, 29}, {0, 0}, zone));
+        QCOMPARE(QDateTime::fromSecsSinceEpoch(day.end, zone), QDateTime({2011, 12, 31}, {0, 0}, zone));
+        QCOMPARE(day.end - day.start, qint64(24 * 3600));
+    }
+    void localDayFollowsTheSystemTimeZone() {
+        // The window's clock reads local time, so a new system zone moves the day.
+        const QByteArray saved = qgetenv("TZ");
+        const bool had = qEnvironmentVariableIsSet("TZ");
+        const auto restore = qScopeGuard([&] {
+            if (had) qputenv("TZ", saved); else qunsetenv("TZ");
+            tzset();
+        });
+        qputenv("TZ", "Europe/Bratislava");
+        tzset();
+        const QDateTime noon({2026, 3, 29}, {12, 0});
+        QCOMPARE(noon.timeSpec(), Qt::LocalTime);
+        const auto spring = localDay(noon);
+        QCOMPARE(spring.end - spring.start, qint64(23 * 3600));
+        QCOMPARE(QDateTime::fromSecsSinceEpoch(spring.start, QTimeZone::UTC), QDateTime({2026, 3, 28}, {23, 0}, QTimeZone::UTC));
+        const auto instant = QDateTime({2026, 6, 15}, {23, 30}, QTimeZone("Europe/Bratislava"));
+        const auto here = localDay(QDateTime::fromSecsSinceEpoch(instant.toSecsSinceEpoch()));
+        qputenv("TZ", "America/Los_Angeles");
+        tzset();
+        const auto there = localDay(QDateTime::fromSecsSinceEpoch(instant.toSecsSinceEpoch()));
+        QVERIFY(here != there);
+        QCOMPARE(QDateTime::fromSecsSinceEpoch(there.start, QTimeZone::UTC), QDateTime({2026, 6, 15}, {7, 0}, QTimeZone::UTC));
     }
     void todayViewCoversOneLocalDay_data() { localDaySpansTheCalendarDay_data(); }
     void todayViewCoversOneLocalDay() {

@@ -32,7 +32,8 @@ AppController::AppController(Store& store, SyncEngine& engine, Settings& setting
                              ReaderExtractor* extractor, QNetworkAccessManager* nam, QObject* parent)
     : QObject(parent), m_store(store), m_engine(engine), m_settings(settings), m_theme(theme), m_extractor(extractor),
       m_nam(nam), m_discovery(networkManager()), m_editDiscovery(networkManager()),
-      m_sidebar(store, ViewFilter(settings.viewMode())), m_articles(store), m_accounts(store) {
+      m_sidebar(store, ViewFilter(settings.viewMode()), localDay(QDateTime::currentDateTime())), m_articles(store),
+      m_accounts(store) {
     connect(&m_store, &Store::importReleased, this, &AppController::flushImportEdits);
     connect(&m_engine, &SyncEngine::syncingChanged, this, &AppController::syncingChanged);
     // Only count edits that survived their own account's drain. A subscription

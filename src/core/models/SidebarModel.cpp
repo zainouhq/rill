@@ -4,8 +4,8 @@
 
 namespace rill {
 
-SidebarModel::SidebarModel(Store& store, ViewFilter mode, QObject* parent)
-    : QAbstractListModel(parent), m_store(store), m_mode(mode) {
+SidebarModel::SidebarModel(Store& store, ViewFilter mode, DayInterval today, QObject* parent)
+    : QAbstractListModel(parent), m_store(store), m_today(today), m_mode(mode) {
     connect(&m_store, &Store::feedsChanged, this, &SidebarModel::rebuild);
     connect(&m_store, &Store::accountsChanged, this, &SidebarModel::rebuild);
     connect(&m_store, &Store::articlesChanged, this, &SidebarModel::refreshCounts);
