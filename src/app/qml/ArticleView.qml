@@ -131,8 +131,9 @@ Rectangle {
     // Ends a Load images once grant, and applies the remote-image setting, before anything async.
     function revokeImagesNow() {
         imagesOnce = false
-        imagePolicy.setImagePolicy(!!displayedContent && automaticImages, false, savedAccount)
+        imagePolicy.setImagePolicy(!!displayedContent && automaticImages, false, savedAccount, shownCopies)
     }
+    property var shownCopies: []       // the stored image copies the latest render names
     property bool restyleQueued: false
     // A page that never answers (its renderer just stopped, say) still gets re-rendered, from the top.
     Timer { id: positionTimeout; interval: 1000; property var proceed: null; onTriggered: if (proceed) proceed(null) }
@@ -260,7 +261,9 @@ Rectangle {
         transitioning = false
         positionTimeout.stop()
         imagesOnce = once
-        imagePolicy.setImagePolicy(!!displayedContent && automaticImages, once, savedAccount)
+        const html = displayedContent ? App.renderArticle(displayedContent, once) : ""
+        shownCopies = html.match(/rill-image:\/[0-9]+\/[0-9a-f]{64}/g) || []
+        imagePolicy.setImagePolicy(!!displayedContent && automaticImages, once, savedAccount, shownCopies)
         renderedKey = renderKey
         restyleQueued = false
         settling = displayedContent ? { document: renderGeneration, position: articleId > 0 ? position : null,
@@ -269,7 +272,7 @@ Rectangle {
         if (!displayedContent) { web.loadHtml("", ""); return }
         // The rill-document mark tells settle which render's document is shown: until Chromium has
         // replaced it, the previous one still is.
-        web.loadHtml(App.renderArticle(displayedContent, once).replace("<head>", '<head><meta name="rill-document" content="' + renderGeneration + '">'),
+        web.loadHtml(html.replace("<head>", '<head><meta name="rill-document" content="' + renderGeneration + '">'),
                      displayedContent.baseUrl)
     }
 
@@ -298,6 +301,7 @@ Rectangle {
         snapshot.opacity = 0
         snapshot.source = ""
         selectContent(reader && App.hasReaderHtml(articleId))
+        if (info.id) App.cacheSavedPage(articleId)
         if (reader && !readerView && !readerLoading) { readerLoading = readerAutomatic = true; App.requestReader(articleId, true) }
         render()
         if (website && !browserOpen && info.hasWebLink) {

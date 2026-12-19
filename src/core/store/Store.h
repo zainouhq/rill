@@ -219,6 +219,9 @@ public:
     // the lookup fails at any point, so a caller never mistakes an error for a short library.
     struct SavedPage { qint64 id = 0, accountId = 0; QString url, contentHtml, readerHtml; };
     bool savedPages(const std::function<bool(const SavedPage&)>& visit, std::optional<qint64> articleId = {}) const;
+    // At most `limit` pages with an ID above `afterId`, in ID order: a walk in steps that a save
+    // meanwhile cannot make skip a page.
+    bool savedPagesAfter(qint64 afterId, int limit, const std::function<bool(const SavedPage&)>& visit) const;
     QSet<QString> remoteIdsForAccount(qint64 accountId) const;
     RemoteStateResult applyRemoteState(qint64 accountId, const QSet<QString>& unreadRemoteIds, const QSet<QString>& starredRemoteIds,
                                        const std::optional<QHash<QString, RemoteStateIds>>& byFeed = {});
@@ -334,6 +337,7 @@ private:
                               Fields fields, const QSet<qint64>& hidden, std::optional<ArticleCursor> after,
                               const QSet<qint64>& sticky, Scan scan = Scan::Older,
                               const QList<qint64>& alsoUnread = {}) const;
+    bool visitSavedPages(const QString& tail, const QVariantList& binds, const std::function<bool(const SavedPage&)>& visit) const;
     QString viewWhere(const ViewSelector& view, QVariantList& binds, const QSet<qint64>& sticky = {}) const;
     bool hasOrderedIndex() const;   // schema version 5's articles_published, absent from a version 4 snapshot
     // The feeds a feed, folder or account view covers, as SQL selecting their ids.

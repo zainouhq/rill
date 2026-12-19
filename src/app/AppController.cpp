@@ -128,11 +128,10 @@ void AppController::setOfflineImages(OfflineImageCache* cache) {
     m_offline = cache;
     if (!cache) return;
     // A start is not a change of setting: it does not fill the cache. Copies no page shows go
-    // before the limit takes any, once the window is up: that reads every saved page.
+    // before the limit takes any. That reads every saved page, so it runs a few at a time.
     cache->restore(m_settings.offlineImages(), m_settings.remoteImages());
-    QTimer::singleShot(0, cache, [cache, limit = qint64(m_settings.offlineImageLimitMB()) * 1024 * 1024] {
-        cache->removeOrphans();
-        cache->setLimit(limit);
+    cache->removeOrphansInSteps([this, cache] {
+        if (m_offline == cache) cache->setLimit(qint64(m_settings.offlineImageLimitMB()) * 1024 * 1024);
     });
 }
 
@@ -1100,9 +1099,6 @@ QVariantMap AppController::articleContent(const QVariant& id, bool readerView) {
     const auto feed = m_store.feed(a->feedId);
     const auto account = feed ? m_store.account(feed->accountId) : std::nullopt;
     const bool saved = account && account->kind == "readlater";
-    // Opening a saved page fetches the images it has no copy of, for next time. Only an open:
-    // a restyle or a Clear re-renders the same content without asking again.
-    if (saved && m_offline && m_offline->enabled() && m_settings.remoteImages()) m_offline->cachePage(a->id);
     return {{"id", itemKey(a->id)}, {"body", body}, {"baseUrl", isWebUrl(base) ? base : QUrl()},
             {"savedAccount", saved ? itemKey(account->id) : QVariant(0)}};
 }
@@ -1115,6 +1111,16 @@ QString AppController::renderArticle(const QVariantMap& content, bool loadImages
     if (m_offline && saved > 0 && m_offline->enabled() && options.remoteImages)
         options.localImage = [cache = m_offline, saved](const QUrl& url) { return cache->localUrl(saved, url).toString(); };
     return articleDocument(content.value("body").toString(), content.value("baseUrl").toUrl(), m_theme, options);
+}
+
+// Opening a saved page fetches the images it has no copy of, for next time. Only an open: a
+// restyle, a Reader toggle or a Clear re-renders without asking again.
+void AppController::cacheSavedPage(const QVariant& id) {
+    if (!m_offline || !m_offline->enabled() || !m_settings.remoteImages()) return;
+    const auto a = m_store.article(id.toLongLong());
+    const auto feed = a ? m_store.feed(a->feedId) : std::nullopt;
+    const auto account = feed ? m_store.account(feed->accountId) : std::nullopt;
+    if (account && account->kind == "readlater") m_offline->cachePage(a->id);
 }
 
 bool AppController::hasReaderHtml(const QVariant& id) {

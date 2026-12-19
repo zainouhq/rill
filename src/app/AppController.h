@@ -115,6 +115,8 @@ public:
     Q_INVOKABLE QString articleHtml(const QVariant& id, bool readerView);
     Q_INVOKABLE QVariantMap articleContent(const QVariant& id, bool readerView);
     Q_INVOKABLE QString renderArticle(const QVariantMap& content, bool loadImagesOnce);
+    // A saved page was opened: fetch the images it has no stored copy of (OfflineImageCache).
+    Q_INVOKABLE void cacheSavedPage(const QVariant& id);
     Q_INVOKABLE bool hasReaderHtml(const QVariant& id);
     // `automatic`: started by a feed's Reader default, not by T. readerReady or readerFailed follows.
     Q_INVOKABLE void requestReader(const QVariant& id, bool automatic = false);

@@ -3419,6 +3419,9 @@ private slots:
         QCOMPARE(site.requests.size(), beforeRender);
         QCOMPARE(cache.pendingDownloads(), 0);
         e.c.articleContent(id, false);
+        QTest::qWait(100);
+        QCOMPARE(cache.imageCount(), 0);                         // reading the text is not opening it
+        e.c.cacheSavedPage(id);
         QTRY_COMPARE(cache.imageCount(), 1);
 
         e.settings.setRemoteImages(false);
@@ -3435,6 +3438,36 @@ private slots:
         const qint64 feed = e.addFeedWithArticles("https://feed.test/feed", 1);
         const qint64 article = e.store.articles({ViewKind::Feed, feed}).first().id;
         QCOMPARE(e.c.articleContent(article, false).value("savedAccount").toLongLong(), 0);
+    }
+    // At startup, copies no saved page shows go before the limit applies.
+    void startupRemovesOrphanedCopies() {
+        FakeEnv e;
+        FakeHttpServer site;
+        const QByteArray gif = QByteArray::fromBase64("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==");
+        site.routeStatic("/a.gif", 200, gif, {{"Content-Type", "image/gif"}});
+        site.routeStatic("/b.gif", 200, gif + "b", {{"Content-Type", "image/gif"}});
+        QNetworkAccessManager nam;
+        e.settings.setOfflineImages(true);
+        const qint64 feed = e.store.feeds(e.store.accountByKind("readlater")->id).first().id;
+        const qint64 kept = e.store.saveReadLater(feed, site.baseUrl() + "/kept", 1);
+        e.store.setReadLaterContent(kept, "Kept", {}, "<img src=\"/a.gif\">");
+        const qint64 gone = e.store.saveReadLater(feed, site.baseUrl() + "/gone", 2);
+        e.store.setReadLaterContent(gone, "Gone", {}, "<img src=\"/b.gif\">");
+        const QString dir = e.dir.filePath("images");
+        {
+            OfflineImageCache first(e.store, &nam, dir);
+            first.restore(true, true);
+            first.fillSavedPages();
+            QTRY_COMPARE(first.imageCount(), 2);
+        }
+        QSqlQuery q(QSqlDatabase::database(QSqlDatabase::connectionNames().first()));
+        QVERIFY(q.exec(QStringLiteral("DELETE FROM articles WHERE id = %1").arg(gone)));
+        OfflineImageCache cache(e.store, &nam, dir);
+        QCOMPARE(cache.imageCount(), 2);
+        e.c.setOfflineImages(&cache);
+        QTRY_COMPARE(cache.imageCount(), 1);
+        QCOMPARE(cache.limit(), 250ll * 1024 * 1024);
+        QCOMPARE(cache.pendingDownloads(), 0);                   // a start fetches nothing
     }
     void addReadLaterIsStoreFirst() {
         FakeEnv e;

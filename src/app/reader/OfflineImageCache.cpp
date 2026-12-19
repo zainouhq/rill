@@ -12,6 +12,7 @@
 #include <QNetworkReply>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QTimer>
 #include <QWebEngineUrlRequestJob>
 #include <QWebEngineUrlScheme>
 #include <QWebEngineUrlSchemeHandler>
@@ -323,16 +324,14 @@ void OfflineImageCache::store(const Job& job, const QByteArray& data, const QByt
     const QString path = dir + u'/' + job.key.section(u'/', 1) + u'.' + suffixFor(QString::fromLatin1(mimeType));
     // Written under a temporary name and renamed when complete: never a partial copy.
     QSaveFile file(path);
-    if (!QDir().mkpath(dir) || !file.open(QIODevice::WriteOnly) || file.write(data) != size || !file.commit()) {
+    const qint64 usedAt = job.mode == Mode::Fill ? job.usedAt : now();
+    // Flushed before the time is set, or the write would set it again.
+    if (!QDir().mkpath(dir) || !file.open(QIODevice::WriteOnly) || file.write(data) != size || !file.flush()
+        || !file.setFileTime(QDateTime::fromMSecsSinceEpoch(usedAt), QFileDevice::FileModificationTime) || !file.commit()) {
         m_failedAt.insert(job.key, now());
         return;
     }
     m_failedAt.remove(job.key);
-    const qint64 usedAt = job.mode == Mode::Fill ? job.usedAt : now();
-    if (job.mode == Mode::Fill) {
-        QFile stamped(path);
-        if (stamped.open(QIODevice::ReadOnly)) stamped.setFileTime(QDateTime::fromMSecsSinceEpoch(usedAt), QFileDevice::FileModificationTime);
-    }
     m_entries.insert(job.key, {path, size, usedAt});
     m_size += size;
     evict(&job);
@@ -369,6 +368,38 @@ void OfflineImageCache::remove(const QString& key) {
 
 void OfflineImageCache::removeOrphans() {
     removeUnshown(QSet<QString>(m_entries.keyBegin(), m_entries.keyEnd()));
+}
+
+void OfflineImageCache::removeOrphansInSteps(std::function<void()> done) {
+    struct Walk { QSet<QString> candidates; qint64 after = 0; int generation = 0; std::function<void()> done; };
+    auto walk = std::make_shared<Walk>(Walk{QSet<QString>(m_entries.keyBegin(), m_entries.keyEnd()), 0, m_generation, std::move(done)});
+    auto step = std::make_shared<std::function<void()>>();
+    *step = [this, walk, weak = std::weak_ptr<std::function<void()>>(step)] {
+        constexpr int kPages = 25;
+        int seen = 0;
+        const bool read = walk->generation == m_generation && !walk->candidates.isEmpty()
+            && m_store.savedPagesAfter(walk->after, kPages, [&](const Store::SavedPage& page) {
+                   ++seen;
+                   walk->after = page.id;
+                   for (const QUrl& url : pageImages(page)) walk->candidates.remove(keyFor(page.accountId, url));
+                   return true;
+               });
+        if (read && seen == kPages && !walk->candidates.isEmpty()) {
+            // The pending call owns the walk; the walk only refers to itself weakly.
+            if (const auto next = weak.lock()) QTimer::singleShot(0, this, [next] { (*next)(); });
+            return;
+        }
+        // Done, or ended: copies added meanwhile were never candidates, and a clear or a failed
+        // read removes nothing.
+        if (read && walk->generation == m_generation) {
+            bool removed = false;
+            for (const QString& key : std::as_const(walk->candidates))
+                if (m_entries.contains(key)) { remove(key); removed = true; }
+            if (removed) emit changed();
+        }
+        if (walk->done) walk->done();
+    };
+    QTimer::singleShot(0, this, [step] { (*step)(); });
 }
 
 // Of `candidates`, the copies no saved page shows. Pages are read one at a time and the walk ends

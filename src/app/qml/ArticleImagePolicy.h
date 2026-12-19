@@ -1,6 +1,9 @@
 #pragma once
 #include <QObject>
 #include <QQuickWebEngineProfile>
+#include <QMutex>
+#include <QSet>
+#include <QStringList>
 #include <QVariant>
 #include <QWebEngineUrlRequestInfo>
 #include <QWebEngineUrlRequestInterceptor>
@@ -20,10 +23,14 @@ public:
         if (images) profile->installUrlSchemeHandler(rill::OfflineImageCache::kScheme, images->schemeHandler());
     }
 
-    // `savedAccount`: the Read Later account of the page shown, whose stored copies it may load.
-    Q_INVOKABLE void setImagePolicy(bool automatic, bool once, const QVariant& savedAccount = QVariant()) {
+    // `savedAccount`: the Read Later account of the page shown. `copies`: the local addresses its
+    // document names, the only stored copies it may load.
+    Q_INVOKABLE void setImagePolicy(bool automatic, bool once, const QVariant& savedAccount = QVariant(),
+                                    const QStringList& copies = {}) {
         m_guard->policy = automatic ? Automatic : once ? ImagesOnly : Blocked;
         m_guard->savedAccount = savedAccount.toLongLong();
+        const QMutexLocker lock(&m_guard->mutex);
+        m_guard->copies = QSet<QString>(copies.cbegin(), copies.cend());
     }
 
 private:
@@ -32,17 +39,21 @@ private:
         using QWebEngineUrlRequestInterceptor::QWebEngineUrlRequestInterceptor;
         std::atomic<Policy> policy{Blocked};
         std::atomic<qint64> savedAccount{0};
+        QMutex mutex;
+        QSet<QString> copies;
 
         void interceptRequest(QWebEngineUrlRequestInfo& request) override {
             const Policy mode = policy.load();
             const auto url = request.requestUrl();
             const auto scheme = url.scheme();
-            // A stored copy is an image of the saved page shown, requested by the page itself, while
-            // images load automatically. Anything else naming one is refused: a feed's own markup,
-            // or a frame inside the page, which could otherwise tell which images have copies.
+            // A stored copy is an image of the saved page shown, one its document names, requested
+            // by the page itself, while images load automatically. Anything else naming one is
+            // refused: a feed's own markup, or a frame inside the page, which could otherwise tell
+            // which images have copies. A frame from the page's own site reaches only its copies.
             if (scheme == QLatin1String(rill::OfflineImageCache::kScheme)) {
                 const qint64 account = savedAccount.load();
-                const bool own = account > 0 && url.path().startsWith(u'/' + QString::number(account) + u'/');
+                bool own = account > 0 && url.path().startsWith(u'/' + QString::number(account) + u'/');
+                if (own) { const QMutexLocker lock(&mutex); own = copies.contains(url.toString()); }
                 const QUrl from = request.initiator(), page = request.firstPartyUrl();
                 const bool fromPage = !from.host().isEmpty() && from.scheme() == page.scheme() && from.host() == page.host()
                                       && from.port() == page.port();

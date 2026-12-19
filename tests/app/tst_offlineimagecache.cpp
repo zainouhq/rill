@@ -274,6 +274,57 @@ private slots:
         QVERIFY(q.exec("ALTER TABLE accounts_gone RENAME TO accounts"));
     }
 
+    // Animated PNG is a kind of PNG: kept, and served as one. An https page sends no referrer to a
+    // plain http image host.
+    void keepsAnimatedPngWithoutDowngradedReferrer() {
+        Fixture f;
+        QByteArray apng = QByteArray::fromHex("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489");
+        apng += QByteArray::fromHex("00000008") + "acTL" + QByteArray::fromHex("0000000100000000") + QByteArray(4, '\0');
+        apng += QByteArray(200, '\0');
+        f.server.routeStatic("/img/moving.png", 200, apng, {{"Content-Type", "image/apng"}});
+        const qint64 id = f.store.saveReadLater(f.feed, "https://secure.example/story", 100);
+        f.store.setReadLaterContent(id, "Secure", {}, "<img src=\"" + f.url("/img/moving.png") + "\">");
+        f.turnOn();
+        QVERIFY(f.settle());
+        QCOMPARE(f.cache->imageCount(), 1);
+        const auto copy = f.cache->open(f.cache->localUrl(f.account, QUrl(f.url("/img/moving.png"))));
+        QVERIFY(copy);
+        QCOMPARE(copy->mimeType, "image/png");
+        QCOMPARE(f.server.requests.size(), 1);
+        QVERIFY(!f.server.requests.first().headers.contains("referer"));
+    }
+
+    // At startup the walk goes a few pages at a time. It removes what no page shows, and a clear
+    // meanwhile ends it without removing anything; either way it says when it is done.
+    void removesOrphansInSteps() {
+        Fixture f;
+        QList<qint64> pages;
+        for (int i = 0; i < 60; ++i) pages << f.save("/p" + QString::number(i), "<img src=\"/img/shared.gif\">", 100 + i);
+        const qint64 own = f.save("/own", "<img src=\"/img/a.gif\">", 50);
+        f.turnOn();
+        QVERIFY(f.settle());
+        QCOMPARE(f.cache->imageCount(), 2);
+        QSqlQuery q(QSqlDatabase::database(QSqlDatabase::connectionNames().first()));
+        QVERIFY(q.exec(QStringLiteral("DELETE FROM articles WHERE id = %1").arg(own)));
+        bool done = false;
+        f.cache->removeOrphansInSteps([&] { done = true; });
+        QCOMPARE(f.cache->imageCount(), 2);                     // nothing yet: it waits for the event loop
+        QTRY_VERIFY(done);
+        QCOMPARE(f.cache->imageCount(), 1);
+        QVERIFY(!f.cache->localUrl(f.account, QUrl(f.url("/img/shared.gif"))).isEmpty());
+
+        QVERIFY(q.exec(QStringLiteral("DELETE FROM articles WHERE id = %1").arg(pages.last())));
+        f.save("/own", "<img src=\"/img/a.gif\">", 50);
+        f.cache->fillSavedPages();
+        QVERIFY(f.settle());
+        QCOMPARE(f.cache->imageCount(), 2);
+        done = false;
+        f.cache->removeOrphansInSteps([&] { done = true; });
+        f.cache->clear();
+        QTRY_VERIFY(done);
+        QCOMPARE(f.cache->imageCount(), 0);
+    }
+
     void blockedImagesAreNeverFetched() {
         Fixture f;
         const qint64 page = f.save("/page", "<img src=\"/img/a.gif\">", 100);
@@ -305,7 +356,8 @@ private slots:
         Fixture f;
         f.server.routeStatic("/img/missing.gif", 404, gif(100));
         f.server.routeStatic("/img/page.gif", 200, "<html><body>Not an image</body></html>", {{"Content-Type", "image/gif"}});
-        f.server.routeStatic("/img/junk.gif", 200, QByteArray(300, '\x01'), {{"Content-Type", "image/gif"}});
+        // Bytes of no known type, though the server calls them a GIF.
+        f.server.routeStatic("/img/junk.gif", 200, QByteArray(300, '\0'), {{"Content-Type", "image/gif"}});
         f.server.route("/img/endless.gif", [](const FakeHttpServer::Request&) {
             FakeHttpServer::Response r; r.body = gif(1000); r.streamIntervalMs = 5; r.headers = {{"Content-Type", "image/gif"}}; return r; });
         QTcpServer closed;

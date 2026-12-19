@@ -288,7 +288,7 @@ QString transformHtml(const QString& html, bool bionic, bool blockLinks, const I
     QString skipping;                       // element whose content passes through untouched
     int depth = 0;                          // and how deeply it is nested in itself
     bool dropSources = false;               // inside a <picture> whose image shows a stored copy
-    int inert = 0;                          // depth inside <template>, whose content never renders
+    QList<bool> templates;                  // open <template>s: whether each is inert (no shadowrootmode)
     const qsizetype n = html.size();
     qsizetype i = 0;
     while (i < n) {
@@ -303,8 +303,11 @@ QString transformHtml(const QString& html, bool bionic, bool blockLinks, const I
             while (k < tag.size() && (tag[k].isLetterOrNumber() || tag[k] == u'-' || tag[k] == u':')) ++k;
             const QString name = tag.sliced(nameStart, k - nameStart).toString().toLower();
             if (images && closing && name == u"picture") dropSources = false;
-            if (images && name == u"template" && !selfClosing) inert = std::max(0, inert + (closing ? -1 : 1));
-            if (images && !closing && !inert) {
+            if (images && name == u"template" && !selfClosing) {
+                if (!closing) templates.append(!hasAttribute(attributes(tag, k), u"shadowrootmode"));
+                else if (!templates.isEmpty()) templates.removeLast();
+            }
+            if (images && !closing && !templates.contains(true)) {
                 if (name == u"img") {
                     const Attributes attrs = attributes(tag, k);
                     const QUrl url = chosenImage(attrs, images->base);

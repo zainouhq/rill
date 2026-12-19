@@ -3,6 +3,7 @@
 #include <QObject>
 #include <QSet>
 #include <QUrl>
+#include <functional>
 #include <memory>
 #include <optional>
 
@@ -67,6 +68,9 @@ public:
     void fillSavedPages();
     // Copies no saved page shows any more. Nothing goes when the library cannot be read.
     void removeOrphans();
+    // The same, a few pages per turn of the event loop so a large library does not hold up the
+    // window, then `done`. A clear meanwhile ends it early; `done` still follows.
+    void removeOrphansInSteps(std::function<void()> done);
     // The copies a saved page's stored text names now (cached or not), for pageChanged().
     QSet<QString> pageKeys(qint64 articleId) const;
     // A save replaced the page's stored text, which named `before`: forget the copies it dropped
@@ -79,7 +83,7 @@ public:
     // The copy a local address names, marked as used. Empty for anything else.
     std::optional<Copy> open(const QUrl& localUrl);
     QWebEngineUrlSchemeHandler* schemeHandler() const;
-    // Copies the scheme handler has answered with, for tests.
+    // How many copies the scheme handler has answered with (a test seam), and noting one.
     int servedCount() const { return m_served; }
     void noteServed() { ++m_served; }
     int pendingDownloads() const { return int(m_queue.size() + m_running.size()); }

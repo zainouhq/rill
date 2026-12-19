@@ -189,6 +189,8 @@ Item {
                 open(id)
                 expectLoad(() => App.offlineImages.clear())
                 expectLoad(() => { App.settings.readingFontSize = 19 })
+                expectLoad(() => view.toggleReader())                    // the same page in Reader View
+                verify(view.readerView)
                 wait(200)
                 compare(TestSeed.offlineDownloads(), 0)
                 compare(App.offlineImages.imageCount, 0)
@@ -208,15 +210,25 @@ Item {
             const page = TestSeed.servePage("Framed story")
             const image = page.replace(/\/page\d+$/, "/images/framed/plain")
             const id = TestSeed.savePage(page, '<p>Framed text</p><img alt="Lake" src="/images/framed/plain">')
-            let framing = 0
+            let framing = 0, other = 0
             try {
                 App.settings.offlineImages = true
                 tryVerify(() => TestSeed.offlineDownloads() === 0 && App.offlineImages.imageCount === 1, 5000)
                 const local = TestSeed.offlineImageUrl(image)
                 verify(local.startsWith("rill-image:/"))
+                // Another saved page's image, whose copy the framing page does not show.
+                other = TestSeed.savePage(TestSeed.servePage("Other story"), '<img alt="Other" src="/images/framed/other">')
+                TestSeed.cacheSavedPage(other)
+                tryVerify(() => TestSeed.offlineDownloads() === 0 && App.offlineImages.imageCount === 2, 5000)
+                const otherLocal = TestSeed.offlineImageUrl(page.replace(/\/page\d+$/, "/images/framed/other"))
+                verify(otherLocal.startsWith("rill-image:/"))
+                // A frame from another site asks for the page's own copy, one from the same site
+                // for the other page's copy. Neither gets it.
                 const frame = TestSeed.servePage('<img alt="Probe" src="' + local + '">').replace("127.0.0.1", "localhost")
+                const sameSite = TestSeed.servePage('<img alt="Probe" src="' + otherLocal + '">')
                 framing = TestSeed.savePage(TestSeed.servePage("Framing story"),
-                                            '<p>Framing text</p><img alt="Lake" src="' + image + '"><iframe src="' + frame + '"></iframe>')
+                                            '<p>Framing text</p><img alt="Lake" src="' + image + '"><iframe src="' + frame + '"></iframe>'
+                                            + '<iframe src="' + sameSite + '"></iframe>')
                 tryVerify(() => TestSeed.offlineDownloads() === 0, 5000)
                 const served = TestSeed.offlineServed()
                 open(framing)
@@ -227,6 +239,7 @@ Item {
                 App.settings.offlineImages = false
                 TestSeed.removeArticle(id)
                 if (framing) TestSeed.removeArticle(framing)
+                if (other) TestSeed.removeArticle(other)
             }
         }
 
