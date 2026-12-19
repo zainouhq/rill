@@ -34,7 +34,7 @@ public:
     void setReadingFont(const QString& v) { if (v == readingFont()) return; set("reading/font", v); }
     int readingFontSize() const { return getInt(FontSize); }
     void setReadingFontSize(int v) { setInt(FontSize, v); }
-    // Line spacing in percent of the article font size.
+    // Line spacing in percent of the article font size: reading/lineHeight=160 is 1.6.
     int readingLineHeight() const { return getInt(LineHeight); }
     void setReadingLineHeight(int v) { setInt(LineHeight, v); }
     // Column width in characters per line (60, 72 or 84), 0 for the classic 680 px column or -1 to

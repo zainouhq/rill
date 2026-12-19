@@ -112,7 +112,7 @@ FocusScope {
                     // renders them, wrapped at the column width where this page has room for it.
                     Item {
                         width: parent.width
-                        height: preview.height + 24
+                        height: preview.height + columnCaption.height + 30
                         Text {
                             id: preview
                             objectName: "typographyPreview"
@@ -129,6 +129,20 @@ FocusScope {
                             lineHeightMode: Text.FixedHeight
                             lineHeight: App.settings.readingFontSize * App.settings.readingLineHeight / 100
                             FontMetrics { id: previewFont; font: preview.font }
+                        }
+                        // Wider columns do not fit this page, so their width is spelled out.
+                        Text {
+                            id: columnCaption
+                            objectName: "typographyColumn"
+                            anchors { top: preview.bottom; topMargin: 6; horizontalCenter: parent.horizontalCenter }
+                            width: parent.width
+                            horizontalAlignment: Text.AlignHCenter
+                            text: preview.measure === 0 ? "Column: 680 px"
+                                : preview.measure < 0 ? "Column: as wide as the article pane"
+                                : "Column: " + preview.measure + " characters, about " + Math.round(preview.measure * previewFont.advanceWidth("0")) + " px"
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11)
                         }
                         Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.withAlpha(Theme.foreground, 0.08) }
                     }

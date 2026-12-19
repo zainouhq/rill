@@ -103,8 +103,10 @@ Rectangle {
     // carries over, and the reader stays at the same place in the article (see readingPosition).
     function rerender() {
         if (articleId <= 0 || renderKey === renderedKey) return
-        // A restyle still loading has not restored its position yet: the next one carries it on.
-        const loading = pendingPosition && pendingPosition.id === articleId && web.loading ? pendingPosition.position : null
+        // A restyle whose document has not finished loading (pendingPosition is cleared once it has)
+        // has not restored its position yet: the next one carries it on, even before Chromium
+        // reports the load as started.
+        const loading = pendingPosition && pendingPosition.id === articleId ? pendingPosition.position : null
         if (loading || !displayedContent || web.loading || loadFailed || rendererStopped) { crossFade(true, loading); return }
         transitioning = true
         const id = articleId
@@ -121,17 +123,19 @@ Rectangle {
     // A page that never answers (its renderer just stopped, say) still gets restyled, from the top.
     Timer { id: positionTimeout; interval: 1000; property var proceed: null; onTriggered: if (proceed) proceed(null) }
 
-    // A restyle reflows the article. Before it, readingPosition notes the block at the top of the
-    // viewport by its index among the article's blocks, and how far into it the reader is (or, in
-    // the gap above the next block, how far above it); the new document scrolls back there once it
-    // has loaded. Bionic's markup is inline, so the blocks and their order stay the same with it on
+    // A restyle reflows the article. Before it, readingPosition notes the innermost block at the top
+    // of the viewport by its index among the article's blocks, and how far into it the reader is. In
+    // the gap above the next block (also inside a wrapper such as Reader View's page div, whose
+    // images and code do not reflow) it notes how far above that block the top is instead. The new
+    // document scrolls back there once it has loaded. Bionic's markup is inline, so the blocks and their order stay the same with it on
     // or off. Both run in the ApplicationWorld, which the document's script-src 'none' does not govern.
     readonly property string blockSelector: ".rill-body :is(p, li, dt, dd, h1, h2, h3, h4, h5, h6, pre, blockquote, figure, figcaption, img, video, iframe, table, tr, hr, div, section, article, header, footer, aside)"
-    readonly property string readingPosition: "(function(){const r=document.scrollingElement||document.documentElement;if(r.scrollTop<=0)return null;"
+    // Writable only as a test seam, like browserLoads.
+    property string readingPosition: "(function(){const r=document.scrollingElement||document.documentElement;if(r.scrollTop<=0)return null;"
         + "const all=document.querySelectorAll('" + blockSelector + "');let at=-1,top=-Infinity,next=-1,nextTop=Infinity;"
         + "for(let i=0;i<all.length;++i){const b=all[i].getBoundingClientRect();if(b.height<=0||b.bottom<=0)continue;"
         + "if(b.top<=0){if(b.top>=top){at=i;top=b.top}}else if(b.top<nextTop){next=i;nextTop=b.top}}"
-        + "if(at>=0){const b=all[at].getBoundingClientRect();return {index:at,count:all.length,into:-b.top/b.height}}"
+        + "if(at>=0&&!(next>=0&&all[at].contains(all[next]))){const b=all[at].getBoundingClientRect();return {index:at,count:all.length,into:-b.top/b.height}}"
         + "if(next>=0)return {index:next,count:all.length,gap:nextTop};"
         + "return {fraction:r.scrollTop/r.scrollHeight}})()"
     function restorePosition(position) {

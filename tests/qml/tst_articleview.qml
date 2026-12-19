@@ -628,7 +628,49 @@ Item {
                 App.settings.bionic = bionic
             }
         }
+        // A change queued right after the restyle's document was handed over, before Chromium reports
+        // the load as started, carries the same position on too.
+        function test_typographyChangeRightAfterRestyle_data() { return [{ tag: "cross-fade", reduce: false }, { tag: "reduced motion", reduce: true }] }
+        function test_typographyChangeRightAfterRestyle(data) {
+            Style.reduceMotion = data.reduce
+            open(fixture("Queued", paragraphs(), "https://example.test/queued"))
+            appJs("document.getElementById('p70').scrollIntoView(); scrollBy(0, 40); 1")
+            tryVerify(() => topParagraph() === "p70", 3000)
+            let queued = false
+            const next = function() {
+                if (queued) return
+                queued = true
+                Qt.callLater(function() { App.settings.readingMeasure = 72; view.rerender() })
+            }
+            view.renderedKeyChanged.connect(next)
+            try {
+                App.settings.readingLineHeight = 180
+                tryVerify(() => queued && App.settings.readingMeasure === 72 && view.renderedKey === view.renderKey && !view.transitioning && !web().loading, 5000)
+            } finally {
+                view.renderedKeyChanged.disconnect(next)
+            }
+            tryVerify(() => topParagraph() === "p70", 3000, "top paragraph " + topParagraph())
+        }
+        // Reader View wraps the article in a div (Readability's "page"), and images and code keep
+        // their height while text reflows. In the margin between two paragraphs the reader is just
+        // above the next one, not a fraction of the way through the wrapper.
+        function test_typographyKeepsPositionInWrappedGaps_data() {
+            return [{ tag: "in a gap", into: -6, top: "p70" }, { tag: "inside", into: 30, top: "p70" }]
+        }
+        function test_typographyKeepsPositionInWrappedGaps(data) {
+            Style.reduceMotion = true
+            const image = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="600"/>')
+            const html = '<div id="readability-page-1" class="page">' + ('<img src="' + image + '" width="400" height="600">').repeat(10) + paragraphs() + "</div>"
+            open(fixture("Wrapped", html, "https://example.test/wrapped"))
+            appJs("document.getElementById('p70').scrollIntoView(); scrollBy(0, " + data.into + "); 1")
+            const where = "(function(){const r=document.getElementById('p70').getBoundingClientRect();return Math.round(r.top)})()"
+            compare(appJs(where), -data.into)
+            expectLoad(() => { App.settings.readingLineHeight = 180 })
+            tryVerify(() => topParagraph() === data.top, 3000, "top paragraph " + topParagraph() + " at " + appJs(where))
+            if (data.into < 0) compare(appJs(where), -data.into)          // still just below the viewport top
+        }
         // A restyle never follows the reader to another article: the next one opens at its top.
+        // Neither the pending answer nor its timeout restyles or scrolls the next article later.
         function test_typographyPositionStaysWithItsArticle() {
             Style.reduceMotion = false
             const first = fixture("Kept", paragraphs(), "https://example.test/kept")
@@ -637,10 +679,39 @@ Item {
             appJs("document.getElementById('p70').scrollIntoView(); 1")
             App.settings.readingLineHeight = 180
             view.rerender()
+            verify(view.transitioning)
             open(second)
-            wait(300)
             compare(appJs("document.scrollingElement.scrollTop"), 0)
+            appJs("document.getElementById('p30').scrollIntoView(); 1")
+            tryVerify(() => topParagraph() === "p30", 3000)
+            statuses = []
+            wait(1500)                                          // past the position timeout
+            compare(statuses, [])
+            compare(topParagraph(), "p30")
             compare(view.articleId, second)
+            verify(!view.transitioning)
+        }
+        // A page that does not answer in time is still restyled once, from the top.
+        function test_typographyRestylesWhenThePageDoesNotAnswer() {
+            const script = view.readingPosition
+            try {
+                Style.reduceMotion = true
+                open(fixture("Busy", paragraphs(), "https://example.test/busy"))
+                appJs("document.getElementById('p70').scrollIntoView(); 1")
+                view.readingPosition = "(function(){const t=Date.now();while(Date.now()-t<1500);return {fraction:0.5}})()"
+                statuses = []
+                App.settings.readingLineHeight = 180
+                view.rerender()
+                verify(view.transitioning)
+                tryVerify(() => statuses.indexOf(WebEngineView.LoadSucceededStatus) >= 0, 5000)
+                wait(500)                                       // the late answer changes nothing
+                compare(statuses.filter(s => s === WebEngineView.LoadStartedStatus).length, 1)
+                verify(!view.transitioning)
+                compare(appJs("getComputedStyle(document.body).lineHeight"), (17 * 1.8) + "px")
+                compare(appJs("document.scrollingElement.scrollTop"), 0)
+            } finally {
+                view.readingPosition = script
+            }
         }
         // Article typography is the rendered copy's own stylesheet; the live website keeps its own.
         function test_typographyLeavesWebsiteAlone() {

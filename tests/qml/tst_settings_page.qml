@@ -153,6 +153,8 @@ Item {
                 compare(preview.lineHeight, 17 * 1.6)
                 const column = preview.parent.width
                 compare(preview.width, Math.min(column, 680))
+                const caption = findChild(page, "typographyColumn")
+                compare(caption.text, "Column: 680 px")
                 // Each choice applies at once, to the setting and the preview.
                 mouseClick(choice("lineSpacing", "1.8"))
                 compare(App.settings.readingLineHeight, 180)
@@ -161,6 +163,7 @@ Item {
                 mouseClick(choice("columnWidth", "Fluid"))
                 compare(App.settings.readingMeasure, -1)
                 compare(preview.width, column)
+                compare(caption.text, "Column: as wide as the article pane")
                 App.settings.readingFontSize = 15
                 mouseClick(choice("columnWidth", "60"))
                 compare(App.settings.readingMeasure, 60)
@@ -168,6 +171,7 @@ Item {
                 zero.font = preview.font
                 compare(preview.width, Math.min(column, Math.ceil(60 * zero.advanceWidth("0"))))
                 verify(preview.width < column, "60 characters at 15 px are narrower than Settings")
+                compare(caption.text, "Column: 60 characters, about " + Math.round(60 * zero.advanceWidth("0")) + " px")
                 zero.destroy()
                 compare(preview.lineHeight, 15 * 1.8)
                 // The keyboard reaches every choice.

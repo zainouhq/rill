@@ -10,8 +10,9 @@ using namespace Qt::StringLiterals;
 
 namespace {
 
-// Unitless, so nested text such as code and captions keeps the proportion at its own size.
-QString lineHeightCss(int percent) { return QString::number(std::clamp(percent, 100, 300) / 100.0); }
+// Unitless, so nested text such as code and captions keeps the proportion at its own size. The
+// range is Settings' own (reading/lineHeight).
+QString lineHeightCss(int percent) { return QString::number(std::clamp(percent, 120, 200) / 100.0); }
 
 QString measureCss(int measure) {
     if (measure == kMeasureFluid) return u"none"_s;
