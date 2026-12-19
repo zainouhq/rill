@@ -2,9 +2,10 @@
 
 namespace rill::schema {
 
-inline constexpr int kVersion = 5;
+inline constexpr int kVersion = 6;
 // The oldest version the read-only query commands read. Version 5 only adds an
-// index, so a library an older window still holds at version 4 reads the same.
+// index and version 6 only Read Later's items and tags, which no query command
+// reads, so a library an older window still holds at version 4 reads the same.
 // Raise it with any change that queries depend on.
 inline constexpr int kOldestReadable = 4;
 // Keep the pre-release v1 baseline intact. New databases take the same
@@ -150,6 +151,35 @@ UPDATE schema_version SET version = 4;
 inline constexpr char kUpgradeToV5[] = R"SQL(
 CREATE INDEX IF NOT EXISTS articles_published ON articles(published_at DESC, id DESC);
 UPDATE schema_version SET version = 5;
+)SQL";
+
+// Read Later's saved items and their tags. Each save keeps its article row for
+// good (saving the link again revives it), so the article id is the item's
+// local id; uid identifies it beyond this library. Tags are one per key: the
+// label folded for case, width and composition with whitespace collapsed.
+// saved_at is when the link was first saved, or for a library saved into
+// before this version, when it was last saved.
+inline constexpr char kUpgradeToV6[] = R"SQL(
+CREATE TABLE saved_items (
+  article_id INTEGER PRIMARY KEY REFERENCES articles(id) ON DELETE CASCADE,
+  uid TEXT NOT NULL UNIQUE,
+  saved_at INTEGER NOT NULL
+);
+INSERT INTO saved_items(article_id, uid, saved_at)
+  SELECT a.id, lower(hex(randomblob(16))), a.fetched_at FROM articles a
+  JOIN feeds f ON f.id = a.feed_id JOIN accounts ac ON ac.id = f.account_id WHERE ac.kind = 'readlater';
+CREATE TABLE tags (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  label TEXT NOT NULL,
+  key TEXT NOT NULL UNIQUE
+);
+CREATE TABLE saved_item_tags (
+  article_id INTEGER NOT NULL REFERENCES saved_items(article_id) ON DELETE CASCADE,
+  tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+  PRIMARY KEY(article_id, tag_id)
+) WITHOUT ROWID;
+CREATE INDEX saved_item_tags_tag ON saved_item_tags(tag_id, article_id);
+UPDATE schema_version SET version = 6;
 )SQL";
 
 }

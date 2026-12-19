@@ -46,6 +46,8 @@ struct UnreadCounts {
     // Within the day passed to unreadCounts(): unread, and starred read or not.
     int today = 0, todayStarred = 0;
     QHash<qint64, int> todayPerAccount, todayStarredPerAccount;
+    // Read Later tags: unread, and starred read or not. Each saved article counts once per tag.
+    QHash<qint64, int> perTag, starredPerTag;
 };
 
 // One account, in display order within each parent. Key 0 holds the roots.
@@ -89,6 +91,16 @@ struct FilterPreview {
     int count = 0, unread = 0;
     QStringList titles;    // newest first
     QString error;
+};
+
+// The tag a change made, found or renamed, or why it was refused. A label that names another tag
+// is refused with that tag in conflictId and conflictLabel: mergeTags() joins them.
+struct TagChange {
+    qint64 id = 0;
+    QString error;
+    qint64 conflictId = 0;
+    QString conflictLabel;
+    bool ok() const { return error.isEmpty(); }
 };
 
 struct UndoReadResult {
@@ -214,6 +226,32 @@ public:
     // content that an earlier save already stored.
     qint64 saveReadLater(qint64 feedId, const QString& url, qint64 now);
     void setReadLaterContent(qint64 articleId, const QString& title, const QString& author, const QString& html);
+
+    // Read Later items and tags. A saved article keeps its id for good, and with it its uid and tags:
+    // saving the link again revives the same row. Tags belong to saved articles only. Each change is
+    // one transaction and emits tagsChanged and, when it changes which articles a tag lists,
+    // articlesChanged.
+    static constexpr int kMaxTagLength = 64;
+    // The label as stored: Unicode composed, control characters dropped, whitespace trimmed and collapsed.
+    static QString tagLabel(const QString& text);
+    // What makes two labels one tag: the label folded for case and compatibility forms. Empty for no label.
+    static QString tagKey(const QString& text);
+    // The saved article's library-independent id; empty for an article that is not a saved one.
+    std::optional<QString> savedItemUid(qint64 articleId) const;
+    // Every tag by label, with how many saved articles carry it.
+    std::optional<QList<TagRecord>> tags() const;
+    std::optional<QList<TagRecord>> articleTags(qint64 articleId) const;
+    // The tag with this label's key, created if there is none.
+    TagChange createTag(const QString& label);
+    // Adds the tag with this label's key, created if needed, to a saved article. Adding it twice is a no-op.
+    TagChange tagArticle(qint64 articleId, const QString& label);
+    bool untagArticle(qint64 articleId, qint64 tagId);
+    // Another spelling of the same key relabels the tag; another tag's key is a conflict, never a merge.
+    TagChange renameTag(qint64 id, const QString& label);
+    // Moves from's articles to into, once each, and deletes from. No article is deleted.
+    bool mergeTags(qint64 from, qint64 into);
+    // Deletes the tag and its links. No article is deleted.
+    bool removeTag(qint64 id);
     QSet<QString> remoteIdsForAccount(qint64 accountId) const;
     RemoteStateResult applyRemoteState(qint64 accountId, const QSet<QString>& unreadRemoteIds, const QSet<QString>& starredRemoteIds,
                                        const std::optional<QHash<QString, RemoteStateIds>>& byFeed = {});
@@ -312,6 +350,7 @@ signals:
     // including unknown deletions by cascade, require a fresh snapshot.
     void pendingActionsChanged(const QList<qint64>& removedIds);
     void filterRulesChanged();
+    void tagsChanged();
 
 private:
     bool exec(QSqlQuery& query, const char* what) const;
@@ -346,6 +385,10 @@ private:
     void signalArticlesChanged(qint64 markedUnread = 0, qint64 flagId = 0);
     void signalFeedStateChanged(qint64 feedId);
     void signalPendingActionsChanged();
+    void signalTagsChanged();
+    bool ensureSavedItem(qint64 articleId, qint64 savedAt = 0);
+    std::optional<qint64> tagIdByKey(const QString& key) const;
+    TagChange findOrCreateTag(const QString& label);
     int removeScopedActions(const QString& scope);
     struct FilterState {
         QList<FilterRule> rules;
@@ -369,6 +412,7 @@ private:
     mutable quint64 m_filterSerial = 0;     // m_bulkSerial when m_filterState was read, 0 = stale
     mutable std::shared_ptr<const FilterState> m_filterState;
     bool m_pendingRulesChanged = false;
+    bool m_pendingTagsChanged = false;
     mutable bool m_bulkFailed = false;  // failed lookups also invalidate the transaction
     mutable std::optional<bool> m_orderedIndex;
     quint64 m_writeStamp = 0;                       // every article or feed change this Store signals

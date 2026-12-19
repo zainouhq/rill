@@ -151,7 +151,7 @@ ViewSelector AppController::scoped(int viewKind, qint64 id) const {
 bool AppController::validView(int viewKind, qint64 id) {
     switch (ViewKind(viewKind)) {
     case ViewKind::ReadLater: case ViewKind::All: case ViewKind::Today: return true;
-    case ViewKind::Folder: case ViewKind::Feed: return id > 0;
+    case ViewKind::Folder: case ViewKind::Feed: case ViewKind::Tag: return id > 0;
     }
     return false;
 }
@@ -443,7 +443,8 @@ int AppController::markAllRead(int viewKind, const QVariant& idValue) {
         case ViewKind::Folder: scope = "folder:" + QString::number(v.id); break;
         // A server marks a stream read up to a time, never from one: it would clear earlier days too.
         case ViewKind::Today:
-        case ViewKind::ReadLater: break;
+        case ViewKind::ReadLater:
+        case ViewKind::Tag: break;
         }
     }
     if (!m_store.beginBulk()) return 0;

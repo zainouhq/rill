@@ -33,6 +33,12 @@ bool hasFeedPreferences(const QSqlDatabase& db) {
     return q.exec("SELECT reading_mode FROM feeds LIMIT 0");
 }
 
+bool hasTagTables(const QSqlDatabase& db) {
+    QSqlQuery q(db);
+    return q.exec("SELECT i.article_id, i.uid, i.saved_at, t.id, t.label, t.key, l.article_id, l.tag_id "
+                  "FROM saved_items i, tags t, saved_item_tags l LIMIT 0");
+}
+
 bool hasFilterColumns(const QSqlDatabase& db) {
     QSqlQuery q(db);
     return q.exec("SELECT a.filtered, r.id, r.pattern, r.is_regex, r.match_title, r.match_summary, r.enabled "
@@ -299,6 +305,7 @@ bool Store::endBulk(bool success) {
     const auto flags = std::exchange(m_pendingFlags, {});
     const bool queue = std::exchange(m_pendingQueueChanged, false);
     const bool rules = std::exchange(m_pendingRulesChanged, false);
+    const bool tags = std::exchange(m_pendingTagsChanged, false);
     const auto removedActions = std::exchange(m_removedActions, {});
     const QSet<qint64> feedStates = std::exchange(m_pendingFeedStateChanged, {});
     if (!committed) {
@@ -310,6 +317,7 @@ bool Store::endBulk(bool success) {
     if (rules) emit filterRulesChanged();
     if (syncResult) emit accountsChanged();
     if (feeds) emit feedsChanged();
+    if (tags) emit tagsChanged();       // before articles: a list reloading for a tag finds its row
     if (articles) emit articlesChanged(markedUnread, flags);
     for (qint64 feedId : feedStates) emit feedStateChanged(feedId);
     if (queue) emit pendingActionsChanged({});
@@ -403,6 +411,11 @@ void Store::signalFeedStateChanged(qint64 feedId) {
     emit feedStateChanged(feedId);
 }
 
+void Store::signalTagsChanged() {
+    if (m_bulkDepth > 0) { m_pendingTagsChanged = true; return; }
+    emit tagsChanged();
+}
+
 void Store::signalPendingActionsChanged() {
     if (m_bulkDepth > 0) { m_pendingQueueChanged = true; return; }
     emit pendingActionsChanged({});
@@ -453,10 +466,16 @@ bool Store::initializeSchema(QString* error) {
         for (const auto& stmt : splitStatements(QString::fromUtf8(schema::kUpgradeToV5)))
             if (!q.exec(stmt)) return fail(q.lastError().text());
     }
+    if (version < 6) {
+        for (const auto& stmt : splitStatements(QString::fromUtf8(schema::kUpgradeToV6)))
+            if (!q.exec(stmt)) return fail(q.lastError().text());
+    }
     if (!hasFeedPreferences(m_db))
         return fail(QStringLiteral("Incompatible feed preferences. Keep the original database as a backup."));
     if (!hasFilterColumns(m_db))
         return fail(QStringLiteral("Incompatible article rules. Keep the original database as a backup."));
+    if (!hasTagTables(m_db))
+        return fail(QStringLiteral("Incompatible Read Later tags. Keep the original database as a backup."));
     if (schemaVersion() != schema::kVersion || !hasQueueColumns(m_db))
         return fail(QStringLiteral("Incompatible action queue. Keep the original database as a backup."));
     q.finish();
@@ -1247,6 +1266,7 @@ QString Store::viewWhere(const ViewSelector& view, QVariantList& binds, const QS
         where = "a.feed_id IN (SELECT f.id FROM feeds f JOIN accounts ac ON ac.id = f.account_id WHERE ac.kind = 'readlater')"; break;
     case ViewKind::Folder: binds << view.id; where = "a.feed_id IN (" + folderFeeds + ")"; break;
     case ViewKind::Feed: binds << view.id; where = "a.feed_id = ?"; break;
+    case ViewKind::Tag: binds << view.id; where = "a.id IN (SELECT article_id FROM saved_item_tags WHERE tag_id = ?)"; break;
     // Outside the sticky clause too: a row kept on screen leaves with its day.
     case ViewKind::Today:
         binds << view.day.start << view.day.end;
@@ -1894,24 +1914,31 @@ std::optional<UndoReadResult> Store::undoMarkRead(qint64 accountId, const QList<
 }
 
 qint64 Store::saveReadLater(qint64 feedId, const QString& url, qint64 now) {
+    // The row and its saved item commit together, so a save never leaves an article without its uid.
+    if (!beginBulk()) return 0;
+    qint64 id = 0;
     QSqlQuery find(m_db);
     find.prepare("SELECT id FROM articles WHERE feed_id = ? AND guid = ?");
     find.addBindValue(feedId); find.addBindValue(url);
-    if (exec(find, "saveReadLater/find") && find.next()) {
-        const qint64 id = find.value(0).toLongLong();
+    if (!exec(find, "saveReadLater/find")) return endBulk(false), 0;
+    if (find.next()) {
+        id = find.value(0).toLongLong();
         find.finish();
         QSqlQuery q(m_db);
         q.prepare("UPDATE articles SET is_read = 0, published_at = ?, fetched_at = ? WHERE id = ?");
         q.addBindValue(now); q.addBindValue(now); q.addBindValue(id);
-        if (!exec(q, "saveReadLater/revive")) return 0;
+        if (!exec(q, "saveReadLater/revive")) return endBulk(false), 0;
         signalArticlesChanged(id);
-        return id;
+    } else {
+        find.finish();
+        ArticleRecord a;
+        a.feedId = feedId; a.guid = url; a.url = url; a.title = url;
+        a.contentHtml = QStringLiteral("<p><a href=\"%1\">%1</a></p>").arg(url.toHtmlEscaped());
+        a.publishedAt = now; a.fetchedAt = now;
+        id = insertRemoteArticle(a);
     }
-    ArticleRecord a;
-    a.feedId = feedId; a.guid = url; a.url = url; a.title = url;
-    a.contentHtml = QStringLiteral("<p><a href=\"%1\">%1</a></p>").arg(url.toHtmlEscaped());
-    a.publishedAt = now; a.fetchedAt = now;
-    return insertRemoteArticle(a);
+    const bool saved = id > 0 && ensureSavedItem(id, now);
+    return endBulk(saved) && saved ? id : 0;
 }
 
 void Store::setReadLaterContent(qint64 articleId, const QString& title, const QString& author, const QString& html) {
@@ -1923,6 +1950,225 @@ void Store::setReadLaterContent(qint64 articleId, const QString& title, const QS
     q.addBindValue(nullIfEmpty(title)); q.addBindValue(nullIfEmpty(author)); q.addBindValue(content); q.addBindValue(content);
     q.addBindValue(nullIfEmpty(HtmlText::toPlainText(html))); q.addBindValue(articleId);
     if (exec(q, "setReadLaterContent")) signalArticlesChanged();
+}
+
+// ---- Read Later tags --------------------------------------------------
+
+QString Store::tagLabel(const QString& text) {
+    QString label = text.normalized(QString::NormalizationForm_C).simplified();
+    label.removeIf([](QChar c) { return c.category() == QChar::Other_Control; });
+    return label.simplified();
+}
+
+QString Store::tagKey(const QString& text) {
+    // Compatibility forms (full-width letters, ligatures) and case, including ß and SS, fold together.
+    // Upper-casing first applies the full mappings that folding one character at a time would miss.
+    return tagLabel(text).normalized(QString::NormalizationForm_KC).toUpper().toCaseFolded()
+        .normalized(QString::NormalizationForm_KC);
+}
+
+// The article becomes a saved item if it belongs to Read Later. savedAt 0 dates it by its arrival.
+bool Store::ensureSavedItem(qint64 articleId, qint64 savedAt) {
+    QSqlQuery insert(m_db);
+    insert.prepare("INSERT OR IGNORE INTO saved_items(article_id, uid, saved_at) "
+                   "SELECT a.id, lower(hex(randomblob(16))), COALESCE(?, a.fetched_at) FROM articles a "
+                   "JOIN feeds f ON f.id = a.feed_id JOIN accounts ac ON ac.id = f.account_id "
+                   "WHERE a.id = ? AND ac.kind = 'readlater'");
+    insert.addBindValue(savedAt > 0 ? QVariant(savedAt) : QVariant(QMetaType::fromType<qint64>()));
+    insert.addBindValue(articleId);
+    if (!exec(insert, "ensureSavedItem")) return false;
+    QSqlQuery found(m_db);
+    found.prepare("SELECT 1 FROM saved_items WHERE article_id = ?");
+    found.addBindValue(articleId);
+    return exec(found, "ensureSavedItem/found") && found.next();
+}
+
+std::optional<QString> Store::savedItemUid(qint64 articleId) const {
+    QSqlQuery q(m_db);
+    q.prepare("SELECT uid FROM saved_items WHERE article_id = ?");
+    q.addBindValue(articleId);
+    if (!exec(q, "savedItemUid")) return std::nullopt;
+    if (q.next()) return q.value(0).toString();
+    if (q.lastError().isValid()) return std::nullopt;
+    return QString();
+}
+
+std::optional<QList<TagRecord>> Store::tags() const {
+    QSqlQuery q(m_db);
+    q.prepare("SELECT t.id, t.label, COUNT(l.article_id) FROM tags t LEFT JOIN saved_item_tags l ON l.tag_id = t.id "
+              "GROUP BY t.id ORDER BY t.key, t.id");
+    if (!exec(q, "tags")) return std::nullopt;
+    QList<TagRecord> out;
+    while (q.next()) out.append({q.value(0).toLongLong(), q.value(1).toString(), q.value(2).toInt()});
+    if (q.lastError().isValid()) return std::nullopt;
+    return out;
+}
+
+std::optional<QList<TagRecord>> Store::articleTags(qint64 articleId) const {
+    QSqlQuery q(m_db);
+    q.prepare("SELECT t.id, t.label FROM saved_item_tags l JOIN tags t ON t.id = l.tag_id WHERE l.article_id = ? "
+              "ORDER BY t.key, t.id");
+    q.addBindValue(articleId);
+    if (!exec(q, "articleTags")) return std::nullopt;
+    QList<TagRecord> out;
+    while (q.next()) out.append({q.value(0).toLongLong(), q.value(1).toString(), 1});
+    if (q.lastError().isValid()) return std::nullopt;
+    return out;
+}
+
+std::optional<qint64> Store::tagIdByKey(const QString& key) const {
+    QSqlQuery q(m_db);
+    q.prepare("SELECT id FROM tags WHERE key = ?");
+    q.addBindValue(key);
+    if (!exec(q, "tagIdByKey")) return std::nullopt;
+    return q.next() ? q.value(0).toLongLong() : 0;
+}
+
+namespace {
+QString tagLabelError(const QString& label) {
+    if (Store::tagKey(label).isEmpty()) return QStringLiteral("Enter a tag name.");
+    if (Store::tagLabel(label).size() > Store::kMaxTagLength)
+        return QStringLiteral("Tag names can be at most %1 characters long.").arg(Store::kMaxTagLength);
+    return {};
+}
+const QString kTagWriteFailed = QStringLiteral("Could not save the tag.");
+TagChange tagFound(qint64 id) { TagChange r; r.id = id; return r; }
+TagChange tagRefused(const QString& error) { TagChange r; r.error = error; return r; }
+}
+
+// Inside the caller's transaction.
+TagChange Store::findOrCreateTag(const QString& label) {
+    if (const auto error = tagLabelError(label); !error.isEmpty()) return tagRefused(error);
+    const QString key = tagKey(label);
+    const auto existing = tagIdByKey(key);
+    if (!existing) return tagRefused(kTagWriteFailed);
+    if (*existing) return tagFound(*existing);
+    QSqlQuery q(m_db);
+    q.prepare("INSERT INTO tags(label, key) VALUES (?, ?)");
+    q.addBindValue(tagLabel(label));
+    q.addBindValue(key);
+    if (!exec(q, "createTag")) return tagRefused(kTagWriteFailed);
+    signalTagsChanged();
+    return tagFound(q.lastInsertId().toLongLong());
+}
+
+TagChange Store::createTag(const QString& label) {
+    if (const auto error = tagLabelError(label); !error.isEmpty()) return tagRefused(error);
+    if (!beginBulk()) return tagRefused(kTagWriteFailed);
+    auto result = findOrCreateTag(label);
+    if (!endBulk(result.ok()) && result.ok()) return tagRefused(kTagWriteFailed);
+    return result;
+}
+
+TagChange Store::tagArticle(qint64 articleId, const QString& label) {
+    if (const auto error = tagLabelError(label); !error.isEmpty()) return tagRefused(error);
+    if (!beginBulk()) return tagRefused(kTagWriteFailed);
+    if (!ensureSavedItem(articleId)) {
+        // Nothing was written unless the lookup itself failed.
+        const bool failed = m_bulkFailed;
+        endBulk(!failed);
+        return tagRefused(failed ? kTagWriteFailed : QStringLiteral("Only articles saved to Read Later can have tags."));
+    }
+    auto result = findOrCreateTag(label);
+    if (result.ok()) {
+        QSqlQuery q(m_db);
+        q.prepare("INSERT OR IGNORE INTO saved_item_tags(article_id, tag_id) VALUES (?, ?)");
+        q.addBindValue(articleId);
+        q.addBindValue(result.id);
+        if (!exec(q, "tagArticle")) result = tagRefused(kTagWriteFailed);
+        else if (q.numRowsAffected() > 0) { signalTagsChanged(); signalArticlesChanged(); }
+    }
+    if (!endBulk(result.ok()) && result.ok()) return tagRefused(kTagWriteFailed);
+    return result;
+}
+
+bool Store::untagArticle(qint64 articleId, qint64 tagId) {
+    if (!beginBulk()) return false;
+    QSqlQuery q(m_db);
+    q.prepare("DELETE FROM saved_item_tags WHERE article_id = ? AND tag_id = ?");
+    q.addBindValue(articleId);
+    q.addBindValue(tagId);
+    const bool ok = exec(q, "untagArticle");
+    if (ok && q.numRowsAffected() > 0) { signalTagsChanged(); signalArticlesChanged(); }
+    return endBulk(ok);
+}
+
+TagChange Store::renameTag(qint64 id, const QString& label) {
+    if (const auto error = tagLabelError(label); !error.isEmpty()) return tagRefused(error);
+    if (!beginBulk()) return tagRefused(kTagWriteFailed);
+    const QString key = tagKey(label);
+    auto result = tagFound(id);
+    QSqlQuery current(m_db);
+    current.prepare("SELECT label FROM tags WHERE id = ?");
+    current.addBindValue(id);
+    const auto other = exec(current, "renameTag/current") ? tagIdByKey(key) : std::nullopt;
+    if (!other) {
+        result = tagRefused(kTagWriteFailed);
+    } else if (!current.next()) {
+        result = tagRefused(QStringLiteral("This tag no longer exists."));
+    } else if (*other && *other != id) {
+        QSqlQuery named(m_db);
+        named.prepare("SELECT label FROM tags WHERE id = ?");
+        named.addBindValue(*other);
+        if (!exec(named, "renameTag/conflict") || !named.next()) result = tagRefused(kTagWriteFailed);
+        else {
+            result = tagRefused(QStringLiteral("A tag named “%1” already exists.").arg(named.value(0).toString()));
+            result.conflictId = *other;
+            result.conflictLabel = named.value(0).toString();
+        }
+    } else if (current.value(0).toString() != tagLabel(label)) {
+        QSqlQuery q(m_db);
+        q.prepare("UPDATE tags SET label = ?, key = ? WHERE id = ?");
+        q.addBindValue(tagLabel(label));
+        q.addBindValue(key);
+        q.addBindValue(id);
+        if (!exec(q, "renameTag")) result = tagRefused(kTagWriteFailed);
+        else signalTagsChanged();
+    }
+    // A refused rename wrote nothing: end it as a success, which is no failed write.
+    const bool refused = !result.ok() && result.error != kTagWriteFailed;
+    if (!endBulk(result.ok() || refused) && result.ok()) return tagRefused(kTagWriteFailed);
+    return result;
+}
+
+bool Store::mergeTags(qint64 from, qint64 into) {
+    if (from == into || !beginBulk()) return false;
+    QSqlQuery both(m_db);
+    both.prepare("SELECT COUNT(*) FROM tags WHERE id IN (?, ?)");
+    both.addBindValue(from);
+    both.addBindValue(into);
+    bool ok = exec(both, "mergeTags/exist") && both.next() && both.value(0).toInt() == 2;
+    both.finish();
+    if (ok) {
+        // OR IGNORE: an article carrying both tags keeps one link.
+        QSqlQuery move(m_db);
+        move.prepare("INSERT OR IGNORE INTO saved_item_tags(article_id, tag_id) SELECT article_id, ? FROM saved_item_tags WHERE tag_id = ?");
+        move.addBindValue(into);
+        move.addBindValue(from);
+        QSqlQuery unlink(m_db);
+        unlink.prepare("DELETE FROM saved_item_tags WHERE tag_id = ?");
+        unlink.addBindValue(from);
+        QSqlQuery drop(m_db);
+        drop.prepare("DELETE FROM tags WHERE id = ?");
+        drop.addBindValue(from);
+        ok = exec(move, "mergeTags/move") && exec(unlink, "mergeTags/unlink") && exec(drop, "mergeTags/drop")
+             && drop.numRowsAffected() == 1;
+    }
+    if (ok) { signalTagsChanged(); signalArticlesChanged(); }
+    return endBulk(ok) && ok;
+}
+
+bool Store::removeTag(qint64 id) {
+    if (!beginBulk()) return false;
+    QSqlQuery unlink(m_db);
+    unlink.prepare("DELETE FROM saved_item_tags WHERE tag_id = ?");
+    unlink.addBindValue(id);
+    QSqlQuery drop(m_db);
+    drop.prepare("DELETE FROM tags WHERE id = ?");
+    drop.addBindValue(id);
+    const bool ok = exec(unlink, "removeTag/unlink") && exec(drop, "removeTag") && drop.numRowsAffected() == 1;
+    if (ok) { signalTagsChanged(); signalArticlesChanged(); }
+    return endBulk(ok) && ok;
 }
 
 QSet<QString> Store::remoteIdsForAccount(qint64 accountId) const {
@@ -2124,6 +2370,15 @@ UnreadCounts Store::unreadCounts(bool includeHidden, std::optional<DayInterval> 
         addToFolders(c.starredPerFolder, feedId, n);
         if (feedIsReadLater.value(feedId)) c.readLaterStarred += n;
         c.starredPerAccount[feedAccount.value(feedId)] += n;
+    }
+    for (const bool starred : {false, true}) {
+        QSqlQuery tagged(m_db);
+        tagged.prepare(QStringLiteral("SELECT l.tag_id, COUNT(*) FROM saved_item_tags l JOIN articles a ON a.id = l.article_id "
+                                      "WHERE %1 GROUP BY l.tag_id")
+                           .arg(starred ? QStringLiteral("a.is_starred = 1")
+                                        : QStringLiteral("a.is_read = 0") + (includeHidden ? QString() : QStringLiteral(" AND ") + kVisible)));
+        exec(tagged, "unreadCounts/tags");
+        while (tagged.next()) (starred ? c.starredPerTag : c.perTag)[tagged.value(0).toLongLong()] = tagged.value(1).toInt();
     }
     if (!today) return c;
     // Both scans use the flag's (flag, published_at) index.

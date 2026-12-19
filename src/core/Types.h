@@ -64,6 +64,13 @@ struct ArticleRecord {
     bool hiddenByRule() const { return filtered && !isStarred; }
 };
 
+// A Read Later tag. items: the saved articles it is on.
+struct TagRecord {
+    qint64 id = 0;
+    QString label;
+    int items = 0;
+};
+
 struct RemoteStateIds {
     QSet<QString> unreadRemoteIds, starredRemoteIds;
 };
@@ -81,7 +88,7 @@ struct PendingAction {
 // Which articles a view covers. The values are shared with QML and stored settings; 0 and 1 were
 // the Unread and Starred views, which are now filters (ViewFilter) over every scope. Append new
 // kinds: never renumber.
-enum class ViewKind { ReadLater = 2, All = 3, Folder = 4, Feed = 5, Today = 6 };
+enum class ViewKind { ReadLater = 2, All = 3, Folder = 4, Feed = 5, Today = 6, Tag = 7 };
 
 // Publication times from start, inclusive, to end, exclusive, in seconds since the epoch.
 struct DayInterval {
@@ -107,7 +114,7 @@ enum class ViewFilter { All = 0, Unread = 1, Starred = 2 };
 struct ViewSelector {
     bool operator==(const ViewSelector&) const = default;
     ViewKind kind = ViewKind::All;
-    qint64 id = 0;             // folder or feed id for Folder/Feed
+    qint64 id = 0;             // folder, feed or tag id for Folder/Feed/Tag
     qint64 accountId = 0;      // 0 = any account; otherwise restrict to that account's feeds
     ViewFilter filter = ViewFilter::All;
     bool includeHidden = false;  // also list articles a rule hides
