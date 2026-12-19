@@ -1,5 +1,7 @@
 #include <QtTest>
 #include <thread>
+#include <limits>
+#include <ctime>
 #include <QTemporaryDir>
 #include <QFile>
 #include <QFileInfo>
@@ -476,6 +478,7 @@ private slots:
             QVERIFY(q.exec("ALTER TABLE pending_actions DROP COLUMN delivery_started"));
             QVERIFY(q.exec("DROP TABLE filter_rules"));
             QVERIFY(q.exec("ALTER TABLE articles DROP COLUMN filtered"));
+            QVERIFY(q.exec("DROP INDEX articles_published"));
             QVERIFY(q.exec("UPDATE schema_version SET version=1"));
             const QStringList seed = {
                 "INSERT INTO accounts(id, kind, name, auth_token, last_sync_at) VALUES (1, 'local', 'Local', NULL, 0), (2, 'freshrss', 'FR', 'tok', 1234)",
@@ -568,9 +571,10 @@ private slots:
             while (q.next()) { ++tables; QVERIFY2(q.value(1).toString().contains("AUTOINCREMENT"), qPrintable(q.value(0).toString())); }
             QCOMPARE(tables, 5);
             QVERIFY(q.exec("SELECT COUNT(*) FROM sqlite_master WHERE (type = 'trigger' AND tbl_name = 'articles') OR "
-                           "(type = 'index' AND name IN ('articles_feed_pub', 'articles_unread', 'articles_starred', 'articles_remote'))"));
+                           "(type = 'index' AND name IN ('articles_feed_pub', 'articles_unread', 'articles_starred', 'articles_remote', "
+                           "'articles_published'))"));
             QVERIFY(q.next());
-            QCOMPARE(q.value(0).toInt(), 8);
+            QCOMPARE(q.value(0).toInt(), 9);
             QVERIFY(q.exec("SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%_new'"));
             QVERIFY(q.next());
             QCOMPARE(q.value(0).toInt(), 0);
@@ -828,6 +832,132 @@ private slots:
         QVERIFY(!s.article(byGuid("a1"))->isRead);
         QCOMPARE(s.unreadAccountIds(sel(ViewKind::All, 0, ViewFilter::Starred)).size(), 0);
         QCOMPARE(s.unreadAccountIds(sel(ViewKind::All, 0, ViewFilter::Unread)).size(), 1);
+    }
+    void localDaySpansTheCalendarDay_data() {
+        QTest::addColumn<QDate>("date");
+        QTest::addColumn<int>("hours");
+        QTest::newRow("spring forward") << QDate(2026, 3, 29) << 23;
+        QTest::newRow("ordinary") << QDate(2026, 6, 15) << 24;
+        QTest::newRow("fall back") << QDate(2026, 10, 25) << 25;
+    }
+    void localDaySpansTheCalendarDay() {
+        QFETCH(QDate, date);
+        QFETCH(int, hours);
+        const QTimeZone zone("Europe/Bratislava");
+        QVERIFY(zone.isValid());
+        for (const QTime time : {QTime(0, 0), QTime(2, 30), QTime(12, 0), QTime(23, 59, 59)}) {
+            const auto day = localDay(QDateTime(date, time, zone));
+            QCOMPARE(QDateTime::fromSecsSinceEpoch(day.start, zone), QDateTime(date, {0, 0}, zone));
+            QCOMPARE(QDateTime::fromSecsSinceEpoch(day.end, zone), QDateTime(date.addDays(1), {0, 0}, zone));
+            QCOMPARE(day.end - day.start, qint64(hours) * 3600);
+            QCOMPARE(localDay(QDateTime::fromSecsSinceEpoch(day.end - 1, zone)), day);
+            QCOMPARE(localDay(QDateTime::fromSecsSinceEpoch(day.end, zone)).start, day.end);
+        }
+    }
+    void localDayStartsAtTheFirstMomentOfTheDay() {
+        // Where a clock change skips midnight, the day starts at the first local time that exists.
+        for (const auto* name : {"America/Santiago", "America/Havana", "Asia/Beirut", "Pacific/Kiritimati", "UTC"}) {
+            const QTimeZone zone(name);
+            if (!zone.isValid()) continue;
+            for (QDate date(2026, 1, 1); date.year() == 2026; date = date.addDays(1)) {
+                const auto day = localDay(QDateTime(date, {12, 0}, zone));
+                QCOMPARE(QDateTime::fromSecsSinceEpoch(day.start, zone).date(), date);
+                QCOMPARE(QDateTime::fromSecsSinceEpoch(day.start - 1, zone).date(), date.addDays(-1));
+                QCOMPARE(QDateTime::fromSecsSinceEpoch(day.end, zone).date(), date.addDays(1));
+            }
+        }
+    }
+    void localDayEndsAtTheNextDayThatExists() {
+        // Samoa skipped 30 December 2011 when it crossed the date line.
+        const QTimeZone zone("Pacific/Apia");
+        if (!zone.isValid()) QSKIP("no Pacific/Apia time zone data");
+        const auto day = localDay(QDateTime({2011, 12, 29}, {12, 0}, zone));
+        QCOMPARE(QDateTime::fromSecsSinceEpoch(day.start, zone), QDateTime({2011, 12, 29}, {0, 0}, zone));
+        QCOMPARE(QDateTime::fromSecsSinceEpoch(day.end, zone), QDateTime({2011, 12, 31}, {0, 0}, zone));
+        QCOMPARE(day.end - day.start, qint64(24 * 3600));
+    }
+    void localDayFollowsTheSystemTimeZone() {
+        // The window's clock reads local time, so a new system zone moves the day.
+        const QByteArray saved = qgetenv("TZ");
+        const bool had = qEnvironmentVariableIsSet("TZ");
+        const auto restore = qScopeGuard([&] {
+            if (had) qputenv("TZ", saved); else qunsetenv("TZ");
+            tzset();
+        });
+        qputenv("TZ", "Europe/Bratislava");
+        tzset();
+        const QDateTime noon({2026, 3, 29}, {12, 0});
+        QCOMPARE(noon.timeSpec(), Qt::LocalTime);
+        const auto spring = localDay(noon);
+        QCOMPARE(spring.end - spring.start, qint64(23 * 3600));
+        QCOMPARE(QDateTime::fromSecsSinceEpoch(spring.start, QTimeZone::UTC), QDateTime({2026, 3, 28}, {23, 0}, QTimeZone::UTC));
+        const auto instant = QDateTime({2026, 6, 15}, {23, 30}, QTimeZone("Europe/Bratislava"));
+        const auto here = localDay(QDateTime::fromSecsSinceEpoch(instant.toSecsSinceEpoch()));
+        qputenv("TZ", "America/Los_Angeles");
+        tzset();
+        const auto there = localDay(QDateTime::fromSecsSinceEpoch(instant.toSecsSinceEpoch()));
+        QVERIFY(here != there);
+        QCOMPARE(QDateTime::fromSecsSinceEpoch(there.start, QTimeZone::UTC), QDateTime({2026, 6, 15}, {7, 0}, QTimeZone::UTC));
+    }
+    void todayViewCoversOneLocalDay_data() { localDaySpansTheCalendarDay_data(); }
+    void todayViewCoversOneLocalDay() {
+        QFETCH(QDate, date);
+        const QTimeZone zone("Europe/Bratislava");
+        const auto day = localDay(QDateTime(date, {12, 0}, zone));   // the fixed clock
+        Store s; QVERIFY(s.open(":memory:"));
+        auto f = makeFixture(&s);
+        AccountRecord other; other.kind = "freshrss"; other.name = "FR"; const qint64 accB = s.addAccount(other);
+        FeedRecord fb; fb.accountId = accB; fb.url = "https://fr/feed"; fb.title = "FR"; const qint64 feedFr = s.upsertFeed(fb);
+        const auto at = [](const QString& guid, qint64 secs) {
+            auto it = item(guid, "Story " + guid, 1);
+            it.publishedAt = QDateTime::fromSecsSinceEpoch(secs, QTimeZone::UTC);
+            return it;
+        };
+        // The hour the clocks change falls between midnight and three in the morning.
+        s.upsertArticles(f.feedA, {at("yesterday", day.start - 1), at("midnight", day.start), at("night", day.start + 9000),
+                                   at("late", day.end - 1), at("tomorrow", day.end), at("future", day.end + 3 * 86400)}, 1000);
+        s.upsertArticles(feedFr, {at("remote", day.start + 43200)}, 1000);
+        const auto guids = [](const QList<ArticleRecord>& rows) {
+            QStringList out;
+            for (const auto& a : rows) out << a.title.section(' ', 1);   // list pages leave out the guid
+            return out;
+        };
+        const auto id = [&](const QString& guid) { for (const auto& a : s.articles({ViewKind::All})) if (a.guid == guid) return a.id; return qint64(0); };
+        const auto today = [&](ViewFilter filter = ViewFilter::All, qint64 account = 0) {
+            ViewSelector v; v.kind = ViewKind::Today; v.accountId = account; v.filter = filter; v.day = day;
+            return v;
+        };
+        QCOMPARE(guids(s.articles(today())), QStringList({"late", "remote", "night", "midnight"}));
+        QCOMPARE(guids(s.articlePage(today()).rows), QStringList({"late", "remote", "night", "midnight"}));
+        QCOMPARE(guids(s.search(today(), "story")), QStringList({"late", "remote", "night", "midnight"}));
+        QCOMPARE(guids(s.search(today(), "yesterday")), QStringList());
+        QCOMPARE(s.unreadCount(today()), 4);
+        QCOMPARE(guids(s.articles(today(ViewFilter::All, accB))), QStringList({"remote"}));
+        QVERIFY(s.articles(ViewSelector{ViewKind::Today}).isEmpty());   // no day, no articles
+
+        s.setRead(id("night"), true);
+        s.setStarred(id("late"), true);
+        s.setStarred(id("tomorrow"), true);
+        QCOMPARE(guids(s.articles(today(ViewFilter::Unread))), QStringList({"late", "remote", "midnight"}));
+        QCOMPARE(guids(s.articles(today(ViewFilter::Starred))), QStringList({"late"}));
+        QCOMPARE(guids(s.articles(today(ViewFilter::Unread, f.acc))), QStringList({"late", "midnight"}));
+
+        const auto c = s.unreadCounts(false, day);
+        QCOMPARE(c.today, 3);
+        QCOMPARE(c.todayPerAccount.value(f.acc), 2);
+        QCOMPARE(c.todayPerAccount.value(accB), 1);
+        QCOMPARE(c.todayStarred, 1);
+        QCOMPARE(c.todayStarredPerAccount.value(f.acc), 1);
+        QCOMPARE(c.total, 6);
+        QCOMPARE(s.unreadCounts().today, 0);   // without a day there is no Today count
+
+        const auto marked = s.markAllRead(today(ViewFilter::Unread, f.acc), 2000);
+        QCOMPARE(marked.changed, 2);
+        QCOMPARE(marked.idsByAccount.value(f.acc).size(), 2);
+        for (const auto* guid : {"yesterday", "tomorrow", "future", "remote"}) QVERIFY2(!s.article(id(guid))->isRead, guid);
+        QCOMPARE(s.markAllRead(today(), 2000).changed, 1);
+        for (const auto* guid : {"yesterday", "tomorrow", "future"}) QVERIFY2(!s.article(id(guid))->isRead, guid);
+        QCOMPARE(s.unreadCounts(false, day).today, 0);
     }
     void markAllReadRespectsCutoff() {
         // The cut is arrival time (fetched_at), not published_at: it matches FreshRSS's crawl-time ts.
@@ -1353,6 +1483,14 @@ private slots:
         time("save regex", [&] { QVERIFY(s.saveFilterRule(regex).error.isEmpty()); });
         time("counts", [&] { QCOMPARE(s.unreadCounts().total, rows - rows / 5); });
         time("first page", [&] { QCOMPARE(s.articlePage({}).rows.size(), ArticlePage::size); });
+        // The sidebar's counts with a Today badge, and the Today list, for one day of 28.
+        ViewSelector today; today.kind = ViewKind::Today; today.day = localDay(QDateTime({2025, 9, 14}, {0, 0}, QTimeZone::UTC));
+        int published = 0;
+        for (int i = 0; i < rows; ++i) published += i % 28 == 13 && i % 10 != 0 && i % 10 != 5;
+        time("counts with today", [&] { QCOMPARE(s.unreadCounts(false, today.day).today, published); });
+        time("today first page", [&] { QCOMPARE(s.articlePage(today).rows.size(), ArticlePage::size); });
+        today.filter = ViewFilter::Unread;
+        time("today unread first page", [&] { QCOMPARE(s.articlePage(today).rows.size(), ArticlePage::size); });
         // Without the visibility predicate, as before rules existed.
         time("counts with hidden", [&] { QCOMPARE(s.unreadCounts(true).total, rows); });
         ViewSelector all; all.includeHidden = true;
@@ -1365,6 +1503,268 @@ private slots:
         QCOMPARE(s.articles({ViewKind::Feed, f.feedB}).size(), 0);
     }
 
+    // Accounts and folders page through exactly their articles in list order, whatever share of the
+    // library they hold: in both directions, across equal dates, with every filter and with hidden rows.
+    void scopedPagesFollowTheListOrder_data() {
+        QTest::addColumn<int>("window");
+        QTest::newRow("narrow window") << 8;
+        QTest::newRow("default window") << 0;
+    }
+    void scopedPagesFollowTheListOrder() {
+        QFETCH(int, window);
+        const auto previous = window ? Store::setOrderedWindow(window) : 0;
+        const auto restore = qScopeGuard([&] { if (window) Store::setOrderedWindow(previous); });
+        Store s; QVERIFY(s.open(":memory:"));
+        AccountRecord a; a.kind = "local"; a.name = "A"; const qint64 accA = s.addAccount(a);
+        AccountRecord b; b.kind = "freshrss"; b.name = "B"; const qint64 accB = s.addAccount(b);
+        FolderRecord top; top.accountId = accA; top.title = "Top"; const qint64 topId = s.upsertFolder(top);
+        FolderRecord sub; sub.accountId = accA; sub.title = "Sub"; sub.parentId = topId; const qint64 subId = s.upsertFolder(sub);
+        // Account C stopped syncing: all of its articles are older than everyone else's.
+        AccountRecord c; c.kind = "freshrss"; c.name = "C"; const qint64 accC = s.addAccount(c);
+        FolderRecord archive; archive.accountId = accC; archive.title = "Archive"; const qint64 archiveId = s.upsertFolder(archive);
+        QList<qint64> feeds;
+        for (int i = 0; i < 8; ++i) {
+            FeedRecord f; f.accountId = i < 5 ? accA : i == 5 ? accB : accC; f.url = QString("https://f/%1").arg(i); f.title = f.url;
+            if (i < 2) f.folderId = topId; else if (i < 4) f.folderId = subId; else if (i == 6) f.folderId = archiveId;
+            feeds << s.upsertFeed(f);
+        }
+        quint32 seed = 7;
+        const auto next = [&seed] { seed = seed * 1103515245u + 12345u; return (seed >> 16) & 0x7fff; };
+        QHash<qint64, QList<ParsedItem>> byFeed;
+        for (int i = 0; i < 400; ++i) {
+            // Feed 4 is rare (2%), so its account is sparse in any window. Dates repeat often.
+            const int f = i % 50 == 0 ? 4 : int(next() % 6 == 4 ? 5 : next() % 6);
+            auto it = item(QString::number(i), (next() % 5 == 0 ? "Sponsored " : "Story ") + QString::number(i), 1);
+            it.publishedAt = QDateTime::fromSecsSinceEpoch(1700000000 + qint64(next() % 120) * 60, QTimeZone::UTC);
+            byFeed[feeds[f]] << it;
+        }
+        for (int i = 0; i < 160; ++i) {
+            auto it = item("stale" + QString::number(i), (next() % 5 == 0 ? "Sponsored " : "Old ") + QString::number(i), 1);
+            it.publishedAt = QDateTime::fromSecsSinceEpoch(1600000000 + qint64(next() % 60) * 60, QTimeZone::UTC);
+            byFeed[feeds[6 + i % 2]] << it;
+        }
+        for (auto it = byFeed.cbegin(); it != byFeed.cend(); ++it) QVERIFY(s.upsertArticles(it.key(), *it, 100).ok);
+        for (const auto& row : s.articles({ViewKind::All}, 1000)) {
+            if (next() % 3 == 0) s.setRead(row.id, true);
+            if (next() % 3 != 0) s.setStarred(row.id, true);   // enough that Starred also merges
+        }
+        FilterRule rule; rule.pattern = "sponsored";
+        QVERIFY(s.saveFilterRule(rule).error.isEmpty());
+        struct Scope { const char* name; ViewKind kind; qint64 id, account; QList<int> feeds; };
+        const QList<Scope> scopes = {{"account A", ViewKind::All, 0, accA, {0, 1, 2, 3, 4}}, {"account B", ViewKind::All, 0, accB, {5}},
+                                     {"top folder", ViewKind::Folder, topId, 0, {0, 1, 2, 3}}, {"sub folder", ViewKind::Folder, subId, 0, {2, 3}},
+                                     {"sub folder in A", ViewKind::Folder, subId, accA, {2, 3}},
+                                     {"stale account C", ViewKind::All, 0, accC, {6, 7}}, {"archive folder", ViewKind::Folder, archiveId, 0, {6}},
+                                     {"archive folder in C", ViewKind::Folder, archiveId, accC, {6}}};
+        // Rows a reader cleared (hidden), keeps on screen (sticky) and has marked unread meanwhile.
+        QSet<qint64> skipped, held;
+        QList<qint64> alsoUnread;
+        for (const auto& row : s.articles({ViewKind::All, 0, 0, ViewFilter::All, true}, 2000)) {
+            if (row.id % 11 == 0) skipped.insert(row.id);
+            else if (row.id % 7 == 0) held.insert(row.id);
+            else if (row.id % 9 == 0) alsoUnread << row.id;
+        }
+        int checked = 0;
+        for (const auto& scope : scopes) {
+            for (const auto filter : {ViewFilter::All, ViewFilter::Unread, ViewFilter::Starred}) {
+                for (const bool hidden : {false, true}) {
+                  for (const bool sets : {false, true}) {
+                    const auto hide = sets ? skipped : QSet<qint64>();
+                    const auto sticky = sets ? held : QSet<qint64>();
+                    const auto revived = sets ? alsoUnread : QList<qint64>();
+                    ViewSelector view; view.kind = scope.kind; view.id = scope.id; view.accountId = scope.account;
+                    view.filter = filter; view.includeHidden = hidden;
+                    // The expected list, from single-feed pages.
+                    QList<ArticleRecord> expected;
+                    for (const int f : scope.feeds) {
+                        ViewSelector one = view; one.kind = ViewKind::Feed; one.id = feeds[f]; one.accountId = 0;
+                        const auto page = s.articlePage(one, {}, {}, hide, sticky, 1000);
+                        QVERIFY(page.ok && !page.next);
+                        expected << page.rows;
+                    }
+                    std::sort(expected.begin(), expected.end(), [](const auto& x, const auto& y) {
+                        return std::tie(x.publishedAt, x.id) > std::tie(y.publishedAt, y.id);
+                    });
+                    QList<qint64> want, wantUnread;
+                    for (const auto& row : expected) {
+                        want << row.id;
+                        if (!row.isRead || revived.contains(row.id)) wantUnread << row.id;
+                    }
+                    const QByteArray what = QByteArray(scope.name) + " filter " + QByteArray::number(int(filter))
+                        + (hidden ? " with hidden" : "") + (sets ? " with id sets" : "");
+                    QList<qint64> older;
+                    std::optional<ArticleCursor> cursor;
+                    do {
+                        const auto page = s.articlePage(view, {}, cursor, hide, sticky, 7);
+                        QVERIFY2(page.ok, what.constData());
+                        for (const auto& row : page.rows) older << row.id;
+                        cursor = page.next;
+                    } while (cursor);
+                    QVERIFY2(older == want, what.constData());
+                    // Back up from below the last row with newerArticles.
+                    QList<qint64> newer;
+                    std::optional<ArticleCursor> before = ArticleCursor{0, 0};
+                    while (before) {
+                        const auto page = s.newerArticles(view, {}, *before, hide, sticky, 7);
+                        QVERIFY2(page.ok, what.constData());
+                        for (auto row = page.rows.crbegin(); row != page.rows.crend(); ++row) newer << row->id;
+                        before = page.rows.isEmpty() || !page.next ? std::nullopt
+                                                                   : std::optional(ArticleCursor{page.rows.first().publishedAt, page.rows.first().id});
+                    }
+                    std::reverse(newer.begin(), newer.end());
+                    QVERIFY2(newer == want, what.constData());
+                    // N from the top: each next unread article, including those marked unread meanwhile.
+                    QList<qint64> unread;
+                    ArticleCursor from{std::numeric_limits<qint64>::max(), std::numeric_limits<qint64>::max()};
+                    while (const auto hit = s.nextUnreadAfter(view, {}, from, hide, sticky, revived)) {
+                        unread << hit->id;
+                        from = {hit->publishedAt, hit->id};
+                    }
+                    QVERIFY2(unread == wantUnread, what.constData());
+                    checked += want.size();
+                  }
+                }
+            }
+        }
+        QVERIFY(checked > 2000);
+    }
+    // The first page of an account or folder: one that holds most of the library, and one that holds
+    // a small part of it.
+    void scopedPageTimings() {
+        Store s; QVERIFY(s.open(":memory:"));
+        AccountRecord big; big.kind = "local"; big.name = "Big"; const qint64 bigAcc = s.addAccount(big);
+        AccountRecord small; small.kind = "freshrss"; small.name = "Small"; const qint64 smallAcc = s.addAccount(small);
+        FolderRecord fo; fo.accountId = bigAcc; fo.title = "Most"; const qint64 most = s.upsertFolder(fo);
+        fo.title = "Few"; const qint64 few = s.upsertFolder(fo);
+        QList<qint64> feeds;
+        for (int i = 0; i < 10; ++i) {
+            FeedRecord f; f.accountId = bigAcc; f.url = QString("https://big/%1").arg(i); f.title = f.url;
+            f.folderId = i < 5 ? most : (i == 9 ? few : std::optional<qint64>());
+            feeds << s.upsertFeed(f);
+        }
+        FeedRecord sf; sf.accountId = smallAcc; sf.url = "https://small/0"; sf.title = sf.url; const qint64 smallFeed = s.upsertFeed(sf);
+        // 100k articles over three years. The small account has 2%, the Few folder 1%.
+        constexpr int rows = 100000;
+        QHash<qint64, QList<ParsedItem>> byFeed;
+        for (int i = 0; i < rows; ++i) {
+            const qint64 feed = i % 50 == 0 ? smallFeed : i % 100 == 1 ? feeds[9] : feeds[i % 9];
+            auto it = item(QString::number(i), "Story " + QString::number(i), 1);
+            it.publishedAt = QDateTime::fromSecsSinceEpoch(1700000000 + qint64(i) * 900, QTimeZone::UTC);
+            byFeed[feed] << it;
+        }
+        for (auto it = byFeed.cbegin(); it != byFeed.cend(); ++it) QVERIFY(s.upsertArticles(it.key(), *it, 100).ok);
+        const auto time = [&](const char* what, ViewSelector view) {
+            QElapsedTimer timer; timer.start();
+            const auto page = s.articlePage(view);
+            const auto ms = timer.elapsed();
+            QCOMPARE(page.rows.size(), ArticlePage::size);
+            const auto next = s.articlePage(view, {}, page.next);
+            QCOMPARE(next.rows.size(), ArticlePage::size);
+            qInfo() << what << "first page ms" << ms;
+        };
+        ViewSelector all; all.accountId = bigAcc;
+        time("big account", all);
+        all.accountId = smallAcc;
+        time("small account", all);
+        ViewSelector folder; folder.kind = ViewKind::Folder; folder.id = most;
+        time("big folder", folder);
+        folder.id = few;
+        time("small folder", folder);
+        folder.id = most; folder.filter = ViewFilter::Unread;
+        time("big folder unread", folder);
+        // An account that stopped syncing, and its archive folder: 20 feeds, 30k articles, all older
+        // than everything above.
+        AccountRecord stale; stale.kind = "freshrss"; stale.name = "Stale"; const qint64 staleAcc = s.addAccount(stale);
+        fo.accountId = staleAcc; fo.title = "Archive"; const qint64 archiveId = s.upsertFolder(fo);
+        QHash<qint64, QList<ParsedItem>> old;
+        QList<qint64> staleFeeds;
+        for (int i = 0; i < 20; ++i) {
+            FeedRecord f; f.accountId = staleAcc; f.url = QString("https://stale/%1").arg(i); f.title = f.url;
+            if (i < 10) f.folderId = archiveId;
+            staleFeeds << s.upsertFeed(f);
+        }
+        for (int i = 0; i < 30000; ++i) {
+            auto it = item("old" + QString::number(i), "Old " + QString::number(i), 1);
+            it.publishedAt = QDateTime::fromSecsSinceEpoch(1600000000 + qint64(i) * 900, QTimeZone::UTC);
+            old[staleFeeds[i % 20]] << it;
+        }
+        for (auto it = old.cbegin(); it != old.cend(); ++it) QVERIFY(s.upsertArticles(it.key(), *it, 100).ok);
+        all.accountId = staleAcc; all.filter = ViewFilter::All;
+        time("stale account", all);
+        ViewSelector archived; archived.kind = ViewKind::Folder; archived.id = archiveId;
+        time("archive folder", archived);
+        // A stale account with one huge feed and many small ones.
+        AccountRecord lopsided; lopsided.kind = "freshrss"; lopsided.name = "Lopsided"; const qint64 lopsidedAcc = s.addAccount(lopsided);
+        QHash<qint64, QList<ParsedItem>> skewed;
+        for (int i = 0; i < 300; ++i) {
+            FeedRecord f; f.accountId = lopsidedAcc; f.url = QString("https://lopsided/%1").arg(i); f.title = f.url;
+            const qint64 feed = s.upsertFeed(f);
+            for (int j = 0; j < (i == 0 ? 30000 : 5); ++j) {
+                auto it = item(QString("l%1-%2").arg(i).arg(j), "Lopsided", 1);
+                it.publishedAt = QDateTime::fromSecsSinceEpoch(1500000000 + qint64(j) * 600 + i, QTimeZone::UTC);
+                skewed[feed] << it;
+            }
+        }
+        for (auto it = skewed.cbegin(); it != skewed.cend(); ++it) QVERIFY(s.upsertArticles(it.key(), *it, 100).ok);
+        all.accountId = lopsidedAcc;
+        time("one huge feed among small ones", all);
+        // A refresh deep in the big account: the list holds 3000 rows.
+        all.accountId = bigAcc;
+        {
+            QElapsedTimer timer; timer.start();
+            const auto deep = s.articlePage(all, {}, {}, {}, {}, 3000);
+            QCOMPARE(deep.rows.size(), 3000);
+            qInfo() << "big account 3000-row refresh ms" << timer.elapsed();
+        }
+        // A reader who keeps up: about one article in 500 is unread, spread over the years, and the
+        // list holds the rows read during this visit (Unread keeps them until left).
+        QVERIFY(s.markAllRead({ViewKind::All}, 1000).changed == rows + 30000 + 30000 + 299 * 5);
+        const auto everything = s.articles({ViewKind::All}, rows, 0, Store::Fields::List);
+        QSet<qint64> kept;
+        for (int i = 0; i < everything.size(); ++i) {
+            if (i % 499 == 3) s.setRead(everything[i].id, false);
+            else if (i < 40 && i % 2) kept.insert(everything[i].id);
+        }
+        const auto timeAny = [&](const char* what, ViewSelector view) {
+            for (const bool keeping : {false, true}) {
+            const auto held = keeping ? kept : QSet<qint64>();
+            QElapsedTimer timer; timer.start();
+            auto page = s.articlePage(view, {}, {}, {}, held);
+            QVERIFY(page.ok);
+            const auto first = timer.elapsed();
+            timer.restart();
+            if (page.next) QVERIFY(s.articlePage(view, {}, page.next, {}, held).ok);
+            const auto second = timer.elapsed();
+            timer.restart();
+            const auto unread = s.nextUnreadAfter(view, {}, {everything[rows / 2].publishedAt, everything[rows / 2].id}, {}, held);
+            QVERIFY(unread || view.accountId == smallAcc || view.filter == ViewFilter::Starred);
+            qInfo() << what << (keeping ? "holding rows," : "") << "few unread: first page" << page.rows.size() << "rows ms" << first
+                    << "second page ms" << second << "next unread ms" << timer.elapsed();
+            }
+        };
+        all.accountId = bigAcc; all.filter = ViewFilter::Unread;
+        timeAny("big account", all);
+        // A backlog elsewhere: the lopsided account's 31k articles stay unread.
+        {
+            ViewSelector backlog; backlog.accountId = lopsidedAcc;
+            for (const auto& row : s.articles(backlog, 40000, 0, Store::Fields::List)) s.setRead(row.id, false);
+            ViewSelector few; few.kind = ViewKind::Folder; few.id = archiveId; few.filter = ViewFilter::Unread;
+            QElapsedTimer timer; timer.start();
+            const auto page = s.articlePage(few);
+            QVERIFY(page.ok);
+            const auto first = timer.elapsed();
+            timer.restart();
+            const auto next = s.nextUnreadAfter(few, {}, {std::numeric_limits<qint64>::max(), 0}, {}, {});
+            qInfo() << "archive folder unread, backlog elsewhere: first page" << page.rows.size() << "rows ms" << first
+                    << "next unread ms" << timer.elapsed() << bool(next);
+        }
+        all.accountId = smallAcc;
+        timeAny("small account", all);
+        folder.id = most;
+        timeAny("big folder", folder);
+        folder.filter = ViewFilter::Starred;
+        timeAny("big folder starred", folder);
+    }
     void searchUsesPrefixMatching() {
         Store s; QVERIFY(s.open(":memory:"));
         auto f = makeFixture(&s);
@@ -1946,6 +2346,104 @@ private slots:
         QCOMPARE(snapshot.articles(all).size(), 1);
         QVERIFY(snapshot.articles(all).first().filtered);
         QCOMPARE(snapshot.unreadTotal(0, true), std::optional<qint64>(1));
+    }
+    void publishedIndexUpgradeRollsBackAndRetries() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("v4.db");
+        qint64 starred = 0;
+        {
+            Store s; QVERIFY(s.open(path));
+            const auto f = makeFixture(&s);
+            s.upsertArticles(f.feedA, {item("g1", "Old news", 1), item("g2", "Starred news", 2)}, 10);
+            starred = s.articles({ViewKind::All}).first().id;
+            s.setStarred(starred, true);
+            s.setRead(starred, true);
+            QVERIFY(s.enqueueAction({0, f.acc, starred, "star", {}, 5}) > 0);
+        }
+        const auto cleanup = qScopeGuard([] { QSqlDatabase::removeDatabase("v4"); });
+        const auto indexed = [](QSqlQuery& q) {
+            return q.exec("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'articles_published'") && q.next();
+        };
+        {
+            auto db = QSqlDatabase::addDatabase("QSQLITE", "v4");
+            db.setDatabaseName(path);
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            // The v4 library as RILL-38 left it.
+            QVERIFY(q.exec("DROP INDEX articles_published"));
+            QVERIFY(q.exec("UPDATE schema_version SET version=4"));
+            QVERIFY(q.exec("CREATE TRIGGER reject_v5 BEFORE UPDATE ON schema_version BEGIN SELECT RAISE(ABORT,'stop'); END"));
+            {
+                Store failed; QString error;
+                QVERIFY(!failed.open(path, &error));
+                QVERIFY(!error.isEmpty());
+            }
+            QVERIFY(q.exec("SELECT version FROM schema_version"));
+            QVERIFY(q.next()); QCOMPARE(q.value(0).toInt(), 4);
+            q.finish();
+            QVERIFY(!indexed(q));                                        // nothing half-applied
+            {
+                // Queries still read it: an older window may keep the library at version 4
+                // after the package was upgraded, and launching Rill only raises that window.
+                Store snapshot; QString error;
+                QVERIFY2(snapshot.openSnapshot(path, &error), qPrintable(error));
+                QCOMPARE(snapshot.articles({ViewKind::All}).size(), 2);
+                ViewSelector account; account.accountId = snapshot.accounts().first().id;
+                QCOMPARE(snapshot.articlePage(account).rows.size(), 2);
+                QCOMPARE(snapshot.schemaVersion(), 4);
+            }
+            QVERIFY(q.exec("DROP TRIGGER reject_v5"));
+            {
+                // An older schema still needs the upgrade, which an older open window keeps from running.
+                QVERIFY(q.exec("UPDATE schema_version SET version=3"));
+                Store snapshot; QString error;
+                QVERIFY(!snapshot.openSnapshot(path, &error));
+                QVERIFY2(error.contains("Open it once") && error.contains("Quit any running Rill first"), qPrintable(error));
+                QVERIFY(q.exec("UPDATE schema_version SET version=4"));
+            }
+            db.close();
+        }
+        {
+            Store s; QVERIFY(s.open(path));
+            QCOMPARE(s.schemaVersion(), schema::kVersion);
+            QCOMPARE(s.articles({ViewKind::All}).size(), 2);
+            const auto kept = *s.article(starred);
+            QVERIFY(kept.isStarred && kept.isRead);
+            QCOMPARE(s.pendingActionsFor(s.feed(kept.feedId)->accountId, starred).size(), 1);
+        }
+        auto db = QSqlDatabase::database("v4");
+        QVERIFY(db.open());
+        QSqlQuery q(db);
+        QVERIFY(indexed(q));
+        // The newest-first page walks the index instead of sorting the library.
+        QVERIFY(q.exec("EXPLAIN QUERY PLAN SELECT a.id FROM articles a WHERE (a.filtered = 0 OR a.is_starred = 1) "
+                       "ORDER BY a.published_at DESC, a.id DESC LIMIT 201"));
+        const auto plan = [&q] {
+            QStringList steps;
+            while (q.next()) steps << q.value(3).toString();
+            return steps.join('\n');
+        };
+        QString steps = plan();
+        QVERIFY2(steps.contains("articles_published") && !steps.contains("TEMP B-TREE"), qPrintable(steps));
+        // Today searches the same index by range.
+        QVERIFY(q.exec("EXPLAIN QUERY PLAN SELECT a.id FROM articles a WHERE a.published_at >= 1 AND a.published_at < 2 "
+                       "AND (a.filtered = 0 OR a.is_starred = 1) ORDER BY a.published_at DESC, a.id DESC LIMIT 201"));
+        steps = plan();
+        QVERIFY2(steps.contains("articles_published") && !steps.contains("TEMP B-TREE"), qPrintable(steps));
+        // A feed and the Unread switch keep their narrower indexes.
+        QVERIFY(q.exec("EXPLAIN QUERY PLAN SELECT a.id FROM articles a WHERE a.feed_id = 1 AND (a.filtered = 0 OR a.is_starred = 1) "
+                       "ORDER BY a.published_at DESC, a.id DESC LIMIT 201"));
+        steps = plan();
+        QVERIFY2(steps.contains("articles_feed_pub"), qPrintable(steps));
+        QVERIFY(q.exec("EXPLAIN QUERY PLAN SELECT a.id FROM articles a WHERE a.is_read = 0 AND (a.filtered = 0 OR a.is_starred = 1) "
+                       "ORDER BY a.published_at DESC, a.id DESC LIMIT 201"));
+        steps = plan();
+        QVERIFY2(steps.contains("articles_unread"), qPrintable(steps));
+        q.finish();
+        db.close();
+        Store snapshot; QString error;
+        QVERIFY2(snapshot.openSnapshot(path, &error), qPrintable(error));
+        QCOMPARE(snapshot.articles({ViewKind::All}).size(), 2);
     }
     void snapshotRequiresHiddenArticleColumns() {
         QTemporaryDir dir;

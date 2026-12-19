@@ -128,6 +128,25 @@ void ArticleListModel::setFilter(ViewFilter filter) {
     resetPages(true);
 }
 
+void ArticleListModel::setDay(DayInterval day) {
+    if (day == m_view.day) return;
+    // Every loaded row left with the old day. Start the new one from its newest article, as
+    // another filter does, rather than at the old window's place.
+    m_view.day = day;
+    m_sticky.clear();
+    m_heldPreviews.clear();
+    m_hidden.clear();
+    m_clearedPreviews.clear();
+    // An open article from another day sits outside every row of this one. J and K start from
+    // the top instead of continuing from its place. One still in the day keeps its place, even
+    // when a filter or search leaves it out of the list.
+    if (m_current) {
+        const auto open = m_store.articlesByIds({m_current}, Store::Fields::List);
+        if (open.isEmpty() || open.first().publishedAt < day.start || open.first().publishedAt >= day.end) m_current = 0;
+    }
+    resetPages(true);
+}
+
 void ArticleListModel::setIncludeHidden(bool include) {
     if (include == m_view.includeHidden) return;
     m_view.includeHidden = include;

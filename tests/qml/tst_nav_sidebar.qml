@@ -836,6 +836,31 @@ Item {
             }
         }
 
+        function test_todayFollowsTheTopRow_data() {
+            return [{tag: "dark12", dark: true, size: 12}, {tag: "light20", dark: false, size: 20}]
+        }
+        function test_todayFollowsTheTopRow(data) {
+            try {
+                verify(TestSeed.setTheme(data.dark, data.size))
+                const win = activeWindow()
+                const sidebar = win.parts.sidebar
+                tryVerify(() => sidebar.activeFocus)
+                wait(100) // let the article list finish incubating rows before changing its model
+                compare(App.viewKind, 3)
+                keyClick(Qt.Key_Down)
+                compare(App.viewKind, 6); compare(sidebar.currentRow, rowOf("smart", "Today"))
+                verify(sidebar.activeFocus)
+                compare(App.articles.count, 0)                       // the seeded articles are from 2025
+                const lv = find(sidebar, c => c.contentY !== undefined && c.currentIndex !== undefined)
+                const label = find(lv.itemAtIndex(sidebar.currentRow), c => c.text === "Today" && c.truncated !== undefined)
+                verify(label && label.visible && !label.truncated)
+                keyClick(Qt.Key_Down); compare(App.viewKind, 2)
+                keyClick(Qt.Key_Up); compare(App.viewKind, 6)
+                verify(sidebar.activeFocus)
+            } finally {
+                TestSeed.setTheme(true, 12)
+            }
+        }
         function test_selectionSurvivesFolderToggle() {
             sb.selectRow(rowOf("feed", "Beta"))
             setTechExpanded(false)

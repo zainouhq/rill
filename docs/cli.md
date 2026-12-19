@@ -1,6 +1,10 @@
 # Query the local library
 
-Use an existing library created by the current Rill schema. Queries read one
+Use an existing library created by the current Rill schema. Queries also read
+a version 4 library, which differs only by an index, so they keep working while
+an older Rill window that is still open holds the library at version 4. Without
+that index, listing a large library is slower; quit the older window and open
+Rill once to upgrade. An older schema needs that upgrade before queries work. Queries read one
 committed SQLite snapshot, even with Rill open. They never start the GUI,
 refresh feeds, forward requests, migrate the library or mark articles read.
 Unsaved GUI changes become visible after commit. SQLite may use WAL shared
@@ -32,7 +36,12 @@ A bare word such as `help`, or a command combined with launch options such as
 feed links and OPML files still open or forward as before.
 
 For `articles` and `search`, choose `--scope all` (default, including saved
-articles), `read-later`, `feed:ID` or `folder:ID` (includes descendants).
+articles), `today`, `read-later`, `feed:ID` or `folder:ID` (includes descendants).
+`today` lists what the GUI's Today row lists: articles published from local
+midnight up to the next one, in this machine's time zone (set `TZ` to choose
+another), including links saved to Read Later that day. Each invocation takes
+the day at the moment it runs, so a cursor from `--scope today` belongs to its
+day: after midnight, paging on with it returns no more rows.
 Combine with either `--unread` or `--starred`. A scope outside the requested
 account returns no rows. Search uses the GUI's expanded matching by default.
 Choose `--mode expanded` or `--mode exact` explicitly to override it.

@@ -50,6 +50,10 @@ Accounts stays hidden until you press `Left` on the subscriptions pane; `Right` 
   `Ctrl+3`) shows Starred, Unread or All. In Unread and Starred, subscriptions with nothing to
   show are hidden. The one you have open stays until you move to another, and failing feeds
   always show. The mode is remembered and Rill opens in it.
+- **Today.** The Today row lists articles published on the current local day, in the account and
+  mode you have chosen. As in All Articles, that includes links saved to Read Later today. It
+  moves to the new day at midnight, after the computer wakes and when the time zone changes.
+  Mark all read there marks only those articles, on a server too.
 - **Hide articles.** In Settings (`Ctrl+,`) → Hidden articles, choose **Add rule…** and enter a
   word, phrase or regular expression to match in titles, summaries or both. Words and phrases
   match whole words, and case is ignored (a regular expression can start with `(?-i)` to match
@@ -310,15 +314,22 @@ Website opens the live page automatically, including its remote resources,
 even when images in feed and Reader text are blocked. Press Left or Escape
 to close it. T and Right switch views without changing the default.
 
-Rill upgrades compatible version 1, 2 and 3 databases to version 4 on first open.
+Rill upgrades compatible version 1, 2, 3 and 4 databases to version 5 on first open.
 Quit all running copies and back up your library first. Feeds set to always use
 Reader View keep Reader as their default, and all other feeds use Feed. The
 version 1 upgrade records which queued edits may already have reached the
 server. Existing queued edits are treated as potentially sent so undo can
 correct them on the next sync. Version 4 adds rules that hide articles; an
-upgraded library starts with none, so every article stays visible. Failed
-upgrades roll back. Earlier builds cannot open a version 4 database, and the
-`rill` query commands of an earlier build report it as created by a newer version.
+upgraded library starts with none, so every article stays visible. Version 5
+adds an index that keeps the first page of All Articles and Today quick in large
+libraries, and that of an account or folder with many recent articles; it
+changes no articles, flags or queued edits. The query commands also read a
+version 4 library, more slowly, so they keep working while an older Rill window
+is still open after a package upgrade. Quit that window and open Rill once to
+upgrade. Failed upgrades roll back. Earlier builds cannot open a version 5
+database: their window reports an incompatible development database, and their
+`rill` query commands report one created by a newer version. Use this build, or
+restore the backup you made before upgrading as described below.
 
 Incompatible development databases are left intact. Use a fresh path with
 `--db` to try this build. You can export

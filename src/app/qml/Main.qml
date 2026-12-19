@@ -312,6 +312,7 @@ ApplicationWindow {
         // The confirmation threshold and action must use the same search snapshot.
         const searching = App.articles.searchQuery.trim().length > 0
         const n = searching ? App.prepareMarkAllRead() : App.unreadCountInView(App.viewKind, App.viewId)
+        if (n < 0) return                                       // Today moved to a new day; a toast says so
         const skipped = App.hasReadOnlyUnread()
         if (n === 0) {
             if (skipped)
@@ -320,7 +321,7 @@ ApplicationWindow {
         }
         if (n > 50) {
             const count = searching ? n : App.prepareMarkAllRead()
-            if (!count) return
+            if (count <= 0) return
             confirmAction = "markAllRead"
             confirm.message = "Mark all " + count + " unread articles in this view as read?"
                               + (skipped ? " Articles in read-only accounts will stay unread." : "")

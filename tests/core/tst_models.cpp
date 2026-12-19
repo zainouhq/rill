@@ -445,16 +445,16 @@ private slots:
         QAbstractItemModelTester tester(&m);
         AccountsModel accounts(s);
         m.setMode(ViewFilter::Unread);
-        QCOMPARE(titles(m), QStringList({"All Unread", "Read Later", "Local", "Tech", "Alpha", "Beta"}));
+        QCOMPARE(titles(m), QStringList({"All Unread", "Today", "Read Later", "Local", "Tech", "Alpha", "Beta"}));
         FilterRule rule; rule.pattern = "rust";
         QVERIFY(s.saveFilterRule(rule).error.isEmpty());
-        QCOMPARE(titles(m), QStringList({"All Unread", "Read Later", "Local", "Beta"}));
+        QCOMPARE(titles(m), QStringList({"All Unread", "Today", "Read Later", "Local", "Beta"}));
         QCOMPARE(role(m, 0, "unreadCount").toInt(), 1);
         QCOMPARE(role(accounts, 0, "unreadCount").toInt(), 1);
         QCOMPARE(role(accounts, 1, "unreadCount").toInt(), 1);
         m.setIncludeHidden(true);
         accounts.setIncludeHidden(true);
-        QCOMPARE(titles(m), QStringList({"All Unread", "Read Later", "Local", "Tech", "Alpha", "Beta"}));
+        QCOMPARE(titles(m), QStringList({"All Unread", "Today", "Read Later", "Local", "Tech", "Alpha", "Beta"}));
         QCOMPARE(role(m, 0, "unreadCount").toInt(), 3);
         QCOMPARE(role(accounts, 0, "unreadCount").toInt(), 3);
     }
@@ -521,7 +521,7 @@ private slots:
         }
         Store reopened; QVERIFY(reopened.open(path));
         SidebarModel m(reopened);
-        QCOMPARE(titles(m).mid(3), QStringList({"Beta", "Tech", "Alpha"}));
+        QCOMPARE(titles(m).mid(4), QStringList({"Beta", "Tech", "Alpha"}));
     }
 
     void sidebarMovesWholeBranchesAcrossFilteredLists() {
@@ -546,16 +546,16 @@ private slots:
                 return m.reorder(rows.indexOf(source), rows.indexOf(target), where);
             };
             QVERIFY(move("Beta", "Tech", "before"));
-            QCOMPARE(titles(m).mid(3), QStringList({"Beta", "Tech", "Aardvark", "Alpha", "Zebra", "Other"}));
+            QCOMPARE(titles(m).mid(4), QStringList({"Beta", "Tech", "Aardvark", "Alpha", "Zebra", "Other"}));
             QVERIFY(move("Other", "Tech", "inside"));
             QVERIFY(move("Beta", "Other", "inside"));
             QCOMPARE(s.feed(f.feedB)->folderId.value(), other);
             m.setMode(ViewFilter::Unread);
-            QCOMPARE(titles(m).mid(3), QStringList({"Tech", "Alpha", "Other", "Beta"}));
+            QCOMPARE(titles(m).mid(4), QStringList({"Tech", "Alpha", "Other", "Beta"}));
             QVERIFY(move("Other", "Alpha", "before"));
             QVERIFY(move("Beta", "Alpha", "after"));
             m.setMode(ViewFilter::All);
-            QCOMPARE(titles(m).mid(3), QStringList({"Tech", "Aardvark", "Other", "Alpha", "Beta", "Zebra"}));
+            QCOMPARE(titles(m).mid(4), QStringList({"Tech", "Aardvark", "Other", "Alpha", "Beta", "Zebra"}));
             QVERIFY(move("Other", "Beta", "after"));
             QVERIFY(move("Other", "Local", "root"));
             QVERIFY(move("Alpha", "Other", "before"));
@@ -564,7 +564,7 @@ private slots:
         }
         Store s; QVERIFY(s.open(path));
         SidebarModel m(s);
-        QCOMPARE(titles(m).mid(3), QStringList({"Tech", "Beta", "Aardvark", "Zebra", "Alpha", "Other"}));
+        QCOMPARE(titles(m).mid(4), QStringList({"Tech", "Beta", "Aardvark", "Zebra", "Alpha", "Other"}));
         QCOMPARE(s.feed(f.feedB)->folderId.value(), f.folder);
         const auto feeds = s.subscriptions(f.acc).feeds.value(f.folder);
         for (int i = 1; i < feeds.size(); ++i) QVERIFY(feeds[i-1].sortOrder < feeds[i].sortOrder);
@@ -603,10 +603,10 @@ private slots:
         auto beta = *s.feed(f.feedB);
         beta.title = "Renamed";
         QVERIFY(s.editFeedDetails(beta, false));
-        QCOMPARE(titles(m).mid(3), QStringList({"Renamed", "Tech", "Alpha"}));
+        QCOMPARE(titles(m).mid(4), QStringList({"Renamed", "Tech", "Alpha"}));
         beta.folderId = f.folder;
         QVERIFY(s.editFeedDetails(beta, true));
-        QCOMPARE(titles(m).mid(3), QStringList({"Tech", "Alpha", "Renamed"}));
+        QCOMPARE(titles(m).mid(4), QStringList({"Tech", "Alpha", "Renamed"}));
     }
 
     void staleAddressEdit() {
@@ -744,30 +744,30 @@ private slots:
         QVERIFY(s.moveFolder(f.folder, middle));  // parent inserted after its child
         SidebarModel m(s, ViewFilter::Unread);
         QAbstractItemModelTester tester(&m);
-        QCOMPARE(m.rows()[3].itemId, top);
-        QCOMPARE(m.rows()[3].unread, 2);
-        QCOMPARE(m.rows()[5].depth, 3);
-        QCOMPARE(m.rows()[6].depth, 4);
+        QCOMPARE(m.rows()[4].itemId, top);
+        QCOMPARE(m.rows()[4].unread, 2);
+        QCOMPARE(m.rows()[6].depth, 3);
+        QCOMPARE(m.rows()[7].depth, 4);
         m.toggleFolder(middle);
-        m.toggleFolder(top);
-        QCOMPARE(m.rowCount(), 5);
-        QCOMPARE(m.rows()[4].title, "Beta");
-        m.rebuild();
         m.toggleFolder(top);
         QCOMPARE(m.rowCount(), 6);
-        QVERIFY(!m.rows()[4].expanded);
+        QCOMPARE(m.rows()[5].title, "Beta");
+        m.rebuild();
+        m.toggleFolder(top);
+        QCOMPARE(m.rowCount(), 7);
+        QVERIFY(!m.rows()[5].expanded);
         m.toggleFolder(middle);
-        QCOMPARE(m.rows()[6].title, "Alpha");
+        QCOMPARE(m.rows()[7].title, "Alpha");
         const auto id = s.articles({ViewKind::Feed, f.feedA}).first().id;
         s.setStarred(id, true);
         m.setMode(ViewFilter::Starred);
-        QCOMPARE(m.rows()[3].unread, 1);
+        QCOMPARE(m.rows()[4].unread, 1);
         m.setHeld(ViewKind::Folder, f.folder);
         s.setStarred(id, false);
-        QCOMPARE(m.rowCount(), 6);
+        QCOMPARE(m.rowCount(), 7);
         QCOMPARE(m.rows().last().itemId, f.folder);
         m.setHeld(ViewKind::All, 0);
-        QCOMPARE(m.rowCount(), 2);
+        QCOMPARE(m.rowCount(), 3);
     }
     void movedBranchLeavesFilteredSearch() {
         Store s; QVERIFY(s.open(":memory:"));
@@ -787,25 +787,25 @@ private slots:
         const Fx f = seed(s);
         SidebarModel m(s);
         QAbstractItemModelTester tester(&m);
-        QCOMPARE(m.rowCount(), 6);
-        const QStringList titles = {"All Articles", "Read Later", "Local", "Tech", "Alpha", "Beta"};
-        for (int i = 0; i < 6; ++i) QCOMPARE(role(m, i, "title").toString(), titles[i]);
+        QCOMPARE(m.rowCount(), 7);
+        const QStringList titles = {"All Articles", "Today", "Read Later", "Local", "Tech", "Alpha", "Beta"};
+        for (int i = 0; i < titles.size(); ++i) QCOMPARE(role(m, i, "title").toString(), titles[i]);
         QCOMPARE(role(m, 0, "viewKind").toInt(), int(ViewKind::All));
-        QCOMPARE(role(m, 1, "viewKind").toInt(), int(ViewKind::ReadLater));
-        QCOMPARE(role(m, 2, "kind").toString(), "account");
-        QCOMPARE(role(m, 2, "viewKind").toInt(), -1);
-        QCOMPARE(role(m, 3, "viewKind").toInt(), int(ViewKind::Folder));
-        QCOMPARE(role(m, 3, "itemId").toLongLong(), f.folder);
-        QCOMPARE(role(m, 4, "depth").toInt(), 2);
-        QCOMPARE(role(m, 4, "viewKind").toInt(), int(ViewKind::Feed));
-        QCOMPARE(role(m, 4, "itemId").toLongLong(), f.feedA);
-        QCOMPARE(role(m, 5, "depth").toInt(), 1);
+        QCOMPARE(role(m, 2, "viewKind").toInt(), int(ViewKind::ReadLater));
+        QCOMPARE(role(m, 3, "kind").toString(), "account");
+        QCOMPARE(role(m, 3, "viewKind").toInt(), -1);
+        QCOMPARE(role(m, 4, "viewKind").toInt(), int(ViewKind::Folder));
+        QCOMPARE(role(m, 4, "itemId").toLongLong(), f.folder);
+        QCOMPARE(role(m, 5, "depth").toInt(), 2);
+        QCOMPARE(role(m, 5, "viewKind").toInt(), int(ViewKind::Feed));
+        QCOMPARE(role(m, 5, "itemId").toLongLong(), f.feedA);
+        QCOMPARE(role(m, 6, "depth").toInt(), 1);
         QCOMPARE(role(m, 0, "unreadCount").toInt(), 3);
-        QCOMPARE(role(m, 2, "unreadCount").toInt(), 3);
-        QCOMPARE(role(m, 3, "unreadCount").toInt(), 2);
+        QCOMPARE(role(m, 3, "unreadCount").toInt(), 3);
         QCOMPARE(role(m, 4, "unreadCount").toInt(), 2);
-        QCOMPARE(role(m, 5, "unreadCount").toInt(), 1);
-        QCOMPARE(m.rowForView(int(ViewKind::Feed), f.feedB), 5);
+        QCOMPARE(role(m, 5, "unreadCount").toInt(), 2);
+        QCOMPARE(role(m, 6, "unreadCount").toInt(), 1);
+        QCOMPARE(m.rowForView(int(ViewKind::Feed), f.feedB), 6);
         QCOMPARE(m.rowForView(int(ViewKind::Feed), 999), -1);
     }
     void emptyTitledFeedFallsBackToHostInSidebar() {
@@ -828,10 +828,10 @@ private slots:
         s.setRead(rows[0].id, true);
         QCOMPARE(reset.count(), 0);
         QVERIFY(changed.count() >= 1);
-        QCOMPARE(role(m, 5, "unreadCount").toInt(), 0);
+        QCOMPARE(role(m, 6, "unreadCount").toInt(), 0);
         QCOMPARE(role(m, 0, "unreadCount").toInt(), 2);
         s.setStarred(rows[0].id, true);
-        QCOMPARE(role(m, 5, "unreadCount").toInt(), 0);              // All mode badges count unread only
+        QCOMPARE(role(m, 6, "unreadCount").toInt(), 0);              // All mode badges count unread only
         QCOMPARE(reset.count(), 0);
     }
     void sidebarSmartBadgesFollowAccountFilter() {
@@ -845,22 +845,150 @@ private slots:
         SidebarModel m(s);
         m.setMode(ViewFilter::Starred);
         QCOMPARE(role(m, 0, "unreadCount").toInt(), 1);              // All Starred
-        QCOMPARE(role(m, 1, "unreadCount").toInt(), 0);              // Read Later: nothing starred there
+        QCOMPARE(role(m, 2, "unreadCount").toInt(), 0);              // Read Later: nothing starred there
         m.setMode(ViewFilter::Unread);
         QCOMPARE(role(m, 0, "unreadCount").toInt(), 4);
-        QCOMPARE(role(m, 1, "unreadCount").toInt(), 1);
+        QCOMPARE(role(m, 2, "unreadCount").toInt(), 1);
         m.setAccountFilter(accB);
         QCOMPARE(role(m, 0, "unreadCount").toInt(), 0);
-        QCOMPARE(role(m, 1, "unreadCount").toInt(), 0);
+        QCOMPARE(role(m, 2, "unreadCount").toInt(), 0);
         m.setAccountFilter(f.acc);
         QCOMPARE(role(m, 0, "unreadCount").toInt(), 3);
-        QCOMPARE(role(m, 1, "unreadCount").toInt(), 0);
+        QCOMPARE(role(m, 2, "unreadCount").toInt(), 0);
         m.setMode(ViewFilter::Starred);
         QCOMPARE(role(m, 0, "unreadCount").toInt(), 1);
         m.setAccountFilter(rlAcc);
         QCOMPARE(role(m, 0, "unreadCount").toInt(), 0);
         m.setMode(ViewFilter::Unread);
+        QCOMPARE(role(m, 2, "unreadCount").toInt(), 1);
+    }
+    void sidebarTodayRowCountsTheLocalDay() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const Fx f = seed(s);
+        const auto day = [](int d) { return localDay(QDateTime({2025, 9, d}, {8, 0}, QTimeZone::UTC)); };
+        AccountRecord b; b.kind = "freshrss"; b.name = "FR"; const qint64 accB = s.addAccount(b);
+        SidebarModel m(s);
+        QAbstractItemModelTester tester(&m);
+        QCOMPARE(role(m, 1, "title").toString(), "Today");
+        QCOMPARE(role(m, 1, "viewKind").toInt(), int(ViewKind::Today));
+        QCOMPARE(role(m, 1, "kind").toString(), "smart");
+        QCOMPARE(role(m, 1, "unreadCount").toInt(), 0);              // no day yet
+        QCOMPARE(m.rowForView(int(ViewKind::Today), 0), 1);
+        QVERIFY(m.contains(ViewKind::Today, 0));
+        QSignalSpy reset(&m, &QAbstractItemModel::modelReset);
+        m.setToday(day(2));
+        QCOMPARE(m.today(), day(2));
+        QCOMPARE(role(m, 1, "unreadCount").toInt(), 1);              // Rust two
+        m.setToday(day(3));
+        QCOMPARE(role(m, 1, "unreadCount").toInt(), 1);              // Gardening
+        QCOMPARE(reset.count(), 0);                                  // a new day keeps the rows and the selection
+        const auto two = s.articles({ViewKind::Feed, f.feedA})[0];
+        m.setToday(day(2));
+        s.setStarred(two.id, true);
+        s.setRead(two.id, true);
+        QCOMPARE(role(m, 1, "unreadCount").toInt(), 0);
+        m.setMode(ViewFilter::Starred);
+        QVERIFY(m.shows(ViewKind::Today, 0));
+        QCOMPARE(role(m, 1, "unreadCount").toInt(), 1);              // starred today, read or not
+        m.setToday(day(1));
+        QCOMPARE(role(m, 1, "unreadCount").toInt(), 0);
+        m.setMode(ViewFilter::Unread);
+        QCOMPARE(role(m, 1, "title").toString(), "Today");
         QCOMPARE(role(m, 1, "unreadCount").toInt(), 1);
+        m.setAccountFilter(accB);
+        QCOMPARE(role(m, 1, "unreadCount").toInt(), 0);
+        m.setAccountFilter(f.acc);
+        QCOMPARE(role(m, 1, "unreadCount").toInt(), 1);
+    }
+    void articleModelTodayFollowsTheDay() {
+        Store s; QVERIFY(s.open(":memory:"));
+        seed(s);
+        const auto day = [](int d) { return localDay(QDateTime({2025, 9, d}, {8, 0}, QTimeZone::UTC)); };
+        ArticleListModel m(s);
+        QAbstractItemModelTester tester(&m);
+        ViewSelector today; today.kind = ViewKind::Today; today.day = day(1);
+        m.setView(today);
+        QCOMPARE(m.rowCount(), 1);
+        QCOMPARE(role(m, 0, "title").toString(), "Rust one");
+        m.setSearchQuery("rust");
+        QSignalSpy view(&m, &ArticleListModel::viewChanged);
+        m.setDay(day(2));
+        QCOMPARE(m.view().day, day(2));
+        QCOMPARE(m.searchQuery(), "rust");                           // midnight keeps the search
+        QCOMPARE(m.rowCount(), 1);
+        QCOMPARE(role(m, 0, "title").toString(), "Rust two");
+        m.setDay(day(3));
+        QCOMPARE(m.rowCount(), 0);
+        m.setSearchQuery("");
+        QCOMPARE(m.rowCount(), 1);
+        QCOMPARE(role(m, 0, "title").toString(), "Gardening");
+        QCOMPARE(view.count(), 0);                                   // still the same view
+        m.setDay(day(4));
+        QCOMPARE(m.rowCount(), 0);
+    }
+    void articleModelTodayStartsTheNewDayAtItsNewestArticle() {
+        // Overnight, more articles arrive than the open window holds. The list must start at the newest.
+        Store s; QVERIFY(s.open(":memory:"));
+        const Fx f = seed(s);
+        const auto day = [](int d) { return localDay(QDateTime({2025, 10, d}, {8, 0}, QTimeZone::UTC)); };
+        QList<ParsedItem> items;
+        for (int i = 0; i < 3; ++i) {
+            ParsedItem it; it.guid = "yesterday" + QString::number(i); it.title = it.guid;
+            it.publishedAt = QDateTime({2025, 10, 1}, {20, i}, QTimeZone::UTC); items << it;
+        }
+        for (int i = 0; i < 500; ++i) {
+            ParsedItem it; it.guid = "today" + QString::number(i); it.title = it.guid;
+            it.publishedAt = QDateTime({2025, 10, 2}, {0, 0}, QTimeZone::UTC).addSecs(60 * i); items << it;
+        }
+        s.upsertArticles(f.feedB, items, 100);
+        ArticleListModel m(s);
+        QAbstractItemModelTester tester(&m);
+        ViewSelector today; today.kind = ViewKind::Today; today.day = day(1);
+        m.setView(today);
+        QCOMPARE(m.rowCount(), 3);
+        m.setCurrentArticle(m.articleIdAt(QVariant(1)));            // reading yesterday's middle article
+        m.setScrollAnchor(1);
+        m.setDay(day(2));
+        QCOMPARE(role(m, 0, "title").toString(), "today499");
+        QVERIFY(!m.fetchNewer());                                    // nothing newer above the first row
+        QCOMPARE(m.rowCount(), ArticlePage::size);
+    }
+    void articleModelTodayNavigatesTheNewDayFromTheTop() {
+        // Yesterday's open article is below every row of the new day. J and K must not continue from it.
+        Store s; QVERIFY(s.open(":memory:"));
+        const Fx f = seed(s);
+        const auto utc = [](int day, int hour) { return QDateTime({2025, 10, day}, {hour, 0}, QTimeZone::UTC); };
+        QList<ParsedItem> items;
+        for (const auto& [guid, at] : QList<QPair<QString, QDateTime>>{{"yesterday", utc(1, 20)}, {"early", utc(2, 1)},
+                                                                       {"noon", utc(2, 12)}, {"late", utc(2, 22)}}) {
+            ParsedItem it; it.guid = guid; it.title = guid; it.publishedAt = at; items << it;
+        }
+        s.upsertArticles(f.feedB, items, 100);
+        ArticleListModel m(s);
+        ViewSelector today; today.kind = ViewKind::Today;
+        today.day = localDay(utc(1, 8));
+        m.setView(today);
+        QCOMPARE(role(m, 0, "title").toString(), "yesterday");
+        m.setCurrentArticle(m.articleIdAt(QVariant(0)));
+        m.setDay(localDay(utc(2, 8)));
+        QCOMPARE(m.rowCount(), 3);
+        QCOMPARE(m.navigationRow(-1), -1);                           // J opens row 0, the newest
+        QCOMPARE(m.navigationRow(-1, false), -1);
+        // An open article that belongs to the new day stays the place to continue from.
+        const auto noon = m.articleIdAt(QVariant(1));
+        m.setCurrentArticle(noon);
+        ViewSelector shifted = today;
+        shifted.day = {localDay(utc(2, 8)).start - 3600, localDay(utc(2, 8)).end - 3600};
+        m.setDay(shifted.day);
+        QCOMPARE(m.navigationRow(-1), m.rowForArticle(noon));
+        // Still in the day but not listed (here a search it does not match): J and K continue
+        // from its place, as for any article that left the list.
+        m.setSearchQuery("late");
+        QCOMPARE(m.rowCount(), 1);
+        m.setDay(localDay(utc(2, 8)));
+        QCOMPARE(m.rowCount(), 1);
+        QCOMPARE(m.navigationRow(-1), 0);                            // after "late", where noon was
+        QCOMPARE(m.navigationRow(-1, false), 1);
     }
     void sidebarUnchangedStructureUpdatesInPlace() {
         Store s; QVERIFY(s.open(":memory:"));
@@ -874,11 +1002,11 @@ private slots:
         auto beta = *s.feed(f.feedB); beta.title = "Beta 2"; s.updateFeed(beta);
         QCOMPARE(reset.count(), 0);
         QCOMPARE(changed.count(), 1);
-        QCOMPARE(changed[0][0].toModelIndex().row(), 5);
-        QCOMPARE(role(m, 5, "title").toString(), "Beta 2");
+        QCOMPARE(changed[0][0].toModelIndex().row(), 6);
+        QCOMPARE(role(m, 6, "title").toString(), "Beta 2");
         auto acc = *s.account(f.acc); acc.name = "Mine"; s.updateAccount(acc);
         QCOMPARE(reset.count(), 0);
-        QCOMPARE(role(m, 2, "title").toString(), "Mine");
+        QCOMPARE(role(m, 3, "title").toString(), "Mine");
     }
     void sidebarRebuildsWhenFeedsChange() {
         Store s; QVERIFY(s.open(":memory:"));
@@ -889,9 +1017,9 @@ private slots:
         const qint64 id = s.upsertFeed(fc);
         auto rec = *s.feed(id); rec.lastError = "boom"; s.updateFeed(rec);
         QVERIFY(reset.count() >= 1);
-        QCOMPARE(m.rowCount(), 7);
-        QCOMPARE(role(m, 6, "hasError").toBool(), true);
-        QCOMPARE(role(m, 6, "errorText").toString(), "boom");
+        QCOMPARE(m.rowCount(), 8);
+        QCOMPARE(role(m, 7, "hasError").toBool(), true);
+        QCOMPARE(role(m, 7, "errorText").toString(), "boom");
     }
     void articleModelViews() {
         Store s; QVERIFY(s.open(":memory:"));
@@ -1401,7 +1529,8 @@ private slots:
         m.setMode(ViewFilter::Starred);
         QCOMPARE(role(m, 0, "title").toString(), "All Starred");
         QCOMPARE(m.rowForView(int(ViewKind::All), 0), 0);
-        QCOMPARE(m.rowForView(int(ViewKind::ReadLater), 0), 1);
+        QCOMPARE(m.rowForView(int(ViewKind::Today), 0), 1);
+        QCOMPARE(m.rowForView(int(ViewKind::ReadLater), 0), 2);
     }
     void sidebarUnreadModeHidesEmptyFeeds() {
         Store s; QVERIFY(s.open(":memory:"));
@@ -1410,17 +1539,17 @@ private slots:
         SidebarModel m(s);
         QAbstractItemModelTester tester(&m);
         m.setMode(ViewFilter::Unread);
-        QCOMPARE(titles(m), QStringList({"All Unread", "Read Later", "Local", "Tech", "Alpha"}));
+        QCOMPARE(titles(m), QStringList({"All Unread", "Today", "Read Later", "Local", "Tech", "Alpha"}));
         QVERIFY(m.shows(ViewKind::Feed, f.feedA));
         QVERIFY(!m.shows(ViewKind::Feed, f.feedB));
         QVERIFY(m.shows(ViewKind::Folder, f.folder));
         QVERIFY(m.shows(ViewKind::ReadLater, 0));
         for (const auto& a : s.articles({ViewKind::Feed, f.feedA})) s.setRead(a.id, true);
         m.setMode(ViewFilter::Unread);
-        QCOMPARE(titles(m), QStringList({"All Unread", "Read Later"}));   // no empty account header or folder
+        QCOMPARE(titles(m), QStringList({"All Unread", "Today", "Read Later"}));   // no empty account header or folder
         QVERIFY(!m.shows(ViewKind::Folder, f.folder));
         m.setMode(ViewFilter::All);
-        QCOMPARE(m.rowCount(), 6);
+        QCOMPARE(m.rowCount(), 7);
         QVERIFY(m.shows(ViewKind::Feed, f.feedB));
     }
     void sidebarHeldFeedStaysUntilLeft() {
@@ -1440,13 +1569,13 @@ private slots:
         QVERIFY(m.shows(ViewKind::Folder, f.folder));
         QCOMPARE(reset.count(), 0);
         m.setHeld(ViewKind::Feed, f.feedB);                          // leaving it: Alpha and its folder go
-        QCOMPARE(titles(m), QStringList({"All Unread", "Read Later", "Local", "Beta"}));
+        QCOMPARE(titles(m), QStringList({"All Unread", "Today", "Read Later", "Local", "Beta"}));
         QVERIFY(!m.shows(ViewKind::Feed, f.feedA));
         QVERIFY(!m.shows(ViewKind::Folder, f.folder));
         ParsedItem fresh; fresh.guid = "a9"; fresh.title = "New"; fresh.publishedAt = QDateTime({2025, 9, 9}, {12, 0}, QTimeZone::UTC);
         s.upsertArticles(f.feedA, {fresh}, 200);                     // a sync brings something to show
         QVERIFY(m.rowForView(int(ViewKind::Feed), f.feedA) >= 0);
-        QCOMPARE(m.rowForView(int(ViewKind::Folder), f.folder), 3);
+        QCOMPARE(m.rowForView(int(ViewKind::Folder), f.folder), 4);
     }
     void sidebarFeedReadToZeroHidesWhenNotHeld() {
         Store s; QVERIFY(s.open(":memory:"));
@@ -1460,10 +1589,10 @@ private slots:
         QCOMPARE(reset.count(), 0);
         QCOMPARE(role(m, m.rowForView(int(ViewKind::Feed), f.feedA), "unreadCount").toInt(), 1);
         s.setRead(s.articles({ViewKind::Feed, f.feedB})[0].id, true);
-        QCOMPARE(titles(m), QStringList({"All Unread", "Read Later", "Local", "Tech", "Alpha"}));
+        QCOMPARE(titles(m), QStringList({"All Unread", "Today", "Read Later", "Local", "Tech", "Alpha"}));
         QVERIFY(!m.shows(ViewKind::Feed, f.feedB));
         s.setRead(alpha[1].id, true);                                // the folder's last shown feed: the folder and header go too
-        QCOMPARE(titles(m), QStringList({"All Unread", "Read Later"}));
+        QCOMPARE(titles(m), QStringList({"All Unread", "Today", "Read Later"}));
         QVERIFY(!m.shows(ViewKind::Folder, f.folder));
     }
     void sidebarHeldFolderKeepsItsRowNotItsFeeds() {
@@ -1477,14 +1606,14 @@ private slots:
         QAbstractItemModelTester tester(&m);
         m.setMode(ViewFilter::Unread);
         m.setHeld(ViewKind::Folder, f.folder);                       // the folder is open
-        QCOMPARE(titles(m), QStringList({"All Unread", "Read Later", "Local", "Tech", "Alpha", "Gamma", "Beta"}));
+        QCOMPARE(titles(m), QStringList({"All Unread", "Today", "Read Later", "Local", "Tech", "Alpha", "Gamma", "Beta"}));
         for (const auto& a : s.articles({ViewKind::Feed, f.feedA})) s.setRead(a.id, true);
-        QCOMPARE(titles(m), QStringList({"All Unread", "Read Later", "Local", "Tech", "Gamma", "Beta"}));   // its feeds follow the rule
+        QCOMPARE(titles(m), QStringList({"All Unread", "Today", "Read Later", "Local", "Tech", "Gamma", "Beta"}));   // its feeds follow the rule
         s.setRead(s.articles({ViewKind::Feed, feedC})[0].id, true);
-        QCOMPARE(titles(m), QStringList({"All Unread", "Read Later", "Local", "Tech", "Beta"}));   // the held folder stays, empty
+        QCOMPARE(titles(m), QStringList({"All Unread", "Today", "Read Later", "Local", "Tech", "Beta"}));   // the held folder stays, empty
         QVERIFY(m.shows(ViewKind::Folder, f.folder));
         m.setHeld(ViewKind::All, 0);                                 // leaving it: the folder goes
-        QCOMPARE(titles(m), QStringList({"All Unread", "Read Later", "Local", "Beta"}));
+        QCOMPARE(titles(m), QStringList({"All Unread", "Today", "Read Later", "Local", "Beta"}));
         QVERIFY(!m.shows(ViewKind::Folder, f.folder));
     }
     void sidebarHeldFeedInsideAFolderKeepsTheFolder() {
@@ -1495,13 +1624,13 @@ private slots:
         m.setMode(ViewFilter::Unread);
         m.setHeld(ViewKind::Feed, f.feedA);
         for (const auto& a : s.articles({ViewKind::Feed, f.feedA})) s.setRead(a.id, true);
-        QCOMPARE(titles(m), QStringList({"All Unread", "Read Later", "Local", "Tech", "Alpha", "Beta"}));
+        QCOMPARE(titles(m), QStringList({"All Unread", "Today", "Read Later", "Local", "Tech", "Alpha", "Beta"}));
         m.toggleFolder(f.folder);                                    // collapsed, the folder still stands for the held feed
-        QCOMPARE(titles(m), QStringList({"All Unread", "Read Later", "Local", "Tech", "Beta"}));
+        QCOMPARE(titles(m), QStringList({"All Unread", "Today", "Read Later", "Local", "Tech", "Beta"}));
         m.toggleFolder(f.folder);
-        QCOMPARE(titles(m), QStringList({"All Unread", "Read Later", "Local", "Tech", "Alpha", "Beta"}));
+        QCOMPARE(titles(m), QStringList({"All Unread", "Today", "Read Later", "Local", "Tech", "Alpha", "Beta"}));
         m.setHeld(ViewKind::Folder, f.folder);                       // up to the folder: Alpha goes, the folder stays
-        QCOMPARE(titles(m), QStringList({"All Unread", "Read Later", "Local", "Tech", "Beta"}));
+        QCOMPARE(titles(m), QStringList({"All Unread", "Today", "Read Later", "Local", "Tech", "Beta"}));
     }
     void sidebarSetHeldRebuildsOnlyWhenRowsChange() {
         Store s; QVERIFY(s.open(":memory:"));
@@ -1524,7 +1653,7 @@ private slots:
         m.setHeld(ViewKind::Feed, f.feedA);                          // All mode shows everything: holding changes nothing
         m.setHeld(ViewKind::All, 0);
         QCOMPARE(reset.count(), 0);
-        QCOMPARE(m.rowCount(), 6);
+        QCOMPARE(m.rowCount(), 7);
     }
     void sidebarModeSetDropsTheHold() {
         Store s; QVERIFY(s.open(":memory:"));
@@ -1545,23 +1674,23 @@ private slots:
         s.setStarred(a, true); s.setRead(a, true);                  // starred and read: still listed and counted
         SidebarModel m(s);
         m.setMode(ViewFilter::Starred);
-        QCOMPARE(titles(m), QStringList({"All Starred", "Read Later", "Local", "Tech", "Alpha"}));
+        QCOMPARE(titles(m), QStringList({"All Starred", "Today", "Read Later", "Local", "Tech", "Alpha"}));
         QCOMPARE(role(m, 0, "unreadCount").toInt(), 1);
-        QCOMPARE(role(m, 1, "unreadCount").toInt(), 0);
-        QCOMPARE(role(m, 3, "unreadCount").toInt(), 1);
+        QCOMPARE(role(m, 2, "unreadCount").toInt(), 0);
         QCOMPARE(role(m, 4, "unreadCount").toInt(), 1);
+        QCOMPARE(role(m, 5, "unreadCount").toInt(), 1);
         m.setHeld(ViewKind::Feed, f.feedA);
         s.setStarred(a, false);                                     // unstarred while open: the row stays, its badge goes
-        QCOMPARE(m.rowCount(), 5);
-        QCOMPARE(role(m, 4, "unreadCount").toInt(), 0);
+        QCOMPARE(m.rowCount(), 6);
+        QCOMPARE(role(m, 5, "unreadCount").toInt(), 0);
         QCOMPARE(role(m, 0, "unreadCount").toInt(), 0);
         m.setHeld(ViewKind::All, 0);                                // left: Alpha, its folder and header go
-        QCOMPARE(titles(m), QStringList({"All Starred", "Read Later"}));
+        QCOMPARE(titles(m), QStringList({"All Starred", "Today", "Read Later"}));
         const qint64 b = s.articles({ViewKind::Feed, f.feedB})[0].id;
         s.setStarred(b, true);
-        QCOMPARE(titles(m), QStringList({"All Starred", "Read Later", "Local", "Beta"}));
+        QCOMPARE(titles(m), QStringList({"All Starred", "Today", "Read Later", "Local", "Beta"}));
         s.setStarred(b, false);                                     // unstarred while not open: hides at once
-        QCOMPARE(titles(m), QStringList({"All Starred", "Read Later"}));
+        QCOMPARE(titles(m), QStringList({"All Starred", "Today", "Read Later"}));
     }
     void sidebarCollapsedFolderInUnreadMode() {
         Store s; QVERIFY(s.open(":memory:"));
@@ -1571,15 +1700,15 @@ private slots:
         SidebarModel m(s);
         QAbstractItemModelTester tester(&m);
         m.setMode(ViewFilter::Unread);
-        QCOMPARE(titles(m), QStringList({"All Unread", "Read Later", "Local", "Tech", "Alpha", "Beta"}));
+        QCOMPARE(titles(m), QStringList({"All Unread", "Today", "Read Later", "Local", "Tech", "Alpha", "Beta"}));
         m.toggleFolder(f.folder);
-        QCOMPARE(titles(m), QStringList({"All Unread", "Read Later", "Local", "Tech", "Beta"}));
+        QCOMPARE(titles(m), QStringList({"All Unread", "Today", "Read Later", "Local", "Tech", "Beta"}));
         m.toggleFolder(f.folder);                                    // expanding brings back only what the mode shows
-        QCOMPARE(titles(m), QStringList({"All Unread", "Read Later", "Local", "Tech", "Alpha", "Beta"}));
+        QCOMPARE(titles(m), QStringList({"All Unread", "Today", "Read Later", "Local", "Tech", "Alpha", "Beta"}));
         m.toggleFolder(f.folder);
         for (const auto& a : s.articles({ViewKind::Feed, f.feedA})) s.setRead(a.id, true);
         m.setMode(ViewFilter::Unread);
-        QCOMPARE(titles(m), QStringList({"All Unread", "Read Later", "Local", "Beta"}));
+        QCOMPARE(titles(m), QStringList({"All Unread", "Today", "Read Later", "Local", "Beta"}));
     }
     void sidebarShowsFailingFeedsInEveryMode() {
         Store s; QVERIFY(s.open(":memory:"));
@@ -1611,14 +1740,14 @@ private slots:
         FeedRecord fb; fb.accountId = accB; fb.url = "https://fr/feed"; fb.title = "FR feed"; s.upsertFeed(fb);
         SidebarModel m(s);
         QAbstractItemModelTester tester(&m);
-        QCOMPARE(m.rowCount(), 8);                                   // 2 smart + Local(+Tech, Alpha, Beta) + FR(+FR feed)
+        QCOMPARE(m.rowCount(), 9);                                   // 2 smart + Local(+Tech, Alpha, Beta) + FR(+FR feed)
         m.setAccountFilter(accB);
         QCOMPARE(m.accountFilter(), accB);
-        QCOMPARE(m.rowCount(), 4);                                   // 2 smart + FR header + FR feed
-        QCOMPARE(role(m, 2, "title").toString(), "FR");
+        QCOMPARE(m.rowCount(), 5);                                   // 2 smart + FR header + FR feed
+        QCOMPARE(role(m, 3, "title").toString(), "FR");
         QCOMPARE(role(m, 0, "unreadCount").toInt(), 0);              // top row count scoped to FR (no articles)
         m.setAccountFilter(0);
-        QCOMPARE(m.rowCount(), 8);
+        QCOMPARE(m.rowCount(), 9);
         QCOMPARE(role(m, 0, "unreadCount").toInt(), 3);
     }
     void sidebarFolderCollapseUsesRemoveAndInsertRanges() {
@@ -1629,23 +1758,23 @@ private slots:
         QSignalSpy removed(&m, &QAbstractItemModel::rowsRemoved);
         QSignalSpy inserted(&m, &QAbstractItemModel::rowsInserted);
         QSignalSpy reset(&m, &QAbstractItemModel::modelReset);
-        QCOMPARE(role(m, 3, "expanded").toBool(), true);
+        QCOMPARE(role(m, 4, "expanded").toBool(), true);
         m.toggleFolder(f.folder);
-        QCOMPARE(m.rowCount(), 5);                                   // Alpha hidden
+        QCOMPARE(m.rowCount(), 6);                                   // Alpha hidden
         QCOMPARE(removed.count(), 1);
-        QCOMPARE(removed[0][1].toInt(), 4); QCOMPARE(removed[0][2].toInt(), 4);
-        QCOMPARE(role(m, 3, "expanded").toBool(), false);
+        QCOMPARE(removed[0][1].toInt(), 5); QCOMPARE(removed[0][2].toInt(), 5);
+        QCOMPARE(role(m, 4, "expanded").toBool(), false);
         QVERIFY(m.isCollapsed(f.folder));
-        QCOMPARE(role(m, 4, "title").toString(), "Beta");
+        QCOMPARE(role(m, 5, "title").toString(), "Beta");
         m.toggleFolder(f.folder);
-        QCOMPARE(m.rowCount(), 6);
+        QCOMPARE(m.rowCount(), 7);
         QCOMPARE(inserted.count(), 1);
-        QCOMPARE(role(m, 4, "title").toString(), "Alpha");
+        QCOMPARE(role(m, 5, "title").toString(), "Alpha");
         QCOMPARE(reset.count(), 0);
         s.upsertFeed([&] { FeedRecord g; g.accountId = f.acc; g.url = "https://g/feed"; g.title = "Gamma"; return g; }());
         QVERIFY(reset.count() >= 1);                                 // structural change still rebuilds
         m.toggleFolder(f.folder);
-        QCOMPARE(m.rowCount(), 6);                                   // Alpha hidden again after rebuild keeps collapsed state
+        QCOMPARE(m.rowCount(), 7);                                   // Alpha hidden again after rebuild keeps collapsed state
     }
     void sidebarFeedStateUpdatesInPlace() {
         Store s; QVERIFY(s.open(":memory:"));
@@ -1657,17 +1786,18 @@ private slots:
         s.updateFeedState(feed);
         QCOMPARE(reset.count(), 0);
         QCOMPARE(changed.count(), 1);
-        QCOMPARE(role(m, 5, "hasError").toBool(), true);
-        QCOMPARE(role(m, 5, "errorText").toString(), "timeout");
-        QCOMPARE(role(m, 5, "iconPath").toString(), "/tmp/b.png");
+        QCOMPARE(role(m, 6, "hasError").toBool(), true);
+        QCOMPARE(role(m, 6, "errorText").toString(), "timeout");
+        QCOMPARE(role(m, 6, "iconPath").toString(), "/tmp/b.png");
     }
     void sidebarNextSelectableRowSkipsHeaders() {
         Store s; QVERIFY(s.open(":memory:"));
         seed(s);
         SidebarModel m(s);
-        QCOMPARE(m.nextSelectableRow(1, 1), 3);                      // Read Later → skips "Local" header → Tech
-        QCOMPARE(m.nextSelectableRow(3, -1), 1);
-        QCOMPARE(m.nextSelectableRow(5, 1), -1);
+        QCOMPARE(m.nextSelectableRow(0, 1), 1);                      // All → Today
+        QCOMPARE(m.nextSelectableRow(2, 1), 4);                      // Read Later → skips "Local" header → Tech
+        QCOMPARE(m.nextSelectableRow(4, -1), 2);
+        QCOMPARE(m.nextSelectableRow(6, 1), -1);
         QCOMPARE(m.nextSelectableRow(0, -1), -1);
     }
     void articleModelAccountScopeAndAccountRole() {

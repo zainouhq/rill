@@ -1,9 +1,12 @@
 #pragma once
 #include <QHash>
 #include <atomic>
+#include <functional>
 #include <memory>
+#include <QDateTime>
 #include <QObject>
 #include <QSet>
+#include <QTimer>
 #include <optional>
 #include <QVariantMap>
 #include "Settings.h"
@@ -63,11 +66,12 @@ public:
     Q_INVOKABLE void refreshFeed(qint64 feedId);
     Q_INVOKABLE void setRead(const QVariant& articleId, bool read);
     Q_INVOKABLE void setStarred(const QVariant& articleId, bool starred);
+    // -1 when Today just moved to a new day: the action stops and a toast says why.
     Q_INVOKABLE int unreadCountInView(int viewKind, const QVariant& idValue);
     Q_INVOKABLE bool hasReadOnlyUnread() const;
-    Q_INVOKABLE int prepareMarkAllRead();
+    Q_INVOKABLE int prepareMarkAllRead();      // -1 as unreadCountInView
     Q_INVOKABLE int confirmMarkAllRead();
-    Q_INVOKABLE void cancelMarkAllRead() { m_confirmReadIds.clear(); }
+    Q_INVOKABLE void cancelMarkAllRead() { m_confirmReadIds.clear(); m_confirmExpired = false; }
     Q_INVOKABLE int undoMarkRead();
     Q_INVOKABLE int markAllRead(int viewKind, const QVariant& idValue);
     Q_INVOKABLE void openInBrowser(const QString& url, bool background);
@@ -114,6 +118,11 @@ public:
     Q_INVOKABLE bool addReadLater(const QString& url);
     Q_INVOKABLE void handleInstanceMessage(const QString& line);
     void setMinifluxKeyring(std::shared_ptr<rill::MinifluxKeyring> keys) { m_minifluxKeys = std::move(keys); }
+    // Today follows this clock's calendar day, in the time zone of the times it returns. The day is
+    // checked at its end, every interval in between (a resumed machine or a new time zone) and
+    // before each Today count or bulk action.
+    void setClock(std::function<QDateTime()> clock);
+    void setDayCheckInterval(int ms);
     // How long Reader View waits on a server's full text before also extracting locally: from
     // when the request reaches the server, and at most `queued` from when it was made.
     void setReaderHeadStart(int ms, int queued = 10000) { m_readerHeadStartMs = ms; m_readerQueueLimitMs = queued; }
@@ -210,6 +219,9 @@ private:
     void applySettings();
     rill::ArticleDocumentOptions documentOptions() const;
     rill::ViewSelector scoped(int viewKind, qint64 id) const;
+    bool checkDay();                            // moves Today to the clock's current day; true if the open Today view moved
+    bool todayMovedUnderAction(int viewKind);   // checkDay for an action on viewKind; says so when Today moved
+    void scheduleDayCheck();
     void openView(int viewKind, qint64 id);     // selectView without the checks; holds the view's sidebar row
     void applyViewMode(int mode, bool remember);   // remember: save it as the mode Rill opens in
     QNetworkAccessManager* networkManager();
@@ -239,6 +251,7 @@ private:
     rill::ViewSelector m_view;
     QHash<qint64, qint64> m_confirmReadIds;
     bool m_confirmIncludesHidden = false;
+    bool m_confirmExpired = false;          // Today moved to a new day while a confirmation was open
     // Shared with preview workers, so a superseded request skips its scan.
     std::shared_ptr<std::atomic<quint64>> m_previewGeneration = std::make_shared<std::atomic<quint64>>(0);
     rill::MarkAllReadResult m_lastMarkRead;
@@ -251,5 +264,9 @@ private:
     QHash<qint64, bool> m_readerPending;  // true if explicitly requested with T
     QSet<qint64> m_offlineAccounts;                 // accounts whose last sync failed with a "network:" error
     int m_appliedInterval = -1;
+    std::function<QDateTime()> m_clock = [] { return QDateTime::currentDateTime(); };
+    rill::DayInterval m_today;
+    QTimer m_dayTimer;
+    int m_dayCheckMs = 60 * 1000;
     std::optional<QString> m_appliedFont;
 };

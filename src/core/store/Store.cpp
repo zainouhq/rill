@@ -42,6 +42,7 @@ bool hasFilterColumns(const QSqlDatabase& db) {
 constexpr auto kVisible = "(a.filtered = 0 OR a.is_starred = 1)";
 
 Store::FilterBudget s_filterBudget;
+int s_orderedWindow = 4096;   // rows read in list order before an account or folder falls back to its feeds
 
 bool hasQueueColumns(const QSqlDatabase& db) {
     QSqlQuery q(db);
@@ -174,7 +175,8 @@ bool Store::openSnapshot(const QString& path, QString* error) {
         return fail("Cannot read the library: " + q.lastError().text());
     const int version = q.value(0).toInt();
     q.finish();
-    if (version < schema::kVersion) return fail("The library needs an upgrade. Open it once in Rill, then retry.");
+    if (version < schema::kOldestReadable)
+        return fail("The library needs an upgrade. Quit any running Rill first. Open it once in Rill, then retry.");
     if (version > schema::kVersion) return fail("The library was created by a newer version of Rill.");
     if (!hasLibraryColumns(m_db) || !hasFeedPreferences(m_db) || !hasQueueColumns(m_db) || !hasFilterColumns(m_db))
         return fail("Incompatible library schema.");
@@ -440,6 +442,10 @@ bool Store::initializeSchema(QString* error) {
     }
     if (version < 4) {
         for (const auto& stmt : splitStatements(QString::fromUtf8(schema::kUpgradeToV4)))
+            if (!q.exec(stmt)) return fail(q.lastError().text());
+    }
+    if (version < 5) {
+        for (const auto& stmt : splitStatements(QString::fromUtf8(schema::kUpgradeToV5)))
             if (!q.exec(stmt)) return fail(q.lastError().text());
     }
     if (!hasFeedPreferences(m_db))
@@ -1236,6 +1242,11 @@ QString Store::viewWhere(const ViewSelector& view, QVariantList& binds, const QS
         where = "a.feed_id IN (SELECT f.id FROM feeds f JOIN accounts ac ON ac.id = f.account_id WHERE ac.kind = 'readlater')"; break;
     case ViewKind::Folder: binds << view.id; where = "a.feed_id IN (" + folderFeeds + ")"; break;
     case ViewKind::Feed: binds << view.id; where = "a.feed_id = ?"; break;
+    // Outside the sticky clause too: a row kept on screen leaves with its day.
+    case ViewKind::Today:
+        binds << view.day.start << view.day.end;
+        where = "a.published_at >= ? AND a.published_at < ?";
+        break;
     }
     if (view.accountId != 0) {
         binds << view.accountId;
@@ -1527,9 +1538,136 @@ ArticlePage Store::queryArticles(const ViewSelector& view, const SearchQuery& qu
         binds << after->publishedAt << after->id;
     }
     if (!match->isEmpty()) where.prepend("articles_fts MATCH ? AND ");
+    const auto order = scan == Scan::Newer ? "a.published_at, a.id" : "a.published_at DESC, a.id DESC";
+    // An account or folder can hold most of the library. Its feeds' own index then collects and
+    // sorts all of its articles for every page. First take the newest rows of the whole library,
+    // in list order, and keep the scope's. A full page from that window is exact: every row of
+    // the scope above its last one is in the window too. So is a short page from a window that
+    // reached the end of the list. Otherwise the scope is sparse and falls through. The window
+    // is at most 32768 rows, and a version 4 library, without the index that orders it, skips it.
+    const bool scoped = view.kind == ViewKind::Folder || (view.kind == ViewKind::All && view.accountId != 0);
+    if (scoped && match->isEmpty() && offset <= 0 && limit > 0 && limit <= std::max(s_orderedWindow, 32768)
+        && hasOrderedIndex()) {
+        // The window and its size must come from one snapshot, or deletions in between could
+        // make a short page look like the end of the list.
+        if (!snapshot.isActive() && !pinSnapshot(snapshot)) return {{}, {}, false};
+        const qint64 window = std::clamp<qint64>(16 * limit, s_orderedWindow, std::max(s_orderedWindow, 32768));
+        QVariantList recentBinds;
+        QString recent = QStringLiteral("SELECT id FROM articles");
+        if (after) {
+            recent += scan == Scan::Newer ? " WHERE (published_at, id) > (?, ?)" : " WHERE (published_at, id) < (?, ?)";
+            recentBinds << after->publishedAt << after->id;
+        }
+        recent += scan == Scan::Newer ? " ORDER BY published_at, id LIMIT ?" : " ORDER BY published_at DESC, id DESC LIMIT ?";
+        recentBinds << window;
+        QSqlQuery w(m_db);
+        w.setForwardOnly(true);
+        // CROSS JOIN keeps the window as the outer loop.
+        w.prepare(QStringLiteral("SELECT %1 FROM (%2) w CROSS JOIN articles a ON a.id = w.id WHERE %3 ORDER BY %4 LIMIT ?")
+                      .arg(aliasedColumns(fields), recent, where, order));
+        for (const auto& b : recentBinds) w.addBindValue(b);
+        for (const auto& b : binds) w.addBindValue(b);
+        w.addBindValue(limit);
+        auto page = readPage(w, false);
+        if (!page.ok || page.rows.size() >= limit) return page;
+        QSqlQuery size(m_db);
+        size.prepare("SELECT COUNT(*) FROM (" + recent + ')');
+        for (const auto& b : recentBinds) size.addBindValue(b);
+        if (!exec(size, "queryArticles/window") || !size.next()) return {{}, {}, false};
+        if (size.value(0).toLongLong() < window) return page;
+    }
+    // A large scope that is thin among the newest rows (an account that stopped syncing, an
+    // archive folder) would still sort all of its articles. Each feed's own index yields its
+    // newest rows in list order, so merging them reads at most `limit` rows per feed. Feeds
+    // smaller than that would be read whole either way, so under All the merge runs only when
+    // the scope holds clearly more articles than it would read. Unread, Starred and Next unread
+    // otherwise walk every flagged row of the library through the flag's index; the merge walks
+    // at most the scope's rows, so it runs when the library has over twice as many flagged rows.
+    const bool flagged = view.filter != ViewFilter::All || scan == Scan::Unread;
+    if (scoped && match->isEmpty() && offset <= 0 && limit > 0) {
+        if (!snapshot.isActive() && !pinSnapshot(snapshot)) return {{}, {}, false};   // one snapshot for every feed
+        QString feedsSql = QStringLiteral("SELECT id FROM feeds WHERE 1 = 1");
+        QVariantList feedBinds;
+        if (view.kind == ViewKind::Folder) { feedsSql += " AND id IN (" + folderFeeds + ')'; feedBinds << view.id; }
+        if (view.accountId != 0) { feedsSql += " AND account_id = ?"; feedBinds << view.accountId; }
+        QSqlQuery scope(m_db);
+        scope.prepare(feedsSql);
+        for (const auto& b : feedBinds) scope.addBindValue(b);
+        if (!exec(scope, "queryArticles/scopeFeeds")) return {{}, {}, false};
+        QList<qint64> scopeFeeds;
+        while (scope.next()) scopeFeeds << scope.value(0).toLongLong();
+        if (scope.lastError().isValid()) return {{}, {}, false};
+        bool merge = false;
+        if (!flagged) {
+            // The scope's articles, and how many of them the merge would read: up to a page per feed.
+            QSqlQuery size(m_db);
+            size.prepare("SELECT SUM(n), SUM(MIN(n, ?)) FROM (SELECT COUNT(*) AS n FROM articles WHERE feed_id IN ("
+                         + feedsSql + ") GROUP BY feed_id)");
+            size.addBindValue(limit);
+            for (const auto& b : feedBinds) size.addBindValue(b);
+            if (!exec(size, "queryArticles/scopeSize") || !size.next()) return {{}, {}, false};
+            merge = size.value(0).toLongLong() > 3 * size.value(1).toLongLong() / 2;
+        } else {
+            // The library's flagged rows first: few of them (a reader who keeps up) settle it at
+            // once. Otherwise count the scope only as far as half of them.
+            QSqlQuery backlog(m_db);
+            backlog.prepare(view.filter == ViewFilter::Starred ? "SELECT COUNT(*) FROM articles WHERE is_starred = 1"
+                                                                : "SELECT COUNT(*) FROM articles WHERE is_read = 0");
+            if (!exec(backlog, "queryArticles/flagged") || !backlog.next()) return {{}, {}, false};
+            const qint64 half = backlog.value(0).toLongLong() / 2;
+            if (half > 0) {
+                QSqlQuery size(m_db);
+                size.prepare("SELECT COUNT(*) FROM (SELECT 1 FROM articles WHERE feed_id IN (" + feedsSql + ") LIMIT ?)");
+                for (const auto& b : feedBinds) size.addBindValue(b);
+                size.addBindValue(half + 1);
+                if (!exec(size, "queryArticles/scopeSize") || !size.next()) return {{}, {}, false};
+                merge = size.value(0).toLongLong() <= half;
+            }
+        }
+        if (merge) {
+            // Only keys per feed: the page's rows are read once, at the end.
+            QList<ArticleCursor> merged;
+            ViewSelector one = view;
+            one.kind = ViewKind::Feed; one.accountId = 0;
+            QVariantList oneBinds;                       // the feed id first, then any filter values
+            QString oneWhere = viewWhere(one, oneBinds, sticky);
+            if (!hidden.isEmpty()) oneWhere += " AND a.id NOT IN (" + articleIds(hidden) + ')';
+            if (scan == Scan::Unread) oneWhere += " AND " + includeIds("a.is_read = 0", alsoUnread);
+            if (after) {
+                oneWhere += scan == Scan::Newer ? " AND (a.published_at, a.id) > (?, ?)" : " AND (a.published_at, a.id) < (?, ?)";
+                oneBinds << after->publishedAt << after->id;
+            }
+            oneBinds << limit;
+            QSqlQuery keys(m_db);
+            keys.setForwardOnly(true);
+            // The feed's index, never a flag's: a flag index would walk the whole library per feed.
+            keys.prepare(QStringLiteral("SELECT a.published_at, a.id FROM articles a INDEXED BY articles_feed_pub "
+                                        "WHERE %1 ORDER BY %2 LIMIT ?").arg(oneWhere, order));
+            for (const auto feed : std::as_const(scopeFeeds)) {
+                oneBinds[0] = feed;
+                for (int i = 0; i < oneBinds.size(); ++i) keys.bindValue(i, oneBinds[i]);
+                if (!exec(keys, "queryArticles/feedKeys")) return {{}, {}, false};
+                while (keys.next()) merged << ArticleCursor{keys.value(0).toLongLong(), keys.value(1).toLongLong()};
+                if (keys.lastError().isValid()) return {{}, {}, false};
+                keys.finish();
+            }
+            if (scan == Scan::Newer) std::sort(merged.begin(), merged.end());
+            else std::sort(merged.begin(), merged.end(), std::greater<>());
+            if (merged.size() > limit) merged.resize(limit);
+            QList<qint64> ids;
+            for (const auto& key : std::as_const(merged)) ids << key.id;
+            QHash<qint64, ArticleRecord> rows;
+            for (auto& row : articlesByIds(ids, fields)) rows.insert(row.id, std::move(row));
+            ArticlePage page;
+            for (const auto id : std::as_const(ids)) {
+                if (!rows.contains(id)) return {{}, {}, false};   // the snapshot holds every key read above
+                page.rows << rows.take(id);
+            }
+            return page;
+        }
+    }
     QSqlQuery q(m_db);
     q.setForwardOnly(true);
-    const auto order = scan == Scan::Newer ? "a.published_at, a.id" : "a.published_at DESC, a.id DESC";
     auto sql = QStringLiteral("SELECT %1 FROM %2 WHERE %3 ORDER BY %4 LIMIT ?")
                    .arg(highlight ? QStringLiteral("a.id") : aliasedColumns(fields), from, where, order);
     if (filterIds) {
@@ -1932,7 +2070,7 @@ QList<ArticleRecord> Store::searchAmong(const QList<qint64>& ids, const SearchQu
     return out;
 }
 
-UnreadCounts Store::unreadCounts(bool includeHidden) const {
+UnreadCounts Store::unreadCounts(bool includeHidden, std::optional<DayInterval> today) const {
     UnreadCounts c;
     QHash<qint64, qint64> parents;
     {
@@ -1987,6 +2125,24 @@ UnreadCounts Store::unreadCounts(bool includeHidden) const {
         addToFolders(c.starredPerFolder, feedId, n);
         if (feedIsReadLater.value(feedId)) c.readLaterStarred += n;
         c.starredPerAccount[feedAccount.value(feedId)] += n;
+    }
+    if (!today) return c;
+    // Both scans use the flag's (flag, published_at) index.
+    const auto visible = includeHidden ? QString() : QStringLiteral(" AND ") + kVisible;
+    for (const bool starred : {false, true}) {
+        QSqlQuery day(m_db);
+        day.prepare(QStringLiteral("SELECT a.feed_id, COUNT(*) FROM articles a WHERE %1 "
+                                   "AND a.published_at >= ? AND a.published_at < ?%2 GROUP BY a.feed_id")
+                        .arg(starred ? QStringLiteral("a.is_starred = 1") : QStringLiteral("a.is_read = 0"),
+                             starred ? QString() : visible));
+        day.addBindValue(today->start);
+        day.addBindValue(today->end);
+        exec(day, "unreadCounts/today");
+        while (day.next()) {
+            const int n = day.value(1).toInt();
+            (starred ? c.todayStarred : c.today) += n;
+            (starred ? c.todayStarredPerAccount : c.todayPerAccount)[feedAccount.value(day.value(0).toLongLong())] += n;
+        }
     }
     return c;
 }
@@ -2047,6 +2203,16 @@ FilterRule normalized(FilterRule rule) {
 }
 
 Store::FilterBudget Store::setFilterBudget(FilterBudget budget) { return std::exchange(s_filterBudget, budget); }
+int Store::setOrderedWindow(int rows) { return std::exchange(s_orderedWindow, std::max(rows, 1)); }
+
+bool Store::hasOrderedIndex() const {
+    if (!m_orderedIndex) {
+        QSqlQuery q(m_db);
+        if (!q.exec("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'articles_published'")) return false;
+        m_orderedIndex = q.next();
+    }
+    return *m_orderedIndex;
+}
 
 bool Store::FilterState::hides(qint64 feedId, const QString& title, const QString& summary) const {
     return !filter.isEmpty() && !readLaterFeeds.contains(feedId) && filter.matchingRule(title, summary).has_value();

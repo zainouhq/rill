@@ -43,6 +43,9 @@ struct UnreadCounts {
     QHash<qint64, int> starredPerAccount;
     int starred = 0;
     int readLaterStarred = 0;
+    // Within the day passed to unreadCounts(): unread, and starred read or not.
+    int today = 0, todayStarred = 0;
+    QHash<qint64, int> todayPerAccount, todayStarredPerAccount;
 };
 
 // One account, in display order within each parent. Key 0 holds the roots.
@@ -100,7 +103,7 @@ public:
     ~Store() override;
 
     bool open(const QString& path, QString* error = nullptr);
-    // One read-only snapshot of an existing, current library. No migrations.
+    // One read-only snapshot of an existing library at schema::kOldestReadable or later. No migrations.
     bool openSnapshot(const QString& path, QString* error = nullptr);
     // Remove an empty WAL log and shared memory left by read-only connections
     // when no other connection has the library open.
@@ -222,7 +225,8 @@ public:
                                 int offset = 0, const QSet<qint64>& hidden = {}, bool* ok = nullptr) const;
     QList<ArticleRecord> searchAmong(const QList<qint64>& ids, const SearchQuery& query,
                                      Fields fields = Fields::Full, bool* ok = nullptr) const;
-    UnreadCounts unreadCounts(bool includeHidden = false) const;
+    // With a day, also counts the articles published within it, as the Today view lists them.
+    UnreadCounts unreadCounts(bool includeHidden = false, std::optional<DayInterval> today = {}) const;
     // Deletes read, unstarred articles published before the retention cutoff, except Read Later and
     // rows a pending action still refers to; leaves a tombstone so a later fetch can't re-insert them.
     int prune(int retentionDays, qint64 now, const QList<qint64>& accountIds = {});
@@ -242,6 +246,10 @@ public:
     // A rule whose average match on this library takes longer is too slow to enable.
     struct FilterBudget { qint64 maxAverageNanos = 100'000; int minSamples = 100; };
     static FilterBudget setFilterBudget(FilterBudget budget);   // returns the previous budget
+    // How many of the library's newest rows an account or folder page reads before it falls back to
+    // its feeds' index: 16 times the page, at least this and at most 32768 (or this, if larger).
+    // Returns the previous value.
+    static int setOrderedWindow(int rows);
 
     // pending actions
     qint64 enqueueAction(const PendingAction& a);
@@ -311,6 +319,7 @@ private:
                               const QSet<qint64>& sticky, Scan scan = Scan::Older,
                               const QList<qint64>& alsoUnread = {}) const;
     QString viewWhere(const ViewSelector& view, QVariantList& binds, const QSet<qint64>& sticky = {}) const;
+    bool hasOrderedIndex() const;   // schema version 5's articles_published, absent from a version 4 snapshot
     std::optional<QString> searchMatch(QSqlQuery& snapshot, const ViewSelector& view, const SearchQuery& query,
                                        const QSet<qint64>& hidden = {}, const QSet<qint64>& sticky = {}) const;
     std::optional<QString> unreadWhere(QSqlQuery& snapshot, const ViewSelector& view, QVariantList& binds, const SearchQuery& query,
@@ -343,6 +352,7 @@ private:
     mutable std::shared_ptr<const FilterState> m_filterState;
     bool m_pendingRulesChanged = false;
     mutable bool m_bulkFailed = false;  // failed lookups also invalidate the transaction
+    mutable std::optional<bool> m_orderedIndex;
     bool m_pendingSyncResult = false;
     bool m_pendingFeedsChanged = false;
     bool m_pendingArticlesChanged = false;

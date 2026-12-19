@@ -72,6 +72,25 @@ RemoteFixture addRemoteAccounts(Store& store) {
     add("B", 2, fx.accB, fx.feedB);
     return fx;
 }
+
+// Articles dated by wall-clock instants, newest first in each view.
+qint64 addDated(Store& store, qint64 accountId, const QString& url, const QList<QPair<QString, QDateTime>>& items) {
+    FeedRecord feed; feed.accountId = accountId; feed.url = url; feed.title = url;
+    const qint64 feedId = store.upsertFeed(feed);
+    QList<ParsedItem> parsed;
+    for (const auto& [guid, at] : items) { ParsedItem it; it.guid = guid; it.title = guid; it.publishedAt = at; parsed << it; }
+    store.upsertArticles(feedId, parsed, 1);
+    return feedId;
+}
+QStringList listed(ArticleListModel& m) {
+    QStringList out;
+    for (const auto& a : m.rows()) out << a.title;
+    return out;
+}
+qint64 idOf(Store& store, const QString& guid) {
+    for (const auto& a : store.articles({ViewKind::All})) if (a.guid == guid) return a.id;
+    return 0;
+}
 }
 
 class tst_appcontroller : public QObject {
@@ -2029,9 +2048,12 @@ private slots:
         QTest::qWait(100);
         QCOMPARE(ready.count(), 1);
         QCOMPARE(ready.takeFirst().first().toMap().value("titles").toStringList(), QStringList{"T2"});
-        // A closed editor drops a pending result.
-        e.c.requestHideRulePreview({{"pattern", "t2"}});
-        e.c.cancelHideRulePreview();
+        // A closed editor drops a pending result, even one whose scan finished at once.
+        for (int i = 0; i < 20; ++i) {
+            e.c.requestHideRulePreview({{"pattern", "t2"}});
+            QVERIFY(ready.isEmpty());                                 // never on the caller's stack
+            e.c.cancelHideRulePreview();
+        }
         QTest::qWait(200);
         QVERIFY(ready.isEmpty());
         e.c.requestHideRulePreview({{"pattern", "(t"}, {"regex", true}, {"title", true}, {"summary", true}});
@@ -2058,6 +2080,251 @@ private slots:
         QVERIFY(e.c.removeHideRule(rule.value("id")));
         QVERIFY(e.c.hideRules().isEmpty());
         QVERIFY(!e.c.removeHideRule(rule.value("id")));
+    }
+    void todayFollowsAnOvernightResume() {
+        Env e;
+        const QTimeZone zone("Europe/Bratislava");
+        QDateTime now({2026, 3, 28}, {23, 30}, zone);                // the night the clocks go forward
+        e.c.setDayCheckInterval(10);
+        e.c.setClock([&now] { return now; });
+        addDated(e.store, e.local(), "https://x/feed", {
+            {"saturday", QDateTime({2026, 3, 28}, {12, 0}, zone)},
+            {"before midnight", QDateTime({2026, 3, 28}, {23, 59, 59}, zone)},
+            {"midnight", QDateTime({2026, 3, 29}, {0, 0}, zone)},
+            {"after the change", QDateTime({2026, 3, 29}, {3, 30}, zone)},
+            {"later today", QDateTime({2026, 3, 29}, {20, 0}, zone)},
+            {"next midnight", QDateTime({2026, 3, 30}, {0, 0}, zone)},
+        });
+        e.c.selectView(int(ViewKind::Today), 0);
+        QCOMPARE(e.c.viewKind(), int(ViewKind::Today));
+        QCOMPARE(listed(*e.c.articles()), QStringList({"before midnight", "saturday"}));
+        const int row = e.c.sidebar()->rowForView(int(ViewKind::Today), 0);
+        QVERIFY(row >= 0);
+        const auto badge = [&] { return e.c.sidebar()->rows().at(row).unread; };
+        QCOMPARE(badge(), 2);
+        e.c.articles()->setSearchQuery("midnight");
+        QCOMPARE(listed(*e.c.articles()), QStringList({"before midnight"}));
+        e.c.articles()->setSearchQuery({});
+        QSignalSpy viewChanged(&e.c, &AppController::viewChanged);
+
+        now = QDateTime({2026, 3, 29}, {7, 0}, zone);               // the laptop wakes up after the night
+        QTRY_COMPARE(listed(*e.c.articles()), QStringList({"later today", "after the change", "midnight"}));
+        QCOMPARE(badge(), 3);
+        QCOMPARE(e.c.viewKind(), int(ViewKind::Today));
+        QCOMPARE(viewChanged.count(), 0);                            // the same view, so the reader stays open
+        QCOMPARE(e.c.unreadCountInView(int(ViewKind::Today), 0), 3);
+    }
+    void todayRollsOverAtMidnight() {
+        // A long interval leaves only the timer armed for midnight.
+        Env e;
+        const QTimeZone zone("Europe/Bratislava");
+        const QDateTime start({2026, 10, 25}, {23, 59, 58}, zone);   // room for a slow setup
+        QElapsedTimer elapsed;
+        elapsed.start();
+        e.c.setDayCheckInterval(3600 * 1000);
+        e.c.setClock([&] { return start.addMSecs(elapsed.elapsed()); });
+        addDated(e.store, e.local(), "https://x/feed", {
+            {"sunday", QDateTime({2026, 10, 25}, {2, 30}, zone)},
+            {"monday", QDateTime({2026, 10, 26}, {0, 0}, zone)},
+        });
+        e.c.selectView(int(ViewKind::Today), 0);
+        QCOMPARE(listed(*e.c.articles()), QStringList({"sunday"}));
+        QTRY_COMPARE(listed(*e.c.articles()), QStringList({"monday"}));
+    }
+    void openingTodayUsesTheCurrentDay() {
+        Env e;
+        const QTimeZone zone("Europe/Bratislava");
+        QDateTime now({2026, 6, 15}, {22, 0}, zone);
+        e.c.setDayCheckInterval(3600 * 1000);                        // the timer is still waiting after a resume
+        e.c.setClock([&now] { return now; });
+        addDated(e.store, e.local(), "https://x/feed", {
+            {"monday", QDateTime({2026, 6, 15}, {9, 0}, zone)},
+            {"tuesday", QDateTime({2026, 6, 16}, {9, 0}, zone)},
+        });
+        now = QDateTime({2026, 6, 16}, {10, 0}, zone);
+        e.c.selectView(int(ViewKind::Today), 0);
+        QCOMPARE(listed(*e.c.articles()), QStringList({"tuesday"}));
+        QCOMPARE(e.c.sidebar()->rows().at(e.c.sidebar()->rowForView(int(ViewKind::Today), 0)).unread, 1);
+    }
+    void switchingModeOrSearchingUsesTheCurrentDay() {
+        Env e;
+        const QTimeZone zone("Europe/Bratislava");
+        QDateTime now({2026, 6, 15}, {22, 0}, zone);
+        e.c.setDayCheckInterval(3600 * 1000);                        // the timer is still waiting after a resume
+        e.c.setClock([&now] { return now; });
+        addDated(e.store, e.local(), "https://x/feed", {
+            {"monday story", QDateTime({2026, 6, 15}, {9, 0}, zone)},
+            {"tuesday story", QDateTime({2026, 6, 16}, {9, 0}, zone)},
+        });
+        e.store.setStarred(idOf(e.store, "monday story"), true);
+        e.store.setStarred(idOf(e.store, "tuesday story"), true);
+        e.c.selectView(int(ViewKind::Today), 0);
+        QCOMPARE(listed(*e.c.articles()), QStringList({"monday story"}));
+        now = QDateTime({2026, 6, 16}, {10, 0}, zone);
+        QVERIFY(e.c.viewMode() != int(ViewFilter::Starred));
+        e.c.setViewMode(int(ViewFilter::Starred));                   // the first key after waking up
+        QCOMPARE(listed(*e.c.articles()), QStringList({"tuesday story"}));
+        now = QDateTime({2026, 6, 17}, {10, 0}, zone);
+        e.c.articles()->setSearchQuery("story");
+        QCOMPARE(e.c.articles()->view().day, localDay(now));
+        QVERIFY(listed(*e.c.articles()).isEmpty());
+    }
+    void todayFollowsATimeZoneChange() {
+        Env e;
+        QDateTime now({2026, 6, 15}, {23, 30}, QTimeZone("Europe/Bratislava"));   // 21:30 UTC
+        e.c.setDayCheckInterval(10);
+        e.c.setClock([&now] { return now; });
+        const auto utc = [](int day, int hour) { return QDateTime({2026, 6, day}, {hour, 0}, QTimeZone::UTC); };
+        addDated(e.store, e.local(), "https://x/feed", {{"early", utc(15, 6)}, {"noon", utc(15, 10)}, {"evening", utc(15, 22)}});
+        e.c.selectView(int(ViewKind::Today), 0);
+        QCOMPARE(listed(*e.c.articles()), QStringList({"noon", "early"}));
+        now = now.toTimeZone(QTimeZone("America/Los_Angeles"));     // the same moment, 14:30 there
+        QTRY_COMPARE(listed(*e.c.articles()), QStringList({"evening", "noon"}));
+    }
+    void markingTodayReadLeavesYesterdayUntouched() {
+        Env e;
+        const QTimeZone zone("Europe/Bratislava");
+        QDateTime now({2026, 10, 25}, {12, 0}, zone);                // the night the clocks go back
+        e.c.setClock([&now] { return now; });
+        AccountRecord fr; fr.kind = "freshrss"; fr.name = "FR"; const qint64 acc = e.store.addAccount(fr);
+        const qint64 remote = addDated(e.store, acc, "https://fr/feed", {
+            {"remote saturday", QDateTime({2026, 10, 24}, {23, 30}, zone)},
+            {"remote midnight", QDateTime({2026, 10, 25}, {0, 0}, zone)},
+            {"remote repeated hour", QDateTime({2026, 10, 25}, {2, 30}, zone)},
+            {"remote monday", QDateTime({2026, 10, 26}, {0, 0}, zone)},
+        });
+        addDated(e.store, e.local(), "https://x/feed", {
+            {"local saturday", QDateTime({2026, 10, 24}, {10, 0}, zone)},
+            {"local sunday", QDateTime({2026, 10, 25}, {22, 0}, zone)},
+        });
+        e.c.selectView(int(ViewKind::Today), 0);
+        QCOMPARE(e.c.unreadCountInView(int(ViewKind::Today), 0), 3);
+        QCOMPARE(e.c.markAllRead(int(ViewKind::Today), 0), 3);
+        for (const auto* guid : {"remote saturday", "remote monday", "local saturday"}) QVERIFY2(!e.store.article(idOf(e.store, guid))->isRead, guid);
+        for (const auto* guid : {"remote midnight", "remote repeated hour", "local sunday"}) QVERIFY2(e.store.article(idOf(e.store, guid))->isRead, guid);
+        // The server's mark-all-as-read has no lower bound: it would also clear Saturday.
+        const auto pending = e.store.pendingActions(acc);
+        QCOMPARE(pending.size(), 2);
+        QSet<qint64> queued;
+        for (const auto& p : pending) { QCOMPARE(p.action, "read"); queued << p.articleId.value_or(0); }
+        QCOMPARE(queued, QSet<qint64>({idOf(e.store, "remote midnight"), idOf(e.store, "remote repeated hour")}));
+        QCOMPARE(e.c.undoMarkRead(), 3);
+        QCOMPARE(e.store.pendingActions(acc).size(), 0);
+
+        // Through the confirmation, with the account filter and the Unread switch.
+        e.c.setAccountFilter(acc);
+        e.c.setViewMode(int(ViewFilter::Unread));
+        QCOMPARE(e.c.viewKind(), int(ViewKind::Today));
+        QCOMPARE(listed(*e.c.articles()), QStringList({"remote repeated hour", "remote midnight"}));
+        QCOMPARE(e.c.prepareMarkAllRead(), 2);
+        QCOMPARE(e.c.confirmMarkAllRead(), 2);
+        QVERIFY(!e.store.article(idOf(e.store, "local sunday"))->isRead);
+        QVERIFY(!e.store.article(idOf(e.store, "remote saturday"))->isRead);
+        for (const auto& p : e.store.pendingActions(acc)) QCOMPARE(p.action, "read");
+        QCOMPARE(e.store.articles({ViewKind::Feed, remote}).size(), 4);
+    }
+    void todayConfirmationExpiresAtMidnight() {
+        Env e;
+        const QTimeZone zone("Europe/Bratislava");
+        QDateTime now({2026, 3, 28}, {23, 59}, zone);
+        e.c.setDayCheckInterval(3600 * 1000);                        // no timer before the user answers
+        e.c.setClock([&now] { return now; });
+        addDated(e.store, e.local(), "https://x/feed", {
+            {"saturday", QDateTime({2026, 3, 28}, {23, 0}, zone)},
+            {"sunday", QDateTime({2026, 3, 29}, {0, 0, 30}, zone)},
+        });
+        e.c.selectView(int(ViewKind::Today), 0);
+        QCOMPARE(e.c.prepareMarkAllRead(), 1);
+        now = QDateTime({2026, 3, 29}, {0, 1}, zone);
+        QSignalSpy toast(&e.c, &AppController::toast);
+        QCOMPARE(e.c.confirmMarkAllRead(), 0);                       // the dialog counted yesterday
+        QCOMPARE(toast.count(), 1);
+        QVERIFY(toast.first().first().toString().contains("day changed"));
+        QVERIFY(!e.store.article(idOf(e.store, "saturday"))->isRead);
+        QVERIFY(!e.store.article(idOf(e.store, "sunday"))->isRead);
+        QCOMPARE(listed(*e.c.articles()), QStringList({"sunday"}));
+        // Counting and marking check the day themselves.
+        now = QDateTime({2026, 3, 30}, {0, 1}, zone);
+        QCOMPARE(e.c.unreadCountInView(int(ViewKind::Today), 0), -1);
+        QCOMPARE(e.c.markAllRead(int(ViewKind::Today), 0), 0);
+        QVERIFY(!e.store.article(idOf(e.store, "sunday"))->isRead);
+        QVERIFY(listed(*e.c.articles()).isEmpty());
+    }
+    void todayConfirmationExpiredByTheTimerSaysSo() {
+        // The usual case: the window is awake with the dialog open, and the timer moves Today first.
+        Env e;
+        const QTimeZone zone("Europe/Bratislava");
+        QDateTime now({2026, 10, 25}, {23, 59}, zone);
+        e.c.setDayCheckInterval(10);
+        e.c.setClock([&now] { return now; });
+        addDated(e.store, e.local(), "https://x/feed", {
+            {"sunday", QDateTime({2026, 10, 25}, {23, 0}, zone)},
+            {"monday", QDateTime({2026, 10, 26}, {0, 0, 30}, zone)},
+        });
+        e.c.selectView(int(ViewKind::Today), 0);
+        QCOMPARE(e.c.prepareMarkAllRead(), 1);
+        now = QDateTime({2026, 10, 26}, {0, 1}, zone);
+        QTRY_COMPARE(listed(*e.c.articles()), QStringList({"monday"}));
+        QSignalSpy toast(&e.c, &AppController::toast);
+        QCOMPARE(e.c.confirmMarkAllRead(), 0);
+        QCOMPARE(toast.count(), 1);
+        QVERIFY(!e.store.article(idOf(e.store, "sunday"))->isRead);
+        QVERIFY(!e.store.article(idOf(e.store, "monday"))->isRead);
+        // A cancelled or answered confirmation leaves nothing behind for the next one.
+        QCOMPARE(e.c.confirmMarkAllRead(), 0);
+        QCOMPARE(toast.count(), 1);
+        QCOMPARE(e.c.prepareMarkAllRead(), 1);
+        e.c.cancelMarkAllRead();
+        now = QDateTime({2026, 10, 27}, {0, 1}, zone);
+        QTRY_VERIFY(listed(*e.c.articles()).isEmpty());
+        QCOMPARE(e.c.confirmMarkAllRead(), 0);
+        QCOMPARE(toast.count(), 1);
+    }
+    void markingTodayReadRightAfterAWakeMarksNothingUnseen() {
+        // With few articles there is no confirmation: the count and the mark follow each other.
+        Env e;
+        const QTimeZone zone("Europe/Bratislava");
+        QDateTime now({2026, 6, 15}, {23, 0}, zone);
+        e.c.setDayCheckInterval(3600 * 1000);                        // the timer is still waiting after a resume
+        e.c.setClock([&now] { return now; });
+        addDated(e.store, e.local(), "https://x/feed", {
+            {"monday", QDateTime({2026, 6, 15}, {9, 0}, zone)},
+            {"tuesday", QDateTime({2026, 6, 16}, {6, 0}, zone)},
+            {"wednesday", QDateTime({2026, 6, 17}, {7, 0}, zone)},
+            {"monday again", QDateTime({2026, 6, 19}, {7, 0}, zone)},
+        });
+        e.c.selectView(int(ViewKind::Today), 0);
+        QCOMPARE(listed(*e.c.articles()), QStringList({"monday"}));
+        now = QDateTime({2026, 6, 16}, {8, 0}, zone);               // the user presses A on yesterday's list
+        QSignalSpy toast(&e.c, &AppController::toast);
+        QCOMPARE(e.c.unreadCountInView(int(ViewKind::Today), 0), -1);   // Main.qml stops there
+        QCOMPARE(toast.count(), 1);
+        QVERIFY(toast.first().first().toString().contains("day changed"));
+        QCOMPARE(listed(*e.c.articles()), QStringList({"tuesday"}));
+        QVERIFY(!e.store.article(idOf(e.store, "tuesday"))->isRead);
+        // Pressing A again now acts on the day on screen.
+        QCOMPARE(e.c.unreadCountInView(int(ViewKind::Today), 0), 1);
+        QCOMPARE(e.c.markAllRead(int(ViewKind::Today), 0), 1);
+        QVERIFY(e.store.article(idOf(e.store, "tuesday"))->isRead);
+        QVERIFY(!e.store.article(idOf(e.store, "monday"))->isRead);
+        // The same holds when the count is skipped or a search confirms at once.
+        now = QDateTime({2026, 6, 17}, {8, 0}, zone);
+        QCOMPARE(e.c.markAllRead(int(ViewKind::Today), 0), 0);
+        QVERIFY(!e.store.article(idOf(e.store, "wednesday"))->isRead);
+        now = QDateTime({2026, 6, 18}, {8, 0}, zone);
+        e.c.articles()->setSearchQuery("monday");
+        now = QDateTime({2026, 6, 19}, {8, 0}, zone);
+        QCOMPARE(e.c.prepareMarkAllRead(), -1);
+        QCOMPARE(e.c.confirmMarkAllRead(), 0);
+        QCOMPARE(toast.count(), 3);
+        QVERIFY(!e.store.article(idOf(e.store, "monday"))->isRead);
+        QVERIFY(!e.store.article(idOf(e.store, "monday again"))->isRead);
+        // Another view is not affected by Today's day.
+        e.c.articles()->setSearchQuery({});
+        e.c.selectView(int(ViewKind::All), 0);
+        now = QDateTime({2026, 6, 20}, {8, 0}, zone);
+        QCOMPARE(e.c.unreadCountInView(int(ViewKind::All), 0), 3);
+        QCOMPARE(toast.count(), 3);
     }
     void markAllReadCountsAndQueues() {
         Env e;

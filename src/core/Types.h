@@ -3,6 +3,7 @@
 #include <QList>
 #include <QSet>
 #include <QString>
+#include <QTimeZone>
 #include <optional>
 
 namespace rill {
@@ -78,8 +79,26 @@ struct PendingAction {
 };
 
 // Which articles a view covers. The values are shared with QML and stored settings; 0 and 1 were
-// the Unread and Starred views, which are now filters (ViewFilter) over every scope.
-enum class ViewKind { ReadLater = 2, All = 3, Folder = 4, Feed = 5 };
+// the Unread and Starred views, which are now filters (ViewFilter) over every scope. Append new
+// kinds: never renumber.
+enum class ViewKind { ReadLater = 2, All = 3, Folder = 4, Feed = 5, Today = 6 };
+
+// Publication times from start, inclusive, to end, exclusive, in seconds since the epoch.
+struct DayInterval {
+    qint64 start = 0, end = 0;
+    bool operator==(const DayInterval&) const = default;
+};
+
+// The calendar day containing now, in now's own time zone: 23 or 25 hours across a clock change.
+// Where a change skips midnight, the day starts at its first moment. It ends where the next day
+// that exists starts: a zone crossing the date line can skip a whole date.
+inline DayInterval localDay(const QDateTime& now) {
+    const auto zone = now.timeRepresentation();
+    const auto date = now.date();
+    auto end = date.addDays(1).startOfDay(zone);
+    for (int skipped = 2; !end.isValid() && skipped <= 3; ++skipped) end = date.addDays(skipped).startOfDay(zone);
+    return {date.startOfDay(zone).toSecsSinceEpoch(), end.toSecsSinceEpoch()};
+}
 
 // Which of a view's articles are listed: the Starred / Unread / All switch. Values match the
 // ui/viewMode setting.
@@ -92,6 +111,7 @@ struct ViewSelector {
     qint64 accountId = 0;      // 0 = any account; otherwise restrict to that account's feeds
     ViewFilter filter = ViewFilter::All;
     bool includeHidden = false;  // also list articles a rule hides
+    DayInterval day{};           // Today: the local day it lists; an empty interval lists nothing
 };
 
 }

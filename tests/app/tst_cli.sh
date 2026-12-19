@@ -220,6 +220,38 @@ with db:
     db.execute('DELETE FROM articles WHERE id IN (30,31)')
     db.execute('DELETE FROM filter_rules')
 
+# --scope today is the local calendar day, as in the GUI. Run in a zone where it is about noon now,
+# far from either midnight, and give it the day's edges, a star and a link saved to Read Later today.
+utc = int(time.time())
+offset = 12 - time.gmtime(utc).tm_hour
+start = (utc + offset * 3600) // 86400 * 86400 - offset * 3600
+saved = db.execute("SELECT f.id FROM feeds f JOIN accounts a ON a.id=f.account_id WHERE a.kind='readlater'").fetchone()[0]
+with db:
+    db.executemany("""INSERT INTO articles(id,feed_id,guid,title,published_at,fetched_at,is_read,is_starred)
+                      VALUES(?,?,?,?,?,100,?,?)""",
+                   [(40,99,'t0','Yesterday comet',start-1,0,0),(41,99,'t1','Midnight comet',start,0,1),
+                    (42,99,'t2','Noon comet',utc,1,0),(43,99,'t3','Late comet',start+86399,0,0),
+                    (44,99,'t4','Tomorrow comet',start+86400,0,1),(45,saved,'t5','Saved comet',utc-60,0,0)])
+noon = dict(os.environ, TZ=f'RIL{-offset:+d}')
+def today(*args):
+    p = subprocess.run([app,*args,'--scope','today','--db',path,'--json'], env=noon, capture_output=True)
+    assert p.returncode == 0, p
+    return json.loads(p.stdout)
+ids = lambda *args: [a['id'] for a in today(*args)['items']]
+assert ids('articles') == ['43','42','45','41'], ids('articles')
+assert ids('articles','--unread') == ['43','45','41']
+assert ids('articles','--starred') == ['41']
+assert ids('articles','--account','99') == ['43','42','41']
+assert ids('articles','--account','1') == []
+assert ids('search','comet','--mode','exact') == ['43','42','45','41']
+assert ids('search','comet') == ['43','42','45','41']
+first = today('articles','--limit','2')
+assert [a['id'] for a in first['items']] == ['43','42'] and first['next']
+rest = today('articles','--limit','2','--after',first['next'])
+assert [a['id'] for a in rest['items']] == ['45','41'] and rest['next'] is None
+with db:
+    db.execute('DELETE FROM articles WHERE id BETWEEN 40 AND 45')
+
 # A running primary on the default database must not receive query requests.
 env = dict(os.environ, QT_QPA_PLATFORM='offscreen', QT_QUICK_BACKEND='software')
 if os.getuid() == 0:
@@ -279,6 +311,12 @@ run('status',code=1)
 with db:
     db.execute('ALTER TABLE articles RENAME COLUMN legacy TO filtered')
 assert query('status')['unread'] == 2
+# A version 4 library, as an older window that is still open keeps it after a package upgrade.
+with db:
+    db.execute('DROP INDEX articles_published')
+    db.execute('UPDATE schema_version SET version=4')
+assert query('status')['unread'] == 2
+assert db.execute('SELECT version FROM schema_version').fetchone() == (4,)
 with db:
     db.execute('UPDATE schema_version SET version=1')
 assert 'Open it once' in run('status',code=1)

@@ -32,7 +32,8 @@ AppController::AppController(Store& store, SyncEngine& engine, Settings& setting
                              ReaderExtractor* extractor, QNetworkAccessManager* nam, QObject* parent)
     : QObject(parent), m_store(store), m_engine(engine), m_settings(settings), m_theme(theme), m_extractor(extractor),
       m_nam(nam), m_discovery(networkManager()), m_editDiscovery(networkManager()),
-      m_sidebar(store, ViewFilter(settings.viewMode())), m_articles(store), m_accounts(store) {
+      m_sidebar(store, ViewFilter(settings.viewMode()), localDay(QDateTime::currentDateTime())), m_articles(store),
+      m_accounts(store) {
     connect(&m_store, &Store::importReleased, this, &AppController::flushImportEdits);
     connect(&m_engine, &SyncEngine::syncingChanged, this, &AppController::syncingChanged);
     // Only count edits that survived their own account's drain. A subscription
@@ -75,6 +76,17 @@ AppController::AppController(Store& store, SyncEngine& engine, Settings& setting
     connect(&m_settings, &Settings::changed, this, &AppController::applySettings);
     connect(&m_store, &Store::filterRulesChanged, this, &AppController::hideRulesChanged);
     connect(&m_articles, &QAbstractItemModel::modelReset, this, [this] { m_seenArticles.clear(); });
+    // A search is typed into the list directly. It must not start from a day that has ended.
+    connect(&m_articles, &ArticleListModel::searchQueryChanged, this, &AppController::checkDay);
+    m_dayTimer.setSingleShot(true);
+    m_dayTimer.setTimerType(Qt::PreciseTimer);   // a coarse timer may fire just before midnight
+    connect(&m_dayTimer, &QTimer::timeout, this, &AppController::checkDay);
+    // A machine waking up is usually brought to the front; the timer covers one that is not.
+    if (const auto* gui = qobject_cast<QGuiApplication*>(QCoreApplication::instance()))
+        connect(gui, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
+            if (state == Qt::ApplicationActive) checkDay();
+        });
+    checkDay();
     m_view.filter = m_sidebar.mode();   // the sidebar was built in the remembered mode
     m_view.includeHidden = m_settings.showHidden();
     m_sidebar.setIncludeHidden(m_view.includeHidden);
@@ -132,12 +144,59 @@ void AppController::ensureDefaultAccounts() {
 ViewSelector AppController::scoped(int viewKind, qint64 id) const {
     ViewSelector v; v.kind = ViewKind(viewKind); v.id = id; v.accountId = m_accountFilter; v.filter = m_view.filter;
     v.includeHidden = m_view.includeHidden;
+    if (v.kind == ViewKind::Today) v.day = m_today;
     return v;
 }
 
 bool AppController::validView(int viewKind, qint64 id) {
-    if (viewKind < int(ViewKind::ReadLater) || viewKind > int(ViewKind::Feed)) return false;
-    return viewKind < int(ViewKind::Folder) || id > 0;
+    switch (ViewKind(viewKind)) {
+    case ViewKind::ReadLater: case ViewKind::All: case ViewKind::Today: return true;
+    case ViewKind::Folder: case ViewKind::Feed: return id > 0;
+    }
+    return false;
+}
+
+void AppController::setClock(std::function<QDateTime()> clock) {
+    m_clock = std::move(clock);
+    checkDay();
+}
+
+void AppController::setDayCheckInterval(int ms) {
+    m_dayCheckMs = std::max(ms, 1);
+    scheduleDayCheck();
+}
+
+bool AppController::checkDay() {
+    const auto day = localDay(m_clock());
+    const bool moved = day != m_today && m_view.kind == ViewKind::Today;
+    if (day != m_today) {
+        m_today = day;
+        m_sidebar.setToday(day);
+        if (m_view.kind == ViewKind::Today) {
+            // A confirmation counted the previous day's articles. Accepting it says so.
+            if (!m_confirmReadIds.isEmpty()) m_confirmExpired = true;
+            m_confirmReadIds.clear();
+            m_view.day = day;
+            m_articles.setDay(day);
+        }
+    }
+    scheduleDayCheck();
+    return moved;
+}
+
+// The list on screen belonged to the previous day: an action the user started on it must not
+// apply to the new day's articles, which they have not seen yet.
+bool AppController::todayMovedUnderAction(int viewKind) {
+    if (!checkDay() || viewKind != int(ViewKind::Today)) return false;
+    emit toast(QStringLiteral("The day changed, so nothing was marked as read."));
+    return true;
+}
+
+// Timers stop while a machine sleeps and a time zone can change at any moment, so the wait is
+// bounded as well as aimed at the end of the day.
+void AppController::scheduleDayCheck() {
+    const auto left = m_clock().msecsTo(QDateTime::fromSecsSinceEpoch(m_today.end));
+    m_dayTimer.start(int(std::clamp<qint64>(left, 0, m_dayCheckMs)));
 }
 
 void AppController::setAccountFilter(qint64 accountId) {
@@ -155,6 +214,7 @@ void AppController::applyViewMode(int mode, bool remember) {
     if (mode < int(ViewFilter::All) || mode > int(ViewFilter::Starred)) return;
     if (remember) m_settings.setViewMode(mode);   // also when this window already shows it after rill open
     if (mode == viewMode()) return;
+    checkDay();
     m_view.filter = ViewFilter(mode);
     m_sidebar.setMode(m_view.filter);
     emit viewModeChanged();
@@ -174,6 +234,7 @@ void AppController::selectView(int viewKind, const QVariant& idValue) {
 }
 
 void AppController::openView(int viewKind, qint64 id) {
+    if (ViewKind(viewKind) == ViewKind::Today) checkDay();   // the timer may not have run since a resume
     m_view = scoped(viewKind, id);
     // The open view keeps its row; the one left behind goes if it has nothing to show.
     m_sidebar.setHeld(m_view.kind, m_view.id);
@@ -243,6 +304,7 @@ SearchQuery AppController::searchFor(const ViewSelector& view) const {
 int AppController::unreadCountInView(int viewKind, const QVariant& idValue) {
     const auto id = idValue.toLongLong();
     if (!validView(viewKind, id)) return 0;
+    if (todayMovedUnderAction(viewKind)) return -1;
     const ViewSelector v = scoped(viewKind, id);
     if (m_store.publishingImport())
         return int(m_store.unreadSnapshot(v, QDateTime::currentSecsSinceEpoch(), searchFor(v),
@@ -317,6 +379,11 @@ bool AppController::hasReadOnlyUnread() const {
 }
 
 int AppController::prepareMarkAllRead() {
+    m_confirmExpired = false;
+    if (todayMovedUnderAction(int(m_view.kind))) {
+        m_confirmReadIds.clear();
+        return -1;
+    }
     m_confirmReadIds = m_store.unreadSnapshot(m_view, QDateTime::currentSecsSinceEpoch(), searchFor(m_view),
                                              readOnlyAccounts(), m_articles.previews());
     m_confirmIncludesHidden = m_view.includeHidden;
@@ -324,6 +391,11 @@ int AppController::prepareMarkAllRead() {
 }
 
 int AppController::confirmMarkAllRead() {
+    checkDay();
+    if (std::exchange(m_confirmExpired, false)) {
+        emit toast(QStringLiteral("The day changed, so nothing was marked as read."));
+        return 0;
+    }
     const auto snapshot = std::exchange(m_confirmReadIds, {});
     return markReadByIds(snapshot.keys(), snapshot, m_confirmIncludesHidden);
 }
@@ -351,7 +423,7 @@ int AppController::markReadByIds(const QList<qint64>& ids, const QHash<qint64, q
 
 int AppController::markAllRead(int viewKind, const QVariant& idValue) {
     const auto id = idValue.toLongLong();
-    if (!validView(viewKind, id)) return 0;
+    if (!validView(viewKind, id) || todayMovedUnderAction(viewKind)) return 0;
     const ViewSelector v = scoped(viewKind, id);
     const qint64 now = QDateTime::currentSecsSinceEpoch();   // one cutoff for the local mark and the queued server call
     if (const auto query = searchFor(v); !query.isEmpty() || m_store.publishingImport()) {
@@ -369,6 +441,8 @@ int AppController::markAllRead(int viewKind, const QVariant& idValue) {
         case ViewKind::All: scope = "all"; break;
         case ViewKind::Feed: scope = "feed:" + QString::number(v.id); break;
         case ViewKind::Folder: scope = "folder:" + QString::number(v.id); break;
+        // A server marks a stream read up to a time, never from one: it would clear earlier days too.
+        case ViewKind::Today:
         case ViewKind::ReadLater: break;
         }
     }
@@ -1298,14 +1372,18 @@ void AppController::requestHideRulePreview(const QVariantMap& map) {
         QTimer::singleShot(0, this, [report, preview = m_store.previewFilterRule(rule)] { report(preview); });
         return;
     }
-    // A read-only snapshot of its own lets typing continue during the scan.
+    // A read-only snapshot of its own lets typing continue during the scan. A scan that finishes
+    // before then() attaches would run the continuation on the caller's stack, before an edit
+    // could cancel it, so the result always arrives on a later turn of the event loop.
     QtConcurrent::run([path, rule, latest = m_previewGeneration, generation] {
         if (*latest != generation) return FilterPreview{};   // superseded while queued
         Store snapshot;
         QString error;
         if (!snapshot.openSnapshot(path, &error)) return FilterPreview{0, 0, {}, error};
         return snapshot.previewFilterRule(rule);
-    }).then(this, report);
+    }).then(this, [this, report](const FilterPreview& preview) {
+        QTimer::singleShot(0, this, [report, preview] { report(preview); });
+    });
 }
 
 QString AppController::saveHideRule(const QVariantMap& rule) {
