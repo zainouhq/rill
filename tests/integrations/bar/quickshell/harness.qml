@@ -207,7 +207,7 @@ ShellRoot {
         if (!c.markRead("11") || c.stories.length !== 1 || c.unread !== 1) return fail("read not shown at once")
         if (!c.open("12")) return fail("open refused")
         waitFor(function() { return named("open").length === 1 && root.libraryChanges === 3 && !c.updating }, 5000, function() {
-          var expected = ["star 12 --json --timeout 15", "read 11 --json --timeout 15", "open 12 --json --timeout 30"]
+          var expected = ["star 12 --json --timeout 15", "read 11 --json --timeout 15", "open 12 --json --timeout 40"]
           var actions = root.calls.filter(function(r) { return ["star", "read", "open"].indexOf(r.args[0]) >= 0 })
           if (JSON.stringify(actions.map(function(r) { return r.args.join(" ") })) !== JSON.stringify(expected))
             return fail(JSON.stringify(actions))

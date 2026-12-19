@@ -44,9 +44,11 @@ TestCase {
                 ["articles", "--unread", "--limit", "10", "--account", "2", "--json"])
         compare(Model.listArgs(c, "feeds"), ["feeds", "--json", "--db", "/tmp/lib.db"])
         compare(Model.actionArgs(c, "star", "42"), ["star", "42", "--json", "--db", "/tmp/lib.db", "--timeout", "15"])
-        compare(Model.actionArgs(c, "open", "42"), ["open", "42", "--json", "--db", "/tmp/lib.db", "--timeout", "30"])
+        compare(Model.actionArgs(c, "open", "42"), ["open", "42", "--json", "--db", "/tmp/lib.db", "--timeout", "40"])
         // Without a window, a refresh from the bar holds the library: open waits as long as that refresh may run.
-        compare(Model.actionArgs(Model.config({ refreshTimeoutSec: 60 }), "open", "42"), ["open", "42", "--json", "--timeout", "65"])
+        compare(Model.actionArgs(Model.config({ refreshTimeoutSec: 60 }), "open", "42"), ["open", "42", "--json", "--timeout", "75"])
+        // Even after a full default refresh, a window the open starts has time to answer.
+        compare(Model.actionTimeout(Model.config({}), "open"), 40)
         compare(Model.actionArgs(Model.config({ refreshTimeoutSec: 60 }), "star", "42"), ["star", "42", "--json", "--timeout", "15"])
         compare(Model.actionArgs(c, "unsubscribe", "42"), null)  // only the plugin's own actions
         compare(Model.actionArgs(c, "read", "42; rm -rf ~"), null)

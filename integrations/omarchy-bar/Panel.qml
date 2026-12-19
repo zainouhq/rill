@@ -113,7 +113,7 @@ Panel {
   // The shell's own notifications show the body as plain text. Without them, the command reads markup unless
   // told the body is plain.
   function notify(text) {
-    if (IpcRegistry.call("notifications", "notify", ["Rill", text, "normal"]).ran) return
+    if (typeof IpcRegistry !== "undefined" && IpcRegistry.call("notifications", "notify", ["Rill", text, "normal"]).ran) return
     Util.execArgv(["omarchy-notification-send", "-u", "normal", "--body-text", text, "Rill"])
   }
 
@@ -258,8 +258,10 @@ Panel {
       onTabRequested: function(direction) { root.switchPanel(direction) }
       onTextKey: function(t) {
         var k = t.toLowerCase()
-        // A story's keys act only once the cursor shows which story: the first press shows it, as a move does.
+        // A story's keys act only on a story the cursor shows: the first press shows it, as a move does, and
+        // they do nothing while the cursor is on the header.
         if ((k === "s" || k === "m" || k === "o") && !root.cursorActive) { root.moveCursor(0, 0); return }
+        if ((k === "s" || k === "m" || k === "o") && root.focusSection !== "stories") return
         if (k === "s") root.toggleStar(root.selectedStory())
         else if (k === "m") root.markRead(root.selectedStory())
         else if (k === "o") root.openStory(root.selectedStory())

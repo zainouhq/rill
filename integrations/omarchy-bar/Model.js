@@ -12,9 +12,9 @@ var FEED_LIMIT = 1000                 // a feed's count comes from its list, whi
 var ACTION_TIMEOUT = { star: 15, unstar: 15, read: 15, unread: 15, open: 30 }
 
 // Seconds an action may take. Without a window, a refresh from the bar holds the library and `open` waits for
-// it, so open waits as long as that refresh may run.
+// it, so open waits as long as that refresh may run, then leaves the window it starts 15 s to answer.
 function actionTimeout(cfg, verb) {
-    return verb === "open" ? Math.max(ACTION_TIMEOUT.open, cfg.refreshTimeoutSec + 5) : ACTION_TIMEOUT[verb]
+    return verb === "open" ? Math.max(ACTION_TIMEOUT.open, cfg.refreshTimeoutSec + 15) : ACTION_TIMEOUT[verb]
 }
 
 function isId(value) {

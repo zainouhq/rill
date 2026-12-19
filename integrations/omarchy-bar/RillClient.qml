@@ -5,8 +5,9 @@ import "Model.js" as Model
 
 // Runs Rill's documented commands (docs/cli.md) for the bar widget and keeps what they report. It never reads
 // Rill's database: every value comes from the command's JSON. Commands run with an argument list, never
-// through a shell. At most one query and one action run at a time, each under a watchdog. Requests for an
-// update are debounced, and polling stops while `active` is false or the client is destroyed with the widget.
+// through a shell. At most one query, one story action and one refresh run at a time, each under a watchdog.
+// Requests for an update are debounced, and polling stops while `active` is false or the client is destroyed
+// with the widget.
 Scope {
   id: client
 

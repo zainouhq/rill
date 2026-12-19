@@ -48,8 +48,8 @@ This takes the widget off the bar and deletes the plugin's folder. Rill and its 
   `999+`.
 
 Opening a story starts Rill if it is not running. If a refresh holds the library, the open waits for
-it: as long as the bar's own refresh may run (`refreshTimeoutSec`, at least 30 seconds), and up to that
-for a refresh started from a terminal. Starring and marking read update an open Rill window
+it, for up to `refreshTimeoutSec` plus 15 seconds (at least 40 seconds by default), which covers the bar's
+own refresh. A longer refresh started from a terminal may outlast it. Starring and marking read update an open Rill window
 at once, without bringing it forward. When the panel is closed, a failed action shows a notification.
 
 ## Settings
