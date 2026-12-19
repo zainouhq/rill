@@ -1925,6 +1925,20 @@ void Store::setReadLaterContent(qint64 articleId, const QString& title, const QS
     if (exec(q, "setReadLaterContent")) signalArticlesChanged();
 }
 
+std::optional<QList<Store::SavedPage>> Store::savedPages(std::optional<qint64> articleId) const {
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT a.id, f.account_id, a.url, a.content_html, a.reader_html FROM articles a "
+                             "JOIN feeds f ON f.id = a.feed_id JOIN accounts ac ON ac.id = f.account_id "
+                             "WHERE ac.kind = 'readlater'%1 ORDER BY a.fetched_at DESC, a.id DESC")
+                  .arg(articleId ? QStringLiteral(" AND a.id = ?") : QString()));
+    if (articleId) q.addBindValue(*articleId);
+    if (!exec(q, "savedPages")) return std::nullopt;
+    QList<SavedPage> out;
+    while (q.next())
+        out.append({q.value(0).toLongLong(), q.value(1).toLongLong(), q.value(2).toString(), q.value(3).toString(), q.value(4).toString()});
+    return out;
+}
+
 QSet<QString> Store::remoteIdsForAccount(qint64 accountId) const {
     QSet<QString> out;
     QSqlQuery q(m_db);

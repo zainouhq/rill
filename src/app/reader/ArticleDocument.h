@@ -1,6 +1,8 @@
 #pragma once
+#include <QList>
 #include <QString>
 #include <QUrl>
+#include <functional>
 #include "theme/ThemeProvider.h"
 
 namespace rill {
@@ -17,7 +19,18 @@ struct ArticleDocumentOptions {
     bool bionic = false;
     bool remoteImages = true;
     bool loadImagesOnce = false;
+    // A saved page's stored images (OfflineImageCache): the local address of the copy of an image,
+    // or empty to leave its <img> as it is. Used only while remote images load automatically.
+    std::function<QString(const QUrl&)> localImage;
 };
+
+// An http(s) address without credentials or fragment, with its default port and dot segments
+// removed: the key the stored copy of an image goes by. Empty for anything else.
+QUrl normalizedImageUrl(const QUrl& url);
+// The image each <img> shows from a stored copy: its src when that is a web address, otherwise its
+// largest srcset candidate. Normalized, each once, in document order. articleDocument() replaces
+// exactly these addresses when localImage has a copy, so the two always agree.
+QList<QUrl> documentImages(const QString& bodyHtml, const QUrl& baseUrl);
 
 QString articleCss(const ThemeProvider& theme, const ArticleDocumentOptions& opt);
 QString bionicHtml(const QString& html);

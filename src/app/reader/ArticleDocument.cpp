@@ -1,5 +1,7 @@
 #include "ArticleDocument.h"
 #include "Url.h"
+#include "parse/HtmlText.h"
+#include <QSet>
 #include <QStringList>
 #include <QVarLengthArray>
 #include <algorithm>
@@ -95,12 +97,189 @@ char32_t codePointAt(const QString& s, qsizetype i) {
 
 bool isEntityChar(QChar c) { return c == u'#' || (c.unicode() < 128 && c.isLetterOrNumber()); }
 
-QString transformHtml(const QString& html, bool bionic, bool blockLinks) {
-    if (!bionic && !(blockLinks && html.contains(u"<link"_s, Qt::CaseInsensitive))) return html;
+// Character references in an attribute value: named ones ending in ';' and numeric ones.
+QString decodeReferences(QStringView v) {
+    if (!v.contains(u'&')) return v.toString();
+    QString out;
+    out.reserve(v.size());
+    const qsizetype n = v.size();
+    for (qsizetype i = 0; i < n;) {
+        if (v[i] != u'&') { out += v[i++]; continue; }
+        if (i + 1 < n && v[i + 1] == u'#') {
+            const bool hex = i + 2 < n && (v[i + 2] == u'x' || v[i + 2] == u'X');
+            qsizetype j = i + (hex ? 3 : 2);
+            const qsizetype digits = j;
+            char32_t code = 0;
+            for (; j < n && v[j].unicode() < 128; ++j) {
+                const auto digit = QByteArrayView(hex ? "0123456789abcdef" : "0123456789").indexOf(char(v[j].toLower().unicode()));
+                if (digit < 0) break;
+                code = std::min<char32_t>(code * (hex ? 16 : 10) + char32_t(digit), 0x110000);
+            }
+            if (j > digits) {
+                if (code == 0 || code > 0x10FFFF || (code >= 0xD800 && code <= 0xDFFF)) code = 0xFFFD;
+                out += QString::fromUcs4(&code, 1);
+                i = j < n && v[j] == u';' ? j + 1 : j;
+                continue;
+            }
+        } else {
+            qsizetype j = i + 1;
+            while (j < n && v[j].unicode() < 128 && v[j].isLetterOrNumber()) ++j;
+            if (j > i + 1 && j < n && v[j] == u';') {
+                const QString text = HtmlText::entity(v.sliced(i + 1, j - i - 1).toString());
+                if (!text.isNull()) { out += text; i = j + 1; continue; }
+            }
+        }
+        out += v[i++];
+    }
+    return out;
+}
+
+using Attributes = QList<std::pair<QString, QString>>;
+
+// The attributes of a start tag, its name ending at `from`: lowercase names with decoded values.
+// The first of a repeated name wins, as in HTML.
+Attributes attributes(QStringView tag, qsizetype from) {
+    Attributes out;
+    const qsizetype n = tag.endsWith(u'>') ? tag.size() - 1 : tag.size();
+    for (qsizetype i = from; i < n;) {
+        while (i < n && (tag[i].isSpace() || tag[i] == u'/')) ++i;
+        qsizetype s = i;
+        while (i < n && !tag[i].isSpace() && tag[i] != u'/' && tag[i] != u'=') ++i;
+        if (i == s) { if (i < n) ++i; continue; }
+        const QString name = tag.sliced(s, i - s).toString().toLower();
+        while (i < n && tag[i].isSpace()) ++i;
+        QStringView value;
+        if (i < n && tag[i] == u'=') {
+            ++i;
+            while (i < n && tag[i].isSpace()) ++i;
+            if (i < n && (tag[i] == u'"' || tag[i] == u'\'')) {
+                const QChar quote = tag[i++];
+                s = i;
+                while (i < n && tag[i] != quote) ++i;
+                value = tag.sliced(s, i - s);
+                if (i < n) ++i;
+            } else {
+                s = i;
+                while (i < n && !tag[i].isSpace()) ++i;
+                value = tag.sliced(s, i - s);
+            }
+        }
+        if (std::none_of(out.cbegin(), out.cend(), [&](const auto& a) { return a.first == name; }))
+            out.append({name, decodeReferences(value)});
+    }
+    return out;
+}
+
+QString attribute(const Attributes& attrs, QStringView name) {
+    for (const auto& [key, value] : attrs) if (key == name) return value;
+    return {};
+}
+bool hasAttribute(const Attributes& attrs, QStringView name) {
+    return std::any_of(attrs.cbegin(), attrs.cend(), [&](const auto& a) { return a.first == name; });
+}
+
+// The widest (w) or densest (x) candidate of a srcset that is a web address.
+QUrl largestCandidate(const QString& srcset, const QUrl& base) {
+    QUrl best;
+    double bestValue = -1;
+    const qsizetype n = srcset.size();
+    for (qsizetype i = 0; i < n;) {
+        while (i < n && (srcset[i].isSpace() || srcset[i] == u',')) ++i;
+        if (i >= n) break;
+        const qsizetype s = i;
+        while (i < n && !srcset[i].isSpace()) ++i;
+        QString url = srcset.mid(s, i - s);
+        QString descriptor;
+        if (url.endsWith(u',')) {
+            while (url.endsWith(u',')) url.chop(1);
+        } else {
+            const qsizetype d = i;
+            int depth = 0;
+            for (; i < n; ++i) {
+                if (srcset[i] == u'(') ++depth;
+                else if (srcset[i] == u')') --depth;
+                else if (srcset[i] == u',' && depth <= 0) break;
+            }
+            descriptor = srcset.mid(d, i - d).trimmed();
+        }
+        double value = 1;
+        for (const QString& token : descriptor.split(u' ', Qt::SkipEmptyParts)) {
+            if (!token.endsWith(u'w') && !token.endsWith(u'x')) continue;
+            bool ok = false;
+            const double v = token.chopped(1).toDouble(&ok);
+            if (ok && v > 0) value = v;
+        }
+        const QUrl candidate = normalizedImageUrl(base.resolved(QUrl(url)));
+        if (!candidate.isEmpty() && value > bestValue) { best = candidate; bestValue = value; }
+    }
+    return best;
+}
+
+QUrl chosenImage(const Attributes& attrs, const QUrl& base) {
+    const QString src = attribute(attrs, u"src").trimmed();
+    if (!src.isEmpty())
+        if (const QUrl url = normalizedImageUrl(base.resolved(QUrl(src))); !url.isEmpty()) return url;
+    return largestCandidate(attribute(attrs, u"srcset"), base);
+}
+
+bool validAttributeName(const QString& name) {
+    return !name.isEmpty() && std::all_of(name.cbegin(), name.cend(), [](QChar c) {
+        return c.unicode() < 128 && (c.isLetterOrNumber() || c == u'-' || c == u'_' || c == u':' || c == u'.');
+    });
+}
+
+// The <img> with its sources replaced by the stored copy. srcset and sizes go too, or Chromium
+// would pick a candidate that has no copy.
+QString localImageTag(const Attributes& attrs, const QString& local) {
+    QString tag = u"<img"_s;
+    for (const auto& [name, value] : attrs) {
+        if (name == u"src" || name == u"srcset" || name == u"sizes" || !validAttributeName(name)) continue;
+        tag += u' ' + name;
+        if (!value.isEmpty()) tag += u"=\""_s + value.toHtmlEscaped() + u'"';
+    }
+    return tag + u" src=\""_s + local.toHtmlEscaped() + u"\">"_s;
+}
+
+struct ImageSources {
+    QUrl base;
+    std::function<QString(const QUrl&)> local;
+};
+
+qsizetype nameEnd(QStringView tag, qsizetype start) {
+    qsizetype k = start;
+    while (k < tag.size() && (tag[k].isLetterOrNumber() || tag[k] == u'-' || tag[k] == u':')) ++k;
+    return k;
+}
+
+// Whether the <img> of the <picture> whose content starts at `from` shows a stored copy. Its
+// <source> elements are then left out, so the copy is what the picture shows.
+bool pictureShowsCopy(const QString& html, qsizetype from, const ImageSources& images) {
+    const qsizetype n = html.size();
+    for (qsizetype i = html.indexOf(u'<', from); i >= 0 && i + 1 < n; i = html.indexOf(u'<', i)) {
+        if (!html[i + 1].isLetter() && html[i + 1] != u'/') { ++i; continue; }
+        const qsizetype end = tagEnd(html, i);
+        const QStringView tag = QStringView(html).sliced(i, end - i);
+        const bool closing = tag[1] == u'/';
+        const qsizetype start = closing ? 2 : 1, k = nameEnd(tag, start);
+        const QString name = tag.sliced(start, k - start).toString().toLower();
+        if (closing && name == u"picture") return false;
+        if (!closing && name == u"img") {
+            const QUrl url = chosenImage(attributes(tag, k), images.base);
+            return !url.isEmpty() && !images.local(url).isEmpty();
+        }
+        i = end;
+    }
+    return false;
+}
+
+QString transformHtml(const QString& html, bool bionic, bool blockLinks, const ImageSources* images = nullptr) {
+    if (images && !html.contains(u"<img"_s, Qt::CaseInsensitive)) images = nullptr;
+    if (!bionic && !images && !(blockLinks && html.contains(u"<link"_s, Qt::CaseInsensitive))) return html;
     QString out;
     out.reserve(html.size() + html.size() / 4);
     QString skipping;                       // element whose content passes through untouched
     int depth = 0;                          // and how deeply it is nested in itself
+    bool dropSources = false;               // inside a <picture> whose image shows a stored copy
     const qsizetype n = html.size();
     qsizetype i = 0;
     while (i < n) {
@@ -114,6 +293,21 @@ QString transformHtml(const QString& html, bool bionic, bool blockLinks) {
             qsizetype k = nameStart;
             while (k < tag.size() && (tag[k].isLetterOrNumber() || tag[k] == u'-' || tag[k] == u':')) ++k;
             const QString name = tag.sliced(nameStart, k - nameStart).toString().toLower();
+            if (images && closing && name == u"picture") dropSources = false;
+            if (images && !closing) {
+                if (name == u"img") {
+                    const Attributes attrs = attributes(tag, k);
+                    const QUrl url = chosenImage(attrs, images->base);
+                    if (const QString local = url.isEmpty() ? QString() : images->local(url); !local.isEmpty()) {
+                        out += localImageTag(attrs, local);
+                        continue;
+                    }
+                } else if (name == u"picture" && !selfClosing) {
+                    dropSources = pictureShowsCopy(html, i, *images);
+                } else if (name == u"source" && dropSources && hasAttribute(attributes(tag, k), u"srcset")) {
+                    continue;
+                }
+            }
             // Preconnect hints may open a socket before the interceptor sees a request.
             // Skip actual link elements, preserving literal examples in alt text and raw text.
             if (blockLinks && !closing && name == u"link") continue;
@@ -197,8 +391,29 @@ QString bionicHtml(const QString& html) {
     return transformHtml(html, true, false);
 }
 
+QUrl normalizedImageUrl(const QUrl& url) {
+    const QString scheme = url.scheme();
+    if (!url.isValid() || (scheme != u"http" && scheme != u"https") || url.host().isEmpty() || !url.userInfo().isEmpty()) return {};
+    QUrl out = url.adjusted(QUrl::RemoveFragment | QUrl::NormalizePathSegments);
+    if (out.port() == (scheme == u"http" ? 80 : 443)) out.setPort(-1);
+    if (out.path().isEmpty()) out.setPath(u"/"_s);
+    return out;
+}
+
+QList<QUrl> documentImages(const QString& bodyHtml, const QUrl& baseUrl) {
+    QList<QUrl> out;
+    QSet<QUrl> seen;
+    const ImageSources collect{baseUrl, [&](const QUrl& url) {
+        if (!seen.contains(url)) { seen.insert(url); out.append(url); }
+        return QString();
+    }};
+    transformHtml(bodyHtml, false, false, &collect);
+    return out;
+}
+
 QString articleDocument(const QString& bodyHtml, const QUrl& baseUrl, const ThemeProvider& theme, const ArticleDocumentOptions& opt) {
-    QString body = transformHtml(bodyHtml, opt.bionic, !opt.remoteImages);
+    const ImageSources local{baseUrl, opt.localImage};
+    QString body = transformHtml(bodyHtml, opt.bionic, !opt.remoteImages, opt.remoteImages && opt.localImage ? &local : nullptr);
     if (!opt.remoteImages) body = neutralizeConnectionHints(body);
     QString base;
     if (rill::isWebUrl(baseUrl)) base = "<base href=\"" + baseUrl.toString(QUrl::FullyEncoded).toHtmlEscaped() + "\">";
