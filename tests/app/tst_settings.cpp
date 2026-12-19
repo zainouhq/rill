@@ -15,6 +15,7 @@ private slots:
         QCOMPARE(s.readingFontSize(), 17);
         QVERIFY(!s.bionic());
         QVERIFY(!s.reduceMotion());
+        QVERIFY(!s.showHidden());
         QCOMPARE(s.accountsWidth(), 180);
         QCOMPARE(s.sidebarWidth(), 240);
         QCOMPARE(s.listWidth(), 320);
@@ -47,13 +48,16 @@ private slots:
             s.setReadingFont("Literata");
             s.setBionic(true);
             s.setListWidth(400);
-            QCOMPARE(spy.count(), 4);
+            s.setShowHidden(true);
+            s.setShowHidden(true);
+            QCOMPARE(spy.count(), 5);
         }
         Settings again(path);
         QCOMPARE(again.refreshIntervalMinutes(), 30);
         QCOMPARE(again.readingFont(), "Literata");
         QVERIFY(again.bionic());
         QCOMPARE(again.listWidth(), 400);
+        QVERIFY(again.showHidden());
         const auto perms = QFileInfo(path).permissions();
         QVERIFY(perms.testFlag(QFileDevice::ReadOwner));
         QVERIFY(perms.testFlag(QFileDevice::WriteOwner));

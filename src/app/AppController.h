@@ -31,6 +31,8 @@ class AppController : public QObject {
     Q_PROPERTY(int viewKind READ viewKind NOTIFY viewChanged)
     Q_PROPERTY(QVariant viewId READ viewKey NOTIFY viewChanged)
     Q_PROPERTY(int viewMode READ viewMode WRITE setViewMode NOTIFY viewModeChanged)
+    // Rules that hide articles: {id, pattern, regex, title, summary, enabled}, oldest first.
+    Q_PROPERTY(QVariantList hideRules READ hideRules NOTIFY hideRulesChanged)
 public:
     AppController(rill::Store& store, rill::SyncEngine& engine, Settings& settings, rill::ThemeProvider& theme,
                   rill::ReaderExtractor* extractor, QNetworkAccessManager* nam = nullptr, QObject* parent = nullptr);
@@ -118,6 +120,16 @@ public:
     Q_INVOKABLE bool removeAccount(qint64 accountId);
     Q_INVOKABLE QVariantMap accountDetails(qint64 accountId);
 
+    QVariantList hideRules() const;
+    // {count, unread, titles, error} for a rule that has not been saved.
+    Q_INVOKABLE QVariantMap previewHideRule(const QVariantMap& rule) const;
+    // An empty string on success, otherwise why the rule was not saved. A missing id adds the rule.
+    Q_INVOKABLE QString saveHideRule(const QVariantMap& rule);
+    Q_INVOKABLE QString setHideRuleEnabled(const QVariant& id, bool enabled);
+    Q_INVOKABLE bool removeHideRule(const QVariant& id);
+    // {hidden}: how many articles rules hide now.
+    Q_INVOKABLE QVariantMap hideRuleSummary() const;
+
 signals:
     void syncingChanged();
     void pendingCountChanged();
@@ -144,6 +156,7 @@ signals:
     void accountSetupFailed(const QString& message);
     void accountSetupSucceeded(qint64 accountId);
     void authRequired(qint64 accountId, const QString& name);
+    void hideRulesChanged();
 
 private:
     static bool validView(int viewKind, qint64 id);
@@ -156,7 +169,8 @@ private:
     QSet<qint64> readOnlyAccounts() const;
     void changeFlag(qint64 articleId, bool readFlag, bool value);
     int finishMarkRead(rill::MarkAllReadResult result, const QString& scope, qint64 now);
-    int markReadByIds(const QList<qint64>& ids, const QHash<qint64, qint64>& revisions = {});
+    int markReadByIds(const QList<qint64>& ids, const QHash<qint64, qint64>& revisions, bool includeHidden);
+    void applyShowHidden();
     rill::SearchQuery searchFor(const rill::ViewSelector& view) const;
     void updatePendingCount(const QList<qint64>& removedIds = {});
     void setStatus(const QString& s);
@@ -187,6 +201,7 @@ private:
     rill::AccountsModel m_accounts;
     rill::ViewSelector m_view;
     QHash<qint64, qint64> m_confirmReadIds;
+    bool m_confirmIncludesHidden = false;
     rill::MarkAllReadResult m_lastMarkRead;
     QHash<qint64, qint64> m_readStreams; // account -> queued stream action id
     qint64 m_accountFilter = 0;

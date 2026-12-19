@@ -69,8 +69,12 @@ AppController::AppController(Store& store, SyncEngine& engine, Settings& setting
     });
     connect(&m_store, &Store::pendingActionsChanged, this, &AppController::updatePendingCount);
     connect(&m_settings, &Settings::changed, this, &AppController::applySettings);
+    connect(&m_store, &Store::filterRulesChanged, this, &AppController::hideRulesChanged);
     connect(&m_articles, &QAbstractItemModel::modelReset, this, [this] { m_seenArticles.clear(); });
     m_view.filter = m_sidebar.mode();   // the sidebar was built in the remembered mode
+    m_view.includeHidden = m_settings.showHidden();
+    m_sidebar.setIncludeHidden(m_view.includeHidden);
+    m_accounts.setIncludeHidden(m_view.includeHidden);
     m_articles.setView(m_view);
     applySettings();
     updatePendingCount();
@@ -100,6 +104,18 @@ void AppController::applySettings() {
     m_engine.setRetentionDays(m_settings.retentionDays());
     const QString font = m_settings.readingFont();
     if (font != m_appliedFont) { m_appliedFont = font; m_theme.setReadingFontOverride(font); }
+    applyShowHidden();
+}
+
+// Hidden articles appear in the list, the badges and bulk actions together.
+void AppController::applyShowHidden() {
+    const bool show = m_settings.showHidden();
+    if (show == m_view.includeHidden) return;
+    m_view.includeHidden = show;
+    m_confirmReadIds.clear();
+    m_sidebar.setIncludeHidden(show);
+    m_accounts.setIncludeHidden(show);
+    m_articles.setIncludeHidden(show);
 }
 
 void AppController::ensureDefaultAccounts() {
@@ -111,6 +127,7 @@ void AppController::ensureDefaultAccounts() {
 
 ViewSelector AppController::scoped(int viewKind, qint64 id) const {
     ViewSelector v; v.kind = ViewKind(viewKind); v.id = id; v.accountId = m_accountFilter; v.filter = m_view.filter;
+    v.includeHidden = m_view.includeHidden;
     return v;
 }
 
@@ -294,23 +311,24 @@ bool AppController::hasReadOnlyUnread() const {
 int AppController::prepareMarkAllRead() {
     m_confirmReadIds = m_store.unreadSnapshot(m_view, QDateTime::currentSecsSinceEpoch(), searchFor(m_view),
                                              readOnlyAccounts(), m_articles.previews());
+    m_confirmIncludesHidden = m_view.includeHidden;
     return int(m_confirmReadIds.size());
 }
 
 int AppController::confirmMarkAllRead() {
     const auto snapshot = std::exchange(m_confirmReadIds, {});
-    return markReadByIds(snapshot.keys(), snapshot);
+    return markReadByIds(snapshot.keys(), snapshot, m_confirmIncludesHidden);
 }
 
-int AppController::markReadByIds(const QList<qint64>& ids, const QHash<qint64, qint64>& revisions) {
+int AppController::markReadByIds(const QList<qint64>& ids, const QHash<qint64, qint64>& revisions, bool includeHidden) {
     if (m_store.publishingImport() && !ids.isEmpty()) {
         // Keep the confirmed IDs and unread revisions even if the view changes.
-        m_importEdits.append([this, ids, revisions] {
+        m_importEdits.append([this, ids, revisions, includeHidden] {
             // A zero count may simply mean every confirmed row changed.
             // Report only a failed transaction, including a failed commit.
             const auto failure = connect(&m_store, &Store::bulkWriteFailed, this,
                                          [this] { emit toast("Could not save article changes"); });
-            markReadByIds(ids, revisions);
+            markReadByIds(ids, revisions, includeHidden);
             disconnect(failure);
         });
         m_articles.previewReads(ids);
@@ -319,7 +337,8 @@ int AppController::markReadByIds(const QList<qint64>& ids, const QHash<qint64, q
     }
     if (ids.isEmpty() || !m_store.beginBulk(/*reserveWriter=*/true)) return 0;
     // A server stream could now include arrivals outside the confirmed or searched set.
-    return finishMarkRead(m_store.markReadByIds(ids, revisions, readOnlyAccounts()), {}, QDateTime::currentSecsSinceEpoch());
+    return finishMarkRead(m_store.markReadByIds(ids, revisions, readOnlyAccounts(), includeHidden), {},
+                          QDateTime::currentSecsSinceEpoch());
 }
 
 int AppController::markAllRead(int viewKind, const QVariant& idValue) {
@@ -329,14 +348,15 @@ int AppController::markAllRead(int viewKind, const QVariant& idValue) {
     const qint64 now = QDateTime::currentSecsSinceEpoch();   // one cutoff for the local mark and the queued server call
     if (const auto query = searchFor(v); !query.isEmpty() || m_store.publishingImport()) {
         const auto snapshot = m_store.unreadSnapshot(v, now, query, readOnlyAccounts(), m_articles.previews());
-        return markReadByIds(snapshot.keys(), snapshot);
+        return markReadByIds(snapshot.keys(), snapshot, v.includeHidden);
     }
     // The server's mark-all-as-read covers one stream of one account. All maps onto each account's
     // reading list (an account filter only leaves that account's ids), Feed/Folder onto their
     // stream. Read Later has no such stream, and neither has "starred in this feed", so those
-    // queue per-article reads.
+    // queue per-article reads. So does any view while a rule is enabled: a stream would also
+    // cover the articles it hides, including ones the server has that this library has not seen.
     QString scope;
-    if (v.filter != ViewFilter::Starred) {
+    if (v.filter != ViewFilter::Starred && !m_store.hasActiveFilters()) {
         switch (v.kind) {
         case ViewKind::All: scope = "all"; break;
         case ViewKind::Feed: scope = "feed:" + QString::number(v.id); break;
@@ -1088,4 +1108,50 @@ void AppController::setStatus(const QString& s) {
     if (s == m_status) return;
     m_status = s;
     emit statusMessageChanged();
+}
+
+// ---- rules that hide articles ------------------------------------------
+
+namespace {
+QVariantMap ruleMap(const FilterRule& rule) {
+    return {{"id", itemKey(rule.id)}, {"pattern", rule.pattern}, {"regex", rule.regex},
+            {"title", rule.title}, {"summary", rule.summary}, {"enabled", rule.enabled}};
+}
+FilterRule ruleFrom(const QVariantMap& map) {
+    FilterRule rule;
+    rule.id = map.value("id").toLongLong();
+    rule.pattern = map.value("pattern").toString();
+    rule.regex = map.value("regex", false).toBool();
+    rule.title = map.value("title", true).toBool();
+    rule.summary = map.value("summary", true).toBool();
+    rule.enabled = map.value("enabled", true).toBool();
+    return rule;
+}
+}
+
+QVariantList AppController::hideRules() const {
+    QVariantList out;
+    for (const auto& rule : m_store.filterRules()) out << ruleMap(rule);
+    return out;
+}
+
+QVariantMap AppController::previewHideRule(const QVariantMap& rule) const {
+    const auto preview = m_store.previewFilterRule(ruleFrom(rule));
+    return {{"count", preview.count}, {"unread", preview.unread}, {"titles", preview.titles}, {"error", preview.error}};
+}
+
+QString AppController::saveHideRule(const QVariantMap& rule) {
+    return m_store.saveFilterRule(ruleFrom(rule)).error;
+}
+
+QString AppController::setHideRuleEnabled(const QVariant& id, bool enabled) {
+    return m_store.setFilterRuleEnabled(id.toLongLong(), enabled);
+}
+
+bool AppController::removeHideRule(const QVariant& id) {
+    return m_store.removeFilterRule(id.toLongLong());
+}
+
+QVariantMap AppController::hideRuleSummary() const {
+    return {{"hidden", m_store.hiddenCount().value_or(0)}};
 }

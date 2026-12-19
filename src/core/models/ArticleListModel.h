@@ -16,7 +16,8 @@ class ArticleListModel : public QAbstractListModel {
     Q_PROPERTY(int count READ count NOTIFY countChanged)
 public:
     enum Roles { ArticleIdRole = Qt::UserRole + 1, TitleRole, FeedTitleRole, AuthorRole, PublishedAtRole,
-                 SummaryRole, IsReadRole, IsStarredRole, UrlRole, FeedIdRole, AccountIdRole, HighlightedTitleRole };
+                 SummaryRole, IsReadRole, IsStarredRole, UrlRole, FeedIdRole, AccountIdRole, HighlightedTitleRole,
+                 HiddenByRuleRole };
 
     explicit ArticleListModel(Store& store, QObject* parent = nullptr);
 
@@ -37,6 +38,8 @@ public:
     void setView(const ViewSelector& view);
     // Same view, another filter: the search stays; rows kept only by stickiness go.
     void setFilter(ViewFilter filter);
+    // Also list articles a rule hides, marked by hiddenByRule. Survives view changes.
+    void setIncludeHidden(bool include);
     ViewSelector view() const { return m_view; }
     int viewKind() const { return int(m_view.kind); }
     qint64 viewId() const { return m_view.id; }

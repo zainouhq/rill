@@ -59,6 +59,9 @@ public:
     Q_INVOKABLE int nextSelectableRow(int fromRow, int step) const;
     const QList<Row>& rows() const { return m_rows; }
 
+    // Count articles that rules hide too, as the list does while it shows them.
+    void setIncludeHidden(bool include);
+
 public slots:
     void rebuild();
     void refreshCounts();
@@ -78,6 +81,7 @@ private:
     void onFeedStateChanged(qint64 feedId);
 
     Store& m_store;
+    bool m_includeHidden = false;
     QList<Row> m_rows;
     QSet<qint64> m_collapsed, m_localAccounts;
     qint64 m_accountFilter = 0;

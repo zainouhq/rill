@@ -246,7 +246,7 @@ void SidebarModel::rebuild() {
     // Read counts and membership from one snapshot. Leave the current rows
     // and lookup sets together if any part of the read fails.
     if (!m_store.beginBulk()) return;
-    const auto counts = m_store.unreadCounts();
+    const auto counts = m_store.unreadCounts(m_includeHidden);
     const auto accounts = m_store.accounts();
     QHash<qint64, SubscriptionTree> trees;
     for (const auto& acc : accounts)
@@ -318,7 +318,7 @@ void SidebarModel::rebuild() {
 }
 
 void SidebarModel::refreshCounts() {
-    const auto counts = m_store.unreadCounts();
+    const auto counts = m_store.unreadCounts(m_includeHidden);
     m_nonEmpty = withSomethingToShow(counts);
     if (shownSetChanged()) { rebuild(); return; }   // a feed gained or lost its last article to show
     for (int i = 0; i < m_rows.size(); ++i) {
@@ -365,7 +365,7 @@ void SidebarModel::toggleFolder(const QVariant& folderIdValue) {
     } else {
         QList<Row> children;
         appendChildren(children, m_store.subscriptions(folder.accountId), folderId, folder.depth + 1);
-        const auto counts = m_store.unreadCounts();
+        const auto counts = m_store.unreadCounts(m_includeHidden);
         for (auto& r : children) r.unread = countFor(r, counts);
         if (!children.isEmpty()) {
             beginInsertRows({}, folderRow + 1, folderRow + children.size());
@@ -376,6 +376,12 @@ void SidebarModel::toggleFolder(const QVariant& folderIdValue) {
         m_rows[folderRow].expanded = true;
     }
     emit dataChanged(index(folderRow), index(folderRow), {ExpandedRole});
+}
+
+void SidebarModel::setIncludeHidden(bool include) {
+    if (include == m_includeHidden) return;
+    m_includeHidden = include;
+    rebuild();
 }
 
 }

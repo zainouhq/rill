@@ -11,6 +11,7 @@ class Settings : public QObject {
     Q_PROPERTY(bool remoteImages READ remoteImages WRITE setRemoteImages NOTIFY changed)
     Q_PROPERTY(bool bionic READ bionic WRITE setBionic NOTIFY changed)
     Q_PROPERTY(bool reduceMotion READ reduceMotion WRITE setReduceMotion NOTIFY changed)
+    Q_PROPERTY(bool showHidden READ showHidden WRITE setShowHidden NOTIFY changed)
     Q_PROPERTY(int accountsWidth READ accountsWidth WRITE setAccountsWidth NOTIFY changed)
     Q_PROPERTY(int sidebarWidth READ sidebarWidth WRITE setSidebarWidth NOTIFY changed)
     Q_PROPERTY(int listWidth READ listWidth WRITE setListWidth NOTIFY changed)
@@ -39,6 +40,9 @@ public:
     bool bionic() const { return get("reading/bionic", false).toBool(); }
     void setBionic(bool v) { if (v == bionic()) return; set("reading/bionic", v); }
     bool reduceMotion() const { return get("ui/reduceMotion", false).toBool(); }
+    // List and count articles that rules hide, marked as hidden.
+    bool showHidden() const { return get("filters/showHidden", false).toBool(); }
+    void setShowHidden(bool v) { if (v == showHidden()) return; set("filters/showHidden", v); }
     void setReduceMotion(bool v) { if (v == reduceMotion()) return; set("ui/reduceMotion", v); }
     int accountsWidth() const { return getInt(AccountsWidth); }
     void setAccountsWidth(int v) { setInt(AccountsWidth, v); }

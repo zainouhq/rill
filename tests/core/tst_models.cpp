@@ -314,6 +314,74 @@ private slots:
         QVERIFY(!model.rows()[1].isStarred);
     }
 
+    void hiddenFirstPageLoadsNextVisibleArticle() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const Fx f = seed(s);
+        FeedRecord feed; feed.accountId = f.acc; feed.url = "https://ads/feed"; feed.title = "Ads";
+        const auto ads = s.upsertFeed(feed);
+        QList<ParsedItem> items;
+        for (int i = 0; i < ArticlePage::size * 2 + 7; ++i) {
+            ParsedItem item; item.guid = QString::number(i); item.title = QString("Sponsored %1").arg(i);
+            item.publishedAt = QDateTime::fromSecsSinceEpoch(1900000000 + i, QTimeZone::UTC);   // newer than the seed
+            items << item;
+        }
+        QVERIFY(s.upsertArticles(ads, items, 100).ok);
+        ArticleListModel model(s);
+        QAbstractItemModelTester tester(&model);
+        model.setView({ViewKind::All});
+        QCOMPARE(model.rowCount(), ArticlePage::size);
+        QVERIFY(role(model, 0, "title").toString().startsWith("Sponsored"));
+        FilterRule rule; rule.pattern = "sponsored";
+        QVERIFY(s.saveFilterRule(rule).error.isEmpty());
+        // The open list reloads: the next visible article is the first row.
+        QCOMPARE(model.rowCount(), 3);
+        QCOMPARE(role(model, 0, "title").toString(), "Gardening");
+        QVERIFY(!model.canFetchMore({}));
+        QCOMPARE(model.nextUnreadRow(-1), 0);
+        QVERIFY(!role(model, 0, "hiddenByRule").toBool());
+        // The same from a fresh model, paging from a cursor in the middle of hidden rows.
+        ArticleListModel fresh(s);
+        fresh.setView({ViewKind::All});
+        QCOMPARE(fresh.rowCount(), 3);
+
+        model.setIncludeHidden(true);
+        QCOMPARE(model.view().includeHidden, true);
+        QCOMPARE(model.rowCount(), ArticlePage::size);
+        QVERIFY(model.canFetchMore({}));
+        QVERIFY(role(model, 0, "hiddenByRule").toBool());
+        const auto starred = model.articleIdAt(0);
+        s.setStarred(starred, true);
+        QVERIFY(!role(model, 0, "hiddenByRule").toBool());
+        model.setIncludeHidden(false);
+        QCOMPARE(model.rowCount(), 4);                                // starring protects it
+        QCOMPARE(model.articleIdAt(0), starred);
+        model.setView(int(ViewKind::Feed), ads);                     // only the starred advert
+        QCOMPARE(model.rowCount(), 1);
+        model.setIncludeHidden(true);
+        model.setView(int(ViewKind::Feed), ads);                     // the choice outlives a view change
+        QCOMPARE(model.view().includeHidden, true);
+        QCOMPARE(model.rowCount(), ArticlePage::size);
+    }
+    void countsAndSidebarIgnoreHiddenArticles() {
+        Store s; QVERIFY(s.open(":memory:"));
+        seed(s);
+        SidebarModel m(s);
+        QAbstractItemModelTester tester(&m);
+        AccountsModel accounts(s);
+        m.setMode(ViewFilter::Unread);
+        QCOMPARE(titles(m), QStringList({"All Unread", "Read Later", "Local", "Tech", "Alpha", "Beta"}));
+        FilterRule rule; rule.pattern = "rust";
+        QVERIFY(s.saveFilterRule(rule).error.isEmpty());
+        QCOMPARE(titles(m), QStringList({"All Unread", "Read Later", "Local", "Beta"}));
+        QCOMPARE(role(m, 0, "unreadCount").toInt(), 1);
+        QCOMPARE(role(accounts, 0, "unreadCount").toInt(), 1);
+        QCOMPARE(role(accounts, 1, "unreadCount").toInt(), 1);
+        m.setIncludeHidden(true);
+        accounts.setIncludeHidden(true);
+        QCOMPARE(titles(m), QStringList({"All Unread", "Read Later", "Local", "Tech", "Alpha", "Beta"}));
+        QCOMPARE(role(m, 0, "unreadCount").toInt(), 3);
+        QCOMPARE(role(accounts, 0, "unreadCount").toInt(), 3);
+    }
     void clearingFullPageRevealsOlderUnread() {
         Store s; QVERIFY(s.open(":memory:"));
         const Fx f = seed(s);

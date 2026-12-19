@@ -1901,6 +1901,126 @@ private slots:
         QCOMPARE(e.store.articles({ViewKind::All}).size(), 5);
         QCOMPARE(e.store.pendingActionCount(), 0);
     }
+    void bulkReadLeavesHiddenArticlesUnreadLocallyAndRemotely_data() {
+        QTest::addColumn<bool>("confirmed");
+        QTest::newRow("stream") << false;
+        QTest::newRow("confirmed") << true;
+    }
+    void bulkReadLeavesHiddenArticlesUnreadLocallyAndRemotely() {
+        QFETCH(bool, confirmed);
+        Env e;
+        FakeGReaderServer srv;
+        QNetworkAccessManager nam;
+        AccountRecord account; account.kind = "freshrss"; account.name = "FR";
+        account.endpoint = srv.baseUrl(); account.authToken = srv.validToken; account.lastSyncAt = 100;
+        account.id = e.store.addAccount(account);
+        FeedRecord f; f.accountId = account.id; f.title = "Feed"; f.url = "https://example.test/items";
+        f.remoteId = "feed/" + f.url;
+        f.id = e.store.upsertFeed(f);
+        QList<qint64> ids;
+        for (const auto& title : {"Crypto rally", "Garden notes"}) {
+            ArticleRecord item; item.feedId = f.id; item.title = title;
+            item.guid = item.remoteId = "tag:google.com,2005:reader/item/000000000000000" + QString::number(ids.size() + 1);
+            item.fetchedAt = item.publishedAt = 1;
+            ids << e.store.insertRemoteArticle(item, account.id);
+            FakeGReaderServer::Item remote; remote.longId = item.remoteId; remote.feedStreamId = f.remoteId; remote.crawled = 1;
+            srv.items << remote;
+        }
+        QSignalSpy rulesChanged(&e.c, &AppController::hideRulesChanged);
+        QVERIFY(e.c.saveHideRule({{"pattern", "crypto"}, {"regex", false}, {"title", true}, {"summary", true}, {"enabled", true}}).isEmpty());
+        QCOMPARE(rulesChanged.count(), 1);
+        QCOMPARE(e.c.hideRules().size(), 1);
+        e.c.selectView(int(ViewKind::Feed), f.id);
+        QCOMPARE(e.c.unreadCountInView(int(ViewKind::Feed), f.id), 1);
+        if (confirmed) {
+            QCOMPARE(e.c.prepareMarkAllRead(), 1);
+            QCOMPARE(e.c.confirmMarkAllRead(), 1);
+        } else QCOMPARE(e.c.markAllRead(int(ViewKind::Feed), f.id), 1);
+        QVERIFY(!e.store.article(ids[0])->isRead);
+        QVERIFY(e.store.article(ids[1])->isRead);
+        // A server-side mark-all for the feed would also cover the hidden article.
+        const auto pending = e.store.pendingActions(account.id);
+        QCOMPARE(pending.size(), 1);
+        QCOMPARE(pending[0].action, "read");
+        QCOMPARE(pending[0].articleId, std::optional<qint64>(ids[1]));
+        FreshRssSource source(&nam, account, e.store.feeds(account.id), {});
+        std::optional<ActionQueue::DrainResult> result;
+        e.engine.queue().drain(source, account.id, [&](auto r) { result = r; });
+        QTRY_VERIFY(result);
+        QVERIFY(srv.markAllCalls.isEmpty());
+        QVERIFY(!srv.items[0].read);
+        QVERIFY(srv.items[1].read);
+        // The next sync keeps both states.
+        std::optional<Result<StateSnapshot>> state;
+        source.fetchStateIds([&](auto r) { state = r; });
+        QTRY_VERIFY(state);
+        QVERIFY(e.store.applyRemoteState(account.id, state->value.unreadRemoteIds, state->value.starredRemoteIds).ok);
+        QVERIFY(!e.store.article(ids[0])->isRead);
+        // Undo restores only what the action changed.
+        QCOMPARE(e.c.undoMarkRead(), 1);
+        QVERIFY(!e.store.article(ids[1])->isRead);
+    }
+    void bulkReadUsesTheServerStreamWithoutRules() {
+        Env e;
+        const RemoteFixture fx = addRemoteAccounts(e.store);
+        QVERIFY(e.c.saveHideRule({{"pattern", "nothing matches"}, {"enabled", false}}).isEmpty());
+        QCOMPARE(e.c.markAllRead(int(ViewKind::Feed), fx.feedA), 3);
+        QCOMPARE(e.store.pendingActions(fx.accA).first().action, "mark_all_read");
+    }
+    void showHiddenSettingRevealsHiddenArticles() {
+        Env e;
+        const qint64 feed = e.addFeedWithArticles("https://x/feed", 3);
+        e.c.setViewMode(int(ViewFilter::All));
+        e.c.selectView(int(ViewKind::Feed), feed);
+        QCOMPARE(e.c.articles()->rowCount(), 3);
+        QVERIFY(e.c.saveHideRule({{"pattern", "T1"}, {"regex", false}, {"title", true}, {"summary", false}, {"enabled", true}}).isEmpty());
+        QCOMPARE(e.c.articles()->rowCount(), 2);
+        QCOMPARE(e.c.unreadCountInView(int(ViewKind::Feed), feed), 2);
+        const int top = e.c.sidebar()->rowForView(int(ViewKind::All), 0);
+        QCOMPARE(e.c.sidebar()->data(e.c.sidebar()->index(top), SidebarModel::UnreadCountRole).toInt(), 2);
+        QCOMPARE(e.c.accounts()->data(e.c.accounts()->index(0), AccountsModel::UnreadCountRole).toInt(), 2);
+        e.settings.setShowHidden(true);
+        QCOMPARE(e.c.articles()->rowCount(), 3);
+        QCOMPARE(e.c.unreadCountInView(int(ViewKind::Feed), feed), 3);
+        QCOMPARE(e.c.sidebar()->data(e.c.sidebar()->index(top), SidebarModel::UnreadCountRole).toInt(), 3);
+        QCOMPARE(e.c.accounts()->data(e.c.accounts()->index(0), AccountsModel::UnreadCountRole).toInt(), 3);
+        // Shown articles are part of the view, bulk read included.
+        QCOMPARE(e.c.markAllRead(int(ViewKind::Feed), feed), 3);
+        e.settings.setShowHidden(false);
+        QCOMPARE(e.c.articles()->rowCount(), 2);
+        // A restart applies the saved preference before the first load.
+        e.settings.setShowHidden(true);
+        Settings settings(e.settings.path());
+        AppController restarted(e.store, e.engine, settings, e.theme, nullptr);
+        QCOMPARE(restarted.articles()->view().includeHidden, true);
+    }
+    void hideRuleApiValidatesAndPreviews() {
+        Env e;
+        e.addFeedWithArticles("https://x/feed", 3);
+        auto preview = e.c.previewHideRule({{"pattern", "t1"}, {"regex", false}, {"title", true}, {"summary", true}});
+        QCOMPARE(preview.value("error").toString(), QString());
+        QCOMPARE(preview.value("count").toInt(), 1);
+        QCOMPARE(preview.value("titles").toStringList(), QStringList{"T1"});
+        preview = e.c.previewHideRule({{"pattern", "(t"}, {"regex", true}, {"title", true}, {"summary", true}});
+        QVERIFY(preview.value("error").toString().contains("Invalid"));
+        QVERIFY(e.c.saveHideRule({{"pattern", "(t"}, {"regex", true}, {"title", true}, {"summary", true}, {"enabled", true}}).contains("Invalid"));
+        QVERIFY(e.c.hideRules().isEmpty());
+        QVERIFY(e.c.saveHideRule({{"pattern", "t1"}, {"regex", false}, {"title", true}, {"summary", true}, {"enabled", true}}).isEmpty());
+        const auto rule = e.c.hideRules().first().toMap();
+        QCOMPARE(rule.value("pattern").toString(), "t1");
+        QVERIFY(rule.value("enabled").toBool());
+        QCOMPARE(e.c.hideRuleSummary().value("hidden").toInt(), 1);
+        QVERIFY(e.c.setHideRuleEnabled(rule.value("id"), false).isEmpty());
+        QVERIFY(!e.c.hideRules().first().toMap().value("enabled").toBool());
+        QCOMPARE(e.c.hideRuleSummary().value("hidden").toInt(), 0);
+        auto edited = rule; edited["pattern"] = "t2";
+        QVERIFY(e.c.saveHideRule(edited).isEmpty());
+        QCOMPARE(e.c.hideRules().size(), 1);
+        QCOMPARE(e.c.hideRules().first().toMap().value("pattern").toString(), "t2");
+        QVERIFY(e.c.removeHideRule(rule.value("id")));
+        QVERIFY(e.c.hideRules().isEmpty());
+        QVERIFY(!e.c.removeHideRule(rule.value("id")));
+    }
     void markAllReadCountsAndQueues() {
         Env e;
         const qint64 feed = e.addFeedWithArticles("https://x/feed", 3);

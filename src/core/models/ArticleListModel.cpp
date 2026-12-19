@@ -58,7 +58,7 @@ bool ArticleListModel::updateFlags(const QSet<qint64>& flags) {
         holdStoredRow(row, m_sticky);
         row.isRead = a.isRead;
         row.isStarred = a.isStarred;
-        emit dataChanged(index(i), index(i), {IsReadRole, IsStarredRole});
+        emit dataChanged(index(i), index(i), {IsReadRole, IsStarredRole, HiddenByRuleRole});
     }
     return true;
 }
@@ -81,6 +81,7 @@ QVariant ArticleListModel::data(const QModelIndex& index, int role) const {
     case FeedIdRole: return a.feedId;
     case AccountIdRole: return m_feedAccounts.value(a.feedId);
     case HighlightedTitleRole: return highlightTitle(a);
+    case HiddenByRuleRole: return a.filtered && !displayedStar(a);
     }
     return {};
 }
@@ -89,11 +90,12 @@ QHash<int, QByteArray> ArticleListModel::roleNames() const {
     return {{ArticleIdRole, "articleId"}, {TitleRole, "title"}, {FeedTitleRole, "feedTitle"}, {AuthorRole, "author"},
             {PublishedAtRole, "publishedAt"}, {SummaryRole, "summary"}, {IsReadRole, "isRead"},
             {IsStarredRole, "isStarred"}, {UrlRole, "url"}, {FeedIdRole, "feedId"}, {AccountIdRole, "accountId"},
-            {HighlightedTitleRole, "highlightedTitle"}};
+            {HighlightedTitleRole, "highlightedTitle"}, {HiddenByRuleRole, "hiddenByRule"}};
 }
 
 void ArticleListModel::setView(int viewKind, qint64 id, qint64 accountId) {
     ViewSelector v; v.kind = ViewKind(viewKind); v.id = id; v.accountId = accountId; v.filter = m_view.filter;
+    v.includeHidden = m_view.includeHidden;
     setView(v);
 }
 
@@ -112,6 +114,17 @@ void ArticleListModel::setView(const ViewSelector& view) {
 void ArticleListModel::setFilter(ViewFilter filter) {
     if (filter == m_view.filter) return;
     m_view.filter = filter;
+    m_sticky.clear();
+    m_heldPreviews.clear();
+    m_hidden.clear();
+    m_clearedPreviews.clear();
+    emit viewChanged();
+    resetPages(true);
+}
+
+void ArticleListModel::setIncludeHidden(bool include) {
+    if (include == m_view.includeHidden) return;
+    m_view.includeHidden = include;
     m_sticky.clear();
     m_heldPreviews.clear();
     m_hidden.clear();
@@ -175,7 +188,7 @@ void ArticleListModel::previewFlag(qint64 id, bool readFlag, bool value) {
     const bool affectsFilter = m_view.filter == (readFlag ? ViewFilter::Unread : ViewFilter::Starred);
     if (row >= 0) {
         if (affectsFilter) m_heldPreviews.insert(id);
-        emit dataChanged(index(row), index(row), {readFlag ? IsReadRole : IsStarredRole});
+        emit dataChanged(index(row), index(row), {readFlag ? IsReadRole : IsStarredRole, HiddenByRuleRole});
     } else if (revived || (affectsFilter && value != readFlag)) reload();
 }
 
@@ -201,7 +214,7 @@ void ArticleListModel::clearFlagPreviews() {
         m_clearedPreviews.clear();
     }
     if (refresh) reload();
-    if (count()) emit dataChanged(index(0), index(count() - 1), {IsReadRole, IsStarredRole});
+    if (count()) emit dataChanged(index(0), index(count() - 1), {IsReadRole, IsStarredRole, HiddenByRuleRole});
 }
 
 bool ArticleListModel::isReadAt(int row) const {

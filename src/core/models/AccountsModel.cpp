@@ -44,7 +44,7 @@ void AccountsModel::rebuild() {
         Row r; r.accountId = acc.id; r.name = acc.name; r.kind = acc.kind; r.lastError = acc.lastError; r.lastSyncAt = acc.lastSyncAt;
         rows << r;
     }
-    const auto counts = m_store.unreadCounts();
+    const auto counts = m_store.unreadCounts(m_includeHidden);
     for (auto& r : rows) r.unread = r.accountId == 0 ? counts.total : counts.perAccount.value(r.accountId);
     // Sync ends and settings toggles rewrite account rows without adding or removing any: update
     // those in place so the list doesn't flicker and its highlight stays put. A sync result still
@@ -64,13 +64,19 @@ void AccountsModel::rebuild() {
 }
 
 void AccountsModel::refreshCounts() {
-    const auto counts = m_store.unreadCounts();
+    const auto counts = m_store.unreadCounts(m_includeHidden);
     for (int i = 0; i < m_rows.size(); ++i) {
         const int n = m_rows[i].accountId == 0 ? counts.total : counts.perAccount.value(m_rows[i].accountId);
         if (n == m_rows[i].unread) continue;
         m_rows[i].unread = n;
         emit dataChanged(index(i), index(i), {UnreadCountRole});
     }
+}
+
+void AccountsModel::setIncludeHidden(bool include) {
+    if (include == m_includeHidden) return;
+    m_includeHidden = include;
+    rebuild();
 }
 
 }
