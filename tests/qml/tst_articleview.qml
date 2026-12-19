@@ -977,6 +977,29 @@ Item {
             web().renderProcessTerminated(WebEngineView.NormalTerminationStatus, 0)   // a normal exit is not a crash
             wait(50); verify(!msg())
         }
+        // A renderer that dies while a restyle settles answers no poll: the snapshot goes at once,
+        // not after the 3 s give-up.
+        function test_rendererCrashDuringRestyleDropsTheSnapshot() {
+            Style.reduceMotion = false
+            open(fixture("Crash restyle", paragraphs(), "https://example.test/crash-restyle"))
+            let crashedAt = -1, settlingAfter = "unset"
+            const crash = function() {
+                if (view.settling === null || crashedAt >= 0) return
+                crashedAt = snapshot().opacity
+                web().renderProcessTerminated(WebEngineView.CrashedTerminationStatus, 11)
+                settlingAfter = view.settling
+            }
+            view.settlingChanged.connect(crash)
+            try {
+                App.settings.readingLineHeight = 180
+                tryVerify(() => crashedAt >= 0, 3000)
+                compare(crashedAt, 1)
+                compare(settlingAfter, null)                    // ended at the crash, not by a later poll
+                tryCompare(snapshot(), "opacity", 0, 600)        // (the real renderer lives on and loads the restyle)
+            } finally {
+                view.settlingChanged.disconnect(crash)
+            }
+        }
         function test_browserRendererCrashShowsAMessageAndReloads() {
             const url = TestSeed.servePage("<title>live</title><p>live</p>")
             openPage(url)

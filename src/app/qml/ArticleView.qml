@@ -152,9 +152,9 @@ Rectangle {
     // top of the viewport by its index among the article's blocks, and how far into it the reader
     // is. In the gap above the next block (also inside a wrapper such as Reader View's page div,
     // whose images and code do not reflow) it notes how far above that block the top is instead.
-    // The new document scrolls back there once it has loaded. Bionic's markup is inline, so the
-    // blocks and their order stay the same with it on or off. Both scripts run in the
-    // ApplicationWorld, which the document's script-src 'none' does not govern.
+    // The new document scrolls back there once it is parsed (see settling). Bionic's markup is
+    // inline, so the blocks and their order stay the same with it on or off. Both scripts run in
+    // the ApplicationWorld, which the document's script-src 'none' does not govern.
     readonly property string blockSelector: ".rill-body :is(p, li, dt, dd, h1, h2, h3, h4, h5, h6, pre, blockquote, figure, figcaption, img, video, iframe, table, tr, hr, div, section, article, header, footer, aside)"
     // Writable only as a test seam, like browserLoads.
     property string readingPosition: "(function(){const r=document.scrollingElement||document.documentElement;if(r.scrollTop<=0)return null;"
@@ -451,7 +451,11 @@ Rectangle {
                 if (request.destination === WebEngineNewWindowRequest.InNewBackgroundTab) App.copyLink(u)
                 else App.openInBrowser(u, false)
             }
-            onRenderProcessTerminated: function(status, exitCode) { if (pane.stopped(status, exitCode)) pane.rendererStopped = true }
+            onRenderProcessTerminated: function(status, exitCode) {
+                if (!pane.stopped(status, exitCode)) return
+                pane.rendererStopped = true
+                if (pane.settling) pane.settled(pane.settling)   // no answer will come: drop the snapshot now
+            }
             onLoadingChanged: function(change) {
                 if (change.status === WebEngineView.LoadStartedStatus) { pane.loadFailed = false; pane.rendererStopped = false; return }
                 if (change.status === WebEngineView.LoadStoppedStatus) return          // superseded by a newer load
