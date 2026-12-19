@@ -37,12 +37,16 @@ private:
             const Policy mode = policy.load();
             const auto url = request.requestUrl();
             const auto scheme = url.scheme();
-            // A stored copy is an image of the saved page shown, while images load automatically.
-            // Anything else naming one (a feed's own markup, say) is refused.
+            // A stored copy is an image of the saved page shown, requested by the page itself, while
+            // images load automatically. Anything else naming one is refused: a feed's own markup,
+            // or a frame inside the page, which could otherwise tell which images have copies.
             if (scheme == QLatin1String(rill::OfflineImageCache::kScheme)) {
                 const qint64 account = savedAccount.load();
                 const bool own = account > 0 && url.path().startsWith(u'/' + QString::number(account) + u'/');
-                request.block(!(mode == Automatic && own && request.resourceType() == QWebEngineUrlRequestInfo::ResourceTypeImage));
+                const QUrl from = request.initiator(), page = request.firstPartyUrl();
+                const bool fromPage = !from.host().isEmpty() && from.scheme() == page.scheme() && from.host() == page.host()
+                                      && from.port() == page.port();
+                request.block(!(mode == Automatic && own && fromPage && request.resourceType() == QWebEngineUrlRequestInfo::ResourceTypeImage));
                 return;
             }
             if (mode == Automatic) return;

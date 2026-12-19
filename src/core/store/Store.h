@@ -214,10 +214,11 @@ public:
     // content that an earlier save already stored.
     qint64 saveReadLater(qint64 feedId, const QString& url, qint64 now);
     void setReadLaterContent(qint64 articleId, const QString& title, const QString& author, const QString& html);
-    // Every Read Later page with its stored copies, most recently saved first. Nothing when the
-    // lookup fails, so a caller never mistakes an error for an empty library.
+    // Read Later pages with their stored copies, most recently saved first, one at a time: `visit`
+    // returns false to stop. readerHtml is empty when it is the same text as contentHtml. False when
+    // the lookup fails at any point, so a caller never mistakes an error for a short library.
     struct SavedPage { qint64 id = 0, accountId = 0; QString url, contentHtml, readerHtml; };
-    std::optional<QList<SavedPage>> savedPages(std::optional<qint64> articleId = {}) const;
+    bool savedPages(const std::function<bool(const SavedPage&)>& visit, std::optional<qint64> articleId = {}) const;
     QSet<QString> remoteIdsForAccount(qint64 accountId) const;
     RemoteStateResult applyRemoteState(qint64 accountId, const QSet<QString>& unreadRemoteIds, const QSet<QString>& starredRemoteIds,
                                        const std::optional<QHash<QString, RemoteStateIds>>& byFeed = {});

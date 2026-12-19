@@ -93,7 +93,9 @@ private slots:
         const QString html = R"(<p>Text</p><img src="../img/a.png?x=1&amp;y=2#top"><IMG SRC='/img/a.png?x=1&#38;y=2'>
             <img src="data:image/gif;base64,AAAA" srcset="/s.png 300w, /l.png 1200w, /m.png 600w">
             <img srcset="/one.png, /two.png 2x"><img alt="none"><textarea><img src="/raw.png"></textarea>
-            <!-- <img src="/comment.png"> --><picture><source srcset="/wide.webp"><img src="/fallback.png"></picture>)";
+            <!-- <img src="/comment.png"> --><picture><source srcset="/wide.webp"><img src="/fallback.png"></picture>
+            <noscript><img src="/noscript.png"></noscript><xmp><img src="/xmp.png"></xmp><iframe><img src="/frame.png"></iframe>
+            <template><div><img src="/template.png"></div></template>)";
         QCOMPARE(documentImages(html, base), (QList<QUrl>{QUrl("https://example.com/img/a.png?x=1&y=2"), QUrl("https://example.com/l.png"),
                                                           QUrl("https://example.com/two.png"), QUrl("https://example.com/fallback.png")}));
         QVERIFY(documentImages("<img src=\"/a.png\">", QUrl()).isEmpty());   // nothing to resolve against
@@ -105,7 +107,8 @@ private slots:
         ThemeProvider theme(dir.path());
         ArticleDocumentOptions opt;
         opt.localImage = [](const QUrl& u) { return u.path() == u"/kept.png" ? u"rill-image:/1/k"_s : QString(); };
-        const QString html = R"(<img alt="A &quot;lake&quot;" src="/kept.png" srcset="/kept-2x.png 2x" sizes="50vw" width=10>)"
+        const QString html = R"(<img alt="A &quot;lake&quot;" src="/kept.png" srcset="/kept-2x.png 2x" sizes="50vw" width=10 )"
+                             R"(crossorigin="anonymous" integrity="sha384-x" loading="lazy">)"
                              R"(<img src="/other.png" srcset="/other-2x.png 2x">)"
                              R"(<picture><source srcset="/kept.webp" type="image/webp"><img src="/kept.png"></picture>)"
                              R"(<picture><source srcset="/other.webp"><img src="/other.png"></picture><video><source src="/v.mp4"></video>)";
@@ -130,8 +133,13 @@ private slots:
         f.turnOn(2500);
         QVERIFY(f.settle());
         // Newest save first, so the second page fills the cache and the first page's own image
-        // does not fit. The shared image is stored and fetched once.
+        // does not fit. The shared image is stored and fetched once, like the browser would ask.
         QCOMPARE(f.imageRequests(), 3);
+        for (const auto& r : f.server.requests) {
+            QCOMPARE(r.headers.value("referer"), f.server.baseUrl() + "/");
+            QCOMPARE(r.headers.value("user-agent"), u"Rill"_s);
+            QVERIFY(!r.headers.contains("cookie"));
+        }
         QCOMPARE(f.cache->imageCount(), 2);
         QCOMPARE(f.cache->sizeBytes(), 2000);
         QVERIFY(f.cache->localUrl(f.account, QUrl(f.url("/img/a.gif"))).isEmpty());
@@ -216,6 +224,56 @@ private slots:
         QVERIFY(filesUnder(f.cache->directory()).isEmpty());
     }
 
+    // A fill stores the newest saves first, and they also count as the most recently used: a lower
+    // limit takes the oldest page's copy first.
+    void fillKeepsNewestSavesLongest() {
+        Fixture f;
+        f.save("/x", "<img src=\"/img/a.gif\">", 100);
+        f.save("/y", "<img src=\"/img/b.gif\">", 200);
+        f.save("/z", "<img src=\"/img/c.gif\">", 300);
+        f.turnOn(3000);
+        QVERIFY(f.settle());
+        QCOMPARE(f.cache->imageCount(), 3);
+        f.cache->setLimit(2000);
+        QVERIFY(f.cache->localUrl(f.account, QUrl(f.url("/img/a.gif"))).isEmpty());
+        QVERIFY(!f.cache->localUrl(f.account, QUrl(f.url("/img/b.gif"))).isEmpty());
+        QVERIFY(!f.cache->localUrl(f.account, QUrl(f.url("/img/c.gif"))).isEmpty());
+        // The order survives a restart: it is the files' modification time.
+        f.cache.reset();
+        f.cache = std::make_unique<OfflineImageCache>(f.store, &f.nam, f.dir.filePath("images"));
+        f.cache->setEnabled(true);
+        f.cache->setLimit(1000);
+        QVERIFY(f.cache->localUrl(f.account, QUrl(f.url("/img/b.gif"))).isEmpty());
+        QVERIFY(!f.cache->localUrl(f.account, QUrl(f.url("/img/c.gif"))).isEmpty());
+    }
+
+    // A re-save forgets the copies its new text dropped, unless another page still shows them.
+    // When the library cannot be read, nothing is removed.
+    void resavesForgetDroppedImages() {
+        Fixture f;
+        const qint64 first = f.save("/first", "<img src=\"/img/shared.gif\"><img src=\"/img/a.gif\">", 100);
+        f.save("/second", "<img src=\"/img/shared.gif\">", 200);
+        f.turnOn();
+        QVERIFY(f.settle());
+        QCOMPARE(f.cache->imageCount(), 2);
+        const QSet<QString> before = f.cache->pageKeys(first);
+        QCOMPARE(before.size(), 2);
+        f.store.setReadLaterContent(first, "First", {}, "<p>Text only</p><img src=\"/img/b.gif\">");
+        f.cache->pageChanged(first, before);
+        QVERIFY(f.settle());
+        QVERIFY(f.cache->localUrl(f.account, QUrl(f.url("/img/a.gif"))).isEmpty());
+        QVERIFY(!f.cache->localUrl(f.account, QUrl(f.url("/img/shared.gif"))).isEmpty());
+        QVERIFY(!f.cache->localUrl(f.account, QUrl(f.url("/img/b.gif"))).isEmpty());
+        QCOMPARE(filesUnder(f.cache->directory()).size(), 2);
+
+        QSqlQuery q(QSqlDatabase::database(QSqlDatabase::connectionNames().first()));
+        QVERIFY(q.exec("ALTER TABLE accounts RENAME TO accounts_gone"));
+        f.cache->removeOrphans();
+        f.cache->pageChanged(first, f.cache->pageKeys(first) + before);
+        QCOMPARE(f.cache->imageCount(), 2);
+        QVERIFY(q.exec("ALTER TABLE accounts_gone RENAME TO accounts"));
+    }
+
     void blockedImagesAreNeverFetched() {
         Fixture f;
         const qint64 page = f.save("/page", "<img src=\"/img/a.gif\">", 100);
@@ -247,6 +305,7 @@ private slots:
         Fixture f;
         f.server.routeStatic("/img/missing.gif", 404, gif(100));
         f.server.routeStatic("/img/page.gif", 200, "<html><body>Not an image</body></html>", {{"Content-Type", "image/gif"}});
+        f.server.routeStatic("/img/junk.gif", 200, QByteArray(300, '\x01'), {{"Content-Type", "image/gif"}});
         f.server.route("/img/endless.gif", [](const FakeHttpServer::Request&) {
             FakeHttpServer::Response r; r.body = gif(1000); r.streamIntervalMs = 5; r.headers = {{"Content-Type", "image/gif"}}; return r; });
         QTcpServer closed;
@@ -254,7 +313,7 @@ private slots:
         const QString refused = QStringLiteral("http://127.0.0.1:%1/img/refused.gif").arg(closed.serverPort());
         closed.close();
         f.cache->setMaxImageBytes(4096);
-        const qint64 page = f.save("/page", "<p>Kept</p><img src=\"/img/missing.gif\"><img src=\"/img/page.gif\"><img src=\"/img/endless.gif\">"
+        const qint64 page = f.save("/page", "<p>Kept</p><img src=\"/img/missing.gif\"><img src=\"/img/page.gif\"><img src=\"/img/junk.gif\"><img src=\"/img/endless.gif\">"
                                             "<img src=\"" + refused + "\">", 100);
         f.turnOn();
         QVERIFY(f.settle());

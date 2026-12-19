@@ -3409,7 +3409,17 @@ private slots:
         const QUrl a(site.baseUrl() + "/a.gif");
         QVERIFY(!cache.localUrl(account, a).isEmpty());
         const qint64 id = e.store.articles({ViewKind::ReadLater, 0}).first().id;
-        QVERIFY(e.c.renderArticle(e.c.articleContent(id, false), false).contains("src=\"" + cache.localUrl(account, a).toString() + "\""));
+        const QVariantMap content = e.c.articleContent(id, false);
+        QVERIFY(e.c.renderArticle(content, false).contains("src=\"" + cache.localUrl(account, a).toString() + "\""));
+        // Rendering the open page again (a restyle, a Clear) never fetches; opening it does.
+        cache.clear();
+        const auto beforeRender = site.requests.size();
+        QVERIFY(!e.c.renderArticle(content, false).contains("rill-image:"));
+        QTest::qWait(100);
+        QCOMPARE(site.requests.size(), beforeRender);
+        QCOMPARE(cache.pendingDownloads(), 0);
+        e.c.articleContent(id, false);
+        QTRY_COMPARE(cache.imageCount(), 1);
 
         e.settings.setRemoteImages(false);
         QVERIFY(!e.c.renderArticle(e.c.articleContent(id, false), false).contains("rill-image:"));

@@ -274,15 +274,15 @@ Rectangle {
     }
 
     // Theme, reading font, size, line spacing, column width and Bionic changes re-render the open article (spec §15).
-    // So does turning stored image copies on or off, or clearing them: a saved page then shows its images'
-    // own addresses again. App.settings has one `changed` signal for every key, so only a change in these
+    // On a saved page so does turning stored image copies on or off, or clearing them: it then shows its
+    // images' own addresses again. App.settings has one `changed` signal for every key, so only a change in these
     // values counts, compared with what the shown document was rendered with; callLater folds a theme
     // reload and a settings change arriving together into one render.
     property int themeGeneration: 0
     property string renderedKey: ""
     readonly property string renderKey: [themeGeneration, App.settings.readingFont, App.settings.readingFontSize, App.settings.readingLineHeight,
-                                         App.settings.readingMeasure, App.settings.bionic, App.settings.offlineImages,
-                                         App.offlineImages ? App.offlineImages.generation : 0].join("|")
+                                         App.settings.readingMeasure, App.settings.bionic,
+                                         savedAccount ? [App.settings.offlineImages, App.offlineImages ? App.offlineImages.generation : 0].join(",") : ""].join("|")
     onRenderKeyChanged: Qt.callLater(pane.rerender)
     Connections { target: Theme; function onChanged() { pane.themeGeneration++ } }
 

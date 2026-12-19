@@ -68,7 +68,13 @@ namespace {
 // Elements whose text is not prose, or where inserted markup would break them: SVG <text> and
 // MathML tokens do not render a <b>, and raw-text elements would show it literally.
 const QStringList kBionicSkip = {u"svg"_s, u"math"_s, u"script"_s, u"style"_s, u"textarea"_s, u"title"_s, u"code"_s, u"pre"_s};
-bool isRawText(const QString& name) { return name == u"script" || name == u"style" || name == u"textarea" || name == u"title"; }
+// Text up to the element's end tag, as Chromium parses it with scripting on: noscript, xmp, iframe,
+// noembed and noframes too, so an <img> written there is never collected or rewritten.
+bool isRawText(const QString& name) {
+    static const QStringList raw = {u"script"_s, u"style"_s, u"textarea"_s, u"title"_s, u"noscript"_s, u"xmp"_s,
+                                    u"iframe"_s, u"noembed"_s, u"noframes"_s};
+    return raw.contains(name);
+}
 
 // Index just past the end of the comment or tag opening at `from`. A '>' inside a quoted attribute
 // value does not end a tag, and a quote only opens a value right after '=', as in the HTML tokenizer.
@@ -229,11 +235,13 @@ bool validAttributeName(const QString& name) {
 }
 
 // The <img> with its sources replaced by the stored copy. srcset and sizes go too, or Chromium
-// would pick a candidate that has no copy.
+// would pick a candidate that has no copy; crossorigin and integrity, which a local copy cannot
+// satisfy; and loading, so the copy loads with the page and a later eviction cannot break it.
 QString localImageTag(const Attributes& attrs, const QString& local) {
+    static const QStringList dropped = {u"src"_s, u"srcset"_s, u"sizes"_s, u"crossorigin"_s, u"integrity"_s, u"loading"_s};
     QString tag = u"<img"_s;
     for (const auto& [name, value] : attrs) {
-        if (name == u"src" || name == u"srcset" || name == u"sizes" || !validAttributeName(name)) continue;
+        if (dropped.contains(name) || !validAttributeName(name)) continue;
         tag += u' ' + name;
         if (!value.isEmpty()) tag += u"=\""_s + value.toHtmlEscaped() + u'"';
     }
@@ -280,6 +288,7 @@ QString transformHtml(const QString& html, bool bionic, bool blockLinks, const I
     QString skipping;                       // element whose content passes through untouched
     int depth = 0;                          // and how deeply it is nested in itself
     bool dropSources = false;               // inside a <picture> whose image shows a stored copy
+    int inert = 0;                          // depth inside <template>, whose content never renders
     const qsizetype n = html.size();
     qsizetype i = 0;
     while (i < n) {
@@ -294,7 +303,8 @@ QString transformHtml(const QString& html, bool bionic, bool blockLinks, const I
             while (k < tag.size() && (tag[k].isLetterOrNumber() || tag[k] == u'-' || tag[k] == u':')) ++k;
             const QString name = tag.sliced(nameStart, k - nameStart).toString().toLower();
             if (images && closing && name == u"picture") dropSources = false;
-            if (images && !closing) {
+            if (images && name == u"template" && !selfClosing) inert = std::max(0, inert + (closing ? -1 : 1));
+            if (images && !closing && !inert) {
                 if (name == u"img") {
                     const Attributes attrs = attributes(tag, k);
                     const QUrl url = chosenImage(attrs, images->base);

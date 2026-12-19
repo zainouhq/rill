@@ -224,7 +224,8 @@ private:
     void setStatus(const QString& s);
     void applySettings();
     void applyOfflineImages();
-    void savedPageChanged(qint64 articleId);
+    QSet<QString> savedPageImages(qint64 articleId) const;
+    void savedPageChanged(qint64 articleId, const QSet<QString>& before);
     rill::ArticleDocumentOptions documentOptions() const;
     rill::ViewSelector scoped(int viewKind, qint64 id) const;
     bool checkDay();                            // moves Today to the clock's current day; true if the open Today view moved

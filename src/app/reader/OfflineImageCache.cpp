@@ -43,14 +43,13 @@ QByteArray mimeFor(const QString& suffix) {
     return {};
 }
 
-// What the bytes are, never just what the server says. A type the MIME database does not
-// recognize is taken from the server only when it is one of the image types above.
-QString imageType(const QByteArray& data, const QByteArray& declared) {
+// What the bytes are, never what the server says: bytes the MIME database does not recognize as
+// one of the image types above (or a kind of one, such as animated PNG) are not kept.
+QString imageType(const QByteArray& data) {
     const QMimeType sniffed = QMimeDatabase().mimeTypeForData(data);
-    for (const QString& name : QStringList{sniffed.name()} + sniffed.aliases())
-        if (!suffixFor(name).isEmpty()) return name;
-    const QString header = QString::fromLatin1(declared.split(';').first().trimmed().toLower());
-    return sniffed.isDefault() && !suffixFor(header).isEmpty() ? header : QString();
+    for (const auto& t : kImageTypes)
+        if (sniffed.inherits(QLatin1String(t.mime))) return QString::fromLatin1(t.mime);
+    return {};
 }
 
 const QRegularExpression& fileName() {
@@ -65,7 +64,8 @@ const QRegularExpression& localPath() {
 
 qint64 now() { return QDateTime::currentMSecsSinceEpoch(); }
 
-// The images a saved page shows from either of its stored copies.
+// The images a saved page shows from either of its stored copies (readerHtml is empty when it is
+// the same text).
 QList<QUrl> pageImages(const Store::SavedPage& page) {
     const QUrl base = isWebUrl(QUrl(page.url)) ? QUrl(page.url) : QUrl();
     QList<QUrl> urls = documentImages(page.contentHtml, base);
@@ -80,6 +80,7 @@ public:
         const auto copy = job->requestMethod() == "GET" ? m_cache->open(job->requestUrl()) : std::nullopt;
         auto* file = copy ? new QFile(copy->path, job) : nullptr;
         if (!file || !file->open(QIODevice::ReadOnly)) return job->fail(QWebEngineUrlRequestJob::UrlNotFound);
+        m_cache->noteServed();
         // Never reused from Chromium's caches: each load passes the article's image policy, so
         // a later document in the same view cannot show a copy it may not load.
         job->setAdditionalResponseHeaders({{"Cache-Control", "no-store"}});
@@ -103,7 +104,10 @@ void OfflineImageCache::registerScheme() {
 }
 
 QString OfflineImageCache::directoryFor(const QString& cacheRoot, const QString& libraryPath) {
-    const QString path = libraryPath == u":memory:" ? libraryPath : QFileInfo(libraryPath).absoluteFilePath();
+    // The same library by any of its paths (a symlink, a relative --db) shares its copies.
+    const QFileInfo info(libraryPath);
+    const QString canonical = info.canonicalFilePath();
+    const QString path = libraryPath == u":memory:" ? libraryPath : !canonical.isEmpty() ? canonical : info.absoluteFilePath();
     const QByteArray id = QCryptographicHash::hash(path.toUtf8(), QCryptographicHash::Sha256).toHex().left(16);
     return cacheRoot + u"/offline-images/"_s + QString::fromLatin1(id);
 }
@@ -199,22 +203,23 @@ void OfflineImageCache::fillSavedPages() { enqueue(std::nullopt, Mode::Fill); }
 
 void OfflineImageCache::enqueue(std::optional<qint64> articleId, Mode mode) {
     if (!active() || !m_nam) return;
-    const auto pages = m_store.savedPages(articleId);
-    if (!pages) return;
     const qint64 time = now();
     int front = 0;   // a page being read goes before a fill, in its own order
     if (mode == Mode::Evict)
         while (front < m_queue.size() && m_queue[front].mode == Mode::Evict) ++front;
-    for (const auto& page : *pages) {
+    qint64 rank = 0;
+    m_store.savedPages([&](const Store::SavedPage& page) {
         const QList<QUrl> urls = pageImages(page);
-        if (urls.isEmpty()) continue;
+        if (urls.isEmpty()) return true;
         auto keys = std::make_shared<QSet<QString>>();
         for (const QUrl& url : urls) keys->insert(keyFor(page.accountId, url));
-        // Where the browser would say the request comes from: the page's origin.
-        QUrl referrer = QUrl(page.url).adjusted(QUrl::RemoveUserInfo | QUrl::RemovePath | QUrl::RemoveQuery | QUrl::RemoveFragment);
-        if (!isWebUrl(referrer)) referrer = QUrl();
-        else referrer.setPath(u"/"_s);
+        // Where the browser would say the request comes from: the page's origin, and nothing
+        // from an https page to a plain http host.
+        QUrl origin = QUrl(page.url).adjusted(QUrl::RemoveUserInfo | QUrl::RemovePath | QUrl::RemoveQuery | QUrl::RemoveFragment);
+        if (!isWebUrl(origin)) origin = QUrl();
+        else origin.setPath(u"/"_s);
         for (const QUrl& url : urls) {
+            const QUrl referrer = origin.scheme() == u"https" && url.scheme() != u"https" ? QUrl() : origin;
             const QString key = keyFor(page.accountId, url);
             if (m_entries.contains(key)) continue;
             if (m_pending.contains(key)) {
@@ -234,12 +239,29 @@ void OfflineImageCache::enqueue(std::optional<qint64> articleId, Mode mode) {
             const auto failed = m_failedAt.constFind(key);
             if (failed != m_failedAt.cend() && time - *failed < m_retryDelayMs) continue;
             m_pending.insert(key);
-            const Job job{page.accountId, url, referrer, key, mode, keys};
+            const Job job{page.accountId, url, referrer, key, mode, keys, mode == Mode::Fill ? time - ++rank : 0};
             if (mode == Mode::Evict) m_queue.insert(front++, job);
             else m_queue.append(job);
         }
-    }
+        return true;
+    }, articleId);
     startNext();
+}
+
+QSet<QString> OfflineImageCache::pageKeys(qint64 articleId) const {
+    QSet<QString> keys;
+    m_store.savedPages([&](const Store::SavedPage& page) {
+        for (const QUrl& url : pageImages(page)) keys.insert(keyFor(page.accountId, url));
+        return true;
+    }, articleId);
+    return keys;
+}
+
+void OfflineImageCache::pageChanged(qint64 articleId, const QSet<QString>& before) {
+    QSet<QString> dropped;
+    for (const QString& key : before) if (m_entries.contains(key)) dropped.insert(key);
+    if (!dropped.isEmpty()) removeUnshown(dropped - pageKeys(articleId));
+    cachePage(articleId);
 }
 
 void OfflineImageCache::startNext() {
@@ -280,8 +302,7 @@ void OfflineImageCache::finished(QNetworkReply* reply) {
     QString type;
     if (reply->error() == QNetworkReply::NoError && status == 200) {
         data = reply->readAll();
-        if (!data.isEmpty() && data.size() <= m_maxImageBytes)
-            type = imageType(data, reply->header(QNetworkRequest::ContentTypeHeader).toByteArray());
+        if (!data.isEmpty() && data.size() <= m_maxImageBytes) type = imageType(data);
     }
     if (type.isEmpty()) m_failedAt.insert(job.key, now());
     else store(job, data, type.toLatin1());
@@ -307,7 +328,12 @@ void OfflineImageCache::store(const Job& job, const QByteArray& data, const QByt
         return;
     }
     m_failedAt.remove(job.key);
-    m_entries.insert(job.key, {path, size, now()});
+    const qint64 usedAt = job.mode == Mode::Fill ? job.usedAt : now();
+    if (job.mode == Mode::Fill) {
+        QFile stamped(path);
+        if (stamped.open(QIODevice::ReadOnly)) stamped.setFileTime(QDateTime::fromMSecsSinceEpoch(usedAt), QFileDevice::FileModificationTime);
+    }
+    m_entries.insert(job.key, {path, size, usedAt});
     m_size += size;
     evict(&job);
     emit changed();
@@ -342,15 +368,21 @@ void OfflineImageCache::remove(const QString& key) {
 }
 
 void OfflineImageCache::removeOrphans() {
-    if (m_entries.isEmpty()) return;
-    const auto pages = m_store.savedPages();
-    if (!pages) return;
-    QSet<QString> shown;
-    for (const auto& page : *pages)
-        for (const QUrl& url : pageImages(page)) shown.insert(keyFor(page.accountId, url));
+    removeUnshown(QSet<QString>(m_entries.keyBegin(), m_entries.keyEnd()));
+}
+
+// Of `candidates`, the copies no saved page shows. Pages are read one at a time and the walk ends
+// once every candidate is shown; a lookup that fails removes nothing.
+void OfflineImageCache::removeUnshown(QSet<QString> candidates) {
+    if (candidates.isEmpty()) return;
+    const bool read = m_store.savedPages([&](const Store::SavedPage& page) {
+        for (const QUrl& url : pageImages(page)) candidates.remove(keyFor(page.accountId, url));
+        return !candidates.isEmpty();
+    });
+    if (!read) return;
     bool removed = false;
-    for (const QString& key : m_entries.keys())
-        if (!shown.contains(key)) { remove(key); removed = true; }
+    for (const QString& key : candidates)
+        if (m_entries.contains(key)) { remove(key); removed = true; }
     if (removed) emit changed();
 }
 

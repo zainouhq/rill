@@ -1925,18 +1925,24 @@ void Store::setReadLaterContent(qint64 articleId, const QString& title, const QS
     if (exec(q, "setReadLaterContent")) signalArticlesChanged();
 }
 
-std::optional<QList<Store::SavedPage>> Store::savedPages(std::optional<qint64> articleId) const {
+bool Store::savedPages(const std::function<bool(const SavedPage&)>& visit, std::optional<qint64> articleId) const {
     QSqlQuery q(m_db);
-    q.prepare(QStringLiteral("SELECT a.id, f.account_id, a.url, a.content_html, a.reader_html FROM articles a "
+    q.setForwardOnly(true);
+    q.prepare(QStringLiteral("SELECT a.id, f.account_id, a.url, a.content_html, "
+                             "CASE WHEN a.reader_html IS a.content_html THEN NULL ELSE a.reader_html END FROM articles a "
                              "JOIN feeds f ON f.id = a.feed_id JOIN accounts ac ON ac.id = f.account_id "
                              "WHERE ac.kind = 'readlater'%1 ORDER BY a.fetched_at DESC, a.id DESC")
                   .arg(articleId ? QStringLiteral(" AND a.id = ?") : QString()));
     if (articleId) q.addBindValue(*articleId);
-    if (!exec(q, "savedPages")) return std::nullopt;
-    QList<SavedPage> out;
+    if (!exec(q, "savedPages")) return false;
     while (q.next())
-        out.append({q.value(0).toLongLong(), q.value(1).toLongLong(), q.value(2).toString(), q.value(3).toString(), q.value(4).toString()});
-    return out;
+        if (!visit({q.value(0).toLongLong(), q.value(1).toLongLong(), q.value(2).toString(), q.value(3).toString(), q.value(4).toString()}))
+            return true;
+    if (q.lastError().isValid()) {
+        qCWarning(rillStore) << "savedPages:" << q.lastError().text();
+        return false;
+    }
+    return true;
 }
 
 QSet<QString> Store::remoteIdsForAccount(qint64 accountId) const {

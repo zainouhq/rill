@@ -177,6 +177,58 @@ Item {
                 TestSeed.removeArticle(id)
             }
         }
+        // Online, Clear stays cleared for the page that is open: the re-render does not fetch its
+        // images again, and neither does a restyle. Opening it again does.
+        function test_clearHoldsForTheOpenPage() {
+            App.settings.remoteImages = true
+            const page = TestSeed.servePage("Clear story")
+            const id = TestSeed.savePage(page, '<p>Clear text</p><img alt="Lake" src="/images/clear/plain">')
+            try {
+                App.settings.offlineImages = true
+                tryVerify(() => TestSeed.offlineDownloads() === 0 && App.offlineImages.imageCount === 1, 5000)
+                open(id)
+                expectLoad(() => App.offlineImages.clear())
+                expectLoad(() => { App.settings.readingFontSize = 19 })
+                wait(200)
+                compare(TestSeed.offlineDownloads(), 0)
+                compare(App.offlineImages.imageCount, 0)
+                compare(appJs("document.images[0].naturalWidth"), 1)     // straight from the site
+                view.articleId = 0
+                open(id)
+                tryVerify(() => TestSeed.offlineDownloads() === 0 && App.offlineImages.imageCount === 1, 5000)
+            } finally {
+                App.settings.offlineImages = false
+                TestSeed.removeArticle(id)
+            }
+        }
+        // A frame inside a saved page cannot load the page's copies, so it cannot tell which
+        // images the reader saved. The page itself can.
+        function test_framesCannotLoadCopies() {
+            App.settings.remoteImages = true
+            const page = TestSeed.servePage("Framed story")
+            const image = page.replace(/\/page\d+$/, "/images/framed/plain")
+            const id = TestSeed.savePage(page, '<p>Framed text</p><img alt="Lake" src="/images/framed/plain">')
+            let framing = 0
+            try {
+                App.settings.offlineImages = true
+                tryVerify(() => TestSeed.offlineDownloads() === 0 && App.offlineImages.imageCount === 1, 5000)
+                const local = TestSeed.offlineImageUrl(image)
+                verify(local.startsWith("rill-image:/"))
+                const frame = TestSeed.servePage('<img alt="Probe" src="' + local + '">').replace("127.0.0.1", "localhost")
+                framing = TestSeed.savePage(TestSeed.servePage("Framing story"),
+                                            '<p>Framing text</p><img alt="Lake" src="' + image + '"><iframe src="' + frame + '"></iframe>')
+                tryVerify(() => TestSeed.offlineDownloads() === 0, 5000)
+                const served = TestSeed.offlineServed()
+                open(framing)
+                compare(appJs("document.images[0].src"), local)
+                compare(appJs("document.images[0].naturalWidth"), 1)
+                compare(TestSeed.offlineServed(), served + 1)
+            } finally {
+                App.settings.offlineImages = false
+                TestSeed.removeArticle(id)
+                if (framing) TestSeed.removeArticle(framing)
+            }
+        }
 
         function test_loadOnceUsesDisplayedReaderAfterRefresh() {
             App.settings.remoteImages = false

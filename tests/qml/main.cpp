@@ -295,6 +295,7 @@ public:
     }
     Q_INVOKABLE void cacheSavedPage(qint64 id) { m_controller->offlineImages()->cachePage(id); }
     Q_INVOKABLE int offlineDownloads() const { return m_controller->offlineImages()->pendingDownloads(); }
+    Q_INVOKABLE int offlineServed() const { return m_controller->offlineImages()->servedCount(); }
     // The local address of the stored copy of `url` for the Read Later account, or "".
     Q_INVOKABLE QString offlineImageUrl(const QString& url) const {
         const auto account = m_store.accountByKind("readlater");

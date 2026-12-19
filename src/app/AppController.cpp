@@ -127,10 +127,13 @@ void AppController::applySettings() {
 void AppController::setOfflineImages(OfflineImageCache* cache) {
     m_offline = cache;
     if (!cache) return;
-    cache->setLimit(qint64(m_settings.offlineImageLimitMB()) * 1024 * 1024);
-    // A start is not a change of setting: it does not fill the cache.
+    // A start is not a change of setting: it does not fill the cache. Copies no page shows go
+    // before the limit takes any, once the window is up: that reads every saved page.
     cache->restore(m_settings.offlineImages(), m_settings.remoteImages());
-    cache->removeOrphans();
+    QTimer::singleShot(0, cache, [cache, limit = qint64(m_settings.offlineImageLimitMB()) * 1024 * 1024] {
+        cache->removeOrphans();
+        cache->setLimit(limit);
+    });
 }
 
 void AppController::applyOfflineImages() {
@@ -140,11 +143,14 @@ void AppController::applyOfflineImages() {
     m_offline->setEnabled(m_settings.offlineImages());
 }
 
+// The images a saved page names before a save replaces its text, for savedPageChanged().
+QSet<QString> AppController::savedPageImages(qint64 articleId) const {
+    return m_offline && m_offline->enabled() ? m_offline->pageKeys(articleId) : QSet<QString>();
+}
+
 // A save or re-save stored a new copy of the page: fetch its images and forget those it dropped.
-void AppController::savedPageChanged(qint64 articleId) {
-    if (!m_offline) return;
-    m_offline->removeOrphans();
-    m_offline->cachePage(articleId);
+void AppController::savedPageChanged(qint64 articleId, const QSet<QString>& before) {
+    if (m_offline) m_offline->pageChanged(articleId, before);
 }
 
 // Hidden articles appear in the list, the badges and bulk actions together.
@@ -1094,6 +1100,9 @@ QVariantMap AppController::articleContent(const QVariant& id, bool readerView) {
     const auto feed = m_store.feed(a->feedId);
     const auto account = feed ? m_store.account(feed->accountId) : std::nullopt;
     const bool saved = account && account->kind == "readlater";
+    // Opening a saved page fetches the images it has no copy of, for next time. Only an open:
+    // a restyle or a Clear re-renders the same content without asking again.
+    if (saved && m_offline && m_offline->enabled() && m_settings.remoteImages()) m_offline->cachePage(a->id);
     return {{"id", itemKey(a->id)}, {"body", body}, {"baseUrl", isWebUrl(base) ? base : QUrl()},
             {"savedAccount", saved ? itemKey(account->id) : QVariant(0)}};
 }
@@ -1103,11 +1112,8 @@ QString AppController::renderArticle(const QVariantMap& content, bool loadImages
     auto options = documentOptions();
     options.loadImagesOnce = loadImagesOnce;
     const qint64 saved = content.value("savedAccount").toLongLong();
-    if (m_offline && saved > 0 && m_offline->enabled() && options.remoteImages) {
+    if (m_offline && saved > 0 && m_offline->enabled() && options.remoteImages)
         options.localImage = [cache = m_offline, saved](const QUrl& url) { return cache->localUrl(saved, url).toString(); };
-        // Opening a saved page fetches the images it has no copy of, for next time.
-        m_offline->cachePage(content.value("id").toLongLong());
-    }
     return articleDocument(content.value("body").toString(), content.value("baseUrl").toUrl(), m_theme, options);
 }
 
@@ -1233,8 +1239,9 @@ bool AppController::saveReadLater(const QString& url, Callback<SavedLink> done) 
     m_extractor->extract(target, [this, id, done](ExtractResult r) {
         if (r.ok) {
             auto save = [this, id, done, r = std::move(r)] {
+                const auto before = savedPageImages(id);
                 m_store.setReadLaterContent(id, r.title, r.byline, r.contentHtml);
-                savedPageChanged(id);
+                savedPageChanged(id, before);
                 done(Result<SavedLink>::success({id, true, false, {}}));
             };
             if (m_store.publishingImport()) m_importEdits.append(std::move(save));

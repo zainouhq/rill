@@ -67,12 +67,21 @@ public:
     void fillSavedPages();
     // Copies no saved page shows any more. Nothing goes when the library cannot be read.
     void removeOrphans();
+    // The copies a saved page's stored text names now (cached or not), for pageChanged().
+    QSet<QString> pageKeys(qint64 articleId) const;
+    // A save replaced the page's stored text, which named `before`: forget the copies it dropped
+    // that no other page shows, then fetch its missing images. A first save drops nothing, so it
+    // reads no other page.
+    void pageChanged(qint64 articleId, const QSet<QString>& before);
     Q_INVOKABLE void clear();
 
     struct Copy { QString path; QByteArray mimeType; };
     // The copy a local address names, marked as used. Empty for anything else.
     std::optional<Copy> open(const QUrl& localUrl);
     QWebEngineUrlSchemeHandler* schemeHandler() const;
+    // Copies the scheme handler has answered with, for tests.
+    int servedCount() const { return m_served; }
+    void noteServed() { ++m_served; }
     int pendingDownloads() const { return int(m_queue.size() + m_running.size()); }
 
     // How long a failed address waits before it is tried again, and the largest image kept.
@@ -92,12 +101,14 @@ private:
         QString key;
         Mode mode = Mode::Fill;
         std::shared_ptr<const QSet<QString>> page;   // the keys of the page it was queued for
+        qint64 usedAt = 0;   // a fill's copy: older for older saves, so eviction takes those first
     };
 
     static QString keyFor(qint64 accountId, const QUrl& url);
     void scan();
     bool active() const { return m_enabled && m_downloadsAllowed; }
     void enqueue(std::optional<qint64> articleId, Mode mode);
+    void removeUnshown(QSet<QString> candidates);
     void startNext();
     void finished(QNetworkReply* reply);
     void store(const Job& job, const QByteArray& data, const QByteArray& mimeType);
@@ -121,6 +132,7 @@ private:
     qint64 m_retryDelayMs = 10 * 60 * 1000;
     qint64 m_maxImageBytes = kMaxImageBytes;
     QWebEngineUrlSchemeHandler* m_handler = nullptr;
+    int m_served = 0;
 };
 
 }
