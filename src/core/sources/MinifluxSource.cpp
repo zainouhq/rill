@@ -424,6 +424,7 @@ struct MinifluxSource::Edit {
     QSet<QString> required;   // feeds that must still be listed after the write
     QString category;         // MoveFeed destination
     QString created;          // feed ID returned by a subscription
+    bool titled = false;      // a subscription's chosen title has been sent
 };
 
 namespace {
@@ -579,8 +580,8 @@ void MinifluxSource::moveFeed(const std::shared_ptr<Edit>& edit, const Subscript
     edit->category = destination->remoteId;
     const auto* feed = listedFeed(before, change.feedRemoteId);
     if (!feed) return done(Response::failure("Subscription no longer available"));
-    const bool renamed = change.title.isEmpty() || feed->title == change.title;
-    if (renamed && before.feedFolderRemoteIds.value(feed->remoteId) == edit->category)
+    const bool titleMatches = change.title.isEmpty() || feed->title == change.title;
+    if (titleMatches && before.feedFolderRemoteIds.value(feed->remoteId) == edit->category)
         return confirmChange(edit, before, {}, done);
     QJsonObject body{{"category_id", edit->category.toLongLong()}};
     if (!change.title.isEmpty()) body.insert("title", change.title);
@@ -593,7 +594,7 @@ void MinifluxSource::writeChange(const std::shared_ptr<Edit>& edit, const QByteA
     if (edit->change.cancelled && edit->change.cancelled()) return done(Response::failure("Subscription change cancelled"));
     m_client.send(verb, path, body, [this, edit, done](Result<QJsonDocument> result) {
         if (!result.ok && result.error.startsWith("auth:")) return done(Response::failure(result.error));
-        if (result.ok) edit->created = remoteId(result.value.object().value("feed_id"));
+        if (const auto id = remoteId(result.value.object().value("feed_id")); result.ok && !id.isEmpty()) edit->created = id;
         // A lost or garbled reply may follow an applied write, and Miniflux may already
         // hold the requested state. Let a fresh listing decide.
         listSubscriptions([this, edit, done, error = result.ok ? QString() : result.error](Result<SubscriptionSnapshot> after) {
@@ -612,14 +613,17 @@ void MinifluxSource::confirmChange(const std::shared_ptr<Edit>& edit, const Subs
     const auto* feed = listedFeed(snapshot, change.feedRemoteId);
     const auto* category = listedCategory(snapshot, change.folderRemoteId);
     bool matched = false;
+    const FeedRecord* subscribed = nullptr;
     switch (change.kind) {
     case Kind::Subscribe: {
         const auto url = subscriptionUrl(change.url);
         for (const auto& listed : snapshot.feeds) {
             const auto existing = subscriptionUrl(listed.url);
-            matched = matched || listed.remoteId == edit->created || existing == url
-                || (!change.resolvedUrlHash.isEmpty() && subscriptionHash(existing) == change.resolvedUrlHash);
+            if (listed.remoteId == edit->created || existing == url
+                || (!change.resolvedUrlHash.isEmpty() && subscriptionHash(existing) == change.resolvedUrlHash))
+                subscribed = &listed;
         }
+        matched = subscribed;
         break;
     }
     case Kind::RenameFeed: matched = feed && feed->title == change.title; break;
@@ -636,6 +640,13 @@ void MinifluxSource::confirmChange(const std::shared_ptr<Edit>& edit, const Subs
         const bool definite = !writeError.isEmpty() && !writeError.startsWith("network:") && !writeError.startsWith("bad response:");
         return done(Result<Unit>::failure(definite || (!writeError.isEmpty() && missing.isEmpty()) ? writeError
                                           : QStringLiteral("Miniflux did not confirm the change. Refresh and retry.")));
+    }
+    // Miniflux takes no title when subscribing. Send the chosen one once the feed
+    // exists; the subscription stands even if the server refuses the name.
+    if (subscribed && !change.title.isEmpty() && subscribed->title != change.title && !edit->titled) {
+        edit->titled = true;
+        edit->created = subscribed->remoteId;
+        return writeChange(edit, "PUT", "feeds/" + subscribed->remoteId, {{"title", change.title}}, done);
     }
     m_confirmedSubscriptions = snapshot;
     done(Result<Unit>::success({}));

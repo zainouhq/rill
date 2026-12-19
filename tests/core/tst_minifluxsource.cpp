@@ -827,19 +827,31 @@ private slots:
         QVERIFY(e.refresh());
         SubscriptionChange add{Kind::Subscribe};
         add.url = "https://example.test/new";
+        add.title = " Morning ";
         e.server.stallAfterApply = [](const auto& req) { return req.method == "POST"; };
         auto reply = e.change(add);
         QVERIFY2(reply.ok, qPrintable(reply.error));
         QCOMPARE(e.server.feeds.size(), 2);
         QVERIFY(e.feed("100"));
+        // The chosen title follows the subscription, as on FreshRSS.
+        QCOMPARE(e.server.feeds.last().title, "Morning");
+        QCOMPARE(e.store.feed(e.feed("100"))->title, "Morning");
         QCOMPARE(e.store.feed(e.feed("100"))->folderId, e.folder("2"));
         // Repeating the request finds the subscription instead of adding another.
         e.server.stallAfterApply = nullptr;
         reply = e.change(add);
         QVERIFY2(reply.ok, qPrintable(reply.error));
         QCOMPARE(e.writes("POST").size(), 1);
+        QCOMPARE(e.writes("PUT").size(), 1);
         QCOMPARE(e.server.feeds.size(), 2);
         QCOMPARE(e.store.feeds(e.id).size(), 2);
+        // Without a title, Miniflux keeps the feed's own.
+        SubscriptionChange plain{Kind::Subscribe};
+        plain.url = "https://example.test/plain";
+        reply = e.change(plain);
+        QVERIFY2(reply.ok, qPrintable(reply.error));
+        QCOMPARE(e.server.feeds.last().title, "New feed");
+        QCOMPARE(e.writes("PUT").size(), 1);
     }
 
     void renameAndMoveFeeds() {

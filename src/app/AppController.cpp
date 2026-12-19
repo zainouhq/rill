@@ -947,9 +947,11 @@ void AppController::requestReader(const QVariant& idValue, bool automatic) {
     }
     const auto feed = m_store.feed(a->feedId);
     const auto account = feed ? m_store.account(feed->accountId) : std::nullopt;
-    // A signed-out account would only fail; skip straight to the local extractor.
-    const bool server = account && !a->remoteId.isEmpty() && !account->lastError.startsWith("auth:")
-        && m_engine.capabilities(*account).fullText;
+    // A signed-out, locked or unreachable account would only fail, perhaps after a long
+    // deadline. Go straight to the local extractor until a refresh succeeds again.
+    const auto& last = account ? account->lastError : QString();
+    const bool server = account && !a->remoteId.isEmpty() && !last.startsWith("auth:") && !last.startsWith("network:")
+        && !last.startsWith("keyring:") && m_engine.capabilities(*account).fullText;
     const bool local = m_extractor && isWebUrl(QUrl(a->url));   // feed-supplied: never fetch file: or other schemes
     if (!server && !local) {
         QTimer::singleShot(0, this, [this, id] { emit readerFailed(itemKey(id), "Reader View is unavailable for this article"); });
@@ -970,16 +972,23 @@ void AppController::requestReader(const QVariant& idValue, bool automatic) {
         else save();
     };
     auto extract = [this, local, url = a->url, finish](const QString& serverError) {
-        if (!local) return finish({.ok = false, .error = serverError});
-        m_extractor->extract(QUrl(url), finish);
+        if (local) return m_extractor->extract(QUrl(url), finish);
+        ExtractResult failed;
+        failed.error = serverError;
+        finish(failed);
     };
     if (!server) return extract({});
     // Prefer the server's extraction. Its scraper may reach pages that need its
     // cookies or rules, and the local extractor still covers any failure.
     m_engine.fetchFullText(id, [self = QPointer(this), extract, finish](Result<QString> r) {
         if (!self) return;
-        if (r.ok) finish({.ok = true, .contentHtml = r.value});
-        else extract(r.error.startsWith("auth:") || r.error.startsWith("keyring:") || r.error.startsWith("network:")
+        if (r.ok) {
+            ExtractResult server;
+            server.ok = true;
+            server.contentHtml = r.value;
+            return finish(server);
+        }
+        extract(r.error.startsWith("auth:") || r.error.startsWith("keyring:") || r.error.startsWith("network:")
                          ? QStringLiteral("Miniflux could not fetch the full text") : r.error);
     });
 }

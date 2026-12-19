@@ -3673,7 +3673,8 @@ private slots:
         // When both fail, the local extractor's reason is shown.
         const auto other = e.store.articleByRemoteId(a.id, "22")->id;
         server.fullTextStatus = 500;
-        e.extractor.result = {.ok = false, .error = "HTTP 404"};
+        e.extractor.result = {};
+        e.extractor.result.error = "HTTP 404";
         e.c.requestReader(itemKey(other));
         QTRY_COMPARE(failed.size(), 1);
         QCOMPARE(failed.last().at(1).toString(), "HTTP 404");
@@ -3734,6 +3735,14 @@ private slots:
         QTRY_COMPARE(ready.size(), 5);
         QCOMPARE(fetched.size(), 4);
         QCOMPARE(e.extractor.calls, 4);
+        // So does an account whose server could not be reached: never wait for its deadline.
+        QVERIFY(e.store.setAccountSyncResult(a.id, std::nullopt, "network: Miniflux request failed."));
+        extra.guid = extra.remoteId = "24"; extra.url = "https://example.test/24";
+        QVERIFY(e.store.insertRemoteArticle(extra, a.id, true));
+        e.c.requestReader(itemKey(e.store.articleByRemoteId(a.id, "24")->id));
+        QTRY_COMPARE(ready.size(), 6);
+        QCOMPARE(fetched.size(), 4);
+        QCOMPARE(e.extractor.calls, 5);
     }
     void rotateDuringMinifluxRefresh() {
         Env e;
