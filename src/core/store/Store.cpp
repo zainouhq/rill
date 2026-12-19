@@ -42,6 +42,7 @@ bool hasFilterColumns(const QSqlDatabase& db) {
 constexpr auto kVisible = "(a.filtered = 0 OR a.is_starred = 1)";
 
 Store::FilterBudget s_filterBudget;
+int s_orderedWindow = 4096;   // rows read in list order before an account or folder falls back to its feeds
 
 bool hasQueueColumns(const QSqlDatabase& db) {
     QSqlQuery q(db);
@@ -1536,9 +1537,34 @@ ArticlePage Store::queryArticles(const ViewSelector& view, const SearchQuery& qu
         binds << after->publishedAt << after->id;
     }
     if (!match->isEmpty()) where.prepend("articles_fts MATCH ? AND ");
+    const auto order = scan == Scan::Newer ? "a.published_at, a.id" : "a.published_at DESC, a.id DESC";
+    // An account or folder can hold most of the library. Its feeds' own index then collects and
+    // sorts all of its articles for every page. First take the newest rows of the whole library,
+    // in list order, and keep the scope's. A full page from that window is exact: every row of
+    // the scope above its last one is in the window too. A sparse scope falls through.
+    const bool scoped = view.kind == ViewKind::Folder || (view.kind == ViewKind::All && view.accountId != 0);
+    if (scoped && match->isEmpty() && offset <= 0 && limit > 0) {
+        QVariantList windowed;
+        QString recent = QStringLiteral("SELECT id FROM articles");
+        if (after) {
+            recent += scan == Scan::Newer ? " WHERE (published_at, id) > (?, ?)" : " WHERE (published_at, id) < (?, ?)";
+            windowed << after->publishedAt << after->id;
+        }
+        recent += scan == Scan::Newer ? " ORDER BY published_at, id LIMIT ?" : " ORDER BY published_at DESC, id DESC LIMIT ?";
+        windowed << std::max<qint64>(s_orderedWindow, 16 * limit);
+        windowed.append(binds);
+        windowed << limit;
+        QSqlQuery w(m_db);
+        w.setForwardOnly(true);
+        // CROSS JOIN keeps the window as the outer loop.
+        w.prepare(QStringLiteral("SELECT %1 FROM (%2) w CROSS JOIN articles a ON a.id = w.id WHERE %3 ORDER BY %4 LIMIT ?")
+                      .arg(aliasedColumns(fields), recent, where, order));
+        for (const auto& b : windowed) w.addBindValue(b);
+        auto page = readPage(w, false);
+        if (!page.ok || page.rows.size() >= limit) return page;
+    }
     QSqlQuery q(m_db);
     q.setForwardOnly(true);
-    const auto order = scan == Scan::Newer ? "a.published_at, a.id" : "a.published_at DESC, a.id DESC";
     auto sql = QStringLiteral("SELECT %1 FROM %2 WHERE %3 ORDER BY %4 LIMIT ?")
                    .arg(highlight ? QStringLiteral("a.id") : aliasedColumns(fields), from, where, order);
     if (filterIds) {
@@ -2074,6 +2100,7 @@ FilterRule normalized(FilterRule rule) {
 }
 
 Store::FilterBudget Store::setFilterBudget(FilterBudget budget) { return std::exchange(s_filterBudget, budget); }
+int Store::setOrderedWindow(int rows) { return std::exchange(s_orderedWindow, std::max(rows, 1)); }
 
 bool Store::FilterState::hides(qint64 feedId, const QString& title, const QString& summary) const {
     return !filter.isEmpty() && !readLaterFeeds.contains(feedId) && filter.matchingRule(title, summary).has_value();

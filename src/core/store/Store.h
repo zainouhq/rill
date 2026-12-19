@@ -246,6 +246,9 @@ public:
     // A rule whose average match on this library takes longer is too slow to enable.
     struct FilterBudget { qint64 maxAverageNanos = 100'000; int minSamples = 100; };
     static FilterBudget setFilterBudget(FilterBudget budget);   // returns the previous budget
+    // How many of the library's newest rows an account or folder page reads before it falls back to
+    // its feeds' index. At least 16 times the page. Returns the previous value.
+    static int setOrderedWindow(int rows);
 
     // pending actions
     qint64 enqueueAction(const PendingAction& a);

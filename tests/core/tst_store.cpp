@@ -1502,6 +1502,139 @@ private slots:
         QCOMPARE(s.articles({ViewKind::Feed, f.feedB}).size(), 0);
     }
 
+    // Accounts and folders page through exactly their articles in list order, whatever share of the
+    // library they hold: in both directions, across equal dates, with every filter and with hidden rows.
+    void scopedPagesFollowTheListOrder_data() {
+        QTest::addColumn<int>("window");
+        QTest::newRow("narrow window") << 8;
+        QTest::newRow("default window") << 0;
+    }
+    void scopedPagesFollowTheListOrder() {
+        QFETCH(int, window);
+        const auto previous = window ? Store::setOrderedWindow(window) : 0;
+        const auto restore = qScopeGuard([&] { if (window) Store::setOrderedWindow(previous); });
+        Store s; QVERIFY(s.open(":memory:"));
+        AccountRecord a; a.kind = "local"; a.name = "A"; const qint64 accA = s.addAccount(a);
+        AccountRecord b; b.kind = "freshrss"; b.name = "B"; const qint64 accB = s.addAccount(b);
+        FolderRecord top; top.accountId = accA; top.title = "Top"; const qint64 topId = s.upsertFolder(top);
+        FolderRecord sub; sub.accountId = accA; sub.title = "Sub"; sub.parentId = topId; const qint64 subId = s.upsertFolder(sub);
+        QList<qint64> feeds;
+        for (int i = 0; i < 6; ++i) {
+            FeedRecord f; f.accountId = i < 5 ? accA : accB; f.url = QString("https://f/%1").arg(i); f.title = f.url;
+            if (i < 2) f.folderId = topId; else if (i < 4) f.folderId = subId;
+            feeds << s.upsertFeed(f);
+        }
+        quint32 seed = 7;
+        const auto next = [&seed] { seed = seed * 1103515245u + 12345u; return (seed >> 16) & 0x7fff; };
+        QHash<qint64, QList<ParsedItem>> byFeed;
+        for (int i = 0; i < 400; ++i) {
+            // Feed 4 is rare (2%), so its account is sparse in any window. Dates repeat often.
+            const int f = i % 50 == 0 ? 4 : int(next() % 6 == 4 ? 5 : next() % 6);
+            auto it = item(QString::number(i), (next() % 5 == 0 ? "Sponsored " : "Story ") + QString::number(i), 1);
+            it.publishedAt = QDateTime::fromSecsSinceEpoch(1700000000 + qint64(next() % 120) * 60, QTimeZone::UTC);
+            byFeed[feeds[f]] << it;
+        }
+        for (auto it = byFeed.cbegin(); it != byFeed.cend(); ++it) QVERIFY(s.upsertArticles(it.key(), *it, 100).ok);
+        for (const auto& row : s.articles({ViewKind::All}, 1000)) {
+            if (next() % 3 == 0) s.setRead(row.id, true);
+            if (next() % 4 == 0) s.setStarred(row.id, true);
+        }
+        FilterRule rule; rule.pattern = "sponsored";
+        QVERIFY(s.saveFilterRule(rule).error.isEmpty());
+        struct Scope { const char* name; ViewKind kind; qint64 id, account; QList<int> feeds; };
+        const QList<Scope> scopes = {{"account A", ViewKind::All, 0, accA, {0, 1, 2, 3, 4}}, {"account B", ViewKind::All, 0, accB, {5}},
+                                     {"top folder", ViewKind::Folder, topId, 0, {0, 1, 2, 3}}, {"sub folder", ViewKind::Folder, subId, 0, {2, 3}},
+                                     {"sub folder in A", ViewKind::Folder, subId, accA, {2, 3}}};
+        int checked = 0;
+        for (const auto& scope : scopes) {
+            for (const auto filter : {ViewFilter::All, ViewFilter::Unread, ViewFilter::Starred}) {
+                for (const bool hidden : {false, true}) {
+                    ViewSelector view; view.kind = scope.kind; view.id = scope.id; view.accountId = scope.account;
+                    view.filter = filter; view.includeHidden = hidden;
+                    // The expected list, from single-feed pages.
+                    QList<ArticleRecord> expected;
+                    for (const int f : scope.feeds) {
+                        ViewSelector one = view; one.kind = ViewKind::Feed; one.id = feeds[f]; one.accountId = 0;
+                        expected << s.articles(one, 1000);
+                    }
+                    std::sort(expected.begin(), expected.end(), [](const auto& x, const auto& y) {
+                        return std::tie(x.publishedAt, x.id) > std::tie(y.publishedAt, y.id);
+                    });
+                    QList<qint64> want;
+                    for (const auto& row : expected) want << row.id;
+                    const QByteArray what = QByteArray(scope.name) + " filter " + QByteArray::number(int(filter)) + (hidden ? " with hidden" : "");
+                    QList<qint64> older;
+                    std::optional<ArticleCursor> cursor;
+                    do {
+                        const auto page = s.articlePage(view, {}, cursor, {}, {}, 7);
+                        QVERIFY2(page.ok, what.constData());
+                        for (const auto& row : page.rows) older << row.id;
+                        cursor = page.next;
+                    } while (cursor);
+                    QVERIFY2(older == want, what.constData());
+                    // Back up from below the last row with newerArticles.
+                    QList<qint64> newer;
+                    std::optional<ArticleCursor> before = ArticleCursor{0, 0};
+                    while (before) {
+                        const auto page = s.newerArticles(view, {}, *before, {}, {}, 7);
+                        QVERIFY2(page.ok, what.constData());
+                        for (auto row = page.rows.crbegin(); row != page.rows.crend(); ++row) newer << row->id;
+                        before = page.rows.isEmpty() || !page.next ? std::nullopt
+                                                                   : std::optional(ArticleCursor{page.rows.first().publishedAt, page.rows.first().id});
+                    }
+                    std::reverse(newer.begin(), newer.end());
+                    QVERIFY2(newer == want, what.constData());
+                    checked += want.size();
+                }
+            }
+        }
+        QVERIFY(checked > 1000);
+    }
+    // The first page of an account or folder: one that holds most of the library, and one that holds
+    // a small part of it.
+    void scopedPageTimings() {
+        Store s; QVERIFY(s.open(":memory:"));
+        AccountRecord big; big.kind = "local"; big.name = "Big"; const qint64 bigAcc = s.addAccount(big);
+        AccountRecord small; small.kind = "freshrss"; small.name = "Small"; const qint64 smallAcc = s.addAccount(small);
+        FolderRecord fo; fo.accountId = bigAcc; fo.title = "Most"; const qint64 most = s.upsertFolder(fo);
+        fo.title = "Few"; const qint64 few = s.upsertFolder(fo);
+        QList<qint64> feeds;
+        for (int i = 0; i < 10; ++i) {
+            FeedRecord f; f.accountId = bigAcc; f.url = QString("https://big/%1").arg(i); f.title = f.url;
+            f.folderId = i < 5 ? most : (i == 9 ? few : std::optional<qint64>());
+            feeds << s.upsertFeed(f);
+        }
+        FeedRecord sf; sf.accountId = smallAcc; sf.url = "https://small/0"; sf.title = sf.url; const qint64 smallFeed = s.upsertFeed(sf);
+        // 100k articles over three years. The small account has 2%, the Few folder 1%.
+        constexpr int rows = 100000;
+        QHash<qint64, QList<ParsedItem>> byFeed;
+        for (int i = 0; i < rows; ++i) {
+            const qint64 feed = i % 50 == 0 ? smallFeed : i % 100 == 1 ? feeds[9] : feeds[i % 9];
+            auto it = item(QString::number(i), "Story " + QString::number(i), 1);
+            it.publishedAt = QDateTime::fromSecsSinceEpoch(1700000000 + qint64(i) * 900, QTimeZone::UTC);
+            byFeed[feed] << it;
+        }
+        for (auto it = byFeed.cbegin(); it != byFeed.cend(); ++it) QVERIFY(s.upsertArticles(it.key(), *it, 100).ok);
+        const auto time = [&](const char* what, ViewSelector view) {
+            QElapsedTimer timer; timer.start();
+            const auto page = s.articlePage(view);
+            const auto ms = timer.elapsed();
+            QCOMPARE(page.rows.size(), ArticlePage::size);
+            const auto next = s.articlePage(view, {}, page.next);
+            QCOMPARE(next.rows.size(), ArticlePage::size);
+            qInfo() << what << "first page ms" << ms;
+        };
+        ViewSelector all; all.accountId = bigAcc;
+        time("big account", all);
+        all.accountId = smallAcc;
+        time("small account", all);
+        ViewSelector folder; folder.kind = ViewKind::Folder; folder.id = most;
+        time("big folder", folder);
+        folder.id = few;
+        time("small folder", folder);
+        folder.id = most; folder.filter = ViewFilter::Unread;
+        time("big folder unread", folder);
+    }
     void searchUsesPrefixMatching() {
         Store s; QVERIFY(s.open(":memory:"));
         auto f = makeFixture(&s);
