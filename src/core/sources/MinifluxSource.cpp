@@ -596,9 +596,10 @@ void MinifluxSource::writeChange(const std::shared_ptr<Edit>& edit, const QByteA
     if (edit->change.cancelled && edit->change.cancelled()) return done(Response::failure("Subscription change cancelled"));
     m_client.send(verb, path, body, [this, edit, done](Result<QJsonDocument> result) {
         if (!result.ok && result.error.startsWith("auth:")) return done(Response::failure(result.error));
-        // A definite rejection created nothing. Only an answered or lost write may own the feed listed next.
-        if (!result.ok && !result.error.startsWith("network:") && !result.error.startsWith("bad response:"))
-            edit->posted = false;
+        // A definite refusal created nothing, including a proxy's 403 that is reported as a
+        // network problem. Only an answered or lost write may own the feed listed next.
+        const int status = m_client.lastStatus();
+        if (!result.ok && status >= 400 && status < 500 && status != 408 && status != 429) edit->posted = false;
         if (const auto id = remoteId(result.value.object().value("feed_id")); result.ok && !id.isEmpty()) edit->created = id;
         // A lost or garbled reply may follow an applied write, and Miniflux may already
         // hold the requested state. Let a fresh listing decide.

@@ -882,6 +882,20 @@ private slots:
         QCOMPARE(e.server.feeds.last().title, "Racer");
         QCOMPARE(e.store.feed(e.feed("60"))->title, "Racer");
         QCOMPARE(e.writes("PUT").size(), 1);
+        // A proxy's 403 is a definite refusal too, even though Rill reports it as a network problem.
+        e.server.route("/reader/v1/feeds", [&](const FakeHttpServer::Request& req) {
+            if (req.method != "POST") return e.server.fallback(req);
+            e.server.feeds.append({61, "Guarded", "https://example.test/guarded", 2});
+            return FakeHttpServer::Response{403, "forbidden", {}};
+        });
+        SubscriptionChange guarded{Kind::Subscribe};
+        guarded.url = "https://example.test/guarded";
+        guarded.title = "Mine";
+        reply = e.change(guarded);
+        e.server.route("/reader/v1/feeds", e.server.fallback);
+        QVERIFY2(reply.ok, qPrintable(reply.error));
+        QCOMPARE(e.server.feeds.last().title, "Guarded");
+        QCOMPARE(e.writes("PUT").size(), 1);
         // Without a title, Miniflux keeps the feed's own.
         SubscriptionChange plain{Kind::Subscribe};
         plain.url = "https://example.test/plain";
