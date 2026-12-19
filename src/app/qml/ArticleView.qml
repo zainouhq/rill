@@ -99,8 +99,49 @@ Rectangle {
     function toggleRead() { if (articleId > 0 && !articleRemoved) { App.setRead(articleId, !App.articleDetails(articleId).isRead); reload() } }
     function toggleStar() { if (articleId > 0 && !articleRemoved) { App.setStarred(articleId, !App.articleDetails(articleId).isStarred); reload() } }
     function toggleBionic() { App.settings.bionic = !App.settings.bionic }   // re-rendered through renderKey
-    // Theme, font, size and Bionic only restyle the displayed copy, so a grant carries over.
-    function rerender() { if (articleId > 0 && renderKey !== renderedKey) crossFade(true) }
+    // Theme, font, size, spacing, column width and Bionic only restyle the displayed copy, so a grant
+    // carries over, and the reader stays at the same place in the article (see readingPosition).
+    function rerender() {
+        if (articleId <= 0 || renderKey === renderedKey) return
+        // A restyle still loading has not restored its position yet: the next one carries it on.
+        const loading = pendingPosition && pendingPosition.id === articleId && web.loading ? pendingPosition.position : null
+        if (loading || !displayedContent || web.loading || loadFailed || rendererStopped) { crossFade(true, loading); return }
+        transitioning = true
+        const id = articleId
+        const generation = ++renderGeneration
+        const proceed = function(position) {
+            if (id !== pane.articleId || generation !== pane.renderGeneration) return
+            positionTimeout.stop()
+            pane.crossFade(true, position || null)
+        }
+        positionTimeout.proceed = proceed
+        positionTimeout.restart()
+        web.runJavaScript(readingPosition, WebEngineScript.ApplicationWorld, proceed)
+    }
+    // A page that never answers (its renderer just stopped, say) still gets restyled, from the top.
+    Timer { id: positionTimeout; interval: 1000; property var proceed: null; onTriggered: if (proceed) proceed(null) }
+
+    // A restyle reflows the article. Before it, readingPosition notes the block at the top of the
+    // viewport by its index among the article's blocks, and how far into it the reader is (or, in
+    // the gap above the next block, how far above it); the new document scrolls back there once it
+    // has loaded. Bionic's markup is inline, so the blocks and their order stay the same with it on
+    // or off. Both run in the ApplicationWorld, which the document's script-src 'none' does not govern.
+    readonly property string blockSelector: ".rill-body :is(p, li, dt, dd, h1, h2, h3, h4, h5, h6, pre, blockquote, figure, figcaption, img, video, iframe, table, tr, hr, div, section, article, header, footer, aside)"
+    readonly property string readingPosition: "(function(){const r=document.scrollingElement||document.documentElement;if(r.scrollTop<=0)return null;"
+        + "const all=document.querySelectorAll('" + blockSelector + "');let at=-1,top=-Infinity,next=-1,nextTop=Infinity;"
+        + "for(let i=0;i<all.length;++i){const b=all[i].getBoundingClientRect();if(b.height<=0||b.bottom<=0)continue;"
+        + "if(b.top<=0){if(b.top>=top){at=i;top=b.top}}else if(b.top<nextTop){next=i;nextTop=b.top}}"
+        + "if(at>=0){const b=all[at].getBoundingClientRect();return {index:at,count:all.length,into:-b.top/b.height}}"
+        + "if(next>=0)return {index:next,count:all.length,gap:nextTop};"
+        + "return {fraction:r.scrollTop/r.scrollHeight}})()"
+    function restorePosition(position) {
+        return "(function(p){const r=document.scrollingElement||document.documentElement;"
+             + "if(p.fraction!==undefined){r.scrollTop=p.fraction*r.scrollHeight;return}"
+             + "const all=document.querySelectorAll('" + blockSelector + "');if(all.length!==p.count||!all[p.index])return;"
+             + "const b=all[p.index].getBoundingClientRect(),y=r.scrollTop+b.top;"
+             + "r.scrollTop=p.gap!==undefined?y-p.gap:y+p.into*b.height})(" + JSON.stringify(position) + ")"
+    }
+    property var pendingPosition: null       // {id, generation, position} for the document now loading
     function toggleReader() {
         // From the web page, T closes it and shows the Reader View (already shown: just close).
         if (browserOpen) { closeBrowser(true); if (readerView) return }
@@ -119,10 +160,10 @@ Rectangle {
     // Without keepGrant a grant ends at once, before any snapshot.
     property int renderGeneration: 0
     property bool transitioning: false
-    function crossFade(keepGrant = false) {
+    function crossFade(keepGrant = false, position = null) {
         transitioning = true
         const once = keepGrant && imagesOnce
-        if ((imagesOnce && !once) || Style.reduceMotion || articleId <= 0) { render(once); return }
+        if ((imagesOnce && !once) || Style.reduceMotion || articleId <= 0) { render(once, position); return }
         const id = articleId
         const generation = ++renderGeneration
         const grabbing = web.grabToImage(function(result) {
@@ -130,9 +171,9 @@ Rectangle {
             snapshot.source = result.url
             snapshot.opacity = 1
             pane.fadeFor = id
-            render(once)
+            render(once, position)
         })
-        if (!grabbing) render(once)              // e.g. window not shown: no snapshot, but still render
+        if (!grabbing) render(once, position)    // e.g. window not shown: no snapshot, but still render
     }
     // Refresh can replace the stored URL and body under the same ID. Only a new
     // selection or mode switch reads a new copy. Grant and revoke on the same one.
@@ -142,10 +183,12 @@ Rectangle {
         const content = articleId > 0 ? App.articleContent(articleId, reader) : null
         displayedContent = content && content.body !== undefined ? content : null
     }
-    function render(once = false) {
+    function render(once = false, position = null) {
         if (!profileReady) return
         ++renderGeneration
         transitioning = false
+        positionTimeout.stop()
+        pendingPosition = position && articleId > 0 ? { id: articleId, generation: renderGeneration, position: position } : null
         imagesOnce = once
         imagePolicy.setImagePolicy(!!displayedContent && automaticImages, once)
         renderedKey = renderKey
@@ -153,13 +196,14 @@ Rectangle {
         web.loadHtml(App.renderArticle(displayedContent, once), displayedContent.baseUrl)
     }
 
-    // Theme, reading font, size and Bionic changes re-render the open article (spec §15). App.settings
+    // Theme, reading font, size, line spacing, column width and Bionic changes re-render the open article (spec §15). App.settings
     // has one `changed` signal for every key, so only a change in these values counts, compared with
     // what the shown document was rendered with; callLater folds a theme reload and a settings change
     // arriving together into one render.
     property int themeGeneration: 0
     property string renderedKey: ""
-    readonly property string renderKey: [themeGeneration, App.settings.readingFont, App.settings.readingFontSize, App.settings.bionic].join("|")
+    readonly property string renderKey: [themeGeneration, App.settings.readingFont, App.settings.readingFontSize, App.settings.readingLineHeight,
+                                         App.settings.readingMeasure, App.settings.bionic].join("|")
     onRenderKeyChanged: Qt.callLater(pane.rerender)
     Connections { target: Theme; function onChanged() { pane.themeGeneration++ } }
 
@@ -372,6 +416,10 @@ Rectangle {
                 if (change.status === WebEngineView.LoadStartedStatus) { pane.loadFailed = false; pane.rendererStopped = false; return }
                 if (change.status === WebEngineView.LoadStoppedStatus) return          // superseded by a newer load
                 pane.loadFailed = change.status === WebEngineView.LoadFailedStatus && pane.articleId > 0
+                const restore = pane.pendingPosition
+                pane.pendingPosition = null
+                if (restore && change.status === WebEngineView.LoadSucceededStatus && restore.id === pane.articleId && restore.generation === pane.renderGeneration)
+                    runJavaScript(pane.restorePosition(restore.position), WebEngineScript.ApplicationWorld)
                 if (pane.fadeFor > 0 && pane.fadeFor === pane.articleId) { pane.fadeFor = 0; snapshotFade.restart() }
             }
         }

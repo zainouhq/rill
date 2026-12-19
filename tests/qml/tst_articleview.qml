@@ -56,6 +56,8 @@ Item {
             web().settings.javascriptCanOpenWindows = false
             if (fixtureFeed > 0) { TestSeed.removeFeed(fixtureFeed); fixtureFeed = 0 }
             App.settings.readingFontSize = 17; App.settings.listWidth = 320
+            App.settings.readingLineHeight = 160; App.settings.readingMeasure = 0
+            root.width = 900
         }
 
         function images(prefix) {
@@ -563,6 +565,148 @@ Item {
             compare(opacityAtLoad, 1)
             tryCompare(snapshot(), "opacity", 0, 2000)
             compare(statuses.filter(s => s === WebEngineView.LoadStartedStatus).length, 1)
+        }
+
+        // RILL-51: line spacing, column width, font size and Bionic restyle the article in place.
+        // The paragraph at the top of the viewport stays there, with and without the cross-fade.
+        function paragraphs() {
+            let html = ""
+            for (let i = 0; i < 120; ++i)
+                html += '<p id="p' + i + '">Paragraph ' + i + " " + "reading position words flow across several lines ".repeat(6) + "</p>"
+            return html
+        }
+        function topParagraph() {
+            return appJs("(function(){for(const p of document.querySelectorAll('p')){const r=p.getBoundingClientRect();if(r.bottom>1)return p.id}return ''})()")
+        }
+        function test_typographyKeepsReadingPosition_data() {
+            const changes = [
+                { tag: "line spacing", change: () => { App.settings.readingLineHeight = 180 } },
+                { tag: "column width", change: () => { App.settings.readingMeasure = 60 } },
+                { tag: "fluid", change: () => { App.settings.readingMeasure = -1 } },
+                { tag: "font size", change: () => { App.settings.readingFontSize = 21 } },
+                { tag: "bionic", change: () => view.toggleBionic() },
+            ]
+            const rows = []
+            for (const c of changes) for (const reduce of [false, true])
+                rows.push({ tag: c.tag + (reduce ? " reduced motion" : ""), change: c.change, reduce: reduce })
+            return rows
+        }
+        function test_typographyKeepsReadingPosition(data) {
+            const bionic = App.settings.bionic
+            try {
+                Style.reduceMotion = data.reduce
+                open(fixture("Position", paragraphs(), "https://example.test/position"))
+                appJs("document.getElementById('p70').scrollIntoView(); scrollBy(0, document.getElementById('p70').offsetHeight * 0.4); 1")
+                tryVerify(() => topParagraph() === "p70", 3000)
+                const before = appJs("document.scrollingElement.scrollTop")
+                verify(before > 0)
+                expectLoad(data.change)
+                tryVerify(() => topParagraph() === "p70", 3000, "top paragraph " + topParagraph())
+                // Inside the paragraph, the reader keeps roughly the same part of it in view.
+                const into = appJs("(function(){const r=document.getElementById('p70').getBoundingClientRect();return -r.top/r.height})()")
+                verify(into > 0.2 && into < 0.6, "fraction " + into)
+                // A second change while the first restyle is still loading keeps the same place.
+                const again = function(c) {
+                    if (c.status !== WebEngineView.LoadStartedStatus) return
+                    web().loadingChanged.disconnect(again)
+                    App.settings.readingMeasure = 72
+                    view.rerender()
+                }
+                web().loadingChanged.connect(again)
+                expectLoad(() => { App.settings.readingLineHeight = 150 })
+                tryVerify(() => App.settings.readingMeasure === 72 && view.renderedKey === view.renderKey && !web().loading, 3000)
+                tryVerify(() => topParagraph() === "p70", 3000, "top paragraph after two changes " + topParagraph())
+                // The next restyle starts from the restored position too.
+                expectLoad(() => { App.settings.readingLineHeight = 140 })
+                tryVerify(() => topParagraph() === "p70", 3000, "top paragraph " + topParagraph())
+                // The top of the article stays the top.
+                appJs("scrollTo(0, 0); 1")
+                expectLoad(() => { App.settings.readingMeasure = 84 })
+                wait(100)
+                compare(appJs("document.scrollingElement.scrollTop"), 0)
+            } finally {
+                App.settings.bionic = bionic
+            }
+        }
+        // A restyle never follows the reader to another article: the next one opens at its top.
+        function test_typographyPositionStaysWithItsArticle() {
+            Style.reduceMotion = false
+            const first = fixture("Kept", paragraphs(), "https://example.test/kept")
+            const second = fixture("Other", paragraphs(), "https://example.test/other")
+            open(first)
+            appJs("document.getElementById('p70').scrollIntoView(); 1")
+            App.settings.readingLineHeight = 180
+            view.rerender()
+            open(second)
+            wait(300)
+            compare(appJs("document.scrollingElement.scrollTop"), 0)
+            compare(view.articleId, second)
+        }
+        // Article typography is the rendered copy's own stylesheet; the live website keeps its own.
+        function test_typographyLeavesWebsiteAlone() {
+            Style.reduceMotion = true
+            const url = TestSeed.servePage('<title>site</title><style>body { line-height: 22px; max-width: 500px }</style><p id="x">site text</p>')
+            openPage(url)
+            waitLoaded()
+            const style = "(function(){const s=getComputedStyle(document.body);return s.lineHeight+' '+s.maxWidth+' '+document.styleSheets.length})()"
+            const before = browserJs(style)
+            compare(before, "22px 500px 1")
+            pageStatuses = []
+            statuses = []
+            App.settings.readingLineHeight = 180
+            App.settings.readingMeasure = 60
+            tryVerify(() => statuses.indexOf(WebEngineView.LoadSucceededStatus) >= 0, 5000)    // the rendered copy restyles underneath
+            wait(300)
+            compare(pageStatuses, [])
+            compare(browserJs("document.URL"), url)
+            compare(browserJs(style), before)
+            // The rendered copy carries the new typography for when the page closes.
+            compare(appJs("getComputedStyle(document.body).lineHeight"), (17 * 1.8) + "px")
+        }
+        // Each column width at a wide and a narrow window: no sideways page scroll, long code
+        // scrolls inside its block, images fit the column, and right-to-left text keeps its side.
+        function test_typographyLayout_data() {
+            const rows = []
+            for (const width of [900, 360]) for (const measure of [0, 60, 72, 84, -1]) for (const bionic of [false, true])
+                rows.push({ tag: width + " " + measure + (bionic ? " bionic" : ""), width: width, measure: measure, bionic: bionic })
+            return rows
+        }
+        function test_typographyLayout(data) {
+            const bionic = App.settings.bionic
+            try {
+                Style.reduceMotion = true
+                App.settings.bionic = data.bionic
+                App.settings.readingMeasure = data.measure
+                App.settings.readingLineHeight = 140
+                root.width = data.width
+                const image = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="2000" height="400"/>')
+                const html = '<p id="ltr">' + "words in a paragraph that wraps ".repeat(30) + "</p>"
+                           + '<pre id="code">' + "const value = 'a very long line of code';".repeat(40) + "</pre>"
+                           + '<img id="img" src="' + image + '" width="2000" height="400">'
+                           + '<div dir="rtl"><p id="rtl">' + "שלום עולם טקסט בעברית ".repeat(30) + '</p><blockquote id="quote">ציטוט</blockquote></div>'
+                open(fixture("Layout", html, "https://example.test/layout"))
+                tryVerify(() => appJs("innerWidth") <= data.width, 3000)
+                const m = appJs("(function(){const col=document.querySelector('.rill-body'),c=col.getBoundingClientRect(),r=e=>document.getElementById(e).getBoundingClientRect(),"
+                              + "pre=document.getElementById('code'),q=getComputedStyle(document.getElementById('quote')),probe=document.createElement('span');"
+                              + "probe.style.cssText='position:absolute;width:1ch';col.appendChild(probe);const ch=probe.getBoundingClientRect().width;probe.remove();"
+                              + "return {page:document.scrollingElement.scrollWidth,inner:innerWidth,colLeft:c.left,colRight:c.right,colWidth:c.width,ch:ch,"
+                              + "preWidth:r('code').width,preScrolls:pre.scrollWidth>pre.clientWidth,imgWidth:r('img').width,imgRight:r('img').right,"
+                              + "rtlRight:r('rtl').right,rtlLeft:r('rtl').left,ltrLeft:r('ltr').left,quoteRight:q.borderRightWidth,quoteLeft:q.borderLeftWidth,"
+                              + "lineHeight:getComputedStyle(document.getElementById('ltr')).lineHeight,bionic:document.querySelectorAll('b.rb').length}})()")
+                verify(m.page <= m.inner, "page scrolls sideways: " + JSON.stringify(m))
+                const available = m.inner - 48
+                const expected = data.measure === 0 ? Math.min(680, available) : data.measure < 0 ? available : Math.min(data.measure * m.ch, available)
+                verify(Math.abs(m.colWidth - expected) < 1.5, "column " + m.colWidth + " expected " + expected)
+                verify(Math.abs((m.colLeft + m.colRight) / 2 - m.inner / 2) < 1.5, "column is centered")
+                verify(m.preWidth <= m.colWidth + 0.5 && m.preScrolls, "code block: " + JSON.stringify(m))
+                verify(m.imgWidth <= m.colWidth + 0.5 && m.imgRight <= m.colRight + 0.5, "image: " + JSON.stringify(m))
+                verify(Math.abs(m.rtlRight - m.colRight) < 1 && Math.abs(m.ltrLeft - m.colLeft) < 1, "text sides: " + JSON.stringify(m))
+                compare(m.quoteRight, "2px"); compare(m.quoteLeft, "0px")
+                compare(m.lineHeight, (17 * 1.4).toFixed(1).replace(/\.0$/, "") + "px")
+                compare(m.bionic > 0, data.bionic)
+            } finally {
+                App.settings.bionic = bionic
+            }
         }
 
         // ---- browser view (Right from the list: the article's own web page) -----------------
