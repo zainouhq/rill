@@ -160,7 +160,9 @@ int main(int argc, char* argv[]) {
         // A running instance already owns the store: forward the request over the socket
         // instead of opening a second process against the same database file.
         if (SingleInstance::sendToPrimary(socketPath, message)) return 0;
-        return fail("cannot reach the running Rill instance at " + socketPath);
+        // A refused alias directory for an over-long socket path is recorded already: say why.
+        return fail("cannot reach the running Rill instance at " + socketPath
+                    + (instance.errorString().isEmpty() ? QString() : ": " + instance.errorString()));
     }
 
 #ifdef Q_OS_LINUX

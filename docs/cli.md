@@ -21,7 +21,9 @@ rill --db /tmp/example.db articles --limit 20 --after 1700000000:42
 
 All commands accept `--json`, `--db PATH` (defaults to the GUI library) and
 `--account ID` (defaults to all accounts). Options may precede or follow the
-command. Use one quoted search argument. Use `--` before a search term
+command. Spell options before the command exactly: Rill cannot tell a mistyped
+one there from a Qt option that takes a value, so the launch parser reports it
+("Unknown option") and exits 1. After the command it is a usage error (2). Use one quoted search argument. Use `--` before a search term
 starting with a dash, after all options.
 
 A bare word such as `help`, or a command combined with launch options such as

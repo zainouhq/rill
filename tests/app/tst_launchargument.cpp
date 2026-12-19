@@ -21,6 +21,11 @@ private slots:
         for (const auto word : {"my_feed", "h\u00e9llo", "na\u00efve", " help", "help "})
             QCOMPARE(unknownCommand({"rill", word}), QString::fromUtf8(word));
         QVERIFY(isLibraryQuery({"rill", "--json=1", "status"}));
+        // Qt removes some valued options itself, two-dash forms included and depending on the platform
+        // (--name and --title on X11): their values must not be taken for a command.
+        for (const QStringList& args : QList<QStringList>{{"rill", "--name", "feeds"}, {"rill", "--title", "status", "https://h/a"},
+                                                         {"rill", "--jsn", "status"}, {"rill", "--reverse", "status"}})
+            QVERIFY2(!isLibraryQuery(args), qPrintable(args.join(' ')));
         // URLs, dotted hosts, ports, paths, option values and anything after "--" keep the launch path.
         for (const QStringList& args : QList<QStringList>{{"rill"}, {"rill", "--", "help"}, {"rill", "example.org"},
                                                          {"rill", "intranet:8080"}, {"rill", "./help"}, {"rill", "a.opml"},
