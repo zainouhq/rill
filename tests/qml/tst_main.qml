@@ -1069,8 +1069,14 @@ TestCase {
             win.focusPane(2)
             tryVerify(() => win.parts.view.info.id !== undefined)
             verify(win.parts.view.info.saved !== true)
+            const toasts = []
+            const record = m => toasts.push(m)
+            App.toast.connect(record)
             keyClick(Qt.Key_G)
+            App.toast.disconnect(record)
             verify(!dialog.open)
+            compare(toasts.length, 1)                                    // says how, instead of nothing
+            verify(toasts[0].indexOf("Read Later") >= 0)
 
             win.currentArticleId = saved
             tryCompare(win.parts.view.info, "saved", true)

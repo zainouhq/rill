@@ -78,7 +78,7 @@ Item {
             action()
             tryVerify(() => statuses.indexOf(WebEngineView.LoadSucceededStatus) >= 0, 5000)
         }
-        // Read Later tags (RILL-54): only a saved article offers its tags, in the toolbar and the header.
+        // Read Later tags (RILL-54): only a saved article shows its tags and the tag button.
         function test_tagsOnlyOnSavedArticles() {
             const feedArticle = fixture("Plain story", "<p>Feed text</p>", "https://example.test/plain")
             const saved = TestSeed.saveLink("https://saved.example/view", "Saved story")
@@ -89,20 +89,20 @@ Item {
                 verify(!button.visible)
                 verify(!header.visible)
                 tagsSpy.clear()
-                view.editTags()
-                compare(tagsSpy.count, 0)
+                view.editTags()                                          // G still asks: the editor says to save it first
+                compare(tagsSpy.count, 1)
                 open(saved)
                 verify(button.visible)
                 verify(!header.visible)                                  // nothing to list yet
                 button.clicked()
-                compare(tagsSpy.count, 1)
+                compare(tagsSpy.count, 2)
                 verify(App.tagArticle(saved, "Rust").error === "")
                 verify(App.tagArticle(saved, "async").error === "")
                 tryVerify(() => header.visible)
                 verify(header.text.indexOf("async, Rust") >= 0)
                 waitForItemPolished(header.parent)                       // the header column has made room for it
                 mouseClick(header)
-                compare(tagsSpy.count, 2)
+                compare(tagsSpy.count, 3)
                 compare(TestSeed.openedUrls().length, 0)                 // the tags, not the title's link
                 const rust = App.articleTags(saved).find(t => t.label === "Rust").id
                 verify(App.renameTag(rust, "Rust lang").error === "")

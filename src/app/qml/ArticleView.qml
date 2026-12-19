@@ -95,7 +95,8 @@ Rectangle {
     function openInBrowser(background) { if (info.url) App.openInBrowser(info.url, background) }
     function copyLink() { if (info.url) App.copyLink(info.url) }
     function addToReadLater() { if (info.url) App.addReadLater(info.url) }
-    function editTags() { if (articleId > 0 && !articleRemoved && info.saved === true) tagsRequested() }
+    // Any open article: the editor tells a feed article's reader to save it to Read Later first.
+    function editTags() { if (articleId > 0 && !articleRemoved) tagsRequested() }
     // Toggle from the store's current state, then re-read it: the open article need not be in the
     // current list (or may just have left it), so no list-model signal is guaranteed to refresh `info`.
     function toggleRead() { if (articleId > 0 && !articleRemoved) { App.setRead(articleId, !App.articleDetails(articleId).isRead); reload() } }

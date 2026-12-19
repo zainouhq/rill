@@ -413,7 +413,7 @@ ApplicationWindow {
     Shortcut { sequences: ["T"]; enabled: win.keysEnabled; onActivated: articleView.toggleReader() }
     Shortcut { sequences: ["Shift+B"]; enabled: win.keysEnabled; onActivated: articleView.toggleBionic() }
     Shortcut { sequences: ["L"]; enabled: win.keysEnabled; onActivated: articleView.addToReadLater() }
-    Shortcut { sequences: ["G"]; enabled: win.keysEnabled && articleView.info.saved === true; onActivated: articleView.editTags() }
+    Shortcut { sequences: ["G"]; enabled: win.keysEnabled; onActivated: articleView.editTags() }
     Shortcut { sequences: ["Space"]; enabled: win.keysEnabled; onActivated: articleView.pageDown() }
     Shortcut { sequences: ["Shift+Space"]; enabled: win.keysEnabled; onActivated: articleView.pageUp() }
     Shortcut { sequences: ["C"]; enabled: win.keysEnabled; onActivated: articleList.clearRead() }
