@@ -661,7 +661,9 @@ void MinifluxSource::confirmChange(const std::shared_ptr<Edit>& edit, const Subs
     if (subscribed && !edit->posted) {
         notice = QStringLiteral("Miniflux already had this feed as “%1”.").arg(subscribed->title);
         if (retitle) notice += QStringLiteral(" Rename it to “%1” in Edit subscription.").arg(change.title);
-    } else if (retitle && !(change.cancelled && change.cancelled())) {
+    } else if (retitle && change.cancelled && change.cancelled()) {
+        notice = QStringLiteral("Subscribed. Miniflux kept the name “%1”.").arg(subscribed->title);
+    } else if (retitle) {
         if (!edit->titled || (!edit->refused && !edit->retitled)) {
             edit->retitled = edit->titled;
             edit->titled = true;
@@ -683,25 +685,24 @@ void MinifluxSource::fetchFullText(const ArticleRecord& article, Callback<QStrin
     const auto path = "entries/" + QString::number(entry);
     connectAccount([this, path, feedText = HtmlText::toPlainText(article.contentHtml), done](Result<Unit> connected) {
         if (!connected.ok) return done(Response::failure(connected.error));
-        // Refreshes skip content edits, so compare with the server's current copy, not only with Rill's.
-        m_client.get(path, {}, [this, path, feedText, done](Result<QJsonDocument> stored) {
-            if (!stored.ok) return done(Response::failure(stored.error));
-            const auto row = stored.value.object();
-            const auto current = row.value("content");
-            if (!current.isString()) return done(Response::failure("Invalid Miniflux entry."));
-            // A feed set to fetch original content already stores the full article.
-            if (row.value("feed").toObject().value("crawler").toBool() && !HtmlText::toPlainText(current.toString()).isEmpty())
-                return done(Response::success(current.toString()));
-            // Without update_content the server only reads the page; the stored entry stays as it is.
-            m_client.get(path + "/fetch-content", {},
-                         [feedText, storedText = HtmlText::toPlainText(current.toString()), done](Result<QJsonDocument> result) {
-                if (!result.ok) return done(Response::failure(result.error));
-                const auto content = result.value.object().value("content");
-                const auto text = content.isString() ? HtmlText::toPlainText(content.toString()) : QString();
-                // When its scraper finds nothing, Miniflux returns the stored entry instead.
-                if (text.isEmpty() || text == feedText || text == storedText)
-                    return done(Response::failure("Miniflux found no full text"));
-                done(Response::success(content.toString()));
+        // Without update_content the server only reads the page; the stored entry stays as it is.
+        m_client.get(path + "/fetch-content", {}, [this, path, feedText, done](Result<QJsonDocument> result) {
+            if (!result.ok) return done(Response::failure(result.error));
+            const auto content = result.value.object().value("content");
+            const auto text = content.isString() ? HtmlText::toPlainText(content.toString()) : QString();
+            if (text.isEmpty() || text == feedText) return done(Response::failure("Miniflux found no full text"));
+            // When its scraper finds nothing, Miniflux returns the stored entry instead. Refreshes
+            // skip content edits, so compare with the server's copy, not only with Rill's.
+            m_client.get(path, {}, [text, html = content.toString(), done](Result<QJsonDocument> stored) {
+                if (!stored.ok) return done(Response::failure(stored.error));
+                const auto row = stored.value.object();
+                const auto current = row.value("content");
+                if (!current.isString()) return done(Response::failure("Invalid Miniflux entry."));
+                if (HtmlText::toPlainText(current.toString()) != text) return done(Response::success(html));
+                // A feed set to fetch original content stores the crawled article, so its
+                // copy is full text. Other feeds store only what the feed supplied.
+                if (row.value("feed").toObject().value("crawler").toBool()) return done(Response::success(html));
+                done(Response::failure("Miniflux found no full text"));
             });
         });
     });

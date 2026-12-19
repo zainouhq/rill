@@ -112,7 +112,8 @@ lost reply does not add a second feed or category.
 Reader View (`T`) first asks Miniflux to fetch the article's full text, using
 the feed's scraper rules, without changing the stored entry. Feeds set to fetch
 original content in Miniflux already store it, so Rill uses that copy. If the
-server cannot extract the article, or has not answered within a few seconds,
+server cannot extract the article, or has not answered within a few seconds of
+receiving the request,
 Rill also runs its own Reader View extractor and shows whichever succeeds first.
 
 Rill imports unread and starred articles of any age,

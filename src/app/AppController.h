@@ -174,6 +174,7 @@ private:
     void forgetMinifluxKey(const rill::AccountRecord& account);
     std::shared_ptr<rill::MinifluxKeyring> m_minifluxKeys = rill::MinifluxKeyring::platform();
     int m_readerHeadStartMs = 4000;
+    QHash<qint64, qint64> m_fullTextOfflineUntil;   // account -> when to ask its server for full text again
     quint64 m_minifluxSession = 0;
     qint64 m_rotatingMiniflux = 0;
     rill::Store& m_store;

@@ -127,8 +127,8 @@ void SyncEngine::applySubscriptionChange(SubscriptionChange change, Callback<Uni
     if (!m_syncing) { setSyncing(true); runNext(); }
 }
 
-void SyncEngine::fetchFullText(qint64 articleId, Callback<QString> done) {
-    m_fullText.append({articleId, std::move(done)});
+void SyncEngine::fetchFullText(qint64 articleId, Callback<QString> done, std::function<void()> started) {
+    m_fullText.append({articleId, std::move(done), std::move(started)});
     pumpFullText();
 }
 
@@ -147,6 +147,7 @@ void SyncEngine::pumpFullText() {
             continue;
         }
         ++m_fullTextRunning;
+        if (request.started) request.started();
         source->fetchFullText(*article, [this, source, done = std::move(request.done)](Result<QString> result) {
             source->deleteLater();
             --m_fullTextRunning;

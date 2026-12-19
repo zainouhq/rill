@@ -858,6 +858,7 @@ private slots:
         QCOMPARE(e.server.feeds.last().title, "New feed");
         QVERIFY(e.feed(QString::number(e.server.feeds.last().id)));
         QCOMPARE(e.writes("PUT").size(), 1);
+        QVERIFY2(reply.notice.contains("kept the name “New feed”"), qPrintable(reply.notice));
         // A feed another client added is never renamed by a stale subscribe.
         e.server.feeds.append({50, "Theirs", "https://example.test/theirs", 2});
         SubscriptionChange stale{Kind::Subscribe};

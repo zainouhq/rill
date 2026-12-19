@@ -952,8 +952,10 @@ void AppController::requestReader(const QVariant& idValue, bool automatic) {
     // A signed-out, locked or unreachable account would only fail, perhaps after a long
     // deadline. Go straight to the local extractor until a refresh succeeds again.
     const auto& last = account ? account->lastError : QString();
+    const auto now = QDateTime::currentSecsSinceEpoch();
     const bool server = account && !a->remoteId.isEmpty() && !last.startsWith("auth:") && !last.startsWith("network:")
-        && !last.startsWith("keyring:") && m_engine.capabilities(*account).fullText;
+        && !last.startsWith("keyring:") && m_fullTextOfflineUntil.value(account->id) <= now
+        && m_engine.capabilities(*account).fullText;
     const bool local = m_extractor && isWebUrl(QUrl(a->url));   // feed-supplied: never fetch file: or other schemes
     if (!server && !local) {
         QTimer::singleShot(0, this, [this, id] { emit readerFailed(itemKey(id), "Reader View is unavailable for this article"); });
@@ -993,9 +995,12 @@ void AppController::requestReader(const QVariant& idValue, bool automatic) {
     if (!server) return extract();
     // Prefer the server's extraction. Its scraper may reach pages that need its cookies
     // or rules. A slow or unreachable server only delays the local extractor briefly.
-    m_engine.fetchFullText(id, [self = QPointer(this), race, settle, extract, local](Result<QString> r) {
+    m_engine.fetchFullText(id, [self = QPointer(this), race, settle, extract, local, accountId = account->id](Result<QString> r) {
         if (!self) return;
         race->server = false;
+        // An unreachable server would hold up the next articles too. Leave it alone for a while.
+        if (r.error.startsWith("network:"))
+            self->m_fullTextOfflineUntil.insert(accountId, QDateTime::currentSecsSinceEpoch() + 300);
         if (r.ok) {
             ExtractResult text;
             text.ok = true;
@@ -1009,8 +1014,11 @@ void AppController::requestReader(const QVariant& idValue, bool automatic) {
         failed.error = r.error.startsWith("auth:") || r.error.startsWith("keyring:") || r.error.startsWith("network:")
             ? QStringLiteral("Miniflux could not fetch the full text") : r.error;
         settle(failed);
+    }, [self = QPointer(this), extract, local] {
+        // Count the head start from when the request reaches the server, not from a
+        // place in the queue behind other articles' requests.
+        if (self && local) QTimer::singleShot(self->m_readerHeadStartMs, self, extract);
     });
-    if (local) QTimer::singleShot(m_readerHeadStartMs, this, extract);
 }
 
 // Store-first (spec §12): the link is saved, unread, before the page is fetched, so quitting
