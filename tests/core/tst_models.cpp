@@ -391,9 +391,12 @@ private slots:
         QCOMPARE(titles(), QStringList({"Gardening", "Rust two"}));
         QCOMPARE(model.navigationRow(rowOf("Rust two")), rowOf("Rust two"));
         QVERIFY(role(model, rowOf("Rust two"), "hiddenByRule").toBool());
-        model.setCurrentArticle(model.articleIdAt(rowOf("Gardening")));
-        model.reload();                                               // the next refresh after moving on
+        // A refresh before the reader moves on drops the row. J and K continue from where it was.
+        model.reload();
         QCOMPARE(titles(), QStringList({"Gardening"}));
+        QCOMPARE(model.navigationRow(-1), 0);                         // J: the row after it, none here
+        QCOMPARE(model.navigationRow(-1, false), 1);                  // K: Gardening, the row before it
+        model.setCurrentArticle(model.articleIdAt(rowOf("Gardening")));
         // While an import holds the writer, an unstar is a preview. It hides the row the same way.
         s.setStarred(rust, true);
         QCOMPARE(titles(), QStringList({"Gardening", "Rust two"}));
@@ -410,6 +413,14 @@ private slots:
         model.previewFlag(rust, false, true);                         // starred again before the import ends
         QCOMPARE(titles(), QStringList({"Gardening", "Rust two"}));
         model.clearFlagPreviews();
+        // An unstar previewed while hidden articles are shown applies once they are hidden again.
+        model.setIncludeHidden(true);
+        model.previewFlag(rust, false, false);
+        QVERIFY(role(model, rowOf("Rust two"), "hiddenByRule").toBool());
+        model.setIncludeHidden(false);
+        QCOMPARE(titles(), QStringList({"Gardening"}));
+        model.clearFlagPreviews();
+        QCOMPARE(titles(), QStringList({"Gardening", "Rust two"}));
         // While hidden articles are shown, a rule change re-marks rows that stay in place.
         model.setIncludeHidden(true);
         QCOMPARE(titles(), QStringList({"Gardening", "Rust two", "Rust one"}));

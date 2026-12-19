@@ -1137,10 +1137,10 @@ QVariantList AppController::hideRules() const {
 }
 
 void AppController::requestHideRulePreview(const QVariantMap& map) {
-    const auto generation = ++m_previewGeneration;
+    const auto generation = ++*m_previewGeneration;
     const auto rule = ruleFrom(map);
     const auto report = [this, generation](const FilterPreview& p) {
-        if (generation != m_previewGeneration) return;   // superseded or cancelled
+        if (generation != *m_previewGeneration) return;   // superseded or cancelled
         emit hideRulePreviewReady({{"count", p.count}, {"unread", p.unread}, {"titles", p.titles}, {"error", p.error}});
     };
     const auto path = m_store.databasePath();
@@ -1151,7 +1151,8 @@ void AppController::requestHideRulePreview(const QVariantMap& map) {
         return;
     }
     // A read-only snapshot of its own lets typing continue during the scan.
-    QtConcurrent::run([path, rule] {
+    QtConcurrent::run([path, rule, latest = m_previewGeneration, generation] {
+        if (*latest != generation) return FilterPreview{};   // superseded while queued
         Store snapshot;
         QString error;
         if (!snapshot.openSnapshot(path, &error)) return FilterPreview{0, 0, {}, error};

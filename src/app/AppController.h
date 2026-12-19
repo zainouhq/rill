@@ -1,5 +1,7 @@
 #pragma once
 #include <QHash>
+#include <atomic>
+#include <memory>
 #include <QObject>
 #include <QSet>
 #include <optional>
@@ -124,7 +126,7 @@ public:
     // Scans the library for a rule that has not been saved, away from the UI
     // thread. Only the latest request reports, with hideRulePreviewReady.
     Q_INVOKABLE void requestHideRulePreview(const QVariantMap& rule);
-    Q_INVOKABLE void cancelHideRulePreview() { ++m_previewGeneration; }
+    Q_INVOKABLE void cancelHideRulePreview() { ++*m_previewGeneration; }
     // An empty string on success, otherwise why the rule was not saved. A missing id adds the rule.
     Q_INVOKABLE QString saveHideRule(const QVariantMap& rule);
     Q_INVOKABLE QString setHideRuleEnabled(const QVariant& id, bool enabled);
@@ -205,7 +207,8 @@ private:
     rill::ViewSelector m_view;
     QHash<qint64, qint64> m_confirmReadIds;
     bool m_confirmIncludesHidden = false;
-    quint64 m_previewGeneration = 0;
+    // Shared with preview workers, so a superseded request skips its scan.
+    std::shared_ptr<std::atomic<quint64>> m_previewGeneration = std::make_shared<std::atomic<quint64>>(0);
     rill::MarkAllReadResult m_lastMarkRead;
     QHash<qint64, qint64> m_readStreams; // account -> queued stream action id
     qint64 m_accountFilter = 0;

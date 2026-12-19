@@ -26,7 +26,9 @@ public:
     void fetchMore(const QModelIndex& parent = {}) override;
     Q_INVOKABLE void ensureRow(int row);
     Q_INVOKABLE int fetchNewer();
-    Q_INVOKABLE int navigationRow(int currentIndex);
+    // The open article's row for J (forward) or K. When the article left the
+    // list, the row before (J) or after (K) the place it had.
+    Q_INVOKABLE int navigationRow(int currentIndex, bool forward = true);
     Q_INVOKABLE void setCurrentArticle(const QVariant& id) { m_current = id.toLongLong(); }
     Q_INVOKABLE void setScrollAnchor(int row) { m_anchor = articleIdAt(row); }
     QVariant data(const QModelIndex& index, int role) const override;

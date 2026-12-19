@@ -21,6 +21,7 @@ Dialog {
         matchSummary = rule ? rule.summary : true
         ruleEnabled = rule ? rule.enabled : true
         committed = false
+        App.cancelHideRulePreview()
         preview = ({})
         pattern.text = rule ? rule.pattern : ""
         error.text = ""

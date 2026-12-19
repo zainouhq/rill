@@ -52,7 +52,8 @@ bool ArticleListModel::updateFlags(const QSet<qint64>& flags) {
     // Store signal. In that case the local flags do not describe the whole change.
     if (updated.size() != flags.size() || !m_dataVersion || m_store.dataVersion() != m_dataVersion) return false;
     // Losing a star exposes a row to the rules again. Let the query decide,
-    // except for the open article: it stays in place until the reader moves on.
+    // except for the open article: it stays until the next reload, and J and K
+    // continue from its place after that (navigationRow).
     if (!m_view.includeHidden && std::any_of(updated.cbegin(), updated.cend(),
                                              [this](const auto& a) { return a.hiddenByRule() && a.id != m_current; }))
         return false;
@@ -193,9 +194,11 @@ void ArticleListModel::previewFlag(qint64 id, bool readFlag, bool value) {
     const int row = rowForArticle(id);
     // Until the import commits, the stored star still protects a row a rule
     // matches. Hide it as the store will, except the open article.
+    // Recorded while hidden articles are shown too: it applies once they are not.
     if (!readFlag) {
-        const bool hides = !value && !m_view.includeHidden && row >= 0 && m_rows[row].filtered && id != m_current;
-        if (hides ? (m_previewHidden.insert(id), true) : m_previewHidden.remove(id)) return reload();
+        const bool hides = !value && row >= 0 && m_rows[row].filtered && id != m_current;
+        if ((hides ? (m_previewHidden.insert(id), true) : m_previewHidden.remove(id)) && !m_view.includeHidden)
+            return reload();
     }
     const bool affectsFilter = m_view.filter == (readFlag ? ViewFilter::Unread : ViewFilter::Starred);
     if (row >= 0) {
@@ -263,13 +266,21 @@ int ArticleListModel::nextUnreadRow(int fromRow) {
 
 // A backfill or a re-saved link can put the open article far from the viewport.
 // Keep the viewport on refresh and restore the open article only for navigation.
-int ArticleListModel::navigationRow(int currentIndex) {
+int ArticleListModel::navigationRow(int currentIndex, bool forward) {
     if (!m_current || m_changing) return -1;
     if (articleIdAt(currentIndex) == m_current) return currentIndex;
     const int row = rowForArticle(m_current);
     if (row >= 0) return row;
     const auto selected = m_store.articlesByIds({m_current}, Store::Fields::List);
-    return selected.isEmpty() ? -1 : showPageAt(selected.first());
+    if (selected.isEmpty()) return -1;
+    if (const int shown = showPageAt(selected.first()); shown >= 0) return shown;
+    // The list no longer has the open article, for example after a rule hid
+    // it. Within the loaded rows, continue from the place it had.
+    const auto at = key(selected.first());
+    if (m_rows.isEmpty() || (m_next && at < key(m_rows.last()))) return -1;
+    const auto older = std::find_if(m_rows.cbegin(), m_rows.cend(), [&](const auto& a) { return key(a) < at; });
+    const int place = int(older - m_rows.cbegin());
+    return forward ? place - 1 : place;
 }
 
 int ArticleListModel::showPageAt(const ArticleRecord& target) {
