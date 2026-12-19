@@ -21,7 +21,9 @@ Rill fills in the address and waits for you to choose the account.
 
 The interface follows Omarchy’s desktop text size (9–20 px, default 12). The `base-size`
 setting under `[font]` in `~/.config/omarchy/shell.toml` overrides the active theme. To change
-the font or size of article text independently, open Settings (`Ctrl+,`) → Reading.
+the font, size, line spacing or column width of article text independently, open Settings
+(`Ctrl+,`) → Reading. Changes apply to the open article at once and keep your place in it;
+**Reset** returns all four to the defaults.
 
 ## Using Rill
 
@@ -264,6 +266,35 @@ Useful flags:
 
 The full keyboard map is documented inside the app: press `?`, or open Settings (`Ctrl+,`) and
 see the Shortcuts section.
+
+### Settings file
+
+Settings are stored in `rill.conf`, an INI file that only you can read. On Linux it lives in
+`${XDG_CONFIG_HOME:-$HOME/.config}/rill/` and on macOS in `~/Library/Preferences/rill/`. All
+databases share it. You can edit the file by hand while Rill is closed. A number outside its range
+is clamped, a column width other than those listed reads as `0`, and a number Rill cannot read falls
+back to the default.
+
+| Key | Default | Values |
+| --- | --- | --- |
+| `sync/refreshIntervalMinutes` | `15` | 0–1440 minutes; `0` refreshes only on request |
+| `sync/retentionDays` | `30` | 0–3650 days to keep read articles; `0` keeps them all |
+| `reading/font` | empty | article font family; empty uses the system sans-serif |
+| `reading/fontSize` | `17` | 10–40 px |
+| `reading/lineHeight` | `160` | 120–200, percent of the font size (`160` is 1.6) |
+| `reading/measure` | `0` | `60`, `72` or `84` characters per line, `0` for the classic 680 px column, `-1` to fill the pane |
+| `reading/remoteImages` | `true` | load remote images in feed and Reader text |
+| `reading/bionic` | `false` | Bionic Reading |
+| `ui/reduceMotion` | `false` | turn off animations |
+| `filters/showHidden` | `false` | list articles that hide rules match |
+| `ui/viewMode` | `1` | `0` All, `1` Unread, `2` Starred |
+| `ui/accountsWidth` | `180` | 140–260 px |
+| `ui/sidebarWidth` | `240` | 180–360 px |
+| `ui/listWidth` | `320` | 260–480 px |
+| `ui/sidebarCollapsed` | `false` | start with the sidebar collapsed |
+
+An older Rill ignores the keys it does not know, such as `reading/lineHeight` and `reading/measure`,
+and keeps them in the file.
 
 ### Pre-release databases
 

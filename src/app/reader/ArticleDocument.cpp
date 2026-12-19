@@ -2,10 +2,25 @@
 #include "Url.h"
 #include <QStringList>
 #include <QVarLengthArray>
+#include <algorithm>
 
 namespace rill {
 
 using namespace Qt::StringLiterals;
+
+namespace {
+
+// Unitless, so nested text such as code and captions keeps the proportion at its own size. The
+// range is Settings' own (reading/lineHeight).
+QString lineHeightCss(int percent) { return QString::number(std::clamp(percent, 120, 200) / 100.0); }
+
+QString measureCss(int measure) {
+    if (measure == kMeasureFluid) return u"none"_s;
+    if (measure > 0) return QString::number(measure) + u"ch"_s;
+    return u"680px"_s;
+}
+
+}
 
 QString articleCss(const ThemeProvider& theme, const ArticleDocumentOptions& opt) {
     const QString font = opt.readingFont.isEmpty() ? theme.readingFontFamily() : opt.readingFont;
@@ -21,8 +36,8 @@ QString articleCss(const ThemeProvider& theme, const ArticleDocumentOptions& opt
     return QStringLiteral(R"CSS(
 :root { color-scheme: %12; }
 html { background: %1; color: %2; }
-body { margin: 0; padding: 32px 24px 64px; font-family: "%3", sans-serif; font-size: %4px; line-height: 1.6; }
-.rill-body { max-width: 680px; margin: 0 auto; }
+body { margin: 0; padding: 32px 24px 64px; font-family: "%3", sans-serif; font-size: %4px; line-height: %13; }
+.rill-body { max-width: %14; margin: 0 auto; overflow-wrap: anywhere; }
 h1, h2, h3, h4, h5, h6 { color: %5; line-height: 1.25; font-weight: 700; }
 a { color: %6; text-decoration: none; border-bottom: 1px solid %6; }
 a:hover { border-bottom-width: 2px; }
@@ -36,14 +51,14 @@ figcaption, .byline, small { color: %7; font-size: 0.9em; }
 pre, code { font-family: "%8", monospace; background: %9; font-size: 0.9em; }
 pre { padding: 12px 14px; overflow-x: auto; }
 code { padding: 1px 4px; }
-blockquote { margin: 1.5em 0; padding: 0 0 0 16px; border-left: 2px solid %10; color: %11; }
+blockquote { margin: 1.5em 0; padding: 0; padding-inline-start: 16px; border-inline-start: 2px solid %10; color: %11; }
 hr { border: 0; border-top: 1px solid %10; }
 table { border-collapse: collapse; width: 100%; }
-td, th { border: 1px solid %10; padding: 6px 8px; text-align: left; }
+td, th { border: 1px solid %10; padding: 6px 8px; text-align: start; }
 b.rb { font-weight: 700; }
 * { border-radius: 0 !important; box-shadow: none !important; }
 )CSS").arg(bg, fg, font, QString::number(opt.fontSize), bright, accent, dark, mono, codeBg, muted)
-        .arg(light, theme.dark() ? QStringLiteral("dark") : QStringLiteral("light"));
+        .arg(light, theme.dark() ? QStringLiteral("dark") : QStringLiteral("light"), lineHeightCss(opt.lineHeight), measureCss(opt.measure));
 }
 
 namespace {
