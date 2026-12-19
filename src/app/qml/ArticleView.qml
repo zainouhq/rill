@@ -170,31 +170,42 @@ Rectangle {
     // inline, so the blocks and their order stay the same with it on or off. Both scripts run in
     // the ApplicationWorld, which the document's script-src 'none' does not govern.
     readonly property string blockSelector: ".rill-body :is(p, li, dt, dd, h1, h2, h3, h4, h5, h6, pre, blockquote, figure, figcaption, img, video, iframe, table, tr, hr, div, section, article, header, footer, aside)"
-    // Writable only as a test seam, like browserLoads.
-    // The block's text (its first 80 characters, spaces folded) finds it again in a copy with other
-    // markup, such as the Reader View of the feed text: the innermost block that starts with it.
-    readonly property string blockText: "const t=e=>(e.textContent||'').replace(/\\s+/g,' ').trim();"
+    // A block's text: its first 80 characters, spaces folded, never half a surrogate pair.
+    readonly property string blockText: "const t=e=>{const s=(e.textContent||'').slice(0,1000).replace(/\\s+/g,' ').trim().slice(0,80);"
+        + "return /[\\ud800-\\udbff]$/.test(s)?s.slice(0,-1):s};"
+    // The place: the block's index among the article's blocks with how far into it (or above it)
+    // the top is, and its own text to check that index against. A copy with other markup, such as
+    // the Reader View of the feed text, is matched by a text anchor instead: the first block from
+    // there on with text of its own (12 characters or more, so not an image or a one-word heading)
+    // and its distance from the top. Writable only as a test seam, like browserLoads.
     property string readingPosition: "(function(){const r=document.scrollingElement||document.documentElement;if(r.scrollTop<=0)return null;" + blockText
         + "const all=document.querySelectorAll('" + blockSelector + "');let at=-1,top=-Infinity,next=-1,nextTop=Infinity;"
         + "for(let i=0;i<all.length;++i){const b=all[i].getBoundingClientRect();if(b.height<=0||b.bottom<=0)continue;"
         + "if(b.top<=0){if(b.top>=top){at=i;top=b.top}}else if(b.top<nextTop){next=i;nextTop=b.top}}"
-        + "if(at>=0&&!(next>=0&&all[at].contains(all[next]))){const b=all[at].getBoundingClientRect();return {index:at,count:all.length,into:-b.top/b.height,text:t(all[at]).slice(0,80)}}"
-        + "if(next>=0)return {index:next,count:all.length,gap:nextTop,text:t(all[next]).slice(0,80)};"
-        + "return {fraction:r.scrollTop/r.scrollHeight}})()"
+        + "let p;if(at>=0&&!(next>=0&&all[at].contains(all[next]))){const b=all[at].getBoundingClientRect();p={index:at,count:all.length,into:-b.top/b.height,own:t(all[at])}}"
+        + "else if(next>=0)p={index:next,count:all.length,gap:nextTop,own:t(all[next])};"
+        + "else return {fraction:r.scrollTop/r.scrollHeight};"
+        + "for(let i=p.index;i<all.length&&i<p.index+400;++i){const c=all[i];if(i+1<all.length&&c.contains(all[i+1]))continue;"
+        + "const s=t(c);if(s.length>=12){p.text=s;p.offset=c.getBoundingClientRect().top;break}}"
+        + "return p})()"
     // Answers whether the shown document is render `document`'s (its rill-document mark) and has been
-    // parsed. The first time it is, it is scrolled back to `position`, if any; later polls leave it be.
+    // parsed. The first time it is, it is scrolled back to `position`, if any; later polls leave it be:
+    // by index when the blocks are the same, else by the text anchor (the innermost block starting
+    // with its text, nearest the same relative place if several do), else by index all the same.
     function settleScript(position, document) {
         return "(function(p,d){const m=document.querySelector('head meta[name=\"rill-document\"]');"
              + "if(!m||m.content!==String(d)||document.readyState==='loading')return false;"
              + "if(window.rillSettled===d||!p)return (window.rillSettled=d,true);window.rillSettled=d;"
              + "const r=document.scrollingElement||document.documentElement;"
              + "if(p.fraction!==undefined){r.scrollTop=p.fraction*r.scrollHeight;return true}"
-             + blockText + "const all=document.querySelectorAll('" + blockSelector + "');let e=all.length===p.count?all[p.index]:null;"
-             + "if(p.text&&p.text.length>=12&&(!e||t(e).slice(0,80)!==p.text)){e=null;let n=Infinity;"
-             + "for(const c of all){const s=t(c);if(s.length<n&&s.startsWith(p.text)){n=s.length;e=c}}}"
-             + "if(!e)return true;"
-             + "const b=e.getBoundingClientRect(),y=r.scrollTop+b.top;"
-             + "r.scrollTop=p.gap!==undefined?y-p.gap:y+p.into*b.height;return true})(" + JSON.stringify(position) + "," + document + ")"
+             + blockText + "const all=document.querySelectorAll('" + blockSelector + "');"
+             + "const at=e=>{const b=e.getBoundingClientRect(),y=r.scrollTop+b.top;r.scrollTop=p.gap!==undefined?y-p.gap:y+p.into*b.height;return true};"
+             + "const same=all.length===p.count?all[p.index]:null;if(same&&t(same)===p.own)return at(same);"
+             + "if(p.text){let f=null,n=Infinity,far=Infinity;"
+             + "for(let i=0;i<all.length;++i){const c=all[i];if(!t(c).startsWith(p.text))continue;"
+             + "const l=(c.textContent||'').length,g=Math.abs(i/all.length-p.index/p.count);if(l<n||(l===n&&g<far)){n=l;far=g;f=c}}"
+             + "if(f){r.scrollTop+=f.getBoundingClientRect().top-p.offset;return true}}"
+             + "return same?at(same):true})(" + JSON.stringify(position) + "," + document + ")"
     }
     function toggleReader() {
         // From the web page, T closes it and shows the Reader View (already shown: just close).
@@ -436,7 +447,8 @@ Rectangle {
                 if (!visible || !enabled || pane.articleRemoved) return
                 pane.forceActiveFocus()
                 pane.articleFocusRequested()
-                pane.keepPlace(function(p) { pane.render(true, p) })
+                // Leaving the article before the place is read ends the request with it.
+                pane.keepPlace(function(p) { pane.render(!pane.awayFromArticle, p) })
             }
         }
         WebEngineView {

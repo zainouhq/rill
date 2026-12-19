@@ -271,7 +271,8 @@ see the Shortcuts section.
 Settings are stored in `rill.conf`, an INI file that only you can read. On Linux it lives in
 `${XDG_CONFIG_HOME:-$HOME/.config}/rill/` and on macOS in `~/Library/Preferences/rill/`. All
 databases share it. You can edit the file by hand while Rill is closed. A number outside its range
-is clamped, and a number Rill cannot read falls back to the default.
+is clamped, a column width other than those listed reads as `0`, and a number Rill cannot read falls
+back to the default.
 
 | Key | Default | Values |
 | --- | --- | --- |
@@ -291,7 +292,8 @@ is clamped, and a number Rill cannot read falls back to the default.
 | `ui/listWidth` | `320` | 260–480 px |
 | `ui/sidebarCollapsed` | `false` | start with the sidebar collapsed |
 
-An older Rill ignores keys it does not know, so you can switch between versions safely.
+An older Rill ignores the keys it does not know, such as `reading/lineHeight` and `reading/measure`,
+and keeps them in the file.
 
 ### Pre-release databases
 

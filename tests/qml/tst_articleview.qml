@@ -820,6 +820,73 @@ Item {
                 settledAtP70("the extracted Reader View")
             }
         }
+        // T keeps the place when the top of the view is a one-word heading or an image, which have no
+        // text of their own to find in the other copy: the next paragraph is the anchor.
+        function test_readerKeepsPlaceAtShortBlocks_data() {
+            return [{ tag: "heading", top: "news", after: "p70" }, { tag: "image", top: "photo", after: "p80" }]
+        }
+        function test_readerKeepsPlaceAtShortBlocks(data) {
+            Style.reduceMotion = true
+            const image = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"/>')
+            const feed = paragraphs().replace('<p id="p70">', '<h2 id="news">News</h2><p id="p70">')
+                                     .replace('<p id="p80">', '<img id="photo" src="' + image + '" width="400" height="300"><p id="p80">')
+            const reader = '<div id="readability-page-1" class="page"><h1>Fixture title</h1><p>A lead paragraph that only the Reader copy has, before the story.</p>'
+                         + feed + "</div>"
+            const url = TestSeed.servePage("Short")
+            const id = fixture("Short", feed, url)
+            verify(TestSeed.cacheReader(id, url, reader))
+            open(id)
+            appJs("document.getElementById('" + data.top + "').scrollIntoView(); scrollBy(0, 2); 1")
+            tryVerify(() => topParagraph() === data.after, 3000)
+            const where = "Math.round(document.getElementById('" + data.after + "').getBoundingClientRect().top)"
+            const before = appJs(where)
+            expectLoad(() => view.toggleReader())
+            verify(view.readerView)
+            tryVerify(() => !view.transitioning && view.settling === null, 5000)
+            tryVerify(() => topParagraph() === data.after, 3000, "Reader View: top paragraph " + topParagraph())
+            verify(Math.abs(appJs(where) - before) <= 2, "paragraph moved from " + before + " to " + appJs(where))
+            expectLoad(() => view.toggleReader())
+            tryVerify(() => !view.transitioning && view.settling === null, 5000)
+            tryVerify(() => topParagraph() === data.after, 3000, "feed text: top paragraph " + topParagraph())
+        }
+        // An emoji (two UTF-16 units) cut by the text's 80-character limit must not lose the place.
+        function test_placeKeptWithAnEmojiAtTheCut() {
+            Style.reduceMotion = true
+            let html = ""
+            for (let i = 0; i < 120; ++i)
+                html += '<p id="p' + i + '">' + ("Paragraph " + i + " ").padEnd(79, "x") + "\u{1F600} and more words " + "flow ".repeat(60) + "</p>"
+            open(fixture("Emoji", html, "https://example.test/emoji"))
+            appJs("document.getElementById('p70').scrollIntoView(); scrollBy(0, 20); 1")
+            tryVerify(() => topParagraph() === "p70", 3000)
+            expectLoad(() => { App.settings.readingLineHeight = 180 })
+            settledAtP70("the restyle")
+        }
+        // A Load images once whose place is still being read when the reader leaves the article
+        // grants nothing: leaving ends the request as it ends a grant.
+        function test_loadOnceEndsWhenLeavingWhileThePlaceIsRead() {
+            const script = view.readingPosition
+            App.settings.remoteImages = false
+            try {
+                Style.reduceMotion = true
+                const id = fixture("Leaving", paragraphs() + '<img alt="Lake" src="/images/leaving">', TestSeed.servePage("Leaving"))
+                open(id)
+                tryVerify(() => view.settling === null, 3000)     // the place is read from a settled document
+                const start = TestSeed.imageRequests().length
+                view.readingPosition = "(function(){const t=Date.now();while(Date.now()-t<400);return null})()"
+                mouseClick(findChild(view, "loadImagesOnce"))
+                verify(view.transitioning)
+                view.browserLoads = false
+                verify(view.openBrowser())
+                tryVerify(() => !view.transitioning && view.settling === null, 5000)
+                verify(!view.imagesOnce)
+                view.closeBrowser()
+                wait(200)
+                verify(!view.imagesOnce)
+                compare(TestSeed.imageRequests().slice(start), [])
+            } finally {
+                view.readingPosition = script
+            }
+        }
         // Reader View wraps the article in a div (Readability's "page"), and images and code keep
         // their height while text reflows. In the margin between two paragraphs the reader is just
         // above the next one, not a fraction of the way through the wrapper.
@@ -936,7 +1003,7 @@ Item {
                               + "rtlRight:r('rtl').right,rtlLeft:r('rtl').left,ltrLeft:r('ltr').left,quoteRight:q.borderRightWidth,quoteLeft:q.borderLeftWidth,"
                               + "lineHeight:getComputedStyle(document.getElementById('ltr')).lineHeight,bionic:document.querySelectorAll('b.rb').length}})()")
                 verify(m.page <= m.inner, "page scrolls sideways: " + JSON.stringify(m))
-                verify(appJs("document.getElementById('long').getBoundingClientRect().right") <= m.colRight + 0.5, "long words stay in the column")
+                verify(appJs("(function(){const e=document.getElementById('long');return e.scrollWidth<=e.clientWidth})()"), "long words stay in the column")
                 const available = m.inner - 48
                 const expected = data.measure === 0 ? Math.min(680, available) : data.measure < 0 ? available : Math.min(data.measure * m.ch, available)
                 verify(Math.abs(m.colWidth - expected) < 1.5, "column " + m.colWidth + " expected " + expected)
