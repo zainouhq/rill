@@ -81,7 +81,10 @@ Item {
             x: 28; y: 10; width: parent.width - 40 - star.width; spacing: 3
             Row {
                 width: parent.width; spacing: 6
-                Text { text: row.model.feedTitle || ""; textFormat: Text.PlainText; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11); elide: Text.ElideRight; width: parent.width - stamp.width - 6 }
+                Text { text: row.model.feedTitle || ""; textFormat: Text.PlainText; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11); elide: Text.ElideRight
+                       width: parent.width - stamp.width - 6 - (hiddenTag.visible ? hiddenTag.width + 6 : 0) }
+                // Shown only while Settings lists hidden articles.
+                Text { id: hiddenTag; objectName: "hiddenTag"; visible: row.model.hiddenByRule === true; text: Icons.eyeSlash + " Hidden"; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11) }
                 Text { id: stamp; text: Style.relativeTime(row.model.publishedAt); color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11) }
             }
             // highlightedTitle is escaped HTML with <b> around search matches; anything else is plain text.

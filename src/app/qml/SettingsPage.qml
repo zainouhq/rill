@@ -9,6 +9,7 @@ FocusScope {
     signal addMiniflux()
     signal relogin(var accountId)
     signal removeAccount(var accountId)
+    signal editHideRule(var rule)          // null adds a rule
     signal closed()
     anchors.fill: parent
     visible: open || opacity > 0
@@ -16,7 +17,7 @@ FocusScope {
     z: 55
     Behavior on opacity { NumberAnimation { duration: Style.d(Style.fade) } }
     // forceActiveFocus() on the page later (e.g. after a dialog opened from here closes) returns to the last focused control.
-    function show() { fontField.text = App.settings.readingFont; open = true; content.forceActiveFocus() }
+    function show() { fontField.text = App.settings.readingFont; hiddenCount = App.hideRuleSummary().hidden; open = true; content.forceActiveFocus() }
     function close() { if (!open) return; open = false; closed() }
 
     // Tab order: every visible, enabled tab stop on the page, wrapping, so focus never reaches the panes behind.
@@ -37,6 +38,15 @@ FocusScope {
     Keys.onTabPressed: e => e.accepted = focusStep(e.modifiers & Qt.ShiftModifier ? -1 : 1)
     Keys.onBacktabPressed: e => e.accepted = focusStep(-1)
     Keys.onEscapePressed: page.close()
+
+    // A rule change rebuilds the rule rows. Keep keyboard focus on the same control.
+    property int focusRule: -1
+    property string focusPart: ""
+    property int hiddenCount: 0
+    Connections {
+        target: App
+        function onHideRulesChanged() { page.hiddenCount = App.hideRuleSummary().hidden }
+    }
 
     // Opaque to input: nothing in the header or margins may reach the panes behind.
     MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons; hoverEnabled: true; onWheel: w => w.accepted = true }
@@ -86,6 +96,60 @@ FocusScope {
                     }
                     SettingRow { label: "Bionic Reading"; hint: "Shift+B toggles this setting"
                         Toggle { checked: App.settings.bionic; onToggled: function(c) { App.settings.bionic = c } } }
+                }
+
+                Column { width: parent.width; spacing: 0
+                    Text { text: "HIDDEN ARTICLES"; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11); font.bold: true; bottomPadding: 8 }
+                    SettingRow {
+                        label: "Show hidden articles"
+                        hint: (page.hiddenCount === 1 ? "1 article is hidden now" : page.hiddenCount + " articles are hidden now")
+                              + ". Hidden articles stay unread and are left out of counts and Mark all read."
+                        Toggle { objectName: "showHidden"; checked: App.settings.showHidden; onToggled: function(c) { App.settings.showHidden = c } }
+                    }
+                    Repeater {
+                        id: rules
+                        model: App.hideRules
+                        onItemAdded: function(index, item) {
+                            if (index !== page.focusRule) return
+                            const part = item.part(page.focusPart)
+                            page.focusRule = -1
+                            // Active at once while Settings has focus. Behind the rule editor, it is
+                            // where focus returns when the editor closes.
+                            part.focus = true
+                        }
+                        SettingRow {
+                            id: ruleRow
+                            required property int index
+                            required property var modelData
+                            labelName: "hideRule"
+                            label: modelData.pattern
+                            hint: (modelData.regex ? "Regular expression" : "Words") + " in "
+                                  + (modelData.title && modelData.summary ? "titles and summaries" : modelData.title ? "titles" : "summaries")
+                                  + (modelData.enabled ? "" : " · off")
+                            function part(name) { return name === "edit" ? edit : enabledToggle }
+                            Toggle {
+                                id: enabledToggle
+                                objectName: "hideRuleEnabled"
+                                checked: ruleRow.modelData.enabled
+                                onToggled: function(c) {
+                                    page.focusRule = ruleRow.index; page.focusPart = "toggle"
+                                    const error = App.setHideRuleEnabled(ruleRow.modelData.id, c)
+                                    if (error) { page.focusRule = -1; App.toast(error) }
+                                }
+                            }
+                            ToolButton {
+                                id: edit
+                                glyph: Icons.pencil; label: "Edit rule…"
+                                onClicked: { page.focusRule = ruleRow.index; page.focusPart = "edit"; page.editHideRule(ruleRow.modelData) }
+                            }
+                            ToolButton {
+                                glyph: Icons.trash; label: "Remove rule"
+                                onClicked: { addRule.forceActiveFocus(Qt.TabFocusReason); App.removeHideRule(ruleRow.modelData.id) }
+                            }
+                        }
+                    }
+                    SettingRow { label: "Hide articles"; hint: "by a word, phrase or regular expression in the title or summary"
+                        ToolButton { id: addRule; glyph: Icons.plus; label: "Add rule…"; onClicked: { page.focusRule = -1; page.editHideRule(null) } } }
                 }
 
                 Column { width: parent.width; spacing: 0
