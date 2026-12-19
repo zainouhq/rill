@@ -1702,6 +1702,23 @@ private slots:
         const auto hit = s.nextUnreadAfter(quietAll, {}, {std::numeric_limits<qint64>::max(), 0}, {}, {});
         QVERIFY(hit && !hit->isRead);
         qInfo() << "all filter next unread ms" << timer.elapsed();
+        // The choice behind those pages: the quiet feed walks its own index behind the busy feed's
+        // backlog. The busy feed, an account holding the backlog, and Starred (few starred) do not.
+        ViewSelector quietUnread = quietAll; quietUnread.filter = ViewFilter::Unread;
+        ViewSelector busyUnread = quietUnread; busyUnread.id = busyFeed;
+        ViewSelector account; account.accountId = acc; account.filter = ViewFilter::Unread;
+        ViewSelector quietStarred = quietAll; quietStarred.filter = ViewFilter::Starred;
+        QCOMPARE(s.walksOwnFeeds(quietUnread), std::optional<bool>(true));
+        QCOMPARE(s.walksOwnFeeds(quietAll), std::optional<bool>(true));      // Next unread from All
+        QCOMPARE(s.walksOwnFeeds(busyUnread), std::optional<bool>(false));
+        QCOMPARE(s.walksOwnFeeds(account), std::optional<bool>(false));
+        QCOMPARE(s.walksOwnFeeds(quietStarred), std::optional<bool>(false));
+        // Reading the backlog changes the answer at once, though it is kept between pages.
+        ViewSelector busyAll = quietAll; busyAll.id = busyFeed;
+        QVERIFY(s.markAllRead(busyAll, 1000).changed == 60000);
+        QCOMPARE(s.walksOwnFeeds(quietUnread), std::optional<bool>(false));
+        const auto unreadQuiet = std::count_if(all.cbegin(), all.cend(), [](const auto& row) { return !row.isRead; });
+        QCOMPARE(s.articlePage(quietUnread).rows.size(), unreadQuiet);
     }
     // The first page of an account or folder: one that holds most of the library, and one that holds
     // a small part of it.

@@ -380,11 +380,13 @@ void Store::publishImport(QObject* context, const std::function<bool()>& current
 }
 
 void Store::signalFeedsChanged() {
+    ++m_writeStamp;
     if (m_bulkDepth > 0) { m_pendingFeedsChanged = true; return; }
     emit feedsChanged();
 }
 
 void Store::signalArticlesChanged(qint64 markedUnread, qint64 flagId) {
+    ++m_writeStamp;
     // A structural change anywhere in a bulk invalidates the narrow hint.
     if (!flagId) m_pendingFlags.clear();
     else if (!m_pendingArticlesChanged || !m_pendingFlags.isEmpty()) m_pendingFlags.insert(flagId);
@@ -1533,7 +1535,7 @@ ArticlePage Store::queryArticles(const ViewSelector& view, const SearchQuery& qu
     // flagged row of the library to find the feed's few. Behind a large backlog elsewhere, the
     // feed's own index is the shorter walk.
     if (match->isEmpty() && view.kind == ViewKind::Feed && flagged) {
-        const auto backlog = flaggedBacklogExceeds(view.filter, QStringLiteral("SELECT ?"), {view.id});
+        const auto backlog = walksOwnFeeds(view);
         if (!backlog) return {{}, {}, false};
         if (*backlog) from = QStringLiteral("articles a INDEXED BY articles_feed_pub");
     }
@@ -1591,13 +1593,11 @@ ArticlePage Store::queryArticles(const ViewSelector& view, const SearchQuery& qu
     // smaller than that would be read whole either way, so under All the merge runs only when
     // the scope holds clearly more articles than it would read. Unread, Starred and Next unread
     // otherwise walk every flagged row of the library through the flag's index; the merge walks
-    // at most the scope's rows, so it runs when the library has over twice as many flagged rows.
+    // at most the scope's rows, so it runs when walksOwnFeeds() says the backlog is the longer walk.
     if (scoped && match->isEmpty() && offset <= 0 && limit > 0) {
         if (!snapshot.isActive() && !pinSnapshot(snapshot)) return {{}, {}, false};   // one snapshot for every feed
-        QString feedsSql = QStringLiteral("SELECT id FROM feeds WHERE 1 = 1");
         QVariantList feedBinds;
-        if (view.kind == ViewKind::Folder) { feedsSql += " AND id IN (" + folderFeeds + ')'; feedBinds << view.id; }
-        if (view.accountId != 0) { feedsSql += " AND account_id = ?"; feedBinds << view.accountId; }
+        const QString feedsSql = scopeFeeds(view, feedBinds);
         QSqlQuery scope(m_db);
         scope.prepare(feedsSql);
         for (const auto& b : feedBinds) scope.addBindValue(b);
@@ -1616,7 +1616,7 @@ ArticlePage Store::queryArticles(const ViewSelector& view, const SearchQuery& qu
             if (!exec(size, "queryArticles/scopeSize") || !size.next()) return {{}, {}, false};
             merge = size.value(0).toLongLong() > 3 * size.value(1).toLongLong() / 2;
         } else {
-            const auto backlog = flaggedBacklogExceeds(view.filter, feedsSql, feedBinds);
+            const auto backlog = walksOwnFeeds(view);
             if (!backlog) return {{}, {}, false};
             merge = *backlog;
         }
@@ -2201,12 +2201,43 @@ FilterRule normalized(FilterRule rule) {
 Store::FilterBudget Store::setFilterBudget(FilterBudget budget) { return std::exchange(s_filterBudget, budget); }
 int Store::setOrderedWindow(int rows) { return std::exchange(s_orderedWindow, std::max(rows, 1)); }
 
+QString Store::scopeFeeds(const ViewSelector& view, QVariantList& binds) const {
+    if (view.kind == ViewKind::Feed) {
+        binds << view.id;
+        return QStringLiteral("SELECT ?");
+    }
+    QString sql = QStringLiteral("SELECT id FROM feeds WHERE 1 = 1");
+    if (view.kind == ViewKind::Folder) { sql += " AND id IN (" + folderFeeds + ')'; binds << view.id; }
+    if (view.accountId != 0) { sql += " AND account_id = ?"; binds << view.accountId; }
+    return sql;
+}
+
+std::optional<bool> Store::walksOwnFeeds(const ViewSelector& view) const {
+    QVariantList binds;
+    const auto feeds = scopeFeeds(view, binds);
+    // The answer only picks an index, so it may lag a little: keep it until this Store writes
+    // articles or feeds, or another connection commits.
+    const auto version = dataVersion();
+    if (!version || m_decisionStamp != m_writeStamp || version != m_decisionVersion) {
+        m_backlogDecisions.clear();
+        m_decisionStamp = m_writeStamp;
+        m_decisionVersion = version;
+    }
+    QString key = QString::number(int(view.filter)) + '|' + feeds;
+    for (const auto& b : std::as_const(binds)) key += '|' + b.toString();
+    if (const auto known = m_backlogDecisions.constFind(key); known != m_backlogDecisions.cend()) return *known;
+    const auto answer = flaggedBacklogExceeds(view.filter, feeds, binds);
+    if (answer && version) m_backlogDecisions.insert(key, *answer);
+    return answer;
+}
+
 std::optional<bool> Store::flaggedBacklogExceeds(ViewFilter filter, const QString& feedsSql, const QVariantList& feedBinds) const {
     // Count both sides through their indexes, each only up to a bound that doubles until one of
     // them is counted whole. That costs about the smaller side, so neither a large scope nor a
-    // large backlog is read just to decide. Past the cap, the walk the merge or the feed's index
-    // would make is too long to pay off, and the flag's index stays.
-    constexpr qint64 cap = 131072;
+    // large backlog is read whole just to decide. Past the last bound both sides are large: the
+    // scope's own index then reads at most the scope, where the flag's would read a backlog of
+    // over half a million rows, so the scope's wins.
+    constexpr qint64 cap = 262144;
     QSqlQuery size(m_db), backlog(m_db);
     size.prepare("SELECT COUNT(*) FROM (SELECT 1 FROM articles WHERE feed_id IN (" + feedsSql + ") LIMIT ?)");
     backlog.prepare(filter == ViewFilter::Starred ? "SELECT COUNT(*) FROM (SELECT 1 FROM articles WHERE is_starred = 1 LIMIT ?)"
@@ -2224,7 +2255,7 @@ std::optional<bool> Store::flaggedBacklogExceeds(ViewFilter filter, const QStrin
         if (rows <= bound) return flagged > 2 * rows;    // the scope counted whole; the backlog up to past twice it
         if (flagged <= 2 * bound) return false;          // the backlog counted whole, and the scope holds over half of it
     }
-    return false;
+    return true;
 }
 
 bool Store::hasOrderedIndex() const {

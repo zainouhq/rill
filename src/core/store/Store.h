@@ -250,6 +250,11 @@ public:
     // its feeds' index: 16 times the page, at least this and at most 32768 (or this, if larger).
     // Returns the previous value.
     static int setOrderedWindow(int rows);
+    // Whether a feed, folder or account view under Unread or Starred reads its feeds' own index
+    // instead of the flag's, because the library has a large backlog elsewhere. It changes only
+    // which index SQLite reads, never the rows. Held until this Store writes articles or feeds or
+    // another connection commits.
+    std::optional<bool> walksOwnFeeds(const ViewSelector& view) const;
 
     // pending actions
     qint64 enqueueAction(const PendingAction& a);
@@ -319,12 +324,12 @@ private:
                               const QSet<qint64>& sticky, Scan scan = Scan::Older,
                               const QList<qint64>& alsoUnread = {}) const;
     QString viewWhere(const ViewSelector& view, QVariantList& binds, const QSet<qint64>& sticky = {}) const;
-    bool hasOrderedIndex() const;
+    bool hasOrderedIndex() const;   // schema version 5's articles_published, absent from a version 4 snapshot
+    // The feeds a feed, folder or account view covers, as SQL selecting their ids.
+    QString scopeFeeds(const ViewSelector& view, QVariantList& binds) const;
     // Whether the library holds over twice as many rows with the filter's flag (Starred: starred,
     // otherwise unread) as the feeds feedsSql selects, which then walk their own index instead.
-    // Costs about the smaller of the two counts. Feeds with more than 131072 articles, behind a
-    // backlog at least twice that, keep the flag's index.
-    std::optional<bool> flaggedBacklogExceeds(ViewFilter filter, const QString& feedsSql, const QVariantList& feedBinds) const;   // schema version 5's articles_published, absent from a version 4 snapshot
+    std::optional<bool> flaggedBacklogExceeds(ViewFilter filter, const QString& feedsSql, const QVariantList& feedBinds) const;
     std::optional<QString> searchMatch(QSqlQuery& snapshot, const ViewSelector& view, const SearchQuery& query,
                                        const QSet<qint64>& hidden = {}, const QSet<qint64>& sticky = {}) const;
     std::optional<QString> unreadWhere(QSqlQuery& snapshot, const ViewSelector& view, QVariantList& binds, const SearchQuery& query,
@@ -358,6 +363,10 @@ private:
     bool m_pendingRulesChanged = false;
     mutable bool m_bulkFailed = false;  // failed lookups also invalidate the transaction
     mutable std::optional<bool> m_orderedIndex;
+    quint64 m_writeStamp = 0;                       // every article or feed change this Store signals
+    mutable QHash<QString, bool> m_backlogDecisions;
+    mutable quint64 m_decisionStamp = 0;
+    mutable std::optional<qint64> m_decisionVersion;
     bool m_pendingSyncResult = false;
     bool m_pendingFeedsChanged = false;
     bool m_pendingArticlesChanged = false;
