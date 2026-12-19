@@ -14,8 +14,9 @@ Rectangle {
     readonly property bool automaticImages: App.settings.remoteImages
     property bool imagesOnce: false
     readonly property bool awayFromArticle: browserOpen || (stackMode && !paneFocused)
-    onAwayFromArticleChanged: if (awayFromArticle && imagesOnce) render()
-    onAutomaticImagesChanged: if (displayedContent) render()
+    // Both take effect on the image policy at once, then re-render the same article in place.
+    onAwayFromArticleChanged: if (awayFromArticle && imagesOnce) { revokeImagesNow(); keepPlace(function(p) { pane.render(false, p) }) }
+    onAutomaticImagesChanged: if (displayedContent) { revokeImagesNow(); keepPlace(function(p) { pane.render(false, p) }) }
     property bool readerLoading: false
     property bool readerAutomatic: false     // readerLoading waits only on the feed's Reader default, not on T
     property bool loadFailed: false          // the article document itself failed to load (e.g. over Chromium's ~2 MB data: URL cap)
@@ -99,28 +100,41 @@ Rectangle {
     function toggleStar() { if (articleId > 0 && !articleRemoved) { App.setStarred(articleId, !App.articleDetails(articleId).isStarred); reload() } }
     function toggleBionic() { App.settings.bionic = !App.settings.bionic }   // re-rendered through renderKey
     // Theme, font, size, spacing, column width and Bionic only restyle the displayed copy, so a grant
-    // carries over, and the reader stays at the same place in the article (see readingPosition).
+    // carries over, and the reader stays at the same place in the article (see keepPlace).
     function rerender() {
         if (articleId <= 0 || renderKey === renderedKey) return
         // Chromium can merge or lose a load that replaces one it has not shown yet, so a restyle
         // waits until the shown document is the latest render's (see settling), then restyles once
         // to the latest settings from the place it was brought back to.
         if (settling) { restyleQueued = true; return }
-        if (!displayedContent || loadFailed || rendererStopped) { crossFade(true); return }
+        crossFade(true)
+    }
+    // Re-rendering the same article (a restyle, T, Reader ready, an image setting or grant) keeps
+    // the reader's place: `then` gets the place read from the shown document (see readingPosition),
+    // or the one a document still settling is being brought back to, or null for the top. Any
+    // render meanwhile (another article, say) drops the answer.
+    function keepPlace(then) {
+        if (settling) { then(settling.position); return }
+        if (articleId <= 0 || loadFailed || rendererStopped) { then(null); return }
         transitioning = true
         const id = articleId
         const generation = ++renderGeneration
         const proceed = function(position) {
             if (id !== pane.articleId || generation !== pane.renderGeneration) return
             positionTimeout.stop()
-            pane.crossFade(true, position || null)
+            then(position || null)
         }
         positionTimeout.proceed = proceed
         positionTimeout.restart()
         web.runJavaScript(readingPosition, WebEngineScript.ApplicationWorld, proceed)
     }
+    // Ends a Load images once grant, and applies the remote-image setting, before anything async.
+    function revokeImagesNow() {
+        imagesOnce = false
+        imagePolicy.setImagePolicy(!!displayedContent && automaticImages, false)
+    }
     property bool restyleQueued: false
-    // A page that never answers (its renderer just stopped, say) still gets restyled, from the top.
+    // A page that never answers (its renderer just stopped, say) still gets re-rendered, from the top.
     Timer { id: positionTimeout; interval: 1000; property var proceed: null; onTriggered: if (proceed) proceed(null) }
 
     // {document, position, shot, ticks}: the latest render's document until it is shown and parsed. It
@@ -157,12 +171,15 @@ Rectangle {
     // the ApplicationWorld, which the document's script-src 'none' does not govern.
     readonly property string blockSelector: ".rill-body :is(p, li, dt, dd, h1, h2, h3, h4, h5, h6, pre, blockquote, figure, figcaption, img, video, iframe, table, tr, hr, div, section, article, header, footer, aside)"
     // Writable only as a test seam, like browserLoads.
-    property string readingPosition: "(function(){const r=document.scrollingElement||document.documentElement;if(r.scrollTop<=0)return null;"
+    // The block's text (its first 80 characters, spaces folded) finds it again in a copy with other
+    // markup, such as the Reader View of the feed text: the innermost block that starts with it.
+    readonly property string blockText: "const t=e=>(e.textContent||'').replace(/\\s+/g,' ').trim();"
+    property string readingPosition: "(function(){const r=document.scrollingElement||document.documentElement;if(r.scrollTop<=0)return null;" + blockText
         + "const all=document.querySelectorAll('" + blockSelector + "');let at=-1,top=-Infinity,next=-1,nextTop=Infinity;"
         + "for(let i=0;i<all.length;++i){const b=all[i].getBoundingClientRect();if(b.height<=0||b.bottom<=0)continue;"
         + "if(b.top<=0){if(b.top>=top){at=i;top=b.top}}else if(b.top<nextTop){next=i;nextTop=b.top}}"
-        + "if(at>=0&&!(next>=0&&all[at].contains(all[next]))){const b=all[at].getBoundingClientRect();return {index:at,count:all.length,into:-b.top/b.height}}"
-        + "if(next>=0)return {index:next,count:all.length,gap:nextTop};"
+        + "if(at>=0&&!(next>=0&&all[at].contains(all[next]))){const b=all[at].getBoundingClientRect();return {index:at,count:all.length,into:-b.top/b.height,text:t(all[at]).slice(0,80)}}"
+        + "if(next>=0)return {index:next,count:all.length,gap:nextTop,text:t(all[next]).slice(0,80)};"
         + "return {fraction:r.scrollTop/r.scrollHeight}})()"
     // Answers whether the shown document is render `document`'s (its rill-document mark) and has been
     // parsed. The first time it is, it is scrolled back to `position`, if any; later polls leave it be.
@@ -172,8 +189,11 @@ Rectangle {
              + "if(window.rillSettled===d||!p)return (window.rillSettled=d,true);window.rillSettled=d;"
              + "const r=document.scrollingElement||document.documentElement;"
              + "if(p.fraction!==undefined){r.scrollTop=p.fraction*r.scrollHeight;return true}"
-             + "const all=document.querySelectorAll('" + blockSelector + "');if(all.length!==p.count||!all[p.index])return true;"
-             + "const b=all[p.index].getBoundingClientRect(),y=r.scrollTop+b.top;"
+             + blockText + "const all=document.querySelectorAll('" + blockSelector + "');let e=all.length===p.count?all[p.index]:null;"
+             + "if(p.text&&p.text.length>=12&&(!e||t(e).slice(0,80)!==p.text)){e=null;let n=Infinity;"
+             + "for(const c of all){const s=t(c);if(s.length<n&&s.startsWith(p.text)){n=s.length;e=c}}}"
+             + "if(!e)return true;"
+             + "const b=e.getBoundingClientRect(),y=r.scrollTop+b.top;"
              + "r.scrollTop=p.gap!==undefined?y-p.gap:y+p.into*b.height;return true})(" + JSON.stringify(position) + "," + document + ")"
     }
     function toggleReader() {
@@ -191,13 +211,16 @@ Rectangle {
     // out once the new document is shown and back at the reader's place (settled), not before.
     // Guarded against the article changing while grabToImage's callback is still pending (async):
     // any other render, including a revocation, moves the generation on and drops the callback.
-    // Without keepGrant a grant ends at once, before any snapshot.
+    // Without keepGrant a grant ends at once, before the place is read, and without a snapshot.
+    // `position` undefined reads the place first (keepPlace).
     property int renderGeneration: 0
     property bool transitioning: false
-    function crossFade(keepGrant = false, position = null) {
+    function crossFade(keepGrant = false, position, plain = false) {
         transitioning = true
+        if (imagesOnce && !keepGrant) { revokeImagesNow(); plain = true }
+        if (position === undefined) { keepPlace(function(p) { pane.crossFade(keepGrant, p, plain) }); return }
         const once = keepGrant && imagesOnce
-        if ((imagesOnce && !once) || Style.reduceMotion || articleId <= 0) { render(once, position); return }
+        if (plain || Style.reduceMotion || articleId <= 0) { render(once, position); return }
         const id = articleId
         const generation = ++renderGeneration
         const grabbing = web.grabToImage(function(result) {
@@ -413,7 +436,7 @@ Rectangle {
                 if (!visible || !enabled || pane.articleRemoved) return
                 pane.forceActiveFocus()
                 pane.articleFocusRequested()
-                pane.render(true)
+                pane.keepPlace(function(p) { pane.render(true, p) })
             }
         }
         WebEngineView {

@@ -752,6 +752,74 @@ Item {
                 TestSeed.releaseHung()
             }
         }
+        // Re-rendering the same article for anything but a new selection keeps the reader's place too:
+        // the remote-image setting, Load images once, leaving the article with a grant, T and a
+        // Reader View that finishes extracting. Reader View has other markup, so there the place
+        // is found by the paragraph's text.
+        function readerCopy() {
+            return '<div id="readability-page-1" class="page"><h1>Fixture title</h1><p>A lead paragraph that only the Reader copy has, before the story.</p>'
+                 + paragraphs() + "</div>"
+        }
+        function settledAtP70(what) {
+            tryVerify(() => !view.transitioning && view.settling === null && !view.restyleQueued, 5000, what + " did not settle")
+            tryVerify(() => topParagraph() === "p70", 3000, what + ": top paragraph " + topParagraph())
+        }
+        function test_placeKeptAcrossRenders_data() {
+            const rows = []
+            for (const reduce of [false, true]) {
+                const m = reduce ? " reduced motion" : ""
+                rows.push({ tag: "remote images on" + m, reduce: reduce, images: false, act: () => { App.settings.remoteImages = true } })
+                rows.push({ tag: "remote images off" + m, reduce: reduce, images: true, act: () => { App.settings.remoteImages = false } })
+                rows.push({ tag: "load images once" + m, reduce: reduce, images: false, act: () => mouseClick(findChild(view, "loadImagesOnce")),
+                            check: () => verify(view.imagesOnce) })
+                rows.push({ tag: "reader view and back" + m, reduce: reduce, images: true, reader: true })
+                rows.push({ tag: "leaving with a grant" + m, reduce: reduce, images: false, grant: true })
+                rows.push({ tag: "reader extraction" + m, reduce: reduce, images: true, held: true })
+            }
+            return rows
+        }
+        function test_placeKeptAcrossRenders(data) {
+            Style.reduceMotion = data.reduce
+            App.settings.remoteImages = data.images
+            const body = paragraphs() + '<img alt="Lake" src="/images/place">'
+            let url = TestSeed.servePage("Place")
+            if (data.held) url = url.replace(/\/page\d+$/, "/held/place")
+            const id = fixture("Place", body, url)
+            if (data.reader) verify(TestSeed.cacheReader(id, url, readerCopy()))
+            open(id)
+            appJs("document.getElementById('p70').scrollIntoView(); scrollBy(0, 40); 1")
+            tryVerify(() => topParagraph() === "p70", 3000)
+            if (data.act) {
+                expectLoad(data.act)
+                settledAtP70(data.tag)
+                if (data.check) data.check()
+            } else if (data.reader) {
+                expectLoad(() => view.toggleReader())
+                verify(view.readerView)
+                settledAtP70("Reader View")
+                compare(appJs("document.querySelector('h1') && document.querySelector('h1').textContent"), "Fixture title")
+                expectLoad(() => view.toggleReader())
+                verify(!view.readerView)
+                settledAtP70("back to the feed text")
+            } else if (data.grant) {
+                expectLoad(() => mouseClick(findChild(view, "loadImagesOnce")))
+                settledAtP70("the grant")
+                verify(view.imagesOnce)
+                view.browserLoads = false
+                expectLoad(() => verify(view.openBrowser()))     // leaving ends the grant in place
+                verify(!view.imagesOnce)
+                settledAtP70("leaving")
+                view.closeBrowser()
+                compare(topParagraph(), "p70")
+            } else if (data.held) {
+                view.toggleReader()
+                verify(view.readerLoading)
+                tryVerify(() => TestSeed.heldReaders() === 1, 3000)
+                expectLoad(() => verify(TestSeed.releaseReader(true, readerCopy())))
+                verify(view.readerView)
+                settledAtP70("the extracted Reader View")
+            }
+        }
         // Reader View wraps the article in a div (Readability's "page"), and images and code keep
         // their height while text reflows. In the margin between two paragraphs the reader is just
         // above the next one, not a fraction of the way through the wrapper.
