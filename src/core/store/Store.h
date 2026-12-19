@@ -250,11 +250,14 @@ public:
     // its feeds' index: 16 times the page, at least this and at most 32768 (or this, if larger).
     // Returns the previous value.
     static int setOrderedWindow(int rows);
-    // Whether a feed, folder or account view under Unread or Starred reads its feeds' own index
-    // instead of the flag's, because the library has a large backlog elsewhere. It changes only
-    // which index SQLite reads, never the rows. Held until this Store writes articles or feeds or
-    // another connection commits.
+    // Whether a feed, folder or account view under Unread or Starred, or walking Next unread, reads
+    // its feeds' own index instead of the flag's, because the library has a large backlog
+    // elsewhere. It changes only which index SQLite reads, never the rows. Held until this Store
+    // writes articles or feeds or another connection commits; an answer that read more than
+    // minRead index rows is kept up to maxAgeMs regardless.
     std::optional<bool> walksOwnFeeds(const ViewSelector& view) const;
+    struct DecisionReuse { qint64 minRead = 65536; qint64 maxAgeMs = 30000; };
+    static DecisionReuse setDecisionReuse(DecisionReuse reuse);   // returns the previous setting
 
     // pending actions
     qint64 enqueueAction(const PendingAction& a);
@@ -327,9 +330,11 @@ private:
     bool hasOrderedIndex() const;   // schema version 5's articles_published, absent from a version 4 snapshot
     // The feeds a feed, folder or account view covers, as SQL selecting their ids.
     QString scopeFeeds(const ViewSelector& view, QVariantList& binds) const;
-    // Whether the library holds over twice as many rows with the filter's flag (Starred: starred,
-    // otherwise unread) as the feeds feedsSql selects, which then walk their own index instead.
-    std::optional<bool> flaggedBacklogExceeds(ViewFilter filter, const QString& feedsSql, const QVariantList& feedBinds) const;
+    // Whether the feeds feedsSql selects should walk their own index: the library holds over twice
+    // as many rows with the filter's flag (Starred: starred, otherwise unread), or both sides
+    // exceed a million rows. Also how many index rows deciding read.
+    std::optional<std::pair<bool, qint64>> flaggedBacklogExceeds(ViewFilter filter, const QString& feedsSql,
+                                                                 const QVariantList& feedBinds) const;
     std::optional<QString> searchMatch(QSqlQuery& snapshot, const ViewSelector& view, const SearchQuery& query,
                                        const QSet<qint64>& hidden = {}, const QSet<qint64>& sticky = {}) const;
     std::optional<QString> unreadWhere(QSqlQuery& snapshot, const ViewSelector& view, QVariantList& binds, const SearchQuery& query,
@@ -364,9 +369,8 @@ private:
     mutable bool m_bulkFailed = false;  // failed lookups also invalidate the transaction
     mutable std::optional<bool> m_orderedIndex;
     quint64 m_writeStamp = 0;                       // every article or feed change this Store signals
-    mutable QHash<QString, bool> m_backlogDecisions;
-    mutable quint64 m_decisionStamp = 0;
-    mutable std::optional<qint64> m_decisionVersion;
+    struct BacklogDecision { bool answer = false; qint64 read = 0, at = 0; quint64 stamp = 0; std::optional<qint64> version; };
+    mutable QHash<QString, BacklogDecision> m_backlogDecisions;
     bool m_pendingSyncResult = false;
     bool m_pendingFeedsChanged = false;
     bool m_pendingArticlesChanged = false;

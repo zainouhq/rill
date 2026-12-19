@@ -1727,6 +1727,62 @@ private slots:
         const auto unreadQuiet = std::count_if(all.cbegin(), all.cend(), [](const auto& row) { return !row.isRead; });
         QCOMPARE(s.articlePage(quietUnread).rows.size(), unreadQuiet);
     }
+    // The choice of index follows the library: a feed moved into a folder, another connection's
+    // commit, and a costly answer kept only as long as allowed.
+    void backlogDecisionFollowsChanges() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("decision.db");
+        Store s; QVERIFY(s.open(path));
+        AccountRecord a; a.kind = "local"; a.name = "A"; const qint64 acc = s.addAccount(a);
+        FolderRecord fo; fo.accountId = acc; fo.title = "Inbox"; const qint64 inbox = s.upsertFolder(fo);
+        const auto addFeed = [&](const QString& name, int count, int day) {
+            FeedRecord f; f.accountId = acc; f.url = "https://" + name + "/feed"; f.title = name;
+            const qint64 id = s.upsertFeed(f);
+            QList<ParsedItem> items;
+            for (int i = 0; i < count; ++i) {
+                auto it = item(name + QString::number(i), name, day);
+                it.publishedAt = it.publishedAt.addSecs(i);
+                items << it;
+            }
+            if (count) [&] { QVERIFY(s.upsertArticles(id, items, 100).ok); }();
+            return id;
+        };
+        const qint64 quiet = addFeed("quiet", 300, 1);
+        const qint64 busy = addFeed("busy", 20000, 2);
+        ViewSelector quietAll; quietAll.kind = ViewKind::Feed; quietAll.id = quiet;
+        QVERIFY(s.markAllRead(quietAll, 1000).changed == 300);
+        ViewSelector quietUnread = quietAll; quietUnread.filter = ViewFilter::Unread;
+        ViewSelector folder; folder.kind = ViewKind::Folder; folder.id = inbox; folder.filter = ViewFilter::Unread;
+        QCOMPARE(s.walksOwnFeeds(quietUnread), std::optional<bool>(true));
+        QCOMPARE(s.walksOwnFeeds(folder), std::optional<bool>(true));       // an empty folder
+        // Moving the busy feed into the folder puts the backlog inside it.
+        auto moved = *s.feed(busy); moved.folderId = inbox;
+        QVERIFY(s.updateFeed(moved));
+        QCOMPARE(s.walksOwnFeeds(folder), std::optional<bool>(false));
+        // Another connection reads the backlog.
+        {
+            Store other; QVERIFY(other.open(path));
+            ViewSelector busyAll; busyAll.kind = ViewKind::Feed; busyAll.id = busy;
+            QVERIFY(other.markAllRead(busyAll, 1000).changed == 20000);
+        }
+        QCOMPARE(s.walksOwnFeeds(quietUnread), std::optional<bool>(false));
+        // A new backlog elsewhere. Every answer counts as costly here: kept, then let go.
+        const auto previous = Store::setDecisionReuse({0, 60000});
+        const auto restore = qScopeGuard([&] { Store::setDecisionReuse(previous); });
+        QCOMPARE(s.walksOwnFeeds(quietUnread), std::optional<bool>(false));
+        {
+            Store other; QVERIFY(other.open(path));
+            FeedRecord f; f.accountId = acc; f.url = "https://new/feed"; f.title = "new";
+            const qint64 fresh = other.upsertFeed(f);
+            QList<ParsedItem> items;
+            for (int i = 0; i < 2000; ++i) items << item("new" + QString::number(i), "new", 3);
+            QVERIFY(other.upsertArticles(fresh, items, 100).ok);
+        }
+        QCOMPARE(s.walksOwnFeeds(quietUnread), std::optional<bool>(false));   // kept within the allowed age
+        Store::setDecisionReuse({0, 0});
+        QCOMPARE(s.walksOwnFeeds(quietUnread), std::optional<bool>(true));
+        QCOMPARE(s.articlePage(quietUnread).rows.size(), 0);
+    }
     // The first page of an account or folder: one that holds most of the library, and one that holds
     // a small part of it.
     void scopedPageTimings() {

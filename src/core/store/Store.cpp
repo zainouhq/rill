@@ -1,4 +1,5 @@
 #include "Store.h"
+#include <chrono>
 #include "Schema.h"
 #include "Url.h"
 #include "Log.h"
@@ -43,6 +44,7 @@ constexpr auto kVisible = "(a.filtered = 0 OR a.is_starred = 1)";
 
 Store::FilterBudget s_filterBudget;
 int s_orderedWindow = 4096;   // rows read in list order before an account or folder falls back to its feeds
+Store::DecisionReuse s_decisionReuse;
 
 bool hasQueueColumns(const QSqlDatabase& db) {
     QSqlQuery q(db);
@@ -2215,33 +2217,40 @@ QString Store::scopeFeeds(const ViewSelector& view, QVariantList& binds) const {
 std::optional<bool> Store::walksOwnFeeds(const ViewSelector& view) const {
     QVariantList binds;
     const auto feeds = scopeFeeds(view, binds);
-    // The answer only picks an index, so it may lag a little: keep it until this Store writes
-    // articles or feeds, or another connection commits.
-    const auto version = dataVersion();
-    if (!version || m_decisionStamp != m_writeStamp || version != m_decisionVersion) {
-        m_backlogDecisions.clear();
-        m_decisionStamp = m_writeStamp;
-        m_decisionVersion = version;
-    }
     QString key = QString::number(int(view.filter)) + '|' + feeds;
     for (const auto& b : std::as_const(binds)) key += '|' + b.toString();
-    if (const auto known = m_backlogDecisions.constFind(key); known != m_backlogDecisions.cend()) return *known;
-    const auto answer = flaggedBacklogExceeds(view.filter, feeds, binds);
-    if (answer && version) m_backlogDecisions.insert(key, *answer);
-    return answer;
+    // The answer only picks an index, never rows. It holds until this Store writes articles or
+    // feeds or another connection commits. One that took many index rows to count is kept a while
+    // longer, so a sync committing feed after feed does not pay for it on every page.
+    const auto version = dataVersion();
+    const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (const auto known = m_backlogDecisions.constFind(key); known != m_backlogDecisions.cend()) {
+        const bool current = version && known->version == version && known->stamp == m_writeStamp;
+        const bool dear = known->read > s_decisionReuse.minRead && now - known->at < s_decisionReuse.maxAgeMs;
+        if (current || dear) return known->answer;
+    }
+    const auto counted = flaggedBacklogExceeds(view.filter, feeds, binds);
+    if (!counted) return std::nullopt;
+    if (version) m_backlogDecisions.insert(key, {counted->first, counted->second, now, m_writeStamp, version});
+    return counted->first;
 }
 
-std::optional<bool> Store::flaggedBacklogExceeds(ViewFilter filter, const QString& feedsSql, const QVariantList& feedBinds) const {
+Store::DecisionReuse Store::setDecisionReuse(DecisionReuse reuse) { return std::exchange(s_decisionReuse, reuse); }
+
+std::optional<std::pair<bool, qint64>> Store::flaggedBacklogExceeds(ViewFilter filter, const QString& feedsSql,
+                                                                    const QVariantList& feedBinds) const {
     // Count both sides through their indexes, each only up to a bound that doubles until one of
     // them is counted whole. That costs about the smaller side, so neither a large scope nor a
-    // large backlog is read whole just to decide; the answer is kept between pages. Past the last
-    // bound both sides exceed a million rows and either walk is long: the scope's own index reads
-    // at most the scope, so it is preferred.
+    // large backlog is read whole just to decide. Past the last bound both sides exceed a million
+    // rows: the scope's own index reads at most the scope, so it is preferred. (A scope that holds
+    // most of such a backlog would have done better with the flag's index; at that size neither
+    // count is affordable on every change.) The second value is how many index rows were read.
     constexpr qint64 cap = 1 << 20;
     QSqlQuery size(m_db), backlog(m_db);
     size.prepare("SELECT COUNT(*) FROM (SELECT 1 FROM articles WHERE feed_id IN (" + feedsSql + ") LIMIT ?)");
     backlog.prepare(filter == ViewFilter::Starred ? "SELECT COUNT(*) FROM (SELECT 1 FROM articles WHERE is_starred = 1 LIMIT ?)"
                                                   : "SELECT COUNT(*) FROM (SELECT 1 FROM articles WHERE is_read = 0 LIMIT ?)");
+    qint64 read = 0;
     for (qint64 bound = 1024; bound <= cap; bound *= 2) {
         for (int i = 0; i < feedBinds.size(); ++i) size.bindValue(i, feedBinds[i]);
         size.bindValue(int(feedBinds.size()), bound + 1);
@@ -2252,10 +2261,11 @@ std::optional<bool> Store::flaggedBacklogExceeds(ViewFilter filter, const QStrin
         if (!exec(backlog, "flaggedBacklog") || !backlog.next()) return std::nullopt;
         const qint64 flagged = backlog.value(0).toLongLong();
         backlog.finish();
-        if (rows <= bound) return flagged > 2 * rows;    // the scope counted whole; the backlog up to past twice it
-        if (flagged <= 2 * bound) return false;          // the backlog counted whole, and the scope holds over half of it
+        read += rows + flagged;
+        if (rows <= bound) return std::pair{flagged > 2 * rows, read};   // the scope counted whole; the backlog past twice it
+        if (flagged <= 2 * bound) return std::pair{false, read};         // the backlog counted whole; the scope holds over half
     }
-    return true;
+    return std::pair{true, read};
 }
 
 bool Store::hasOrderedIndex() const {
