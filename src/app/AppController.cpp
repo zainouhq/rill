@@ -44,13 +44,13 @@ AppController::AppController(Store& store, SyncEngine& engine, Settings& setting
         for (const auto& p : m_store.pendingActions(accountId)) if (p.id <= m_pendingAtJobStart) survivors.insert(p.id);
         if (survivors.isEmpty()) m_survivors.remove(accountId); else m_survivors.insert(accountId, survivors);
         updatePendingCount();
+        if (error.isEmpty()) m_fullTextOfflineUntil.remove(accountId);   // reachable again, including after a key rotation
         const auto acc = m_store.account(accountId);
         if (!acc || accountId == m_rotatingMiniflux) return;   // removed or replaced while its sync was in flight: nothing was updated
         setStatus(error.isEmpty() ? QStringLiteral("Updated %1 at %2").arg(acc->name, QDateTime::currentDateTime().toString("HH:mm"))
                                   : QStringLiteral("%1: %2").arg(acc->name, error));
         // Offline is reported once (spec §17: the footer's pending count carries it after that), not
         // with a toast on every cycle until the network comes back.
-        if (error.isEmpty()) m_fullTextOfflineUntil.remove(accountId);   // reachable again
         const bool offline = error.startsWith("network:") || error.startsWith("keyring:");
         const bool wasOffline = offline && m_offlineAccounts.contains(accountId);
         if (offline) m_offlineAccounts.insert(accountId); else m_offlineAccounts.remove(accountId);
