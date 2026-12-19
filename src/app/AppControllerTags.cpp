@@ -52,9 +52,9 @@ QVariantMap AppController::tagArticle(const QVariant& articleId, const QString& 
     return changeMap(m_store.tagArticle(articleId.toLongLong(), label));
 }
 
-bool AppController::untagArticle(const QVariant& articleId, const QVariant& tagId) {
-    if (m_store.publishingImport()) { emit toast(kImporting); return false; }
-    return m_store.untagArticle(articleId.toLongLong(), tagId.toLongLong());
+QString AppController::untagArticle(const QVariant& articleId, const QVariant& tagId) {
+    if (m_store.publishingImport()) return kImporting;
+    return m_store.untagArticle(articleId.toLongLong(), tagId.toLongLong()) ? QString() : QStringLiteral("Could not remove the tag.");
 }
 
 QVariantMap AppController::renameTag(const QVariant& tagId, const QString& label) {
@@ -62,19 +62,19 @@ QVariantMap AppController::renameTag(const QVariant& tagId, const QString& label
     return changeMap(m_store.renameTag(tagId.toLongLong(), label));
 }
 
-bool AppController::mergeTags(const QVariant& fromId, const QVariant& intoId) {
-    if (m_store.publishingImport()) { emit toast(kImporting); return false; }
+QString AppController::mergeTags(const QVariant& fromId, const QVariant& intoId) {
+    if (m_store.publishingImport()) return kImporting;
     const auto from = fromId.toLongLong(), into = intoId.toLongLong();
     // The open tag gives way to the one it joined, not to Read Later.
     m_tagSuccessor = into;
     const bool merged = m_store.mergeTags(from, into);
     m_tagSuccessor = 0;
-    return merged;
+    return merged ? QString() : QStringLiteral("Could not merge the tags.");
 }
 
-bool AppController::removeTag(const QVariant& tagId) {
-    if (m_store.publishingImport()) { emit toast(kImporting); return false; }
-    return m_store.removeTag(tagId.toLongLong());
+QString AppController::removeTag(const QVariant& tagId) {
+    if (m_store.publishingImport()) return kImporting;
+    return m_store.removeTag(tagId.toLongLong()) ? QString() : QStringLiteral("Could not delete the tag.");
 }
 
 // A tag's row went (deleted, merged, or out of the account filter's reach): leave its view.

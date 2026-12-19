@@ -30,14 +30,10 @@ Dialog {
     }
     function submit() {
         if (!open) return
-        if (removing) {
-            if (App.removeTag(tagId)) close()
-            else error.text = "Could not delete the tag."
-            return
-        }
-        if (mergeInto) {
-            if (App.mergeTags(tagId, mergeInto)) close()
-            else error.text = "Could not merge the tags."
+        if (removing || mergeInto) {
+            const failure = removing ? App.removeTag(tagId) : App.mergeTags(tagId, mergeInto)
+            if (failure) error.text = failure
+            else close()
             return
         }
         const result = App.renameTag(tagId, name.text)

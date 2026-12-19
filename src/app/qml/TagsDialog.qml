@@ -47,7 +47,8 @@ Dialog {
     }
     function remove(tag) {
         if (!open) return
-        if (!App.untagArticle(articleId, tag.id)) { error.text = "Could not remove the tag."; return }
+        const failure = App.untagArticle(articleId, tag.id)
+        if (failure) { error.text = failure; return }
         refresh()
         field.focusInput()
     }
@@ -83,13 +84,15 @@ Dialog {
                 objectName: "tagChip"
                 required property var modelData
                 readonly property string label: modelData.label
-                width: chipText.implicitWidth + remove.width + 14
+                width: Math.min(chipText.implicitWidth + remove.width + 14, parent.width)
                 height: Style.fit(28)
                 color: Theme.lighterBackground
                 border.width: 1; border.color: Theme.withAlpha(Theme.foreground, Style.borderAlpha)
                 Text {
                     id: chipText
                     anchors { left: parent.left; leftMargin: 8; verticalCenter: parent.verticalCenter }
+                    width: Math.min(implicitWidth, chip.width - remove.width - 14)
+                    elide: Text.ElideRight
                     text: chip.modelData.label
                     textFormat: Text.PlainText
                     color: Theme.brightForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(12)

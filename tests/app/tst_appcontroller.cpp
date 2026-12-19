@@ -3433,7 +3433,7 @@ private slots:
 
         // Merging the open tag shows the tag it joined; each article is listed once.
         e.c.selectView(int(ViewKind::Tag), rust);
-        QVERIFY(e.c.mergeTags(rust, lang));
+        QCOMPARE(e.c.mergeTags(rust, lang), QString());
         QCOMPARE(e.c.viewKind(), int(ViewKind::Tag));
         QCOMPARE(e.c.viewId(), lang);
         QTRY_COMPARE(e.c.articles()->rows().size(), 2);
@@ -3442,18 +3442,18 @@ private slots:
         QVERIFY(e.c.tagDetails(rust).isEmpty());
         QCOMPARE(e.c.sidebar()->data(e.c.sidebar()->index(3), SidebarModel::UnreadCountRole).toInt(), 2);
         // Removing the open tag returns to Read Later with every article kept.
-        QVERIFY(e.c.removeTag(lang));
+        QCOMPARE(e.c.removeTag(lang), QString());
         QCOMPARE(e.c.viewKind(), int(ViewKind::ReadLater));
         QCOMPARE(e.store.articles({ViewKind::ReadLater}).size(), 2);
         QVERIFY(e.c.tags().isEmpty());
         QVERIFY(e.c.articleTags(one).isEmpty());
-        QVERIFY(!e.c.removeTag(lang));
+        QVERIFY(!e.c.removeTag(lang).isEmpty());
         // A tag created on its own lists with no articles.
         const auto empty = e.c.createTag("Someday");
         QVERIFY(empty.value("error").toString().isEmpty());
         QCOMPARE(e.c.tagDetails(empty.value("id")).value("items").toInt(), 0);
         QCOMPARE(e.c.createTag(" someday ").value("id"), empty.value("id"));
-        QVERIFY(e.c.untagArticle(one, empty.value("id")));       // not on it: nothing to do
+        QCOMPARE(e.c.untagArticle(one, empty.value("id")), QString());   // not on it: nothing to do
     }
     void tagWritesWaitForAnImport() {
         QTemporaryDir dir;
@@ -3473,11 +3473,12 @@ private slots:
         QVERIFY(!e.c.tagArticle(saved, "Later").value("error").toString().isEmpty());
         QVERIFY(!e.c.renameTag(tag, "Go").value("error").toString().isEmpty());
         QVERIFY(!e.c.createTag("Later").value("error").toString().isEmpty());
-        QVERIFY(!e.c.removeTag(tag));
-        QVERIFY(!e.c.untagArticle(saved, tag));
+        QVERIFY(!e.c.removeTag(tag).isEmpty());
+        QVERIFY(!e.c.untagArticle(saved, tag).isEmpty());
+        QVERIFY(!e.c.mergeTags(tag, tag).isEmpty());
         QCOMPARE(e.c.articleTags(saved).size(), 1);                  // reads still answer
         QVERIFY2(clock.elapsed() < 500, "Tag changes blocked on the import writer");
-        QCOMPARE(toast.count(), 2);
+        QCOMPARE(toast.count(), 0);                                   // refusals are answered, not toasted
         release->release();
         QTRY_VERIFY(finished);
         QVERIFY(e.c.tagArticle(saved, "Later").value("error").toString().isEmpty());
