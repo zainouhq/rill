@@ -35,7 +35,9 @@ For `articles` and `search`, choose `--scope all` (default, including saved
 articles), `today`, `read-later`, `feed:ID` or `folder:ID` (includes descendants).
 `today` lists what the GUI's Today row lists: articles published from local
 midnight up to the next one, in this machine's time zone (set `TZ` to choose
-another), including links saved to Read Later that day.
+another), including links saved to Read Later that day. Each invocation takes
+the day at the moment it runs, so a cursor from `--scope today` belongs to its
+day: after midnight, paging on with it returns no more rows.
 Combine with either `--unread` or `--starred`. A scope outside the requested
 account returns no rows. Search uses the GUI's expanded matching by default.
 Choose `--mode expanded` or `--mode exact` explicitly to override it.

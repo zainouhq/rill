@@ -2142,9 +2142,27 @@ private slots:
         // The newest-first page walks the index instead of sorting the library.
         QVERIFY(q.exec("EXPLAIN QUERY PLAN SELECT a.id FROM articles a WHERE (a.filtered = 0 OR a.is_starred = 1) "
                        "ORDER BY a.published_at DESC, a.id DESC LIMIT 201"));
-        QStringList plan;
-        while (q.next()) plan << q.value(3).toString();
-        QVERIFY2(plan.join('\n').contains("articles_published") && !plan.join('\n').contains("TEMP B-TREE"), qPrintable(plan.join('\n')));
+        const auto plan = [&q] {
+            QStringList steps;
+            while (q.next()) steps << q.value(3).toString();
+            return steps.join('\n');
+        };
+        QString steps = plan();
+        QVERIFY2(steps.contains("articles_published") && !steps.contains("TEMP B-TREE"), qPrintable(steps));
+        // Today searches the same index by range.
+        QVERIFY(q.exec("EXPLAIN QUERY PLAN SELECT a.id FROM articles a WHERE a.published_at >= 1 AND a.published_at < 2 "
+                       "AND (a.filtered = 0 OR a.is_starred = 1) ORDER BY a.published_at DESC, a.id DESC LIMIT 201"));
+        steps = plan();
+        QVERIFY2(steps.contains("articles_published") && !steps.contains("TEMP B-TREE"), qPrintable(steps));
+        // A feed and the Unread switch keep their narrower indexes.
+        QVERIFY(q.exec("EXPLAIN QUERY PLAN SELECT a.id FROM articles a WHERE a.feed_id = 1 AND (a.filtered = 0 OR a.is_starred = 1) "
+                       "ORDER BY a.published_at DESC, a.id DESC LIMIT 201"));
+        steps = plan();
+        QVERIFY2(steps.contains("articles_feed_pub"), qPrintable(steps));
+        QVERIFY(q.exec("EXPLAIN QUERY PLAN SELECT a.id FROM articles a WHERE a.is_read = 0 AND (a.filtered = 0 OR a.is_starred = 1) "
+                       "ORDER BY a.published_at DESC, a.id DESC LIMIT 201"));
+        steps = plan();
+        QVERIFY2(steps.contains("articles_unread"), qPrintable(steps));
         q.finish();
         db.close();
         Store snapshot; QString error;
