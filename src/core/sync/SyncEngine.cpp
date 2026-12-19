@@ -203,10 +203,15 @@ Result<Unit> SyncEngine::commitChange(const AccountRecord& account, const Subscr
     if (error.isEmpty() && change.kind == SubscriptionChange::Kind::RenameFolder) {
         // Carry the folder over to its new stream instead of replacing it.
         const auto dest = QStringLiteral("user/-/label/") + change.title.trimmed();
-        for (const auto& folder : snapshot.folders)
-            if (folder.remoteId.compare(dest, Qt::CaseInsensitive) == 0 && folder.remoteId != change.folderRemoteId
-                && !m_store.setFolderRemoteId(change.folderId, folder.remoteId))
+        for (const auto& folder : snapshot.folders) {
+            if (folder.remoteId.compare(dest, Qt::CaseInsensitive) != 0 || folder.remoteId == change.folderRemoteId) continue;
+            // A row left over from a category deleted elsewhere may still hold the new stream.
+            for (const auto& stale : m_store.folders(account.id))
+                if (stale.id != change.folderId && stale.remoteId == folder.remoteId && !m_store.removeFolder(stale.id))
+                    error = QStringLiteral("Cannot save subscriptions. Refresh and retry.");
+            if (error.isEmpty() && !m_store.setFolderRemoteId(change.folderId, folder.remoteId))
                 error = QStringLiteral("Cannot save subscriptions. Refresh and retry.");
+        }
     }
     if (error.isEmpty()) {
         error = QStringLiteral("Cannot save subscriptions. Refresh and retry.");

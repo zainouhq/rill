@@ -41,6 +41,7 @@ private:
 
     FreshRssClient m_client;
     QHash<qint64, QString> m_feedStreams, m_folderStreams;
+    QHash<qint64, QStringList> m_folderFeeds;   // local folder id -> streams of the feeds Rill has in it
     std::function<qint64()> m_now;
     int m_idPageSize = 10000;
 };

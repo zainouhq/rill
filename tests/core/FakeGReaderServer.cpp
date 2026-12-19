@@ -147,7 +147,7 @@ FakeHttpServer::Response FakeGReaderServer::handle(const FakeHttpServer::Request
                     auto category = std::pair{label, label.mid(13)};
                     for (const auto& other : std::as_const(subscriptions))
                         for (const auto& existing : other.categories)
-                            if (existing.first.compare(label, Qt::CaseInsensitive) == 0) category = existing;
+                            if (existing.first.compare(label, labelCase) == 0) category = existing;
                     sub.categories = {category};
                 }
             }
@@ -157,12 +157,12 @@ FakeHttpServer::Response FakeGReaderServer::handle(const FakeHttpServer::Request
             return res;
         }
         if (path == "/reader/api/0/rename-tag" || path == "/reader/api/0/disable-tag") {
-            // Like FreshRSS: only categories in use here, matched by name regardless of case.
+            // Like FreshRSS: only categories in use here, matched by name (regardless of case on MySQL).
             ++subscriptionWrites;
             const auto from = form.value("s").value(0), dest = form.value("dest").value(0);
             bool found = false;
             for (auto& sub : subscriptions) for (auto& category : sub.categories) {
-                if (category.first.compare(from, Qt::CaseInsensitive) != 0) continue;
+                if (category.first.compare(from, labelCase) != 0) continue;
                 found = true;
                 if (path.endsWith("rename-tag")) category = {dest, dest.mid(13)};
                 else category = defaultCategory;

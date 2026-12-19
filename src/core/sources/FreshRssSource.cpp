@@ -22,7 +22,10 @@ FreshRssSource::FreshRssSource(QNetworkAccessManager* nam, const AccountRecord& 
     : Source(parent), m_client(nam, this) {
     m_client.setEndpoint(account.endpoint);
     m_client.setAuthToken(account.authToken);
-    for (const auto& f : feeds) m_feedStreams[f.id] = f.remoteId;
+    for (const auto& f : feeds) {
+        m_feedStreams[f.id] = f.remoteId;
+        if (f.folderId && !f.remoteId.isEmpty()) m_folderFeeds[*f.folderId] << f.remoteId;
+    }
     for (const auto& f : folders) m_folderStreams[f.id] = f.remoteId;
     m_now = [] { return QDateTime::currentSecsSinceEpoch(); };
 }
@@ -121,10 +124,12 @@ void FreshRssSource::applySubscriptionChange(const SubscriptionChange& request, 
                 const auto category = listed.value(feed.remoteId);
                 if (change.kind == Kind::RenameFolder) {
                     if (category == from || (members.contains(feed.remoteId) && !sameLabel(category, dest))) matched = false;
+                    if (members.contains(feed.remoteId) && category == from) kept = true;
                     continue;
                 }
                 if (change.kind == Kind::RemoveFolder) {
-                    if (sameLabel(category, from)) matched = false, kept = true;
+                    // Another category may differ only in case where FreshRSS stores names case-sensitively.
+                    if (category == from || (members.contains(feed.remoteId) && sameLabel(category, from))) matched = false, kept = true;
                     continue;
                 }
                 if (!sameFeed(feed)) continue;
@@ -136,13 +141,16 @@ void FreshRssSource::applySubscriptionChange(const SubscriptionChange& request, 
                                    : change.folderRemoteId.isEmpty() || sameLabel(category, change.folderRemoteId)));
             }
             if (!matched || !missing.isEmpty()) {
-                // FreshRSS never deletes or leaves its default category, but still answers OK.
-                done(Result<Unit>::failure(
-                    kept && missing.isEmpty()
-                        ? (unfile ? QStringLiteral("FreshRSS kept the feed in “%1”, probably its default category.")
-                                  : QStringLiteral("FreshRSS kept “%1”, probably because it is the default category."))
-                              .arg(name(from))
-                        : QStringLiteral("FreshRSS did not confirm the change. Refresh and retry.")));
+                // FreshRSS answers OK even when it keeps its default category or refuses a name.
+                QString error = QStringLiteral("FreshRSS did not confirm the change. Refresh and retry.");
+                if (kept && missing.isEmpty() && change.kind == Kind::RenameFolder)
+                    error = QStringLiteral("FreshRSS kept the name “%1”. Another category or label may already be named “%2”.")
+                                .arg(name(from), change.title);
+                else if (kept && missing.isEmpty())
+                    error = (unfile ? QStringLiteral("FreshRSS kept the feed in “%1”, probably its default category.")
+                                    : QStringLiteral("FreshRSS kept “%1”, probably because it is the default category."))
+                                .arg(name(from));
+                done(Result<Unit>::failure(error));
                 return;
             }
             m_confirmedSubscriptions = std::move(snapshot);
@@ -152,9 +160,11 @@ void FreshRssSource::applySubscriptionChange(const SubscriptionChange& request, 
         bool exists = false;
         if (change.kind == Kind::RenameFolder || change.kind == Kind::RemoveFolder) exists = !members.isEmpty();
         else for (const auto& feed : before.value.feeds) exists = exists || sameFeed(feed);
-        // A retry after a lost reply finds the change already made.
-        bool renamed = false;
-        for (const auto& category : categories) renamed = renamed || (!dest.isEmpty() && sameLabel(category, dest));
+        // A retry after a lost reply finds the change already made: the category is gone,
+        // or the feeds Rill has in it are all under the new name.
+        const auto local = m_folderFeeds.value(change.folderId);
+        bool renamed = change.kind == Kind::RenameFolder && !local.isEmpty();
+        for (const auto& stream : local) renamed = renamed && sameLabel(categories.value(stream), dest);
         if ((change.kind == Kind::Subscribe && exists) || (change.kind == Kind::RemoveFolder && !exists)
             || (change.kind == Kind::RenameFolder && !exists && renamed)) {
             confirm(before.value);

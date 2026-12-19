@@ -1,6 +1,7 @@
 #include <QtTest>
 #include <QAbstractItemModelTester>
 #include <QDesktopServices>
+#include <QJSEngine>
 #include <QNetworkAccessManager>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -174,6 +175,17 @@ private slots:
         QCOMPARE(e.c.remoteFolderDetails(folderId)["title"].toString(), "Research");
         QCOMPARE(e.c.viewKind(), int(ViewKind::Folder));
         QCOMPARE(e.c.viewId(), folderId);
+        // The editor passes JavaScript null when only the name changes.
+        QJSEngine js;
+        QJSEngine::setObjectOwnership(&e.c, QJSEngine::CppOwnership);
+        js.globalObject().setProperty("app", js.newQObject(&e.c));
+        js.globalObject().setProperty("feedId", double(feed.id));
+        js.globalObject().setProperty("stream", feed.remoteId);
+        QVERIFY(!js.evaluate("app.changeRemoteFeed(feedId, stream, 'Renamed', null, {})").isError());
+        QTRY_COMPARE(edited.size(), 1);
+        QCOMPARE(edited.takeFirst().first().toString(), "");
+        QCOMPARE(e.store.feed(feed.id)->title, "Renamed");
+        QCOMPARE(e.store.feed(feed.id)->folderId.value_or(0), folderId);
         // A null category keeps it; an empty one moves the feed to the default category.
         e.c.changeRemoteFeed(feed.id, feed.remoteId, {}, QString(""), {});
         QTRY_COMPARE(edited.size(), 1);
