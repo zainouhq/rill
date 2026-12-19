@@ -2015,6 +2015,14 @@ private slots:
         QCOMPARE(preview.value("error").toString(), QString());
         QCOMPARE(preview.value("count").toInt(), 1);
         QCOMPARE(preview.value("titles").toStringList(), QStringList{"T1"});
+        // An edit cancels the running request, so only the newer pattern reports.
+        e.c.requestHideRulePreview({{"pattern", "t0"}});
+        e.c.cancelHideRulePreview();                                  // what an edit in the dialog does
+        e.c.requestHideRulePreview({{"pattern", "t2"}});
+        QTRY_COMPARE(ready.count(), 1);
+        QTest::qWait(100);
+        QCOMPARE(ready.count(), 1);
+        QCOMPARE(ready.takeFirst().first().toMap().value("titles").toStringList(), QStringList{"T2"});
         // A closed editor drops a pending result.
         e.c.requestHideRulePreview({{"pattern", "t2"}});
         e.c.cancelHideRulePreview();

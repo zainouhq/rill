@@ -32,7 +32,8 @@ Dialog {
     function current() {
         return { id: ruleId, pattern: pattern.text, regex: regex, title: matchTitle, summary: matchSummary, enabled: ruleEnabled }
     }
-    function changed() { error.text = ""; previewTimer.restart() }
+    // A scan already running describes the old pattern: drop its result.
+    function changed() { error.text = ""; App.cancelHideRulePreview(); previewTimer.restart() }
     function submit() {
         if (!open) return
         previewTimer.stop()

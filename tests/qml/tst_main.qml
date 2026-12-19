@@ -44,6 +44,7 @@ TestCase {
             win.parts.settings.show()
             const add = findItem(win.parts.settings, c => c.label === "Add rule…", "children")
             add.forceActiveFocus()
+            tryCompare(add, "activeFocus", true)                      // the window's focus arrives asynchronously
             keyClick(Qt.Key_Return)
             const editor = findItem(win.contentItem, c => c.objectName === "ruleEditor", "children")
             verify(editor)

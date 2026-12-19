@@ -407,7 +407,11 @@ private slots:
         model.setCurrentArticle(rust);
         model.previewFlag(rust, false, false);                        // the open article stays
         QCOMPARE(titles(), QStringList({"Gardening", "Rust two"}));
+        model.setCurrentArticle(model.articleIdAt(rowOf("Gardening")));
+        model.reload();                                               // and goes once the reader moved on
+        QCOMPARE(titles(), QStringList({"Gardening"}));
         model.clearFlagPreviews();
+        QCOMPARE(titles(), QStringList({"Gardening", "Rust two"}));
         model.setCurrentArticle(model.articleIdAt(rowOf("Gardening")));
         model.previewFlag(rust, false, false);
         model.previewFlag(rust, false, true);                         // starred again before the import ends

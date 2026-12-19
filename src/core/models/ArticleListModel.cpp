@@ -175,7 +175,11 @@ void ArticleListModel::holdStoredRow(const ArticleRecord& row, QSet<qint64>& sti
 // Only override the flag predicate. The store still applies account, view,
 // search and cursor restrictions, and Clear Read always takes precedence.
 ArticleListModel::PageMembership ArticleListModel::pageMembership(PageMembership page) const {
-    if (!m_view.includeHidden) page.hidden.unite(m_previewHidden);
+    if (!m_view.includeHidden) {
+        auto pending = m_previewHidden;
+        pending.remove(m_current);   // the open article stays until the reader moves on
+        page.hidden.unite(pending);
+    }
     if (m_view.filter == ViewFilter::All) return page;
     page.sticky.unite(m_heldPreviews);
     const bool starred = m_view.filter == ViewFilter::Starred;
@@ -194,10 +198,12 @@ void ArticleListModel::previewFlag(qint64 id, bool readFlag, bool value) {
     const int row = rowForArticle(id);
     // Until the import commits, the stored star still protects a row a rule
     // matches. Hide it as the store will, except the open article.
-    // Recorded while hidden articles are shown too: it applies once they are not.
+    // Recorded while hidden articles are shown too: it applies once they are
+    // not. The open article is recorded but kept until the reader moves on.
     if (!readFlag) {
-        const bool hides = !value && row >= 0 && m_rows[row].filtered && id != m_current;
-        if ((hides ? (m_previewHidden.insert(id), true) : m_previewHidden.remove(id)) && !m_view.includeHidden)
+        const bool hides = !value && row >= 0 && m_rows[row].filtered;
+        if ((hides ? (m_previewHidden.insert(id), true) : m_previewHidden.remove(id)) && !m_view.includeHidden
+            && id != m_current)
             return reload();
     }
     const bool affectsFilter = m_view.filter == (readFlag ? ViewFilter::Unread : ViewFilter::Starred);
