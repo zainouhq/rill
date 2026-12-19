@@ -642,8 +642,10 @@ void MinifluxSource::confirmChange(const std::shared_ptr<Edit>& edit, const Subs
                                           : QStringLiteral("Miniflux did not confirm the change. Refresh and retry.")));
     }
     // Miniflux takes no title when subscribing. Send the chosen one once the feed
-    // exists; the subscription stands even if the server refuses the name.
-    if (subscribed && !change.title.isEmpty() && subscribed->title != change.title && !edit->titled) {
+    // exists; the subscription stands even if the server refuses the name or the
+    // user cancels after the feed was created.
+    if (subscribed && !change.title.isEmpty() && subscribed->title != change.title && !edit->titled
+        && !(change.cancelled && change.cancelled())) {
         edit->titled = true;
         edit->created = subscribed->remoteId;
         return writeChange(edit, "PUT", "feeds/" + subscribed->remoteId, {{"title", change.title}}, done);

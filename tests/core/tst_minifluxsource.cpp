@@ -845,6 +845,19 @@ private slots:
         QCOMPARE(e.writes("PUT").size(), 1);
         QCOMPARE(e.server.feeds.size(), 2);
         QCOMPARE(e.store.feeds(e.id).size(), 2);
+        // Closing the dialog after the feed was created still reports and keeps the subscription.
+        SubscriptionChange late{Kind::Subscribe};
+        late.url = "https://example.test/late";
+        late.title = "Evening";
+        bool closed = false;
+        late.cancelled = [&] { return closed; };
+        e.server.onWrite = [&](const auto& req) { if (req.method == "POST") closed = true; };
+        reply = e.change(late);
+        e.server.onWrite = nullptr;
+        QVERIFY2(reply.ok, qPrintable(reply.error));
+        QCOMPARE(e.server.feeds.last().title, "New feed");
+        QVERIFY(e.feed(QString::number(e.server.feeds.last().id)));
+        QCOMPARE(e.writes("PUT").size(), 1);
         // Without a title, Miniflux keeps the feed's own.
         SubscriptionChange plain{Kind::Subscribe};
         plain.url = "https://example.test/plain";
