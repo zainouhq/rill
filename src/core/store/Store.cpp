@@ -2234,10 +2234,10 @@ std::optional<bool> Store::walksOwnFeeds(const ViewSelector& view) const {
 std::optional<bool> Store::flaggedBacklogExceeds(ViewFilter filter, const QString& feedsSql, const QVariantList& feedBinds) const {
     // Count both sides through their indexes, each only up to a bound that doubles until one of
     // them is counted whole. That costs about the smaller side, so neither a large scope nor a
-    // large backlog is read whole just to decide. Past the last bound both sides are large: the
-    // scope's own index then reads at most the scope, where the flag's would read a backlog of
-    // over half a million rows, so the scope's wins.
-    constexpr qint64 cap = 262144;
+    // large backlog is read whole just to decide; the answer is kept between pages. Past the last
+    // bound both sides exceed a million rows and either walk is long: the scope's own index reads
+    // at most the scope, so it is preferred.
+    constexpr qint64 cap = 1 << 20;
     QSqlQuery size(m_db), backlog(m_db);
     size.prepare("SELECT COUNT(*) FROM (SELECT 1 FROM articles WHERE feed_id IN (" + feedsSql + ") LIMIT ?)");
     backlog.prepare(filter == ViewFilter::Starred ? "SELECT COUNT(*) FROM (SELECT 1 FROM articles WHERE is_starred = 1 LIMIT ?)"

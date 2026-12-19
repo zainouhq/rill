@@ -1656,12 +1656,19 @@ private slots:
         QCOMPARE(rows.size(), 3000);
         QSet<qint64> held;
         QList<qint64> revived;
+        // Listed rows come in threes that share a date, so ties reach every page.
         for (int i = 0; i < rows.size(); ++i) {
-            if (i % 400 != 7) s.setRead(rows[i].id, true);
-            if (i % 500 == 11) s.setStarred(rows[i].id, true);
+            if (i % 400 < 6 || i % 400 > 8) s.setRead(rows[i].id, true);
+            if (i % 500 >= 9 && i % 500 <= 11) s.setStarred(rows[i].id, true);
             if (i % 700 == 13) held.insert(rows[i].id);
             if (i % 900 == 17) revived << rows[i].id;
         }
+        // A starred backlog elsewhere too, so Starred walks the quiet feed's own index as well.
+        ViewSelector busyList; busyList.kind = ViewKind::Feed; busyList.id = busyFeed;
+        const auto busyRows = s.articles(busyList, 70000, 0, Store::Fields::List);
+        QVERIFY(s.beginBulk());
+        for (int i = 0; i < busyRows.size(); i += 5) s.setStarred(busyRows[i].id, true);
+        QVERIFY(s.endBulk());
         const auto all = s.articles(quietAll, 5000, 0, Store::Fields::List);   // the All filter, after the edits
         for (const auto filter : {ViewFilter::Unread, ViewFilter::Starred}) {
             for (const bool sets : {false, true}) {
@@ -1703,7 +1710,7 @@ private slots:
         QVERIFY(hit && !hit->isRead);
         qInfo() << "all filter next unread ms" << timer.elapsed();
         // The choice behind those pages: the quiet feed walks its own index behind the busy feed's
-        // backlog. The busy feed, an account holding the backlog, and Starred (few starred) do not.
+        // backlogs, for Unread, Next unread and Starred. The busy feed and its account do not.
         ViewSelector quietUnread = quietAll; quietUnread.filter = ViewFilter::Unread;
         ViewSelector busyUnread = quietUnread; busyUnread.id = busyFeed;
         ViewSelector account; account.accountId = acc; account.filter = ViewFilter::Unread;
@@ -1712,7 +1719,7 @@ private slots:
         QCOMPARE(s.walksOwnFeeds(quietAll), std::optional<bool>(true));      // Next unread from All
         QCOMPARE(s.walksOwnFeeds(busyUnread), std::optional<bool>(false));
         QCOMPARE(s.walksOwnFeeds(account), std::optional<bool>(false));
-        QCOMPARE(s.walksOwnFeeds(quietStarred), std::optional<bool>(false));
+        QCOMPARE(s.walksOwnFeeds(quietStarred), std::optional<bool>(true));
         // Reading the backlog changes the answer at once, though it is kept between pages.
         ViewSelector busyAll = quietAll; busyAll.id = busyFeed;
         QVERIFY(s.markAllRead(busyAll, 1000).changed == 60000);
