@@ -981,6 +981,14 @@ private slots:
         shifted.day = {localDay(utc(2, 8)).start - 3600, localDay(utc(2, 8)).end - 3600};
         m.setDay(shifted.day);
         QCOMPARE(m.navigationRow(-1), m.rowForArticle(noon));
+        // Still in the day but not listed (here a search it does not match): J and K continue
+        // from its place, as for any article that left the list.
+        m.setSearchQuery("late");
+        QCOMPARE(m.rowCount(), 1);
+        m.setDay(localDay(utc(2, 8)));
+        QCOMPARE(m.rowCount(), 1);
+        QCOMPARE(m.navigationRow(-1), 0);                            // after "late", where noon was
+        QCOMPARE(m.navigationRow(-1, false), 1);
     }
     void sidebarUnchangedStructureUpdatesInPlace() {
         Store s; QVERIFY(s.open(":memory:"));

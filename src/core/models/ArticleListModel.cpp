@@ -137,10 +137,14 @@ void ArticleListModel::setDay(DayInterval day) {
     m_heldPreviews.clear();
     m_hidden.clear();
     m_clearedPreviews.clear();
+    // An open article from another day sits outside every row of this one. J and K start from
+    // the top instead of continuing from its place. One still in the day keeps its place, even
+    // when a filter or search leaves it out of the list.
+    if (m_current) {
+        const auto open = m_store.articlesByIds({m_current}, Store::Fields::List);
+        if (open.isEmpty() || open.first().publishedAt < day.start || open.first().publishedAt >= day.end) m_current = 0;
+    }
     resetPages(true);
-    // An open article from the previous day sits below every row of this one. J and K start
-    // from the top instead of continuing from its place.
-    if (!m_loadFailed && rowForArticle(m_current) < 0) m_current = 0;
 }
 
 void ArticleListModel::setIncludeHidden(bool include) {
