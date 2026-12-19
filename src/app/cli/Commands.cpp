@@ -380,7 +380,8 @@ bool parseAction(const QStringList& arguments, Action& a) {
 }
 
 QJsonObject requestFor(const Action& a) {
-    QJsonObject request{{"command", a.command == "article" ? QStringLiteral("extract") : a.command}};
+    QJsonObject request{{"command", a.command == "article" ? QStringLiteral("extract") : a.command},
+                        {"library", SingleInstance::libraryIdentity(a.path)}};
     const auto id = [](qint64 value) { return QString::number(value); };
     if (!a.ids.isEmpty()) request["ids"] = a.ids;
     if (a.account) request["account"] = id(a.account);
@@ -585,8 +586,8 @@ int runWrite(const Action& a, char* program) {
     QString target = socket;   // where the process writing the library listens
     const auto unreachable = [&] {
         if (target.isEmpty())   // the library's lock is held, and its holder has not said where it listens
-            return fail(1, QStringLiteral("Another Rill process holds this library (%1.rill-lock) and cannot be reached.")
-                               .arg(QFileInfo(a.path).absoluteFilePath()));
+            return fail(1, QStringLiteral("Another Rill process holds this library (%1.lock) and cannot be reached.")
+                               .arg(SingleInstance::libraryFiles(a.path)));
         return fail(1, "Cannot reach the running Rill instance at " + target);
     };
     const auto notAcknowledged = [] {

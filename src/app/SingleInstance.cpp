@@ -12,6 +12,7 @@
 #include <QThread>
 #include <QUuid>
 #include <cerrno>
+#include <fcntl.h>
 #include <limits>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -162,39 +163,71 @@ static QString libraryKey(const QString& path) {
     return dir.isEmpty() ? file.absoluteFilePath() : QDir(dir).filePath(file.fileName());
 }
 
-bool SingleInstance::claimLibrary(const QString& databasePath, QString* owner) {
-    owner->clear();
-    const QString key = libraryKey(databasePath);
-    auto lock = std::make_unique<QLockFile>(key + ".rill-lock");
-    lock->setStaleLockTime(0);   // held for the whole session: only a dead holder's lock is stale
-    const QString recordPath = key + ".rill-socket";
-    if (lock->tryLock()) {
-        m_library = std::move(lock);
-        QSaveFile record(recordPath);
-        if (record.open(QIODevice::WriteOnly) && record.write(QFile::encodeName(m_path)) >= 0 && record.commit()
-            && QFile::setPermissions(recordPath, QFile::ReadOwner | QFile::WriteOwner))
-            m_ownerFile = recordPath;
-        return true;
+// Qt writes the holder's machine ID on the lock's fourth line; hostnames can change while it runs.
+static bool fromAnotherMachine(const QString& path, const QLockFile& lock) {
+    QFile file(path);
+    if (file.open(QIODevice::ReadOnly)) {
+        const auto lines = file.read(4096).split('\n');
+        const QByteArray machine = lines.value(3).trimmed(), ours = QSysInfo::machineUniqueId();
+        if (!machine.isEmpty() && !ours.isEmpty()) return machine != ours;
     }
-    if (lock->error() != QLockFile::LockFailedError) return true;   // no lock file possible: unguarded, as before
-    // A library in a directory others can write to may hold their lock file: that is not ours to obey.
-    struct stat st;
-    if (::lstat(QFile::encodeName(key + ".rill-lock").constData(), &st) == 0 && st.st_uid != ::getuid()) return true;
-    // A lock from another machine (a shared or synced home) never goes stale here, and its socket is not
-    // reachable from here: leave such a library unguarded, as before.
     qint64 pid = 0;
     QString hostname, application;
-    if (lock->getLockInfo(&pid, &hostname, &application) && !hostname.isEmpty() && hostname != QSysInfo::machineHostName())
-        return true;
+    return lock.getLockInfo(&pid, &hostname, &application) && !hostname.isEmpty() && hostname != QSysInfo::machineHostName();
+}
+
+QString SingleInstance::libraryIdentity(const QString& databasePath) { return libraryKey(databasePath); }
+
+QString SingleInstance::libraryFiles(const QString& databasePath) {
+    const auto hash = QCryptographicHash::hash(libraryKey(databasePath).toUtf8(), QCryptographicHash::Sha256).toHex().left(16);
+    return QFileInfo(defaultSocketPath()).absolutePath() + "/rill-library-" + QString::fromLatin1(hash);
+}
+
+// Record where this process listens, beside the library's lock it holds.
+bool SingleInstance::claimRecord(const QString& recordPath) {
+    QSaveFile record(recordPath);
+    if (record.open(QIODevice::WriteOnly) && record.write(QFile::encodeName(m_path)) >= 0 && record.commit()) {
+        m_ownerFile = recordPath;
+        QFile::setPermissions(recordPath, QFile::ReadOwner | QFile::WriteOwner);   // the directory is private anyway
+    }
+    return true;
+}
+
+bool SingleInstance::claimLibrary(const QString& databasePath, QString* owner) {
+    owner->clear();
+    // In this user's private runtime directory, beside the sockets: no other user can plant these files,
+    // as they could beside a library in a shared directory.
+    const QString base = libraryFiles(databasePath);
+    auto lock = std::make_unique<QLockFile>(base + ".lock");
+    lock->setStaleLockTime(0);   // held for the whole session: only a dead holder's lock is stale
+    const QString recordPath = base + ".socket";
+    if (lock->tryLock()) {
+        m_library = std::move(lock);
+        return claimRecord(recordPath);
+    }
+    if (lock->error() != QLockFile::LockFailedError) return true;   // no lock file possible: unguarded, as before
+    // A runtime directory in a synced or network home can carry a lock from another machine. It never goes
+    // stale here and its socket is not reachable from here. Take it over, so this machine still has one
+    // writer, rather than ignore it and let two local processes write.
+    if (fromAnotherMachine(base + ".lock", *lock) && lock->removeStaleLockFile() && lock->tryLock()) {
+        m_library = std::move(lock);
+        return claimRecord(recordPath);
+    }
     // Another process writes this library through another socket. Leave ours to whoever reaches it next.
     m_server.close();
     m_lock.unlock();
-    // Trust the record only if this user alone can have written it, and it names a socket path.
-    QFile record(recordPath);
-    if (record.open(QIODevice::ReadOnly) && ::fstat(record.handle(), &st) == 0 && S_ISREG(st.st_mode)
-        && st.st_uid == ::getuid() && (st.st_mode & 022) == 0) {
-        const QString path = QFile::decodeName(record.read(MaxMessageSize).trimmed());
-        if (QDir::isAbsolutePath(path)) *owner = path;
+    // Trust the record only if it is this user's own plain file: not a link, a second name or a FIFO that
+    // would block. It must name a socket path.
+    const int fd = ::open(QFile::encodeName(recordPath).constData(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    QFile record;
+    struct stat st;
+    if (fd >= 0 && record.open(fd, QIODevice::ReadOnly, QFileDevice::AutoCloseHandle) && ::fstat(fd, &st) == 0
+        && S_ISREG(st.st_mode) && st.st_nlink == 1 && st.st_uid == ::getuid()) {
+        const QByteArray text = record.read(MaxMessageSize + 1);
+        const QString path = QFile::decodeName(text.trimmed());
+        if (text.size() <= MaxMessageSize && QDir::isAbsolutePath(path)) *owner = path;
+    } else if (fd >= 0 && !record.isOpen()) {
+        ::close(fd);
     }
     return false;
 }

@@ -102,11 +102,12 @@ the same library, the command runs there: the window updates but is never
 raised or focused. Otherwise the command opens the library itself, without a
 window or display, and answers other commands that arrive while it runs.
 Opening the window meanwhile waits for it, up to 30 seconds. Only one process
-ever writes a library: the one holding `<database>.rill-lock` records its
-socket in `<database>.rill-socket`, and commands reach it there even if it was
-started with `--socket`. A Rill started before this version does not take that
-lock, so restart a window started with `--socket` after upgrading. A lock file
-owned by another user or left by another machine is ignored.
+ever writes a library: the one holding that library's lock, kept beside the
+default socket in your private runtime directory, records its socket there,
+and commands reach it even if it was started with `--socket`. A lock left by
+another machine, in a synced home, is taken over. A Rill started before this
+version does not take that lock, so restart a window started with `--socket`
+after upgrading.
 
 ```sh
 rill star 42 43 --json

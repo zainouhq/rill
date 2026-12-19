@@ -102,6 +102,12 @@ void ScriptService::handOff() {
 
 void ScriptService::serve(SingleInstance& instance) {
     connect(&instance, &SingleInstance::requestReceived, this, [this](InstanceRequest* request) {
+        // A request names its library: one that reached a primary with another library open is refused.
+        const auto library = request->body().value("library").toString();
+        if (!library.isEmpty() && library != SingleInstance::libraryIdentity(m_store.databasePath())) {
+            request->finish(failure("The running Rill has another library open. The request was not applied.").toJson());
+            return;
+        }
         const auto cancel = run(request->body(), [request = QPointer(request)](const ScriptReply& reply) {
             if (request) request->finish(reply.toJson());
         });

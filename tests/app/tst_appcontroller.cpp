@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <thread>
 #include "AppController.h"
+#include "SingleInstance.h"
 #include "cli/Service.h"
 #include "Providers.h"
 #include "Settings.h"
@@ -4109,6 +4110,34 @@ private slots:
             const auto object = row.toObject();
             QCOMPARE(object.value("ok").toBool(), object.value("id").toString() != QString::number(down));
         }
+    }
+    void scriptRequestForAnotherLibraryIsRefused() {
+        // A request reaches whichever primary its socket names. It runs only where its library is open.
+        QTemporaryDir dir;
+        Env e(dir.path() + "/feeds.db");
+        QNetworkAccessManager nam;
+        ScriptService service(e.c, e.store, e.engine, &nam);
+        SingleInstance instance(dir.path() + "/rill.sock");
+        QCOMPARE(instance.tryListen(), SingleInstance::Primary);
+        service.serve(instance);
+        const auto feed = e.addFeedWithArticles("https://example.test/feed", 1);
+        const auto id = QString::number(article(e.store, feed, 0));
+        const auto send = [&](const QString& library) -> QJsonObject {
+            SingleInstance::Response response;
+            std::unique_ptr<QThread> client(QThread::create([&] {
+                response = SingleInstance::request(dir.path() + "/rill.sock",
+                                                   {{"command", "star"}, {"ids", QJsonArray{id}}, {"library", library}}, 5000);
+            }));
+            client->start();
+            if (!QTest::qWaitFor([&] { return client->isFinished(); }, 10000)) return {};
+            return response.body;
+        };
+        const auto refused = send(SingleInstance::libraryIdentity(dir.path() + "/other.db"));
+        QCOMPARE(refused.value("exit").toInt(), 1);
+        QVERIFY(refused.value("error").toString().contains("another library"));
+        QVERIFY(!e.store.article(id.toLongLong())->isStarred);
+        QCOMPARE(send(SingleInstance::libraryIdentity(dir.path() + "/./feeds.db")).value("exit").toInt(), 0);
+        QVERIFY(e.store.article(id.toLongLong())->isStarred);
     }
     void scriptUnsubscribeNeedsConfirmation() {
         Env e;

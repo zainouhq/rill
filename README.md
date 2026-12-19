@@ -226,10 +226,11 @@ Useful flags:
   socket (over 106 bytes on Linux or 102 on macOS, or one in a directory within 9 bytes of that)
   is reached through a short alias in `/tmp/rill-<uid>`, a directory only you own, so a deep
   `XDG_RUNTIME_DIR` still works. One process still writes each library: the instance that has it
-  open records its socket in `<database>.rill-socket`, beside its `<database>.rill-lock`, and later
-  launches and commands on that database reach it there, whatever socket they were started with.
-  An older Rill does not take that lock, so restart a window started with `--socket` after
-  upgrading. A lock file owned by another user or left by another machine is ignored.
+  open holds a lock for that library beside the default socket, in your private runtime directory,
+  and records its socket there. Later launches and commands on that database reach it, whatever
+  socket they were started with. An older Rill does not take that lock, so restart a window started
+  with `--socket` after upgrading. Rill run as another user, such as with `sudo`, does not reach
+  your instance.
 - `--width <px>` — set the initial window width (mainly a testing aid).
 
 The full keyboard map is documented inside the app: press `?`, or open Settings (`Ctrl+,`) and

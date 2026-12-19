@@ -178,8 +178,8 @@ int main(int argc, char* argv[]) {
             const bool ours = target == socketPath;
             if (delivery == SingleInstance::Delivery::Failed && (reach.hasExpired() || (ours && !instance.errorString().isEmpty()))) {
                 if (target.isEmpty())   // the library's lock is held, and its holder has not said where it listens
-                    return fail("another Rill process holds this library (" + QFileInfo(dbPath).absoluteFilePath()
-                                + ".rill-lock) and cannot be reached");
+                    return fail("another Rill process holds this library (" + SingleInstance::libraryFiles(dbPath)
+                                + ".lock) and cannot be reached");
                 return fail("cannot reach the running Rill instance at " + target
                             + (ours && !instance.errorString().isEmpty() ? ": " + instance.errorString() : QString()));
             }

@@ -541,7 +541,8 @@ finally:
 # instead of opening the library a second time.
 def library_owner():
     try:
-        return int(Path(os.path.realpath(W) + '.rill-lock').read_text().split()[0])
+        digest = hashlib.sha256(os.path.realpath(W).encode()).hexdigest()[:16]
+        return int(Path(os.environ['XDG_RUNTIME_DIR'], f'rill-library-{digest}.lock').read_text().split()[0])
     except (OSError, ValueError, IndexError):
         return None
 custom = os.path.join(os.environ['XDG_RUNTIME_DIR'], 'custom.sock')

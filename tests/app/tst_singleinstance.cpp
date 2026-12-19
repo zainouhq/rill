@@ -15,6 +15,7 @@
 #include <memory>
 #include <vector>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 #include "SingleInstance.h"
@@ -57,15 +58,17 @@ class tst_singleinstance : public QObject {
     // Every QTemporaryDir and the default alias root live in a short private directory under /tmp, so
     // the paths the tests build keep their intended lengths whatever TMPDIR the runner sets (macOS, CI).
     QTemporaryDir m_root{QStringLiteral("/tmp/rsi-XXXXXX")};
-    QByteArray m_oldTmp = qgetenv("TMPDIR");
+    QByteArray m_oldTmp = qgetenv("TMPDIR"), m_oldRuntime = qgetenv("XDG_RUNTIME_DIR");
 private slots:
     void initTestCase() {
         QVERIFY(m_root.isValid());
         qputenv("TMPDIR", m_root.path().toLocal8Bit());
+        qputenv("XDG_RUNTIME_DIR", m_root.path().toLocal8Bit());   // library locks: never the user's own
         SingleInstance::setAliasRootForTesting(m_root.path());
     }
     void cleanupTestCase() {
         if (m_oldTmp.isEmpty()) qunsetenv("TMPDIR"); else qputenv("TMPDIR", m_oldTmp);
+        if (m_oldRuntime.isEmpty()) qunsetenv("XDG_RUNTIME_DIR"); else qputenv("XDG_RUNTIME_DIR", m_oldRuntime);
         SingleInstance::setAliasRootForTesting(QStringLiteral("/tmp"));
     }
     void firstListensSecondForwards() {
@@ -517,20 +520,27 @@ private slots:
             QVERIFY(!command.ownsLock());   // it gave up its socket, so the next command reaches the owner too
             SingleInstance next(dir.path() + "/derived.sock");
             QCOMPARE(next.tryListen(), SingleInstance::Primary);
-            // A record others could have written, or one that names no absolute path, is not followed.
-            const QString record = QFileInfo(db).canonicalFilePath() + ".rill-socket";
+            // The record lives in the private runtime directory, readable by this user only. One that names
+            // no absolute path is not followed.
+            const QString record = SingleInstance::libraryFiles(db) + ".socket";
+            QVERIFY(record.startsWith(qEnvironmentVariable("XDG_RUNTIME_DIR") + '/'));
             QCOMPARE(QFileInfo(record).permissions() & ~(QFile::ReadOwner | QFile::WriteOwner | QFile::ReadUser | QFile::WriteUser),
                      QFile::Permissions());
-            QVERIFY(QFile::setPermissions(record, QFile::ReadOwner | QFile::WriteOwner | QFile::WriteOther));
             QVERIFY(!next.claimLibrary(db, &owner));
-            QVERIFY(owner.isEmpty());
-            QVERIFY(QFile::setPermissions(record, QFile::ReadOwner | QFile::WriteOwner));
-            QVERIFY(next.tryListen() == SingleInstance::Primary && !next.claimLibrary(db, &owner));
             QCOMPARE(owner, QFileInfo(dir.path() + "/custom.sock").absoluteFilePath());
             QFile relative(record);
             QVERIFY(relative.open(QIODevice::WriteOnly | QIODevice::Truncate));
             relative.write("custom.sock");
             relative.close();
+            QVERIFY(next.tryListen() == SingleInstance::Primary && !next.claimLibrary(db, &owner));
+            QVERIFY(owner.isEmpty());
+            // Nor is a link, even to a file of ours that names an absolute socket path.
+            QFile target(dir.path() + "/elsewhere");
+            QVERIFY(target.open(QIODevice::WriteOnly));
+            target.write(QFile::encodeName(dir.path() + "/custom.sock"));
+            target.close();
+            QVERIFY(QFile::setPermissions(target.fileName(), QFile::ReadOwner | QFile::WriteOwner));
+            QVERIFY(QFile::remove(record) && QFile::link(target.fileName(), record));
             QVERIFY(next.tryListen() == SingleInstance::Primary && !next.claimLibrary(db, &owner));
             QVERIFY(owner.isEmpty());
         }
@@ -550,13 +560,59 @@ private slots:
         QCOMPARE(after.tryListen(), SingleInstance::Primary);
         QVERIFY(after.claimLibrary(db, &owner));
     }
-    void libraryLockFromAnotherMachineIsIgnored() {
-        // A synced or network home can carry a lock written on another machine. It never goes stale here
-        // and its socket is unreachable from here, so it must not lock the library out.
+    void libraryLockSurvivesAHostnameChange() {
+        // A hostname can change while the window runs (a new network on a laptop). Its lock still counts.
         QTemporaryDir dir;
         const QString db = dir.path() + "/feeds.db";
         QVERIFY(QFile(db).open(QIODevice::WriteOnly));
-        QFile lock(QFileInfo(db).canonicalFilePath() + ".rill-lock");
+        SingleInstance window(dir.path() + "/window.sock");
+        QCOMPARE(window.tryListen(), SingleInstance::Primary);
+        QString owner;
+        QVERIFY(window.claimLibrary(db, &owner));
+        QFile lock(SingleInstance::libraryFiles(db) + ".lock");
+        QVERIFY(lock.open(QIODevice::ReadWrite));
+        auto lines = lock.readAll().split('\n');
+        QVERIFY(lines.size() > 3);
+        lines[2] = "renamed-host";
+        QVERIFY(lock.resize(0) && lock.seek(0));
+        lock.write(lines.join('\n'));
+        lock.close();
+        SingleInstance command(dir.path() + "/command.sock");
+        QCOMPARE(command.tryListen(), SingleInstance::Primary);
+        QVERIFY(!command.claimLibrary(db, &owner));
+        QCOMPARE(owner, QFileInfo(dir.path() + "/window.sock").absoluteFilePath());
+    }
+    void unusualSocketRecordsAreNotFollowed() {
+        // A FIFO would block the reader; a second name for another library's record would misroute it.
+        QTemporaryDir dir;
+        const QString db = dir.path() + "/feeds.db", other = dir.path() + "/other.db";
+        QVERIFY(QFile(db).open(QIODevice::WriteOnly) && QFile(other).open(QIODevice::WriteOnly));
+        SingleInstance window(dir.path() + "/window.sock"), second(dir.path() + "/second.sock");
+        QString owner;
+        QVERIFY(window.tryListen() == SingleInstance::Primary && window.claimLibrary(db, &owner));
+        QVERIFY(second.tryListen() == SingleInstance::Primary && second.claimLibrary(other, &owner));
+        const QString record = SingleInstance::libraryFiles(db) + ".socket";
+        QVERIFY(QFile::remove(record));
+        QCOMPARE(::mkfifo(QFile::encodeName(record).constData(), 0600), 0);
+        SingleInstance command(dir.path() + "/command.sock");
+        QElapsedTimer timer;
+        timer.start();
+        QVERIFY(command.tryListen() == SingleInstance::Primary && !command.claimLibrary(db, &owner));
+        QVERIFY(owner.isEmpty() && timer.elapsed() < 2000);
+        QVERIFY(QFile::remove(record));
+        QCOMPARE(::link(QFile::encodeName(SingleInstance::libraryFiles(other) + ".socket").constData(),
+                        QFile::encodeName(record).constData()), 0);
+        QVERIFY(command.tryListen() == SingleInstance::Primary && !command.claimLibrary(db, &owner));
+        QVERIFY(owner.isEmpty());
+    }
+    void libraryLockFromAnotherMachineIsTakenOver() {
+        // A synced or network home can carry a lock written on another machine. It never goes stale here
+        // and its socket is unreachable from here, so it must not lock the library out. Taking it over
+        // keeps one writer on this machine.
+        QTemporaryDir dir;
+        const QString db = dir.path() + "/feeds.db";
+        QVERIFY(QFile(db).open(QIODevice::WriteOnly));
+        QFile lock(SingleInstance::libraryFiles(db) + ".lock");
         QVERIFY(lock.open(QIODevice::WriteOnly));
         lock.write("4242\nrill\nanother-machine\n0123456789abcdef0123456789abcdef\nfedcba9876543210fedcba9876543210\n");
         lock.close();
@@ -568,6 +624,10 @@ private slots:
         QString owner;
         QVERIFY(here.claimLibrary(db, &owner));
         QVERIFY(here.ownsLock());
+        SingleInstance other(dir.path() + "/other.sock");
+        QCOMPARE(other.tryListen(), SingleInstance::Primary);
+        QVERIFY(!other.claimLibrary(db, &owner));
+        QCOMPARE(owner, QFileInfo(dir.path() + "/rill.sock").absoluteFilePath());
     }
     void unsupportedRequestVersionIsRefused() {
         QTemporaryDir dir;

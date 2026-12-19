@@ -65,11 +65,16 @@ public:
     // Stop accepting connections. The lock stays held until destruction.
     void stopListening() { m_server.close(); }
     // After tryListen(): take the library's own lock, so that one process writes it whatever socket each
-    // was started with (--socket). The holder records its socket beside the library. On false, another
+    // was started with (--socket). The holder records its socket next to the lock. On false, another
     // process writes the library: this one has given up its socket, and owner names the socket to forward
-    // to, or is empty while that process is still starting. A library without a writable lock file, or
-    // one locked by another user or another machine, is not guarded, as before.
+    // to, or is empty while that process is still starting. A lock left by another machine is taken over.
+    // Without a usable lock file the library is not guarded, as before.
     bool claimLibrary(const QString& databasePath, QString* owner);
+    // The library's lock (<base>.lock) and socket record (<base>.socket): in this user's private runtime
+    // directory, beside the default socket, keyed by the resolved database path.
+    static QString libraryFiles(const QString& databasePath);
+    // The one spelling of a library file that requests carry, so a primary can refuse one meant for another.
+    static QString libraryIdentity(const QString& databasePath);
     // false: answer launch messages "busy" and drop them, for a primary without a window.
     void setLegacyMessages(bool accept) { m_legacy = accept; }
 
@@ -93,6 +98,7 @@ signals:
 private:
     void readLines(QLocalSocket* socket);
     void handleRequest(QLocalSocket* socket, const QByteArray& line);
+    bool claimRecord(const QString& recordPath);
 
     QString m_path, m_address, m_error;   // configured path (and lock name), socket actually used
     std::unique_ptr<QLockFile> m_library;   // released after the socket lock: declared first
