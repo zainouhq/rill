@@ -49,7 +49,7 @@ private slots:
         const auto path = dir.filePath("subscriptions.db");
         {
             Store s; QVERIFY(s.open(path));
-            QCOMPARE(s.schemaVersion(), 2);
+            QCOMPARE(s.schemaVersion(), 3);
             const auto f = makeFixture(&s);
             auto feed = *s.feed(f.feedA);
             feed.url = "https://new.example/feed";
@@ -60,7 +60,7 @@ private slots:
             s.setRead(article.id, false);
         }
         Store reopened; QVERIFY(reopened.open(path));
-        QCOMPARE(reopened.schemaVersion(), 2);
+        QCOMPARE(reopened.schemaVersion(), 3);
         const auto article = reopened.articles({ViewKind::All}).first();
         QVERIFY(article.isStarred);
         QCOMPARE(reopened.feed(article.feedId)->addressRevision, 1);
@@ -110,7 +110,7 @@ private slots:
         QVERIFY(!q.next());
         QVERIFY(q.exec("DROP TABLE pending_actions"));
         Store retry; QVERIFY(retry.open(path));
-        QCOMPARE(retry.schemaVersion(), 2);
+        QCOMPARE(retry.schemaVersion(), 3);
     }
     void literalRootAndLegacyForeignFolder() {
         QTemporaryDir dir;
@@ -319,6 +319,48 @@ private slots:
         QCOMPARE(s.folders(f.acc).first().parentId.value_or(0), child);
         QVERIFY(!s.moveFolder(child, f.folder));
     }
+    void readingModeUpgradeRollsBackAndRetries() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("v2.db");
+        qint64 a, b, c;
+        {
+            Store s; QVERIFY(s.open(path));
+            const auto f = makeFixture(&s);
+            a = f.feedA; b = f.feedB;
+            FeedRecord fc; fc.accountId = f.acc; fc.url = "https://c/feed"; fc.title = "C"; c = s.upsertFeed(fc);
+        }
+        {
+            const auto cleanup = qScopeGuard([] { QSqlDatabase::removeDatabase("v2"); });
+            auto db = QSqlDatabase::addDatabase("QSQLITE", "v2");
+            db.setDatabaseName(path);
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            QVERIFY(q.exec("ALTER TABLE feeds RENAME COLUMN reading_mode TO always_reader_view"));
+            QVERIFY(q.exec(QString("UPDATE feeds SET always_reader_view=1 WHERE id=%1").arg(b)));
+            // SQLite accepts any integer here; only canonical values may keep their meaning.
+            QVERIFY(q.exec(QString("UPDATE feeds SET always_reader_view=2 WHERE id=%1").arg(c)));
+            QVERIFY(q.exec("UPDATE schema_version SET version=2"));
+            QVERIFY(q.exec("CREATE TRIGGER reject_v3 BEFORE UPDATE ON schema_version BEGIN SELECT RAISE(ABORT,'stop'); END"));
+            Store failed;
+            QVERIFY(!failed.open(path));
+            QVERIFY(q.exec("SELECT version, always_reader_view FROM schema_version, feeds WHERE title='B'"));
+            QVERIFY(q.next());
+            QCOMPARE(q.value(0).toInt(), 2);
+            QCOMPARE(q.value(1).toInt(), 1);
+            q.finish();
+            QVERIFY(q.exec("DROP TRIGGER reject_v3"));
+        }
+        {
+            Store s; QVERIFY(s.open(path));
+            QCOMPARE(s.feed(a)->readingMode, ReadingMode::Feed);
+            QCOMPARE(s.feed(b)->readingMode, ReadingMode::Reader);
+            QCOMPARE(s.feed(c)->readingMode, ReadingMode::Reader);      // a legacy true, never Website
+            QVERIFY(s.setFeedReadingMode(b, ReadingMode::Website));
+        }
+        Store reopened; QVERIFY(reopened.open(path));
+        QCOMPARE(reopened.feed(b)->readingMode, ReadingMode::Website);
+    }
+
     void populatedLibraryReopensWithIndexesAndCascades() {
         QTemporaryDir dir;
         const QString path = dir.filePath("v1.db");
@@ -329,6 +371,7 @@ private slots:
             QVERIFY(db.open());
             QSqlQuery q(db);
             QVERIFY(q.exec("PRAGMA foreign_keys = ON"));
+            QVERIFY(q.exec("ALTER TABLE feeds RENAME COLUMN reading_mode TO always_reader_view"));
             // The v1 queue had no delivery information, even for requests on the wire.
             QVERIFY(q.exec("ALTER TABLE pending_actions DROP COLUMN delivery_started"));
             QVERIFY(q.exec("UPDATE schema_version SET version=1"));
@@ -342,6 +385,7 @@ private slots:
                 "(12, 8, 'tag:2', 'tag:2', 'Remote okapi', 3, 'shy', NULL, 0, 0, 3)",
                 "INSERT INTO pending_actions(id, account_id, article_id, action, scope, created_at, attempts) VALUES "
                 "(20, 2, 11, 'star', NULL, 5, 2), (21, 2, NULL, 'mark_all_read', 'feed:8|9', 6, 0)",
+                "UPDATE feeds SET always_reader_view=1 WHERE id=8",
                 "DELETE FROM articles WHERE id = 12",
             };
             for (const QString& stmt : seed) QVERIFY2(q.exec(stmt), qPrintable(q.lastError().text() + " in " + stmt));
@@ -366,12 +410,14 @@ private slots:
         {
             Store s; QString err;
             QVERIFY2(s.open(path, &err), qPrintable(err));
-            QCOMPARE(s.schemaVersion(), 2);
+            QCOMPARE(s.schemaVersion(), 3);
             QCOMPARE(s.accounts().size(), 2);
             QCOMPARE(s.account(2)->authToken, "tok");
             QCOMPARE(s.account(2)->lastSyncAt, 1234);
             QCOMPARE(s.folders(2).size(), 1);
             QCOMPARE(*s.feed(8)->folderId, 5);
+            QCOMPARE(s.feed(3)->readingMode, ReadingMode::Feed);
+            QCOMPARE(s.feed(8)->readingMode, ReadingMode::Reader);
             QCOMPARE(s.feed(3)->etag, "\"e\"");
             const auto giraffe = *s.article(11);
             QVERIFY(giraffe.isRead); QVERIFY(giraffe.isStarred);
@@ -548,14 +594,14 @@ private slots:
         QCOMPARE(s.feeds(acc)[0].title, "E2");
         QCOMPARE(spy.count(), 2);
         auto got = *s.feed(id);
-        got.etag = "W/\"abc\""; got.failCount = 3; got.lastError = "boom"; got.nextRefreshAt = 99; got.alwaysReaderView = true;
+        got.etag = "W/\"abc\""; got.failCount = 3; got.lastError = "boom"; got.nextRefreshAt = 99; got.readingMode = ReadingMode::Reader;
         s.updateFeed(got);
         got = *s.feed(id);
         QCOMPARE(got.etag, "W/\"abc\"");
         QCOMPARE(got.failCount, 3);
         QCOMPARE(got.lastError, "boom");
         QCOMPARE(got.nextRefreshAt, 99);
-        QVERIFY(got.alwaysReaderView);
+        QCOMPARE(got.readingMode, ReadingMode::Reader);
         QVERIFY(!got.folderId.has_value());
         FolderRecord folder; folder.accountId = acc; folder.title = "T";
         got.folderId = s.upsertFolder(folder);

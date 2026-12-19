@@ -37,6 +37,124 @@ TestCase {
         App.viewMode = 0; App.selectView(3, 0); tryCompare(App.articles, "count", 5)
     }
 
+    function test_websiteFocusFromSidebar() {
+        const win = makeWin(1400, true)
+        activate(win)
+        const first = App.articles.articleIdAt(0)
+        const feed = App.articleDetails(first).feedId
+        App.openFeedMenuAction(feed, "reading:website")
+        try {
+            keyClick(Qt.Key_Left)
+            compare(win.focusedPane, 1)
+            tryCompare(win.parts.list, "x", 241)
+            mouseClick(win.contentItem, 300, 40)
+            compare(win.currentArticleId, first)
+            verify(win.browserOpen)
+            compare(win.focusedPane, 3)
+            lineSpy.clear(); lineSpy.target = win.parts.view
+            keyClick(Qt.Key_Down)
+            compare(lineSpy.count, 1)
+            compare(win.currentArticleId, first)
+            keyClick(Qt.Key_J)
+            compare(win.currentArticleId, App.articles.articleIdAt(1))
+            verify(focusVisible(win))
+        } finally {
+            App.openFeedMenuAction(feed, "reading:feed")
+        }
+    }
+
+    // A page that closed itself hands focus back to the list it took it from, so the next keys
+    // walk the list again and Right can reopen it. Stack mode keeps reading in the article pane.
+    function test_websiteCloseReturnsFocus_data() {
+        return [{tag: "stack", width: 480, back: 3}, {tag: "overlay", width: 900, back: 2}, {tag: "three", width: 1400, back: 2}]
+    }
+    function test_websiteCloseReturnsFocus(data) {
+        const win = makeWin(data.width, true)
+        activate(win)
+        const list = win.parts.list
+        const site = App.articleDetails(App.articles.articleIdAt(4)).feedId
+        verify(site !== App.articleDetails(App.articles.articleIdAt(0)).feedId)
+        App.openFeedMenuAction(site, "reading:website")
+        try {
+            win.focusPane(2)
+            list.activate(4)
+            verify(win.browserOpen)
+            compare(win.focusedPane, 3)
+            list.activate(0)
+            verify(!win.browserOpen)
+            compare(win.focusedPane, data.back)
+            verify(focusVisible(win))
+            if (data.back === 2) {
+                keyClick(Qt.Key_Right)
+                verify(win.browserOpen)
+                compare(win.focusedPane, 3)
+                keyClick(Qt.Key_Escape)
+                verify(!win.browserOpen)
+                compare(win.focusedPane, 2)
+            }
+            // T reads the same story in place: focus stays on it and Down scrolls, not selects.
+            list.activate(4)
+            verify(win.browserOpen)
+            const shown = win.currentArticleId
+            keyClick(Qt.Key_T)
+            verify(!win.browserOpen)
+            compare(win.focusedPane, 3)
+            keyClick(Qt.Key_Down)
+            compare(win.currentArticleId, shown)
+        } finally {
+            App.openFeedMenuAction(site, "reading:feed")
+        }
+    }
+
+    function test_readingModes_data() {
+        const rows = []
+        for (const width of [480, 900, 1400])
+            for (const theme of test_mixedConfirmation_data())
+                rows.push({tag: width + "-" + theme.tag, width, dark: theme.dark, size: theme.size})
+        return rows
+    }
+    function test_readingModes(data) {
+        const win = makeWin(data.width, true)
+        activate(win)
+        const view = win.parts.view
+        const feed = App.articles.articleIdAt(0)
+        const website = App.articles.articleIdAt(4)
+        const siteFeed = App.articleDetails(website).feedId
+        verify(siteFeed !== App.articleDetails(feed).feedId)
+        const reader = TestSeed.addArticle("Delayed", "<p>Original</p>", "http://127.0.0.1/held/mode")
+        bulkFeed = App.articleDetails(reader).feedId
+        App.openFeedMenuAction(bulkFeed, "reading:reader")
+        App.openFeedMenuAction(siteFeed, "reading:website")
+        try {
+            verify(TestSeed.setTheme(data.dark, data.size))
+            win.showArticle(reader)
+            verify(view.readerLoading)
+            win.showArticle(website)
+            verify(win.browserOpen)
+            verify(TestSeed.releaseReader(true, "<p>Cached</p>"))
+            verify(win.browserOpen && !view.readerView)
+            compare(view.info.id, website)
+            keyClick(Qt.Key_Escape)
+            verify(!win.browserOpen && focusVisible(win))
+            compare(App.feedDetails(siteFeed).readingMode, "website")
+            win.showArticle(reader)
+            verify(view.readerView && !view.readerLoading)
+            compare(view.displayedContent.body, "<p>Cached</p>")
+            keyClick(Qt.Key_T)
+            verify(!view.readerView)
+            compare(App.feedDetails(bulkFeed).readingMode, "reader")
+            win.showArticle(website)
+            verify(win.browserOpen)
+            win.showArticle(feed)
+            verify(!win.browserOpen && !view.readerView && focusVisible(win))
+            compare(view.info.id, feed)
+        } finally {
+            TestSeed.setTheme(true, 12)
+            App.openFeedMenuAction(siteFeed, "reading:feed")
+            TestSeed.releaseReader(false, "")
+        }
+    }
+
     function test_nextAfterRetry_data() {
         return [{tag: "Return", key: Qt.Key_Return}, {tag: "Enter", key: Qt.Key_Enter},
                 {tag: "Space", key: Qt.Key_Space}]
