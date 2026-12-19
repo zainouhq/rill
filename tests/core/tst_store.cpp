@@ -1546,7 +1546,7 @@ private slots:
         for (auto it = byFeed.cbegin(); it != byFeed.cend(); ++it) QVERIFY(s.upsertArticles(it.key(), *it, 100).ok);
         for (const auto& row : s.articles({ViewKind::All}, 1000)) {
             if (next() % 3 == 0) s.setRead(row.id, true);
-            if (next() % 4 == 0) s.setStarred(row.id, true);
+            if (next() % 3 != 0) s.setStarred(row.id, true);   // enough that Starred also merges
         }
         FilterRule rule; rule.pattern = "sponsored";
         QVERIFY(s.saveFilterRule(rule).error.isEmpty());
@@ -1747,7 +1747,6 @@ private slots:
         // A backlog elsewhere: the lopsided account's 31k articles stay unread.
         {
             ViewSelector backlog; backlog.accountId = lopsidedAcc;
-            QSet<qint64> lopsidedIds;
             for (const auto& row : s.articles(backlog, 40000, 0, Store::Fields::List)) s.setRead(row.id, false);
             ViewSelector few; few.kind = ViewKind::Folder; few.id = archiveId; few.filter = ViewFilter::Unread;
             QElapsedTimer timer; timer.start();

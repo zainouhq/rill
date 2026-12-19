@@ -1546,7 +1546,8 @@ ArticlePage Store::queryArticles(const ViewSelector& view, const SearchQuery& qu
     // reached the end of the list. Otherwise the scope is sparse and falls through. The window
     // is at most 32768 rows, and a version 4 library, without the index that orders it, skips it.
     const bool scoped = view.kind == ViewKind::Folder || (view.kind == ViewKind::All && view.accountId != 0);
-    if (scoped && match->isEmpty() && offset <= 0 && limit > 0 && hasOrderedIndex()) {
+    if (scoped && match->isEmpty() && offset <= 0 && limit > 0 && limit <= std::max(s_orderedWindow, 32768)
+        && hasOrderedIndex()) {
         // The window and its size must come from one snapshot, or deletions in between could
         // make a short page look like the end of the list.
         if (!snapshot.isActive() && !pinSnapshot(snapshot)) return {{}, {}, false};
@@ -1581,7 +1582,7 @@ ArticlePage Store::queryArticles(const ViewSelector& view, const SearchQuery& qu
     // smaller than that would be read whole either way, so under All the merge runs only when
     // the scope holds clearly more articles than it would read. Unread, Starred and Next unread
     // otherwise walk every flagged row of the library through the flag's index; the merge walks
-    // at most the scope's rows, so it runs when the library has more flagged rows than that.
+    // at most the scope's rows, so it runs when the library has over twice as many flagged rows.
     const bool flagged = view.filter != ViewFilter::All || scan == Scan::Unread;
     if (scoped && match->isEmpty() && offset <= 0 && limit > 0) {
         if (!snapshot.isActive() && !pinSnapshot(snapshot)) return {{}, {}, false};   // one snapshot for every feed
