@@ -1759,12 +1759,23 @@ private slots:
         auto moved = *s.feed(busy); moved.folderId = inbox;
         QVERIFY(s.updateFeed(moved));
         QCOMPARE(s.walksOwnFeeds(folder), std::optional<bool>(false));
-        // Another connection reads the backlog.
+        QCOMPARE(s.walksOwnFeeds(quietUnread), std::optional<bool>(true));   // answered again after the move
+        // Another connection reads the backlog: only its commit tells this Store.
         {
             Store other; QVERIFY(other.open(path));
             ViewSelector busyAll; busyAll.kind = ViewKind::Feed; busyAll.id = busy;
             QVERIFY(other.markAllRead(busyAll, 1000).changed == 20000);
         }
+        QCOMPARE(s.walksOwnFeeds(quietUnread), std::optional<bool>(false));
+        // A batch that rolls back takes the answers given inside it along.
+        QVERIFY(s.beginBulk());
+        FeedRecord temp; temp.accountId = acc; temp.url = "https://temp/feed"; temp.title = "temp";
+        const qint64 tempFeed = s.upsertFeed(temp);
+        QList<ParsedItem> tempItems;
+        for (int i = 0; i < 2000; ++i) tempItems << item("temp" + QString::number(i), "temp", 4);
+        QVERIFY(s.upsertArticles(tempFeed, tempItems, 100).ok);
+        QCOMPARE(s.walksOwnFeeds(quietUnread), std::optional<bool>(true));
+        QVERIFY(!s.endBulk(false));
         QCOMPARE(s.walksOwnFeeds(quietUnread), std::optional<bool>(false));
         // A new backlog elsewhere. Every answer counts as costly here: kept, then let go.
         const auto previous = Store::setDecisionReuse({0, 60000});
