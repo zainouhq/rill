@@ -8,6 +8,7 @@ SidebarModel::SidebarModel(Store& store, ViewFilter mode, DayInterval today, QOb
     : QAbstractListModel(parent), m_store(store), m_today(today), m_mode(mode) {
     connect(&m_store, &Store::feedsChanged, this, &SidebarModel::rebuild);
     connect(&m_store, &Store::accountsChanged, this, &SidebarModel::rebuild);
+    connect(&m_store, &Store::tagsChanged, this, &SidebarModel::rebuild);
     connect(&m_store, &Store::articlesChanged, this, &SidebarModel::refreshCounts);
     connect(&m_store, &Store::feedStateChanged, this, &SidebarModel::onFeedStateChanged);
     rebuild();
@@ -65,6 +66,7 @@ void SidebarModel::setHeld(ViewKind kind, qint64 id) {
 bool SidebarModel::contains(ViewKind kind, qint64 id) const {
     if (kind == ViewKind::Feed) return m_feedIds.contains(id);
     if (kind == ViewKind::Folder) return m_folderIds.contains(id);
+    if (kind == ViewKind::Tag) return m_tagIds.contains(id);
     return true;
 }
 
@@ -72,6 +74,7 @@ bool SidebarModel::shows(ViewKind kind, qint64 id) const {
     if (m_mode == ViewFilter::All) return true;
     if (kind == ViewKind::Feed) return m_shownFeeds.contains(id);
     if (kind == ViewKind::Folder) return m_shownFolders.contains(id);
+    if (kind == ViewKind::Tag) return m_shownTags.contains(id);
     return true;
 }
 
@@ -80,6 +83,13 @@ QSet<qint64> SidebarModel::withSomethingToShow(const UnreadCounts& counts) const
     QSet<qint64> out;
     for (auto it = perFeed.cbegin(); it != perFeed.cend(); ++it)
         if (it.value() > 0) out.insert(it.key());
+    return out;
+}
+
+QSet<qint64> SidebarModel::tagsWithSomethingToShow(const UnreadCounts& counts) const {
+    QSet<qint64> out;
+    for (const auto& [tag, n] : (m_mode == ViewFilter::Starred ? counts.starredPerTag : counts.perTag).asKeyValueRange())
+        if (n > 0) out.insert(tag);
     return out;
 }
 
@@ -99,11 +109,18 @@ void SidebarModel::computeShown(QSet<qint64>& feeds, QSet<qint64>& folders) cons
     if (m_heldKind == ViewKind::Folder) showPath(m_heldId);
 }
 
+QSet<qint64> SidebarModel::shownTags() const {
+    if (m_mode == ViewFilter::All) return m_tagIds;
+    auto tags = m_nonEmptyTags;
+    if (m_heldKind == ViewKind::Tag) tags.insert(m_heldId);
+    return tags & m_tagIds;
+}
+
 bool SidebarModel::shownSetChanged() const {
     if (m_mode == ViewFilter::All) return false;
     QSet<qint64> feeds, folders;
     computeShown(feeds, folders);
-    return feeds != m_shownFeeds || folders != m_shownFolders;
+    return feeds != m_shownFeeds || folders != m_shownFolders || shownTags() != m_shownTags;
 }
 
 int SidebarModel::rowForView(int viewKind, const QVariant& itemIdValue) const {
@@ -213,6 +230,7 @@ int SidebarModel::countFor(const Row& row, const UnreadCounts& counts) const {
     }
     if (row.kind == "folder") return (starred ? counts.starredPerFolder : counts.perFolder).value(row.itemId);
     if (row.kind == "feed") return (starred ? counts.starredPerFeed : counts.perFeed).value(row.itemId);
+    if (row.kind == "tag") return (starred ? counts.starredPerTag : counts.perTag).value(row.itemId);
     if (row.kind == "account") return perAccount.value(row.accountId);
     return 0;
 }
@@ -251,10 +269,11 @@ void SidebarModel::rebuild() {
     if (!m_store.beginBulk()) return;
     const auto counts = m_store.unreadCounts(m_includeHidden, m_today);
     const auto accounts = m_store.accounts();
+    const auto tags = m_store.tags();
     QHash<qint64, SubscriptionTree> trees;
     for (const auto& acc : accounts)
         if (acc.kind != "readlater") trees.insert(acc.id, m_store.subscriptions(acc.id));
-    if (!m_store.endBulk()) return;
+    if (!m_store.endBulk() || !tags) return;
 
     QList<Row> rows;
     const auto smart = [](const QString& title, ViewKind k) { Row r; r.kind = "smart"; r.title = title; r.viewKind = int(k); return r; };
@@ -262,6 +281,7 @@ void SidebarModel::rebuild() {
     rows << smart(top, ViewKind::All) << smart("Today", ViewKind::Today) << smart("Read Later", ViewKind::ReadLater);
 
     m_nonEmpty = withSomethingToShow(counts);
+    m_nonEmptyTags = tagsWithSomethingToShow(counts);
     m_failing.clear();
     m_folderOf.clear();
     m_parentOf.clear();
@@ -269,8 +289,20 @@ void SidebarModel::rebuild() {
     m_folderIds.clear();
     m_localAccounts.clear();
     m_readLaterAccount = 0;
+    for (const auto& acc : accounts)
+        if (acc.kind == "readlater") m_readLaterAccount = acc.id;
+    m_tagIds.clear();
+    if (m_readLaterAccount && (!m_accountFilter || m_accountFilter == m_readLaterAccount))
+        for (const auto& tag : *tags) m_tagIds.insert(tag.id);
+    m_shownTags = shownTags();
+    for (const auto& tag : *tags) {
+        if (!m_shownTags.contains(tag.id)) continue;
+        Row r; r.kind = "tag"; r.title = tag.label; r.itemId = tag.id; r.viewKind = int(ViewKind::Tag);
+        r.accountId = m_readLaterAccount; r.depth = 1;
+        rows << r;
+    }
     for (const auto& acc : accounts) {
-        if (acc.kind == "readlater") { m_readLaterAccount = acc.id; continue; }
+        if (acc.kind == "readlater") continue;
         if (acc.kind == "local") m_localAccounts.insert(acc.id);
         const bool included = !m_accountFilter || acc.id == m_accountFilter;
         const auto tree = trees.value(acc.id);
@@ -323,7 +355,8 @@ void SidebarModel::rebuild() {
 void SidebarModel::refreshCounts() {
     const auto counts = m_store.unreadCounts(m_includeHidden, m_today);
     m_nonEmpty = withSomethingToShow(counts);
-    if (shownSetChanged()) { rebuild(); return; }   // a feed gained or lost its last article to show
+    m_nonEmptyTags = tagsWithSomethingToShow(counts);
+    if (shownSetChanged()) { rebuild(); return; }   // a feed or tag gained or lost its last article to show
     for (int i = 0; i < m_rows.size(); ++i) {
         const int n = countFor(m_rows[i], counts);
         if (n == m_rows[i].unread) continue;

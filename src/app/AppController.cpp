@@ -72,6 +72,9 @@ AppController::AppController(Store& store, SyncEngine& engine, Settings& setting
     connect(&m_store, &Store::feedsChanged, this, [this] {
         if (!m_sidebar.contains(m_view.kind, m_view.id)) openView(int(ViewKind::All), 0);
     });
+    // The sidebar connected first, so its rows already show the change.
+    connect(&m_store, &Store::tagsChanged, this, &AppController::leaveRemovedTag);
+    connect(&m_store, &Store::tagsChanged, this, &AppController::articleDetailsChanged);
     connect(&m_store, &Store::pendingActionsChanged, this, &AppController::updatePendingCount);
     connect(&m_settings, &Settings::changed, this, &AppController::applySettings);
     connect(&m_store, &Store::filterRulesChanged, this, &AppController::hideRulesChanged);
@@ -1041,7 +1044,10 @@ QVariantMap AppController::articleDetails(const QVariant& id) {
     const auto feed = m_store.feed(a->feedId);
     const auto account = feed ? m_store.account(feed->accountId) : std::nullopt;
     const auto actions = account ? articleActions(*account) : ArticleActions{};
-    return {{"canMarkRead", actions.read}, {"canStar", actions.star}, {"id", itemKey(a->id)}, {"title", a->title}, {"url", a->url}, {"author", a->author}, {"publishedAt", a->publishedAt},
+    const bool saved = account && account->kind == "readlater";
+    QStringList tags;
+    if (saved) for (const auto& tag : m_store.articleTags(a->id).value_or(QList<TagRecord>())) tags << tag.label;
+    return {{"saved", saved}, {"tags", tags}, {"canMarkRead", actions.read}, {"canStar", actions.star}, {"id", itemKey(a->id)}, {"title", a->title}, {"url", a->url}, {"author", a->author}, {"publishedAt", a->publishedAt},
             {"summary", a->summary}, {"feedTitle", feed ? displayTitle(*feed) : QString()}, {"feedId", a->feedId},
             {"accountId", feed ? feed->accountId : 0}, {"isRead", m_articles.displayedRead(*a)}, {"isStarred", m_articles.displayedStar(*a)},
             {"hasWebLink", isWebUrl(QUrl(a->url))}, {"hasReader", !a->readerHtml.isEmpty()}, {"readingMode", readingModeName(feed ? feed->readingMode : ReadingMode::Feed)}};
