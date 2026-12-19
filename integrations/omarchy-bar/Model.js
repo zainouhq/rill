@@ -84,17 +84,21 @@ function actionArgs(cfg, verb, id) {
     return [verb, id].concat(common(cfg)).concat(["--timeout", String(ACTION_TIMEOUT[verb])])
 }
 
-// Refresh what the filter shows. Read Later has no feeds of its own: refreshing it refreshes everything.
-function refreshArgs(cfg, filter, accounts) {
+// Refresh what the filter shows. Read Later has no feeds of its own: refreshing its account or its one feed
+// refreshes everything.
+function refreshArgs(cfg, filter, accounts, feeds) {
     var f = filter || {}
     var args = ["refresh"].concat(common(cfg)).concat(["--timeout", String(cfg.refreshTimeoutSec)])
-    if (isId(f.feed)) return args.concat(["--feed", f.feed])
-    if (isId(f.account)) {
-        var list = accounts || []
-        for (var i = 0; i < list.length; i++)
-            if (list[i].id === f.account && list[i].kind === "readlater") return args
-        return args.concat(["--account", f.account])
+    var account = f.account
+    if (isId(f.feed)) {
+        for (var j = 0; j < (feeds || []).length; j++) if (feeds[j].id === f.feed) account = feeds[j].accountId
     }
+    if (isId(account)) {
+        for (var i = 0; i < (accounts || []).length; i++)
+            if (accounts[i].id === account && accounts[i].kind === "readlater") return args
+    }
+    if (isId(f.feed)) return args.concat(["--feed", f.feed])
+    if (isId(f.account)) return args.concat(["--account", f.account])
     return args
 }
 
@@ -183,14 +187,33 @@ function failure(run) {
     if (!run || run.started !== true || run.code === 127) return { problem: "missing", detail: "" }
     if (run.timedOut === true) return { problem: "timeout", detail: "" }
     var err = typeof run.stderr === "string" ? run.stderr : ""
-    // A Rill without the command-line interface reads --json as an unknown launch option.
-    if (/Unknown option/.test(err)) return { problem: "unsupported", detail: "" }
+    // A Rill without the command-line interface reads --json as an unknown launch option, and one from
+    // before `rill open` does not know that command.
+    if (/Unknown option|Unknown command/.test(err)) return { problem: "unsupported", detail: "" }
     var lines = err.split("\n")
     for (var i = 0; i < lines.length; i++) {
         var line = plainLine(lines[i], MAX_DETAIL)
         if (line !== "") return { problem: "failed", detail: line }
     }
     return { problem: "failed", detail: "" }
+}
+
+// The panel's cursor after the list changed: the same story if it is still there, otherwise the one now at its
+// place, on the story itself rather than a button of another story.
+function keepSelection(stories, selectedId, lastIndex, stop) {
+    var list = stories || []
+    for (var i = 0; i < list.length; i++) if (list[i].id === selectedId) return { id: selectedId, stop: stop }
+    if (list.length === 0) return { id: "", stop: 0 }
+    return { id: list[Math.max(0, Math.min(lastIndex, list.length - 1))].id, stop: 0 }
+}
+
+// The environment for Rill's commands: Omarchy's shell runs with overrides of its own (no Qt platform theme,
+// no desktop portal, its allocator settings) that its launched apps must not inherit, as Util.childEnvPrefix()
+// undoes them. A window that `rill open` starts inherits this. null unsets a variable.
+function childEnvironment(savedTheme) {
+    return { MALLOC_CONF: null, QT_NO_XDG_DESKTOP_PORTAL: null, OMARCHY_CHILD_QT_QPA_PLATFORMTHEME: null,
+             OMARCHY_STARTUP_BACKGROUND: null, OMARCHY_STARTUP_COVER_IMAGE: null,
+             QT_QPA_PLATFORMTHEME: typeof savedTheme === "string" && savedTheme !== "" ? savedTheme : null }
 }
 
 // A notification body is markup: escape text from Rill so it shows as written.
@@ -257,7 +280,7 @@ if (typeof module !== "undefined") {
         isId: isId, plainLine: plainLine, config: config, statusArgs: statusArgs, storiesArgs: storiesArgs,
         listArgs: listArgs, actionArgs: actionArgs, refreshArgs: refreshArgs, parse: parse, parseStatus: parseStatus,
         parseStories: parseStories, parseFeeds: parseFeeds, parseAccounts: parseAccounts, parseRefresh: parseRefresh,
-        failure: failure, notificationText: notificationText, countLabel: countLabel, age: age, feedTitles: feedTitles, filterOptions: filterOptions,
+        failure: failure, childEnvironment: childEnvironment, keepSelection: keepSelection, notificationText: notificationText, countLabel: countLabel, age: age, feedTitles: feedTitles, filterOptions: filterOptions,
         filterFrom: filterFrom, filterValue: filterValue
     }
 }

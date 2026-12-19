@@ -20,13 +20,15 @@ status)
     if [[ $scenario == empty ]]; then envelope '"unread":0,'; else envelope '"unread":2,'; fi ;;
 articles)
     if [[ $scenario == empty ]]; then envelope '"items":[],"next":null,'
+    elif [[ $scenario == environment ]]; then
+        envelope "\"items\":[{\"feedId\":\"3\",\"hidden\":false,\"id\":\"12\",\"publishedAt\":1,\"read\":false,\"starred\":false,\"title\":\"malloc=${MALLOC_CONF-unset} portal=${QT_NO_XDG_DESKTOP_PORTAL-unset} theme=${QT_QPA_PLATFORMTHEME-unset} saved=${OMARCHY_CHILD_QT_QPA_PLATFORMTHEME-unset}\"}],\"next\":null,"
     else envelope '"items":[{"feedId":"3","hidden":false,"id":"12","publishedAt":1700000100,"read":false,"starred":false,"title":"<b>Bold</b> <img src=\"https://example.invalid/t\">"},{"feedId":"4","hidden":false,"id":"11","publishedAt":1700000000,"read":false,"starred":true,"title":"Second"}],"next":null,'
     fi ;;
 star|unstar|read|unread) envelope '"changed":1,' ;;
 open) envelope "\"item\":{\"id\":\"$2\"}," ;;
 refresh)
     case "$scenario" in
-    hung) exec sleep 120 ;;   # ignores --timeout: only the plugin's watchdog ends it
+    hung) exec -a "$0 hung" sleep 120 ;;   # ignores --timeout: only the plugin's watchdog ends it
     slow) sleep 2; echo "Timed out after 1 s." >&2; exit 1 ;;
     offline)
         envelope '"accounts":[{"id":"1","ok":true},{"id":"5","ok":false}],'

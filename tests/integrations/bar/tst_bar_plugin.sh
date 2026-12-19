@@ -17,7 +17,7 @@ mkdir -p "$work/home" "$work/run" "$work/shell"
 # Quickshell imports only from inside its config folder: run the harness beside a copy of the plugin.
 cp "$here/harness.qml" "$work/shell/"
 cp -R "$plugin" "$work/shell/plugin"
-for scenario in normal empty malformed unsupported old nolibrary slowquery slow hung offline; do
+for scenario in normal empty malformed unsupported old nolibrary slowquery slow hung offline environment; do
     mkdir -p "$work/bin/$scenario"
     ln -s "$here/fake-rill" "$work/bin/$scenario/rill"
 done
@@ -32,6 +32,8 @@ status=0
 output=$(env -u WAYLAND_DISPLAY -u DISPLAY HOME="$work/home" XDG_RUNTIME_DIR="$work/run" \
     XDG_CONFIG_HOME="$work/home/config" XDG_STATE_HOME="$work/home/state" XDG_CACHE_HOME="$work/home/cache" \
     QT_QPA_PLATFORM=offscreen FAKE_RILL_DIR="$work" FAKE_RILL_BIN="$work/bin" \
+    MALLOC_CONF=background_thread:true QT_NO_XDG_DESKTOP_PORTAL=1 QT_QPA_PLATFORMTHEME= \
+    OMARCHY_CHILD_QT_QPA_PLATFORMTHEME=qtengine \
     timeout 150 quickshell --no-color -p "$work/shell/harness.qml" 2>&1) || status=$?
 grep -E '(PASS|FAIL|DONE|ERROR|WARN.*(harness|RillClient|Model))' <<<"$output" | sed 's/^ *//' || true
 if [[ $status != 0 ]] || ! grep -q 'DONE 0 failed' <<<"$output" || grep -q 'FAIL ' <<<"$output"; then

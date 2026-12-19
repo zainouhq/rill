@@ -42,6 +42,7 @@ Panel {
   property string selectedId: ""
   property int storyStop: 0          // 0 the story, 1 star, 2 mark read
   readonly property int storyIndex: indexOf(selectedId)
+  property int lastStoryIndex: -1    // where the selected story was, for when a poll removes it
   readonly property var headerStops: ["filter", "refresh", "rill"]
 
   readonly property bool unavailable: rill.problem !== ""
@@ -139,10 +140,11 @@ Panel {
     if (i < rill.stories.length) root.selectedId = rill.stories[i].id
   }
   function ensureCursor() {
-    if (root.focusSection === "stories" && root.storyIndex < 0) {
-      if (rill.stories.length > 0) root.selectedId = rill.stories[0].id
-      else root.focusSection = "header"
-    }
+    if (root.focusSection !== "stories") return
+    var keep = Model.keepSelection(rill.stories, root.selectedId, root.lastStoryIndex, root.storyStop)
+    root.selectedId = keep.id
+    root.storyStop = keep.stop
+    if (keep.id === "") root.focusSection = "header"
   }
   function activateCursor() {
     if (!root.cursorActive) return
@@ -184,7 +186,11 @@ Panel {
       Util.notify("Rill", Model.notificationText(root.noticeText()), "normal")
     }
   }
-  onStoryIndexChanged: if (root.storyList && root.storyIndex >= 0) root.storyList.positionViewAtIndex(root.storyIndex, ListView.Contain)
+  onStoryIndexChanged: {
+    if (root.storyIndex < 0) return
+    root.lastStoryIndex = root.storyIndex
+    if (root.storyList) root.storyList.positionViewAtIndex(root.storyIndex, ListView.Contain)
+  }
 
   ShellIpc {
     target: root.ipcTarget
@@ -231,11 +237,16 @@ Panel {
       blocked: filter.popupOpen
       onMoveRequested: function(dx, dy) { root.moveCursor(dx, dy) }
       onActivateRequested: root.activateCursor()
-      onDeleteRequested: if (root.focusSection === "stories") root.markRead(root.selectedStory())
+      onDeleteRequested: {
+        if (!root.cursorActive) root.moveCursor(0, 0)
+        else if (root.focusSection === "stories") root.markRead(root.selectedStory())
+      }
       onCloseRequested: root.close()
       onTabRequested: function(direction) { root.switchPanel(direction) }
       onTextKey: function(t) {
         var k = t.toLowerCase()
+        // A story's keys act only once the cursor shows which story: the first press shows it, as a move does.
+        if ((k === "s" || k === "m" || k === "o") && !root.cursorActive) { root.moveCursor(0, 0); return }
         if (k === "s") root.toggleStar(root.selectedStory())
         else if (k === "m") root.markRead(root.selectedStory())
         else if (k === "o") root.openStory(root.selectedStory())

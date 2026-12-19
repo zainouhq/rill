@@ -151,6 +151,24 @@ ShellRoot {
         }, fail)
       }, fail)
     } },
+    { name: "commands get the environment of launched apps", run: function(next, fail) {
+      var c = make("environment")
+      waitFor(function() { return c.loaded && !c.updating }, 5000, function() {
+        var seen = c.stories.length === 1 ? c.stories[0].title : ""
+        seen === "malloc=unset portal=unset theme=qtengine saved=unset" ? next() : fail(seen)
+      }, fail)
+    } },
+    { name: "a changed setting replaces the panel's filter", run: function(next, fail) {
+      var c = make("normal")
+      waitFor(function() { return c.loaded && !c.updating }, 5000, function() {
+        c.setFilter({ account: "1", feed: "3" })
+        c.settings = Object.assign({}, c.settings, { account: "5" })
+        waitFor(function() { return c.filter.account === "5" && c.filter.feed === "" && c.loaded && !c.updating }, 5000, function() {
+          var status = named("status")
+          status[status.length - 1].args.join(" ") === "status --json --account 5" ? next() : fail(JSON.stringify(status))
+        }, fail)
+      }, fail)
+    } },
     { name: "star, read and open", run: function(next, fail) {
       var c = make("normal")
       waitFor(function() { return c.loaded && !c.updating }, 5000, function() {

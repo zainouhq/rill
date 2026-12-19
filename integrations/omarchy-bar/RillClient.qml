@@ -17,6 +17,7 @@ Scope {
   property var filter: ({ account: client.cfg.account, feed: client.cfg.feed })
   property int debounceMs: 250
   property int pollMs: Math.max(15, client.cfg.pollSeconds) * 1000
+  readonly property var childEnvironment: Model.childEnvironment(Quickshell.env("OMARCHY_CHILD_QT_QPA_PLATFORMTHEME"))
 
   // What the last update found. `problem` is "", "missing", "unsupported", "malformed", "timeout" or "failed".
   property bool loaded: false
@@ -67,7 +68,7 @@ Scope {
   function refresh() {
     if (client.refreshing) return false
     client.refreshing = true
-    var args = Model.refreshArgs(client.cfg, client.filter, client.accounts)
+    var args = Model.refreshArgs(client.cfg, client.filter, client.accounts, client.feeds)
     // Rill stops at its own --timeout; the watchdog only catches a command that does not.
     enqueue({ kind: "refresh", args: args, timeoutMs: (client.cfg.refreshTimeoutSec + 10) * 1000 })
     return true
@@ -220,7 +221,8 @@ Scope {
 
   // Run one command. done({ started, timedOut, code, stdout, stderr }) runs exactly once.
   function run(args, timeoutMs, done) {
-    var proc = jobComponent.createObject(client, { command: [client.cfg.command].concat(args), timeoutMs: timeoutMs })
+    var proc = jobComponent.createObject(client, { command: [client.cfg.command].concat(args), timeoutMs: timeoutMs,
+                                                   environment: client.childEnvironment })
     if (!proc) {
       done({ started: false, timedOut: false, code: -1, stdout: "", stderr: "" })
       return
@@ -243,6 +245,7 @@ Scope {
       id: job
       property alias command: proc.command
       property alias running: proc.running
+      property alias environment: proc.environment
       property int timeoutMs: 15000
       property bool sawStart: false
       property bool timedOut: false
@@ -303,7 +306,10 @@ Scope {
 
   Timer { id: noticeTimer; interval: 6000; onTriggered: client.notice = null }
 
-  onActiveChanged: if (active) requestUpdate()
+  onActiveChanged: active ? requestUpdate() : debounce.stop()
+  // A changed account or feed setting applies even after the panel chose another filter.
+  property string _settingsFilter: client.cfg.account + ":" + client.cfg.feed
+  on_SettingsFilterChanged: client.setFilter({ account: client.cfg.account, feed: client.cfg.feed })
   onCfgChanged: { client._listsWanted = true; requestUpdate() }
   Component.onCompleted: if (active) requestUpdate()
 }

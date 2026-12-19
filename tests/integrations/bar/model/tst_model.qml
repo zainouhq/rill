@@ -54,8 +54,13 @@ TestCase {
                 ["refresh", "--json", "--timeout", "25", "--feed", "9"])
         const accounts = [{ id: "1", kind: "local", name: "Local" }, { id: "2", kind: "readlater", name: "Read Later" }]
         compare(Model.refreshArgs(Model.config({}), { account: "1" }, accounts), ["refresh", "--json", "--timeout", "25", "--account", "1"])
-        // Read Later has no feeds to refresh: refresh everything instead.
+        // Read Later has no feeds to refresh: refresh everything instead, for its account or its one feed.
         compare(Model.refreshArgs(Model.config({}), { account: "2" }, accounts), ["refresh", "--json", "--timeout", "25"])
+        const feeds = [{ id: "1", accountId: "2", title: "Read Later" }, { id: "3", accountId: "1", title: "Tech" }]
+        compare(Model.refreshArgs(Model.config({}), { account: "2", feed: "1" }, accounts, feeds), ["refresh", "--json", "--timeout", "25"])
+        compare(Model.refreshArgs(Model.config({}), { account: "", feed: "1" }, accounts, feeds), ["refresh", "--json", "--timeout", "25"])
+        compare(Model.refreshArgs(Model.config({}), { account: "", feed: "3" }, accounts, feeds),
+                ["refresh", "--json", "--timeout", "25", "--feed", "3"])
     }
 
     function test_envelope() {
@@ -147,10 +152,33 @@ TestCase {
         compare(Model.failure({ started: true, timedOut: true, code: 15 }).problem, "timeout")
         // The packaged Rill before the command-line interface: the plugin always passes --json.
         compare(Model.failure({ started: true, code: 1, stderr: "rill: Unknown option 'json'.\n" }).problem, "unsupported")
+        // A Rill from before `rill open` (RILL-47) does not know the command.
+        compare(Model.failure({ started: true, code: 2, stderr: "Unknown command: open. Run 'rill -- open' to save it as a web address.\nUsage: rill ...\n" }).problem, "unsupported")
         const f = Model.failure({ started: true, code: 1, stderr: "\nCannot open the library read-only: unable\u0007 to open\n" })
         compare(f.problem, "failed")
         compare(f.detail, "Cannot open the library read-only: unable to open")
         compare(Model.failure({ started: true, code: 2, stderr: "" }).detail, "")
+    }
+
+    // The panel follows the selected story by ID. When a poll removes it, the cursor goes to the story that took
+    // its place, on the story itself: never onto another story's star or read button.
+    function test_keepSelection() {
+        const list = [{ id: "5" }, { id: "6" }, { id: "7" }]
+        compare(Model.keepSelection(list, "6", 1, 2), { id: "6", stop: 2 })
+        compare(Model.keepSelection([{ id: "5" }, { id: "7" }], "6", 1, 2), { id: "7", stop: 0 })
+        compare(Model.keepSelection([{ id: "5" }], "6", 1, 1), { id: "5", stop: 0 })
+        compare(Model.keepSelection([], "6", 1, 1), { id: "", stop: 0 })
+        compare(Model.keepSelection(list, "", -1, 0), { id: "5", stop: 0 })
+    }
+
+    // Commands, and the window `rill open` may start, get the environment Omarchy gives the apps it launches,
+    // not the shell's own overrides.
+    function test_childEnvironment() {
+        compare(Model.childEnvironment("qtengine"), { MALLOC_CONF: null, QT_NO_XDG_DESKTOP_PORTAL: null,
+            OMARCHY_CHILD_QT_QPA_PLATFORMTHEME: null, OMARCHY_STARTUP_BACKGROUND: null,
+            OMARCHY_STARTUP_COVER_IMAGE: null, QT_QPA_PLATFORMTHEME: "qtengine" })
+        compare(Model.childEnvironment("").QT_QPA_PLATFORMTHEME, null)
+        compare(Model.childEnvironment(undefined).QT_QPA_PLATFORMTHEME, null)
     }
 
     // Notification bodies are markup: text from Rill must stay text.

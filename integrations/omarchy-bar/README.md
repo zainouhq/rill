@@ -12,8 +12,9 @@ Rill's library or any other file.
 - Omarchy with shell plugins (tested with Omarchy 4.6 and Quickshell 0.3.2).
 - A Rill with the command line, output version 1, including `rill open`. Rill's version number
   (`rill --version`) does not tell these builds apart yet: build Rill from a checkout that contains
-  `integrations/omarchy-bar`. With an older Rill the bar shows a warning icon and says Rill is too old,
-  and does nothing else.
+  `integrations/omarchy-bar`. A Rill without the command line makes the bar show a warning icon and
+  say that Rill is too old. One from before `rill open` lists, stars and marks stories read, but says
+  it is too old when you open a story.
 - `rill` on `PATH`, or its full path in the `command` setting.
 
 ## Install
@@ -42,11 +43,12 @@ This takes the widget off the bar and deletes the plugin's folder. Rill and its 
 - In the panel, `j`/`k` or the arrow keys move between stories, and Left/Right between a story's
   buttons. `Enter` opens the story in the Rill window, which marks it read. `s` stars or unstars,
   `m` (or `x`) marks it read, `r` refreshes, `f` chooses what to show, `w` opens Rill and `Esc` closes.
-- **Show** chooses all accounts, one account or one feed. The count follows it. A feed's count stops at
-  1000 and then shows `1000+`.
+- **Show** chooses all accounts, one account or one feed. The count follows it. The bar shows at most
+  `999+`.
 
-Opening a story starts Rill if it is not running. Starring and marking read update an open Rill
-window at once, without bringing it forward.
+Opening a story starts Rill if it is not running. If a refresh started from a terminal holds the
+library, the open waits up to 30 seconds for it. Starring and marking read update an open Rill window
+at once, without bringing it forward. When the panel is closed, a failed action shows a notification.
 
 ## Settings
 
