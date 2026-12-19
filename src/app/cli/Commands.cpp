@@ -388,8 +388,9 @@ QTextStream& err() {
     return stream;
 }
 
+// Diagnostics can carry text from servers and pages: one sanitized line each.
 int fail(int code, const QString& message) {
-    err() << message << Qt::endl;
+    for (const auto& text : message.split('\n')) err() << line(text) << Qt::endl;
     return code;
 }
 
@@ -439,8 +440,7 @@ int report(const Action& a, const ScriptReply& reply) {
     out.flush();
     if (!writeOut(a.json ? QJsonDocument(json).toJson(QJsonDocument::Compact) + '\n' : text.toUtf8()))
         return fail(1, "Cannot write the result.");
-    if (reply.exit != 0) err() << reply.error << Qt::endl;
-    return reply.exit;
+    return reply.exit != 0 ? fail(reply.exit, reply.error) : 0;
 }
 
 int discover(const Action& a) {
@@ -511,17 +511,14 @@ int serve(SingleInstance& instance, const Action& a, const QJsonObject& request,
     instance.setLegacyMessages(false);
     service.serve(instance);
 
+    // This process exits as soon as its own request ends, so that its own timeout holds. Requests it took
+    // over and has not finished are told to ask again: their clients then take the lock themselves.
     std::optional<ScriptReply> own;
     bool timedOut = false;
-    const auto stop = [&] {
-        if (!own || !service.isIdle()) return;
-        instance.stopListening();
-        QCoreApplication::quit();
-    };
-    QObject::connect(&service, &ScriptService::idle, &service, stop);
     const auto cancel = service.run(request, [&](const ScriptReply& reply) {
         own = reply;
-        stop();
+        instance.stopListening();
+        QCoreApplication::quit();
     });
     QTimer timer;
     timer.setSingleShot(true);
@@ -530,16 +527,9 @@ int serve(SingleInstance& instance, const Action& a, const QJsonObject& request,
         cancel();
     });
     timer.start(std::max<qint64>(0, deadline.remainingTime()));
-    if (!own || !service.isIdle()) QCoreApplication::exec();
+    if (!own) QCoreApplication::exec();
     instance.stopListening();
-    // After a timed-out subscription change, one already sent to a server completes and is saved, so that
-    // a retry finds it. Anything else ends with this process.
-    if (timedOut && (a.command == "subscribe" || a.command == "unsubscribe") && engine.isSyncing()) {
-        QEventLoop drain;
-        QObject::connect(&engine, &SyncEngine::finished, &drain, &QEventLoop::quit);
-        QTimer::singleShot(30000, &drain, &QEventLoop::quit);
-        drain.exec();
-    }
+    service.handOff();
     if (timedOut) return fail(1, QStringLiteral("Timed out after %1 s.").arg(a.timeoutMs / 1000));
     return report(a, *own);
 }
@@ -587,6 +577,10 @@ int runWrite(const Action& a, char* program) {
         switch (response.status) {
         case SingleInstance::Response::Done: {
             auto reply = ScriptReply::fromJson(response.body);
+            if (reply.retry && !deadline.hasExpired()) {   // a command-line Rill exited before finishing it
+                QThread::msleep(50);
+                continue;
+            }
             if (!response.body.contains("result") && reply.error.isEmpty()) reply.error = "The running Rill sent no result.";
             return report(a, reply);
         }
@@ -600,7 +594,8 @@ int runWrite(const Action& a, char* program) {
             QThread::msleep(50);
             continue;
         case SingleInstance::Response::NoAck:
-            return fail(1, "The running Rill did not acknowledge the request. If it predates this command, restart it.");
+            return fail(1, "The running Rill did not acknowledge the request in time, so it will not apply it. "
+                           "If Rill predates this command, restart it.");
         case SingleInstance::Response::Lost:
             return fail(1, "The running Rill closed the connection before answering. The request may have completed.");
         case SingleInstance::Response::TimedOut:

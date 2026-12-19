@@ -258,12 +258,14 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split('?')[0]
         if path.startswith('/slow'): time.sleep(3)
+        if path.startswith('/sloth'): time.sleep(6)
         routes = {
             '/feed.xml': (rss('Site', base, 'f'), 'application/rss+xml'),
             '/other.xml': (rss('Other', base, 'o'), 'application/rss+xml'),
             '/third.xml': (rss('Third', base, 't'), 'application/rss+xml'),
             '/slow.xml': (rss('Slow', base, 's'), 'application/rss+xml'),
             '/slow2.xml': (rss('Slow two', base, 's2'), 'application/rss+xml'),
+            '/sloth.xml': (rss('Sloth', base, 'z'), 'application/rss+xml'),
             '/page.html': (b'<html><head><link rel="alternate" type="application/rss+xml" title="Site feed" '
                            b'href="/feed.xml"></head><body>Home</body></html>', 'text/html'),
             '/article.html': (article, 'text/html'),
@@ -395,6 +397,20 @@ start = time.monotonic()
 assert js('unstar', second)['changed'] == 1
 assert time.monotonic() - start < 2.5
 assert busy.wait(timeout=30) == 0
+
+# A command that took the library answers on its own timeline. A longer request it took over is handed
+# back, and its client finishes it after taking the lock.
+(work / 'sloth.opml').write_text(f'<opml version="2.0"><body><outline text="Sloth" xmlUrl="{base}/sloth.xml"/></body></opml>')
+assert js('import', 'sloth.opml', cwd=work)['imported'] == 1
+sloth = [f['id'] for f in js('feeds')['items'] if f['title'] == 'Sloth'][0]
+start = time.monotonic()
+short = subprocess.Popen([app, 'refresh', '--feed', slow, '--db', W], env=env, stdout=subprocess.PIPE)
+time.sleep(1)
+long = subprocess.Popen([app, 'refresh', '--feed', sloth, '--db', W, '--json'], env=env, stdout=subprocess.PIPE)
+assert short.wait(timeout=30) == 0
+assert time.monotonic() - start < 5.5
+out, _ = long.communicate(timeout=60)
+assert long.returncode == 0 and json.loads(out)['accounts'] == [{'id': '1', 'ok': True}], out
 
 # Commands racing without a window: each one either owns the library or reaches the one that does,
 # including one that is just exiting.

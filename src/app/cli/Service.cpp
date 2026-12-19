@@ -14,6 +14,7 @@ QJsonObject ScriptReply::toJson() const {
     QJsonObject json{{"exit", exit}, {"result", result}};
     if (!error.isEmpty()) json["error"] = error;
     if (!warnings.isEmpty()) json["warnings"] = QJsonArray::fromStringList(warnings);
+    if (retry) json["retry"] = true;
     return json;
 }
 
@@ -23,6 +24,7 @@ ScriptReply ScriptReply::fromJson(const QJsonObject& json) {
     reply.result = json.value("result").toObject();
     reply.error = json.value("error").toString();
     for (const auto& warning : json.value("warnings").toArray()) reply.warnings << warning.toString();
+    reply.retry = json.value("retry").toBool();
     return reply;
 }
 
@@ -85,6 +87,17 @@ std::function<void()> ScriptService::run(const QJsonObject& request, Done done) 
         for (const auto& cancel : job->onCancel) cancel();
         self->finish(job, failure("Cancelled."));
     };
+}
+
+void ScriptService::handOff() {
+    ScriptReply reply = failure("The Rill that held the library exited before this request finished.");
+    reply.retry = true;
+    for (const auto& job : QList(m_jobs)) {
+        if (job->finished) continue;
+        job->cancelled = true;
+        for (const auto& cancel : job->onCancel) cancel();
+        finish(job, reply);
+    }
 }
 
 void ScriptService::serve(SingleInstance& instance) {

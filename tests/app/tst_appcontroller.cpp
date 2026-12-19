@@ -3909,6 +3909,40 @@ private slots:
         QVERIFY(server.subscriptions.isEmpty());
         QVERIFY(!e.store.feed(feed));
     }
+    void scriptSyncReportsAnAtomicImport() {
+        // Miniflux publishes its sync as one import, which ends without the usual account finish path.
+        Env e;
+        FakeMinifluxServer server;
+        QNetworkAccessManager nam;
+        auto keys = std::make_shared<FakeKeyring>();
+        e.c.setMinifluxKeyring(keys);
+        e.engine.setProviders(appProviders(e.store, nam, keys));
+        ScriptService service(e.c, e.store, e.engine, &nam);
+        QSignalSpy setup(&e.c, &AppController::minifluxSetupFinished);
+        e.c.setupMiniflux(0, "Work", server.endpoint(), server.key, false);
+        QTRY_COMPARE(setup.size(), 1);
+        QTRY_VERIFY(!e.engine.isSyncing());
+        const auto account = e.store.accountByKind("miniflux");
+        QVERIFY(account && account->lastSyncAt);
+        for (int i = 0; i < 2; ++i) {
+            const auto reply = script(service, {{"command", "sync"}, {"account", QString::number(account->id)}});
+            QCOMPARE(reply.exit, 0);
+            QCOMPARE(reply.result.value("accounts").toArray(),
+                     (QJsonArray{QJsonObject{{"id", QString::number(account->id)}, {"ok", true}}}));
+        }
+        // The next job's outcome is its own: a failing account after the import reports the failure.
+        AccountRecord broken; broken.kind = "freshrss"; broken.name = "Down"; broken.endpoint = "http://127.0.0.1:1";
+        broken.authToken = "x";
+        const auto down = e.store.addAccount(broken);
+        const auto reply = script(service, {{"command", "sync"}});
+        QCOMPARE(reply.exit, 1);
+        const auto accounts = reply.result.value("accounts").toArray();
+        QCOMPARE(accounts.size(), 2);
+        for (const auto& row : accounts) {
+            const auto object = row.toObject();
+            QCOMPARE(object.value("ok").toBool(), object.value("id").toString() != QString::number(down));
+        }
+    }
     void scriptUnsubscribeNeedsConfirmation() {
         Env e;
         QNetworkAccessManager nam;

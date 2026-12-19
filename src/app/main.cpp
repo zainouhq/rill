@@ -160,7 +160,8 @@ int main(int argc, char* argv[]) {
         // instead of opening a second process against the same database file. A command-line Rill
         // holds the library only briefly and has no window: wait for it, then start as the primary.
         // It stops listening a moment before it releases the lock, so an unreachable primary may be one leaving.
-        const QDeadlineTimer patience(30000), reach(5000);
+        const QDeadlineTimer patience(30000);
+        QDeadlineTimer reach(5000);
         bool waiting = false;
         SingleInstance::Role role = SingleInstance::Forward;
         while (role == SingleInstance::Forward) {
@@ -171,8 +172,10 @@ int main(int argc, char* argv[]) {
                 return fail("cannot reach the running Rill instance at " + socketPath
                             + (instance.errorString().isEmpty() ? QString() : ": " + instance.errorString()));
             if (patience.hasExpired()) return fail("a Rill command is still running; try again when it finishes");
-            if (delivery == SingleInstance::Delivery::Busy && !std::exchange(waiting, true))
-                QTextStream(stderr) << "Waiting for a Rill command to finish...\n";
+            if (delivery == SingleInstance::Delivery::Busy) {
+                reach = QDeadlineTimer(5000);   // its exit may come long after this launch started waiting
+                if (!std::exchange(waiting, true)) QTextStream(stderr) << "Waiting for a Rill command to finish...\n";
+            }
             QThread::msleep(delivery == SingleInstance::Delivery::Busy ? 200 : 50);
             role = instance.tryListen();
         }

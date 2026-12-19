@@ -279,7 +279,9 @@ void SyncEngine::runAccount(const Job& job) {
         runNext();
         return;
     }
-    m_jobDone = job.done;   // account jobs run one at a time and each ends in finishAccount()
+    // Account jobs run one at a time, and each ends by reporting accountFinished. A callback still set here
+    // belongs to a job that ended some other way: never let it take this job's outcome.
+    if (const auto stale = std::exchange(m_jobDone, job.done)) stale(QStringLiteral("Refresh ended without a result"));
     const AccountRecord account = *accountOpt;
     // Keep the last complete snapshot until the new server flags commit.
     if (account.kind == "miniflux") m_pruneAccounts.remove(account.id);
@@ -388,6 +390,7 @@ void SyncEngine::fetchImport(Source* source, const AccountRecord& account, const
             m_store.publishImport(this, current, std::move(write), [this, source, account](const QString& error) {
                 if (!error.isEmpty()) return finishAccount(source, account, error);
                 m_pruneAccounts.insert(account.id);
+                if (const auto done = std::exchange(m_jobDone, {})) done(QString());
                 emit accountFinished(account.id, {});
                 source->deleteLater();
                 runNext();

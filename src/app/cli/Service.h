@@ -18,6 +18,7 @@ struct ScriptReply {
     QJsonObject result;
     QString error;
     QStringList warnings;
+    bool retry = false;   // not done: the process serving it is exiting, so ask again
     QJsonObject toJson() const;
     static ScriptReply fromJson(const QJsonObject& json);
 };
@@ -38,6 +39,8 @@ public:
     // reports the cancellation at once. Work already sent to a server still completes.
     std::function<void()> run(const QJsonObject& request, Done done);
     bool isIdle() const { return m_jobs.isEmpty(); }
+    // A command-line primary is exiting: drop every unfinished request, telling its client to ask again.
+    void handOff();
     // Answer the requests other processes send to this primary. A client that gives up cancels its request.
     void serve(SingleInstance& instance);
 
