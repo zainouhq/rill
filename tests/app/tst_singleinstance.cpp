@@ -475,6 +475,30 @@ private slots:
         QTRY_COMPARE(spy.count(), 1);
         QVERIFY(prompt->wait(5000));
     }
+    void requestPastItsSteadyClockDeadlineIsRefused() {
+        // The client is still connected, so only the deadline, on the steady clock both processes share, refuses it.
+        QTemporaryDir dir;
+        const QString sock = dir.path() + "/rill.sock";
+        SingleInstance a(sock);
+        QCOMPARE(a.tryListen(), SingleInstance::Primary);
+        QSignalSpy spy(&a, &SingleInstance::requestReceived);
+        QLocalSocket client;
+        client.connectToServer(sock);
+        QVERIFY(client.waitForConnected(1000));
+        const auto now = QDeadlineTimer::current().deadlineNSecs() / 1000000;
+        const auto send = [&](const QString& id, qint64 ackBy) -> QJsonObject {
+            client.write(QJsonDocument(QJsonObject{{"version", 1}, {"id", id}, {"command", "read"}, {"ackBy", ackBy}})
+                             .toJson(QJsonDocument::Compact) + '\n');
+            if (!QTest::qWaitFor([&] { return client.canReadLine(); }, 3000)) return {};
+            return QJsonDocument::fromJson(client.readLine()).object();
+        };
+        const auto late = send("late", now - 1000);
+        QVERIFY(late.value("done").toBool() && late.value("late").toBool());
+        QCOMPARE(late.value("exit").toInt(), 1);
+        QCOMPARE(spy.count(), 0);
+        QVERIFY(send("timely", now + 5000).value("ack").toBool());
+        QCOMPARE(spy.count(), 1);
+    }
     void unsupportedRequestVersionIsRefused() {
         QTemporaryDir dir;
         const QString sock = dir.path() + "/rill.sock";

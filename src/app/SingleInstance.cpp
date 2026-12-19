@@ -138,7 +138,7 @@ void SingleInstance::handleRequest(QLocalSocket* sock, const QByteArray& line) {
     // would apply a change the client already reported as failed. Keep a margin for the acknowledgement's trip.
     const auto ackBy = body.value("ackBy").toInteger(std::numeric_limits<qint64>::max());
     if (sock->state() != QLocalSocket::ConnectedState || steadyMs() > ackBy) {
-        reply({{"done", true}, {"exit", 1}, {"error", "The request arrived too late and was not applied."}});
+        reply({{"done", true}, {"exit", 1}, {"late", true}, {"error", "The request arrived too late and was not applied."}});
         return;
     }
     reply({{"ack", true}});

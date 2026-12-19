@@ -44,7 +44,8 @@ public:
     struct Response {
         // Unreachable: nothing listens. Closed: the primary hung up before acknowledging, as one that is
         // exiting does, so the request did not start. NoAck: no acknowledgement in time, from a primary that
-        // predates versioned requests or one stalled past the deadline; either way it never starts the request.
+        // predates versioned requests or one stalled past the deadline, which then refuses the request. Only a
+        // primary stalled between that check and its acknowledgement, longer than the margin, still runs it.
         // Lost: it hung up after acknowledging. TimedOut: no answer before the deadline.
         enum Status { Done, Unreachable, Closed, NoAck, Lost, TimedOut };
         Status status = Unreachable;

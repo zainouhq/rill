@@ -567,6 +567,8 @@ int runWrite(const Action& a, char* program) {
     // the lock for a while before deciding that a primary holds it without listening.
     QDeadlineTimer reach(std::min(5000, a.timeoutMs));
     const auto timedOut = [&] { return fail(1, QStringLiteral("Timed out after %1 s.").arg(a.timeoutMs / 1000)); };
+    const auto unreachable = [&] { return fail(1, "Cannot reach the running Rill instance at " + socket); };
+    bool reached = true;   // the last attempt connected to a primary
     for (;;) {
         SingleInstance instance(socket);
         const auto role = instance.tryListen();
@@ -576,14 +578,18 @@ int runWrite(const Action& a, char* program) {
         if (role == SingleInstance::Error)
             return fail(1, "Cannot take the single-instance lock: " + instance.errorString());
         // The primary refuses a request it reads after the acknowledgement margin: that is a timeout.
-        if (deadline.remainingTime() < 300) return timedOut();
+        if (deadline.remainingTime() < 300) return reached ? timedOut() : unreachable();
         const auto response = SingleInstance::request(socket, request, int(std::max<qint64>(1, deadline.remainingTime())),
                                                       std::min(5000, a.timeoutMs));
         switch (response.status) {
         case SingleInstance::Response::Done: {
+            // Refused for arriving after its acknowledgement deadline: a timeout that changed nothing.
+            if (response.body.value("late").toBool())
+                return fail(1, QStringLiteral("Timed out after %1 s. Rill did not apply the request.").arg(a.timeoutMs / 1000));
             auto reply = ScriptReply::fromJson(response.body);
             if (reply.retry) {   // a command-line Rill exited before finishing it: it releases the lock next
                 if (deadline.hasExpired()) return timedOut();
+                reached = true;
                 reach = QDeadlineTimer(std::min(5000, a.timeoutMs));
                 QThread::msleep(50);
                 continue;
@@ -592,13 +598,15 @@ int runWrite(const Action& a, char* program) {
             return report(a, reply);
         }
         case SingleInstance::Response::Closed:
+            reached = true;
             // A command-line Rill was exiting: the lock is about to be free.
             if (deadline.hasExpired()) return timedOut();
             reach = QDeadlineTimer(std::min(5000, a.timeoutMs));
             QThread::msleep(50);
             continue;
         case SingleInstance::Response::Unreachable:
-            if (reach.hasExpired() || deadline.hasExpired()) return fail(1, "Cannot reach the running Rill instance at " + socket);
+            if (reach.hasExpired() || deadline.hasExpired()) return unreachable();
+            reached = false;
             QThread::msleep(50);
             continue;
         case SingleInstance::Response::NoAck:
