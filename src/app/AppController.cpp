@@ -50,6 +50,7 @@ AppController::AppController(Store& store, SyncEngine& engine, Settings& setting
                                   : QStringLiteral("%1: %2").arg(acc->name, error));
         // Offline is reported once (spec §17: the footer's pending count carries it after that), not
         // with a toast on every cycle until the network comes back.
+        if (error.isEmpty()) m_fullTextOfflineUntil.remove(accountId);   // reachable again
         const bool offline = error.startsWith("network:") || error.startsWith("keyring:");
         const bool wasOffline = offline && m_offlineAccounts.contains(accountId);
         if (offline) m_offlineAccounts.insert(accountId); else m_offlineAccounts.remove(accountId);
@@ -1014,11 +1015,16 @@ void AppController::requestReader(const QVariant& idValue, bool automatic) {
         failed.error = r.error.startsWith("auth:") || r.error.startsWith("keyring:") || r.error.startsWith("network:")
             ? QStringLiteral("Miniflux could not fetch the full text") : r.error;
         settle(failed);
-    }, [self = QPointer(this), extract, local] {
+    }, [self = QPointer(this), extract, local, accountId = account->id] {
         // Count the head start from when the request reaches the server, not from a
-        // place in the queue behind other articles' requests.
-        if (self && local) QTimer::singleShot(self->m_readerHeadStartMs, self, extract);
+        // place in the queue behind other articles' requests. If the server was found
+        // unreachable while this request waited, do not wait on it at all.
+        if (!self || !local) return;
+        const bool offline = self->m_fullTextOfflineUntil.value(accountId) > QDateTime::currentSecsSinceEpoch();
+        QTimer::singleShot(offline ? 0 : self->m_readerHeadStartMs, self, extract);
     });
+    // A hung server can hold both slots until its deadline. Bound the wait in the queue too.
+    if (local) QTimer::singleShot(m_readerQueueLimitMs, this, extract);
 }
 
 // Store-first (spec §12): the link is saved, unread, before the page is fetched, so quitting
@@ -1099,6 +1105,7 @@ void AppController::reloginAccount(qint64 accountId, const QString& password) {
 }
 
 bool AppController::removeAccount(qint64 accountId) {
+    m_fullTextOfflineUntil.remove(accountId);
     const auto acc = m_store.account(accountId);
     if (!acc || acc->kind == "local" || acc->kind == "readlater") return false;
     if (!m_store.removeAccount(accountId, acc->authToken)) {

@@ -687,15 +687,22 @@ void MinifluxSource::fetchFullText(const ArticleRecord& article, Callback<QStrin
     connectAccount([this, path, feedText = HtmlText::toPlainText(article.contentHtml), done](Result<Unit> connected) {
         if (!connected.ok) return done(Response::failure(connected.error));
         // Without update_content the server only reads the page; the stored entry stays as it is.
-        m_client.get(path + "/fetch-content", {}, [this, path, feedText, done](Result<QJsonDocument> result) {
-            if (!result.ok) return done(Response::failure(result.error));
+        // An error status, such as the 500 Miniflux sends when its scraper fails, concerns this
+        // article alone. Only a missing or stalled response says the server is unreachable.
+        const auto failed = [this](const QString& error) {
+            return error.startsWith("network:") && m_client.lastStatus() >= 400
+                ? QStringLiteral("Miniflux could not extract this article") : error;
+        };
+        m_client.get(path + "/fetch-content", {}, [this, path, feedText, failed, done](Result<QJsonDocument> result) {
+            if (!result.ok) return done(Response::failure(failed(result.error)));
             const auto content = result.value.object().value("content");
             const auto text = content.isString() ? HtmlText::toPlainText(content.toString()) : QString();
             if (text.isEmpty() || text == feedText) return done(Response::failure("Miniflux found no full text"));
             // When its scraper finds nothing, Miniflux returns the stored entry instead. Refreshes
             // skip content edits, so compare with the server's copy, not only with Rill's.
-            m_client.get(path, {}, [text, html = content.toString(), done](Result<QJsonDocument> stored) {
-                if (!stored.ok) return done(Response::failure(stored.error));
+            // Without the stored copy, the text cannot be told apart from it: let the local extractor run.
+            m_client.get(path, {}, [text, html = content.toString(), failed, done](Result<QJsonDocument> stored) {
+                if (!stored.ok) return done(Response::failure(failed(stored.error)));
                 const auto row = stored.value.object();
                 const auto current = row.value("content");
                 if (!current.isString()) return done(Response::failure("Invalid Miniflux entry."));

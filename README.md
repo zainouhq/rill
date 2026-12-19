@@ -110,12 +110,14 @@ first. Rill checks the server before and after each change, so retrying after a
 lost reply does not add a second feed or category.
 
 Reader View (`T`) first asks Miniflux to fetch the article's full text, using
-the feed's scraper rules, without changing the stored entry. For feeds set to
-fetch original content, the copy Miniflux stored counts as full text too. If the
-server cannot extract the article, or has not answered within a few seconds of
-receiving the request, Rill also runs its own Reader View extractor and shows
-whichever succeeds first. After a network failure Rill leaves the server out of
-Reader View for five minutes.
+the feed's scraper rules, without changing the stored entry. If the server
+cannot extract the article, or has not answered within a few seconds, Rill also
+runs its own Reader View extractor and shows whichever succeeds first. When the
+server cannot be reached, Rill leaves it out of Reader View until the next
+successful refresh, or for five minutes. For feeds set to fetch original
+content, Miniflux's stored copy is used only when it differs from the copy Rill
+imported. Rill cannot tell a crawled copy from a failed crawl's summary, so in
+that case its own extractor runs.
 
 Rill imports unread and starred articles of any age,
 plus entries changed in the last 30 days on first sync. Subsequent refreshes
