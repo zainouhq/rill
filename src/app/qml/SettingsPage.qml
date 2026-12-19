@@ -46,6 +46,8 @@ FocusScope {
     Connections {
         target: App
         function onHideRulesChanged() { page.hiddenCount = App.hideRuleSummary().hidden }
+        // Stars and refreshes change what rules hide too.
+        function onArticleDetailsChanged() { if (page.open) page.hiddenCount = App.hideRuleSummary().hidden }
     }
 
     // Opaque to input: nothing in the header or margins may reach the panes behind.
@@ -144,7 +146,10 @@ FocusScope {
                             }
                             ToolButton {
                                 glyph: Icons.trash; label: "Remove rule"
-                                onClicked: { addRule.forceActiveFocus(Qt.TabFocusReason); App.removeHideRule(ruleRow.modelData.id) }
+                                onClicked: {
+                                    addRule.forceActiveFocus(Qt.TabFocusReason)
+                                    if (!App.removeHideRule(ruleRow.modelData.id)) App.toast("Could not remove the rule. Try again.")
+                                }
                             }
                         }
                     }

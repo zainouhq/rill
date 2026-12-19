@@ -362,6 +362,40 @@ private slots:
         QCOMPARE(model.view().includeHidden, true);
         QCOMPARE(model.rowCount(), ArticlePage::size);
     }
+    void unstarringHidesAgainAndRuleChangesRemark() {
+        Store s; QVERIFY(s.open(":memory:"));
+        seed(s);
+        ArticleListModel model(s);
+        QAbstractItemModelTester tester(&model);
+        model.setView({ViewKind::All});
+        const auto titles = [&] { QStringList out; for (int i = 0; i < model.rowCount(); ++i) out << role(model, i, "title").toString(); return out; };
+        const auto rowOf = [&](const QString& title) { return titles().indexOf(title); };
+        FilterRule rule; rule.pattern = "rust";
+        const auto ruleId = s.saveFilterRule(rule).id;
+        QCOMPARE(titles(), QStringList({"Gardening"}));
+        // Starring through the shown list protects the article; unstarring hides it again.
+        model.setIncludeHidden(true);
+        const auto rust = model.articleIdAt(rowOf("Rust two"));
+        QVERIFY(role(model, rowOf("Rust two"), "hiddenByRule").toBool());
+        s.setStarred(rust, true);
+        model.setIncludeHidden(false);
+        QCOMPARE(titles(), QStringList({"Gardening", "Rust two"}));
+        s.setStarred(rust, false);
+        QCOMPARE(titles(), QStringList({"Gardening"}));
+        for (int i = 0; i < model.rowCount(); ++i) QVERIFY(!role(model, i, "hiddenByRule").toBool());
+        // While hidden articles are shown, a rule change re-marks rows that stay in place.
+        model.setIncludeHidden(true);
+        QCOMPARE(titles(), QStringList({"Gardening", "Rust two", "Rust one"}));
+        QSignalSpy changed(&model, &QAbstractItemModel::dataChanged);
+        rule.id = ruleId; rule.pattern = "gardening";
+        QVERIFY(s.saveFilterRule(rule).error.isEmpty());
+        QCOMPARE(titles(), QStringList({"Gardening", "Rust two", "Rust one"}));
+        QVERIFY(changed.count() > 0);
+        QVERIFY(role(model, rowOf("Gardening"), "hiddenByRule").toBool());
+        QVERIFY(!role(model, rowOf("Rust two"), "hiddenByRule").toBool());
+        QVERIFY(s.setFilterRuleEnabled(ruleId, false).isEmpty());
+        QVERIFY(!role(model, rowOf("Gardening"), "hiddenByRule").toBool());
+    }
     void countsAndSidebarIgnoreHiddenArticles() {
         Store s; QVERIFY(s.open(":memory:"));
         seed(s);

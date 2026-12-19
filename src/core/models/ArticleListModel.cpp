@@ -51,6 +51,9 @@ bool ArticleListModel::updateFlags(const QSet<qint64>& flags) {
     // A different connection can change even body-only FTS membership without a
     // Store signal. In that case the local flags do not describe the whole change.
     if (updated.size() != flags.size() || !m_dataVersion || m_store.dataVersion() != m_dataVersion) return false;
+    // Losing a star exposes a row to the rules again. Let the query decide.
+    if (!m_view.includeHidden && std::any_of(updated.cbegin(), updated.cend(), [](const auto& a) { return a.hiddenByRule(); }))
+        return false;
     for (const auto& a : updated) {
         const int i = positions.value(a.id);
         auto& row = m_rows[i];
@@ -506,7 +509,7 @@ void ArticleListModel::reload() {
     for (qsizetype i = 0; i < fresh.size(); ++i) {
         const ArticleRecord& a = fresh[i];
         const ArticleRecord& b = m_rows[i];
-        if (a.isRead == b.isRead && a.isStarred == b.isStarred && a.title == b.title && a.markedTitle == b.markedTitle
+        if (a.isRead == b.isRead && a.isStarred == b.isStarred && a.filtered == b.filtered && a.title == b.title && a.markedTitle == b.markedTitle
             && a.summary == b.summary
             && a.author == b.author && a.url == b.url && a.publishedAt == b.publishedAt) continue;
         m_rows[i] = a;
