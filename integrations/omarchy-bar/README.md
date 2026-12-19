@@ -47,8 +47,9 @@ This takes the widget off the bar and deletes the plugin's folder. Rill and its 
 - **Show** chooses all accounts, one account or one feed. The count follows it. The bar shows at most
   `999+`.
 
-Opening a story starts Rill if it is not running. If a refresh started from a terminal holds the
-library, the open waits up to 30 seconds for it. Starring and marking read update an open Rill window
+Opening a story starts Rill if it is not running. If a refresh holds the library, the open waits for
+it: as long as the bar's own refresh may run (`refreshTimeoutSec`, at least 30 seconds), and up to that
+for a refresh started from a terminal. Starring and marking read update an open Rill window
 at once, without bringing it forward. When the panel is closed, a failed action shows a notification.
 
 ## Settings
@@ -74,7 +75,8 @@ that arrive close together become one check, and a check never overlaps another.
 
 Only the actions change the library: `rill star`, `unstar`, `read`, `open` and `refresh`. Refresh is
 the only one that reaches the network. When no Rill window is open, a refresh runs in the
-background, and opening the window meanwhile waits for it. `refreshTimeoutSec` bounds that wait.
+background, and opening the window, from the bar or the launcher, waits for it. `refreshTimeoutSec`
+bounds that wait.
 
 A widget on each monitor checks on its own. An action in one tells the others to check again.
 

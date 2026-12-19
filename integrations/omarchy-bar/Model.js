@@ -11,6 +11,12 @@ var FEED_LIMIT = 1000                 // a feed's count comes from its list, whi
 
 var ACTION_TIMEOUT = { star: 15, unstar: 15, read: 15, unread: 15, open: 30 }
 
+// Seconds an action may take. Without a window, a refresh from the bar holds the library and `open` waits for
+// it, so open waits as long as that refresh may run.
+function actionTimeout(cfg, verb) {
+    return verb === "open" ? Math.max(ACTION_TIMEOUT.open, cfg.refreshTimeoutSec + 5) : ACTION_TIMEOUT[verb]
+}
+
 function isId(value) {
     return typeof value === "string" && /^[1-9][0-9]{0,18}$/.test(value)
 }
@@ -81,7 +87,7 @@ function listArgs(cfg, command) {
 
 function actionArgs(cfg, verb, id) {
     if (!ACTION_TIMEOUT.hasOwnProperty(verb) || !isId(id)) return null
-    return [verb, id].concat(common(cfg)).concat(["--timeout", String(ACTION_TIMEOUT[verb])])
+    return [verb, id].concat(common(cfg)).concat(["--timeout", String(actionTimeout(cfg, verb))])
 }
 
 // Refresh what the filter shows. Read Later has no feeds of its own: refreshing its account or its one feed
@@ -281,7 +287,7 @@ function filterValue(filter) {
 if (typeof module !== "undefined") {
     module.exports = {
         OUTPUT_VERSION: OUTPUT_VERSION, MAX_OUTPUT: MAX_OUTPUT, MAX_TITLE: MAX_TITLE, FEED_LIMIT: FEED_LIMIT,
-        isId: isId, plainLine: plainLine, config: config, statusArgs: statusArgs, storiesArgs: storiesArgs,
+        isId: isId, plainLine: plainLine, actionTimeout: actionTimeout, config: config, statusArgs: statusArgs, storiesArgs: storiesArgs,
         listArgs: listArgs, actionArgs: actionArgs, refreshArgs: refreshArgs, parse: parse, parseStatus: parseStatus,
         parseStories: parseStories, parseFeeds: parseFeeds, parseAccounts: parseAccounts, parseRefresh: parseRefresh,
         failure: failure, childEnvironment: childEnvironment, keepSelection: keepSelection, fill: fill, countLabel: countLabel, age: age, feedTitles: feedTitles, filterOptions: filterOptions,

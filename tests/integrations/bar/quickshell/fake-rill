@@ -13,11 +13,18 @@ old) echo "rill: Unknown option 'json'." >&2; exit 1 ;;   # the packaged Rill be
 nolibrary) echo "Cannot open the library read-only: unable to open database file Error opening database" >&2; exit 1 ;;
 esac
 case "$command" in
-accounts) envelope '"items":[{"id":"1","kind":"local","name":"Local"},{"id":"2","kind":"readlater","name":"Read Later"},{"id":"5","kind":"freshrss","name":"Remote"}],' ;;
+accounts)
+    if [[ $scenario == accountgone && -e $FAKE_RILL_DIR/account5-gone ]]; then   # removed in Rill while the bar runs
+        envelope '"items":[{"id":"1","kind":"local","name":"Local"},{"id":"2","kind":"readlater","name":"Read Later"}],'
+    else
+        envelope '"items":[{"id":"1","kind":"local","name":"Local"},{"id":"2","kind":"readlater","name":"Read Later"},{"id":"5","kind":"freshrss","name":"Remote"}],'
+    fi ;;
 feeds) envelope '"items":[{"accountId":"2","folderId":null,"id":"1","title":"Read Later"},{"accountId":"1","folderId":null,"id":"3","title":"Tech"},{"accountId":"5","folderId":null,"id":"4","title":"News"}],' ;;
 status)
     [[ $scenario == slowquery ]] && sleep 1
-    if [[ " $* " == *" --account 9 "* ]]; then echo "No account with that ID." >&2; exit 1; fi
+    if [[ " $* " == *" --account 9 "* || ( $scenario == accountgone && -e $FAKE_RILL_DIR/account5-gone && " $* " == *" --account 5 "* ) ]]; then
+        echo "No account with that ID." >&2; exit 1
+    fi
     if [[ $scenario == empty ]]; then envelope '"unread":0,'; else envelope '"unread":2,'; fi ;;
 articles)
     if [[ $scenario == empty ]]; then envelope '"items":[],"next":null,'

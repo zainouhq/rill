@@ -187,6 +187,17 @@ ShellRoot {
         next()
       }, fail)
     } },
+    { name: "an account removed while the bar runs resets the filter at the next check", run: function(next, fail) {
+      var c = make("accountgone", { account: "5", pollSeconds: 60 })
+      waitFor(function() { return c.loaded && !c.updating }, 5000, function() {
+        Quickshell.execDetached(["touch", Quickshell.env("FAKE_RILL_DIR") + "/account5-gone"])
+        c.pollMs = 200
+        waitFor(function() { return c.filter.account === "" && c.loaded && !c.updating }, 5000, function() {
+          Quickshell.execDetached(["rm", "-f", Quickshell.env("FAKE_RILL_DIR") + "/account5-gone"])
+          c.problem === "" ? next() : fail("problem " + c.problem)
+        }, fail)
+      }, fail)
+    } },
     { name: "star, read and open", run: function(next, fail) {
       var c = make("normal")
       waitFor(function() { return c.loaded && !c.updating }, 5000, function() {

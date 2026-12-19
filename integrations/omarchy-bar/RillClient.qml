@@ -92,7 +92,7 @@ Scope {
       break
     }
     client.stories = list
-    enqueue({ kind: verb, id: id, args: args, timeoutMs: (verb === "open" ? 40 : 25) * 1000 })
+    enqueue({ kind: verb, id: id, args: args, timeoutMs: (Model.actionTimeout(client.cfg, verb) + 10) * 1000 })
     return true
   }
 
@@ -214,8 +214,9 @@ Scope {
         if (Model.isId(client.filter.feed) && client.feeds.length > 0 && !client.feedTitles.hasOwnProperty(client.filter.feed))
           Qt.callLater(function() { client.setFilter({}) })
       } else {
-        // The lists may not have arrived either: ask again next time.
+        // The lists may not have arrived, or may name an account or feed that has gone since: ask again next time.
         client._listsWanted = client._listsWanted || client.accounts.length === 0
+                              || Model.isId(client.filter.account) || Model.isId(client.filter.feed)
       }
       // An account that has gone (status --account fails for it) takes the filter back to everything too.
       if (Model.isId(client.filter.account) && client.accounts.length > 0
