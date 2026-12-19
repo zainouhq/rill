@@ -110,6 +110,8 @@ public:
     Q_INVOKABLE bool addReadLater(const QString& url);
     Q_INVOKABLE void handleInstanceMessage(const QString& line);
     void setMinifluxKeyring(std::shared_ptr<rill::MinifluxKeyring> keys) { m_minifluxKeys = std::move(keys); }
+    // How long Reader View waits on a server's full text before also extracting locally.
+    void setReaderHeadStart(int ms) { m_readerHeadStartMs = ms; }
     Q_INVOKABLE void setupMiniflux(qint64 accountId, const QString& name, const QString& endpoint,
                                   const QString& key, bool testOnly);
     Q_INVOKABLE void cancelMinifluxSetup();
@@ -171,6 +173,7 @@ private:
     QHash<qint64, bool> m_pendingScroll;
     void forgetMinifluxKey(const rill::AccountRecord& account);
     std::shared_ptr<rill::MinifluxKeyring> m_minifluxKeys = rill::MinifluxKeyring::platform();
+    int m_readerHeadStartMs = 4000;
     quint64 m_minifluxSession = 0;
     qint64 m_rotatingMiniflux = 0;
     rill::Store& m_store;

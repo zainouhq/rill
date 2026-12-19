@@ -683,20 +683,25 @@ void MinifluxSource::fetchFullText(const ArticleRecord& article, Callback<QStrin
     const auto path = "entries/" + QString::number(entry);
     connectAccount([this, path, feedText = HtmlText::toPlainText(article.contentHtml), done](Result<Unit> connected) {
         if (!connected.ok) return done(Response::failure(connected.error));
-        // Without update_content the server only reads the page; the stored entry stays as it is.
-        m_client.get(path + "/fetch-content", {}, [this, path, feedText, done](Result<QJsonDocument> result) {
-            if (!result.ok) return done(Response::failure(result.error));
-            const auto content = result.value.object().value("content");
-            const auto text = content.isString() ? HtmlText::toPlainText(content.toString()) : QString();
-            if (text.isEmpty() || text == feedText) return done(Response::failure("Miniflux found no full text"));
-            // When its scraper finds nothing, Miniflux returns the stored entry instead. Refreshes
-            // skip content edits, so compare with the server's copy, not only with Rill's.
-            m_client.get(path, {}, [text, html = content.toString(), done](Result<QJsonDocument> stored) {
-                if (!stored.ok) return done(Response::failure(stored.error));
-                const auto current = stored.value.object().value("content");
-                if (!current.isString() || HtmlText::toPlainText(current.toString()) == text)
+        // Refreshes skip content edits, so compare with the server's current copy, not only with Rill's.
+        m_client.get(path, {}, [this, path, feedText, done](Result<QJsonDocument> stored) {
+            if (!stored.ok) return done(Response::failure(stored.error));
+            const auto row = stored.value.object();
+            const auto current = row.value("content");
+            if (!current.isString()) return done(Response::failure("Invalid Miniflux entry."));
+            // A feed set to fetch original content already stores the full article.
+            if (row.value("feed").toObject().value("crawler").toBool() && !HtmlText::toPlainText(current.toString()).isEmpty())
+                return done(Response::success(current.toString()));
+            // Without update_content the server only reads the page; the stored entry stays as it is.
+            m_client.get(path + "/fetch-content", {},
+                         [feedText, storedText = HtmlText::toPlainText(current.toString()), done](Result<QJsonDocument> result) {
+                if (!result.ok) return done(Response::failure(result.error));
+                const auto content = result.value.object().value("content");
+                const auto text = content.isString() ? HtmlText::toPlainText(content.toString()) : QString();
+                // When its scraper finds nothing, Miniflux returns the stored entry instead.
+                if (text.isEmpty() || text == feedText || text == storedText)
                     return done(Response::failure("Miniflux found no full text"));
-                done(Response::success(html));
+                done(Response::success(content.toString()));
             });
         });
     });

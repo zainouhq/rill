@@ -3625,23 +3625,29 @@ private slots:
         QTest::addColumn<QByteArray>("reply");
         QTest::addColumn<QString>("expected");
         QTest::addColumn<QString>("stored");
+        QTest::addColumn<bool>("crawler");
         const QByteArray full = R"({"content":"<article><p>Full story from the server.</p></article>"})";
         const QString article = "<p>Article</p>";
-        QTest::newRow("server text") << 200 << full << "<article><p>Full story from the server.</p></article>" << article;
-        QTest::newRow("scraper failed") << 500 << QByteArray(R"({"error_message":"scraper: timeout"})") << "<p>Local copy</p>" << article;
+        const QString local = "<p>Local copy</p>";
+        QTest::newRow("server text") << 200 << full << "<article><p>Full story from the server.</p></article>" << article << false;
+        QTest::newRow("scraper failed") << 500 << QByteArray(R"({"error_message":"scraper: timeout"})") << local << article << false;
         // Miniflux answers with the stored entry when its scraper finds nothing.
-        QTest::newRow("stored copy") << 200 << QByteArray(R"({"content":"<p>Article</p>"})") << "<p>Local copy</p>" << article;
+        QTest::newRow("stored copy") << 200 << QByteArray(R"({"content":"<p>Article</p>"})") << local << article << false;
         // Refreshes skip content edits, so the server's copy can be newer than Rill's.
         QTest::newRow("newer stored copy") << 200 << QByteArray(R"({"content":"<p>Article, edited later.</p>"})")
-                                           << "<p>Local copy</p>" << "<p>Article, edited later.</p>";
-        QTest::newRow("empty") << 200 << QByteArray(R"({"content":""})") << "<p>Local copy</p>" << article;
-        QTest::newRow("garbled") << 200 << QByteArray("<html>proxy</html>") << "<p>Local copy</p>" << article;
+                                           << local << "<p>Article, edited later.</p>" << false;
+        QTest::newRow("empty") << 200 << QByteArray(R"({"content":""})") << local << article << false;
+        QTest::newRow("garbled") << 200 << QByteArray("<html>proxy</html>") << local << article << false;
+        // With the feed's crawler on, Miniflux already stores the full text: use it without scraping again.
+        QTest::newRow("crawled feed") << 500 << QByteArray("{}") << "<article><p>Crawled full story.</p></article>"
+                                      << "<article><p>Crawled full story.</p></article>" << true;
     }
     void minifluxReaderPrefersServerFullText() {
         QFETCH(int, status);
         QFETCH(QByteArray, reply);
         QFETCH(QString, expected);
         QFETCH(QString, stored);
+        QFETCH(bool, crawler);
         FakeEnv e;
         FakeMinifluxServer server;
         QNetworkAccessManager nam;
@@ -3659,6 +3665,7 @@ private slots:
         server.fullTextStatus = status;
         server.fullText = reply;
         server.stored = stored;
+        server.crawler = crawler;
         e.extractor.result.ok = true;
         e.extractor.result.contentHtml = "<p>Local copy</p>";
         QSignalSpy ready(&e.c, &AppController::readerReady), failed(&e.c, &AppController::readerFailed);
@@ -3670,17 +3677,61 @@ private slots:
         const auto fetched = std::count_if(server.requests.cbegin(), server.requests.cend(), [](const auto& r) {
             return r.path == "/reader/v1/entries/21/fetch-content";
         });
-        QCOMPARE(fetched, 1);
+        QCOMPARE(fetched, crawler ? 0 : 1);
         QVERIFY(server.writes.isEmpty());
         // When both fail, the local extractor's reason is shown.
         const auto other = e.store.articleByRemoteId(a.id, "22")->id;
         server.fullTextStatus = 500;
+        server.crawler = false;
         e.extractor.result = {};
         e.extractor.result.error = "HTTP 404";
         e.c.requestReader(itemKey(other));
         QTRY_COMPARE(failed.size(), 1);
         QCOMPARE(failed.last().at(1).toString(), "HTTP 404");
         QVERIFY(e.store.article(other)->readerHtml.isEmpty());
+    }
+    void minifluxReaderDoesNotWaitForASlowServer() {
+        FakeEnv e;
+        FakeMinifluxServer server;
+        QNetworkAccessManager nam;
+        auto keys = std::make_shared<FakeKeyring>();
+        e.c.setMinifluxKeyring(keys);
+        auto providers = appProviders(e.store, nam, keys);
+        providers["miniflux"].create = [&](const AccountRecord& account, QObject* parent) {
+            auto* source = new MinifluxSource(e.store, account, keys, parent);
+            source->setDeadline(700);
+            return source;
+        };
+        e.engine.setProviders(providers);
+        AccountRecord a;
+        a.kind = "miniflux"; a.name = "Work"; a.endpoint = server.endpoint(); a.username = "7"; a.authToken = "slot";
+        a.id = e.store.addAccount(a);
+        keys->write(MinifluxKeyring::slotFor(a), server.key.toUtf8());
+        QSignalSpy synced(&e.engine, &SyncEngine::finished);
+        e.engine.refreshAccount(a.id);
+        QTRY_COMPARE(synced.size(), 1);
+        // The server stops answering before any refresh has noticed.
+        server.fallback = [&, handle = server.fallback](const FakeHttpServer::Request& req) {
+            if (!req.path.endsWith("/fetch-content")) return handle(req);
+            return FakeHttpServer::Response{200, " ", {}, 100};
+        };
+        e.c.setReaderHeadStart(100);
+        e.extractor.result.ok = true;
+        e.extractor.result.contentHtml = "<p>Local copy</p>";
+        QSignalSpy ready(&e.c, &AppController::readerReady), failed(&e.c, &AppController::readerFailed);
+        const auto id = e.store.articleByRemoteId(a.id, "21")->id;
+        QElapsedTimer clock;
+        clock.start();
+        e.c.requestReader(itemKey(id));
+        QTRY_COMPARE(ready.size(), 1);
+        QVERIFY2(clock.elapsed() < 600, "the local extractor waited for the server deadline");
+        QCOMPARE(e.store.article(id)->readerHtml, "<p>Local copy</p>");
+        QCOMPARE(e.extractor.calls, 1);
+        // The server's late failure changes nothing.
+        QTest::qWait(900);
+        QCOMPARE(ready.size(), 1);
+        QCOMPARE(failed.size(), 0);
+        QVERIFY(!e.c.manualReaderPending(itemKey(id)));
     }
     void minifluxFullTextRunsTwoAtATimeNewestFirst() {
         FakeEnv e;

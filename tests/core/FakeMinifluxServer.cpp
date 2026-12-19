@@ -28,7 +28,7 @@ FakeMinifluxServer::FakeMinifluxServer() {
     auto entry = [this](qint64 id) {
         return QJsonObject{{"id", id}, {"feed_id", 3}, {"title", "News"}, {"url", "https://example.test/post"},
             {"status", unread.contains(id) ? "unread" : "read"}, {"starred", starred.contains(id)},
-            {"content", stored}, {"published_at", id == 1 ? "2010-01-01T00:00:00Z" : "2026-12-17T00:01:00+01:00"}};
+            {"content", stored}, {"feed", QJsonObject{{"id", 3}, {"crawler", crawler}}}, {"published_at", id == 1 ? "2010-01-01T00:00:00Z" : "2026-12-17T00:01:00+01:00"}};
     };
     auto handle = [this, entry](const Request& req) -> Response {
         if (!req.path.startsWith("/reader/v1/")) return {404, "not found", {}};

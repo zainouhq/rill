@@ -98,7 +98,9 @@ so articles that arrived since the last refresh stay unread. Edits made
 offline or while the keyring is locked wait until the next refresh.
 
 Choose a Miniflux account in **Add subscription** to subscribe on the server;
-Miniflux files the feed under the first category by name. **Edit subscription**
+Miniflux files the feed under the first category by name. A title you type is
+applied once the feed exists. If Miniflux keeps its own name, or already had the
+feed, Rill says so. **Edit subscription**
 renames a feed or moves it to an existing or new category. Miniflux keeps every
 feed in a named category, so the category cannot be left empty. **Edit
 folder** renames a category. Miniflux deletes a category's feeds and all their
@@ -108,8 +110,10 @@ first. Rill checks the server before and after each change, so retrying after a
 lost reply does not add a second feed or category.
 
 Reader View (`T`) first asks Miniflux to fetch the article's full text, using
-the feed's scraper rules, without changing the stored entry. If the server
-cannot extract it, Rill falls back to its own Reader View extractor.
+the feed's scraper rules, without changing the stored entry. Feeds set to fetch
+original content in Miniflux already store it, so Rill uses that copy. If the
+server cannot extract the article, or has not answered within a few seconds,
+Rill also runs its own Reader View extractor and shows whichever succeeds first.
 
 Rill imports unread and starred articles of any age,
 plus entries changed in the last 30 days on first sync. Subsequent refreshes

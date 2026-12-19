@@ -1,5 +1,6 @@
 #include "AppController.h"
 #include <QPointer>
+#include <optional>
 #include "Log.h"
 #include "models/FeedTitle.h"
 #include "parse/Opml.h"
@@ -972,26 +973,44 @@ void AppController::requestReader(const QVariant& idValue, bool automatic) {
         if (self->m_store.publishingImport()) self->m_importEdits.append(std::move(save));
         else save();
     };
-    auto extract = [this, local, url = a->url, finish](const QString& serverError) {
-        if (local) return m_extractor->extract(QUrl(url), finish);
-        ExtractResult failed;
-        failed.error = serverError;
-        finish(failed);
+    // The first success wins. When both fail, the local extractor's reason is shown.
+    struct Race { bool settled = false, server = false, local = false; std::optional<ExtractResult> localFailure; };
+    auto race = std::make_shared<Race>();
+    race->server = server;
+    auto settle = [race, finish](ExtractResult r) {
+        if (std::exchange(race->settled, true)) return;
+        finish(std::move(r));
     };
-    if (!server) return extract({});
-    // Prefer the server's extraction. Its scraper may reach pages that need its
-    // cookies or rules, and the local extractor still covers any failure.
-    m_engine.fetchFullText(id, [self = QPointer(this), extract, finish](Result<QString> r) {
+    auto extract = [this, race, settle, url = a->url] {
+        if (race->local || race->settled) return;
+        race->local = true;
+        m_extractor->extract(QUrl(url), [race, settle](ExtractResult r) {
+            race->local = false;
+            if (r.ok || !race->server) return settle(std::move(r));
+            race->localFailure = std::move(r);   // the server may still succeed
+        });
+    };
+    if (!server) return extract();
+    // Prefer the server's extraction. Its scraper may reach pages that need its cookies
+    // or rules. A slow or unreachable server only delays the local extractor briefly.
+    m_engine.fetchFullText(id, [self = QPointer(this), race, settle, extract, local](Result<QString> r) {
         if (!self) return;
+        race->server = false;
         if (r.ok) {
-            ExtractResult server;
-            server.ok = true;
-            server.contentHtml = r.value;
-            return finish(server);
+            ExtractResult text;
+            text.ok = true;
+            text.contentHtml = r.value;
+            return settle(text);
         }
-        extract(r.error.startsWith("auth:") || r.error.startsWith("keyring:") || r.error.startsWith("network:")
-                         ? QStringLiteral("Miniflux could not fetch the full text") : r.error);
+        if (race->localFailure) return settle(*race->localFailure);
+        if (race->local) return;   // its result settles the request
+        if (local) return extract();
+        ExtractResult failed;
+        failed.error = r.error.startsWith("auth:") || r.error.startsWith("keyring:") || r.error.startsWith("network:")
+            ? QStringLiteral("Miniflux could not fetch the full text") : r.error;
+        settle(failed);
     });
+    if (local) QTimer::singleShot(m_readerHeadStartMs, this, extract);
 }
 
 // Store-first (spec §12): the link is saved, unread, before the page is fetched, so quitting
