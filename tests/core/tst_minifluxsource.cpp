@@ -868,6 +868,20 @@ private slots:
         QCOMPARE(e.server.feeds.last().title, "Theirs");
         QCOMPARE(e.store.feed(e.feed("50"))->title, "Theirs");
         QCOMPARE(e.writes("PUT").size(), 1);
+        // Nor is one another client adds between Rill's listing and its rejected POST.
+        e.server.route("/reader/v1/feeds", [&](const FakeHttpServer::Request& req) {
+            if (req.method == "POST") e.server.feeds.append({60, "Racer", "https://example.test/race", 2});
+            return e.server.fallback(req);
+        });
+        SubscriptionChange race{Kind::Subscribe};
+        race.url = "https://example.test/race";
+        race.title = "Mine";
+        reply = e.change(race);
+        e.server.route("/reader/v1/feeds", e.server.fallback);
+        QVERIFY2(reply.ok, qPrintable(reply.error));
+        QCOMPARE(e.server.feeds.last().title, "Racer");
+        QCOMPARE(e.store.feed(e.feed("60"))->title, "Racer");
+        QCOMPARE(e.writes("PUT").size(), 1);
         // Without a title, Miniflux keeps the feed's own.
         SubscriptionChange plain{Kind::Subscribe};
         plain.url = "https://example.test/plain";
