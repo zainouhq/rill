@@ -131,6 +131,18 @@ public:
     Q_INVOKABLE QString mergeTags(const QVariant& fromId, const QVariant& intoId);
     // An open view of the tag moves to Read Later. No article is deleted.
     Q_INVOKABLE QString removeTag(const QVariant& tagId);
+    // Highlights on saved articles (AppControllerHighlights.cpp). `text` is the shown document's
+    // normalized text, as highlightScript() reads it. A row is {id, uid, quote, note, start, end,
+    // placed}: placed in that text first, by position, then those not found in it, oldest first.
+    // Placing persists each anchor that moved. Writes answer an error, empty on success.
+    Q_INVOKABLE QString highlightScript() const;
+    Q_INVOKABLE QVariantList placeHighlights(const QVariant& articleId, const QString& text);
+    // As stored, without a text to place them in: `placed` is null.
+    Q_INVOKABLE QVariantList highlights(const QVariant& articleId);
+    // {id, error}: highlights text[start, end) of a saved article.
+    Q_INVOKABLE QVariantMap addHighlight(const QVariant& articleId, const QString& text, int start, int end);
+    Q_INVOKABLE QString setHighlightNote(const QVariant& highlightId, const QString& note);
+    Q_INVOKABLE QString removeHighlight(const QVariant& highlightId);
     Q_INVOKABLE void handleInstanceMessage(const QString& line);
     void setMinifluxKeyring(std::shared_ptr<rill::MinifluxKeyring> keys) { m_minifluxKeys = std::move(keys); }
     // Today follows this clock's calendar day, in the time zone of the times it returns. The day is
@@ -191,6 +203,7 @@ signals:
     void viewChanged();
     void viewModeChanged();
     void articleDetailsChanged();
+    void highlightsChanged(const QVariant& articleId);
     void readerReady(const QVariant& articleId);
     void readerFailed(const QVariant& articleId, const QString& error);
     void markReadUndoChanged(int count);

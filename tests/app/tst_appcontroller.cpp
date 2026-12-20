@@ -1,4 +1,5 @@
 #include <QtTest>
+#include "reader/ArticleDocument.h"
 #include <QAbstractItemModelTester>
 #include <QDesktopServices>
 #include <QJSEngine>
@@ -3485,6 +3486,74 @@ private slots:
         Store reopened; QVERIFY(reopened.open(dir.filePath("library.db")));
         QCOMPARE(reopened.articleTags(saved)->size(), 2);
         QCOMPARE(reopened.tags()->first().label, "Later");
+    }
+    // ---- highlights (RILL-55) ----------------------------------------------------------
+    void highlightsPlaceMoveAndStayWhenNotFound() {
+        QTemporaryDir dir;
+        Env e(dir.filePath("library.db"));
+        const qint64 rlFeed = e.store.feeds(e.store.accountByKind("readlater")->id)[0].id;
+        const auto saved = e.store.saveReadLater(rlFeed, "https://saved.test/h", 100);
+        const auto feed = e.addFeedWithArticles("https://local.test/feed", 1);
+        const auto feedArticle = e.store.articles({ViewKind::Feed, feed}).first().id;
+        QSignalSpy changed(&e.c, &AppController::highlightsChanged);
+        const QString sentence = "Same words again.";
+        const QString text = "Opening. " + sentence + " Between the two. " + sentence + " Ending.";
+        const int second = text.lastIndexOf(sentence);
+        // The edges of a selection are trimmed; feed articles and empty selections are refused.
+        QVERIFY(!e.c.addHighlight(feedArticle, text, 0, 5).value("error").toString().isEmpty());
+        QVERIFY(!e.c.addHighlight(saved, text, 4, 4).value("error").toString().isEmpty());
+        const auto added = e.c.addHighlight(saved, text, second - 1, second + sentence.size() + 1);
+        QCOMPARE(added.value("error").toString(), QString());
+        const auto id = added.value("id");
+        QCOMPARE(changed.count(), 1);
+        QCOMPARE(e.store.highlight(id.toLongLong())->quote, sentence);
+        QVERIFY(e.c.addHighlight(saved, text, second + 2, second + 6).value("error").toString().contains("overlaps"));
+        QCOMPARE(e.c.setHighlightNote(id, "  A note  "), QString());
+        QCOMPARE(e.store.highlight(id.toLongLong())->note, "A note");
+
+        auto rows = e.c.placeHighlights(saved, text);
+        QCOMPARE(rows.size(), 1);
+        QVERIFY(rows[0].toMap().value("placed").toBool());
+        QCOMPARE(rows[0].toMap().value("start").toInt(), second);
+
+        // New text before it: placed by its context, and the new place stored.
+        const QString longer = "A new lead. " + text;
+        rows = e.c.placeHighlights(saved, longer);
+        QCOMPARE(rows[0].toMap().value("start").toInt(), longer.lastIndexOf(sentence));
+        QCOMPARE(e.store.highlight(id.toLongLong())->start, longer.lastIndexOf(sentence));
+        QCOMPARE(e.store.highlight(id.toLongLong())->textHash, highlightTextHash(longer));
+        QCOMPARE(changed.count(), 2);                                 // the note; moving shows nothing new
+
+        // Text that no longer tells the two apart: listed as not found, after the placed ones, kept.
+        const auto intro = e.c.addHighlight(saved, longer, 0, 5).value("id");
+        const QString ambiguous = "A new lead. Opening. Other. " + sentence + " Other. " + sentence + " Other.";
+        rows = e.c.placeHighlights(saved, ambiguous);
+        QCOMPARE(rows.size(), 2);
+        QCOMPARE(rows[0].toMap().value("id"), intro);
+        QVERIFY(rows[0].toMap().value("placed").toBool());
+        QCOMPARE(rows[1].toMap().value("id"), id);
+        QVERIFY(!rows[1].toMap().value("placed").toBool());
+        QCOMPARE(rows[1].toMap().value("note").toString(), "A note");
+        QCOMPARE(e.store.highlight(id.toLongLong())->textHash, highlightTextHash(longer));   // left as it was
+        QVERIFY(e.c.highlights(saved)[0].toMap().value("placed").isNull());
+
+        // Writes wait for an import; placing still answers.
+        auto release = std::make_shared<QSemaphore>();
+        bool finished = false;
+        e.store.publishImport(&e.engine, [] { return true; }, [release](Store&) {
+            release->tryAcquire(1, 2000);
+            return QString();
+        }, [&](QString) { finished = true; });
+        QVERIFY(!e.c.addHighlight(saved, longer, 6, 9).value("error").toString().isEmpty());
+        QVERIFY(!e.c.setHighlightNote(id, "Other").isEmpty());
+        QVERIFY(!e.c.removeHighlight(id).isEmpty());
+        QCOMPARE(e.c.placeHighlights(saved, longer).size(), 2);
+        release->release();
+        QTRY_VERIFY(finished);
+        QCOMPARE(e.c.removeHighlight(id), QString());
+        QVERIFY(!e.c.removeHighlight(id).isEmpty());
+        Store reopened; QVERIFY(reopened.open(dir.filePath("library.db")));
+        QCOMPARE(reopened.highlights(saved)->size(), 1);
     }
     void addReadLaterInsertsArticle() {
         FakeEnv e;

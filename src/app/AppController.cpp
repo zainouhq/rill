@@ -75,6 +75,7 @@ AppController::AppController(Store& store, SyncEngine& engine, Settings& setting
     // The sidebar connected first, so its rows already show the change.
     connect(&m_store, &Store::tagsChanged, this, &AppController::leaveRemovedTag);
     connect(&m_store, &Store::tagsChanged, this, &AppController::articleDetailsChanged);
+    connect(&m_store, &Store::highlightsChanged, this, [this](qint64 articleId) { emit highlightsChanged(itemKey(articleId)); });
     connect(&m_store, &Store::pendingActionsChanged, this, &AppController::updatePendingCount);
     connect(&m_settings, &Settings::changed, this, &AppController::applySettings);
     connect(&m_store, &Store::filterRulesChanged, this, &AppController::hideRulesChanged);
