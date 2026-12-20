@@ -1,0 +1,35 @@
+#!/bin/sh
+# A stand-in for Rill in tst_browserhost: records its arguments, standard input and session, then
+# answers `save` as FAKE_RILL_MODE says.
+dir=$FAKE_RILL_DIR
+: > "$dir/args"
+for arg in "$@"; do printf '%s\n' "$arg" >> "$dir/args"; done
+cat > "$dir/stdin"
+cut -d" " -f6 /proc/$$/stat > "$dir/session"   # the session ID, without procps
+case $FAKE_RILL_MODE in
+extracted) echo 'js: some page script said hello' >&2
+           echo '{"command":"save","item":{"extracted":true,"id":"7"},"version":1}' ;;
+link) echo 'Saved the link only: Network error 3' >&2
+      echo 'js: noise after the warning' >&2
+      echo '{"command":"save","item":{"extracted":false,"id":"8"},"version":1}' ;;
+kept) echo 'Kept the earlier copy: Network error 1' >&2
+      echo '{"command":"save","item":{"extracted":true,"id":"9"},"version":1}' ;;
+failed) echo 'some WebEngine noise' >&2
+        echo 'No library at /tmp/x.db. Start Rill once, or import with rill --import FILE.' >&2; exit 1 ;;
+usage) echo 'Unknown command: save.' >&2
+       printf 'Usage: rill status|feeds [--json]\n  write commands: [--json] [--db PATH]\n' >&2; exit 2 ;;
+noisyfailure) echo 'No library at /tmp/x.db.' >&2
+              echo '[1234:5678:1220/010203.456789:ERROR:gpu_init.cc(12)] shutting down' >&2
+              echo 'qt.webenginecontext: GL disabled' >&2
+              echo 'js: unload handler' >&2; exit 1 ;;
+timedout) echo 'Timed out after 120 s. Rill may still finish the request.' >&2; exit 1 ;;
+lockwait) echo 'Timed out after 120 s.' >&2; exit 1 ;;
+chatty) echo 'a stray line'
+        echo '{"command":"save","item":{"extracted":true,"id":"6"},"version":1}' ;;
+oldgui) echo 'Unknown option '"'"'json'"'"'.' >&2; exit 1 ;;
+garbled) echo 'not json' ;;
+version2) echo '{"command":"save","item":{"extracted":true,"id":"7"},"version":2}' ;;
+crash) kill -SEGV $$ ;;
+slow) sleep 2; echo '{"command":"save","item":{"extracted":true,"id":"5"},"version":1}'; echo done > "$dir/finished" ;;
+hang) sleep 30 ;;
+esac

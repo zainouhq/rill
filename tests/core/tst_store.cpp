@@ -443,6 +443,7 @@ private slots:
             QVERIFY(q.exec(QString("UPDATE feeds SET always_reader_view=1 WHERE id=%1").arg(b)));
             // SQLite accepts any integer here; only canonical values may keep their meaning.
             QVERIFY(q.exec(QString("UPDATE feeds SET always_reader_view=2 WHERE id=%1").arg(c)));
+            QVERIFY(q.exec("DROP TABLE highlights"));
             QVERIFY(q.exec("DROP TABLE saved_item_tags"));
             QVERIFY(q.exec("DROP TABLE tags"));
             QVERIFY(q.exec("DROP TABLE saved_items"));
@@ -484,6 +485,7 @@ private slots:
             QVERIFY(q.exec("DROP TABLE filter_rules"));
             QVERIFY(q.exec("ALTER TABLE articles DROP COLUMN filtered"));
             QVERIFY(q.exec("DROP INDEX articles_published"));
+            QVERIFY(q.exec("DROP TABLE highlights"));
             QVERIFY(q.exec("DROP TABLE saved_item_tags"));
             QVERIFY(q.exec("DROP TABLE tags"));
             QVERIFY(q.exec("DROP TABLE saved_items"));
@@ -2488,6 +2490,7 @@ private slots:
             // The v3 library as RILL-50 left it.
             QVERIFY(q.exec("DROP TABLE filter_rules"));
             QVERIFY(q.exec("ALTER TABLE articles DROP COLUMN filtered"));
+            QVERIFY(q.exec("DROP TABLE highlights"));
             QVERIFY(q.exec("DROP TABLE saved_item_tags"));
             QVERIFY(q.exec("DROP TABLE tags"));
             QVERIFY(q.exec("DROP TABLE saved_items"));
@@ -2554,6 +2557,7 @@ private slots:
             QSqlQuery q(db);
             // The v4 library as RILL-38 left it.
             QVERIFY(q.exec("DROP INDEX articles_published"));
+            QVERIFY(q.exec("DROP TABLE highlights"));
             QVERIFY(q.exec("DROP TABLE saved_item_tags"));
             QVERIFY(q.exec("DROP TABLE tags"));
             QVERIFY(q.exec("DROP TABLE saved_items"));
@@ -2913,6 +2917,7 @@ private slots:
             QVERIFY(db.open());
             QSqlQuery q(db);
             // The v5 library as master left it.
+            QVERIFY(q.exec("DROP TABLE highlights"));
             QVERIFY(q.exec("DROP TABLE saved_item_tags"));
             QVERIFY(q.exec("DROP TABLE tags"));
             QVERIFY(q.exec("DROP TABLE saved_items"));
@@ -2964,6 +2969,136 @@ private slots:
         Store snapshot; QString error;
         QVERIFY2(snapshot.openSnapshot(path, &error), qPrintable(error));
         QCOMPARE(snapshot.articles({ViewKind::ReadLater}).size(), 2);
+    }
+
+    // ---- highlights (RILL-55) -------------------------------------------------------
+
+    static HighlightRecord anchorOf(qint64 articleId, const QString& quote, qint64 start) {
+        HighlightRecord h;
+        h.articleId = articleId; h.quote = quote; h.start = start; h.end = start + quote.size();
+        h.prefix = "before "; h.suffix = " after"; h.textHash = "hash";
+        return h;
+    }
+    void highlightsUpgradeRollsBackAndRetries() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("v6.db");
+        qint64 saved = 0;
+        QString uid;
+        {
+            Store s; QVERIFY(s.open(path));
+            const auto f = makeFixture(&s);
+            saved = s.saveReadLater(f.readLaterFeed, "https://saved.example/one", 100);
+            QVERIFY(s.tagArticle(saved, "Kept").ok());
+            uid = s.savedItemUid(saved).value_or(QString());
+        }
+        const auto cleanup = qScopeGuard([] { QSqlDatabase::removeDatabase("v6"); });
+        {
+            auto db = QSqlDatabase::addDatabase("QSQLITE", "v6");
+            db.setDatabaseName(path);
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            // The v6 library as master left it.
+            QVERIFY(q.exec("DROP TABLE highlights"));
+            QVERIFY(q.exec("UPDATE schema_version SET version=6"));
+            QVERIFY(q.exec("CREATE TRIGGER reject_v7 BEFORE UPDATE ON schema_version BEGIN SELECT RAISE(ABORT,'stop'); END"));
+            {
+                Store failed; QString error;
+                QVERIFY(!failed.open(path, &error));
+                QVERIFY(!error.isEmpty());
+            }
+            QVERIFY(q.exec("SELECT version FROM schema_version"));
+            QVERIFY(q.next()); QCOMPARE(q.value(0).toInt(), 6);
+            q.finish();
+            QVERIFY(!q.exec("SELECT id FROM highlights"));                // nothing half-applied
+            {
+                // The read-only commands still read a version 6 library: highlights are not part of them.
+                Store snapshot; QString error;
+                QVERIFY2(snapshot.openSnapshot(path, &error), qPrintable(error));
+                QCOMPARE(snapshot.articles({ViewKind::ReadLater}).size(), 1);
+            }
+            QVERIFY(q.exec("DROP TRIGGER reject_v7"));
+            db.close();
+        }
+        Store s; QVERIFY(s.open(path));
+        QCOMPARE(s.schemaVersion(), schema::kVersion);
+        QCOMPARE(s.savedItemUid(saved).value_or(QString()), uid);
+        QCOMPARE(s.articleTags(saved)->size(), 1);
+        QCOMPARE(s.highlights(saved)->size(), 0);
+        QVERIFY(s.addHighlight(anchorOf(saved, "Quote", 7), 500) > 0);
+        QCOMPARE(s.highlights(saved)->size(), 1);
+    }
+    void highlightsPersistWithStableIds() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("highlights.db");
+        qint64 saved = 0, first = 0, second = 0, feedArticle = 0;
+        QString firstUid;
+        {
+            Store s; QVERIFY(s.open(path));
+            const auto f = makeFixture(&s);
+            saved = s.saveReadLater(f.readLaterFeed, "https://saved.example/post", 100);
+            s.setReadLaterContent(saved, "Post", {}, "<p>Body</p>");
+            s.upsertArticles(f.feedA, {item("g1", "Feed news", 1)}, 10);
+            for (const auto& a : s.articles({ViewKind::All})) if (a.feedId == f.feedA) feedArticle = a.id;
+            QSignalSpy changed(&s, &Store::highlightsChanged);
+            // Feed articles cannot carry highlights; nothing is written for them.
+            QCOMPARE(s.addHighlight(anchorOf(feedArticle, "Feed", 0), 200), 0);
+            QCOMPARE(s.highlights(feedArticle)->size(), 0);
+            // An anchor that does not hold together is refused.
+            auto broken = anchorOf(saved, "Quote", 4); broken.end = 5;
+            QCOMPARE(s.addHighlight(broken, 200), 0);
+            QCOMPARE(changed.count(), 0);
+            second = s.addHighlight(anchorOf(saved, "Later words", 40), 300);
+            first = s.addHighlight(anchorOf(saved, "Early words", 10), 310);
+            QVERIFY(first > 0 && second > 0);
+            QCOMPARE(changed.count(), 2);
+            QCOMPARE(changed.last().first().toLongLong(), saved);
+            const auto list = *s.highlights(saved);
+            QCOMPARE(list.size(), 2);
+            QCOMPARE(list[0].id, first);                                  // by position in the text
+            QCOMPARE(list[1].id, second);
+            firstUid = list[0].uid;
+            static const QRegularExpression hex("^[0-9a-f]{32}$");
+            QVERIFY(hex.match(firstUid).hasMatch());
+            QVERIFY(firstUid != list[1].uid);
+            QCOMPARE(list[0].createdAt, 310);
+            QVERIFY(s.setHighlightNote(first, "Remember this", 400));
+            QCOMPARE(changed.count(), 3);
+            QVERIFY(!s.setHighlightNote(first, QString(Store::kMaxNoteLength + 1, 'n'), 400));
+            QVERIFY(!s.setHighlightNote(9999, "Gone", 400));
+            QCOMPARE(s.highlight(first)->note, "Remember this");
+            QCOMPARE(s.highlight(first)->updatedAt, 400);
+            // Placing again in changed text moves the anchor, only while the quote is the same.
+            auto moved = *s.highlight(second);
+            moved.start = 80; moved.end = 91; moved.prefix = "new before"; moved.suffix = "new after"; moved.textHash = "other";
+            auto stale = *s.highlight(first);
+            stale.quote = "Not the quote"; stale.start = 0;
+            QVERIFY(s.moveHighlights({moved, stale}));
+            QCOMPARE(changed.count(), 3);                                 // nothing shown changed
+            QCOMPARE(s.highlight(second)->start, 80);
+            QCOMPARE(s.highlight(second)->textHash, "other");
+            QCOMPARE(s.highlight(second)->prefix, "new before");
+            QCOMPARE(s.highlight(first)->start, 10);
+            // Saving the link again and re-extracting keeps the highlights and their notes.
+            const auto rl = s.feeds(s.accountByKind("readlater")->id).first().id;
+            QCOMPARE(s.saveReadLater(rl, "https://saved.example/post", 900), saved);
+            s.setReadLaterContent(saved, "Post", {}, "<p>Changed body</p>");
+            QCOMPARE(s.highlights(saved)->size(), 2);
+        }
+        {
+            Store s; QVERIFY(s.open(path));
+            QCOMPARE(s.highlight(first)->uid, firstUid);
+            QCOMPARE(s.highlight(first)->note, "Remember this");
+            QCOMPARE(s.highlight(second)->start, 80);
+            QVERIFY(s.removeHighlight(second));
+            QVERIFY(!s.removeHighlight(second));
+            QCOMPARE(s.highlights(saved)->size(), 1);
+        }
+        Store s; QVERIFY(s.open(path));
+        QCOMPARE(s.highlights(saved)->size(), 1);
+        // The saved article going takes its highlights with it.
+        QVERIFY(s.removeFeed(s.feeds(s.accountByKind("readlater")->id).first().id));
+        QCOMPARE(s.highlights(saved)->size(), 0);
+        QVERIFY(!s.highlight(first));
     }
     void tagLabelsNormalize() {
         QCOMPARE(Store::tagLabel("  Rust \t lang\n"), "Rust lang");

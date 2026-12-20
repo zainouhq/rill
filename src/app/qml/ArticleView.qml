@@ -22,6 +22,7 @@ Rectangle {
     property bool loadFailed: false          // the article document itself failed to load (e.g. over Chromium's ~2 MB data: URL cap)
     signal articleFocusRequested()
     signal tagsRequested()                   // the tag editor for the open saved article
+    signal highlightsRequested(var focusId)  // the open saved article's highlights, at one of them (0: none)
     // The feed's Website default opened the page, or that page closed. `returnFocus` is false when
     // the reader stays on the story (T shows it as Reader View instead).
     signal automaticWebsiteOpened()
@@ -102,6 +103,72 @@ Rectangle {
     function toggleRead() { if (articleId > 0 && !articleRemoved) { App.setRead(articleId, !App.articleDetails(articleId).isRead); reload() } }
     function toggleStar() { if (articleId > 0 && !articleRemoved) { App.setStarred(articleId, !App.articleDetails(articleId).isStarred); reload() } }
     function toggleBionic() { App.settings.bionic = !App.settings.bionic }   // re-rendered through renderKey
+
+    // Highlights (RILL-55) on a saved article's rendered text. Once a render is shown and back in
+    // place (settled), its normalized text is read (App.highlightScript()), App places every
+    // highlight in it, and the placed ones are marked. `highlights` lists them for that document:
+    // [{id, uid, quote, note, start, end, placed}], null until they are placed. A reply for another
+    // article or render is dropped: the next settle places them in the document then shown.
+    property var highlights: null
+    property string shownDocument: ""        // the rill-document mark of the render that last settled
+    readonly property string savedOnly: "Highlights are for Read Later. Save this article with L, then highlight the saved copy there."
+    function highlightCall(call) { return App.highlightScript() + ";window.rillHighlights." + call }
+    function placeHighlights() {
+        if (info.saved !== true || !displayedContent || articleRemoved || shownDocument === "") { highlights = null; return }
+        const id = articleId, doc = shownDocument
+        web.runJavaScript(highlightCall("text()"), WebEngineScript.ApplicationWorld, function(r) {
+            if (!r || r.document !== doc || id !== pane.articleId || doc !== pane.shownDocument) return
+            if (r.loading) { highlightRetry.restart(); return }    // a slow document that settled on the timeout
+            const rows = App.placeHighlights(id, r.text)
+            if (!rows) { App.toast("Could not read this article's highlights"); return }   // the marks shown stay
+            const ranges = rows.filter(h => h.placed === true).map(h => ({ id: String(h.id), start: h.start, end: h.end, note: h.note !== "" }))
+            web.runJavaScript(pane.highlightCall("apply(" + JSON.stringify(doc) + "," + JSON.stringify(ranges) + ")"), WebEngineScript.ApplicationWorld, function(marked) {
+                if (typeof marked !== "number" || marked < 0 || id !== pane.articleId || doc !== pane.shownDocument) return
+                pane.highlights = rows
+                pane.noticeUnmatched(id, rows.filter(h => h.placed === false).length)
+            })
+        })
+    }
+    Timer { id: highlightRetry; interval: 250; onTriggered: pane.placeHighlights() }
+    // Says once per article, and again when the number changes, that some highlights are not in the
+    // text shown: they are listed apart in the highlights list, not marked.
+    property var unmatchedNotice: ({ id: 0, count: 0 })
+    function noticeUnmatched(id, count) {
+        if (String(unmatchedNotice.id) === String(id) && unmatchedNotice.count === count) return
+        unmatchedNotice = { id: id, count: count }
+        if (count > 0) App.toast(count === 1 ? "1 highlight is not in this version of the article (Shift+H lists it)"
+                                              : count + " highlights are not in this version of the article (Shift+H lists them)")
+    }
+    // H: highlights the selected text. With the caret or the selection on a highlight, opens that
+    // one instead; with nothing selected, says how (or, from the toolbar, opens the list).
+    function highlightSelection(listIfNone) {
+        if (articleId <= 0 || articleRemoved) return
+        if (info.saved !== true) { App.toast(savedOnly); return }
+        if (browserOpen) { App.toast("Close the web page to highlight the article text"); return }
+        if (!displayedContent || shownDocument === "") return              // still loading: nothing to select yet
+        const id = articleId, doc = shownDocument
+        web.runJavaScript(highlightCall("selection()"), WebEngineScript.ApplicationWorld, function(r) {
+            if (!r || r.document !== doc || id !== pane.articleId || doc !== pane.shownDocument) return
+            if (r.marks && r.marks.length > 0) { pane.highlightsRequested(r.marks[0]); return }
+            if (r.none || !(r.start < r.end)) {
+                if (listIfNone) pane.highlightsRequested(0)
+                else App.toast("Select text in the article, then press H to highlight it")
+                return
+            }
+            const result = App.addHighlight(id, r.text, r.start, r.end)
+            if (result.error) { App.toast(result.error); return }
+            web.runJavaScript(pane.highlightCall("clearSelection()"), WebEngineScript.ApplicationWorld)
+        })
+    }
+    function showHighlights() {
+        if (articleId <= 0 || articleRemoved) return
+        if (info.saved !== true) { App.toast(savedOnly); return }
+        highlightsRequested(0)
+    }
+    function jumpToHighlight(id) {
+        if (browserOpen) closeBrowser(true)
+        web.runJavaScript(highlightCall("jump(" + JSON.stringify(String(id)) + "," + !Style.reduceMotion + ")"), WebEngineScript.ApplicationWorld)
+    }
     // Theme, font, size, spacing, column width and Bionic only restyle the displayed copy, so a grant
     // carries over, and the reader stays at the same place in the article (see keepPlace).
     function rerender() {
@@ -162,6 +229,8 @@ Rectangle {
     function settled(s) {
         settling = null
         settle.stop()
+        shownDocument = String(s.document)
+        placeHighlights()
         if (s.shot === snapshotId) snapshotFade.restart()
         if (restyleQueued) { restyleQueued = false; Qt.callLater(rerender) }
     }
@@ -269,6 +338,8 @@ Rectangle {
         imagePolicy.setImagePolicy(!!displayedContent && automaticImages, once, savedAccount, shownCopies)
         renderedKey = renderKey
         restyleQueued = false
+        highlights = null
+        shownDocument = ""
         settling = displayedContent ? { document: renderGeneration, position: articleId > 0 ? position : null,
                                         shot: snapshot.opacity > 0 ? snapshotId : -1, ticks: 0 } : null
         if (settling) settle.restart(); else { settle.stop(); snapshotFade.restart() }
@@ -331,6 +402,7 @@ Rectangle {
             if (pane.readerAutomatic && pane.info.readingMode !== "reader") pane.readerLoading = pane.readerAutomatic = false
         }
         function onReaderReady(id) { if (id !== pane.articleId || pane.articleRemoved || !pane.readerLoading) return; pane.readerLoading = false; pane.selectContent(true); pane.crossFade() }
+        function onHighlightsChanged(id) { if (String(id) === String(pane.articleId) && pane.shownDocument !== "") pane.placeHighlights() }
         function onReaderFailed(id, error) { if (id !== pane.articleId || pane.articleRemoved || !pane.readerLoading) return; pane.readerLoading = false; App.toast("Reader View: " + error) }
     }
 
@@ -444,6 +516,7 @@ Rectangle {
             onCopyRequested: pane.copyLink()
             onReadLaterRequested: pane.addToReadLater()
             onTagsRequested: pane.editTags()
+            onHighlightRequested: pane.highlightSelection(true)
         }
         ToolButton {
             objectName: "loadImagesOnce"

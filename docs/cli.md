@@ -1,9 +1,10 @@
 # Query the local library
 
 Use an existing library created by the current Rill schema. Queries also read
-a version 4 or 5 library, so they keep working while an older Rill window that
-is still open holds the library at that version. Version 5 adds only an index
-and version 6 only Read Later tags, which queries do not read. Without that
+a version 4, 5 or 6 library, so they keep working while an older Rill window
+that is still open holds the library at that version. Version 5 adds only an
+index, version 6 only Read Later tags and version 7 only highlights, which
+queries do not read. Without that
 index, listing a large version 4 library is slower; quit the older window and
 open Rill once to upgrade. An older schema needs that upgrade before queries work. Queries read one
 committed SQLite snapshot, even with Rill open. They never start the GUI,
@@ -247,3 +248,8 @@ and offers open, star, read and refresh. It uses only the commands and JSON docu
 After `open` it asks Hyprland, through `hyprctl`, to focus the window that `open` names.
 It supports output version 1, and reports any other version, or a Rill without these commands, as
 unsupported instead of guessing. See its README for installing and removing it.
+
+## Browser extension
+
+`integrations/browser` saves the current browser tab to Read Later. Its host runs `save` with `--json`
+and passes the `extracted` acknowledgement to the extension's popup. See `docs/browser.md`.

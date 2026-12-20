@@ -13,6 +13,6 @@ qt_add_qml_module(rillqml
         AccountsPane.qml Sidebar.qml SidebarRow.qml ArticleList.qml ArticleView.qml
         ArticleRow.qml MenuEntry.qml SearchField.qml PullIndicator.qml ArticleToolbar.qml ToolButton.qml
         Dialog.qml AddFeedDialog.qml AddUrlDialog.qml ConfirmDialog.qml TextField.qml EditSubscriptionDialog.qml
-        Toggle.qml SettingRow.qml SettingsPage.qml Banner.qml FreshRssDialog.qml MinifluxDialog.qml HideRuleDialog.qml TagsDialog.qml TagDialog.qml
+        Toggle.qml SettingRow.qml SettingsPage.qml Banner.qml FreshRssDialog.qml MinifluxDialog.qml HideRuleDialog.qml TagsDialog.qml TagDialog.qml HighlightsDialog.qml
 )
 target_link_libraries(rillqml PUBLIC rillreader Qt6::Quick Qt6::QuickControls2 Qt6::WebEngineQuick)

@@ -234,6 +234,7 @@ ApplicationWindow {
             }
             onReachedEnd: articleList.nextUnread()
             onTagsRequested: tagsDlg.begin(articleView.articleId)
+            onHighlightsRequested: function(focusId) { highlightsDlg.begin(articleView, focusId) }
             onPopRequested: win.popStack()
             Behavior on x { enabled: panes.animate; NumberAnimation { duration: Style.d(win.mode === 1 ? Style.stackPush : Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
             Behavior on width { enabled: panes.animate; NumberAnimation { duration: Style.d(Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
@@ -278,13 +279,13 @@ ApplicationWindow {
         anchors.fill: parent
         z: 50                                                  // above the Banner (40): the z values inside only order the modals
         readonly property bool dialogOpen: addFeed.open || addUrl.open || confirm.open || editor.open || freshRss.open || miniflux.open || shortcutsDlg.open
-                                           || ruleEditor.open || tagsDlg.open || tagEditor.open
+                                           || ruleEditor.open || tagsDlg.open || tagEditor.open || highlightsDlg.open
         readonly property bool open: dialogOpen || settingsPage.open
         AddFeedDialog {
             id: addFeed
             otherModalVisible: addUrl.visible || confirm.visible || editor.visible || freshRss.visible || miniflux.visible
                                || shortcutsDlg.visible || settingsPage.visible || win.menuOpen || ruleEditor.visible
-                               || tagsDlg.visible || tagEditor.visible
+                               || tagsDlg.visible || tagEditor.visible || highlightsDlg.visible
             onClosed: win.restoreFocus()
         }
         AddUrlDialog { id: addUrl; onClosed: win.restoreFocus() }
@@ -311,6 +312,7 @@ ApplicationWindow {
         HideRuleDialog { id: ruleEditor; objectName: "ruleEditor"; onClosed: win.restoreFocus() }
         TagsDialog { id: tagsDlg; onClosed: win.restoreFocus() }
         TagDialog { id: tagEditor; onClosed: win.restoreFocus() }
+        HighlightsDialog { id: highlightsDlg; onClosed: win.restoreFocus(); onJumpRequested: function(id) { articleView.jumpToHighlight(id) } }
         SettingsPage { id: settingsPage }
     }
     function markAllRead() {
@@ -416,6 +418,8 @@ ApplicationWindow {
     Shortcut { sequences: ["Shift+B"]; enabled: win.keysEnabled; onActivated: articleView.toggleBionic() }
     Shortcut { sequences: ["L"]; enabled: win.keysEnabled; onActivated: articleView.addToReadLater() }
     Shortcut { sequences: ["G"]; autoRepeat: false; enabled: win.keysEnabled; onActivated: articleView.editTags() }
+    Shortcut { sequences: ["H"]; autoRepeat: false; enabled: win.keysEnabled; onActivated: articleView.highlightSelection(false) }
+    Shortcut { sequences: ["Shift+H"]; autoRepeat: false; enabled: win.keysEnabled; onActivated: articleView.showHighlights() }
     Shortcut { sequences: ["Space"]; enabled: win.keysEnabled; onActivated: articleView.pageDown() }
     Shortcut { sequences: ["Shift+Space"]; enabled: win.keysEnabled; onActivated: articleView.pageUp() }
     Shortcut { sequences: ["C"]; enabled: win.keysEnabled; onActivated: articleList.clearRead() }
@@ -444,7 +448,7 @@ ApplicationWindow {
     // An open context menu closes on Escape itself, without also going back a pane.
     Shortcut { autoRepeat: false; sequences: ["Escape"]; enabled: !sidebar.pendingDrag && !win.menuOpen; onActivated: {
         if (shortcutsDlg.open) shortcutsDlg.close(); else if (addFeed.open) addFeed.close(); else if (addUrl.open) addUrl.close(); else if (confirm.open) confirm.close(); else if (editor.open) editor.close(); else if (freshRss.open) freshRss.close(); else if (miniflux.open) miniflux.close()
-        else if (tagsDlg.open) tagsDlg.close(); else if (tagEditor.open) tagEditor.close()
+        else if (tagsDlg.open) tagsDlg.close(); else if (tagEditor.open) tagEditor.close(); else if (highlightsDlg.open) highlightsDlg.close()
         else if (settingsPage.open) settingsPage.close()
         else if (articleList.searchOpen) { articleList.closeSearch(); win.focusPane(2) }
         else if (win.typing) win.focusPane(win.focusedPane)
