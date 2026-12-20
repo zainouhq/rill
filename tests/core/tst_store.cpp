@@ -2686,17 +2686,25 @@ private slots:
             sql = text; binds = values;
         });
         const auto restore = qScopeGuard([&] { Store::setPageQueryObserver(previous); });
+        // The plan of the statement observed since the last call; each statement is explained once.
         const auto plan = [&db, &sql, &binds] {
+            if (sql.isEmpty()) return QStringLiteral("no statement observed");
+            const auto text = std::exchange(sql, {});
+            const auto values = std::exchange(binds, {});
             QSqlQuery q(db);
-            if (!q.prepare("EXPLAIN QUERY PLAN " + sql)) return q.lastError().text();
-            for (const auto& b : binds) q.addBindValue(b);
+            if (!q.prepare("EXPLAIN QUERY PLAN " + text)) return q.lastError().text();
+            for (const auto& b : values) q.addBindValue(b);
             if (!q.exec()) return q.lastError().text();
             QStringList steps;
             while (q.next()) steps << q.value(3).toString();
             return steps.join('\n');
         };
+        // One step reading the index, so nothing else is scanned and nothing sorted. Only the step's
+        // start is pinned: SQLite may word the range it seeks differently.
+        constexpr auto kScan = "SCAN a USING INDEX articles_published";
+        constexpr auto kSeek = "SEARCH a USING INDEX articles_published (";
         const auto walksIndex = [](const QString& steps, const QString& step) {
-            return steps.contains(step) && !steps.contains("TEMP B-TREE") && steps.count('\n') == 0;
+            return steps.startsWith(step) && !steps.contains("TEMP B-TREE") && steps.count('\n') == 0;
         };
         const auto keysOf = [](const QList<ArticleRecord>& rows) {
             QList<ArticleCursor> keys;
@@ -2709,7 +2717,7 @@ private slots:
         auto page = s.articlePage(all);
         QVERIFY(page.ok);
         QString steps = plan();
-        QVERIFY2(walksIndex(steps, "SCAN a USING INDEX articles_published"), qPrintable(steps));
+        QVERIFY2(walksIndex(steps, kScan), qPrintable(steps));
         const auto before = expected();
         QCOMPARE(keysOf(page.rows), before.mid(0, ArticlePage::size));
         QVERIFY(page.next);
@@ -2731,7 +2739,7 @@ private slots:
             page = s.articlePage(all, {}, cursor);
             QVERIFY(page.ok);
             steps = plan();
-            QVERIFY2(walksIndex(steps, "SEARCH a USING INDEX articles_published (published_at<?)"), qPrintable(steps));
+            QVERIFY2(walksIndex(steps, kSeek), qPrintable(steps));
             QVERIFY(!page.rows.isEmpty());
             QVERIFY(page.rows.first().publishedAt <= cursor->publishedAt);
             walked += keysOf(page.rows);
@@ -2753,7 +2761,7 @@ private slots:
             page = s.newerArticles(all, {}, *top, {}, {});
             QVERIFY(page.ok);
             steps = plan();
-            QVERIFY2(walksIndex(steps, "SEARCH a USING INDEX articles_published (published_at>?)"), qPrintable(steps));
+            QVERIFY2(walksIndex(steps, kSeek), qPrintable(steps));
             if (page.rows.isEmpty()) break;
             const auto keys = keysOf(page.rows);
             upward = keys + upward;
@@ -2774,18 +2782,44 @@ private slots:
         for (int i = 0; i < 40; i += 3) hidden.insert(latest[i].id);
         page = s.articlePage(all, {}, {}, hidden);
         steps = plan();
-        QVERIFY2(walksIndex(steps, "SCAN a USING INDEX articles_published"), qPrintable(steps));
+        QVERIFY2(walksIndex(steps, kScan), qPrintable(steps));
         for (const auto& row : page.rows) QVERIFY(!hidden.contains(row.id));
         QCOMPARE(page.rows.size(), ArticlePage::size);
 
+        // Today seeks the same index within its day, down and back up, across a split group.
+        ViewSelector today; today.kind = ViewKind::Today;
+        today.day = {base - 9 * 60, base - 3 * 60};   // six groups, more than a page
+        QList<ArticleCursor> day;
+        for (const auto& key : latest) if (key.publishedAt >= today.day.start && key.publishedAt < today.day.end) day << key;
+        QVERIFY(day.size() > ArticlePage::size);
+        page = s.articlePage(today);
+        QVERIFY(page.ok && page.next);
+        steps = plan();
+        QVERIFY2(walksIndex(steps, kSeek), qPrintable(steps));
+        walked = keysOf(page.rows);
+        page = s.articlePage(today, {}, page.next);
+        QVERIFY(page.ok && !page.next);
+        steps = plan();
+        QVERIFY2(walksIndex(steps, kSeek), qPrintable(steps));
+        walked += keysOf(page.rows);
+        QCOMPARE(walked, day);
+        page = s.newerArticles(today, {}, day.last(), {}, {});
+        QVERIFY(page.ok);
+        steps = plan();
+        QVERIFY2(walksIndex(steps, kSeek), qPrintable(steps));
+        QCOMPARE(keysOf(page.rows), day.mid(day.size() - 1 - ArticlePage::size, ArticlePage::size));
+
         // Narrower views keep their own indexes.
         page = s.articlePage({ViewKind::All, 0, 0, ViewFilter::Unread}, {}, latest[300]);
+        QVERIFY(page.ok && !page.rows.isEmpty());
         steps = plan();
         QVERIFY2(steps.contains("articles_unread"), qPrintable(steps));
         page = s.articlePage({ViewKind::All, 0, 0, ViewFilter::Starred});
+        QVERIFY(page.ok && !page.rows.isEmpty());
         steps = plan();
         QVERIFY2(steps.contains("articles_starred"), qPrintable(steps));
         page = s.articlePage({ViewKind::Feed, f.feedA}, {}, latest[300]);
+        QVERIFY(page.ok && !page.rows.isEmpty());
         steps = plan();
         QVERIFY2(steps.contains("articles_feed_pub"), qPrintable(steps));
         // A broad search starts from its matches.

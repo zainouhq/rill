@@ -1,16 +1,18 @@
 // Measures article list paging on a synthetic library, with and without the publication-time
 // index (articles_published, schema version 5). Not part of the test suite: run it by hand.
 //
-//   bench_articlepaging [--articles N] [--feeds N] [--ties N] [--runs N]
+//   bench_articlepaging [--articles N] [--feeds N] [--ties N] [--runs N] [--builds N]
 //
 // Each library is a fresh file in a temporary directory: N stories spread over the feeds, in
 // groups of --ties stories sharing a timestamp, half of them read and one in twenty starred.
 // "without" drops the index from an identical library, as a version 4 library lacks it. Every
 // timing is the median of --runs calls after one warm-up, each reading a 200-row page and its
-// one-row lookahead.
+// one-row lookahead. The insert cost is the median of --builds libraries of each kind, built in
+// alternating order so neither kind always goes first.
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QFileInfo>
 #include <QSqlDatabase>
 #include <QSqlQuery>
@@ -26,7 +28,7 @@ using namespace rill;
 
 namespace {
 
-struct Options { int articles = 50000, feeds = 150, ties = 37, runs = 21; };
+struct Options { int articles = 50000, feeds = 150, ties = 37, runs = 21, builds = 5; };
 
 struct Library {
     QString path;
@@ -133,6 +135,10 @@ int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     Options o;
     const auto args = app.arguments();
+    if (args.size() % 2 == 0) {
+        std::fprintf(stderr, "usage: bench_articlepaging [--articles N] [--feeds N] [--ties N] [--runs N] [--builds N]\n");
+        return 2;
+    }
     for (int i = 1; i + 1 < args.size(); i += 2) {
         const int value = args[i + 1].toInt();
         if (value <= 0) { std::fprintf(stderr, "bad value for %s\n", qPrintable(args[i])); return 2; }
@@ -140,6 +146,7 @@ int main(int argc, char** argv) {
         else if (args[i] == "--feeds") o.feeds = value;
         else if (args[i] == "--ties") o.ties = value;
         else if (args[i] == "--runs") o.runs = value;
+        else if (args[i] == "--builds") o.builds = value;
         else { std::fprintf(stderr, "unknown option %s\n", qPrintable(args[i])); return 2; }
     }
     QTemporaryDir dir;
@@ -155,13 +162,24 @@ int main(int argc, char** argv) {
     struct Row { QString name; double without = 0, with = 0; QString planWithout, planWith; };
     QList<Row> rows;
     qint64 bytes[2] = {};
-    double inserts[2] = {}, createIndexMs = 0;
+    double createIndexMs = 0;
+    // Insert cost: fresh libraries of both kinds, alternating which is built first.
+    QList<double> insertSamples[2];
+    for (int b = 0; b < o.builds; ++b) {
+        for (const bool second : {false, true}) {
+            const bool withIndex = (b % 2 == 0) == second;
+            const auto path = dir.filePath(QString("insert-%1-%2.db").arg(b).arg(withIndex));
+            const auto lib = build(path, o, withIndex);
+            if (!lib) { std::fprintf(stderr, "could not build %s\n", qPrintable(path)); return 1; }
+            insertSamples[withIndex] << lib->insertMs;
+            for (const auto& suffix : {"", "-wal", "-shm"}) QFile::remove(path + suffix);
+        }
+    }
     for (const bool withIndex : {false, true}) {
         const auto path = dir.filePath(withIndex ? "with.db" : "without.db");
         const auto lib = build(path, o, withIndex);
         if (!lib) { std::fprintf(stderr, "could not build %s\n", qPrintable(path)); return 1; }
         bytes[withIndex] = fileBytes(path);
-        inserts[withIndex] = lib->insertMs;
         std::optional<Store> holder;
         holder.emplace();
         Store& s = *holder;
@@ -221,7 +239,12 @@ int main(int argc, char** argv) {
     for (const auto& row : rows) std::printf("| %s | %.3f | %.3f |\n", qPrintable(row.name), row.without, row.with);
     std::printf("\n| Cost | Without index | With index |\n|---|---:|---:|\n");
     std::printf("| Database file (MiB) | %.2f | %.2f |\n", bytes[0] / 1048576.0, bytes[1] / 1048576.0);
-    std::printf("| Inserting every article (ms) | %.0f | %.0f |\n", inserts[0], inserts[1]);
+    const auto spread = [](QList<double> v) {
+        std::sort(v.begin(), v.end());
+        return QString("%1 (%2 to %3)").arg(median(v), 0, 'f', 0).arg(v.first(), 0, 'f', 0).arg(v.last(), 0, 'f', 0);
+    };
+    std::printf("| Inserting every article, median of %d builds (ms, range) | %s | %s |\n", o.builds,
+                qPrintable(spread(insertSamples[0])), qPrintable(spread(insertSamples[1])));
     std::printf("\n| Query | Plan without index | Plan with index |\n|---|---|---|\n");
     for (const auto& row : rows)
         std::printf("| %s | %s | %s |\n", qPrintable(row.name), qPrintable(row.planWithout), qPrintable(row.planWith));
