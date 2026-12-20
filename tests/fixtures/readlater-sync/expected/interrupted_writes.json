@@ -16,7 +16,8 @@
       "tags": [
         "Design",
         "after a timeout",
-        "once"
+        "once",
+        "reply lost"
       ],
       "title": "Clocks lie",
       "uid": "043d9c170aa5c477c613eb198ed26f47",
@@ -35,7 +36,11 @@
         "late segment",
         "later",
         "partial",
-        "still flowing"
+        "still flowing",
+        "typed 0",
+        "typed 1",
+        "typed 2",
+        "typed 3"
       ],
       "title": "Offline first, honestly",
       "uid": "05a2f44b930875550d0abfa9cbda00f7",

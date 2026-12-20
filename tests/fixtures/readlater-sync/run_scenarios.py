@@ -401,6 +401,68 @@ def scenario_interrupted_writes(w: World):
     a.transport.delete("devices/dev-x/" + rlsync.segment_name(1, 1))
     w.carry()
 
+    # 11. A known op with a field of the wrong type is refused the same way, and nothing of it is
+    #     kept that could break the library later.
+    for i, bad_op in enumerate([{"seen": "abc"}, {"seen": {a.id: "5"}}, {"hlc": ["1", 0, "dev-x"]}, {"replaces": 5}]):
+        op = {"type": "delete", "uid": "0" * 32, "url": URLS[0], "origin": [], "seen": {}, "dot": "dev-x:1",
+              "hlc": [START_MS, 0, "dev-x"], **bad_op}
+        a.transport.create("devices/dev-x/" + rlsync.segment_name(1, 1),
+                           rlsync.encode("segment", "dev-x", {"first": 1, "last": 1, "ops": [op]}))
+        a.tag(URLS[1], f"typed {i}")
+        a.publish()
+        w.carry()
+        b.pull()
+        check(f"typed {i}" in item(b.view(), URLS[1])["tags"], f"a wrong-typed field ({bad_op}) stops only its device")
+        b = w.reload("b")
+        b.view()
+        a.transport.delete("devices/dev-x/" + rlsync.segment_name(1, 1))
+        w.carry()
+
+    # 12. A segment lands but its reply is lost; another device reads it before the writer retries.
+    #     The writer's next pull is not mistaken for a second installation, and nothing is sent twice.
+    a.tag(URLS[2], "reply lost")
+    real_create = a.transport.create
+
+    def lost_reply(path, data, interrupt_after_bytes=None):
+        a.transport.create = real_create
+        real_create(path, data)
+        raise rlsync.SyncError(f"PUT {path}: timed out")
+    a.transport.create = lost_reply
+    try:
+        a.publish()
+        raise Failure("the publish should have reported the lost reply")
+    except rlsync.SyncError:
+        pass
+    w.carry()
+    b.pull()                # finds the segment by listing a's directory
+    w.carry()
+    a.pull()
+    check(not a.outbox, "the landed segment counts as published")
+    before = sorted(a.transport.list(f"devices/{a.id}"))
+    a.sync()
+    check(sorted(a.transport.list(f"devices/{a.id}")) == before, "and is not sent again")
+
+    # 13. Compaction writes its snapshot but the head announcing it fails: the next sync writes it.
+    real_replace = a.transport.replace
+
+    def failing_head(path, data, etag):
+        if path.endswith("head.json"):
+            a.transport.replace = real_replace
+            raise rlsync.SyncError(f"PUT {path}: 503")
+        return real_replace(path, data, etag)
+    a.transport.replace = failing_head
+    try:
+        a.compact()
+        raise Failure("the compaction's head write should have failed")
+    except rlsync.SyncError:
+        pass
+    a = w.reload("a")
+    check(a.head_dirty, "the unannounced snapshot is remembered")
+    a.sync()
+    w.carry()
+    b.pull()
+    check(b.joined.get(a.id) == a.snapshot, "the next sync announces the snapshot and b joins it")
+
     # 7. A copy of a's profile (a restored backup) publishes as dev-a too: the second one to reach
     #    a segment name stops instead of overwriting the first.
     twin_profile = os.path.join(w.tmp, "profile-a-twin")
@@ -423,6 +485,11 @@ def scenario_interrupted_writes(w: World):
     try:
         twin.pull()     # b's head has seen a dot of dev-a the twin never published
         raise Failure("the twin should not pull as dev-a either")
+    except rlsync.DuplicateDevice:
+        pass
+    try:
+        twin.write_head()   # its cached ETag is stale and the stored head is ahead of it
+        raise Failure("the twin should not overwrite dev-a's head")
     except rlsync.DuplicateDevice:
         pass
     return w.converge("a", "b")
@@ -749,6 +816,64 @@ def scenario_superseded_after_compaction(w: World):
     return view
 
 
+def scenario_expiry_waits(w: World):
+    a, b, _ = seed(w)
+    c = w.device("c")
+    w.converge("a", "b", "c")
+    url = "https://example.org/articles/saved-twice"
+    b.save(url, "Saved twice")
+    b.publish()
+    w.carry()
+    c.pull()
+    w.clock.advance(60_000)
+    b.save(url, "Saved twice, again")      # a second save: c will not see it in time
+    b.publish()
+    w.carry()
+    a.pull()
+    a.delete(url)                          # a saw both saves
+    a.publish()
+    w.carry()
+    real_get = c.transport.get
+    late = rlsync.segment_name(b.published(), b.published())
+
+    def lagging(path, if_none_match=None):
+        if path.endswith(late):
+            raise rlsync.SyncError(f"GET {path}: timed out")
+        return real_get(path, if_none_match)
+    c.transport.get = lagging
+    c.pull()
+    w.clock.advance(200 * DAY_MS)
+    c.compact()                            # the tombstone has expired, but c lacks a save it covered
+    c.transport.get = real_get
+    check(url in c.state["items"] and c.state["items"][url]["deletes"],
+          "c keeps the tombstone until it has everything the delete saw")
+    view = w.converge("a", "b", "c")
+    check(item(view, url) is None, f"the item stays deleted on every device: {view['items']}")
+    w.notes.append("a tombstone waits for everything its delete saw before it expires")
+    return view
+
+
+def scenario_removed_note_after_collection(w: World):
+    a, b, _ = seed(w)
+    url = URLS[3]
+    hid = hid_of(a.view(), url, "must stay deleted")
+    w.clock.advance(HOUR_MS)
+    a.delete(url)
+    b.note(hid, "Written, then removed with its highlight, offline")
+    b.unhighlight(hid)
+    b.save(url)
+    a.publish()
+    w.carry()
+    w.clock.advance(200 * DAY_MS)
+    a.compact()
+    w.carry()
+    view = w.converge("a", "b")
+    check(item(view, url) is not None and item(view, url)["highlights"] == [], f"the item is kept, without the highlight: {item(view, url)}")
+    check(not [r for r in view["recovered"] if r["url"] == url],
+          f"a note removed together with its highlight does not come back as a recovered note: {view['recovered']}")
+    return view
+
+
 def scenario_lost_authorization(w: World):
     a, b, _ = seed(w)
     a.tag(URLS[0], "while signed out")
@@ -984,6 +1109,8 @@ SCENARIOS = {
     "skewed_bootstrap": scenario_skewed_bootstrap,
     "note_after_collection": scenario_note_after_collection,
     "superseded_after_compaction": scenario_superseded_after_compaction,
+    "expiry_waits": scenario_expiry_waits,
+    "removed_note_after_collection": scenario_removed_note_after_collection,
     "lost_authorization": scenario_lost_authorization,
 }
 

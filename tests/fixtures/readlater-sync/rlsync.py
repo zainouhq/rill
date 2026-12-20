@@ -300,18 +300,87 @@ OP_FIELDS = {"save": ("uid", "saved_at"), "set": ("field", "value"), "tag": ("la
              "note": ("hid", "text"), "unhighlight": ("hid", "seen"), "delete": ("seen",)}
 
 
+def _is_dots(v) -> bool:
+    return isinstance(v, list) and all(isinstance(d, str) and ":" in d and d.rsplit(":", 1)[1].isdigit() for d in v)
+
+
+def _is_ctx(v) -> bool:
+    return isinstance(v, dict) and all(isinstance(k, str) and type(n) is int and n >= 0 for k, n in v.items())
+
+
+def _is_hlc(v) -> bool:
+    return isinstance(v, list) and len(v) == 3 and type(v[0]) is int and type(v[1]) is int and isinstance(v[2], str)
+
+
+FIELD_TYPES = {
+    "uid": str, "saved_at": int, "label": str, "key": str, "on": bool, "hid": str, "quote": str,
+    "prefix": str, "suffix": str, "start": int, "end": int, "text_hash": str, "text": str,
+    "title": (str, type(None)), "hdot": (str, type(None)),
+}
+
+
 def check_op(op, device: str, seq: int):
-    """Refuses an op this version cannot apply exactly, before anything is applied."""
+    """Refuses an op this version cannot apply exactly, before anything is applied: an unknown type,
+    a missing field or a field of the wrong type."""
     if not isinstance(op, dict) or op.get("type") not in OP_FIELDS:
         raise SyncError(f"op {seq} has an unknown type {op.get('type') if isinstance(op, dict) else op!r}")
-    if op.get("dot") != f"{device}:{seq}" or not isinstance(op.get("url"), str) or \
-            not (isinstance(op.get("hlc"), list) and len(op["hlc"]) == 3):
+    if op.get("dot") != f"{device}:{seq}" or not isinstance(op.get("url"), str) or not _is_hlc(op.get("hlc")):
         raise SyncError(f"op {seq} is malformed")
     if not op["url"].startswith(("https://", "http://")):
         raise SyncError(f"op {seq} has a link that is not http or https")
     missing = [f for f in OP_FIELDS[op["type"]] if f not in op]
     if missing or (op["type"] == "set" and op["field"] not in ("read", "starred", "title")):
         raise SyncError(f"op {seq} ({op['type']}) lacks {missing or 'a known field'}")
+    wrong = [f for f, t in FIELD_TYPES.items() if f in op and not (isinstance(op[f], t) and
+                                                                    not (t is int and isinstance(op[f], bool)))]
+    wrong += [f for f in ("origin", "replaces", "bases") if f in op and not
+              (isinstance(op[f], list) and all(isinstance(x, str) for x in op[f]))]
+    wrong += [f for f in ("seen",) if f in op and not _is_ctx(op[f])]
+    if op["type"] == "set":
+        want = str if op["field"] == "title" else bool
+        if not isinstance(op["value"], want):
+            wrong.append("value")
+    if wrong:
+        raise SyncError(f"op {seq} ({op['type']}) has fields of the wrong type: {sorted(set(wrong))}")
+
+
+def check_state(state):
+    """The shape of a snapshot's library, checked before it is joined."""
+    def bad(what):
+        raise SyncError(f"snapshot is malformed: {what}")
+    if not isinstance(state, dict) or not isinstance(state.get("items"), dict) or \
+            not isinstance(state.get("labels"), dict) or not _is_ctx(state.get("ctx")):
+        bad("top level")
+    for url, rec in state["items"].items():
+        if not isinstance(rec, dict) or set(rec) != set(empty_item()) or rec["url"] != url:
+            bad("record")
+        if not _is_dots(rec["origin"]) or not isinstance(rec["replaced"], list) or \
+                not all(isinstance(e, str) and "|" in e for e in rec["replaced"]):
+            bad("record metadata")
+        if not isinstance(rec["saves"], dict) or not all(
+                isinstance(v, list) and len(v) == 2 and type(v[0]) is int and isinstance(v[1], str)
+                for v in rec["saves"].values()):
+            bad("saves")
+        for register in [rec["title"], rec["read"], rec["starred"], *(rec["tags"].values() if isinstance(rec["tags"], dict) else [None])]:
+            if not isinstance(register, dict) or not all(isinstance(v, list) and len(v) == 2 and _is_hlc(v[1])
+                                                         for v in register.values()):
+                bad("register")
+        if not isinstance(rec["deletes"], dict) or not all(isinstance(v, dict) and _is_hlc(v.get("hlc")) and
+                                                           _is_ctx(v.get("seen")) for v in rec["deletes"].values()):
+            bad("deletes")
+        if not isinstance(rec["highlights"], dict):
+            bad("highlights")
+        for h in rec["highlights"].values():
+            if not isinstance(h, dict) or set(h) != set(empty_highlight()) or not _is_dots(h["superseded"]) or \
+                    not isinstance(h["notes"], dict) or not all(isinstance(v, list) and len(v) == 2 and
+                                                                isinstance(v[0], str) and _is_hlc(v[1])
+                                                                for v in h["notes"].values()) or \
+                    not isinstance(h["removals"], dict) or not all(_is_ctx(v) for v in h["removals"].values()) or \
+                    not (h["made"] is None or (isinstance(h["made"], dict) and isinstance(h["made"].get("dot"), str))):
+                bad("highlight")
+    for v in state["labels"].values():
+        if not (isinstance(v, list) and len(v) == 3 and isinstance(v[0], str) and _is_hlc(v[1])):
+            bad("label")
 
 
 def apply_op(state: dict, op: dict) -> dict:
@@ -381,6 +450,17 @@ def unseen_annotations(rec: dict, seen: dict) -> dict:
     return out
 
 
+def without_removed(h: dict) -> dict:
+    """The highlight without the parts a removal saw: what a recovered or recoverable list shows."""
+    if not h["removals"]:
+        return h
+    seen = seen_by(h["removals"])
+    out = dict(h)
+    out["notes"] = {d: v for d, v in h["notes"].items() if not covered(d, seen)}
+    out["made"] = h["made"] if h["made"] and not covered(h["made"]["dot"], seen) else None
+    return out
+
+
 def describe_highlight(hid: str, h: dict) -> dict:
     _, note, conflicts = note_view(h)
     quote = h["made"]["quote"] if h["made"] else h["note_quote"]
@@ -414,8 +494,9 @@ def view(state: dict) -> dict:
     for url, uids in sorted(groups(state).items()):
         rec = merged(state, uids)
         if is_deleted(rec):
-            unseen = unseen_annotations(rec, seen_by(rec["deletes"]))
-            deleted.append({"url": url, "recoverable": [describe_highlight(h, v) for h, v in sorted(unseen.items())]})
+            unseen = {h: without_removed(v) for h, v in unseen_annotations(rec, seen_by(rec["deletes"])).items()}
+            deleted.append({"url": url, "recoverable": [describe_highlight(h, v) for h, v in sorted(unseen.items())
+                                                        if v["made"] or v["notes"]]})
             continue
         tags = sorted(state["labels"][k][0] for k, v in rec["tags"].items() if register_value(v, rec["replaced"], "tag:" + k))
         highlights = [describe_highlight(hid, h) for hid, h in sorted(rec["highlights"].items(),
@@ -426,8 +507,8 @@ def view(state: dict) -> dict:
         # A note whose highlight's creation is gone (compaction dropped it with a delete the note
         # never saw, before a save the delete never saw kept the item) has nowhere to be shown on the
         # item: list it with the recovered notes. A note whose highlight has not arrived yet waits.
-        orphans = [describe_highlight(hid, h) for hid, h in sorted(rec["highlights"].items())
-                   if not h["made"] and h["notes"] and (not h["hdot"] or covered(h["hdot"], state["ctx"]))]
+        orphans = [describe_highlight(hid, without_removed(h)) for hid, h in sorted(rec["highlights"].items())
+                   if not h["made"] and without_removed(h)["notes"] and (not h["hdot"] or covered(h["hdot"], state["ctx"]))]
         orphans = [o for o in orphans if o["note"] is not None]
         if orphans:
             recovered.append({"url": url, "notes": orphans})
@@ -440,7 +521,8 @@ def view(state: dict) -> dict:
     for uid, rec in sorted(state["items"].items()):
         if rec["saves"] or not rec["origin"] or not all(covered(d, state["ctx"]) for d in rec["origin"]):
             continue          # alive, or still waiting for its save to arrive
-        notes = [describe_highlight(h, v) for h, v in sorted(rec["highlights"].items()) if v["notes"] or v["made"]]
+        notes = [describe_highlight(h, without_removed(v)) for h, v in sorted(rec["highlights"].items())
+                 if without_removed(v)["notes"] or without_removed(v)["made"]]
         if notes:
             recovered.append({"url": rec["url"], "notes": notes})
     recovered.sort(key=lambda r: r["url"])
@@ -505,8 +587,7 @@ def compact(state: dict, now_ms: int, retention_ms: int = RETENTION_MS) -> dict:
     for uid, rec in list(out["items"].items()):
         if rec["saves"] or not rec["origin"] or not all(covered(d, state["ctx"]) for d in rec["origin"]):
             continue
-        highlights = {h: {**v, "removals": {}} for h, v in rec["highlights"].items()
-                      if v["made"] or v["notes"] or v["superseded"]}
+        highlights = {h: v for h, v in rec["highlights"].items() if v["made"] or v["notes"] or v["superseded"]}
         if highlights or rec["replaced"]:
             out["items"][uid] = {**empty_item(), "url": rec["url"], "origin": rec["origin"], "highlights": highlights,
                                  "replaced": rec["replaced"]}
@@ -748,18 +829,41 @@ class Device:
     def published(self) -> int:
         return self.seq - len(self.outbox)
 
-    def _check_own_dir(self, first: int):
+    def _reconcile_outbox(self, names=None):
+        """Counts as published the outbox ops whose segment already landed (a reply lost after the
+        write): otherwise a device that read that segment would look like a second installation."""
+        try:
+            names = self.transport.list(self._dir()) if names is None else names
+            while self.outbox:
+                first = self.published() + 1
+                mine = sorted((p for p in (parse_segment_name(n) for n in names) if p and p[0] == first),
+                              key=lambda p: -p[1])
+                if not mine:
+                    return
+                got = self.transport.get(f"{self._dir()}/{segment_name(*mine[0])}")
+                ops = decode(got[0], "segment", self.id)["ops"] if got else None
+                if not ops or ops != self.outbox[:len(ops)]:
+                    return
+                self.outbox = self.outbox[len(ops):]
+                self.head_dirty = True
+                self.save_profile()
+        except (AuthError, DuplicateDevice):
+            raise
+        except SyncError:
+            return              # unreadable now: the next publish settles it
+
+    def _check_own_dir(self, first: int, names):
         """Stops if another installation publishes as this device: a copied profile or a restored
         backup reuses this id, so its dots would collide with ours and edits would be lost."""
-        got = self.transport.get(f"{self._dir()}/head.json")
-        if got is not None and got[1] != self.head_etag:
+        got = self.transport.get(f"{self._dir()}/head.json", if_none_match=self.head_etag)
+        if got not in (None, "not-modified") and got[1] != self.head_etag:
             try:
                 head = decode(got[0], "head", self.id)
             except SyncError:
                 head = None
             if head and head["seq"] > self.published():
                 raise DuplicateDevice(f"another installation publishes as {self.id} (its head is at {head['seq']})")
-        for name in self.transport.list(self._dir()):
+        for name in names:
             seg = parse_segment_name(name)
             if not seg or seg[1] < first or name == segment_name(first, first + len(self.outbox[:SEGMENT_MAX_OPS]) - 1):
                 continue
@@ -782,13 +886,18 @@ class Device:
             self.write_head()      # an earlier publish landed its segment but not the head announcing it
         if not self.outbox:
             return False
+        self.transport.ensure_dir(self._dir())
+        self.transport.remove_partials(self._dir())     # our own earlier interrupted attempts
+        names = self.transport.list(self._dir())
+        self._reconcile_outbox(names)
+        if not self.outbox:
+            self.write_head()
+            return True
         ops = self.outbox[:SEGMENT_MAX_OPS]
         first, last = dot_parts(ops[0]["dot"])[1], dot_parts(ops[-1]["dot"])[1]
         path = f"{self._dir()}/{segment_name(first, last)}"
         data = encode("segment", self.id, {"first": first, "last": last, "ops": ops})
-        self.transport.ensure_dir(self._dir())
-        self.transport.remove_partials(self._dir())     # our own earlier interrupted attempts
-        self._check_own_dir(first)
+        self._check_own_dir(first, names)
         if not self.transport.create(path, data, interrupt_after_bytes=interrupt_after_bytes):
             existing = self.transport.get(path)
             if existing is None or existing[0] != data:
@@ -844,6 +953,8 @@ class Device:
         """Applies everything new from the other devices in one transaction: the state, the clock,
         the joined snapshots and the cached heads are written together at the end, so a crash or a
         transport error in between leaves the previous library and a retry fetches the same files."""
+        if self.outbox:
+            self._reconcile_outbox()
         state, hlc = copy.deepcopy(self.state), list(self.hlc)
         joined = dict(self.joined)
         applied = 0
@@ -857,14 +968,20 @@ class Device:
                 hlc = [h[0], h[1]]
 
         for dev in self.devices():
-            status, head, etag = self._read_head(dev)
-            if status == "unchanged":
-                continue          # unchanged since everything it announced was applied
+            try:
+                status, head, etag = self._read_head(dev)
+                if status == "unchanged":
+                    continue          # unchanged since everything it announced was applied
+                files = self.transport.list(self._dir(dev))
+            except (AuthError, DuplicateDevice):
+                raise
+            except SyncError as e:
+                self.stats["skipped"].append(f"{dev}: {e}")     # this device's files wait for the next pull
+                continue
             heads[dev] = (head, etag)
             if head and head["ctx"].get(self.id, 0) > published:
                 raise DuplicateDevice(f"{dev} has seen {self.id}:{head['ctx'][self.id]}, beyond what this "
                                       f"installation published ({published})")
-            files = self.transport.list(self._dir(dev))
             segs = sorted(p for p in (parse_segment_name(n) for n in files) if p)
             have = state["ctx"].get(dev, 0)
             plans[dev] = [s for s in segs if s[1] > have]
@@ -879,7 +996,11 @@ class Device:
                     if snap["state"]["ctx"].get(self.id, 0) > published:
                         raise DuplicateDevice(f"{dev}'s snapshot has seen dots of {self.id} this installation "
                                               "never published")
-                    state = join(state, snap["state"])
+                    try:
+                        state = join(state, snap["state"])
+                    except (TypeError, ValueError, KeyError, AttributeError) as e:
+                        self.stats["skipped"].append(f"{dev}/{name}: cannot be applied: {e!r}")
+                        continue
                     observe(snap["hlc"])
                     joined[dev] = name
         for dev, todo in plans.items():
@@ -907,12 +1028,20 @@ class Device:
                     # Unreachable, incomplete, damaged or newer: apply nothing from it or after it.
                     self.stats["skipped"].append(f"{dev}/{segment_name(first, last)}: {e}")
                     break
+                # Applied on a copy: an op that still fails leaves the segment out entirely.
+                seg_state, seg_applied = state, 0
+                try:
+                    for op in ops:
+                        if dot_parts(op["dot"])[1] <= have:
+                            continue
+                        seg_state = apply_op(seg_state, op)
+                        seg_applied += 1
+                except (TypeError, ValueError, KeyError, AttributeError, SyncError) as e:
+                    self.stats["skipped"].append(f"{dev}/{segment_name(first, last)}: cannot be applied: {e!r}")
+                    break
+                state, applied = seg_state, applied + seg_applied
                 for op in ops:
-                    if dot_parts(op["dot"])[1] <= have:
-                        continue
-                    state = apply_op(state, op)
                     observe(op["hlc"])
-                    applied += 1
                 if self.crash_after_segments is not None:
                     self.crash_after_segments -= 1
                     if self.crash_after_segments <= 0:
@@ -957,7 +1086,12 @@ class Device:
             got = self.transport.get(f"{self._dir(dev)}/{name}")
             if got is None:
                 raise SyncError("snapshot vanished")
-            return decode(got[0], "snapshot", dev)
+            snap = decode(got[0], "snapshot", dev)
+            clock = snap.get("hlc") if isinstance(snap, dict) else None
+            if not (isinstance(clock, list) and len(clock) == 2 and all(type(x) is int for x in clock)):
+                raise SyncError("snapshot is malformed: clock")
+            check_state(snap.get("state"))
+            return snap
         except AuthError:
             raise
         except SyncError as e:
@@ -976,6 +1110,7 @@ class Device:
         name = snapshot_name(self.seq, data)
         self.transport.create(f"{self._dir()}/{name}", data)      # an existing one has these bytes
         self.state, self.snapshot = snap, name
+        self.head_dirty = True          # saved with the new library: a failed head write is retried
         self.save_profile()
         self.write_head()
         lowest = self.seq
