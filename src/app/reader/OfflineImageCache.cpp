@@ -156,6 +156,7 @@ void OfflineImageCache::restore(bool enabled, bool downloadsAllowed, qint64 limi
 }
 
 void OfflineImageCache::setEnabled(bool enabled) {
+    if (enabled == m_enabled) return;   // every Settings change reapplies it; restore() cleaned up at start
     const bool was = active();
     m_enabled = enabled;
     if (!enabled) removeAll();
@@ -205,6 +206,7 @@ void OfflineImageCache::fillSavedPages() { enqueue(std::nullopt, Mode::Fill); }
 
 void OfflineImageCache::enqueue(std::optional<qint64> articleId, Mode mode) {
     if (!active() || !m_nam) return;
+    if (mode == Mode::Fill && m_size >= m_limit) return;   // a fill never makes room
     const qint64 time = now();
     int front = 0;   // a page being read goes before a fill, in its own order
     if (mode == Mode::Evict)
@@ -260,8 +262,8 @@ QSet<QString> OfflineImageCache::pageKeys(qint64 articleId) const {
 }
 
 void OfflineImageCache::pageChanged(qint64 articleId, const QSet<QString>& before) {
-    QSet<QString> dropped;
-    for (const QString& key : before) if (m_entries.contains(key)) dropped.insert(key);
+    QSet<QString> dropped;   // stored or on their way
+    for (const QString& key : before) if (m_entries.contains(key) || m_pending.contains(key)) dropped.insert(key);
     if (!dropped.isEmpty()) removeUnshown(dropped - pageKeys(articleId));
     cachePage(articleId);
 }
@@ -415,7 +417,23 @@ void OfflineImageCache::removeUnshown(QSet<QString> candidates) {
     bool removed = false;
     for (const QString& key : candidates)
         if (m_entries.contains(key)) { remove(key); removed = true; }
+    cancel(candidates);
     if (removed) emit changed();
+}
+
+// Downloads of `keys` that are queued or running stop, and nothing they bring is kept.
+void OfflineImageCache::cancel(const QSet<QString>& keys) {
+    if (keys.isEmpty() || !m_pending.intersects(keys)) return;
+    m_queue.removeIf([&](const Job& job) { return keys.contains(job.key); });
+    QList<QNetworkReply*> stopped;
+    for (auto it = m_running.begin(); it != m_running.end();) {
+        if (keys.contains(it->key)) { stopped.append(it.key()); it = m_running.erase(it); }
+        else ++it;
+    }
+    for (const QString& key : keys) m_pending.remove(key);
+    for (QNetworkReply* reply : stopped) reply->abort();
+    startNext();
+    if (m_queue.isEmpty() && m_running.isEmpty()) emit downloadsFinished();
 }
 
 void OfflineImageCache::stopDownloads() {

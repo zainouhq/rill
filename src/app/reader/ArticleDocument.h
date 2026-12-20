@@ -1,5 +1,6 @@
 #pragma once
 #include <QList>
+#include <QStringList>
 #include <QString>
 #include <QUrl>
 #include <functional>
@@ -22,6 +23,8 @@ struct ArticleDocumentOptions {
     // A saved page's stored images (OfflineImageCache): the local address of the copy of an image,
     // or empty to leave its <img> as it is. Used only while remote images load automatically.
     std::function<QString(const QUrl&)> localImage;
+    // When set, receives each local address the document shows, once: the copies it may load.
+    QStringList* shownCopies = nullptr;
 };
 
 // An http(s) address without credentials or fragment, with its default port and dot segments

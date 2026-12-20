@@ -95,10 +95,14 @@ private slots:
             <img srcset="/one.png, /two.png 2x"><img alt="none"><textarea><img src="/raw.png"></textarea>
             <!-- <img src="/comment.png"> --><picture><source srcset="/wide.webp"><img src="/fallback.png"></picture>
             <noscript><img src="/noscript.png"></noscript><xmp><img src="/xmp.png"></xmp><iframe><img src="/frame.png"></iframe>
-            <template><div><img src="/template.png"></div></template><template shadowrootmode="open"><img src="/shadow.png"></template>)";
+            <template><div><img src="/template.png"></div></template><template shadowrootmode="open"><img src="/shadow.png"></template>
+            <picture><!-- <img src="/picture-comment.png"> --><textarea><img src="/picture-raw.png"></textarea>
+            <template><img src="/picture-template.png"></template></picture>
+            <textarea/><img src="/after-textarea-slash.png"></textarea><template/><img src="/after-template-slash.png"></template>
+            <noscript>a </noscriptx><img src="/after-prefix.png"></noscript><svg><title/></svg><img src="/after-svg.png">)";
         QCOMPARE(documentImages(html, base), (QList<QUrl>{QUrl("https://example.com/img/a.png?x=1&y=2"), QUrl("https://example.com/l.png"),
                                                           QUrl("https://example.com/two.png"), QUrl("https://example.com/fallback.png"),
-                                                          QUrl("https://example.com/shadow.png")}));
+                                                          QUrl("https://example.com/shadow.png"), QUrl("https://example.com/after-svg.png")}));
         QVERIFY(documentImages("<img src=\"/a.png\">", QUrl()).isEmpty());   // nothing to resolve against
     }
 
@@ -107,12 +111,19 @@ private slots:
         QTemporaryDir dir;
         ThemeProvider theme(dir.path());
         ArticleDocumentOptions opt;
-        opt.localImage = [](const QUrl& u) { return u.path() == u"/kept.png" ? u"rill-image:/1/k"_s : QString(); };
+        opt.localImage = [](const QUrl& u) {
+            return u.path() == u"/kept.png" ? u"rill-image:/1/k"_s : u.path() == u"/hidden.png" ? u"rill-image:/1/h"_s : QString();
+        };
+        QStringList shown;
+        opt.shownCopies = &shown;
         const QString html = R"(<img alt="A &quot;lake&quot;" src="/kept.png" srcset="/kept-2x.png 2x" sizes="50vw" width=10 )"
                              R"(crossorigin="anonymous" integrity="sha384-x" loading="lazy">)"
                              R"(<img src="/other.png" srcset="/other-2x.png 2x">)"
                              R"(<picture><source srcset="/kept.webp" type="image/webp"><img src="/kept.png"></picture>)"
-                             R"(<picture><source srcset="/other.webp"><img src="/other.png"></picture><video><source src="/v.mp4"></video>)";
+                             R"(<picture><source srcset="/other.webp"><img src="/other.png"></picture><video><source src="/v.mp4"></video>)"
+                             // An image the picture only names in hidden markup: no copy shown, the sources stay.
+                             R"(<picture><source srcset="/hidden.webp"><!-- <img src="/hidden.png"> -->)"
+                             R"(<template><img src="/hidden.png"></template><textarea><img src="/hidden.png"></textarea></picture>)";
         const QString doc = articleDocument(html, base, theme, opt);
         QVERIFY2(doc.contains(R"(<img alt="A &quot;lake&quot;" width="10" src="rill-image:/1/k">)"), qPrintable(doc));
         QVERIFY(doc.contains(R"(<img src="/other.png" srcset="/other-2x.png 2x">)"));
@@ -120,6 +131,9 @@ private slots:
         QVERIFY(doc.contains(R"(<source srcset="/other.webp">)"));
         QVERIFY(doc.contains(R"(<source src="/v.mp4">)"));
         QVERIFY(!doc.contains("kept-2x"));
+        QVERIFY(doc.contains(R"(<source srcset="/hidden.webp">)"));
+        QVERIFY(!doc.contains("rill-image:/1/h"));
+        QCOMPARE(shown, QStringList{u"rill-image:/1/k"_s});            // once, though shown twice
         // With remote images blocked a stored copy is never shown either.
         opt.remoteImages = false;
         QVERIFY(!articleDocument(html, base, theme, opt).contains("rill-image:"));
@@ -324,6 +338,24 @@ private slots:
         f.cache->clear();
         QTRY_VERIFY(done);
         QCOMPARE(f.cache->imageCount(), 0);
+    }
+
+    // A re-save that drops an image still on its way stops that download: nothing is kept.
+    void resavesStopDroppedDownloads() {
+        Fixture f;
+        const qint64 page = f.save("/page", "<img src=\"/img/a.gif\"><img src=\"/img/b.gif\">", 100);
+        f.turnOn();
+        QCOMPARE(f.cache->pendingDownloads(), 2);                 // sent, not yet answered
+        const QSet<QString> before = f.cache->pageKeys(page);
+        f.store.setReadLaterContent(page, "Page", {}, "<img src=\"/img/b.gif\">");
+        f.cache->pageChanged(page, before);
+        QCOMPARE(f.cache->pendingDownloads(), 1);
+        QVERIFY(f.settle());
+        QTest::qWait(50);
+        QCOMPARE(f.cache->imageCount(), 1);
+        QVERIFY(f.cache->localUrl(f.account, QUrl(f.url("/img/a.gif"))).isEmpty());
+        QVERIFY(!f.cache->localUrl(f.account, QUrl(f.url("/img/b.gif"))).isEmpty());
+        QCOMPARE(filesUnder(f.cache->directory()).size(), 1);
     }
 
     void blockedImagesAreNeverFetched() {

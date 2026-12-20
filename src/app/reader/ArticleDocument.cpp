@@ -251,6 +251,8 @@ QString localImageTag(const Attributes& attrs, const QString& local) {
 struct ImageSources {
     QUrl base;
     std::function<QString(const QUrl&)> local;
+    QStringList* shown = nullptr;   // the local addresses written into the document
+    bool collecting = false;        // documentImages(): `local` records, so only the main pass asks
 };
 
 qsizetype nameEnd(QStringView tag, qsizetype start) {
@@ -259,23 +261,47 @@ qsizetype nameEnd(QStringView tag, qsizetype start) {
     return k;
 }
 
+// Where raw text of `name` that started at `from` ends: at its end tag, "</name" followed by
+// whitespace, '/' or '>' as Chromium ends it, not at "</namex". The end of `html` without one.
+qsizetype rawTextEnd(const QString& html, const QString& name, qsizetype from) {
+    const QString close = u"</"_s + name;
+    for (qsizetype at = html.indexOf(close, from, Qt::CaseInsensitive); at >= 0; at = html.indexOf(close, at + 2, Qt::CaseInsensitive)) {
+        const qsizetype after = at + close.size();
+        if (after >= html.size()) return at;
+        const QChar c = html[after];
+        if (c == u'\t' || c == u'\n' || c == u'\f' || c == u'\r' || c == u' ' || c == u'/' || c == u'>') return at;
+    }
+    return html.size();
+}
+
 // Whether the <img> of the <picture> whose content starts at `from` shows a stored copy. Its
-// <source> elements are then left out, so the copy is what the picture shows.
+// <source> elements are then left out, so the copy is what the picture shows. An <img> in a
+// comment, raw text or an inert <template> is not the picture's, as in the main pass.
 bool pictureShowsCopy(const QString& html, qsizetype from, const ImageSources& images) {
+    if (images.collecting) return false;
     const qsizetype n = html.size();
+    int inert = 0;
     for (qsizetype i = html.indexOf(u'<', from); i >= 0 && i + 1 < n; i = html.indexOf(u'<', i)) {
+        if (html[i + 1] == u'!') { i = tagEnd(html, i); continue; }
         if (!html[i + 1].isLetter() && html[i + 1] != u'/') { ++i; continue; }
         const qsizetype end = tagEnd(html, i);
         const QStringView tag = QStringView(html).sliced(i, end - i);
         const bool closing = tag[1] == u'/';
         const qsizetype start = closing ? 2 : 1, k = nameEnd(tag, start);
         const QString name = tag.sliced(start, k - start).toString().toLower();
+        i = end;
         if (closing && name == u"picture") return false;
-        if (!closing && name == u"img") {
+        // As in HTML, "/>" closes neither raw text nor a template.
+        if (!closing && isRawText(name)) {
+            i = rawTextEnd(html, name, i);
+            continue;
+        }
+        if (name == u"template" && (closing || !hasAttribute(attributes(tag, k), u"shadowrootmode")))
+            inert = std::max(0, inert + (closing ? -1 : 1));
+        if (!closing && !inert && name == u"img") {
             const QUrl url = chosenImage(attributes(tag, k), images.base);
             return !url.isEmpty() && !images.local(url).isEmpty();
         }
-        i = end;
     }
     return false;
 }
@@ -303,7 +329,10 @@ QString transformHtml(const QString& html, bool bionic, bool blockLinks, const I
             while (k < tag.size() && (tag[k].isLetterOrNumber() || tag[k] == u'-' || tag[k] == u':')) ++k;
             const QString name = tag.sliced(nameStart, k - nameStart).toString().toLower();
             if (images && closing && name == u"picture") dropSources = false;
-            if (images && name == u"template" && !selfClosing) {
+            // HTML ignores "/>" on these, so <template/> and <textarea/> open as usual. Inside SVG
+            // and MathML (skipped for Bionic) a self-closing tag really closes.
+            const bool foreign = skipping == u"svg" || skipping == u"math";
+            if (images && name == u"template" && (!selfClosing || !foreign)) {
                 if (!closing) templates.append(!hasAttribute(attributes(tag, k), u"shadowrootmode"));
                 else if (!templates.isEmpty()) templates.removeLast();
             }
@@ -312,6 +341,7 @@ QString transformHtml(const QString& html, bool bionic, bool blockLinks, const I
                     const Attributes attrs = attributes(tag, k);
                     const QUrl url = chosenImage(attrs, images->base);
                     if (const QString local = url.isEmpty() ? QString() : images->local(url); !local.isEmpty()) {
+                        if (images->shown && !images->shown->contains(local)) images->shown->append(local);
                         out += localImageTag(attrs, local);
                         continue;
                     }
@@ -325,10 +355,9 @@ QString transformHtml(const QString& html, bool bionic, bool blockLinks, const I
             // Skip actual link elements, preserving literal examples in alt text and raw text.
             if (blockLinks && !closing && name == u"link") continue;
             out += tag;
-            if (!closing && !selfClosing && isRawText(name)) {
+            if (!closing && (!selfClosing || !foreign) && isRawText(name)) {
                 // Raw text can also occur inside a skipped block, e.g. a textarea in pre.
-                const qsizetype close = html.indexOf(u"</"_s + name, i, Qt::CaseInsensitive);
-                const qsizetype to = close < 0 ? n : close;
+                const qsizetype to = rawTextEnd(html, name, i);
                 out += QStringView(html).sliced(i, to - i);
                 i = to;
             } else if (skipping.isEmpty()) {
@@ -419,13 +448,13 @@ QList<QUrl> documentImages(const QString& bodyHtml, const QUrl& baseUrl) {
     const ImageSources collect{baseUrl, [&](const QUrl& url) {
         if (!seen.contains(url)) { seen.insert(url); out.append(url); }
         return QString();
-    }};
+    }, nullptr, true};
     transformHtml(bodyHtml, false, false, &collect);
     return out;
 }
 
 QString articleDocument(const QString& bodyHtml, const QUrl& baseUrl, const ThemeProvider& theme, const ArticleDocumentOptions& opt) {
-    const ImageSources local{baseUrl, opt.localImage};
+    const ImageSources local{baseUrl, opt.localImage, opt.shownCopies};
     QString body = transformHtml(bodyHtml, opt.bionic, !opt.remoteImages, opt.remoteImages && opt.localImage ? &local : nullptr);
     if (!opt.remoteImages) body = neutralizeConnectionHints(body);
     QString base;

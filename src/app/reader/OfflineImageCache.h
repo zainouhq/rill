@@ -46,7 +46,8 @@ public:
 
     QString directory() const { return m_dir; }
     // The settings at startup: like the setters, but turning on does not fill the cache, and a
-    // limit already exceeded evicts nothing until setLimit() (after removing orphans, say).
+    // limit already exceeded evicts nothing by itself: setLimit() does that (after removing
+    // orphans, say). A download meanwhile still makes room under this limit.
     void restore(bool enabled, bool downloadsAllowed, qint64 limit);
     // Off deletes every copy and stops downloads; on (with downloads allowed) fills the cache.
     void setEnabled(bool enabled);
@@ -114,6 +115,7 @@ private:
     bool active() const { return m_enabled && m_downloadsAllowed; }
     void enqueue(std::optional<qint64> articleId, Mode mode);
     void removeUnshown(QSet<QString> candidates);
+    void cancel(const QSet<QString>& keys);
     void startNext();
     void finished(QNetworkReply* reply);
     void store(const Job& job, const QByteArray& data, const QByteArray& mimeType);

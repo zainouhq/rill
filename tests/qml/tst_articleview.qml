@@ -263,7 +263,8 @@ Item {
                 const sameSite = TestSeed.servePage('<img alt="Probe" src="' + otherLocal + '">')
                 framing = TestSeed.savePage(TestSeed.servePage("Framing story"),
                                             '<p>Framing text</p><img alt="Lake" src="' + image + '"><iframe src="' + frame + '"></iframe>'
-                                            + '<iframe src="' + sameSite + '"></iframe><!-- ' + otherLocal + ' -->')
+                                            + '<iframe src="' + sameSite + '"></iframe><!-- ' + otherLocal + ' -->'
+                                            + '<picture><!-- <img src="' + page.replace(/\/page\d+$/, "/images/framed/other") + '"> --></picture>')
                 tryVerify(() => TestSeed.offlineDownloads() === 0, 5000)
                 const served = TestSeed.offlineServed()
                 open(framing)
