@@ -656,8 +656,10 @@ void MinifluxSource::confirmChange(const std::shared_ptr<Edit>& edit, const Subs
         QStringList titles;
         for (const auto& local : m_store.feeds(m_account.id))
             if (missing.contains(local.remoteId)) titles << QStringLiteral("“%1”").arg(local.title);
-        const auto lost = titles.size() == 1 && missing.size() == 1 ? titles.first()
-                                                                     : QStringLiteral("%1 feeds").arg(missing.size());
+        // A feed added on the server since the last refresh has no local title yet.
+        const auto lost = missing.size() > 1 ? QStringLiteral("%1 feeds").arg(missing.size())
+                        : titles.isEmpty()   ? QStringLiteral("a feed")
+                                             : titles.first();
         return done(Result<Unit>::failure(
             QStringLiteral("Miniflux removed the category, but %1 %2 gone from the server too. Another client may have "
                            "moved %3 into the category meanwhile. Refresh to update Rill.")

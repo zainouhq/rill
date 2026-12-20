@@ -1105,12 +1105,24 @@ private slots:
         QVERIFY(e.refresh());
         QVERIFY(!e.feed("3") && !e.folder("6"));
         QVERIFY(e.folder("2"));
+        // One that arrived on the server after the last refresh has no local name yet.
+        e.server.categories.insert(7, "Late");
+        QVERIFY(e.refresh());
+        e.server.feeds.append({41, "Unseen", "https://example.test/unseen", 2});
+        e.server.refuse = [&](const auto& req) {
+            if (req.method == "DELETE") e.server.feeds.last().category = 7;
+            return 0;
+        };
+        reply = remove("7");
+        e.server.refuse = nullptr;
+        QVERIFY(!reply.ok);
+        QVERIFY2(reply.error.contains("removed the category, but a feed is gone"), qPrintable(reply.error));
 
         // The refusals and the other account are unchanged.
         reply = remove("2");
         QVERIFY(!reply.ok);
         QVERIFY2(reply.error.contains("at least one category"), qPrintable(reply.error));
-        QCOMPARE(e.writes("DELETE"), QStringList({"categories/5 ", "categories/6 "}));
+        QCOMPARE(e.writes("DELETE"), QStringList({"categories/5 ", "categories/6 ", "categories/7 "}));
         QVERIFY(other.writes.isEmpty());
         QCOMPARE(other.categories.size(), 2);
         QVERIFY(e.feed("3", second) && e.folder("5", second));
