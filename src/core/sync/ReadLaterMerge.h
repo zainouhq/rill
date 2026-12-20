@@ -103,7 +103,9 @@ std::optional<std::pair<QString, qint64>> parseDot(const QString& dot);
 QString makeDot(const QString& device, qint64 seq);
 bool covered(const QString& dot, const Context& ctx);
 Context vmax(const Context& a, const Context& b);
-bool validDeviceId(const QString& id);
+bool validDeviceId(QStringView id);
+// A link sync carries: http or https with a host, within kMaxUrlLength.
+bool syncableLink(const QString& url);
 
 // ---- the merge
 
@@ -193,7 +195,9 @@ QJsonArray labelToJson(const Label& label);
 QByteArray canonical(const QJsonObject& object);
 QByteArray canonical(const QJsonValue& value);
 
-enum class Refusal { None, Unreadable, Newer, Invalid, Ahead };
+// Why a file applied nothing. Unreadable, Ahead and Gap may resolve on a later try ("not yet");
+// Newer needs a newer Rill; Invalid needs the writer to publish again.
+enum class Refusal { None, Unreadable, Newer, Invalid, Ahead, Gap };
 struct Decoded {
     QJsonObject body;
     Refusal refusal = Refusal::None;

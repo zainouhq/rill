@@ -46,6 +46,14 @@ bool hasHighlightTable(const QSqlDatabase& db) {
                   "created_at, updated_at FROM highlights LIMIT 0");
 }
 
+bool hasReadLaterSyncTables(const QSqlDatabase& db) {
+    QSqlQuery q(db);
+    return q.exec("SELECT d.device, d.seq, d.published, d.hlc_ms, d.hlc_counter, r.url, r.record, l.key, l.label, "
+                  "c.device, c.seq, o.seq, o.op, s.device, s.name, x.url FROM readlater_sync_device d, readlater_sync_records r, "
+                  "readlater_sync_labels l, readlater_sync_context c, readlater_sync_outbox o, readlater_sync_snapshots s, "
+                  "readlater_sync_dirty x LIMIT 0");
+}
+
 bool hasFilterColumns(const QSqlDatabase& db) {
     QSqlQuery q(db);
     return q.exec("SELECT a.filtered, r.id, r.pattern, r.is_regex, r.match_title, r.match_summary, r.enabled "
@@ -249,6 +257,7 @@ bool Store::open(const QString& path, QString* error) {
     if (path != ":memory:") restrictPermissions(path);   // journal_mode = WAL may have just created -wal/-shm
     const bool ok = initializeSchema(error);
     if (!ok) m_db.close();
+    m_readLaterJournal = ok;
     if (path != ":memory:") restrictPermissions(path);   // schema writes may have (re)created them
     return ok;
 }
@@ -299,6 +308,8 @@ bool Store::beginBulk(bool reserveWriter) {
 bool Store::endBulk(bool success) {
     Q_ASSERT(m_bulkDepth > 0);
     if (!success) m_bulkFailed = true;
+    // Read Later changes become sync ops in the transaction that made them.
+    if (m_bulkDepth == 1 && !m_bulkFailed && !journalReadLaterChanges()) m_bulkFailed = true;
     if (--m_bulkDepth > 0) return !m_bulkFailed;
     const bool abort = std::exchange(m_bulkFailed, false);
     const bool committed = !abort && m_db.commit();
@@ -489,6 +500,10 @@ bool Store::initializeSchema(QString* error) {
         for (const auto& stmt : splitStatements(QString::fromUtf8(schema::kUpgradeToV7)))
             if (!q.exec(stmt)) return fail(q.lastError().text());
     }
+    if (version < 8) {
+        for (const auto& stmt : splitStatements(QString::fromUtf8(schema::kUpgradeToV8)))
+            if (!q.exec(stmt)) return fail(q.lastError().text());
+    }
     if (!hasFeedPreferences(m_db))
         return fail(QStringLiteral("Incompatible feed preferences. Keep the original database as a backup."));
     if (!hasFilterColumns(m_db))
@@ -497,6 +512,8 @@ bool Store::initializeSchema(QString* error) {
         return fail(QStringLiteral("Incompatible Read Later tags. Keep the original database as a backup."));
     if (!hasHighlightTable(m_db))
         return fail(QStringLiteral("Incompatible highlights. Keep the original database as a backup."));
+    if (!hasReadLaterSyncTables(m_db))
+        return fail(QStringLiteral("Incompatible Read Later sync. Keep the original database as a backup."));
     if (schemaVersion() != schema::kVersion || !hasQueueColumns(m_db))
         return fail(QStringLiteral("Incompatible action queue. Keep the original database as a backup."));
     q.finish();
@@ -1807,18 +1824,25 @@ std::optional<ArticleRecord> Store::articleByRemoteId(qint64 accountId, const QS
     return article;
 }
 
+// One transaction each, so a Read Later change and its sync ops commit together.
 void Store::setRead(qint64 articleId, bool read) {
+    if (!beginBulk()) return;
     QSqlQuery q(m_db);
     q.prepare("UPDATE articles SET is_read = ? WHERE id = ?");
     q.addBindValue(read ? 1 : 0); q.addBindValue(articleId);
-    if (exec(q, "setRead")) signalArticlesChanged(read ? 0 : articleId, articleId);
+    const bool ok = exec(q, "setRead");
+    if (ok) signalArticlesChanged(read ? 0 : articleId, articleId);
+    endBulk(ok);
 }
 
 void Store::setStarred(qint64 articleId, bool starred) {
+    if (!beginBulk()) return;
     QSqlQuery q(m_db);
     q.prepare("UPDATE articles SET is_starred = ? WHERE id = ?");
     q.addBindValue(starred ? 1 : 0); q.addBindValue(articleId);
-    if (exec(q, "setStarred")) signalArticlesChanged(0, articleId);
+    const bool ok = exec(q, "setStarred");
+    if (ok) signalArticlesChanged(0, articleId);
+    endBulk(ok);
 }
 
 bool Store::setReaderHtml(qint64 articleId, const QString& url, const QString& html) {
@@ -2004,7 +2028,10 @@ void Store::setReadLaterContent(qint64 articleId, const QString& title, const QS
               "reader_html = COALESCE(?, reader_html), body_text = COALESCE(?, body_text) WHERE id = ?");
     q.addBindValue(nullIfEmpty(title)); q.addBindValue(nullIfEmpty(author)); q.addBindValue(content); q.addBindValue(content);
     q.addBindValue(nullIfEmpty(HtmlText::toPlainText(html))); q.addBindValue(articleId);
-    if (exec(q, "setReadLaterContent")) signalArticlesChanged();
+    if (!beginBulk()) return;
+    const bool ok = exec(q, "setReadLaterContent");
+    if (ok) signalArticlesChanged();
+    endBulk(ok);
 }
 
 bool Store::savedPages(const std::function<bool(const SavedPage&)>& visit, std::optional<qint64> articleId) const {

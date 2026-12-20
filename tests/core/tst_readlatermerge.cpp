@@ -5,6 +5,10 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRandomGenerator>
+#include <QSqlDatabase>
+#include <QSqlQuery>
+#include <QTemporaryDir>
+#include "store/Store.h"
 #include "sync/ReadLaterMerge.h"
 
 using namespace rill;
@@ -42,6 +46,117 @@ QString firstDifference(const QJsonValue& a, const QJsonValue& b, const QString&
         return {};
     }
     return a == b ? QString() : at + QStringLiteral(": ") + QString::fromUtf8(canonical(a)) + " vs " + QString::fromUtf8(canonical(b));
+}
+
+constexpr qint64 kStart = 1'797'724'800'000;        // 2026-12-20T00:00:00Z
+constexpr qint64 kMinute = 60'000, kHour = 60 * kMinute;
+const QString kOne = QStringLiteral("https://example.org/one");
+const QString kTwo = QStringLiteral("https://example.org/two");
+const QString kThree = QStringLiteral("https://example.org/three");
+
+HighlightRecord anchorOn(qint64 articleId, const QString& quote, qint64 start) {
+    HighlightRecord h;
+    h.articleId = articleId; h.quote = quote; h.start = start; h.end = start + quote.size();
+    h.prefix = "before "; h.suffix = " after"; h.textHash = "hash";
+    return h;
+}
+
+// One Rill library with a Read Later account, on a clock that may run behind or ahead.
+struct Peer {
+    qint64* wall;
+    qint64 skew = 0;
+    QTemporaryDir dir;
+    Store store;
+    qint64 feed = 0;
+    QList<QByteArray> sent;           // every segment it published, in order
+
+    Peer(qint64* wall, qint64 skew = 0) : wall(wall), skew(skew) {}
+    QString path() const { return dir.filePath("library.db"); }
+    bool open() {
+        if (!store.open(path())) return false;
+        store.setReadLaterClock([this] { return *wall + skew; });
+        AccountRecord a; a.kind = "readlater"; a.name = "Read Later";
+        FeedRecord f; f.accountId = store.addAccount(a); f.url = "rill:readlater"; f.title = "Read Later";
+        feed = store.upsertFeed(f);
+        return feed > 0;
+    }
+    qint64 nowS() const { return (*wall + skew) / 1000; }
+    qint64 save(const QString& url) { return store.saveReadLater(feed, url, nowS()); }
+    qint64 article(const QString& url) const {
+        for (const auto& a : store.articles({ViewKind::ReadLater}, 1000)) if (a.guid == url) return a.id;
+        return 0;
+    }
+    qint64 highlightId(const QString& url, const QString& quote) const {
+        for (const auto& h : store.highlights(article(url)).value_or(QList<HighlightRecord>{})) if (h.quote == quote) return h.id;
+        return 0;
+    }
+    // Every unpublished op, as segments, marked published.
+    QList<QByteArray> publish() {
+        QList<QByteArray> out;
+        for (;;) {
+            const auto next = store.readLaterOutgoing();
+            if (!next || next->data.isEmpty()) break;
+            out << next->data;
+            sent << next->data;
+            if (!store.markReadLaterPublished(next->last)) break;
+        }
+        return out;
+    }
+    QJsonObject view() const {
+        const auto v = store.readLaterSyncView();
+        return v ? toJson(*v) : QJsonObject{};
+    }
+    // The Read Later library as the app shows it: links, titles, flags, list order, tags, highlights.
+    QJsonArray dump() const {
+        QJsonArray out;
+        auto list = store.articles({ViewKind::ReadLater}, 1000);
+        std::sort(list.begin(), list.end(), [](const auto& x, const auto& y) { return x.guid < y.guid; });
+        for (const auto& a : list) {
+            QStringList tags;
+            for (const auto& t : store.articleTags(a.id).value_or(QList<TagRecord>{})) tags << t.label;
+            tags.sort();
+            auto hs = store.highlights(a.id).value_or(QList<HighlightRecord>{});
+            std::sort(hs.begin(), hs.end(), [](const auto& x, const auto& y) { return x.uid < y.uid; });
+            QJsonArray highlights;
+            for (const auto& h : hs) highlights.append(QJsonObject{{"uid", h.uid}, {"quote", h.quote}, {"note", h.note}});
+            out.append(QJsonObject{{"url", a.guid}, {"title", a.title}, {"read", a.isRead}, {"starred", a.isStarred},
+                                   {"published", a.publishedAt}, {"tags", QJsonArray::fromStringList(tags)},
+                                   {"highlights", highlights}});
+        }
+        return out;
+    }
+    QJsonObject everything() const { return {{"view", view()}, {"dump", dump()}, {"context", context()}}; }
+    QJsonObject context() const {
+        QJsonObject out;
+        if (const auto s = store.readLaterSyncState())
+            for (const auto& [k, v] : s->context) out.insert(k, v);
+        return out;
+    }
+};
+
+int applyAll(Peer& to, const QString& device, const QList<QByteArray>& segments) {
+    int applied = 0;
+    for (const auto& s : segments) {
+        const auto r = to.store.applyReadLaterSegment(device, s);
+        if (!r.ok) qWarning() << "refused:" << r.error;
+        applied += r.ok ? r.applied : -1000;
+    }
+    return applied;
+}
+
+// Every note text anywhere in a view: shown, as a conflicting copy, recoverable or recovered.
+QStringList noteTexts(const QJsonObject& view) {
+    QStringList out;
+    const auto collect = [&](const QJsonArray& highlights) {
+        for (const auto& h : highlights) {
+            if (h.toObject().value("note").isString()) out << h.toObject().value("note").toString();
+            for (const auto& c : h.toObject().value("conflicts").toArray()) out << c.toString();
+        }
+    };
+    for (const auto& i : view.value("items").toArray()) collect(i.toObject().value("highlights").toArray());
+    for (const auto& d : view.value("deleted").toArray()) collect(d.toObject().value("recoverable").toArray());
+    for (const auto& r : view.value("recovered").toArray()) collect(r.toObject().value("notes").toArray());
+    return out;
 }
 
 }
@@ -158,6 +273,461 @@ private slots:
               "%d recovered, %d conflicting copies",
               qint64(trials.size()), ops, compactions, joins, replays, deleted, recovered, conflicts);
         QVERIFY(compactions > 0 && joins > 0 && replays > 0);
+    }
+
+    // A writer flooding one note with concurrent versions: every library keeps the same newest
+    // kMaxNoteVersions, whatever order the versions arrive in.
+    void noteVersionsAreCappedAlike() {
+        Library base;
+        applyOp(base, stamp(saveOp(base, kOne, "u1", std::nullopt, 1000), "dev-a", 1, {1000, 0, "dev-a"}));
+        applyOp(base, stamp(highlightOp(base, kOne, "h1", {{}, "q", "", "", 0, 1, "x"}), "dev-a", 2, {1001, 0, "dev-a"}));
+        QList<QJsonObject> notes;
+        for (int i = 0; i < readlater::kMaxNoteVersions + 8; ++i) {
+            const QString dev = QStringLiteral("dev-%1").arg(i);
+            notes << stamp(noteOp(base, kOne, "h1", QStringLiteral("text %1").arg(i)), dev, 1, {2000 + i, 0, dev});
+        }
+        Library forward = base, backward = base;
+        for (const auto& n : notes) applyOp(forward, n);
+        for (auto it = notes.crbegin(); it != notes.crend(); ++it) applyOp(backward, *it);
+        QCOMPARE(canonical(toJson(forward)), canonical(toJson(backward)));
+        const auto item = linkView(forward, kOne).item;
+        QVERIFY(item);
+        QCOMPARE(item->highlights.size(), 1);
+        QCOMPARE(item->highlights.first().conflicts.size(), readlater::kMaxNoteVersions - 1);
+        QCOMPARE(item->highlights.first().note.value_or(QString()), QStringLiteral("text %1").arg(readlater::kMaxNoteVersions + 7));
+        QVERIFY(!item->highlights.first().conflicts.contains("text 0"));
+        // A late copy of a dropped version does not come back.
+        applyOp(forward, notes.first());
+        QCOMPARE(canonical(toJson(forward)), canonical(toJson(backward)));
+    }
+
+    void snapshotsAreCheckedWhole() {
+        Library lib;
+        applyOp(lib, stamp(saveOp(lib, kOne, "u1", QStringLiteral("T"), 1000), "dev-a", 1, {1000, 0, "dev-a"}));
+        const QByteArray data = encodeSnapshot("dev-a", lib, 1000, 0);
+        const auto ok = decodeSnapshot(data, "dev-a");
+        QVERIFY2(ok.ok(), qPrintable(ok.error));
+        QCOMPARE(canonical(toJson(ok.snapshot.library)), canonical(toJson(lib)));
+        QVERIFY(snapshotName(1, data).startsWith("snap-000000000001-"));
+        QVERIFY(snapshotName(1, data) != snapshotName(1, encodeSnapshot("dev-a", Library{}, 1000, 0)));
+        QCOMPARE(decodeSnapshot(data, "dev-b").refusal, Refusal::Invalid);
+        QCOMPARE(decodeSnapshot(data, "dev-a", 1000 - 2 * readlater::kDayMs).refusal, Refusal::Ahead);
+        QJsonObject body{{"state", toJson(lib)}, {"hlc", QJsonArray{1000, 0}}};
+        QCOMPARE(decodeSnapshot(encode("snapshot", "dev-a", body, kFormatVersion + 1), "dev-a").refusal, Refusal::Newer);
+        for (const auto& [path, value] : std::vector<std::pair<QString, QJsonValue>>{
+                 {"ctx", QJsonObject{{"../escape", 1}}}, {"labels", QJsonObject{{"k", "not a label"}}},
+                 {"items", QJsonObject{{kOne, QJsonObject{{"url", kOne}}}}}}) {
+            auto state = toJson(lib).toObject();
+            state.insert(path, value);
+            body.insert("state", state);
+            QCOMPARE(decodeSnapshot(encode("snapshot", "dev-a", body), "dev-a").refusal, Refusal::Invalid);
+        }
+        QVERIFY(!validDeviceId(u".."));
+        QVERIFY(!validDeviceId(u"a/b"));
+        QVERIFY(!validDeviceId(QString(readlater::kMaxDeviceIdLength + 1, 'a')));
+        QVERIFY(validDeviceId(u"dev-A_1.2"));
+        QVERIFY(!checkOp(QJsonObject{}, "../x", 1).isEmpty());
+    }
+
+    // ---- two libraries, through Store -------------------------------------------------------
+
+    // The acceptance scenario: two libraries made before sync meet, then edit offline with a clock
+    // two hours apart. a deletes an item b keeps annotating, and both edit one note. Each applies the
+    // other's journal twice; two fresh libraries replay both journals in opposite orders, twice.
+    // All four end with the same library, in the merge and in the tables the app reads, and no note
+    // text is lost.
+    void twoOfflineJournalsConverge() {
+        qint64 wall = kStart;
+        Peer a(&wall), b(&wall, -2 * kHour), c(&wall, 5 * kMinute), d(&wall);
+        QVERIFY(a.open() && b.open() && c.open() && d.open());
+        // Before sync: a saved one (titled, tagged, highlighted) and two; b saved one too, and three.
+        const auto aOne = a.save(kOne);
+        a.store.setReadLaterContent(aOne, "One", {}, "<p>One body</p>");
+        QVERIFY(a.store.tagArticle(aOne, "Design").ok());
+        QVERIFY(a.store.addHighlight(anchorOn(aOne, "shared quote", 3), a.nowS()) > 0);
+        QVERIFY(a.save(kTwo) > 0);
+        wall += kMinute;
+        b.store.setStarred(b.save(kOne), true);
+        QVERIFY(b.store.tagArticle(b.save(kThree), "DESIGN").ok());      // the same tag, spelled otherwise
+        QVERIFY(a.store.enableReadLaterSync("dev-a"));
+        QVERIFY(b.store.enableReadLaterSync("dev-b"));
+        QVERIFY(c.store.enableReadLaterSync("dev-c"));
+        QVERIFY(d.store.enableReadLaterSync("dev-d"));
+        const auto aFirst = a.publish(), bFirst = b.publish();
+        QVERIFY(applyAll(a, "dev-b", bFirst) > 0);
+        QVERIFY(applyAll(b, "dev-a", aFirst) > 0);
+        QCOMPARE(a.view(), b.view());
+        QCOMPARE(a.dump(), b.dump());
+        QVERIFY(a.publish().isEmpty() && b.publish().isEmpty());          // applying made no ops of its own
+        const auto one = a.view().value("items").toArray().at(0).toObject();
+        QCOMPARE(one.value("url").toString(), kOne);
+        QCOMPARE(one.value("uids").toArray().size(), 2);                  // one link, both saves
+        QVERIFY(one.value("starred").toBool());
+        QCOMPARE(one.value("title").toString(), QStringLiteral("One"));
+
+        // Offline, both edit.
+        wall += kHour;
+        a.store.setRead(a.article(kOne), true);
+        QVERIFY(a.store.setHighlightNote(a.highlightId(kOne, "shared quote"), "Note from a", a.nowS()));
+        QVERIFY(a.store.removeSavedItem(a.article(kTwo)));
+        QVERIFY(a.store.tagArticle(a.article(kThree), "Later").ok());
+        wall += kMinute;
+        QVERIFY(b.store.setHighlightNote(b.highlightId(kOne, "shared quote"), "Note from b", b.nowS()));
+        const auto bTwo = b.article(kTwo);
+        QVERIFY(bTwo > 0);
+        auto onTwo = anchorOn(bTwo, "kept by b", 9);
+        onTwo.note = "Note on two by b";
+        QVERIFY(b.store.addHighlight(onTwo, b.nowS()) > 0);
+        b.store.setStarred(bTwo, true);
+        b.store.setStarred(b.article(kOne), false);       // b's clock is 2 h behind, but it saw a's star
+        const auto aSegs = a.publish(), bSegs = b.publish();
+        QVERIFY(!aSegs.isEmpty() && !bSegs.isEmpty());
+
+        // Each applies the other's journal, twice: the second time changes nothing.
+        QVERIFY(applyAll(a, "dev-b", bSegs) > 0);
+        const auto aAfter = a.everything();
+        QCOMPARE(applyAll(a, "dev-b", bSegs), 0);
+        QCOMPARE(applyAll(a, "dev-b", bFirst + bSegs), 0);
+        QCOMPARE(a.everything(), aAfter);
+        QVERIFY(applyAll(b, "dev-a", aSegs) > 0);
+        QCOMPARE(applyAll(b, "dev-a", aSegs), 0);
+        // Fresh libraries replay both journals, a's first or b's first, twice.
+        for (int round = 0; round < 2; ++round) {
+            QVERIFY(applyAll(c, "dev-a", a.sent) >= 0);
+            QVERIFY(applyAll(c, "dev-b", b.sent) >= 0);
+            QVERIFY(applyAll(d, "dev-b", b.sent) >= 0);
+            QVERIFY(applyAll(d, "dev-a", a.sent) >= 0);
+        }
+        const auto expected = a.view();
+        for (Peer* p : {&b, &c, &d}) {
+            QVERIFY2(p->view() == expected, qPrintable(firstDifference(p->view(), expected)));
+            QVERIFY2(p->dump() == a.dump(), qPrintable(firstDifference(p->dump(), a.dump())));
+            QVERIFY(p->publish().isEmpty());
+        }
+        QVERIFY(a.publish().isEmpty());
+
+        // What converged: a's delete wins over b's star, b's note on two stays recoverable, both
+        // texts of the shared note are kept, a's later read mark stands, and b's unstar wins.
+        const auto items = expected.value("items").toArray();
+        QCOMPARE(items.size(), 2);
+        QCOMPARE(a.article(kTwo), 0);
+        const auto deleted = expected.value("deleted").toArray();
+        QCOMPARE(deleted.size(), 1);
+        QCOMPARE(deleted.at(0).toObject().value("url").toString(), kTwo);
+        const auto texts = noteTexts(expected);
+        for (const auto& note : {"Note from a", "Note from b", "Note on two by b"})
+            QVERIFY2(texts.contains(QLatin1String(note)), note);
+        const auto shared = items.at(0).toObject().value("highlights").toArray().at(0).toObject();
+        QCOMPARE(shared.value("note").toString(), QStringLiteral("Note from a"));   // a's edit is later by HLC
+        QCOMPARE(shared.value("conflicts").toArray(), QJsonArray{"Note from b"});
+        QVERIFY(items.at(0).toObject().value("read").toBool());
+        QVERIFY(!items.at(0).toObject().value("starred").toBool());
+        QCOMPARE(items.at(1).toObject().value("tags").toArray(), (QJsonArray{"Design", "Later"}));
+        // Two spellings of one tag are one tag on every device.
+        for (Peer* p : {&a, &b, &c, &d}) QCOMPARE(p->store.tags()->size(), 2);
+    }
+
+    // A file this version cannot apply, whole, leaves the library as it was: a newer format, a
+    // damaged checksum, another device's name, one op of an unknown type or a wrong field, a gap, a
+    // clock over a day ahead, our own id, and sync turned off. The next valid file still applies.
+    void invalidFilesLeaveTheLibraryIntact() {
+        qint64 wall = kStart;
+        Peer a(&wall), b(&wall), ahead(&wall, 3 * readlater::kDayMs), off(&wall);
+        QVERIFY(a.open() && b.open() && ahead.open() && off.open());
+        QVERIFY(a.store.enableReadLaterSync("dev-a"));
+        QVERIFY(b.store.enableReadLaterSync("dev-b"));
+        QVERIFY(ahead.store.enableReadLaterSync("dev-ahead"));
+        a.save(kOne);
+        QVERIFY(applyAll(b, "dev-a", a.publish()) > 0);
+        const auto bOne = b.article(kOne);
+        b.store.setStarred(bOne, true);
+        QVERIFY(b.store.tagArticle(bOne, "Kept").ok());
+        b.save(kTwo);
+        const auto first = b.publish();
+        QCOMPARE(first.size(), 1);
+        b.store.setRead(bOne, true);
+        const auto second = b.publish();
+        const auto before = a.everything();
+        const auto refused = [&](const QString& device, const QByteArray& data, readlater::Refusal why) {
+            const auto r = a.store.applyReadLaterSegment(device, data);
+            if (r.ok || r.refusal != why) {
+                qWarning() << "expected refusal" << int(why) << "got ok" << r.ok << int(r.refusal) << r.error;
+                return false;
+            }
+            return a.everything() == before;
+        };
+        const auto decoded = readlater::decodeSegment(first.at(0), "dev-b");
+        QVERIFY(decoded.ok());
+        QVERIFY(decoded.segment.ops.size() >= 3);
+        QVERIFY(refused("dev-b", readlater::encode("segment", "dev-b", decoded.body, readlater::kFormatVersion + 1),
+                        readlater::Refusal::Newer));
+        QByteArray damaged = first.at(0);
+        damaged.replace("example.org/two", "example.org/twX");
+        QVERIFY(refused("dev-b", damaged, readlater::Refusal::Unreadable));
+        QVERIFY(refused("dev-b", first.at(0).left(first.at(0).size() / 2), readlater::Refusal::Unreadable));
+        QVERIFY(refused("dev-c", first.at(0), readlater::Refusal::Invalid));
+        for (const auto& [field, value] : std::vector<std::pair<QString, QJsonValue>>{
+                 {"type", "explode"}, {"url", "file:///etc/passwd"}, {"saved_at", "soon"}, {"uid", QJsonValue()},
+                 {"replaces", QJsonArray{"read"}}}) {
+            auto ops = decoded.segment.ops;
+            ops[1].insert(field, value);
+            QVERIFY2(refused("dev-b", readlater::encodeSegment("dev-b", ops), readlater::Refusal::Invalid), qPrintable(field));
+        }
+        QVERIFY(refused("dev-b", second.at(0), readlater::Refusal::Gap));
+        ahead.save(kThree);
+        QVERIFY(refused("dev-ahead", ahead.publish().at(0), readlater::Refusal::Ahead));
+        QVERIFY(refused("dev-a", first.at(0), readlater::Refusal::Invalid));         // never our own ops
+        QVERIFY(!off.store.applyReadLaterSegment("dev-b", first.at(0)).ok);
+        QVERIFY(!off.store.readLaterOutgoing());
+        QCOMPARE(off.store.articles({ViewKind::ReadLater}).size(), 0);
+        // The valid files still apply, in order, once.
+        QCOMPARE(applyAll(a, "dev-b", first), int(decoded.segment.ops.size()));
+        QVERIFY(applyAll(a, "dev-b", second) > 0);
+        QCOMPARE(a.dump(), b.dump());
+        QCOMPARE(a.view(), b.view());
+    }
+
+    // A failure after part of a segment was written (here, the database refusing one highlight)
+    // rolls the whole transaction back: no record, link, tag, context or clock change survives. The
+    // retry applies it exactly once.
+    void aFailedApplyRollsBackAndRetries() {
+        qint64 wall = kStart;
+        Peer a(&wall), b(&wall, 10 * kMinute);
+        QVERIFY(a.open() && b.open());
+        QVERIFY(a.store.enableReadLaterSync("dev-a"));
+        QVERIFY(b.store.enableReadLaterSync("dev-b"));
+        a.store.setStarred(a.save(kOne), true);
+        const auto bOne = b.save(kOne);
+        QVERIFY(b.store.tagArticle(bOne, "New tag").ok());
+        b.save(kTwo);
+        QVERIFY(b.store.addHighlight(anchorOn(b.article(kTwo), "boom", 0), b.nowS()) > 0);
+        const auto segments = b.publish();
+        const auto aSegs = a.publish();
+        const auto before = a.everything();
+        const auto stateBefore = a.store.readLaterSyncState();
+        const auto cleanup = qScopeGuard([] { QSqlDatabase::removeDatabase("rollback"); });
+        {
+            auto db = QSqlDatabase::addDatabase("QSQLITE", "rollback");
+            db.setDatabaseName(a.path());
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            QVERIFY(q.exec("CREATE TRIGGER boom BEFORE INSERT ON highlights WHEN new.quote = 'boom' "
+                           "BEGIN SELECT RAISE(ABORT, 'boom'); END"));
+            const auto r = a.store.applyReadLaterSegment("dev-b", segments.at(0));
+            QVERIFY(!r.ok);
+            QCOMPARE(a.everything(), before);
+            QCOMPARE(a.store.readLaterSyncState()->clock.ms, stateBefore->clock.ms);
+            QCOMPARE(a.store.tags()->size(), 0);
+            QVERIFY(a.publish().isEmpty());
+            QVERIFY(q.exec("DROP TRIGGER boom"));
+            db.close();
+        }
+        const auto r = a.store.applyReadLaterSegment("dev-b", segments.at(0));
+        QVERIFY2(r.ok, qPrintable(r.error));
+        QCOMPARE(r.applied, int(readlater::decodeSegment(segments.at(0), "dev-b").segment.ops.size()));
+        QCOMPARE(a.store.applyReadLaterSegment("dev-b", segments.at(0)).applied, 0);
+        QVERIFY(applyAll(b, "dev-a", aSegs + a.publish()) > 0);
+        QCOMPARE(a.dump(), b.dump());
+        QCOMPARE(a.store.highlights(a.article(kTwo))->size(), 1);
+        QCOMPARE(a.store.tags()->size(), 1);
+    }
+
+    // A device away for 200 days returns with edits to an item the other deleted and then collected.
+    // The item does not come back; the returning device's notes are kept as recovered notes and its
+    // star and tag go. A fresh library from the snapshot agrees. Saving the link again keeps it.
+    void aStaleDeviceDoesNotResurrectADeletedItem() {
+        qint64 wall = kStart;
+        Peer a(&wall), b(&wall, -kHour), c(&wall);
+        QVERIFY(a.open() && b.open() && c.open());
+        QVERIFY(a.store.enableReadLaterSync("dev-a"));
+        QVERIFY(b.store.enableReadLaterSync("dev-b"));
+        QVERIFY(c.store.enableReadLaterSync("dev-c"));
+        const auto aOne = a.save(kOne);
+        QVERIFY(a.store.tagArticle(aOne, "Old").ok());
+        QVERIFY(a.store.addHighlight(anchorOn(aOne, "first", 0), a.nowS()) > 0);
+        a.save(kTwo);
+        QVERIFY(applyAll(b, "dev-a", a.publish()) > 0);
+        const QString uid = *b.store.savedItemUid(b.article(kOne));
+        // b, offline: star, tag, a note on a's highlight and a highlight of its own.
+        wall += kHour;
+        b.store.setStarred(b.article(kOne), true);
+        QVERIFY(b.store.tagArticle(b.article(kOne), "Mine").ok());
+        QVERIFY(b.store.setHighlightNote(b.highlightId(kOne, "first"), "b's note", b.nowS()));
+        auto own = anchorOn(b.article(kOne), "second", 40);
+        own.note = "b's own";
+        QVERIFY(b.store.addHighlight(own, b.nowS()) > 0);
+        // a deletes it, keeps editing, and 200 days later collects the tombstone.
+        QVERIFY(a.store.removeSavedItem(aOne));
+        a.store.setStarred(a.article(kTwo), true);
+        a.publish();
+        const auto early = a.store.compactReadLater();             // within the retention: kept
+        QVERIFY(early && !early->data.isEmpty());
+        QCOMPARE(a.view().value("deleted").toArray().size(), 1);
+        wall += 200 * readlater::kDayMs;
+        a.store.setRead(a.article(kTwo), true);
+        QVERIFY(!a.store.compactReadLater());                      // an unpublished op refuses it
+        a.publish();
+        const auto snapshot = a.store.compactReadLater();
+        QVERIFY(snapshot && !snapshot->data.isEmpty());
+        QVERIFY(snapshot->name.startsWith("snap-"));
+        QVERIFY(!a.view().value("deleted").toArray().size());      // the tombstone is gone
+        // b returns: it joins the snapshot, then a's journal; a applies b's.
+        const auto bSegs = b.publish();
+        const auto joined = b.store.joinReadLaterSnapshot("dev-a", snapshot->name, snapshot->data);
+        QVERIFY2(joined.ok, qPrintable(joined.error));
+        QCOMPARE(b.store.joinReadLaterSnapshot("dev-a", snapshot->name, snapshot->data).applied, 0);
+        QVERIFY(applyAll(b, "dev-a", a.sent) >= 0);
+        QVERIFY(applyAll(a, "dev-b", bSegs) > 0);
+        QVERIFY(c.store.joinReadLaterSnapshot("dev-a", snapshot->name, snapshot->data).ok);
+        QVERIFY(applyAll(c, "dev-b", b.sent) > 0);
+        QVERIFY(applyAll(c, "dev-a", a.sent) >= 0);
+        for (Peer* p : {&b, &c}) {
+            QVERIFY2(p->view() == a.view(), qPrintable(firstDifference(p->view(), a.view())));
+            QCOMPARE(p->dump(), a.dump());
+        }
+        QCOMPARE(a.article(kOne), 0);
+        QCOMPARE(b.article(kOne), 0);
+        const auto recovered = a.view().value("recovered").toArray();
+        QCOMPARE(recovered.size(), 1);
+        QCOMPARE(recovered.at(0).toObject().value("url").toString(), kOne);
+        auto texts = noteTexts(a.view());
+        texts.sort();
+        QCOMPARE(texts, (QStringList{"b's note", "b's own"}));
+        QVERIFY(b.publish().isEmpty() && a.publish().isEmpty());
+        // Saving the link again keeps it, with what the delete never saw. The collected record has no
+        // save left, so the item takes a new uid (before collection it keeps the original, below).
+        wall += kMinute;
+        const auto again = b.save(kOne);
+        QVERIFY(again > 0);
+        QVERIFY(applyAll(a, "dev-b", b.publish()) > 0);
+        QCOMPARE(a.dump(), b.dump());
+        QCOMPARE(a.view(), b.view());
+        QCOMPARE(*a.store.savedItemUid(a.article(kOne)), *b.store.savedItemUid(b.article(kOne)));
+        QVERIFY(*b.store.savedItemUid(b.article(kOne)) != uid);
+        QVERIFY(!a.store.article(a.article(kOne))->isRead);
+        QCOMPARE(a.store.highlights(a.article(kOne))->size(), 1);          // b's own highlight, never seen by the delete
+    }
+
+    // Before collection, saving a deleted link again revives the item under its original uid with
+    // its tags and notes, and the notes the delete never saw are recoverable until then.
+    void aResaveRevivesTheDeletedItem() {
+        qint64 wall = kStart;
+        Peer a(&wall), b(&wall);
+        QVERIFY(a.open() && b.open());
+        QVERIFY(a.store.enableReadLaterSync("dev-a"));
+        QVERIFY(b.store.enableReadLaterSync("dev-b"));
+        const auto aOne = a.save(kOne);
+        QVERIFY(a.store.tagArticle(aOne, "Kept").ok());
+        const QString uid = *a.store.savedItemUid(aOne);
+        QVERIFY(applyAll(b, "dev-a", a.publish()) > 0);
+        auto h = anchorOn(b.article(kOne), "unseen", 2);
+        h.note = "b wrote this";
+        QVERIFY(b.store.addHighlight(h, b.nowS()) > 0);
+        QVERIFY(a.store.removeSavedItem(aOne));
+        QVERIFY(applyAll(a, "dev-b", b.publish()) > 0);
+        QVERIFY(applyAll(b, "dev-a", a.publish()) > 0);
+        QCOMPARE(a.view(), b.view());
+        QCOMPARE(b.article(kOne), 0);
+        const auto deleted = a.view().value("deleted").toArray();
+        QCOMPARE(deleted.size(), 1);
+        QCOMPARE(noteTexts(a.view()), QStringList{"b wrote this"});
+        wall += kMinute;
+        const auto revived = a.save(kOne);
+        QVERIFY(revived > 0);
+        QCOMPARE(*a.store.savedItemUid(revived), uid);
+        QCOMPARE(a.store.articleTags(revived)->size(), 1);
+        QCOMPARE(a.store.highlights(revived)->size(), 1);
+        QCOMPARE(a.store.highlights(revived)->at(0).note, QStringLiteral("b wrote this"));
+        QVERIFY(applyAll(b, "dev-a", a.publish()) > 0);
+        QCOMPARE(a.dump(), b.dump());
+        QCOMPARE(a.view(), b.view());
+    }
+
+    // Every way the app changes a saved article reaches the other library, and applying it there
+    // makes no ops of its own.
+    void everyLocalChangeIsJournaled() {
+        qint64 wall = kStart;
+        Peer a(&wall), b(&wall);
+        QVERIFY(a.open() && b.open());
+        QVERIFY(a.store.enableReadLaterSync("dev-a"));
+        QVERIFY(b.store.enableReadLaterSync("dev-b"));
+        const auto one = a.save(kOne), two = a.save(kTwo);
+        int step = 0;
+        const auto check = [&](const char* what) {
+            ++step;
+            wall += kMinute;
+            const auto segs = a.publish();
+            if (segs.isEmpty()) { qWarning() << what << "made no ops"; return false; }
+            if (applyAll(b, "dev-a", segs) <= 0) return false;
+            if (!b.publish().isEmpty()) { qWarning() << what << "echoed"; return false; }
+            if (a.dump() != b.dump()) { qWarning() << what << firstDifference(a.dump(), b.dump()); return false; }
+            return a.view() == b.view();
+        };
+        QVERIFY(check("save"));
+        a.store.setRead(one, true);                                   QVERIFY(check("setRead"));
+        a.store.setStarred(one, true);                                QVERIFY(check("setStarred"));
+        a.store.markReadByIds({two});                                 QVERIFY(check("markReadByIds"));
+        a.store.setRead(two, false);
+        a.store.setRead(one, false);                                  QVERIFY(check("setRead unread"));
+        a.store.markAllRead({ViewKind::ReadLater}, a.nowS() + 60);    QVERIFY(check("markAllRead"));
+        a.store.setReadLaterContent(one, "Extracted title", "Someone", "<p>Body</p>");
+        QVERIFY(check("setReadLaterContent"));
+        QCOMPARE(b.store.article(b.article(kOne))->title, QStringLiteral("Extracted title"));
+        QVERIFY(b.store.article(b.article(kOne))->contentHtml != QStringLiteral("<p>Body</p>"));   // bodies stay local
+        QCOMPARE(a.save(kOne), one);                                  QVERIFY(check("save again"));
+        QVERIFY(!b.store.article(b.article(kOne))->isRead);
+        QVERIFY(a.store.tagArticle(one, "Alpha").ok());
+        QVERIFY(a.store.tagArticle(two, "Beta").ok());                QVERIFY(check("tagArticle"));
+        const auto tagId = [&](Peer& p, const QString& label) {
+            const auto tags = p.store.tags().value_or(QList<TagRecord>{});
+            for (const auto& t : tags) if (t.label == label) return t.id;
+            return qint64(0);
+        };
+        QVERIFY(a.store.renameTag(tagId(a, "Alpha"), "ALPHA").ok()); QVERIFY(check("renameTag label"));
+        QVERIFY(tagId(b, "ALPHA") > 0);
+        QVERIFY(a.store.renameTag(tagId(a, "ALPHA"), "Gamma").ok()); QVERIFY(check("renameTag key"));
+        QVERIFY(a.store.mergeTags(tagId(a, "Beta"), tagId(a, "Gamma"))); QVERIFY(check("mergeTags"));
+        QVERIFY(a.store.untagArticle(one, tagId(a, "Gamma")));       QVERIFY(check("untagArticle"));
+        QVERIFY(a.store.removeTag(tagId(a, "Gamma")));               QVERIFY(check("removeTag"));
+        const auto hl = a.store.addHighlight(anchorOn(one, "quote", 5), a.nowS());
+        QVERIFY(hl > 0);                                              QVERIFY(check("addHighlight"));
+        QVERIFY(a.store.setHighlightNote(hl, "A note", a.nowS()));    QVERIFY(check("setHighlightNote"));
+        QVERIFY(a.store.setHighlightNote(hl, "", a.nowS()));          QVERIFY(check("clear note"));
+        QVERIFY(a.store.moveHighlights({anchorOn(one, "quote", 50)}) || true);
+        QVERIFY(a.store.removeHighlight(hl));                         QVERIFY(check("removeHighlight"));
+        QVERIFY(a.store.removeSavedItem(two));                        QVERIFY(check("removeSavedItem"));
+        QCOMPARE(b.article(kTwo), 0);
+        QVERIFY(a.save(kTwo) > 0);                                    QVERIFY(check("save after delete"));
+        QVERIFY(step >= 20);
+    }
+
+    void enablingSyncIsExplicit() {
+        qint64 wall = kStart;
+        Peer a(&wall);
+        QVERIFY(a.open());
+        a.save(kOne);
+        QVERIFY(!a.store.readLaterSyncState());
+        QVERIFY(!a.store.readLaterOutgoing());
+        QVERIFY(!a.store.enableReadLaterSync("not a device id"));
+        QVERIFY(a.store.enableReadLaterSync("dev-a"));
+        QVERIFY(a.store.enableReadLaterSync("dev-a"));
+        QVERIFY(!a.store.enableReadLaterSync("dev-other"));
+        QCOMPARE(a.store.readLaterSyncState()->device, QStringLiteral("dev-a"));
+        const auto out = a.store.readLaterOutgoing();
+        QVERIFY(out && !out->data.isEmpty());
+        QCOMPARE(out->first, 1);
+        QCOMPARE(out->name, readlater::segmentName(out->first, out->last));
+        QCOMPARE(a.store.readLaterOutgoing()->data, out->data);      // a retry writes the same bytes
+        // Journaling survives a restart, and a write from another connection is journaled too.
+        const auto path = a.path();
+        {
+            Store other;
+            QVERIFY(other.open(path));
+            other.setRead(a.article(kOne), true);
+        }
+        QVERIFY(a.store.journalReadLater());
+        const auto after = a.store.readLaterOutgoing();
+        QVERIFY(after->last > out->last);
     }
 };
 

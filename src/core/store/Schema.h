@@ -2,11 +2,11 @@
 
 namespace rill::schema {
 
-inline constexpr int kVersion = 7;
+inline constexpr int kVersion = 8;
 // The oldest version the read-only query commands read. Version 5 only adds an
 // index and version 6 only Read Later's items and tags, which no query command
-// reads, and version 7 only highlights, which no query command reads either, so a library an
-// older window still holds at version 4 reads the same.
+// reads, version 7 only highlights and version 8 only Read Later sync's journal, which no query
+// command reads either, so a library an older window still holds at version 4 reads the same.
 // Raise it with any change that queries depend on.
 inline constexpr int kOldestReadable = 4;
 // Keep the pre-release v1 baseline intact. New databases take the same
@@ -206,6 +206,72 @@ CREATE TABLE highlights (
 );
 CREATE INDEX highlights_article ON highlights(article_id, start_offset);
 UPDATE schema_version SET version = 7;
+)SQL";
+
+// Read Later sync's journal and merge state (RILL-57, docs/superpowers/specs/read-later-sync.md).
+// Sync is off while readlater_sync_device is empty, and the triggers then do nothing.
+// - readlater_sync_device: this library's device id, its last op (seq), the last op that left the
+//   outbox (published) and its hybrid logical clock.
+// - readlater_sync_records: the merge's record per saved link, as JSON (ReadLaterMerge::recordToJson):
+//   every save, value, tag, delete, highlight, note version and removal with the dot and clock of
+//   the op that made it. Deleted items, conflicting note copies and recovered notes live here.
+// - readlater_sync_labels: the tag label per key, as JSON [label, clock, dot].
+// - readlater_sync_context: the highest op applied per device.
+// - readlater_sync_outbox: ops made here and not yet published, as canonical JSON.
+// - readlater_sync_snapshots: the snapshot joined last from each device.
+// - readlater_sync_dirty: links whose saved item, tags or highlights changed locally since the
+//   journal last looked. The triggers fill it on any connection; the change becomes ops in the same
+//   transaction when Store wrote it, or at the next one.
+inline constexpr char kUpgradeToV8[] = R"SQL(
+CREATE TABLE readlater_sync_device (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  device TEXT NOT NULL,
+  seq INTEGER NOT NULL DEFAULT 0,
+  published INTEGER NOT NULL DEFAULT 0,
+  hlc_ms INTEGER NOT NULL DEFAULT 0,
+  hlc_counter INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE readlater_sync_records (url TEXT PRIMARY KEY, record TEXT NOT NULL) WITHOUT ROWID;
+CREATE TABLE readlater_sync_labels (key TEXT PRIMARY KEY, label TEXT NOT NULL) WITHOUT ROWID;
+CREATE TABLE readlater_sync_context (device TEXT PRIMARY KEY, seq INTEGER NOT NULL) WITHOUT ROWID;
+CREATE TABLE readlater_sync_outbox (seq INTEGER PRIMARY KEY, op TEXT NOT NULL);
+CREATE TABLE readlater_sync_snapshots (device TEXT PRIMARY KEY, name TEXT NOT NULL) WITHOUT ROWID;
+CREATE TABLE readlater_sync_dirty (url TEXT PRIMARY KEY) WITHOUT ROWID;
+CREATE TRIGGER readlater_sync_article AFTER UPDATE OF is_read, is_starred, title, published_at ON articles
+  WHEN EXISTS (SELECT 1 FROM readlater_sync_device) AND EXISTS (SELECT 1 FROM saved_items WHERE article_id = new.id) BEGIN
+  INSERT OR IGNORE INTO readlater_sync_dirty(url) VALUES (new.guid);
+END;
+CREATE TRIGGER readlater_sync_article_removed AFTER DELETE ON articles
+  WHEN EXISTS (SELECT 1 FROM readlater_sync_device) AND old.feed_id IN
+    (SELECT f.id FROM feeds f JOIN accounts a ON a.id = f.account_id WHERE a.kind = 'readlater') BEGIN
+  INSERT OR IGNORE INTO readlater_sync_dirty(url) VALUES (old.guid);
+END;
+CREATE TRIGGER readlater_sync_saved AFTER INSERT ON saved_items WHEN EXISTS (SELECT 1 FROM readlater_sync_device) BEGIN
+  INSERT OR IGNORE INTO readlater_sync_dirty(url) SELECT guid FROM articles WHERE id = new.article_id;
+END;
+CREATE TRIGGER readlater_sync_unsaved AFTER DELETE ON saved_items WHEN EXISTS (SELECT 1 FROM readlater_sync_device) BEGIN
+  INSERT OR IGNORE INTO readlater_sync_dirty(url) SELECT guid FROM articles WHERE id = old.article_id;
+END;
+CREATE TRIGGER readlater_sync_tagged AFTER INSERT ON saved_item_tags WHEN EXISTS (SELECT 1 FROM readlater_sync_device) BEGIN
+  INSERT OR IGNORE INTO readlater_sync_dirty(url) SELECT guid FROM articles WHERE id = new.article_id;
+END;
+CREATE TRIGGER readlater_sync_untagged AFTER DELETE ON saved_item_tags WHEN EXISTS (SELECT 1 FROM readlater_sync_device) BEGIN
+  INSERT OR IGNORE INTO readlater_sync_dirty(url) SELECT guid FROM articles WHERE id = old.article_id;
+END;
+CREATE TRIGGER readlater_sync_tag_renamed AFTER UPDATE OF label, key ON tags WHEN EXISTS (SELECT 1 FROM readlater_sync_device) BEGIN
+  INSERT OR IGNORE INTO readlater_sync_dirty(url)
+    SELECT a.guid FROM saved_item_tags l JOIN articles a ON a.id = l.article_id WHERE l.tag_id = new.id;
+END;
+CREATE TRIGGER readlater_sync_highlighted AFTER INSERT ON highlights WHEN EXISTS (SELECT 1 FROM readlater_sync_device) BEGIN
+  INSERT OR IGNORE INTO readlater_sync_dirty(url) SELECT guid FROM articles WHERE id = new.article_id;
+END;
+CREATE TRIGGER readlater_sync_noted AFTER UPDATE OF note ON highlights WHEN EXISTS (SELECT 1 FROM readlater_sync_device) BEGIN
+  INSERT OR IGNORE INTO readlater_sync_dirty(url) SELECT guid FROM articles WHERE id = new.article_id;
+END;
+CREATE TRIGGER readlater_sync_unhighlighted AFTER DELETE ON highlights WHEN EXISTS (SELECT 1 FROM readlater_sync_device) BEGIN
+  INSERT OR IGNORE INTO readlater_sync_dirty(url) SELECT guid FROM articles WHERE id = old.article_id;
+END;
+UPDATE schema_version SET version = 8;
 )SQL";
 
 }

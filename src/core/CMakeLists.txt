@@ -8,7 +8,7 @@ qt_add_library(rillcore STATIC
     parse/Opml.h parse/Opml.cpp
     parse/ContentFilter.h parse/ContentFilter.cpp
     store/SearchQuery.h store/SearchQuery.cpp
-    store/Schema.h store/Store.h store/Store.cpp store/OpmlImport.cpp
+    store/Schema.h store/Store.h store/Store.cpp store/OpmlImport.cpp store/ReadLaterJournal.cpp
     sources/Source.h sources/LocalSource.h sources/LocalSource.cpp
     sources/FeedRequest.h sources/FeedRequest.cpp
     sources/FeedDiscovery.h sources/FeedDiscovery.cpp

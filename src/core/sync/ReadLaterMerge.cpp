@@ -50,10 +50,15 @@ static qint64 ctxGet(const Context& ctx, const QString& device) {
     return it == ctx.end() ? 0 : it->second;
 }
 
-bool validDeviceId(const QString& id) {
+bool validDeviceId(QStringView id) {
     // A path component on the storage: letters, digits, dot, dash and underscore, not "." or "..".
-    static const QRegularExpression pattern(QStringLiteral("^[A-Za-z0-9._-]{1,%1}$").arg(kMaxDeviceIdLength));
-    return pattern.match(id).hasMatch() && id != QLatin1String(".") && id != QLatin1String("..");
+    if (id.isEmpty() || id.size() > kMaxDeviceIdLength || id == QLatin1String(".") || id == QLatin1String(".."))
+        return false;
+    return std::all_of(id.begin(), id.end(), [](QChar c) {
+        return (c >= QLatin1Char('a') && c <= QLatin1Char('z')) || (c >= QLatin1Char('A') && c <= QLatin1Char('Z'))
+               || (c >= QLatin1Char('0') && c <= QLatin1Char('9')) || c == QLatin1Char('.') || c == QLatin1Char('-')
+               || c == QLatin1Char('_');
+    });
 }
 
 // Python truthiness for an optional text: present and not empty.
@@ -807,7 +812,12 @@ bool isInt(const QJsonValue& v) {
     return d == double(v.toInteger(std::numeric_limits<qint64>::min())) && std::abs(d) <= 9007199254740992.0;
 }
 bool isNonNegInt(const QJsonValue& v) { return isInt(v) && v.toInteger() >= 0; }
-bool isDot(const QJsonValue& v) { return v.isString() && parseDot(v.toString()).has_value(); }
+// A dot named by data that arrived: its device must be one that could have published.
+bool validDot(const QString& d) {
+    const auto parts = parseDot(d);
+    return parts && validDeviceId(parts->first);
+}
+bool isDot(const QJsonValue& v) { return v.isString() && validDot(v.toString()); }
 bool isDots(const QJsonValue& v) {
     if (!v.isArray()) return false;
     const auto a = v.toArray();
@@ -817,13 +827,14 @@ bool isCtx(const QJsonValue& v) {
     if (!v.isObject()) return false;
     const auto o = v.toObject();
     for (auto it = o.begin(); it != o.end(); ++it)
-        if (it.key().isEmpty() || !isNonNegInt(it.value())) return false;
+        if (!validDeviceId(it.key()) || !isNonNegInt(it.value())) return false;
     return true;
 }
 bool isHlc(const QJsonValue& v) {
     if (!v.isArray()) return false;
     const auto a = v.toArray();
-    return a.size() == 3 && isNonNegInt(a.at(0)) && isNonNegInt(a.at(1)) && a.at(2).isString();
+    return a.size() == 3 && isNonNegInt(a.at(0)) && isNonNegInt(a.at(1)) && a.at(2).isString()
+           && validDeviceId(a.at(2).toString());
 }
 bool isReplaces(const QJsonValue& v) {
     if (!v.isArray()) return false;
@@ -832,7 +843,7 @@ bool isReplaces(const QJsonValue& v) {
         if (!e.isString()) return false;
         const QString s = e.toString();
         const auto bar = s.lastIndexOf(QLatin1Char('|'));
-        return bar > 0 && parseDot(s.mid(bar + 1)).has_value();
+        return bar > 0 && validDot(s.mid(bar + 1));
     });
 }
 bool shortString(const QJsonValue& v, int max) { return v.isString() && v.toString().size() <= max; }
@@ -852,8 +863,11 @@ const std::map<QString, QStringList>& opFields() {
 
 }
 
+bool syncableLink(const QString& url) { return url.size() <= kMaxUrlLength && webLink(url); }
+
 QString checkOp(const QJsonValue& value, const QString& device, qint64 seq, std::optional<qint64> nowMs) {
     const QString at = QStringLiteral("op %1").arg(seq);
+    if (!validDeviceId(device)) return at + QStringLiteral(" comes from an invalid device id");
     if (!value.isObject()) return at + QStringLiteral(" is not an object");
     const QJsonObject op = value.toObject();
     const QString type = op.value(QStringLiteral("type")).toString();
@@ -866,7 +880,7 @@ QString checkOp(const QJsonValue& value, const QString& device, qint64 seq, std:
     if (hlc.device != device) return at + QStringLiteral(" carries another device's clock");
     if (nowMs && hlc.ms > *nowMs + kMaxClockAheadMs) return at + QStringLiteral(" is dated ahead of this device's clock");
     const QString url = op.value(QStringLiteral("url")).toString();
-    if (url.size() > kMaxUrlLength || !webLink(url)) return at + QStringLiteral(" has a link that is not http or https");
+    if (!syncableLink(url)) return at + QStringLiteral(" has a link that is not http or https");
     QStringList missing;
     for (const auto& f : fields->second) if (!op.contains(f)) missing << f;
     if (!missing.isEmpty()) return at + QStringLiteral(" (%1) lacks %2").arg(type, missing.join(", "));
@@ -971,7 +985,7 @@ Registers registersFrom(const QJsonValue& v, bool text) {
     Registers out;
     const auto o = v.toObject();
     for (auto it = o.begin(); it != o.end(); ++it) {
-        need(parseDot(it.key()).has_value() && it.value().isArray(), "register");
+        need(validDot(it.key()) && it.value().isArray(), "register");
         const auto a = it.value().toArray();
         need(a.size() == 2 && isHlc(a.at(1)) && (text ? a.at(0).isString() : a.at(0).isBool()), "register");
         out[it.key()] = {a.at(0), hlcFrom(a.at(1))};
@@ -989,13 +1003,13 @@ Highlight highlightFrom(const QJsonValue& v) {
     const auto notes = o.value("notes").toObject();
     for (auto it = notes.begin(); it != notes.end(); ++it) {
         const auto a = it.value().toArray();
-        need(parseDot(it.key()).has_value() && it.value().isArray() && a.size() == 2 && a.at(0).isString() && isHlc(a.at(1)),
+        need(validDot(it.key()) && it.value().isArray() && a.size() == 2 && a.at(0).isString() && isHlc(a.at(1)),
              "highlight");
         h.notes[it.key()] = {a.at(0).toString(), hlcFrom(a.at(1))};
     }
     const auto removals = o.value("removals").toObject();
     for (auto it = removals.begin(); it != removals.end(); ++it) {
-        need(parseDot(it.key()).has_value() && isCtx(it.value()), "highlight");
+        need(validDot(it.key()) && isCtx(it.value()), "highlight");
         h.removals[it.key()] = ctxFrom(it.value());
     }
     need(o.value("hdot").isNull() || isDot(o.value("hdot")), "highlight");
@@ -1032,7 +1046,7 @@ Record recordFrom(const QString& url, const QJsonValue& v) {
     const auto saves = o.value("saves").toObject();
     for (auto it = saves.begin(); it != saves.end(); ++it) {
         const auto a = it.value().toArray();
-        need(parseDot(it.key()).has_value() && it.value().isArray() && a.size() == 2 && isInt(a.at(0)) && a.at(1).isString(),
+        need(validDot(it.key()) && it.value().isArray() && a.size() == 2 && isInt(a.at(0)) && a.at(1).isString(),
              "saves");
         r.saves[it.key()] = {a.at(0).toInteger(), a.at(1).toString()};
     }
@@ -1046,7 +1060,7 @@ Record recordFrom(const QString& url, const QJsonValue& v) {
     const auto deletes = o.value("deletes").toObject();
     for (auto it = deletes.begin(); it != deletes.end(); ++it) {
         const auto d = it.value().toObject();
-        need(parseDot(it.key()).has_value() && it.value().isObject() && isHlc(d.value("hlc")) && isCtx(d.value("seen")), "deletes");
+        need(validDot(it.key()) && it.value().isObject() && isHlc(d.value("hlc")) && isCtx(d.value("seen")), "deletes");
         r.deletes[it.key()] = {hlcFrom(d.value("hlc")), ctxFrom(d.value("seen"))};
     }
     need(o.value("highlights").isObject(), "highlights");
@@ -1060,7 +1074,7 @@ Record recordFrom(const QString& url, const QJsonValue& v) {
 std::optional<Label> labelFromJson(const QJsonValue& v) {
     if (!v.isArray()) return std::nullopt;
     const auto a = v.toArray();
-    if (a.size() != 3 || !a.at(0).isString() || !isHlc(a.at(1)) || !a.at(2).isString()) return std::nullopt;
+    if (a.size() != 3 || !a.at(0).isString() || !isHlc(a.at(1)) || !isDot(a.at(2))) return std::nullopt;
     return Label{a.at(0).toString(), hlcFrom(a.at(1)), a.at(2).toString()};
 }
 
