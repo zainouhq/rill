@@ -938,7 +938,8 @@ private slots:
         QCOMPARE(s.articles({ViewKind::All}).size(), 2);
     }
     // RILL-40: requests for some of an account's feeds that wait behind a running job join one job, which fetches
-    // each feed once; every request still hears how it ended. A feed removed meanwhile is skipped.
+    // each feed once; a feed removed meanwhile is skipped. A request that waits for its answer gets a job of its
+    // own, and a request queued after it does not join the earlier job, so nothing runs ahead of its turn.
     void refreshFeedsJoinsQueuedRequests() {
         Store s; QVERIFY(s.open(":memory:"));
         AccountRecord a; a.kind = "fake"; a.name = "F"; const qint64 acc = s.addAccount(a);
@@ -972,22 +973,24 @@ private slots:
                 const auto report = [&ended](const QString& name) {
                     return [&ended, name](const std::optional<QString>& error) { ended << name + ":" + error.value_or("none"); };
                 };
-                e.refreshFeeds(acc, {f1, f2}, report("first"));
-                e.refreshFeeds(other, {g1}, report("other"));
-                e.refreshFeeds(acc, {f2, gone}, report("second"));
-                e.refreshFeed(f1, report("feed"));
+                e.refreshFeeds(acc, {f1, f2});
+                e.refreshFeeds(other, {g1});
+                e.refreshFeeds(acc, {f2, gone});                    // joins the first
+                e.refreshFeed(f1, report("command"));              // its own job
+                e.refreshFeeds(acc, {f3});                          // after the command's job, not in the first
                 QVERIFY(s.removeFeed(gone));
             };
             return source;
         });
         RUN_AND_WAIT(e, e.refreshAccount(acc));
-        QCOMPARE(batches.size(), 3);
+        using Batch = QPair<qint64, QList<qint64>>;
+        QCOMPARE(batches.size(), 5);
         QCOMPARE(batches[0].second.size(), 4);                          // the job that was running
-        QCOMPARE(batches[1], (QPair<qint64, QList<qint64>>{acc, {f1, f2}}));
-        QCOMPARE(batches[2], (QPair<qint64, QList<qint64>>{other, {g1}}));
-        ended.sort();
-        QCOMPARE(ended, (QStringList{"feed:", "first:", "other:", "second:"}));
-        Q_UNUSED(f3);
+        QCOMPARE(batches[1], (Batch{acc, {f1, f2}}));
+        QCOMPARE(batches[2], (Batch{other, {g1}}));
+        QCOMPARE(batches[3], (Batch{acc, {f1}}));
+        QCOMPARE(batches[4], (Batch{acc, {f3}}));
+        QCOMPARE(ended, (QStringList{"command:"}));
 
         // Once the job has started, a new request waits for a job of its own.
         batches.clear();

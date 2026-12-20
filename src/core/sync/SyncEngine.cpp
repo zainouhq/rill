@@ -87,6 +87,7 @@ void SyncEngine::queueAccounts(bool force) {
             continue;
         }
         m_jobs.append([this, id = acc.id, force] { runAccount({id, std::nullopt, force, {}}); });
+        queuedAfter(acc.id);
     }
 }
 
@@ -104,16 +105,18 @@ void SyncEngine::refreshFeeds(qint64 accountId, const QSet<qint64>& feedIds, Job
         if (done) done(QString());
         return;
     }
-    if (const auto waiting = m_waitingFeedJobs.value(accountId)) {
-        waiting->onlyFeedIds->unite(feedIds);
-        if (done) waiting->done = [first = std::move(waiting->done), next = std::move(done)](const std::optional<QString>& error) {
-            if (first) first(error);
-            next(error);
-        };
-        return;
+    if (!done) {
+        if (const auto waiting = m_waitingFeedJobs.value(accountId)) {
+            waiting->onlyFeedIds->unite(feedIds);
+            return;
+        }
     }
+    // A caller waiting for its answer (the command line) must not wait for feeds others asked for, nor take
+    // their outcome: its job is its own, and nothing joins it.
+    const bool joinable = !done;
     auto job = std::make_shared<Job>(Job{accountId, feedIds, true, std::move(done)});
-    m_waitingFeedJobs.insert(accountId, job);
+    queuedAfter(accountId);
+    if (joinable) m_waitingFeedJobs.insert(accountId, job);
     m_jobs.append([this, job] {
         // From here on the job's feeds are fixed: a later request waits for a job of its own.
         if (m_waitingFeedJobs.value(job->accountId) == job) m_waitingFeedJobs.remove(job->accountId);
@@ -124,6 +127,7 @@ void SyncEngine::refreshFeeds(qint64 accountId, const QSet<qint64>& feedIds, Job
 
 void SyncEngine::refreshAccount(qint64 accountId, JobDone done) {
     m_jobs.append([this, accountId, done = std::move(done)] { runAccount({accountId, std::nullopt, true, done}); });
+    queuedAfter(accountId);
     if (!m_syncing) { setSyncing(true); runNext(); }
 }
 
@@ -155,6 +159,7 @@ void SyncEngine::applySubscriptionChange(SubscriptionChange change, Callback<Uni
         return;
     }
     m_jobs.append([this, change, done = std::move(done)] { runChange(change, done); });
+    queuedAfter(change.accountId);
     if (!m_syncing) { setSyncing(true); runNext(); }
 }
 

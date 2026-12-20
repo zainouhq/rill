@@ -43,9 +43,10 @@ public:
 public slots:
     void refreshAll(bool force = false);
     void refreshFeed(qint64 feedId, JobDone done = {});
-    // Fetches some of an account's feeds. Requests for an account that wait behind other jobs join one job,
-    // which fetches each feed once; each request's done hears how that job ended. A feed removed meanwhile
-    // is skipped. Remote accounts fetch their whole stream either way.
+    // Fetches some of an account's feeds; a feed removed meanwhile is skipped. Remote accounts fetch their whole
+    // stream either way. A request without done joins the account's queued feed job, so each feed is fetched
+    // once, as long as no other job for that account was queued after it: joining never runs a request ahead of
+    // work queued before it. A request with done gets a job of its own, whose end only it reports.
     void refreshFeeds(qint64 accountId, const QSet<qint64>& feedIds, JobDone done = {});
 
 signals:
@@ -61,6 +62,8 @@ private:
     struct Job { qint64 accountId = 0; std::optional<QSet<qint64>> onlyFeedIds; bool force = false; JobDone done; };
 
     void queueAccounts(bool force);
+    // A job for the account was queued: a request after it must not join a feed job queued before it.
+    void queuedAfter(qint64 accountId) { m_waitingFeedJobs.remove(accountId); }
     void runNext();
     bool resolveTargets(SubscriptionChange& change) const;
     void runChange(const SubscriptionChange& change, Callback<Unit> done);
@@ -92,7 +95,7 @@ private:
     int m_fullTextRunning = 0;
     std::function<qint64()> m_now;
     JobDone m_jobDone;   // the running account job's, if it asked for one
-    QHash<qint64, std::shared_ptr<Job>> m_waitingFeedJobs;   // account -> its queued refreshFeeds() job, until it starts
+    QHash<qint64, std::shared_ptr<Job>> m_waitingFeedJobs;   // account -> a queued feed job later requests may join
 };
 
 }
