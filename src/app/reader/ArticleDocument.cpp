@@ -1,10 +1,12 @@
 #include "ArticleDocument.h"
 #include "Url.h"
 #include "parse/HtmlText.h"
+#include <QCryptographicHash>
 #include <QSet>
 #include <QStringList>
 #include <QVarLengthArray>
 #include <algorithm>
+#include <tuple>
 
 namespace rill {
 
@@ -58,6 +60,9 @@ hr { border: 0; border-top: 1px solid %10; }
 table { border-collapse: collapse; width: 100%; }
 td, th { border: 1px solid %10; padding: 6px 8px; text-align: start; }
 b.rb { font-weight: 700; }
+mark.rill-hl { background: color-mix(in srgb, %6 32%, transparent); color: inherit; }
+mark.rill-hl.rill-note { border-bottom: 2px solid %6; }
+mark.rill-hl.rill-hl-focus { background: color-mix(in srgb, %6 60%, transparent); }
 * { border-radius: 0 !important; box-shadow: none !important; }
 )CSS").arg(bg, fg, font, QString::number(opt.fontSize), bright, accent, dark, mono, codeBg, muted)
         .arg(light, theme.dark() ? QStringLiteral("dark") : QStringLiteral("light"), lineHeightCss(opt.lineHeight), measureCss(opt.measure));
@@ -489,6 +494,270 @@ img:not([alt])::after { content: "Image blocked"; }
                           "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">%1<style>%2</style></head>"
                           "<body><div class=\"rill-body\">%3</div></body></html>")
         .arg(base, css, body, policy, hints);
+}
+
+// ---- highlights ------------------------------------------------------------------------------
+
+QString highlightTextHash(const QString& text) {
+    return QString::fromLatin1(QCryptographicHash::hash(text.toUtf8(), QCryptographicHash::Sha1).toHex());
+}
+
+QString highlightPrefix(const QString& text, qsizetype start, qsizetype reach) {
+    start = std::clamp<qsizetype>(start, 0, text.size());
+    qsizetype from = std::max<qsizetype>(0, start - reach);
+    if (from > 0 && from < start && text[from].isLowSurrogate()) ++from;
+    return text.mid(from, start - from);
+}
+
+QString highlightSuffix(const QString& text, qsizetype end, qsizetype reach) {
+    end = std::clamp<qsizetype>(end, 0, text.size());
+    qsizetype to = std::min<qsizetype>(text.size(), end + reach);
+    if (to < text.size() && to > end && text[to - 1].isHighSurrogate()) --to;
+    return text.mid(end, to - end);
+}
+
+HighlightRecord highlightAnchor(const QString& text, qsizetype start, qsizetype end, const QString& textHash) {
+    HighlightRecord h;
+    h.start = start;
+    h.end = end;
+    h.quote = text.mid(start, end - start);
+    for (qsizetype reach = kHighlightContext;; reach *= 2) {
+        h.prefix = highlightPrefix(text, start, reach);
+        h.suffix = highlightSuffix(text, end, reach);
+        const bool whole = h.prefix.size() >= start && h.suffix.size() >= text.size() - end;
+        if (whole || reach >= kHighlightMaxContext || text.count(h.prefix + h.quote + h.suffix) <= 1) break;
+    }
+    h.textHash = textHash.isEmpty() ? highlightTextHash(text) : textHash;
+    return h;
+}
+
+namespace {
+qsizetype commonSuffix(QStringView a, QStringView b) {
+    qsizetype n = 0;
+    while (n < a.size() && n < b.size() && a[a.size() - 1 - n] == b[b.size() - 1 - n]) ++n;
+    return n;
+}
+qsizetype commonPrefix(QStringView a, QStringView b) {
+    qsizetype n = 0;
+    while (n < a.size() && n < b.size() && a[n] == b[n]) ++n;
+    return n;
+}
+}
+
+HighlightPlacement placeHighlight(const QString& text, const QString& textHash, const HighlightRecord& h) {
+    HighlightPlacement out;
+    const qsizetype length = h.quote.size();
+    if (length == 0) return out;
+    const QStringView view(text);
+    if (h.textHash == textHash && h.start >= 0 && h.end == h.start + length && h.end <= text.size()
+        && view.sliced(h.start, length) == h.quote) {
+        out.placed = true;
+        out.start = h.start;
+        out.end = h.end;
+        return out;
+    }
+    // The text changed: score each occurrence of the quote by how much of its context survives.
+    // Every occurrence that keeps half of it is a candidate; the highlight goes to the only one, and
+    // only if that one also keeps enough on each side. Two candidates mean it cannot tell which.
+    const qsizetype context = h.prefix.size() + h.suffix.size();
+    // Context longer than usual means the passage was repeated word for word: only all of it tells
+    // its own copy from the other.
+    const bool repeated = h.prefix.size() > kHighlightContext || h.suffix.size() > kHighlightContext;
+    const qsizetype needed = repeated ? context
+                                      : std::min<qsizetype>(context, std::max<qsizetype>(kHighlightMinContext, (context + 1) / 2));
+    // At the start or end of the text one side has little or no context: the other must keep most
+    // of its own.
+    const qsizetype most = kHighlightContext * 3 / 4;
+    qsizetype neededBefore = std::min<qsizetype>(h.prefix.size(), kHighlightMinContext);
+    qsizetype neededAfter = std::min<qsizetype>(h.suffix.size(), kHighlightMinContext);
+    if (h.prefix.size() < kHighlightMinContext) neededAfter = std::min<qsizetype>(h.suffix.size(), most);
+    if (h.suffix.size() < kHighlightMinContext) neededBefore = std::min<qsizetype>(h.prefix.size(), most);
+    qsizetype bestAt = -1, best = 0, wholeAt = -1;
+    bool bothSides = false;
+    int candidates = 0, whole = 0;
+    for (qsizetype at = text.indexOf(h.quote); at >= 0; at = text.indexOf(h.quote, at + 1)) {
+        const qsizetype before = commonSuffix(h.prefix, view.first(at));
+        const qsizetype after = commonPrefix(h.suffix, view.sliced(at + length));
+        if (before + after < needed) continue;
+        if (before + after == context) { ++whole; wholeAt = at; }   // all of its context, untouched
+        ++candidates;
+        bestAt = at;
+        best = before + after;
+        bothSides = before >= neededBefore && after >= neededAfter;
+    }
+    // The one place that kept every character of its context is its own, whatever else came close.
+    if (whole == 1) { bestAt = wholeAt; best = context; bothSides = true; candidates = 1; }
+    if (candidates != 1 || bestAt < 0 || !bothSides) return out;
+    out.placed = true;
+    out.moved = true;
+    out.start = bestAt;
+    out.end = bestAt + length;
+    out.score = best;
+    return out;
+}
+
+QList<HighlightPlacement> placeHighlights(const QString& text, const QString& textHash, const QList<HighlightRecord>& highlights) {
+    QList<HighlightPlacement> out;
+    out.reserve(highlights.size());
+    for (const auto& h : highlights) out.append(placeHighlight(text, textHash, h));
+    // Exact placements always stand. A moved one stays only if it overlaps none of them and kept
+    // more of its context than every other moved one it overlaps: the same answer in any order.
+    const auto overlap = [](const HighlightPlacement& a, const HighlightPlacement& b) { return a.start < b.end && b.start < a.end; };
+    QList<bool> keep(out.size(), false);
+    for (qsizetype i = 0; i < out.size(); ++i) {
+        const auto& p = out[i];
+        if (!p.placed) continue;
+        keep[i] = true;
+        if (!p.moved) continue;
+        for (qsizetype j = 0; j < out.size() && keep[i]; ++j) {
+            const auto& q = out[j];
+            if (j == i || !q.placed || !overlap(p, q)) continue;
+            if (!q.moved || q.score >= p.score) keep[i] = false;
+        }
+    }
+    for (qsizetype i = 0; i < out.size(); ++i) if (!keep[i]) out[i] = HighlightPlacement();
+    return out;
+}
+
+QString highlightScript() {
+    // Runs in the ApplicationWorld: it shares the DOM but not the page's globals, and the
+    // document's script-src 'none' does not govern it. rill-document names the render. An element
+    // with id="rillHighlights" in the article (or a frame by that name, whose properties throw when
+    // read) also shows up as window.rillHighlights: only the script's own object counts. The body is the article's: a stray closing tag in it can end
+    // .rill-body early, and the text after it is still the article's.
+    return QStringLiteral(R"JS((function() { try { return typeof window.rillHighlights.apply === 'function'; } catch (e) { return false; } })() ? window.rillHighlights : (window.rillHighlights = (function() {
+  const skip = new Set(['script','style','noscript','template','textarea','select','svg','math','iframe','object','embed','video','audio','canvas','title']);
+  const block = new Set(['address','article','aside','blockquote','br','caption','dd','details','dialog','div','dl','dt','fieldset',
+    'figcaption','figure','footer','form','h1','h2','h3','h4','h5','h6','header','hgroup','hr','img','li','main','nav','ol','p',
+    'pre','section','summary','table','tbody','td','tfoot','th','thead','tr','ul']);
+  const structural = new Set(['table','tbody','thead','tfoot','tr','colgroup','ul','ol','dl']);
+  const space = c => c === 32 || (c >= 9 && c <= 13) || c === 160 || c === 0x1680 || (c >= 0x2000 && c <= 0x200a)
+    || c === 0x2028 || c === 0x2029 || c === 0x202f || c === 0x205f || c === 0x3000 || c === 0xfeff;
+  const documentId = () => { const m = document.querySelector('head meta[name="rill-document"]'); return m ? m.content : ''; };
+  // The normalized text, and for each text node the text offset of each of its characters.
+  function read() {
+    const root = document.body;
+    const nodes = [], parts = [];
+    let length = 0, pending = false;
+    const boundary = () => { if (length > 0) pending = true; };
+    (function walk(parent) {
+      for (let n = parent.firstChild; n; n = n.nextSibling) {
+        if (n.nodeType === Node.TEXT_NODE) {
+          const d = n.data, map = new Int32Array(d.length + 1);
+          let run = '';
+          for (let i = 0; i < d.length; ++i) {
+            const c = d.charCodeAt(i);
+            if (space(c)) { if (length > 0) pending = true; map[i] = length; continue; }
+            if (pending) { run += ' '; ++length; pending = false; }
+            map[i] = length; run += d[i]; ++length;
+          }
+          map[d.length] = length;
+          if (run) parts.push(run);
+          nodes.push({node: n, map: map});
+        } else if (n.nodeType === Node.ELEMENT_NODE) {
+          const name = n.localName;
+          if (skip.has(name)) { boundary(); continue; }
+          const isBlock = block.has(name);
+          if (isBlock) boundary();
+          walk(n);
+          if (isBlock) boundary();
+        }
+      }
+    })(root || document.createElement('div'));
+    return {root: root, nodes: nodes, text: parts.join('')};
+  }
+  // The text offset of a DOM boundary point: the first indexed character at or after it.
+  function offset(state, container, at) {
+    for (let i = 0; i < state.nodes.length; ++i) if (state.nodes[i].node === container) return state.nodes[i].map[at];
+    const point = document.createRange();
+    point.setStart(container, at);
+    let lo = 0, hi = state.nodes.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (point.comparePoint(state.nodes[mid].node, 0) >= 0) hi = mid; else lo = mid + 1;
+    }
+    return lo < state.nodes.length ? state.nodes[lo].map[0] : state.text.length;
+  }
+  function marks() { return Array.from(document.querySelectorAll('mark[data-rill-hl]')); }
+  function clear() {
+    const all = marks();
+    for (const m of all) m.replaceWith(...m.childNodes);
+    if (all.length && document.body) document.body.normalize();
+  }
+  // The first index whose offset is at least `target`.
+  function local(map, target) {
+    let lo = 0, hi = map.length - 1;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (map[mid] >= target) hi = mid; else lo = mid + 1; }
+    return lo;
+  }
+  return {
+    // Not while the document is still being parsed: its text would end early.
+    text: function() {
+      if (document.readyState === 'loading') return {document: documentId(), loading: true};
+      return {document: documentId(), text: read().text};
+    },
+    selection: function() {
+      const doc = documentId(), s = getSelection();
+      if (!s || s.rangeCount === 0) return {document: doc, none: true};
+      const r = s.getRangeAt(0), state = read();
+      if (!state.root || !r.intersectsNode(state.root)) return {document: doc, none: true};
+      let start = offset(state, r.startContainer, r.startOffset), end = offset(state, r.endContainer, r.endOffset);
+      while (start < end && state.text.charCodeAt(start) === 32) ++start;
+      while (end > start && state.text.charCodeAt(end - 1) === 32) --end;
+      const ids = [];
+      for (const m of marks()) if (r.intersectsNode(m) && ids.indexOf(m.dataset.rillHl) < 0) ids.push(m.dataset.rillHl);
+      return {document: doc, text: state.text, start: start, end: end, marks: ids};
+    },
+    clearSelection: function() { const s = getSelection(); if (s) s.removeAllRanges(); },
+    // Marks each placed range [{id, start, end, note}] in the document `doc`, replacing earlier marks.
+    apply: function(doc, ranges) {
+      if (documentId() !== String(doc)) return -1;
+      clear();
+      const state = read();
+      let count = 0;
+      for (const entry of state.nodes) {
+        const map = entry.map, first = map[0], last = map[map.length - 1];
+        const here = [];
+        for (const range of ranges) {
+          if (range.start >= last || range.end <= first) continue;
+          const a = local(map, range.start), b = local(map, range.end);
+          if (a < b) here.push({range: range, a: a, b: b});
+        }
+        if (!here.length) continue;
+        const cuts = Array.from(new Set(here.flatMap(h => [h.a, h.b]).concat([0, map.length - 1]))).sort((x, y) => x - y);
+        let node = entry.node;
+        for (let i = 0; i + 1 < cuts.length; ++i) {
+          const from = cuts[i], to = cuts[i + 1];
+          const piece = node;
+          if (i + 2 < cuts.length) node = node.splitText(to - from);
+          if (from === to) continue;
+          const parent = piece.parentNode;
+          if (!parent || (/^\s*$/.test(piece.data) && structural.has(parent.localName))) continue;
+          for (const h of here) {
+            if (h.a > from || h.b < to) continue;
+            const mark = document.createElement('mark');
+            mark.className = h.range.note ? 'rill-hl rill-note' : 'rill-hl';
+            mark.dataset.rillHl = String(h.range.id);
+            piece.replaceWith(mark);
+            mark.appendChild(piece);
+            ++count;
+          }
+        }
+      }
+      return count;
+    },
+    // Scrolls the highlight into the middle of the view and flashes it. False if it is not shown.
+    jump: function(id, smooth) {
+      const found = marks().filter(m => m.dataset.rillHl === String(id));
+      if (!found.length) return false;
+      found[0].scrollIntoView({block: 'center', behavior: smooth ? 'smooth' : 'auto'});
+      for (const m of marks()) m.classList.toggle('rill-hl-focus', found.indexOf(m) >= 0);
+      setTimeout(() => { for (const m of found) m.classList.remove('rill-hl-focus'); }, 1200);
+      return true;
+    }
+  };
+})());
+)JS");
 }
 
 }

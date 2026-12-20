@@ -1,5 +1,6 @@
 import QtQuick
 import QtTest
+import QtWebEngine
 import Rill
 
 TestCase {
@@ -1050,6 +1051,54 @@ TestCase {
         compare(App.unreadCountInView(5, feedId), 0)
         compare(App.unreadCountInView(3, 0), 4)
         win.confirmDialog.close()
+    }
+    // Highlights (RILL-55): H and Shift+H reach the open saved article; Escape closes the list and
+    // the next key acts on the pane that had focus.
+    function test_highlightKeysInTheWindow() {
+        const win = makeWin(1400, true)
+        activate(win)
+        const saved = TestSeed.saveLink("https://saved.example/highlighted", "Highlight me")
+        try {
+            verify(TestSeed.setSavedContent(saved, "<p>Some words worth keeping.</p><p>More words after them.</p>"))
+            const dialog = findItem(win.contentItem, c => c.objectName === "highlightsDialog", "children")
+            const view = win.parts.view
+            win.currentArticleId = saved
+            win.focusPane(2)
+            tryVerify(() => view.highlights !== null, 15000)
+            // Nothing selected: H says how.
+            const toasts = []
+            const record = m => toasts.push(m)
+            App.toast.connect(record)
+            keyClick(Qt.Key_H)
+            tryVerify(() => toasts.length === 1)
+            App.toast.disconnect(record)
+            verify(!dialog.open)
+            // A selection: H highlights it.
+            let web = null
+            ;(function find(it) { for (let i = 0; i < it.children.length && !web; ++i) { const c = it.children[i]; if (typeof c.loadHtml === "function") web = c; else find(c) } })(view)
+            let done = false
+            web.runJavaScript("(function(){const r=document.createRange();r.selectNodeContents(document.querySelector('.rill-body p'));"
+                              + "getSelection().removeAllRanges();getSelection().addRange(r);return true})()", WebEngineScript.ApplicationWorld, () => done = true)
+            tryVerify(() => done)
+            keyClick(Qt.Key_H)
+            tryVerify(() => view.highlights !== null && view.highlights.length === 1, 5000)
+            compare(view.highlights[0].quote, "Some words worth keeping.")
+            verify(!dialog.open)
+            // Shift+H lists it; Escape closes the list and focus goes back to the list pane.
+            keyClick(Qt.Key_H, Qt.ShiftModifier)
+            tryVerify(() => dialog.open)
+            compare(dialog.ordered.length, 1)
+            keyClick(Qt.Key_E)
+            verify(dialog.editingId !== null)
+            keyClick(Qt.Key_Escape)
+            tryVerify(() => !dialog.open)
+            compare(App.highlights(saved)[0].note, "")              // Esc saved nothing
+            compare(win.focusedPane, 2)
+            verify(win.parts.list.activeFocus)
+        } finally {
+            win.currentArticleId = 0
+            TestSeed.clearReadLater()
+        }
     }
     // Read Later tags (RILL-54): G edits the open saved article's tags; spelling and case variants
     // land on one tag, a suggestion is picked with the arrows, and each change shows in the header.

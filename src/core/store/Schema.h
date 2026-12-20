@@ -2,10 +2,11 @@
 
 namespace rill::schema {
 
-inline constexpr int kVersion = 6;
+inline constexpr int kVersion = 7;
 // The oldest version the read-only query commands read. Version 5 only adds an
 // index and version 6 only Read Later's items and tags, which no query command
-// reads, so a library an older window still holds at version 4 reads the same.
+// reads, and version 7 only highlights, which no query command reads either, so a library an
+// older window still holds at version 4 reads the same.
 // Raise it with any change that queries depend on.
 inline constexpr int kOldestReadable = 4;
 // Keep the pre-release v1 baseline intact. New databases take the same
@@ -181,6 +182,30 @@ CREATE TABLE saved_item_tags (
 ) WITHOUT ROWID;
 CREATE INDEX saved_item_tags_tag ON saved_item_tags(tag_id, article_id);
 UPDATE schema_version SET version = 6;
+)SQL";
+
+// Highlights and notes on saved articles (HighlightRecord). They go with their saved item.
+// prefix and suffix are the context in the text the highlight was made in, and stay so. The
+// offsets and text_hash (the SHA-1 of the normalized text) are where it was last placed: while the
+// shown text hashes the same, the offsets are exact; otherwise the quote and that original context
+// place it again.
+inline constexpr char kUpgradeToV7[] = R"SQL(
+CREATE TABLE highlights (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  uid TEXT NOT NULL UNIQUE,
+  article_id INTEGER NOT NULL REFERENCES saved_items(article_id) ON DELETE CASCADE,
+  quote TEXT NOT NULL,
+  prefix TEXT NOT NULL DEFAULT '',
+  suffix TEXT NOT NULL DEFAULT '',
+  start_offset INTEGER NOT NULL,
+  end_offset INTEGER NOT NULL,
+  text_hash TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX highlights_article ON highlights(article_id, start_offset);
+UPDATE schema_version SET version = 7;
 )SQL";
 
 }

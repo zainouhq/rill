@@ -71,6 +71,21 @@ struct TagRecord {
     int items = 0;
 };
 
+// A highlight on a saved article, anchored to the article's normalized text: the quote and up to
+// kHighlightContext characters on either side of it in the text it was made in, and its offsets in
+// UTF-16 code units with a hash of the whole text it was last placed in. uid identifies it beyond
+// this library.
+struct HighlightRecord {
+    qint64 id = 0;
+    QString uid;
+    qint64 articleId = 0;
+    QString quote, prefix, suffix;
+    qint64 start = 0, end = 0;
+    QString textHash;
+    QString note;
+    qint64 createdAt = 0, updatedAt = 0;
+};
+
 struct RemoteStateIds {
     QSet<QString> unreadRemoteIds, starredRemoteIds;
 };

@@ -31,7 +31,9 @@ QtObject {
             ["B", "open in browser (background)"],
             ["Shift+C", "copy link"],
             ["L", "save to Read Later"],
-            ["G", "edit a saved article's tags"] ] },
+            ["G", "edit a saved article's tags"],
+            ["H", "highlight the selected text of a saved article; on a highlight, edit its note"],
+            ["Shift+H", "a saved article's highlights: Enter shows one, E edits its note, Delete removes it"] ] },
         { title: "Web page", keys: [
             ["Right", "in the list: open the article's web page in the article pane"],
             ["Down / Up", "scroll the web page"],

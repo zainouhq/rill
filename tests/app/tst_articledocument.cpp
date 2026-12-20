@@ -209,6 +209,262 @@ private slots:
         opt.bionic = true;
         QVERIFY(articleDocument("<p>Body text here</p>", QUrl(), theme, opt).contains("<b class=\"rb\">Bo</b>dy"));
     }
+    // ---- highlights (RILL-55) ------------------------------------------------------------
+    // The same sentence twice: a highlight of the second stays on the second while the text is
+    // the same, follows it when text is added before, and is not placed when the text no longer
+    // tells the two apart.
+    void highlightStaysOnTheSecondOccurrence() {
+        const QString sentence = u"The same sentence."_s;
+        const QString text = u"Intro words here. "_s + sentence + u" Middle part between them. "_s + sentence + u" Closing words."_s;
+        const qsizetype second = text.lastIndexOf(sentence);
+        auto h = highlightAnchor(text, second, second + sentence.size());
+        QCOMPARE(h.quote, sentence);
+        QCOMPARE(h.prefix, highlightPrefix(text, second));
+        QCOMPARE(h.prefix.size(), kHighlightContext);
+        QCOMPARE(h.suffix, u" Closing words."_s);
+        QCOMPARE(h.textHash, highlightTextHash(text));
+
+        // Same text (typography, Bionic Reading, reopening offline): exactly where it was.
+        auto at = placeHighlight(text, highlightTextHash(text), h);
+        QVERIFY(at.placed);
+        QVERIFY(!at.moved);
+        QCOMPARE(at.start, second);
+
+        // Re-extracted with a new first paragraph: the context finds the second sentence again.
+        const QString longer = u"A new lead paragraph. "_s + text;
+        at = placeHighlight(longer, highlightTextHash(longer), h);
+        QVERIFY(at.placed);
+        QVERIFY(at.moved);
+        QCOMPARE(at.start, longer.lastIndexOf(sentence));
+        QVERIFY(at.start != longer.indexOf(sentence));
+
+        // Even when the new text puts the first occurrence at the old offset.
+        QString moved = text;
+        moved.insert(text.indexOf(sentence), QString(second - text.indexOf(sentence) - 1, u'x') + u" "_s);
+        QCOMPARE(moved.indexOf(sentence), second);
+        at = placeHighlight(moved, highlightTextHash(moved), h);
+        QVERIFY(at.placed);
+        QCOMPARE(at.start, moved.lastIndexOf(sentence));
+
+        // Context that no longer tells the occurrences apart: not placed, never guessed.
+        const QString ambiguous = u"Other. "_s + sentence + u" Other. "_s + sentence + u" Other."_s;
+        at = placeHighlight(ambiguous, highlightTextHash(ambiguous), h);
+        QVERIFY(!at.placed);
+        // The quote gone: not placed.
+        const QString gone = u"Intro words here. Middle part between them. Closing words."_s;
+        QVERIFY(!placeHighlight(gone, highlightTextHash(gone), h).placed);
+        // The only occurrence left is the first one, in its own context: not mistaken for the second.
+        const QString firstOnly = u"Intro words here. "_s + sentence + u" Middle part between them. Closing remarks."_s;
+        QVERIFY(!placeHighlight(firstOnly, highlightTextHash(firstOnly), h).placed);
+    }
+    void highlightNeedsEnoughContextOnceTheTextChanged() {
+        const QString text = u"Alpha beta gamma. Quoted line. Delta epsilon zeta."_s;
+        const qsizetype at = text.indexOf(u"Quoted line."_s);
+        const auto h = highlightAnchor(text, at, at + 12);
+        // Both sides keep their nearest words: found, and the new hash is to be stored.
+        const QString edited = u"New: Alpha beta gamma. Quoted line. Delta epsilon, later."_s;
+        auto placed = placeHighlight(edited, highlightTextHash(edited), h);
+        QVERIFY(placed.placed);
+        QCOMPARE(placed.start, edited.indexOf(u"Quoted line."_s));
+        QVERIFY(placed.moved);
+        // One side rewritten: what follows the quote is no longer known, so it is not placed.
+        const QString oneSide = u"Alpha beta gamma. Quoted line. Something else entirely now."_s;
+        QVERIFY(!placeHighlight(oneSide, highlightTextHash(oneSide), h).placed);
+        // Both sides rewritten: the quote alone does not place it.
+        const QString rewritten = u"Something new. Quoted line. Something else entirely now."_s;
+        QVERIFY(!placeHighlight(rewritten, highlightTextHash(rewritten), h).placed);
+        // A highlight of the whole text has no context to keep.
+        const QString whole = u"Only this."_s;
+        const auto all = highlightAnchor(whole, 0, whole.size());
+        QVERIFY(all.prefix.isEmpty() && all.suffix.isEmpty());
+        const QString same = u"Only this."_s;
+        QVERIFY(placeHighlight(same, u"other"_s, all).placed);
+        // A stale hash with offsets that no longer hold the quote falls back to the search.
+        auto stale = h;
+        stale.start += 3; stale.end += 3;
+        placed = placeHighlight(text, highlightTextHash(text), stale);
+        QVERIFY(placed.placed);
+        QCOMPARE(placed.start, at);
+        QVERIFY(placed.moved);
+    }
+    // A short quote is common: finding it in another passage with a little of the same context
+    // around it is not enough to move a note there.
+    void highlightShortQuoteNeedsMostOfItsContext() {
+        const QString before = u"The meeting ran late. \u201CAre you coming?\u201D he said. \u201CYes.\u201D She smiled and left the room."_s;
+        const qsizetype at = before.indexOf(u"Yes."_s);
+        const auto h = highlightAnchor(before, at, at + 4);
+        QVERIFY(h.prefix.size() == kHighlightContext && h.suffix.size() > 24);
+        const QString after = u"A new opening paragraph. \u201CIs it done?\u201D he said. \u201CYes.\u201D He nodded at the plan."_s;
+        QVERIFY(!placeHighlight(after, highlightTextHash(after), h).placed);
+        // The same exchange with only the far end of its context changed is still found.
+        const QString edited = u"The meeting ran very late. \u201CAre you coming?\u201D he said. \u201CYes.\u201D She smiled and went home."_s;
+        const auto found = placeHighlight(edited, highlightTextHash(edited), h);
+        QVERIFY(found.placed);
+        QCOMPARE(found.start, edited.indexOf(u"Yes."_s));
+    }
+    // The highlighted occurrence removed, another with the same words after it left: not placed.
+    void highlightIsNotTakenByAnotherOccurrenceSharingOneSide() {
+        const QString text = u"Part one ends here now. Thanks for reading. Subscribe to the newsletter today. "
+                             "Part two is something else. Thanks for reading. Subscribe to the newsletter today."_s;
+        const qsizetype first = text.indexOf(u"Thanks for reading."_s);
+        const auto h = highlightAnchor(text, first, first + 19);
+        const QString partTwo = u"Part two is something else. Thanks for reading. Subscribe to the newsletter today."_s;
+        QVERIFY(!placeHighlight(partTwo, highlightTextHash(partTwo), h).placed);
+        // Two highlights, one per step; the first step goes. Neither lands on the other's place, and
+        // the one whose place is left is still found there.
+        const QString steps = u"Step one, open the lid. Press the button. Wait for the light. "
+                              "Step two, close the lid. Press the button. Wait for the beep."_s;
+        const qsizetype a = steps.indexOf(u"Press the button."_s), b = steps.lastIndexOf(u"Press the button."_s);
+        auto one = highlightAnchor(steps, a, a + 17), two = highlightAnchor(steps, b, b + 17);
+        one.id = 1; two.id = 2;
+        const QString left = u"Intro. Step two, close the lid. Press the button. Wait for the beep."_s;
+        const auto placed = placeHighlights(left, highlightTextHash(left), {one, two});
+        QVERIFY(!placed[0].placed);
+        QVERIFY(placed[1].placed);
+        QCOMPARE(placed[1].start, left.indexOf(u"Press the button."_s));
+    }
+    // Its own place changed a little, another repeat of it left intact: two places keep enough of
+    // its context, so neither takes the note.
+    void highlightIsNotTakenWhenItsOwnPlaceChanged() {
+        const QString text = u"Step one. Now close the lid. Press the button. Wait ten seconds, then open it. "
+                             "Step two. Now close the lid. Press the button. Wait ten seconds, then open it again."_s;
+        const qsizetype second = text.lastIndexOf(u"Press the button."_s);
+        const auto h = highlightAnchor(text, second, second + 17);
+        QString changed = text;
+        changed.replace(text.lastIndexOf(u"close"_s), 5, u"shut"_s);
+        QVERIFY(!placeHighlight(changed, highlightTextHash(changed), h).placed);
+        // Changed the same way at both places: its own place is the one that keeps most, but the
+        // other still keeps half of the context, so it is still not told apart.
+        changed.replace(changed.indexOf(u"close"_s), 5, u"shut"_s);
+        QVERIFY(!placeHighlight(changed, highlightTextHash(changed), h).placed);
+    }
+    // At the very start of the text there is no context before it: what follows must hold most of
+    // its own for the highlight to move.
+    void highlightAtAnEdgeNeedsMostOfTheOtherSide() {
+        const QString text = u"Yes. He said it again and walked out of the hall without another word."_s;
+        const auto h = highlightAnchor(text, 0, 4);
+        QVERIFY(h.prefix.isEmpty());
+        const QString other = u"He was asked again on Friday. Yes. He said it again and left."_s;
+        QVERIFY(!placeHighlight(other, highlightTextHash(other), h).placed);
+        const QString lead = u"A new first line. Yes. He said it again and walked out of the hall, quietly."_s;
+        const auto found = placeHighlight(lead, highlightTextHash(lead), h);
+        QVERIFY(found.placed);
+        QCOMPARE(found.start, lead.indexOf(u"Yes."_s));
+    }
+    // A typo fixed elsewhere: its own place kept every character of its context, so it stays there
+    // although a repeat of it elsewhere keeps half.
+    void highlightKeepsItsUntouchedPlaceBesideASimilarOne() {
+        const QString text = u"Step one. Now close the lid. Press the button. Wait ten seconds, then open it. "
+                             "Step two. Now close the lid. Press the button. Wait ten seconds, then open it again. Teh end."_s;
+        const qsizetype second = text.lastIndexOf(u"Press the button."_s);
+        const auto h = highlightAnchor(text, second, second + 17);
+        QString fixed = text;
+        fixed.replace(u"Teh end."_s, u"The end."_s);
+        const auto found = placeHighlight(fixed, highlightTextHash(fixed), h);
+        QVERIFY(found.placed);
+        QCOMPARE(found.start, fixed.lastIndexOf(u"Press the button."_s));
+    }
+    // A passage repeated word for word: the anchor keeps more context, so losing its own copy (or
+    // changing text near it) does not give the note to the other.
+    void highlightOnAVerbatimRepeatKeepsMoreContext() {
+        const QString chorus = u"And we sang the line again and again, the same line we always sang, over and over, all night long together. "_s;
+        const QString text = u"First verse with its own words. "_s + chorus + u"Second verse, other words entirely here. "_s
+                             + u"Third verse with its own words. "_s + chorus + u"The end of the song."_s;
+        const qsizetype second = text.lastIndexOf(u"the same line"_s);
+        const auto h = highlightAnchor(text, second, second + 13);
+        QVERIFY(h.prefix.size() > kHighlightContext);
+        QCOMPARE(text.count(h.prefix + h.quote + h.suffix), 1);
+        QVERIFY(placeHighlight(text, highlightTextHash(text), h).placed);          // the same text: exact
+        // The second chorus gone: the first one is not its place.
+        const QString gone = u"First verse with its own words. "_s + chorus + u"Second verse, other words entirely here. The end of the song."_s;
+        QVERIFY(!placeHighlight(gone, highlightTextHash(gone), h).placed);
+        // Text near the second chorus changed: not moved to the first either.
+        QString near = text;
+        near.replace(u"Third verse"_s, u"3rd verse"_s);
+        const auto placed = placeHighlight(near, highlightTextHash(near), h);
+        QVERIFY(!placed.placed || placed.start == near.lastIndexOf(u"the same line"_s));
+        // Text added elsewhere: its own copy kept every character of its context, so it follows.
+        const QString lead = u"A new opening line. "_s + text;
+        const auto followed = placeHighlight(lead, highlightTextHash(lead), h);
+        QVERIFY(followed.placed);
+        QCOMPARE(followed.start, lead.lastIndexOf(u"the same line"_s));
+        // A quote that occurs once keeps the usual context.
+        const qsizetype verse = text.indexOf(u"other words"_s);
+        QCOMPARE(highlightAnchor(text, verse, verse + 11).prefix.size(), kHighlightContext);
+    }
+    // Two highlights moved onto the same text: the one placed at its own offsets, or that kept more
+    // of its context, keeps it; the other is listed as not found.
+    void overlappingPlacementsKeepTheStrongerOne() {
+        const QString text = u"Alpha beta gamma delta. Quoted words here. Epsilon zeta eta theta iota."_s;
+        const qsizetype at = text.indexOf(u"Quoted words"_s);
+        auto exact = highlightAnchor(text, at, at + 12);
+        auto moved = exact;
+        exact.id = 1; moved.id = 2;
+        moved.start = 0; moved.end = 12; moved.textHash = u"older"_s;        // from an older text
+        auto placed = placeHighlights(text, highlightTextHash(text), {moved, exact});
+        QVERIFY(!placed[0].placed);
+        QVERIFY(placed[1].placed && !placed[1].moved);
+        // Both moved: the one with more context kept wins, in either order.
+        const QString changed = u"New. "_s + text;
+        auto weaker = exact;
+        weaker.prefix = u"zz"_s + exact.prefix.mid(2);
+        for (const bool swap : {false, true}) {
+            const QList<HighlightRecord> list = swap ? QList<HighlightRecord>{weaker, exact} : QList<HighlightRecord>{exact, weaker};
+            placed = placeHighlights(changed, highlightTextHash(changed), list);
+            QCOMPARE(placed[swap ? 1 : 0].placed, true);
+            QCOMPARE(placed[swap ? 0 : 1].placed, false);
+        }
+        // A chain of overlaps: the result is the same in every order.
+        HighlightRecord a = exact, b = exact, c = exact;
+        a.id = 11; b.id = 12; c.id = 13;
+        b.quote = u"words here."_s; b.start = exact.start + 7; b.end = b.start + b.quote.size();
+        b.prefix = text.mid(b.start - kHighlightContext, kHighlightContext).replace(0, 1, u"#"_s);
+        b.suffix = text.mid(b.end, kHighlightContext);
+        c.quote = u"here. Epsilon"_s; c.start = text.indexOf(c.quote); c.end = c.start + c.quote.size();
+        c.prefix = text.mid(c.start - kHighlightContext, kHighlightContext).replace(0, 1, u"#"_s);
+        c.suffix = text.mid(c.end, kHighlightContext);
+        QList<QList<bool>> results;
+        for (const auto& order : QList<QList<HighlightRecord>>{{a, b, c}, {a, c, b}, {b, a, c}, {b, c, a}, {c, a, b}, {c, b, a}}) {
+            const auto chain = placeHighlights(changed, highlightTextHash(changed), order);
+            QHash<qint64, bool> byId;
+            for (qsizetype i = 0; i < order.size(); ++i) byId.insert(order[i].id, chain[i].placed);
+            results.append({byId.value(11), byId.value(12), byId.value(13)});
+        }
+        for (const auto& r : results) QCOMPARE(r, results.first());
+        // Whatever stays, no two placed highlights share text.
+        const auto any = placeHighlights(changed, highlightTextHash(changed), {a, b, c});
+        for (qsizetype i = 0; i < any.size(); ++i)
+            for (qsizetype j = i + 1; j < any.size(); ++j)
+                QVERIFY(!(any[i].placed && any[j].placed && any[i].start < any[j].end && any[j].start < any[i].end));
+        // Moved with the same score onto the same text: neither is taken for the other.
+        auto twin = exact;
+        twin.id = 3;
+        placed = placeHighlights(changed, highlightTextHash(changed), {exact, twin});
+        QVERIFY(!placed[0].placed);
+        QVERIFY(!placed[1].placed);
+    }
+    void highlightContextKeepsWholeCharacters() {
+        // 31 characters, then an emoji (a surrogate pair) right where the context would cut it.
+        const QString text = u"\U0001F600"_s + QString(31, u'a') + u"Quote"_s + QString(31, u'b') + u"\U0001F600"_s;
+        const qsizetype at = text.indexOf(u"Quote"_s);
+        const auto h = highlightAnchor(text, at, at + 5);
+        QCOMPARE(h.prefix, QString(31, u'a'));
+        QCOMPARE(h.suffix, QString(31, u'b'));
+        QCOMPARE(QString::fromUtf8(h.prefix.toUtf8()), h.prefix);          // stores and reads back the same
+        QCOMPARE(highlightPrefix(text, 0), QString());
+        QCOMPARE(highlightSuffix(text, text.size()), QString());
+    }
+    void highlightCssAndScript() {
+        QTemporaryDir dir;
+        ThemeProvider theme(dir.path());
+        const QString css = articleCss(theme, {});
+        QVERIFY(css.contains(u"mark.rill-hl"_s));
+        QVERIFY(css.contains(u"mark.rill-hl.rill-note"_s));
+        const QString script = highlightScript();
+        QVERIFY(script.contains(u"window.rillHighlights = (function()"_s));
+        for (const auto& name : {u"text:"_s, u"selection:"_s, u"apply:"_s, u"jump:"_s, u"clearSelection:"_s})
+            QVERIFY2(script.contains(name), qPrintable(name));
+    }
 };
 QTEST_GUILESS_MAIN(tst_articledocument)
 #include "tst_articledocument.moc"
