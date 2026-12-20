@@ -407,6 +407,66 @@ private slots:
         QCOMPARE(saved.size(), 2);
         QCOMPARE(log.count(QtWarningMsg, "favicon"), 1);
     }
+    // After the cache recovers, a first feed whose site has no icon does not end the check.
+    void recoveryGoesPastAFeedWithoutAnIcon() {
+        FakeHttpServer noIcon, site;
+        site.routeStatic("/favicon.ico", 200, kPng);
+        QTemporaryDir dir;
+        Fixture f(noIcon.baseUrl());
+        const qint64 other = f.addFeed(site.baseUrl());
+        QFile blocked(dir.filePath("icons"));
+        QVERIFY(blocked.open(QIODevice::WriteOnly));
+        blocked.close();
+        LogCapture log;
+        FaviconFetcher fetcher(f.store, &nam, blocked.fileName());
+        QSignalSpy saved(&fetcher, &FaviconFetcher::fetched);
+        fetcher.fetchMissing(f.account);
+        QTest::qWait(100);
+        QCOMPARE(noIcon.requests.size() + site.requests.size(), 0);
+        QVERIFY(blocked.remove());
+        fetcher.fetchMissing(f.account);
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 1, 5000);
+        QCOMPARE(saved.first().at(0).toLongLong(), other);
+        QCOMPARE(log.count(QtInfoMsg, "favicon cache is writable again"), 1);
+        fetcher.fetchMissing(f.account);
+        QTest::qWait(200);
+        QCOMPARE(noIcon.requests.size(), 1);
+        QCOMPARE(site.requests.size(), 1);
+        QCOMPARE(saved.size(), 1);
+    }
+    // While saves fail, a check that arrives during the one running download skips. If that
+    // download ends without testing the cache, here because the site moved, its check goes on.
+    void addressChangeDuringTheTrialIsFetched() {
+        FakeHttpServer moved, site;
+        moved.routeStatic("/favicon.ico", 200, kPng);
+        moved.holdResponses = true;
+        site.routeStatic("/favicon.ico", 200, kPng);
+        QTemporaryDir cache;
+        Fixture f(moved.baseUrl());
+        const QString icon = iconPath(cache.path(), moved.baseUrl());
+        QVERIFY(QDir().mkpath(icon));
+        FaviconFetcher fetcher(f.store, &nam, cache.path());
+        QSignalSpy saved(&fetcher, &FaviconFetcher::fetched);
+        QSignalSpy network(&nam, &QNetworkAccessManager::finished);
+        moved.holdResponses = false;
+        fetcher.fetchMissing(f.account);
+        QTRY_COMPARE_WITH_TIMEOUT(network.size(), 1, 5000);   // the save fails
+        QVERIFY(QDir().rmdir(icon));
+        moved.holdResponses = true;
+        fetcher.fetchMissing(f.account);                      // the one download while saves fail
+        QTRY_COMPARE_WITH_TIMEOUT(moved.held.size(), 1, 5000);
+        auto feed = *f.store.feed(f.feed);
+        feed.siteUrl = site.baseUrl();
+        QVERIFY(f.store.updateFeed(feed));
+        fetcher.fetchMissing(f.account);
+        QTest::qWait(100);
+        QCOMPARE(site.requests.size(), 0);
+        moved.held[0]();
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 1, 5000);
+        QCOMPARE(f.store.feed(f.feed)->iconPath, iconPath(cache.path(), site.baseUrl()));
+        QCOMPARE(site.requests.size(), 1);
+        QCOMPARE(moved.requests.size(), 2);
+    }
     // The site changes away and back while the first download is pending. The older reply
     // fails to save or arrives late; the newer download still saves the icon, once.
     void staleReplyLeavesTheNewerDownload_data() {

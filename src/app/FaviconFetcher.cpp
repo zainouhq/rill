@@ -8,6 +8,7 @@
 #include <QFileInfo>
 #include <QNetworkReply>
 #include <QSaveFile>
+#include <QScopeGuard>
 #include <QTemporaryFile>
 #include <QTimer>
 
@@ -39,13 +40,14 @@ void FaviconFetcher::fetchMissing(qint64 accountId) {
         if ((!feed.iconPath.isEmpty() && QFileInfo::exists(feed.iconPath)) || feed.siteUrl.isEmpty()) continue;
         const QUrl url = faviconUrl(feed.siteUrl);
         if (!url.isValid() || m_attempted.value(feed.id).url == url) continue;
+        // While saves keep failing, one download at a time tests the cache. Unless its save fails
+        // too, it resumes its check when it ends.
+        if (m_trial) return;
         // Download nothing that could not be saved. The skipped icons stay missing for the next check.
         if (!checkedCache) {
             checkedCache = true;
             if (!cacheWritable()) return;
         }
-        // While saves keep failing, one download at a time tests the cache. If it saves, it resumes its check.
-        if (m_trial) return;
         const Attempt attempt{url, ++m_lastAttempt};
         if (m_cacheFailing) m_trial = attempt.id;
         m_attempted.insert(feed.id, attempt);
@@ -82,10 +84,13 @@ void FaviconFetcher::fetchOne(const FeedRecord& feed, const Attempt& attempt) {
             reply->abort();
         }
     });
-    connect(reply, &QNetworkReply::finished, this, [this, reply, feedId = feed.id, attempt] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, feedId = feed.id, accountId = feed.accountId, attempt] {
         reply->deleteLater();
         const bool trial = m_trial == attempt.id;
         if (trial) m_trial = 0;
+        // A download that ends without saving or failing to save says nothing about the cache:
+        // its check goes on with the next missing icon. Each feed is still downloaded once.
+        auto resumeCheck = qScopeGuard([this, trial, accountId] { if (trial) fetchMissing(accountId); });
         if (reply->error() != QNetworkReply::NoError) {
             // Qt's errorString can contain the complete redirect URL, including signed queries.
             qCInfo(rillSync) << "favicon request failed, HTTP status" << reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
@@ -107,6 +112,7 @@ void FaviconFetcher::fetchOne(const FeedRecord& feed, const Attempt& attempt) {
         QDir().mkpath(m_cacheDir);
         QSaveFile file(path);
         if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit()) {
+            resumeCheck.dismiss();
             m_attempted.remove(feedId);
             cacheFailed(path, file.errorString());
             return;
@@ -116,7 +122,8 @@ void FaviconFetcher::fetchOne(const FeedRecord& feed, const Attempt& attempt) {
             qCInfo(rillSync) << "favicon cache is writable again";
         }
         // Before this icon's own save, so the resumed check skips it even if that save fails.
-        if (trial) fetchMissing(record->accountId);
+        resumeCheck.dismiss();
+        if (trial) fetchMissing(accountId);
         // The import owns SQLite's writer. Keep the downloaded file and let
         // setFeedIcon check the original address revision and site on release.
         auto save = [this, feed = *record, attempt, path] {
