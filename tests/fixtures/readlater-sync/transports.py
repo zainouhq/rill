@@ -157,6 +157,7 @@ class WebDavTransport:
         self.auth = "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()
         self.requests = 0
         self.conflict_copies = []
+        self.made = set()           # collections known to exist
 
     def _url(self, path):
         return self.base + "/" + urllib.parse.quote(path)
@@ -188,9 +189,13 @@ class WebDavTransport:
     def ensure_dir(self, path):
         parts = path.split("/")
         for i in range(1, len(parts) + 1):
-            status, _, _ = self._request("MKCOL", "/".join(parts[:i]) + "/")
+            sub = "/".join(parts[:i])
+            if sub in self.made:
+                continue
+            status, _, _ = self._request("MKCOL", sub + "/")
             if status not in (201, 405):
                 raise SyncError(f"MKCOL {path}: {status}")
+            self.made.add(sub)
 
     def list(self, path):
         status, _, data = self._request("PROPFIND", path + "/", b'<?xml version="1.0"?><propfind xmlns="DAV:"><prop>'

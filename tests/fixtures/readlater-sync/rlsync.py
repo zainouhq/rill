@@ -16,17 +16,19 @@ sync data and a WebDAV server never sees two writers race for one resource.
 
 The library is a state-based CRDT keyed by the saved item's uid (Rill's saved_items.uid):
 
-- read, starred and title are last-writer-wins registers ordered by a hybrid logical clock (HLC),
-  so a device whose clock runs behind still orders its edit after everything it has seen;
-- tags are a last-writer-wins on/off register per tag key;
-- each note is a multi-value register: concurrent edits keep every text, one shown, the rest as
-  conflict copies;
+- every component of an item (a save, a value of read, starred, title or a tag, a delete, a
+  highlight, a note version, a highlight removal) carries the dot (device:seq) of the op that made
+  it, and the state carries the dots it has applied (its context). A join keeps a component both
+  sides hold, and one that only one side holds unless the other side has already seen its dot:
+  then the other side replaced or removed it. Compaction can therefore drop a tombstone, and what
+  it saw, without any of it coming back from a device that was away;
+- read, starred, title and each tag keep every value no later write saw; a reader shows the latest
+  by hybrid logical clock (HLC), so a device whose clock runs behind still orders its edit after
+  everything it has seen, and removing the latest value never leaves devices disagreeing;
+- each note keeps every concurrent text: one shown, the rest as conflict copies;
 - a delete records what its device had seen. It removes only the saves it saw: a save it never saw
   (an explicit re-save, or the same link saved elsewhere) keeps the item. Edits never revive it,
-  and annotations it never saw stay recoverable;
-- every record carries the dots (device:seq) that created it, and the state carries the dots it
-  has applied (its context), so a record one side has seen and the other has removed is dropped
-  on join instead of resurrected.
+  and annotations it never saw stay recoverable.
 """
 
 from __future__ import annotations
@@ -106,7 +108,7 @@ def hlc_key(h):
 
 
 def lww(a, b):
-    """A register is [value, hlc]. The later HLC wins; equal HLCs are the same op."""
+    """A register is [value, hlc, dot]. The later HLC wins; equal HLCs are the same op."""
     if a is None:
         return b
     if b is None:
@@ -116,6 +118,13 @@ def lww(a, b):
 
 # ---------------------------------------------------------------------------------------------
 # Records and join
+#
+# Every component of a record (a save, a register value, a tag value, a delete, a highlight, a
+# note version, a highlight removal) carries the dot of the op that made it, and every state
+# carries the dots it has applied (its context). A join keeps a component both sides hold, and a
+# component one side holds unless the other side has already seen its dot: then the other side
+# replaced or removed it. That one rule lets compaction drop a tombstone without anything it saw
+# coming back from a device that was away.
 
 
 def empty_state() -> dict:
@@ -123,109 +132,90 @@ def empty_state() -> dict:
 
 
 def empty_item() -> dict:
-    return {"url": None, "dots": [], "origin": [], "saved_at": None, "title": None, "read": None,
-            "starred": None, "tags": {}, "deleted": None, "highlights": {}}
+    return {"url": None, "origin": [], "saves": {}, "title": {}, "read": {}, "starred": {},
+            "tags": {}, "replaced": [], "deletes": {}, "highlights": {}}
 
 
 def empty_highlight() -> dict:
-    return {"dot": None, "quote": None, "prefix": None, "suffix": None, "start": None, "end": None,
-            "text_hash": None, "note_quote": None, "notes": {}, "superseded": [], "removed": None}
+    return {"made": None, "note_quote": None, "notes": {}, "superseded": [], "removals": {}}
 
 
-def join_highlight(a: dict, b: dict) -> dict:
-    out = empty_highlight()
-    for field in ("dot", "quote", "prefix", "suffix", "start", "end", "text_hash", "note_quote"):
-        out[field] = a[field] if a[field] is not None else b[field]
-    out["notes"] = {**a["notes"], **b["notes"]}
-    out["superseded"] = sorted(set(a["superseded"]) | set(b["superseded"]))
-    if a["removed"] and b["removed"]:
-        out["removed"] = {"seen": vmax(a["removed"]["seen"], b["removed"]["seen"])}
-    else:
-        out["removed"] = copy.deepcopy(a["removed"] or b["removed"])
+def join_components(a: dict, a_ctx: dict, b: dict, b_ctx: dict) -> dict:
+    out = {}
+    for dot in set(a) | set(b):
+        if dot in a and dot in b:
+            out[dot] = copy.deepcopy(a[dot])
+        elif dot in a:
+            if not covered(dot, b_ctx):
+                out[dot] = copy.deepcopy(a[dot])
+        elif not covered(dot, a_ctx):
+            out[dot] = copy.deepcopy(b[dot])
     return out
 
 
-def join_item(a: dict, b: dict) -> dict:
+def register_value(components: dict, replaced, register: str):
+    """A register keeps every value no later write saw; a reader shows the latest by HLC.
+    `replaced` holds "<register>|<dot>" entries: one op's dot can make values in two registers."""
+    live = [v for d, v in components.items() if f"{register}|{d}" not in replaced]
+    if not live:
+        return None
+    return max(live, key=lambda v: hlc_key(v[1]))[0]
+
+
+def live_dots(components: dict, replaced, register: str) -> list:
+    return sorted(f"{register}|{d}" for d in components if f"{register}|{d}" not in replaced)
+
+
+def join_highlight(a, a_ctx: dict, b, b_ctx: dict):
+    a, b = a or empty_highlight(), b or empty_highlight()
+    out = empty_highlight()
+    ma, mb = a["made"], b["made"]
+    if ma and mb:
+        out["made"] = copy.deepcopy(ma)
+    elif ma and not covered(ma["dot"], b_ctx):
+        out["made"] = copy.deepcopy(ma)
+    elif mb and not covered(mb["dot"], a_ctx):
+        out["made"] = copy.deepcopy(mb)
+    out["note_quote"] = a["note_quote"] or b["note_quote"]
+    out["notes"] = join_components(a["notes"], a_ctx, b["notes"], b_ctx)
+    out["removals"] = join_components(a["removals"], a_ctx, b["removals"], b_ctx)
+    out["superseded"] = sorted(set(a["superseded"]) | set(b["superseded"]))
+    if not (out["made"] or out["notes"] or out["removals"]):
+        return None
+    return out
+
+
+def join_item(a, a_ctx: dict, b, b_ctx: dict):
+    a, b = a or empty_item(), b or empty_item()
     out = empty_item()
     out["url"] = a["url"] or b["url"]
-    out["dots"] = sorted(set(a["dots"]) | set(b["dots"]))
-    out["origin"] = sorted(set(a["origin"]) | set(b["origin"]))
-    saved = [v for v in (a["saved_at"], b["saved_at"]) if v is not None]
-    out["saved_at"] = min(saved) if saved else None
+    out["origin"] = sorted(set(a["origin"]) | set(b["origin"]) | set(a["saves"]) | set(b["saves"]))
+    out["saves"] = join_components(a["saves"], a_ctx, b["saves"], b_ctx)
     for field in ("title", "read", "starred"):
-        out[field] = copy.deepcopy(lww(a[field], b[field]))
+        out[field] = join_components(a[field], a_ctx, b[field], b_ctx)
     for key in set(a["tags"]) | set(b["tags"]):
-        out["tags"][key] = copy.deepcopy(lww(a["tags"].get(key), b["tags"].get(key)))
-    if a["deleted"] and b["deleted"]:
-        out["deleted"] = {"hlc": max(a["deleted"]["hlc"], b["deleted"]["hlc"], key=hlc_key),
-                          "seen": vmax(a["deleted"]["seen"], b["deleted"]["seen"])}
-    else:
-        out["deleted"] = copy.deepcopy(a["deleted"] or b["deleted"])
+        value = join_components(a["tags"].get(key, {}), a_ctx, b["tags"].get(key, {}), b_ctx)
+        if value:
+            out["tags"][key] = value
+    out["replaced"] = sorted(set(a["replaced"]) | set(b["replaced"]))
+    out["deletes"] = join_components(a["deletes"], a_ctx, b["deletes"], b_ctx)
     for hid in set(a["highlights"]) | set(b["highlights"]):
-        ha, hb = a["highlights"].get(hid), b["highlights"].get(hid)
-        out["highlights"][hid] = copy.deepcopy(ha or hb) if not (ha and hb) else join_highlight(ha, hb)
-    return out
-
-
-def annotation_dots(h: dict):
-    dots = list(h["notes"])
-    if h["dot"]:
-        dots.append(h["dot"])
-    return dots
-
-
-def unseen_annotations(item: dict, seen: dict) -> dict:
-    """The highlights and note versions a device that had applied `seen` never saw."""
-    out = {}
-    for hid, h in item["highlights"].items():
-        if h["dot"] and not covered(h["dot"], seen):
-            out[hid] = copy.deepcopy(h)
-            continue
-        versions = {d: v for d, v in h["notes"].items() if not covered(d, seen)}
-        if versions:
-            kept = copy.deepcopy(h)
-            kept["notes"] = versions
-            out[hid] = kept
-    return out
-
-
-def survive(rec: dict, other_ctx: dict):
-    """A record only one side of a join holds. If the other side has seen every save that made it,
-    the other side removed it (tombstone collected): keep only the annotations it never saw."""
-    made_by = rec["dots"] or rec["origin"]
-    if not made_by or not all(covered(d, other_ctx) for d in made_by):
-        return rec
-    kept = unseen_annotations(rec, other_ctx)
-    if not kept:
+        h = join_highlight(a["highlights"].get(hid), a_ctx, b["highlights"].get(hid), b_ctx)
+        if h:
+            out["highlights"][hid] = h
+    if not (out["saves"] or out["title"] or out["read"] or out["starred"] or out["tags"] or out["deletes"]
+            or out["highlights"]):
         return None
-    orphan = empty_item()
-    orphan["url"] = rec["url"]
-    orphan["origin"] = sorted(made_by)
-    orphan["highlights"] = kept
-    return orphan
+    return out
 
 
 def join(left: dict, right: dict) -> dict:
     """Commutative, associative and idempotent: the only way state changes."""
     out = empty_state()
     for uid in set(left["items"]) | set(right["items"]):
-        a, b = left["items"].get(uid), right["items"].get(uid)
-        # A side that holds only a partial record (no saves) for an item whose saves it has seen
-        # removed that item: treat the other side's full record as if it were absent there.
-        if a and b and a["dots"] and not b["dots"]:
-            a = survive(a, right["ctx"])
-        elif a and b and b["dots"] and not a["dots"]:
-            b = survive(b, left["ctx"])
-        if a and b:
-            rec = join_item(a, b)
-        elif a:
-            rec = survive(a, right["ctx"]) if uid not in right["items"] else a
-        elif b:
-            rec = survive(b, left["ctx"]) if uid not in left["items"] else b
-        else:
-            rec = None
+        rec = join_item(left["items"].get(uid), left["ctx"], right["items"].get(uid), right["ctx"])
         if rec is not None:
-            out["items"][uid] = copy.deepcopy(rec)
+            out["items"][uid] = rec
     for key in set(left["labels"]) | set(right["labels"]):
         out["labels"][key] = copy.deepcopy(lww(left["labels"].get(key), right["labels"].get(key)))
     out["ctx"] = vmax(left["ctx"], right["ctx"])
@@ -244,23 +234,23 @@ def op_delta(op: dict) -> dict:
         item = empty_item()
         item["url"] = op["url"]
         item["origin"] = sorted(op.get("origin", []))
+        item["replaced"] = sorted(op.get("replaces", []))
         if kind == "save":
-            item["dots"] = [dot]
-            item["saved_at"] = op["saved_at"]
-            item["read"] = [False, hlc]
+            item["saves"] = {dot: op["saved_at"]}
+            item["read"] = {dot: [False, hlc]}
             if op.get("title"):
-                item["title"] = [op["title"], hlc]
+                item["title"] = {dot: [op["title"], hlc]}
         elif kind == "set":
-            item[op["field"]] = [op["value"], hlc]
+            item[op["field"]] = {dot: [op["value"], hlc]}
         elif kind == "tag":
             key = tag_key(op["label"])
-            item["tags"][key] = [op["on"], hlc]
+            item["tags"][key] = {dot: [op["on"], hlc]}
             if op["on"]:
-                delta["labels"][key] = [tag_label(op["label"]), hlc]
+                delta["labels"][key] = [tag_label(op["label"]), hlc, dot]
         elif kind == "highlight":
             h = empty_highlight()
-            h.update({"dot": dot, "quote": op["quote"], "prefix": op["prefix"], "suffix": op["suffix"],
-                      "start": op["start"], "end": op["end"], "text_hash": op["text_hash"]})
+            h["made"] = {"dot": dot, "quote": op["quote"], "prefix": op["prefix"], "suffix": op["suffix"],
+                         "start": op["start"], "end": op["end"], "text_hash": op["text_hash"]}
             item["highlights"][op["hid"]] = h
         elif kind == "note":
             h = empty_highlight()
@@ -270,10 +260,10 @@ def op_delta(op: dict) -> dict:
             item["highlights"][op["hid"]] = h
         elif kind == "unhighlight":
             h = empty_highlight()
-            h["removed"] = {"seen": dict(op["seen"])}
+            h["removals"] = {dot: dict(op["seen"])}
             item["highlights"][op["hid"]] = h
         elif kind == "delete":
-            item["deleted"] = {"hlc": hlc, "seen": dict(op["seen"])}
+            item["deletes"] = {dot: {"hlc": hlc, "seen": dict(op["seen"])}}
         else:
             raise SyncError(f"unknown op {kind}")
         delta["items"][uid] = item
@@ -312,37 +302,66 @@ def note_view(h: dict):
     return order[0][0], order[0][1][0], [v[0] for _, v in order[1:]]
 
 
+def annotation_dots(h: dict):
+    return list(h["notes"]) + ([h["made"]["dot"]] if h["made"] else [])
+
+
+def seen_by(components: dict) -> dict:
+    seen = {}
+    for c in components.values():
+        seen = vmax(seen, c["seen"] if "seen" in c else c)
+    return seen
+
+
 def highlight_alive(h: dict) -> bool:
-    if h["dot"] is None:
-        return False          # a note whose highlight has not arrived yet
-    if not h["removed"]:
+    if h["made"] is None:
+        return False          # a note whose highlight has not arrived yet, or was removed
+    if not h["removals"]:
         return True
-    return any(not covered(d, h["removed"]["seen"]) for d in annotation_dots(h))
+    seen = seen_by(h["removals"])
+    return any(not covered(d, seen) for d in annotation_dots(h))
+
+
+def unseen_annotations(rec: dict, seen: dict) -> dict:
+    """The highlights and note versions a device that had applied `seen` never saw."""
+    out = {}
+    for hid, h in rec["highlights"].items():
+        if h["made"] and not covered(h["made"]["dot"], seen):
+            out[hid] = copy.deepcopy(h)
+            continue
+        versions = {d: v for d, v in h["notes"].items() if not covered(d, seen)}
+        if versions:
+            kept = copy.deepcopy(h)
+            kept["notes"] = versions
+            out[hid] = kept
+    return out
 
 
 def describe_highlight(hid: str, h: dict) -> dict:
     _, note, conflicts = note_view(h)
-    return {"id": hid, "quote": h["quote"] or h["note_quote"], "note": note, "conflicts": sorted(conflicts)}
+    quote = h["made"]["quote"] if h["made"] else h["note_quote"]
+    return {"id": hid, "quote": quote, "note": note, "conflicts": sorted(conflicts)}
 
 
 def groups(state: dict) -> dict:
     """Records of the same link are one item: two devices that saved it offline made two uids."""
     by_url = {}
     for uid, rec in state["items"].items():
-        if rec["dots"]:
+        if rec["saves"]:
             by_url.setdefault(rec["url"], []).append(uid)
     return {url: sorted(uids) for url, uids in by_url.items()}
 
 
 def merged(state: dict, uids) -> dict:
+    """The union of a link's records (different uids never remove each other's components)."""
     rec = empty_item()
     for uid in uids:
-        rec = join_item(rec, state["items"][uid])
+        rec = join_item(rec, {}, state["items"][uid], {})
     return rec
 
 
 def is_deleted(rec: dict) -> bool:
-    return bool(rec["deleted"]) and all(covered(d, rec["deleted"]["seen"]) for d in rec["dots"])
+    return bool(rec["deletes"]) and all(covered(d, seen_by(rec["deletes"])) for d in rec["saves"])
 
 
 def view(state: dict) -> dict:
@@ -351,22 +370,24 @@ def view(state: dict) -> dict:
     for url, uids in sorted(groups(state).items()):
         rec = merged(state, uids)
         if is_deleted(rec):
-            unseen = unseen_annotations(rec, rec["deleted"]["seen"])
+            unseen = unseen_annotations(rec, seen_by(rec["deletes"]))
             deleted.append({"url": url, "recoverable": [describe_highlight(h, v) for h, v in sorted(unseen.items())]})
             continue
-        tags = sorted(state["labels"][k][0] for k, v in rec["tags"].items() if v[0])
+        tags = sorted(state["labels"][k][0] for k, v in rec["tags"].items() if register_value(v, rec["replaced"], "tag:" + k))
         highlights = [describe_highlight(hid, h) for hid, h in sorted(rec["highlights"].items(),
-                                                                       key=lambda kv: (kv[1]["start"] or 0, kv[0]))
+                                                                       key=lambda kv: (kv[1]["made"]["start"]
+                                                                                       if kv[1]["made"] else 0, kv[0]))
                       if highlight_alive(h)]
         items.append({"uid": uids[0], "uids": uids, "url": url,
-                      "title": rec["title"][0] if rec["title"] else url, "saved_at": rec["saved_at"],
-                      "read": bool(rec["read"] and rec["read"][0]),
-                      "starred": bool(rec["starred"] and rec["starred"][0]),
+                      "title": register_value(rec["title"], rec["replaced"], "title") or url,
+                      "saved_at": min(rec["saves"].values()),
+                      "read": bool(register_value(rec["read"], rec["replaced"], "read")),
+                      "starred": bool(register_value(rec["starred"], rec["replaced"], "starred")),
                       "tags": tags, "highlights": highlights})
     for uid, rec in sorted(state["items"].items()):
-        if rec["dots"] or not rec["origin"] or not all(covered(d, state["ctx"]) for d in rec["origin"]):
+        if rec["saves"] or not rec["origin"] or not all(covered(d, state["ctx"]) for d in rec["origin"]):
             continue          # alive, or still waiting for its save to arrive
-        notes = [describe_highlight(h, v) for h, v in sorted(rec["highlights"].items())]
+        notes = [describe_highlight(h, v) for h, v in sorted(rec["highlights"].items()) if v["notes"] or v["made"]]
         if notes:
             recovered.append({"url": rec["url"], "uid": uid, "notes": notes})
     return {"items": items, "deleted": deleted, "recovered": recovered}
@@ -380,22 +401,43 @@ def export_library(state: dict) -> dict:
                                                  for d in v["deleted"] if d["recoverable"]]}
 
 
+def strip_seen(rec: dict, seen: dict):
+    """The record without its deletes and without every component `seen` covers."""
+    def unseen(components):
+        return {d: v for d, v in components.items() if not covered(d, seen)}
+    out = empty_item()
+    out["url"], out["origin"] = rec["url"], sorted(set(rec["origin"]) | set(rec["saves"]))
+    out["saves"] = unseen(rec["saves"])
+    for field in ("title", "read", "starred"):
+        out[field] = unseen(rec[field])
+    out["tags"] = {k: unseen(v) for k, v in rec["tags"].items() if unseen(v)}
+    out["replaced"] = rec["replaced"]
+    for hid, h in rec["highlights"].items():
+        kept = empty_highlight()
+        kept["made"] = h["made"] if h["made"] and not covered(h["made"]["dot"], seen) else None
+        kept["note_quote"] = h["note_quote"] or (h["made"]["quote"] if h["made"] else None)
+        kept["notes"], kept["removals"] = unseen(h["notes"]), unseen(h["removals"])
+        kept["superseded"] = h["superseded"]
+        if kept["made"] or kept["notes"] or kept["removals"]:
+            out["highlights"][hid] = kept
+    if not (out["saves"] or out["title"] or out["read"] or out["starred"] or out["tags"] or out["highlights"]):
+        return None
+    return copy.deepcopy(out)
+
+
 def compact(state: dict, now_ms: int, retention_ms: int = RETENTION_MS) -> dict:
-    """A snapshot of the state with tombstones older than the retention dropped. Annotations the
-    deleting device never saw are kept as recovered notes instead of being dropped with it."""
+    """A snapshot of the state with tombstones older than the retention dropped, together with
+    everything the deleting devices had seen. What they never saw stays: notes as recovered notes."""
     out = copy.deepcopy(state)
     for url, uids in groups(state).items():
         rec = merged(state, uids)
-        if not is_deleted(rec) or rec["deleted"]["hlc"][0] >= now_ms - retention_ms:
+        if not is_deleted(rec) or max(d["hlc"][0] for d in rec["deletes"].values()) >= now_ms - retention_ms:
             continue
+        seen = seen_by(rec["deletes"])
         for uid in uids:
-            kept = unseen_annotations(state["items"][uid], rec["deleted"]["seen"])
+            kept = strip_seen(state["items"][uid], seen)
             if kept:
-                orphan = empty_item()
-                orphan["url"] = url
-                orphan["origin"] = sorted(state["items"][uid]["dots"])
-                orphan["highlights"] = kept
-                out["items"][uid] = orphan
+                out["items"][uid] = kept
             else:
                 del out["items"][uid]
     return out
@@ -480,7 +522,7 @@ class Device:
         os.makedirs(profile_dir, exist_ok=True)
         if not self.load():
             self.state, self.hlc, self.seq, self.outbox = empty_state(), [0, 0], 0, []
-            self.head_etag, self.head_cache = None, {}
+            self.head_etag, self.head_cache, self.joined = None, {}, {}
             self.save_profile()
         self.stats = {"applied_ops": 0, "skipped": []}
 
@@ -496,13 +538,14 @@ class Device:
         except FileNotFoundError:
             return False
         self.state, self.hlc, self.seq, self.outbox = p["state"], p["hlc"], p["seq"], p["outbox"]
-        self.head_etag, self.head_cache = p["head_etag"], p["head_cache"]
+        self.head_etag, self.head_cache, self.joined = p["head_etag"], p["head_cache"], p["joined"]
         self.rng.setstate(tuple(p["rng"][0:1]) + (tuple(p["rng"][1]),) + tuple(p["rng"][2:]))
         return True
 
     def save_profile(self):
         p = {"state": self.state, "hlc": self.hlc, "seq": self.seq, "outbox": self.outbox,
-             "head_etag": self.head_etag, "head_cache": self.head_cache, "rng": list(self.rng.getstate())}
+             "head_etag": self.head_etag, "head_cache": self.head_cache, "joined": self.joined,
+             "rng": list(self.rng.getstate())}
         tmp = self._profile_path() + ".tmp"
         with open(tmp, "w") as f:
             json.dump(p, f)
@@ -553,12 +596,25 @@ class Device:
     def _edit(self, url, **fields):
         uid = self._uid(url)
         rec = merged(self.state, self._group(url))
-        return self._emit({"uid": uid, "url": url, "origin": rec["dots"], **fields})
+        # A register write names the values it replaces, so a reader never has to guess which of
+        # two values came later causally, and removing one never brings back what it replaced.
+        if fields["type"] == "set":
+            fields["replaces"] = live_dots(rec[fields["field"]], rec["replaced"], fields["field"])
+        elif fields["type"] == "tag":
+            key = tag_key(fields["label"])
+            fields["replaces"] = live_dots(rec["tags"].get(key, {}), rec["replaced"], "tag:" + key)
+        return self._emit({"uid": uid, "url": url, "origin": sorted(rec["saves"]), **fields})
 
     def save(self, url: str, title: str = None):
         uids = self._group(url)      # a deleted item keeps its record: saving it again revives the same uid
         uid = uids[0] if uids else f"{self.rng.getrandbits(128):032x}"
-        return self._emit({"type": "save", "uid": uid, "url": url, "title": title, "saved_at": self.now()})
+        replaces = []
+        if uids:
+            rec = merged(self.state, uids)
+            replaces = live_dots(rec["read"], rec["replaced"], "read") + \
+                (live_dots(rec["title"], rec["replaced"], "title") if title else [])
+        return self._emit({"type": "save", "uid": uid, "url": url, "title": title, "saved_at": self.now(),
+                           "replaces": replaces})
 
     def set_read(self, url, read=True):
         return self._edit(url, type="set", field="read", value=read)
@@ -588,7 +644,8 @@ class Device:
     def note(self, hid, text):
         url, h = self._find_highlight(hid)
         base, _, _ = note_view(h)
-        return self._edit(url, type="note", hid=hid, text=text, base=base, quote=h["quote"])
+        return self._edit(url, type="note", hid=hid, text=text, base=base,
+                          quote=h["made"]["quote"] if h["made"] else h["note_quote"])
 
     def unhighlight(self, hid):
         url, _ = self._find_highlight(hid)
@@ -597,7 +654,7 @@ class Device:
     def delete(self, url):
         uids = self._group(url)
         rec = merged(self.state, uids)
-        return self._emit({"type": "delete", "uids": uids, "uid": uids[0], "url": url, "origin": rec["dots"],
+        return self._emit({"type": "delete", "uids": uids, "uid": uids[0], "url": url, "origin": sorted(rec["saves"]),
                            "seen": dict(self.state["ctx"])})
 
     # --- publishing
@@ -640,6 +697,7 @@ class Device:
         body = {"seq": self.seq - len(self.outbox), "ctx": self.state["ctx"], "hlc": self.hlc,
                 "updated_ms": self.now(), "snapshot": snapshot}
         path = f"{self._dir()}/head.json"
+        self.transport.ensure_dir(self._dir())
         try:
             self.head_etag = self.transport.replace(path, encode("head", self.id, body), self.head_etag)
         except SyncError:
@@ -658,8 +716,8 @@ class Device:
         """Applies everything new from the other devices in one transaction: the profile is
         written once at the end, so a crash in between leaves the previous library."""
         state, hlc = copy.deepcopy(self.state), list(self.hlc)
+        joined = dict(self.joined)
         applied = 0
-        snapshots_needed = False
         plans = {}
         heads = {}
         for dev in self.devices():
@@ -671,12 +729,16 @@ class Device:
             segs = sorted(p for p in (parse_segment_name(n) for n in files) if p)
             have = state["ctx"].get(dev, 0)
             todo = [s for s in segs if s[1] > have]
-            announced = head["seq"] if head else 0
-            if (todo and todo[0][0] > have + 1) or (announced > have and not todo):
-                snapshots_needed = True     # compacted past what we have: rebase on the snapshots
             plans[dev] = (files, todo)
-        if snapshots_needed:
-            state = self._join_snapshots(state, plans)
+            # Join every snapshot a device writes, not only after a gap: its compaction dropped
+            # what its tombstones had seen, and the join drops the same here. A device that only
+            # read the segments would keep those parts and could bring them back later.
+            snaps = sorted(n for n in files if n.startswith("snap-") and n.endswith(".json"))
+            if snaps and joined.get(dev) != snaps[-1]:
+                snap = self._read_snapshot(dev, snaps[-1])
+                if snap is not None:
+                    state = join(state, snap)
+                    joined[dev] = snaps[-1]
         for dev, (files, todo) in plans.items():
             for first, last in todo:
                 have = state["ctx"].get(dev, 0)
@@ -715,9 +777,14 @@ class Device:
             # a synchronized folder can deliver the head before the segment it describes.
             if head is None or state["ctx"].get(dev, 0) < head["seq"]:
                 self.head_cache.pop(dev, None)
-        self.state, self.hlc = state, hlc
+        changed = applied or joined != self.joined
+        self.state, self.hlc, self.joined = state, hlc, joined
         self.stats["applied_ops"] += applied
         self.save_profile()
+        if changed:
+            # Say what this device has applied, even if it never edits: compaction keeps segments
+            # until every active device's head covers them.
+            self.write_head()
         return applied
 
     def _read_head(self, dev):
@@ -736,21 +803,15 @@ class Device:
             self.head_cache.pop(dev, None)
             return None
 
-    def _join_snapshots(self, state, plans):
-        for dev, (files, _) in plans.items():
-            snaps = sorted(n for n in files if n.startswith("snap-") and n.endswith(".json"))
-            if not snaps:
-                continue
-            got = self.transport.get(f"{self._dir(dev)}/{snaps[-1]}")
-            try:
-                if got is None:
-                    raise SyncError("snapshot vanished")
-                snap = decode(got[0], "snapshot", dev)
-            except SyncError as e:
-                self.stats["skipped"].append(f"{dev}/{snaps[-1]}: {e}")
-                continue
-            state = join(state, snap)
-        return state
+    def _read_snapshot(self, dev, name):
+        got = self.transport.get(f"{self._dir(dev)}/{name}")
+        try:
+            if got is None:
+                raise SyncError("snapshot vanished")
+            return decode(got[0], "snapshot", dev)
+        except SyncError as e:
+            self.stats["skipped"].append(f"{dev}/{name}: {e}")
+            return None
 
     # --- compaction
 

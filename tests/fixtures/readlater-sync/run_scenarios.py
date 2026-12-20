@@ -526,6 +526,35 @@ def scenario_stale_reconnect(w: World):
     return view
 
 
+def scenario_resave_after_collection(w: World):
+    a, b, _ = seed(w)
+    c = w.device("c")
+    w.converge("a", "b", "c")
+    url = URLS[2]
+    # a deletes the item while b, offline, saves the link again and tags it. c reads all of a's
+    # segments. a's tombstone expires and a compacts before b's save arrives.
+    w.clock.advance(HOUR_MS)
+    a.delete(url)
+    b.save(url)
+    b.tag(url, "mine")
+    a.publish()
+    w.carry()
+    c.pull()
+    w.clock.advance(200 * DAY_MS)
+    a.compact()
+    w.carry()
+    c.pull()            # nothing is missing here, but c joins a's new snapshot all the same
+    b.sync()
+    w.carry()
+    view = w.converge("a", "b", "c")
+    back = item(view, url)
+    check(back is not None, "a save the deleting device never saw keeps the link")
+    check(back["tags"] == ["mine"] and back["highlights"] == [] and back["title"] == url,
+          f"what the delete saw stays deleted on every device; b's later changes stay: {back}")
+    w.notes.append(f"re-save unseen by an expired delete: {url} kept with only {back['tags']}")
+    return view
+
+
 def scenario_lost_authorization(w: World):
     a, b, _ = seed(w)
     a.tag(URLS[0], "while signed out")
@@ -544,92 +573,120 @@ def scenario_lost_authorization(w: World):
     return w.converge("a", "b")
 
 
-def property_convergence(trials=150, seed=56):
-    """Random offline edits on three devices, exchanged in random partial orders. Every device, a
-    fresh device replaying all journals in another order twice, and a join of whole libraries
-    (as snapshots) must show the same library."""
+def property_trial(seed: int, tmp: str, trace=None):
+    """One random history of offline edits on three devices, exchanged in random partial orders.
+    Returns None when every device, a fresh replay of all journals (in another order, twice) and a
+    join of the whole libraries (as snapshots) show the same library; otherwise what differs."""
     import random
     rng = random.Random(seed)
     urls = [f"https://example.org/p/{i}" for i in range(5)]
+    clock = Clock(START_MS)
+    devs = []
+    for i, name in enumerate("pqr"):
+        d = Device(f"dev-{name}", os.path.join(tmp, f"{seed}-{name}"), clock, None,
+                   skew_ms=rng.randint(-3, 3) * HOUR_MS, seed=seed * 10 + i)
+        d.save_profile = lambda: None
+        devs.append(d)
+    journal = {d.id: [] for d in devs}
+    applied = {(d.id, e.id): 0 for d in devs for e in devs}
+    snapshots = {}          # device -> (version, its latest compacted library), as on the storage
+    joined = set()
+    compacted = False
+    log = trace if trace is not None else (lambda *a: None)
+
+    def exchange(d, e, upto=None):
+        if e.id in snapshots and (d.id, e.id, snapshots[e.id][0]) not in joined:
+            log(f"{d.id} joins {e.id}'s snapshot")
+            d.state = rlsync.join(d.state, snapshots[e.id][1])      # as pull joins each new snapshot
+            joined.add((d.id, e.id, snapshots[e.id][0]))
+        ops = journal[e.id]
+        n = len(ops) if upto is None else rng.randint(applied[(d.id, e.id)], len(ops))
+        for op in ops[applied[(d.id, e.id)]:n]:
+            log(f"{d.id} applies {op['dot']} {op['type']} {op.get('field', op.get('label', ''))}")
+            d.state = rlsync.apply_op(d.state, op)
+            d.observe(op["hlc"])
+        applied[(d.id, e.id)] = max(applied[(d.id, e.id)], n)
+
+    for _ in range(rng.randint(10, 40)):
+        d = rng.choice(devs)
+        clock.advance(rng.randint(1, 600) * 1000)
+        live = [u for u in urls if rlsync.groups(d.state).get(u)]
+        hls = [(u, h) for u in live for h, hv in rlsync.merged(d.state, rlsync.groups(d.state)[u])["highlights"].items()
+               if hv["made"]]
+        choice = rng.random()
+        try:
+            if choice < 0.25 or not live:
+                d.save(rng.choice(urls), rng.choice([None, "A title", "Another title"]))
+            elif choice < 0.4:
+                d.set_read(rng.choice(live), rng.random() < 0.5)
+            elif choice < 0.5:
+                d.set_starred(rng.choice(live), rng.random() < 0.5)
+            elif choice < 0.62:
+                d.tag(rng.choice(live), rng.choice(["x", "Y", "z z"]), on=rng.random() < 0.7)
+            elif choice < 0.72:
+                d.highlight(rng.choice(live), rng.choice(["one", "two"]), start=rng.randint(0, 50))
+            elif choice < 0.84 and hls:
+                d.note(rng.choice(hls)[1], f"note {rng.randint(0, 999)}")
+            elif choice < 0.88 and hls:
+                d.unhighlight(rng.choice(hls)[1])
+            elif choice < 0.93:
+                # compaction with every tombstone past its retention, whatever others have seen
+                log(f"{d.id} compacts")
+                d.state = rlsync.compact(d.state, clock.ms + 1000 * DAY_MS)
+                snapshots[d.id] = (snapshots[d.id][0] + 1 if d.id in snapshots else 1, copy.deepcopy(d.state))
+                compacted = True
+            else:
+                d.delete(rng.choice(live))
+        except KeyError:
+            pass
+        for op in d.outbox:
+            log(f"{d.id} makes {op['dot']} {op['type']} {op['url']} {op.get('field', op.get('label', ''))}")
+        journal[d.id].extend(d.outbox)
+        d.outbox = []
+        applied[(d.id, d.id)] = len(journal[d.id])
+        if rng.random() < 0.4:
+            x, y = rng.sample(devs, 2)
+            exchange(x, y, upto=True)
+    for d in devs:
+        for e in rng.sample(devs, len(devs)):
+            if e is not d:
+                exchange(d, e)
+    views = [d.view() for d in devs]
+    fresh = rlsync.empty_state()
+    for _ in range(2):          # every journal, interleaved at random, twice
+        cursors = {k: 0 for k in journal}
+        while any(cursors[k] < len(v) for k, v in journal.items()):
+            k = rng.choice([k for k in journal if cursors[k] < len(journal[k])])
+            fresh = rlsync.apply_op(fresh, journal[k][cursors[k]])
+            cursors[k] += 1
+    snap = rlsync.empty_state()
+    for d in rng.sample(devs, len(devs)):
+        snap = rlsync.join(snap, d.state)
+    snap = rlsync.join(snap, devs[0].state)
+    # A replay that never compacts legitimately still lists tombstones a compaction dropped.
+    others = [(f"device {i}", v) for i, v in enumerate(views[1:], 1)] + [("snapshot join", rlsync.view(snap))]
+    if not compacted:
+        others.append(("replay", rlsync.view(fresh)))
+    bad = [(name, v) for name, v in others if v != views[0]]
+    if not bad:
+        return None
+    return f"{', '.join(n for n, _ in bad)} differ from device 0 (compacted: {compacted})\n{diff(views[0], bad[0][1])}"
+
+
+def property_convergence(trials=2000, seed=56):
+    """Random histories that must converge; see property_trial."""
     tmp = tempfile.mkdtemp(prefix="rill-56-property-")
     failures = 0
     try:
         for trial in range(trials):
-            clock = Clock(START_MS)
-            devs = []
-            for i, name in enumerate("pqr"):
-                d = Device(f"dev-{name}", os.path.join(tmp, f"{trial}-{name}"), clock, None,
-                           skew_ms=rng.randint(-3, 3) * HOUR_MS, seed=trial * 10 + i)
-                d.save_profile = lambda: None
-                devs.append(d)
-            journal = {d.id: [] for d in devs}
-            applied = {(d.id, e.id): 0 for d in devs for e in devs}
-
-            def exchange(d, e, upto=None):
-                ops = journal[e.id]
-                n = len(ops) if upto is None else rng.randint(applied[(d.id, e.id)], len(ops))
-                for op in ops[applied[(d.id, e.id)]:n]:
-                    d.state = rlsync.apply_op(d.state, op)
-                    d.observe(op["hlc"])
-                applied[(d.id, e.id)] = max(applied[(d.id, e.id)], n)
-
-            for _ in range(rng.randint(10, 40)):
-                d = rng.choice(devs)
-                clock.advance(rng.randint(1, 600) * 1000)
-                live = [u for u in urls if rlsync.groups(d.state).get(u)]
-                hls = [(u, h) for u in live for h, hv in rlsync.merged(d.state, rlsync.groups(d.state)[u])["highlights"].items()
-                       if hv["dot"]]
-                choice = rng.random()
-                try:
-                    if choice < 0.25 or not live:
-                        d.save(rng.choice(urls), rng.choice([None, "A title", "Another title"]))
-                    elif choice < 0.4:
-                        d.set_read(rng.choice(live), rng.random() < 0.5)
-                    elif choice < 0.5:
-                        d.set_starred(rng.choice(live), rng.random() < 0.5)
-                    elif choice < 0.62:
-                        d.tag(rng.choice(live), rng.choice(["x", "Y", "z z"]), on=rng.random() < 0.7)
-                    elif choice < 0.72:
-                        d.highlight(rng.choice(live), rng.choice(["one", "two"]), start=rng.randint(0, 50))
-                    elif choice < 0.84 and hls:
-                        d.note(rng.choice(hls)[1], f"note {rng.randint(0, 999)}")
-                    elif choice < 0.9 and hls:
-                        d.unhighlight(rng.choice(hls)[1])
-                    else:
-                        d.delete(rng.choice(live))
-                except KeyError:
-                    pass
-                journal[d.id].extend(d.outbox)
-                d.outbox = []
-                applied[(d.id, d.id)] = len(journal[d.id])
-                if rng.random() < 0.4:
-                    x, y = rng.sample(devs, 2)
-                    exchange(x, y, upto=True)
-            for d in devs:
-                for e in rng.sample(devs, len(devs)):
-                    if e is not d:
-                        exchange(d, e)
-            views = [d.view() for d in devs]
-            fresh = rlsync.empty_state()
-            for _ in range(2):          # every journal, interleaved at random, twice
-                cursors = {k: 0 for k in journal}
-                while any(cursors[k] < len(v) for k, v in journal.items()):
-                    k = rng.choice([k for k in journal if cursors[k] < len(journal[k])])
-                    fresh = rlsync.apply_op(fresh, journal[k][cursors[k]])
-                    cursors[k] += 1
-            snap = rlsync.empty_state()
-            for d in rng.sample(devs, len(devs)):
-                snap = rlsync.join(snap, d.state)
-            snap = rlsync.join(snap, devs[0].state)
-            if not all(v == views[0] for v in views) or rlsync.view(fresh) != views[0] or rlsync.view(snap) != views[0]:
+            problem = property_trial(seed * 100_000 + trial, tmp)
+            if problem:
                 failures += 1
-                print(f"FAIL property trial {trial}")
-                print(diff(views[0], next((v for v in views[1:] + [rlsync.view(fresh), rlsync.view(snap)]
-                                           if v != views[0]), views[0])))
+                print(f"FAIL property seed {seed * 100_000 + trial}: {problem}")
                 break
         if not failures:
             print(f"PASS convergence property: {trials} random three-device histories converge "
-                  "(peers, replay in another order twice, joined snapshots)")
+                  "(peers with random compaction, replay in another order twice, joined snapshots)")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     return failures
@@ -641,6 +698,7 @@ SCENARIOS = {
     "simultaneous_saves": scenario_simultaneous_saves,
     "deleted_item": scenario_deleted_item,
     "stale_reconnect": scenario_stale_reconnect,
+    "resave_after_collection": scenario_resave_after_collection,
     "lost_authorization": scenario_lost_authorization,
 }
 

@@ -13,7 +13,8 @@ cost. Each device writes only its own files: immutable journal segments, a head 
 snapshot. Neither transport ever has two writers on one file. Merging is a state-based CRDT on the
 saved item's `uid`, with these rules:
 
-- **Read, starred, title and tags:** last writer wins, on a hybrid logical clock.
+- **Read, starred, title and tags:** last writer wins, on a hybrid logical clock, over every
+  value no later write saw.
 - **Notes:** concurrent edits keep every text.
 - **Deletes:** a delete beats a concurrent edit but never discards notes it did not see.
 - **Re-save:** only an explicit re-save brings an item back.
@@ -47,7 +48,7 @@ happens in another program that Rill cannot see.
 | Credentials, settings, filter rules, pending actions, local row ids, search index | no | |
 
 **Article bodies stay local.** A saved page is 50–500 KB of HTML and an item's metadata is about
-650 bytes. Bodies also expose more of what someone reads to the storage operator, and a device
+710 bytes. Bodies also expose more of what someone reads to the storage operator, and a device
 can reproduce them by extracting the link again.
 
 The cost is that a device that has never been online since learning of an item has only the
@@ -128,18 +129,36 @@ transaction, so a crash mid-pull leaves the previous library.
 A head is only treated as "seen" once everything it announces has been applied. A synchronized
 folder may deliver a head before its segment.
 
-If the first available segment leaves a gap, because a device compacted while we were away, join
-the devices' latest snapshots first, then continue with the segments.
+Whenever a device announces a new snapshot, join it before its segments, even when no segment
+is missing. Compaction drops a tombstone together with everything the delete had seen. A device
+that only read the segments would keep those parts, and a later save the delete never saw would
+bring them back on that device alone. The randomized property found exactly that divergence
+before this rule.
+
+After a pull that changed anything, a device writes its head even if it never edits. Compaction
+keeps segments until every active device's head covers them.
 
 ## Merge and conflict policy
 
 The library is a join-semilattice: applying the same ops in any order, any number of times, gives
-the same library. The rules:
+the same library.
 
-- **Read, starred, title:** last writer wins by HLC. A device whose clock runs behind still orders
-  an edit after everything it has already applied.
-- **Tags:** last writer wins per (item, tag key). Concurrent add and remove of the same tag: the
-  later HLC wins. Labels: last writer wins per key.
+Every component carries the dot of the op that made it, and the library carries the dots it has
+applied. A component is any of: a save, a value of read, starred, title or a tag, a delete, a
+highlight, a note version, or a highlight removal. A join keeps a component both sides hold. It
+also keeps a component only one side holds, unless the other side has already seen its dot: in
+that case the other side replaced or removed it.
+
+The rules:
+
+- **Read, starred, title and each tag** keep every value that no later write saw. Each write
+  names the values it replaces. A reader shows the latest by HLC.
+  - A device whose clock runs behind still orders an edit after everything it has already
+    applied.
+  - Concurrent add and remove of the same tag: the later HLC wins.
+  - Keeping only the winning value is not enough. When compaction later removes the winner,
+    devices that had discarded different losers disagree; the property test found this too.
+  - Labels: last writer wins per key.
 - **Notes:** a multi-value register. Each edit names the version it replaces. Concurrent edits of
   one note keep both texts: the later is shown and the other is listed as a conflicting copy.
   **No note text is lost silently.**
@@ -157,6 +176,10 @@ the same library. The rules:
   - the lowest uid is the canonical one;
   - tags and annotations are unioned;
   - saved-at is the earliest save.
+- **Compaction and a concurrent re-save:** a re-save the delete never saw, arriving after the
+  tombstone expired, keeps the link and the changes the deleting device never saw. What the
+  delete saw stays deleted on every device: tags, title and notes from before. Before expiry, the
+  same re-save restores everything.
 - **Stale devices** never publish their old library: they send only their unsent ops. When they
   return after compaction they join the snapshot first. Each record carries the dots that created
   it, and the library carries the dots it has applied. So a record the snapshot's writer saw and
@@ -216,13 +239,15 @@ transports converge to the same library.
 | Interrupted writes (`interrupted_writes`) | A publish stopped after 120 of 397 bytes changes nothing elsewhere; the retry lands once. A truncated copy (folder) or truncated upload at the final name (non-atomic WebDAV) is skipped with a reason, then applied once complete. A head delivered before its segment applies nothing until the segment arrives. A crash after the upload but before recording it re-sends the identical segment: applied exactly once. A crash mid-pull leaves the previous library. A newer format version and a checksum mismatch are refused without changes. A copied profile publishing under the same id is stopped. |
 | Simultaneous saves (`simultaneous_saves`) | Both devices publish at the same moment. The same link saved on both becomes one item with both uids and both tags; different links both arrive; no conflict copies. Control with one shared file: over WebDAV without `If-Match` the second writer silently replaced the first; with `If-Match` it got 412. In a synced folder the tool kept one version and made `library.sync-conflict-1-a.json`. |
 | A deleted item (`deleted_item`) | a deletes an item while b, offline, stars, tags and annotates it. The item stays deleted on both, and b's note is listed as recoverable. A delete made after seeing everything leaves nothing to recover. b saving the link again revives it under the same uid with its tags and notes, unread. |
+| Re-save after collection (`resave_after_collection`) | a deletes an item while b, offline, saves the link again and tags it. A third device c has read all of a's segments. a's tombstone expires and a compacts. c, missing nothing, still joins the new snapshot. b returns. On all three devices the link stays, with only b's later tag. |
 | Stale device reconnect (`stale_reconnect`) | b is away 200 days with unsent edits. Meanwhile a deletes an item, keeps editing and compacts: its segments go, and the expired tombstone goes. b returns: the item does not come back. b's read mark and tag arrive. b's note on the removed item is kept as a recovered note. A third, new device converges from the snapshot, and the export is identical on all three. |
 | Lost authorization (`lost_authorization`, WebDAV) | A revoked password gives 401; the edit waits in the outbox and is sent after signing in again. |
-| Convergence property | 150 random three-device histories: saves, edits, tags, highlights, notes, removals and deletes, with clock skew, exchanged in random partial orders. Every device, a fresh device replaying all journals in another order twice, and a join of the whole libraries as snapshots all show the same library. |
+| Convergence property | 2,000 random three-device histories in CTest (20,000 run by hand): saves, edits, tags, highlights, notes, removals, deletes and compactions, with clock skew, exchanged in random partial orders. Every device and a join of the whole libraries as snapshots show the same library. A fresh device replaying all journals in another order, twice, does too whenever nothing was compacted. |
 
-Mutation checks, run once by hand: each rule broken on purpose made scenarios fail.
+Mutation checks, run by hand: each rule broken on purpose made the scenarios or the property
+fail.
 
-- dropping causal removal;
+- a join that keeps components the other side has seen;
 - letting deletes always win;
 - dropping unseen annotations;
 - dropping note conflicts;
@@ -230,9 +255,18 @@ Mutation checks, run once by hand: each rule broken on purpose made scenarios fa
 - ignoring checksums;
 - not grouping one link's two uids;
 - caching a head before its segment;
+- pulls that never join snapshots;
+- registers that keep only the winning value;
 - an order-dependent last-writer-wins;
 - a non-minimal saved-at;
 - not unioning replaced note versions.
+
+Ignoring the replaced-value lists changes no result: HLC already orders a replacing write after
+what it replaced. The lists exist so RILL-57 can prune replaced values.
+
+An adversarial sequence and the randomized property found two divergences in the first version
+of the prototype, both fixed: registers that kept only the winner, and devices that joined
+snapshots only after a gap. The scenario and the property above now cover both.
 
 ## Resource limits
 
@@ -241,11 +275,12 @@ note on every other item, 6,000 ops). These are Python numbers; C++ over SQLite 
 
 | | Measured | Recommended limit |
 | --- | --- | --- |
-| Segment | 500 ops: 154 KiB, 13 KiB gzipped | At most 500 ops per segment |
-| Snapshot | 1.29 MB, 136 KiB gzipped (about 660 bytes per item) | Gzip snapshots (`snap-<seq>.json.gz`); one per device |
-| Joining a 2,000-item snapshot into an empty library | 28 ms | — |
+| Segment | 500 ops: 159 KiB, 13 KiB gzipped | At most 500 ops per segment |
+| Snapshot | 1.39 MB, 158 KiB gzipped (about 710 bytes per item) | Gzip snapshots (`snap-<seq>.json.gz`); one per device |
+| Joining a 2,000-item snapshot into an empty library | 37 ms | — |
 | Idle poll, 2 devices | 2 requests: one `PROPFIND`, one `GET` that returns 304 | Poll every 5 min while Rill runs, and 10 s after a local change |
 | Publishing one edit | 2 `PUT`s (segment, head); `MKCOL` only the first time | Batch edits made within 10 s |
+| Pulling one new segment | 5 requests: `PROPFIND` devices, `GET` head, `PROPFIND` its directory, `GET` segment, `PUT` own head | — |
 | Compaction | — | Snapshot after 8 own segments; then delete own segments every active device has applied |
 
 ## Retention
@@ -309,9 +344,11 @@ other apps can follow. Bodies are not exported; the links are.
 
 - **No delete yet.** Rill has no way to remove a saved item; saved rows are kept for good. Deletion
   needs a local action and a tombstone before the merge can carry it.
-- **Store needs:** per-field HLCs for read, starred and title; per-(item, tag) state; note
-  versions per highlight; the dots per saved item; the applied context; an outbox journal; and
-  tombstones.
+- **Store needs:**
+  - the dot and HLC of every component: saves, each value of read, starred, title and each tag,
+    deletes, highlights, note versions and removals;
+  - the values each write replaced;
+  - the applied context, the snapshots already joined, and an outbox journal.
 - **Stable identity:**
   - a device id stored in the profile and re-minted when the machine identity changes;
   - the canonical uid when one link has two uids, with the local row moved to the lowest uid.
