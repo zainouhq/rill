@@ -282,6 +282,21 @@ private slots:
         QCOMPARE(placed.start, at);
         QVERIFY(placed.moved);
     }
+    // A short quote is common: finding it in another passage with a little of the same context
+    // around it is not enough to move a note there.
+    void highlightShortQuoteNeedsMostOfItsContext() {
+        const QString before = u"The meeting ran late. \u201CAre you coming?\u201D he said. \u201CYes.\u201D She smiled and left the room."_s;
+        const qsizetype at = before.indexOf(u"Yes."_s);
+        const auto h = highlightAnchor(before, at, at + 4);
+        QVERIFY(h.prefix.size() == kHighlightContext && h.suffix.size() > 24);
+        const QString after = u"A new opening paragraph. \u201CIs it done?\u201D he said. \u201CYes.\u201D He nodded at the plan."_s;
+        QVERIFY(!placeHighlight(after, highlightTextHash(after), h).placed);
+        // The same exchange with only the far end of its context changed is still found.
+        const QString edited = u"The meeting ran very late. \u201CAre you coming?\u201D he said. \u201CYes.\u201D She smiled and went home."_s;
+        const auto found = placeHighlight(edited, highlightTextHash(edited), h);
+        QVERIFY(found.placed);
+        QCOMPARE(found.start, edited.indexOf(u"Yes."_s));
+    }
     void highlightContextKeepsWholeCharacters() {
         // 31 characters, then an emoji (a surrogate pair) right where the context would cut it.
         const QString text = u"\U0001F600"_s + QString(31, u'a') + u"Quote"_s + QString(31, u'b') + u"\U0001F600"_s;

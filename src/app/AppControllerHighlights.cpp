@@ -22,11 +22,10 @@ QVariantMap rowFor(const HighlightRecord& h, const QVariant& placed, qint64 star
 
 struct Placed { HighlightRecord record; HighlightPlacement at; };
 
-// Every stored highlight of the article, placed in `text` where it can be.
-std::optional<QList<Placed>> place(const Store& store, qint64 articleId, const QString& text) {
+// Every stored highlight of the article, placed in `text` (whose hash is `hash`) where it can be.
+std::optional<QList<Placed>> place(const Store& store, qint64 articleId, const QString& text, const QString& hash) {
     const auto stored = store.highlights(articleId);
     if (!stored) return std::nullopt;
-    const QString hash = highlightTextHash(text);
     QList<Placed> out;
     for (const auto& h : *stored) out.append({h, placeHighlight(text, hash, h)});
     return out;
@@ -35,24 +34,25 @@ std::optional<QList<Placed>> place(const Store& store, qint64 articleId, const Q
 
 QString AppController::highlightScript() const { return rill::highlightScript(); }
 
-QVariantList AppController::highlights(const QVariant& articleId) {
+QVariant AppController::highlights(const QVariant& articleId) {
+    const auto stored = m_store.highlights(articleId.toLongLong());
+    if (!stored) return {};
     QVariantList out;
-    for (const auto& h : m_store.highlights(articleId.toLongLong()).value_or(QList<HighlightRecord>()))
-        out << rowFor(h, QVariant(), h.start, h.end);
+    for (const auto& h : *stored) out << rowFor(h, QVariant(), h.start, h.end);
     return out;
 }
 
-QVariantList AppController::placeHighlights(const QVariant& articleIdValue, const QString& text) {
+QVariant AppController::placeHighlights(const QVariant& articleIdValue, const QString& text) {
     const auto articleId = articleIdValue.toLongLong();
-    const auto placed = place(m_store, articleId, text);
+    const QString hash = highlightTextHash(text);
+    const auto placed = place(m_store, articleId, text, hash);
     if (!placed) return {};
     // Keep where a moved highlight was found, so the next time the same text opens it is exact. An
     // import holds the writer: placing works all the same and the anchor is stored next time.
-    const QString hash = highlightTextHash(text);
     QList<HighlightRecord> moved;
     for (const auto& p : *placed) {
         if (!p.at.moved) continue;
-        auto anchor = highlightAnchor(text, p.at.start, p.at.end);
+        auto anchor = highlightAnchor(text, p.at.start, p.at.end, hash);
         anchor.id = p.record.id;
         moved.append(anchor);
     }
@@ -88,12 +88,13 @@ QVariantMap AppController::addHighlight(const QVariant& articleIdValue, const QS
     // Half a surrogate pair cannot be stored as text: it would come back as another character.
     if (text[from].isLowSurrogate() || text[to - 1].isHighSurrogate())
         return refused(QStringLiteral("Select whole characters to highlight."));
-    const auto placed = place(m_store, articleId, text);
+    const QString hash = highlightTextHash(text);
+    const auto placed = place(m_store, articleId, text, hash);
     if (!placed) return refused(QStringLiteral("Could not save the highlight."));
     for (const auto& p : *placed)
         if (p.at.placed && p.at.start < to && from < p.at.end)
             return refused(QStringLiteral("That text overlaps a highlight. Remove that highlight first (Shift+H)."));
-    auto anchor = highlightAnchor(text, from, to);
+    auto anchor = highlightAnchor(text, from, to, hash);
     anchor.articleId = articleId;
     const auto id = m_store.addHighlight(anchor, QDateTime::currentSecsSinceEpoch());
     if (!id) return refused(QStringLiteral("Could not save the highlight."));

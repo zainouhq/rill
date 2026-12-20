@@ -200,12 +200,18 @@ Item {
                 // found, unmarked, its note kept.
                 const same = "<p>Same context.</p><p>The same sentence repeats here.</p><p>Same context.</p>"
                 verify(TestSeed.setSavedContent(id, same + "<p>The same sentence repeats here.</p><p>Same context.</p>"))
+                toastSpy.clear()
                 openSaved(id)
                 compare(view.highlights.length, 1)
                 verify(view.highlights[0].placed === false)
                 compare(view.highlights[0].note, "The second one")
                 compare(marks().length, 0)
                 compare(App.highlights(id).length, 1)
+                // Said once, not again on every restyle.
+                tryVerify(() => toastSpy.count === 1)
+                verify(toastSpy.signalArguments[0][0].indexOf("1 highlight is not in this version") === 0)
+                placedAfter(() => { App.settings.readingFontSize = 19 })
+                compare(toastSpy.count, 1)
 
                 // The original text back: placed on the second occurrence again.
                 verify(TestSeed.setSavedContent(id, repeated))

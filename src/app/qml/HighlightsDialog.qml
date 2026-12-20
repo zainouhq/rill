@@ -12,7 +12,7 @@ Dialog {
     property var view: null                  // the ArticleView whose article this is
     property var articleId: 0
     property string articleTitle: ""
-    property var stored: []                  // as stored, until the view has placed them
+    property var stored: []                  // as stored (null if they could not be read)
     property int current: 0
     property var editingId: null
     property var removingId: null
@@ -20,6 +20,7 @@ Dialog {
     // every change); the view only says where the shown text holds them, and catches up a moment later.
     readonly property var rows: {
         const live = view && String(view.articleId) === String(articleId) ? view.highlights : null
+        if (!stored) return live || []
         if (!live) return stored
         const byId = {}
         for (const r of stored) byId[String(r.id)] = r
@@ -39,8 +40,8 @@ Dialog {
         articleId = articleView.articleId
         const details = App.articleDetails(articleId)
         articleTitle = details.title || ""
-        stored = App.highlights(articleId)
-        error.text = ""
+        refresh()
+        error.text = stored === null ? "Could not read the highlights." : ""
         editingId = null
         removingId = null
         current = Math.max(0, ordered.findIndex(r => String(r.id) === String(focusId)))
@@ -48,6 +49,7 @@ Dialog {
         // H on a highlight: straight to its note.
         if (focusId && currentRow && String(currentRow.id) === String(focusId)) startEdit()
         else keys.forceActiveFocus()
+        Qt.callLater(() => { const row = rowItems.itemAt(dlg.current); if (dlg.open && row && dlg.editingId === null) dlg.reveal(row) })
     }
     function same(a, b) { return a !== null && a !== undefined && b !== null && b !== undefined && String(a) === String(b) }
     function move(step) {
@@ -77,6 +79,7 @@ Dialog {
         editingId = row.id
         noteField.text = row.note
         noteField.focusInput()
+        Qt.callLater(() => { if (dlg.editingId !== null) dlg.reveal(noteEditor) })
     }
     function saveNote() {
         if (!open || editingId === null) return
@@ -102,7 +105,12 @@ Dialog {
         refresh()
         keys.forceActiveFocus()
     }
-    function refresh() { stored = App.highlights(articleId) }
+    // A failed read keeps what was listed (stored null only before anything was read).
+    function refresh() {
+        const read = App.highlights(articleId)
+        if (read) stored = read
+        else { if (!open) stored = null; error.text = "Could not read the highlights." }
+    }
     // Changed elsewhere (another highlight added, a note saved) while the list is open.
     Connections { target: App; function onHighlightsChanged(id) { if (dlg.open && String(id) === String(dlg.articleId)) dlg.refresh() } }
 
@@ -213,6 +221,7 @@ Dialog {
         }
     }
     Column {
+        id: noteEditor
         width: parent.width
         spacing: 4
         visible: dlg.editingId !== null

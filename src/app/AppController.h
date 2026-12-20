@@ -136,9 +136,10 @@ public:
     // placed}: placed in that text first, by position, then those not found in it, oldest first.
     // Placing persists each anchor that moved. Writes answer an error, empty on success.
     Q_INVOKABLE QString highlightScript() const;
-    Q_INVOKABLE QVariantList placeHighlights(const QVariant& articleId, const QString& text);
+    // Both answer null when the library cannot be read, never a list that looks empty.
+    Q_INVOKABLE QVariant placeHighlights(const QVariant& articleId, const QString& text);
     // As stored, without a text to place them in: `placed` is null.
-    Q_INVOKABLE QVariantList highlights(const QVariant& articleId);
+    Q_INVOKABLE QVariant highlights(const QVariant& articleId);
     // {id, error}: highlights text[start, end) of a saved article.
     Q_INVOKABLE QVariantMap addHighlight(const QVariant& articleId, const QString& text, int start, int end);
     Q_INVOKABLE QString setHighlightNote(const QVariant& highlightId, const QString& note);

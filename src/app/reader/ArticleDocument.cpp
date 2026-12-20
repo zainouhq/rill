@@ -250,14 +250,14 @@ QString highlightSuffix(const QString& text, qsizetype end) {
     return text.mid(end, to - end);
 }
 
-HighlightRecord highlightAnchor(const QString& text, qsizetype start, qsizetype end) {
+HighlightRecord highlightAnchor(const QString& text, qsizetype start, qsizetype end, const QString& textHash) {
     HighlightRecord h;
     h.start = start;
     h.end = end;
     h.quote = text.mid(start, end - start);
     h.prefix = highlightPrefix(text, start);
     h.suffix = highlightSuffix(text, end);
-    h.textHash = highlightTextHash(text);
+    h.textHash = textHash.isEmpty() ? highlightTextHash(text) : textHash;
     return h;
 }
 
@@ -294,7 +294,8 @@ HighlightPlacement placeHighlight(const QString& text, const QString& textHash, 
         if (score > best) { best = score; bestAt = at; tied = 1; }
         else if (score == best) ++tied;
     }
-    const qsizetype needed = std::min<qsizetype>(kHighlightMinContext, h.prefix.size() + h.suffix.size());
+    const qsizetype context = h.prefix.size() + h.suffix.size();
+    const qsizetype needed = std::min<qsizetype>(context, std::max<qsizetype>(kHighlightMinContext, (context + 1) / 2));
     if (bestAt < 0 || tied != 1 || best < needed) return out;
     out.placed = true;
     out.moved = true;
@@ -373,7 +374,11 @@ QString highlightScript() {
     return lo;
   }
   return {
-    text: function() { return {document: documentId(), text: read().text}; },
+    // Not while the document is still being parsed: its text would end early.
+    text: function() {
+      if (document.readyState === 'loading') return {document: documentId(), loading: true};
+      return {document: documentId(), text: read().text};
+    },
     selection: function() {
       const doc = documentId(), s = getSelection();
       if (!s || s.rangeCount === 0) return {document: doc, none: true};

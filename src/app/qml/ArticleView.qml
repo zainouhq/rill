@@ -118,13 +118,26 @@ Rectangle {
         const id = articleId, doc = shownDocument
         web.runJavaScript(highlightCall("text()"), WebEngineScript.ApplicationWorld, function(r) {
             if (!r || r.document !== doc || id !== pane.articleId || doc !== pane.shownDocument) return
+            if (r.loading) { highlightRetry.restart(); return }    // a slow document that settled on the timeout
             const rows = App.placeHighlights(id, r.text)
+            if (!rows) { App.toast("Could not read this article's highlights"); return }   // the marks shown stay
             const ranges = rows.filter(h => h.placed === true).map(h => ({ id: String(h.id), start: h.start, end: h.end, note: h.note !== "" }))
             web.runJavaScript(pane.highlightCall("apply(" + JSON.stringify(doc) + "," + JSON.stringify(ranges) + ")"), WebEngineScript.ApplicationWorld, function(marked) {
                 if (typeof marked !== "number" || marked < 0 || id !== pane.articleId || doc !== pane.shownDocument) return
                 pane.highlights = rows
+                pane.noticeUnmatched(id, rows.filter(h => h.placed === false).length)
             })
         })
+    }
+    Timer { id: highlightRetry; interval: 250; onTriggered: pane.placeHighlights() }
+    // Says once per article, and again when the number changes, that some highlights are not in the
+    // text shown: they are listed apart in the highlights list, not marked.
+    property var unmatchedNotice: ({ id: 0, count: 0 })
+    function noticeUnmatched(id, count) {
+        if (String(unmatchedNotice.id) === String(id) && unmatchedNotice.count === count) return
+        unmatchedNotice = { id: id, count: count }
+        if (count > 0) App.toast(count === 1 ? "1 highlight is not in this version of the article (Shift+H lists it)"
+                                              : count + " highlights are not in this version of the article (Shift+H lists them)")
     }
     // H: highlights the selected text. With the caret or the selection on a highlight, opens that
     // one instead; with nothing selected, says how (or, from the toolbar, opens the list).

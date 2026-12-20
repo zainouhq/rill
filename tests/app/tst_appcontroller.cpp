@@ -3511,14 +3511,14 @@ private slots:
         QCOMPARE(e.c.setHighlightNote(id, "  A note  "), QString());
         QCOMPARE(e.store.highlight(id.toLongLong())->note, "A note");
 
-        auto rows = e.c.placeHighlights(saved, text);
+        auto rows = e.c.placeHighlights(saved, text).toList();
         QCOMPARE(rows.size(), 1);
         QVERIFY(rows[0].toMap().value("placed").toBool());
         QCOMPARE(rows[0].toMap().value("start").toInt(), second);
 
         // New text before it: placed by its context, and the new place stored.
         const QString longer = "A new lead. " + text;
-        rows = e.c.placeHighlights(saved, longer);
+        rows = e.c.placeHighlights(saved, longer).toList();
         QCOMPARE(rows[0].toMap().value("start").toInt(), longer.lastIndexOf(sentence));
         QCOMPARE(e.store.highlight(id.toLongLong())->start, longer.lastIndexOf(sentence));
         QCOMPARE(e.store.highlight(id.toLongLong())->textHash, highlightTextHash(longer));
@@ -3526,8 +3526,8 @@ private slots:
 
         // Text that no longer tells the two apart: listed as not found, after the placed ones, kept.
         const auto intro = e.c.addHighlight(saved, longer, 0, 5).value("id");
-        const QString ambiguous = "A new lead. Opening. Other. " + sentence + " Other. " + sentence + " Other.";
-        rows = e.c.placeHighlights(saved, ambiguous);
+        const QString ambiguous = "A new lead. Opening. Sam. Other. " + sentence + " Other. " + sentence + " Other.";
+        rows = e.c.placeHighlights(saved, ambiguous).toList();
         QCOMPARE(rows.size(), 2);
         QCOMPARE(rows[0].toMap().value("id"), intro);
         QVERIFY(rows[0].toMap().value("placed").toBool());
@@ -3535,7 +3535,7 @@ private slots:
         QVERIFY(!rows[1].toMap().value("placed").toBool());
         QCOMPARE(rows[1].toMap().value("note").toString(), "A note");
         QCOMPARE(e.store.highlight(id.toLongLong())->textHash, highlightTextHash(longer));   // left as it was
-        QVERIFY(e.c.highlights(saved)[0].toMap().value("placed").isNull());
+        QVERIFY(e.c.highlights(saved).toList()[0].toMap().value("placed").isNull());
 
         // Writes wait for an import; placing still answers.
         auto release = std::make_shared<QSemaphore>();
@@ -3547,7 +3547,7 @@ private slots:
         QVERIFY(!e.c.addHighlight(saved, longer, 6, 9).value("error").toString().isEmpty());
         QVERIFY(!e.c.setHighlightNote(id, "Other").isEmpty());
         QVERIFY(!e.c.removeHighlight(id).isEmpty());
-        QCOMPARE(e.c.placeHighlights(saved, longer).size(), 2);
+        QCOMPARE(e.c.placeHighlights(saved, longer).toList().size(), 2);
         release->release();
         QTRY_VERIFY(finished);
         QCOMPARE(e.c.removeHighlight(id), QString());
