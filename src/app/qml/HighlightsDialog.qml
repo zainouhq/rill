@@ -56,13 +56,7 @@ Dialog {
         removingId = null
         error.text = ""
         const row = rowItems.itemAt(current)
-        let flick = row ? row.parent : null      // the dialog's scroll area keeps the row in view
-        while (flick && flick.contentY === undefined) flick = flick.parent
-        if (row && flick) {
-            const y = row.mapToItem(flick.contentItem, 0, 0).y
-            if (y < flick.contentY) flick.contentY = y
-            else if (y + row.height > flick.contentY + flick.height) flick.contentY = y + row.height - flick.height
-        }
+        if (row) reveal(row)
     }
     function jump() {
         const row = currentRow
