@@ -151,8 +151,12 @@ feed in a named category, so the category cannot be left empty. **Edit
 folder** renames a category. Miniflux deletes a category's feeds and all their
 articles, starred ones included, when the category is deleted, so Rill only
 removes an empty category and never the last one. Move or unsubscribe its feeds
-first. Rill checks the server before and after each change, so retrying after a
-lost reply does not add a second feed or category.
+first. Miniflux cannot delete a category only while it is empty, so a feed that
+another client moves or adds into the category during the removal is deleted
+with it, starred articles included. Rill reports such a loss when it had listed
+the feed, and keeps its local copies until the next refresh. Rill checks the
+server before and after each change, so retrying after a lost reply does not
+add a second feed or category.
 
 Reader View (`T`) first asks Miniflux to fetch the article's full text, using
 the feed's scraper rules, without changing the stored entry. If the server
