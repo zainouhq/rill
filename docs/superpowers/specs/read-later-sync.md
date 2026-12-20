@@ -522,7 +522,8 @@ other apps can follow. Bodies are not exported; the links are.
 - Read Later items are identified by `saved_items.uid` and grouped by their exact link, which is
   how Store deduplicates saves (`guid = url`).
 - RILL-55's highlight schema (`uid`, quote, prefix, suffix, offsets, `text_hash`, note) is what
-  syncs. PR #23 is still in review.
+  syncs. It merged (schema version 7) while this spike was in review; `Store::moveHighlights`
+  rewrites a highlight's anchor in place, so RILL-57 must keep the synced anchor beside it.
 - One person's own devices share a location; there is no sharing between people.
 - No client-side encryption in the first version. A passphrase-based encryption layer could wrap
   the envelope body later without changing the layout.
