@@ -364,6 +364,34 @@ private slots:
         QVERIFY(found.placed);
         QCOMPARE(found.start, fixed.lastIndexOf(u"Press the button."_s));
     }
+    // A passage repeated word for word: the anchor keeps more context, so losing its own copy (or
+    // changing text near it) does not give the note to the other.
+    void highlightOnAVerbatimRepeatKeepsMoreContext() {
+        const QString chorus = u"And we sang the line again and again, the same line we always sang, over and over, all night long together. "_s;
+        const QString text = u"First verse with its own words. "_s + chorus + u"Second verse, other words entirely here. "_s
+                             + u"Third verse with its own words. "_s + chorus + u"The end of the song."_s;
+        const qsizetype second = text.lastIndexOf(u"the same line"_s);
+        const auto h = highlightAnchor(text, second, second + 13);
+        QVERIFY(h.prefix.size() > kHighlightContext);
+        QCOMPARE(text.count(h.prefix + h.quote + h.suffix), 1);
+        QVERIFY(placeHighlight(text, highlightTextHash(text), h).placed);          // the same text: exact
+        // The second chorus gone: the first one is not its place.
+        const QString gone = u"First verse with its own words. "_s + chorus + u"Second verse, other words entirely here. The end of the song."_s;
+        QVERIFY(!placeHighlight(gone, highlightTextHash(gone), h).placed);
+        // Text near the second chorus changed: not moved to the first either.
+        QString near = text;
+        near.replace(u"Third verse"_s, u"3rd verse"_s);
+        const auto placed = placeHighlight(near, highlightTextHash(near), h);
+        QVERIFY(!placed.placed || placed.start == near.lastIndexOf(u"the same line"_s));
+        // Text added elsewhere: its own copy kept every character of its context, so it follows.
+        const QString lead = u"A new opening line. "_s + text;
+        const auto followed = placeHighlight(lead, highlightTextHash(lead), h);
+        QVERIFY(followed.placed);
+        QCOMPARE(followed.start, lead.lastIndexOf(u"the same line"_s));
+        // A quote that occurs once keeps the usual context.
+        const qsizetype verse = text.indexOf(u"other words"_s);
+        QCOMPARE(highlightAnchor(text, verse, verse + 11).prefix.size(), kHighlightContext);
+    }
     // Two highlights moved onto the same text: the one placed at its own offsets, or that kept more
     // of its context, keeps it; the other is listed as not found.
     void overlappingPlacementsKeepTheStrongerOne() {
@@ -386,6 +414,28 @@ private slots:
             QCOMPARE(placed[swap ? 1 : 0].placed, true);
             QCOMPARE(placed[swap ? 0 : 1].placed, false);
         }
+        // A chain of overlaps: the result is the same in every order.
+        HighlightRecord a = exact, b = exact, c = exact;
+        a.id = 11; b.id = 12; c.id = 13;
+        b.quote = u"words here."_s; b.start = exact.start + 7; b.end = b.start + b.quote.size();
+        b.prefix = text.mid(b.start - kHighlightContext, kHighlightContext).replace(0, 1, u"#"_s);
+        b.suffix = text.mid(b.end, kHighlightContext);
+        c.quote = u"here. Epsilon"_s; c.start = text.indexOf(c.quote); c.end = c.start + c.quote.size();
+        c.prefix = text.mid(c.start - kHighlightContext, kHighlightContext).replace(0, 1, u"#"_s);
+        c.suffix = text.mid(c.end, kHighlightContext);
+        QList<QList<bool>> results;
+        for (const auto& order : QList<QList<HighlightRecord>>{{a, b, c}, {a, c, b}, {b, a, c}, {b, c, a}, {c, a, b}, {c, b, a}}) {
+            const auto chain = placeHighlights(changed, highlightTextHash(changed), order);
+            QHash<qint64, bool> byId;
+            for (qsizetype i = 0; i < order.size(); ++i) byId.insert(order[i].id, chain[i].placed);
+            results.append({byId.value(11), byId.value(12), byId.value(13)});
+        }
+        for (const auto& r : results) QCOMPARE(r, results.first());
+        // Whatever stays, no two placed highlights share text.
+        const auto any = placeHighlights(changed, highlightTextHash(changed), {a, b, c});
+        for (qsizetype i = 0; i < any.size(); ++i)
+            for (qsizetype j = i + 1; j < any.size(); ++j)
+                QVERIFY(!(any[i].placed && any[j].placed && any[i].start < any[j].end && any[j].start < any[i].end));
         // Moved with the same score onto the same text: neither is taken for the other.
         auto twin = exact;
         twin.id = 3;

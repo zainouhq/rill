@@ -6,7 +6,6 @@
 #include <QStringList>
 #include <QVarLengthArray>
 #include <algorithm>
-#include <numeric>
 #include <tuple>
 
 namespace rill {
@@ -503,16 +502,16 @@ QString highlightTextHash(const QString& text) {
     return QString::fromLatin1(QCryptographicHash::hash(text.toUtf8(), QCryptographicHash::Sha1).toHex());
 }
 
-QString highlightPrefix(const QString& text, qsizetype start) {
+QString highlightPrefix(const QString& text, qsizetype start, qsizetype reach) {
     start = std::clamp<qsizetype>(start, 0, text.size());
-    qsizetype from = std::max<qsizetype>(0, start - kHighlightContext);
+    qsizetype from = std::max<qsizetype>(0, start - reach);
     if (from > 0 && from < start && text[from].isLowSurrogate()) ++from;
     return text.mid(from, start - from);
 }
 
-QString highlightSuffix(const QString& text, qsizetype end) {
+QString highlightSuffix(const QString& text, qsizetype end, qsizetype reach) {
     end = std::clamp<qsizetype>(end, 0, text.size());
-    qsizetype to = std::min<qsizetype>(text.size(), end + kHighlightContext);
+    qsizetype to = std::min<qsizetype>(text.size(), end + reach);
     if (to < text.size() && to > end && text[to - 1].isHighSurrogate()) --to;
     return text.mid(end, to - end);
 }
@@ -522,8 +521,12 @@ HighlightRecord highlightAnchor(const QString& text, qsizetype start, qsizetype 
     h.start = start;
     h.end = end;
     h.quote = text.mid(start, end - start);
-    h.prefix = highlightPrefix(text, start);
-    h.suffix = highlightSuffix(text, end);
+    for (qsizetype reach = kHighlightContext;; reach *= 2) {
+        h.prefix = highlightPrefix(text, start, reach);
+        h.suffix = highlightSuffix(text, end, reach);
+        const bool whole = h.prefix.size() >= start && h.suffix.size() >= text.size() - end;
+        if (whole || reach >= kHighlightMaxContext || text.count(h.prefix + h.quote + h.suffix) <= 1) break;
+    }
     h.textHash = textHash.isEmpty() ? highlightTextHash(text) : textHash;
     return h;
 }
@@ -557,7 +560,11 @@ HighlightPlacement placeHighlight(const QString& text, const QString& textHash, 
     // Every occurrence that keeps half of it is a candidate; the highlight goes to the only one, and
     // only if that one also keeps enough on each side. Two candidates mean it cannot tell which.
     const qsizetype context = h.prefix.size() + h.suffix.size();
-    const qsizetype needed = std::min<qsizetype>(context, std::max<qsizetype>(kHighlightMinContext, (context + 1) / 2));
+    // Context longer than usual means the passage was repeated word for word: only all of it tells
+    // its own copy from the other.
+    const bool repeated = h.prefix.size() > kHighlightContext || h.suffix.size() > kHighlightContext;
+    const qsizetype needed = repeated ? context
+                                      : std::min<qsizetype>(context, std::max<qsizetype>(kHighlightMinContext, (context + 1) / 2));
     // At the start or end of the text one side has little or no context: the other must keep most
     // of its own.
     const qsizetype most = kHighlightContext * 3 / 4;
@@ -593,29 +600,22 @@ QList<HighlightPlacement> placeHighlights(const QString& text, const QString& te
     QList<HighlightPlacement> out;
     out.reserve(highlights.size());
     for (const auto& h : highlights) out.append(placeHighlight(text, textHash, h));
-    // Exact placements first, then moved ones by the context they kept; a later one that overlaps
-    // an earlier one is left unplaced, and so is a moved one it overlaps with the same score.
-    QList<qsizetype> order(out.size());
-    std::iota(order.begin(), order.end(), 0);
-    std::stable_sort(order.begin(), order.end(), [&](qsizetype a, qsizetype b) {
-        return std::make_tuple(out[a].moved, -out[a].score) < std::make_tuple(out[b].moved, -out[b].score);
-    });
-    QList<qsizetype> taken;
-    QSet<qsizetype> tiedAway;
-    for (const qsizetype i : order) {
-        auto& p = out[i];
+    // Exact placements always stand. A moved one stays only if it overlaps none of them and kept
+    // more of its context than every other moved one it overlaps: the same answer in any order.
+    const auto overlap = [](const HighlightPlacement& a, const HighlightPlacement& b) { return a.start < b.end && b.start < a.end; };
+    QList<bool> keep(out.size(), false);
+    for (qsizetype i = 0; i < out.size(); ++i) {
+        const auto& p = out[i];
         if (!p.placed) continue;
-        bool overlaps = false;
-        for (const qsizetype t : taken) {
-            const auto& q = out[t];
-            if (!(p.start < q.end && q.start < p.end)) continue;
-            overlaps = true;
-            if (p.moved && q.moved && p.score == q.score) tiedAway.insert(t);
+        keep[i] = true;
+        if (!p.moved) continue;
+        for (qsizetype j = 0; j < out.size() && keep[i]; ++j) {
+            const auto& q = out[j];
+            if (j == i || !q.placed || !overlap(p, q)) continue;
+            if (!q.moved || q.score >= p.score) keep[i] = false;
         }
-        if (overlaps && p.moved) { p = HighlightPlacement(); continue; }
-        taken.append(i);
     }
-    for (const qsizetype t : tiedAway) out[t] = HighlightPlacement();
+    for (qsizetype i = 0; i < out.size(); ++i) if (!keep[i]) out[i] = HighlightPlacement();
     return out;
 }
 

@@ -337,8 +337,6 @@ Item {
                 TestSeed.clearReadLater()
             }
         }
-        // Article markup cannot switch highlights off: an element named like the script's object, or
-        // a stray closing tag that ends the article's wrapper early.
         // A long list: the note being edited is scrolled into view, the first time too.
         function test_highlightsDialogShowsTheNoteBeingEdited() {
             let html = ""
@@ -381,6 +379,8 @@ Item {
                 TestSeed.clearReadLater()
             }
         }
+        // Article markup cannot switch highlights off: an element named like the script's object, or
+        // a stray closing tag that ends the article's wrapper early.
         function test_highlightsSurviveHostileMarkup() {
             const id = savedWith("<div id=\"rillHighlights\">Named block.</div><p>Words one here.</p></div><p>After the stray close tag.</p>")
             try {
