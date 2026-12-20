@@ -434,6 +434,38 @@ private slots:
         QCOMPARE(site.requests.size(), 1);
         QCOMPARE(saved.size(), 1);
     }
+    // Another account's check that arrives during the one running download goes on once it saves.
+    void recoveryResumesSkippedAccounts() {
+        FakeHttpServer first, second;
+        first.routeStatic("/favicon.ico", 200, kPng);
+        first.holdResponses = true;
+        second.routeStatic("/favicon.ico", 200, kPng);
+        QTemporaryDir dir;
+        Fixture f(first.baseUrl());
+        AccountRecord a; a.kind = "local"; a.name = "M";
+        const qint64 account = f.store.addAccount(a);
+        FeedRecord g; g.accountId = account; g.url = second.baseUrl() + "/feed"; g.title = "G"; g.siteUrl = second.baseUrl();
+        const qint64 other = f.store.upsertFeed(g);
+        QFile blocked(dir.filePath("icons"));
+        QVERIFY(blocked.open(QIODevice::WriteOnly));
+        blocked.close();
+        FaviconFetcher fetcher(f.store, &nam, blocked.fileName());
+        QSignalSpy saved(&fetcher, &FaviconFetcher::fetched);
+        fetcher.fetchMissing(f.account);
+        fetcher.fetchMissing(account);
+        QVERIFY(blocked.remove());
+        fetcher.fetchMissing(f.account);
+        QTRY_COMPARE_WITH_TIMEOUT(first.held.size(), 1, 5000);
+        fetcher.fetchMissing(account);
+        QTest::qWait(100);
+        QCOMPARE(second.requests.size(), 0);
+        first.held[0]();
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 2, 5000);
+        QVERIFY(QFileInfo::exists(f.store.feed(f.feed)->iconPath));
+        QVERIFY(QFileInfo::exists(f.store.feed(other)->iconPath));
+        QCOMPARE(first.requests.size(), 1);
+        QCOMPARE(second.requests.size(), 1);
+    }
     // While saves fail, a check that arrives during the one running download skips. If that
     // download ends without testing the cache, here because the site moved, its check goes on.
     void addressChangeDuringTheTrialIsFetched() {
