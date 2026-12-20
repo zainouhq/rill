@@ -2039,6 +2039,15 @@ private slots:
         QCOMPARE(e.c.undoMarkRead(), 2);
         QCOMPARE(e.store.unreadCount({ViewKind::Feed, feedId}), 7);
 
+        // Nor once the search has changed: the menu counted the rows of another result.
+        QCOMPARE(e.c.articleMenu(pivot)["above"].toInt(), 4);               // T5, T4, T3 and the late arrival
+        e.c.articles()->setSearchQuery("T5");
+        QSignalSpy searched(&e.c, &AppController::toast);
+        QCOMPARE(e.c.markReadAround(pivot, true), 0);
+        QCOMPARE(searched.count(), 1);
+        QCOMPARE(e.store.unreadCount({ViewKind::Feed, feedId}), 7);
+        e.c.articles()->setSearchQuery({});
+
         // A menu opened on another list marks nothing: what it counted is not on screen any more.
         QCOMPARE(e.c.articleMenu(pivot)["below"].toInt(), 2);
         e.c.selectView(int(ViewKind::All), 0);
@@ -2124,6 +2133,17 @@ private slots:
         QCOMPARE(e.c.markReadAround(noon, false), 1);
         QVERIFY(e.store.article(idOf(e.store, "morning"))->isRead);
         QVERIFY(!e.store.article(idOf(e.store, "yesterday"))->isRead);
+
+        // A menu opened after midnight, before the list noticed, would count the new day's unseen articles.
+        addDated(e.store, e.local(), "https://today/next", {{"new day", QDateTime({2026, 12, 20}, {0, 5}, tz)}});
+        now = QDateTime({2026, 12, 20}, {0, 10}, tz);
+        QSignalSpy opened(&e.c, &AppController::toast);
+        QVERIFY(e.c.articleMenu(noon).isEmpty());
+        QCOMPARE(opened.count(), 1);
+        QCOMPARE(listed(*e.c.articles()), QStringList({"new day"}));
+        QVERIFY(!e.store.article(idOf(e.store, "new day"))->isRead);
+        now = QDateTime({2026, 12, 19}, {23, 50}, tz);                 // back before midnight for the next case
+        e.c.selectView(int(ViewKind::Today), 0);
 
         QCOMPARE(e.c.articleMenu(noon)["above"].toInt(), 1);
         now = QDateTime({2026, 12, 20}, {0, 10}, tz);
@@ -2222,6 +2242,31 @@ private slots:
         // Another view lists it no more: it was held for the jump only.
         e.c.selectView(int(ViewKind::All), 0);
         QCOMPARE(e.c.articles()->rowForArticle(deep), -1);
+        // A row that is not open is not held: its feed opens as the sidebar would.
+        QVERIFY(e.c.showArticleFeed(deep, false));
+        QCOMPARE(e.c.viewId(), feedId);
+        QCOMPARE(e.c.articles()->rowForArticle(deep), -1);
+    }
+    // The open article may lie past the first page of its feed: the list loads the page that holds it.
+    void showArticleFeedFindsTheOpenArticlePastTheFirstPage() {
+        Env e;
+        e.c.setViewMode(int(ViewFilter::All));
+        const qint64 feedId = e.addFeedWithArticles("https://deep/feed", 1);
+        QList<ParsedItem> items;
+        for (int i = 0; i < 450; ++i) {
+            ParsedItem it; it.guid = "p" + QString::number(i); it.title = "P" + QString::number(i);
+            it.publishedAt = QDateTime({2025, 10, 1}, {0, 0}, QTimeZone::UTC).addSecs(i);
+            items << it;
+        }
+        QVERIFY(e.store.upsertArticles(feedId, items, 1).ok);
+        const qint64 oldest = e.store.articles({ViewKind::Feed, feedId}, 1000).last().id;   // T0, after all 450
+        QVERIFY(e.c.showArticleFeed(oldest));
+        auto& list = *e.c.articles();
+        QCOMPARE(list.rowForArticle(oldest), -1);                       // not on the first page
+        list.setCurrentArticle(oldest);                                 // as the list does once it goes there
+        const int row = list.navigationRow(-1);
+        QVERIFY(row >= 0);
+        QCOMPARE(list.articleIdAt(row), oldest);
     }
     // An article ID past 2^53 reaches QML as a string (itemKey): the menu and its actions take it back exactly.
     void articleMenuKeepsLargeArticleIds() {

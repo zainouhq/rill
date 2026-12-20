@@ -118,8 +118,9 @@ public:
     // now. Nothing is marked once the list it counted is gone: another view, search or day.
     Q_INVOKABLE int markReadAround(const QVariant& articleId, bool above);
     // Selects the article's feed in the sidebar, revealing it in collapsed folders and lifting an account filter
-    // that hides it. Read Later articles go to Read Later. The view mode stays.
-    Q_INVOKABLE bool showArticleFeed(const QVariant& articleId);
+    // that hides it. Read Later articles go to Read Later. The view mode stays. keep: the article is the open
+    // one, so the feed lists it even where the view mode would leave it out.
+    Q_INVOKABLE bool showArticleFeed(const QVariant& articleId, bool keep = true);
     // Copies the article's feed address ("feed") or its feed's home page ("site"): web addresses only, without
     // credentials.
     Q_INVOKABLE bool copyFeedAddress(const QVariant& articleId, const QString& which);
@@ -275,8 +276,9 @@ private:
     void openFeedView(qint64 feedId, qint64 keep = 0);   // openView of a feed the sidebar has, revealed in collapsed folders
     void copyText(const QString& text);
     QString searchKey() const;
-    // The unread articles before (above) or after the article in the open view and search, by unread revision.
-    std::optional<QHash<qint64, qint64>> unreadAround(qint64 articleId, bool above) const;
+    // The unread articles before (newer) and after (older) the article in the open view and search, by unread
+    // revision, in one pass.
+    std::optional<rill::Store::UnreadSplit> unreadAround(qint64 articleId) const;
     struct AroundSnapshot { qint64 articleId = 0; rill::ViewSelector view; QString search; QHash<qint64, qint64> above, below; };
     std::optional<AroundSnapshot> m_around;     // what the open article menu counted
     qint64 m_tagSuccessor = 0;                  // during mergeTags: where an open view of the merged tag goes

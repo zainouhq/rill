@@ -1044,15 +1044,12 @@ QString AppController::searchKey() const {
     return QString::number(int(query.mode())) + ':' + query.text();
 }
 
-std::optional<QHash<qint64, qint64>> AppController::unreadAround(qint64 articleId, bool above) const {
+std::optional<Store::UnreadSplit> AppController::unreadAround(qint64 articleId) const {
     const auto article = m_store.article(articleId);
     if (!article) return std::nullopt;
-    bool ok = false;
     // List order is published_at, then id: a stable place for the article on every page, however many share its date.
-    auto ids = m_store.unreadSnapshot(m_view, QDateTime::currentSecsSinceEpoch(), searchFor(m_view), readOnlyAccounts(),
-                                      m_articles.previews(), ArticleRange{{article->publishedAt, article->id}, above}, &ok);
-    if (!ok) return std::nullopt;
-    return ids;
+    return m_store.unreadAround(m_view, QDateTime::currentSecsSinceEpoch(), ArticleCursor{article->publishedAt, article->id},
+                                searchFor(m_view), readOnlyAccounts(), m_articles.previews());
 }
 
 QVariantMap AppController::articleMenu(const QVariant& articleId) {
@@ -1061,12 +1058,16 @@ QVariantMap AppController::articleMenu(const QVariant& articleId) {
     const auto feed = article ? m_store.feed(article->feedId) : std::nullopt;
     const auto account = feed ? m_store.account(feed->accountId) : std::nullopt;
     if (!account) return {};
-    checkDay();   // count in the day the list shows from now on
+    // The list on screen belonged to a day that has ended: the new day's list replaces it, unseen.
+    if (checkDay()) {
+        emit toast(QStringLiteral("The day changed. Choose again in the new day's list."));
+        return {};
+    }
     const bool saved = account->kind == "readlater";
     const QString site = saved ? QString() : webAddress(feed->siteUrl);
     const QString address = saved ? QString() : webAddress(feed->url);
-    const auto above = unreadAround(article->id, true), below = unreadAround(article->id, false);
-    if (above && below) m_around = AroundSnapshot{article->id, m_view, searchKey(), *above, *below};
+    if (auto split = unreadAround(article->id))
+        m_around = AroundSnapshot{article->id, m_view, searchKey(), std::move(split->newer), std::move(split->older)};
     else emit toast(QStringLiteral("Could not count the unread articles around this one"));
     return {{"id", itemKey(article->id)}, {"feedId", itemKey(feed->id)}, {"feedTitle", saved ? account->name : displayTitle(*feed)},
             {"canGoToFeed", true}, {"canRefresh", !saved && m_engine.refreshes(*account)},
@@ -1089,15 +1090,15 @@ int AppController::markReadAround(const QVariant& articleId, bool above) {
         ids = above ? counted->above : counted->below;
     } else {
         if (todayMovedUnderAction(int(m_view.kind))) return 0;
-        const auto current = unreadAround(id, above);
+        const auto current = unreadAround(id);
         if (!current) { emit toast(QStringLiteral("Could not mark articles as read")); return 0; }
-        ids = *current;
+        ids = above ? current->newer : current->older;
     }
     // Explicit IDs, never a server stream: a stream would also clear rows outside this list.
     return markReadByIds(ids.keys(), ids, m_view.includeHidden);
 }
 
-bool AppController::showArticleFeed(const QVariant& articleId) {
+bool AppController::showArticleFeed(const QVariant& articleId, bool keep) {
     const auto article = m_store.article(articleId.toLongLong());
     const auto feed = article ? m_store.feed(article->feedId) : std::nullopt;
     const auto account = feed ? m_store.account(feed->accountId) : std::nullopt;
@@ -1108,14 +1109,14 @@ bool AppController::showArticleFeed(const QVariant& articleId) {
     if (m_accountFilter && m_accountFilter != account->id) setAccountFilter(0);
     // The article stays listed and open in its feed, even when the view mode would leave it out.
     if (account->kind == "readlater") {
-        openView(int(ViewKind::ReadLater), 0, article->id);
+        openView(int(ViewKind::ReadLater), 0, keep ? article->id : 0);
         return true;
     }
     if (!m_sidebar.contains(ViewKind::Feed, feed->id)) {
         emit toast(QStringLiteral("This feed is not in the sidebar."));
         return false;
     }
-    openFeedView(feed->id, article->id);
+    openFeedView(feed->id, keep ? article->id : 0);
     return true;
 }
 

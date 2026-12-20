@@ -93,7 +93,17 @@ Rectangle {
         articleMenu.popup(pane, at.x, at.y)
         return true
     }
-    function goToFeed(id) { if (App.showArticleFeed(id)) select(id) }
+    // The open article stays open and selected in its feed, on whichever page holds it. Another row's feed opens
+    // at its top, as choosing it in the sidebar would.
+    function goToFeed(id) {
+        const open = String(id) === String(currentArticleId)
+        if (!App.showArticleFeed(id, open) || !open) return
+        currentArticleId = id
+        const row = App.articles.navigationRow(-1)      // loads the article's page when it lies past the first one
+        if (row < 0 || String(App.articles.articleIdAt(row)) !== String(id)) return
+        list.currentIndex = row
+        list.positionViewAtIndex(row, ListView.Contain)
+    }
     Keys.onPressed: event => {
         if (!Style.isMenuKey(event) || search.hasFocus) return   // the search field keeps its own keys
         event.accepted = openMenu(list.currentIndex >= 0 ? list.currentIndex : App.articles.rowForArticle(currentArticleId))

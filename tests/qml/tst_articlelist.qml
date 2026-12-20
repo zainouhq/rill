@@ -447,19 +447,23 @@ TestCase {
         verify(!menuItem(menu, "markAbove").enabled)
         menu.close(); tryCompare(menu, "opened", false)
     }
+    // Go to feed from a row that is not open opens the feed as the sidebar would: nothing is selected that the
+    // article pane does not show, and nothing is marked read.
     function test_contextMenuGoesToFeed() {
         const l = createTemporaryObject(comp, tc); verify(l)
         const menu = l.contextMenu
-        const row = listView(l).itemAtIndex(2)          // Alpha two, in the Tech folder
-        const target = App.articles.articleIdAt(2)
+        l.activate(0)                                   // Alpha one is open
+        const row = listView(l).itemAtIndex(4)          // Beta two, unread and not open
+        const target = App.articles.articleIdAt(4)
         mouseClick(row, row.width / 2, row.height / 2, Qt.RightButton)
         tryCompare(menu, "opened", true)
         const feed = menu.feedId
         menuItem(menu, "goToFeed").triggered()
         tryCompare(App, "viewKind", 5)
         compare(App.viewId, feed)
-        compare(l.currentArticleId, target)
-        compare(App.articles.articleIdAt(listView(l).currentIndex), target)
+        compare(listView(l).currentIndex, -1)
+        compare(l.currentArticleId, 0)
+        verify(App.articles.rowForArticle(target) >= 0)
         verify(!App.articleDetails(target).isRead)
     }
     // In Unread, the mode Rill starts in, the article was read by opening it: it stays listed and selected in its
