@@ -39,16 +39,22 @@ QString highlightSuffix(const QString& text, qsizetype end);
 
 // Where a stored highlight goes in `text` (whose hash is `textHash`). In the text it was placed in,
 // at its offsets. In other text, at the one occurrence of its quote whose surrounding text best
-// matches its context, if that match is unique and keeps at least half of the stored context, and
-// no less than kHighlightMinContext characters (or all the context there was): a short quote such
-// as "Yes." found in another exchange is not enough. `moved` then says the anchor should be stored
-// again. Otherwise it is not placed: the caller lists it as unmatched and keeps it.
+// matches its context, if that match is unique, keeps at least half of the stored context, and on
+// each side keeps kHighlightMinContext characters (or all that side had). So neither a short quote
+// such as "Yes." in another exchange, nor a sentence repeated elsewhere with the same words after
+// it, takes the note when its own place is gone. `moved` then says the new offsets and hash should
+// be stored. Otherwise it is not placed: the caller lists it as unmatched and keeps it.
 struct HighlightPlacement {
     bool placed = false;
     bool moved = false;
     qsizetype start = 0, end = 0;
+    qsizetype score = 0;                 // context kept, for a moved placement
 };
 HighlightPlacement placeHighlight(const QString& text, const QString& textHash, const HighlightRecord& highlight);
+// Every highlight of an article placed in `text`, in the given order. Two highlights never share
+// text: a moved one that would overlap one placed at its own offsets, or one that kept more of its
+// context, is not placed.
+QList<HighlightPlacement> placeHighlights(const QString& text, const QString& textHash, const QList<HighlightRecord>& highlights);
 // The anchor for a highlight of text[start, end); `textHash` is the text's highlightTextHash(), if known.
 HighlightRecord highlightAnchor(const QString& text, qsizetype start, qsizetype end, const QString& textHash = {});
 

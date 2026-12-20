@@ -13,7 +13,8 @@ Dialog {
     property var articleId: 0
     property string articleTitle: ""
     property var stored: []                  // as stored (null if they could not be read)
-    property int current: 0
+    // The picked highlight, by id: placing reorders the rows, and the pick stays on its highlight.
+    property var currentId: null
     property var editingId: null
     property var removingId: null
     // The store is the truth for which highlights there are and their notes (it is read again after
@@ -31,9 +32,14 @@ Dialog {
     readonly property var placedRows: rows.filter(r => r.placed !== false)
     readonly property var missingRows: rows.filter(r => r.placed === false)
     readonly property var ordered: placedRows.concat(missingRows)
-    readonly property var currentRow: current >= 0 && current < ordered.length ? ordered[current] : null
+    readonly property int current: { const i = ordered.findIndex(r => same(r.id, currentId)); return i >= 0 ? i : (ordered.length ? 0 : -1) }
+    readonly property var currentRow: current >= 0 ? ordered[current] : null
     signal jumpRequested(var id)
-    onOrderedChanged: if (current >= ordered.length) current = Math.max(0, ordered.length - 1)
+    function pick(index) {
+        if (index < 0 || index >= ordered.length) return
+        if (!same(currentId, ordered[index].id)) removingId = null
+        currentId = ordered[index].id
+    }
 
     function begin(articleView, focusId) {
         view = articleView
@@ -44,7 +50,8 @@ Dialog {
         error.text = stored === null ? "Could not read the highlights." : ""
         editingId = null
         removingId = null
-        current = Math.max(0, ordered.findIndex(r => String(r.id) === String(focusId)))
+        const focused = ordered.findIndex(r => same(r.id, focusId))
+        currentId = ordered.length ? ordered[Math.max(0, focused)].id : null
         show()
         // H on a highlight: straight to its note.
         if (focusId && currentRow && String(currentRow.id) === String(focusId)) startEdit()
@@ -54,8 +61,7 @@ Dialog {
     function same(a, b) { return a !== null && a !== undefined && b !== null && b !== undefined && String(a) === String(b) }
     function move(step) {
         if (!ordered.length) return
-        current = Math.max(0, Math.min(ordered.length - 1, current + step))
-        removingId = null
+        pick(Math.max(0, Math.min(ordered.length - 1, current + step)))
         error.text = ""
         const row = rowItems.itemAt(current)
         if (row) reveal(row)
@@ -97,9 +103,11 @@ Dialog {
             error.text = "Press Delete again to remove this highlight and its note."
             return
         }
+        const next = ordered[current + 1] || ordered[current - 1] || null   // the pick moves on to a neighbour
         const failure = App.removeHighlight(row.id)
         removingId = null
         if (failure) { error.text = failure; return }
+        currentId = next ? next.id : null
         error.text = ""
         if (same(editingId, row.id)) editingId = null
         refresh()
@@ -126,14 +134,19 @@ Dialog {
         id: keys
         objectName: "highlightKeys"
         width: parent.width; height: 0
+        activeFocusOnTab: true                // Tab comes back to the list keys from the buttons and the note
         Keys.onUpPressed: dlg.move(-1)
         Keys.onDownPressed: dlg.move(1)
-        Keys.onReturnPressed: dlg.jump()
-        Keys.onEnterPressed: dlg.jump()
+        // A held key acts once: a repeat must not confirm a removal or open what it just closed.
+        Keys.onReturnPressed: event => { if (!event.isAutoRepeat) dlg.jump() }
+        Keys.onEnterPressed: event => { if (!event.isAutoRepeat) dlg.jump() }
         Keys.onPressed: event => {
             if (event.modifiers & ~(Qt.KeypadModifier)) return
-            if (event.key === Qt.Key_E || event.key === Qt.Key_F2) { dlg.startEdit(); event.accepted = true }
-            else if (event.key === Qt.Key_Delete) { dlg.remove(); event.accepted = true }
+            const once = event.key === Qt.Key_E || event.key === Qt.Key_F2 || event.key === Qt.Key_Delete
+            if (!once) return
+            event.accepted = true
+            if (event.isAutoRepeat) return
+            if (event.key === Qt.Key_Delete) dlg.remove(); else dlg.startEdit()
         }
     }
     Text {
@@ -171,7 +184,7 @@ Dialog {
                 border.width: row.missing ? 1 : 0
                 border.color: Theme.withAlpha(Theme.foreground, Style.borderAlpha)
                 HoverHandler { id: hover }
-                TapHandler { onTapped: { dlg.current = row.index; dlg.removingId = null; keys.forceActiveFocus() } onDoubleTapped: { dlg.current = row.index; dlg.jump() } }
+                TapHandler { onTapped: { dlg.pick(row.index); keys.forceActiveFocus() } onDoubleTapped: { dlg.pick(row.index); dlg.jump() } }
                 Column {
                     id: entry
                     anchors { left: parent.left; right: actions.left; top: parent.top; margins: 6; leftMargin: 8 }
@@ -202,19 +215,19 @@ Dialog {
                         visible: row.modelData.placed === true
                         glyph: Icons.chevronRight
                         label: "Show in the article (Enter)"
-                        onClicked: { dlg.current = row.index; dlg.jump() }
+                        onClicked: { dlg.pick(row.index); dlg.jump() }
                     }
                     ToolButton {
                         objectName: "editHighlightNote"
                         glyph: Icons.pencil
                         label: "Edit note (E)"
-                        onClicked: { dlg.current = row.index; dlg.startEdit() }
+                        onClicked: { dlg.pick(row.index); dlg.startEdit() }
                     }
                     ToolButton {
                         objectName: "removeHighlight"
                         glyph: Icons.trash
                         label: "Remove highlight (Delete)"
-                        onClicked: { dlg.current = row.index; dlg.remove() }
+                        onClicked: { dlg.pick(row.index); dlg.remove() }
                     }
                 }
             }

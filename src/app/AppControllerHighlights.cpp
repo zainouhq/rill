@@ -26,8 +26,9 @@ struct Placed { HighlightRecord record; HighlightPlacement at; };
 std::optional<QList<Placed>> place(const Store& store, qint64 articleId, const QString& text, const QString& hash) {
     const auto stored = store.highlights(articleId);
     if (!stored) return std::nullopt;
+    const auto placements = rill::placeHighlights(text, hash, *stored);
     QList<Placed> out;
-    for (const auto& h : *stored) out.append({h, placeHighlight(text, hash, h)});
+    for (qsizetype i = 0; i < stored->size(); ++i) out.append({stored->at(i), placements[i]});
     return out;
 }
 }
@@ -47,13 +48,16 @@ QVariant AppController::placeHighlights(const QVariant& articleIdValue, const QS
     const QString hash = highlightTextHash(text);
     const auto placed = place(m_store, articleId, text, hash);
     if (!placed) return {};
-    // Keep where a moved highlight was found, so the next time the same text opens it is exact. An
-    // import holds the writer: placing works all the same and the anchor is stored next time.
+    // Keep where a moved highlight was found, so the next time the same text opens it is exact. Its
+    // context stays the one it was made in: the reference if the text changes again. An import
+    // holds the writer: placing works all the same and the anchor is stored next time.
     QList<HighlightRecord> moved;
     for (const auto& p : *placed) {
-        if (!p.at.moved) continue;
-        auto anchor = highlightAnchor(text, p.at.start, p.at.end, hash);
-        anchor.id = p.record.id;
+        if (!p.at.placed || !p.at.moved) continue;
+        auto anchor = p.record;
+        anchor.start = p.at.start;
+        anchor.end = p.at.end;
+        anchor.textHash = hash;
         moved.append(anchor);
     }
     if (!moved.isEmpty() && !m_store.publishingImport()) m_store.moveHighlights(moved);

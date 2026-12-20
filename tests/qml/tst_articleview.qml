@@ -337,6 +337,72 @@ Item {
                 TestSeed.clearReadLater()
             }
         }
+        // Article markup cannot switch highlights off: an element named like the script's object, or
+        // a stray closing tag that ends the article's wrapper early.
+        function test_highlightsSurviveHostileMarkup() {
+            const id = savedWith("<div id=\"rillHighlights\">Named block.</div><p>Words one here.</p></div><p>After the stray close tag.</p>")
+            try {
+                openSaved(id)
+                verify(appJs("(function(){const p=document.querySelectorAll('p')[1];if(p.closest('.rill-body'))return false;"
+                             + "const r=document.createRange();r.selectNodeContents(p);getSelection().removeAllRanges();getSelection().addRange(r);return true})()"))
+                view.highlightSelection(false)
+                tryVerify(() => view.highlights !== null && view.highlights.length === 1, 5000)
+                compare(view.highlights[0].quote, "After the stray close tag.")
+                compare(markedText(view.highlights[0].id), "After the stray close tag.")
+            } finally {
+                view.articleId = 0
+                TestSeed.clearReadLater()
+            }
+        }
+        function test_highlightsDialogKeys() {
+            const id = savedWith("<p>First passage words.</p><p>Second passage words.</p><p>Third passage words.</p>")
+            try {
+                openSaved(id)
+                const text = appJs(App.highlightScript() + ";window.rillHighlights.text().text")
+                for (const quote of ["First passage", "Second passage", "Third passage"]) {
+                    const added = App.addHighlight(id, text, text.indexOf(quote), text.indexOf(quote) + quote.length)
+                    compare(added.error, "")
+                    compare(App.setHighlightNote(added.id, "Note on " + quote), "")
+                }
+                tryVerify(() => view.highlights !== null && view.highlights.length === 3, 5000)
+                highlightsDlg.begin(view, 0)
+                const keys = findChild(highlightsDlg, "highlightKeys")
+                verify(keys.activeFocus)
+                // A held Delete neither confirms a removal nor goes on to the next highlights.
+                keyClick(Qt.Key_Delete)
+                compare(App.highlights(id).length, 3)
+                for (let i = 0; i < 6; ++i) verify(TestSeed.repeatKey(Qt.Key_Delete))
+                compare(App.highlights(id).length, 3)
+                keyClick(Qt.Key_Delete)
+                compare(App.highlights(id).length, 2)
+                tryCompare(highlightsDlg.ordered, "length", 2)
+                compare(highlightsDlg.currentRow.quote, "Second passage")   // the pick moved on to the next one
+                // The pick follows its highlight when the rows are placed in another order.
+                tryVerify(() => view.highlights.length === 2)              // placed again after the removal
+                keyClick(Qt.Key_Down)
+                compare(highlightsDlg.currentRow.quote, "Third passage")
+                view.highlights = view.highlights.slice().reverse()
+                compare(highlightsDlg.currentRow.quote, "Third passage")
+                compare(highlightsDlg.current, 0)
+                // Tab leaves the list keys and comes back to them.
+                keyClick(Qt.Key_Tab)
+                verify(!keys.activeFocus)
+                for (let i = 0; i < 12 && !keys.activeFocus; ++i) keyClick(Qt.Key_Tab)
+                verify(keys.activeFocus)
+                keyClick(Qt.Key_Down)                                       // in the new order, Second follows Third
+                compare(highlightsDlg.currentRow.quote, "Second passage")
+                // The mouse confirms a removal with a second click too.
+                const remove = findChild(highlightsDlg, "removeHighlight")
+                remove.clicked()
+                compare(App.highlights(id).length, 2)
+                remove.clicked()
+                compare(App.highlights(id).length, 1)
+            } finally {
+                highlightsDlg.close()
+                view.articleId = 0
+                TestSeed.clearReadLater()
+            }
+        }
         function test_blockedImagesHavePlaceholders() {
             App.settings.remoteImages = false
             open(fixture("Placeholder", images("placeholder"), TestSeed.servePage("Story")))

@@ -259,12 +259,15 @@ private slots:
         const QString text = u"Alpha beta gamma. Quoted line. Delta epsilon zeta."_s;
         const qsizetype at = text.indexOf(u"Quoted line."_s);
         const auto h = highlightAnchor(text, at, at + 12);
-        // One side of the context kept is enough.
-        const QString edited = u"Alpha beta gamma. Quoted line. Something else entirely now."_s;
+        // Both sides keep their nearest words: found, and the new hash is to be stored.
+        const QString edited = u"New: Alpha beta gamma. Quoted line. Delta epsilon, later."_s;
         auto placed = placeHighlight(edited, highlightTextHash(edited), h);
         QVERIFY(placed.placed);
-        QCOMPARE(placed.start, at);
-        QVERIFY(placed.moved);                      // the text changed: store its new hash
+        QCOMPARE(placed.start, edited.indexOf(u"Quoted line."_s));
+        QVERIFY(placed.moved);
+        // One side rewritten: what follows the quote is no longer known, so it is not placed.
+        const QString oneSide = u"Alpha beta gamma. Quoted line. Something else entirely now."_s;
+        QVERIFY(!placeHighlight(oneSide, highlightTextHash(oneSide), h).placed);
         // Both sides rewritten: the quote alone does not place it.
         const QString rewritten = u"Something new. Quoted line. Something else entirely now."_s;
         QVERIFY(!placeHighlight(rewritten, highlightTextHash(rewritten), h).placed);
@@ -297,6 +300,50 @@ private slots:
         QVERIFY(found.placed);
         QCOMPARE(found.start, edited.indexOf(u"Yes."_s));
     }
+    // The highlighted occurrence removed, another with the same words after it left: not placed.
+    void highlightIsNotTakenByAnotherOccurrenceSharingOneSide() {
+        const QString text = u"Part one ends here now. Thanks for reading. Subscribe to the newsletter today. "
+                             "Part two is something else. Thanks for reading. Subscribe to the newsletter today."_s;
+        const qsizetype first = text.indexOf(u"Thanks for reading."_s);
+        const auto h = highlightAnchor(text, first, first + 19);
+        const QString partTwo = u"Part two is something else. Thanks for reading. Subscribe to the newsletter today."_s;
+        QVERIFY(!placeHighlight(partTwo, highlightTextHash(partTwo), h).placed);
+        // Two highlights, one per step; the first step goes. Neither lands on the other's place, and
+        // the one whose place is left is still found there.
+        const QString steps = u"Step one, open the lid. Press the button. Wait for the light. "
+                              "Step two, close the lid. Press the button. Wait for the beep."_s;
+        const qsizetype a = steps.indexOf(u"Press the button."_s), b = steps.lastIndexOf(u"Press the button."_s);
+        auto one = highlightAnchor(steps, a, a + 17), two = highlightAnchor(steps, b, b + 17);
+        one.id = 1; two.id = 2;
+        const QString left = u"Intro. Step two, close the lid. Press the button. Wait for the beep."_s;
+        const auto placed = placeHighlights(left, highlightTextHash(left), {one, two});
+        QVERIFY(!placed[0].placed);
+        QVERIFY(placed[1].placed);
+        QCOMPARE(placed[1].start, left.indexOf(u"Press the button."_s));
+    }
+    // Two highlights moved onto the same text: the one placed at its own offsets, or that kept more
+    // of its context, keeps it; the other is listed as not found.
+    void overlappingPlacementsKeepTheStrongerOne() {
+        const QString text = u"Alpha beta gamma delta. Quoted words here. Epsilon zeta eta theta iota."_s;
+        const qsizetype at = text.indexOf(u"Quoted words"_s);
+        auto exact = highlightAnchor(text, at, at + 12);
+        auto moved = exact;
+        exact.id = 1; moved.id = 2;
+        moved.start = 0; moved.end = 12; moved.textHash = u"older"_s;        // from an older text
+        auto placed = placeHighlights(text, highlightTextHash(text), {moved, exact});
+        QVERIFY(!placed[0].placed);
+        QVERIFY(placed[1].placed && !placed[1].moved);
+        // Both moved: the one with more context kept wins, in either order.
+        const QString changed = u"New. "_s + text;
+        auto weaker = exact;
+        weaker.prefix = u"zz"_s + exact.prefix.mid(2);
+        for (const bool swap : {false, true}) {
+            const QList<HighlightRecord> list = swap ? QList<HighlightRecord>{weaker, exact} : QList<HighlightRecord>{exact, weaker};
+            placed = placeHighlights(changed, highlightTextHash(changed), list);
+            QCOMPARE(placed[swap ? 1 : 0].placed, true);
+            QCOMPARE(placed[swap ? 0 : 1].placed, false);
+        }
+    }
     void highlightContextKeepsWholeCharacters() {
         // 31 characters, then an emoji (a surrogate pair) right where the context would cut it.
         const QString text = u"\U0001F600"_s + QString(31, u'a') + u"Quote"_s + QString(31, u'b') + u"\U0001F600"_s;
@@ -315,7 +362,7 @@ private slots:
         QVERIFY(css.contains(u"mark.rill-hl"_s));
         QVERIFY(css.contains(u"mark.rill-hl.rill-note"_s));
         const QString script = highlightScript();
-        QVERIFY(script.startsWith(u"window.rillHighlights ||"_s));
+        QVERIFY(script.contains(u"window.rillHighlights = (function()"_s));
         for (const auto& name : {u"text:"_s, u"selection:"_s, u"apply:"_s, u"jump:"_s, u"clearSelection:"_s})
             QVERIFY2(script.contains(name), qPrintable(name));
     }

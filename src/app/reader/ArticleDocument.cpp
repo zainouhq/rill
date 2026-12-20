@@ -4,6 +4,8 @@
 #include <QStringList>
 #include <QVarLengthArray>
 #include <algorithm>
+#include <numeric>
+#include <tuple>
 
 namespace rill {
 
@@ -287,27 +289,58 @@ HighlightPlacement placeHighlight(const QString& text, const QString& textHash, 
         return out;
     }
     // The text changed: score each occurrence of the quote by how much of its context survives.
+    // Only one that keeps enough on each side, and half of all of it, can take the highlight.
+    const qsizetype context = h.prefix.size() + h.suffix.size();
+    const qsizetype needed = std::min<qsizetype>(context, std::max<qsizetype>(kHighlightMinContext, (context + 1) / 2));
+    const qsizetype neededBefore = std::min<qsizetype>(h.prefix.size(), kHighlightMinContext);
+    const qsizetype neededAfter = std::min<qsizetype>(h.suffix.size(), kHighlightMinContext);
     qsizetype best = -1, bestAt = -1;
     int tied = 0;
     for (qsizetype at = text.indexOf(h.quote); at >= 0; at = text.indexOf(h.quote, at + 1)) {
-        const qsizetype score = commonSuffix(h.prefix, view.first(at)) + commonPrefix(h.suffix, view.sliced(at + length));
-        if (score > best) { best = score; bestAt = at; tied = 1; }
-        else if (score == best) ++tied;
+        const qsizetype before = commonSuffix(h.prefix, view.first(at));
+        const qsizetype after = commonPrefix(h.suffix, view.sliced(at + length));
+        if (before < neededBefore || after < neededAfter || before + after < needed) continue;
+        if (before + after > best) { best = before + after; bestAt = at; tied = 1; }
+        else if (before + after == best) ++tied;
     }
-    const qsizetype context = h.prefix.size() + h.suffix.size();
-    const qsizetype needed = std::min<qsizetype>(context, std::max<qsizetype>(kHighlightMinContext, (context + 1) / 2));
-    if (bestAt < 0 || tied != 1 || best < needed) return out;
+    if (bestAt < 0 || tied != 1) return out;
     out.placed = true;
     out.moved = true;
     out.start = bestAt;
     out.end = bestAt + length;
+    out.score = best;
+    return out;
+}
+
+QList<HighlightPlacement> placeHighlights(const QString& text, const QString& textHash, const QList<HighlightRecord>& highlights) {
+    QList<HighlightPlacement> out;
+    out.reserve(highlights.size());
+    for (const auto& h : highlights) out.append(placeHighlight(text, textHash, h));
+    // Exact placements first, then moved ones by the context they kept; a later one that overlaps
+    // an earlier one is left unplaced.
+    QList<qsizetype> order(out.size());
+    std::iota(order.begin(), order.end(), 0);
+    std::stable_sort(order.begin(), order.end(), [&](qsizetype a, qsizetype b) {
+        return std::make_tuple(out[a].moved, -out[a].score) < std::make_tuple(out[b].moved, -out[b].score);
+    });
+    QList<std::pair<qsizetype, qsizetype>> taken;
+    for (const qsizetype i : order) {
+        auto& p = out[i];
+        if (!p.placed) continue;
+        const bool overlaps = std::any_of(taken.cbegin(), taken.cend(), [&](const auto& r) { return p.start < r.second && r.first < p.end; });
+        if (overlaps && p.moved) { p = HighlightPlacement(); continue; }
+        taken.append({p.start, p.end});
+    }
     return out;
 }
 
 QString highlightScript() {
     // Runs in the ApplicationWorld: it shares the DOM but not the page's globals, and the
-    // document's script-src 'none' does not govern it. rill-document names the render.
-    return QStringLiteral(R"JS(window.rillHighlights || (window.rillHighlights = (function() {
+    // document's script-src 'none' does not govern it. rill-document names the render. An element
+    // with id="rillHighlights" in the article also shows up as window.rillHighlights: only the
+    // script's own object counts. The body is the article's: a stray closing tag in it can end
+    // .rill-body early, and the text after it is still the article's.
+    return QStringLiteral(R"JS((window.rillHighlights && typeof window.rillHighlights.apply === 'function') ? window.rillHighlights : (window.rillHighlights = (function() {
   const skip = new Set(['script','style','noscript','template','textarea','select','svg','math','iframe','object','embed','video','audio','canvas','title']);
   const block = new Set(['address','article','aside','blockquote','br','caption','dd','details','dialog','div','dl','dt','fieldset',
     'figcaption','figure','footer','form','h1','h2','h3','h4','h5','h6','header','hgroup','hr','img','li','main','nav','ol','p',
@@ -318,7 +351,7 @@ QString highlightScript() {
   const documentId = () => { const m = document.querySelector('head meta[name="rill-document"]'); return m ? m.content : ''; };
   // The normalized text, and for each text node the text offset of each of its characters.
   function read() {
-    const root = document.querySelector('.rill-body');
+    const root = document.body;
     const nodes = [], parts = [];
     let length = 0, pending = false;
     const boundary = () => { if (length > 0) pending = true; };
@@ -364,8 +397,7 @@ QString highlightScript() {
   function clear() {
     const all = marks();
     for (const m of all) m.replaceWith(...m.childNodes);
-    const root = document.querySelector('.rill-body');
-    if (all.length && root) root.normalize();
+    if (all.length && document.body) document.body.normalize();
   }
   // The first index whose offset is at least `target`.
   function local(map, target) {
