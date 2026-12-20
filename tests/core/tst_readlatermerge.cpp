@@ -384,6 +384,7 @@ private slots:
         QVERIFY(!syncableLink(QStringLiteral("https://example.org\u200D/page")));
         // A host Qt accepts with the joiner (it is contextually valid there): still never synced.
         QVERIFY(!syncableLink(QStringLiteral("https://\u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645.example/")));
+        QVERIFY(!syncableLink(QStringLiteral("https://\u0915\u094D\u200C\u0937.example.org/page")));   // ZWNJ after a virama
         QVERIFY(!syncableLink(QStringLiteral("https://example.org/\u061Cfile")));       // an Arabic letter mark
         QVERIFY(syncableLink(QStringLiteral("https://example.org/?q=a\u200Db")));
         QVERIFY(!validDeviceId(u".."));

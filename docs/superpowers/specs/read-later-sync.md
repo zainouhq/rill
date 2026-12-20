@@ -567,7 +567,8 @@ Store hands out segments and snapshots as bytes with their names and takes other
   link never sends stale values back over what other devices changed.
 - **Stored sync state this version cannot read** keeps only that link marked: the user's write
   commits, the journal tries the link again at every commit, and applying, joining and compacting
-  never write the merged view over it.
+  never write the merged view over it. An incoming segment that touches that link waits as a whole
+  ("not yet"), and so does a snapshot join or a compaction, which read the whole library.
 - **Labels** travel and are merged as their sender wrote them; each device's tags table shows them
   through its own `Store::tagLabel`.
 - **Created times** of highlights that arrive from another device are the time they arrived: a
