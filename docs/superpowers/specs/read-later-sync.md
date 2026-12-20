@@ -527,3 +527,29 @@ other apps can follow. Bodies are not exported; the links are.
 - One person's own devices share a location; there is no sharing between people.
 - No client-side encryption in the first version. A passphrase-based encryption layer could wrap
   the envelope body later without changing the layout.
+
+## RILL-57: the merge in Rill
+
+The model, the format and the journal are in `src/core/sync/ReadLaterMerge.{h,cpp}` and
+`src/core/store/ReadLaterJournal.cpp` (schema version 8). Nothing there depends on the transport:
+Store hands out segments and snapshots as bytes with their names and takes other devices' bytes back.
+
+- **Same model as the prototype.** `tst_readlatermerge` replays the prototype's random histories
+  (`tests/fixtures/readlater-sync/merge-trace.json`, made by `make_merge_trace.py`) and requires its
+  libraries byte for byte after every compaction and at the end, and its views and export.
+- **Off until enabled.** `Store::enableReadLaterSync(deviceId)` turns the journal on and sends the
+  existing library as ordinary ops. Triggers mark a link when its saved article, tags or highlights
+  change on any connection; at the commit the journal sends the difference between the tables and
+  the merged record. Applying ops writes the merged view back to the tables in the same transaction,
+  so applying never makes ops of its own.
+- **Local delete.** `Store::removeSavedItem()`; no UI yet.
+- **Stricter than the prototype:** device ids are path-safe (`[A-Za-z0-9._-]`, at most 64), every
+  field has a length limit (`kMax*` in `ReadLaterMerge.h`), an op's clock must be its own device's,
+  and an op or snapshot dated more than a day ahead waits (`Refusal::Ahead`). A segment that starts
+  past the next expected op is refused (`Refusal::Gap`), as are ops under the library's own id.
+- **Note versions** are capped at 32 per note, the newest by HLC; every device keeps the same ones.
+- **Created times** of highlights that arrive from another device are the time they arrived: a
+  highlight op carries no clock of its own in format version 1.
+- **Left for RILL-58:** the device protocol around the files (heads, adopting a pending snapshot,
+  the duplicate-device checks, removing published segments), the transport, settings, the export
+  command, showing conflicting copies and recovered notes in the app, and dismissing recovered notes.
