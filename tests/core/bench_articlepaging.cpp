@@ -28,7 +28,7 @@ using namespace rill;
 
 namespace {
 
-struct Options { int articles = 50000, feeds = 150, ties = 37, runs = 21, builds = 5; };
+struct Options { int articles = 50000, feeds = 150, ties = 37, runs = 21, builds = 6; };
 
 struct Library {
     QString path;
@@ -38,7 +38,9 @@ struct Library {
 
 double median(QList<double> v) {
     std::sort(v.begin(), v.end());
-    return v.isEmpty() ? 0 : v[v.size() / 2];
+    if (v.isEmpty()) return 0;
+    const auto half = v.size() / 2;
+    return v.size() % 2 ? v[half] : (v[half - 1] + v[half]) / 2;
 }
 
 double timeMs(int runs, const std::function<void()>& call) {

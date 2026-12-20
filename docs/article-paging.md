@@ -11,8 +11,8 @@ columns only, never article bodies.
 SQLite seeks to the cursor's timestamp, not to the full `(published_at, id)`
 key. A page that starts inside a group of articles sharing a timestamp first
 skips the part of the group already listed. The extra work is at most one group.
-Undated articles take the time they were fetched, so groups are about one feed's
-fetch. With all 50,000 articles of the benchmark below on one timestamp, a
+Undated articles take the time of the fetch or sync that brought them, so a
+group is about one fetch or sync. With all 50,000 articles of the benchmark below on one timestamp, a
 middle page took 1.3 ms and the last page 2.1 ms. Without the index they took
 18.6 ms and 4.4 ms.
 
@@ -20,10 +20,11 @@ middle page took 1.3 ms and the last page 2.1 ms. Without the index they took
 that the Store runs for each page, not a copy, and checks its query plan for
 the first page, every later page, every page up, a page that hides rows the
 list has read, and Today's pages in both directions. Each must be one step on
-the index with no sort. It also checks that pages meet exactly, with no article repeated
-or skipped, when 37 articles share a timestamp, a page boundary splits such a
-group, and articles arrive between pages (above, at and below the boundary). It
-checks that Unread, Starred and a feed keep their own indexes and that a broad
+the index with no sort. It also checks that pages meet exactly, with no article
+repeated or skipped, when 37 articles share a timestamp, a page boundary splits
+such a group, and articles arrive between pages (above, at and below the
+boundary). It checks that Unread, Starred and a feed keep their own indexes and
+that a broad
 search still starts from its matches.
 
 ## Benchmark
@@ -33,7 +34,7 @@ Run it by hand:
 
 ```bash
 cmake --build build --target bench_articlepaging
-build/tests/core/bench_articlepaging [--articles 50000] [--feeds 150] [--ties 37] [--runs 21] [--builds 5]
+build/tests/core/bench_articlepaging [--articles 50000] [--feeds 150] [--ties 37] [--runs 21] [--builds 6]
 ```
 
 It builds two synthetic libraries in a temporary directory. Both hold the same
@@ -44,8 +45,8 @@ of the runs after one warm-up. Each run reads a 200-row page plus its one-row
 lookahead through the Store's public paging calls. The benchmark also reports
 the database file size and the time to build the index on the populated library
 (what the version 5 upgrade does). It reports each query's plan and the time to
-insert every article. Insert time is the median of five fresh libraries of each
-kind, built in alternating order.
+insert every article. Insert time is the median over fresh libraries of each
+kind, six by default, built in alternating order. The results below used five.
 
 Results on 2026-12-20: 50,000 articles, 150 feeds, 37 per timestamp, median of
 21 runs. SQLite 3.55.0 through Qt 6.12.1, Debug build, AMD Ryzen 7 7800X3D,
