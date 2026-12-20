@@ -91,7 +91,11 @@ void AppController::extractArticle(qint64 id, Callback<Unit> done) {
         auto save = [this, id, url, readLater, done, r = std::move(r)] {
             if (!r.ok) return done(R::failure(r.error));
             // A saved link takes the page's title and text, as when it was first saved.
-            if (readLater) m_store.setReadLaterContent(id, r.title, r.byline, r.contentHtml);
+            if (readLater) {
+                const auto before = savedPageImages(id);
+                m_store.setReadLaterContent(id, r.title, r.byline, r.contentHtml);
+                savedPageChanged(id, before);
+            }
             else if (!m_store.setReaderHtml(id, url, r.contentHtml))
                 return done(R::failure("Could not save Reader View for this article."));
             done(R::success({}));

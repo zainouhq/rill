@@ -15,4 +15,4 @@ qt_add_qml_module(rillqml
         Dialog.qml AddFeedDialog.qml AddUrlDialog.qml ConfirmDialog.qml TextField.qml EditSubscriptionDialog.qml
         Toggle.qml SettingRow.qml SettingsPage.qml Banner.qml FreshRssDialog.qml MinifluxDialog.qml HideRuleDialog.qml TagsDialog.qml TagDialog.qml
 )
-target_link_libraries(rillqml PUBLIC Qt6::Quick Qt6::QuickControls2 Qt6::WebEngineQuick)
+target_link_libraries(rillqml PUBLIC rillreader Qt6::Quick Qt6::QuickControls2 Qt6::WebEngineQuick)

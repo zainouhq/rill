@@ -397,5 +397,45 @@ Item {
             compare(App.markReadOnScroll(acc.id), before)
             tryCompare(accountToggle(acc.name), "checked", before)
         }
+        function test_offlineImages() {
+            const id = TestSeed.savePage(TestSeed.servePage("Saved"), '<img alt="Lake" src="/images/settings/plain">')
+            verify(id > 0)
+            const usage = findChild(page, "offlineImageUsage")
+            const clear = findChild(page, "clearOfflineImages")
+            const toggle = findChild(page, "offlineImages")
+            try {
+                compare(usage.text, "No images stored")
+                verify(!clear.enabled)
+                verify(!toggle.checked)
+                const row = find(page, c => c.label === "Keep saved images offline" && c.hint !== undefined)
+                App.settings.remoteImages = false
+                verify(row.hint.indexOf("Needs Load remote images") >= 0)
+                App.settings.remoteImages = true
+                verify(row.hint.indexOf("Needs Load remote images") < 0)
+                // Keyboard: Tab reaches the toggle and Space turns it on, which fills the cache.
+                for (let i = 0; i < 40 && !toggle.activeFocus; ++i) keyClick(Qt.Key_Tab)
+                verify(toggle.activeFocus)
+                keyClick(Qt.Key_Space)
+                verify(App.settings.offlineImages)
+                tryCompare(usage, "text", "1 image, under 0.1 MB of 250 MB", 5000)
+                reveal(choice("offlineLimit", "500 MB"))
+                mouseClick(choice("offlineLimit", "500 MB"))
+                compare(App.settings.offlineImageLimitMB, 500)
+                verify(choice("offlineLimit", "500 MB").active && !choice("offlineLimit", "250 MB").active)
+                compare(usage.text, "1 image, under 0.1 MB of 500 MB")
+                verify(clear.enabled)
+                clear.forceActiveFocus()
+                keyClick(Qt.Key_Space)
+                compare(usage.text, "No images stored")
+                verify(!clear.enabled)
+                verify(!clear.activeFocus)
+                verify(App.settings.offlineImages)                     // clearing keeps the setting
+            } finally {
+                App.settings.offlineImages = false
+                App.settings.offlineImageLimitMB = 250
+                App.settings.remoteImages = true
+                TestSeed.removeArticle(id)
+            }
+        }
     }
 }
