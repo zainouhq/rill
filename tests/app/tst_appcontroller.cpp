@@ -3526,7 +3526,7 @@ private slots:
 
         // Text that no longer tells the two apart: listed as not found, after the placed ones, kept.
         const auto intro = e.c.addHighlight(saved, longer, 0, 5).value("id");
-        const QString ambiguous = "A new lead. Opening. Sam. Other. " + sentence + " Other. " + sentence + " Other.";
+        const QString ambiguous = "A new lead. Opening. Same words again, then: Other. " + sentence + " Other. " + sentence + " Other.";
         rows = e.c.placeHighlights(saved, ambiguous).toList();
         QCOMPARE(rows.size(), 2);
         QCOMPARE(rows[0].toMap().value("id"), intro);

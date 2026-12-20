@@ -336,6 +336,32 @@ private slots:
         changed.replace(changed.indexOf(u"close"_s), 5, u"shut"_s);
         QVERIFY(!placeHighlight(changed, highlightTextHash(changed), h).placed);
     }
+    // At the very start of the text there is no context before it: what follows must hold most of
+    // its own for the highlight to move.
+    void highlightAtAnEdgeNeedsMostOfTheOtherSide() {
+        const QString text = u"Yes. He said it again and walked out of the hall without another word."_s;
+        const auto h = highlightAnchor(text, 0, 4);
+        QVERIFY(h.prefix.isEmpty());
+        const QString other = u"He was asked again on Friday. Yes. He said it again and left."_s;
+        QVERIFY(!placeHighlight(other, highlightTextHash(other), h).placed);
+        const QString lead = u"A new first line. Yes. He said it again and walked out of the hall, quietly."_s;
+        const auto found = placeHighlight(lead, highlightTextHash(lead), h);
+        QVERIFY(found.placed);
+        QCOMPARE(found.start, lead.indexOf(u"Yes."_s));
+    }
+    // A typo fixed elsewhere: its own place kept every character of its context, so it stays there
+    // although a repeat of it elsewhere keeps half.
+    void highlightKeepsItsUntouchedPlaceBesideASimilarOne() {
+        const QString text = u"Step one. Now close the lid. Press the button. Wait ten seconds, then open it. "
+                             "Step two. Now close the lid. Press the button. Wait ten seconds, then open it again. Teh end."_s;
+        const qsizetype second = text.lastIndexOf(u"Press the button."_s);
+        const auto h = highlightAnchor(text, second, second + 17);
+        QString fixed = text;
+        fixed.replace(u"Teh end."_s, u"The end."_s);
+        const auto found = placeHighlight(fixed, highlightTextHash(fixed), h);
+        QVERIFY(found.placed);
+        QCOMPARE(found.start, fixed.lastIndexOf(u"Press the button."_s));
+    }
     // Two highlights moved onto the same text: the one placed at its own offsets, or that kept more
     // of its context, keeps it; the other is listed as not found.
     void overlappingPlacementsKeepTheStrongerOne() {

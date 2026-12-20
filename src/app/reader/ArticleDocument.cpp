@@ -294,21 +294,29 @@ HighlightPlacement placeHighlight(const QString& text, const QString& textHash, 
     // only if that one also keeps enough on each side. Two candidates mean it cannot tell which.
     const qsizetype context = h.prefix.size() + h.suffix.size();
     const qsizetype needed = std::min<qsizetype>(context, std::max<qsizetype>(kHighlightMinContext, (context + 1) / 2));
-    const qsizetype neededBefore = std::min<qsizetype>(h.prefix.size(), kHighlightMinContext);
-    const qsizetype neededAfter = std::min<qsizetype>(h.suffix.size(), kHighlightMinContext);
-    qsizetype bestAt = -1, best = 0;
+    // At the start or end of the text one side has little or no context: the other must keep most
+    // of its own.
+    const qsizetype most = kHighlightContext * 3 / 4;
+    qsizetype neededBefore = std::min<qsizetype>(h.prefix.size(), kHighlightMinContext);
+    qsizetype neededAfter = std::min<qsizetype>(h.suffix.size(), kHighlightMinContext);
+    if (h.prefix.size() < kHighlightMinContext) neededAfter = std::min<qsizetype>(h.suffix.size(), most);
+    if (h.suffix.size() < kHighlightMinContext) neededBefore = std::min<qsizetype>(h.prefix.size(), most);
+    qsizetype bestAt = -1, best = 0, wholeAt = -1;
     bool bothSides = false;
-    int candidates = 0;
+    int candidates = 0, whole = 0;
     for (qsizetype at = text.indexOf(h.quote); at >= 0; at = text.indexOf(h.quote, at + 1)) {
         const qsizetype before = commonSuffix(h.prefix, view.first(at));
         const qsizetype after = commonPrefix(h.suffix, view.sliced(at + length));
         if (before + after < needed) continue;
-        if (++candidates > 1) return out;
+        if (before + after == context) { ++whole; wholeAt = at; }   // all of its context, untouched
+        ++candidates;
         bestAt = at;
         best = before + after;
         bothSides = before >= neededBefore && after >= neededAfter;
     }
-    if (bestAt < 0 || !bothSides) return out;
+    // The one place that kept every character of its context is its own, whatever else came close.
+    if (whole == 1) { bestAt = wholeAt; best = context; bothSides = true; candidates = 1; }
+    if (candidates != 1 || bestAt < 0 || !bothSides) return out;
     out.placed = true;
     out.moved = true;
     out.start = bestAt;
@@ -350,10 +358,10 @@ QList<HighlightPlacement> placeHighlights(const QString& text, const QString& te
 QString highlightScript() {
     // Runs in the ApplicationWorld: it shares the DOM but not the page's globals, and the
     // document's script-src 'none' does not govern it. rill-document names the render. An element
-    // with id="rillHighlights" in the article also shows up as window.rillHighlights: only the
-    // script's own object counts. The body is the article's: a stray closing tag in it can end
+    // with id="rillHighlights" in the article (or a frame by that name, whose properties throw when
+    // read) also shows up as window.rillHighlights: only the script's own object counts. The body is the article's: a stray closing tag in it can end
     // .rill-body early, and the text after it is still the article's.
-    return QStringLiteral(R"JS((window.rillHighlights && typeof window.rillHighlights.apply === 'function') ? window.rillHighlights : (window.rillHighlights = (function() {
+    return QStringLiteral(R"JS((function() { try { return typeof window.rillHighlights.apply === 'function'; } catch (e) { return false; } })() ? window.rillHighlights : (window.rillHighlights = (function() {
   const skip = new Set(['script','style','noscript','template','textarea','select','svg','math','iframe','object','embed','video','audio','canvas','title']);
   const block = new Set(['address','article','aside','blockquote','br','caption','dd','details','dialog','div','dl','dt','fieldset',
     'figcaption','figure','footer','form','h1','h2','h3','h4','h5','h6','header','hgroup','hr','img','li','main','nav','ol','p',

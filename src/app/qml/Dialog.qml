@@ -31,6 +31,7 @@ FocusScope {
     }
     // Scrolls the card's body so that `item`, inside it, is in view.
     function reveal(item) {
+        body.forceLayout()                   // an item just shown may not have its place in the column yet
         const y = item.mapToItem(body, 0, 0).y
         if (y < scroll.contentY) scroll.contentY = y
         else if (y + item.height > scroll.contentY + scroll.height) scroll.contentY = y + item.height - scroll.height

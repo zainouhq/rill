@@ -62,6 +62,7 @@ Dialog {
     function move(step) {
         if (!ordered.length) return
         pick(Math.max(0, Math.min(ordered.length - 1, current + step)))
+        removingId = null                    // any arrow takes back a removal waiting for its second Delete
         error.text = ""
         const row = rowItems.itemAt(current)
         if (row) reveal(row)
@@ -142,19 +143,23 @@ Dialog {
         Keys.onEnterPressed: event => { if (!event.isAutoRepeat) dlg.jump() }
         // E opens the note when the key comes up: opened on the press, the key's repeats would type
         // into the note.
+        // Only a key pressed here opens it: the release of an E typed into the note just saved does not.
+        property int editKey: 0
         Keys.onPressed: event => {
             if (event.modifiers & ~(Qt.KeypadModifier)) return
             const once = event.key === Qt.Key_E || event.key === Qt.Key_F2 || event.key === Qt.Key_Delete
             if (!once) return
             event.accepted = true
-            if (!event.isAutoRepeat && event.key === Qt.Key_Delete) dlg.remove()
+            if (event.isAutoRepeat) return
+            if (event.key === Qt.Key_Delete) dlg.remove(); else editKey = event.key
         }
         Keys.onReleased: event => {
-            if ((event.modifiers & ~(Qt.KeypadModifier)) || event.isAutoRepeat) return
-            if (event.key !== Qt.Key_E && event.key !== Qt.Key_F2) return
+            if (event.isAutoRepeat || event.key !== editKey) return
+            editKey = 0
             event.accepted = true
             dlg.startEdit()
         }
+        onActiveFocusChanged: if (!activeFocus) editKey = 0
     }
     Text {
         width: parent.width

@@ -39,10 +39,11 @@ QString highlightSuffix(const QString& text, qsizetype end);
 
 // Where a stored highlight goes in `text` (whose hash is `textHash`). In the text it was placed in,
 // at its offsets. In other text, at the one occurrence of its quote whose surrounding text best
-// matches its context: the only occurrence that keeps at least half of the stored context, if it
-// also keeps kHighlightMinContext characters on each side (or all that side had). So neither a
-// short quote such as "Yes." in another exchange, nor a sentence repeated elsewhere with the same
-// words after it, takes the note when its own place is gone or changed. `moved` then says the new offsets and hash should
+// matches its context: the only occurrence that keeps all of its context, or else the only one
+// that keeps at least half of it, if that one also keeps kHighlightMinContext characters on each
+// side (or all that side had; next to a side with less than that, three quarters of the other).
+// So neither a short quote such as "Yes." in another exchange, nor a sentence repeated elsewhere
+// with the same words after it, takes the note when its own place is gone or changed. `moved` then says the new offsets and hash should
 // be stored. Otherwise it is not placed: the caller lists it as unmatched and keeps it.
 struct HighlightPlacement {
     bool placed = false;

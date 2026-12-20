@@ -339,6 +339,48 @@ Item {
         }
         // Article markup cannot switch highlights off: an element named like the script's object, or
         // a stray closing tag that ends the article's wrapper early.
+        // A long list: the note being edited is scrolled into view, the first time too.
+        function test_highlightsDialogShowsTheNoteBeingEdited() {
+            let html = ""
+            for (let i = 0; i < 30; ++i) html += "<p>Passage number " + i + " with words.</p>"
+            const id = savedWith(html)
+            try {
+                openSaved(id)
+                const text = appJs(App.highlightScript() + ";window.rillHighlights.text().text")
+                for (let i = 0; i < 30; ++i) {
+                    const quote = "Passage number " + i + " with words."
+                    compare(App.addHighlight(id, text, text.indexOf(quote), text.indexOf(quote) + quote.length).error, "")
+                }
+                tryVerify(() => view.highlights !== null && view.highlights.length === 30, 5000)
+                highlightsDlg.begin(view, 0)
+                for (let i = 0; i < 29; ++i) keyClick(Qt.Key_Down)
+                compare(highlightsDlg.current, 29)
+                keyClick(Qt.Key_E)
+                const input = findChild(highlightsDlg, "highlightNoteInput")
+                verify(input.inputFocused)
+                wait(100)                                                  // the dialog's deferred reveal has run
+                const y = input.mapToItem(root, 0, 0).y
+                verify(y >= 0 && y + input.height <= root.height, "note field at " + y)
+            } finally {
+                highlightsDlg.close()
+                view.articleId = 0
+                TestSeed.clearReadLater()
+            }
+        }
+        // A frame named like the script's object, whose properties cannot be read, does not stop it.
+        function test_highlightsSurviveANamedFrame() {
+            const id = savedWith("<iframe name=\"rillHighlights\" src=\"data:text/html,x\"></iframe><p>Words to keep here.</p>")
+            try {
+                openSaved(id)
+                selectParagraph(0)
+                view.highlightSelection(false)
+                tryVerify(() => view.highlights !== null && view.highlights.length === 1, 5000)
+                compare(markedText(view.highlights[0].id), "Words to keep here.")
+            } finally {
+                view.articleId = 0
+                TestSeed.clearReadLater()
+            }
+        }
         function test_highlightsSurviveHostileMarkup() {
             const id = savedWith("<div id=\"rillHighlights\">Named block.</div><p>Words one here.</p></div><p>After the stray close tag.</p>")
             try {
@@ -401,6 +443,27 @@ Item {
                 keyClick(Qt.Key_Tab)
                 for (let i = 0; i < 12 && !keys.activeFocus; ++i) keyClick(Qt.Key_Tab)
                 verify(keys.activeFocus)
+                // An E typed into the note and still down when Enter saves it does not reopen the note.
+                keyClick(Qt.Key_E)
+                verify(highlightsDlg.editingId !== null)
+                keyPress(Qt.Key_X)
+                keyRelease(Qt.Key_X)
+                keyPress(Qt.Key_E)
+                keyClick(Qt.Key_Return)
+                verify(highlightsDlg.editingId === null)
+                verify(keys.activeFocus)
+                keyRelease(Qt.Key_E)
+                verify(highlightsDlg.editingId === null)
+                compare(App.highlights(id).find(h => h.quote === highlightsDlg.currentRow.quote).note, "Note on Second passagexe")
+                // An arrow that cannot move still takes back a removal waiting for its second Delete.
+                tryVerify(() => view.highlights.some(h => h.note === "Note on Second passagexe"))   // placed again
+                keyClick(Qt.Key_Down)
+                compare(highlightsDlg.current, highlightsDlg.ordered.length - 1)
+                keyClick(Qt.Key_Delete)
+                keyClick(Qt.Key_Down)
+                keyClick(Qt.Key_Delete)
+                compare(App.highlights(id).length, 2)
+                keyClick(Qt.Key_Up)
                 // The mouse confirms a removal with a second click too.
                 const remove = findChild(highlightsDlg, "removeHighlight")
                 remove.clicked()
