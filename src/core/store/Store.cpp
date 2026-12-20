@@ -683,12 +683,16 @@ static const QString folderTree = QStringLiteral(
 static const QString folderFeeds = folderTree + QStringLiteral(
     "SELECT f.id FROM tree t JOIN feeds f ON f.account_id = t.account_id AND f.folder_id = t.id");
 
-QSet<qint64> Store::folderFeedIds(qint64 folderId) const {
+QSet<qint64> Store::folderFeedIds(qint64 folderId, bool* ok) const {
+    if (ok) *ok = false;
     QSet<qint64> ids;
     QSqlQuery q(m_db);
     q.prepare(folderFeeds);
     q.addBindValue(folderId);
-    if (exec(q, "folderFeedIds")) while (q.next()) ids.insert(q.value(0).toLongLong());
+    if (!exec(q, "folderFeedIds")) return {};
+    while (q.next()) ids.insert(q.value(0).toLongLong());
+    if (q.lastError().isValid()) return {};
+    if (ok) *ok = true;
     return ids;
 }
 
@@ -1824,34 +1828,55 @@ bool Store::setReaderHtml(qint64 articleId, const QString& url, const QString& h
     return true;
 }
 
-QHash<qint64, qint64> Store::unreadSnapshot(const ViewSelector& view, qint64 cutoffFetchedAt,
-                                             const SearchQuery& query, const QSet<qint64>& excludedAccounts,
-                                             const ArticleFlagPreviews& previews, bool* ok) const {
-    if (ok) *ok = false;
+bool Store::visitUnread(const ViewSelector& view, qint64 cutoffFetchedAt, const SearchQuery& query,
+                        const QSet<qint64>& excludedAccounts, const ArticleFlagPreviews& previews,
+                        const std::function<void(qint64, qint64, ArticleCursor)>& visit) const {
     QVariantList binds;
     // Keep account, folder, search and cutoff in SQL. Include newly unread
     // rows and check starred membership against the same flags as the UI.
     QSqlQuery snapshot(m_db);
     const auto where = unreadWhere(snapshot, view, binds, query, excludedAccounts, previews);
-    if (!where) return {};
+    if (!where) return false;
     const auto unread = includeIds("a.is_read = 0", previews.unreadChanges.keys());
     QSqlQuery q(m_db);
-    q.prepare(QStringLiteral("SELECT a.id, a.unread_revision, a.is_starred FROM articles a "
+    q.prepare(QStringLiteral("SELECT a.id, a.unread_revision, a.is_starred, a.published_at FROM articles a "
                              "WHERE %1 AND a.fetched_at <= ? AND %2").arg(unread, *where));
     q.addBindValue(cutoffFetchedAt);
     for (const auto& b : binds) q.addBindValue(b);
-    if (!exec(q, "unreadSnapshot")) return {};
-    QHash<qint64, qint64> revisions;
+    if (!exec(q, "unreadSnapshot")) return false;
     while (q.next()) {
         const auto id = q.value(0).toLongLong();
         if (previews.read.value(id)) continue;
         if (view.filter == ViewFilter::Starred && !previews.star.value(id, q.value(2).toBool())) continue;
         // Each earlier queued transition to unread fires articles_unread_revision.
-        revisions.insert(id, q.value(1).toLongLong() + previews.unreadChanges.value(id));
+        visit(id, q.value(1).toLongLong() + previews.unreadChanges.value(id), ArticleCursor{q.value(3).toLongLong(), id});
     }
-    if (q.lastError().isValid()) return {};
+    return !q.lastError().isValid();
+}
+
+QHash<qint64, qint64> Store::unreadSnapshot(const ViewSelector& view, qint64 cutoffFetchedAt,
+                                             const SearchQuery& query, const QSet<qint64>& excludedAccounts,
+                                             const ArticleFlagPreviews& previews, bool* ok) const {
+    if (ok) *ok = false;
+    QHash<qint64, qint64> revisions;
+    if (!visitUnread(view, cutoffFetchedAt, query, excludedAccounts, previews,
+                     [&](qint64 id, qint64 revision, ArticleCursor) { revisions.insert(id, revision); }))
+        return {};
     if (ok) *ok = true;
     return revisions;
+}
+
+std::optional<Store::UnreadSplit> Store::unreadAround(const ViewSelector& view, qint64 cutoffFetchedAt, ArticleCursor pivot,
+                                                      const SearchQuery& query, const QSet<qint64>& excludedAccounts,
+                                                      const ArticleFlagPreviews& previews) const {
+    UnreadSplit split;
+    const bool ok = visitUnread(view, cutoffFetchedAt, query, excludedAccounts, previews,
+                                [&](qint64 id, qint64 revision, ArticleCursor at) {
+        if (at > pivot) split.newer.insert(id, revision);
+        else if (at < pivot) split.older.insert(id, revision);
+    });
+    if (!ok) return std::nullopt;
+    return split;
 }
 
 MarkAllReadResult Store::markAllRead(const ViewSelector& view, qint64 cutoffFetchedAt, const QSet<qint64>& excludedAccounts) {

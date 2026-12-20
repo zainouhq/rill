@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls.Basic as Controls
 import Rill
 
 Rectangle {
@@ -22,6 +23,8 @@ Rectangle {
     property alias viewSwitch: viewSwitch
     readonly property int currentIndex: list.currentIndex
     signal articleActivated(var id)
+    readonly property bool menuOpen: articleMenu.opened       // the context menu keeps the keys
+    property alias contextMenu: articleMenu
 
     // Stack mode: drag from the left edge to pop. Main.qml binds x: paneX + dragOffset.
     property bool stackMode: false
@@ -65,6 +68,45 @@ Rectangle {
         currentArticleId = id
         list.currentIndex = App.articles.rowForArticle(id)
         if (list.currentIndex >= 0) list.positionViewAtIndex(list.currentIndex, ListView.Contain)
+    }
+    // The context menu of the article at `row`, under the pointer (x, y in the row) or, from the keyboard, under the
+    // row. It acts on that article whatever is selected when an item is chosen.
+    function openMenu(row, item, x, y) {
+        if (row < 0 || row >= list.count) return false
+        const d = App.articleMenu(App.articles.articleIdAt(row))
+        if (!d.id) return false
+        articleMenu.articleId = d.id
+        articleMenu.feedId = d.feedId
+        articleMenu.feedTitle = d.feedTitle
+        articleMenu.aboveCount = d.above
+        articleMenu.belowCount = d.below
+        articleMenu.canGoToFeed = d.canGoToFeed
+        articleMenu.canCopySite = d.canCopySite
+        articleMenu.canCopyFeed = d.canCopyFeed
+        articleMenu.canRefresh = d.canRefresh
+        if (!item) {
+            list.positionViewAtIndex(row, ListView.Contain)
+            item = list.itemAtIndex(row)
+            x = 28; y = item ? item.height : 0
+        }
+        const at = item ? item.mapToItem(pane, x, y) : Qt.point(28, 0)
+        articleMenu.popup(pane, at.x, at.y)
+        return true
+    }
+    // The open article stays open and selected in its feed, on whichever page holds it. Another row's feed opens
+    // at its top, as choosing it in the sidebar would.
+    function goToFeed(id) {
+        const open = String(id) === String(currentArticleId)
+        if (!App.showArticleFeed(id, open) || !open) return
+        currentArticleId = id
+        const row = App.articles.navigationRow(-1)      // loads the article's page when it lies past the first one
+        if (row < 0 || String(App.articles.articleIdAt(row)) !== String(id)) return
+        list.currentIndex = row
+        list.positionViewAtIndex(row, ListView.Contain)
+    }
+    Keys.onPressed: event => {
+        if (!Style.isMenuKey(event) || search.hasFocus) return   // the search field keeps its own keys
+        event.accepted = openMenu(list.currentIndex >= 0 ? list.currentIndex : App.articles.rowForArticle(currentArticleId))
     }
     function nextUnread() { const r = App.articles.nextUnreadRow(navigationRow()); if (r >= 0) activate(r) }
     function toggleRead() { if (currentArticleId > 0) App.setRead(currentArticleId, !App.articleDetails(currentArticleId).isRead) }
@@ -168,11 +210,13 @@ Rectangle {
                                                                        NumberAnimation { property: "height"; to: 0; duration: Style.d(Style.clearRow); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeInOutCubic } } } }
         displaced: Transition { NumberAnimation { properties: "y"; duration: Style.d(Style.clearRow); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeInOutCubic } }
         delegate: ArticleRow {
+            id: articleRow
             width: ListView.view.width
             selected: ListView.isCurrentItem
             onActivated: pane.activate(index)
             onReadToggled: App.setRead(model.articleId, !model.isRead)
             onStarToggled: App.setStarred(model.articleId, !model.isStarred)
+            onMenuRequested: (x, y) => pane.openMenu(index, articleRow, x, y)
         }
         onDragEnded: if (contentY < originY - 80) { App.refresh(); pane.pullRefreshing = App.syncing }
 
@@ -237,6 +281,35 @@ Rectangle {
         onClicked: list.model.reload()
         // A background reload can also recover while the button has focus.
         onVisibleChanged: if (!visible && activeFocus) pane.forceActiveFocus()
+    }
+    Controls.Menu {
+        id: articleMenu
+        objectName: "articleMenu"
+        property var articleId: 0
+        property var feedId: 0
+        property string feedTitle: ""
+        property int aboveCount: 0
+        property int belowCount: 0
+        property bool canGoToFeed: false
+        property bool canCopySite: false
+        property bool canCopyFeed: false
+        property bool canRefresh: false
+        background: Rectangle { implicitWidth: Style.fit(240); color: Theme.darkBackground; border.width: 1; border.color: Theme.withAlpha(Theme.foreground, Style.borderAlpha) }
+        MenuEntry { objectName: "goToFeed"; text: "Go to " + (articleMenu.feedTitle || "feed"); enabled: articleMenu.canGoToFeed; implicitWidth: Style.fit(240)
+                    onTriggered: pane.goToFeed(articleMenu.articleId) }
+        MenuEntry { objectName: "copySite"; text: "Copy home page address"; enabled: articleMenu.canCopySite
+                    onTriggered: App.copyFeedAddress(articleMenu.articleId, "site") }
+        MenuEntry { objectName: "copyFeed"; text: "Copy feed address"; enabled: articleMenu.canCopyFeed
+                    onTriggered: App.copyFeedAddress(articleMenu.articleId, "feed") }
+        MenuEntry { objectName: "refreshFeed"; text: "Refresh feed"; enabled: articleMenu.canRefresh
+                    onTriggered: App.openFeedMenuAction(articleMenu.feedId, "refresh") }
+        // Counted when the menu opened, in the list as it is shown: the selected article is never one of them.
+        MenuEntry { objectName: "markAbove"; enabled: articleMenu.aboveCount > 0
+                    text: articleMenu.aboveCount > 0 ? "Mark " + articleMenu.aboveCount + " above as read" : "Mark above as read"
+                    onTriggered: App.markReadAround(articleMenu.articleId, true) }
+        MenuEntry { objectName: "markBelow"; enabled: articleMenu.belowCount > 0
+                    text: articleMenu.belowCount > 0 ? "Mark " + articleMenu.belowCount + " below as read" : "Mark below as read"
+                    onTriggered: App.markReadAround(articleMenu.articleId, false) }
     }
     ViewSwitch { id: viewSwitch; anchors { left: parent.left; right: parent.right; bottom: parent.bottom } }
     Text {

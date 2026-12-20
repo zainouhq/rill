@@ -16,6 +16,7 @@ Item {
     signal activated()
     signal readToggled()
     signal starToggled()
+    signal menuRequested(real x, real y)                     // a right-click, at this point in the row
 
     height: Style.rowHeight
     clip: true
@@ -98,6 +99,7 @@ Item {
         Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.withAlpha(Theme.foreground, 0.08) }
 
         TapHandler { acceptedButtons: Qt.LeftButton; onTapped: row.activated() }
+        TapHandler { acceptedButtons: Qt.RightButton; onTapped: eventPoint => row.menuRequested(eventPoint.position.x, eventPoint.position.y) }
         DragHandler {
             id: drag
             target: null

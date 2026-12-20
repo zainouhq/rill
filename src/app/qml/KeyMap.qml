@@ -47,6 +47,7 @@ QtObject {
             ["Ctrl+M", "reorder local feed or folder in sidebar"],
             ["F2", "edit selected feed or folder in sidebar; move local ones; rename or merge a tag"],
             ["Delete", "remove selected feed, folder or tag in sidebar"],
+            ["Shift+F10 or Menu", "context menu of the selected article or sidebar row"],
             ["Ctrl+L", "save a URL to Read Later"],
             ["Ctrl+,", "settings"],
             ["?", "keyboard shortcuts"],

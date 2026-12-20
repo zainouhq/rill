@@ -85,6 +85,12 @@ Accounts stays hidden until you press `Left` on the subscriptions pane; `Right` 
   on to the next unread article at the end. Press `A` to mark all read. Use
   the Undo button or `Ctrl+Z` to undo the last bulk read in this session.
   Later read changes are preserved. Press `?` for the full list.
+- **Context menus.** Right-click an article, or press `Shift+F10` or the Menu key on the selected one, to
+  go to its feed, copy the feed's address or home page, refresh the feed, or mark the unread articles above
+  or below it as read. Marking covers the whole list as you see it, with its search, view mode and rules, past
+  the rows loaded so far, and never the article itself. The menu shows how many it will mark; articles that
+  arrive while it is open stay unread. Undo restores exactly those articles. The same keys open a sidebar
+  row's menu, where **Refresh folder** fetches every feed in a folder and its subfolders once.
 - **Web page view.** Some feeds carry only a headline. `Right` on an article in the list opens its
   real web page inside Rill: the left panes slide away, `Down` / `Up` and `Space` scroll it,
   `J` / `K` load the next article's page, and `Left` or `Escape` close it. It is for reading: the

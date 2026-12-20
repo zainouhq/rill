@@ -284,7 +284,7 @@ ApplicationWindow {
         AddFeedDialog {
             id: addFeed
             otherModalVisible: addUrl.visible || confirm.visible || editor.visible || freshRss.visible || miniflux.visible
-                               || shortcutsDlg.visible || settingsPage.visible || sidebar.menuOpen || ruleEditor.visible
+                               || shortcutsDlg.visible || settingsPage.visible || win.menuOpen || ruleEditor.visible
                                || tagsDlg.visible || tagEditor.visible || highlightsDlg.visible
             onClosed: win.restoreFocus()
         }
@@ -387,8 +387,10 @@ ApplicationWindow {
         function onArticleOpenRequested(id) { win.openArticle(id) } }
 
     // ---- keyboard map -----------------------------------------------------------
-    readonly property bool keysEnabled: !typing && !modal
-    readonly property bool arrowsEnabled: keysEnabled && !sidebar.menuOpen      // an open menu walks its own items
+    // An open context menu takes the keys: arrows walk its items, and letters must not act behind it.
+    readonly property bool menuOpen: sidebar.menuOpen || articleList.menuOpen
+    readonly property bool keysEnabled: !typing && !modal && !menuOpen
+    readonly property bool arrowsEnabled: keysEnabled
     Shortcut { sequences: ["Left"]; enabled: win.arrowsEnabled; onActivated: win.moveFocus(-1) }
     Shortcut { sequences: ["Right"]; enabled: win.arrowsEnabled; onActivated: win.moveFocus(1) }
     Shortcut { sequences: ["Down"]; enabled: win.arrowsEnabled; onActivated: win.arrowStep(1) }
@@ -443,7 +445,8 @@ ApplicationWindow {
                onActivated: win.toggleShortcuts(); onActivatedAmbiguously: win.toggleShortcuts() }
     // Dialogs first: one opened from Settings sits above it and must close before Settings does.
     Shortcut { sequences: ["Ctrl+,"]; enabled: !dialogs.dialogOpen; onActivated: settingsPage.open ? settingsPage.close() : settingsPage.show() }
-    Shortcut { autoRepeat: false; sequences: ["Escape"]; enabled: !sidebar.pendingDrag; onActivated: {
+    // An open context menu closes on Escape itself, without also going back a pane.
+    Shortcut { autoRepeat: false; sequences: ["Escape"]; enabled: !sidebar.pendingDrag && !win.menuOpen; onActivated: {
         if (shortcutsDlg.open) shortcutsDlg.close(); else if (addFeed.open) addFeed.close(); else if (addUrl.open) addUrl.close(); else if (confirm.open) confirm.close(); else if (editor.open) editor.close(); else if (freshRss.open) freshRss.close(); else if (miniflux.open) miniflux.close()
         else if (tagsDlg.open) tagsDlg.close(); else if (tagEditor.open) tagEditor.close(); else if (highlightsDlg.open) highlightsDlg.close()
         else if (settingsPage.open) settingsPage.close()

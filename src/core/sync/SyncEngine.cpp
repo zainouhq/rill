@@ -36,6 +36,12 @@ SourceCapabilities SyncEngine::capabilities(const AccountRecord& account) const 
     return source ? source->capabilities() : SourceCapabilities{};
 }
 
+bool SyncEngine::refreshes(const AccountRecord& account) const {
+    if (!m_capabilities.isEmpty()) return m_capabilities.contains(account.kind);
+    std::unique_ptr<Source> source(m_factory ? m_factory(account, nullptr) : nullptr);
+    return source != nullptr;
+}
+
 void SyncEngine::setIntervalMinutes(int minutes) {
     minutes = std::max(0, minutes);
     // AppController re-applies every setting on any settings change; restarting the timer each time
@@ -81,6 +87,7 @@ void SyncEngine::queueAccounts(bool force) {
             continue;
         }
         m_jobs.append([this, id = acc.id, force] { runAccount({id, std::nullopt, force, {}}); });
+        queuedAfter(acc.id);
     }
 }
 
@@ -90,12 +97,37 @@ void SyncEngine::refreshFeed(qint64 feedId, JobDone done) {
         if (done) done(std::nullopt);
         return;
     }
-    m_jobs.append([this, id = feed->accountId, feedId, done = std::move(done)] { runAccount({id, feedId, true, done}); });
+    refreshFeeds(feed->accountId, {feedId}, std::move(done));
+}
+
+void SyncEngine::refreshFeeds(qint64 accountId, const QSet<qint64>& feedIds, JobDone done) {
+    if (feedIds.isEmpty()) {
+        if (done) done(QString());
+        return;
+    }
+    if (!done) {
+        if (const auto waiting = m_waitingFeedJobs.value(accountId)) {
+            waiting->onlyFeedIds->unite(feedIds);
+            return;
+        }
+    }
+    // A caller waiting for its answer (the command line) must not wait for feeds others asked for, nor take
+    // their outcome: its job is its own, and nothing joins it.
+    const bool joinable = !done;
+    auto job = std::make_shared<Job>(Job{accountId, feedIds, true, std::move(done)});
+    queuedAfter(accountId);
+    if (joinable) m_waitingFeedJobs.insert(accountId, job);
+    m_jobs.append([this, job] {
+        // From here on the job's feeds are fixed: a later request waits for a job of its own.
+        if (m_waitingFeedJobs.value(job->accountId) == job) m_waitingFeedJobs.remove(job->accountId);
+        runAccount(*job);
+    });
     if (!m_syncing) { setSyncing(true); runNext(); }
 }
 
 void SyncEngine::refreshAccount(qint64 accountId, JobDone done) {
     m_jobs.append([this, accountId, done = std::move(done)] { runAccount({accountId, std::nullopt, true, done}); });
+    queuedAfter(accountId);
     if (!m_syncing) { setSyncing(true); runNext(); }
 }
 
@@ -127,6 +159,7 @@ void SyncEngine::applySubscriptionChange(SubscriptionChange change, Callback<Uni
         return;
     }
     m_jobs.append([this, change, done = std::move(done)] { runChange(change, done); });
+    queuedAfter(change.accountId);
     if (!m_syncing) { setSyncing(true); runNext(); }
 }
 
@@ -350,7 +383,7 @@ void SyncEngine::runAccount(const Job& job) {
             if (!m_store.account(account.id)) { finishAccount(source, account, {}); return; }
             QList<FeedRecord> due;
             for (const auto& f : m_store.feeds(account.id)) {
-                if (job.onlyFeedId) { if (f.id == *job.onlyFeedId) due << f; continue; }
+                if (job.onlyFeedIds) { if (job.onlyFeedIds->contains(f.id)) due << f; continue; }
                 if (job.force || f.nextRefreshAt <= now) due << f;
             }
             SyncCursor cursor; cursor.lastSyncAt = account.lastSyncAt;
