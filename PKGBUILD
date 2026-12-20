@@ -39,7 +39,8 @@ pkgver() {
 
 build() {
     cmake -S "$startdir" -B "$srcdir/build" -G Ninja \
-        -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DRILL_BUILD_TESTS=OFF
+        -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBEXECDIR=lib -DRILL_BUILD_TESTS=OFF \
+        -DRILL_BROWSER_MANIFESTS=ON
     cmake --build "$srcdir/build"
 }
 
