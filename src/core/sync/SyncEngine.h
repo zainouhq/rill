@@ -2,6 +2,7 @@
 #include <QObject>
 #include <QTimer>
 #include <functional>
+#include <memory>
 #include "store/Store.h"
 #include "sources/Source.h"
 #include "sync/ActionQueue.h"
@@ -20,6 +21,8 @@ public:
     void setProviders(const QHash<QString, Provider>& providers);
     void setSourceFactory(SourceFactory f) { m_factory = std::move(f); m_capabilities.clear(); }
     SourceCapabilities capabilities(const AccountRecord& account) const;
+    // Whether a refresh can fetch anything for the account: some provider handles its kind.
+    bool refreshes(const AccountRecord& account) const;
     void applySubscriptionChange(SubscriptionChange change, Callback<Unit> done);
     // Server-side extraction for a remote article. It runs beside sync jobs, not in their queue,
     // two at a time. `started` runs when the request leaves that queue; returning false
@@ -40,6 +43,10 @@ public:
 public slots:
     void refreshAll(bool force = false);
     void refreshFeed(qint64 feedId, JobDone done = {});
+    // Fetches some of an account's feeds. Requests for an account that wait behind other jobs join one job,
+    // which fetches each feed once; each request's done hears how that job ended. A feed removed meanwhile
+    // is skipped. Remote accounts fetch their whole stream either way.
+    void refreshFeeds(qint64 accountId, const QSet<qint64>& feedIds, JobDone done = {});
 
 signals:
     void syncingChanged();
@@ -51,7 +58,7 @@ signals:
     void finished();
 
 private:
-    struct Job { qint64 accountId = 0; std::optional<qint64> onlyFeedId; bool force = false; JobDone done; };
+    struct Job { qint64 accountId = 0; std::optional<QSet<qint64>> onlyFeedIds; bool force = false; JobDone done; };
 
     void queueAccounts(bool force);
     void runNext();
@@ -85,6 +92,7 @@ private:
     int m_fullTextRunning = 0;
     std::function<qint64()> m_now;
     JobDone m_jobDone;   // the running account job's, if it asked for one
+    QHash<qint64, std::shared_ptr<Job>> m_waitingFeedJobs;   // account -> its queued refreshFeeds() job, until it starts
 };
 
 }

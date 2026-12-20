@@ -1807,14 +1807,19 @@ bool Store::setReaderHtml(qint64 articleId, const QString& url, const QString& h
 
 QHash<qint64, qint64> Store::unreadSnapshot(const ViewSelector& view, qint64 cutoffFetchedAt,
                                              const SearchQuery& query, const QSet<qint64>& excludedAccounts,
-                                             const ArticleFlagPreviews& previews, bool* ok) const {
+                                             const ArticleFlagPreviews& previews, std::optional<ArticleRange> range,
+                                             bool* ok) const {
     if (ok) *ok = false;
     QVariantList binds;
     // Keep account, folder, search and cutoff in SQL. Include newly unread
     // rows and check starred membership against the same flags as the UI.
     QSqlQuery snapshot(m_db);
-    const auto where = unreadWhere(snapshot, view, binds, query, excludedAccounts, previews);
+    auto where = unreadWhere(snapshot, view, binds, query, excludedAccounts, previews);
     if (!where) return {};
+    if (range) {
+        *where += range->newer ? " AND (a.published_at, a.id) > (?, ?)" : " AND (a.published_at, a.id) < (?, ?)";
+        binds << range->pivot.publishedAt << range->pivot.id;
+    }
     const auto unread = includeIds("a.is_read = 0", previews.unreadChanges.keys());
     QSqlQuery q(m_db);
     q.prepare(QStringLiteral("SELECT a.id, a.unread_revision, a.is_starred FROM articles a "

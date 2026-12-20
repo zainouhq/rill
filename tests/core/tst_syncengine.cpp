@@ -3,7 +3,9 @@
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QNetworkAccessManager>
+#include <algorithm>
 #include <limits>
+#include <utility>
 #include "store/Store.h"
 #include "Url.h"
 #include "sync/SyncEngine.h"
@@ -934,6 +936,65 @@ private slots:
         QCOMPARE(srv.requests.size(), 1);
         QCOMPARE(srv.requests[0].path, "/b.xml");
         QCOMPARE(s.articles({ViewKind::All}).size(), 2);
+    }
+    // RILL-40: requests for some of an account's feeds that wait behind a running job join one job, which fetches
+    // each feed once; every request still hears how it ended. A feed removed meanwhile is skipped.
+    void refreshFeedsJoinsQueuedRequests() {
+        Store s; QVERIFY(s.open(":memory:"));
+        AccountRecord a; a.kind = "fake"; a.name = "F"; const qint64 acc = s.addAccount(a);
+        AccountRecord b; b.kind = "fake"; b.name = "G"; const qint64 other = s.addAccount(b);
+        const auto add = [&](qint64 account, const QString& url) {
+            FeedRecord f; f.accountId = account; f.url = url; f.title = url; return s.upsertFeed(f);
+        };
+        const qint64 f1 = add(acc, "https://1/feed"), f2 = add(acc, "https://2/feed"), f3 = add(acc, "https://3/feed");
+        const qint64 gone = add(acc, "https://gone/feed"), g1 = add(other, "https://g/feed");
+        struct Recorder : FakeSource {
+            using FakeSource::FakeSource;
+            std::function<void(const QList<FeedRecord>&)> seen;
+            void fetchItems(const QList<FeedRecord>& feeds, const SyncCursor& cursor, Callback<ItemBatch> done) override {
+                if (seen) seen(feeds);
+                FakeSource::fetchItems(feeds, cursor, std::move(done));
+            }
+        };
+        QList<QPair<qint64, QList<qint64>>> batches;
+        QStringList ended;
+        bool nest = true;
+        SyncEngine e(s);
+        e.setClock([] { return kNow; });
+        e.setSourceFactory([&](const AccountRecord& account, QObject* parent) {
+            auto* source = new Recorder(parent);
+            source->seen = [&, id = account.id](const QList<FeedRecord>& feeds) {
+                QList<qint64> ids;
+                for (const auto& f : feeds) ids << f.id;
+                std::sort(ids.begin(), ids.end());
+                batches.append({id, ids});
+                if (!std::exchange(nest, false)) return;
+                const auto report = [&ended](const QString& name) {
+                    return [&ended, name](const std::optional<QString>& error) { ended << name + ":" + error.value_or("none"); };
+                };
+                e.refreshFeeds(acc, {f1, f2}, report("first"));
+                e.refreshFeeds(other, {g1}, report("other"));
+                e.refreshFeeds(acc, {f2, gone}, report("second"));
+                e.refreshFeed(f1, report("feed"));
+                QVERIFY(s.removeFeed(gone));
+            };
+            return source;
+        });
+        RUN_AND_WAIT(e, e.refreshAccount(acc));
+        QCOMPARE(batches.size(), 3);
+        QCOMPARE(batches[0].second.size(), 4);                          // the job that was running
+        QCOMPARE(batches[1], (QPair<qint64, QList<qint64>>{acc, {f1, f2}}));
+        QCOMPARE(batches[2], (QPair<qint64, QList<qint64>>{other, {g1}}));
+        ended.sort();
+        QCOMPARE(ended, (QStringList{"feed:", "first:", "other:", "second:"}));
+        Q_UNUSED(f3);
+
+        // Once the job has started, a new request waits for a job of its own.
+        batches.clear();
+        ended.clear();
+        RUN_AND_WAIT(e, e.refreshFeeds(acc, {f3}));
+        QCOMPARE(batches.size(), 1);
+        QCOMPARE(batches[0], (QPair<qint64, QList<qint64>>{acc, {f3}}));
     }
     void failedSyncWriteKeepsCheckpoint_data() {
         QTest::addColumn<QString>("phase");
