@@ -57,6 +57,7 @@ constexpr auto kVisible = "(a.filtered = 0 OR a.is_starred = 1)";
 
 Store::FilterBudget s_filterBudget;
 int s_orderedWindow = 4096;   // rows read in list order before an account or folder falls back to its feeds
+Store::PageQueryObserver s_pageQueryObserver;
 Store::DecisionReuse s_decisionReuse;
 
 bool hasQueueColumns(const QSqlDatabase& db) {
@@ -1755,9 +1756,10 @@ ArticlePage Store::queryArticles(const ViewSelector& view, const SearchQuery& qu
                              "AND +f.rowid IN (SELECT id FROM page) ORDER BY %3")
                   .arg(sql, aliasedColumns(fields), order);
     }
+    if (highlight) binds << *match;
+    if (s_pageQueryObserver) s_pageQueryObserver(sql, binds);
     q.prepare(sql);
     for (const auto& b : binds) q.addBindValue(b);
-    if (highlight) q.addBindValue(*match);
     return readPage(q, highlight);
 }
 
@@ -2667,6 +2669,10 @@ FilterRule normalized(FilterRule rule) {
 
 Store::FilterBudget Store::setFilterBudget(FilterBudget budget) { return std::exchange(s_filterBudget, budget); }
 int Store::setOrderedWindow(int rows) { return std::exchange(s_orderedWindow, std::max(rows, 1)); }
+
+Store::PageQueryObserver Store::setPageQueryObserver(PageQueryObserver observer) {
+    return std::exchange(s_pageQueryObserver, std::move(observer));
+}
 
 QString Store::scopeFeeds(const ViewSelector& view, QVariantList& binds) const {
     if (view.kind == ViewKind::Feed) {

@@ -2635,6 +2635,165 @@ private slots:
         QVERIFY2(snapshot.openSnapshot(path, &error), qPrintable(error));
         QCOMPARE(snapshot.articles({ViewKind::All}).size(), 2);
     }
+    // RILL-61: every page of All Articles, in both directions, walks the publication-time index
+    // instead of sorting the library, and the pages meet exactly despite repeated timestamps and
+    // articles arriving between them.
+    void allArticlesPagesWalkThePublishedIndex() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("pages.db");
+        Store s; QVERIFY(s.open(path));
+        const auto f = makeFixture(&s);
+        QList<qint64> feeds{f.feedA, f.feedB};
+        for (int i = 0; i < 4; ++i) {
+            FeedRecord extra; extra.accountId = f.acc; extra.url = QString("https://extra/%1").arg(i); extra.title = extra.url;
+            feeds << s.upsertFeed(extra);
+        }
+        FilterRule sponsored; sponsored.pattern = "Sponsored";
+        QVERIFY(s.saveFilterRule(sponsored).error.isEmpty());
+        // 555 stories in groups of 37 sharing a timestamp: 200-row pages end inside a group.
+        constexpr qint64 base = 1700000000;
+        const auto story = [](const QString& guid, const QString& title, qint64 at) {
+            auto it = item(guid, title, 1, "<p>full text</p>");
+            it.publishedAt = QDateTime::fromSecsSinceEpoch(at, QTimeZone::UTC);
+            return it;
+        };
+        QHash<qint64, QList<ParsedItem>> byFeed;
+        for (int i = 0; i < 555; ++i)
+            byFeed[feeds[i % feeds.size()]] << story(QString::number(i), (i % 41 == 5 ? "Sponsored " : "Story ")
+                                                     + QString::number(i), base - (i / 37) * 60);
+        for (auto it = byFeed.cbegin(); it != byFeed.cend(); ++it) QVERIFY(s.upsertArticles(it.key(), *it, 100).ok);
+        for (const auto& row : s.articles({ViewKind::All, 0, 0, ViewFilter::All, true}, 1000)) {
+            if (row.id % 3 == 0) s.setRead(row.id, true);
+            if (row.id % 7 == 0) s.setStarred(row.id, true);   // a starred sponsored story stays listed
+        }
+
+        const auto cleanup = qScopeGuard([] { QSqlDatabase::removeDatabase("pages"); });
+        auto db = QSqlDatabase::addDatabase("QSQLITE", "pages");
+        db.setDatabaseName(path);
+        QVERIFY(db.open());
+        // The list as a reader sees it, sorted here rather than by SQLite.
+        const auto expected = [&db] {
+            QSqlQuery q(db);
+            QList<ArticleCursor> keys;
+            if (!q.exec("SELECT published_at, id FROM articles WHERE filtered = 0 OR is_starred = 1")) return keys;
+            while (q.next()) keys << ArticleCursor{q.value(0).toLongLong(), q.value(1).toLongLong()};
+            std::sort(keys.begin(), keys.end(), std::greater<>());
+            return keys;
+        };
+        QString sql;
+        QVariantList binds;
+        const auto previous = Store::setPageQueryObserver([&](const QString& text, const QVariantList& values) {
+            sql = text; binds = values;
+        });
+        const auto restore = qScopeGuard([&] { Store::setPageQueryObserver(previous); });
+        const auto plan = [&db, &sql, &binds] {
+            QSqlQuery q(db);
+            if (!q.prepare("EXPLAIN QUERY PLAN " + sql)) return q.lastError().text();
+            for (const auto& b : binds) q.addBindValue(b);
+            if (!q.exec()) return q.lastError().text();
+            QStringList steps;
+            while (q.next()) steps << q.value(3).toString();
+            return steps.join('\n');
+        };
+        const auto walksIndex = [](const QString& steps, const QString& step) {
+            return steps.contains(step) && !steps.contains("TEMP B-TREE") && steps.count('\n') == 0;
+        };
+        const auto keysOf = [](const QList<ArticleRecord>& rows) {
+            QList<ArticleCursor> keys;
+            for (const auto& row : rows) keys << ArticleCursor{row.publishedAt, row.id};
+            return keys;
+        };
+
+        // The first page reads the index from its start: no full scan, no sort.
+        const ViewSelector all;
+        auto page = s.articlePage(all);
+        QVERIFY(page.ok);
+        QString steps = plan();
+        QVERIFY2(walksIndex(steps, "SCAN a USING INDEX articles_published"), qPrintable(steps));
+        const auto before = expected();
+        QCOMPARE(keysOf(page.rows), before.mid(0, ArticlePage::size));
+        QVERIFY(page.next);
+        QCOMPARE(*page.next, before[ArticlePage::size - 1]);
+        QCOMPARE(page.next->publishedAt, before[ArticlePage::size].publishedAt);   // the boundary splits a group
+        for (const auto& row : page.rows) QVERIFY(row.contentHtml.isEmpty() && row.bodyText.isEmpty());   // metadata only
+
+        // Articles arrive between pages: newer ones, one sharing the boundary's timestamp (a higher
+        // id, so above the boundary) and one older than everything.
+        QVERIFY(s.upsertArticles(feeds[1], {story("new-top", "New top", base + 60),
+                                            story("new-tie", "New tie", page.next->publishedAt),
+                                            story("new-bottom", "New bottom", base - 3600 * 24)}, 200).ok);
+        const auto after = expected();
+        QCOMPARE(after.size(), before.size() + 3);
+        QList<ArticleCursor> walked = keysOf(page.rows);
+        auto cursor = page.next;
+        int deep = 0;
+        while (cursor) {
+            page = s.articlePage(all, {}, cursor);
+            QVERIFY(page.ok);
+            steps = plan();
+            QVERIFY2(walksIndex(steps, "SEARCH a USING INDEX articles_published (published_at<?)"), qPrintable(steps));
+            QVERIFY(!page.rows.isEmpty());
+            QVERIFY(page.rows.first().publishedAt <= cursor->publishedAt);
+            walked += keysOf(page.rows);
+            cursor = page.next;
+            ++deep;
+        }
+        QVERIFY(deep >= 2);
+        // Each pre-existing article exactly once in order, the new bottom one at the end; nothing above a page read later.
+        QList<ArticleCursor> wanted = before.mid(0, ArticlePage::size);
+        for (const auto& key : after) if (key < before[ArticlePage::size - 1]) wanted << key;
+        QCOMPARE(walked, wanted);
+        QCOMPARE(walked.last().id, after.last().id);
+
+        // Back up from the oldest article, ascending through the same index, to the newest.
+        QList<ArticleCursor> upward;
+        std::optional<ArticleCursor> top = after.last();
+        int up = 0;
+        while (top) {
+            page = s.newerArticles(all, {}, *top, {}, {});
+            QVERIFY(page.ok);
+            steps = plan();
+            QVERIFY2(walksIndex(steps, "SEARCH a USING INDEX articles_published (published_at>?)"), qPrintable(steps));
+            if (page.rows.isEmpty()) break;
+            const auto keys = keysOf(page.rows);
+            upward = keys + upward;
+            if (page.next) QCOMPARE(page.rows.size(), ArticlePage::size);
+            top = page.rows.size() == ArticlePage::size ? std::optional(keys.first()) : std::nullopt;
+            ++up;
+            if (up == 1) {
+                // One more arrives at the top while paging up; the walk reaches it.
+                QVERIFY(s.upsertArticles(feeds[2], {story("newest", "Newest", base + 120)}, 300).ok);
+            }
+        }
+        const auto latest = expected();
+        QCOMPARE(upward, latest.mid(0, latest.size() - 1));
+        QCOMPARE(upward.first().publishedAt, base + 120);
+
+        // Rows hidden by the list (read during a clear-read session) keep the same walk.
+        QSet<qint64> hidden;
+        for (int i = 0; i < 40; i += 3) hidden.insert(latest[i].id);
+        page = s.articlePage(all, {}, {}, hidden);
+        steps = plan();
+        QVERIFY2(walksIndex(steps, "SCAN a USING INDEX articles_published"), qPrintable(steps));
+        for (const auto& row : page.rows) QVERIFY(!hidden.contains(row.id));
+        QCOMPARE(page.rows.size(), ArticlePage::size);
+
+        // Narrower views keep their own indexes.
+        page = s.articlePage({ViewKind::All, 0, 0, ViewFilter::Unread}, {}, latest[300]);
+        steps = plan();
+        QVERIFY2(steps.contains("articles_unread"), qPrintable(steps));
+        page = s.articlePage({ViewKind::All, 0, 0, ViewFilter::Starred});
+        steps = plan();
+        QVERIFY2(steps.contains("articles_starred"), qPrintable(steps));
+        page = s.articlePage({ViewKind::Feed, f.feedA}, {}, latest[300]);
+        steps = plan();
+        QVERIFY2(steps.contains("articles_feed_pub"), qPrintable(steps));
+        // A broad search starts from its matches.
+        page = s.articlePage(all, "story");
+        QVERIFY(page.ok && !page.rows.isEmpty());
+        steps = plan();
+        QVERIFY2(steps.contains("VIRTUAL TABLE"), qPrintable(steps));
+    }
     void snapshotRequiresHiddenArticleColumns() {
         QTemporaryDir dir;
         const auto path = dir.filePath("partial.db");

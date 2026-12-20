@@ -313,6 +313,11 @@ public:
     // its feeds' index: 16 times the page, at least this and at most 32768 (or this, if larger).
     // Returns the previous value.
     static int setOrderedWindow(int rows);
+    // For tests: called with the SQL and bind values of each article list statement that reads its
+    // page in a single ordered query (any view, search or not, but not an account or folder page
+    // read through its window or its feeds), just before it runs. Returns the previous observer.
+    using PageQueryObserver = std::function<void(const QString& sql, const QVariantList& binds)>;
+    static PageQueryObserver setPageQueryObserver(PageQueryObserver observer);
     // Whether a feed, folder or account view under Unread or Starred, or walking Next unread, reads
     // its feeds' own index instead of the flag's, because the library has a large backlog
     // elsewhere. It changes only which index SQLite reads, never the rows. Held until this Store
