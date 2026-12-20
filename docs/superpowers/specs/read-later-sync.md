@@ -564,8 +564,10 @@ Store hands out segments and snapshots as bytes with their names and takes other
 - **A change no op can carry** is left out on its own: a highlight stays local with its note (the
   write-back keeps highlights the merge has never known, before or after the write) and the rest of
   its link syncs. Such a highlight goes with its link when another device deletes the link (logged).
-  Any other change no op can carry is reverted by the write-back; no writer in the app makes one
-  (hashes are SHA-1, uids 32 hex digits, titles are cut, saves dated at most now). A save
+  A link whose save no op can carry stays as it is until another device changes the same link,
+  which then writes over it. Any other change no op can carry is reverted by the write-back. No
+  writer in the app makes one (hashes are SHA-1, uids 32 hex digits, titles are cut, saves dated at
+  most now); RILL-58 should show the warning these log. A save
   dated past the device's clock (saved while it ran ahead) is sent dated now. Nothing waits, so a
   link never sends stale values back over what other devices changed.
 - **Stored sync state this version cannot read** keeps only that link marked: the user's write
