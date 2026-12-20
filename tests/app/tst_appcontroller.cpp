@@ -2096,6 +2096,43 @@ private slots:
         QVERIFY(e.store.article(rowsA[0].id)->isRead);
         QCOMPARE(e.store.unreadCount({ViewKind::Feed, fx.feedB}), 2);
     }
+    // In Today, a menu opened before midnight marks nothing after it: the list it counted belonged to the
+    // previous day. Within the day it marks as anywhere else.
+    void markAroundInTodayStopsWhenTheDayMoves_data() {
+        QTest::addColumn<QString>("zone");
+        QTest::newRow("UTC") << "UTC";
+        QTest::newRow("Los Angeles") << "America/Los_Angeles";
+        QTest::newRow("Kiritimati") << "Pacific/Kiritimati";
+    }
+    void markAroundInTodayStopsWhenTheDayMoves() {
+        QFETCH(QString, zone);
+        Env e;
+        const QTimeZone tz(zone.toUtf8());
+        QDateTime now({2026, 12, 19}, {23, 50}, tz);
+        e.c.setClock([&now] { return now; });
+        e.c.setViewMode(int(ViewFilter::All));
+        addDated(e.store, e.local(), "https://today/feed", {
+            {"late", QDateTime({2026, 12, 19}, {23, 0}, tz)},
+            {"noon", QDateTime({2026, 12, 19}, {12, 0}, tz)},
+            {"morning", QDateTime({2026, 12, 19}, {8, 0}, tz)},
+            {"yesterday", QDateTime({2026, 12, 18}, {22, 0}, tz)},
+        });
+        e.c.selectView(int(ViewKind::Today), 0);
+        QCOMPARE(listed(*e.c.articles()), QStringList({"late", "noon", "morning"}));
+        const qint64 noon = idOf(e.store, "noon");
+        QCOMPARE(e.c.articleMenu(noon)["below"].toInt(), 1);            // morning, not yesterday
+        QCOMPARE(e.c.markReadAround(noon, false), 1);
+        QVERIFY(e.store.article(idOf(e.store, "morning"))->isRead);
+        QVERIFY(!e.store.article(idOf(e.store, "yesterday"))->isRead);
+
+        QCOMPARE(e.c.articleMenu(noon)["above"].toInt(), 1);
+        now = QDateTime({2026, 12, 20}, {0, 10}, tz);
+        QSignalSpy toast(&e.c, &AppController::toast);
+        QCOMPARE(e.c.markReadAround(noon, true), 0);
+        QCOMPARE(toast.count(), 1);
+        QCOMPARE(toast.first().at(0).toString(), "The day changed, so nothing was marked as read.");
+        QVERIFY(!e.store.article(idOf(e.store, "late"))->isRead);
+    }
     // What the article menu offers: nothing an account cannot do, no address that is not a web page, and never the
     // credentials a feed address may carry.
     void articleMenuOffersOnlyWhatTheArticleSupports() {
