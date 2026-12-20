@@ -13,6 +13,10 @@ qt_add_executable(tst_articledocument tst_articledocument.cpp)
 target_link_libraries(tst_articledocument PRIVATE rillreader Qt6::Test)
 add_test(NAME tst_articledocument COMMAND tst_articledocument)
 
+qt_add_executable(tst_offlineimagecache tst_offlineimagecache.cpp ../core/FakeHttpServer.h ../core/FakeHttpServer.cpp)
+target_link_libraries(tst_offlineimagecache PRIVATE rillreader Qt6::Test Qt6::Sql)
+add_test(NAME tst_offlineimagecache COMMAND tst_offlineimagecache)
+
 qt_add_executable(tst_readerextractor tst_readerextractor.cpp ../core/FakeHttpServer.h ../core/FakeHttpServer.cpp)
 target_link_libraries(tst_readerextractor PRIVATE rillreader Qt6::Test Qt6::WebEngineQuick)
 rill_add_reader_resources(tst_readerextractor)

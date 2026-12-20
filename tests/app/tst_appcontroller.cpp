@@ -3511,6 +3511,115 @@ private slots:
         for (const auto& a : arts) if (a.url == "https://example.com/b") { QCOMPARE(a.title, a.url); found = true; }
         QVERIFY(found);
     }
+    // Saving a page stores its images for offline reading and a re-save that drops one forgets it.
+    // A saved page renders its copies, only while remote images load. Blocked, nothing is fetched.
+    void savedPageImagesFollowSaves() {
+        FakeEnv e;
+        FakeHttpServer site;
+        const QByteArray gif = QByteArray::fromBase64("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==");
+        for (const char* name : {"/a.gif", "/b.gif", "/c.gif"}) site.routeStatic(name, 200, gif + name, {{"Content-Type", "image/gif"}});
+        QNetworkAccessManager nam;
+        OfflineImageCache cache(e.store, &nam, e.dir.filePath("images"));
+        e.settings.setOfflineImages(true);
+        e.c.setOfflineImages(&cache);
+        QVERIFY(cache.enabled() && cache.downloadsAllowed());
+        const qint64 account = e.store.accountByKind("readlater")->id;
+        QSignalSpy toast(&e.c, &AppController::toast);
+        e.extractor.result = ExtractResult{true, "Page", QString(), "<p>Text</p><img src=\"/a.gif\"><img src=\"/b.gif\">", QString()};
+        QVERIFY(e.c.addReadLater(site.baseUrl() + "/page"));
+        QTRY_COMPARE(toast.count(), 1);
+        QTRY_COMPARE(cache.imageCount(), 2);
+        e.extractor.result.contentHtml = "<p>Text</p><img src=\"/a.gif\">";
+        QVERIFY(e.c.addReadLater(site.baseUrl() + "/page"));
+        QTRY_COMPARE(toast.count(), 2);
+        QCOMPARE(cache.imageCount(), 1);
+        const QUrl a(site.baseUrl() + "/a.gif");
+        QVERIFY(!cache.localUrl(account, a).isEmpty());
+        const qint64 id = e.store.articles({ViewKind::ReadLater, 0}).first().id;
+        const QVariantMap content = e.c.articleContent(id, false);
+        QVERIFY(e.c.renderArticle(content, false).contains("src=\"" + cache.localUrl(account, a).toString() + "\""));
+        // Rendering the open page again (a restyle, a Clear) never fetches; opening it does.
+        cache.clear();
+        const auto beforeRender = site.requests.size();
+        QVERIFY(!e.c.renderArticle(content, false).contains("rill-image:"));
+        QTest::qWait(100);
+        QCOMPARE(site.requests.size(), beforeRender);
+        QCOMPARE(cache.pendingDownloads(), 0);
+        e.c.articleContent(id, false);
+        QTest::qWait(100);
+        QCOMPARE(cache.imageCount(), 0);                         // reading the text is not opening it
+        e.c.cacheSavedPage(id);
+        QTRY_COMPARE(cache.imageCount(), 1);
+
+        e.settings.setRemoteImages(false);
+        QVERIFY(!e.c.renderArticle(e.c.articleContent(id, false), false).contains("rill-image:"));
+        const auto requests = site.requests.size();
+        e.extractor.result.contentHtml = "<p>Other</p><img src=\"/c.gif\">";
+        QVERIFY(e.c.addReadLater(site.baseUrl() + "/other"));
+        QTRY_COMPARE(toast.count(), 3);
+        QTest::qWait(100);
+        QCOMPARE(site.requests.size(), requests);
+        QCOMPARE(cache.imageCount(), 1);
+        // Feed articles never use the copies.
+        e.settings.setRemoteImages(true);
+        const qint64 feed = e.addFeedWithArticles("https://feed.test/feed", 1);
+        const qint64 article = e.store.articles({ViewKind::Feed, feed}).first().id;
+        QCOMPARE(e.c.articleContent(article, false).value("savedAccount").toLongLong(), 0);
+    }
+    // A link saved without its page gets its images once Reader View extracts it later.
+    void readerTextOfASavedPageIsCached() {
+        FakeEnv e;
+        FakeHttpServer site;
+        site.routeStatic("/r.gif", 200, QByteArray::fromBase64("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="), {{"Content-Type", "image/gif"}});
+        QNetworkAccessManager nam;
+        OfflineImageCache cache(e.store, &nam, e.dir.filePath("images"));
+        e.settings.setOfflineImages(true);
+        e.c.setOfflineImages(&cache);
+        QSignalSpy toast(&e.c, &AppController::toast);
+        e.extractor.result = ExtractResult{false, QString(), QString(), QString(), "offline"};
+        QVERIFY(e.c.addReadLater(site.baseUrl() + "/page"));
+        QTRY_COMPARE(toast.count(), 1);
+        const qint64 id = e.store.articles({ViewKind::ReadLater, 0}).first().id;
+        QCOMPARE(cache.imageCount(), 0);
+        e.extractor.result = ExtractResult{true, "Page", QString(), "<p>Text</p><img src=\"/r.gif\">", QString()};
+        QSignalSpy ready(&e.c, &AppController::readerReady);
+        e.c.requestReader(id);
+        QTRY_COMPARE(ready.count(), 1);
+        QTRY_COMPARE(cache.imageCount(), 1);
+    }
+    // At startup, copies no saved page shows go before the limit applies.
+    void startupRemovesOrphanedCopies() {
+        FakeEnv e;
+        FakeHttpServer site;
+        const QByteArray gif = QByteArray::fromBase64("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==");
+        site.routeStatic("/a.gif", 200, gif, {{"Content-Type", "image/gif"}});
+        site.routeStatic("/b.gif", 200, gif + "b", {{"Content-Type", "image/gif"}});
+        QNetworkAccessManager nam;
+        e.settings.setOfflineImages(true);
+        const qint64 feed = e.store.feeds(e.store.accountByKind("readlater")->id).first().id;
+        const qint64 kept = e.store.saveReadLater(feed, site.baseUrl() + "/kept", 1);
+        e.store.setReadLaterContent(kept, "Kept", {}, "<img src=\"/a.gif\">");
+        const qint64 gone = e.store.saveReadLater(feed, site.baseUrl() + "/gone", 2);
+        e.store.setReadLaterContent(gone, "Gone", {}, "<img src=\"/b.gif\">");
+        const QString dir = e.dir.filePath("images");
+        {
+            OfflineImageCache first(e.store, &nam, dir);
+            first.restore(true, true, 250ll * 1024 * 1024);
+            first.fillSavedPages();
+            QTRY_COMPARE(first.imageCount(), 2);
+        }
+        QSqlQuery q(QSqlDatabase::database(QSqlDatabase::connectionNames().first()));
+        QVERIFY(q.exec(QStringLiteral("DELETE FROM articles WHERE id = %1").arg(gone)));
+        OfflineImageCache cache(e.store, &nam, dir);
+        QCOMPARE(cache.imageCount(), 2);
+        e.settings.setOfflineImageLimitMB(1000);
+        e.c.setOfflineImages(&cache);
+        QCOMPARE(cache.limit(), 1000ll * 1024 * 1024);           // in force at once: a download meanwhile evicts by it
+        QCOMPARE(cache.imageCount(), 2);                         // the sweep waits for the event loop
+        QTRY_COMPARE(cache.imageCount(), 1);
+        QCOMPARE(cache.limit(), 1000ll * 1024 * 1024);
+        QCOMPARE(cache.pendingDownloads(), 0);                   // a start fetches nothing
+    }
     void addReadLaterIsStoreFirst() {
         FakeEnv e;
         e.extractor.result = ExtractResult{true, "Great Article", "Alice", "<p>full content</p>", QString()};
