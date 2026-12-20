@@ -21,17 +21,13 @@ import secrets
 import urllib.parse
 import xml.etree.ElementTree as ET
 
-from rlsync import Interrupted, SyncError
+from rlsync import AuthError, Interrupted, SyncError  # noqa: F401 (AuthError is part of this interface)
 
 CONFLICT_MARKERS = (".sync-conflict-", " (conflicted copy", "-conflict-")
 
 
 class Conflict(SyncError):
     """A conditional write found a different version than expected."""
-
-
-class AuthError(SyncError):
-    """The storage refused the credentials. Nothing was written."""
 
 
 class FolderTransport:

@@ -14,7 +14,8 @@ Layout on the shared storage (the same for both transports):
 No two devices ever write the same path, so a synchronized folder never makes conflict copies of
 sync data and a WebDAV server never sees two writers race for one resource.
 
-The library is a state-based CRDT keyed by the saved item's uid (Rill's saved_items.uid):
+The library is a state-based CRDT with one record per saved link, the identity Rill already
+deduplicates saves by (guid = url); each save carries its uid (Rill's saved_items.uid):
 
 - every component of an item (a save, a value of read, starred, title or a tag, a delete, a
   highlight, a note version, a highlight removal) carries the dot (device:seq) of the op that made
@@ -52,6 +53,10 @@ COMPACT_AFTER_SEGMENTS = 8           # own segments before a device writes a sna
 
 class SyncError(Exception):
     """A transport or format problem that leaves the local library as it was."""
+
+
+class AuthError(SyncError):
+    """The storage refused the credentials. Nothing was written; the edits wait in the outbox."""
 
 
 class DuplicateDevice(SyncError):
@@ -177,9 +182,14 @@ def join_highlight(a, a_ctx: dict, b, b_ctx: dict):
     elif mb and not covered(mb["dot"], a_ctx):
         out["made"] = copy.deepcopy(mb)
     out["note_quote"] = a["note_quote"] or b["note_quote"]
-    out["notes"] = join_components(a["notes"], a_ctx, b["notes"], b_ctx)
+    ctx = vmax(a_ctx, b_ctx)
+    superseded = set(a["superseded"]) | set(b["superseded"])
+    # A note version an edit replaced is gone for good; its entry is kept only until the context
+    # covers its dot, after which any copy that turns up is dropped by the join itself.
+    out["notes"] = {d: v for d, v in join_components(a["notes"], a_ctx, b["notes"], b_ctx).items()
+                    if d not in superseded}
     out["removals"] = join_components(a["removals"], a_ctx, b["removals"], b_ctx)
-    out["superseded"] = sorted(set(a["superseded"]) | set(b["superseded"]))
+    out["superseded"] = sorted(d for d in superseded if not covered(d, ctx))
     if not (out["made"] or out["notes"] or out["removals"]):
         return None
     return out
@@ -191,20 +201,27 @@ def join_item(a, a_ctx: dict, b, b_ctx: dict):
     out["url"] = a["url"] or b["url"]
     out["origin"] = sorted(set(a["origin"]) | set(b["origin"]) | set(a["saves"]) | set(b["saves"]))
     out["saves"] = join_components(a["saves"], a_ctx, b["saves"], b_ctx)
+    ctx = vmax(a_ctx, b_ctx)
+    replaced = set(a["replaced"]) | set(b["replaced"])
+
+    def live(register, components):
+        return {d: v for d, v in components.items() if f"{register}|{d}" not in replaced}
     for field in ("title", "read", "starred"):
-        out[field] = join_components(a[field], a_ctx, b[field], b_ctx)
+        out[field] = live(field, join_components(a[field], a_ctx, b[field], b_ctx))
     for key in set(a["tags"]) | set(b["tags"]):
-        value = join_components(a["tags"].get(key, {}), a_ctx, b["tags"].get(key, {}), b_ctx)
+        value = live("tag:" + key, join_components(a["tags"].get(key, {}), a_ctx, b["tags"].get(key, {}), b_ctx))
         if value:
             out["tags"][key] = value
-    out["replaced"] = sorted(set(a["replaced"]) | set(b["replaced"]))
+    # A replaced value is dropped at once. Its entry stays only until the context covers the value's
+    # dot: from then on a late copy of it is dropped by the join, so the list does not grow.
+    out["replaced"] = sorted(e for e in replaced if not covered(e.split("|", 1)[1], ctx))
     out["deletes"] = join_components(a["deletes"], a_ctx, b["deletes"], b_ctx)
     for hid in set(a["highlights"]) | set(b["highlights"]):
         h = join_highlight(a["highlights"].get(hid), a_ctx, b["highlights"].get(hid), b_ctx)
         if h:
             out["highlights"][hid] = h
     if not (out["saves"] or out["title"] or out["read"] or out["starred"] or out["tags"] or out["deletes"]
-            or out["highlights"]):
+            or out["highlights"] or out["replaced"]):
         return None
     return out
 
@@ -229,21 +246,22 @@ def join(left: dict, right: dict) -> dict:
 def op_delta(op: dict) -> dict:
     delta = empty_state()
     kind, dot, hlc = op["type"], op["dot"], op["hlc"]
-    uids = op.get("uids") or [op["uid"]]
-    for uid in uids:
+    # A record per link, the identity Rill already deduplicates saves by (guid = url). Each save
+    # carries its uid: a link saved on two devices before they met has two, in one record.
+    for link in [op["url"]]:
         item = empty_item()
         item["url"] = op["url"]
         item["origin"] = sorted(op.get("origin", []))
         item["replaced"] = sorted(op.get("replaces", []))
         if kind == "save":
-            item["saves"] = {dot: op["saved_at"]}
+            item["saves"] = {dot: [op["saved_at"], op["uid"]]}
             item["read"] = {dot: [False, hlc]}
             if op.get("title"):
                 item["title"] = {dot: [op["title"], hlc]}
         elif kind == "set":
             item[op["field"]] = {dot: [op["value"], hlc]}
         elif kind == "tag":
-            key = tag_key(op["label"])
+            key = op.get("key") or tag_key(op["label"])     # the sender's key: Unicode tables differ
             item["tags"][key] = {dot: [op["on"], hlc]}
             if op["on"]:
                 delta["labels"][key] = [tag_label(op["label"]), hlc, dot]
@@ -256,7 +274,7 @@ def op_delta(op: dict) -> dict:
             h = empty_highlight()
             h["note_quote"] = op.get("quote")
             h["notes"] = {dot: [op["text"], hlc]}
-            h["superseded"] = [op["base"]] if op.get("base") else []
+            h["superseded"] = sorted(op.get("bases", []))
             item["highlights"][op["hid"]] = h
         elif kind == "unhighlight":
             h = empty_highlight()
@@ -266,7 +284,7 @@ def op_delta(op: dict) -> dict:
             item["deletes"] = {dot: {"hlc": hlc, "seen": dict(op["seen"])}}
         else:
             raise SyncError(f"unknown op {kind}")
-        delta["items"][uid] = item
+        delta["items"][link] = item
     return delta
 
 
@@ -344,7 +362,7 @@ def describe_highlight(hid: str, h: dict) -> dict:
 
 
 def groups(state: dict) -> dict:
-    """Records of the same link are one item: two devices that saved it offline made two uids."""
+    """The saved links, each as a one-record group (records are keyed by link)."""
     by_url = {}
     for uid, rec in state["items"].items():
         if rec["saves"]:
@@ -353,7 +371,7 @@ def groups(state: dict) -> dict:
 
 
 def merged(state: dict, uids) -> dict:
-    """The union of a link's records (different uids never remove each other's components)."""
+    """The union of a group's records."""
     rec = empty_item()
     for uid in uids:
         rec = join_item(rec, {}, state["items"][uid], {})
@@ -378,9 +396,10 @@ def view(state: dict) -> dict:
                                                                        key=lambda kv: (kv[1]["made"]["start"]
                                                                                        if kv[1]["made"] else 0, kv[0]))
                       if highlight_alive(h)]
-        items.append({"uid": uids[0], "uids": uids, "url": url,
+        saved_uids = sorted({v[1] for v in rec["saves"].values()})
+        items.append({"uid": saved_uids[0], "uids": saved_uids, "url": url,
                       "title": register_value(rec["title"], rec["replaced"], "title") or url,
-                      "saved_at": min(rec["saves"].values()),
+                      "saved_at": min(v[0] for v in rec["saves"].values()),
                       "read": bool(register_value(rec["read"], rec["replaced"], "read")),
                       "starred": bool(register_value(rec["starred"], rec["replaced"], "starred")),
                       "tags": tags, "highlights": highlights})
@@ -389,7 +408,7 @@ def view(state: dict) -> dict:
             continue          # alive, or still waiting for its save to arrive
         notes = [describe_highlight(h, v) for h, v in sorted(rec["highlights"].items()) if v["notes"] or v["made"]]
         if notes:
-            recovered.append({"url": rec["url"], "uid": uid, "notes": notes})
+            recovered.append({"url": rec["url"], "notes": notes})
     return {"items": items, "deleted": deleted, "recovered": recovered}
 
 
@@ -411,7 +430,7 @@ def strip_seen(rec: dict, seen: dict):
     for field in ("title", "read", "starred"):
         out[field] = unseen(rec[field])
     out["tags"] = {k: unseen(v) for k, v in rec["tags"].items() if unseen(v)}
-    out["replaced"] = rec["replaced"]
+    out["replaced"] = rec["replaced"]        # until covered: a replaced value may still arrive
     for hid, h in rec["highlights"].items():
         kept = empty_highlight()
         kept["made"] = h["made"] if h["made"] and not covered(h["made"]["dot"], seen) else None
@@ -420,7 +439,8 @@ def strip_seen(rec: dict, seen: dict):
         kept["superseded"] = h["superseded"]
         if kept["made"] or kept["notes"] or kept["removals"]:
             out["highlights"][hid] = kept
-    if not (out["saves"] or out["title"] or out["read"] or out["starred"] or out["tags"] or out["highlights"]):
+    if not (out["saves"] or out["title"] or out["read"] or out["starred"] or out["tags"] or out["highlights"]
+            or out["replaced"]):
         return None
     return copy.deepcopy(out)
 
@@ -434,12 +454,28 @@ def compact(state: dict, now_ms: int, retention_ms: int = RETENTION_MS) -> dict:
         if not is_deleted(rec) or max(d["hlc"][0] for d in rec["deletes"].values()) >= now_ms - retention_ms:
             continue
         seen = seen_by(rec["deletes"])
+        if any(seq > state["ctx"].get(dev, 0) for dev, seq in seen.items()):
+            # Something the delete saw has not reached this device yet. Dropped now, the tombstone
+            # could not stop that write when it arrives: keep it until this device has it all.
+            continue
         for uid in uids:
             kept = strip_seen(state["items"][uid], seen)
             if kept:
                 out["items"][uid] = kept
             else:
                 del out["items"][uid]
+    # A record whose saves were all collected shows only its notes (as recovered notes). Read,
+    # starred, title, tag, delete and removal values left on it by devices that were away can never
+    # show again, so they go too; the join drops the same parts on every other device.
+    for uid, rec in list(out["items"].items()):
+        if rec["saves"] or not rec["origin"] or not all(covered(d, state["ctx"]) for d in rec["origin"]):
+            continue
+        highlights = {h: {**v, "removals": {}} for h, v in rec["highlights"].items() if v["made"] or v["notes"]}
+        if highlights or rec["replaced"]:
+            out["items"][uid] = {**empty_item(), "url": rec["url"], "origin": rec["origin"], "highlights": highlights,
+                                 "replaced": rec["replaced"]}
+        else:
+            del out["items"][uid]
     return out
 
 
@@ -461,8 +497,10 @@ def parse_segment_name(name: str):
         return None
 
 
-def snapshot_name(seq: int) -> str:
-    return f"snap-{seq:012d}.json"
+def snapshot_name(seq: int, data: bytes) -> str:
+    """A rewritten snapshot never reuses a name: a reader that joined one name has joined exactly
+    those bytes, so a later compaction at the same sequence still reaches every device."""
+    return f"snap-{seq:012d}-{hashlib.sha256(data).hexdigest()[:16]}.json"
 
 
 def check_envelope(doc, kind: str, device: str):
@@ -474,22 +512,26 @@ def check_envelope(doc, kind: str, device: str):
         raise NewerFormat(f"{kind} version {doc['version']} is newer than {VERSION}")
     if doc.get("device") != device:
         raise SyncError(f"{kind} belongs to {doc.get('device')}, found under {device}")
-    if sha256(doc.get("body")) != doc.get("sha256"):
+    if not isinstance(doc.get("body"), str) or \
+            hashlib.sha256(doc["body"].encode()).hexdigest() != doc.get("sha256"):
         raise SyncError(f"{kind} checksum mismatch")
 
 
-def encode(kind: str, device: str, body) -> bytes:
-    return canonical({"format": FORMAT, "version": VERSION, "kind": kind, "device": device,
-                      "body": body, "sha256": sha256(body)})
+def encode(kind: str, device: str, body, version: int = VERSION) -> bytes:
+    """The body travels as a JSON text inside the envelope and the checksum covers that text's
+    UTF-8 bytes as written, so a reader never re-serializes to check it."""
+    text = canonical(body).decode()
+    return canonical({"format": FORMAT, "version": version, "kind": kind, "device": device,
+                      "body": text, "sha256": hashlib.sha256(text.encode()).hexdigest()})
 
 
 def decode(data: bytes, kind: str, device: str):
     try:
         doc = json.loads(data.decode())
+        check_envelope(doc, kind, device)
+        return json.loads(doc["body"])
     except (UnicodeDecodeError, json.JSONDecodeError) as e:
         raise SyncError(f"unreadable {kind}: {e}") from None
-    check_envelope(doc, kind, device)
-    return doc["body"]
 
 
 # ---------------------------------------------------------------------------------------------
@@ -519,10 +561,11 @@ class Device:
         self.transport = transport
         self.rng = random.Random(seed)
         self.crash_after_segments = None      # test hook for an interrupted pull
+        self.crash_after_upload = False       # test hook: stop after the segment landed, before recording it
         os.makedirs(profile_dir, exist_ok=True)
         if not self.load():
             self.state, self.hlc, self.seq, self.outbox = empty_state(), [0, 0], 0, []
-            self.head_etag, self.head_cache, self.joined = None, {}, {}
+            self.head_etag, self.head_cache, self.joined, self.snapshot = None, {}, {}, None
             self.save_profile()
         self.stats = {"applied_ops": 0, "skipped": []}
 
@@ -539,12 +582,14 @@ class Device:
             return False
         self.state, self.hlc, self.seq, self.outbox = p["state"], p["hlc"], p["seq"], p["outbox"]
         self.head_etag, self.head_cache, self.joined = p["head_etag"], p["head_cache"], p["joined"]
+        self.snapshot = p["snapshot"]
         self.rng.setstate(tuple(p["rng"][0:1]) + (tuple(p["rng"][1]),) + tuple(p["rng"][2:]))
         return True
 
     def save_profile(self):
         p = {"state": self.state, "hlc": self.hlc, "seq": self.seq, "outbox": self.outbox,
              "head_etag": self.head_etag, "head_cache": self.head_cache, "joined": self.joined,
+             "snapshot": self.snapshot,
              "rng": list(self.rng.getstate())}
         tmp = self._profile_path() + ".tmp"
         with open(tmp, "w") as f:
@@ -579,10 +624,9 @@ class Device:
         return groups(self.state).get(url)
 
     def _uid(self, url):
-        uids = self._group(url)
-        if not uids:
+        if not self._group(url):
             raise KeyError(f"{self.id} has no saved item for {url}")
-        return uids[0]
+        return min(v[1] for v in self.state["items"][url]["saves"].values())
 
     def _emit(self, op: dict):
         self.seq += 1
@@ -601,13 +645,13 @@ class Device:
         if fields["type"] == "set":
             fields["replaces"] = live_dots(rec[fields["field"]], rec["replaced"], fields["field"])
         elif fields["type"] == "tag":
-            key = tag_key(fields["label"])
+            key = fields["key"] = tag_key(fields["label"])
             fields["replaces"] = live_dots(rec["tags"].get(key, {}), rec["replaced"], "tag:" + key)
         return self._emit({"uid": uid, "url": url, "origin": sorted(rec["saves"]), **fields})
 
     def save(self, url: str, title: str = None):
         uids = self._group(url)      # a deleted item keeps its record: saving it again revives the same uid
-        uid = uids[0] if uids else f"{self.rng.getrandbits(128):032x}"
+        uid = self._uid(url) if uids else f"{self.rng.getrandbits(128):032x}"
         replaces = []
         if uids:
             rec = merged(self.state, uids)
@@ -643,8 +687,9 @@ class Device:
 
     def note(self, hid, text):
         url, h = self._find_highlight(hid)
-        base, _, _ = note_view(h)
-        return self._edit(url, type="note", hid=hid, text=text, base=base,
+        # Every version shown, the conflicting copies included: editing the note resolves them.
+        bases = sorted(d for d in h["notes"] if d not in set(h["superseded"]))
+        return self._edit(url, type="note", hid=hid, text=text, bases=bases,
                           quote=h["made"]["quote"] if h["made"] else h["note_quote"])
 
     def unhighlight(self, hid):
@@ -654,13 +699,43 @@ class Device:
     def delete(self, url):
         uids = self._group(url)
         rec = merged(self.state, uids)
-        return self._emit({"type": "delete", "uids": uids, "uid": uids[0], "url": url, "origin": sorted(rec["saves"]),
+        return self._emit({"type": "delete", "uid": self._uid(url), "url": url, "origin": sorted(rec["saves"]),
                            "seen": dict(self.state["ctx"])})
 
     # --- publishing
 
     def _dir(self, device=None):
         return f"devices/{device or self.id}"
+
+    def published(self) -> int:
+        return self.seq - len(self.outbox)
+
+    def _check_own_dir(self, first: int):
+        """Stops if another installation publishes as this device: a copied profile or a restored
+        backup reuses this id, so its dots would collide with ours and edits would be lost."""
+        got = self.transport.get(f"{self._dir()}/head.json")
+        if got is not None and got[1] != self.head_etag:
+            try:
+                head = decode(got[0], "head", self.id)
+            except SyncError:
+                head = None
+            if head and head["seq"] > self.published():
+                raise DuplicateDevice(f"another installation publishes as {self.id} (its head is at {head['seq']})")
+        for name in self.transport.list(self._dir()):
+            seg = parse_segment_name(name)
+            if not seg or seg[1] < first or name == segment_name(first, first + len(self.outbox[:SEGMENT_MAX_OPS]) - 1):
+                continue
+            got = self.transport.get(f"{self._dir()}/{name}")
+            try:
+                ops = decode(got[0], "segment", self.id)["ops"] if got else None
+            except SyncError:
+                # Our own earlier attempt, damaged on the storage, under another range than this
+                # retry writes: readers would stop at it for good, so it goes.
+                self.transport.delete(f"{self._dir()}/{name}")
+                continue
+            mine = {o["dot"]: o for o in self.outbox}
+            if ops is not None and any(mine.get(o["dot"]) != o for o in ops):
+                raise DuplicateDevice(f"another installation publishes as {self.id} ({name})")
 
     def publish(self, interrupt_after_bytes=None):
         """Writes the outbox as one new segment, then the head. A retry after any failure writes the
@@ -673,6 +748,7 @@ class Device:
         data = encode("segment", self.id, {"first": first, "last": last, "ops": ops})
         self.transport.ensure_dir(self._dir())
         self.transport.remove_partials(self._dir())     # our own earlier interrupted attempts
+        self._check_own_dir(first)
         if not self.transport.create(path, data, interrupt_after_bytes=interrupt_after_bytes):
             existing = self.transport.get(path)
             if existing is None or existing[0] != data:
@@ -688,22 +764,32 @@ class Device:
                         # profile is writing as this device too. Stop before either loses data.
                         raise DuplicateDevice(f"another installation publishes as {self.id}")
                     self.transport.replace(path, data, None)
+        if self.crash_after_upload:
+            self.crash_after_upload = False
+            raise Interrupted(f"{self.id} stopped after uploading {path}")
         self.outbox = self.outbox[len(ops):]
         self.save_profile()
         self.write_head()
         return True
 
-    def write_head(self, snapshot=None):
-        body = {"seq": self.seq - len(self.outbox), "ctx": self.state["ctx"], "hlc": self.hlc,
-                "updated_ms": self.now(), "snapshot": snapshot}
+    def write_head(self):
+        body = {"seq": self.published(), "ctx": self.state["ctx"], "hlc": self.hlc,
+                "updated_ms": self.now(), "snapshot": self.snapshot}
         path = f"{self._dir()}/head.json"
         self.transport.ensure_dir(self._dir())
         try:
             self.head_etag = self.transport.replace(path, encode("head", self.id, body), self.head_etag)
         except SyncError:
-            # Our cached ETag is stale (a restore, or a server that rewrote it): we are still the only
-            # writer, so read the current one and write over it.
+            # Our cached ETag is stale (a lost reply, or a server that rewrote the file). Write over
+            # it only if the head there is not ahead of us: then another installation uses our id.
             current = self.transport.get(path)
+            if current is not None:
+                try:
+                    theirs = decode(current[0], "head", self.id)
+                except SyncError:
+                    theirs = None
+                if theirs and theirs["seq"] > body["seq"]:
+                    raise DuplicateDevice(f"another installation publishes as {self.id}") from None
             self.head_etag = self.transport.replace(path, encode("head", self.id, body), current[1] if current else None)
         self.save_profile()
 
@@ -713,33 +799,48 @@ class Device:
         return sorted(name for name in self.transport.list("devices") if name != self.id)
 
     def pull(self):
-        """Applies everything new from the other devices in one transaction: the profile is
-        written once at the end, so a crash in between leaves the previous library."""
+        """Applies everything new from the other devices in one transaction: the state, the clock,
+        the joined snapshots and the cached heads are written together at the end, so a crash or a
+        transport error in between leaves the previous library and a retry fetches the same files."""
         state, hlc = copy.deepcopy(self.state), list(self.hlc)
         joined = dict(self.joined)
         applied = 0
         plans = {}
         heads = {}
+        published = self.published()
+
+        def observe(h):
+            nonlocal hlc
+            if (hlc[0], hlc[1]) < (h[0], h[1]):
+                hlc = [h[0], h[1]]
+
         for dev in self.devices():
-            head = self._read_head(dev)
-            if head is False:
+            status, head, etag = self._read_head(dev)
+            if status == "unchanged":
                 continue          # unchanged since everything it announced was applied
-            heads[dev] = head
+            heads[dev] = (head, etag)
+            if head and head["ctx"].get(self.id, 0) > published:
+                raise DuplicateDevice(f"{dev} has seen {self.id}:{head['ctx'][self.id]}, beyond what this "
+                                      f"installation published ({published})")
             files = self.transport.list(self._dir(dev))
             segs = sorted(p for p in (parse_segment_name(n) for n in files) if p)
             have = state["ctx"].get(dev, 0)
-            todo = [s for s in segs if s[1] > have]
-            plans[dev] = (files, todo)
+            plans[dev] = [s for s in segs if s[1] > have]
             # Join every snapshot a device writes, not only after a gap: its compaction dropped
             # what its tombstones had seen, and the join drops the same here. A device that only
             # read the segments would keep those parts and could bring them back later.
             snaps = sorted(n for n in files if n.startswith("snap-") and n.endswith(".json"))
-            if snaps and joined.get(dev) != snaps[-1]:
-                snap = self._read_snapshot(dev, snaps[-1])
+            name = head["snapshot"] if head and head.get("snapshot") in files else (snaps[-1] if snaps else None)
+            if name and joined.get(dev) != name:
+                snap = self._read_snapshot(dev, name)
                 if snap is not None:
-                    state = join(state, snap)
-                    joined[dev] = snaps[-1]
-        for dev, (files, todo) in plans.items():
+                    if snap["state"]["ctx"].get(self.id, 0) > published:
+                        raise DuplicateDevice(f"{dev}'s snapshot has seen dots of {self.id} this installation "
+                                              "never published")
+                    state = join(state, snap["state"])
+                    observe(snap["hlc"])
+                    joined[dev] = name
+        for dev, todo in plans.items():
             for first, last in todo:
                 have = state["ctx"].get(dev, 0)
                 if last <= have:
@@ -747,8 +848,8 @@ class Device:
                 if first > have + 1:
                     self.stats["skipped"].append(f"{dev}: gap before {first}")
                     break
-                got = self.transport.get(f"{self._dir(dev)}/{segment_name(first, last)}")
                 try:
+                    got = self.transport.get(f"{self._dir(dev)}/{segment_name(first, last)}")
                     if got is None:
                         raise SyncError("segment vanished")
                     body = decode(got[0], "segment", dev)
@@ -756,29 +857,35 @@ class Device:
                     if (body["first"], body["last"]) != (first, last) or len(ops) != last - first + 1 or \
                             [dot_parts(o["dot"]) for o in ops] != [(dev, s) for s in range(first, last + 1)]:
                         raise SyncError("segment does not match its name")
+                except (DuplicateDevice, AuthError):
+                    raise
                 except SyncError as e:
-                    # Not yet complete, damaged or newer: apply nothing from it or after it, retry later.
+                    # Unreachable, incomplete, damaged or newer: apply nothing from it or after it.
                     self.stats["skipped"].append(f"{dev}/{segment_name(first, last)}: {e}")
                     break
                 for op in ops:
                     if dot_parts(op["dot"])[1] <= have:
                         continue
                     state = apply_op(state, op)
-                    if (hlc[0], hlc[1]) < (op["hlc"][0], op["hlc"][1]):
-                        hlc = [op["hlc"][0], op["hlc"][1]]
+                    observe(op["hlc"])
                     applied += 1
                 if self.crash_after_segments is not None:
                     self.crash_after_segments -= 1
                     if self.crash_after_segments <= 0:
                         self.crash_after_segments = None
                         raise Interrupted(f"{self.id} stopped during pull")
-        for dev, head in heads.items():
-            # Skip a device's files on later pulls only once everything its head announces is here:
-            # a synchronized folder can deliver the head before the segment it describes.
-            if head is None or state["ctx"].get(dev, 0) < head["seq"]:
-                self.head_cache.pop(dev, None)
+        cache = dict(self.head_cache)
+        for dev, (head, etag) in heads.items():
+            # Skip a device's files on later pulls only once everything its head announces is here,
+            # its snapshot included: a synchronized folder can deliver the head before its files.
+            done = head is not None and state["ctx"].get(dev, 0) >= head["seq"] and \
+                (not head.get("snapshot") or joined.get(dev) == head["snapshot"])
+            if done:
+                cache[dev] = etag
+            else:
+                cache.pop(dev, None)
         changed = applied or joined != self.joined
-        self.state, self.hlc, self.joined = state, hlc, joined
+        self.state, self.hlc, self.joined, self.head_cache = state, hlc, joined, cache
         self.stats["applied_ops"] += applied
         self.save_profile()
         if changed:
@@ -788,27 +895,27 @@ class Device:
         return applied
 
     def _read_head(self, dev):
-        path = f"{self._dir(dev)}/head.json"
+        """("unchanged", None, etag), or ("read", head or None, etag). Caches nothing."""
         cached = self.head_cache.get(dev)
-        got = self.transport.get(path, if_none_match=cached)
+        got = self.transport.get(f"{self._dir(dev)}/head.json", if_none_match=cached)
         if got == "not-modified":
-            return False
+            return "unchanged", None, cached
         if got is None:
-            return None
-        self.head_cache[dev] = got[1]
+            return "read", None, None
         try:
-            return decode(got[0], "head", dev)
+            return "read", decode(got[0], "head", dev), got[1]
         except SyncError as e:
             self.stats["skipped"].append(f"{dev}/head.json: {e}")
-            self.head_cache.pop(dev, None)
-            return None
+            return "read", None, None
 
     def _read_snapshot(self, dev, name):
-        got = self.transport.get(f"{self._dir(dev)}/{name}")
         try:
+            got = self.transport.get(f"{self._dir(dev)}/{name}")
             if got is None:
                 raise SyncError("snapshot vanished")
             return decode(got[0], "snapshot", dev)
+        except AuthError:
+            raise
         except SyncError as e:
             self.stats["skipped"].append(f"{dev}/{name}: {e}")
             return None
@@ -821,14 +928,12 @@ class Device:
         while self.outbox:
             self.publish()
         snap = compact(self.state, self.now())
-        name = snapshot_name(self.seq)
-        path = f"{self._dir()}/{name}"
-        if not self.transport.create(path, encode("snapshot", self.id, snap)):
-            existing = self.transport.get(path)
-            self.transport.replace(path, encode("snapshot", self.id, snap), existing[1] if existing else None)
-        self.state = snap
+        data = encode("snapshot", self.id, {"state": snap, "hlc": self.hlc})
+        name = snapshot_name(self.seq, data)
+        self.transport.create(f"{self._dir()}/{name}", data)      # an existing one has these bytes
+        self.state, self.snapshot = snap, name
         self.save_profile()
-        self.write_head(snapshot=name)
+        self.write_head()
         lowest = self.seq
         for dev in self.devices():
             got = self.transport.get(f"{self._dir(dev)}/head.json")
@@ -851,5 +956,6 @@ class Device:
         return removed
 
     def sync(self):
-        self.publish()
+        while self.outbox:
+            self.publish()
         return self.pull()

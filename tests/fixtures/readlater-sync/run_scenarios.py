@@ -287,11 +287,12 @@ def scenario_interrupted_writes(w: World):
 
     # 3. The device stops after the segment landed but before it recorded that: the retry is a no-op.
     a.tag(URLS[2], "once")
-    with open(os.path.join(a.profile, "profile.json"), "rb") as f:
-        saved = f.read()
-    a.publish()
-    with open(os.path.join(a.profile, "profile.json"), "wb") as f:
-        f.write(saved)     # as if the crash came before the outbox was cleared
+    a.crash_after_upload = True
+    try:
+        a.publish()
+        raise Failure("the publish should have stopped after the upload")
+    except Interrupted:
+        pass
     a = w.reload("a")
     check(len(a.outbox) == 1, "the restarted device still holds the op it already sent")
     a.publish()
@@ -321,8 +322,7 @@ def scenario_interrupted_writes(w: World):
     check(item(b.view(), URLS[0])["read"] and item(b.view(), URLS[1])["read"], "the retried pull applies both")
 
     # 5. A newer Rill's data is refused without touching the library.
-    newer = rlsync.canonical({"format": rlsync.FORMAT, "version": rlsync.VERSION + 1, "kind": "segment",
-                              "device": "dev-z", "body": {}, "sha256": rlsync.sha256({})})
+    newer = rlsync.encode("segment", "dev-z", {}, version=rlsync.VERSION + 1)
     a.transport.ensure_dir("devices/dev-z")
     a.transport.create("devices/dev-z/" + rlsync.segment_name(1, 1), newer)
     w.carry()
@@ -337,7 +337,7 @@ def scenario_interrupted_writes(w: World):
         {"type": "set", "uid": "0" * 32, "url": URLS[0], "origin": [], "field": "starred", "value": True,
          "dot": "dev-y:1", "hlc": [START_MS, 0, "dev-y"]}]})
     a.transport.ensure_dir("devices/dev-y")
-    a.transport.create("devices/dev-y/" + rlsync.segment_name(1, 1), good.replace(b'"value":true', b'"value":false'))
+    a.transport.create("devices/dev-y/" + rlsync.segment_name(1, 1), good.replace(b'\\"value\\":true', b'\\"value\\":false'))
     w.carry()
     before = b.view()
     b.pull()
@@ -346,6 +346,25 @@ def scenario_interrupted_writes(w: World):
     a.transport.delete("devices/dev-y/" + rlsync.segment_name(1, 1))
     w.carry()
 
+    # 8. A segment request fails (a timeout) during a pull: the rest applies, nothing is marked
+    #    seen, and the next pull fetches the segment.
+    a.tag(URLS[2], "after a timeout")
+    a.publish()
+    w.carry()
+    real_get = b.transport.get
+
+    def flaky_get(path, if_none_match=None):
+        if "/seg-" in path:
+            b.transport.get = real_get
+            raise rlsync.SyncError(f"GET {path}: timed out")
+        return real_get(path, if_none_match)
+    b.transport.get = flaky_get
+    b.pull()
+    check("after a timeout" not in item(b.view(), URLS[2])["tags"], "nothing from the failed request")
+    b = w.reload("b")
+    b.pull()
+    check("after a timeout" in item(b.view(), URLS[2])["tags"], "the next pull, after a restart, fetches it")
+
     # 7. A copy of a's profile (a restored backup) publishes as dev-a too: the second one to reach
     #    a segment name stops instead of overwriting the first.
     twin_profile = os.path.join(w.tmp, "profile-a-twin")
@@ -353,16 +372,23 @@ def scenario_interrupted_writes(w: World):
     twin = Device(a.id, twin_profile, w.clock, w.transport("a") if w.kind == "webdav" else a.transport)
     a.tag(URLS[3], "from a")
     twin.tag(URLS[3], "from the twin")
+    twin.set_starred(URLS[3])          # two edits: its segment's name differs from a's
     a.publish()
     try:
         twin.publish()
         raise Failure("the twin should have stopped")
     except rlsync.DuplicateDevice as e:
         w.notes.append(f"cloned profile detected: {e}")
-    check(len(twin.outbox) == 1, "the twin keeps its edit")
+    check(len(twin.outbox) == 2, "the twin keeps its edits")
     w.carry()
     b.pull()
     check("from a" in item(b.view(), URLS[3])["tags"], "the first writer's segment is intact")
+    w.carry()
+    try:
+        twin.pull()     # b's head has seen a dot of dev-a the twin never published
+        raise Failure("the twin should not pull as dev-a either")
+    except rlsync.DuplicateDevice:
+        pass
     return w.converge("a", "b")
 
 
@@ -555,6 +581,77 @@ def scenario_resave_after_collection(w: World):
     return view
 
 
+def scenario_repeat_compaction(w: World):
+    a, b, _ = seed(w)
+    c = w.device("c")
+    w.converge("a", "b", "c")
+    url = URLS[2]
+    # a deletes while b, offline, saves the link again. c reads everything a writes.
+    w.clock.advance(HOUR_MS)
+    a.delete(url)
+    b.save(url)
+    b.tag(url, "mine")
+    a.publish()
+    w.carry()
+    c.pull()
+    w.clock.advance(10 * DAY_MS)
+    a.compact()                 # the tombstone has not expired: the snapshot keeps it
+    w.carry()
+    c.pull()
+    first = c.joined.get(a.id)
+    w.clock.advance(200 * DAY_MS)
+    a.compact()                 # nothing new from a, but the tombstone is gone now
+    check(a.snapshot != first, "a rewritten snapshot takes a new name")
+    if w.kind == "folder":
+        # The new snapshot first reaches c's folder incomplete.
+        w.carry(truncate={f"devices/{a.id}/{a.snapshot}": 60})
+        c.pull()
+        check(c.joined.get(a.id) == first, "an incomplete snapshot is not joined")
+        check(a.id not in c.head_cache, "and the head announcing it is not marked seen")
+    w.carry()
+    c.pull()
+    check(c.joined.get(a.id) == a.snapshot, "the complete snapshot is joined")
+    b.sync()
+    w.carry()
+    view = w.converge("a", "b", "c")
+    back = item(view, url)
+    check(back["tags"] == ["mine"] and back["title"] == url,
+          f"every device drops what the expired delete saw, c included: {back}")
+    w.notes.append(f"second compaction at one sequence: {first} then {a.snapshot}; c rejoined")
+    return view
+
+
+def scenario_skewed_bootstrap(w: World):
+    a, b, _ = seed(w)
+    w.clock.advance(HOUR_MS)
+    a.compact()
+    w.carry()
+    # c's clock runs two hours behind and it learns the library from a's snapshot alone.
+    c = w.device("c", skew_ms=-2 * HOUR_MS)
+    w.carry()
+    c.pull()
+    check(not [n for n in a.transport.list(f"devices/{a.id}") if n.startswith("seg-")],
+          "a's segments were compacted away: the snapshot is all c reads")
+    check(tuple(c.hlc) >= tuple(a.hlc), f"joining a snapshot advances the clock: c {c.hlc}, a {a.hlc}")
+    w.clock.advance(60_000)
+    c.tag(URLS[0], "SYNC")          # the same tag key as "Sync": a relabel
+    c.set_title(URLS[0], "Retitled on c")
+    view = w.converge("a", "b", "c")
+    first = item(view, URLS[0])
+    check("SYNC" in first["tags"] and first["title"] == "Retitled on c",
+          f"a later edit from a device that bootstrapped from a snapshot wins: {first}")
+    # Toggling a value many times leaves one value and no history behind it.
+    for i in range(50):
+        c.set_starred(URLS[1], i % 2 == 0)
+    view = w.converge("a", "b", "c")
+    for d in w.devices.values():
+        rec = d.state["items"][URLS[1]]
+        check(len(rec["starred"]) == 1 and not [e for e in rec["replaced"] if e.startswith("starred|")],
+              f"{d.id} keeps one starred value and no replaced entries: {len(rec['starred'])}, {rec['replaced']}")
+    w.notes.append("a skewed device that bootstrapped from a snapshot relabels and retitles last; 50 toggles leave one value")
+    return view
+
+
 def scenario_lost_authorization(w: World):
     a, b, _ = seed(w)
     a.tag(URLS[0], "while signed out")
@@ -589,7 +686,7 @@ def property_trial(seed: int, tmp: str, trace=None):
         devs.append(d)
     journal = {d.id: [] for d in devs}
     applied = {(d.id, e.id): 0 for d in devs for e in devs}
-    snapshots = {}          # device -> (version, its latest compacted library), as on the storage
+    snapshots = {}          # device -> (version, its latest compacted library, its HLC), as on the storage
     joined = set()
     compacted = False
     log = trace if trace is not None else (lambda *a: None)
@@ -598,6 +695,7 @@ def property_trial(seed: int, tmp: str, trace=None):
         if e.id in snapshots and (d.id, e.id, snapshots[e.id][0]) not in joined:
             log(f"{d.id} joins {e.id}'s snapshot")
             d.state = rlsync.join(d.state, snapshots[e.id][1])      # as pull joins each new snapshot
+            d.observe(snapshots[e.id][2])
             joined.add((d.id, e.id, snapshots[e.id][0]))
         ops = journal[e.id]
         n = len(ops) if upto is None else rng.randint(applied[(d.id, e.id)], len(ops))
@@ -633,7 +731,8 @@ def property_trial(seed: int, tmp: str, trace=None):
                 # compaction with every tombstone past its retention, whatever others have seen
                 log(f"{d.id} compacts")
                 d.state = rlsync.compact(d.state, clock.ms + 1000 * DAY_MS)
-                snapshots[d.id] = (snapshots[d.id][0] + 1 if d.id in snapshots else 1, copy.deepcopy(d.state))
+                snapshots[d.id] = (snapshots[d.id][0] + 1 if d.id in snapshots else 1, copy.deepcopy(d.state),
+                                   list(d.hlc))
                 compacted = True
             else:
                 d.delete(rng.choice(live))
@@ -699,6 +798,8 @@ SCENARIOS = {
     "deleted_item": scenario_deleted_item,
     "stale_reconnect": scenario_stale_reconnect,
     "resave_after_collection": scenario_resave_after_collection,
+    "repeat_compaction": scenario_repeat_compaction,
+    "skewed_bootstrap": scenario_skewed_bootstrap,
     "lost_authorization": scenario_lost_authorization,
 }
 
@@ -771,9 +872,9 @@ def measure():
         ops = d.outbox
         seg = rlsync.encode("segment", d.id, {"first": 1, "last": rlsync.SEGMENT_MAX_OPS,
                                               "ops": ops[:rlsync.SEGMENT_MAX_OPS]})
-        snap = rlsync.encode("snapshot", d.id, d.state)
+        snap = rlsync.encode("snapshot", d.id, {"state": d.state, "hlc": d.hlc})
         t0 = time.perf_counter()
-        rlsync.join(rlsync.empty_state(), json.loads(snap)["body"])
+        rlsync.join(rlsync.empty_state(), rlsync.decode(snap, "snapshot", d.id)["state"])
         join_s = time.perf_counter() - t0
         t0 = time.perf_counter()
         rlsync.view(d.state)
@@ -783,6 +884,12 @@ def measure():
         print(f"     snapshot: {len(snap)/1024:.0f} KiB, gzip {len(gzip.compress(snap))/1024:.0f} KiB "
               f"({len(snap)/n:.0f} bytes per item)")
         print(f"     join of the snapshot into an empty library: {join_s*1000:.0f} ms; view: {view_s*1000:.0f} ms (Python)")
+        url = "https://example.org/articles/00000-a-reasonably-long-slug-for-an-article"
+        before = len(rlsync.canonical(d.state["items"][url]))
+        for i in range(1000):
+            d.set_read(url, i % 2 == 0)
+        after = len(rlsync.canonical(d.state["items"][url]))
+        print(f"     one item's record: {before} bytes, {after} bytes after 1,000 more read toggles")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
