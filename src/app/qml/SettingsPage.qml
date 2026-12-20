@@ -10,6 +10,7 @@ FocusScope {
     signal relogin(var accountId)
     signal removeAccount(var accountId)
     signal editHideRule(var rule)          // null adds a rule
+    signal importRequested(string path)    // the OPML file to preview before importing
     signal closed()
     anchors.fill: parent
     visible: open || opacity > 0
@@ -17,7 +18,21 @@ FocusScope {
     z: 55
     Behavior on opacity { NumberAnimation { duration: Style.d(Style.fade) } }
     // forceActiveFocus() on the page later (e.g. after a dialog opened from here closes) returns to the last focused control.
-    function show() { fontField.text = App.settings.readingFont; hiddenCount = App.hideRuleSummary().hidden; open = true; content.forceActiveFocus() }
+    function show() { fontField.text = App.settings.readingFont; hiddenCount = App.hideRuleSummary().hidden; refreshExports(); open = true; content.forceActiveFocus() }
+    property var exportChoices: []
+    // Unread counts change the accounts model all the time. Rebuild the export rows, and lose
+    // keyboard focus on them, only when an account is added, removed or renamed.
+    function refreshExports() {
+        const next = App.exportAccounts()
+        if (JSON.stringify(next) !== JSON.stringify(exportChoices)) exportChoices = next
+    }
+    Connections {
+        target: App.accounts
+        function onRowsInserted() { page.refreshExports() }
+        function onRowsRemoved() { page.refreshExports() }
+        function onModelReset() { page.refreshExports() }
+        function onDataChanged() { page.refreshExports() }
+    }
     function close() { if (!open) return; open = false; closed() }
     // Text buttons in a row of choices: at least as wide as the number buttons.
     FontMetrics { id: buttonFont; font.family: Theme.fontFamily; font.pixelSize: Style.px(13) }
@@ -310,10 +325,19 @@ FocusScope {
 
                 Column { width: parent.width; spacing: 0
                     Text { text: "IMPORT / EXPORT"; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11); font.bold: true; bottomPadding: 8 }
-                    SettingRow { label: "Import OPML"; hint: "adds subscriptions to the Local account"
+                    SettingRow { label: "Import OPML"; hint: "shows what will be added to Local or a FreshRSS or Miniflux account before anything is written"
                         ToolButton { glyph: Icons.plus; label: "Choose file"; onClicked: importDialog.open() } }
-                    SettingRow { label: "Export OPML"; hint: "Local account subscriptions"
-                        ToolButton { glyph: Icons.external; label: "Choose file"; onClicked: exportDialog.open() } }
+                    // One row per account: an export holds only that account's subscriptions.
+                    Repeater {
+                        model: page.exportChoices
+                        SettingRow {
+                            required property var modelData
+                            labelName: "exportOpml"
+                            label: "Export OPML"
+                            hint: modelData.name + " subscriptions"
+                            ToolButton { glyph: Icons.external; label: "Choose file"; onClicked: { exportDialog.accountId = modelData.id; exportDialog.open() } }
+                        }
+                    }
                 }
 
                 Column { width: parent.width; spacing: 0
@@ -328,7 +352,8 @@ FocusScope {
         ToolButton { id: closeButton; anchors { right: parent.right; top: parent.top; margins: 20 } glyph: Icons.close; label: "Close (Esc)"; onClicked: page.close() }   // last in the Tab order
     }
     FileDialog { id: importDialog; title: "Import OPML"; nameFilters: ["OPML files (*.opml *.xml)", "All files (*)"]
-                 onAccepted: App.toast(App.importOpml(decodeURIComponent(selectedFile.toString().replace("file://", "")))) }
+                 onAccepted: page.importRequested(decodeURIComponent(selectedFile.toString().replace("file://", ""))) }
     FileDialog { id: exportDialog; title: "Export OPML"; fileMode: FileDialog.SaveFile; defaultSuffix: "opml"; nameFilters: ["OPML files (*.opml)"]
-                 onAccepted: App.toast(App.exportOpml(decodeURIComponent(selectedFile.toString().replace("file://", "")))) }
+                 property var accountId: null
+                 onAccepted: App.toast(App.exportOpml(decodeURIComponent(selectedFile.toString().replace("file://", "")), accountId)) }
 }

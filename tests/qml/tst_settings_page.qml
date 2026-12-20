@@ -20,6 +20,7 @@ Item {
     SignalSpy { id: closedSpy; target: page; signalName: "closed" }
     SignalSpy { id: editSpy; target: page; signalName: "editHideRule" }
     HideRuleDialog { id: ruleDialog }
+    OpmlImportDialog { id: importDialog }
 
     function find(it, pred) {
         if (pred(it)) return it
@@ -53,6 +54,87 @@ Item {
             mouseWheel(root, 5, root.height - 5, 0, -120)
             compare(root.underTaps, 0); compare(root.underWheels, 0)
             verify(page.open)
+        }
+        // RILL-45: the preview names Local as the default destination, writes nothing, and Esc discards it.
+        function test_opmlImportPreviewsBeforeWriting() {
+            const url = TestSeed.closedUrl() + "opml-preview-feed"
+            const path = TestSeed.writeTempFile("preview.opml", "<opml><body><outline text='Imported' xmlUrl='" + url + "'/>"
+                                                + "<outline text='Alpha' xmlUrl='https://alpha.example/feed'/></body></opml>")
+            verify(path !== "")
+            importDialog.begin(path)
+            tryCompare(importDialog, "opacity", 1)
+            const preview = find(importDialog, c => c.objectName === "opmlPreview")
+            verify(preview.text.indexOf("1 new, 1 already in Local") >= 0, preview.text)
+            keyClick(Qt.Key_Escape)
+            tryVerify(() => !importDialog.visible)
+            compare(TestSeed.localFeedId(url), 0)
+            // Reopened, it offers the import again. (Importing here would refresh and prune the shared seed.)
+            importDialog.begin(path)
+            tryCompare(importDialog, "opacity", 1)
+            const start = find(importDialog, c => c.objectName === "opmlStart")
+            verify(start.visible && start.enabled)
+            keyClick(Qt.Key_Escape)
+            tryVerify(() => !importDialog.visible)
+            compare(TestSeed.localFeedId(url), 0)
+        }
+        // A remote destination shows where nested folders go. With nothing to send, Enter sends nothing.
+        function test_opmlImportRemotePreviewAndEmptyPlan() {
+            const account = TestSeed.addRemoteAccount(false, true)
+            const mapped = TestSeed.writeTempFile("remote.opml", "<opml><body><outline text='Tech'><outline text='Deep'>"
+                                                  + "<outline text='New' xmlUrl='" + TestSeed.closedUrl() + "remote-feed'/></outline></outline></body></opml>")
+            const empty = TestSeed.writeTempFile("empty.opml", "<opml><body>"
+                                                 + "<outline text='Private' xmlUrl='https://me:pw@private.example/feed'/></body></opml>")
+            const combo = find(importDialog, c => c.objectName === "opmlDestination")
+            const choose = () => {
+                for (let i = 0; i < combo.count; ++i)
+                    if (Number(combo.model[i].id) === Number(account)) { combo.currentIndex = i; importDialog.refresh(); return true }
+                return false
+            }
+            importDialog.begin(mapped)
+            tryCompare(importDialog, "opacity", 1)
+            verify(combo.visible)
+            verify(choose())
+            const rows = []
+            ;(function walk(it) { for (let i = 0; i < it.children.length; ++i) { const c = it.children[i]; if (c.objectName === "opmlCategory") rows.push(c); walk(c) } })(importDialog)
+            compare(rows.length, 1)
+            verify(rows[0].text.indexOf("Tech / Deep") === 0, rows[0].text)
+            verify(rows[0].text.indexOf("“Tech › Deep” (new)") > 0, rows[0].text)
+            verify(find(importDialog, c => c.objectName === "opmlStart").enabled)
+            keyClick(Qt.Key_Escape)
+            tryVerify(() => !importDialog.visible)
+
+            importDialog.path = empty
+            importDialog.show()
+            tryCompare(importDialog, "opacity", 1)
+            verify(choose())
+            const preview = find(importDialog, c => c.objectName === "opmlPreview")
+            verify(preview.text.indexOf("0 new") > 0 && preview.text.indexOf("1 that can’t be added") > 0, preview.text)
+            verify(!find(importDialog, c => c.objectName === "opmlStart").enabled)
+            keyClick(Qt.Key_Return)
+            wait(50)
+            verify(!importDialog.running && !importDialog.summary)
+            keyClick(Qt.Key_Escape)
+            tryVerify(() => !importDialog.visible)
+            TestSeed.removeAccount(account)
+        }
+        function test_exportRowPerAccount() {
+            const rows = []
+            ;(function walk(it) { for (let i = 0; i < it.children.length; ++i) { const c = it.children[i]; if (c.labelName === "exportOpml") rows.push(c); walk(c) } })(page)
+            compare(rows.length, App.exportAccounts().length)
+            const local = rows.find(r => r.hint === "Local subscriptions")
+            verify(local)
+            // New unread articles update the accounts model. The focused export button keeps focus.
+            const button = find(local, c => c.label === "Choose file")
+            button.forceActiveFocus()
+            verify(button.activeFocus)
+            const choices = page.exportChoices
+            const feed = TestSeed.addFeedWithUnread(2)
+            verify(feed > 0)
+            TestSeed.removeFeed(feed)
+            wait(50)
+            verify(page.exportChoices === choices, "the export rows were rebuilt")
+            compare(find(page, c => c.labelName === "exportOpml" && c.hint === "Local subscriptions"), local)
+            verify(button.activeFocus)
         }
         function test_remoteImagesHint() {
             const row = find(page, c => c.label === "Load remote images" && c.hint !== undefined)

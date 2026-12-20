@@ -514,8 +514,12 @@ void MinifluxSource::planChange(const std::shared_ptr<Edit>& edit, const Subscri
                 return confirmChange(edit, before, {}, done);
         }
         if (!change.folderRemoteId.isEmpty() && !category) return done(Response::failure("Category no longer available"));
+        // A category named instead of chosen, as an OPML import's, is matched by name or created first.
+        const auto* destination = category ? category : change.category.isEmpty() ? nullptr : categoryNamed(before, change.category);
+        if (!destination && !change.category.isEmpty())
+            return createCategory(edit, [this, edit, done](const SubscriptionSnapshot& after) { planChange(edit, after, done); }, done);
         QJsonObject body{{"feed_url", change.url}};
-        if (category) body.insert("category_id", category->remoteId.toLongLong());
+        if (destination) body.insert("category_id", destination->remoteId.toLongLong());
         edit->posted = true;
         return writeChange(edit, "POST", "feeds", body, done);
     }
@@ -544,7 +548,10 @@ void MinifluxSource::planChange(const std::shared_ptr<Edit>& edit, const Subscri
     case Kind::RemoveFolder: {
         if (!category) return confirmChange(edit, before, {}, done);
         // Miniflux deletes a category's feeds and all their entries, starred ones included.
-        // Refuse unless the server lists the category as empty.
+        // Refuse unless the server lists the category as empty. A feed another client moves
+        // in after this listing is still deleted: no supported version can delete a category
+        // only while it is empty, and the Google Reader API's disable-tag, which moves feeds
+        // out first, loses such a feed too (RILL-65).
         int feeds = 0;
         for (auto it = before.feedFolderRemoteIds.cbegin(); it != before.feedFolderRemoteIds.cend(); ++it)
             feeds += it.value() == change.folderRemoteId;
@@ -568,20 +575,8 @@ void MinifluxSource::moveFeed(const std::shared_ptr<Edit>& edit, const Subscript
     const auto* destination = change.folderRemoteId.isEmpty() ? categoryNamed(before, change.category)
                                                               : listedCategory(before, change.folderRemoteId);
     if (!destination && !change.folderRemoteId.isEmpty()) return done(Response::failure("Category no longer available"));
-    if (!destination) {
-        // A lost reply may follow a created category. Look it up by name before moving.
-        if (change.cancelled && change.cancelled()) return done(Response::failure("Subscription change cancelled"));
-        return m_client.send("POST", "categories", {{"title", change.category}}, [this, edit, done](Result<QJsonDocument> created) {
-            if (!created.ok && created.error.startsWith("auth:")) return done(Response::failure(created.error));
-            listSubscriptions([this, edit, done, created](Result<SubscriptionSnapshot> after) {
-                if (!after.ok) return done(Response::failure(created.ok ? after.error : created.error));
-                if (!categoryNamed(after.value, edit->change.category))
-                    return done(Response::failure(created.ok ? QStringLiteral("Miniflux did not confirm the new category. Refresh and retry.")
-                                                             : created.error));
-                moveFeed(edit, after.value, done);
-            });
-        });
-    }
+    if (!destination)
+        return createCategory(edit, [this, edit, done](const SubscriptionSnapshot& after) { moveFeed(edit, after, done); }, done);
     edit->category = destination->remoteId;
     const auto* feed = listedFeed(before, change.feedRemoteId);
     if (!feed) return done(Response::failure("Subscription no longer available"));
@@ -591,6 +586,23 @@ void MinifluxSource::moveFeed(const std::shared_ptr<Edit>& edit, const Subscript
     QJsonObject body{{"category_id", edit->category.toLongLong()}};
     if (!change.title.isEmpty()) body.insert("title", change.title);
     writeChange(edit, "PUT", "feeds/" + change.feedRemoteId, body, done);
+}
+
+void MinifluxSource::createCategory(const std::shared_ptr<Edit>& edit, std::function<void(const SubscriptionSnapshot&)> next,
+                                    Callback<Unit> done) {
+    using Response = Result<Unit>;
+    // A lost reply may follow a created category. Look it up by name before using it.
+    if (edit->change.cancelled && edit->change.cancelled()) return done(Response::failure("Subscription change cancelled"));
+    m_client.send("POST", "categories", {{"title", edit->change.category}}, [this, edit, next, done](Result<QJsonDocument> created) {
+        if (!created.ok && created.error.startsWith("auth:")) return done(Response::failure(created.error));
+        listSubscriptions([edit, next, done, created](Result<SubscriptionSnapshot> after) {
+            if (!after.ok) return done(Response::failure(created.ok ? after.error : created.error));
+            if (!categoryNamed(after.value, edit->change.category))
+                return done(Response::failure(created.ok ? QStringLiteral("Miniflux did not confirm the new category. Refresh and retry.")
+                                                         : created.error));
+            next(after.value);
+        });
+    });
 }
 
 void MinifluxSource::writeChange(const std::shared_ptr<Edit>& edit, const QByteArray& verb, const QString& path,
@@ -646,6 +658,30 @@ void MinifluxSource::confirmChange(const std::shared_ptr<Edit>& edit, const Subs
     case Kind::RenameFolder: matched = category && category->title == change.title; break;
     case Kind::RemoveFolder: matched = !category; break;
     case Kind::CreateFolder: break;
+    }
+    if (matched && change.kind == Kind::RemoveFolder && !missing.isEmpty()) {
+        // Feeds listed before the delete are gone. Another client may have moved them into the
+        // category, so Miniflux deleted them with it, or removed them itself. Either way the
+        // category is gone and a retry cannot help. The copies Rill stored are the last ones
+        // until the next refresh reconciles them away, so say what was lost. A feed added on
+        // the server since the last refresh has no local title or copies yet.
+        QString title;
+        qsizetype held = 0;
+        for (const auto& local : m_store.feeds(m_account.id))
+            if (missing.contains(local.remoteId)) title = local.title, ++held;
+        const bool one = missing.size() == 1;
+        const auto lost = !one ? QStringLiteral("%1 feeds").arg(missing.size())
+                        : title.isEmpty() ? QStringLiteral("a feed")
+                                          : QStringLiteral("“%1”").arg(title);
+        const auto copies = held == 0 ? QString()
+            : held == missing.size() ? QStringLiteral(" Rill keeps %1 local copies until the next refresh.")
+                                           .arg(one ? QStringLiteral("its") : QStringLiteral("their"))
+                                     : QStringLiteral(" Rill keeps local copies of %1 of them until the next refresh.").arg(held);
+        return done(Result<Unit>::failure(
+            QStringLiteral("Miniflux removed the category, but %1 %2 also gone from the server, with %3 articles, "
+                           "starred ones included. Another client may have moved %4 into the category or removed %4.%5")
+                .arg(lost, one ? QStringLiteral("is") : QStringLiteral("are"), one ? QStringLiteral("its") : QStringLiteral("their"),
+                     one ? QStringLiteral("it") : QStringLiteral("them"), copies)));
     }
     if (!matched || !missing.isEmpty()) {
         const bool definite = !writeError.isEmpty() && !writeError.startsWith("network:") && !writeError.startsWith("bad response:");

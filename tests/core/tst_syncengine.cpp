@@ -462,6 +462,39 @@ private slots:
         QVERIFY(!e.isSyncing());
         QVERIFY(store.feed(f.id)->title != change.title); // only an authoritative listing can confirm it
     }
+    // RILL-45: an import names categories that may not exist yet. Only the chosen account's source sees them.
+    void subscribeCarriesACategoryNameToTheChosenAccountOnly() {
+        Store store; QVERIFY(store.open(":memory:"));
+        AccountRecord a; a.kind = "fake"; a.name = "Server";
+        const auto first = store.addAccount(a), second = store.addAccount(a);
+        SyncEngine e(store);
+        QList<QPair<qint64, SubscriptionChange>> seen;
+        e.setSourceFactory([&](const AccountRecord& account, QObject* parent) {
+            auto* src = new FakeSource(parent);
+            src->caps.subscriptionChanges.insert(SubscriptionChange::Kind::Subscribe);
+            src->onChange = [&, id = account.id](const SubscriptionChange& request, Callback<Unit> done) {
+                seen.append({id, request});
+                done(Result<Unit>::success({}));
+            };
+            return src;
+        });
+        SubscriptionChange change{SubscriptionChange::Kind::Subscribe};
+        change.accountId = second; change.url = "https://example.test/rss"; change.category = "Tech › Deep";
+        int ok = 0, failures = 0;
+        e.applySubscriptionChange(change, [&](Result<Unit> r) { r.ok ? ++ok : ++failures; });
+        // A server ID without the local category it belongs to is not a category name.
+        change.folderRemoteId = "user/-/label/Elsewhere";
+        e.applySubscriptionChange(change, [&](Result<Unit> r) { r.ok ? ++ok : ++failures; });
+        QTRY_VERIFY(!e.isSyncing());
+        QCOMPARE(ok, 1);
+        QCOMPARE(failures, 1);
+        QCOMPARE(seen.size(), 1);
+        QCOMPARE(seen.first().first, second);
+        QCOMPARE(seen.first().second.category, "Tech › Deep");
+        QCOMPARE(seen.first().second.folderId, 0);
+        QVERIFY(seen.first().second.folderRemoteId.isEmpty());
+        QVERIFY(store.feeds(first).isEmpty());
+    }
     void subscriptionChangesRejectUnsupportedForeignAndRemovedTargets() {
         Store store; QVERIFY(store.open(":memory:"));
         AccountRecord a; a.kind = "fake"; a.name = "Server"; a.id = store.addAccount(a);

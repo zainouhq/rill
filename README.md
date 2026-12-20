@@ -41,6 +41,18 @@ Accounts stays hidden until you press `Left` on the subscriptions pane; `Right` 
   address and keeps your articles, stars and reading preference. Press `Delete` in
   the sidebar to review a removal or `Esc` to cancel. Removing a folder moves its
   contents up one level. Removing a feed deletes its articles, including starred ones.
+- **Import and export OPML.** In Settings (`Ctrl+,`) → Import / Export, choose a file to import.
+  Rill shows how many feeds are new and how many you already have before it writes anything. Local is
+  the default and keeps nested folders. A FreshRSS or Miniflux account gets one request per new feed,
+  and each nested folder path becomes one category, such as “Tech › Linux”. Failed feeds are listed
+  with the reason the server or the connection gave, and **Retry failed feeds** sends them again,
+  starting with any the import did not get to. Large imports take a while: like **Add subscription**,
+  Rill first loads each new feed's address itself to learn where it redirects, then confirms the feed
+  against the server's subscription list. The preview compares addresses as written in the file, so
+  a feed you already have under a redirected address counts as new there. The import usually skips
+  it; if the server stopped at another step of a chain of redirects, it is listed as failed instead,
+  and nothing is added twice. Each account has its own export, which leaves out the server address,
+  your user name and credentials in feed addresses.
 - **Reorder Local.** Drag a feed or folder to a row’s top or bottom edge, the center of a
   folder, or the Local heading to move it to the top level. Hover over a closed folder to
   expand it. You can also choose **Reorder…** from the context menu or press `Ctrl+M`
@@ -151,8 +163,12 @@ feed in a named category, so the category cannot be left empty. **Edit
 folder** renames a category. Miniflux deletes a category's feeds and all their
 articles, starred ones included, when the category is deleted, so Rill only
 removes an empty category and never the last one. Move or unsubscribe its feeds
-first. Rill checks the server before and after each change, so retrying after a
-lost reply does not add a second feed or category.
+first. Miniflux cannot delete a category only while it is empty, so a feed that
+another client moves or adds into the category during the removal is deleted
+with it, starred articles included. Rill reports such a loss when it had listed
+the feed, and keeps its local copies until the next refresh. Rill checks the
+server before and after each change, so retrying after a lost reply does not
+add a second feed or category.
 
 Reader View (`T`) first asks Miniflux to fetch the article's full text, using
 the feed's scraper rules, without changing the stored entry. If the server

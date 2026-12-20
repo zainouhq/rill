@@ -103,6 +103,25 @@ private slots:
         QCOMPARE(b.children.first().feeds[0].xmlUrl, "https://deep.example/");
         QCOMPARE(doc.folders[1].children.first().feeds[0].xmlUrl, "https://f.example/");
     }
+    void flattensNestedPathsForFlatCategories() {
+        OpmlDocument doc; QString err;
+        QVERIFY2(Opml::parse(fixture(), doc, &err), qPrintable(err));
+        const auto entries = Opml::entries(doc);
+        QCOMPARE(entries.size(), 3);
+        QCOMPARE(entries[0].feed.xmlUrl, "https://loose.example/rss");
+        QVERIFY(entries[0].path.isEmpty());
+        QCOMPARE(entries[1].path, QStringList{"Tech"});
+        QCOMPARE(entries[2].path, (QStringList{"Tech", "Deep"}));
+        QCOMPARE(entries[2].feed.title, "Nested feed");
+        QCOMPARE(Opml::categoryName({}), QString());
+        QCOMPARE(Opml::categoryName({"Tech"}), "Tech");
+        QCOMPARE(Opml::categoryName({"Tech", "Deep"}), "Tech › Deep");
+        // A literal slash in one folder's name stays distinct from nesting.
+        QVERIFY(Opml::categoryName({"A / B"}) != Opml::categoryName({"A", "B"}));
+        // Untitled levels add nothing; an untitled folder alone is the root.
+        QCOMPARE(Opml::categoryName({"  ", "News ", ""}), "News");
+        QCOMPARE(Opml::categoryName({" "}), QString());
+    }
     void escapesAttributes() {
         OpmlDocument doc;
         doc.rootFeeds.append({"A & B \"quoted\"", "https://x/?a=1&b=2", ""});
