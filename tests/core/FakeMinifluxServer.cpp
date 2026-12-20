@@ -20,6 +20,11 @@ QList<qint64> sorted(const QSet<qint64>& ids) {
 }
 }
 
+bool FakeMinifluxServer::feedHeld() const {
+    // Every entry belongs to feed 3, and Miniflux deletes entries with their feed.
+    return std::any_of(feeds.cbegin(), feeds.cend(), [](const Feed& f) { return f.id == 3; });
+}
+
 int FakeMinifluxServer::feedCount(qint64 category) const {
     return int(std::count_if(feeds.cbegin(), feeds.cend(), [category](const Feed& f) { return f.category == category; }));
 }
@@ -53,7 +58,7 @@ FakeMinifluxServer::FakeMinifluxServer() {
         const auto parts = path.split('/');
         if (parts.value(0) == "entries" && parts.size() >= 2) {
             const auto id = parts[1].toLongLong();
-            if (!entryIds().contains(id)) return error(404, "resource not found");
+            if (!entryIds().contains(id) || !feedHeld()) return error(404, "resource not found");
             if (parts.size() == 2) return json(200, entry(id));
             if (parts.size() == 3 && parts[2] == "fetch-content") return {fullTextStatus, fullText, {}};
             return {404, "404 page not found", {}};
@@ -65,9 +70,7 @@ FakeMinifluxServer::FakeMinifluxServer() {
         const bool starredOnly = q.queryItemValue("starred") == "true";
         if (starredOnly && omitStars) return {200, R"({"total":0,"entries":[]})", {}};
         const bool unreadOnly = q.queryItemValue("status") == "unread";
-        // Every entry belongs to feed 3, and Miniflux deletes entries with their feed.
-        const bool held = std::any_of(feeds.cbegin(), feeds.cend(), [](const Feed& f) { return f.id == 3; });
-        const QList<qint64> ids = !held ? QList<qint64>{} : starredOnly ? sorted(starred) : unreadOnly ? sorted(unread)
+        const QList<qint64> ids = !feedHeld() ? QList<qint64>{} : starredOnly ? sorted(starred) : unreadOnly ? sorted(unread)
                                                                             : QList<qint64>{21, 22, 9007199254740993LL};
         if (onPage) onPage();
         if (offset > 0) {
@@ -113,7 +116,7 @@ FakeHttpServer::Response FakeMinifluxServer::write(const Request& req) {
             else if (entryIds().contains(value.toInteger())) unread.insert(value.toInteger());
         }
     } else if (req.method == "PUT" && parts.size() == 3 && parts[0] == "entries" && parts[2] == "bookmark") {
-        if (!entryIds().contains(id)) return error(500, "store: nothing has been updated");
+        if (!entryIds().contains(id) || !feedHeld()) return error(500, "store: nothing has been updated");
         if (!starred.remove(id)) starred.insert(id);
         ++toggles;
     } else if (req.method == "POST" && parts == QStringList{"feeds"}) {

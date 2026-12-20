@@ -651,20 +651,24 @@ void MinifluxSource::confirmChange(const std::shared_ptr<Edit>& edit, const Subs
     case Kind::CreateFolder: break;
     }
     if (matched && change.kind == Kind::RemoveFolder && !missing.isEmpty()) {
-        // Another client moved these feeds into the category after the listing, and Miniflux
-        // deleted them with it. The category is gone, so a retry would not help.
-        QStringList titles;
+        // Feeds listed before the delete are gone. Another client may have moved them into the
+        // category, so Miniflux deleted them with it, or removed them itself. Either way the
+        // category is gone and a retry cannot help. Rill's copies are the last ones until the
+        // next refresh reconciles them away, so say what was lost.
+        QString title;
         for (const auto& local : m_store.feeds(m_account.id))
-            if (missing.contains(local.remoteId)) titles << QStringLiteral("“%1”").arg(local.title);
+            if (missing.contains(local.remoteId)) title = local.title;
+        const bool one = missing.size() == 1;
         // A feed added on the server since the last refresh has no local title yet.
-        const auto lost = missing.size() > 1 ? QStringLiteral("%1 feeds").arg(missing.size())
-                        : titles.isEmpty()   ? QStringLiteral("a feed")
-                                             : titles.first();
+        const auto lost = !one ? QStringLiteral("%1 feeds").arg(missing.size())
+                        : title.isEmpty() ? QStringLiteral("a feed")
+                                          : QStringLiteral("“%1”").arg(title);
         return done(Result<Unit>::failure(
-            QStringLiteral("Miniflux removed the category, but %1 %2 gone from the server too. Another client may have "
-                           "moved %3 into the category meanwhile. Refresh to update Rill.")
-                .arg(lost, missing.size() == 1 ? QStringLiteral("is") : QStringLiteral("are"),
-                     missing.size() == 1 ? QStringLiteral("it") : QStringLiteral("them"))));
+            QStringLiteral("Miniflux removed the category, but %1 %2 also gone from the server, with %3 articles, "
+                           "starred ones included. Another client may have moved %4 into the category or removed "
+                           "%4. Rill keeps %3 local copies until the next refresh.")
+                .arg(lost, one ? QStringLiteral("is") : QStringLiteral("are"), one ? QStringLiteral("its") : QStringLiteral("their"),
+                     one ? QStringLiteral("it") : QStringLiteral("them"))));
     }
     if (!matched || !missing.isEmpty()) {
         const bool definite = !writeError.isEmpty() && !writeError.startsWith("network:") && !writeError.startsWith("bad response:");
