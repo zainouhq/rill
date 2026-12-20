@@ -1,0 +1,26 @@
+#!/bin/sh
+# A stand-in for Rill in tst_browserhost: records its arguments, standard input and session, then
+# answers `save` as FAKE_RILL_MODE says.
+dir=$FAKE_RILL_DIR
+: > "$dir/args"
+for arg in "$@"; do printf '%s\n' "$arg" >> "$dir/args"; done
+cat > "$dir/stdin"
+echo "$(ps -o sid= -p $$)" > "$dir/session"
+case $FAKE_RILL_MODE in
+extracted) echo 'js: some page script said hello' >&2
+           echo '{"command":"save","item":{"extracted":true,"id":"7"},"version":1}' ;;
+link) echo 'Saved the link only: Network error 3' >&2
+      echo 'js: noise after the warning' >&2
+      echo '{"command":"save","item":{"extracted":false,"id":"8"},"version":1}' ;;
+kept) echo 'Kept the earlier copy: Network error 1' >&2
+      echo '{"command":"save","item":{"extracted":true,"id":"9"},"version":1}' ;;
+failed) echo 'some WebEngine noise' >&2
+        echo 'No library at /tmp/x.db. Start Rill once, or import with rill --import FILE.' >&2; exit 1 ;;
+usage) echo 'Unknown command: save.' >&2; exit 2 ;;
+oldgui) echo 'Unknown option '"'"'json'"'"'.' >&2; exit 1 ;;
+garbled) echo 'not json' ;;
+version2) echo '{"command":"save","item":{"extracted":true,"id":"7"},"version":2}' ;;
+crash) kill -SEGV $$ ;;
+slow) sleep 2; echo '{"command":"save","item":{"extracted":true,"id":"5"},"version":1}'; echo done > "$dir/finished" ;;
+hang) sleep 30 ;;
+esac

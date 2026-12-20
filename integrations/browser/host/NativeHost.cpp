@@ -1,0 +1,105 @@
+#include "NativeHost.h"
+#include <QJsonDocument>
+#include <QJsonParseError>
+#include <QStringList>
+#include <QUrl>
+#include <cstring>
+
+namespace rill::browserhost {
+
+namespace {
+QString clip(QString text) {
+    text = text.simplified();
+    if (text.size() > MaxDetailLength) text = text.left(MaxDetailLength - 1) + QChar(0x2026);
+    return text;
+}
+
+QStringList lines(const QByteArray& err) { return QString::fromUtf8(err).split('\n', Qt::SkipEmptyParts); }
+
+// Rill states why a command failed in the last line it writes to standard error.
+QString diagnostic(const QByteArray& err) {
+    const QStringList all = lines(err);
+    for (auto it = all.crbegin(); it != all.crend(); ++it)
+        if (!it->trimmed().isEmpty()) return clip(*it);
+    return {};
+}
+
+// A successful save can still warn. WebEngine may log to standard error as well, so only Rill's own
+// warning lines count.
+QString warning(const QByteArray& err) {
+    const QStringList all = lines(err);
+    for (auto it = all.crbegin(); it != all.crend(); ++it)
+        if (it->startsWith(u"Saved the link only:") || it->startsWith(u"Kept the earlier copy:")) return clip(*it);
+    return {};
+}
+}
+
+QJsonObject failure(const QString& error, const QString& detail) {
+    QJsonObject reply{{"version", ProtocolVersion}, {"ok", false}, {"error", error}};
+    if (!detail.isEmpty()) reply.insert("detail", clip(detail));
+    return reply;
+}
+
+bool isWebUrl(const QString& url) {
+    for (const QChar c : url)
+        if (c.category() == QChar::Other_Control || c.isSpace()) return false;   // never a browser's address
+    const QUrl parsed(url, QUrl::TolerantMode);   // as Rill reads it
+    const QString scheme = parsed.scheme();
+    return parsed.isValid() && !parsed.isRelative() && (scheme == u"http" || scheme == u"https") && !parsed.host().isEmpty();
+}
+
+std::optional<QString> parseRequest(const QByteArray& message, QJsonObject& error) {
+    QJsonParseError parseError;
+    const QJsonDocument document = QJsonDocument::fromJson(message, &parseError);
+    if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
+        error = failure(Error::BadRequest, QStringLiteral("The request is not a JSON object."));
+        return std::nullopt;
+    }
+    const QJsonObject request = document.object();
+    // A newer extension may need a newer host: say so rather than guess what it asked for.
+    if (request.value("version").toInt(-1) != ProtocolVersion) {
+        error = failure(Error::BadRequest, QStringLiteral("The extension speaks a different version of the protocol."));
+        return std::nullopt;
+    }
+    const QJsonValue url = request.value("url");
+    if (!url.isString()) {
+        error = failure(Error::BadRequest, QStringLiteral("The request has no web address."));
+        return std::nullopt;
+    }
+    if (!isWebUrl(url.toString())) {
+        error = failure(Error::NotWeb);
+        return std::nullopt;
+    }
+    return url.toString();
+}
+
+QJsonObject replyFor(const RillResult& result, const QString& rill) {
+    if (!result.started) return failure(Error::NoRill, rill);
+    if (result.timedOut) return failure(Error::Timeout);
+    if (result.crashed) return failure(Error::Failed, diagnostic(result.err));
+    // A Rill without `save` (before RILL-47) reports a usage error, or an unknown option before the command line.
+    if (result.exitCode == 2 || (result.exitCode != 0 && result.err.contains("Unknown option")))
+        return failure(Error::Unsupported, diagnostic(result.err));
+    if (result.exitCode != 0) return failure(Error::Failed, diagnostic(result.err));
+
+    const QJsonObject out = QJsonDocument::fromJson(result.out.trimmed()).object();
+    const QJsonObject item = out.value("item").toObject();
+    if (out.value("version").toInt() != 1 || out.value("command").toString() != u"save" || !item.value("id").isString()
+        || !item.value("extracted").isBool())
+        return failure(Error::Unsupported, QStringLiteral("Rill answered in a format this host does not know."));
+
+    QJsonObject reply{{"version", ProtocolVersion}, {"ok", true}, {"id", item.value("id")}, {"extracted", item.value("extracted")}};
+    // Saved without the page's text, or kept an earlier copy: Rill says why.
+    if (const QString why = warning(result.err); !why.isEmpty()) reply.insert("detail", why);
+    return reply;
+}
+
+QByteArray frame(const QJsonObject& reply) {
+    const QByteArray json = QJsonDocument(reply).toJson(QJsonDocument::Compact);
+    const quint32 length = quint32(json.size());
+    QByteArray bytes(sizeof length, Qt::Uninitialized);
+    std::memcpy(bytes.data(), &length, sizeof length);   // native byte order, as the protocol says
+    return bytes + json;
+}
+
+}
