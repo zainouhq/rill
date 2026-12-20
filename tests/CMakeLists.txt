@@ -2,3 +2,12 @@ add_subdirectory(core)
 add_subdirectory(app)
 add_subdirectory(qml)
 add_subdirectory(integrations/bar)
+
+# The RILL-56 Read Later sync prototype: two simulated devices over a synchronized folder and a
+# loopback WebDAV server. Research code in Python, run so its evidence stays reproducible.
+find_package(Python3 3.9 COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME tst_readlatersync_prototype
+             COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/readlater-sync/run_scenarios.py")
+    set_tests_properties(tst_readlatersync_prototype PROPERTIES TIMEOUT 180)
+endif()
