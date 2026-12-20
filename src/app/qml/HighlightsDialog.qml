@@ -140,13 +140,20 @@ Dialog {
         // A held key acts once: a repeat must not confirm a removal or open what it just closed.
         Keys.onReturnPressed: event => { if (!event.isAutoRepeat) dlg.jump() }
         Keys.onEnterPressed: event => { if (!event.isAutoRepeat) dlg.jump() }
+        // E opens the note when the key comes up: opened on the press, the key's repeats would type
+        // into the note.
         Keys.onPressed: event => {
             if (event.modifiers & ~(Qt.KeypadModifier)) return
             const once = event.key === Qt.Key_E || event.key === Qt.Key_F2 || event.key === Qt.Key_Delete
             if (!once) return
             event.accepted = true
-            if (event.isAutoRepeat) return
-            if (event.key === Qt.Key_Delete) dlg.remove(); else dlg.startEdit()
+            if (!event.isAutoRepeat && event.key === Qt.Key_Delete) dlg.remove()
+        }
+        Keys.onReleased: event => {
+            if ((event.modifiers & ~(Qt.KeypadModifier)) || event.isAutoRepeat) return
+            if (event.key !== Qt.Key_E && event.key !== Qt.Key_F2) return
+            event.accepted = true
+            dlg.startEdit()
         }
     }
     Text {

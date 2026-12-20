@@ -1,6 +1,7 @@
 #include "ArticleDocument.h"
 #include "Url.h"
 #include <QCryptographicHash>
+#include <QSet>
 #include <QStringList>
 #include <QVarLengthArray>
 #include <algorithm>
@@ -289,21 +290,25 @@ HighlightPlacement placeHighlight(const QString& text, const QString& textHash, 
         return out;
     }
     // The text changed: score each occurrence of the quote by how much of its context survives.
-    // Only one that keeps enough on each side, and half of all of it, can take the highlight.
+    // Every occurrence that keeps half of it is a candidate; the highlight goes to the only one, and
+    // only if that one also keeps enough on each side. Two candidates mean it cannot tell which.
     const qsizetype context = h.prefix.size() + h.suffix.size();
     const qsizetype needed = std::min<qsizetype>(context, std::max<qsizetype>(kHighlightMinContext, (context + 1) / 2));
     const qsizetype neededBefore = std::min<qsizetype>(h.prefix.size(), kHighlightMinContext);
     const qsizetype neededAfter = std::min<qsizetype>(h.suffix.size(), kHighlightMinContext);
-    qsizetype best = -1, bestAt = -1;
-    int tied = 0;
+    qsizetype bestAt = -1, best = 0;
+    bool bothSides = false;
+    int candidates = 0;
     for (qsizetype at = text.indexOf(h.quote); at >= 0; at = text.indexOf(h.quote, at + 1)) {
         const qsizetype before = commonSuffix(h.prefix, view.first(at));
         const qsizetype after = commonPrefix(h.suffix, view.sliced(at + length));
-        if (before < neededBefore || after < neededAfter || before + after < needed) continue;
-        if (before + after > best) { best = before + after; bestAt = at; tied = 1; }
-        else if (before + after == best) ++tied;
+        if (before + after < needed) continue;
+        if (++candidates > 1) return out;
+        bestAt = at;
+        best = before + after;
+        bothSides = before >= neededBefore && after >= neededAfter;
     }
-    if (bestAt < 0 || tied != 1) return out;
+    if (bestAt < 0 || !bothSides) return out;
     out.placed = true;
     out.moved = true;
     out.start = bestAt;
@@ -317,20 +322,28 @@ QList<HighlightPlacement> placeHighlights(const QString& text, const QString& te
     out.reserve(highlights.size());
     for (const auto& h : highlights) out.append(placeHighlight(text, textHash, h));
     // Exact placements first, then moved ones by the context they kept; a later one that overlaps
-    // an earlier one is left unplaced.
+    // an earlier one is left unplaced, and so is a moved one it overlaps with the same score.
     QList<qsizetype> order(out.size());
     std::iota(order.begin(), order.end(), 0);
     std::stable_sort(order.begin(), order.end(), [&](qsizetype a, qsizetype b) {
         return std::make_tuple(out[a].moved, -out[a].score) < std::make_tuple(out[b].moved, -out[b].score);
     });
-    QList<std::pair<qsizetype, qsizetype>> taken;
+    QList<qsizetype> taken;
+    QSet<qsizetype> tiedAway;
     for (const qsizetype i : order) {
         auto& p = out[i];
         if (!p.placed) continue;
-        const bool overlaps = std::any_of(taken.cbegin(), taken.cend(), [&](const auto& r) { return p.start < r.second && r.first < p.end; });
+        bool overlaps = false;
+        for (const qsizetype t : taken) {
+            const auto& q = out[t];
+            if (!(p.start < q.end && q.start < p.end)) continue;
+            overlaps = true;
+            if (p.moved && q.moved && p.score == q.score) tiedAway.insert(t);
+        }
         if (overlaps && p.moved) { p = HighlightPlacement(); continue; }
-        taken.append({p.start, p.end});
+        taken.append(i);
     }
+    for (const qsizetype t : tiedAway) out[t] = HighlightPlacement();
     return out;
 }
 

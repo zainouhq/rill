@@ -321,6 +321,21 @@ private slots:
         QVERIFY(placed[1].placed);
         QCOMPARE(placed[1].start, left.indexOf(u"Press the button."_s));
     }
+    // Its own place changed a little, another repeat of it left intact: two places keep enough of
+    // its context, so neither takes the note.
+    void highlightIsNotTakenWhenItsOwnPlaceChanged() {
+        const QString text = u"Step one. Now close the lid. Press the button. Wait ten seconds, then open it. "
+                             "Step two. Now close the lid. Press the button. Wait ten seconds, then open it again."_s;
+        const qsizetype second = text.lastIndexOf(u"Press the button."_s);
+        const auto h = highlightAnchor(text, second, second + 17);
+        QString changed = text;
+        changed.replace(text.lastIndexOf(u"close"_s), 5, u"shut"_s);
+        QVERIFY(!placeHighlight(changed, highlightTextHash(changed), h).placed);
+        // Changed the same way at both places: its own place is the one that keeps most, but the
+        // other still keeps half of the context, so it is still not told apart.
+        changed.replace(changed.indexOf(u"close"_s), 5, u"shut"_s);
+        QVERIFY(!placeHighlight(changed, highlightTextHash(changed), h).placed);
+    }
     // Two highlights moved onto the same text: the one placed at its own offsets, or that kept more
     // of its context, keeps it; the other is listed as not found.
     void overlappingPlacementsKeepTheStrongerOne() {
@@ -343,6 +358,12 @@ private slots:
             QCOMPARE(placed[swap ? 1 : 0].placed, true);
             QCOMPARE(placed[swap ? 0 : 1].placed, false);
         }
+        // Moved with the same score onto the same text: neither is taken for the other.
+        auto twin = exact;
+        twin.id = 3;
+        placed = placeHighlights(changed, highlightTextHash(changed), {exact, twin});
+        QVERIFY(!placed[0].placed);
+        QVERIFY(!placed[1].placed);
     }
     void highlightContextKeepsWholeCharacters() {
         // 31 characters, then an emoji (a surrogate pair) right where the context would cut it.

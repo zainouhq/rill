@@ -185,8 +185,10 @@ UPDATE schema_version SET version = 6;
 )SQL";
 
 // Highlights and notes on saved articles (HighlightRecord). They go with their saved item.
-// text_hash is the SHA-1 of the normalized text the anchor was last placed in: while the shown
-// text hashes the same, the offsets are exact; otherwise the quote and its context place it again.
+// prefix and suffix are the context in the text the highlight was made in, and stay so. The
+// offsets and text_hash (the SHA-1 of the normalized text) are where it was last placed: while the
+// shown text hashes the same, the offsets are exact; otherwise the quote and that original context
+// place it again.
 inline constexpr char kUpgradeToV7[] = R"SQL(
 CREATE TABLE highlights (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -391,6 +391,16 @@ Item {
                 verify(keys.activeFocus)
                 keyClick(Qt.Key_Down)                                       // in the new order, Second follows Third
                 compare(highlightsDlg.currentRow.quote, "Second passage")
+                // A held E opens the note once it comes up, without typing into it.
+                keyPress(Qt.Key_E)
+                for (let i = 0; i < 4; ++i) verify(TestSeed.repeatKey(Qt.Key_E))
+                verify(highlightsDlg.editingId === null)
+                keyRelease(Qt.Key_E)
+                verify(highlightsDlg.editingId !== null)
+                compare(findChild(highlightsDlg, "highlightNoteInput").text, "Note on Second passage")
+                keyClick(Qt.Key_Tab)
+                for (let i = 0; i < 12 && !keys.activeFocus; ++i) keyClick(Qt.Key_Tab)
+                verify(keys.activeFocus)
                 // The mouse confirms a removal with a second click too.
                 const remove = findChild(highlightsDlg, "removeHighlight")
                 remove.clicked()
