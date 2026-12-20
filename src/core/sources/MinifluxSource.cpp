@@ -655,20 +655,24 @@ void MinifluxSource::confirmChange(const std::shared_ptr<Edit>& edit, const Subs
         // category, so Miniflux deleted them with it, or removed them itself. Either way the
         // category is gone and a retry cannot help. Rill's copies are the last ones until the
         // next refresh reconciles them away, so say what was lost.
+        // A feed added on the server since the last refresh has no local title or copies yet.
         QString title;
+        qsizetype held = 0;
         for (const auto& local : m_store.feeds(m_account.id))
-            if (missing.contains(local.remoteId)) title = local.title;
+            if (missing.contains(local.remoteId)) title = local.title, ++held;
         const bool one = missing.size() == 1;
-        // A feed added on the server since the last refresh has no local title yet.
         const auto lost = !one ? QStringLiteral("%1 feeds").arg(missing.size())
                         : title.isEmpty() ? QStringLiteral("a feed")
                                           : QStringLiteral("“%1”").arg(title);
+        const auto copies = held == 0 ? QString()
+            : held == missing.size() ? QStringLiteral(" Rill keeps %1 local copies until the next refresh.")
+                                           .arg(one ? QStringLiteral("its") : QStringLiteral("their"))
+                                     : QStringLiteral(" Rill keeps local copies of %1 of them until the next refresh.").arg(held);
         return done(Result<Unit>::failure(
             QStringLiteral("Miniflux removed the category, but %1 %2 also gone from the server, with %3 articles, "
-                           "starred ones included. Another client may have moved %4 into the category or removed "
-                           "%4. Rill keeps %3 local copies until the next refresh.")
+                           "starred ones included. Another client may have moved %4 into the category or removed %4.%5")
                 .arg(lost, one ? QStringLiteral("is") : QStringLiteral("are"), one ? QStringLiteral("its") : QStringLiteral("their"),
-                     one ? QStringLiteral("it") : QStringLiteral("them"))));
+                     one ? QStringLiteral("it") : QStringLiteral("them"), copies)));
     }
     if (!matched || !missing.isEmpty()) {
         const bool definite = !writeError.isEmpty() && !writeError.startsWith("network:") && !writeError.startsWith("bad response:");

@@ -1120,7 +1120,9 @@ private slots:
         reply = remove("7");
         e.server.refuse = nullptr;
         QVERIFY(!reply.ok);
-        QVERIFY2(reply.error.contains("removed the category, but a feed is also gone"), qPrintable(reply.error));
+        // Rill never stored its articles, so it claims no copies.
+        QVERIFY2(reply.error.contains("removed the category, but a feed is also gone")
+                     && reply.error.endsWith("moved it into the category or removed it."), qPrintable(reply.error));
         // Several are counted.
         e.server.categories.insert(8, "Twice");
         e.server.feeds = {{42, "One", "https://example.test/one", 2}, {43, "Two", "https://example.test/two", 2}};
@@ -1137,12 +1139,27 @@ private slots:
                  qPrintable(reply.error));
         QVERIFY(e.refresh());
         QVERIFY(!e.feed("42") && !e.feed("43") && !e.folder("8"));
+        // Copies are claimed only for the feeds Rill stored.
+        e.server.categories.insert(9, "Mixed");
+        e.server.feeds = {{45, "Stored", "https://example.test/stored", 2}};
+        QVERIFY(e.refresh());
+        e.server.feeds.append({46, "Fresh", "https://example.test/fresh", 2});
+        e.server.refuse = [&](const auto& req) {
+            if (req.method == "DELETE") for (auto& f : e.server.feeds) f.category = 9;
+            return 0;
+        };
+        reply = remove("9");
+        e.server.refuse = nullptr;
+        QVERIFY2(!reply.ok && reply.error.contains("but 2 feeds are also gone")
+                     && reply.error.endsWith("Rill keeps local copies of 1 of them until the next refresh."),
+                 qPrintable(reply.error));
+        QVERIFY(e.refresh());
 
         // The refusals and the other account are unchanged.
         reply = remove("2");
         QVERIFY(!reply.ok);
         QVERIFY2(reply.error.contains("at least one category"), qPrintable(reply.error));
-        QCOMPARE(e.writes("DELETE"), QStringList({"categories/5 ", "categories/6 ", "categories/7 ", "categories/8 "}));
+        QCOMPARE(e.writes("DELETE"), QStringList({"categories/5 ", "categories/6 ", "categories/7 ", "categories/8 ", "categories/9 "}));
         QVERIFY(other.writes.isEmpty());
         QCOMPARE(other.categories.size(), 2);
         QVERIFY(e.feed("3", second) && e.folder("5", second));
