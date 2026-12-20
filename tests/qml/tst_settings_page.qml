@@ -20,6 +20,7 @@ Item {
     SignalSpy { id: closedSpy; target: page; signalName: "closed" }
     SignalSpy { id: editSpy; target: page; signalName: "editHideRule" }
     HideRuleDialog { id: ruleDialog }
+    OpmlImportDialog { id: importDialog }
 
     function find(it, pred) {
         if (pred(it)) return it
@@ -53,6 +54,34 @@ Item {
             mouseWheel(root, 5, root.height - 5, 0, -120)
             compare(root.underTaps, 0); compare(root.underWheels, 0)
             verify(page.open)
+        }
+        // RILL-45: the preview names Local as the default destination, writes nothing, and Esc discards it.
+        function test_opmlImportPreviewsBeforeWriting() {
+            const url = TestSeed.closedUrl() + "opml-preview-feed"
+            const path = TestSeed.writeTempFile("preview.opml", "<opml><body><outline text='Imported' xmlUrl='" + url + "'/>"
+                                                + "<outline text='Alpha' xmlUrl='https://alpha.example/feed'/></body></opml>")
+            verify(path !== "")
+            importDialog.begin(path)
+            tryCompare(importDialog, "opacity", 1)
+            const preview = find(importDialog, c => c.objectName === "opmlPreview")
+            verify(preview.text.indexOf("1 new, 1 already in Local") >= 0, preview.text)
+            keyClick(Qt.Key_Escape)
+            tryVerify(() => !importDialog.visible)
+            compare(TestSeed.localFeedId(url), 0)
+            // Reopened, it offers the import again. (Importing here would refresh and prune the shared seed.)
+            importDialog.begin(path)
+            tryCompare(importDialog, "opacity", 1)
+            const start = find(importDialog, c => c.objectName === "opmlStart")
+            verify(start.visible && start.enabled)
+            keyClick(Qt.Key_Escape)
+            tryVerify(() => !importDialog.visible)
+            compare(TestSeed.localFeedId(url), 0)
+        }
+        function test_exportRowPerAccount() {
+            const rows = []
+            ;(function walk(it) { for (let i = 0; i < it.children.length; ++i) { const c = it.children[i]; if (c.labelName === "exportOpml") rows.push(c); walk(c) } })(page)
+            compare(rows.length, App.exportAccounts().length)
+            verify(rows.some(r => r.hint === "Local subscriptions"))
         }
         function test_remoteImagesHint() {
             const row = find(page, c => c.label === "Load remote images" && c.hint !== undefined)

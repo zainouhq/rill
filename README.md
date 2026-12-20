@@ -41,6 +41,12 @@ Accounts stays hidden until you press `Left` on the subscriptions pane; `Right` 
   address and keeps your articles, stars and reading preference. Press `Delete` in
   the sidebar to review a removal or `Esc` to cancel. Removing a folder moves its
   contents up one level. Removing a feed deletes its articles, including starred ones.
+- **Import and export OPML.** In Settings (`Ctrl+,`) → Import / Export, choose a file to import.
+  Rill shows how many feeds are new and how many you already have before it writes anything. Local is
+  the default and keeps nested folders. A FreshRSS or Miniflux account gets one request per new feed,
+  and each nested folder path becomes one category, such as “Tech › Linux”. Failed feeds are listed
+  with the server's reason, and **Retry failed feeds** sends only those again. Each account has its own
+  export, which leaves out the server address, your user name and credentials in feed addresses.
 - **Reorder Local.** Drag a feed or folder to a row’s top or bottom edge, the center of a
   folder, or the Local heading to move it to the top level. Hover over a closed folder to
   expand it. You can also choose **Reorder…** from the context menu or press `Ctrl+M`
