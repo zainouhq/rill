@@ -270,7 +270,8 @@ monospace font and the icons show as boxes. Shortcuts written with `Ctrl` use `â
 ```
 
 For read-only library queries without a display, see the [CLI reference](docs/cli.md). To show unread
-stories in the Omarchy bar, see the [bar plugin](integrations/omarchy-bar/README.md).
+stories in the Omarchy bar, see the [bar plugin](integrations/omarchy-bar/README.md). To save the current
+browser tab to Read Later from Chromium, Chrome, Brave or Firefox on Linux, see [browser tabs](docs/browser.md).
 
 Useful flags:
 
@@ -382,7 +383,8 @@ ctest --test-dir build --output-on-failure
 ```
 
 This runs the core, app, and QML test suites (QML tests are labelled `qml`; the WebEngine
-snapshot test is labelled `webengine`). For manual verification of motion and interaction
+snapshot test is labelled `webengine`; the tests that drive real browsers are labelled `browser` and skip
+when the browser is missing). For manual verification of motion and interaction
 details that automated tests don't cover, see `docs/MOTION-CHECKLIST.md`.
 
 Omarchyâ€™s app preview can capture a clean window with a temporary database, settings

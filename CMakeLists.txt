@@ -32,6 +32,9 @@ endif()
 add_subdirectory(src/core)
 add_subdirectory(src/app)
 add_subdirectory(data/icons)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")   # the browser extension's host (docs/browser.md)
+    add_subdirectory(integrations/browser)
+endif()
 
 # Readability.js is compiled into the binary, so its Apache-2.0 licence ships alongside Rill's (inside
 # Rill.app on macOS, see src/app/CMakeLists.txt).

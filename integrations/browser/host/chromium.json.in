@@ -1,0 +1,7 @@
+{
+  "name": "@RILL_BROWSER_HOST_NAME@",
+  "description": "Saves the current tab to Rill's Read Later",
+  "path": "@RILL_BROWSER_HOST_PATH@",
+  "type": "stdio",
+  "allowed_origins": ["chrome-extension://@RILL_CHROMIUM_EXTENSION_ID@/"]
+}

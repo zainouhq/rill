@@ -1,0 +1,27 @@
+{
+  "manifest_version": 3,
+  "name": "Save to Rill",
+  "version": "0.1.0",
+  "description": "Save the current tab to Read Later in Rill, the RSS reader. Needs Rill's browser host.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAo+vWaX1IATm27M+YN8D790e2sTPPEzfyxmhj+9cIv++cuke8Vfn477rL4MtGrOJWO7SYh5nAhdwMXZ+aenMVKYVLA1XNjA39GwN7pmmUFu72gixZAKcIHE4ogBCiK1ATu5/1iD8rgU+7eA1gNLT6xX3nZKz5WyyR+kwpDE4Khpl0OmtCzRaN7nV29RxA0QhDRmUHejAaEIMYN7rys49uw2Zrdm77NpwZzjKq+xfMMAljhoa98a63cURzoEUgFrpj5sUsfWlvxMn4F29ttQyDZoHO14xeNVn22rYSOgqg3zYwiJCQa/thzEmqxhuIhiDb67n/LafpmxwaXaQ32ikofQIDAQAB",
+  "permissions": ["activeTab", "nativeMessaging"],
+  "action": {
+    "default_title": "Save to Rill",
+    "default_popup": "popup.html",
+    "default_icon": {"16": "icons/rill-16.png", "32": "icons/rill-32.png", "48": "icons/rill-48.png"}
+  },
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {"default": "Alt+Shift+R"},
+      "description": "Save the current tab to Rill"
+    }
+  },
+  "icons": {"16": "icons/rill-16.png", "32": "icons/rill-32.png", "48": "icons/rill-48.png", "128": "icons/rill-128.png"},
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "save-tab@rill.zainouhq",
+      "strict_min_version": "128.0",
+      "data_collection_permissions": {"required": ["none"]}
+    }
+  }
+}
