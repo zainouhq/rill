@@ -382,6 +382,9 @@ private slots:
         QVERIFY(syncableLink(QStringLiteral("https://fa.example.org/\u0645\u06CC\u200C\u062E\u0648")));
         QVERIFY(!syncableLink(QStringLiteral("https://exa\u200Cmple.org/page")));
         QVERIFY(!syncableLink(QStringLiteral("https://example.org\u200D/page")));
+        // A host Qt accepts with the joiner (it is contextually valid there): still never synced.
+        QVERIFY(!syncableLink(QStringLiteral("https://\u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645.example/")));
+        QVERIFY(!syncableLink(QStringLiteral("https://example.org/\u061Cfile")));       // an Arabic letter mark
         QVERIFY(syncableLink(QStringLiteral("https://example.org/?q=a\u200Db")));
         QVERIFY(!validDeviceId(u".."));
         QVERIFY(!validDeviceId(u"a/b"));
@@ -1027,16 +1030,35 @@ private slots:
         QVERIFY(b.store.article(b.article(kOne))->isStarred);       // the waiting star arrived
         QCOMPARE(a.dump(), b.dump());
 
-        // A highlight no op can carry stays on its link, whatever arrives for the link.
+        // A highlight no op can carry stays local with its note; the rest of its link syncs both ways,
+        // and nothing stale is sent back over the other device's changes.
         auto odd = anchorOn(a.article(kTwo), "odd", 1);
         odd.textHash = QString(readlater::kMaxIdLength + 1, 'h');
         odd.note = "kept here";
         QVERIFY(a.store.addHighlight(odd, a.nowS()) > 0);
-        a.publish();
-        b.store.setRead(b.article(kTwo), true);
+        a.store.setRead(a.article(kTwo), true);                     // in the same change: still sent
+        QVERIFY(applyAll(b, "dev-a", a.publish()) > 0);
+        QVERIFY(b.store.article(b.article(kTwo))->isRead);
+        b.store.setStarred(b.article(kTwo), true);
+        QVERIFY(b.store.tagArticle(b.article(kTwo), "From b").ok());
+        auto theirs = anchorOn(b.article(kTwo), "theirs", 9);
+        theirs.note = "b's note";
+        QVERIFY(b.store.addHighlight(theirs, b.nowS()) > 0);
         QVERIFY(applyAll(a, "dev-b", b.publish()) > 0);
+        QVERIFY(a.store.article(a.article(kTwo))->isStarred);
+        QCOMPARE(a.store.highlights(a.article(kTwo))->size(), 2);
+        for (int i = 0; i < 3; ++i) QVERIFY(a.store.journalReadLater());
+        QVERIFY(a.publish().isEmpty());                              // nothing sent back
+        a.store.setRead(a.article(kOne), !a.store.article(a.article(kOne))->isRead);   // an unrelated edit elsewhere
+        QVERIFY(applyAll(b, "dev-a", a.publish()) > 0);
+        QVERIFY(b.store.article(b.article(kTwo))->isStarred);
+        QCOMPARE(b.store.articleTags(b.article(kTwo))->size(), 1);
+        // Removing the local-only highlight sends nothing that could remove b's.
+        QVERIFY(a.store.removeHighlight(a.highlightId(kTwo, "odd")));
+        QVERIFY(a.publish().isEmpty());
         QCOMPARE(a.store.highlights(a.article(kTwo))->size(), 1);
-        QCOMPARE(a.store.highlights(a.article(kTwo))->at(0).note, QStringLiteral("kept here"));
+        QCOMPARE(b.store.highlights(b.article(kTwo))->at(0).note, QStringLiteral("b's note"));
+        QCOMPARE(a.dump(), b.dump());
 
         // Saved while the clock ran a week ahead, before sync: it syncs, dated now, with its notes,
         // and the same link saved on another device keeps them.

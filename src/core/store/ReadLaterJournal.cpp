@@ -245,84 +245,92 @@ bool Store::emitReadLaterOp(ReadLaterSyncState& device, Library& library, const 
 }
 
 // The ops that make the merged library show what the tables show for this link. `journaled` is
-// false when a change could not be made into an op: the link then stays as the tables have it,
-// local-only, rather than being written over with a merged view that lacks the change.
+// false when the link stays as the tables have it, local-only, and must not be written over with the
+// merged view: a link sync cannot carry, or a save no op could carry. Any other op that cannot be
+// carried is left out on its own: a highlight stays local (the write-back keeps highlights the merge
+// has never known), and the rest of the link syncs. Nothing is kept waiting, so a link never sends
+// back stale values over what other devices changed meanwhile.
 bool Store::journalReadLaterLink(ReadLaterSyncState& device, Library& library, const QString& url, qint64 now,
                                  bool& journaled) {
     journaled = syncableLink(url);
     if (!journaled) {
-        qCWarning(rillStore) << "Read Later sync: a saved link stays local, it is not http or https or is too long";
+        // Logged when the link changes, not at every commit: it keeps no mark.
+        qCInfo(rillStore) << "Read Later sync: a saved link stays local, it is not http or https or is too long";
         return true;
     }
     std::optional<ReadLaterLocal> local;
     if (!loadReadLaterLocal(url, local)) return false;
     const auto alive = [&] { return linkView(library, url).item; };
     bool refused = false;
-    // After a refused op nothing more is sent for the link this pass: a later op could depend on it
-    // (a note on a highlight that was not sent) and would be sent again at every pass.
-    const auto send = [&](const QJsonObject& op) { return refused || emitReadLaterOp(device, library, op, now, refused); };
-    const auto done = [&](bool ok) {
-        journaled = !refused;
-        return ok;
+    const auto send = [&](const QJsonObject& op) {
+        refused = false;
+        return emitReadLaterOp(device, library, op, now, refused);
     };
     auto item = alive();
-    if (!local) return done(!item || send(deleteOp(library, url)));
+    if (!local) return !item || send(deleteOp(library, url));
     // A page never extracted here is titled by its link: that is no title.
     const QString title = clipText(local->title, kMaxTitleLength);
     const bool titled = !local->title.isEmpty() && local->title != url;
-    // A save is never dated past this device's clock (a row saved while the clock ran ahead).
+    // A save is never dated past this device's clock (a row saved while the clock ran ahead); the
+    // write-back then dates the row as the merge does.
     const qint64 last = std::min(local->published * 1000, now), first = std::min(local->savedAt * 1000, last);
     // A row saved anew (first enrolled, or saved again after a delete) only adds what it holds: it
     // has not removed the tags, star or highlights the item had, which come back with it.
     const bool fresh = !item;
     if (!item) {
         // A new save, or one revived after a delete: a re-save keeps the record's original uid.
-        if (!send(saveOp(library, url, local->uid, titled ? std::optional<QString>(title) : std::nullopt, first))) return done(false);
+        if (!send(saveOp(library, url, local->uid, titled ? std::optional<QString>(title) : std::nullopt, first))) return false;
+        if (refused) { journaled = false; return true; }
         item = alive();
     }
     // Saved again since: the list order follows the last save, and a save marks it unread.
     if (item && last > item->lastSavedAt) {
-        if (!send(saveOp(library, url, local->uid, std::nullopt, last))) return done(false);
+        if (!send(saveOp(library, url, local->uid, std::nullopt, last))) return false;
+        if (refused) { journaled = false; return true; }
         item = alive();
     }
-    if (!item) return done(true);
+    if (!item) {
+        journaled = false;
+        return true;
+    }
     const auto differs = [&](bool here, bool shown) { return here != shown && (!fresh || here); };
-    if (differs(local->read, item->read) && !send(setOp(library, url, QStringLiteral("read"), local->read))) return done(false);
+    if (differs(local->read, item->read) && !send(setOp(library, url, QStringLiteral("read"), local->read))) return false;
     if (differs(local->starred, item->starred) && !send(setOp(library, url, QStringLiteral("starred"), local->starred)))
-        return done(false);
-    if (titled && title != item->title && !send(setOp(library, url, QStringLiteral("title"), title))) return done(false);
+        return false;
+    if (titled && title != item->title && !send(setOp(library, url, QStringLiteral("title"), title))) return false;
     std::map<QString, QString> shownTags;
     for (const auto& [key, label] : item->tagKeys) shownTags[key] = localTagLabel(label, key);
     for (const auto& [key, label] : local->tags) {
         const auto it = shownTags.find(key);
         // Added here, or relabelled: a rename travels as the tag with its new label.
-        if ((it == shownTags.end() || it->second != label) && !send(tagOp(library, url, label, key, true))) return done(false);
+        if ((it == shownTags.end() || it->second != label) && !send(tagOp(library, url, label, key, true))) return false;
     }
     for (const auto& [key, label] : shownTags)
-        if (!fresh && !local->tags.count(key) && !send(tagOp(library, url, label, key, false))) return done(false);
+        if (!fresh && !local->tags.count(key) && !send(tagOp(library, url, label, key, false))) return false;
     std::map<QString, HighlightView> shown;
     for (const auto& h : item->highlights) shown.emplace(h.id, h);
-    const auto& record = library.items.at(url);
     QSet<QString> localIds;
     for (const auto& h : local->highlights) {
         localIds.insert(h.uid);
+        const auto& record = library.items.at(url);
         const auto known = record.highlights.find(h.uid);
         if (known == record.highlights.end() || !known->second.made) {
             QString prefix = h.prefix.right(kMaxContextLength);
             if (!prefix.isEmpty() && prefix.front().isLowSurrogate()) prefix.remove(0, 1);
             const Anchor anchor{{}, h.quote, prefix, clipText(h.suffix, kMaxContextLength), h.start, h.end, h.textHash};
-            if (!send(highlightOp(library, url, h.uid, anchor))) return done(false);
-            if (!h.note.isEmpty() && !send(noteOp(library, url, h.uid, h.note))) return done(false);
+            if (!send(highlightOp(library, url, h.uid, anchor))) return false;
+            if (refused) continue;            // stays local, with its note
+            if (!h.note.isEmpty() && !send(noteOp(library, url, h.uid, h.note))) return false;
             continue;
         }
         const auto it = shown.find(h.uid);
         if (it == shown.end()) continue;          // removed elsewhere: the tables follow below
-        const auto shown = shownNote(it->second);
-        if (h.note != shown.text && !send(noteOp(library, url, h.uid, h.note, shown.dots))) return done(false);
+        const auto note = shownNote(it->second);
+        if (h.note != note.text && !send(noteOp(library, url, h.uid, h.note, note.dots))) return false;
     }
     for (const auto& [id, h] : shown)
-        if (!fresh && !localIds.contains(id) && !send(unhighlightOp(library, url, id))) return done(false);
-    return done(true);
+        if (!fresh && !localIds.contains(id) && !send(unhighlightOp(library, url, id))) return false;
+    return true;
 }
 
 // Writes the merged view of one link to the Read Later tables.
@@ -472,8 +480,11 @@ bool Store::materializeReadLater(const Library& library, const QString& url) {
         }
         highlightsChanged = true;
     }
+    const auto record = library.items.find(url);
     for (const auto& h : local->highlights) {
         if (keep.contains(h.uid)) continue;
+        // A highlight the merge has never known was never sent (no op could carry it): it stays.
+        if (record == library.items.end() || !record->second.highlights.count(h.uid)) continue;
         QSqlQuery q(m_db);
         q.prepare("DELETE FROM highlights WHERE id = ?");
         q.addBindValue(h.id);
@@ -515,9 +526,9 @@ bool Store::journalReadLaterChanges() {
     urls.sort();
     std::optional<ReadLaterSyncState> device;
     if (!loadReadLaterDevice(device)) return false;
-    // Links that keep their mark: their local change is not in the merged state yet (stored state
-    // this version cannot read, or a change no op could carry). They are tried again at every pass,
-    // and nothing overwrites them from the merged state meanwhile (see readLaterMarks callers).
+    // Links that keep their mark: their stored sync state cannot be read, so their local change is
+    // not in the merged state yet. They are tried again at every pass, and nothing overwrites them
+    // from the merged state meanwhile (see readLaterMarks callers).
     QSet<QString> keep;
     if (device) {
         QSet<QString> set(urls.begin(), urls.end());
@@ -540,7 +551,6 @@ bool Store::journalReadLaterChanges() {
             bool complete = false;
             if (!journalReadLaterLink(*device, library, url, now, complete)) return false;
             if (complete) journaled << url;
-            else keep.insert(url);
         }
         if (!writeReadLaterRecords(library, set) || !writeReadLaterLabelsAndContext(library, before)
             || !saveReadLaterDevice(*device))

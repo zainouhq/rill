@@ -878,7 +878,8 @@ bool webLink(const QString& url) {
     const bool disguised = std::any_of(url.begin(), url.end(), [](QChar c) {
         const auto u = c.unicode();
         // Zero-width joiners (U+200C, U+200D) belong to words in Persian and Indic links and stay.
-        return c.category() == QChar::Other_Control || u == 0x200B || u == 0x200E || u == 0x200F || (u >= 0x202A && u <= 0x202E)
+        return c.category() == QChar::Other_Control || u == 0x200B || u == 0x200E || u == 0x200F || u == 0x061C
+               || (u >= 0x202A && u <= 0x202E)
                || (u >= 0x2066 && u <= 0x2069) || u == 0xFEFF;
     });
     // Joiners only after the host: in it, they could make the host that resolves differ from the one shown.

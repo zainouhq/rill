@@ -557,14 +557,17 @@ Store hands out segments and snapshots as bytes with their names and takes other
   merge and in `readLaterSyncView()`.
 - **Dismissing recovered notes** needs no new op: `Store::dismissReadLaterNote()` sends an
   `unhighlight` for the note's highlight, which removes the versions it saw from every list.
-- **Links sync cannot carry** (over 8,192 characters, or with control, zero-width or direction
-  characters) stay local-only and are never written over. Saved links keep decoded characters such
-  as spaces, and those sync.
-- **A local change that is not in the merged state yet** keeps its link marked: stored sync state this
-  version cannot read (only that link waits), or a change no op can carry (after one refused op,
-  nothing more is sent for the link that pass). Applying, joining and compacting never write the
-  merged view over a marked link, and the journal tries it again at every commit. A save dated past
-  the device's clock (saved while it ran ahead) is sent dated now.
+- **Links sync cannot carry** (over 8,192 characters; control characters, zero-width spaces or
+  direction marks anywhere; zero-width joiners in the host) stay local-only and are never written
+  over; no other device can name them. Saved links keep decoded characters such as spaces, and
+  joiners in a path or query (Persian, Indic), and those sync.
+- **A change no op can carry** is left out on its own: a highlight stays local with its note (the
+  write-back keeps highlights the merge has never known) and the rest of its link syncs. A save
+  dated past the device's clock (saved while it ran ahead) is sent dated now. Nothing waits, so a
+  link never sends stale values back over what other devices changed.
+- **Stored sync state this version cannot read** keeps only that link marked: the user's write
+  commits, the journal tries the link again at every commit, and applying, joining and compacting
+  never write the merged view over it.
 - **Labels** travel and are merged as their sender wrote them; each device's tags table shows them
   through its own `Store::tagLabel`.
 - **Created times** of highlights that arrive from another device are the time they arrived: a
