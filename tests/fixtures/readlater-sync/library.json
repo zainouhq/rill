@@ -1,0 +1,40 @@
+{
+  "comment": "The small library both simulated devices share in RILL-56. Fictional pages on example.org; body is the extracted text each device keeps locally and that must never reach the sync storage.",
+  "items": [
+    {
+      "url": "https://example.org/articles/plain-text-sync",
+      "title": "Plain text is the best sync format",
+      "body": "BODY-MARKER-1 Every sync system eventually rediscovers that small text records travel well.",
+      "tags": ["Sync", "later"],
+      "highlights": [
+        {"quote": "small text records travel well", "prefix": "rediscovers that ", "suffix": ".", "start": 60, "note": "Keep records small."}
+      ]
+    },
+    {
+      "url": "https://example.org/articles/offline-first",
+      "title": "Offline first, honestly",
+      "body": "BODY-MARKER-2 An offline-first app keeps working when the network does not, and merges later.",
+      "tags": ["later", "Design"],
+      "highlights": []
+    },
+    {
+      "url": "https://example.org/articles/clocks-lie",
+      "title": "Clocks lie",
+      "body": "BODY-MARKER-3 Wall clocks drift, jump and disagree; order events by what each device has seen.",
+      "tags": ["Design"],
+      "highlights": [
+        {"quote": "order events by what each device has seen", "prefix": "disagree; ", "suffix": ".", "start": 44, "note": ""}
+      ]
+    },
+    {
+      "url": "https://example.org/articles/tombstones",
+      "title": "Tombstones and the stale replica",
+      "body": "BODY-MARKER-4 A deleted record must stay deleted when an old replica comes back.",
+      "tags": [],
+      "starred": true,
+      "highlights": [
+        {"quote": "must stay deleted", "prefix": "record ", "suffix": " when", "start": 17, "note": "This is the hard part."}
+      ]
+    }
+  ]
+}
