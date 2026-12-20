@@ -328,6 +328,9 @@ public:
     std::optional<ReadLaterOutgoing> readLaterOutgoing(int maxOps = readlater::kSegmentMaxOps);
     // The ops up to `last` reached the storage: they leave the outbox.
     bool markReadLaterPublished(qint64 last);
+    // A refusal of Unreadable, Ahead or Gap is "not yet": the same file may apply later (Unreadable
+    // also when it touches a link whose stored sync state this version cannot read). Not ok with no
+    // refusal is a failed write.
     // Another device's segment. Refused whole if it does not parse, fails its checksum, names
     // another device, is of a newer format version, holds an op this version cannot apply, is dated
     // over a day ahead, or starts past the next op expected from that device.
@@ -528,7 +531,9 @@ private:
                          bool& refused);
     bool journalReadLaterLink(ReadLaterSyncState& device, readlater::Library& library, const QString& url, qint64 now,
                               bool& journaled);
-    bool materializeReadLater(const readlater::Library& library, const QString& url);
+    // `before`: the library before this write; a highlight either knew is one the merge has known.
+    bool materializeReadLater(const readlater::Library& library, const QString& url,
+                              const readlater::Library* before = nullptr);
     bool journalReadLaterChanges();
     std::optional<qint64> readLaterFeed();
     struct FilterState {

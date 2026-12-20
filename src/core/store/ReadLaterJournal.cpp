@@ -334,12 +334,17 @@ bool Store::journalReadLaterLink(ReadLaterSyncState& device, Library& library, c
 }
 
 // Writes the merged view of one link to the Read Later tables.
-bool Store::materializeReadLater(const Library& library, const QString& url) {
+bool Store::materializeReadLater(const Library& library, const QString& url, const Library* before) {
     const auto link = linkView(library, url);
     std::optional<ReadLaterLocal> local;
     if (!loadReadLaterLocal(url, local)) return false;
     if (!link.item) {
         if (!local) return true;
+        const auto record = library.items.find(url);
+        if (std::any_of(local->highlights.begin(), local->highlights.end(), [&](const HighlightRecord& h) {
+                return record == library.items.end() || !record->second.highlights.count(h.uid);
+            }))
+            qCWarning(rillStore) << "Read Later sync: a link removed elsewhere takes highlights with it that never synced";
         QSqlQuery drop(m_db);
         drop.prepare("DELETE FROM articles WHERE id = ?");
         drop.addBindValue(local->id);
@@ -480,11 +485,19 @@ bool Store::materializeReadLater(const Library& library, const QString& url) {
         }
         highlightsChanged = true;
     }
-    const auto record = library.items.find(url);
+    // A highlight the merge has never known was never sent (no op could carry it): it stays. One the
+    // merge knew before this write (a join or a compaction collected it) goes like any other.
+    const auto known = [&](const QString& id) {
+        for (const Library* lib : {&library, before}) {
+            if (!lib) continue;
+            const auto record = lib->items.find(url);
+            if (record != lib->items.end() && record->second.highlights.count(id)) return true;
+        }
+        return false;
+    };
     for (const auto& h : local->highlights) {
         if (keep.contains(h.uid)) continue;
-        // A highlight the merge has never known was never sent (no op could carry it): it stays.
-        if (record == library.items.end() || !record->second.highlights.count(h.uid)) continue;
+        if (!known(h.uid)) continue;
         QSqlQuery q(m_db);
         q.prepare("DELETE FROM highlights WHERE id = ?");
         q.addBindValue(h.id);
@@ -688,7 +701,13 @@ ReadLaterApply Store::applyReadLaterSegment(const QString& device, const QByteAr
     QSet<QString> urls;
     for (const auto& op : segment.ops) urls.insert(op.value("url").toString());
     Library library;
-    ok = loadReadLaterLibrary(library, &urls);
+    bool unreadable = false;
+    ok = loadReadLaterLibrary(library, &urls, &unreadable);
+    if (!ok && unreadable) {
+        endBulk(true);
+        return refused(Refusal::Unreadable, QStringLiteral("%1 touches a link whose stored sync state this version cannot "
+                                                           "read; it waits.").arg(segmentName(segment.first, segment.last)));
+    }
     const qint64 have = ok ? (library.ctx.count(device) ? library.ctx.at(device) : 0) : 0;
     if (ok && segment.first > have + 1) {
         endBulk(true);
@@ -754,7 +773,12 @@ ReadLaterApply Store::joinReadLaterSnapshot(const QString& device, const QString
                                                         "installation uses the device id %2.").arg(name, self->device));
     }
     Library library;
-    ok = ok && loadReadLaterLibrary(library, nullptr);
+    bool unreadable = false;
+    ok = ok && loadReadLaterLibrary(library, nullptr, &unreadable);
+    if (!ok && unreadable) {
+        endBulk(true);
+        return refused(Refusal::Unreadable, QStringLiteral("%1 waits: stored sync state here cannot be read.").arg(name));
+    }
     ReadLaterApply result;
     if (ok) {
         const Library joined = join(library, decoded.snapshot.library);
@@ -770,7 +794,7 @@ ReadLaterApply Store::joinReadLaterSnapshot(const QString& device, const QString
         ok = writeReadLaterRecords(joined, changed) && writeReadLaterLabelsAndContext(joined, library)
              && saveReadLaterDevice(*self) && exec(joinedName, "joinReadLaterSnapshot/name");
         for (const QString& url : changed)
-            if (ok && !waiting->contains(url)) ok = materializeReadLater(joined, url);
+            if (ok && !waiting->contains(url)) ok = materializeReadLater(joined, url, &library);
         ok = ok && clearReadLaterMarks(*waiting);
     }
     if (!endBulk(ok) || !ok) return refused(Refusal::None, QStringLiteral("Could not join %1.").arg(name));
@@ -802,7 +826,7 @@ std::optional<ReadLaterOutgoing> Store::compactReadLater(qint64 retentionMs) {
         const QSet<QString> changed = changedLinks(library, compacted);
         ok = writeReadLaterRecords(compacted, changed) && writeReadLaterLabelsAndContext(compacted, library);
         for (const QString& url : changed)
-            if (ok && !waiting->contains(url)) ok = materializeReadLater(compacted, url);
+            if (ok && !waiting->contains(url)) ok = materializeReadLater(compacted, url, &library);
         ok = ok && clearReadLaterMarks(*waiting);
         out.last = self->seq;
         out.data = encodeSnapshot(self->device, compacted, self->clock.ms, self->clock.counter);

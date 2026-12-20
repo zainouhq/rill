@@ -880,6 +880,19 @@ private slots:
         QCOMPARE(b.article(huge), 0);
         QCOMPARE(b.article(hugeLater), 0);
         QCOMPARE(b.article(disguised), 0);
+        {
+            // A link sync cannot carry keeps no mark, so it costs nothing at later commits.
+            const auto cleanup = qScopeGuard([] { QSqlDatabase::removeDatabase("marks"); });
+            auto db = QSqlDatabase::addDatabase("QSQLITE", "marks");
+            db.setDatabaseName(a.path());
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            QVERIFY(q.exec("SELECT COUNT(*) FROM readlater_sync_dirty"));
+            QVERIFY(q.next());
+            QCOMPARE(q.value(0).toInt(), 0);
+            q.finish();
+            db.close();
+        }
         // Later edits to the long one stay local too, and are not undone.
         a.store.setStarred(a.article(huge), true);
         QVERIFY(a.store.article(a.article(huge))->isStarred);
@@ -1014,6 +1027,13 @@ private slots:
         QVERIFY(applyAll(b, "dev-a", first) > 0);
         QVERIFY(b.store.article(b.article(kTwo))->isStarred);       // the readable link went out
         QVERIFY(!b.store.article(b.article(kOne))->isStarred);
+        {
+            // An incoming change to the unreadable link waits ("not yet"); one for another link applies.
+            Library x;
+            const auto save = stamp(saveOp(x, kOne, "uid-x", std::nullopt, kStart), "dev-x", 1, {kStart, 0, "dev-x"});
+            const auto r = a.store.applyReadLaterSegment("dev-x", readlater::encodeSegment("dev-x", {save}));
+            QVERIFY(!r.ok && r.refusal == readlater::Refusal::Unreadable);
+        }
         b.store.setRead(b.article(kThree), true);
         QVERIFY(applyAll(a, "dev-b", b.publish()) > 0);             // an incoming op for another link
         QVERIFY(a.store.article(a.article(kOne))->isStarred);
@@ -1036,8 +1056,13 @@ private slots:
         auto odd = anchorOn(a.article(kTwo), "odd", 1);
         odd.textHash = QString(readlater::kMaxIdLength + 1, 'h');
         odd.note = "kept here";
+        QVERIFY(a.store.beginBulk());
         QVERIFY(a.store.addHighlight(odd, a.nowS()) > 0);
-        a.store.setRead(a.article(kTwo), true);                     // in the same change: still sent
+        auto after = anchorOn(a.article(kTwo), "after", 50);       // listed after the odd one
+        after.note = "sent";
+        QVERIFY(a.store.addHighlight(after, a.nowS()) > 0);
+        QVERIFY(a.store.endBulk());
+        a.store.setRead(a.article(kTwo), true);
         QVERIFY(applyAll(b, "dev-a", a.publish()) > 0);
         QVERIFY(b.store.article(b.article(kTwo))->isRead);
         b.store.setStarred(b.article(kTwo), true);
@@ -1047,7 +1072,7 @@ private slots:
         QVERIFY(b.store.addHighlight(theirs, b.nowS()) > 0);
         QVERIFY(applyAll(a, "dev-b", b.publish()) > 0);
         QVERIFY(a.store.article(a.article(kTwo))->isStarred);
-        QCOMPARE(a.store.highlights(a.article(kTwo))->size(), 2);
+        QCOMPARE(a.store.highlights(a.article(kTwo))->size(), 3);
         for (int i = 0; i < 3; ++i) QVERIFY(a.store.journalReadLater());
         QVERIFY(a.publish().isEmpty());                              // nothing sent back
         a.store.setRead(a.article(kOne), !a.store.article(a.article(kOne))->isRead);   // an unrelated edit elsewhere
@@ -1057,8 +1082,10 @@ private slots:
         // Removing the local-only highlight sends nothing that could remove b's.
         QVERIFY(a.store.removeHighlight(a.highlightId(kTwo, "odd")));
         QVERIFY(a.publish().isEmpty());
-        QCOMPARE(a.store.highlights(a.article(kTwo))->size(), 1);
-        QCOMPARE(b.store.highlights(b.article(kTwo))->at(0).note, QStringLiteral("b's note"));
+        QCOMPARE(a.store.highlights(a.article(kTwo))->size(), 2);
+        QCOMPARE(b.store.highlights(b.article(kTwo))->size(), 2);
+        QCOMPARE(b.store.highlight(b.highlightId(kTwo, "after"))->note, QStringLiteral("sent"));
+        QCOMPARE(b.store.highlight(b.highlightId(kTwo, "theirs"))->note, QStringLiteral("b's note"));
         QCOMPARE(a.dump(), b.dump());
 
         // Saved while the clock ran a week ahead, before sync: it syncs, dated now, with its notes,
@@ -1079,6 +1106,40 @@ private slots:
         QCOMPARE(c.store.articleTags(c.article(kOne))->size(), 1);
         QCOMPARE(c.dump(), d.dump());
         QVERIFY(c.store.article(c.article(kOne))->publishedAt <= c.nowS());
+    }
+
+    // A highlight a compaction collected goes on a device that joins the snapshot without having seen
+    // the delete, and does not come back when that device later edits the link.
+    void aCollectedHighlightStaysCollected() {
+        qint64 wall = kStart;
+        Peer a(&wall), b(&wall);
+        QVERIFY(a.open() && b.open());
+        QVERIFY(a.store.enableReadLaterSync("dev-a"));
+        QVERIFY(b.store.enableReadLaterSync("dev-b"));
+        const auto one = a.save(kOne);
+        auto h = anchorOn(one, "collected", 4);
+        h.note = "seen by the delete";
+        QVERIFY(a.store.addHighlight(h, a.nowS()) > 0);
+        QVERIFY(applyAll(b, "dev-a", a.publish()) > 0);
+        QVERIFY(b.store.removeSavedItem(b.article(kOne)));
+        b.publish();
+        wall += 200 * readlater::kDayMs;
+        QVERIFY(b.store.compactReadLater());
+        b.save(kOne);
+        b.publish();
+        const auto snapshot = b.store.compactReadLater();
+        QVERIFY(snapshot && !snapshot->data.isEmpty());
+        // a never got the delete: it joins the snapshot.
+        const auto joined = a.store.joinReadLaterSnapshot("dev-b", snapshot->name, snapshot->data);
+        QVERIFY2(joined.ok, qPrintable(joined.error));
+        QCOMPARE(a.store.highlights(a.article(kOne))->size(), 0);
+        QVERIFY(applyAll(a, "dev-b", b.sent) >= 0);
+        QVERIFY(a.publish().isEmpty());
+        a.store.setStarred(a.article(kOne), true);
+        QVERIFY(applyAll(b, "dev-a", a.publish()) > 0);
+        QCOMPARE(b.store.highlights(b.article(kOne))->size(), 0);
+        QCOMPARE(a.dump(), b.dump());
+        QCOMPARE(a.view(), b.view());
     }
 
     void enablingSyncIsExplicit() {
