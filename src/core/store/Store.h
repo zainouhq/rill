@@ -4,11 +4,13 @@
 #include <QSqlDatabase>
 #include <QHash>
 #include <compare>
+#include <map>
 #include <functional>
 #include <optional>
 #include "Types.h"
 #include "SearchQuery.h"
 #include "parse/ContentFilter.h"
+#include "sync/ReadLaterMerge.h"
 #include <memory>
 
 namespace rill {
@@ -101,6 +103,26 @@ struct TagChange {
     qint64 conflictId = 0;
     QString conflictLabel;
     bool ok() const { return error.isEmpty(); }
+};
+
+// Read Later sync (RILL-57). What applying a segment or a snapshot did, or why it applied nothing.
+struct ReadLaterApply {
+    bool ok = false;
+    int applied = 0;                    // ops newly applied, or links a snapshot changed
+    readlater::Refusal refusal = readlater::Refusal::None;
+    QString error;
+};
+// The next journal segment or a snapshot to publish, with the name it goes under.
+struct ReadLaterOutgoing {
+    qint64 first = 0, last = 0;         // a segment's ops; a snapshot's last own op in `last`
+    QString name;
+    QByteArray data;                    // empty when there is nothing to publish
+};
+struct ReadLaterSyncState {
+    QString device;
+    qint64 seq = 0, published = 0;
+    readlater::Clock clock;
+    readlater::Context context;
 };
 
 struct UndoReadResult {
@@ -283,6 +305,50 @@ public:
     // Writes where each highlight was placed again (offsets, context and text hash), for the rows
     // whose quote is still the one given. One transaction.
     bool moveHighlights(const QList<HighlightRecord>& moved);
+    // Removes a saved article with its tags and highlights. With sync on, the deletion travels as a
+    // tombstone; saving the link again revives it. False when the article is not a saved one.
+    bool removeSavedItem(qint64 articleId);
+
+    // Read Later sync, transport-independent (RILL-57; docs/superpowers/specs/read-later-sync.md).
+    // Off until enableReadLaterSync(). While on, every change to a saved article, its tags or its
+    // highlights becomes ops in an outbound journal, in the transaction that made it (writes by
+    // another connection, at its commit; a write outside any transaction, at the next one). Remote
+    // segments and snapshots are checked whole before anything is applied, then applied, merged and
+    // written to the Read Later tables in one transaction: a failure leaves the library as it was.
+    // Applying the same segment again changes nothing. Article bodies never enter the journal.
+    //
+    // Turns sync on under `deviceId` and journals the existing library as ordinary ops. Enabling
+    // again with the same id does nothing; another id is refused while one is set.
+    bool enableReadLaterSync(const QString& deviceId);
+    std::optional<ReadLaterSyncState> readLaterSyncState() const;    // nullopt when off or on failure
+    // Turns pending local changes into ops now (also done at every commit).
+    bool journalReadLater();
+    // The oldest unpublished ops, at most maxOps, as one segment; data is empty when all are
+    // published. The same ops give the same bytes, so a retry writes the same file.
+    std::optional<ReadLaterOutgoing> readLaterOutgoing(int maxOps = readlater::kSegmentMaxOps);
+    // The ops up to `last` reached the storage: they leave the outbox.
+    bool markReadLaterPublished(qint64 last);
+    // A refusal of Unreadable, Ahead or Gap is "not yet": the same file may apply later (Unreadable
+    // also when it touches a link whose stored sync state this version cannot read). Not ok with no
+    // refusal is a failed write.
+    // Another device's segment. Refused whole if it does not parse, fails its checksum, names
+    // another device, is of a newer format version, holds an op this version cannot apply, is dated
+    // over a day ahead, or starts past the next op expected from that device.
+    ReadLaterApply applyReadLaterSegment(const QString& device, const QByteArray& data);
+    // Another device's compacted library, joined into this one. Joining it again changes nothing.
+    ReadLaterApply joinReadLaterSnapshot(const QString& device, const QString& name, const QByteArray& data);
+    // Drops tombstones past the retention, with what their deletes saw, and returns this library as
+    // a snapshot. Refused (nullopt) while the outbox holds unpublished ops.
+    std::optional<ReadLaterOutgoing> compactReadLater(qint64 retentionMs = readlater::kRetentionMs);
+    // The merged library: saved items with every uid, deleted items with the notes their delete never
+    // saw, recovered notes and conflicting note copies.
+    std::optional<readlater::LibraryView> readLaterSyncView() const;
+    // Dismisses a note readLaterSyncView() lists apart from any saved item (with a deleted item, or
+    // recovered) on every device. False when no such note is listed.
+    bool dismissReadLaterNote(const QString& url, const QString& highlightId);
+    // For tests: the clock the journal stamps ops with, in milliseconds. Returns the previous one.
+    std::function<qint64()> setReadLaterClock(std::function<qint64()> clock);
+
     QSet<QString> remoteIdsForAccount(qint64 accountId) const;
     RemoteStateResult applyRemoteState(qint64 accountId, const QSet<QString>& unreadRemoteIds, const QSet<QString>& starredRemoteIds,
                                        const std::optional<QHash<QString, RemoteStateIds>>& byFeed = {});
@@ -435,6 +501,41 @@ private:
     std::optional<qint64> tagIdByKey(const QString& key) const;
     TagChange findOrCreateTag(const QString& label);
     int removeScopedActions(const QString& scope);
+    // Read Later sync, inside the caller's transaction (ReadLaterJournal.cpp).
+    qint64 readLaterNow() const;
+    // A saved article as the tables hold it.
+    struct ReadLaterLocal {
+        qint64 id = 0, savedAt = 0, published = 0;      // seconds
+        QString uid, title;
+        bool read = false, starred = false;
+        std::map<QString, QString> tags;               // key -> label
+        QList<HighlightRecord> highlights;
+    };
+    bool loadReadLaterLocal(const QString& url, std::optional<ReadLaterLocal>& out) const;
+    // False on failure; `out` stays empty while sync is off.
+    bool loadReadLaterDevice(std::optional<ReadLaterSyncState>& out) const;
+    bool saveReadLaterDevice(const ReadLaterSyncState& device);
+    // The context, every label and the records of `urls` (all records when urls is null).
+    // `unreadable` tells stored state this version cannot read from a failed query.
+    // With `skipped`, a record this version cannot read is left out and its link listed there.
+    bool loadReadLaterLibrary(readlater::Library& library, const QSet<QString>* urls, bool* unreadable = nullptr,
+                              QSet<QString>* skipped = nullptr) const;
+    // Links marked as changed locally and not yet in the merged state.
+    std::optional<QSet<QString>> readLaterMarks() const;
+    // Clears every mark but `keep`.
+    bool clearReadLaterMarks(const QSet<QString>& keep);
+    bool writeReadLaterRecords(const readlater::Library& library, const QSet<QString>& urls);
+    // Writes the labels and context that differ from `before`, and relabels local tags to match.
+    bool writeReadLaterLabelsAndContext(const readlater::Library& library, const readlater::Library& before);
+    bool emitReadLaterOp(ReadLaterSyncState& device, readlater::Library& library, const QJsonObject& op, qint64 now,
+                         bool& refused);
+    bool journalReadLaterLink(ReadLaterSyncState& device, readlater::Library& library, const QString& url, qint64 now,
+                              bool& journaled);
+    // `before`: the library before this write; a highlight either knew is one the merge has known.
+    bool materializeReadLater(const readlater::Library& library, const QString& url,
+                              const readlater::Library* before = nullptr);
+    bool journalReadLaterChanges();
+    std::optional<qint64> readLaterFeed();
     struct FilterState {
         QList<FilterRule> rules;
         ContentFilter filter;
@@ -448,6 +549,8 @@ private:
     QString applyFilterRules(bool enforceBudget);
     QString changeFilterRules(const std::function<QString()>& write, bool enforceBudget);
 
+    bool m_readLaterJournal = false;     // a writable library at the current schema
+    std::function<qint64()> m_readLaterClock;
     QThread* m_importThread = nullptr;
     int m_busyTimeout = 0;
     QSqlDatabase m_db;

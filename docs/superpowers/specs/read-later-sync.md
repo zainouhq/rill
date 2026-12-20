@@ -90,8 +90,8 @@ other reader agree. The checksum detects damage, not forgery: anyone who can wri
 can write ops, including deletes. Apply re-validates what arrives anyway:
 - links must be http or https (`normalizeWebUrl`'s rule; the prototype refuses any other scheme);
 - titles are shown as plain text;
-- RILL-57 caps the lengths of tags, notes, quotes and titles, and the number of conflicting copies
-  kept per note.
+- RILL-57 caps the lengths of tags, notes, quotes and titles (see "RILL-57: the merge in Rill" for
+  why the number of conflicting copies is not capped).
 
 A snapshot's name includes a hash of its bytes, so a rewritten snapshot never reuses a name.
 
@@ -527,3 +527,69 @@ other apps can follow. Bodies are not exported; the links are.
 - One person's own devices share a location; there is no sharing between people.
 - No client-side encryption in the first version. A passphrase-based encryption layer could wrap
   the envelope body later without changing the layout.
+
+## RILL-57: the merge in Rill
+
+The model, the format and the journal are in `src/core/sync/ReadLaterMerge.{h,cpp}` and
+`src/core/store/ReadLaterJournal.cpp` (schema version 8). Nothing there depends on the transport:
+Store hands out segments and snapshots as bytes with their names and takes other devices' bytes back.
+
+- **Same model as the prototype.** `tst_readlatermerge` replays the prototype's random histories
+  (`tests/fixtures/readlater-sync/merge-trace.json`, made by `make_merge_trace.py`) and requires its
+  libraries byte for byte after every compaction and at the end, and its views and export.
+- **Off until enabled.** `Store::enableReadLaterSync(deviceId)` turns the journal on and sends the
+  existing library as ordinary ops. Triggers mark a link when its saved article, tags or highlights
+  change on any connection; at the commit the journal sends the difference between the tables and
+  the merged record. Applying ops writes the merged view back to the tables in the same transaction,
+  so applying never makes ops of its own.
+- **Local delete.** `Store::removeSavedItem()`; no UI yet.
+- **Stricter than the prototype:** device ids are path-safe (`[A-Za-z0-9._-]`, at most 64), every
+  field has a length limit (`kMax*` in `ReadLaterMerge.h`), an op's clock must be its own device's,
+  and an op or snapshot dated more than a day ahead waits (`Refusal::Ahead`). A segment that starts
+  past the next expected op is refused (`Refusal::Gap`), as are ops under the library's own id.
+- **Note versions are not capped.** A cap that drops versions cannot agree across devices once an
+  edit replaces some of them (the review found the order dependence); growth is bounded by what
+  writers send. The limits on each op's fields, lists and segment size still apply.
+- **Conflicting copies in the app.** The app shows one note per highlight, so the highlight's note
+  holds the latest text and then each conflicting copy under "— Conflicting copy from another device
+  —", as long as they fit in a note (10,000 characters). A local edit, clear or removal replaces only
+  the versions the note showed, so no text is replaced unseen. A copy too long to show stays in the
+  merge and in `readLaterSyncView()`.
+- **Dismissing recovered notes** needs no new op: `Store::dismissReadLaterNote()` sends an
+  `unhighlight` for the note's highlight, which removes the versions it saw from every list.
+- **Links sync cannot carry** (over 8,192 characters; control characters, zero-width spaces or
+  direction marks anywhere; zero-width joiners in the host) stay local-only and are never written
+  over; no other device can name them. Saved links keep decoded characters such as spaces, and
+  joiners in a path or query (Persian, Indic), and those sync.
+- **A change no op can carry** is left out on its own: a highlight stays local with its note (the
+  write-back keeps highlights the merge has never known, before or after the write) and the rest of
+  its link syncs. Such a highlight goes with its link when another device deletes the link (logged).
+  A link whose save no op can carry stays as it is until another device changes the same link,
+  which then writes over it. Any other change no op can carry is reverted by the write-back. No
+  writer in the app makes one (hashes are SHA-1, uids 32 hex digits, titles are cut, saves dated at
+  most now); RILL-58 should show the warning these log. A save
+  dated past the device's clock (saved while it ran ahead) is sent dated now. Nothing waits, so a
+  link never sends stale values back over what other devices changed.
+- **Stored sync state this version cannot read** keeps only that link marked: the user's write
+  commits, the journal tries the link again at every commit, and applying, joining and compacting
+  never write the merged view over it. An incoming segment that touches that link waits as a whole
+  (`Refusal::Unreadable`, "not yet"), and so does a snapshot join or a compaction, which read the
+  whole library.
+- **Labels** travel and are merged as their sender wrote them; each device's tags table shows them
+  through its own `Store::tagLabel`.
+- **Created times** of highlights that arrive from another device are the time they arrived: a
+  highlight op carries no clock of its own in format version 1.
+- **Refused as another installation:** a segment or snapshot that has seen ops of this library it
+  never made. The rest of the duplicate-device checks need the storage (RILL-58).
+- **For RILL-58, before sync runs in the background:** the highlight note editor and its delete must
+  compare and set. A local note edit replaces the versions the note showed when it is journaled,
+  not when the editor opened, so a version applied while the editor is open could be replaced
+  unseen. The editor should pass the text it loaded and be refused, or shown the new text, when the
+  note changed meanwhile.
+- **Left for RILL-58:** the device protocol around the files (heads, adopting a pending snapshot,
+  the remaining duplicate-device checks, removing published segments), the transport, settings,
+  turning sync off, the export command, showing recoverable and recovered notes in the app,
+  extracting pages for items that arrive from another device, and recovery from a clock once set
+  far ahead. The pending snapshot name and the "head needs writing" flag will need schema version 9.
+- **Known limit:** a highlight id another link already uses here (only a damaged or hostile peer
+  makes one) refuses that segment on this device until it is resolved.

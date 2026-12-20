@@ -17,6 +17,21 @@
 
 using namespace rill;
 
+namespace {
+// Takes a library back before version 8: no Read Later sync tables or triggers.
+bool dropReadLaterSync(QSqlQuery& q) {
+    if (!q.exec("SELECT type, name FROM sqlite_master WHERE name LIKE 'readlater_sync_%' AND type IN ('trigger', 'table') "
+                "ORDER BY type = 'table'"))
+        return false;
+    QStringList drops;
+    while (q.next()) drops << QStringLiteral("DROP %1 %2").arg(q.value(0).toString().toUpper(), q.value(1).toString());
+    q.finish();
+    for (const auto& drop : drops)
+        if (!q.exec(drop)) return false;
+    return drops.size() == 17;
+}
+}
+
 class tst_store : public QObject {
     Q_OBJECT
 private slots:
@@ -443,6 +458,7 @@ private slots:
             QVERIFY(q.exec(QString("UPDATE feeds SET always_reader_view=1 WHERE id=%1").arg(b)));
             // SQLite accepts any integer here; only canonical values may keep their meaning.
             QVERIFY(q.exec(QString("UPDATE feeds SET always_reader_view=2 WHERE id=%1").arg(c)));
+            QVERIFY(dropReadLaterSync(q));                               // version 8
             QVERIFY(q.exec("DROP TABLE highlights"));
             QVERIFY(q.exec("DROP TABLE saved_item_tags"));
             QVERIFY(q.exec("DROP TABLE tags"));
@@ -485,6 +501,7 @@ private slots:
             QVERIFY(q.exec("DROP TABLE filter_rules"));
             QVERIFY(q.exec("ALTER TABLE articles DROP COLUMN filtered"));
             QVERIFY(q.exec("DROP INDEX articles_published"));
+            QVERIFY(dropReadLaterSync(q));                               // version 8
             QVERIFY(q.exec("DROP TABLE highlights"));
             QVERIFY(q.exec("DROP TABLE saved_item_tags"));
             QVERIFY(q.exec("DROP TABLE tags"));
@@ -584,7 +601,7 @@ private slots:
                            "(type = 'index' AND name IN ('articles_feed_pub', 'articles_unread', 'articles_starred', 'articles_remote', "
                            "'articles_published'))"));
             QVERIFY(q.next());
-            QCOMPARE(q.value(0).toInt(), 9);
+            QCOMPARE(q.value(0).toInt(), 11);      // with Read Later sync's two (version 8)
             QVERIFY(q.exec("SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%_new'"));
             QVERIFY(q.next());
             QCOMPARE(q.value(0).toInt(), 0);
@@ -2490,6 +2507,7 @@ private slots:
             // The v3 library as RILL-50 left it.
             QVERIFY(q.exec("DROP TABLE filter_rules"));
             QVERIFY(q.exec("ALTER TABLE articles DROP COLUMN filtered"));
+            QVERIFY(dropReadLaterSync(q));                               // version 8
             QVERIFY(q.exec("DROP TABLE highlights"));
             QVERIFY(q.exec("DROP TABLE saved_item_tags"));
             QVERIFY(q.exec("DROP TABLE tags"));
@@ -2557,6 +2575,7 @@ private slots:
             QSqlQuery q(db);
             // The v4 library as RILL-38 left it.
             QVERIFY(q.exec("DROP INDEX articles_published"));
+            QVERIFY(dropReadLaterSync(q));                               // version 8
             QVERIFY(q.exec("DROP TABLE highlights"));
             QVERIFY(q.exec("DROP TABLE saved_item_tags"));
             QVERIFY(q.exec("DROP TABLE tags"));
@@ -3110,6 +3129,7 @@ private slots:
             QVERIFY(db.open());
             QSqlQuery q(db);
             // The v5 library as master left it.
+            QVERIFY(dropReadLaterSync(q));                               // version 8
             QVERIFY(q.exec("DROP TABLE highlights"));
             QVERIFY(q.exec("DROP TABLE saved_item_tags"));
             QVERIFY(q.exec("DROP TABLE tags"));
@@ -3191,6 +3211,7 @@ private slots:
             QVERIFY(db.open());
             QSqlQuery q(db);
             // The v6 library as master left it.
+            QVERIFY(dropReadLaterSync(q));                               // version 8
             QVERIFY(q.exec("DROP TABLE highlights"));
             QVERIFY(q.exec("UPDATE schema_version SET version=6"));
             QVERIFY(q.exec("CREATE TRIGGER reject_v7 BEFORE UPDATE ON schema_version BEGIN SELECT RAISE(ABORT,'stop'); END"));
@@ -3219,6 +3240,83 @@ private slots:
         QCOMPARE(s.highlights(saved)->size(), 0);
         QVERIFY(s.addHighlight(anchorOf(saved, "Quote", 7), 500) > 0);
         QCOMPARE(s.highlights(saved)->size(), 1);
+    }
+    void readLaterSyncUpgradeRollsBackAndRetries() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("v7.db");
+        qint64 saved = 0, highlight = 0;
+        QString uid;
+        {
+            Store s; QVERIFY(s.open(path));
+            const auto f = makeFixture(&s);
+            saved = s.saveReadLater(f.readLaterFeed, "https://saved.example/one", 100);
+            s.setReadLaterContent(saved, "One", {}, "<p>Body</p>");
+            s.setStarred(saved, true);
+            QVERIFY(s.tagArticle(saved, "Kept").ok());
+            highlight = s.addHighlight(anchorOf(saved, "Quote", 7), 500);
+            QVERIFY(s.setHighlightNote(highlight, "A note", 600));
+            uid = s.savedItemUid(saved).value_or(QString());
+        }
+        const auto cleanup = qScopeGuard([] { QSqlDatabase::removeDatabase("v7"); });
+        {
+            auto db = QSqlDatabase::addDatabase("QSQLITE", "v7");
+            db.setDatabaseName(path);
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            // The v7 library as master left it.
+            QVERIFY(dropReadLaterSync(q));
+            QVERIFY(q.exec("UPDATE schema_version SET version=7"));
+            QVERIFY(q.exec("CREATE TRIGGER reject_v8 BEFORE UPDATE ON schema_version BEGIN SELECT RAISE(ABORT,'stop'); END"));
+            {
+                Store failed; QString error;
+                QVERIFY(!failed.open(path, &error));
+                QVERIFY(!error.isEmpty());
+            }
+            QVERIFY(q.exec("SELECT version FROM schema_version"));
+            QVERIFY(q.next()); QCOMPARE(q.value(0).toInt(), 7);
+            q.finish();
+            QVERIFY(!q.exec("SELECT url FROM readlater_sync_dirty"));     // nothing half-applied
+            QVERIFY(q.exec("SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'readlater_sync_%'"));
+            QVERIFY(q.next()); QCOMPARE(q.value(0).toInt(), 0);
+            q.finish();
+            {
+                // The read-only commands still read a version 7 library.
+                Store snapshot; QString error;
+                QVERIFY2(snapshot.openSnapshot(path, &error), qPrintable(error));
+                QCOMPARE(snapshot.articles({ViewKind::ReadLater}).size(), 1);
+            }
+            QVERIFY(q.exec("DROP TRIGGER reject_v8"));
+            db.close();
+        }
+        Store s; QVERIFY(s.open(path));
+        QCOMPARE(s.schemaVersion(), schema::kVersion);
+        QCOMPARE(s.savedItemUid(saved).value_or(QString()), uid);
+        QCOMPARE(s.article(saved)->title, QStringLiteral("One"));
+        QVERIFY(s.article(saved)->isStarred);
+        QCOMPARE(s.articleTags(saved)->size(), 1);
+        QCOMPARE(s.highlight(highlight)->note, QStringLiteral("A note"));
+        // Sync stays off, and so does the journal, until it is enabled.
+        QVERIFY(!s.readLaterSyncState());
+        s.setRead(saved, true);
+        QVERIFY(!s.readLaterOutgoing());
+        QVERIFY(s.enableReadLaterSync("upgraded"));
+        const auto out = s.readLaterOutgoing();
+        QVERIFY(out && !out->data.isEmpty());
+        const auto view = s.readLaterSyncView();
+        QVERIFY(view);
+        QCOMPARE(view->items.size(), 1);
+        const auto& item = view->items.first();
+        QCOMPARE(item.uid, uid);
+        QCOMPARE(item.title, QStringLiteral("One"));
+        QVERIFY(item.read && item.starred);
+        QCOMPARE(item.tags, QStringList{"Kept"});
+        QCOMPARE(item.highlights.size(), 1);
+        QCOMPARE(item.highlights.first().note.value_or(QString()), QStringLiteral("A note"));
+        QCOMPARE(item.savedAt, 100'000);
+        // Enrolling changed nothing the app shows.
+        QCOMPARE(s.savedItemUid(saved).value_or(QString()), uid);
+        QCOMPARE(s.article(saved)->publishedAt, 100);
+        QCOMPARE(s.highlight(highlight)->note, QStringLiteral("A note"));
     }
     void highlightsPersistWithStableIds() {
         QTemporaryDir dir;
