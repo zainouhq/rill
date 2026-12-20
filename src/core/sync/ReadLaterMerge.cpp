@@ -108,16 +108,6 @@ static bool pyTruthy(const QJsonValue& v) {
     return !v.isNull() && !v.isUndefined();
 }
 
-// Keeps the newest kMaxNoteVersions texts by HLC. Every device that has applied a version keeps it
-// while it is among the newest of what that device holds, so the cut agrees everywhere.
-static void capNotes(std::map<QString, NoteVersion>& notes) {
-    if (int(notes.size()) <= kMaxNoteVersions) return;
-    std::vector<std::pair<Hlc, QString>> order;
-    for (const auto& [d, v] : notes) order.push_back({v.hlc, d});
-    std::sort(order.begin(), order.end(), [](const auto& x, const auto& y) { return y.first < x.first; });
-    for (size_t i = kMaxNoteVersions; i < order.size(); ++i) notes.erase(order[i].second);
-}
-
 static std::optional<Highlight> joinHighlight(const Highlight* pa, const Context& aCtx, const Highlight* pb,
                                               const Context& bCtx) {
     static const Highlight empty;
@@ -136,7 +126,6 @@ static std::optional<Highlight> joinHighlight(const Highlight* pa, const Context
     // covers its dot, after which any copy that turns up is dropped by the join itself.
     for (auto& [d, v] : joinComponents(a.notes, aCtx, b.notes, bCtx))
         if (!superseded.count(d)) out.notes.emplace(d, v);
-    capNotes(out.notes);
     out.removals = joinComponents(a.removals, aCtx, b.removals, bCtx);
     for (const auto& d : superseded)
         if (!covered(d, ctx)) out.superseded.insert(d);
@@ -344,19 +333,27 @@ void applyOp(Library& state, const QJsonObject& op) {
 
 namespace {
 
-struct NoteState { std::optional<QString> dot, note; QStringList conflicts; std::optional<Hlc> hlc; };
+struct NoteState {
+    std::optional<QString> dot, note;
+    QStringList conflicts, conflictDots;
+    std::optional<Hlc> hlc;
+};
 
 NoteState noteView(const Highlight& h) {
-    std::vector<std::pair<Hlc, const NoteVersion*>> live;
-    QString topDot;
+    std::vector<std::tuple<Hlc, QString, const NoteVersion*>> live;
     for (const auto& [d, v] : h.notes)
-        if (!h.superseded.count(d)) live.push_back({v.hlc, &v});
+        if (!h.superseded.count(d)) live.push_back({v.hlc, d, &v});
     if (live.empty()) return {};
-    std::sort(live.begin(), live.end(), [](const auto& x, const auto& y) { return y.first < x.first; });
-    for (const auto& [d, v] : h.notes) if (&v == live[0].second) topDot = d;
-    NoteState out{topDot, live[0].second->text, {}, live[0].first};
-    for (size_t i = 1; i < live.size(); ++i) out.conflicts << live[i].second->text;
-    std::sort(out.conflicts.begin(), out.conflicts.end());
+    std::sort(live.begin(), live.end(), [](const auto& x, const auto& y) { return std::get<0>(y) < std::get<0>(x); });
+    NoteState out{std::get<1>(live[0]), std::get<2>(live[0])->text, {}, {}, std::get<0>(live[0])};
+    // Conflicting copies by text (then dot), the order the prototype lists them in.
+    std::vector<std::pair<QString, QString>> copies;
+    for (size_t i = 1; i < live.size(); ++i) copies.push_back({std::get<2>(live[i])->text, std::get<1>(live[i])});
+    std::sort(copies.begin(), copies.end());
+    for (const auto& [text, dot] : copies) {
+        out.conflicts << text;
+        out.conflictDots << dot;
+    }
     return out;
 }
 
@@ -429,6 +426,8 @@ HighlightView describeHighlight(const QString& hid, const Highlight& h) {
     out.conflicts = note.conflicts;
     out.anchor = h.made;
     out.noteHlc = note.hlc;
+    out.noteDot = note.dot;
+    out.conflictDots = note.conflictDots;
     return out;
 }
 
@@ -527,10 +526,15 @@ LinkView linkView(const Library& state, const QString& url) {
     return out;
 }
 
-QString shownNote(const HighlightView& h) {
-    QString out = h.note.value_or(QString());
-    for (const auto& copy : h.conflicts)
-        out += QStringLiteral("\n\n") + QString::fromUtf8(kConflictHeading) + QLatin1Char('\n') + copy;
+ShownNote shownNote(const HighlightView& h) {
+    ShownNote out{h.note.value_or(QString()), {}};
+    if (h.noteDot) out.dots << *h.noteDot;
+    for (qsizetype i = 0; i < h.conflicts.size(); ++i) {
+        const QString copy = QStringLiteral("\n\n") + QString::fromUtf8(kConflictHeading) + QLatin1Char('\n') + h.conflicts.at(i);
+        if (out.text.size() + copy.size() > kMaxNoteLength) continue;      // too long to show: it stays unseen
+        out.text += copy;
+        out.dots << h.conflictDots.at(i);
+    }
     return out;
 }
 
@@ -763,17 +767,19 @@ QJsonObject highlightOp(const Library& state, const QString& url, const QString&
     return op;
 }
 
-QJsonObject noteOp(const Library& state, const QString& url, const QString& hid, const QString& text) {
+QJsonObject noteOp(const Library& state, const QString& url, const QString& hid, const QString& text,
+                   const std::optional<QStringList>& seen) {
     QJsonObject op = edit(state, url, QStringLiteral("note"));
     const Record* raw = findRecord(state, url);
     const Record rec = raw ? merged(*raw) : Record{};
     const auto it = rec.highlights.find(hid);
     static const Highlight none;
     const Highlight& h = it == rec.highlights.end() ? none : it->second;
-    // Every version shown, the conflicting copies included: editing the note resolves them.
+    // Every version shown, the conflicting copies included: editing the note resolves them. A caller
+    // that showed only some names those.
     QStringList bases;
     for (const auto& [d, v] : h.notes)
-        if (!h.superseded.count(d)) bases << d;
+        if (!h.superseded.count(d) && (!seen || seen->contains(d))) bases << d;
     op.insert(QStringLiteral("hid"), hid);
     op.insert(QStringLiteral("text"), text);
     op.insert(QStringLiteral("bases"), QJsonArray::fromStringList(bases));
@@ -861,7 +867,14 @@ bool shortString(const QJsonValue& v, int max) { return v.isString() && v.toStri
 // decoded characters such as spaces, which a strict parse would refuse.
 bool webLink(const QString& url) {
     if (!(url.startsWith(QLatin1String("https://")) || url.startsWith(QLatin1String("http://")))) return false;
-    return isWebUrl(QUrl(url));
+    // A link that would show something other than it is (control, zero-width or direction characters)
+    // never travels; a local one with them stays local.
+    const bool disguised = std::any_of(url.begin(), url.end(), [](QChar c) {
+        const auto u = c.unicode();
+        return c.category() == QChar::Other_Control || (u >= 0x200B && u <= 0x200F) || (u >= 0x202A && u <= 0x202E)
+               || (u >= 0x2066 && u <= 0x2069) || u == 0xFEFF;
+    });
+    return !disguised && isWebUrl(QUrl(url));
 }
 
 const std::map<QString, QStringList>& opFields() {
@@ -874,9 +887,25 @@ const std::map<QString, QStringList>& opFields() {
 
 }
 
+QString clipText(const QString& text, int max) {
+    if (text.size() <= max) return text;
+    QString out = text.left(max);
+    if (!out.isEmpty() && out.back().isHighSurrogate()) out.chop(1);     // never half a character
+    return out;
+}
+
+QString localTagLabel(const QString& label, const QString& key) {
+    // Store::tagLabel, then Store's length in code points; a label with nothing left shows its key.
+    auto points = Store::tagLabel(label).toUcs4();
+    if (points.size() > Store::kMaxTagLength) points.resize(Store::kMaxTagLength);
+    const QString text = QString::fromUcs4(reinterpret_cast<const char32_t*>(points.constData()), points.size()).trimmed();
+    return text.isEmpty() ? key : text;
+}
+
 bool syncableLink(const QString& url) { return url.size() <= kMaxUrlLength && webLink(url); }
 
-QString checkOp(const QJsonValue& value, const QString& device, qint64 seq, std::optional<qint64> nowMs) {
+QString checkOp(const QJsonValue& value, const QString& device, qint64 seq, std::optional<qint64> nowMs, bool* ahead) {
+    if (ahead) *ahead = false;
     const QString at = QStringLiteral("op %1").arg(seq);
     if (!validDeviceId(device)) return at + QStringLiteral(" comes from an invalid device id");
     if (!value.isObject()) return at + QStringLiteral(" is not an object");
@@ -889,7 +918,10 @@ QString checkOp(const QJsonValue& value, const QString& device, qint64 seq, std:
         return at + QStringLiteral(" is malformed");
     const Hlc hlc = hlcFrom(op.value(QStringLiteral("hlc")));
     if (hlc.device != device) return at + QStringLiteral(" carries another device's clock");
-    if (nowMs && hlc.ms > *nowMs + kMaxClockAheadMs) return at + QStringLiteral(" is dated ahead of this device's clock");
+    if (nowMs && hlc.ms > *nowMs + kMaxClockAheadMs) {
+        if (ahead) *ahead = true;
+        return at + QStringLiteral(" is dated ahead of this device's clock");
+    }
     const QString url = op.value(QStringLiteral("url")).toString();
     if (!syncableLink(url)) return at + QStringLiteral(" has a link that is not http or https");
     QStringList missing;
@@ -899,7 +931,8 @@ QString checkOp(const QJsonValue& value, const QString& device, qint64 seq, std:
     const auto check = [&](const char* name, bool ok) { if (op.contains(QLatin1String(name)) && !ok) wrong << QLatin1String(name); };
     const auto v = [&](const char* name) { return op.value(QLatin1String(name)); };
     check("uid", shortString(v("uid"), kMaxIdLength) && (type != QLatin1String("save") || !v("uid").toString().isEmpty()));
-    check("saved_at", isNonNegInt(v("saved_at")));
+    // A save is dated by its device's clock at the latest: a later date would pin the item first.
+    check("saved_at", isNonNegInt(v("saved_at")) && v("saved_at").toInteger() <= hlc.ms + kMaxClockAheadMs);
     check("label", shortString(v("label"), kMaxLabelLength));
     check("key", shortString(v("key"), kMaxTagKeyLength));
     check("on", v("on").isBool());
@@ -914,10 +947,14 @@ QString checkOp(const QJsonValue& value, const QString& device, qint64 seq, std:
     check("text", shortString(v("text"), kMaxNoteLength));
     check("title", v("title").isNull() || shortString(v("title"), kMaxTitleLength));
     check("hdot", v("hdot").isNull() || isDot(v("hdot")));
-    check("origin", isDots(v("origin")));
-    check("bases", isDots(v("bases")));
-    check("replaces", isReplaces(v("replaces")));
-    check("seen", isCtx(v("seen")));
+    const auto listed = [&](const char* name) {
+        const auto x = v(name);
+        return (x.isArray() ? x.toArray().size() : x.isObject() ? x.toObject().size() : 0) <= kMaxListEntries;
+    };
+    check("origin", isDots(v("origin")) && listed("origin"));
+    check("bases", isDots(v("bases")) && listed("bases"));
+    check("replaces", isReplaces(v("replaces")) && listed("replaces"));
+    check("seen", isCtx(v("seen")) && listed("seen"));
     if (type == QLatin1String("set")) {
         const QString field = v("field").toString();
         if (field != QLatin1String("read") && field != QLatin1String("starred") && field != QLatin1String("title"))
@@ -925,7 +962,12 @@ QString checkOp(const QJsonValue& value, const QString& device, qint64 seq, std:
         const bool ok = field == QLatin1String("title") ? shortString(v("value"), kMaxTitleLength) : v("value").isBool();
         if (!ok) wrong << QStringLiteral("value");
     }
-    if (type == QLatin1String("tag") && tagKeyOf(op).isEmpty()) wrong << QStringLiteral("label");
+    // The key as stored: a sender that left it out has it derived here, and folding can grow it.
+    if (type == QLatin1String("tag")) {
+        const QString key = tagKeyOf(op);
+        if (key.isEmpty() || key.size() > kMaxTagKeyLength) wrong << QStringLiteral("key");
+        if (v("on").toBool() && v("label").toString().isEmpty()) wrong << QStringLiteral("label");
+    }
     if (!wrong.isEmpty()) return at + QStringLiteral(" (%1) has fields of the wrong type: %2").arg(type, wrong.join(", "));
     return {};
 }
@@ -1214,7 +1256,7 @@ Decoded decode(const QByteArray& data, const QString& kind, const QString& devic
     const auto o = doc.object();
     if (o.value("format") != QJsonValue(kFormat) || o.value("kind") != QJsonValue(kind))
         return refuse(Refusal::Unreadable, QStringLiteral("not a %1").arg(kind));
-    if (!isInt(o.value("version"))) return refuse(Refusal::Unreadable, QStringLiteral("no version"));
+    if (!isInt(o.value("version")) || o.value("version").toInteger() < 1) return refuse(Refusal::Unreadable, QStringLiteral("no version"));
     if (o.value("version").toInteger() > kFormatVersion)
         return refuse(Refusal::Newer, QStringLiteral("%1 version %2 is newer than %3").arg(kind).arg(o.value("version").toInteger()).arg(kFormatVersion));
     if (o.value("device") != QJsonValue(device))
@@ -1249,15 +1291,16 @@ DecodedSegment decodeSegment(const QByteArray& data, const QString& device, std:
     const auto ops = out.body.value("ops");
     const auto first = out.body.value("first"), last = out.body.value("last");
     if (!ops.isArray() || !isNonNegInt(first) || !isNonNegInt(last) || first.toInteger() < 1
-        || last.toInteger() < first.toInteger() || ops.toArray().size() != last.toInteger() - first.toInteger() + 1)
+        || last.toInteger() < first.toInteger() || ops.toArray().size() != last.toInteger() - first.toInteger() + 1
+        || ops.toArray().size() > kSegmentMaxOps)
         return refuse(Refusal::Invalid, QStringLiteral("segment does not match its range"));
     out.segment.first = first.toInteger();
     out.segment.last = last.toInteger();
     const auto list = ops.toArray();
     for (qsizetype i = 0; i < list.size(); ++i) {
-        const QString error = checkOp(list.at(i), device, out.segment.first + i, nowMs);
-        if (!error.isEmpty())
-            return refuse(error.contains(QLatin1String("ahead")) ? Refusal::Ahead : Refusal::Invalid, error);
+        bool ahead = false;
+        const QString error = checkOp(list.at(i), device, out.segment.first + i, nowMs, &ahead);
+        if (!error.isEmpty()) return refuse(ahead ? Refusal::Ahead : Refusal::Invalid, error);
         out.segment.ops << list.at(i).toObject();
     }
     return out;

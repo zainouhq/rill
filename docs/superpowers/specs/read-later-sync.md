@@ -547,9 +547,29 @@ Store hands out segments and snapshots as bytes with their names and takes other
   field has a length limit (`kMax*` in `ReadLaterMerge.h`), an op's clock must be its own device's,
   and an op or snapshot dated more than a day ahead waits (`Refusal::Ahead`). A segment that starts
   past the next expected op is refused (`Refusal::Gap`), as are ops under the library's own id.
-- **Note versions** are capped at 32 per note, the newest by HLC; every device keeps the same ones.
+- **Note versions are not capped.** A cap that drops versions cannot agree across devices once an
+  edit replaces some of them (the review found the order dependence); growth is bounded by what
+  writers send. The limits on each op's fields, lists and segment size still apply.
+- **Conflicting copies in the app.** The app shows one note per highlight, so the highlight's note
+  holds the latest text and then each conflicting copy under "— Conflicting copy from another device
+  —", as long as they fit in a note (10,000 characters). A local edit, clear or removal replaces only
+  the versions the note showed, so no text is replaced unseen. A copy too long to show stays in the
+  merge and in `readLaterSyncView()`.
+- **Dismissing recovered notes** needs no new op: `Store::dismissReadLaterNote()` sends an
+  `unhighlight` for the note's highlight, which removes the versions it saw from every list.
+- **Links sync cannot carry** (over 8,192 characters, or with control, zero-width or direction
+  characters) stay local-only and are never written over. Saved links keep decoded characters such
+  as spaces, and those sync.
+- **Labels** travel and are merged as their sender wrote them; each device's tags table shows them
+  through its own `Store::tagLabel`.
 - **Created times** of highlights that arrive from another device are the time they arrived: a
   highlight op carries no clock of its own in format version 1.
+- **Refused as another installation:** a segment or snapshot that has seen ops of this library it
+  never made. The rest of the duplicate-device checks need the storage (RILL-58).
 - **Left for RILL-58:** the device protocol around the files (heads, adopting a pending snapshot,
-  the duplicate-device checks, removing published segments), the transport, settings, the export
-  command, showing conflicting copies and recovered notes in the app, and dismissing recovered notes.
+  the remaining duplicate-device checks, removing published segments), the transport, settings,
+  turning sync off, the export command, showing recoverable and recovered notes in the app,
+  extracting pages for items that arrive from another device, and recovery from a clock once set
+  far ahead. The pending snapshot name and the "head needs writing" flag will need schema version 9.
+- **Known limit:** a highlight id another link already uses here (only a damaged or hostile peer
+  makes one) refuses that segment on this device until it is resolved.

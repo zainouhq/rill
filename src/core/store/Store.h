@@ -340,6 +340,9 @@ public:
     // The merged library: saved items with every uid, deleted items with the notes their delete never
     // saw, recovered notes and conflicting note copies.
     std::optional<readlater::LibraryView> readLaterSyncView() const;
+    // Dismisses a note readLaterSyncView() lists apart from any saved item (with a deleted item, or
+    // recovered) on every device. False when no such note is listed.
+    bool dismissReadLaterNote(const QString& url, const QString& highlightId);
     // For tests: the clock the journal stamps ops with, in milliseconds. Returns the previous one.
     std::function<qint64()> setReadLaterClock(std::function<qint64()> clock);
 
@@ -510,7 +513,8 @@ private:
     bool loadReadLaterDevice(std::optional<ReadLaterSyncState>& out) const;
     bool saveReadLaterDevice(const ReadLaterSyncState& device);
     // The context, every label and the records of `urls` (all records when urls is null).
-    bool loadReadLaterLibrary(readlater::Library& library, const QSet<QString>* urls) const;
+    // `unreadable` tells stored state this version cannot read from a failed query.
+    bool loadReadLaterLibrary(readlater::Library& library, const QSet<QString>* urls, bool* unreadable = nullptr) const;
     bool writeReadLaterRecords(const readlater::Library& library, const QSet<QString>& urls);
     // Writes the labels and context that differ from `before`, and relabels local tags to match.
     bool writeReadLaterLabelsAndContext(const readlater::Library& library, const readlater::Library& before);

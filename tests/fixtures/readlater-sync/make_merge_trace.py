@@ -69,8 +69,9 @@ def trial(seed: int, tmp: str) -> dict:
         d = rng.choice(devs)
         clock.advance(rng.randint(1, 600) * 1000)
         live = [u for u in urls if rlsync.groups(d.state).get(u)]
-        hls = [(u, h) for u in live for h, hv in rlsync.merged(d.state, rlsync.groups(d.state)[u])["highlights"].items()
-               if hv["made"]]
+        # Sorted: the prototype builds these from sets, whose order follows the hash seed.
+        hls = sorted((u, h) for u in live for h, hv in rlsync.merged(d.state, rlsync.groups(d.state)[u])["highlights"].items()
+                     if hv["made"])
         choice = rng.random()
         try:
             if choice < 0.25 or not live:

@@ -276,30 +276,60 @@ private slots:
         QVERIFY(compactions > 0 && joins > 0 && replays > 0);
     }
 
-    // A writer flooding one note with concurrent versions: every library keeps the same newest
-    // kMaxNoteVersions, whatever order the versions arrive in.
-    void noteVersionsAreCappedAlike() {
+    // Forty concurrent versions of one note and an edit that saw half of them: every arrival order
+    // gives the same library, and every version the edit did not see stays.
+    void noteVersionsConvergeInAnyOrder() {
         Library base;
         applyOp(base, stamp(saveOp(base, kOne, "u1", std::nullopt, 1000), "dev-a", 1, {1000, 0, "dev-a"}));
         applyOp(base, stamp(highlightOp(base, kOne, "h1", {{}, "q", "", "", 0, 1, "x"}), "dev-a", 2, {1001, 0, "dev-a"}));
         QList<QJsonObject> notes;
-        for (int i = 0; i < readlater::kMaxNoteVersions + 8; ++i) {
+        Library half = base;
+        for (int i = 0; i < 40; ++i) {
             const QString dev = QStringLiteral("dev-%1").arg(i);
             notes << stamp(noteOp(base, kOne, "h1", QStringLiteral("text %1").arg(i)), dev, 1, {2000 + i, 0, dev});
+            if (i < 20) applyOp(half, notes.last());
         }
+        const auto edit = stamp(noteOp(half, kOne, "h1", "edited"), "dev-a", 3, {5000, 0, "dev-a"});
         Library forward = base, backward = base;
         for (const auto& n : notes) applyOp(forward, n);
+        applyOp(forward, edit);
+        applyOp(backward, edit);
         for (auto it = notes.crbegin(); it != notes.crend(); ++it) applyOp(backward, *it);
-        QCOMPARE(canonical(toJson(forward)), canonical(toJson(backward)));
+        // The same library. (A replaced entry for a version that arrived after the edit can stay in
+        // the bookkeeping until the next join, as in the prototype; it shows nothing.)
+        QCOMPARE(toJson(view(forward)), toJson(view(backward)));
+        QCOMPARE(toJson(view(join(forward, backward))), toJson(view(forward)));
         const auto item = linkView(forward, kOne).item;
         QVERIFY(item);
-        QCOMPARE(item->highlights.size(), 1);
-        QCOMPARE(item->highlights.first().conflicts.size(), readlater::kMaxNoteVersions - 1);
-        QCOMPARE(item->highlights.first().note.value_or(QString()), QStringLiteral("text %1").arg(readlater::kMaxNoteVersions + 7));
+        QCOMPARE(item->highlights.first().note.value_or(QString()), QStringLiteral("edited"));
+        QCOMPARE(item->highlights.first().conflicts.size(), 20);
+        QVERIFY(item->highlights.first().conflicts.contains("text 39"));
         QVERIFY(!item->highlights.first().conflicts.contains("text 0"));
-        // A late copy of a dropped version does not come back.
-        applyOp(forward, notes.first());
-        QCOMPARE(canonical(toJson(forward)), canonical(toJson(backward)));
+        applyOp(forward, notes.first());                            // a late copy of a replaced version
+        QCOMPARE(toJson(view(forward)), toJson(view(backward)));
+    }
+
+    // The app's note holds the conflicting copies that fit in a note; an edit replaces only those, so a
+    // copy too long to show is never replaced unseen.
+    void aNoteEditReplacesOnlyWhatWasShown() {
+        Library lib;
+        applyOp(lib, stamp(saveOp(lib, kOne, "u1", std::nullopt, 1000), "dev-a", 1, {1000, 0, "dev-a"}));
+        applyOp(lib, stamp(highlightOp(lib, kOne, "h1", {{}, "q", "", "", 0, 1, "x"}), "dev-a", 2, {1001, 0, "dev-a"}));
+        const Library base = lib;
+        applyOp(lib, stamp(noteOp(base, kOne, "h1", QString(6000, 'b')), "dev-b", 1, {2000, 0, "dev-b"}));
+        applyOp(lib, stamp(noteOp(base, kOne, "h1", "short"), "dev-c", 1, {2001, 0, "dev-c"}));
+        applyOp(lib, stamp(noteOp(base, kOne, "h1", QString(6000, 'd')), "dev-d", 1, {2002, 0, "dev-d"}));
+        const auto h = linkView(lib, kOne).item->highlights.first();
+        const auto shown = shownNote(h);
+        QVERIFY(shown.text.size() <= readlater::kMaxNoteLength);
+        QVERIFY(shown.text.startsWith(QString(6000, 'd')));              // the latest
+        QVERIFY(shown.text.contains("short"));
+        QVERIFY(!shown.text.contains(QString(6000, 'b')));               // would not fit
+        QCOMPARE(shown.dots, (QStringList{"dev-d:1", "dev-c:1"}));
+        applyOp(lib, stamp(noteOp(lib, kOne, "h1", "merged", shown.dots), "dev-a", 3, {3000, 0, "dev-a"}));
+        const auto after = linkView(lib, kOne).item->highlights.first();
+        QCOMPARE(after.note.value_or(QString()), QStringLiteral("merged"));
+        QCOMPARE(after.conflicts, QStringList{QString(6000, 'b')});
     }
 
     void snapshotsAreCheckedWhole() {
@@ -784,8 +814,9 @@ private slots:
         Peer a(&wall), b(&wall);
         QVERIFY(a.open() && b.open());
         const QString spaced = QStringLiteral("https://example.org/a b?q=c d#e f");
+        const QString disguised = QStringLiteral("https://example.org/\u202Egnp.exe");          // shows reversed
         const QString huge = QStringLiteral("https://example.org/") + QString(readlater::kMaxUrlLength, 'x');
-        for (const auto& url : {spaced, huge}) {
+        for (const auto& url : {spaced, huge, disguised}) {
             const auto id = a.save(url);
             QVERIFY(id > 0);
             QVERIFY(a.store.tagArticle(id, "Kept").ok());
@@ -799,8 +830,8 @@ private slots:
         const QString hugeLater = huge + "y";
         QVERIFY(a.save(later) > 0);
         QVERIFY(a.save(hugeLater) > 0);
-        for (const auto& url : {spaced, huge, later, hugeLater}) QVERIFY2(a.article(url) > 0, qPrintable(url.left(40)));
-        for (const auto& url : {spaced, huge}) {
+        for (const auto& url : {spaced, huge, disguised, later, hugeLater}) QVERIFY2(a.article(url) > 0, qPrintable(url.left(40)));
+        for (const auto& url : {spaced, huge, disguised}) {
             QCOMPARE(a.store.articleTags(a.article(url))->size(), 1);
             QCOMPARE(a.store.highlights(a.article(url))->at(0).note, QStringLiteral("A note"));
         }
@@ -809,12 +840,105 @@ private slots:
         QCOMPARE(b.store.articleTags(b.article(spaced))->size(), 1);
         QCOMPARE(b.article(huge), 0);
         QCOMPARE(b.article(hugeLater), 0);
+        QCOMPARE(b.article(disguised), 0);
         // Later edits to the long one stay local too, and are not undone.
         a.store.setStarred(a.article(huge), true);
         QVERIFY(a.store.article(a.article(huge))->isStarred);
         QVERIFY(a.store.removeSavedItem(a.article(spaced)));
         QVERIFY(applyAll(b, "dev-a", a.publish()) > 0);
         QCOMPARE(b.article(spaced), 0);
+    }
+
+    // An op that passes validation is stored in a form that reads back: a label kept as sent (here
+    // one that composition would lengthen) and a key derived here within its limit. Later local
+    // edits keep working.
+    void everyAcceptedOpReadsBack() {
+        qint64 wall = kStart;
+        Peer a(&wall);
+        QVERIFY(a.open());
+        QVERIFY(a.store.enableReadLaterSync("dev-a"));
+        Library lib;
+        QList<QJsonObject> ops;
+        const auto add = [&](QJsonObject op) {
+            const qint64 seq = ops.size() + 1;
+            op = stamp(op, "dev-x", seq, {kStart, seq, "dev-x"});
+            applyOp(lib, op);
+            ops << op;
+        };
+        add(saveOp(lib, kOne, "uid-x", std::nullopt, kStart));
+        add(tagOp(lib, kOne, QString(200, QChar(0x0958)), Store::tagKey(QString(200, QChar(0x0958))), true));
+        auto keyless = tagOp(lib, kOne, QString(60, QChar(0xFDFA)), {}, true);
+        keyless.remove("key");
+        add(keyless);
+        const auto r = a.store.applyReadLaterSegment("dev-x", readlater::encodeSegment("dev-x", ops));
+        QVERIFY2(r.ok, qPrintable(r.error));
+        QCOMPARE(a.view().value("items").toArray().size(), 1);
+        QCOMPARE(a.store.articleTags(a.article(kOne))->size(), 2);
+        a.store.setStarred(a.article(kOne), true);
+        QVERIFY(a.store.article(a.article(kOne))->isStarred);
+        QVERIFY(a.store.tagArticle(a.article(kOne), "Plain").ok());
+        QVERIFY(!a.publish().isEmpty());
+        // A key folding would grow past its limit is refused before anything is stored.
+        auto huge = tagOp(lib, kOne, QString(200, QChar(0xFDFA)), {}, true);
+        huge.remove("key");
+        QVERIFY(!readlater::checkOp(stamp(huge, "dev-x", 4, {kStart, 4, "dev-x"}), "dev-x", 4).isEmpty());
+        // So is a tag turned on with no label.
+        auto unnamed = tagOp(lib, kOne, "", "k", true);
+        QVERIFY(!readlater::checkOp(stamp(unnamed, "dev-x", 4, {kStart, 4, "dev-x"}), "dev-x", 4).isEmpty());
+    }
+
+    // Applying another device's star rewrites only what changed: an unread item keeps its unread
+    // revision, so a pending mark-read confirmation still covers it. A local title longer than sync
+    // carries stays whole.
+    void applyRewritesOnlyWhatChanged() {
+        qint64 wall = kStart;
+        Peer a(&wall), b(&wall);
+        QVERIFY(a.open() && b.open());
+        const auto one = a.save(kOne);
+        const QString longTitle = QString(readlater::kMaxTitleLength - 1, 'x') + QString::fromUtf8("\U0001F600") + "tail";
+        a.store.setReadLaterContent(one, longTitle, {}, "<p>Body</p>");
+        QVERIFY(a.store.enableReadLaterSync("dev-a"));
+        QVERIFY(b.store.enableReadLaterSync("dev-b"));
+        QVERIFY(applyAll(b, "dev-a", a.publish()) > 0);
+        QCOMPARE(b.store.article(b.article(kOne))->title, QString(readlater::kMaxTitleLength - 1, 'x'));   // never half a character
+        const auto before = a.store.unreadSnapshot({ViewKind::ReadLater}, a.nowS() + 60);
+        QVERIFY(before.contains(one));
+        b.store.setStarred(b.article(kOne), true);
+        QVERIFY(applyAll(a, "dev-b", b.publish()) > 0);
+        QVERIFY(a.store.article(one)->isStarred);
+        QCOMPARE(a.store.unreadSnapshot({ViewKind::ReadLater}, a.nowS() + 60).value(one), before.value(one));
+        QCOMPARE(a.store.article(one)->title, longTitle);
+        QVERIFY(a.publish().isEmpty());
+    }
+
+    // A recovered or recoverable note can be dismissed, and goes on every device.
+    void aDismissedNoteGoesEverywhere() {
+        qint64 wall = kStart;
+        Peer a(&wall), b(&wall);
+        QVERIFY(a.open() && b.open());
+        QVERIFY(a.store.enableReadLaterSync("dev-a"));
+        QVERIFY(b.store.enableReadLaterSync("dev-b"));
+        a.save(kOne);
+        QVERIFY(applyAll(b, "dev-a", a.publish()) > 0);
+        auto h = anchorOn(b.article(kOne), "unseen", 2);
+        h.note = "b wrote this";
+        QVERIFY(b.store.addHighlight(h, b.nowS()) > 0);
+        QVERIFY(a.store.removeSavedItem(a.article(kOne)));
+        QVERIFY(applyAll(a, "dev-b", b.publish()) > 0);
+        QVERIFY(applyAll(b, "dev-a", a.publish()) > 0);
+        QCOMPARE(noteTexts(a.view()), QStringList{"b wrote this"});
+        const QString hid = a.view().value("deleted").toArray().at(0).toObject().value("recoverable").toArray()
+                                .at(0).toObject().value("id").toString();
+        QVERIFY(!a.store.dismissReadLaterNote(kTwo, hid));          // nothing listed there
+        QVERIFY(a.store.dismissReadLaterNote(kOne, hid));
+        QVERIFY(noteTexts(a.view()).isEmpty());
+        QVERIFY(applyAll(b, "dev-a", a.publish()) > 0);
+        QCOMPARE(b.view(), a.view());
+        // Saving the link again brings back neither the dismissed highlight nor its note.
+        b.save(kOne);
+        QVERIFY(applyAll(a, "dev-b", b.publish()) > 0);
+        QCOMPARE(a.store.highlights(a.article(kOne))->size(), 0);
+        QCOMPARE(a.dump(), b.dump());
     }
 
     void enablingSyncIsExplicit() {

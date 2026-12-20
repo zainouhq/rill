@@ -52,9 +52,9 @@ inline constexpr int kMaxIdLength = 128;          // uids, highlight ids, text h
 // eighteenfold (U+FDFA).
 inline constexpr int kMaxTagKeyLength = 2048;
 inline constexpr int kMaxDeviceIdLength = 64;
-// Concurrent texts kept per note, newest by HLC. Reached only by a writer flooding one note with
-// concurrent versions; every device keeps the same ones.
-inline constexpr int kMaxNoteVersions = 32;
+inline constexpr int kMaxListEntries = 4096;      // dots an op names (origin, bases, replaces), devices it saw
+// Concurrent note versions are not capped: a cap that drops versions cannot agree across devices
+// once an edit replaces some of them, and agreeing matters more than bounding a flood.
 
 using Context = std::map<QString, qint64>;     // device -> highest applied sequence
 
@@ -107,6 +107,8 @@ QString makeDot(const QString& device, qint64 seq);
 bool covered(const QString& dot, const Context& ctx);
 Context vmax(const Context& a, const Context& b);
 bool validDeviceId(QStringView id);
+// A tag's label as the local tags table holds it: Store's normalization and length.
+QString localTagLabel(const QString& label, const QString& key);
 // A link sync carries: http or https with a host, within kMaxUrlLength.
 bool syncableLink(const QString& url);
 
@@ -128,12 +130,17 @@ struct HighlightView {
     QStringList conflicts;                       // other texts of the note, sorted
     std::optional<Anchor> anchor;                // as made (not in toJson)
     std::optional<Hlc> noteHlc;                  // the shown note's clock (not in toJson)
+    std::optional<QString> noteDot;              // the shown note's dot (not in toJson)
+    QStringList conflictDots;                    // the conflicting copies' dots, as conflicts (not in toJson)
 };
 // The note as the app's tables hold it: the latest text, then each conflicting copy under a heading.
 // The app shows one note per highlight, so every text in it is one the person has seen: an edit, a
 // clear or a removal then replaces all of them knowingly, and none is lost unseen.
 inline constexpr char kConflictHeading[] = "\u2014 Conflicting copy from another device \u2014";
-QString shownNote(const HighlightView& highlight);
+// Copies that would take it past kMaxNoteLength are left out (and stay, unseen); `dots` are the
+// versions it shows, the ones a local edit replaces.
+struct ShownNote { QString text; QStringList dots; };
+ShownNote shownNote(const HighlightView& highlight);
 
 struct ItemView {
     QString uid;                                 // the lowest of uids
@@ -172,7 +179,9 @@ QJsonObject saveOp(const Library& state, const QString& url, const QString& uid,
 QJsonObject setOp(const Library& state, const QString& url, const QString& field, const QJsonValue& value);
 QJsonObject tagOp(const Library& state, const QString& url, const QString& label, const QString& key, bool on);
 QJsonObject highlightOp(const Library& state, const QString& url, const QString& hid, const Anchor& anchor);
-QJsonObject noteOp(const Library& state, const QString& url, const QString& hid, const QString& text);
+// `seen`: the versions the person was shown (all live versions when not given).
+QJsonObject noteOp(const Library& state, const QString& url, const QString& hid, const QString& text,
+                   const std::optional<QStringList>& seen = std::nullopt);
 QJsonObject unhighlightOp(const Library& state, const QString& url, const QString& hid);
 QJsonObject deleteOp(const Library& state, const QString& url);
 QJsonObject stamp(QJsonObject op, const QString& device, qint64 seq, const Hlc& hlc);
@@ -190,7 +199,11 @@ struct Clock {
 // Empty when the op is one this version applies exactly: a known type with every field present and
 // of the right type, within the limits above, made by `device` as its op `seq`, for an http or
 // https link. With nowMs, also refuses a clock more than kMaxClockAheadMs ahead of it.
-QString checkOp(const QJsonValue& op, const QString& device, qint64 seq, std::optional<qint64> nowMs = {});
+// `ahead`, when given, says whether the only problem is a clock too far ahead ("not yet").
+QString checkOp(const QJsonValue& op, const QString& device, qint64 seq, std::optional<qint64> nowMs = {},
+                bool* ahead = nullptr);
+// At most `max` UTF-16 code units, never ending in half a surrogate pair.
+QString clipText(const QString& text, int max);
 
 QJsonValue toJson(const Library& state);
 QJsonObject recordToJson(const Record& record);
