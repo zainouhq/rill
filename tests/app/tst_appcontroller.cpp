@@ -5055,6 +5055,19 @@ private slots:
         QVERIFY2(summary["failed"].toInt() == 0, qPrintable(summary["message"].toString()));
         QCOMPARE(summary["added"].toInt(), 1);
         QCOMPARE(server.subscriptionWrites, 2);
+        // FreshRSS may also stop at another hop of a redirect chain than the one Rill reached.
+        QTRY_VERIFY(!e.engine.isSyncing());
+        site.routeStatic("/second", 200, "<rss><channel><title>Second</title><item><guid>2</guid><title>Two</title></item></channel></rss>");
+        site.routeStatic("/chain", 301, {}, {{"Location", site.baseUrl() + "/second"}});
+        server.subscribeStoresUrl = "https://hop.example/feed";
+        const auto chain = write("chain.opml", site.baseUrl() + "/chain");
+        QVERIFY(e.c.previewOpmlImport(chain, work)["ok"].toBool());
+        QVERIFY(e.c.startOpmlImport());
+        QTRY_COMPARE(finished.size(), 4);
+        summary = finished.last().first().toMap();
+        QVERIFY2(summary["failed"].toInt() == 0, qPrintable(summary["message"].toString()));
+        QCOMPARE(summary["added"].toInt(), 1);
+        QCOMPARE(server.subscriptionWrites, 3);
     }
     void opmlImportStopsAndRefreshesWhenRillsCopyIsOutdated() {
         Env e;

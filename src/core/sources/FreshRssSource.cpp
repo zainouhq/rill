@@ -144,9 +144,9 @@ void FreshRssSource::applySubscriptionChange(const SubscriptionChange& request, 
                         && (unfile ? !sameLabel(category, from)
                                    : change.folderRemoteId.isEmpty() || sameLabel(category, change.folderRemoteId)));
             }
-            // FreshRSS may keep a redirect target Rill never saw. Without that address, the one
-            // feed this write added is the subscription.
-            if (change.kind == Kind::Subscribe && !matched && change.resolvedUrlHash.isEmpty()) {
+            // FreshRSS may keep a redirect target Rill never saw, or stop at a different hop of a
+            // redirect chain. Then the one feed this write added is the subscription.
+            if (change.kind == Kind::Subscribe && !matched) {
                 const FeedRecord* added = nullptr;
                 int count = 0;
                 for (const auto& feed : snapshot.feeds)

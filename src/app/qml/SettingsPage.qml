@@ -18,14 +18,20 @@ FocusScope {
     z: 55
     Behavior on opacity { NumberAnimation { duration: Style.d(Style.fade) } }
     // forceActiveFocus() on the page later (e.g. after a dialog opened from here closes) returns to the last focused control.
-    function show() { fontField.text = App.settings.readingFont; hiddenCount = App.hideRuleSummary().hidden; exportChoices = App.exportAccounts(); open = true; content.forceActiveFocus() }
+    function show() { fontField.text = App.settings.readingFont; hiddenCount = App.hideRuleSummary().hidden; refreshExports(); open = true; content.forceActiveFocus() }
     property var exportChoices: []
+    // Unread counts change the accounts model all the time. Rebuild the export rows, and lose
+    // keyboard focus on them, only when an account is added, removed or renamed.
+    function refreshExports() {
+        const next = App.exportAccounts()
+        if (JSON.stringify(next) !== JSON.stringify(exportChoices)) exportChoices = next
+    }
     Connections {
         target: App.accounts
-        function onRowsInserted() { page.exportChoices = App.exportAccounts() }
-        function onRowsRemoved() { page.exportChoices = App.exportAccounts() }
-        function onModelReset() { page.exportChoices = App.exportAccounts() }
-        function onDataChanged() { page.exportChoices = App.exportAccounts() }   // a renamed account
+        function onRowsInserted() { page.refreshExports() }
+        function onRowsRemoved() { page.refreshExports() }
+        function onModelReset() { page.refreshExports() }
+        function onDataChanged() { page.refreshExports() }
     }
     function close() { if (!open) return; open = false; closed() }
     // Text buttons in a row of choices: at least as wide as the number buttons.

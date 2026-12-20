@@ -121,7 +121,20 @@ Item {
             const rows = []
             ;(function walk(it) { for (let i = 0; i < it.children.length; ++i) { const c = it.children[i]; if (c.labelName === "exportOpml") rows.push(c); walk(c) } })(page)
             compare(rows.length, App.exportAccounts().length)
-            verify(rows.some(r => r.hint === "Local subscriptions"))
+            const local = rows.find(r => r.hint === "Local subscriptions")
+            verify(local)
+            // New unread articles update the accounts model. The focused export button keeps focus.
+            const button = find(local, c => c.label === "Choose file")
+            button.forceActiveFocus()
+            verify(button.activeFocus)
+            const choices = page.exportChoices
+            const feed = TestSeed.addFeedWithUnread(2)
+            verify(feed > 0)
+            TestSeed.removeFeed(feed)
+            wait(50)
+            verify(page.exportChoices === choices, "the export rows were rebuilt")
+            compare(find(page, c => c.labelName === "exportOpml" && c.hint === "Local subscriptions"), local)
+            verify(button.activeFocus)
         }
         function test_remoteImagesHint() {
             const row = find(page, c => c.label === "Load remote images" && c.hint !== undefined)
