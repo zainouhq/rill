@@ -560,12 +560,22 @@ Store hands out segments and snapshots as bytes with their names and takes other
 - **Links sync cannot carry** (over 8,192 characters, or with control, zero-width or direction
   characters) stay local-only and are never written over. Saved links keep decoded characters such
   as spaces, and those sync.
+- **A local change that is not in the merged state yet** keeps its link marked: stored sync state this
+  version cannot read (only that link waits), or a change no op can carry (after one refused op,
+  nothing more is sent for the link that pass). Applying, joining and compacting never write the
+  merged view over a marked link, and the journal tries it again at every commit. A save dated past
+  the device's clock (saved while it ran ahead) is sent dated now.
 - **Labels** travel and are merged as their sender wrote them; each device's tags table shows them
   through its own `Store::tagLabel`.
 - **Created times** of highlights that arrive from another device are the time they arrived: a
   highlight op carries no clock of its own in format version 1.
 - **Refused as another installation:** a segment or snapshot that has seen ops of this library it
   never made. The rest of the duplicate-device checks need the storage (RILL-58).
+- **For RILL-58, before sync runs in the background:** the highlight note editor and its delete must
+  compare and set. A local note edit replaces the versions the note showed when it is journaled,
+  not when the editor opened, so a version applied while the editor is open could be replaced
+  unseen. The editor should pass the text it loaded and be refused, or shown the new text, when the
+  note changed meanwhile.
 - **Left for RILL-58:** the device protocol around the files (heads, adopting a pending snapshot,
   the remaining duplicate-device checks, removing published segments), the transport, settings,
   turning sync off, the export command, showing recoverable and recovered notes in the app,

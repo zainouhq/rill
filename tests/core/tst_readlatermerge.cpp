@@ -6,6 +6,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRandomGenerator>
+#include <QScopeGuard>
 #include <QSqlDatabase>
 #include <QSqlQuery>
 #include <QTemporaryDir>
@@ -661,6 +662,15 @@ private slots:
         auto texts = noteTexts(a.view());
         texts.sort();
         QCOMPARE(texts, (QStringList{"b's note", "b's own"}));
+        // A recovered note can be dismissed too, on every device; the other stays.
+        QString noteId;
+        for (const auto& n : recovered.at(0).toObject().value("notes").toArray())
+            if (n.toObject().value("note").toString() == QLatin1String("b's note")) noteId = n.toObject().value("id").toString();
+        QVERIFY(!noteId.isEmpty());
+        QVERIFY(a.store.dismissReadLaterNote(kOne, noteId));
+        QVERIFY(applyAll(b, "dev-a", a.publish()) > 0);
+        QCOMPARE(noteTexts(b.view()), QStringList{"b's own"});
+        QCOMPARE(b.view(), a.view());
         QVERIFY(b.publish().isEmpty() && a.publish().isEmpty());
         // Saving the link again keeps it, with what the delete never saw. The collected record has no
         // save left, so the item takes a new uid (before collection it keeps the original, below).
@@ -939,6 +949,88 @@ private slots:
         QVERIFY(applyAll(a, "dev-b", b.publish()) > 0);
         QCOMPARE(a.store.highlights(a.article(kOne))->size(), 0);
         QCOMPARE(a.dump(), b.dump());
+    }
+
+    // A link whose local change is not in the merged state yet is never written over: stored state
+    // this version cannot read stalls only its own link, and other links' changes and incoming ops go
+    // on; once it reads again, the change goes out. A local change no op can carry (here a highlight
+    // hash past the limit) stays, whatever arrives for that link. A row saved while the clock ran
+    // ahead syncs, dated now.
+    void waitingLocalChangesAreNeverOverwritten() {
+        qint64 wall = kStart;
+        Peer a(&wall), b(&wall);
+        QVERIFY(a.open() && b.open());
+        QVERIFY(a.store.enableReadLaterSync("dev-a"));
+        QVERIFY(b.store.enableReadLaterSync("dev-b"));
+        for (const auto& url : {kOne, kTwo, kThree}) a.save(url);
+        QVERIFY(applyAll(b, "dev-a", a.publish()) > 0);
+        const auto cleanup = qScopeGuard([] { QSqlDatabase::removeDatabase("damage"); });
+        QString kept;
+        {
+            auto db = QSqlDatabase::addDatabase("QSQLITE", "damage");
+            db.setDatabaseName(a.path());
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            QVERIFY(q.exec(QStringLiteral("SELECT record FROM readlater_sync_records WHERE url = '%1'").arg(kOne)));
+            QVERIFY(q.next());
+            kept = q.value(0).toString();
+            q.finish();
+            QVERIFY(q.exec(QStringLiteral("UPDATE readlater_sync_records SET record = '{}' WHERE url = '%1'").arg(kOne)));
+            db.close();
+        }
+        a.store.setStarred(a.article(kOne), true);
+        a.store.setStarred(a.article(kTwo), true);
+        QVERIFY(a.store.article(a.article(kOne))->isStarred);       // the write itself never waits
+        const auto first = a.publish();
+        QVERIFY(applyAll(b, "dev-a", first) > 0);
+        QVERIFY(b.store.article(b.article(kTwo))->isStarred);       // the readable link went out
+        QVERIFY(!b.store.article(b.article(kOne))->isStarred);
+        b.store.setRead(b.article(kThree), true);
+        QVERIFY(applyAll(a, "dev-b", b.publish()) > 0);             // an incoming op for another link
+        QVERIFY(a.store.article(a.article(kOne))->isStarred);
+        {
+            auto db = QSqlDatabase::database("damage");
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            q.prepare("UPDATE readlater_sync_records SET record = ? WHERE url = ?");
+            q.addBindValue(kept); q.addBindValue(kOne);
+            QVERIFY(q.exec());
+            db.close();
+        }
+        QVERIFY(a.store.journalReadLater());
+        QVERIFY(applyAll(b, "dev-a", a.publish()) > 0);
+        QVERIFY(b.store.article(b.article(kOne))->isStarred);       // the waiting star arrived
+        QCOMPARE(a.dump(), b.dump());
+
+        // A highlight no op can carry stays on its link, whatever arrives for the link.
+        auto odd = anchorOn(a.article(kTwo), "odd", 1);
+        odd.textHash = QString(readlater::kMaxIdLength + 1, 'h');
+        odd.note = "kept here";
+        QVERIFY(a.store.addHighlight(odd, a.nowS()) > 0);
+        a.publish();
+        b.store.setRead(b.article(kTwo), true);
+        QVERIFY(applyAll(a, "dev-b", b.publish()) > 0);
+        QCOMPARE(a.store.highlights(a.article(kTwo))->size(), 1);
+        QCOMPARE(a.store.highlights(a.article(kTwo))->at(0).note, QStringLiteral("kept here"));
+
+        // Saved while the clock ran a week ahead, before sync: it syncs, dated now, with its notes,
+        // and the same link saved on another device keeps them.
+        Peer c(&wall), d(&wall);
+        QVERIFY(c.open() && d.open());
+        const auto ahead = c.store.saveReadLater(c.feed, kOne, c.nowS() + 7 * 24 * 3600);
+        auto note = anchorOn(ahead, "later", 3);
+        note.note = "from the future";
+        QVERIFY(c.store.addHighlight(note, c.nowS()) > 0);
+        QVERIFY(c.store.tagArticle(ahead, "Kept").ok());
+        QVERIFY(c.store.enableReadLaterSync("dev-c"));
+        QVERIFY(d.store.enableReadLaterSync("dev-d"));
+        d.save(kOne);
+        QVERIFY(applyAll(d, "dev-c", c.publish()) > 0);
+        QVERIFY(applyAll(c, "dev-d", d.publish()) > 0);
+        QCOMPARE(c.store.highlights(c.article(kOne))->at(0).note, QStringLiteral("from the future"));
+        QCOMPARE(c.store.articleTags(c.article(kOne))->size(), 1);
+        QCOMPARE(c.dump(), d.dump());
+        QVERIFY(c.store.article(c.article(kOne))->publishedAt <= c.nowS());
     }
 
     void enablingSyncIsExplicit() {

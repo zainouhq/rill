@@ -61,7 +61,7 @@ bool Store::saveReadLaterDevice(const ReadLaterSyncState& d) {
     return exec(q, "saveReadLaterDevice") && q.numRowsAffected() == 1;
 }
 
-bool Store::loadReadLaterLibrary(Library& library, const QSet<QString>* urls, bool* unreadable) const {
+bool Store::loadReadLaterLibrary(Library& library, const QSet<QString>* urls, bool* unreadable, QSet<QString>* skipped) const {
     library = {};
     if (unreadable) *unreadable = false;
     QSqlQuery ctx(m_db);
@@ -87,6 +87,10 @@ bool Store::loadReadLaterLibrary(Library& library, const QSet<QString>* urls, bo
         auto record = recordFromJson(url, objectOf(text), &error);
         if (!record) {
             qCWarning(rillStore) << "Read Later sync: an unreadable record:" << error;
+            if (skipped && urls) {          // only this link waits
+                skipped->insert(url);
+                return true;
+            }
             if (unreadable) *unreadable = true;
             return false;
         }
@@ -254,7 +258,9 @@ bool Store::journalReadLaterLink(ReadLaterSyncState& device, Library& library, c
     if (!loadReadLaterLocal(url, local)) return false;
     const auto alive = [&] { return linkView(library, url).item; };
     bool refused = false;
-    const auto send = [&](const QJsonObject& op) { return emitReadLaterOp(device, library, op, now, refused); };
+    // After a refused op nothing more is sent for the link this pass: a later op could depend on it
+    // (a note on a highlight that was not sent) and would be sent again at every pass.
+    const auto send = [&](const QJsonObject& op) { return refused || emitReadLaterOp(device, library, op, now, refused); };
     const auto done = [&](bool ok) {
         journaled = !refused;
         return ok;
@@ -264,7 +270,8 @@ bool Store::journalReadLaterLink(ReadLaterSyncState& device, Library& library, c
     // A page never extracted here is titled by its link: that is no title.
     const QString title = clipText(local->title, kMaxTitleLength);
     const bool titled = !local->title.isEmpty() && local->title != url;
-    const qint64 first = std::min(local->savedAt, local->published) * 1000, last = local->published * 1000;
+    // A save is never dated past this device's clock (a row saved while the clock ran ahead).
+    const qint64 last = std::min(local->published * 1000, now), first = std::min(local->savedAt * 1000, last);
     // A row saved anew (first enrolled, or saved again after a delete) only adds what it holds: it
     // has not removed the tags, star or highlights the item had, which come back with it.
     const bool fresh = !item;
@@ -301,7 +308,9 @@ bool Store::journalReadLaterLink(ReadLaterSyncState& device, Library& library, c
         localIds.insert(h.uid);
         const auto known = record.highlights.find(h.uid);
         if (known == record.highlights.end() || !known->second.made) {
-            const Anchor anchor{{}, h.quote, h.prefix.right(kMaxContextLength), h.suffix.left(kMaxContextLength), h.start, h.end, h.textHash};
+            QString prefix = h.prefix.right(kMaxContextLength);
+            if (!prefix.isEmpty() && prefix.front().isLowSurrogate()) prefix.remove(0, 1);
+            const Anchor anchor{{}, h.quote, prefix, clipText(h.suffix, kMaxContextLength), h.start, h.end, h.textHash};
             if (!send(highlightOp(library, url, h.uid, anchor))) return done(false);
             if (!h.note.isEmpty() && !send(noteOp(library, url, h.uid, h.note))) return done(false);
             continue;
@@ -475,36 +484,63 @@ bool Store::materializeReadLater(const Library& library, const QString& url) {
     return true;
 }
 
+std::optional<QSet<QString>> Store::readLaterMarks() const {
+    QSqlQuery q(m_db);
+    q.prepare("SELECT url FROM readlater_sync_dirty");
+    if (!exec(q, "readLaterMarks")) return std::nullopt;
+    QSet<QString> out;
+    while (q.next()) out.insert(q.value(0).toString());
+    if (q.lastError().isValid()) return std::nullopt;
+    return out;
+}
+
+bool Store::clearReadLaterMarks(const QSet<QString>& keep) {
+    QSqlQuery clear(m_db), mark(m_db);
+    clear.prepare("DELETE FROM readlater_sync_dirty");
+    if (!exec(clear, "readLaterMarks/clear")) return false;
+    mark.prepare("INSERT OR IGNORE INTO readlater_sync_dirty(url) VALUES (?)");
+    for (const QString& url : keep) {
+        mark.addBindValue(url);
+        if (!exec(mark, "readLaterMarks/keep")) return false;
+    }
+    return true;
+}
+
 bool Store::journalReadLaterChanges() {
     if (!m_readLaterJournal) return true;
-    QSqlQuery dirty(m_db);
-    dirty.prepare("SELECT url FROM readlater_sync_dirty ORDER BY url");
-    if (!exec(dirty, "readLaterDirty")) return false;
-    QStringList urls;
-    while (dirty.next()) urls << dirty.value(0).toString();
-    if (dirty.lastError().isValid()) return false;
-    if (urls.isEmpty()) return true;
-    dirty.finish();
+    const auto marked = readLaterMarks();
+    if (!marked) return false;
+    if (marked->isEmpty()) return true;
+    QStringList urls(marked->begin(), marked->end());
+    urls.sort();
     std::optional<ReadLaterSyncState> device;
     if (!loadReadLaterDevice(device)) return false;
+    // Links that keep their mark: their local change is not in the merged state yet (stored state
+    // this version cannot read, or a change no op could carry). They are tried again at every pass,
+    // and nothing overwrites them from the merged state meanwhile (see readLaterMarks callers).
+    QSet<QString> keep;
     if (device) {
-        const QSet<QString> set(urls.begin(), urls.end());
+        QSet<QString> set(urls.begin(), urls.end());
         Library library;
         bool unreadable = false;
-        if (!loadReadLaterLibrary(library, &set, &unreadable)) {
-            // Stored sync state this version cannot read stalls sync for these links, never the
-            // write that made the change: they stay marked and are journaled once it reads again.
+        QSet<QString> skipped;
+        if (!loadReadLaterLibrary(library, &set, &unreadable, &skipped)) {
+            // Labels or context this version cannot read: sync waits, the user's write does not.
             return unreadable;
         }
+        keep = skipped;
+        set.subtract(skipped);
         Library before;
         before.labels = library.labels;
         before.ctx = library.ctx;
         const qint64 now = readLaterNow();
         QStringList journaled;
         for (const QString& url : urls) {
+            if (skipped.contains(url)) continue;
             bool complete = false;
             if (!journalReadLaterLink(*device, library, url, now, complete)) return false;
             if (complete) journaled << url;
+            else keep.insert(url);
         }
         if (!writeReadLaterRecords(library, set) || !writeReadLaterLabelsAndContext(library, before)
             || !saveReadLaterDevice(*device))
@@ -513,9 +549,7 @@ bool Store::journalReadLaterChanges() {
         for (const QString& url : journaled)
             if (!materializeReadLater(library, url)) return false;
     }
-    QSqlQuery clear(m_db);
-    clear.prepare("DELETE FROM readlater_sync_dirty");
-    return exec(clear, "readLaterDirty/clear");
+    return clearReadLaterMarks(keep);
 }
 
 // ---- public API -----------------------------------------------------------------------------------
@@ -618,6 +652,9 @@ ReadLaterApply Store::applyReadLaterSegment(const QString& device, const QByteAr
     if (!beginBulk(true)) return refused(Refusal::None, QStringLiteral("Could not write the library."));
     std::optional<ReadLaterSyncState> self;
     bool ok = journalReadLaterChanges() && loadReadLaterDevice(self);
+    // Links whose local change is still waiting to become ops: never written over (see the journal).
+    const auto waiting = ok ? readLaterMarks() : std::nullopt;
+    ok = ok && waiting.has_value();
     ReadLaterApply result;
     if (ok && !self) result = refused(Refusal::Invalid, QStringLiteral("Read Later sync is off."));
     else if (ok && self->device == device)
@@ -664,12 +701,8 @@ ReadLaterApply Store::applyReadLaterSegment(const QString& device, const QByteAr
     ok = ok && writeReadLaterRecords(library, changed) && writeReadLaterLabelsAndContext(library, before)
          && saveReadLaterDevice(*self);
     for (const QString& url : changed)
-        if (ok) ok = materializeReadLater(library, url);
-    if (ok) {
-        QSqlQuery clear(m_db);
-        clear.prepare("DELETE FROM readlater_sync_dirty");
-        ok = exec(clear, "applyReadLaterSegment/clean");
-    }
+        if (ok && !waiting->contains(url)) ok = materializeReadLater(library, url);
+    ok = ok && clearReadLaterMarks(*waiting);
     if (!endBulk(ok) || !ok) return refused(Refusal::None, QStringLiteral("Could not apply %1.").arg(segmentName(segment.first, segment.last)));
     result.ok = true;
     return result;
@@ -698,6 +731,8 @@ ReadLaterApply Store::joinReadLaterSnapshot(const QString& device, const QString
     if (!beginBulk(true)) return refused(Refusal::None, QStringLiteral("Could not write the library."));
     std::optional<ReadLaterSyncState> self;
     bool ok = journalReadLaterChanges() && loadReadLaterDevice(self);
+    const auto waiting = ok ? readLaterMarks() : std::nullopt;
+    ok = ok && waiting.has_value();
     if (ok && (!self || self->device == device)) {
         endBulk(true);
         return refused(Refusal::Invalid, self ? QStringLiteral("A snapshot under this library's own device id is never joined.")
@@ -725,10 +760,8 @@ ReadLaterApply Store::joinReadLaterSnapshot(const QString& device, const QString
         ok = writeReadLaterRecords(joined, changed) && writeReadLaterLabelsAndContext(joined, library)
              && saveReadLaterDevice(*self) && exec(joinedName, "joinReadLaterSnapshot/name");
         for (const QString& url : changed)
-            if (ok) ok = materializeReadLater(joined, url);
-        QSqlQuery clear(m_db);
-        clear.prepare("DELETE FROM readlater_sync_dirty");
-        ok = ok && exec(clear, "joinReadLaterSnapshot/clean");
+            if (ok && !waiting->contains(url)) ok = materializeReadLater(joined, url);
+        ok = ok && clearReadLaterMarks(*waiting);
     }
     if (!endBulk(ok) || !ok) return refused(Refusal::None, QStringLiteral("Could not join %1.").arg(name));
     result.ok = true;
@@ -739,6 +772,8 @@ std::optional<ReadLaterOutgoing> Store::compactReadLater(qint64 retentionMs) {
     if (!m_readLaterJournal || !beginBulk(true)) return std::nullopt;
     std::optional<ReadLaterSyncState> self;
     bool ok = journalReadLaterChanges() && loadReadLaterDevice(self) && self.has_value();
+    const auto waiting = ok ? readLaterMarks() : std::nullopt;
+    ok = ok && waiting.has_value();
     if (ok) {
         // A snapshot covering unpublished ops would show other devices dots they cannot have.
         QSqlQuery pending(m_db);
@@ -757,10 +792,8 @@ std::optional<ReadLaterOutgoing> Store::compactReadLater(qint64 retentionMs) {
         const QSet<QString> changed = changedLinks(library, compacted);
         ok = writeReadLaterRecords(compacted, changed) && writeReadLaterLabelsAndContext(compacted, library);
         for (const QString& url : changed)
-            if (ok) ok = materializeReadLater(compacted, url);
-        QSqlQuery clear(m_db);
-        clear.prepare("DELETE FROM readlater_sync_dirty");
-        ok = ok && exec(clear, "compactReadLater/clean");
+            if (ok && !waiting->contains(url)) ok = materializeReadLater(compacted, url);
+        ok = ok && clearReadLaterMarks(*waiting);
         out.last = self->seq;
         out.data = encodeSnapshot(self->device, compacted, self->clock.ms, self->clock.counter);
         out.name = snapshotName(self->seq, out.data);
@@ -780,6 +813,8 @@ bool Store::dismissReadLaterNote(const QString& url, const QString& highlightId)
     if (!m_readLaterJournal || !beginBulk(true)) return false;
     std::optional<ReadLaterSyncState> self;
     bool ok = journalReadLaterChanges() && loadReadLaterDevice(self) && self.has_value();
+    const auto waiting = ok ? readLaterMarks() : std::nullopt;
+    ok = ok && waiting.has_value();
     const QSet<QString> urls{url};
     Library library;
     ok = ok && loadReadLaterLibrary(library, &urls);
@@ -800,7 +835,8 @@ bool Store::dismissReadLaterNote(const QString& url, const QString& highlightId)
             // list, on every device.
             ok = emitReadLaterOp(*self, library, unhighlightOp(library, url, highlightId), readLaterNow(), refusedOp)
                  && !refusedOp && writeReadLaterRecords(library, urls) && writeReadLaterLabelsAndContext(library, before)
-                 && saveReadLaterDevice(*self) && materializeReadLater(library, url);
+                 && saveReadLaterDevice(*self) && (waiting->contains(url) || materializeReadLater(library, url))
+                 && clearReadLaterMarks(*waiting);
             dismissed = ok;
         }
     }

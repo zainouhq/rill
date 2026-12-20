@@ -514,7 +514,13 @@ private:
     bool saveReadLaterDevice(const ReadLaterSyncState& device);
     // The context, every label and the records of `urls` (all records when urls is null).
     // `unreadable` tells stored state this version cannot read from a failed query.
-    bool loadReadLaterLibrary(readlater::Library& library, const QSet<QString>* urls, bool* unreadable = nullptr) const;
+    // With `skipped`, a record this version cannot read is left out and its link listed there.
+    bool loadReadLaterLibrary(readlater::Library& library, const QSet<QString>* urls, bool* unreadable = nullptr,
+                              QSet<QString>* skipped = nullptr) const;
+    // Links marked as changed locally and not yet in the merged state.
+    std::optional<QSet<QString>> readLaterMarks() const;
+    // Clears every mark but `keep`.
+    bool clearReadLaterMarks(const QSet<QString>& keep);
     bool writeReadLaterRecords(const readlater::Library& library, const QSet<QString>& urls);
     // Writes the labels and context that differ from `before`, and relabels local tags to match.
     bool writeReadLaterLabelsAndContext(const readlater::Library& library, const readlater::Library& before);
