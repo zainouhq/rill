@@ -128,8 +128,26 @@ public:
     Q_INVOKABLE int refreshFolder(const QVariant& folderId);
     // Whether refreshFolder() can fetch anything for the folder's account.
     Q_INVOKABLE bool canRefreshFolder(const QVariant& folderId);
+    // Imports into Local at once, as the command line and desktop launch do.
     Q_INVOKABLE QString importOpml(const QString& path, bool refreshAfter = true);
-    Q_INVOKABLE QString exportOpml(const QString& path);
+    // One account's subscriptions as OPML, Local when accountId is null. Remote accounts leave out
+    // credentials in feed addresses; no account names, addresses or server IDs are written.
+    Q_INVOKABLE QString exportOpml(const QString& path, const QVariant& accountId = {});
+    // The accounts exportOpml can write: Local first, then each remote feed account ({id, name}).
+    Q_INVOKABLE QVariantList exportAccounts();
+    // Reads the file and plans its import into one account, Local when accountId is null, writing nothing:
+    // {ok, error, account, destination, provider, remote, feeds, newFeeds, duplicates, repeated,
+    // unsupported, rootFeeds, folders, categories: [{path, category, feeds, existing}]}. Remote accounts
+    // get one category per nested folder path. The plan replaces any earlier one that is not running.
+    Q_INVOKABLE QVariantMap previewOpmlImport(const QString& path, const QVariant& accountId = {});
+    // Writes the previewed plan: one subscription request per new feed for a remote account, in order.
+    // Progress and the result arrive as opmlImportProgress and opmlImportFinished. False if there is no
+    // plan or it is already running.
+    Q_INVOKABLE bool startOpmlImport();
+    // Sends the failed and unsent feeds of the last remote import again. False if there are none.
+    Q_INVOKABLE bool retryOpmlImport();
+    // Discards the plan. A running import sends nothing more; a request already sent still completes.
+    Q_INVOKABLE void cancelOpmlImport();
     Q_INVOKABLE QVariantMap articleDetails(const QVariant& id);
     Q_INVOKABLE QString articleHtml(const QVariant& id, bool readerView);
     Q_INVOKABLE QVariantMap articleContent(const QVariant& id, bool readerView);
@@ -225,6 +243,8 @@ public:
     std::optional<rill::OpmlImportResult> importOpmlFile(const QString& path, QString* error);
     // Local's subscriptions as OPML. Reads only, so a read-only snapshot will do.
     static std::optional<QByteArray> subscriptionsOpml(const rill::Store& store, int* feeds = nullptr);
+    // The same for one account other than Read Later.
+    static std::optional<QByteArray> subscriptionsOpml(const rill::Store& store, qint64 accountId, int* feeds);
 
 signals:
     void syncingChanged();
@@ -256,12 +276,22 @@ signals:
     void authRequired(qint64 accountId, const QString& name);
     void hideRulesChanged();
     void hideRulePreviewReady(const QVariantMap& preview);   // {count, unread, titles, error}
+    void opmlImportProgress(int done, int total);
+    // {added, duplicates, skipped, failed, notSent, failures: [{title, url, category, error}], notices, message,
+    // retryable}. Counts cover the whole plan, including earlier runs of it.
+    void opmlImportFinished(const QVariantMap& summary);
 
 private:
     static bool validView(int viewKind, qint64 id);
     qint64 saveFolderInTransaction(qint64 id, const QString& title, qint64 parentId);
     bool validDestination(qint64 accountId, qint64 folderId) const;
     void runRemoteEdit(rill::SubscriptionChange change);
+    struct OpmlImport;
+    std::shared_ptr<OpmlImport> m_opml;   // the previewed plan, until another preview or a cancel
+    void runOpmlImport(const std::shared_ptr<OpmlImport>& run);
+    void sendNextOpmlRow(const std::shared_ptr<OpmlImport>& run);
+    void finishOpmlImport(const std::shared_ptr<OpmlImport>& run);
+    static QVariantMap opmlSummary(const OpmlImport& run);
     void commitSubscription(qint64 accountId, const rill::FeedCandidate& candidate, const QString& title,
                             const QString& fallbackTitle, std::function<bool()> cancelled, rill::Callback<qint64> done);
     bool isEditable(const rill::FeedRecord& feed) const;
