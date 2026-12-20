@@ -1038,6 +1038,21 @@ Item {
                 App.openFeedMenuAction(feed, "reading:feed")
             }
         }
+        // RILL-40: Shift+F10 opens the selected row's menu, and a folder's menu refreshes the folder.
+        function test_folderMenuFromKeyboard() {
+            sb.selectRow(rowOf("folder", "Tech"))
+            sb.forceActiveFocus()
+            keyClick(Qt.Key_F10, Qt.ShiftModifier)
+            const menu = find(sb, c => c.editable !== undefined && c.isFeed !== undefined, "data")
+            tryVerify(() => menu.opened)
+            verify(menu.isFolder)
+            compare(menu.feedId, role(rowOf("folder", "Tech"), 5))
+            const shown = []
+            for (let i = 0; i < menu.count; ++i) if (menu.itemAt(i).visible) shown.push(menu.itemAt(i).text)
+            compare(shown[0], "Refresh folder")
+            menu.close()
+            tryVerify(() => !menu.opened)
+        }
         function test_failingFeedMenu() {
             // The harness can't fail a feed, so set what onMenuRequested reads from feedDetails() (spec §17).
             const menu = find(sb, c => c.editable !== undefined && c.isFeed !== undefined, "data")

@@ -386,4 +386,80 @@ TestCase {
         compare(App.articles.searchQuery, "")
         l.searchText = ""
     }
+
+    // RILL-40: the article menu. Seed in All: Alpha one, Beta one, Alpha two, Alpha three (read), Beta two.
+    function menuState(menu) {
+        return JSON.stringify([menu.articleId, menu.aboveCount, menu.belowCount, menu.canGoToFeed, menu.canCopySite,
+                               menu.canCopyFeed, menu.canRefresh, menu.feedTitle])
+    }
+    function menuItem(menu, name) {
+        for (let i = 0; i < menu.count; ++i) if (menu.itemAt(i).objectName === name) return menu.itemAt(i)
+        return null
+    }
+    function test_contextMenuFromKeyboardAndMouse() {
+        const l = createTemporaryObject(comp, tc); verify(l)
+        const menu = l.contextMenu; verify(menu)
+        l.activate(1)                                   // Beta one, read now
+        l.forceActiveFocus()
+        keyClick(Qt.Key_F10, Qt.ShiftModifier)
+        tryCompare(menu, "opened", true)
+        verify(l.menuOpen)
+        compare(menu.articleId, App.articles.articleIdAt(1))
+        compare(menu.aboveCount, 1)                     // Alpha one
+        compare(menu.belowCount, 2)                     // Alpha two and Beta two
+        verify(menu.canGoToFeed); verify(menu.canCopyFeed); verify(!menu.canCopySite)   // the harness has no local provider to refresh
+        const keyboard = menuState(menu)
+        menu.close(); tryCompare(menu, "opened", false)
+        const row = listView(l).itemAtIndex(1)
+        mouseClick(row, row.width / 2, row.height / 2, Qt.RightButton)
+        tryCompare(menu, "opened", true)
+        compare(menuState(menu), keyboard)
+        menu.close(); tryCompare(menu, "opened", false)
+        l.forceActiveFocus()
+        keyClick(Qt.Key_Menu)
+        tryCompare(menu, "opened", true)
+        compare(menuState(menu), keyboard)
+        menu.close(); tryCompare(menu, "opened", false)
+    }
+    function test_contextMenuActsOnItsRowAfterSelectionMoves() {
+        const l = createTemporaryObject(comp, tc); verify(l)
+        const menu = l.contextMenu
+        l.activate(0)                                   // Alpha one, read now
+        const row = listView(l).itemAtIndex(2)          // Alpha two
+        const target = App.articles.articleIdAt(2)
+        mouseClick(row, row.width / 2, row.height / 2, Qt.RightButton)
+        tryCompare(menu, "opened", true)
+        compare(menu.articleId, target)
+        compare(menu.aboveCount, 1)                     // Beta one
+        compare(menu.belowCount, 1)                     // Beta two; Alpha three is read already
+        l.activate(1)                                   // the selection moves while the menu is open: Beta one read
+        const below = menuItem(menu, "markBelow"); verify(below); verify(below.enabled)
+        below.triggered()
+        tryCompare(menu, "opened", false)
+        verify(!App.articles.isReadAt(2))               // the row the menu was opened on stays as it was
+        verify(App.articles.isReadAt(3)); verify(App.articles.isReadAt(4))
+        compare(App.undoMarkRead(), 1)
+        verify(!App.articles.isReadAt(4)); verify(App.articles.isReadAt(3))
+        // Nothing unread above any more: the item is there but disabled.
+        mouseClick(row, row.width / 2, row.height / 2, Qt.RightButton)
+        tryCompare(menu, "opened", true)
+        compare(menu.aboveCount, 0)
+        verify(!menuItem(menu, "markAbove").enabled)
+        menu.close(); tryCompare(menu, "opened", false)
+    }
+    function test_contextMenuGoesToFeed() {
+        const l = createTemporaryObject(comp, tc); verify(l)
+        const menu = l.contextMenu
+        const row = listView(l).itemAtIndex(2)          // Alpha two, in the Tech folder
+        const target = App.articles.articleIdAt(2)
+        mouseClick(row, row.width / 2, row.height / 2, Qt.RightButton)
+        tryCompare(menu, "opened", true)
+        const feed = menu.feedId
+        menuItem(menu, "goToFeed").triggered()
+        tryCompare(App, "viewKind", 5)
+        compare(App.viewId, feed)
+        compare(l.currentArticleId, target)
+        compare(App.articles.articleIdAt(listView(l).currentIndex), target)
+        verify(!App.articleDetails(target).isRead)
+    }
 }

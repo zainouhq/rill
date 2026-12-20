@@ -775,6 +775,56 @@ TestCase {
         keyClick(Qt.Key_S)
         verify(App.articleDetails(id).isStarred); compare(p.view.info.isStarred, true)
     }
+    // RILL-40: Shift+F10 in the focused list opens the selected article's menu. While it is open the keys walk the
+    // menu, letters do nothing behind it, and Escape closes only the menu; choosing an item acts and Undo restores.
+    function test_articleMenuTakesTheKeys() {
+        const win = makeWin(1400, true)
+        const p = win.parts
+        activate(win)
+        p.list.activate(1)                              // Beta one: Alpha two and Beta two are unread below it
+        win.focusPane(2)
+        tryVerify(() => p.list.activeFocus)
+        keyClick(Qt.Key_F10, Qt.ShiftModifier)
+        const menu = p.list.contextMenu
+        tryCompare(menu, "opened", true)
+        verify(win.menuOpen); verify(!win.keysEnabled)
+        keyClick(Qt.Key_A)                              // mark all read: not behind the menu
+        keyClick(Qt.Key_J)
+        compare(App.unreadCountInView(3, 0), 3)
+        compare(p.list.currentArticleId, App.articles.articleIdAt(1))
+        keyClick(Qt.Key_Escape)
+        tryCompare(menu, "opened", false)
+        compare(win.focusedPane, 2)
+        keyClick(Qt.Key_F10, Qt.ShiftModifier)
+        tryCompare(menu, "opened", true)
+        let below = -1
+        for (let i = 0; i < menu.count; ++i) if (menu.itemAt(i).objectName === "markBelow") below = i
+        verify(below >= 0)
+        menu.currentIndex = below
+        keyClick(Qt.Key_Return)
+        tryCompare(menu, "opened", false)
+        compare(App.unreadCountInView(3, 0), 1)         // Alpha one, above, stays unread
+        keyClick(Qt.Key_Z, Qt.ControlModifier)
+        compare(App.unreadCountInView(3, 0), 3)
+    }
+    // In stack mode Escape goes back a pane; with the article menu open it only closes the menu.
+    function test_escapeClosesOnlyTheArticleMenu() {
+        const win = makeWin(600, true)
+        compare(win.mode, 1)
+        activate(win)
+        const p = win.parts
+        p.list.select(App.articles.articleIdAt(0))      // selected, not opened: the list stays on top
+        compare(win.visiblePanes(), [2])
+        win.focusPane(2)
+        tryVerify(() => p.list.activeFocus)
+        keyClick(Qt.Key_Menu)
+        tryCompare(p.list.contextMenu, "opened", true)
+        keyClick(Qt.Key_Escape)
+        tryCompare(p.list.contextMenu, "opened", false)
+        compare(win.visiblePanes(), [2])
+        keyClick(Qt.Key_Escape)                         // and then goes back as before
+        compare(win.visiblePanes(), [1])
+    }
     // M7: '/' in stack mode opened the search field on the (off-screen) list.
     function test_slashInStackModeShowsTheSearchField() {
         const win = makeWin(600, true)
