@@ -43,11 +43,9 @@
     {
       "highlights": [
         {
-          "conflicts": [
-            "Records should stay human readable."
-          ],
+          "conflicts": [],
           "id": "d1135800d78f14bfeabd32645f3f506f",
-          "note": "Small records, small conflicts.",
+          "note": "Small records, readable records.",
           "quote": "small text records travel well"
         }
       ],

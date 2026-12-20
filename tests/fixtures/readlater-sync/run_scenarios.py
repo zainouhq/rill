@@ -209,13 +209,26 @@ def scenario_offline_edits(w: World):
     check(texts == {"Small records, small conflicts.", "Records should stay human readable."},
           f"both concurrent note texts are kept: {note}")
     w.notes.append(f"concurrent note edit: shown {note['note']!r}, kept {note['conflicts']!r}")
-    # Applying everything again changes nothing.
-    before = copy.deepcopy(a.state)
-    a.head_cache.clear()
-    a.state["ctx"] = {k: (0 if k != a.id else v) for k, v in a.state["ctx"].items()}
-    a.pull()
-    check(a.view() == view, "re-applying every segment from the start is a no-op")
-    check(a.state["items"] == before["items"], "re-applying leaves identical records")
+    # Editing the note again resolves the conflict on both devices and leaves one version.
+    a.note(h1, "Small records, readable records.")
+    view = w.converge("a", "b")
+    note = next(h for h in item(view, URLS[0])["highlights"] if h["id"] == h1)
+    check(note["note"] == "Small records, readable records." and note["conflicts"] == [],
+          f"an edit made after seeing both versions replaces both: {note}")
+    for d in (a, b):
+        h = d.state["items"][URLS[0]]["highlights"][h1]
+        check(len(h["notes"]) == 1 and h["superseded"] == [], f"{d.id} keeps one version and no entries: {h}")
+    # Every op delivered again (a duplicate delivery, in either device's order) changes nothing.
+    ops = []
+    for d in (a, b):
+        for name in sorted(d.transport.list(f"devices/{d.id}")):
+            if rlsync.parse_segment_name(name):
+                ops += rlsync.decode(d.transport.get(f"devices/{d.id}/{name}")[0], "segment", d.id)["ops"]
+    for order in (ops, list(reversed(ops))):
+        state = copy.deepcopy(a.state)
+        for op in order:
+            state = rlsync.apply_op(state, op)
+        check(state == a.state, "re-applying every op is a no-op")
     return view
 
 
@@ -434,8 +447,24 @@ def scenario_interrupted_writes(w: World):
     except rlsync.SyncError:
         pass
     w.carry()
-    b.pull()                # finds the segment by listing a's directory
+    c = w.device("c")       # a device joining now lists a's directory and reads the landed segment
     w.carry()
+    c.pull()
+    check(c.state["ctx"].get(a.id) == a.seq, "c has applied the segment whose reply a lost")
+    w.carry()
+    real_list = a.transport.list
+
+    def own_dir_fails(path):
+        if path == f"devices/{a.id}":
+            raise rlsync.SyncError(f"PROPFIND {path}: timed out")
+        return real_list(path)
+    a.transport.list = own_dir_fails
+    try:
+        a.pull()            # its own directory cannot be read now: no verdict, b's files wait
+    finally:
+        a.transport.list = real_list
+    check(a.outbox, "with its own directory unreadable, a keeps the op unsent and raises no alarm")
+    check(any("own directory unreadable" in x for x in a.stats["skipped"]), "and says why it skipped c")
     a.pull()
     check(not a.outbox, "the landed segment counts as published")
     before = sorted(a.transport.list(f"devices/{a.id}"))
@@ -874,6 +903,77 @@ def scenario_removed_note_after_collection(w: World):
     return view
 
 
+def scenario_compaction_interrupted(w: World):
+    a, b, _ = seed(w)
+    url = URLS[0]
+    w.clock.advance(HOUR_MS)
+    a.delete(url)
+    w.converge("a", "b")
+    w.clock.advance(200 * DAY_MS)
+    real_create = a.transport.create
+
+    # 1. The snapshot lands but the reply is lost: a does not know it compacted, b may join it.
+    def lost_reply(path, data, interrupt_after_bytes=None):
+        a.transport.create = real_create
+        real_create(path, data)
+        raise rlsync.SyncError(f"PUT {path}: timed out")
+    a.transport.create = lost_reply
+    try:
+        a.compact()
+        raise Failure("the compaction should have reported the lost reply")
+    except rlsync.SyncError:
+        pass
+    a = w.reload("a")
+    check(a.pending_snapshot is not None, "the snapshot is recorded as pending")
+    real_get = a.transport.get
+
+    def fails_once(path, if_none_match=None):
+        a.transport.get = real_get
+        raise rlsync.SyncError(f"GET {path}: timed out")
+    a.transport.get = fails_once
+    try:
+        a.sync()
+        raise Failure("the first sync should have met the failed request")
+    except rlsync.SyncError:
+        pass
+    check(a.pending_snapshot is not None, "a failed request leaves the snapshot pending")
+    a.sync()
+    w.carry()
+    b.pull()
+    check(a.snapshot and b.joined.get(a.id) == a.snapshot, "a adopts its unrecorded snapshot and announces it")
+    a.save(url)                    # saving the expired link again
+    view = w.converge("a", "b")
+    check(export_library(a.state) == export_library(b.state), "both libraries export the same")
+    check(item(view, url)["tags"] == [] and item(view, url)["highlights"] == [],
+          f"what the expired delete saw stays deleted on both: {item(view, url)}")
+
+    # 2. The next snapshot is cut short at its final name: the retry replaces it.
+    a.tag(url, "after")
+    w.clock.advance(HOUR_MS)
+
+    def truncated(path, data, interrupt_after_bytes=None):
+        if "/snap-" not in path:
+            return real_create(path, data, interrupt_after_bytes)
+        a.transport.create = real_create
+        real_create(path, data[:200])
+        raise rlsync.SyncError(f"PUT {path}: connection reset")
+    a.transport.create = truncated
+    try:
+        a.compact()
+        raise Failure("the compaction should have stopped")
+    except rlsync.SyncError:
+        pass
+    a = w.reload("a")
+    a.compact()
+    w.carry()
+    c = w.device("c")
+    view = w.converge("a", "b", "c")
+    check(len(c.view()["items"]) == 4 and not [x for x in c.stats["skipped"] if "snap-" in x],
+          f"a new device reads the repaired snapshot: {c.stats['skipped']}")
+    w.notes.append("an unrecorded snapshot is adopted; a truncated one is replaced on retry")
+    return view
+
+
 def scenario_lost_authorization(w: World):
     a, b, _ = seed(w)
     a.tag(URLS[0], "while signed out")
@@ -994,7 +1094,38 @@ def property_trial(seed: int, tmp: str, trace=None):
     return f"{', '.join(n for n, _ in bad)} differ from device 0 (compacted: {compacted})\n{diff(views[0], bad[0][1])}"
 
 
-def device_property_trial(seed: int, tmp: str):
+class FlakyFolder(FolderTransport):
+    """A folder whose requests fail at random, before taking effect or after (a lost reply)."""
+
+    def __init__(self, root, rng, p):
+        super().__init__(root)
+        self.rng, self.p = rng, p
+
+    def _maybe(self, fn, *args):
+        if self.p and self.rng.random() < self.p:
+            if self.rng.random() < 0.5:
+                raise rlsync.SyncError("timed out (nothing done)")
+            fn(*args)
+            raise rlsync.SyncError("reply lost")
+        return fn(*args)
+
+    def list(self, path):
+        return self._maybe(super().list, path)
+
+    def get(self, path, if_none_match=None):
+        return self._maybe(super().get, path, if_none_match)
+
+    def create(self, path, data, interrupt_after_bytes=None):
+        return self._maybe(super().create, path, data)
+
+    def replace(self, path, data, etag):
+        return self._maybe(super().replace, path, data, etag)
+
+    def delete(self, path):
+        return self._maybe(super().delete, path)
+
+
+def device_property_trial(seed: int, tmp: str, failures: float = 0.0):
     """Random histories through the real Device.publish / pull / compact over one shared folder,
     with clock skew and expiring tombstones. Every device must end with the same library, and every
     note version no later edit replaced and no delete saw must be shown somewhere: on an item, with
@@ -1003,7 +1134,7 @@ def device_property_trial(seed: int, tmp: str):
     rng = random.Random(seed)
     clock = Clock(START_MS)
     root = os.path.join(tmp, f"store-{seed}")
-    devs = [Device(f"dev-{x}", os.path.join(tmp, f"{seed}-{x}"), clock, FolderTransport(root),
+    devs = [Device(f"dev-{x}", os.path.join(tmp, f"{seed}-{x}"), clock, FlakyFolder(root, rng, failures),
                    skew_ms=rng.randint(-3, 3) * HOUR_MS, seed=seed * 10 + i) for i, x in enumerate("abc")]
     for d in devs:
         d.save_profile = lambda: None
@@ -1041,6 +1172,12 @@ def device_property_trial(seed: int, tmp: str):
                 d.compact()
         except KeyError:
             pass
+        except rlsync.DuplicateDevice as e:
+            return f"a request failure was taken for a second installation: {e}"
+        except rlsync.SyncError:
+            pass                # a failed request: the device retries on its next sync
+    for d in devs:
+        d.transport.p = 0
     for _ in range(4):
         for d in devs:
             d.sync()
@@ -1061,19 +1198,20 @@ def device_property_trial(seed: int, tmp: str):
     return None
 
 
-def property_devices(trials=300, seed=57):
+def property_devices(trials=300, seed=57, failures_rate=0.0):
     tmp = tempfile.mkdtemp(prefix="rill-56-devices-")
     failures = 0
     try:
         for trial in range(trials):
-            problem = device_property_trial(seed * 100_000 + trial, tmp)
+            problem = device_property_trial(seed * 100_000 + trial, tmp, failures_rate)
             if problem:
                 failures += 1
                 print(f"FAIL device property seed {seed * 100_000 + trial}: {problem}")
                 break
         if not failures:
             print(f"PASS device property: {trials} random three-device histories through publish, pull and "
-                  "compaction converge and show every kept note")
+                  f"compaction converge and show every kept note"
+                  + (f" ({failures_rate:.0%} of requests fail, half after taking effect)" if failures_rate else ""))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     return failures
@@ -1111,6 +1249,7 @@ SCENARIOS = {
     "superseded_after_compaction": scenario_superseded_after_compaction,
     "expiry_waits": scenario_expiry_waits,
     "removed_note_after_collection": scenario_removed_note_after_collection,
+    "compaction_interrupted": scenario_compaction_interrupted,
     "lost_authorization": scenario_lost_authorization,
 }
 
@@ -1217,6 +1356,7 @@ def main():
     if not args.scenario:
         failures += property_convergence()
         failures += property_devices()
+        failures += property_devices(trials=600, seed=58, failures_rate=0.15)
     if args.measure:
         measure()
     print("FAILED" if failures else "ALL PASSED", f"({failures} failures)" if failures else "")

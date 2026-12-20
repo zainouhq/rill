@@ -220,7 +220,7 @@ def join_item(a, a_ctx: dict, b, b_ctx: dict):
             out["tags"][key] = value
     # A replaced value is dropped at once. Its entry stays only until the context covers the value's
     # dot: from then on a late copy of it is dropped by the join, so the list does not grow.
-    out["replaced"] = sorted(e for e in replaced if not covered(e.split("|", 1)[1], ctx))
+    out["replaced"] = sorted(e for e in replaced if not covered(e.rsplit("|", 1)[1], ctx))
     out["deletes"] = join_components(a["deletes"], a_ctx, b["deletes"], b_ctx)
     for hid in set(a["highlights"]) | set(b["highlights"]):
         h = join_highlight(a["highlights"].get(hid), a_ctx, b["highlights"].get(hid), b_ctx)
@@ -333,8 +333,9 @@ def check_op(op, device: str, seq: int):
         raise SyncError(f"op {seq} ({op['type']}) lacks {missing or 'a known field'}")
     wrong = [f for f, t in FIELD_TYPES.items() if f in op and not (isinstance(op[f], t) and
                                                                     not (t is int and isinstance(op[f], bool)))]
-    wrong += [f for f in ("origin", "replaces", "bases") if f in op and not
-              (isinstance(op[f], list) and all(isinstance(x, str) for x in op[f]))]
+    wrong += [f for f in ("origin", "bases") if f in op and not _is_dots(op[f])]
+    wrong += [f for f in ("replaces",) if f in op and not
+              (isinstance(op[f], list) and all(isinstance(x, str) and "|" in x for x in op[f]))]
     wrong += [f for f in ("seen",) if f in op and not _is_ctx(op[f])]
     if op["type"] == "set":
         want = str if op["field"] == "title" else bool
@@ -684,6 +685,7 @@ class Device:
             self.state, self.hlc, self.seq, self.outbox = empty_state(), [0, 0], 0, []
             self.head_etag, self.head_cache, self.joined, self.snapshot = None, {}, {}, None
             self.head_dirty = False
+            self.pending_snapshot = None
             self.save_profile()
         self.stats = {"applied_ops": 0, "skipped": []}
 
@@ -700,14 +702,14 @@ class Device:
             return False
         self.state, self.hlc, self.seq, self.outbox = p["state"], p["hlc"], p["seq"], p["outbox"]
         self.head_etag, self.head_cache, self.joined = p["head_etag"], p["head_cache"], p["joined"]
-        self.snapshot, self.head_dirty = p["snapshot"], p["head_dirty"]
+        self.snapshot, self.head_dirty, self.pending_snapshot = p["snapshot"], p["head_dirty"], p["pending_snapshot"]
         self.rng.setstate(tuple(p["rng"][0:1]) + (tuple(p["rng"][1]),) + tuple(p["rng"][2:]))
         return True
 
     def save_profile(self):
         p = {"state": self.state, "hlc": self.hlc, "seq": self.seq, "outbox": self.outbox,
              "head_etag": self.head_etag, "head_cache": self.head_cache, "joined": self.joined,
-             "snapshot": self.snapshot, "head_dirty": self.head_dirty,
+             "snapshot": self.snapshot, "head_dirty": self.head_dirty, "pending_snapshot": self.pending_snapshot,
              "rng": list(self.rng.getstate())}
         tmp = self._profile_path() + ".tmp"
         with open(tmp, "w") as f:
@@ -829,7 +831,27 @@ class Device:
     def published(self) -> int:
         return self.seq - len(self.outbox)
 
-    def _reconcile_outbox(self, names=None):
+    def _settle_pending_snapshot(self):
+        """A compaction stopped between uploading its snapshot and recording it. If the snapshot is
+        on the storage, other devices may already have joined it: adopt it (join it into this
+        library, which drops the same parts, and announce it). If it never landed, forget it. A
+        request that fails leaves it pending for the next try."""
+        name = self.pending_snapshot
+        got = self.transport.get(f"{self._dir()}/{name}")      # a transport error propagates
+        if got is not None:
+            try:
+                snap = decode(got[0], "snapshot", self.id)
+                check_state(snap["state"])
+            except (SyncError, KeyError, TypeError):
+                self.transport.delete(f"{self._dir()}/{name}")      # our own damaged upload
+            else:
+                self.state = join(self.state, snap["state"])
+                self.observe(snap["hlc"])
+                self.snapshot, self.head_dirty = name, True
+        self.pending_snapshot = None
+        self.save_profile()
+
+    def _reconcile_outbox(self, names=None, strict=False):
         """Counts as published the outbox ops whose segment already landed (a reply lost after the
         write): otherwise a device that read that segment would look like a second installation."""
         try:
@@ -850,6 +872,8 @@ class Device:
         except (AuthError, DuplicateDevice):
             raise
         except SyncError:
+            if strict:
+                raise
             return              # unreadable now: the next publish settles it
 
     def _check_own_dir(self, first: int, names):
@@ -882,6 +906,8 @@ class Device:
     def publish(self, interrupt_after_bytes=None):
         """Writes the outbox as one new segment, then the head. A retry after any failure writes the
         same segment again: the name and bytes depend only on the ops, so it lands once."""
+        if self.pending_snapshot:
+            self._settle_pending_snapshot()
         if self.head_dirty:
             self.write_head()      # an earlier publish landed its segment but not the head announcing it
         if not self.outbox:
@@ -953,6 +979,8 @@ class Device:
         """Applies everything new from the other devices in one transaction: the state, the clock,
         the joined snapshots and the cached heads are written together at the end, so a crash or a
         transport error in between leaves the previous library and a retry fetches the same files."""
+        if self.pending_snapshot:
+            self._settle_pending_snapshot()
         if self.outbox:
             self._reconcile_outbox()
         state, hlc = copy.deepcopy(self.state), list(self.hlc)
@@ -978,10 +1006,21 @@ class Device:
             except SyncError as e:
                 self.stats["skipped"].append(f"{dev}: {e}")     # this device's files wait for the next pull
                 continue
-            heads[dev] = (head, etag)
             if head and head["ctx"].get(self.id, 0) > published:
-                raise DuplicateDevice(f"{dev} has seen {self.id}:{head['ctx'][self.id]}, beyond what this "
-                                      f"installation published ({published})")
+                # Before calling it a second installation, make sure our own landed segments are
+                # counted (a lost reply). If our directory cannot be read now, wait for the next pull.
+                try:
+                    self._reconcile_outbox(strict=True)
+                except (AuthError, DuplicateDevice):
+                    raise
+                except SyncError as e:
+                    self.stats["skipped"].append(f"{dev}: own directory unreadable: {e}")
+                    continue
+                published = self.published()
+                if head["ctx"].get(self.id, 0) > published:
+                    raise DuplicateDevice(f"{dev} has seen {self.id}:{head['ctx'][self.id]}, beyond what this "
+                                          f"installation published ({published})")
+            heads[dev] = (head, etag)
             segs = sorted(p for p in (parse_segment_name(n) for n in files) if p)
             have = state["ctx"].get(dev, 0)
             plans[dev] = [s for s in segs if s[1] > have]
@@ -993,9 +1032,17 @@ class Device:
             if name and joined.get(dev) != name:
                 snap = self._read_snapshot(dev, name)
                 if snap is not None:
-                    if snap["state"]["ctx"].get(self.id, 0) > published:
-                        raise DuplicateDevice(f"{dev}'s snapshot has seen dots of {self.id} this installation "
-                                              "never published")
+                    if snap["state"]["ctx"].get(self.id, 0) > self.published():
+                        try:
+                            self._reconcile_outbox(strict=True)
+                        except (AuthError, DuplicateDevice):
+                            raise
+                        except SyncError as e:
+                            self.stats["skipped"].append(f"{dev}: own directory unreadable: {e}")
+                            continue
+                        if snap["state"]["ctx"].get(self.id, 0) > self.published():
+                            raise DuplicateDevice(f"{dev}'s snapshot has seen dots of {self.id} this "
+                                                  "installation never published")
                     try:
                         state = join(state, snap["state"])
                     except (TypeError, ValueError, KeyError, AttributeError) as e:
@@ -1063,7 +1110,9 @@ class Device:
         self.save_profile()
         if changed:
             # Say what this device has applied, even if it never edits: compaction keeps segments
-            # until every active device's head covers them.
+            # until every active device's head covers them. Remembered until written.
+            self.head_dirty = True
+            self.save_profile()
             self.write_head()
         return applied
 
@@ -1076,7 +1125,11 @@ class Device:
         if got is None:
             return "read", None, None
         try:
-            return "read", decode(got[0], "head", dev), got[1]
+            head = decode(got[0], "head", dev)
+            if not (isinstance(head, dict) and type(head.get("seq")) is int and _is_ctx(head.get("ctx")) and
+                    type(head.get("updated_ms")) is int and isinstance(head.get("snapshot"), (str, type(None)))):
+                raise SyncError("head is malformed")
+            return "read", head, got[1]
         except SyncError as e:
             self.stats["skipped"].append(f"{dev}/head.json: {e}")
             return "read", None, None
@@ -1103,13 +1156,22 @@ class Device:
     def compact(self, stale_after_ms=RETENTION_MS):
         """Writes a snapshot, then removes own segments every active device has applied. A device
         silent for longer than stale_after_ms no longer holds them back: it rebases on return."""
+        if self.pending_snapshot:
+            self._settle_pending_snapshot()
         while self.outbox:
             self.publish()
         snap = compact(self.state, self.now())
         data = encode("snapshot", self.id, {"state": snap, "hlc": self.hlc})
         name = snapshot_name(self.seq, data)
-        self.transport.create(f"{self._dir()}/{name}", data)      # an existing one has these bytes
-        self.state, self.snapshot = snap, name
+        self.pending_snapshot = name          # saved first: an upload whose recording is lost is adopted later
+        self.save_profile()
+        path = f"{self._dir()}/{name}"
+        if not self.transport.create(path, data):
+            existing = self.transport.get(path)
+            if existing is None or existing[0] != data:
+                # The name is a hash of these bytes, so different bytes there are our own damaged upload.
+                self.transport.replace(path, data, existing[1] if existing else None)
+        self.state, self.snapshot, self.pending_snapshot = snap, name, None
         self.head_dirty = True          # saved with the new library: a failed head write is retried
         self.save_profile()
         self.write_head()
