@@ -1,7 +1,7 @@
 add_subdirectory(reader)
 
 qt_add_library(rillapp STATIC
-    AppController.h AppController.cpp AppControllerCommands.cpp AppControllerMiniflux.cpp
+    AppController.h AppController.cpp AppControllerCommands.cpp AppControllerMiniflux.cpp AppControllerTags.cpp
     cli/Service.h cli/Service.cpp
     FaviconFetcher.h FaviconFetcher.cpp
     LaunchArgument.h LaunchArgument.cpp
