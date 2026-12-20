@@ -61,6 +61,15 @@ Accounts stays hidden until you press `Left` on the subscriptions pane; `Right` 
   narrow within it. In the sidebar, `F2` renames a tag. Renaming it to another tag's name offers
   to merge the two. `Delete` removes a tag. Removing or merging tags never deletes an article,
   and saving a link again keeps its tags.
+- **Highlight saved articles.** In a Read Later article, select text and press `H` (or the
+  highlight button in its toolbar). Press `H` with the cursor on a highlight to write or edit its
+  note. `Shift+H` lists the article's highlights: Up / Down pick one, Enter shows it in the
+  article, `E` edits its note and `Delete` removes it (a highlight with a note asks twice).
+  Highlights stay in place when you change the reading typography or Bionic Reading, and when you
+  reopen the article offline. If saving the link again brings changed text, Rill finds each
+  highlight again by its words and the text around them. When it cannot tell exactly where one
+  goes, it marks nothing and lists the highlight under “Not found in the article's current text”,
+  note and all, until you remove it.
 - **Hide articles.** In Settings (`Ctrl+,`) → Hidden articles, choose **Add rule…** and enter a
   word, phrase or regular expression to match in titles, summaries or both. Words and phrases
   match whole words, and case is ignored (a regular expression can start with `(?-i)` to match

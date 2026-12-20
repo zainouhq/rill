@@ -34,4 +34,5 @@ QtObject {
     readonly property string pencil: "\uf040"
     readonly property string eyeSlash: "\uf070"
     readonly property string tag: "\uf02b"
+    readonly property string highlight: "\uf044"
 }

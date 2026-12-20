@@ -15,6 +15,7 @@ Rectangle {
     signal copyRequested()
     signal readLaterRequested()
     signal tagsRequested()
+    signal highlightRequested()
 
     height: Style.toolbarHeight
     color: Theme.background
@@ -31,6 +32,7 @@ Rectangle {
         ToolButton { enabled: bar.info.canMarkRead === true; glyph: bar.info.isRead ? Icons.circle : Icons.check; label: !enabled ? "Read changes unavailable for this account" : bar.info.isRead ? "Mark unread (M)" : "Mark read (M)"; onClicked: bar.readToggled() }
         ToolButton { glyph: Icons.bookmark; label: "Read Later (L)"; onClicked: bar.readLaterRequested() }
         ToolButton { objectName: "tagsButton"; visible: bar.info.saved === true; glyph: Icons.tag; label: "Tags (G)"; onClicked: bar.tagsRequested() }
+        ToolButton { objectName: "highlightButton"; visible: bar.info.saved === true; glyph: Icons.highlight; label: "Highlight the selection (H) · all highlights (Shift+H)"; onClicked: bar.highlightRequested() }
     }
     Row {
         id: links

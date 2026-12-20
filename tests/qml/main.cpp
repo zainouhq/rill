@@ -242,6 +242,14 @@ public:
         if (id > 0) m_store.setReadLaterContent(id, title, {}, "<p>" + title.toHtmlEscaped() + "</p>");
         return id;
     }
+    // A saved link's page extracted again, as saving the link again does.
+    Q_INVOKABLE bool setSavedContent(qint64 id, const QString& html) {
+        const auto before = m_store.article(id);
+        if (!before) return false;
+        m_store.setReadLaterContent(id, before->title, {}, html);
+        const auto after = m_store.article(id);
+        return after && after->contentHtml == html;
+    }
     Q_INVOKABLE void clearReadLater() {
         for (const auto& tag : m_store.tags().value_or(QList<rill::TagRecord>())) m_store.removeTag(tag.id);
         QSqlQuery q(QSqlDatabase::database(QSqlDatabase::connectionNames().filter("rill_").first()));
