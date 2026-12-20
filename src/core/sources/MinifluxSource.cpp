@@ -653,9 +653,9 @@ void MinifluxSource::confirmChange(const std::shared_ptr<Edit>& edit, const Subs
     if (matched && change.kind == Kind::RemoveFolder && !missing.isEmpty()) {
         // Feeds listed before the delete are gone. Another client may have moved them into the
         // category, so Miniflux deleted them with it, or removed them itself. Either way the
-        // category is gone and a retry cannot help. Rill's copies are the last ones until the
-        // next refresh reconciles them away, so say what was lost.
-        // A feed added on the server since the last refresh has no local title or copies yet.
+        // category is gone and a retry cannot help. The copies Rill stored are the last ones
+        // until the next refresh reconciles them away, so say what was lost. A feed added on
+        // the server since the last refresh has no local title or copies yet.
         QString title;
         qsizetype held = 0;
         for (const auto& local : m_store.feeds(m_account.id))
