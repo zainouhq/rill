@@ -280,25 +280,31 @@ qsizetype rawTextEnd(const QString& html, const QString& name, qsizetype from) {
 bool pictureShowsCopy(const QString& html, qsizetype from, const ImageSources& images) {
     if (images.collecting) return false;
     const qsizetype n = html.size();
-    int inert = 0;
+    QList<bool> templates;   // open <template>s: whether each is inert, as in the main pass
+    int foreignDepth = 0;    // inside <svg> or <math>, where "/>" closes
     for (qsizetype i = html.indexOf(u'<', from); i >= 0 && i + 1 < n; i = html.indexOf(u'<', i)) {
-        if (html[i + 1] == u'!') { i = tagEnd(html, i); continue; }
+        if (html[i + 1] == u'!' || html[i + 1] == u'?') { i = tagEnd(html, i); continue; }
         if (!html[i + 1].isLetter() && html[i + 1] != u'/') { ++i; continue; }
         const qsizetype end = tagEnd(html, i);
         const QStringView tag = QStringView(html).sliced(i, end - i);
-        const bool closing = tag[1] == u'/';
+        const bool closing = tag[1] == u'/', selfClosing = tag.endsWith(u"/>");
         const qsizetype start = closing ? 2 : 1, k = nameEnd(tag, start);
         const QString name = tag.sliced(start, k - start).toString().toLower();
         i = end;
-        if (closing && name == u"picture") return false;
-        // As in HTML, "/>" closes neither raw text nor a template.
-        if (!closing && isRawText(name)) {
+        // Its end, or another picture's start (which bounds the walk, so many pictures stay linear).
+        if (name == u"picture") return false;
+        if ((name == u"svg" || name == u"math") && !selfClosing) foreignDepth = std::max(0, foreignDepth + (closing ? -1 : 1));
+        const bool foreign = foreignDepth > 0;
+        // As in HTML, "/>" closes neither raw text nor a template, except inside SVG and MathML.
+        if (!closing && (!selfClosing || !foreign) && isRawText(name)) {
             i = rawTextEnd(html, name, i);
             continue;
         }
-        if (name == u"template" && (closing || !hasAttribute(attributes(tag, k), u"shadowrootmode")))
-            inert = std::max(0, inert + (closing ? -1 : 1));
-        if (!closing && !inert && name == u"img") {
+        if (name == u"template" && (!selfClosing || !foreign)) {
+            if (!closing) templates.append(!hasAttribute(attributes(tag, k), u"shadowrootmode"));
+            else if (!templates.isEmpty()) templates.removeLast();
+        }
+        if (!closing && !templates.contains(true) && name == u"img") {
             const QUrl url = chosenImage(attributes(tag, k), images.base);
             return !url.isEmpty() && !images.local(url).isEmpty();
         }
@@ -315,6 +321,7 @@ QString transformHtml(const QString& html, bool bionic, bool blockLinks, const I
     int depth = 0;                          // and how deeply it is nested in itself
     bool dropSources = false;               // inside a <picture> whose image shows a stored copy
     QList<bool> templates;                  // open <template>s: whether each is inert (no shadowrootmode)
+    int foreignDepth = 0;                   // inside <svg> or <math>, wherever they are
     const qsizetype n = html.size();
     qsizetype i = 0;
     while (i < n) {
@@ -330,8 +337,9 @@ QString transformHtml(const QString& html, bool bionic, bool blockLinks, const I
             const QString name = tag.sliced(nameStart, k - nameStart).toString().toLower();
             if (images && closing && name == u"picture") dropSources = false;
             // HTML ignores "/>" on these, so <template/> and <textarea/> open as usual. Inside SVG
-            // and MathML (skipped for Bionic) a self-closing tag really closes.
-            const bool foreign = skipping == u"svg" || skipping == u"math";
+            // and MathML, also within <pre> or <code>, a self-closing tag really closes.
+            if ((name == u"svg" || name == u"math") && !selfClosing) foreignDepth = std::max(0, foreignDepth + (closing ? -1 : 1));
+            const bool foreign = foreignDepth > 0;
             if (images && name == u"template" && (!selfClosing || !foreign)) {
                 if (!closing) templates.append(!hasAttribute(attributes(tag, k), u"shadowrootmode"));
                 else if (!templates.isEmpty()) templates.removeLast();

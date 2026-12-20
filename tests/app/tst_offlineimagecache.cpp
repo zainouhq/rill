@@ -99,10 +99,12 @@ private slots:
             <picture><!-- <img src="/picture-comment.png"> --><textarea><img src="/picture-raw.png"></textarea>
             <template><img src="/picture-template.png"></template></picture>
             <textarea/><img src="/after-textarea-slash.png"></textarea><template/><img src="/after-template-slash.png"></template>
-            <noscript>a </noscriptx><img src="/after-prefix.png"></noscript><svg><title/></svg><img src="/after-svg.png">)";
+            <noscript>a </noscriptx><img src="/after-prefix.png"></noscript><svg><title/></svg><img src="/after-svg.png">
+            <pre><svg><title/></svg></pre><img src="/after-pre-svg.png">)";
         QCOMPARE(documentImages(html, base), (QList<QUrl>{QUrl("https://example.com/img/a.png?x=1&y=2"), QUrl("https://example.com/l.png"),
                                                           QUrl("https://example.com/two.png"), QUrl("https://example.com/fallback.png"),
-                                                          QUrl("https://example.com/shadow.png"), QUrl("https://example.com/after-svg.png")}));
+                                                          QUrl("https://example.com/shadow.png"), QUrl("https://example.com/after-svg.png"),
+                                                          QUrl("https://example.com/after-pre-svg.png")}));
         QVERIFY(documentImages("<img src=\"/a.png\">", QUrl()).isEmpty());   // nothing to resolve against
     }
 
@@ -123,7 +125,12 @@ private slots:
                              R"(<picture><source srcset="/other.webp"><img src="/other.png"></picture><video><source src="/v.mp4"></video>)"
                              // An image the picture only names in hidden markup: no copy shown, the sources stay.
                              R"(<picture><source srcset="/hidden.webp"><!-- <img src="/hidden.png"> -->)"
-                             R"(<template><img src="/hidden.png"></template><textarea><img src="/hidden.png"></textarea></picture>)";
+                             R"(<template><img src="/hidden.png"></template><textarea><img src="/hidden.png"></textarea></picture>)"
+                             // A shadow root closing inside an inert template, or a <?...> bogus comment, hides it all the same.
+                             R"(<picture><source srcset="/hidden2.webp"><template><template shadowrootmode="open"></template>)"
+                             R"(<img src="/hidden.png"></template><?x <img src="/hidden.png">?></picture>)"
+                             // A self-closing SVG title does not hide the picture's own image.
+                             R"(<picture><svg><title/></svg><source srcset="/kept-svg.webp"><img src="/kept.png"></picture>)";
         const QString doc = articleDocument(html, base, theme, opt);
         QVERIFY2(doc.contains(R"(<img alt="A &quot;lake&quot;" width="10" src="rill-image:/1/k">)"), qPrintable(doc));
         QVERIFY(doc.contains(R"(<img src="/other.png" srcset="/other-2x.png 2x">)"));
@@ -132,6 +139,8 @@ private slots:
         QVERIFY(doc.contains(R"(<source src="/v.mp4">)"));
         QVERIFY(!doc.contains("kept-2x"));
         QVERIFY(doc.contains(R"(<source srcset="/hidden.webp">)"));
+        QVERIFY(doc.contains(R"(<source srcset="/hidden2.webp">)"));
+        QVERIFY(!doc.contains("kept-svg.webp"));
         QVERIFY(!doc.contains("rill-image:/1/h"));
         QCOMPARE(shown, QStringList{u"rill-image:/1/k"_s});            // once, though shown twice
         // With remote images blocked a stored copy is never shown either.
