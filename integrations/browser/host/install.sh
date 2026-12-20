@@ -101,8 +101,9 @@ if [[ -n $appimage ]]; then
     command=("$appimage" --browser-host)
 else
     if [[ -z $host ]]; then
-        for candidate in /usr/lib/rill/rill-browser-host /usr/libexec/rill/rill-browser-host \
-                         "$here/../../../lib/rill/rill-browser-host" "$here/../../../libexec/rill/rill-browser-host"; do
+        # The host installed with this script (share/rill/browser -> lib/rill or libexec/rill), then the package's.
+        for candidate in "$here/../../../lib/rill/rill-browser-host" "$here/../../../libexec/rill/rill-browser-host" \
+                         /usr/lib/rill/rill-browser-host /usr/libexec/rill/rill-browser-host; do
             [[ -x $candidate ]] && { host=$candidate; break; }
         done
         [[ -n $host ]] || die "rill-browser-host not found: give its path with --host, or --appimage for the AppImage"
@@ -135,10 +136,23 @@ done
 mkdir -p -- "$data"
 rm -rf -- "$data/extension"
 cp -R -- "$extension" "$data/extension"
+json_string() {
+    local s=${1//\\/\\\\}
+    printf '"%s"' "${s//\"/\\\"}"
+}
+# What the launcher answers itself when what it runs is gone (an AppImage moved or updated to a new file name,
+# a package removed): a native message, length first in native byte order (little-endian on Linux's usual
+# architectures), saying where it looked, so that the extension can say what to do.
+target=${command[0]}
+missing="{\"version\":1,\"ok\":false,\"error\":\"no-rill\",\"detail\":$(json_string "$target")}"
+size=$(LC_ALL=C; printf '%s' "$missing" | wc -c)
+length=$(printf '\\%03o' $((size & 255)) $((size >> 8 & 255)) $((size >> 16 & 255)) $((size >> 24 & 255)))
 launcher=$data/rill-browser-host
 {
     echo '#!/bin/sh'
     echo '# Written by Rill'"'"'s install.sh: the browser starts this to save a tab. Run install.sh --uninstall to remove it.'
+    printf 'if [ ! -x %s ]; then\n' "$(quote "$target")"
+    printf '    printf %s; printf %%s %s\n    exit 0\nfi\n' "$(quote "$length")" "$(quote "$missing")"
     printf 'exec'
     for arg in "${command[@]}" "${launcher_args[@]}"; do printf ' %s' "$(quote "$arg")"; done
     printf ' "$@"\n'
@@ -146,10 +160,6 @@ launcher=$data/rill-browser-host
 chmod 755 "$data/.launcher.tmp"
 mv -f -- "$data/.launcher.tmp" "$launcher"
 
-json_string() {
-    local s=${1//\\/\\\\}
-    printf '"%s"' "${s//\"/\\\"}"
-}
 for browser in $(printf '%s\n' "${browsers[@]}" | awk '!seen[$0]++'); do
     dir=$(manifest_dir "$browser")
     if [[ $browser == firefox ]]; then

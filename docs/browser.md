@@ -9,8 +9,9 @@ press Alt+Shift+R, and a small popup says what happened:
 - An error, saying what to do about it.
 
 You can close the popup while it says "Saving": Rill finishes the save. Saving a page that is already in
-Read Later marks it unread again and moves it to the top, without making a second copy. Rill saves http
-and https pages only, so the button refuses browser pages, local files and other addresses.
+Read Later marks it unread again and moves it to the top, without making a second copy. Rill compares the
+whole address, so the same page with another `#section` part is saved separately. Rill saves http and
+https pages only, so the button refuses browser pages, local files and other addresses.
 
 It works in Chromium, Google Chrome and Brave, and in Firefox, on Linux. macOS, Windows, Safari and
 browsers installed as Flatpak or Snap are not supported yet.
@@ -35,11 +36,15 @@ For Brave, run `/usr/share/rill/browser/install.sh --browser brave` once.
 
 ### With the AppImage
 
-Register the host for your user, and keep the AppImage where it is (run this again after moving it):
+Register the host for your user, and keep the AppImage where it is:
 
 ```sh
-~/Applications/Rill-x86_64.AppImage --browser-host-install
+~/Applications/Rill-0.1.0-x86_64.AppImage --browser-host-install
 ```
+
+The registration names that file. After moving it, or updating to a new AppImage (its name includes the
+version), run `--browser-host-install` again from the file you now use. Until then the popup says "Rill
+wasn't found" and names the old file.
 
 This registers the host with each of Chromium, Chrome, Brave and Firefox that has a profile, and copies
 the extension to `~/.local/share/rill-browser-host/extension`. Add `--browser NAME` (`chromium`, `chrome`,
@@ -64,10 +69,9 @@ after `install.sh` or the AppImage's `--browser-host-install`.
 - **Chromium, Chrome, Brave**: open `chrome://extensions`, turn on Developer mode, choose **Load
   unpacked** and pick the folder. The browser keeps it, with the ID `defnchfghchileojeakfgljbkcclmgco`
   that the host accepts.
-- **Firefox**: release Firefox only keeps add-ons signed by Mozilla, which this one is not yet. Open
+- **Firefox**: Firefox only keeps add-ons signed by Mozilla, which this one is not yet. Open
   `about:debugging#/runtime/this-firefox`, choose **Load Temporary Add-on** and pick `manifest.json` in the
-  folder: it stays until Firefox quits. Firefox Developer Edition, Nightly and ESR keep it if you set
-  `xpinstall.signatures.required` to `false` in `about:config` and install the folder zipped as an `.xpi`.
+  folder: it stays until Firefox quits, so load it again after a restart.
 
 To use another shortcut, change it in `chrome://extensions/shortcuts` or, in Firefox, in **Manage
 Extension Shortcuts** on `about:addons`.
@@ -77,7 +81,7 @@ Extension Shortcuts** on `about:addons`.
 Remove the extension from the browser's extensions page. To remove the host:
 
 - Installed with `install.sh` or the AppImage: run `install.sh --uninstall`, or
-  `Rill-x86_64.AppImage --browser-host-install --uninstall`. It removes the launcher, the extension copy and
+  `Rill-0.1.0-x86_64.AppImage --browser-host-install --uninstall` (any version's AppImage does). It removes the launcher, the extension copy and
   every manifest it wrote.
 - With the Arch package: the host is part of Rill and goes when you uninstall Rill.
 
@@ -90,10 +94,13 @@ host isn't installed".
 | --- | --- |
 | Rill's browser host isn't installed | Install Rill's package, or register the host as above. |
 | Rill's browser host doesn't accept this extension | The host was registered for another extension ID. Load the extension from Rill's folder, then run `install.sh` again. |
-| Rill wasn't found | The registered Rill moved or was removed. Run `install.sh` (or `--browser-host-install`) again. |
+| Rill wasn't found | The registered Rill, AppImage or host moved, was updated to a new file or was removed: the popup names the path. Run `install.sh` or `--browser-host-install` again from the Rill you now use, or `install.sh --uninstall` if you removed Rill. |
+| Rill's browser host stopped | The host could not run at all, with the browser's own message. Register it again as for "Rill wasn't found". |
+| This extension is older than Rill | Load the extension again from Rill's folder (above). |
+| Rill's browser host is out of date | Update Rill, so that its host matches the extension. |
 | This Rill is too old to save tabs | Update Rill: the host needs `rill save`. |
 | Rill couldn't save this page | Rill's reason follows. "No library" means Rill has not been opened yet: open it once. |
-| Rill took too long | Another Rill command may hold the library. The save can still finish: check Read Later. |
+| Rill took too long | Rill waited for a running window or another Rill command for two minutes. The save can still finish: check Read Later. |
 | Rill can't save this page | The tab is not an http or https page. |
 
 ## How it fits together

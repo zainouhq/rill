@@ -15,7 +15,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True   # keep the source tree clean
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from browser_fixture import FIREFOX_ID, SKIP, Checks, Fixture, wait_for  # noqa: E402
+from browser_fixture import FIREFOX_ID, SKIP, Checks, Fixture, system_hosts, wait_for  # noqa: E402
 
 PREFS = '''
 user_pref("marionette.port", 0);
@@ -117,6 +117,8 @@ def main():
     fixture = Fixture(source, rill, host)
     t = Checks()
     browser = None
+    registered = system_hosts('/usr/lib/mozilla/native-messaging-hosts', '/usr/lib64/mozilla/native-messaging-hosts',
+                             '/usr/share/mozilla/native-messaging-hosts')
     try:
         fixture.create_library()
         browser = Firefox(binary, fixture)
@@ -130,9 +132,12 @@ def main():
             'return [!e.manifest.background, e.manifest.permissions.join(" ")];', FIREFOX_ID) == [True, 'activeTab nativeMessaging'])
 
         browser.open(fixture.url('/article'))
-        title = browser.click()
-        t.check('missing host: says so', title == "Rill's browser host isn't installed", title)
-        t.check('missing host: nothing saved', fixture.saved() == [])
+        if registered:
+            t.skip('missing host', f'Rill\'s package registers its host in {registered[0]}')
+        else:
+            title = browser.click()
+            t.check('missing host: says so', title == "Rill's browser host isn't installed", title)
+            t.check('missing host: nothing saved', fixture.saved() == [])
 
         fixture.install('firefox')
         title = browser.click()
@@ -184,10 +189,19 @@ def main():
             return ids and 'tidal patterns' in fixture.article(ids[0])['body'] and ids[0]
         t.check('closing the popup does not stop the save', wait_for(slow_saved, 90, 1))
 
-        fixture.uninstall()
-        browser.open(fixture.url('/article'))
+        # A page Rill cannot extract: the link is saved, and the popup says so.
+        browser.open(fixture.url('/missing'))
         title = browser.click()
-        t.check('removed host: says it is not installed', title == "Rill's browser host isn't installed", title)
+        t.check('link only: says the link was saved', title == 'Saved the link to Read Later', title)
+        t.check('link only: stored', fixture.url('/missing') in fixture.saved_urls().values())
+
+        fixture.uninstall()
+        if registered:
+            t.skip('removed host', f'Rill\'s package registers its host in {registered[0]}')
+        else:
+            browser.open(fixture.url('/article'))
+            title = browser.click()
+            t.check('removed host: says it is not installed', title == "Rill's browser host isn't installed", title)
 
         fixture.stop_server()
         t.check('reopens offline with its text', 'tidal patterns' in fixture.article(first)['body'])

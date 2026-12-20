@@ -51,6 +51,17 @@ chmod +x "$dist/$name"
 # offscreen smoke test needs Chromium's root-user flags.
 export APPIMAGE_EXTRACT_AND_RUN=1
 timeout 240 bash tests/app/tst_cli.sh "$dist/$name" tests/fixtures/opml/nested.opml
+# The browser host inside the image starts with the image's Qt and saves through the image: here it reaches
+# Rill, which answers that there is no library.
+python3 - "$dist/$name" <<'PY'
+import json, os, struct, subprocess, sys, tempfile
+body = json.dumps({'version': 1, 'url': 'http://127.0.0.1:9/'}).encode()
+db = os.path.join(tempfile.mkdtemp(), 'missing.db')
+out = subprocess.run([sys.argv[1], '--browser-host', '--db', db, 'chrome-extension://defnchfghchileojeakfgljbkcclmgco/'],
+                     input=struct.pack('=I', len(body)) + body, capture_output=True, timeout=180).stdout
+reply = json.loads(out[4:4 + struct.unpack('=I', out[:4])[0]])
+assert reply['ok'] is False and reply['error'] == 'failed' and 'No library' in reply['detail'], reply
+PY
 rm -f "$build/preview.png"
 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
     QTWEBENGINE_CHROMIUM_FLAGS="--no-sandbox --disable-gpu" \

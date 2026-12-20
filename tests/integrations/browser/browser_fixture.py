@@ -31,8 +31,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = unquote(urlsplit(self.path).path)
         time.sleep(self.delays.get(path, 0))
-        body = ARTICLE.format(title=path.strip('/') or 'Home').encode()
-        self.send_response(200)
+        missing = path == '/missing'   # a page without text to extract
+        body = b'' if missing else ARTICLE.format(title=path.strip('/') or 'Home').encode()
+        self.send_response(404 if missing else 200)
         self.send_header('Content-Type', 'text/html; charset=utf-8')
         self.send_header('Content-Length', str(len(body)))
         self.end_headers()
@@ -76,10 +77,11 @@ class Fixture:
         return f'http://{host}:{self.port}{path}'
 
     # Registers the host with install.sh. The host is wrapped so that every launch is counted.
-    def install(self, browser, rill=None):
+    def install(self, browser, rill=None, host=None):
         counting = self.root / 'counting-host'
         counting.write_text(f'#!/bin/sh\necho launched >> "{self.launches}"\nexec "{self.host}" "$@"\n')
         counting.chmod(0o755)
+        counting = host or counting
         script = self.source / 'integrations/browser/host/install.sh'
         subprocess.run(['bash', script, '--host', counting, '--rill', rill or self.rill, '--db', self.db,
                         '--browser', browser], env=self.env, check=True, stdout=subprocess.DEVNULL)
@@ -119,9 +121,18 @@ class Fixture:
         shutil.rmtree(self.root, ignore_errors=True)
 
 
+def system_hosts(*paths):
+    """Rill's package registers its host for all users. A browser then finds it whenever a user has none, so
+    the tests cannot show a missing host, and must not start that installed host and Rill."""
+    return [p for p in paths if Path(p, 'org.rill.browser_host.json').exists()]
+
+
 class Checks:
     def __init__(self):
         self.failed = 0
+
+    def skip(self, name, reason):
+        print(f'SKIP {name}: {reason}', flush=True)
 
     def check(self, name, condition, detail=''):
         print(('PASS ' if condition else 'FAIL ') + name + ('' if condition else f': {detail}'), flush=True)

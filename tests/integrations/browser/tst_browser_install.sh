@@ -47,7 +47,16 @@ expect_failure() {
 
 # Nothing to register for without a browser profile, or a host.
 expect_failure "no Chromium, Chrome, Brave or Firefox profile found" --host "$host" --rill "$fake"
-expect_failure "rill-browser-host not found" --rill "$fake"
+# Rill's package puts a host where install.sh looks when given none.
+system_host=""
+for candidate in /usr/lib/rill/rill-browser-host /usr/libexec/rill/rill-browser-host; do
+    [[ -x $candidate ]] && system_host=$candidate
+done
+if [[ -z $system_host ]]; then
+    expect_failure "rill-browser-host not found" --rill "$fake"
+else
+    echo "SKIP the missing-host check: Rill's package installed $system_host"
+fi
 expect_failure "not an executable Rill" --host "$host" --rill "$work/missing" --browser chromium
 expect_failure "unknown browser: safari" --host "$host" --browser safari
 expect_failure "leave out --host and --rill" --appimage "$fake" --host "$host"
@@ -104,34 +113,70 @@ grep -q -- "--db" "$launcher" && fail "the launcher kept the old library"
 bash "$install" --uninstall >"$work/out"
 for file in "$chromium" "$firefox" "$brave" "$launcher"; do [[ ! -e $file ]] || fail "left $file"; done
 grep -q "Removed $chromium" "$work/out" || fail "uninstall output: $(cat "$work/out")"
-[[ $(bash "$install" --uninstall) == "Rill's browser host was not registered for this user." ]] || fail "second uninstall"
+[[ $(bash "$install" --uninstall | head -1) == "Rill's browser host was not registered for this user." ]] || fail "second uninstall"
 
 # The AppImage: the launcher runs the image with --browser-host, AppRun starts the host inside it, and the
-# host saves through the image again. A stand-in AppDir holds the built host and the fake Rill.
+# host saves through the image again. A stand-in AppDir holds the built host and the fake Rill, and a stand-in
+# image enters it the way the AppImage runtime does, counting each entry.
 appdir=$work/Rill.AppDir
-mkdir -p "$appdir/usr/bin" "$appdir/usr/libexec/rill"
+mkdir -p "$appdir/usr/bin" "$appdir/usr/libexec/rill" "$appdir/usr/share/rill/browser"
 cp "$src/data/appimage/AppRun" "$appdir/AppRun"
 cp "$host" "$appdir/usr/libexec/rill/rill-browser-host"
 cp "$fake" "$appdir/usr/bin/rill"
-mkdir -p "$appdir/usr/share/rill/browser"
 cp "$install" "$appdir/usr/share/rill/browser/install.sh"
 cp -R "$src/integrations/browser/extension" "$appdir/usr/share/rill/browser/extension"
+image=$work/Rill-0.1.0-x86_64.AppImage
+printf '#!/bin/sh\necho entered >> "%s/entries"\nAPPIMAGE="$0" APPDIR="%s" exec "%s/AppRun" "$@"\n' "$work" "$appdir" "$appdir" >"$image"
+chmod +x "$image"
 [[ $("$appdir/AppRun" --browser-host-install 2>&1) == *"from the AppImage"* ]] || fail "AppRun registered without an AppImage"
-export APPIMAGE=$appdir/AppRun   # what the AppImage runtime sets
-"$appdir/AppRun" --browser-host-install --browser chromium >/dev/null
-grep -q -- "--browser-host" "$launcher" || fail "AppImage launcher: $(cat "$launcher")"
-grep -q -- "$appdir/AppRun" "$launcher" || fail "AppImage launcher: $(cat "$launcher")"
+"$image" --browser-host-install --browser chromium >/dev/null
+grep -q -- "'$image' '--browser-host'" "$launcher" || fail "AppImage launcher: $(cat "$launcher")"
 [[ -f $XDG_DATA_HOME/rill-browser-host/extension/manifest.json ]] || fail "AppImage extension not copied"
+rm -f "$work/entries"
 reply=$(browse "$launcher" link "https://example.org/")
 [[ $reply == *'"id":"8"'* ]] || fail "AppImage reply $reply"
 [[ $(head -1 "$FAKE_RILL_DIR/args") == save ]] || fail "AppImage args $(cat "$FAKE_RILL_DIR/args")"
-# Without the runtime, as from an extracted AppDir, AppRun runs its own Rill.
-unset APPIMAGE
-reply=$(browse "$launcher" extracted "https://example.org/")
-[[ $reply == *'"ok":true'* ]] || fail "extracted AppDir reply $reply"
+[[ $(wc -l <"$work/entries") == 2 ]] || fail "the save did not run the image again: $(cat "$work/entries")"
+# Without the runtime, as from an extracted AppDir, AppRun runs its own Rill. So does an image variable that
+# another AppImage left in the environment.
+printf '#!/bin/sh\ntouch "%s/foreign"\nexit 1\n' "$work" >"$work/foreign.AppImage"
+chmod +x "$work/foreign.AppImage"
+for environment in "APPIMAGE=" "APPIMAGE=$work/foreign.AppImage APPDIR=$work"; do
+    reply=$(env $environment FAKE_RILL_DIR="$FAKE_RILL_DIR" python3 - "$appdir/AppRun" <<'PY'
+import json, struct, subprocess, sys
+body = json.dumps({'version': 1, 'url': 'https://example.org/'}).encode()
+out = subprocess.run([sys.argv[1], '--browser-host', 'chrome-extension://defnchfghchileojeakfgljbkcclmgco/'],
+                     input=struct.pack('=I', len(body)) + body, capture_output=True, timeout=60,
+                     env={**__import__('os').environ, 'FAKE_RILL_MODE': 'extracted'}).stdout
+print(out[4:].decode())
+PY
+)
+    [[ $reply == *'"ok":true'* ]] || fail "AppRun with $environment: $reply"
+done
+[[ ! -e $work/foreign ]] || fail "AppRun ran another AppImage"
 # Anything else starts Rill with the arguments unchanged.
 FAKE_RILL_MODE=none "$appdir/AppRun" --version "two words" </dev/null
 [[ $(cat "$FAKE_RILL_DIR/args") == $'--version\ntwo words' ]] || fail "AppRun passthrough $(cat "$FAKE_RILL_DIR/args")"
-APPIMAGE=$appdir/AppRun "$appdir/AppRun" --browser-host-install --uninstall >/dev/null
+
+# An updated, moved or deleted AppImage (or a removed host): the launcher answers for it, naming the path,
+# so that the popup says what to do instead of "the host stopped".
+mv "$image" "$work/Rill-0.2.0-x86_64.AppImage"
+reply=$(browse "$launcher" extracted "https://example.org/")
+expected=$(python3 -c 'import json,sys; print(json.dumps({"version":1,"ok":False,"error":"no-rill","detail":sys.argv[1]}, separators=(",",":")))' "$image")
+[[ $reply == "$expected" ]] || fail "moved AppImage: $reply"
+"$work/Rill-0.2.0-x86_64.AppImage" --browser-host-install --uninstall >/dev/null
 [[ ! -e $launcher && ! -e $chromium ]] || fail "AppImage uninstall left files"
+
+# The same for a host given with --host, with characters JSON and the shell must escape in its path.
+odd="$work/it's \"odd\" \\ here"
+mkdir -p "$odd"
+cp "$host" "$odd/rill-browser-host"
+bash "$install" --host "$odd/rill-browser-host" --rill "$fake" --browser chromium >/dev/null
+reply=$(browse "$launcher" extracted "https://example.org/")
+[[ $reply == *'"ok":true'* ]] || fail "odd host path: $reply"
+rm "$odd/rill-browser-host"
+reply=$(browse "$launcher" extracted "https://example.org/")
+expected=$(python3 -c 'import json,sys; print(json.dumps({"version":1,"ok":False,"error":"no-rill","detail":sys.argv[1]}, separators=(",",":")))' "$odd/rill-browser-host")
+[[ $reply == "$expected" ]] || fail "removed host: $reply (expected $expected)"
+bash "$install" --uninstall >/dev/null
 echo "install: ok"

@@ -15,7 +15,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True   # keep the source tree clean
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from browser_fixture import CHROMIUM_ID, SKIP, Checks, Fixture, wait_for  # noqa: E402
+from browser_fixture import CHROMIUM_ID, SKIP, Checks, Fixture, system_hosts, wait_for  # noqa: E402
 
 
 class Chromium:
@@ -124,6 +124,7 @@ def main():
     fixture = Fixture(source, rill, host)
     t = Checks()
     browser = None
+    registered = system_hosts('/etc/chromium/native-messaging-hosts', '/etc/opt/chrome/native-messaging-hosts')
     try:
         fixture.create_library()
         browser = Chromium(binary, fixture)
@@ -135,9 +136,12 @@ def main():
                      if CHROMIUM_ID in w['url']])
 
         _, article = browser.open_tab(fixture.url('/article'))
-        result = browser.click(article)
-        t.check('missing host: says so', result and result['title'] == "Rill's browser host isn't installed", result)
-        t.check('missing host: nothing saved', fixture.saved() == [])
+        if registered:
+            t.skip('missing host', f'Rill\'s package registers its host in {registered[0]}')
+        else:
+            result = browser.click(article)
+            t.check('missing host: says so', result and result['title'] == "Rill's browser host isn't installed", result)
+            t.check('missing host: nothing saved', fixture.saved() == [])
 
         fixture.install('chromium')
         result = browser.click(article)
@@ -186,6 +190,21 @@ def main():
         t.check('browsing without a click runs nothing', fixture.launch_count() == launches)
         t.check('each click ran the host once', launches == 4, launches)
 
+        # A page Rill cannot extract: the link is saved, and the popup says so with Rill's reason.
+        _, missing = browser.open_tab(fixture.url('/missing'))
+        result = browser.click(missing)
+        t.check('link only: says the link was saved, and why', result and result['state'] == 'link'
+                and result['title'] == 'Saved the link to Read Later' and result['detail'].startswith('Saved the link only:'), result)
+        t.check('link only: stored', fixture.url('/missing') in fixture.saved_urls().values())
+
+        # Two clicks in a row (the shortcut pressed twice): one article.
+        _, twice = browser.open_tab(fixture.url('/twice'))
+        browser.click(twice, wait=False)
+        result = browser.click(twice)
+        t.check('second click: saved', result and result['state'] == 'saved', result)
+        t.check('two clicks: one article', wait_for(lambda: list(fixture.saved_urls().values()).count(fixture.url('/twice')) == 1, 30)
+                and list(fixture.saved_urls().values()).count(fixture.url('/twice')) == 1, fixture.saved_urls())
+
         # Closing the popup while Rill fetches the page: the save still finishes, with the text.
         _, slow = browser.open_tab(fixture.url('/slow'))
         fixture.server.RequestHandlerClass.delays['/slow'] = 4   # Rill's fetch, not the tab's
@@ -216,6 +235,7 @@ def main():
             RillSave.describeReply({version: 1, ok: false, error: "failed", detail: "No library at /x.db."}),
             RillSave.describeReply({version: 1, ok: false, error: "bad-request"}),
             RillSave.describeReply({version: 2, ok: true}),
+            RillSave.describeReply({version: 0, ok: true}),
             RillSave.describeReply(undefined),
             RillSave.describeError(new Error("Access to the specified native messaging host is forbidden.")),
             RillSave.describeError(new Error("Native host has exited.")),
@@ -224,10 +244,21 @@ def main():
         titles = [c['title'] if isinstance(c, dict) else c for c in cases]
         t.check('popup messages', titles == [
             'Saved the link to Read Later', "Rill wasn't found", 'This Rill is too old to save tabs', 'Rill took too long',
-            "Rill couldn't save this page", "Rill's browser host didn't understand", "Rill's browser host is out of date",
-            "Rill's browser host is out of date", "Rill's browser host doesn't accept this extension",
+            "Rill couldn't save this page", "Rill's browser host didn't understand", "This extension is older than Rill",
+            "Rill's browser host is out of date", "Rill's browser host is out of date", "Rill's browser host doesn't accept this extension",
             "Rill's browser host stopped", True, True, False, False, False], titles)
         t.check('link-only detail is Rill\'s reason', cases[0]['detail'] == 'Saved the link only: Network error 3', cases[0])
+
+        # The registered host deleted (a removed package, an AppImage updated to a new file name): the
+        # launcher answers for it and the popup says to register again.
+        gone = Path(fixture.root) / 'gone' / 'rill-browser-host'
+        gone.parent.mkdir()
+        shutil.copy(fixture.host, gone)
+        fixture.install('chromium', host=gone)
+        gone.unlink()
+        result = browser.click(article)
+        t.check('host deleted: says where, and to register again', result and result['title'] == "Rill wasn't found"
+                and str(gone) in result['detail'] and 'register the host again' in result['detail'], result)
 
         # Rill moved away after registering: the host names where it looked.
         fixture.start_server(fixture.port)
@@ -242,9 +273,12 @@ def main():
 
         # Removing the host: the next click explains how to install it again.
         fixture.uninstall()
-        result = browser.click(article)
-        t.check('removed host: says it is not installed', result and result['title'] == "Rill's browser host isn't installed"
-                and 'install.sh' in result['detail'], result)
+        if registered:
+            t.skip('removed host', f'Rill\'s package registers its host in {registered[0]}')
+        else:
+            result = browser.click(article)
+            t.check('removed host: says it is not installed', result and result['title'] == "Rill's browser host isn't installed"
+                    and 'install.sh' in result['detail'], result)
     finally:
         if browser:
             browser.close()
