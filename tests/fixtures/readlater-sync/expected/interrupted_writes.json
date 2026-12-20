@@ -33,6 +33,7 @@
       "starred": false,
       "tags": [
         "Design",
+        "for the head",
         "late segment",
         "later",
         "partial",
@@ -62,12 +63,13 @@
           "quote": "small text records travel well"
         }
       ],
-      "read": true,
+      "read": false,
       "saved_at": 1797724800000,
       "starred": false,
       "tags": [
         "Sync",
         "draft",
+        "from the older Rill",
         "later"
       ],
       "title": "Plain text is the best sync format",

@@ -495,6 +495,51 @@ def scenario_interrupted_writes(w: World):
     a.sync()
     check(sorted(a.transport.list(f"devices/{a.id}")) == before, "and is not sent again")
 
+    # 12b. A newer Rill wrote under a's own id (a restored backup run with an older version): a
+    #      stops instead of treating those files as damage.
+    newer_seg = rlsync.segment_name(a.seq + 1, a.seq + 1)
+    a.transport.create(f"devices/{a.id}/{newer_seg}",
+                       rlsync.encode("segment", a.id, {"first": a.seq + 1, "last": a.seq + 1, "ops": []}, version=2))
+    a.tag(URLS[0], "from the older Rill")
+    try:
+        a.publish()
+        raise Failure("publishing over a newer Rill's files should stop")
+    except rlsync.DuplicateDevice as e:
+        w.notes.append(f"newer format under the own id: {e}")
+    check(newer_seg in a.transport.list(f"devices/{a.id}"), "the newer file is left alone")
+    a.transport.delete(f"devices/{a.id}/{newer_seg}")
+    a.publish()
+    w.carry()
+
+    # 12c. A pull's head write fails: after a restart the next pull writes it.
+    b.pull()
+    b.set_read(URLS[0], False)
+    b.publish()
+    w.carry()
+    a.tag(URLS[1], "for the head")
+    a.publish()
+    w.carry()
+    real_b_replace = b.transport.replace
+
+    def b_head_fails(path, data, etag):
+        if path.endswith("head.json"):
+            b.transport.replace = real_b_replace
+            raise rlsync.SyncError(f"PUT {path}: 503")
+        return real_b_replace(path, data, etag)
+    b.transport.replace = b_head_fails
+    try:
+        b.pull()
+        raise Failure("b's head write should have failed")
+    except rlsync.SyncError:
+        pass
+    b = w.reload("b")
+    check(b.head_dirty, "b remembers the unwritten head across a restart")
+    w.carry()
+    b.pull()
+    w.carry()
+    stored = rlsync.decode_head(b.transport.get(f"devices/{b.id}/head.json")[0], b.id)
+    check(stored["ctx"].get(a.id) == a.published(), "the next pull writes the head with what b applied")
+
     # 13. Compaction writes its snapshot but the head announcing it fails: the next sync writes it.
     real_replace = a.transport.replace
 
@@ -941,6 +986,41 @@ def scenario_removed_note_three_devices(w: World):
     return view
 
 
+def scenario_removed_note_arrives_late(w: World):
+    a, b, _ = seed(w)
+    c = w.device("c")
+    x = w.device("x")
+    w.converge("a", "b", "c", "x")
+    url = "https://example.org/articles/late-note"
+    b.save(url, "Late note")
+    hid = b.highlight(url, "quote", start=1)
+    w.converge("a", "b", "c", "x")
+    a.note(hid, "Written on a, then removed with its highlight on b")
+    a.publish()
+    w.carry()
+    b.pull()
+    b.unhighlight(hid)                 # the removal saw a's note
+    b.publish()
+    w.carry()
+    # x and c read b's files but not a's: x deletes (seeing the removal, not the note), c compacts.
+    for d in (x, c):
+        d.devices = (lambda real: lambda: [k for k in real() if k != a.id])(d.devices)
+    x.pull()
+    w.clock.advance(HOUR_MS)
+    x.delete(url)
+    x.publish()
+    w.carry()
+    c.pull()
+    w.clock.advance(200 * DAY_MS)
+    c.compact()
+    for d in (x, c):
+        del d.devices
+    view = w.converge("a", "b", "c", "x")
+    check(not [r for r in view["recovered"] if r["url"] == url],
+          f"a note that reaches the compacting device after the removal that saw it stays removed: {view['recovered']}")
+    return view
+
+
 def scenario_removed_note_after_collection(w: World):
     a, b, _ = seed(w)
     url = URLS[3]
@@ -1029,7 +1109,43 @@ def scenario_compaction_interrupted(w: World):
     view = w.converge("a", "b", "c")
     check(len(c.view()["items"]) == 4 and not [x for x in c.stats["skipped"] if "snap-" in x],
           f"a new device reads the repaired snapshot: {c.stats['skipped']}")
-    w.notes.append("an unrecorded snapshot is adopted; a truncated one is replaced on retry")
+    w.notes.append("an unrecorded snapshot is adopted; a truncated one is written again")
+    return view
+
+
+def scenario_late_snapshot_upload(w: World):
+    a, b, _ = seed(w)
+    url = URLS[1]
+    real_create = a.transport.create
+    a.delete(url)
+    w.converge("a", "b")
+    w.clock.advance(200 * DAY_MS)
+    held = {}
+
+    # a's first compaction times out with nothing stored; the server completes the upload later.
+    def gave_up(path, data, interrupt_after_bytes=None):
+        if "/snap-" not in path:
+            return real_create(path, data, interrupt_after_bytes)
+        a.transport.create = real_create
+        held[path] = data
+        raise rlsync.SyncError(f"PUT {path}: timed out")
+    a.transport.create = gave_up
+    try:
+        a.compact()
+        raise Failure("the compaction should have timed out")
+    except rlsync.SyncError:
+        pass
+    a.sync()
+    check(a.pending_snapshot is None and a.snapshot is None, "a finds nothing at the pending name and forgets it")
+    for path, data in held.items():
+        real_create(path, data)
+    w.carry()
+    b.pull()
+    check(a.id not in b.joined, "b does not join a snapshot no head announces")
+    b.save(url)                        # saving the expired link again
+    view = w.converge("a", "b")
+    check(export_library(a.state) == export_library(b.state), "both libraries export the same")
+    w.notes.append("a snapshot upload that lands after its writer gave up is not joined by anyone")
     return view
 
 
@@ -1309,7 +1425,9 @@ SCENARIOS = {
     "expiry_waits": scenario_expiry_waits,
     "removed_note_after_collection": scenario_removed_note_after_collection,
     "removed_note_three_devices": scenario_removed_note_three_devices,
+    "removed_note_arrives_late": scenario_removed_note_arrives_late,
     "compaction_interrupted": scenario_compaction_interrupted,
+    "late_snapshot_upload": scenario_late_snapshot_upload,
     "lost_authorization": scenario_lost_authorization,
 }
 

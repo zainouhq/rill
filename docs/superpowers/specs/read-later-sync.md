@@ -139,15 +139,21 @@ a crash writes the same file. If the file is already there and identical, the re
 effect. A head write that fails after its segment landed is remembered with the outbox and retried
 on the next sync. Until then, readers that cached the old head would not look for the segment.
 Compaction does the same for the head that announces its snapshot, and so does a pull for the
-head that reports what it applied.
+head that reports what it applied; a pull saves that flag with the library it applied.
 
 Compaction records the snapshot's name before uploading it. If the upload lands but the device
 stops, or the reply is lost, before the compaction is recorded, other devices may already have
 joined that snapshot. On its next sync the device adopts it: it joins the snapshot into its own
 library, which drops the same parts, and announces it. A snapshot that never landed is forgotten.
-A damaged snapshot under the device's own name (a non-atomic server cut it short) is replaced on
-the retry; the name is a hash of the intended bytes, so different bytes there can only be a failed
-upload. A request that fails while a device settles this leaves it pending.
+A damaged snapshot under the device's own name (a non-atomic server cut it short) is removed and
+written again on the retry; the name is a hash of the intended bytes, so different bytes there can
+only be a failed upload. A reader joins only the snapshot a head announces, and takes the newest
+file only when it cannot read the head: an upload that lands after its writer gave up on it is
+never joined.
+
+Files under the device's own id in a format newer than it understands (a newer Rill on this
+installation, then a restored backup run with the older one) stop it, as a second installation
+would. It never removes, replaces or overwrites them. A request that fails while a device settles this leaves it pending.
 
 When a reply is lost after a segment landed, another device may read the segment before the
 writer retries. So before it publishes or pulls, a device counts as published the unsent ops
@@ -226,7 +232,9 @@ The rules:
   the same way. A note edit also carries its highlight's own dot. If compaction dropped the
   highlight (with a delete the note never saw) while a save the delete never saw kept the item,
   the note is listed with the recovered notes instead of disappearing. A note whose highlight has
-  not arrived yet waits. Notes a highlight removal saw stay removed in every list. Concurrent edits of
+  not arrived yet waits. Notes a highlight removal saw stay removed in every list. Compaction keeps
+  such a removal while it covers a note that stays, or while the compacting device lacks something
+  the removal saw, so a removed note that arrives late stays removed. Concurrent edits of
   one note keep both texts: the later is shown and the other is listed as a conflicting copy.
   **No note text is lost silently.**
 - **Highlight removal** removes only what the removing device saw. A concurrent note edit keeps
@@ -314,7 +322,7 @@ transports converge to the same library.
 | Scenario | Shown |
 | --- | --- |
 | Independent offline edits (`offline_edits`) | Star on one device and read on the other both apply. A tag added on one and removed on the other both apply. Concurrent note edits keep both texts (one shown, one as a conflict); an edit made after seeing both replaces both and leaves one version on each device. Device b's clock is 2 h behind: its unstar, made after seeing a's star, still wins (HLC). Re-applying every segment from the start changes nothing. |
-| Interrupted writes (`interrupted_writes`) | A publish stopped mid-write changes nothing elsewhere; the retry lands once. A truncated copy (folder) or truncated upload at the final name (non-atomic WebDAV) is skipped with a reason, then applied once complete. A head delivered before its segment applies nothing until the segment arrives. A crash after the upload but before recording it re-sends the identical segment: applied exactly once. A crash mid-pull leaves the previous library. A newer format version and a checksum mismatch are refused without changes. A copied profile making two edits is stopped from publishing, from pulling and from overwriting the head, and the first writer's segment stays intact. A segment request that times out applies nothing, and the next pull fetches it, after a restart too. A head write that fails after its segment landed is written by the next sync. A segment with an op of an unknown type, or of a known type with a field of the wrong type, stops only its device; other devices' changes still apply and the library stays readable after a restart. A segment whose reply was lost and which another device read first is counted as published, not taken for a second installation, and is not sent again. A compaction whose head write fails is announced by the next sync. |
+| Interrupted writes (`interrupted_writes`) | A publish stopped mid-write changes nothing elsewhere; the retry lands once. A truncated copy (folder) or truncated upload at the final name (non-atomic WebDAV) is skipped with a reason, then applied once complete. A head delivered before its segment applies nothing until the segment arrives. A crash after the upload but before recording it re-sends the identical segment: applied exactly once. A crash mid-pull leaves the previous library. A newer format version and a checksum mismatch are refused without changes. A copied profile making two edits is stopped from publishing, from pulling and from overwriting the head, and the first writer's segment stays intact. Files of a newer format under the device's own id stop it and are left alone. A pull whose head write fails writes it after a restart. A segment request that times out applies nothing, and the next pull fetches it, after a restart too. A head write that fails after its segment landed is written by the next sync. A segment with an op of an unknown type, or of a known type with a field of the wrong type, stops only its device; other devices' changes still apply and the library stays readable after a restart. A segment whose reply was lost and which another device read first is counted as published, not taken for a second installation, and is not sent again. A compaction whose head write fails is announced by the next sync. |
 | Simultaneous saves (`simultaneous_saves`) | Both devices publish at the same moment. The same link saved on both becomes one item with both uids and both tags; different links both arrive; no conflict copies. Control with one shared file: over WebDAV without `If-Match` the second writer silently replaced the first; with `If-Match` it got 412. In a synced folder the tool kept one version and made `library.sync-conflict-1-a.json`. |
 | A deleted item (`deleted_item`) | a deletes an item while b, offline, stars, tags and annotates it. The item stays deleted on both, and b's note is listed as recoverable. A delete made after seeing everything leaves nothing to recover. b saving the link again revives it under the same uid with its tags and notes, unread. |
 | Re-save after collection (`resave_after_collection`) | a deletes an item while b, offline, saves the link again and tags it. A third device c has read all of a's segments. a's tombstone expires and a compacts. c, missing nothing, still joins the new snapshot. b returns. On all three devices the link stays, with only b's later tag. |
@@ -322,6 +330,8 @@ transports converge to the same library.
 | Snapshot bootstrap with a slow clock (`skewed_bootstrap`) | c's clock runs 2 h behind and it learns the library from a's snapshot alone. Its HLC catches up with a's, so its relabel and retitle a minute later win on every device. Fifty star toggles leave one value and no replaced entries on every device. |
 | A note after collection (`note_after_collection`) | a deletes an item; b, offline, rewrites a note, adds a highlight with a note and saves the link again; a compacts after expiry. The new highlight stays on the kept item, and the rewrite of the highlight the delete removed is listed as a recovered note. |
 | Interrupted compaction (`compaction_interrupted`) | a compacts after an expired delete; the snapshot lands but the reply is lost. A failed request while a settles it leaves it pending. a then adopts and announces the snapshot; after a re-save, both libraries export the same. A later snapshot cut to 200 bytes at its final name is removed and written again on the retry, and a new device reads all four items. |
+| A late snapshot upload (`late_snapshot_upload`) | a's compaction times out with nothing stored and a forgets it; the server then completes the upload. b does not join the unannounced snapshot, and after b saves the link again both libraries export the same. |
+| A removed note arriving late (`removed_note_arrives_late`) | b removes a highlight after seeing a's note on it; x deletes the item seeing the removal but not the note, and c compacts before a's note reaches it. The note stays removed on all four devices. |
 | A removed note, three devices (`removed_note_three_devices`) | b removes a highlight after seeing c's note on it; a has b's removal but not c's note when it deletes the item. The note is not listed as recoverable, and it does not come back after the tombstone expires and a compacts. |
 | Expiry waits for what the delete saw (`expiry_waits`) | a deletes an item after seeing two saves of it; c, which has not received the second save, compacts after expiry. c keeps the tombstone, and the item stays deleted on all three devices. |
 | A removed note after collection (`removed_note_after_collection`) | b, offline, writes a note and removes its highlight, then saves the link again, while a deletes the item and compacts after expiry. The item is kept without the highlight, and the removed note does not come back as a recovered note. |
@@ -345,7 +355,7 @@ or the property fail.
 - turning off the duplicate-device checks;
 - registers that keep only the winning value (23 of 3,000 histories diverge).
 
-Checking the prototype found twenty-eight problems in earlier versions, all fixed with a
+Checking the prototype found thirty-two problems in earlier versions, all fixed with a
 regression above.
 
 An adversarial sequence and the randomized property found four:
@@ -393,6 +403,12 @@ smaller ones, now fixed:
 - compaction reading other devices' heads without the shape check;
 - a note removed with its highlight coming back after compaction when the deleting device had the
   removal but not the note.
+
+Fable 5.2's final re-check also found only smaller ones, now fixed:
+- a removed note that reached the compacting device after the compaction came back;
+- a snapshot upload that landed after its writer gave up on it was joined by readers;
+- an older Rill treated a newer Rill's files under its own id as damage;
+- a pull's head flag was saved apart from the library, and had no test.
 
 ## Resource limits
 

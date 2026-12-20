@@ -532,7 +532,8 @@ def view(state: dict) -> dict:
             deleted.append({"url": url, "recoverable": [describe_highlight(h, v) for h, v in sorted(unseen.items())
                                                         if v["made"] or v["notes"]]})
             continue
-        tags = sorted(state["labels"][k][0] for k, v in rec["tags"].items() if register_value(v, rec["replaced"], "tag:" + k))
+        tags = sorted(state["labels"].get(k, [k])[0] for k, v in rec["tags"].items()
+                      if register_value(v, rec["replaced"], "tag:" + k))
         highlights = [describe_highlight(hid, h) for hid, h in sorted(rec["highlights"].items(),
                                                                        key=lambda kv: (kv[1]["made"]["start"]
                                                                                        if kv[1]["made"] else 0, kv[0]))
@@ -571,7 +572,7 @@ def export_library(state: dict) -> dict:
                                                  for d in v["deleted"] if d["recoverable"]]}
 
 
-def strip_seen(rec: dict, seen: dict):
+def strip_seen(rec: dict, seen: dict, ctx: dict = None):
     """The record without its deletes and without every component `seen` covers."""
     def unseen(components):
         return {d: v for d, v in components.items() if not covered(d, seen)}
@@ -590,8 +591,10 @@ def strip_seen(rec: dict, seen: dict):
         # A removal the delete saw still goes, unless it covers a note or highlight that stays: then
         # it stays too, or the removed note would come back with the recovered notes.
         kept_dots = list(kept["notes"]) + ([kept["made"]["dot"]] if kept["made"] else [])
+        # A removal also stays while this device lacks something it saw: that note may still arrive.
         kept["removals"] = {d: r for d, r in h["removals"].items()
-                            if not covered(d, seen) or any(covered(x, r) for x in kept_dots)}
+                            if not covered(d, seen) or any(covered(x, r) for x in kept_dots)
+                            or any(n > (ctx or {}).get(dev, 0) for dev, n in r.items())}
         kept["superseded"], kept["hdot"] = h["superseded"], h["hdot"] or (h["made"]["dot"] if h["made"] else None)
         if kept["made"] or kept["notes"] or kept["removals"] or kept["superseded"]:
             out["highlights"][hid] = kept
@@ -615,7 +618,7 @@ def compact(state: dict, now_ms: int, retention_ms: int = RETENTION_MS) -> dict:
             # could not stop that write when it arrives: keep it until this device has it all.
             continue
         for uid in uids:
-            kept = strip_seen(state["items"][uid], seen)
+            kept = strip_seen(state["items"][uid], seen, state["ctx"])
             if kept:
                 out["items"][uid] = kept
             else:
@@ -626,7 +629,15 @@ def compact(state: dict, now_ms: int, retention_ms: int = RETENTION_MS) -> dict:
     for uid, rec in list(out["items"].items()):
         if rec["saves"] or not rec["origin"] or not all(covered(d, state["ctx"]) for d in rec["origin"]):
             continue
-        highlights = {h: v for h, v in rec["highlights"].items() if v["made"] or v["notes"] or v["superseded"]}
+        highlights = {}
+        for h, v in rec["highlights"].items():
+            # Keep a removal while it covers a note that stays, or while this device lacks something it
+            # saw: a note it removed may still arrive, and must stay removed.
+            kept_dots = list(v["notes"]) + ([v["made"]["dot"]] if v["made"] else [])
+            removals = {d: r for d, r in v["removals"].items()
+                        if any(covered(x, r) for x in kept_dots) or any(n > state["ctx"].get(dev, 0) for dev, n in r.items())}
+            if v["made"] or v["notes"] or v["superseded"] or removals:
+                highlights[h] = {**v, "removals": removals}
         if highlights or rec["replaced"]:
             out["items"][uid] = {**empty_item(), "url": rec["url"], "origin": rec["origin"], "highlights": highlights,
                                  "replaced": rec["replaced"]}
@@ -710,6 +721,12 @@ class Clock:
 
     def advance(self, ms: int):
         self.ms += ms
+
+
+def own_newer(e):
+    """A newer Rill wrote under this device's own id: stop rather than treat its files as damage."""
+    if isinstance(e, NewerFormat):
+        raise DuplicateDevice(f"a newer Rill publishes as this device: {e}") from None
 
 
 class Interrupted(Exception):
@@ -888,6 +905,8 @@ class Device:
             try:
                 snap = decode(got[0], "snapshot", self.id)
                 check_state(snap["state"])
+            except NewerFormat as e:
+                own_newer(e)
             except (SyncError, KeyError, TypeError):
                 self.transport.delete(f"{self._dir()}/{name}")      # our own damaged upload
             else:
@@ -909,7 +928,10 @@ class Device:
                 if not mine:
                     return
                 got = self.transport.get(f"{self._dir()}/{segment_name(*mine[0])}")
-                ops = decode(got[0], "segment", self.id)["ops"] if got else None
+                try:
+                    ops = decode(got[0], "segment", self.id)["ops"] if got else None
+                except NewerFormat as e:
+                    own_newer(e)
                 if not ops or ops != self.outbox[:len(ops)]:
                     return
                 self.outbox = self.outbox[len(ops):]
@@ -929,7 +951,8 @@ class Device:
         if got not in (None, "not-modified") and got[1] != self.head_etag:
             try:
                 head = decode_head(got[0], self.id)
-            except SyncError:
+            except SyncError as e:
+                own_newer(e)
                 head = None
             if head and head["seq"] > self.published():
                 raise DuplicateDevice(f"another installation publishes as {self.id} (its head is at {head['seq']})")
@@ -940,7 +963,8 @@ class Device:
             got = self.transport.get(f"{self._dir()}/{name}")
             try:
                 ops = decode(got[0], "segment", self.id)["ops"] if got else None
-            except SyncError:
+            except SyncError as e:
+                own_newer(e)
                 # Our own earlier attempt, damaged on the storage, under another range than this
                 # retry writes: readers would stop at it for good, so it goes.
                 self.transport.delete(f"{self._dir()}/{name}")
@@ -975,7 +999,8 @@ class Device:
             if existing is None or existing[0] != data:
                 try:
                     decode(existing[0], "segment", self.id) if existing else None
-                except SyncError:
+                except SyncError as e:
+                    own_newer(e)
                     # A damaged file at our name is our own interrupted attempt that the storage
                     # kept (no other device writes here): replace it.
                     self.transport.replace(path, data, existing[1])
@@ -1008,7 +1033,8 @@ class Device:
             if current is not None:
                 try:
                     theirs = decode_head(current[0], self.id)
-                except SyncError:
+                except SyncError as e:
+                    own_newer(e)
                     theirs = None
                 if theirs and theirs["seq"] > body["seq"]:
                     raise DuplicateDevice(f"another installation publishes as {self.id}") from None
@@ -1074,7 +1100,12 @@ class Device:
             # what its tombstones had seen, and the join drops the same here. A device that only
             # read the segments would keep those parts and could bring them back later.
             snaps = sorted(n for n in files if n.startswith("snap-") and n.endswith(".json"))
-            name = head["snapshot"] if head and head.get("snapshot") in files else (snaps[-1] if snaps else None)
+            # The head names the snapshot to join. Only without a readable head does a reader take the
+            # newest file: an upload that landed after its writer gave up on it is not announced.
+            if head:
+                name = head["snapshot"] if head.get("snapshot") in files else None
+            else:
+                name = snaps[-1] if snaps else None
             if name and joined.get(dev) != name:
                 snap = self._read_snapshot(dev, name)
                 if snap is not None:
@@ -1153,12 +1184,11 @@ class Device:
         changed = applied or joined != self.joined or self.head_dirty
         self.state, self.hlc, self.joined, self.head_cache = state, hlc, joined, cache
         self.stats["applied_ops"] += applied
+        # Say what this device has applied, even if it never edits: compaction keeps segments until
+        # every active device's head covers them. Saved with the library and remembered until written.
+        self.head_dirty = bool(changed)
         self.save_profile()
         if changed:
-            # Say what this device has applied, even if it never edits: compaction keeps segments
-            # until every active device's head covers them. Remembered until written.
-            self.head_dirty = True
-            self.save_profile()
             self.write_head()
         return applied
 

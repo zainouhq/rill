@@ -200,7 +200,11 @@ class WebDavTransport:
             raise SyncError(f"PROPFIND {path}: {status}")
         prefix = self._url(path).rstrip("/") + "/"
         out = {}
-        for resp in ET.fromstring(data).findall("{DAV:}response"):
+        try:
+            responses = ET.fromstring(data).findall("{DAV:}response")
+        except ET.ParseError as e:
+            raise SyncError(f"PROPFIND {path}: not a multistatus body ({e})") from None
+        for resp in responses:
             href = resp.findtext("{DAV:}href") or ""
             href = urllib.parse.urlsplit(href).path
             if not href.startswith(prefix):
