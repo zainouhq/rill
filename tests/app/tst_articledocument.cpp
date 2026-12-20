@@ -31,6 +31,8 @@ private slots:
                              "<script>if (a<b) x = '</p>';</script><!-- comment > words -->";
         QCOMPARE(bionicHtml(kept + " after"), kept + " <b class=\"rb\">af</b>ter");
         QCOMPARE(bionicHtml("<svg/> after"), "<svg/> <b class=\"rb\">af</b>ter");
+        // A self-closing SVG title closes, also inside pre: the prose after it is still read.
+        QCOMPARE(bionicHtml("<pre><svg><title/></svg></pre> after"), "<pre><svg><title/></svg></pre> <b class=\"rb\">af</b>ter");
         QCOMPARE(bionicHtml("a < b and more"), "a < b <b class=\"rb\">an</b>d <b class=\"rb\">mo</b>re");   // a lone '<' is text
         // Lengths are counted in code points, so a word outside the BMP is never split inside a surrogate pair.
         QCOMPARE(bionicHtml(u"\U00010330\U00010331\U00010332"_s), u"<b class=\"rb\">\U00010330\U00010331</b>\U00010332"_s);

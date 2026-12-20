@@ -1980,6 +1980,36 @@ void Store::setReadLaterContent(qint64 articleId, const QString& title, const QS
     if (exec(q, "setReadLaterContent")) signalArticlesChanged();
 }
 
+bool Store::savedPages(const std::function<bool(const SavedPage&)>& visit, std::optional<qint64> articleId) const {
+    return visitSavedPages(articleId ? QStringLiteral(" AND a.id = ? ORDER BY a.fetched_at DESC, a.id DESC")
+                                     : QStringLiteral(" ORDER BY a.fetched_at DESC, a.id DESC"),
+                           articleId ? QVariantList{*articleId} : QVariantList{}, visit);
+}
+
+bool Store::savedPagesAfter(qint64 afterId, int limit, const std::function<bool(const SavedPage&)>& visit) const {
+    // The unary plus keeps SQLite on the feed index: ordered by rowid it would scan every article.
+    return visitSavedPages(QStringLiteral(" AND +a.id > ? ORDER BY +a.id LIMIT ?"), {afterId, limit}, visit);
+}
+
+bool Store::visitSavedPages(const QString& tail, const QVariantList& binds, const std::function<bool(const SavedPage&)>& visit) const {
+    QSqlQuery q(m_db);
+    q.setForwardOnly(true);
+    q.prepare(QStringLiteral("SELECT a.id, f.account_id, a.url, a.content_html, "
+                             "CASE WHEN a.reader_html IS a.content_html THEN NULL ELSE a.reader_html END FROM articles a "
+                             "JOIN feeds f ON f.id = a.feed_id WHERE a.feed_id IN "
+                             "(SELECT rf.id FROM feeds rf JOIN accounts ac ON ac.id = rf.account_id WHERE ac.kind = 'readlater')") + tail);
+    for (const QVariant& v : binds) q.addBindValue(v);
+    if (!exec(q, "savedPages")) return false;
+    while (q.next())
+        if (!visit({q.value(0).toLongLong(), q.value(1).toLongLong(), q.value(2).toString(), q.value(3).toString(), q.value(4).toString()}))
+            return true;
+    if (q.lastError().isValid()) {
+        qCWarning(rillStore) << "savedPages:" << q.lastError().text();
+        return false;
+    }
+    return true;
+}
+
 // ---- Read Later tags --------------------------------------------------
 
 namespace {

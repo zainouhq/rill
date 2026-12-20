@@ -201,8 +201,9 @@ Rectangle {
     // Ends a Load images once grant, and applies the remote-image setting, before anything async.
     function revokeImagesNow() {
         imagesOnce = false
-        imagePolicy.setImagePolicy(!!displayedContent && automaticImages, false)
+        imagePolicy.setImagePolicy(!!displayedContent && automaticImages, false, savedAccount, shownCopies)
     }
+    property var shownCopies: []       // the stored image copies the latest render names
     property bool restyleQueued: false
     // A page that never answers (its renderer just stopped, say) still gets re-rendered, from the top.
     Timer { id: positionTimeout; interval: 1000; property var proceed: null; onTriggered: if (proceed) proceed(null) }
@@ -319,6 +320,8 @@ Rectangle {
     // Refresh can replace the stored URL and body under the same ID. Only a new
     // selection or mode switch reads a new copy. Grant and revoke on the same one.
     property var displayedContent: null
+    // A saved page's Read Later account: its images may load from their stored copies.
+    readonly property var savedAccount: displayedContent && displayedContent.savedAccount ? displayedContent.savedAccount : 0
     function selectContent(reader) {
         readerView = reader
         const content = articleId > 0 ? App.articleContent(articleId, reader) : null
@@ -330,7 +333,9 @@ Rectangle {
         transitioning = false
         positionTimeout.stop()
         imagesOnce = once
-        imagePolicy.setImagePolicy(!!displayedContent && automaticImages, once)
+        const html = displayedContent ? App.renderArticle(displayedContent, once) : ""
+        shownCopies = displayedContent ? App.renderedCopies() : []
+        imagePolicy.setImagePolicy(!!displayedContent && automaticImages, once, savedAccount, shownCopies)
         renderedKey = renderKey
         restyleQueued = false
         highlights = null
@@ -341,18 +346,20 @@ Rectangle {
         if (!displayedContent) { web.loadHtml("", ""); return }
         // The rill-document mark tells settle which render's document is shown: until Chromium has
         // replaced it, the previous one still is.
-        web.loadHtml(App.renderArticle(displayedContent, once).replace("<head>", '<head><meta name="rill-document" content="' + renderGeneration + '">'),
+        web.loadHtml(html.replace("<head>", '<head><meta name="rill-document" content="' + renderGeneration + '">'),
                      displayedContent.baseUrl)
     }
 
-    // Theme, reading font, size, line spacing, column width and Bionic changes re-render the open article (spec §15). App.settings
-    // has one `changed` signal for every key, so only a change in these values counts, compared with
-    // what the shown document was rendered with; callLater folds a theme reload and a settings change
-    // arriving together into one render.
+    // Theme, reading font, size, line spacing, column width and Bionic changes re-render the open article (spec §15).
+    // On a saved page so does turning stored image copies on or off, or clearing them: it then shows its
+    // images' own addresses again. App.settings has one `changed` signal for every key, so only a change in these
+    // values counts, compared with what the shown document was rendered with; callLater folds a theme
+    // reload and a settings change arriving together into one render.
     property int themeGeneration: 0
     property string renderedKey: ""
     readonly property string renderKey: [themeGeneration, App.settings.readingFont, App.settings.readingFontSize, App.settings.readingLineHeight,
-                                         App.settings.readingMeasure, App.settings.bionic].join("|")
+                                         App.settings.readingMeasure, App.settings.bionic,
+                                         savedAccount ? [App.settings.offlineImages, App.offlineImages ? App.offlineImages.generation : 0].join(",") : ""].join("|")
     onRenderKeyChanged: Qt.callLater(pane.rerender)
     Connections { target: Theme; function onChanged() { pane.themeGeneration++ } }
 
@@ -368,6 +375,7 @@ Rectangle {
         snapshot.opacity = 0
         snapshot.source = ""
         selectContent(reader && App.hasReaderHtml(articleId))
+        if (info.id) App.cacheSavedPage(articleId)
         if (reader && !readerView && !readerLoading) { readerLoading = readerAutomatic = true; App.requestReader(articleId, true) }
         render()
         if (website && !browserOpen && info.hasWebLink) {
@@ -412,7 +420,7 @@ Rectangle {
         browserProfile = browserPrototype.instance()
         web.profile = articlePrototype.instance()
         web.profile.httpUserAgent = "Rill"
-        imagePolicy.install(web.profile)
+        imagePolicy.install(web.profile, App.offlineImages)
         profileReady = true
         if (articleId > 0) render()
         browserProfile.httpUserAgent = browserProfile.httpUserAgent.replace(/\s*QtWebEngine\/\S+/, "")

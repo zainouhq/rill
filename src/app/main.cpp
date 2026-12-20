@@ -27,6 +27,7 @@
 #include "SingleInstance.h"
 #include "Url.h"
 #include "Version.h"
+#include "reader/OfflineImageCache.h"
 #include "reader/ReaderExtractor.h"
 #include "Providers.h"
 #include "store/Store.h"
@@ -78,6 +79,7 @@ int main(int argc, char* argv[]) {
                           && qEnvironmentVariableIsEmpty("WAYLAND_DISPLAY");
     if (headless) qputenv("QT_QPA_PLATFORM", "offscreen");
 #endif
+    rill::OfflineImageCache::registerScheme();
     QtWebEngineQuick::initialize();
     QGuiApplication app(argc, argv);
     QCoreApplication::setApplicationName("rill");
@@ -217,8 +219,11 @@ int main(int argc, char* argv[]) {
     QObject::connect(app.styleHints(), &QStyleHints::colorSchemeChanged, &theme,
                      [&theme](Qt::ColorScheme scheme) { theme.setFallbackDark(scheme != Qt::ColorScheme::Light); });
     rill::ReaderExtractor extractor(&nam);
+    // Each library keeps its own copies of its saved pages' images.
+    rill::OfflineImageCache offlineImages(store, &nam, rill::OfflineImageCache::directoryFor(cache, dbPath));
     AppController controller(store, engine, settings, theme, &extractor, &nam);
     controller.ensureDefaultAccounts();
+    controller.setOfflineImages(&offlineImages);
     QObject::connect(&controller, &AppController::feedSubscribed, &favicons, &FaviconFetcher::fetchMissing);
     QObject::connect(&controller, &AppController::feedAddressChanged, &favicons, &FaviconFetcher::fetchMissing);
 

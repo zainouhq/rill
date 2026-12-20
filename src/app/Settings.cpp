@@ -58,6 +58,21 @@ void Settings::setReadingMeasure(int v) {
     if (offeredMeasure(v) && v != readingMeasure()) set(MeasureKey, v);
 }
 
+namespace {
+constexpr int kOfflineLimits[] = {100, 250, 500, 1000};
+bool offeredLimit(int v) { return std::find(std::begin(kOfflineLimits), std::end(kOfflineLimits), v) != std::end(kOfflineLimits); }
+}
+
+int Settings::offlineImageLimitMB() const {
+    bool ok = false;
+    const int v = get("reading/offlineImageLimit", 250).toInt(&ok);
+    return ok && offeredLimit(v) ? v : 250;
+}
+
+void Settings::setOfflineImageLimitMB(int v) {
+    if (offeredLimit(v) && v != offlineImageLimitMB()) set("reading/offlineImageLimit", v);
+}
+
 bool Settings::readingTypographyIsDefault() const {
     return readingFont().isEmpty() && readingFontSize() == FontSize.fallback
         && readingLineHeight() == LineHeight.fallback && readingMeasure() == 0;
