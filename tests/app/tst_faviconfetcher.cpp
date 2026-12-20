@@ -1,3 +1,4 @@
+#include <QCryptographicHash>
 #include <QSqlQuery>
 #include <QtTest>
 #include <QTemporaryDir>
@@ -42,6 +43,33 @@ private:
 
 static const QByteArray kStreamHead = "HTTP/1.1 200 OK\r\nContent-Type: image/x-icon\r\nConnection: close\r\n\r\n";
 
+// Where the fetcher saves `siteUrl`'s icon in `cacheDir`. A directory there makes the save fail
+// while the cache itself stays writable, as on a full disk; it also blocks writes for root in CI.
+static QString iconPath(const QString& cacheDir, const QString& siteUrl) {
+    const auto key = QCryptographicHash::hash(FaviconFetcher::faviconUrl(siteUrl).toEncoded(), QCryptographicHash::Sha256).toHex();
+    return cacheDir + "/" + QString::fromLatin1(key) + ".ico";
+}
+
+// Records the messages logged while it exists.
+class LogCapture {
+public:
+    LogCapture() { s_messages.clear(); s_previous = qInstallMessageHandler(handle); }
+    ~LogCapture() { qInstallMessageHandler(s_previous); }
+    int count(QtMsgType type, const QString& text) const {
+        int n = 0;
+        for (const auto& [t, m] : s_messages) n += t == type && m.contains(text);
+        return n;
+    }
+
+private:
+    static void handle(QtMsgType type, const QMessageLogContext& context, const QString& message) {
+        s_messages.append({type, message});
+        s_previous(type, context, message);
+    }
+    static inline QList<std::pair<QtMsgType, QString>> s_messages;
+    static inline QtMessageHandler s_previous = nullptr;
+};
+
 class tst_faviconfetcher : public QObject {
     Q_OBJECT
     QNetworkAccessManager nam;
@@ -54,6 +82,10 @@ class tst_faviconfetcher : public QObject {
             AccountRecord a; a.kind = "local"; a.name = "L"; account = store.addAccount(a);
             FeedRecord f; f.accountId = account; f.url = "https://example.com/feed"; f.title = "F"; f.siteUrl = siteUrl;
             feed = store.upsertFeed(f);
+        }
+        qint64 addFeed(const QString& siteUrl) {
+            FeedRecord f; f.accountId = account; f.url = siteUrl + "/feed"; f.title = "G"; f.siteUrl = siteUrl;
+            return store.upsertFeed(f);
         }
     };
 
@@ -259,36 +291,271 @@ private slots:
         QVERIFY(QDir(cache.path()).isEmpty());
     }
     // A failed save stays missing without retrying by itself; the next normal check
-    // downloads again, saves once and then has nothing left to fetch.
+    // downloads again, saves once and then has nothing left to fetch. A cache directory that
+    // cannot be written is found before anything is downloaded.
+    void cacheWriteFailureCanRetry_data() {
+        QTest::addColumn<bool>("blockDirectory");
+        QTest::newRow("directory") << true;
+        QTest::newRow("icon file") << false;
+    }
     void cacheWriteFailureCanRetry() {
+        QFETCH(bool, blockDirectory);
         FakeHttpServer srv;
         srv.routeStatic("/favicon.ico", 200, kPng, {{"Content-Type", "image/png"}});
         QTemporaryDir cache;
         Fixture fx(srv.baseUrl() + "/");
         // A file in place of the cache directory blocks writes even for root in CI.
         QFile blocked(cache.filePath("icons"));
-        QVERIFY(blocked.open(QIODevice::WriteOnly));
-        blocked.close();
+        const QString icon = iconPath(blocked.fileName(), srv.baseUrl() + "/");
+        if (blockDirectory) {
+            QVERIFY(blocked.open(QIODevice::WriteOnly));
+            blocked.close();
+        } else QVERIFY(QDir().mkpath(icon));
         FaviconFetcher fetcher(fx.store, &nam, blocked.fileName());
         QSignalSpy saved(&fetcher, &FaviconFetcher::fetched);
         QSignalSpy done(&nam, &QNetworkAccessManager::finished);
         fetcher.fetchMissing(fx.account);
-        QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 5000);
+        const int first = blockDirectory ? 0 : 1;
+        QTRY_COMPARE_WITH_TIMEOUT(done.size(), first, 5000);
         QTest::qWait(200);
-        QCOMPARE(srv.requests.size(), 1);
+        QCOMPARE(srv.requests.size(), first);
         QCOMPARE(saved.size(), 0);
         QVERIFY(fx.store.feed(fx.feed)->iconPath.isEmpty());
-        QVERIFY(blocked.remove());
+        QVERIFY(blockDirectory ? blocked.remove() : QDir().rmdir(icon));
         fetcher.fetchMissing(fx.account);
         QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 1, 5000);
         const QString path = fx.store.feed(fx.feed)->iconPath;
         QCOMPARE(saved.first().at(1).toString(), path);
-        QVERIFY(path.startsWith(blocked.fileName() + "/"));
+        QCOMPARE(path, icon);
         QVERIFY(QFileInfo::exists(path));
         fetcher.fetchMissing(fx.account);
         QTest::qWait(200);
-        QCOMPARE(srv.requests.size(), 2);
+        QCOMPARE(srv.requests.size(), first + 1);
         QCOMPARE(saved.size(), 1);
+    }
+    // While the cache directory cannot be written, checks download nothing and warn once.
+    // The first check after it recovers saves every missing icon.
+    void unwritableCacheSkipsDownloads() {
+        FakeHttpServer first, second;
+        first.routeStatic("/favicon.ico", 200, kPng);
+        second.routeStatic("/favicon.ico", 200, kPng);
+        QTemporaryDir dir;
+        Fixture f(first.baseUrl());
+        const qint64 other = f.addFeed(second.baseUrl());
+        QFile blocked(dir.filePath("icons"));
+        QVERIFY(blocked.open(QIODevice::WriteOnly));
+        blocked.close();
+        LogCapture log;
+        FaviconFetcher fetcher(f.store, &nam, blocked.fileName());
+        QSignalSpy saved(&fetcher, &FaviconFetcher::fetched);
+        for (int check = 0; check < 3; ++check) fetcher.fetchMissing(f.account);
+        QTest::qWait(300);
+        QCOMPARE(first.requests.size() + second.requests.size(), 0);
+        QCOMPARE(log.count(QtWarningMsg, "favicon"), 1);
+        QVERIFY(blocked.remove());
+        fetcher.fetchMissing(f.account);
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 2, 5000);
+        QVERIFY(QFileInfo::exists(f.store.feed(f.feed)->iconPath));
+        QVERIFY(QFileInfo::exists(f.store.feed(other)->iconPath));
+        QCOMPARE(log.count(QtInfoMsg, "favicon cache is writable again"), 1);
+        fetcher.fetchMissing(f.account);
+        QTest::qWait(200);
+        QCOMPARE(first.requests.size(), 1);
+        QCOMPARE(second.requests.size(), 1);
+        QCOMPARE(saved.size(), 2);
+        QCOMPARE(log.count(QtWarningMsg, "favicon"), 1);
+        // Only the icons remain: the writability test leaves nothing behind.
+        QCOMPARE(QDir(blocked.fileName()).entryList(QDir::Files | QDir::Hidden).size(), 2);
+    }
+    // Saves that keep failing while the directory looks writable, as on a full disk: after the
+    // first failure each check downloads one icon, and the warning is not repeated.
+    void failingSavesDownloadOneIconPerCheck() {
+        FakeHttpServer first, second;
+        first.routeStatic("/favicon.ico", 200, kPng);
+        second.routeStatic("/favicon.ico", 200, kPng);
+        QTemporaryDir cache;
+        Fixture f(first.baseUrl());
+        const qint64 other = f.addFeed(second.baseUrl());
+        const QStringList icons{iconPath(cache.path(), first.baseUrl()), iconPath(cache.path(), second.baseUrl())};
+        for (const auto& icon : icons) QVERIFY(QDir().mkpath(icon));
+        LogCapture log;
+        FaviconFetcher fetcher(f.store, &nam, cache.path());
+        QSignalSpy saved(&fetcher, &FaviconFetcher::fetched);
+        QSignalSpy network(&nam, &QNetworkAccessManager::finished);
+        const auto requests = [&] { return first.requests.size() + second.requests.size(); };
+        fetcher.fetchMissing(f.account);
+        QTRY_COMPARE_WITH_TIMEOUT(network.size(), 2, 5000);
+        QCOMPARE(log.count(QtWarningMsg, "favicon"), 1);
+        for (int check = 0; check < 3; ++check) {
+            fetcher.fetchMissing(f.account);
+            fetcher.fetchMissing(f.account);              // another check while that download runs
+            QTRY_COMPARE_WITH_TIMEOUT(network.size(), 3 + check, 5000);
+            QTest::qWait(100);
+            QCOMPARE(requests(), 3 + check);
+        }
+        QCOMPARE(saved.size(), 0);
+        QCOMPARE(log.count(QtWarningMsg, "favicon"), 1);
+        for (const auto& icon : icons) QVERIFY(QDir().rmdir(icon));
+        fetcher.fetchMissing(f.account);
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 2, 5000);
+        QCOMPARE(f.store.feed(f.feed)->iconPath, icons[0]);
+        QCOMPARE(f.store.feed(other)->iconPath, icons[1]);
+        QCOMPARE(log.count(QtInfoMsg, "favicon cache is writable again"), 1);
+        fetcher.fetchMissing(f.account);
+        QTest::qWait(200);
+        QCOMPARE(requests(), 7);
+        QCOMPARE(saved.size(), 2);
+        QCOMPARE(log.count(QtWarningMsg, "favicon"), 1);
+    }
+    // After the cache recovers, a first feed whose site has no icon does not end the check.
+    void recoveryGoesPastAFeedWithoutAnIcon() {
+        FakeHttpServer noIcon, site;
+        site.routeStatic("/favicon.ico", 200, kPng);
+        QTemporaryDir dir;
+        Fixture f(noIcon.baseUrl());
+        const qint64 other = f.addFeed(site.baseUrl());
+        QFile blocked(dir.filePath("icons"));
+        QVERIFY(blocked.open(QIODevice::WriteOnly));
+        blocked.close();
+        LogCapture log;
+        FaviconFetcher fetcher(f.store, &nam, blocked.fileName());
+        QSignalSpy saved(&fetcher, &FaviconFetcher::fetched);
+        fetcher.fetchMissing(f.account);
+        QTest::qWait(100);
+        QCOMPARE(noIcon.requests.size() + site.requests.size(), 0);
+        QVERIFY(blocked.remove());
+        fetcher.fetchMissing(f.account);
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 1, 5000);
+        QCOMPARE(saved.first().at(0).toLongLong(), other);
+        QCOMPARE(log.count(QtInfoMsg, "favicon cache is writable again"), 1);
+        fetcher.fetchMissing(f.account);
+        QTest::qWait(200);
+        QCOMPARE(noIcon.requests.size(), 1);
+        QCOMPARE(site.requests.size(), 1);
+        QCOMPARE(saved.size(), 1);
+    }
+    // Another account's check that arrives during the one running download goes on once it saves.
+    void recoveryResumesSkippedAccounts() {
+        FakeHttpServer first, second;
+        first.routeStatic("/favicon.ico", 200, kPng);
+        first.holdResponses = true;
+        second.routeStatic("/favicon.ico", 200, kPng);
+        QTemporaryDir dir;
+        Fixture f(first.baseUrl());
+        AccountRecord a; a.kind = "local"; a.name = "M";
+        const qint64 account = f.store.addAccount(a);
+        FeedRecord g; g.accountId = account; g.url = second.baseUrl() + "/feed"; g.title = "G"; g.siteUrl = second.baseUrl();
+        const qint64 other = f.store.upsertFeed(g);
+        QFile blocked(dir.filePath("icons"));
+        QVERIFY(blocked.open(QIODevice::WriteOnly));
+        blocked.close();
+        FaviconFetcher fetcher(f.store, &nam, blocked.fileName());
+        QSignalSpy saved(&fetcher, &FaviconFetcher::fetched);
+        fetcher.fetchMissing(f.account);
+        fetcher.fetchMissing(account);
+        QVERIFY(blocked.remove());
+        fetcher.fetchMissing(f.account);
+        QTRY_COMPARE_WITH_TIMEOUT(first.held.size(), 1, 5000);
+        fetcher.fetchMissing(account);
+        QTest::qWait(100);
+        QCOMPARE(second.requests.size(), 0);
+        first.held[0]();
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 2, 5000);
+        QVERIFY(QFileInfo::exists(f.store.feed(f.feed)->iconPath));
+        QVERIFY(QFileInfo::exists(f.store.feed(other)->iconPath));
+        QCOMPARE(first.requests.size(), 1);
+        QCOMPARE(second.requests.size(), 1);
+    }
+    // While saves fail, a check that arrives during the one running download skips. If that
+    // download ends without testing the cache, here because the site moved, its check goes on.
+    void addressChangeDuringTheTrialIsFetched() {
+        FakeHttpServer moved, site;
+        moved.routeStatic("/favicon.ico", 200, kPng);
+        moved.holdResponses = true;
+        site.routeStatic("/favicon.ico", 200, kPng);
+        QTemporaryDir cache;
+        Fixture f(moved.baseUrl());
+        const QString icon = iconPath(cache.path(), moved.baseUrl());
+        QVERIFY(QDir().mkpath(icon));
+        FaviconFetcher fetcher(f.store, &nam, cache.path());
+        QSignalSpy saved(&fetcher, &FaviconFetcher::fetched);
+        QSignalSpy network(&nam, &QNetworkAccessManager::finished);
+        moved.holdResponses = false;
+        fetcher.fetchMissing(f.account);
+        QTRY_COMPARE_WITH_TIMEOUT(network.size(), 1, 5000);   // the save fails
+        QVERIFY(QDir().rmdir(icon));
+        moved.holdResponses = true;
+        fetcher.fetchMissing(f.account);                      // the one download while saves fail
+        QTRY_COMPARE_WITH_TIMEOUT(moved.held.size(), 1, 5000);
+        auto feed = *f.store.feed(f.feed);
+        feed.siteUrl = site.baseUrl();
+        QVERIFY(f.store.updateFeed(feed));
+        fetcher.fetchMissing(f.account);
+        QTest::qWait(100);
+        QCOMPARE(site.requests.size(), 0);
+        moved.held[0]();
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 1, 5000);
+        QCOMPARE(f.store.feed(f.feed)->iconPath, iconPath(cache.path(), site.baseUrl()));
+        QCOMPARE(site.requests.size(), 1);
+        QCOMPARE(moved.requests.size(), 2);
+    }
+    // The site changes away and back while the first download is pending. The older reply
+    // fails to save or arrives late; the newer download still saves the icon, once.
+    void staleReplyLeavesTheNewerDownload_data() {
+        QTest::addColumn<QString>("failure");
+        QTest::addColumn<bool>("newerFirst");
+        QTest::newRow("cache, older first") << "cache" << false;
+        QTest::newRow("database, older first") << "database" << false;
+        QTest::newRow("newer first") << "" << true;
+    }
+    void staleReplyLeavesTheNewerDownload() {
+        QFETCH(QString, failure);
+        QFETCH(bool, newerFirst);
+        FakeHttpServer site, away;
+        site.routeStatic("/favicon.ico", 200, kPng);
+        site.holdResponses = true;
+        QTemporaryDir cache;
+        Fixture f(site.baseUrl());
+        FaviconFetcher fetcher(f.store, &nam, cache.path());
+        QSignalSpy saved(&fetcher, &FaviconFetcher::fetched);
+        QSignalSpy network(&nam, &QNetworkAccessManager::finished);
+        const auto moveTo = [&](const QString& siteUrl) {
+            auto feed = *f.store.feed(f.feed);
+            feed.siteUrl = siteUrl;
+            QVERIFY(f.store.updateFeed(feed));
+            fetcher.fetchMissing(f.account);
+        };
+        fetcher.fetchMissing(f.account);
+        QTRY_COMPARE_WITH_TIMEOUT(site.held.size(), 1, 5000);
+        moveTo(away.baseUrl());
+        QTRY_COMPARE_WITH_TIMEOUT(network.size(), 1, 5000);   // 404 from the other site
+        moveTo(site.baseUrl());
+        QTRY_COMPARE_WITH_TIMEOUT(site.held.size(), 2, 5000);
+        const QString icon = iconPath(cache.path(), site.baseUrl());
+        QSqlQuery q(QSqlDatabase::database(QSqlDatabase::connectionNames().filter("rill_").value(0)));
+        if (newerFirst) {
+            site.held[1]();
+            QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 1, 5000);
+            site.held[0]();
+            QTRY_COMPARE_WITH_TIMEOUT(network.size(), 3, 5000);
+        } else {
+            if (failure == "cache") QVERIFY(QDir().mkpath(icon));
+            else QVERIFY(q.exec("CREATE TRIGGER stop BEFORE UPDATE OF icon_path ON feeds BEGIN SELECT RAISE(ABORT,'stop'); END"));
+            site.held[0]();
+            QTRY_COMPARE_WITH_TIMEOUT(network.size(), 2, 5000);
+            QTest::qWait(100);
+            if (failure == "cache") QVERIFY(QDir().rmdir(icon));
+            else QVERIFY(q.exec("DROP TRIGGER stop"));
+            site.held[1]();
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 1, 5000);
+        QTest::qWait(200);
+        QCOMPARE(saved.size(), 1);
+        QCOMPARE(f.store.feed(f.feed)->iconPath, icon);
+        QVERIFY(QFileInfo::exists(icon));
+        fetcher.fetchMissing(f.account);
+        QTest::qWait(200);
+        QCOMPARE(site.requests.size(), 2);
     }
     void databaseWriteFailureCanRetry() {
         FakeHttpServer srv;
@@ -331,12 +598,9 @@ private slots:
         srv.routeStatic("/favicon.ico", 200, kPng);
         QTemporaryDir dir;
         Fixture f(srv.baseUrl(), dir.filePath("library.db"));
-        QFile blocked(dir.filePath("icons"));
-        if (blockCache) {
-            QVERIFY(blocked.open(QIODevice::WriteOnly));
-            blocked.close();
-        }
-        FaviconFetcher fetcher(f.store, &nam, blocked.fileName());
+        const QString icon = iconPath(dir.filePath("icons"), srv.baseUrl());
+        if (blockCache) QVERIFY(QDir().mkpath(icon));
+        FaviconFetcher fetcher(f.store, &nam, dir.filePath("icons"));
         QSignalSpy saved(&fetcher, &FaviconFetcher::fetched);
         QSignalSpy network(&nam, &QNetworkAccessManager::finished);
         const QStringList connections = QSqlDatabase::connectionNames().filter("rill_");
@@ -360,7 +624,7 @@ private slots:
         QCOMPARE(srv.requests.size(), 1);
         QCOMPARE(saved.size(), 0);
         QVERIFY(f.store.feed(f.feed)->iconPath.isEmpty());
-        if (blockCache) QVERIFY(blocked.remove());
+        if (blockCache) QVERIFY(QDir().rmdir(icon));
         else QVERIFY(q.exec("DROP TRIGGER stop"));
         fetcher.fetchMissing(f.account);
         QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 1, 5000);
