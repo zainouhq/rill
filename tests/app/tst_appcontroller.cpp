@@ -434,8 +434,9 @@ private slots:
         QCOMPARE(e.c.confirmMarkAllRead(), 50);
         QVERIFY(!other.article(article)->isRead);
     }
-    // Another connection moves, then removes, the open feed. Neither emits feedsChanged here.
-    void openFeedFollowsExternalMoveAndRemoval() {
+    // Another connection moves the open feed, then removes the open folder, feed and tag. None of
+    // that emits feedsChanged or tagsChanged here.
+    void openViewFollowsExternalMoveAndRemovals() {
         QTemporaryDir tmp;
         const auto path = tmp.filePath("external.db");
         Env e(path);
@@ -459,11 +460,29 @@ private slots:
         QCOMPARE(rows[row - 1].itemId, workId);                       // now under Work, with its count
         QCOMPARE(rows[row - 1].unread, 2);
         QCOMPARE(rows[row].unread, 2);
+        e.c.selectView(int(ViewKind::Folder), workId);
+        QVERIFY(second.removeFolder(workId));                         // its feed moves up to the account
+        e.store.setRead(movedArticles[1].id, true);
+        QCOMPARE(e.c.viewKind(), int(ViewKind::All));
+        QVERIFY(e.c.sidebar()->rowForView(int(ViewKind::Feed), moved) >= 0);
+        e.c.selectView(int(ViewKind::Feed), moved);
+        QCOMPARE(e.c.viewKind(), int(ViewKind::Feed));
         QVERIFY(second.removeFeed(moved));
         e.store.setRead(e.store.articles({ViewKind::Feed, other})[0].id, true);
         QCOMPARE(e.c.viewKind(), int(ViewKind::All));                 // the removal leaves it for the top row
         QCOMPARE(e.c.viewId(), 0);
         QCOMPARE(e.c.sidebar()->rowForView(int(ViewKind::Feed), moved), -1);
+
+        const qint64 rlFeed = e.store.feeds(e.store.accountByKind("readlater")->id)[0].id;
+        const auto saved = e.store.saveReadLater(rlFeed, "https://saved.test/a", 100);
+        const auto tag = e.c.tagArticle(saved, "Rust").value("id").toLongLong();
+        QVERIFY(tag);
+        e.c.selectView(int(ViewKind::Tag), tag);
+        QCOMPARE(e.c.viewKind(), int(ViewKind::Tag));
+        QVERIFY(second.removeTag(tag));
+        e.store.setRead(e.store.articles({ViewKind::Feed, other})[1].id, true);
+        QCOMPARE(e.c.viewKind(), int(ViewKind::ReadLater));           // as when the tag is removed here
+        QCOMPARE(e.c.viewId(), 0);
     }
     void subscriptionKeepsStableAddressAcrossRefreshAndEdit() {
         Env e;
