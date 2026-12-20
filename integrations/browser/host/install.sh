@@ -104,8 +104,13 @@ else
         # The host installed with this script (share/rill/browser -> lib/rill or libexec/rill), then the package's.
         for candidate in "$here/../../../lib/rill/rill-browser-host" "$here/../../../libexec/rill/rill-browser-host" \
                          /usr/lib/rill/rill-browser-host /usr/libexec/rill/rill-browser-host; do
-            # Without the ../.. parts, but keeping a symlinked prefix (Nix, stow) as it is.
-            [[ -x $candidate ]] && { host=$(cd "$(dirname "$candidate")" && pwd)/rill-browser-host; break; }
+            # Without the ../.. parts, but keeping a symlinked prefix (Nix, stow) as it is. The ../.. went
+            # through a symlinked folder to another tree when that name is not the host: then the real path.
+            if [[ -x $candidate ]]; then
+                host=$(cd "$(dirname "$candidate")" && pwd)/rill-browser-host
+                [[ -f $host && -x $host ]] || host=$(cd -P "$(dirname "$candidate")" && pwd)/rill-browser-host
+                break
+            fi
         done
         [[ -n $host ]] || die "rill-browser-host not found: give its path with --host, or --appimage for the AppImage"
     fi
