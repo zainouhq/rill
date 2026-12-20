@@ -1856,8 +1856,8 @@ private slots:
         QCOMPARE(role(m, 6, "errorText").toString(), "timeout");
         QCOMPARE(role(m, 6, "iconPath").toString(), "/tmp/b.png");
     }
-    // Another connection (the CLI, a second window) moves a feed. This Store emits no feedsChanged,
-    // so the next count refresh must bring the folder membership along with the counts.
+    // Another connection to the same library moves a feed. This Store emits no feedsChanged, so the
+    // next count refresh must bring the folder membership along with the counts.
     void sidebarCountRefreshFollowsExternalMove_data() {
         QTest::addColumn<ViewFilter>("mode");
         QTest::addColumn<bool>("held");
@@ -1885,9 +1885,17 @@ private slots:
         };
         const QString top = mode == ViewFilter::All ? "All Articles" : "All Unread";
         QSignalSpy reset(&m, &QAbstractItemModel::modelReset);
+        QSignalSpy changed(&m, &QAbstractItemModel::dataChanged);
+        const auto changedRows = [&] {
+            QSet<int> rows;
+            for (const auto& args : std::as_const(changed)) rows << args[0].toModelIndex().row();
+            return rows;
+        };
 
         s.setRead(s.articles({ViewKind::Feed, f.feedB})[0].id, true);   // an ordinary read changes counts in place
         QCOMPARE(reset.count(), 0);
+        QVERIFY(changedRows().contains(m.rowForView(int(ViewKind::Feed), f.feedB)));
+        QVERIFY(!changedRows().contains(m.rowForView(int(ViewKind::Folder), f.folder)));
         QCOMPARE(unread(ViewKind::Feed, f.feedB), 1);
         QCOMPARE(unread(ViewKind::Folder, f.folder), 2);
 
@@ -1913,10 +1921,16 @@ private slots:
         m.toggleFolder(work);
 
         reset.clear();
-        s.setRead(articles[1].id, true);                             // no membership change: counts in place again
+        changed.clear();
+        s.setRead(articles[1].id, true);                             // no membership change
         QCOMPARE(unread(ViewKind::Folder, work), held ? 0 : -1);     // an open feed keeps its folder in Unread
         QCOMPARE(unread(ViewKind::Feed, f.feedA), held ? 0 : -1);
-        QCOMPARE(reset.count(), held ? 0 : 1);
+        if (held) {                                                  // so its rows keep their places: counts in place
+            QCOMPARE(reset.count(), 0);
+            QVERIFY(changedRows().contains(m.rowForView(int(ViewKind::Feed), f.feedA)));
+        } else {
+            QCOMPARE(reset.count(), 1);                              // read to zero, Alpha and Work leave Unread
+        }
     }
     void sidebarNextSelectableRowSkipsHeaders() {
         Store s; QVERIFY(s.open(":memory:"));

@@ -69,9 +69,13 @@ AppController::AppController(Store& store, SyncEngine& engine, Settings& setting
     // The open article may be absent from the filtered list when its feed is removed.
     connect(&m_store, &Store::articlesChanged, this, &AppController::articleDetailsChanged);
     connect(&m_store, &Store::feedsChanged, this, &AppController::articleDetailsChanged);
-    connect(&m_store, &Store::feedsChanged, this, [this] {
+    // A write through another connection to this library emits nothing here. The sidebar, connected
+    // first, reads the removal with the next article change, so leave the view then too.
+    const auto leaveRemovedView = [this] {
         if (!m_sidebar.contains(m_view.kind, m_view.id)) openView(int(ViewKind::All), 0);
-    });
+    };
+    connect(&m_store, &Store::feedsChanged, this, leaveRemovedView);
+    connect(&m_store, &Store::articlesChanged, this, leaveRemovedView);
     // The sidebar connected first, so its rows already show the change.
     connect(&m_store, &Store::tagsChanged, this, &AppController::leaveRemovedTag);
     connect(&m_store, &Store::tagsChanged, this, &AppController::articleDetailsChanged);

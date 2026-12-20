@@ -352,10 +352,10 @@ void SidebarModel::rebuild() {
     }
 }
 
-// Another connection (the CLI, a second window) can move, add or remove subscriptions without this
-// Store emitting feedsChanged. Counts alone would then land on the old folders, so read the
-// membership with them: rebuild() reads both from one snapshot and, when the rows keep their
-// places, as after an ordinary read, updates the badges in place.
+// A write through another connection to the same library (a Rill older than the library lock, or
+// another tool) emits no feedsChanged here, so fresh counts alone could land on old folders.
+// rebuild() reads the subscriptions with the counts from one snapshot and, when the rows keep
+// their places, as after an ordinary read, updates the badges in place.
 void SidebarModel::refreshCounts() { rebuild(); }
 
 void SidebarModel::onFeedStateChanged(qint64 feedId) {

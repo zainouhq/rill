@@ -434,6 +434,37 @@ private slots:
         QCOMPARE(e.c.confirmMarkAllRead(), 50);
         QVERIFY(!other.article(article)->isRead);
     }
+    // Another connection moves, then removes, the open feed. Neither emits feedsChanged here.
+    void openFeedFollowsExternalMoveAndRemoval() {
+        QTemporaryDir tmp;
+        const auto path = tmp.filePath("external.db");
+        Env e(path);
+        e.c.setViewMode(int(ViewFilter::Unread));
+        FolderRecord work; work.accountId = e.local(); work.title = "Work";
+        const qint64 workId = e.store.upsertFolder(work);
+        const auto moved = e.addFeedWithArticles("https://x/moved", 3);
+        const auto other = e.addFeedWithArticles("https://x/other", 2);
+        e.c.selectView(int(ViewKind::Feed), moved);
+        Store second; QVERIFY(second.open(path));
+        auto feed = *second.feed(moved);
+        feed.folderId = workId;
+        QVERIFY(second.editFeedDetails(feed, /*move=*/true));
+        const auto movedArticles = e.store.articles({ViewKind::Feed, moved});
+        e.store.setRead(movedArticles[0].id, true);
+        QCOMPARE(e.c.viewKind(), int(ViewKind::Feed));                // the move keeps the open feed
+        QCOMPARE(e.c.viewId(), moved);
+        const auto& rows = e.c.sidebar()->rows();
+        const int row = e.c.sidebar()->rowForView(int(ViewKind::Feed), moved);
+        QVERIFY(row > 0);
+        QCOMPARE(rows[row - 1].itemId, workId);                       // now under Work, with its count
+        QCOMPARE(rows[row - 1].unread, 2);
+        QCOMPARE(rows[row].unread, 2);
+        QVERIFY(second.removeFeed(moved));
+        e.store.setRead(e.store.articles({ViewKind::Feed, other})[0].id, true);
+        QCOMPARE(e.c.viewKind(), int(ViewKind::All));                 // the removal leaves it for the top row
+        QCOMPARE(e.c.viewId(), 0);
+        QCOMPARE(e.c.sidebar()->rowForView(int(ViewKind::Feed), moved), -1);
+    }
     void subscriptionKeepsStableAddressAcrossRefreshAndEdit() {
         Env e;
         FakeHttpServer server;
