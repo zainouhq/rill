@@ -76,6 +76,27 @@ bool Opml::parse(const QByteArray& data, OpmlDocument& out, QString* error) {
     return true;
 }
 
+QList<OpmlEntry> Opml::entries(const OpmlDocument& doc) {
+    QList<OpmlEntry> out;
+    for (const auto& feed : doc.rootFeeds) out.append({{}, feed});
+    const auto walk = [&](auto& self, const QList<OpmlFolder>& folders, const QStringList& parent) -> void {
+        for (const auto& folder : folders) {
+            const auto path = parent + QStringList{folder.title};
+            for (const auto& feed : folder.feeds) out.append({path, feed});
+            self(self, folder.children, path);
+        }
+    };
+    walk(walk, doc.folders, {});
+    return out;
+}
+
+QString Opml::categoryName(const QStringList& path) {
+    QStringList levels;
+    for (const auto& title : path)
+        if (const auto trimmed = title.simplified(); !trimmed.isEmpty()) levels << trimmed;
+    return levels.join(u" › "_s);
+}
+
 static void writeFeed(QXmlStreamWriter& w, const OpmlFeed& f) {
     w.writeStartElement("outline");
     w.writeAttribute("text", f.title);

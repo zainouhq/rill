@@ -1,6 +1,7 @@
 #pragma once
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QSet>
 #include <functional>
 #include "FakeHttpServer.h"
 
@@ -25,6 +26,7 @@ public:
     QList<QString> markAllCalls;                             // "<stream>|<ts>"
     int subscriptionWrites = 0, editStatus = 200;
     QString subscribeStoresUrl;                              // e.g. a permanent redirect target FreshRSS keeps
+    QSet<QString> rejectSubscribe;                           // feed URLs FreshRSS cannot fetch: subscribing answers 400
     std::function<void()> onSubscriptionEdit;                // runs after an edit is applied, before the reply
     QPair<QString, QString> defaultCategory{"user/-/label/Uncategorized", "Uncategorized"};
     Qt::CaseSensitivity labelCase = Qt::CaseInsensitive;      // MySQL; SQLite and PostgreSQL compare names exactly

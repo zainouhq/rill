@@ -6,6 +6,8 @@
 #include <QSqlQuery>
 #include <QTemporaryDir>
 #include <QDateTime>
+#include <QDir>
+#include <QFile>
 #include <QDesktopServices>
 #include <QUrl>
 #include <QTimeZone>
@@ -117,6 +119,13 @@ public:
         return m_store.moveFolder(child, id) ? id : 0;
     }
     Q_INVOKABLE void removeFolder(qint64 id) { m_store.removeFolder(id); }
+    // Writes `content` to a file in the test's temporary directory and returns its path.
+    Q_INVOKABLE QString writeTempFile(const QString& name, const QString& content) {
+        QFile file(QDir(m_themeDir).filePath(name));
+        if (!file.open(QIODevice::WriteOnly)) return {};
+        file.write(content.toUtf8());
+        return file.fileName();
+    }
     // As a command-line "rill open" request does in the window.
     void setController(AppController* controller) { m_controller = controller; }
     Q_INVOKABLE bool openArticle(qint64 id, qint64 accountId = 0) { return m_controller && m_controller->openArticle(id, accountId).ok; }

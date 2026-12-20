@@ -132,9 +132,20 @@ FakeHttpServer::Response FakeGReaderServer::handle(const FakeHttpServer::Request
             ++subscriptionWrites;
             const auto stream = form.value("s").value(0), action = form.value("ac").value(0);
             const auto title = form.value("t").value(0), label = form.value("a").value(0);
+            if (action == "subscribe" && rejectSubscribe.contains(stream.mid(5))) {
+                res.status = 400; res.body = "Bad Request!"; return res;
+            }
             if (action == "subscribe" && stream.startsWith("feed/")) {
                 const auto url = subscribeStoresUrl.isEmpty() ? stream.mid(5) : subscribeStoresUrl;
-                subscriptions.append({"feed/" + url, title, url, {}, {}});
+                Subscription added{"feed/" + url, title, url, {}, {}};
+                // Like FreshRSS: the label names an existing category regardless of case, or a new one.
+                if (label.startsWith("user/-/label/")) {
+                    added.categories = {{label, label.mid(13)}};
+                    for (const auto& other : std::as_const(subscriptions))
+                        for (const auto& existing : other.categories)
+                            if (existing.first.compare(label, labelCase) == 0) added.categories = {existing};
+                }
+                subscriptions.append(added);
             }
             else if (action == "unsubscribe")
                 subscriptions.removeIf([&](const Subscription& sub) { return sub.id == stream; });

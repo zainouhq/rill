@@ -46,6 +46,9 @@ private:
     struct Edit;
     void planChange(const std::shared_ptr<Edit>& edit, const SubscriptionSnapshot& before, Callback<Unit> done);
     void moveFeed(const std::shared_ptr<Edit>& edit, const SubscriptionSnapshot& before, Callback<Unit> done);
+    // Creates the category the change names, then continues with a listing that shows it.
+    void createCategory(const std::shared_ptr<Edit>& edit, std::function<void(const SubscriptionSnapshot&)> next,
+                        Callback<Unit> done);
     void writeChange(const std::shared_ptr<Edit>& edit, const QByteArray& verb, const QString& path,
                      const QJsonObject& body, Callback<Unit> done);
     void confirmChange(const std::shared_ptr<Edit>& edit, const SubscriptionSnapshot& snapshot,

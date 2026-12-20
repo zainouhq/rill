@@ -65,7 +65,8 @@ void FreshRssSource::applySubscriptionChange(const SubscriptionChange& request, 
     auto change = request;
     change.title = change.title.trimmed();
     if (change.kind == Kind::Subscribe) change.url = subscriptionUrl(change.url).toString(QUrl::FullyEncoded);
-    if (change.kind == Kind::MoveFeed && !change.folderId && !change.category.trimmed().isEmpty())
+    // A category named instead of chosen, as for an OPML import, is the label of that name.
+    if ((change.kind == Kind::MoveFeed || change.kind == Kind::Subscribe) && !change.folderId && !change.category.trimmed().isEmpty())
         change.folderRemoteId = "user/-/label/" + change.category.trimmed();
     const bool folderChange = change.kind == Kind::RenameFolder || change.kind == Kind::RemoveFolder;
     const bool feedChange = change.kind != Kind::Subscribe && !folderChange;
@@ -114,11 +115,12 @@ void FreshRssSource::applySubscriptionChange(const SubscriptionChange& request, 
         const QString dest = change.kind == Kind::RenameFolder ? "user/-/label/" + change.title : QString();
         const auto name = [](const QString& label) { return label.mid(QStringLiteral("user/-/label/").size()); };
 
-        const auto confirm = [this, change, unfile, sameFeed, sameLabel, required, members, from, dest, name, done](SubscriptionSnapshot snapshot) {
+        const auto confirm = [this, change, unfile, sameFeed, sameLabel, required, members, from, dest, name, done](SubscriptionSnapshot snapshot, bool acknowledged = false) {
             auto missing = required;
             const auto& listed = snapshot.feedFolderRemoteIds;
             bool matched = change.kind == Kind::Unsubscribe || change.kind == Kind::RenameFolder || change.kind == Kind::RemoveFolder;
             bool kept = false;   // the category FreshRSS should have left still holds the feed
+            QString filed;       // a subscription's category, when it is not the one asked for
             for (const auto& feed : snapshot.feeds) {
                 missing.remove(feed.remoteId);
                 const auto category = listed.value(feed.remoteId);
@@ -134,11 +136,30 @@ void FreshRssSource::applySubscriptionChange(const SubscriptionChange& request, 
                 }
                 if (!sameFeed(feed)) continue;
                 if (unfile && sameLabel(category, from)) kept = true;
+                if (change.kind == Kind::Subscribe && !change.folderRemoteId.isEmpty() && !sameLabel(category, change.folderRemoteId))
+                    filed = category.isEmpty() ? QStringLiteral("its default category") : "“" + name(category) + "”";
                 matched = change.kind == Kind::Subscribe
                     || (change.kind != Kind::Unsubscribe
                         && (change.title.isEmpty() || feed.title == change.title || feed.title == listedTitle(change.title))
                         && (unfile ? !sameLabel(category, from)
                                    : change.folderRemoteId.isEmpty() || sameLabel(category, change.folderRemoteId)));
+            }
+            // FreshRSS may keep a redirect target Rill never saw, or stop at a different hop of a
+            // redirect chain. Then the one feed this write added is the subscription, but only
+            // when FreshRSS said it subscribed: after a lost reply, the one new feed could be
+            // another client's.
+            if (change.kind == Kind::Subscribe && !matched && acknowledged) {
+                const FeedRecord* added = nullptr;
+                int count = 0;
+                for (const auto& feed : snapshot.feeds)
+                    if (!required.contains(feed.remoteId)) added = &feed, ++count;
+                if (count == 1) {
+                    matched = true;
+                    if (!change.folderRemoteId.isEmpty() && !sameLabel(listed.value(added->remoteId), change.folderRemoteId)) {
+                        const auto category = listed.value(added->remoteId);
+                        filed = category.isEmpty() ? QStringLiteral("its default category") : "“" + name(category) + "”";
+                    }
+                }
             }
             if (!matched || !missing.isEmpty()) {
                 // FreshRSS answers OK even when it keeps its default category or refuses a name.
@@ -154,7 +175,7 @@ void FreshRssSource::applySubscriptionChange(const SubscriptionChange& request, 
                 return;
             }
             m_confirmedSubscriptions = std::move(snapshot);
-            done(Result<Unit>::success({}));
+            done(Result<Unit>::success({}, filed.isEmpty() ? QString() : QStringLiteral("FreshRSS keeps this feed in %1.").arg(filed)));
         };
 
         bool exists = false;
@@ -200,9 +221,9 @@ void FreshRssSource::applySubscriptionChange(const SubscriptionChange& request, 
                 done(result);
                 return;
             }
-            fetchSubscriptions({}, [confirm, done](Result<SubscriptionSnapshot> after) {
+            fetchSubscriptions({}, [confirm, done, acknowledged = result.ok](Result<SubscriptionSnapshot> after) {
                 if (!after.ok) { done(Result<Unit>::failure(after.error)); return; }
-                confirm(std::move(after.value));
+                confirm(std::move(after.value), acknowledged);
             });
         });
     });
