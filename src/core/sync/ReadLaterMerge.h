@@ -47,7 +47,10 @@ inline constexpr int kMaxLabelLength = 256;       // Store keeps 64 code points;
 inline constexpr int kMaxQuoteLength = 20000;     // Store::kMaxHighlightLength
 inline constexpr int kMaxContextLength = 1000;    // a highlight's prefix and suffix
 inline constexpr int kMaxNoteLength = 10000;      // Store::kMaxNoteLength
-inline constexpr int kMaxIdLength = 128;          // uids, highlight ids, text hashes, tag keys
+inline constexpr int kMaxIdLength = 128;          // uids, highlight ids, text hashes
+// A tag key is the label folded for compatibility forms, which can grow a 64-character label
+// eighteenfold (U+FDFA).
+inline constexpr int kMaxTagKeyLength = 2048;
 inline constexpr int kMaxDeviceIdLength = 64;
 // Concurrent texts kept per note, newest by HLC. Reached only by a writer flooding one note with
 // concurrent versions; every device keeps the same ones.
@@ -126,6 +129,12 @@ struct HighlightView {
     std::optional<Anchor> anchor;                // as made (not in toJson)
     std::optional<Hlc> noteHlc;                  // the shown note's clock (not in toJson)
 };
+// The note as the app's tables hold it: the latest text, then each conflicting copy under a heading.
+// The app shows one note per highlight, so every text in it is one the person has seen: an edit, a
+// clear or a removal then replaces all of them knowingly, and none is lost unseen.
+inline constexpr char kConflictHeading[] = "\u2014 Conflicting copy from another device \u2014";
+QString shownNote(const HighlightView& highlight);
+
 struct ItemView {
     QString uid;                                 // the lowest of uids
     QStringList uids;
@@ -233,5 +242,7 @@ struct DecodedSnapshot : Decoded { Snapshot snapshot; };
 DecodedSnapshot decodeSnapshot(const QByteArray& data, const QString& device, std::optional<qint64> nowMs = {});
 // A rewritten snapshot never reuses a name: the name carries a hash of its bytes.
 QString snapshotName(qint64 seq, const QByteArray& data);
+// Whether `name` is the name a snapshot of exactly these bytes is published under.
+bool snapshotNameMatches(const QString& name, const QByteArray& data);
 
 }

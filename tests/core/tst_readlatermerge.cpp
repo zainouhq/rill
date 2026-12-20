@@ -84,7 +84,7 @@ struct Peer {
     qint64 nowS() const { return (*wall + skew) / 1000; }
     qint64 save(const QString& url) { return store.saveReadLater(feed, url, nowS()); }
     qint64 article(const QString& url) const {
-        for (const auto& a : store.articles({ViewKind::ReadLater}, 1000)) if (a.guid == url) return a.id;
+        for (const auto& a : store.articles({ViewKind::ReadLater}, 100000)) if (a.guid == url) return a.id;
         return 0;
     }
     qint64 highlightId(const QString& url, const QString& quote) const {
@@ -110,7 +110,7 @@ struct Peer {
     // The Read Later library as the app shows it: links, titles, flags, list order, tags, highlights.
     QJsonArray dump() const {
         QJsonArray out;
-        auto list = store.articles({ViewKind::ReadLater}, 1000);
+        auto list = store.articles({ViewKind::ReadLater}, 100000);
         std::sort(list.begin(), list.end(), [](const auto& x, const auto& y) { return x.guid < y.guid; });
         for (const auto& a : list) {
             QStringList tags;
@@ -433,6 +433,20 @@ private slots:
         QCOMPARE(items.at(1).toObject().value("tags").toArray(), (QJsonArray{"Design", "Later"}));
         // Two spellings of one tag are one tag on every device.
         for (Peer* p : {&a, &b, &c, &d}) QCOMPARE(p->store.tags()->size(), 2);
+
+        // The app shows one note per highlight: the conflicting copy is in it, under a heading, so
+        // editing the note never discards a text nobody saw.
+        const auto aNote = a.store.highlight(a.highlightId(kOne, "shared quote"))->note;
+        QCOMPARE(aNote, QStringLiteral("Note from a\n\n") + QString::fromUtf8(readlater::kConflictHeading) + "\nNote from b");
+        QCOMPARE(b.store.highlight(b.highlightId(kOne, "shared quote"))->note, aNote);
+        wall += kMinute;
+        QVERIFY(a.store.setHighlightNote(a.highlightId(kOne, "shared quote"), aNote + " (merged)", a.nowS()));
+        QVERIFY(applyAll(b, "dev-a", a.publish()) > 0);
+        QVERIFY(b.publish().isEmpty());
+        const auto resolved = b.view().value("items").toArray().at(0).toObject().value("highlights").toArray().at(0).toObject();
+        QCOMPARE(resolved.value("conflicts").toArray().size(), 0);
+        QVERIFY(resolved.value("note").toString().contains("Note from b"));
+        QCOMPARE(b.store.highlight(b.highlightId(kOne, "shared quote"))->note, aNote + " (merged)");
     }
 
     // A file this version cannot apply, whole, leaves the library as it was: a newer format, a
@@ -491,6 +505,11 @@ private slots:
             const auto data = readlater::encodeSnapshot("dev-b", claimed, kStart, 0);
             const auto r = a.store.joinReadLaterSnapshot("dev-b", readlater::snapshotName(1, data), data);
             QVERIFY(!r.ok && r.refusal == readlater::Refusal::Invalid);
+            QCOMPARE(a.everything(), before);
+            // Bytes that are not the ones its name was made from: a damaged or unfinished upload.
+            const auto valid = readlater::encodeSnapshot("dev-b", Library{}, kStart, 0);
+            const auto misnamed = a.store.joinReadLaterSnapshot("dev-b", readlater::snapshotName(1, data), valid);
+            QVERIFY(!misnamed.ok && misnamed.refusal == readlater::Refusal::Unreadable);
             QCOMPARE(a.everything(), before);
         }
         ahead.save(kThree);
@@ -755,6 +774,47 @@ private slots:
         QVERIFY2(a.dump() == b.dump(), qPrintable(firstDifference(a.dump(), b.dump())));
         QCOMPARE(a.view(), b.view());
         QVERIFY(b.publish().isEmpty());
+    }
+
+    // A link sync cannot carry stays as it is, local-only: one with decoded characters (a space, as
+    // links are stored) syncs; one past the length limit is kept and never written over, whether it
+    // was saved before sync was on or after.
+    void unusualLinksAreNeverLost() {
+        qint64 wall = kStart;
+        Peer a(&wall), b(&wall);
+        QVERIFY(a.open() && b.open());
+        const QString spaced = QStringLiteral("https://example.org/a b?q=c d#e f");
+        const QString huge = QStringLiteral("https://example.org/") + QString(readlater::kMaxUrlLength, 'x');
+        for (const auto& url : {spaced, huge}) {
+            const auto id = a.save(url);
+            QVERIFY(id > 0);
+            QVERIFY(a.store.tagArticle(id, "Kept").ok());
+            auto h = anchorOn(id, "quote", 1);
+            h.note = "A note";
+            QVERIFY(a.store.addHighlight(h, a.nowS()) > 0);
+        }
+        QVERIFY(a.store.enableReadLaterSync("dev-a"));
+        QVERIFY(b.store.enableReadLaterSync("dev-b"));
+        const QString later = QStringLiteral("https://example.org/later one");
+        const QString hugeLater = huge + "y";
+        QVERIFY(a.save(later) > 0);
+        QVERIFY(a.save(hugeLater) > 0);
+        for (const auto& url : {spaced, huge, later, hugeLater}) QVERIFY2(a.article(url) > 0, qPrintable(url.left(40)));
+        for (const auto& url : {spaced, huge}) {
+            QCOMPARE(a.store.articleTags(a.article(url))->size(), 1);
+            QCOMPARE(a.store.highlights(a.article(url))->at(0).note, QStringLiteral("A note"));
+        }
+        QVERIFY(applyAll(b, "dev-a", a.publish()) > 0);
+        QVERIFY(b.article(spaced) > 0 && b.article(later) > 0);
+        QCOMPARE(b.store.articleTags(b.article(spaced))->size(), 1);
+        QCOMPARE(b.article(huge), 0);
+        QCOMPARE(b.article(hugeLater), 0);
+        // Later edits to the long one stay local too, and are not undone.
+        a.store.setStarred(a.article(huge), true);
+        QVERIFY(a.store.article(a.article(huge))->isStarred);
+        QVERIFY(a.store.removeSavedItem(a.article(spaced)));
+        QVERIFY(applyAll(b, "dev-a", a.publish()) > 0);
+        QCOMPARE(b.article(spaced), 0);
     }
 
     void enablingSyncIsExplicit() {

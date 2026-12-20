@@ -6,6 +6,7 @@
 #include <QUrl>
 #include <algorithm>
 #include <tuple>
+#include "Url.h"
 #include "store/Store.h"
 
 // A port of tests/fixtures/readlater-sync/rlsync.py. Function names and their order follow the
@@ -290,7 +291,9 @@ static Library opDelta(const QJsonObject& op) {
         const QString key = tagKeyOf(op);          // the sender's key: Unicode tables differ
         const bool on = op.value(QStringLiteral("on")).toBool();
         item.tags[key][dot] = {QJsonValue(on), hlc};
-        if (on) delta.labels[key] = {Store::tagLabel(op.value(QStringLiteral("label")).toString()), hlc, dot};
+        // The label as the sender wrote it: normalizing it again here, with this device's Unicode
+        // tables, could show one tag under two labels on two devices.
+        if (on) delta.labels[key] = {op.value(QStringLiteral("label")).toString(), hlc, dot};
     } else if (kind == QLatin1String("highlight")) {
         Highlight h;
         h.made = Anchor{dot, op.value(QStringLiteral("quote")).toString(), op.value(QStringLiteral("prefix")).toString(),
@@ -521,6 +524,13 @@ LinkView linkView(const Library& state, const QString& url) {
     item.read = read && pyTruthy(*read);
     item.starred = starred && pyTruthy(*starred);
     out.item = std::move(item);
+    return out;
+}
+
+QString shownNote(const HighlightView& h) {
+    QString out = h.note.value_or(QString());
+    for (const auto& copy : h.conflicts)
+        out += QStringLiteral("\n\n") + QString::fromUtf8(kConflictHeading) + QLatin1Char('\n') + copy;
     return out;
 }
 
@@ -847,10 +857,11 @@ bool isReplaces(const QJsonValue& v) {
     });
 }
 bool shortString(const QJsonValue& v, int max) { return v.isString() && v.toString().size() <= max; }
+// Rill's own rule for a web link (isWebUrl), on the link as Read Later stores it: saved links keep
+// decoded characters such as spaces, which a strict parse would refuse.
 bool webLink(const QString& url) {
     if (!(url.startsWith(QLatin1String("https://")) || url.startsWith(QLatin1String("http://")))) return false;
-    const QUrl parsed(url, QUrl::StrictMode);
-    return parsed.isValid() && !parsed.host().isEmpty();
+    return isWebUrl(QUrl(url));
 }
 
 const std::map<QString, QStringList>& opFields() {
@@ -890,15 +901,16 @@ QString checkOp(const QJsonValue& value, const QString& device, qint64 seq, std:
     check("uid", shortString(v("uid"), kMaxIdLength) && (type != QLatin1String("save") || !v("uid").toString().isEmpty()));
     check("saved_at", isNonNegInt(v("saved_at")));
     check("label", shortString(v("label"), kMaxLabelLength));
-    check("key", shortString(v("key"), kMaxIdLength * 2));
+    check("key", shortString(v("key"), kMaxTagKeyLength));
     check("on", v("on").isBool());
     check("hid", shortString(v("hid"), kMaxIdLength) && !v("hid").toString().isEmpty());
-    check("quote", (type == QLatin1String("note") && v("quote").isNull()) || shortString(v("quote"), kMaxQuoteLength));
+    check("quote", (type == QLatin1String("note") && v("quote").isNull())
+                       || (shortString(v("quote"), kMaxQuoteLength) && (type != QLatin1String("highlight") || !v("quote").toString().isEmpty())));
     check("prefix", shortString(v("prefix"), kMaxContextLength));
     check("suffix", shortString(v("suffix"), kMaxContextLength));
     check("start", isNonNegInt(v("start")));
     check("end", isNonNegInt(v("end")) && v("end").toInteger() >= v("start").toInteger());
-    check("text_hash", shortString(v("text_hash"), kMaxIdLength));
+    check("text_hash", shortString(v("text_hash"), kMaxIdLength) && !v("text_hash").toString().isEmpty());
     check("text", shortString(v("text"), kMaxNoteLength));
     check("title", v("title").isNull() || shortString(v("title"), kMaxTitleLength));
     check("hdot", v("hdot").isNull() || isDot(v("hdot")));
@@ -1061,7 +1073,7 @@ Record recordFrom(const QString& url, const QJsonValue& v) {
     need(o.value("tags").isObject(), "register");
     const auto tags = o.value("tags").toObject();
     for (auto it = tags.begin(); it != tags.end(); ++it) {
-        need(!it.key().isEmpty() && it.key().size() <= kMaxIdLength * 2, "register");
+        need(!it.key().isEmpty() && it.key().size() <= kMaxTagKeyLength, "register");
         r.tags[it.key()] = registersFrom(it.value(), false);
     }
     need(o.value("deletes").isObject(), "deletes");
@@ -1109,7 +1121,7 @@ std::optional<Library> libraryFromJson(const QJsonValue& json, QString* error) {
     const auto labels = o.value("labels").toObject();
     for (auto it = labels.begin(); it != labels.end() && t_bad.isEmpty(); ++it) {
         auto label = labelFromJson(it.value());
-        need(label.has_value() && !it.key().isEmpty() && it.key().size() <= kMaxIdLength * 2, "label");
+        need(label.has_value() && !it.key().isEmpty() && it.key().size() <= kMaxTagKeyLength, "label");
         if (label) lib.labels[it.key()] = std::move(*label);
     }
     if (t_bad.isEmpty()) return lib;
@@ -1290,6 +1302,12 @@ DecodedSnapshot decodeSnapshot(const QByteArray& data, const QString& device, st
     }
     out.snapshot = {std::move(*library), clock.at(0).toInteger(), clock.at(1).toInteger()};
     return out;
+}
+
+bool snapshotNameMatches(const QString& name, const QByteArray& data) {
+    static const QRegularExpression pattern(QStringLiteral("^snap-(\\d{1,18})-[0-9a-f]{16}\\.json$"));
+    const auto m = pattern.match(name);
+    return m.hasMatch() && name == snapshotName(m.captured(1).toLongLong(), data);
 }
 
 QString snapshotName(qint64 seq, const QByteArray& data) {

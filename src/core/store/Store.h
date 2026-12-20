@@ -514,8 +514,10 @@ private:
     bool writeReadLaterRecords(const readlater::Library& library, const QSet<QString>& urls);
     // Writes the labels and context that differ from `before`, and relabels local tags to match.
     bool writeReadLaterLabelsAndContext(const readlater::Library& library, const readlater::Library& before);
-    bool emitReadLaterOp(ReadLaterSyncState& device, readlater::Library& library, const QJsonObject& op, qint64 now);
-    bool journalReadLaterLink(ReadLaterSyncState& device, readlater::Library& library, const QString& url, qint64 now);
+    bool emitReadLaterOp(ReadLaterSyncState& device, readlater::Library& library, const QJsonObject& op, qint64 now,
+                         bool& refused);
+    bool journalReadLaterLink(ReadLaterSyncState& device, readlater::Library& library, const QString& url, qint64 now,
+                              bool& journaled);
     bool materializeReadLater(const readlater::Library& library, const QString& url);
     bool journalReadLaterChanges();
     std::optional<qint64> readLaterFeed();
