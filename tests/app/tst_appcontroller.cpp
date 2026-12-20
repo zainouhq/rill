@@ -5068,6 +5068,18 @@ private slots:
         QVERIFY2(summary["failed"].toInt() == 0, qPrintable(summary["message"].toString()));
         QCOMPARE(summary["added"].toInt(), 1);
         QCOMPARE(server.subscriptionWrites, 3);
+        // Without FreshRSS's OK, a new feed under another address may be another client's: not claimed.
+        QTRY_VERIFY(!e.engine.isSyncing());
+        server.subscribeStoresUrl = "https://someone-else.example/feed";
+        server.editStatus = 503;
+        const auto lost = write("lost.opml", "https://lost.example/feed");
+        QVERIFY(e.c.previewOpmlImport(lost, work)["ok"].toBool());
+        QVERIFY(e.c.startOpmlImport());
+        QTRY_COMPARE(finished.size(), 5);
+        summary = finished.last().first().toMap();
+        QCOMPARE(summary["added"].toInt(), 0);
+        QCOMPARE(summary["failed"].toInt(), 1);
+        server.editStatus = 200;
     }
     void opmlImportStopsAndRefreshesWhenRillsCopyIsOutdated() {
         Env e;

@@ -115,7 +115,7 @@ void FreshRssSource::applySubscriptionChange(const SubscriptionChange& request, 
         const QString dest = change.kind == Kind::RenameFolder ? "user/-/label/" + change.title : QString();
         const auto name = [](const QString& label) { return label.mid(QStringLiteral("user/-/label/").size()); };
 
-        const auto confirm = [this, change, unfile, sameFeed, sameLabel, required, members, from, dest, name, done](SubscriptionSnapshot snapshot) {
+        const auto confirm = [this, change, unfile, sameFeed, sameLabel, required, members, from, dest, name, done](SubscriptionSnapshot snapshot, bool acknowledged = false) {
             auto missing = required;
             const auto& listed = snapshot.feedFolderRemoteIds;
             bool matched = change.kind == Kind::Unsubscribe || change.kind == Kind::RenameFolder || change.kind == Kind::RemoveFolder;
@@ -145,8 +145,10 @@ void FreshRssSource::applySubscriptionChange(const SubscriptionChange& request, 
                                    : change.folderRemoteId.isEmpty() || sameLabel(category, change.folderRemoteId)));
             }
             // FreshRSS may keep a redirect target Rill never saw, or stop at a different hop of a
-            // redirect chain. Then the one feed this write added is the subscription.
-            if (change.kind == Kind::Subscribe && !matched) {
+            // redirect chain. Then the one feed this write added is the subscription, but only
+            // when FreshRSS said it subscribed: after a lost reply, the one new feed could be
+            // another client's.
+            if (change.kind == Kind::Subscribe && !matched && acknowledged) {
                 const FeedRecord* added = nullptr;
                 int count = 0;
                 for (const auto& feed : snapshot.feeds)
@@ -219,9 +221,9 @@ void FreshRssSource::applySubscriptionChange(const SubscriptionChange& request, 
                 done(result);
                 return;
             }
-            fetchSubscriptions({}, [confirm, done](Result<SubscriptionSnapshot> after) {
+            fetchSubscriptions({}, [confirm, done, acknowledged = result.ok](Result<SubscriptionSnapshot> after) {
                 if (!after.ok) { done(Result<Unit>::failure(after.error)); return; }
-                confirm(std::move(after.value));
+                confirm(std::move(after.value), acknowledged);
             });
         });
     });
