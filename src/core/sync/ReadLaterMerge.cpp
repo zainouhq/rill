@@ -881,7 +881,16 @@ bool webLink(const QString& url) {
         return c.category() == QChar::Other_Control || u == 0x200B || u == 0x200E || u == 0x200F || (u >= 0x202A && u <= 0x202E)
                || (u >= 0x2066 && u <= 0x2069) || u == 0xFEFF;
     });
-    return !disguised && url.isValidUtf16() && isWebUrl(QUrl(url));
+    // Joiners only after the host: in it, they could make the host that resolves differ from the one shown.
+    const qsizetype hostStart = url.indexOf(QLatin1String("://")) + 3;
+    qsizetype hostEnd = url.size();
+    for (const QChar end : {QLatin1Char('/'), QLatin1Char('?'), QLatin1Char('#')}) {
+        const auto at = url.indexOf(end, hostStart);
+        if (at >= 0) hostEnd = std::min(hostEnd, at);
+    }
+    const QStringView host = QStringView(url).mid(hostStart, hostEnd - hostStart);
+    const bool joinedHost = host.contains(QChar(0x200C)) || host.contains(QChar(0x200D));
+    return !disguised && !joinedHost && url.isValidUtf16() && isWebUrl(QUrl(url));
 }
 
 const std::map<QString, QStringList>& opFields() {

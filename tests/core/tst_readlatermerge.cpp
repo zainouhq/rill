@@ -378,6 +378,11 @@ private slots:
         cleared.conflicts = QStringList{"kept"};
         cleared.conflictDots = QStringList{"dev-b:1"};
         QVERIFY(shownNote(cleared).text.startsWith(QString::fromUtf8(kConflictHeading)));
+        // Joiners belong in a link's words, never in its host.
+        QVERIFY(syncableLink(QStringLiteral("https://fa.example.org/\u0645\u06CC\u200C\u062E\u0648")));
+        QVERIFY(!syncableLink(QStringLiteral("https://exa\u200Cmple.org/page")));
+        QVERIFY(!syncableLink(QStringLiteral("https://example.org\u200D/page")));
+        QVERIFY(syncableLink(QStringLiteral("https://example.org/?q=a\u200Db")));
         QVERIFY(!validDeviceId(u".."));
         QVERIFY(!validDeviceId(u"a/b"));
         QVERIFY(!validDeviceId(QString(readlater::kMaxDeviceIdLength + 1, 'a')));
