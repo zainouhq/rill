@@ -125,6 +125,8 @@ public:
     Q_INVOKABLE bool copyFeedAddress(const QVariant& articleId, const QString& which);
     // Refreshes every feed in the folder and its subfolders, each once. The number of feeds asked for.
     Q_INVOKABLE int refreshFolder(const QVariant& folderId);
+    // Whether refreshFolder() can fetch anything for the folder's account.
+    Q_INVOKABLE bool canRefreshFolder(const QVariant& folderId);
     Q_INVOKABLE QString importOpml(const QString& path, bool refreshAfter = true);
     Q_INVOKABLE QString exportOpml(const QString& path);
     Q_INVOKABLE QVariantMap articleDetails(const QVariant& id);
@@ -267,9 +269,10 @@ private:
     bool checkDay();                            // moves Today to the clock's current day; true if the open Today view moved
     bool todayMovedUnderAction(int viewKind);   // checkDay for an action on viewKind; says so when Today moved
     void scheduleDayCheck();
-    void openView(int viewKind, qint64 id);     // selectView without the checks; holds the view's sidebar row
+    // selectView without the checks; holds the view's sidebar row and lists `keep` whatever the view mode.
+    void openView(int viewKind, qint64 id, qint64 keep = 0);
     void leaveRemovedTag();
-    void openFeedView(qint64 feedId);           // openView of a feed the sidebar has, revealed in collapsed folders
+    void openFeedView(qint64 feedId, qint64 keep = 0);   // openView of a feed the sidebar has, revealed in collapsed folders
     void copyText(const QString& text);
     QString searchKey() const;
     // The unread articles before (above) or after the article in the open view and search, by unread revision.

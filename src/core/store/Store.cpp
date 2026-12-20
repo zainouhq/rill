@@ -664,12 +664,16 @@ static const QString folderTree = QStringLiteral(
 static const QString folderFeeds = folderTree + QStringLiteral(
     "SELECT f.id FROM tree t JOIN feeds f ON f.account_id = t.account_id AND f.folder_id = t.id");
 
-QSet<qint64> Store::folderFeedIds(qint64 folderId) const {
+QSet<qint64> Store::folderFeedIds(qint64 folderId, bool* ok) const {
+    if (ok) *ok = false;
     QSet<qint64> ids;
     QSqlQuery q(m_db);
     q.prepare(folderFeeds);
     q.addBindValue(folderId);
-    if (exec(q, "folderFeedIds")) while (q.next()) ids.insert(q.value(0).toLongLong());
+    if (!exec(q, "folderFeedIds")) return {};
+    while (q.next()) ids.insert(q.value(0).toLongLong());
+    if (q.lastError().isValid()) return {};
+    if (ok) *ok = true;
     return ids;
 }
 

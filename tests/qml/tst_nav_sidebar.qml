@@ -1050,6 +1050,7 @@ Item {
             const shown = []
             for (let i = 0; i < menu.count; ++i) if (menu.itemAt(i).visible) shown.push(menu.itemAt(i).text)
             compare(shown[0], "Refresh folder")
+            verify(!menu.itemAt(1).enabled)                 // the harness has no local provider: nothing could refresh
             menu.close()
             tryVerify(() => !menu.opened)
         }

@@ -222,6 +222,7 @@ Rectangle {
         } else {
             const isFeed = kind === "feed", d = isFeed ? App.feedDetails(itemId) : App.folderDetails(itemId)
             feedMenu.isFolder = kind === "folder"
+            feedMenu.canRefresh = !feedMenu.isFolder || App.canRefreshFolder(itemId)
             feedMenu.feedId = itemId; feedMenu.isFeed = isFeed; feedMenu.readingMode = d.readingMode ?? "feed"; feedMenu.error = d.lastError ?? ""
             const r = isFeed ? d : feedMenu.isFolder ? App.remoteFolderDetails(itemId) : ({})
             feedMenu.remoteEdit = !!(isFeed ? r.canRename || r.canMove : r.canRename)
@@ -337,12 +338,14 @@ Rectangle {
         property bool remoteEdit: false
         property bool remoteRemove: false
         property bool editable: false
+        property bool canRefresh: true
         property string error: ""
         background: Rectangle { implicitWidth: 220; color: Theme.darkBackground; border.width: 1; border.color: Theme.withAlpha(Theme.foreground, Style.borderAlpha) }
         StyledItem { text: feedMenu.error; visible: feedMenu.isFeed && feedMenu.error !== ""; enabled: false; implicitWidth: 220; textColor: Theme.red }
         StyledItem {
             text: feedMenu.isFolder ? "Refresh folder" : feedMenu.error !== "" ? "Retry now" : "Refresh"
             visible: feedMenu.isFeed || feedMenu.isFolder
+            enabled: !feedMenu.isFolder || feedMenu.canRefresh
             onTriggered: {
                 if (feedMenu.isFolder) App.refreshFolder(feedMenu.feedId)       // every feed under it, once
                 else App.openFeedMenuAction(feedMenu.feedId, "refresh")

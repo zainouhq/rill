@@ -271,20 +271,20 @@ void AppController::selectView(int viewKind, const QVariant& idValue) {
     openView(viewKind, id);
 }
 
-void AppController::openFeedView(qint64 feedId) {
+void AppController::openFeedView(qint64 feedId, qint64 keep) {
     // Held, so its row shows whatever the mode, and revealed in any collapsed folder.
     const int kind = int(ViewKind::Feed);
-    openView(kind, feedId);
+    openView(kind, feedId, keep);
     for (int row = m_sidebar.hiddenParentRow(kind, feedId); row >= 0; row = m_sidebar.hiddenParentRow(kind, feedId))
         m_sidebar.toggleFolder(m_sidebar.rows().at(row).itemId);
 }
 
-void AppController::openView(int viewKind, qint64 id) {
+void AppController::openView(int viewKind, qint64 id, qint64 keep) {
     if (ViewKind(viewKind) == ViewKind::Today) checkDay();   // the timer may not have run since a resume
     m_view = scoped(viewKind, id);
     // The open view keeps its row; the one left behind goes if it has nothing to show.
     m_sidebar.setHeld(m_view.kind, m_view.id);
-    m_articles.setView(m_view);
+    m_articles.setView(m_view, keep);
     emit viewChanged();
 }
 
@@ -1036,7 +1036,7 @@ void AppController::openFeedMenuAction(const QVariant& feedIdValue, const QStrin
 // A web address as the menu shows and copies it: never another scheme, and without credentials.
 static QString webAddress(const QString& text) {
     const QUrl url(text.trimmed());
-    return isWebUrl(url) ? url.toString(QUrl::RemoveUserInfo) : QString();
+    return isWebUrl(url) ? url.toString(QUrl::RemoveUserInfo | QUrl::FullyEncoded) : QString();
 }
 
 QString AppController::searchKey() const {
@@ -1067,6 +1067,7 @@ QVariantMap AppController::articleMenu(const QVariant& articleId) {
     const QString address = saved ? QString() : webAddress(feed->url);
     const auto above = unreadAround(article->id, true), below = unreadAround(article->id, false);
     if (above && below) m_around = AroundSnapshot{article->id, m_view, searchKey(), *above, *below};
+    else emit toast(QStringLiteral("Could not count the unread articles around this one"));
     return {{"id", itemKey(article->id)}, {"feedId", itemKey(feed->id)}, {"feedTitle", saved ? account->name : displayTitle(*feed)},
             {"canGoToFeed", true}, {"canRefresh", !saved && m_engine.refreshes(*account)},
             {"siteUrl", site}, {"canCopySite", !site.isEmpty()}, {"feedUrl", address}, {"canCopyFeed", !address.isEmpty()},
@@ -1100,17 +1101,21 @@ bool AppController::showArticleFeed(const QVariant& articleId) {
     const auto article = m_store.article(articleId.toLongLong());
     const auto feed = article ? m_store.feed(article->feedId) : std::nullopt;
     const auto account = feed ? m_store.account(feed->accountId) : std::nullopt;
-    if (!account) return false;
+    if (!account) {
+        if (articleId.toLongLong() > 0) emit toast(QStringLiteral("This article is no longer in the library."));
+        return false;
+    }
     if (m_accountFilter && m_accountFilter != account->id) setAccountFilter(0);
+    // The article stays listed and open in its feed, even when the view mode would leave it out.
     if (account->kind == "readlater") {
-        openView(int(ViewKind::ReadLater), 0);
+        openView(int(ViewKind::ReadLater), 0, article->id);
         return true;
     }
     if (!m_sidebar.contains(ViewKind::Feed, feed->id)) {
         emit toast(QStringLiteral("This feed is not in the sidebar."));
         return false;
     }
-    openFeedView(feed->id);
+    openFeedView(feed->id, article->id);
     return true;
 }
 
@@ -1118,7 +1123,11 @@ bool AppController::copyFeedAddress(const QVariant& articleId, const QString& wh
     const auto article = m_store.article(articleId.toLongLong());
     const auto feed = article ? m_store.feed(article->feedId) : std::nullopt;
     const auto account = feed ? m_store.account(feed->accountId) : std::nullopt;
-    if (!account || account->kind == "readlater" || (which != "site" && which != "feed")) return false;
+    if (!account) {
+        if (articleId.toLongLong() > 0) emit toast(QStringLiteral("This article is no longer in the library."));
+        return false;
+    }
+    if (account->kind == "readlater" || (which != "site" && which != "feed")) return false;
     const QString address = webAddress(which == "site" ? feed->siteUrl : feed->url);
     if (address.isEmpty()) return false;
     copyText(address);
@@ -1130,7 +1139,12 @@ int AppController::refreshFolder(const QVariant& folderId) {
     const auto folder = m_store.folder(folderId.toLongLong());
     const auto account = folder ? m_store.account(folder->accountId) : std::nullopt;
     if (!account) return 0;
-    const auto feeds = m_store.folderFeedIds(folder->id);   // a set: a feed in nested folders is asked for once
+    bool ok = false;
+    const auto feeds = m_store.folderFeedIds(folder->id, &ok);   // a set: a feed in nested folders is asked for once
+    if (!ok) {
+        emit toast(QStringLiteral("Could not refresh this folder"));
+        return 0;
+    }
     if (feeds.isEmpty() || !m_engine.refreshes(*account)) {
         emit toast(feeds.isEmpty() ? QStringLiteral("This folder has no feeds to refresh.")
                                    : QStringLiteral("This account can’t be refreshed."));
@@ -1138,6 +1152,12 @@ int AppController::refreshFolder(const QVariant& folderId) {
     }
     m_engine.refreshFeeds(account->id, feeds);
     return int(feeds.size());
+}
+
+bool AppController::canRefreshFolder(const QVariant& folderId) {
+    const auto folder = m_store.folder(folderId.toLongLong());
+    const auto account = folder ? m_store.account(folder->accountId) : std::nullopt;
+    return account && m_engine.refreshes(*account);
 }
 
 std::optional<OpmlImportResult> AppController::importOpmlFile(const QString& path, QString* error) {

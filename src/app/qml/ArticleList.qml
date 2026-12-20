@@ -284,8 +284,8 @@ Rectangle {
         property bool canCopySite: false
         property bool canCopyFeed: false
         property bool canRefresh: false
-        background: Rectangle { implicitWidth: 240; color: Theme.darkBackground; border.width: 1; border.color: Theme.withAlpha(Theme.foreground, Style.borderAlpha) }
-        MenuEntry { objectName: "goToFeed"; text: "Go to " + (articleMenu.feedTitle || "feed"); enabled: articleMenu.canGoToFeed; implicitWidth: 240
+        background: Rectangle { implicitWidth: Style.fit(240); color: Theme.darkBackground; border.width: 1; border.color: Theme.withAlpha(Theme.foreground, Style.borderAlpha) }
+        MenuEntry { objectName: "goToFeed"; text: "Go to " + (articleMenu.feedTitle || "feed"); enabled: articleMenu.canGoToFeed; implicitWidth: Style.fit(240)
                     onTriggered: pane.goToFeed(articleMenu.articleId) }
         MenuEntry { objectName: "copySite"; text: "Copy home page address"; enabled: articleMenu.canCopySite
                     onTriggered: App.copyFeedAddress(articleMenu.articleId, "site") }

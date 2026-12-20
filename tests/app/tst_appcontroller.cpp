@@ -2141,7 +2141,7 @@ private slots:
         e.engine.setSourceFactory([](const AccountRecord& account, QObject* parent) -> Source* {
             return account.kind == "local" ? new FakeSource(parent) : nullptr;
         });
-        FeedRecord feed; feed.accountId = e.local(); feed.url = "https://user:secret@feed.example/rss"; feed.title = "Feed";
+        FeedRecord feed; feed.accountId = e.local(); feed.url = "https://user:secret@feed.example/a%20b/r%C3%A9ss"; feed.title = "Feed";
         feed.siteUrl = "https://site.example/";
         const qint64 feedId = e.store.upsertFeed(feed);
         ParsedItem it; it.guid = "a"; it.title = "a"; e.store.upsertArticles(feedId, {it}, 1);
@@ -2152,7 +2152,7 @@ private slots:
         QVERIFY(menu["canCopySite"].toBool());
         QCOMPARE(menu["siteUrl"].toString(), "https://site.example/");
         QVERIFY(menu["canCopyFeed"].toBool());
-        QCOMPARE(menu["feedUrl"].toString(), "https://feed.example/rss");
+        QCOMPARE(menu["feedUrl"].toString(), "https://feed.example/a%20b/r%C3%A9ss");   // as stored: still a working address
         QVERIFY(menu["canMarkRead"].toBool());
 
         FeedRecord odd; odd.accountId = e.local(); odd.url = "file:///etc/passwd"; odd.title = "Odd"; odd.siteUrl = "javascript:alert(1)";
@@ -2188,7 +2188,7 @@ private slots:
         QVERIFY(e.c.articleMenu(0).isEmpty());
     }
     // Go to feed opens the article's feed in the sidebar: out of a collapsed folder and past an account filter that
-    // would hide it, keeping the view mode.
+    // would hide it, keeping the view mode. The article, read by opening it, stays listed in the Unread view.
     void showArticleFeedRevealsItsFeed() {
         Env e;
         FolderRecord parent; parent.accountId = e.local(); parent.title = "Outer";
@@ -2205,14 +2205,81 @@ private slots:
         QVERIFY(sidebar->hiddenParentRow(int(ViewKind::Feed), feedId) >= 0);
         e.c.setAccountFilter(fx.accA);
         const int mode = e.c.viewMode();
-        QVERIFY(e.c.showArticleFeed(idOf(e.store, "deep")));
+        QCOMPARE(mode, int(ViewFilter::Unread));
+        const qint64 deep = idOf(e.store, "deep");
+        e.c.setRead(deep, true);
+        ParsedItem other; other.guid = "other"; other.title = "other"; e.store.upsertArticles(feedId, {other}, 1);
+        QVERIFY(e.c.showArticleFeed(deep));
         QCOMPARE(e.c.accountFilter(), 0);
         QCOMPARE(e.c.viewKind(), int(ViewKind::Feed));
         QCOMPARE(e.c.viewId(), feedId);
         QCOMPARE(e.c.viewMode(), mode);
         QCOMPARE(sidebar->hiddenParentRow(int(ViewKind::Feed), feedId), -1);
-        QVERIFY(!e.store.article(idOf(e.store, "deep"))->isRead);
+        QVERIFY(e.store.article(deep)->isRead);                      // going there changes nothing
+        QVERIFY(e.c.articles()->rowForArticle(deep) >= 0);           // listed though read, in Unread
+        QVERIFY(e.c.articles()->rowForArticle(idOf(e.store, "other")) >= 0);
         QVERIFY(!e.c.showArticleFeed(0));
+        // Another view lists it no more: it was held for the jump only.
+        e.c.selectView(int(ViewKind::All), 0);
+        QCOMPARE(e.c.articles()->rowForArticle(deep), -1);
+    }
+    // An article ID past 2^53 reaches QML as a string (itemKey): the menu and its actions take it back exactly.
+    void articleMenuKeepsLargeArticleIds() {
+        Env e;
+        e.c.setViewMode(int(ViewFilter::All));
+        const qint64 feedId = e.addFeedWithArticles("https://big/feed", 3);    // T2, T1, T0
+        const qint64 middle = e.store.articles({ViewKind::Feed, feedId})[1].id;
+        const qint64 big = 9007199254740993LL;
+        {
+            QSqlQuery q(QSqlDatabase::database(QSqlDatabase::connectionNames().first()));
+            q.prepare("UPDATE articles SET id = ? WHERE id = ?");
+            q.addBindValue(big); q.addBindValue(middle);
+            QVERIFY(q.exec() && q.numRowsAffected() == 1);
+        }
+        emit e.store.articlesChanged({});
+        e.c.selectView(int(ViewKind::Feed), feedId);
+        const QVariant key = itemKey(big);
+        QCOMPARE(key.typeId(), QMetaType::QString);
+        const auto menu = e.c.articleMenu(key);
+        QCOMPARE(menu["id"], key);
+        QCOMPARE(menu["above"].toInt(), 1);
+        QCOMPARE(menu["below"].toInt(), 1);
+        QCOMPARE(e.c.markReadAround(key, false), 1);
+        QVERIFY(!e.store.article(big)->isRead);
+        QCOMPARE(e.c.undoMarkRead(), 1);
+        QCOMPARE(e.store.unreadCount({ViewKind::Feed, feedId}), 3);
+    }
+    // A remote folder refreshes as one account job, and a folder of an account no provider handles offers none.
+    void refreshRemoteFolderRunsOneAccountJob() {
+        Env e;
+        AccountRecord fr; fr.kind = "freshrss"; fr.name = "FR"; const qint64 acc = e.store.addAccount(fr);
+        FolderRecord category; category.accountId = acc; category.title = "News"; category.remoteId = "user/-/label/News";
+        const qint64 news = e.store.upsertFolder(category);
+        for (const auto& [remote, url] : {std::pair{"feed/1", "https://a/feed"}, std::pair{"feed/2", "https://b/feed"}}) {
+            FeedRecord f; f.accountId = acc; f.folderId = news; f.remoteId = remote; f.url = url; f.title = url;
+            QVERIFY(e.store.upsertFeed(f));
+        }
+        AccountRecord odd; odd.kind = "unsupported"; odd.name = "Odd"; const qint64 oddAccount = e.store.addAccount(odd);
+        FolderRecord oddFolder; oddFolder.accountId = oddAccount; oddFolder.title = "Odd"; oddFolder.remoteId = "x";
+        const qint64 oddId = e.store.upsertFolder(oddFolder);
+        FeedRecord oddFeed; oddFeed.accountId = oddAccount; oddFeed.folderId = oddId; oddFeed.remoteId = "odd"; oddFeed.url = "https://odd/feed";
+        QVERIFY(e.store.upsertFeed(oddFeed));
+        int calls = 0;
+        e.engine.setSourceFactory([&](const AccountRecord& account, QObject* parent) -> Source* {
+            if (account.kind != "freshrss") return nullptr;
+            auto* source = new FakeSource(parent);
+            source->onFetchItems = [&calls] { ++calls; };
+            return source;
+        });
+        QVERIFY(e.c.canRefreshFolder(news));
+        QVERIFY(!e.c.canRefreshFolder(oddId));
+        QSignalSpy finished(&e.engine, &SyncEngine::finished);
+        QCOMPARE(e.c.refreshFolder(news), 2);
+        QTRY_COMPARE(finished.count(), 1);
+        QCOMPARE(calls, 1);
+        QSignalSpy toast(&e.c, &AppController::toast);
+        QCOMPARE(e.c.refreshFolder(oddId), 0);
+        QCOMPARE(toast.count(), 1);
     }
     // Refreshing a folder fetches each feed under it, in subfolders too, once, and nothing else: also when it is asked
     // for twice while a sync runs and the selection moves before the refresh begins.

@@ -156,7 +156,7 @@ public:
     bool moveFolder(qint64 id, std::optional<qint64> parentId, const QString& newTitle = {});
     // A server renamed the folder's stream. Keep the row, and with it selection and collapse state.
     bool setFolderRemoteId(qint64 id, const QString& remoteId);
-    QSet<qint64> folderFeedIds(qint64 folderId) const;  // includes subfolders
+    QSet<qint64> folderFeedIds(qint64 folderId, bool* ok = nullptr) const;  // includes subfolders
     QList<FolderRecord> folders(qint64 accountId) const;
     SubscriptionTree subscriptions(qint64 accountId) const;
     bool canReparent(const SubscriptionMove& move) const;

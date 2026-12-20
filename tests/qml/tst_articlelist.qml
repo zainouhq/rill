@@ -462,4 +462,25 @@ TestCase {
         compare(App.articles.articleIdAt(listView(l).currentIndex), target)
         verify(!App.articleDetails(target).isRead)
     }
+    // In Unread, the mode Rill starts in, the article was read by opening it: it stays listed and selected in its
+    // feed, and K moves on from it.
+    function test_contextMenuGoesToFeedInUnread() {
+        App.viewMode = 1
+        tryCompare(App.articles, "count", 4)            // Alpha one, Beta one, Alpha two, Beta two
+        const l = createTemporaryObject(comp, tc); verify(l)
+        const menu = l.contextMenu
+        l.activate(2)                                   // Alpha two, read now
+        const target = l.currentArticleId
+        const row = listView(l).itemAtIndex(2)
+        mouseClick(row, row.width / 2, row.height / 2, Qt.RightButton)
+        tryCompare(menu, "opened", true)
+        menuItem(menu, "goToFeed").triggered()
+        tryCompare(App, "viewKind", 5)
+        compare(App.viewMode, 1)
+        compare(l.currentArticleId, target)
+        compare(App.articles.articleIdAt(listView(l).currentIndex), target)
+        verify(App.articleDetails(target).isRead)
+        l.previous()                                    // the next key: Alpha one, above it
+        compare(App.articleDetails(l.currentArticleId).title, "Alpha one")
+    }
 }

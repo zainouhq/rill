@@ -37,7 +37,8 @@ public:
     int count() const { return rowCount(); }
 
     Q_INVOKABLE void setView(int viewKind, qint64 id, qint64 accountId = 0);
-    void setView(const ViewSelector& view);
+    // keep: an article of the view to list and treat as open even where Unread or Starred would leave it out.
+    void setView(const ViewSelector& view, qint64 keep = 0);
     // Same view, another filter: the search stays; rows kept only by stickiness go.
     void setFilter(ViewFilter filter);
     // Today moved to another local day: the search stays and the list starts at the day's newest
