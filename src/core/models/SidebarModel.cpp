@@ -352,18 +352,11 @@ void SidebarModel::rebuild() {
     }
 }
 
-void SidebarModel::refreshCounts() {
-    const auto counts = m_store.unreadCounts(m_includeHidden, m_today);
-    m_nonEmpty = withSomethingToShow(counts);
-    m_nonEmptyTags = tagsWithSomethingToShow(counts);
-    if (shownSetChanged()) { rebuild(); return; }   // a feed or tag gained or lost its last article to show
-    for (int i = 0; i < m_rows.size(); ++i) {
-        const int n = countFor(m_rows[i], counts);
-        if (n == m_rows[i].unread) continue;
-        m_rows[i].unread = n;
-        emit dataChanged(index(i), index(i), {UnreadCountRole});
-    }
-}
+// Another connection (the CLI, a second window) can move, add or remove subscriptions without this
+// Store emitting feedsChanged. Counts alone would then land on the old folders, so read the
+// membership with them: rebuild() reads both from one snapshot and, when the rows keep their
+// places, as after an ordinary read, updates the badges in place.
+void SidebarModel::refreshCounts() { rebuild(); }
 
 void SidebarModel::onFeedStateChanged(qint64 feedId) {
     const auto feed = m_store.feed(feedId);
