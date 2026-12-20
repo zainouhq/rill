@@ -104,7 +104,8 @@ else
         # The host installed with this script (share/rill/browser -> lib/rill or libexec/rill), then the package's.
         for candidate in "$here/../../../lib/rill/rill-browser-host" "$here/../../../libexec/rill/rill-browser-host" \
                          /usr/lib/rill/rill-browser-host /usr/libexec/rill/rill-browser-host; do
-            [[ -x $candidate ]] && { host=$(readlink -f -- "$candidate"); break; }
+            # Without the ../.. parts, but keeping a symlinked prefix (Nix, stow) as it is.
+            [[ -x $candidate ]] && { host=$(cd "$(dirname "$candidate")" && pwd)/rill-browser-host; break; }
         done
         [[ -n $host ]] || die "rill-browser-host not found: give its path with --host, or --appimage for the AppImage"
     fi
@@ -165,7 +166,7 @@ launcher=$data/rill-browser-host
     printf '# Remove it with %s --uninstall\n' "$(quote "$data/install.sh")"
     printf 'if ! { [ -f %s ] && [ -x %s ]; }; then\n' "$(quote "$target")" "$(quote "$target")"
     echo '    # Read the request first, so that the browser never writes it to a closed pipe.'
-    echo '    size=$(head -c 4 | od -An -tu4 | tr -d " ")'
+    echo '    size=$(dd bs=1 count=4 2>/dev/null | od -An -tu4 | tr -d " ")'
     echo '    [ -n "$size" ] && head -c "$size" >/dev/null'
     printf '    printf %s; printf %%s %s\n    exit 0\nfi\n' "$(quote "$length")" "$(quote "$missing")"
     printf 'exec'

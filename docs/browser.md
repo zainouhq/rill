@@ -105,8 +105,8 @@ host isn't installed".
 | This extension is older than Rill | Load the extension again from Rill's folder (above). |
 | Rill's browser host is out of date | Update Rill, so that its host matches the extension. |
 | This Rill is too old to save tabs | Update Rill: the host needs `rill save`. |
-| Rill couldn't save this page | Rill's reason follows. "No library" means Rill has not been opened yet: open it once. "Timed out" means another Rill command held the library for two minutes and nothing was saved: save again when it is done. |
-| Rill took too long | The open Rill window took the save but did not answer within two minutes. It can still finish: check Read Later. |
+| Rill couldn't save this page | Rill's reason follows. "No library" means Rill has not been opened yet: open it once. "Timed out" means Rill ran out of time, for example behind a long refresh: the link may be saved without its text. Check Read Later, or save again (it makes no second copy). |
+| Rill took too long | The open Rill window, or another Rill command holding the library, took the save but did not answer within two minutes. It can still finish: check Read Later. |
 | Rill can't save this page | The tab is not an http or https page. |
 
 ## How it fits together

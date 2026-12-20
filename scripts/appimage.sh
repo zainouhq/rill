@@ -71,7 +71,8 @@ for args in "--browser chromium" "--uninstall"; do
     HOME=$registration XDG_CONFIG_HOME=$registration/.config XDG_DATA_HOME=$registration/.local/share \
         "$dist/$name" --browser-host-install $args >/dev/null
     if [[ $args != --uninstall ]]; then
-        grep -qF "'$dist/$name' '--browser-host'" "$registration/.local/share/rill-browser-host/rill-browser-host"
+        grep -qF "'$dist/$name' '--browser-host'" "$registration/.local/share/rill-browser-host/rill-browser-host" ||
+            { echo "The registered launcher does not run this AppImage" >&2; exit 1; }
     fi
 done
 test ! -e "$registration/.local/share/rill-browser-host"

@@ -184,10 +184,37 @@ mkdir "$odd/rill-browser-host"
 reply=$(browse "$launcher" extracted "https://example.org/")
 [[ $reply == "$expected" ]] || fail "folder in the host's place: $reply"
 
-# The copy of install.sh beside the launcher removes everything on its own, as after Rill is removed.
+# As a browser does, keep the request pipe open after a request larger than the pipe's buffer: the
+# launcher reads exactly that request and answers, without waiting for the pipe to close.
+python3 - "$launcher" "$expected" <<'PY' || fail "the launcher did not answer an open pipe"
+import json, select, struct, subprocess, sys
+launcher, expected = sys.argv[1:]
+body = json.dumps({'version': 1, 'url': 'https://example.org/' + 'a' * 100000}).encode()
+p = subprocess.Popen([launcher, 'chrome-extension://defnchfghchileojeakfgljbkcclmgco/'], stdin=subprocess.PIPE,
+                     stdout=subprocess.PIPE)
+p.stdin.write(struct.pack('=I', len(body)) + body)
+p.stdin.flush()
+out = b''
+while len(out) < 4 or len(out) < 4 + struct.unpack('=I', out[:4])[0]:
+    ready, _, _ = select.select([p.stdout], [], [], 10)
+    assert ready, ('no answer while the pipe is open', out)
+    chunk = p.stdout.read1(65536)
+    assert chunk, out
+    out += chunk
+assert out[4:].decode() == expected, out
+assert p.wait(10) == 0
+p.stdin.close()
+PY
+
+# The copy of install.sh beside the launcher can register again, keeping its extension copy, and removes
+# everything on its own, as after Rill is removed.
 copy=$XDG_DATA_HOME/rill-browser-host/install.sh
 [[ -x $copy ]] || fail "install.sh not copied"
 grep -q -- "$copy" "$launcher" || fail "the launcher does not say how to remove it: $(cat "$launcher")"
+"$copy" --host "$host" --rill "$fake" --browser chromium >/dev/null || fail "registering again from the copy"
+[[ -f $XDG_DATA_HOME/rill-browser-host/extension/manifest.json && -x $copy ]] || fail "the copy removed its own files"
+reply=$(browse "$launcher" extracted "https://example.org/")
+[[ $reply == *'"ok":true'* ]] || fail "after registering from the copy: $reply"
 "$copy" --uninstall >"$work/out"
 [[ ! -e $launcher && ! -e $chromium && ! -e $XDG_DATA_HOME/rill-browser-host ]] || fail "uninstall from the copy left files: $(cat "$work/out")"
 echo "install: ok"

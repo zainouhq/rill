@@ -90,10 +90,13 @@ QJsonObject replyFor(const RillResult& result) {
     // A Rill without `save` (before RILL-47) reports a usage error, or an unknown option before the command line.
     if (result.exitCode == 2 || (result.exitCode != 0 && result.err.contains("Unknown option")))
         return failure(Error::Unsupported, reason);
-    // Rill gave up waiting for a window that took the request: the save may still finish. Without "may still
-    // finish" (waiting for the library itself) nothing was saved, which is a failure.
-    if (result.exitCode != 0 && reason.startsWith(u"Timed out after") && reason.contains(u"may still finish"))
-        return failure(Error::Timeout, reason);
+    // Rill gave up waiting for a window or command that took the request: the save may still finish. Without
+    // "may still finish", Rill ran out of time itself, while waiting for the library or after storing the link
+    // (a save stores it before fetching the page): the save failed, but the link may be there.
+    if (result.exitCode != 0 && reason.startsWith(u"Timed out after")) {
+        if (reason.contains(u"may still finish")) return failure(Error::Timeout, reason);
+        return failure(Error::Failed, reason + QStringLiteral(" The link may be saved without its text: check Read Later, or save again."));
+    }
     if (result.exitCode != 0) return failure(Error::Failed, reason);
 
     // The acknowledgement is Rill's last line on standard output.
