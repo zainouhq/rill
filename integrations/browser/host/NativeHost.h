@@ -11,6 +11,8 @@ namespace rill::browserhost {
 constexpr int ProtocolVersion = 1;
 // Browsers send up to 64 MiB to a host. A web address is far shorter: refuse anything larger unread.
 constexpr quint32 MaxRequestSize = 1024 * 1024;
+// Linux limits one command-line argument to 128 KiB: refuse longer addresses before running Rill.
+constexpr qsizetype MaxUrlLength = 64 * 1024;
 // Diagnostics from Rill are clipped so that a reply stays far below the 1 MiB browsers accept from a host.
 constexpr qsizetype MaxDetailLength = 500;
 
@@ -34,13 +36,14 @@ bool isWebUrl(const QString& url);
 
 // What `rill save URL --json` reported, as the reply to the extension.
 struct RillResult {
-    bool started = true;   // false: the command could not be run at all
+    bool started = true;   // false: Rill is there, but could not be started (startError says why)
+    QString startError;
     bool crashed = false;
     bool timedOut = false;
     int exitCode = 0;
     QByteArray out, err;
 };
-QJsonObject replyFor(const RillResult& result, const QString& rill);
+QJsonObject replyFor(const RillResult& result);
 
 // A native message: the JSON preceded by its length in native byte order.
 QByteArray frame(const QJsonObject& reply);

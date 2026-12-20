@@ -3,12 +3,14 @@
 // A browser starts it for each saved tab, writes one request with the tab's address and reads one reply.
 // It runs `rill save URL --json`, the documented command line, and never opens the library itself.
 // Browsers add their own arguments (Chromium the extension's origin, Firefox the manifest and add-on ID).
-// Options of its own come first, from the wrapper that install.sh writes:
+// Options of its own come first, from the launcher that install.sh writes (--rill, --db) or one written by
+// hand:
 //   --rill PATH       the Rill to run; by default the one installed beside this host
 //   --db PATH         a library other than Rill's default
 //   --timeout SECONDS passed on to `rill save` (1-600), which otherwise waits up to 120 seconds
 #include <QCoreApplication>
 #include <QDir>
+#include <QFileInfo>
 #include <QProcess>
 #include <cstdio>
 #include "NativeHost.h"
@@ -38,7 +40,7 @@ int main(int argc, char* argv[]) {
         const QString& value = arguments.at(i + 1);
         if (option == u"--rill") rill = value;
         else if (option == u"--db") db = value;
-        else if (option == u"--timeout") timeout = value.toInt();
+        else if (option == u"--timeout") timeout = qBound(0, value.toInt(), 600);   // Rill's range; 0: its default
         else break;   // the browser's own arguments
     }
 
@@ -51,6 +53,9 @@ int main(int argc, char* argv[]) {
     QJsonObject error;
     const auto url = parseRequest(message, error);
     if (!url) return reply(error);
+
+    // Missing, moved or not executable: say where the host looked.
+    if (const QFileInfo program(rill); !program.isFile() || !program.isExecutable()) return reply(failure(Error::NoRill, rill));
 
     QStringList args{QStringLiteral("save"), QStringLiteral("--json")};
     if (!db.isEmpty()) args << QStringLiteral("--db") << db;
@@ -72,6 +77,7 @@ int main(int argc, char* argv[]) {
     RillResult result;
     if (!process->waitForStarted(10'000)) {
         result.started = false;
+        result.startError = process->errorString();
     } else if (!process->waitForFinished(((timeout > 0 ? timeout : 120) + 15) * 1000)) {
         result.timedOut = true;
     } else {
@@ -80,5 +86,5 @@ int main(int argc, char* argv[]) {
         result.out = process->readAllStandardOutput();
         result.err = process->readAllStandardError();
     }
-    return reply(replyFor(result, rill));
+    return reply(replyFor(result));
 }

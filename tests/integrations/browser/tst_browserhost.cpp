@@ -87,6 +87,7 @@ private slots:
         QTest::newRow("extracted") << "extracted" << true << "7" << QString();   // WebEngine noise is no warning
         QTest::newRow("link only") << "link" << false << "8" << "Saved the link only: Network error 3";
         QTest::newRow("kept earlier copy") << "kept" << true << "9" << "Kept the earlier copy: Network error 1";
+        QTest::newRow("a stray line before the answer") << "chatty" << true << "6" << QString();
     }
     void savesAndRelaysTheAcknowledgement() {
         QFETCH(QString, mode);
@@ -113,6 +114,24 @@ private slots:
         QCOMPARE(read("stdin"), QByteArray());
         QVERIFY(read("session").trimmed().toLongLong() > 0);
         QVERIFY(read("session").trimmed().toLongLong() != qint64(getsid(0)));
+    }
+
+    // Rill accepts 1 to 600 seconds: anything else would make it refuse the command.
+    void keepsTheTimeoutInRillsRange_data() {
+        QTest::addColumn<QString>("given");
+        QTest::addColumn<QByteArray>("passed");
+        QTest::newRow("in range") << "45" << QByteArray("--timeout\n45\n");
+        QTest::newRow("an hour") << "3600" << QByteArray("--timeout\n600\n");
+        QTest::newRow("beyond an int") << "100000000000" << QByteArray();
+        QTest::newRow("above the range") << "601" << QByteArray("--timeout\n600\n");
+        QTest::newRow("negative") << "-5" << QByteArray();
+        QTest::newRow("not a number") << "soon" << QByteArray();
+    }
+    void keepsTheTimeoutInRillsRange() {
+        QFETCH(QString, given);
+        QFETCH(QByteArray, passed);
+        QVERIFY(run(framed(request("https://example.org/")), "extracted", {"--timeout", given}).value("ok").toBool());
+        QCOMPARE(read("args"), "save\n--json\n" + passed + "--\nhttps://example.org/\n");
     }
 
     void rejectsWhatIsNotAWebAddressWithoutRunningRill_data() {
@@ -151,6 +170,15 @@ private slots:
         QVERIFY(!QFile::exists(path("args")));
     }
 
+    // Longer than one command-line argument may be: say so instead of failing to start Rill.
+    void refusesAnAddressTooLongToPass() {
+        const QString longest = "https://example.org/" + QString(MaxUrlLength - 20, 'a');
+        QVERIFY(run(framed(request(longest)), "extracted").value("ok").toBool());
+        const auto reply = run(framed(request(longest + 'a')), "extracted");
+        QCOMPARE(reply.value("error").toString(), Error::Failed);
+        QCOMPARE(reply.value("detail").toString(), "The address is too long to save.");
+    }
+
     void answersNothingToAnIncompleteRequest() {
         int exitCode = 0;
         const auto reply = run(framed(request("https://example.org/")).chopped(3), "extracted", {}, &exitCode);
@@ -164,7 +192,9 @@ private slots:
         QTest::addColumn<QString>("error");
         QTest::addColumn<QString>("detail");
         QTest::newRow("failed") << "failed" << Error::Failed << "No library at /tmp/x.db. Start Rill once, or import with rill --import FILE.";
-        QTest::newRow("before save") << "usage" << Error::Unsupported << "Unknown command: save.";
+        QTest::newRow("noise after the reason") << "noisyfailure" << Error::Failed << "No library at /tmp/x.db.";
+        QTest::newRow("Rill gave up waiting") << "timedout" << Error::Timeout << "Timed out after 120 s. Rill may still finish the request.";
+        QTest::newRow("before save, with usage") << "usage" << Error::Unsupported << "Unknown command: save.";
         QTest::newRow("before the command line") << "oldgui" << Error::Unsupported << "Unknown option 'json'.";
         QTest::newRow("garbled") << "garbled" << Error::Unsupported << "Rill answered in a format this host does not know.";
         QTest::newRow("newer output") << "version2" << Error::Unsupported << "Rill answered in a format this host does not know.";
@@ -185,6 +215,14 @@ private slots:
         const auto reply = run(framed(request("https://example.org/")), "extracted", {"--rill", missing});
         QCOMPARE(reply.value("error").toString(), Error::NoRill);
         QCOMPARE(reply.value("detail").toString(), missing);
+        QVERIFY(!QFile::exists(path("args")));
+        // There, but not a program: also not a Rill to run.
+        const QString plain = path("not-executable");
+        QFile file(plain);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.close();
+        QCOMPARE(run(framed(request("https://example.org/")), "extracted", {"--rill", plain}).value("error").toString(), Error::NoRill);
+        QCOMPARE(run(framed(request("https://example.org/")), "extracted", {"--rill", m_dir.path()}).value("error").toString(), Error::NoRill);
     }
 
     void looksForRillBesideItsInstallation() {
@@ -243,8 +281,18 @@ private slots:
         RillResult result;
         result.exitCode = 1;
         result.err = QByteArray(5000, 'x') + '\n';
-        const auto reply = replyFor(result, "rill");
+        const auto reply = replyFor(result);
         QCOMPARE(reply.value("detail").toString().size(), MaxDetailLength);
+    }
+
+    // Rill is there but would not start (for example a file it cannot execute): the system's reason.
+    void reportsWhyRillDidNotStart() {
+        RillResult result;
+        result.started = false;
+        result.startError = "Resource error (fork failure): Argument list too long";
+        const auto reply = replyFor(result);
+        QCOMPARE(reply.value("error").toString(), Error::Failed);
+        QCOMPARE(reply.value("detail").toString(), result.startError);
     }
 };
 

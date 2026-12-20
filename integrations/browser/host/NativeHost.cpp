@@ -1,6 +1,7 @@
 #include "NativeHost.h"
 #include <QJsonDocument>
 #include <QJsonParseError>
+#include <QRegularExpression>
 #include <QStringList>
 #include <QUrl>
 #include <cstring>
@@ -16,12 +17,16 @@ QString clip(QString text) {
 
 QStringList lines(const QByteArray& err) { return QString::fromUtf8(err).split('\n', Qt::SkipEmptyParts); }
 
-// Rill states why a command failed in the last line it writes to standard error.
+// Rill states why a command failed in its last line on standard error, before any usage text. WebEngine,
+// Chromium and Qt may log there too, before or after it: those lines are not the reason.
 QString diagnostic(const QByteArray& err) {
-    const QStringList all = lines(err);
-    for (auto it = all.crbegin(); it != all.crend(); ++it)
-        if (!it->trimmed().isEmpty()) return clip(*it);
-    return {};
+    static const QRegularExpression noise(QStringLiteral(R"(^(\[\d+:\d+:|js: |qt\.[\w.-]+: ))"));
+    QString reason;
+    for (const QString& line : lines(err)) {
+        if (line.startsWith(u"Usage: ")) break;
+        if (!line.trimmed().isEmpty() && !noise.match(line).hasMatch()) reason = line;
+    }
+    return clip(reason);
 }
 
 // A successful save can still warn. WebEngine may log to standard error as well, so only Rill's own
@@ -70,19 +75,28 @@ std::optional<QString> parseRequest(const QByteArray& message, QJsonObject& erro
         error = failure(Error::NotWeb);
         return std::nullopt;
     }
+    if (url.toString().toUtf8().size() > MaxUrlLength) {
+        error = failure(Error::Failed, QStringLiteral("The address is too long to save."));
+        return std::nullopt;
+    }
     return url.toString();
 }
 
-QJsonObject replyFor(const RillResult& result, const QString& rill) {
-    if (!result.started) return failure(Error::NoRill, rill);
+QJsonObject replyFor(const RillResult& result) {
+    if (!result.started) return failure(Error::Failed, result.startError);
     if (result.timedOut) return failure(Error::Timeout);
-    if (result.crashed) return failure(Error::Failed, diagnostic(result.err));
+    const QString reason = diagnostic(result.err);
+    if (result.crashed) return failure(Error::Failed, reason);
     // A Rill without `save` (before RILL-47) reports a usage error, or an unknown option before the command line.
     if (result.exitCode == 2 || (result.exitCode != 0 && result.err.contains("Unknown option")))
-        return failure(Error::Unsupported, diagnostic(result.err));
-    if (result.exitCode != 0) return failure(Error::Failed, diagnostic(result.err));
+        return failure(Error::Unsupported, reason);
+    // Rill gave up waiting, for the window or the library: the save may still finish.
+    if (result.exitCode != 0 && reason.startsWith(u"Timed out after")) return failure(Error::Timeout, reason);
+    if (result.exitCode != 0) return failure(Error::Failed, reason);
 
-    const QJsonObject out = QJsonDocument::fromJson(result.out.trimmed()).object();
+    // The acknowledgement is Rill's last line on standard output.
+    const QList<QByteArray> output = result.out.trimmed().split('\n');
+    const QJsonObject out = QJsonDocument::fromJson(output.last()).object();
     const QJsonObject item = out.value("item").toObject();
     if (out.value("version").toInt() != 1 || out.value("command").toString() != u"save" || !item.value("id").isString()
         || !item.value("extracted").isBool())
