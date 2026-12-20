@@ -55,6 +55,10 @@ class SyncError(Exception):
     """A transport or format problem that leaves the local library as it was."""
 
 
+class Conflict(SyncError):
+    """A conditional write found a different version than expected."""
+
+
 class AuthError(SyncError):
     """The storage refused the credentials. Nothing was written; the edits wait in the outbox."""
 
@@ -142,7 +146,7 @@ def empty_item() -> dict:
 
 
 def empty_highlight() -> dict:
-    return {"made": None, "note_quote": None, "notes": {}, "superseded": [], "removals": {}}
+    return {"made": None, "hdot": None, "note_quote": None, "notes": {}, "superseded": [], "removals": {}}
 
 
 def join_components(a: dict, a_ctx: dict, b: dict, b_ctx: dict) -> dict:
@@ -182,6 +186,7 @@ def join_highlight(a, a_ctx: dict, b, b_ctx: dict):
     elif mb and not covered(mb["dot"], a_ctx):
         out["made"] = copy.deepcopy(mb)
     out["note_quote"] = a["note_quote"] or b["note_quote"]
+    out["hdot"] = a["hdot"] or b["hdot"]
     ctx = vmax(a_ctx, b_ctx)
     superseded = set(a["superseded"]) | set(b["superseded"])
     # A note version an edit replaced is gone for good; its entry is kept only until the context
@@ -190,7 +195,8 @@ def join_highlight(a, a_ctx: dict, b, b_ctx: dict):
                     if d not in superseded}
     out["removals"] = join_components(a["removals"], a_ctx, b["removals"], b_ctx)
     out["superseded"] = sorted(d for d in superseded if not covered(d, ctx))
-    if not (out["made"] or out["notes"] or out["removals"]):
+    # Kept while a superseded entry is not yet covered: that version may still arrive.
+    if not (out["made"] or out["notes"] or out["removals"] or out["superseded"]):
         return None
     return out
 
@@ -273,6 +279,7 @@ def op_delta(op: dict) -> dict:
         elif kind == "note":
             h = empty_highlight()
             h["note_quote"] = op.get("quote")
+            h["hdot"] = op.get("hdot")          # the highlight's own dot: tells pending from collected
             h["notes"] = {dot: [op["text"], hlc]}
             h["superseded"] = sorted(op.get("bases", []))
             item["highlights"][op["hid"]] = h
@@ -286,6 +293,25 @@ def op_delta(op: dict) -> dict:
             raise SyncError(f"unknown op {kind}")
         delta["items"][link] = item
     return delta
+
+
+OP_FIELDS = {"save": ("uid", "saved_at"), "set": ("field", "value"), "tag": ("label", "on"),
+             "highlight": ("hid", "quote", "prefix", "suffix", "start", "end", "text_hash"),
+             "note": ("hid", "text"), "unhighlight": ("hid", "seen"), "delete": ("seen",)}
+
+
+def check_op(op, device: str, seq: int):
+    """Refuses an op this version cannot apply exactly, before anything is applied."""
+    if not isinstance(op, dict) or op.get("type") not in OP_FIELDS:
+        raise SyncError(f"op {seq} has an unknown type {op.get('type') if isinstance(op, dict) else op!r}")
+    if op.get("dot") != f"{device}:{seq}" or not isinstance(op.get("url"), str) or \
+            not (isinstance(op.get("hlc"), list) and len(op["hlc"]) == 3):
+        raise SyncError(f"op {seq} is malformed")
+    if not op["url"].startswith(("https://", "http://")):
+        raise SyncError(f"op {seq} has a link that is not http or https")
+    missing = [f for f in OP_FIELDS[op["type"]] if f not in op]
+    if missing or (op["type"] == "set" and op["field"] not in ("read", "starred", "title")):
+        raise SyncError(f"op {seq} ({op['type']}) lacks {missing or 'a known field'}")
 
 
 def apply_op(state: dict, op: dict) -> dict:
@@ -397,6 +423,14 @@ def view(state: dict) -> dict:
                                                                                        if kv[1]["made"] else 0, kv[0]))
                       if highlight_alive(h)]
         saved_uids = sorted({v[1] for v in rec["saves"].values()})
+        # A note whose highlight's creation is gone (compaction dropped it with a delete the note
+        # never saw, before a save the delete never saw kept the item) has nowhere to be shown on the
+        # item: list it with the recovered notes. A note whose highlight has not arrived yet waits.
+        orphans = [describe_highlight(hid, h) for hid, h in sorted(rec["highlights"].items())
+                   if not h["made"] and h["notes"] and (not h["hdot"] or covered(h["hdot"], state["ctx"]))]
+        orphans = [o for o in orphans if o["note"] is not None]
+        if orphans:
+            recovered.append({"url": url, "notes": orphans})
         items.append({"uid": saved_uids[0], "uids": saved_uids, "url": url,
                       "title": register_value(rec["title"], rec["replaced"], "title") or url,
                       "saved_at": min(v[0] for v in rec["saves"].values()),
@@ -409,6 +443,7 @@ def view(state: dict) -> dict:
         notes = [describe_highlight(h, v) for h, v in sorted(rec["highlights"].items()) if v["notes"] or v["made"]]
         if notes:
             recovered.append({"url": rec["url"], "notes": notes})
+    recovered.sort(key=lambda r: r["url"])
     return {"items": items, "deleted": deleted, "recovered": recovered}
 
 
@@ -436,8 +471,8 @@ def strip_seen(rec: dict, seen: dict):
         kept["made"] = h["made"] if h["made"] and not covered(h["made"]["dot"], seen) else None
         kept["note_quote"] = h["note_quote"] or (h["made"]["quote"] if h["made"] else None)
         kept["notes"], kept["removals"] = unseen(h["notes"]), unseen(h["removals"])
-        kept["superseded"] = h["superseded"]
-        if kept["made"] or kept["notes"] or kept["removals"]:
+        kept["superseded"], kept["hdot"] = h["superseded"], h["hdot"] or (h["made"]["dot"] if h["made"] else None)
+        if kept["made"] or kept["notes"] or kept["removals"] or kept["superseded"]:
             out["highlights"][hid] = kept
     if not (out["saves"] or out["title"] or out["read"] or out["starred"] or out["tags"] or out["highlights"]
             or out["replaced"]):
@@ -470,7 +505,8 @@ def compact(state: dict, now_ms: int, retention_ms: int = RETENTION_MS) -> dict:
     for uid, rec in list(out["items"].items()):
         if rec["saves"] or not rec["origin"] or not all(covered(d, state["ctx"]) for d in rec["origin"]):
             continue
-        highlights = {h: {**v, "removals": {}} for h, v in rec["highlights"].items() if v["made"] or v["notes"]}
+        highlights = {h: {**v, "removals": {}} for h, v in rec["highlights"].items()
+                      if v["made"] or v["notes"] or v["superseded"]}
         if highlights or rec["replaced"]:
             out["items"][uid] = {**empty_item(), "url": rec["url"], "origin": rec["origin"], "highlights": highlights,
                                  "replaced": rec["replaced"]}
@@ -566,6 +602,7 @@ class Device:
         if not self.load():
             self.state, self.hlc, self.seq, self.outbox = empty_state(), [0, 0], 0, []
             self.head_etag, self.head_cache, self.joined, self.snapshot = None, {}, {}, None
+            self.head_dirty = False
             self.save_profile()
         self.stats = {"applied_ops": 0, "skipped": []}
 
@@ -582,14 +619,14 @@ class Device:
             return False
         self.state, self.hlc, self.seq, self.outbox = p["state"], p["hlc"], p["seq"], p["outbox"]
         self.head_etag, self.head_cache, self.joined = p["head_etag"], p["head_cache"], p["joined"]
-        self.snapshot = p["snapshot"]
+        self.snapshot, self.head_dirty = p["snapshot"], p["head_dirty"]
         self.rng.setstate(tuple(p["rng"][0:1]) + (tuple(p["rng"][1]),) + tuple(p["rng"][2:]))
         return True
 
     def save_profile(self):
         p = {"state": self.state, "hlc": self.hlc, "seq": self.seq, "outbox": self.outbox,
              "head_etag": self.head_etag, "head_cache": self.head_cache, "joined": self.joined,
-             "snapshot": self.snapshot,
+             "snapshot": self.snapshot, "head_dirty": self.head_dirty,
              "rng": list(self.rng.getstate())}
         tmp = self._profile_path() + ".tmp"
         with open(tmp, "w") as f:
@@ -690,6 +727,7 @@ class Device:
         # Every version shown, the conflicting copies included: editing the note resolves them.
         bases = sorted(d for d in h["notes"] if d not in set(h["superseded"]))
         return self._edit(url, type="note", hid=hid, text=text, bases=bases,
+                          hdot=h["made"]["dot"] if h["made"] else h["hdot"],
                           quote=h["made"]["quote"] if h["made"] else h["note_quote"])
 
     def unhighlight(self, hid):
@@ -740,6 +778,8 @@ class Device:
     def publish(self, interrupt_after_bytes=None):
         """Writes the outbox as one new segment, then the head. A retry after any failure writes the
         same segment again: the name and bytes depend only on the ops, so it lands once."""
+        if self.head_dirty:
+            self.write_head()      # an earlier publish landed its segment but not the head announcing it
         if not self.outbox:
             return False
         ops = self.outbox[:SEGMENT_MAX_OPS]
@@ -768,6 +808,7 @@ class Device:
             self.crash_after_upload = False
             raise Interrupted(f"{self.id} stopped after uploading {path}")
         self.outbox = self.outbox[len(ops):]
+        self.head_dirty = True          # saved with the outbox: a failed head write is retried
         self.save_profile()
         self.write_head()
         return True
@@ -779,7 +820,7 @@ class Device:
         self.transport.ensure_dir(self._dir())
         try:
             self.head_etag = self.transport.replace(path, encode("head", self.id, body), self.head_etag)
-        except SyncError:
+        except Conflict:
             # Our cached ETag is stale (a lost reply, or a server that rewrote the file). Write over
             # it only if the head there is not ahead of us: then another installation uses our id.
             current = self.transport.get(path)
@@ -791,6 +832,7 @@ class Device:
                 if theirs and theirs["seq"] > body["seq"]:
                     raise DuplicateDevice(f"another installation publishes as {self.id}") from None
             self.head_etag = self.transport.replace(path, encode("head", self.id, body), current[1] if current else None)
+        self.head_dirty = False
         self.save_profile()
 
     # --- reading the other devices
@@ -853,10 +895,12 @@ class Device:
                     if got is None:
                         raise SyncError("segment vanished")
                     body = decode(got[0], "segment", dev)
-                    ops = body["ops"]
-                    if (body["first"], body["last"]) != (first, last) or len(ops) != last - first + 1 or \
-                            [dot_parts(o["dot"]) for o in ops] != [(dev, s) for s in range(first, last + 1)]:
+                    ops = body.get("ops") if isinstance(body, dict) else None
+                    if not isinstance(ops, list) or (body.get("first"), body.get("last")) != (first, last) or \
+                            len(ops) != last - first + 1:
                         raise SyncError("segment does not match its name")
+                    for i, op in enumerate(ops):
+                        check_op(op, dev, first + i)
                 except (DuplicateDevice, AuthError):
                     raise
                 except SyncError as e:
@@ -884,7 +928,7 @@ class Device:
                 cache[dev] = etag
             else:
                 cache.pop(dev, None)
-        changed = applied or joined != self.joined
+        changed = applied or joined != self.joined or self.head_dirty
         self.state, self.hlc, self.joined, self.head_cache = state, hlc, joined, cache
         self.stats["applied_ops"] += applied
         self.save_profile()

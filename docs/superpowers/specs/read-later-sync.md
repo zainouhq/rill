@@ -2,8 +2,17 @@
 
 > **Status: recommendation. Transport decision pending Peter.**
 > This document recommends a transport. It does not choose one. RILL-57 (merge) and RILL-58
-> (shipping sync) wait for Peter's decision. Everything below except the transport choice was
-> tested with the prototype in `tests/fixtures/readlater-sync/`.
+> (shipping sync) wait for Peter's decision.
+>
+> **Prototyped and tested** in `tests/fixtures/readlater-sync/`: the storage layout, both
+> transports against local stand-ins, the merge, compaction and retention, and the export format
+> (generated and compared, not imported).
+>
+> **Designed but not prototyped:**
+> - gzip snapshots, the polling and batching intervals, and the compaction trigger;
+> - disconnect, recovered-note dismissal, and refusing ops from the far future;
+> - tag rename and merge;
+> - the export command and an importer.
 
 ## Recommendation in one paragraph
 
@@ -37,11 +46,11 @@ happens in another program that Rill cannot see.
 | Data | Syncs | Notes |
 | --- | --- | --- |
 | Saved item: link, each save's `uid`, first-saved time | yes | The link is the record's identity, as `guid = url` is for Store. `uid` is `saved_items.uid` (RILL-54). A link saved on two devices before they met becomes one item with both uids. |
-| Read and starred | yes | Last writer wins. Saving again marks it unread, as locally. |
+| Read and starred | yes | Last writer wins. Saving again marks it unread, as locally. Each save's time travels, so both the first-saved time and the last save (Rill's list order) follow. |
 | Title | yes | From the save or a later extraction. Last writer wins. Author is re-extracted locally. |
 | Deletion | yes | A tombstone, kept for the retention period. |
 | Tags | yes | Label per tag key plus the item's membership. The sender computes the key (`Store::tagKey`), so devices with different Unicode tables never split a tag. Last writer wins per item and tag. A rename travels as a tag-on with the new label for each item that has the tag (labels are last writer wins per key); a merge travels as untag and tag. |
-| Highlights and notes (RILL-55) | yes | Highlight `uid`, quote, prefix, suffix, offsets, `text_hash` and the note text, including conflicting versions. |
+| Highlights and notes (RILL-55) | yes | Highlight `uid`, quote, prefix, suffix, offsets, `text_hash` and the note text, including conflicting versions. The synced anchor is the one the highlight was made with and is never rewritten. RILL-55's re-anchoring after re-extraction (`Store::moveHighlights`) changes only a local placement stored beside it; otherwise one dot would carry different content on different devices. Created and updated times come from the ops' HLCs. |
 | Article body (`content_html`, `reader_html`, `body_text`) | **no** | Each device extracts the page itself. |
 | Offline image copies (RILL-53) | no | Local cache. |
 | Feed articles, Local, FreshRSS and Miniflux accounts, subscriptions, folders | no | Sync is scoped to Read Later only. |
@@ -78,8 +87,11 @@ Every file is a JSON envelope with these fields:
 
 A reader hashes the bytes it received and never re-serializes, so a C++ writer and a Python or
 other reader agree. The checksum detects damage, not forgery: anyone who can write to the location
-can write ops, including deletes. Apply re-validates what arrives anyway: links must be http or
-https (`normalizeWebUrl`'s rule) and titles are shown as plain text.
+can write ops, including deletes. Apply re-validates what arrives anyway:
+- links must be http or https (`normalizeWebUrl`'s rule; the prototype refuses any other scheme);
+- titles are shown as plain text;
+- RILL-57 caps the lengths of tags, notes, quotes and titles, and the number of conflicting copies
+  kept per note.
 
 A snapshot's name includes a hash of its bytes, so a rewritten snapshot never reuses a name.
 
@@ -89,10 +101,12 @@ A reader applies nothing from a file that:
 - fails its checksum;
 - names another device;
 - does not match its file name;
-- has a newer `version`.
+- has a newer `version`;
+- contains an op this version cannot apply: an unknown type, a missing field, a dot that does not
+  match its place, or a link that is not http or https.
 
-In those cases the reader also stops reading that device's later files and retries on the next
-sync. This is the only place an interrupted or corrupted write can surface, and it surfaces as
+In those cases the reader also stops reading that device's later files, reports why, and retries
+on the next sync. Other devices' files still apply. This is the only place an interrupted or corrupted write can surface, and it surfaces as
 "not yet".
 
 ### Ops
@@ -118,7 +132,8 @@ A device writes its unsent ops as one new segment with a create-only write:
 
 Then it updates its head. The segment's name and bytes depend only on its ops, so a retry after
 a crash writes the same file. If the file is already there and identical, the retry has no
-effect.
+effect. A head write that fails after its segment landed is remembered with the outbox and retried
+on the next sync. Until then, readers that cached the old head would not look for the segment.
 
 A damaged file at the device's own name, or under another range starting at the same sequence,
 is its own earlier attempt: it is replaced or removed, so readers never stop at it.
@@ -186,7 +201,10 @@ The rules:
     devices that had discarded different losers disagree; the property test found this too.
   - Labels: last writer wins per key.
 - **Notes:** a multi-value register. Each edit names every version it saw, and those are dropped
-  the same way. Concurrent edits of
+  the same way. A note edit also carries its highlight's own dot. If compaction dropped the
+  highlight (with a delete the note never saw) while a save the delete never saw kept the item,
+  the note is listed with the recovered notes instead of disappearing. A note whose highlight has
+  not arrived yet waits. Concurrent edits of
   one note keep both texts: the later is shown and the other is listed as a conflicting copy.
   **No note text is lost silently.**
 - **Highlight removal** removes only what the removing device saw. A concurrent note edit keeps
@@ -207,8 +225,9 @@ The rules:
 - **Compaction** expires a tombstone only when the compacting device has applied everything the
   delete saw. Otherwise a write the delete covered could arrive after the tombstone is gone and
   bring the item back on that device alone; the property found this too. Expiry drops the
-  tombstone and every component the delete saw, and keeps replaced-value entries until they are
-  covered. On a record left with no saves, compaction also drops read, starred, title and tag
+  tombstone and every component the delete saw. It keeps replaced-value and replaced-note
+  entries until they are covered: a version the delete never saw may still arrive, and it must
+  stay replaced. On a record left with no saves, compaction also drops read, starred, title and tag
   values from devices that were away, which can never show again. Only notes remain, as recovered
   notes.
 - **Compaction and a concurrent re-save:** a re-save the delete never saw, arriving after the
@@ -227,7 +246,7 @@ The rules:
 | --- | --- | --- |
 | **Availability, Linux** | Any WebDAV server: Nextcloud and ownCloud (app passwords), Fastmail Files, Koofr, Apache `mod_dav`, nginx with the `dav-ext` module (plain nginx dav lacks `PROPFIND`), `rclone serve webdav` (which also fronts Google Drive, S3, Dropbox and more). Qt Network supports custom verbs (`PROPFIND`, `MKCOL`); no new dependency. | Any tool that syncs a folder: Syncthing, the Nextcloud client, Dropbox, Insync, `rclone bisync`. The user installs and configures it on every device. |
 | **Availability, macOS** | Same code path (QNetworkAccessManager). *Unverified.* | iCloud Drive, Dropbox, Google Drive, Syncthing. iCloud and Dropbox "online-only" placeholders may block or fail reads; Rill would need to handle them. *Unverified.* |
-| **Data exposure** | The server operator, and anyone holding the credential, sees links, titles, tags and notes. Requires HTTPS except on loopback (Rill's Miniflux rule). | Whatever the tool's provider sees: Syncthing only the user's devices; Dropbox, iCloud and Google their own servers. Any local process can read the folder. |
+| **Data exposure** | The server operator, and anyone holding the credential, sees links, titles, read and starred state with times, tags, highlighted quotes with their context, and notes. Requires HTTPS except on loopback (Rill's Miniflux rule). | Whatever the tool's provider sees: Syncthing only the user's devices; Dropbox, iCloud and Google their own servers. Any local process can read the folder. |
 | **Credentials** | Username and app password in the Secret Service (`secret-tool`, as `MinifluxKeyring`) on Linux and in the Keychain on macOS; never in SQLite or settings. Loss of authorization is a 401: the edit waits in the outbox (tested). | None in Rill: the folder path lives in settings. Authorization lives in the other tool, invisible to Rill. |
 | **Atomic writes** | The server decides. Most write to a temporary file and rename, but it is not guaranteed: the stand-in's non-atomic mode left a truncated file at the final name. Covered by checksums and create-only names (tested). | `link()`/`rename()` is atomic on the local disk. The sync tool may expose partial or out-of-order files (some clients, network file systems); covered by checksums and head-after-segment handling (tested). |
 | **Concurrent writers** | `If-None-Match: *` and `If-Match` are enforced by the server (412 when a write would lose an update). The layout avoids shared files anyway. | No locking across devices. Two writers to one file produce conflict copies (tested with a shared-file control). The layout never shares a file. |
@@ -271,15 +290,18 @@ transports converge to the same library.
 | Scenario | Shown |
 | --- | --- |
 | Independent offline edits (`offline_edits`) | Star on one device and read on the other both apply. A tag added on one and removed on the other both apply. Concurrent note edits keep both texts (one shown, one as a conflict). Device b's clock is 2 h behind: its unstar, made after seeing a's star, still wins (HLC). Re-applying every segment from the start changes nothing. |
-| Interrupted writes (`interrupted_writes`) | A publish stopped mid-write changes nothing elsewhere; the retry lands once. A truncated copy (folder) or truncated upload at the final name (non-atomic WebDAV) is skipped with a reason, then applied once complete. A head delivered before its segment applies nothing until the segment arrives. A crash after the upload but before recording it re-sends the identical segment: applied exactly once. A crash mid-pull leaves the previous library. A newer format version and a checksum mismatch are refused without changes. A copied profile making two edits is stopped from publishing and from pulling, and the first writer's segment stays intact. A segment request that times out applies nothing, and the next pull fetches it, after a restart too. |
+| Interrupted writes (`interrupted_writes`) | A publish stopped mid-write changes nothing elsewhere; the retry lands once. A truncated copy (folder) or truncated upload at the final name (non-atomic WebDAV) is skipped with a reason, then applied once complete. A head delivered before its segment applies nothing until the segment arrives. A crash after the upload but before recording it re-sends the identical segment: applied exactly once. A crash mid-pull leaves the previous library. A newer format version and a checksum mismatch are refused without changes. A copied profile making two edits is stopped from publishing and from pulling, and the first writer's segment stays intact. A segment request that times out applies nothing, and the next pull fetches it, after a restart too. A head write that fails after its segment landed is written by the next sync. A segment with an op of an unknown type stops only its device; other devices' changes still apply. |
 | Simultaneous saves (`simultaneous_saves`) | Both devices publish at the same moment. The same link saved on both becomes one item with both uids and both tags; different links both arrive; no conflict copies. Control with one shared file: over WebDAV without `If-Match` the second writer silently replaced the first; with `If-Match` it got 412. In a synced folder the tool kept one version and made `library.sync-conflict-1-a.json`. |
 | A deleted item (`deleted_item`) | a deletes an item while b, offline, stars, tags and annotates it. The item stays deleted on both, and b's note is listed as recoverable. A delete made after seeing everything leaves nothing to recover. b saving the link again revives it under the same uid with its tags and notes, unread. |
 | Re-save after collection (`resave_after_collection`) | a deletes an item while b, offline, saves the link again and tags it. A third device c has read all of a's segments. a's tombstone expires and a compacts. c, missing nothing, still joins the new snapshot. b returns. On all three devices the link stays, with only b's later tag. |
 | Repeated compaction (`repeat_compaction`) | a compacts twice at the same sequence, the second time after the tombstone expired. The new snapshot takes a new name. On the folder transport it first reaches c truncated: c joins nothing and does not mark the head seen, then joins it once complete. All three devices drop what the delete saw. |
 | Snapshot bootstrap with a slow clock (`skewed_bootstrap`) | c's clock runs 2 h behind and it learns the library from a's snapshot alone. Its HLC catches up with a's, so its relabel and retitle a minute later win on every device. Fifty star toggles leave one value and no replaced entries on every device. |
+| A note after collection (`note_after_collection`) | a deletes an item; b, offline, rewrites a note, adds a highlight with a note and saves the link again; a compacts after expiry. The new highlight stays on the kept item, and the rewrite of the highlight the delete removed is listed as a recovered note. |
+| Replaced note and compaction (`superseded_after_compaction`) | b replaces a's note while c, which has b's files but not a's, deletes the item and compacts after expiry. a's replaced version does not come back on any device. |
 | Stale device reconnect (`stale_reconnect`) | b is away 200 days with unsent edits. Meanwhile a deletes an item, keeps editing and compacts: its segments go, and the expired tombstone goes. b returns: the item does not come back. b's read mark and tag arrive. b's note on the removed item is kept as a recovered note. A third, new device converges from the snapshot, and the export is identical on all three. |
 | Lost authorization (`lost_authorization`, WebDAV) | A revoked password gives 401; the edit waits in the outbox and is sent after signing in again. |
 | Convergence property | 2,000 random three-device histories in CTest (24,000 run by hand): saves, edits, tags, highlights, notes, removals, deletes and compactions, with clock skew, exchanged in random partial orders. Every device and a join of the whole libraries as snapshots show the same library. A fresh device replaying all journals in another order, twice, does too whenever nothing was compacted. |
+| Device property | 300 random three-device histories in CTest (2,400 run by hand, with three and four devices) through the real publish, pull and compaction over one shared folder, with clock skew and expiring tombstones. Every device ends with the same library, and every note version that no edit replaced and no delete saw is shown: on an item, with a deleted item or as a recovered note. Adapted from the stress test the Fable review ran. |
 
 Mutation checks, run by hand on the final version: each rule broken on purpose made the scenarios
 or the property fail.
@@ -295,19 +317,30 @@ or the property fail.
 - turning off the duplicate-device checks;
 - registers that keep only the winning value (23 of 3,000 histories diverge).
 
-Checking the prototype found nine problems in earlier versions, all fixed with a regression
-above. An adversarial sequence and the randomized property found four:
+Checking the prototype found fourteen problems in earlier versions, all fixed with a regression
+above.
+
+An adversarial sequence and the randomized property found four:
 - registers that kept only the winner;
 - joining snapshots only after a gap;
 - records keyed by uid;
 - expiring a tombstone before having what the delete saw.
 
-The independent review (Claude Opus 5.5) found five more:
-- a snapshot rewritten under the same name was never joined again;
+The independent review found nine more. Claude Opus 5.5 and Claude Fable 5.2 both reported the
+first four; Fable alone reported the last four:
+- a snapshot rewritten under the same name was never joined again, and a snapshot that arrived
+  after its head was never joined;
 - a failed request during a pull hid the other device's edits;
-- a copied profile went undetected when its segment names differed;
+- a copied profile or restored backup went undetected when its segment names differed;
 - joining a snapshot did not advance the HLC;
-- replaced values and note versions grew without bound.
+- replaced values and note versions grew without bound (Opus);
+- a note on a highlight that compaction dropped vanished from a kept item and from the export;
+- compaction lost replaced-note entries, so a replaced version came back on some devices;
+- a failed head write left a landed segment unannounced;
+- one malformed op stopped all syncing.
+
+A test written for the last two found one more: a head write treated any error as a stale ETag
+and overwrote the head after a 503.
 
 ## Resource limits
 
@@ -316,10 +349,10 @@ note on every other item, 6,000 ops). These are Python numbers; C++ over SQLite 
 
 | | Measured | Recommended limit |
 | --- | --- | --- |
-| Segment | 500 ops: 179 KiB, 13 KiB gzipped | At most 500 ops per segment |
-| Snapshot | 1.63 MB, 154 KiB gzipped (about 855 bytes per item raw, 80 gzipped) | Gzip snapshots; one per device |
-| Joining a 2,000-item snapshot into an empty library | 48 ms | — |
-| One item after 1,000 more read toggles | 946 bytes, then 951 bytes | — |
+| Segment | 500 ops: 180 KiB, 13 KiB gzipped | At most 500 ops per segment |
+| Snapshot | 1.65 MB, 158 KiB gzipped (about 870 bytes per item raw, 80 gzipped) | Gzip snapshots; one per device |
+| Joining a 2,000-item snapshot into an empty library | 56 ms | — |
+| One item after 1,000 more read toggles | 963 bytes, then 968 bytes | — |
 | Idle poll, 2 devices | 2 requests: one `PROPFIND`, one `GET` that returns 304 | Poll every 5 min while Rill runs, and 10 s after a local change |
 | Publishing one edit | 2 `PUT`s (segment, head); `MKCOL` only the first time | Batch edits made within 10 s |
 | Pulling one new segment | 5 requests: `PROPFIND` devices, `GET` head, `PROPFIND` its directory, `GET` segment, `PUT` own head | — |
@@ -341,24 +374,27 @@ which removes the note versions on a collected record (RILL-57; not prototyped).
 
 ## Export path
 
-`rill export --read-later FILE`, and Settings → Read Later → Export, write
-`rill-readlater-export` version 1 JSON. It contains:
+Proposed for RILL-58: `rill export --read-later FILE`, and Settings → Read Later → Export, write
+`rill-readlater-export` version 1 JSON. Today `rill export` writes Local's subscriptions only, and
+the prototype generates the format but has no importer. It contains:
 
 - every saved item with link, title, saved-at, read, starred, tags, highlights and notes,
   including conflicting copies;
 - recovered notes.
 
 The export works whether or not sync is on, and is the same on every synced device (tested). It
-is the format a person keeps and the import path for a new library. Netscape bookmark HTML for
+is the format a person keeps, and the intended import path for a new library. Netscape bookmark HTML for
 other apps can follow. Bodies are not exported; the links are.
 
 ## Turning it off
 
 - **Default:** sync is off. Read Later stays local-only until a person connects a location in
   Settings.
-- **Disconnect:** stops every request at once and keeps the local library as it is. An option
-  also removes this device's files from the location (its `devices/<id>/` directory). Other
-  devices keep what they already merged.
+- **Disconnect:** stops every request at once and keeps the local library as it is. The device's
+  files stay at the location. Removing them is not offered: they may hold the only copy of its
+  edits that a device joining later could read. A device joining after that would get none of
+  them (the review showed this). Removal can come later, once another device has written a
+  snapshot that covers this device's edits.
 - **Scope:** only Read Later items and their tags and annotations sync (see the table above). Feed
   articles and every other account never leave the device.
 
@@ -379,8 +415,11 @@ other apps can follow. Bodies are not exported; the links are.
 - **Scale and clocks:** libraries above 2,000 items; C++ performance. Clocks set far into the
   future: an HLC would carry that time, and a tombstone dated in the future expires late.
   RILL-57 should refuse ops dated more than a day ahead of the receiving device's clock.
-- **The prototype's test outside this machine:** only Python 3.14 on Linux ran it. CTest also runs
-  it in the AppImage build and in `scripts/check.sh` on macOS when Python 3.9 or later is present.
+- **The prototype's test outside this machine:** only Python 3.14 and 3.12 on Linux ran it. CTest
+  also runs it in the AppImage build and in `scripts/check.sh` on macOS when Python 3.9 or later
+  is present; without Python, CMake says it was not registered. In the AppImage build it now
+  gates the release like every other test. It uses only temporary directories and loopback, and
+  its seeds are fixed.
 - **File systems without hard links:** the folder transport's create-only write uses `link()`.
   FAT, exFAT, SMB and some FUSE mounts lack it; RILL-58 needs a fallback (an exclusive create of
   the final name with `O_EXCL`, written through a temporary file first where possible).

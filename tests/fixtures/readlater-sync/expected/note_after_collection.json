@@ -1,0 +1,96 @@
+{
+  "deleted": [],
+  "items": [
+    {
+      "highlights": [
+        {
+          "conflicts": [],
+          "id": "45b8ab4dd0a7f958be36172fe363586f",
+          "note": null,
+          "quote": "order events by what each device has seen"
+        }
+      ],
+      "read": false,
+      "saved_at": 1797724920000,
+      "starred": false,
+      "tags": [
+        "Design"
+      ],
+      "title": "Clocks lie",
+      "uid": "043d9c170aa5c477c613eb198ed26f47",
+      "uids": [
+        "043d9c170aa5c477c613eb198ed26f47"
+      ],
+      "url": "https://example.org/articles/clocks-lie"
+    },
+    {
+      "highlights": [],
+      "read": false,
+      "saved_at": 1797724860000,
+      "starred": false,
+      "tags": [
+        "Design",
+        "later"
+      ],
+      "title": "Offline first, honestly",
+      "uid": "05a2f44b930875550d0abfa9cbda00f7",
+      "uids": [
+        "05a2f44b930875550d0abfa9cbda00f7"
+      ],
+      "url": "https://example.org/articles/offline-first"
+    },
+    {
+      "highlights": [
+        {
+          "conflicts": [],
+          "id": "0b07502ed4c6eb9c933106745b3ce9b3",
+          "note": "A new note on b.",
+          "quote": "Every sync system"
+        }
+      ],
+      "read": false,
+      "saved_at": 1797721440000,
+      "starred": false,
+      "tags": [],
+      "title": "https://example.org/articles/plain-text-sync",
+      "uid": "fec20c5fce5b14fe6dd09a3531cd3165",
+      "uids": [
+        "fec20c5fce5b14fe6dd09a3531cd3165"
+      ],
+      "url": "https://example.org/articles/plain-text-sync"
+    },
+    {
+      "highlights": [
+        {
+          "conflicts": [],
+          "id": "1cf6c99fac348ff078b0b7d2701906fe",
+          "note": "This is the hard part.",
+          "quote": "must stay deleted"
+        }
+      ],
+      "read": false,
+      "saved_at": 1797724980000,
+      "starred": true,
+      "tags": [],
+      "title": "Tombstones and the stale replica",
+      "uid": "a2fd27c412228a2c06a6182b5e3d22f2",
+      "uids": [
+        "a2fd27c412228a2c06a6182b5e3d22f2"
+      ],
+      "url": "https://example.org/articles/tombstones"
+    }
+  ],
+  "recovered": [
+    {
+      "notes": [
+        {
+          "conflicts": [],
+          "id": "d1135800d78f14bfeabd32645f3f506f",
+          "note": "Rewritten offline on b.",
+          "quote": "small text records travel well"
+        }
+      ],
+      "url": "https://example.org/articles/plain-text-sync"
+    }
+  ]
+}

@@ -14,20 +14,15 @@ collection with conditional requests. Neither the format nor the merge depends o
 from __future__ import annotations
 
 import base64
-import hashlib
 import http.client
 import os
 import secrets
 import urllib.parse
 import xml.etree.ElementTree as ET
 
-from rlsync import AuthError, Interrupted, SyncError  # noqa: F401 (AuthError is part of this interface)
+from rlsync import AuthError, Conflict, Interrupted, SyncError  # noqa: F401 (errors of this interface)
 
 CONFLICT_MARKERS = (".sync-conflict-", " (conflicted copy", "-conflict-")
-
-
-class Conflict(SyncError):
-    """A conditional write found a different version than expected."""
 
 
 class FolderTransport:
@@ -150,6 +145,7 @@ class WebDavTransport:
         if u.scheme != "https" and u.hostname not in ("127.0.0.1", "::1", "localhost"):
             raise SyncError("WebDAV needs https except on loopback")
         self.host, self.port, self.base = u.hostname, u.port, u.path.rstrip("/")
+        self.https = u.scheme == "https"
         self.auth = "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()
         self.requests = 0
         self.conflict_copies = []
@@ -160,7 +156,8 @@ class WebDavTransport:
 
     def _request(self, method, path, body=None, headers=None, interrupt_after_bytes=None):
         self.requests += 1
-        conn = http.client.HTTPConnection(self.host, self.port, timeout=10)
+        cls = http.client.HTTPSConnection if self.https else http.client.HTTPConnection
+        conn = cls(self.host, self.port, timeout=10)
         h = {"Authorization": self.auth, **(headers or {})}
         try:
             if interrupt_after_bytes is not None:
@@ -250,7 +247,3 @@ class WebDavTransport:
 
     def remove_partials(self, path):
         pass          # a PUT is all or nothing on an atomic server; a truncated one is replaced on retry
-
-
-def content_etag(data: bytes) -> str:
-    return '"' + hashlib.sha256(data).hexdigest()[:20] + '"'

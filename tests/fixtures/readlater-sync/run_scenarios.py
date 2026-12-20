@@ -365,6 +365,42 @@ def scenario_interrupted_writes(w: World):
     b.pull()
     check("after a timeout" in item(b.view(), URLS[2])["tags"], "the next pull, after a restart, fetches it")
 
+    # 9. The segment lands but the head that announces it fails to write: the next sync writes it.
+    a.tag(URLS[3], "unannounced")
+    real_replace = a.transport.replace
+
+    def failing_replace(path, data, etag):
+        if path.endswith("head.json"):
+            a.transport.replace = real_replace
+            raise rlsync.SyncError(f"PUT {path}: 503")
+        return real_replace(path, data, etag)
+    a.transport.replace = failing_replace
+    try:
+        a.publish()
+        raise Failure("the head write should have failed")
+    except rlsync.SyncError:
+        pass
+    a = w.reload("a")
+    check(not a.outbox and a.head_dirty, "the segment is sent; the unwritten head is remembered")
+    a.sync()
+    w.carry()
+    b.pull()
+    check("unannounced" in item(b.view(), URLS[3])["tags"], "the next sync announces the segment")
+
+    # 10. A well-formed segment with an op this version cannot apply stops only that device.
+    bad = rlsync.encode("segment", "dev-x", {"first": 1, "last": 1, "ops": [
+        {"type": "archive", "uid": "0" * 32, "url": URLS[0], "dot": "dev-x:1", "hlc": [START_MS, 0, "dev-x"]}]})
+    a.transport.ensure_dir("devices/dev-x")
+    a.transport.create("devices/dev-x/" + rlsync.segment_name(1, 1), bad)
+    a.tag(URLS[1], "still flowing")
+    a.publish()
+    w.carry()
+    b.pull()
+    check("still flowing" in item(b.view(), URLS[1])["tags"], "other devices' changes still apply")
+    check(any("unknown type" in s for s in b.stats["skipped"]), "the refused op is reported")
+    a.transport.delete("devices/dev-x/" + rlsync.segment_name(1, 1))
+    w.carry()
+
     # 7. A copy of a's profile (a restored backup) publishes as dev-a too: the second one to reach
     #    a segment name stops instead of overwriting the first.
     twin_profile = os.path.join(w.tmp, "profile-a-twin")
@@ -652,6 +688,67 @@ def scenario_skewed_bootstrap(w: World):
     return view
 
 
+def scenario_note_after_collection(w: World):
+    a, b, _ = seed(w)
+    url = URLS[0]
+    h1 = hid_of(a.view(), url, "small text records travel well")
+    # a deletes the item; b, offline, rewrites its note, adds a highlight with a note and saves
+    # the link again. a's tombstone expires and a compacts before b returns.
+    w.clock.advance(HOUR_MS)
+    a.delete(url)
+    b.note(h1, "Rewritten offline on b.")
+    h2 = b.highlight(url, "Every sync system", start=14)
+    b.note(h2, "A new note on b.")
+    b.save(url)
+    a.publish()
+    w.carry()
+    w.clock.advance(200 * DAY_MS)
+    a.compact()
+    w.carry()
+    view = w.converge("a", "b")
+    kept = item(view, url)
+    check(kept and [h["note"] for h in kept["highlights"]] == ["A new note on b."],
+          f"the new highlight stays on the kept item: {kept}")
+    recovered = [n["note"] for r in view["recovered"] for n in r["notes"]]
+    check(recovered == ["Rewritten offline on b."],
+          f"the rewrite of a highlight the delete removed is a recovered note, not lost: {view['recovered']}")
+    w.notes.append(f"note on a highlight collected with the delete: recovered as {recovered}")
+    return view
+
+
+def scenario_superseded_after_compaction(w: World):
+    a, b, _ = seed(w)
+    c = w.device("c")
+    w.converge("a", "b", "c")
+    url = "https://example.org/articles/superseded"
+    b.save(url, "Superseded")
+    hid = b.highlight(url, "quote", start=1)
+    w.round("a", "b", "c")
+    a.note(hid, "N1, replaced later")
+    a.publish()
+    w.carry()
+    b.pull()
+    b.note(hid, "N2 replaces N1")
+    b.publish()
+    w.carry()
+    # c reads b's files but not yet a's (a's directory is late or unreadable), deletes and compacts.
+    devices = c.devices
+    c.devices = lambda: [x for x in devices() if x != a.id]
+    c.pull()
+    c.devices = devices
+    w.clock.advance(HOUR_MS)
+    c.delete(url)
+    c.publish()
+    w.clock.advance(200 * DAY_MS)
+    c.compact()
+    w.carry()
+    view = w.converge("a", "b", "c")
+    check(not [r for r in view["recovered"] if r["url"] == url],
+          f"a note version b replaced does not come back with the compaction: {view['recovered']}")
+    w.notes.append("a version replaced before a compaction that never saw it stays replaced on every device")
+    return view
+
+
 def scenario_lost_authorization(w: World):
     a, b, _ = seed(w)
     a.tag(URLS[0], "while signed out")
@@ -772,6 +869,91 @@ def property_trial(seed: int, tmp: str, trace=None):
     return f"{', '.join(n for n, _ in bad)} differ from device 0 (compacted: {compacted})\n{diff(views[0], bad[0][1])}"
 
 
+def device_property_trial(seed: int, tmp: str):
+    """Random histories through the real Device.publish / pull / compact over one shared folder,
+    with clock skew and expiring tombstones. Every device must end with the same library, and every
+    note version no later edit replaced and no delete saw must be shown somewhere: on an item, with
+    a deleted item, or among the recovered notes. (After a stress test the Fable review ran.)"""
+    import random
+    rng = random.Random(seed)
+    clock = Clock(START_MS)
+    root = os.path.join(tmp, f"store-{seed}")
+    devs = [Device(f"dev-{x}", os.path.join(tmp, f"{seed}-{x}"), clock, FolderTransport(root),
+                   skew_ms=rng.randint(-3, 3) * HOUR_MS, seed=seed * 10 + i) for i, x in enumerate("abc")]
+    for d in devs:
+        d.save_profile = lambda: None
+    urls = [f"https://example.org/p/{i}" for i in range(4)]
+    for _ in range(rng.randint(15, 60)):
+        d = rng.choice(devs)
+        clock.advance(rng.randint(1, 600) * 1000)
+        live = [u for u in urls if rlsync.groups(d.state).get(u)]
+        hls = [h for u in live for h, hv in d.state["items"][u]["highlights"].items() if hv["made"]]
+        r = rng.random()
+        try:
+            if r < 0.15 or not live:
+                d.save(rng.choice(urls), rng.choice([None, "A", "B"]))
+            elif r < 0.25:
+                d.set_read(rng.choice(live), rng.random() < 0.5)
+            elif r < 0.33:
+                d.set_starred(rng.choice(live), rng.random() < 0.5)
+            elif r < 0.42:
+                d.tag(rng.choice(live), rng.choice(["x", "Y", "z z"]), on=rng.random() < 0.7)
+            elif r < 0.50:
+                d.highlight(rng.choice(live), rng.choice(["one", "two"]), start=rng.randint(0, 50))
+            elif r < 0.60 and hls:
+                d.note(rng.choice(hls), f"note {rng.randint(0, 999)}")
+            elif r < 0.63 and hls:
+                d.unhighlight(rng.choice(hls))
+            elif r < 0.70:
+                d.delete(rng.choice(live))
+            elif r < 0.80:
+                d.publish()
+            elif r < 0.93:
+                d.pull()
+            else:
+                if rng.random() < 0.6:
+                    clock.advance(200 * DAY_MS)
+                d.compact()
+        except KeyError:
+            pass
+    for _ in range(4):
+        for d in devs:
+            d.sync()
+    views = [d.view() for d in devs]
+    if any(v != views[0] for v in views):
+        bad = next(v for v in views if v != views[0])
+        return f"devices differ\n{diff(views[0], bad)}"
+    shown = json.dumps(views[0], ensure_ascii=False)
+    st = devs[0].state
+    for rec in st["items"].values():
+        seen = rlsync.seen_by(rec["deletes"]) if rec["saves"] and rlsync.is_deleted(rec) else {}
+        for h in rec["highlights"].values():
+            if h["removals"]:
+                continue
+            for dot, (text, _) in h["notes"].items():
+                if dot not in h["superseded"] and not rlsync.covered(dot, seen) and json.dumps(text) not in shown:
+                    return f"note {text!r} ({dot}) is kept but shown nowhere"
+    return None
+
+
+def property_devices(trials=300, seed=57):
+    tmp = tempfile.mkdtemp(prefix="rill-56-devices-")
+    failures = 0
+    try:
+        for trial in range(trials):
+            problem = device_property_trial(seed * 100_000 + trial, tmp)
+            if problem:
+                failures += 1
+                print(f"FAIL device property seed {seed * 100_000 + trial}: {problem}")
+                break
+        if not failures:
+            print(f"PASS device property: {trials} random three-device histories through publish, pull and "
+                  "compaction converge and show every kept note")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return failures
+
+
 def property_convergence(trials=2000, seed=56):
     """Random histories that must converge; see property_trial."""
     tmp = tempfile.mkdtemp(prefix="rill-56-property-")
@@ -800,6 +982,8 @@ SCENARIOS = {
     "resave_after_collection": scenario_resave_after_collection,
     "repeat_compaction": scenario_repeat_compaction,
     "skewed_bootstrap": scenario_skewed_bootstrap,
+    "note_after_collection": scenario_note_after_collection,
+    "superseded_after_compaction": scenario_superseded_after_compaction,
     "lost_authorization": scenario_lost_authorization,
 }
 
@@ -905,6 +1089,7 @@ def main():
     failures = run(kinds, args.update_expected, set(args.scenario))
     if not args.scenario:
         failures += property_convergence()
+        failures += property_devices()
     if args.measure:
         measure()
     print("FAILED" if failures else "ALL PASSED", f"({failures} failures)" if failures else "")
