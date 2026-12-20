@@ -987,7 +987,7 @@ Registers registersFrom(const QJsonValue& v, bool text) {
     for (auto it = o.begin(); it != o.end(); ++it) {
         need(validDot(it.key()) && it.value().isArray(), "register");
         const auto a = it.value().toArray();
-        need(a.size() == 2 && isHlc(a.at(1)) && (text ? a.at(0).isString() : a.at(0).isBool()), "register");
+        need(a.size() == 2 && isHlc(a.at(1)) && (text ? shortString(a.at(0), kMaxTitleLength) : a.at(0).isBool()), "register");
         out[it.key()] = {a.at(0), hlcFrom(a.at(1))};
     }
     return out;
@@ -1003,7 +1003,8 @@ Highlight highlightFrom(const QJsonValue& v) {
     const auto notes = o.value("notes").toObject();
     for (auto it = notes.begin(); it != notes.end(); ++it) {
         const auto a = it.value().toArray();
-        need(validDot(it.key()) && it.value().isArray() && a.size() == 2 && a.at(0).isString() && isHlc(a.at(1)),
+        need(validDot(it.key()) && it.value().isArray() && a.size() == 2 && shortString(a.at(0), kMaxNoteLength)
+                 && isHlc(a.at(1)),
              "highlight");
         h.notes[it.key()] = {a.at(0).toString(), hlcFrom(a.at(1))};
     }
@@ -1014,16 +1015,19 @@ Highlight highlightFrom(const QJsonValue& v) {
     }
     need(o.value("hdot").isNull() || isDot(o.value("hdot")), "highlight");
     if (o.value("hdot").isString()) h.hdot = o.value("hdot").toString();
-    need(o.value("note_quote").isNull() || o.value("note_quote").isString(), "highlight");
+    need(o.value("note_quote").isNull() || shortString(o.value("note_quote"), kMaxQuoteLength), "highlight");
     if (o.value("note_quote").isString()) h.noteQuote = o.value("note_quote").toString();
     const auto made = o.value("made");
     if (!made.isNull()) {
         static const QStringList madeKeys{"dot", "end", "prefix", "quote", "start", "suffix", "text_hash"};
         need(made.isObject() && keysOf(made.toObject()) == madeKeys, "highlight");
         const auto m = made.toObject();
-        need(isDot(m.value("dot")) && m.value("quote").isString() && m.value("prefix").isString()
-                 && m.value("suffix").isString() && isInt(m.value("start")) && isInt(m.value("end"))
-                 && m.value("text_hash").isString(),
+        // The limits checkOp sets on a highlight op: a snapshot carries nothing an op could not.
+        need(isDot(m.value("dot")) && shortString(m.value("quote"), kMaxQuoteLength)
+                 && shortString(m.value("prefix"), kMaxContextLength) && shortString(m.value("suffix"), kMaxContextLength)
+                 && isNonNegInt(m.value("start")) && isNonNegInt(m.value("end"))
+                 && m.value("end").toInteger() >= m.value("start").toInteger()
+                 && shortString(m.value("text_hash"), kMaxIdLength),
              "highlight");
         h.made = Anchor{m.value("dot").toString(), m.value("quote").toString(), m.value("prefix").toString(),
                         m.value("suffix").toString(), m.value("start").toInteger(), m.value("end").toInteger(),
@@ -1036,7 +1040,7 @@ Record recordFrom(const QString& url, const QJsonValue& v) {
     static const QStringList keys{"deletes", "highlights", "origin", "read", "replaced", "saves", "starred", "tags", "title", "url"};
     need(v.isObject() && keysOf(v.toObject()) == keys, "record");
     const auto o = v.toObject();
-    need(o.value("url") == QJsonValue(url), "record");
+    need(o.value("url") == QJsonValue(url) && syncableLink(url), "record");
     Record r;
     r.url = url;
     r.origin = dotSet(o.value("origin"), "record metadata");
@@ -1046,7 +1050,8 @@ Record recordFrom(const QString& url, const QJsonValue& v) {
     const auto saves = o.value("saves").toObject();
     for (auto it = saves.begin(); it != saves.end(); ++it) {
         const auto a = it.value().toArray();
-        need(validDot(it.key()) && it.value().isArray() && a.size() == 2 && isInt(a.at(0)) && a.at(1).isString(),
+        need(validDot(it.key()) && it.value().isArray() && a.size() == 2 && isNonNegInt(a.at(0))
+                 && shortString(a.at(1), kMaxIdLength) && !a.at(1).toString().isEmpty(),
              "saves");
         r.saves[it.key()] = {a.at(0).toInteger(), a.at(1).toString()};
     }
@@ -1055,7 +1060,10 @@ Record recordFrom(const QString& url, const QJsonValue& v) {
     r.starred = registersFrom(o.value("starred"), false);
     need(o.value("tags").isObject(), "register");
     const auto tags = o.value("tags").toObject();
-    for (auto it = tags.begin(); it != tags.end(); ++it) r.tags[it.key()] = registersFrom(it.value(), false);
+    for (auto it = tags.begin(); it != tags.end(); ++it) {
+        need(!it.key().isEmpty() && it.key().size() <= kMaxIdLength * 2, "register");
+        r.tags[it.key()] = registersFrom(it.value(), false);
+    }
     need(o.value("deletes").isObject(), "deletes");
     const auto deletes = o.value("deletes").toObject();
     for (auto it = deletes.begin(); it != deletes.end(); ++it) {
@@ -1065,7 +1073,10 @@ Record recordFrom(const QString& url, const QJsonValue& v) {
     }
     need(o.value("highlights").isObject(), "highlights");
     const auto highlights = o.value("highlights").toObject();
-    for (auto it = highlights.begin(); it != highlights.end(); ++it) r.highlights[it.key()] = highlightFrom(it.value());
+    for (auto it = highlights.begin(); it != highlights.end(); ++it) {
+        need(!it.key().isEmpty() && it.key().size() <= kMaxIdLength, "highlights");
+        r.highlights[it.key()] = highlightFrom(it.value());
+    }
     return r;
 }
 
@@ -1074,7 +1085,7 @@ Record recordFrom(const QString& url, const QJsonValue& v) {
 std::optional<Label> labelFromJson(const QJsonValue& v) {
     if (!v.isArray()) return std::nullopt;
     const auto a = v.toArray();
-    if (a.size() != 3 || !a.at(0).isString() || !isHlc(a.at(1)) || !isDot(a.at(2))) return std::nullopt;
+    if (a.size() != 3 || !shortString(a.at(0), kMaxLabelLength) || !isHlc(a.at(1)) || !isDot(a.at(2))) return std::nullopt;
     return Label{a.at(0).toString(), hlcFrom(a.at(1)), a.at(2).toString()};
 }
 
@@ -1098,12 +1109,61 @@ std::optional<Library> libraryFromJson(const QJsonValue& json, QString* error) {
     const auto labels = o.value("labels").toObject();
     for (auto it = labels.begin(); it != labels.end() && t_bad.isEmpty(); ++it) {
         auto label = labelFromJson(it.value());
-        need(label.has_value(), "label");
+        need(label.has_value() && !it.key().isEmpty() && it.key().size() <= kMaxIdLength * 2, "label");
         if (label) lib.labels[it.key()] = std::move(*label);
     }
     if (t_bad.isEmpty()) return lib;
     if (error) *error = QStringLiteral("snapshot is malformed: ") + t_bad;
     return std::nullopt;
+}
+
+namespace {
+struct Highest {
+    const QString& device;
+    qint64 seq = 0;
+    void dot(const QString& d) {
+        const auto parts = parseDot(d);
+        if (parts && parts->first == device) seq = std::max(seq, parts->second);
+    }
+    void entry(const QString& e) { dot(e.mid(e.lastIndexOf(QLatin1Char('|')) + 1)); }
+    void ctx(const Context& c) {
+        const auto it = c.find(device);
+        if (it != c.end()) seq = std::max(seq, it->second);
+    }
+    template <class M> void keys(const M& m) { for (const auto& [d, v] : m) dot(d); }
+};
+}
+
+qint64 highestSeqOf(const QJsonObject& op, const QString& device) {
+    Highest h{device};
+    h.dot(op.value("dot").toString());
+    for (const char* list : {"origin", "bases"})
+        for (const auto& d : op.value(QLatin1String(list)).toArray()) h.dot(d.toString());
+    for (const auto& e : op.value("replaces").toArray()) h.entry(e.toString());
+    if (op.value("hdot").isString()) h.dot(op.value("hdot").toString());
+    h.ctx(ctxFrom(op.value("seen")));
+    return h.seq;
+}
+
+qint64 highestSeqOf(const Library& library, const QString& device) {
+    Highest h{device};
+    h.ctx(library.ctx);
+    for (const auto& [k, l] : library.labels) h.dot(l.dot);
+    for (const auto& [url, r] : library.items) {
+        for (const auto& d : r.origin) h.dot(d);
+        for (const auto& e : r.replaced) h.entry(e);
+        h.keys(r.saves); h.keys(r.title); h.keys(r.read); h.keys(r.starred);
+        for (const auto& [k, t] : r.tags) h.keys(t);
+        for (const auto& [d, del] : r.deletes) { h.dot(d); h.ctx(del.seen); }
+        for (const auto& [hid, hl] : r.highlights) {
+            if (hl.made) h.dot(hl.made->dot);
+            if (hl.hdot) h.dot(*hl.hdot);
+            h.keys(hl.notes);
+            for (const auto& d : hl.superseded) h.dot(d);
+            for (const auto& [d, c] : hl.removals) { h.dot(d); h.ctx(c); }
+        }
+    }
+    return h.seq;
 }
 
 // ---- files --------------------------------------------------------------------------------------

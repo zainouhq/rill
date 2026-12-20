@@ -191,6 +191,11 @@ std::optional<Record> recordFromJson(const QString& url, const QJsonValue& json,
 std::optional<Label> labelFromJson(const QJsonValue& json);
 QJsonArray labelToJson(const Label& label);
 
+// The highest op of `device` that an op or a library names: in a dot, a replaced entry or a context.
+// More than that device has made means another installation uses its id.
+qint64 highestSeqOf(const QJsonObject& op, const QString& device);
+qint64 highestSeqOf(const Library& library, const QString& device);
+
 // Keys sorted, no whitespace, UTF-8.
 QByteArray canonical(const QJsonObject& object);
 QByteArray canonical(const QJsonValue& value);

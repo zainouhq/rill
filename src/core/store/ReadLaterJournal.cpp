@@ -589,6 +589,17 @@ ReadLaterApply Store::applyReadLaterSegment(const QString& device, const QByteAr
         if (!ok) result.error = QStringLiteral("Could not read the library.");
         return result;
     }
+    // Another device cannot have seen ops this library never made: such a file comes from a second
+    // installation using this device id (a copied profile, a restored backup), and applying its
+    // deletes or replacements would discard this library's later edits.
+    for (const auto& op : segment.ops) {
+        if (highestSeqOf(op, self->device) > self->seq) {
+            endBulk(true);
+            return refused(Refusal::Invalid, QStringLiteral("%1 has seen ops of this library that it never made: another "
+                                                            "installation uses the device id %2.")
+                                                 .arg(segmentName(segment.first, segment.last), self->device));
+        }
+    }
     QSet<QString> urls;
     for (const auto& op : segment.ops) urls.insert(op.value("url").toString());
     Library library;
@@ -650,6 +661,11 @@ ReadLaterApply Store::joinReadLaterSnapshot(const QString& device, const QString
         endBulk(true);
         return refused(Refusal::Invalid, self ? QStringLiteral("A snapshot under this library's own device id is never joined.")
                                               : QStringLiteral("Read Later sync is off."));
+    }
+    if (ok && highestSeqOf(decoded.snapshot.library, self->device) > self->seq) {
+        endBulk(true);
+        return refused(Refusal::Invalid, QStringLiteral("%1 has seen ops of this library that it never made: another "
+                                                        "installation uses the device id %2.").arg(name, self->device));
     }
     Library library;
     ok = ok && loadReadLaterLibrary(library, nullptr);

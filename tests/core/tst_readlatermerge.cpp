@@ -314,9 +314,16 @@ private slots:
         QCOMPARE(decodeSnapshot(data, "dev-a", 1000 - 2 * readlater::kDayMs).refusal, Refusal::Ahead);
         QJsonObject body{{"state", toJson(lib)}, {"hlc", QJsonArray{1000, 0}}};
         QCOMPARE(decodeSnapshot(encode("snapshot", "dev-a", body, kFormatVersion + 1), "dev-a").refusal, Refusal::Newer);
+        auto fileRecord = recordToJson(lib.items.at(kOne));
+        fileRecord.insert("url", "file:///etc/passwd");
+        auto longNote = recordToJson(lib.items.at(kOne));
+        longNote.insert("title", QJsonObject{{"dev-a:1", QJsonArray{QString(readlater::kMaxTitleLength + 1, 'x'),
+                                                                     QJsonArray{1000, 0, "dev-a"}}}});
         for (const auto& [path, value] : std::vector<std::pair<QString, QJsonValue>>{
                  {"ctx", QJsonObject{{"../escape", 1}}}, {"labels", QJsonObject{{"k", "not a label"}}},
-                 {"items", QJsonObject{{kOne, QJsonObject{{"url", kOne}}}}}}) {
+                 {"items", QJsonObject{{kOne, QJsonObject{{"url", kOne}}}}},
+                 {"items", QJsonObject{{"file:///etc/passwd", fileRecord}}},       // only http and https, as in ops
+                 {"items", QJsonObject{{kOne, longNote}}}}) {                      // and the same limits
             auto state = toJson(lib).toObject();
             state.insert(path, value);
             body.insert("state", state);
@@ -376,7 +383,7 @@ private slots:
         const auto bTwo = b.article(kTwo);
         QVERIFY(bTwo > 0);
         auto onTwo = anchorOn(bTwo, "kept by b", 9);
-        onTwo.note = "Note on two by b";
+        onTwo.note = "Note on two by b, see dev-a:99999";      // text that looks like a dot is only text
         QVERIFY(b.store.addHighlight(onTwo, b.nowS()) > 0);
         b.store.setStarred(bTwo, true);
         b.store.setStarred(b.article(kOne), false);       // b's clock is 2 h behind, but it saw a's star
@@ -415,7 +422,7 @@ private slots:
         QCOMPARE(deleted.size(), 1);
         QCOMPARE(deleted.at(0).toObject().value("url").toString(), kTwo);
         const auto texts = noteTexts(expected);
-        for (const auto& note : {"Note from a", "Note from b", "Note on two by b"})
+        for (const auto& note : {"Note from a", "Note from b", "Note on two by b, see dev-a:99999"})
             QVERIFY2(texts.contains(QLatin1String(note)), note);
         const auto shared = items.at(0).toObject().value("highlights").toArray().at(0).toObject();
         QCOMPARE(shared.value("note").toString(), QStringLiteral("Note from a"));   // a's edit is later by HLC
@@ -468,12 +475,23 @@ private slots:
         QVERIFY(refused("dev-c", first.at(0), readlater::Refusal::Invalid));
         for (const auto& [field, value] : std::vector<std::pair<QString, QJsonValue>>{
                  {"type", "explode"}, {"url", "file:///etc/passwd"}, {"saved_at", "soon"}, {"uid", QJsonValue()},
-                 {"replaces", QJsonArray{"read"}}}) {
+                 {"replaces", QJsonArray{"read"}},
+                 // Seen ops of a that a never made: another installation publishing as b's peer.
+                 {"seen", QJsonObject{{"dev-a", 999}}}, {"origin", QJsonArray{"dev-a:999"}}}) {
             auto ops = decoded.segment.ops;
             ops[1].insert(field, value);
             QVERIFY2(refused("dev-b", readlater::encodeSegment("dev-b", ops), readlater::Refusal::Invalid), qPrintable(field));
         }
         QVERIFY(refused("dev-b", second.at(0), readlater::Refusal::Gap));
+        // A snapshot that has seen more of a than a made.
+        {
+            Library claimed;
+            claimed.ctx["dev-a"] = 999;
+            const auto data = readlater::encodeSnapshot("dev-b", claimed, kStart, 0);
+            const auto r = a.store.joinReadLaterSnapshot("dev-b", readlater::snapshotName(1, data), data);
+            QVERIFY(!r.ok && r.refusal == readlater::Refusal::Invalid);
+            QCOMPARE(a.everything(), before);
+        }
         ahead.save(kThree);
         QVERIFY(refused("dev-ahead", ahead.publish().at(0), readlater::Refusal::Ahead));
         QVERIFY(refused("dev-a", first.at(0), readlater::Refusal::Invalid));         // never our own ops
