@@ -5,3 +5,14 @@ add_subdirectory(integrations/bar)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_subdirectory(integrations/browser)
 endif()
+
+# The RILL-56 Read Later sync prototype: two simulated devices over a synchronized folder and a
+# loopback WebDAV server. Research code in Python, run so its evidence stays reproducible.
+find_package(Python3 3.9 COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME tst_readlatersync_prototype
+             COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/readlater-sync/run_scenarios.py")
+    set_tests_properties(tst_readlatersync_prototype PROPERTIES TIMEOUT 180)
+else()
+    message(STATUS "Python 3.9 or later not found: tst_readlatersync_prototype (RILL-56 sync prototype) is not registered")
+endif()
