@@ -544,7 +544,10 @@ void MinifluxSource::planChange(const std::shared_ptr<Edit>& edit, const Subscri
     case Kind::RemoveFolder: {
         if (!category) return confirmChange(edit, before, {}, done);
         // Miniflux deletes a category's feeds and all their entries, starred ones included.
-        // Refuse unless the server lists the category as empty.
+        // Refuse unless the server lists the category as empty. A feed another client moves
+        // in after this listing is still deleted: no supported version can delete a category
+        // only while it is empty, and the Google Reader API's disable-tag, which moves feeds
+        // out first, loses such a feed too (RILL-65).
         int feeds = 0;
         for (auto it = before.feedFolderRemoteIds.cbegin(); it != before.feedFolderRemoteIds.cend(); ++it)
             feeds += it.value() == change.folderRemoteId;
@@ -646,6 +649,20 @@ void MinifluxSource::confirmChange(const std::shared_ptr<Edit>& edit, const Subs
     case Kind::RenameFolder: matched = category && category->title == change.title; break;
     case Kind::RemoveFolder: matched = !category; break;
     case Kind::CreateFolder: break;
+    }
+    if (matched && change.kind == Kind::RemoveFolder && !missing.isEmpty()) {
+        // Another client moved these feeds into the category after the listing, and Miniflux
+        // deleted them with it. The category is gone, so a retry would not help.
+        QStringList titles;
+        for (const auto& local : m_store.feeds(m_account.id))
+            if (missing.contains(local.remoteId)) titles << QStringLiteral("“%1”").arg(local.title);
+        const auto lost = titles.size() == 1 && missing.size() == 1 ? titles.first()
+                                                                     : QStringLiteral("%1 feeds").arg(missing.size());
+        return done(Result<Unit>::failure(
+            QStringLiteral("Miniflux removed the category, but %1 %2 gone from the server too. Another client may have "
+                           "moved %3 into the category meanwhile. Refresh to update Rill.")
+                .arg(lost, missing.size() == 1 ? QStringLiteral("is") : QStringLiteral("are"),
+                     missing.size() == 1 ? QStringLiteral("it") : QStringLiteral("them"))));
     }
     if (!matched || !missing.isEmpty()) {
         const bool definite = !writeError.isEmpty() && !writeError.startsWith("network:") && !writeError.startsWith("bad response:");

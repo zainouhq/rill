@@ -65,7 +65,9 @@ FakeMinifluxServer::FakeMinifluxServer() {
         const bool starredOnly = q.queryItemValue("starred") == "true";
         if (starredOnly && omitStars) return {200, R"({"total":0,"entries":[]})", {}};
         const bool unreadOnly = q.queryItemValue("status") == "unread";
-        const QList<qint64> ids = starredOnly ? sorted(starred) : unreadOnly ? sorted(unread)
+        // Every entry belongs to feed 3, and Miniflux deletes entries with their feed.
+        const bool held = std::any_of(feeds.cbegin(), feeds.cend(), [](const Feed& f) { return f.id == 3; });
+        const QList<qint64> ids = !held ? QList<qint64>{} : starredOnly ? sorted(starred) : unreadOnly ? sorted(unread)
                                                                             : QList<qint64>{21, 22, 9007199254740993LL};
         if (onPage) onPage();
         if (offset > 0) {
