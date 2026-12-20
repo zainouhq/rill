@@ -62,6 +62,20 @@ out = subprocess.run([sys.argv[1], '--browser-host', '--db', db, 'chrome-extensi
 reply = json.loads(out[4:4 + struct.unpack('=I', out[:4])[0]])
 assert reply['ok'] is False and reply['error'] == 'failed' and 'No library' in reply['detail'], reply
 PY
+# Registering from the image names the image itself (AppRun trusts the runtime's APPIMAGE only for its own
+# folder), and the registration's uninstall removes it.
+registration=$(mktemp -d)
+mkdir -p "$registration/.config/chromium"
+for args in "--browser chromium" "--uninstall"; do
+    # shellcheck disable=SC2086 # two words, on purpose
+    HOME=$registration XDG_CONFIG_HOME=$registration/.config XDG_DATA_HOME=$registration/.local/share \
+        "$dist/$name" --browser-host-install $args >/dev/null
+    if [[ $args != --uninstall ]]; then
+        grep -qF "'$dist/$name' '--browser-host'" "$registration/.local/share/rill-browser-host/rill-browser-host"
+    fi
+done
+test ! -e "$registration/.local/share/rill-browser-host"
+rm -rf "$registration"
 rm -f "$build/preview.png"
 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
     QTWEBENGINE_CHROMIUM_FLAGS="--no-sandbox --disable-gpu" \

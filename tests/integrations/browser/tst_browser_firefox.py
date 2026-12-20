@@ -195,6 +195,17 @@ def main():
         t.check('link only: says the link was saved', title == 'Saved the link to Read Later', title)
         t.check('link only: stored', fixture.url('/missing') in fixture.saved_urls().values())
 
+        # The registered host deleted (a removed package, an AppImage updated to a new file name): the
+        # launcher answers for it, and Firefox reads that answer.
+        gone = Path(fixture.root) / 'gone' / 'rill-browser-host'
+        gone.parent.mkdir()
+        shutil.copy(fixture.host, gone)
+        fixture.install('firefox', host=gone)
+        gone.unlink()
+        browser.open(fixture.url('/article'))
+        title = browser.click()
+        t.check('host deleted: says Rill was not found', title == "Rill wasn't found", title)
+
         fixture.uninstall()
         if registered:
             t.skip('removed host', f'Rill\'s package registers its host in {registered[0]}')

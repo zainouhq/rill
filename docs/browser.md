@@ -80,10 +80,16 @@ Extension Shortcuts** on `about:addons`.
 
 Remove the extension from the browser's extensions page. To remove the host:
 
-- Installed with `install.sh` or the AppImage: run `install.sh --uninstall`, or
-  `Rill-0.1.0-x86_64.AppImage --browser-host-install --uninstall` (any version's AppImage does). It removes the launcher, the extension copy and
-  every manifest it wrote.
-- With the Arch package: the host is part of Rill and goes when you uninstall Rill.
+- Registered with `install.sh` or the AppImage: run
+  `~/.local/share/rill-browser-host/install.sh --uninstall`, the copy registering left there, which works
+  even after Rill or the AppImage is gone. `install.sh --uninstall` from Rill, or
+  `Rill-0.1.0-x86_64.AppImage --browser-host-install --uninstall`, does the same. It removes
+  `~/.local/share/rill-browser-host` (the launcher, the extension copy and the script) and the manifest it
+  wrote for each browser: `org.rill.browser_host.json` in `~/.config/chromium/NativeMessagingHosts`,
+  `~/.config/google-chrome/NativeMessagingHosts`, `~/.config/BraveSoftware/Brave-Browser/NativeMessagingHosts`
+  and `~/.mozilla/native-messaging-hosts`. Deleting those by hand does the same.
+- With the Arch package: the host and its registration for all users are part of Rill and go when you
+  uninstall Rill. A registration you added for Brave stays: remove it as above.
 
 Removing the host leaves Rill and its library untouched. Without the host, the popup says "Rill's browser
 host isn't installed".
@@ -94,13 +100,13 @@ host isn't installed".
 | --- | --- |
 | Rill's browser host isn't installed | Install Rill's package, or register the host as above. |
 | Rill's browser host doesn't accept this extension | The host was registered for another extension ID. Load the extension from Rill's folder, then run `install.sh` again. |
-| Rill wasn't found | The registered Rill, AppImage or host moved, was updated to a new file or was removed: the popup names the path. Run `install.sh` or `--browser-host-install` again from the Rill you now use, or `install.sh --uninstall` if you removed Rill. |
+| Rill wasn't found | The registered Rill, AppImage or host moved, was updated to a new file or was removed: the popup names the path. Run `install.sh` or `--browser-host-install` again from the Rill you now use, or remove the registration (above) if you removed Rill. |
 | Rill's browser host stopped | The host could not run at all, with the browser's own message. Register it again as for "Rill wasn't found". |
 | This extension is older than Rill | Load the extension again from Rill's folder (above). |
 | Rill's browser host is out of date | Update Rill, so that its host matches the extension. |
 | This Rill is too old to save tabs | Update Rill: the host needs `rill save`. |
-| Rill couldn't save this page | Rill's reason follows. "No library" means Rill has not been opened yet: open it once. |
-| Rill took too long | Rill waited for a running window or another Rill command for two minutes. The save can still finish: check Read Later. |
+| Rill couldn't save this page | Rill's reason follows. "No library" means Rill has not been opened yet: open it once. "Timed out" means another Rill command held the library for two minutes and nothing was saved: save again when it is done. |
+| Rill took too long | The open Rill window took the save but did not answer within two minutes. It can still finish: check Read Later. |
 | Rill can't save this page | The tab is not an http or https page. |
 
 ## How it fits together

@@ -90,8 +90,10 @@ QJsonObject replyFor(const RillResult& result) {
     // A Rill without `save` (before RILL-47) reports a usage error, or an unknown option before the command line.
     if (result.exitCode == 2 || (result.exitCode != 0 && result.err.contains("Unknown option")))
         return failure(Error::Unsupported, reason);
-    // Rill gave up waiting, for the window or the library: the save may still finish.
-    if (result.exitCode != 0 && reason.startsWith(u"Timed out after")) return failure(Error::Timeout, reason);
+    // Rill gave up waiting for a window that took the request: the save may still finish. Without "may still
+    // finish" (waiting for the library itself) nothing was saved, which is a failure.
+    if (result.exitCode != 0 && reason.startsWith(u"Timed out after") && reason.contains(u"may still finish"))
+        return failure(Error::Timeout, reason);
     if (result.exitCode != 0) return failure(Error::Failed, reason);
 
     // The acknowledgement is Rill's last line on standard output.

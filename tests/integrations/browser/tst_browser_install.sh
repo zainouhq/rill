@@ -93,7 +93,8 @@ env = dict(os.environ, FAKE_RILL_MODE=mode, FAKE_RILL_DIR=os.environ['FAKE_RILL_
 out = subprocess.run([launcher, 'chrome-extension://defnchfghchileojeakfgljbkcclmgco/'], input=struct.pack('=I', len(body)) + body,
                      capture_output=True, env=env, timeout=60).stdout
 length, = struct.unpack('=I', out[:4])
-print(out[4:4 + length].decode())
+assert len(out) == 4 + length, (length, out)   # exactly one message, its length in bytes
+print(out[4:].decode())
 PY
 }
 export FAKE_RILL_DIR=$work/fake
@@ -162,13 +163,13 @@ FAKE_RILL_MODE=none "$appdir/AppRun" --version "two words" </dev/null
 # so that the popup says what to do instead of "the host stopped".
 mv "$image" "$work/Rill-0.2.0-x86_64.AppImage"
 reply=$(browse "$launcher" extracted "https://example.org/")
-expected=$(python3 -c 'import json,sys; print(json.dumps({"version":1,"ok":False,"error":"no-rill","detail":sys.argv[1]}, separators=(",",":")))' "$image")
+expected=$(python3 -c 'import json,sys; print(json.dumps({"version":1,"ok":False,"error":"no-rill","detail":sys.argv[1]}, separators=(",",":"), ensure_ascii=False))' "$image")
 [[ $reply == "$expected" ]] || fail "moved AppImage: $reply"
 "$work/Rill-0.2.0-x86_64.AppImage" --browser-host-install --uninstall >/dev/null
 [[ ! -e $launcher && ! -e $chromium ]] || fail "AppImage uninstall left files"
 
 # The same for a host given with --host, with characters JSON and the shell must escape in its path.
-odd="$work/it's \"odd\" \\ here"
+odd="$work/it's \"odd\" \\ čaj 日本"
 mkdir -p "$odd"
 cp "$host" "$odd/rill-browser-host"
 bash "$install" --host "$odd/rill-browser-host" --rill "$fake" --browser chromium >/dev/null
@@ -176,7 +177,17 @@ reply=$(browse "$launcher" extracted "https://example.org/")
 [[ $reply == *'"ok":true'* ]] || fail "odd host path: $reply"
 rm "$odd/rill-browser-host"
 reply=$(browse "$launcher" extracted "https://example.org/")
-expected=$(python3 -c 'import json,sys; print(json.dumps({"version":1,"ok":False,"error":"no-rill","detail":sys.argv[1]}, separators=(",",":")))' "$odd/rill-browser-host")
+expected=$(python3 -c 'import json,sys; print(json.dumps({"version":1,"ok":False,"error":"no-rill","detail":sys.argv[1]}, separators=(",",":"), ensure_ascii=False))' "$odd/rill-browser-host")
 [[ $reply == "$expected" ]] || fail "removed host: $reply (expected $expected)"
-bash "$install" --uninstall >/dev/null
+# A folder where the host was: still the launcher's own answer, not a failed exec.
+mkdir "$odd/rill-browser-host"
+reply=$(browse "$launcher" extracted "https://example.org/")
+[[ $reply == "$expected" ]] || fail "folder in the host's place: $reply"
+
+# The copy of install.sh beside the launcher removes everything on its own, as after Rill is removed.
+copy=$XDG_DATA_HOME/rill-browser-host/install.sh
+[[ -x $copy ]] || fail "install.sh not copied"
+grep -q -- "$copy" "$launcher" || fail "the launcher does not say how to remove it: $(cat "$launcher")"
+"$copy" --uninstall >"$work/out"
+[[ ! -e $launcher && ! -e $chromium && ! -e $XDG_DATA_HOME/rill-browser-host ]] || fail "uninstall from the copy left files: $(cat "$work/out")"
 echo "install: ok"

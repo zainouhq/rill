@@ -8,6 +8,7 @@
 
 namespace rill::browserhost {
 
+// install.sh writes a launcher that answers in this version itself when the host is gone: change both.
 constexpr int ProtocolVersion = 1;
 // Browsers send up to 64 MiB to a host. A web address is far shorter: refuse anything larger unread.
 constexpr quint32 MaxRequestSize = 1024 * 1024;

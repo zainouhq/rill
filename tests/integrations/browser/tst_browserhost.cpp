@@ -194,6 +194,7 @@ private slots:
         QTest::newRow("failed") << "failed" << Error::Failed << "No library at /tmp/x.db. Start Rill once, or import with rill --import FILE.";
         QTest::newRow("noise after the reason") << "noisyfailure" << Error::Failed << "No library at /tmp/x.db.";
         QTest::newRow("Rill gave up waiting") << "timedout" << Error::Timeout << "Timed out after 120 s. Rill may still finish the request.";
+        QTest::newRow("Rill never got the library") << "lockwait" << Error::Failed << "Timed out after 120 s.";
         QTest::newRow("before save, with usage") << "usage" << Error::Unsupported << "Unknown command: save.";
         QTest::newRow("before the command line") << "oldgui" << Error::Unsupported << "Unknown option 'json'.";
         QTest::newRow("garbled") << "garbled" << Error::Unsupported << "Rill answered in a format this host does not know.";

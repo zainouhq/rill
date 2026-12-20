@@ -6,10 +6,10 @@
 #   install.sh --uninstall
 #
 # NAME is chromium, chrome, brave, firefox or all. Without --browser, it registers every one of them
-# that has a profile folder. It writes a small launcher and a copy of the extension to
-# ${XDG_DATA_HOME:-~/.local/share}/rill-browser-host, and one manifest per browser. A distribution package
-# of Rill registers the host for all users already: this is for the AppImage, a build from a checkout,
-# Brave, or another library (--db).
+# that has a profile folder. It writes a small launcher and copies of the extension and of this script to
+# ${XDG_DATA_HOME:-~/.local/share}/rill-browser-host, and one manifest per browser. That copy's --uninstall
+# removes them all, even once Rill is gone. A distribution package of Rill registers the host for all users
+# already: this is for the AppImage, a build from a checkout, Brave, or another library (--db).
 set -euo pipefail
 
 name=org.rill.browser_host
@@ -17,7 +17,7 @@ chromium_id=defnchfghchileojeakfgljbkcclmgco
 firefox_id=save-tab@rill.zainouhq
 
 usage() {
-    sed -n '2,13s/^# \{0,1\}//p' "$0" >&2
+    sed -n '2,12s/^# \{0,1\}//p' "$0" >&2
     exit 2
 }
 die() {
@@ -104,7 +104,7 @@ else
         # The host installed with this script (share/rill/browser -> lib/rill or libexec/rill), then the package's.
         for candidate in "$here/../../../lib/rill/rill-browser-host" "$here/../../../libexec/rill/rill-browser-host" \
                          /usr/lib/rill/rill-browser-host /usr/libexec/rill/rill-browser-host; do
-            [[ -x $candidate ]] && { host=$candidate; break; }
+            [[ -x $candidate ]] && { host=$(readlink -f -- "$candidate"); break; }
         done
         [[ -n $host ]] || die "rill-browser-host not found: give its path with --host, or --appimage for the AppImage"
     fi
@@ -134,15 +134,26 @@ done
 [[ -n $extension ]] || die "the extension was not found beside install.sh"
 
 mkdir -p -- "$data"
-rm -rf -- "$data/extension"
-cp -R -- "$extension" "$data/extension"
+# A copy of the extension to load, and of this script, so that --uninstall still works once Rill is gone.
+# Run from that copy, both are already in place.
+if [[ $(readlink -f -- "$extension") != "$(readlink -f -- "$data/extension" 2>/dev/null)" ]]; then
+    rm -rf -- "$data/extension"
+    cp -R -- "$extension" "$data/extension"
+fi
+self=$(readlink -f -- "$0")
+if [[ $self != "$(readlink -f -- "$data/install.sh" 2>/dev/null)" ]]; then
+    cp -- "$self" "$data/.install.sh.tmp"
+    chmod 755 "$data/.install.sh.tmp"
+    mv -f -- "$data/.install.sh.tmp" "$data/install.sh"
+fi
 json_string() {
     local s=${1//\\/\\\\}
     printf '"%s"' "${s//\"/\\\"}"
 }
 # What the launcher answers itself when what it runs is gone (an AppImage moved or updated to a new file name,
-# a package removed): a native message, length first in native byte order (little-endian on Linux's usual
-# architectures), saying where it looked, so that the extension can say what to do.
+# a package removed): a native message in protocol version 1 (ProtocolVersion in NativeHost.h), length first
+# in native byte order (little-endian on Linux's usual architectures), saying where it looked, so that the
+# extension can say what to do.
 target=${command[0]}
 missing="{\"version\":1,\"ok\":false,\"error\":\"no-rill\",\"detail\":$(json_string "$target")}"
 size=$(LC_ALL=C; printf '%s' "$missing" | wc -c)
@@ -150,8 +161,12 @@ length=$(printf '\\%03o' $((size & 255)) $((size >> 8 & 255)) $((size >> 16 & 25
 launcher=$data/rill-browser-host
 {
     echo '#!/bin/sh'
-    echo '# Written by Rill'"'"'s install.sh: the browser starts this to save a tab. Run install.sh --uninstall to remove it.'
-    printf 'if [ ! -x %s ]; then\n' "$(quote "$target")"
+    echo '# Written by Rill'"'"'s install.sh: the browser starts this to save a tab.'
+    printf '# Remove it with %s --uninstall\n' "$(quote "$data/install.sh")"
+    printf 'if ! { [ -f %s ] && [ -x %s ]; }; then\n' "$(quote "$target")" "$(quote "$target")"
+    echo '    # Read the request first, so that the browser never writes it to a closed pipe.'
+    echo '    size=$(head -c 4 | od -An -tu4 | tr -d " ")'
+    echo '    [ -n "$size" ] && head -c "$size" >/dev/null'
     printf '    printf %s; printf %%s %s\n    exit 0\nfi\n' "$(quote "$length")" "$(quote "$missing")"
     printf 'exec'
     for arg in "${command[@]}" "${launcher_args[@]}"; do printf ' %s' "$(quote "$arg")"; done
