@@ -48,9 +48,11 @@ ARCH=x86_64 VERSION=$version "$tools/squashfs-root/AppRun" --no-appstream \
 chmod +x "$dist/$name"
 
 # Exercise the final image without FUSE or a display. Only the container's
-# offscreen smoke test needs Chromium's root-user flags.
+# offscreen smoke test needs Chromium's root-user flags. The CLI script runs
+# its first checks through the image, then all its fixture queries from one
+# extraction of it.
 export APPIMAGE_EXTRACT_AND_RUN=1
-timeout 240 bash tests/app/tst_cli.sh "$dist/$name" tests/fixtures/opml/nested.opml
+timeout 360 bash tests/app/tst_cli.sh "$dist/$name" tests/fixtures/opml/nested.opml
 # The browser host inside the image starts with the image's Qt and saves through the image: here it reaches
 # Rill, which answers that there is no library.
 python3 - "$dist/$name" <<'PY'

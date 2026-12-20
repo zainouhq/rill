@@ -70,9 +70,17 @@ assert json.loads(p.stdout)['item']['extracted'] is True, p
 server.shutdown()
 PY
 
-# The packaging job already ran the fixture suite before bundling. Avoid
-# extracting the entire AppImage again for every synthetic query.
-if [[ ${APPIMAGE_EXTRACT_AND_RUN:-} == 1 ]]; then exit 0; fi
+# An AppImage (its type 2 marker at byte 8) gets the checks above through its runtime, which without FUSE
+# extracts the whole image again for every call. The fixture queries below run the image's own entry point
+# from a single extraction, so they still exercise the packaged binary, its bundled Qt plugins and its SQLite.
+if cmp -s -n 3 -i 8:0 -- "$app" <(printf 'AI\2'); then
+    image=$(readlink -f "$app")
+    (cd "$home" && env -u APPIMAGE_EXTRACT_AND_RUN "$image" --appimage-extract >/dev/null)
+    app=$home/squashfs-root/AppRun
+    test -x "$app" || { echo "tst_cli: extracting $image gave no $app" >&2; exit 1; }
+    unset APPIMAGE_EXTRACT_AND_RUN
+fi
+echo "tst_cli: running the fixture queries with $app"
 
 python3 - "$app" "$home/feeds.db" <<'PY'
 import json, os, sqlite3, subprocess, sys, time
@@ -688,7 +696,9 @@ finally:
 image = work / 'Rill.AppImage'
 image.write_text(f'#!/bin/sh\necho "$@" > "{work}/image-started"\nexec "{app}" "$@"\n')
 image.chmod(0o755)
-for appdir, from_image in ((str(work), False), (os.path.dirname(os.path.dirname(app)), True)):
+# The image's mount: AppRun's own folder, or for a build the folder two levels above the binary.
+mount = os.path.dirname(app) if os.path.basename(app) == 'AppRun' else os.path.dirname(os.path.dirname(app))
+for appdir, from_image in ((str(work), False), (mount, True)):
     (work / 'image-started').unlink(missing_ok=True)
     assert js('unread', follow)['changed'] == 1
     p = subprocess.run([app, 'open', follow, '--db', W], env=dict(gui_env, APPIMAGE=str(image), APPDIR=appdir),
@@ -709,3 +719,4 @@ for appdir, from_image in ((str(work), False), (os.path.dirname(os.path.dirname(
             time.sleep(0.05)
 server.shutdown()
 PY
+echo "tst_cli: all checks passed with $app"
