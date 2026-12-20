@@ -231,8 +231,9 @@ glibc 2.39 or newer, Wayland or X11, and a Nerd Font for icons. Without FUSE, us
 
 The two jobs use the same `linux-amd64` runner and container engine. The first job
 caches the Ubuntu 24.04 builder by the hash of `scripts/appimage-builder.Containerfile`.
-The second runs the test suite, packages Rill and checks both OPML import and offscreen
-startup before uploading the files. A tag build also produces a workflow artifact.
+The second runs the test suite, packages Rill and checks OPML import, the command-line
+queries and write commands, and offscreen startup with the packaged app before uploading
+the files. A tag build also produces a workflow artifact.
 Publishing a release is a separate step.
 
 To reproduce the build from the repository root with rootless Podman, run
