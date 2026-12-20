@@ -149,7 +149,7 @@ public:
     bool moveFolder(qint64 id, std::optional<qint64> parentId, const QString& newTitle = {});
     // A server renamed the folder's stream. Keep the row, and with it selection and collapse state.
     bool setFolderRemoteId(qint64 id, const QString& remoteId);
-    QSet<qint64> folderFeedIds(qint64 folderId) const;  // includes subfolders
+    QSet<qint64> folderFeedIds(qint64 folderId, bool* ok = nullptr) const;  // includes subfolders
     QList<FolderRecord> folders(qint64 accountId) const;
     SubscriptionTree subscriptions(qint64 accountId) const;
     bool canReparent(const SubscriptionMove& move) const;
@@ -211,6 +211,12 @@ public:
                                         const SearchQuery& query = {},
                                         const QSet<qint64>& excludedAccounts = {},
                                         const ArticleFlagPreviews& previews = {}, bool* ok = nullptr) const;
+    // unreadSnapshot() in one pass, split around an article in list order (published_at, then id, both
+    // descending): the rows before it (newer) and after it (older). The article itself is in neither.
+    struct UnreadSplit { QHash<qint64, qint64> newer, older; };
+    std::optional<UnreadSplit> unreadAround(const ViewSelector& view, qint64 cutoffFetchedAt, ArticleCursor pivot,
+                                            const SearchQuery& query = {}, const QSet<qint64>& excludedAccounts = {},
+                                            const ArticleFlagPreviews& previews = {}) const;
     // Rows a rule hides stay unread unless includeHidden says they were shown.
     MarkAllReadResult markReadByIds(const QList<qint64>& ids, const QHash<qint64, qint64>& revisions = {},
                                     const QSet<qint64>& excludedAccounts = {}, bool includeHidden = false);
@@ -313,6 +319,13 @@ public:
     // its feeds' index: 16 times the page, at least this and at most 32768 (or this, if larger).
     // Returns the previous value.
     static int setOrderedWindow(int rows);
+    // For tests: called with the SQL and bind values of the last statement of each article list
+    // page that queryArticles reads with one statement, just before it runs: any view, search or
+    // not. Not called for an account or folder page read through its window or its feeds. For a
+    // search that skips more hidden rows than the page holds, it sees the statement that reads the
+    // chosen ids, not the ordered one that chose them. Returns the previous observer.
+    using PageQueryObserver = std::function<void(const QString& sql, const QVariantList& binds)>;
+    static PageQueryObserver setPageQueryObserver(PageQueryObserver observer);
     // Whether a feed, folder or account view under Unread or Starred, or walking Next unread, reads
     // its feeds' own index instead of the flag's, because the library has a large backlog
     // elsewhere. It changes only which index SQLite reads, never the rows. Held until this Store
@@ -408,6 +421,10 @@ private:
                                        const QSet<qint64>& hidden = {}, const QSet<qint64>& sticky = {}) const;
     std::optional<QString> unreadWhere(QSqlQuery& snapshot, const ViewSelector& view, QVariantList& binds, const SearchQuery& query,
                                         const QSet<qint64>& excludedAccounts = {}, const ArticleFlagPreviews& previews = {}) const;
+    // The rows unreadSnapshot() takes, each with its unread revision and place in list order. False on failure.
+    bool visitUnread(const ViewSelector& view, qint64 cutoffFetchedAt, const SearchQuery& query,
+                     const QSet<qint64>& excludedAccounts, const ArticleFlagPreviews& previews,
+                     const std::function<void(qint64 id, qint64 revision, ArticleCursor at)>& visit) const;
     void signalFeedsChanged();
     void signalArticlesChanged(qint64 markedUnread = 0, qint64 flagId = 0);
     void signalFeedStateChanged(qint64 feedId);

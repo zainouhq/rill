@@ -85,6 +85,12 @@ Accounts stays hidden until you press `Left` on the subscriptions pane; `Right` 
   on to the next unread article at the end. Press `A` to mark all read. Use
   the Undo button or `Ctrl+Z` to undo the last bulk read in this session.
   Later read changes are preserved. Press `?` for the full list.
+- **Context menus.** Right-click an article, or press `Shift+F10` or the Menu key on the selected one, to
+  go to its feed, copy the feed's address or home page, refresh the feed, or mark the unread articles above
+  or below it as read. Marking covers the whole list as you see it, with its search, view mode and rules, past
+  the rows loaded so far, and never the article itself. The menu shows how many it will mark; articles that
+  arrive while it is open stay unread. Undo restores exactly those articles. The same keys open a sidebar
+  row's menu, where **Refresh folder** fetches every feed in a folder and its subfolders once.
 - **Web page view.** Some feeds carry only a headline. `Right` on an article in the list opens its
   real web page inside Rill: the left panes slide away, `Down` / `Up` and `Space` scroll it,
   `J` / `K` load the next article's page, and `Left` or `Escape` close it. It is for reading: the
@@ -348,8 +354,8 @@ version 1 upgrade records which queued edits may already have reached the
 server. Existing queued edits are treated as potentially sent so undo can
 correct them on the next sync. Version 4 adds rules that hide articles; an
 upgraded library starts with none, so every article stays visible. Version 5
-adds an index that keeps the first page of All Articles and Today quick in large
-libraries, and that of an account or folder with many recent articles; it
+adds an index that keeps every page of All Articles and Today quick in large
+libraries, and the pages of an account or folder with many recent articles; it
 changes no articles, flags or queued edits. Version 6 adds Read Later tags and
 gives every saved link a lasting ID; an upgraded library starts with no tags and
 changes no articles, flags or queued edits. Version 7 adds highlights and notes on
@@ -387,6 +393,8 @@ This runs the core, app, and QML test suites (QML tests are labelled `qml`; the 
 snapshot test is labelled `webengine`; the tests that drive real browsers are labelled `browser` and skip
 when the browser is missing). For manual verification of motion and interaction
 details that automated tests don't cover, see `docs/MOTION-CHECKLIST.md`.
+`docs/article-paging.md` describes how to benchmark article paging and records
+the results.
 
 Omarchy’s app preview can capture a clean window with a temporary database, settings
 and icon cache. For example, to inspect Settings with a light theme, run

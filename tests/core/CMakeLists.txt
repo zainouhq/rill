@@ -23,6 +23,11 @@ rill_add_test(tst_freshrssclient FakeHttpServer.h FakeHttpServer.cpp FakeGReader
 rill_add_test(tst_freshrsssource FakeHttpServer.h FakeHttpServer.cpp FakeGReaderServer.h FakeGReaderServer.cpp)
 rill_add_test(tst_minifluxsource FakeHttpServer.cpp FakeMinifluxServer.cpp)
 
+# Not a test: times article paging on a synthetic library with and without the publication-time
+# index (RILL-61). Built with the tests so it keeps compiling; run it by hand.
+qt_add_executable(bench_articlepaging bench_articlepaging.cpp)
+target_link_libraries(bench_articlepaging PRIVATE rillcore)
+
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     qt_add_executable(tst_minifluxkeyring tst_minifluxkeyring.cpp)
     target_link_libraries(tst_minifluxkeyring PRIVATE rillcore)

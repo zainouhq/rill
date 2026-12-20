@@ -3,6 +3,10 @@ import QtQuick
 import Rill
 
 QtObject {
+    // Shift+F10 or the Menu key: open the focused row's context menu.
+    function isMenuKey(event) {
+        return (event.key === Qt.Key_F10 && (event.modifiers & Qt.ShiftModifier)) || event.key === Qt.Key_Menu
+    }
     id: style
     // Motion. Durations in ms; d() applies the reduce-motion setting.
     property bool reduceMotion: false

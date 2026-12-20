@@ -1977,6 +1977,413 @@ private slots:
         QCOMPARE(e.store.articles({ViewKind::All}).size(), 5);
         QCOMPARE(e.store.pendingActionCount(), 0);
     }
+    // RILL-40: marking above or below the selected row covers every page of the list, ordered by date and then
+    // ID, never the selected article itself, and Undo restores exactly the rows it marked.
+    void markAroundCoversEveryPageWithEqualDatesAndUndoesExactly() {
+        Env e;
+        e.c.setViewMode(int(ViewFilter::All));
+        FeedRecord feed; feed.accountId = e.local(); feed.url = "https://same/feed"; feed.title = "Same";
+        const qint64 feedId = e.store.upsertFeed(feed);
+        QList<ParsedItem> items;
+        const auto at = QDateTime({2025, 9, 1}, {12, 0}, QTimeZone::UTC);
+        for (int i = 0; i < 450; ++i) {
+            ParsedItem it; it.guid = "same" + QString::number(i); it.title = "S" + QString::number(i); it.publishedAt = at; items << it;
+        }
+        QVERIFY(e.store.upsertArticles(feedId, items, 1).ok);
+        e.c.selectView(int(ViewKind::Feed), feedId);
+        const auto all = e.store.articles({ViewKind::Feed, feedId}, 1000);
+        QCOMPARE(all.size(), 450);
+        auto& list = *e.c.articles();
+        QCOMPARE(list.count(), ArticlePage::size);                     // only the first page is loaded
+        const qint64 pivot = all[ArticlePage::size - 1].id;          // the last loaded row
+        QCOMPARE(list.articleIdAt(ArticlePage::size - 1), pivot);
+        e.c.setRead(all[10].id, true);                                // already read on both sides: never restored
+        e.c.setRead(all[300].id, true);
+        const auto menu = e.c.articleMenu(pivot);
+        QCOMPARE(menu["above"].toInt(), 198);
+        QCOMPARE(menu["below"].toInt(), 249);
+        QSignalSpy undo(&e.c, &AppController::markReadUndoChanged);
+        QCOMPARE(e.c.markReadAround(pivot, false), 249);
+        QCOMPARE(undo.count(), 1);
+        QCOMPARE(undo.last().at(0).toInt(), 249);
+        for (int i = 0; i < all.size(); ++i)
+            QCOMPARE(e.store.article(all[i].id)->isRead, i > ArticlePage::size - 1 || i == 10);
+        QCOMPARE(e.c.undoMarkRead(), 249);
+        for (int i = 0; i < all.size(); ++i) QCOMPARE(e.store.article(all[i].id)->isRead, i == 10 || i == 300);
+        // Without the menu's snapshot the action reads the list as it is now.
+        QCOMPARE(e.c.markReadAround(pivot, true), 198);
+        for (int i = 0; i < all.size(); ++i) QCOMPARE(e.store.article(all[i].id)->isRead, i < ArticlePage::size - 1 || i == 300);
+        QCOMPARE(e.c.undoMarkRead(), 198);
+        QCOMPARE(e.store.unreadCount({ViewKind::Feed, feedId}), 448);
+    }
+    // A sync can land, or the selection move, between opening the menu and choosing an item. The action marks the
+    // rows the menu counted: an arrival stays unread and so does a row someone changed in between.
+    void markAroundKeepsTheSetTheMenuCounted() {
+        Env e;
+        e.c.setViewMode(int(ViewFilter::All));
+        const qint64 feedId = e.addFeedWithArticles("https://x/feed", 6);
+        e.c.selectView(int(ViewKind::Feed), feedId);
+        const auto rows = e.store.articles({ViewKind::Feed, feedId});    // T5 .. T0
+        const qint64 pivot = rows[3].id;                                  // T2
+        QCOMPARE(e.c.articleMenu(pivot)["above"].toInt(), 3);
+        ParsedItem late; late.guid = "late"; late.title = "late"; late.publishedAt = QDateTime({2025, 10, 1}, {0, 0}, QTimeZone::UTC);
+        QVERIFY(e.store.upsertArticles(feedId, {late}, QDateTime::currentSecsSinceEpoch() - 60).ok);
+        e.store.setRead(rows[1].id, true);
+        e.store.setRead(rows[1].id, false);
+        e.c.articles()->setCurrentArticle(rows[5].id);
+        QCOMPARE(e.c.markReadAround(pivot, true), 2);
+        QVERIFY(e.store.article(rows[0].id)->isRead);
+        QVERIFY(!e.store.article(rows[1].id)->isRead);
+        QVERIFY(e.store.article(rows[2].id)->isRead);
+        QVERIFY(!e.store.article(pivot)->isRead);
+        QVERIFY(!e.store.article(idOf(e.store, "late"))->isRead);
+        QCOMPARE(e.c.undoMarkRead(), 2);
+        QCOMPARE(e.store.unreadCount({ViewKind::Feed, feedId}), 7);
+
+        // Nor once the search has changed: the menu counted the rows of another result.
+        QCOMPARE(e.c.articleMenu(pivot)["above"].toInt(), 4);               // T5, T4, T3 and the late arrival
+        e.c.articles()->setSearchQuery("T5");
+        QSignalSpy searched(&e.c, &AppController::toast);
+        QCOMPARE(e.c.markReadAround(pivot, true), 0);
+        QCOMPARE(searched.count(), 1);
+        QCOMPARE(e.store.unreadCount({ViewKind::Feed, feedId}), 7);
+        e.c.articles()->setSearchQuery({});
+
+        // A menu opened on another list marks nothing: what it counted is not on screen any more.
+        QCOMPARE(e.c.articleMenu(pivot)["below"].toInt(), 2);
+        e.c.selectView(int(ViewKind::All), 0);
+        QSignalSpy toast(&e.c, &AppController::toast);
+        QCOMPARE(e.c.markReadAround(pivot, false), 0);
+        QCOMPARE(toast.count(), 1);
+        QCOMPARE(e.store.unreadCount({ViewKind::Feed, feedId}), 7);
+    }
+    // The current search, view mode, rules and account filter scope the action. A remote account gets one read per
+    // article, never a stream-wide mark that would also clear what this list does not show; read-only accounts are
+    // left alone.
+    void markAroundFollowsTheListsFilters() {
+        Env e;
+        QCOMPARE(e.c.viewMode(), int(ViewFilter::Unread));
+        addDated(e.store, e.local(), "https://local/feed",
+                 {{"garden L0", QDateTime({2025, 9, 3}, {0, 0}, QTimeZone::UTC)},
+                  {"garden secret", QDateTime({2025, 9, 2}, {0, 0}, QTimeZone::UTC)},
+                  {"rust L", QDateTime({2025, 9, 1}, {0, 0}, QTimeZone::UTC)}});
+        const RemoteFixture fx = addRemoteAccounts(e.store);
+        AccountRecord ro; ro.kind = "unsupported"; ro.name = "RO"; const qint64 roAccount = e.store.addAccount(ro);
+        FeedRecord roFeed; roFeed.accountId = roAccount; roFeed.url = "https://ro/feed"; roFeed.title = "RO";
+        const qint64 roFeedId = e.store.upsertFeed(roFeed);
+        ParsedItem roItem; roItem.guid = "ro"; roItem.title = "garden R"; e.store.upsertArticles(roFeedId, {roItem}, 1);
+        QVERIFY(e.c.saveHideRule({{"pattern", "secret"}, {"regex", false}, {"title", true}, {"summary", true}, {"enabled", true}}).isEmpty());
+        e.c.selectView(int(ViewKind::All), 0);
+        e.c.articles()->setSearchQuery("garden");
+        const qint64 pivot = idOf(e.store, "garden L0");
+        QCOMPARE(e.c.articles()->articleIdAt(0), pivot);
+        QCOMPARE(e.c.articleMenu(pivot)["below"].toInt(), 3);            // garden A ×2 and garden B
+        QCOMPARE(e.c.articleMenu(pivot)["above"].toInt(), 0);
+        QCOMPARE(e.c.markReadAround(pivot, false), 3);
+        QVERIFY(!e.store.article(pivot)->isRead);
+        ViewSelector everything; everything.includeHidden = true;
+        qint64 secret = 0;
+        for (const auto& a : e.store.articles(everything)) if (a.guid == "garden secret") secret = a.id;
+        QVERIFY(secret > 0);
+        QVERIFY(!e.store.article(secret)->isRead);
+        QVERIFY(!e.store.article(idOf(e.store, "rust L"))->isRead);
+        QVERIFY(!e.store.article(idOf(e.store, "ro"))->isRead);
+        QCOMPARE(e.store.unreadCount({ViewKind::Feed, fx.feedA}), 1);   // rust A
+        QCOMPARE(e.store.unreadCount({ViewKind::Feed, fx.feedB}), 1);   // rust B
+        for (const auto account : {fx.accA, fx.accB})
+            for (const auto& action : e.store.pendingActions(account)) QCOMPARE(action.action, "read");
+        QCOMPARE(e.store.pendingActions(fx.accA).size(), 2);
+        QCOMPARE(e.store.pendingActions(fx.accB).size(), 1);
+        QCOMPARE(e.c.undoMarkRead(), 3);
+        QCOMPARE(e.store.unreadCount({ViewKind::Feed, fx.feedA}), 3);
+
+        // Under an account filter only that account's rows are above, though B's have larger IDs on the same date.
+        e.c.articles()->setSearchQuery({});
+        e.c.setAccountFilter(fx.accA);
+        const auto rowsA = e.store.articles({ViewKind::Feed, fx.feedA});   // garden A (A2), garden A (A1), rust A
+        QCOMPARE(e.c.articleMenu(rowsA[1].id)["above"].toInt(), 1);
+        QCOMPARE(e.c.markReadAround(rowsA[1].id, true), 1);
+        QVERIFY(e.store.article(rowsA[0].id)->isRead);
+        QCOMPARE(e.store.unreadCount({ViewKind::Feed, fx.feedB}), 2);
+    }
+    // In Today, a menu opened before midnight marks nothing after it: the list it counted belonged to the
+    // previous day. Within the day it marks as anywhere else.
+    void markAroundInTodayStopsWhenTheDayMoves_data() {
+        QTest::addColumn<QString>("zone");
+        QTest::newRow("UTC") << "UTC";
+        QTest::newRow("Los Angeles") << "America/Los_Angeles";
+        QTest::newRow("Kiritimati") << "Pacific/Kiritimati";
+    }
+    void markAroundInTodayStopsWhenTheDayMoves() {
+        QFETCH(QString, zone);
+        Env e;
+        const QTimeZone tz(zone.toUtf8());
+        QDateTime now({2026, 12, 19}, {23, 50}, tz);
+        e.c.setClock([&now] { return now; });
+        e.c.setViewMode(int(ViewFilter::All));
+        addDated(e.store, e.local(), "https://today/feed", {
+            {"late", QDateTime({2026, 12, 19}, {23, 0}, tz)},
+            {"noon", QDateTime({2026, 12, 19}, {12, 0}, tz)},
+            {"morning", QDateTime({2026, 12, 19}, {8, 0}, tz)},
+            {"yesterday", QDateTime({2026, 12, 18}, {22, 0}, tz)},
+        });
+        e.c.selectView(int(ViewKind::Today), 0);
+        QCOMPARE(listed(*e.c.articles()), QStringList({"late", "noon", "morning"}));
+        const qint64 noon = idOf(e.store, "noon");
+        QCOMPARE(e.c.articleMenu(noon)["below"].toInt(), 1);            // morning, not yesterday
+        QCOMPARE(e.c.markReadAround(noon, false), 1);
+        QVERIFY(e.store.article(idOf(e.store, "morning"))->isRead);
+        QVERIFY(!e.store.article(idOf(e.store, "yesterday"))->isRead);
+
+        // A menu opened after midnight, before the list noticed, would count the new day's unseen articles.
+        addDated(e.store, e.local(), "https://today/next", {{"new day", QDateTime({2026, 12, 20}, {0, 5}, tz)}});
+        now = QDateTime({2026, 12, 20}, {0, 10}, tz);
+        QSignalSpy opened(&e.c, &AppController::toast);
+        QVERIFY(e.c.articleMenu(noon).isEmpty());
+        QCOMPARE(opened.count(), 1);
+        QCOMPARE(listed(*e.c.articles()), QStringList({"new day"}));
+        QVERIFY(!e.store.article(idOf(e.store, "new day"))->isRead);
+        now = QDateTime({2026, 12, 19}, {23, 50}, tz);                 // back before midnight for the next case
+        e.c.selectView(int(ViewKind::Today), 0);
+
+        QCOMPARE(e.c.articleMenu(noon)["above"].toInt(), 1);
+        now = QDateTime({2026, 12, 20}, {0, 10}, tz);
+        QSignalSpy toast(&e.c, &AppController::toast);
+        QCOMPARE(e.c.markReadAround(noon, true), 0);
+        QCOMPARE(toast.count(), 1);
+        QCOMPARE(toast.first().at(0).toString(), "The day changed, so nothing was marked as read.");
+        QVERIFY(!e.store.article(idOf(e.store, "late"))->isRead);
+    }
+    // What the article menu offers: nothing an account cannot do, no address that is not a web page, and never the
+    // credentials a feed address may carry.
+    void articleMenuOffersOnlyWhatTheArticleSupports() {
+        Env e;
+        // Local refreshes; Read Later and an account no provider handles do not.
+        e.engine.setSourceFactory([](const AccountRecord& account, QObject* parent) -> Source* {
+            return account.kind == "local" ? new FakeSource(parent) : nullptr;
+        });
+        FeedRecord feed; feed.accountId = e.local(); feed.url = "https://user:secret@feed.example/a%20b/r%C3%A9ss"; feed.title = "Feed";
+        feed.siteUrl = "https://site.example/";
+        const qint64 feedId = e.store.upsertFeed(feed);
+        ParsedItem it; it.guid = "a"; it.title = "a"; e.store.upsertArticles(feedId, {it}, 1);
+        auto menu = e.c.articleMenu(idOf(e.store, "a"));
+        QCOMPARE(menu["feedId"].toLongLong(), feedId);
+        QVERIFY(menu["canGoToFeed"].toBool());
+        QVERIFY(menu["canRefresh"].toBool());
+        QVERIFY(menu["canCopySite"].toBool());
+        QCOMPARE(menu["siteUrl"].toString(), "https://site.example/");
+        QVERIFY(menu["canCopyFeed"].toBool());
+        QCOMPARE(menu["feedUrl"].toString(), "https://feed.example/a%20b/r%C3%A9ss");   // as stored: still a working address
+        QVERIFY(menu["canMarkRead"].toBool());
+
+        FeedRecord odd; odd.accountId = e.local(); odd.url = "file:///etc/passwd"; odd.title = "Odd"; odd.siteUrl = "javascript:alert(1)";
+        const qint64 oddId = e.store.upsertFeed(odd);
+        ParsedItem o; o.guid = "o"; o.title = "o"; e.store.upsertArticles(oddId, {o}, 1);
+        menu = e.c.articleMenu(idOf(e.store, "o"));
+        QVERIFY(!menu["canCopySite"].toBool());
+        QVERIFY(!menu["canCopyFeed"].toBool());
+        QVERIFY(!e.c.copyFeedAddress(idOf(e.store, "o"), "site"));
+        QVERIFY(!e.c.copyFeedAddress(idOf(e.store, "o"), "feed"));
+        QVERIFY(e.c.copyFeedAddress(idOf(e.store, "a"), "feed"));
+
+        const auto readLater = e.store.accountByKind("readlater");
+        const qint64 saved = e.store.saveReadLater(e.store.feeds(readLater->id).first().id, "https://saved.example/page", 100);
+        menu = e.c.articleMenu(saved);
+        QVERIFY(menu["canGoToFeed"].toBool());
+        QVERIFY(!menu["canRefresh"].toBool());
+        QVERIFY(!menu["canCopySite"].toBool());
+        QVERIFY(!menu["canCopyFeed"].toBool());
+
+        AccountRecord ro; ro.kind = "unsupported"; ro.name = "RO"; const qint64 roAccount = e.store.addAccount(ro);
+        FeedRecord roFeed; roFeed.accountId = roAccount; roFeed.url = "https://ro/feed"; roFeed.title = "RO";
+        const qint64 roFeedId = e.store.upsertFeed(roFeed);
+        ParsedItem r1; r1.guid = "r1"; r1.title = "r1"; r1.publishedAt = QDateTime({2025, 9, 2}, {0, 0}, QTimeZone::UTC);
+        ParsedItem r2; r2.guid = "r2"; r2.title = "r2"; r2.publishedAt = QDateTime({2025, 9, 1}, {0, 0}, QTimeZone::UTC);
+        e.store.upsertArticles(roFeedId, {r1, r2}, 1);
+        e.c.selectView(int(ViewKind::Feed), roFeedId);
+        menu = e.c.articleMenu(idOf(e.store, "r1"));
+        QVERIFY(!menu["canMarkRead"].toBool());
+        QCOMPARE(menu["below"].toInt(), 0);
+        QCOMPARE(e.c.markReadAround(idOf(e.store, "r1"), false), 0);
+        QVERIFY(!e.store.article(idOf(e.store, "r2"))->isRead);
+        QVERIFY(e.c.articleMenu(0).isEmpty());
+    }
+    // Go to feed opens the article's feed in the sidebar: out of a collapsed folder and past an account filter that
+    // would hide it, keeping the view mode. The article, read by opening it, stays listed in the Unread view.
+    void showArticleFeedRevealsItsFeed() {
+        Env e;
+        FolderRecord parent; parent.accountId = e.local(); parent.title = "Outer";
+        const qint64 outer = e.store.upsertFolder(parent);
+        FolderRecord child; child.accountId = e.local(); child.title = "Inner"; child.parentId = outer;
+        const qint64 inner = e.store.upsertFolder(child);
+        FeedRecord feed; feed.accountId = e.local(); feed.folderId = inner; feed.url = "https://deep/feed"; feed.title = "Deep";
+        const qint64 feedId = e.store.upsertFeed(feed);
+        ParsedItem it; it.guid = "deep"; it.title = "deep"; e.store.upsertArticles(feedId, {it}, 1);
+        const RemoteFixture fx = addRemoteAccounts(e.store);
+        auto* sidebar = e.c.sidebar();
+        sidebar->toggleFolder(inner);
+        sidebar->toggleFolder(outer);
+        QVERIFY(sidebar->hiddenParentRow(int(ViewKind::Feed), feedId) >= 0);
+        e.c.setAccountFilter(fx.accA);
+        const int mode = e.c.viewMode();
+        QCOMPARE(mode, int(ViewFilter::Unread));
+        const qint64 deep = idOf(e.store, "deep");
+        e.c.setRead(deep, true);
+        ParsedItem other; other.guid = "other"; other.title = "other"; e.store.upsertArticles(feedId, {other}, 1);
+        QVERIFY(e.c.showArticleFeed(deep));
+        QCOMPARE(e.c.accountFilter(), 0);
+        QCOMPARE(e.c.viewKind(), int(ViewKind::Feed));
+        QCOMPARE(e.c.viewId(), feedId);
+        QCOMPARE(e.c.viewMode(), mode);
+        QCOMPARE(sidebar->hiddenParentRow(int(ViewKind::Feed), feedId), -1);
+        QVERIFY(e.store.article(deep)->isRead);                      // going there changes nothing
+        QVERIFY(e.c.articles()->rowForArticle(deep) >= 0);           // listed though read, in Unread
+        QVERIFY(e.c.articles()->rowForArticle(idOf(e.store, "other")) >= 0);
+        QVERIFY(!e.c.showArticleFeed(0));
+        // Another view lists it no more: it was held for the jump only.
+        e.c.selectView(int(ViewKind::All), 0);
+        QCOMPARE(e.c.articles()->rowForArticle(deep), -1);
+        // A row that is not open is not held: its feed opens as the sidebar would.
+        QVERIFY(e.c.showArticleFeed(deep, false));
+        QCOMPARE(e.c.viewId(), feedId);
+        QCOMPARE(e.c.articles()->rowForArticle(deep), -1);
+    }
+    // The open article may lie past the first page of its feed: the list loads the page that holds it.
+    void showArticleFeedFindsTheOpenArticlePastTheFirstPage() {
+        Env e;
+        e.c.setViewMode(int(ViewFilter::All));
+        const qint64 feedId = e.addFeedWithArticles("https://deep/feed", 1);
+        QList<ParsedItem> items;
+        for (int i = 0; i < 450; ++i) {
+            ParsedItem it; it.guid = "p" + QString::number(i); it.title = "P" + QString::number(i);
+            it.publishedAt = QDateTime({2025, 10, 1}, {0, 0}, QTimeZone::UTC).addSecs(i);
+            items << it;
+        }
+        QVERIFY(e.store.upsertArticles(feedId, items, 1).ok);
+        const qint64 oldest = e.store.articles({ViewKind::Feed, feedId}, 1000).last().id;   // T0, after all 450
+        QVERIFY(e.c.showArticleFeed(oldest));
+        auto& list = *e.c.articles();
+        QCOMPARE(list.rowForArticle(oldest), -1);                       // not on the first page
+        list.setCurrentArticle(oldest);                                 // as the list does once it goes there
+        const int row = list.navigationRow(-1);
+        QVERIFY(row >= 0);
+        QCOMPARE(list.articleIdAt(row), oldest);
+    }
+    // An article ID past 2^53 reaches QML as a string (itemKey): the menu and its actions take it back exactly.
+    void articleMenuKeepsLargeArticleIds() {
+        Env e;
+        e.c.setViewMode(int(ViewFilter::All));
+        const qint64 feedId = e.addFeedWithArticles("https://big/feed", 3);    // T2, T1, T0
+        const qint64 middle = e.store.articles({ViewKind::Feed, feedId})[1].id;
+        const qint64 big = 9007199254740993LL;
+        {
+            QSqlQuery q(QSqlDatabase::database(QSqlDatabase::connectionNames().first()));
+            q.prepare("UPDATE articles SET id = ? WHERE id = ?");
+            q.addBindValue(big); q.addBindValue(middle);
+            QVERIFY(q.exec() && q.numRowsAffected() == 1);
+        }
+        emit e.store.articlesChanged({});
+        e.c.selectView(int(ViewKind::Feed), feedId);
+        const QVariant key = itemKey(big);
+        QCOMPARE(key.typeId(), QMetaType::QString);
+        const auto menu = e.c.articleMenu(key);
+        QCOMPARE(menu["id"], key);
+        QCOMPARE(menu["above"].toInt(), 1);
+        QCOMPARE(menu["below"].toInt(), 1);
+        QCOMPARE(e.c.markReadAround(key, false), 1);
+        QVERIFY(!e.store.article(big)->isRead);
+        QCOMPARE(e.c.undoMarkRead(), 1);
+        QCOMPARE(e.store.unreadCount({ViewKind::Feed, feedId}), 3);
+    }
+    // A remote folder refreshes as one account job, and a folder of an account no provider handles offers none.
+    void refreshRemoteFolderRunsOneAccountJob() {
+        Env e;
+        AccountRecord fr; fr.kind = "freshrss"; fr.name = "FR"; const qint64 acc = e.store.addAccount(fr);
+        FolderRecord category; category.accountId = acc; category.title = "News"; category.remoteId = "user/-/label/News";
+        const qint64 news = e.store.upsertFolder(category);
+        for (const auto& [remote, url] : {std::pair{"feed/1", "https://a/feed"}, std::pair{"feed/2", "https://b/feed"}}) {
+            FeedRecord f; f.accountId = acc; f.folderId = news; f.remoteId = remote; f.url = url; f.title = url;
+            QVERIFY(e.store.upsertFeed(f));
+        }
+        AccountRecord odd; odd.kind = "unsupported"; odd.name = "Odd"; const qint64 oddAccount = e.store.addAccount(odd);
+        FolderRecord oddFolder; oddFolder.accountId = oddAccount; oddFolder.title = "Odd"; oddFolder.remoteId = "x";
+        const qint64 oddId = e.store.upsertFolder(oddFolder);
+        FeedRecord oddFeed; oddFeed.accountId = oddAccount; oddFeed.folderId = oddId; oddFeed.remoteId = "odd"; oddFeed.url = "https://odd/feed";
+        QVERIFY(e.store.upsertFeed(oddFeed));
+        int calls = 0;
+        e.engine.setSourceFactory([&](const AccountRecord& account, QObject* parent) -> Source* {
+            if (account.kind != "freshrss") return nullptr;
+            auto* source = new FakeSource(parent);
+            source->onFetchItems = [&calls] { ++calls; };
+            return source;
+        });
+        QVERIFY(e.c.canRefreshFolder(news));
+        QVERIFY(!e.c.canRefreshFolder(oddId));
+        QSignalSpy finished(&e.engine, &SyncEngine::finished);
+        QCOMPARE(e.c.refreshFolder(news), 2);
+        QTRY_COMPARE(finished.count(), 1);
+        QCOMPARE(calls, 1);
+        QSignalSpy toast(&e.c, &AppController::toast);
+        QCOMPARE(e.c.refreshFolder(oddId), 0);
+        QCOMPARE(toast.count(), 1);
+    }
+    // Refreshing a folder fetches each feed under it, in subfolders too, once, and nothing else: also when it is asked
+    // for twice while a sync runs and the selection moves before the refresh begins.
+    void refreshFolderFetchesEachDescendantOnce() {
+        Env e;
+        e.c.setViewMode(int(ViewFilter::All));                         // the feeds have no articles: list them anyway
+        FolderRecord parent; parent.accountId = e.local(); parent.title = "News";
+        const qint64 news = e.store.upsertFolder(parent);
+        FolderRecord child; child.accountId = e.local(); child.title = "Deep"; child.parentId = news;
+        const qint64 deep = e.store.upsertFolder(child);
+        const auto add = [&](const QString& url, qint64 folder) {
+            FeedRecord f; f.accountId = e.local(); f.url = url; f.title = url; if (folder) f.folderId = folder;
+            return e.store.upsertFeed(f);
+        };
+        const qint64 n1 = add("https://n1/feed", news), d1 = add("https://d1/feed", deep), other = add("https://o/feed", 0);
+        FolderRecord empty; empty.accountId = e.local(); empty.title = "Empty";
+        const qint64 emptyId = e.store.upsertFolder(empty);
+        struct Recorder : FakeSource {
+            using FakeSource::FakeSource;
+            std::function<void(const QList<FeedRecord>&)> seen;
+            void fetchItems(const QList<FeedRecord>& feeds, const SyncCursor& cursor, Callback<ItemBatch> done) override {
+                if (seen) seen(feeds);
+                FakeSource::fetchItems(feeds, cursor, std::move(done));
+            }
+        };
+        QList<QList<qint64>> batches;
+        e.engine.setSourceFactory([&](const AccountRecord& account, QObject* parent) -> Source* {
+            if (account.kind != "local") return nullptr;
+            auto* source = new Recorder(parent);
+            source->seen = [&](const QList<FeedRecord>& feeds) {
+                QList<qint64> ids;
+                for (const auto& f : feeds) ids << f.id;
+                std::sort(ids.begin(), ids.end());
+                batches << ids;
+                if (batches.size() != 1) return;
+                QCOMPARE(e.c.refreshFolder(news), 2);
+                e.c.selectView(int(ViewKind::Feed), other);
+                QCOMPARE(e.c.refreshFolder(news), 2);
+            };
+            return source;
+        });
+        QSignalSpy finished(&e.engine, &SyncEngine::finished);
+        e.c.refresh();
+        QTRY_COMPARE(finished.count(), 1);
+        QCOMPARE(batches.size(), 2);
+        QCOMPARE(batches[0].size(), 3);                                 // the sync that was running
+        QList<qint64> expected{n1, d1};
+        std::sort(expected.begin(), expected.end());
+        QCOMPARE(batches[1], expected);
+        QCOMPARE(e.c.viewKind(), int(ViewKind::Feed));
+        QCOMPARE(e.c.viewId(), other);
+
+        QSignalSpy toast(&e.c, &AppController::toast);
+        QCOMPARE(e.c.refreshFolder(emptyId), 0);                       // nothing to fetch: no job, a toast says so
+        QCOMPARE(toast.count(), 1);
+        QCOMPARE(e.c.refreshFolder(0), 0);
+        QCOMPARE(finished.count(), 1);
+    }
     void bulkReadLeavesHiddenArticlesUnreadLocallyAndRemotely_data() {
         QTest::addColumn<bool>("confirmed");
         QTest::newRow("stream") << false;
