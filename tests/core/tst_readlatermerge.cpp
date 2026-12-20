@@ -361,6 +361,23 @@ private slots:
             body.insert("state", state);
             QCOMPARE(decodeSnapshot(encode("snapshot", "dev-a", body), "dev-a").refusal, Refusal::Invalid);
         }
+        {
+            // Saves dated past the writer's clock, as for ops.
+            Library future;
+            applyOp(future, stamp(saveOp(future, kOne, "u1", std::nullopt, 1000 + 3 * readlater::kDayMs), "dev-a", 1,
+                                  {1000 + 3 * readlater::kDayMs, 0, "dev-a"}));
+            QCOMPARE(decodeSnapshot(encodeSnapshot("dev-a", future, 1000, 0), "dev-a").refusal, Refusal::Invalid);
+        }
+        // A tag whose label normalizes to nothing shows its key, normalized and within Store's length.
+        QVERIFY(localTagLabel(QString(QChar(0x200B)), QString(300, 'k')).size() <= Store::kMaxTagLength);
+        QCOMPARE(localTagLabel(QStringLiteral(" Rust "), QStringLiteral("rust")), QStringLiteral("Rust"));
+        // A cleared note with a conflicting copy starts with the copy's heading.
+        HighlightView cleared;
+        cleared.note = QString();
+        cleared.noteDot = QStringLiteral("dev-a:1");
+        cleared.conflicts = QStringList{"kept"};
+        cleared.conflictDots = QStringList{"dev-b:1"};
+        QVERIFY(shownNote(cleared).text.startsWith(QString::fromUtf8(kConflictHeading)));
         QVERIFY(!validDeviceId(u".."));
         QVERIFY(!validDeviceId(u"a/b"));
         QVERIFY(!validDeviceId(QString(readlater::kMaxDeviceIdLength + 1, 'a')));
@@ -523,7 +540,9 @@ private slots:
                  {"type", "explode"}, {"url", "file:///etc/passwd"}, {"saved_at", "soon"}, {"uid", QJsonValue()},
                  {"replaces", QJsonArray{"read"}},
                  // Seen ops of a that a never made: another installation publishing as b's peer.
-                 {"seen", QJsonObject{{"dev-a", 999}}}, {"origin", QJsonArray{"dev-a:999"}}}) {
+                 {"seen", QJsonObject{{"dev-a", 999}}}, {"origin", QJsonArray{"dev-a:999"}},
+                 // A lone surrogate: SQLite would store it altered and the record would not read back.
+                 {"uid", QString(QChar(0xD800)) + "x"}}) {
             auto ops = decoded.segment.ops;
             ops[1].insert(field, value);
             QVERIFY2(refused("dev-b", readlater::encodeSegment("dev-b", ops), readlater::Refusal::Invalid), qPrintable(field));
@@ -825,8 +844,9 @@ private slots:
         QVERIFY(a.open() && b.open());
         const QString spaced = QStringLiteral("https://example.org/a b?q=c d#e f");
         const QString disguised = QStringLiteral("https://example.org/\u202Egnp.exe");          // shows reversed
+        const QString persian = QStringLiteral("https://fa.example.org/\u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645");   // a ZWNJ in a word
         const QString huge = QStringLiteral("https://example.org/") + QString(readlater::kMaxUrlLength, 'x');
-        for (const auto& url : {spaced, huge, disguised}) {
+        for (const auto& url : {spaced, huge, disguised, persian}) {
             const auto id = a.save(url);
             QVERIFY(id > 0);
             QVERIFY(a.store.tagArticle(id, "Kept").ok());
@@ -846,7 +866,7 @@ private slots:
             QCOMPARE(a.store.highlights(a.article(url))->at(0).note, QStringLiteral("A note"));
         }
         QVERIFY(applyAll(b, "dev-a", a.publish()) > 0);
-        QVERIFY(b.article(spaced) > 0 && b.article(later) > 0);
+        QVERIFY(b.article(spaced) > 0 && b.article(later) > 0 && b.article(persian) > 0);
         QCOMPARE(b.store.articleTags(b.article(spaced))->size(), 1);
         QCOMPARE(b.article(huge), 0);
         QCOMPARE(b.article(hugeLater), 0);

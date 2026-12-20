@@ -530,7 +530,8 @@ ShownNote shownNote(const HighlightView& h) {
     ShownNote out{h.note.value_or(QString()), {}};
     if (h.noteDot) out.dots << *h.noteDot;
     for (qsizetype i = 0; i < h.conflicts.size(); ++i) {
-        const QString copy = QStringLiteral("\n\n") + QString::fromUtf8(kConflictHeading) + QLatin1Char('\n') + h.conflicts.at(i);
+        const QString copy = (out.text.isEmpty() ? QString() : QStringLiteral("\n\n")) + QString::fromUtf8(kConflictHeading)
+                             + QLatin1Char('\n') + h.conflicts.at(i);
         if (out.text.size() + copy.size() > kMaxNoteLength) continue;      // too long to show: it stays unseen
         out.text += copy;
         out.dots << h.conflictDots.at(i);
@@ -862,7 +863,12 @@ bool isReplaces(const QJsonValue& v) {
         return bar > 0 && validDot(s.mid(bar + 1));
     });
 }
-bool shortString(const QJsonValue& v, int max) { return v.isString() && v.toString().size() <= max; }
+// Valid UTF-16 too: SQLite would store a lone surrogate altered, and the record would no longer
+// read back or match its key.
+bool shortString(const QJsonValue& v, int max) {
+    return v.isString() && v.toString().size() <= max && v.toString().isValidUtf16();
+}
+bool validKey(const QString& key, int max) { return !key.isEmpty() && key.size() <= max && key.isValidUtf16(); }
 // Rill's own rule for a web link (isWebUrl), on the link as Read Later stores it: saved links keep
 // decoded characters such as spaces, which a strict parse would refuse.
 bool webLink(const QString& url) {
@@ -871,10 +877,11 @@ bool webLink(const QString& url) {
     // never travels; a local one with them stays local.
     const bool disguised = std::any_of(url.begin(), url.end(), [](QChar c) {
         const auto u = c.unicode();
-        return c.category() == QChar::Other_Control || (u >= 0x200B && u <= 0x200F) || (u >= 0x202A && u <= 0x202E)
+        // Zero-width joiners (U+200C, U+200D) belong to words in Persian and Indic links and stay.
+        return c.category() == QChar::Other_Control || u == 0x200B || u == 0x200E || u == 0x200F || (u >= 0x202A && u <= 0x202E)
                || (u >= 0x2066 && u <= 0x2069) || u == 0xFEFF;
     });
-    return !disguised && isWebUrl(QUrl(url));
+    return !disguised && url.isValidUtf16() && isWebUrl(QUrl(url));
 }
 
 const std::map<QString, QStringList>& opFields() {
@@ -895,11 +902,17 @@ QString clipText(const QString& text, int max) {
 }
 
 QString localTagLabel(const QString& label, const QString& key) {
-    // Store::tagLabel, then Store's length in code points; a label with nothing left shows its key.
-    auto points = Store::tagLabel(label).toUcs4();
-    if (points.size() > Store::kMaxTagLength) points.resize(Store::kMaxTagLength);
-    const QString text = QString::fromUcs4(reinterpret_cast<const char32_t*>(points.constData()), points.size()).trimmed();
-    return text.isEmpty() ? key : text;
+    // Store::tagLabel, then Store's length in code points; a label with nothing left shows its key,
+    // put through the same.
+    const auto local = [](const QString& text) {
+        auto points = Store::tagLabel(text).toUcs4();
+        if (points.size() > Store::kMaxTagLength) points.resize(Store::kMaxTagLength);
+        return QString::fromUcs4(reinterpret_cast<const char32_t*>(points.constData()), points.size()).trimmed();
+    };
+    const QString text = local(label);
+    if (!text.isEmpty()) return text;
+    const QString fromKey = local(key);
+    return fromKey.isEmpty() ? clipText(key, Store::kMaxTagLength) : fromKey;
 }
 
 bool syncableLink(const QString& url) { return url.size() <= kMaxUrlLength && webLink(url); }
@@ -965,7 +978,7 @@ QString checkOp(const QJsonValue& value, const QString& device, qint64 seq, std:
     // The key as stored: a sender that left it out has it derived here, and folding can grow it.
     if (type == QLatin1String("tag")) {
         const QString key = tagKeyOf(op);
-        if (key.isEmpty() || key.size() > kMaxTagKeyLength) wrong << QStringLiteral("key");
+        if (!validKey(key, kMaxTagKeyLength)) wrong << QStringLiteral("key");
         if (v("on").toBool() && v("label").toString().isEmpty()) wrong << QStringLiteral("label");
     }
     if (!wrong.isEmpty()) return at + QStringLiteral(" (%1) has fields of the wrong type: %2").arg(type, wrong.join(", "));
@@ -1077,7 +1090,8 @@ Highlight highlightFrom(const QJsonValue& v) {
         need(made.isObject() && keysOf(made.toObject()) == madeKeys, "highlight");
         const auto m = made.toObject();
         // The limits checkOp sets on a highlight op: a snapshot carries nothing an op could not.
-        need(isDot(m.value("dot")) && shortString(m.value("quote"), kMaxQuoteLength)
+        need(isDot(m.value("dot")) && shortString(m.value("quote"), kMaxQuoteLength) && !m.value("quote").toString().isEmpty()
+                 && !m.value("text_hash").toString().isEmpty()
                  && shortString(m.value("prefix"), kMaxContextLength) && shortString(m.value("suffix"), kMaxContextLength)
                  && isNonNegInt(m.value("start")) && isNonNegInt(m.value("end"))
                  && m.value("end").toInteger() >= m.value("start").toInteger()
@@ -1115,7 +1129,7 @@ Record recordFrom(const QString& url, const QJsonValue& v) {
     need(o.value("tags").isObject(), "register");
     const auto tags = o.value("tags").toObject();
     for (auto it = tags.begin(); it != tags.end(); ++it) {
-        need(!it.key().isEmpty() && it.key().size() <= kMaxTagKeyLength, "register");
+        need(validKey(it.key(), kMaxTagKeyLength), "register");
         r.tags[it.key()] = registersFrom(it.value(), false);
     }
     need(o.value("deletes").isObject(), "deletes");
@@ -1128,7 +1142,7 @@ Record recordFrom(const QString& url, const QJsonValue& v) {
     need(o.value("highlights").isObject(), "highlights");
     const auto highlights = o.value("highlights").toObject();
     for (auto it = highlights.begin(); it != highlights.end(); ++it) {
-        need(!it.key().isEmpty() && it.key().size() <= kMaxIdLength, "highlights");
+        need(validKey(it.key(), kMaxIdLength), "highlights");
         r.highlights[it.key()] = highlightFrom(it.value());
     }
     return r;
@@ -1163,7 +1177,7 @@ std::optional<Library> libraryFromJson(const QJsonValue& json, QString* error) {
     const auto labels = o.value("labels").toObject();
     for (auto it = labels.begin(); it != labels.end() && t_bad.isEmpty(); ++it) {
         auto label = labelFromJson(it.value());
-        need(label.has_value() && !it.key().isEmpty() && it.key().size() <= kMaxTagKeyLength, "label");
+        need(label.has_value() && validKey(it.key(), kMaxTagKeyLength), "label");
         if (label) lib.labels[it.key()] = std::move(*label);
     }
     if (t_bad.isEmpty()) return lib;
@@ -1343,6 +1357,14 @@ DecodedSnapshot decodeSnapshot(const QByteArray& data, const QString& device, st
         out.error = error;
         return out;
     }
+    // As for ops: no save dated past the writer's clock, which has seen every op in it.
+    for (const auto& [url, record] : library->items)
+        for (const auto& [dot, save] : record.saves)
+            if (save.savedAt > clock.at(0).toInteger() + kMaxClockAheadMs) {
+                out.refusal = Refusal::Invalid;
+                out.error = QStringLiteral("snapshot is malformed: a save dated past its clock");
+                return out;
+            }
     out.snapshot = {std::move(*library), clock.at(0).toInteger(), clock.at(1).toInteger()};
     return out;
 }

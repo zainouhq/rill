@@ -90,8 +90,8 @@ other reader agree. The checksum detects damage, not forgery: anyone who can wri
 can write ops, including deletes. Apply re-validates what arrives anyway:
 - links must be http or https (`normalizeWebUrl`'s rule; the prototype refuses any other scheme);
 - titles are shown as plain text;
-- RILL-57 caps the lengths of tags, notes, quotes and titles, and the number of conflicting copies
-  kept per note.
+- RILL-57 caps the lengths of tags, notes, quotes and titles (see "RILL-57: the merge in Rill" for
+  why the number of conflicting copies is not capped).
 
 A snapshot's name includes a hash of its bytes, so a rewritten snapshot never reuses a name.
 
