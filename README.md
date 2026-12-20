@@ -353,8 +353,8 @@ version 1 upgrade records which queued edits may already have reached the
 server. Existing queued edits are treated as potentially sent so undo can
 correct them on the next sync. Version 4 adds rules that hide articles; an
 upgraded library starts with none, so every article stays visible. Version 5
-adds an index that keeps the first page of All Articles and Today quick in large
-libraries, and that of an account or folder with many recent articles; it
+adds an index that keeps every page of All Articles and Today quick in large
+libraries, and the pages of an account or folder with many recent articles; it
 changes no articles, flags or queued edits. Version 6 adds Read Later tags and
 gives every saved link a lasting ID; an upgraded library starts with no tags and
 changes no articles, flags or queued edits. Version 7 adds highlights and notes on
@@ -392,6 +392,8 @@ This runs the core, app, and QML test suites (QML tests are labelled `qml`; the 
 snapshot test is labelled `webengine`; the tests that drive real browsers are labelled `browser` and skip
 when the browser is missing). For manual verification of motion and interaction
 details that automated tests don't cover, see `docs/MOTION-CHECKLIST.md`.
+`docs/article-paging.md` describes how to benchmark article paging and records
+the results.
 
 Omarchy’s app preview can capture a clean window with a temporary database, settings
 and icon cache. For example, to inspect Settings with a light theme, run
