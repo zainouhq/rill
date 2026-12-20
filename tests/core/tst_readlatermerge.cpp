@@ -1,5 +1,6 @@
 #include <QtTest>
 #include <QCryptographicHash>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -717,6 +718,43 @@ private slots:
         QCOMPARE(b.article(kTwo), 0);
         QVERIFY(a.save(kTwo) > 0);                                    QVERIFY(check("save after delete"));
         QVERIFY(step >= 20);
+    }
+
+    // Enrolling a library and applying it elsewhere at size: RILL_MERGE_ITEMS=2000 times the spec's
+    // measured size by hand.
+    void aLargeLibraryEnrollsAndApplies() {
+        const int count = qEnvironmentVariableIntValue("RILL_MERGE_ITEMS") > 0 ? qEnvironmentVariableIntValue("RILL_MERGE_ITEMS") : 300;
+        qint64 wall = kStart;
+        Peer a(&wall), b(&wall);
+        QVERIFY(a.open() && b.open());
+        QVERIFY(a.store.beginBulk());
+        for (int i = 0; i < count; ++i) {
+            const auto id = a.save(QStringLiteral("https://example.org/p/%1").arg(i));
+            if (i % 4 == 0) QVERIFY(a.store.tagArticle(id, QStringLiteral("Tag %1").arg(i % 3)).ok());
+            if (i % 2 == 0) {
+                auto h = anchorOn(id, "a quote", 10);
+                h.note = QString(150, 'n');
+                QVERIFY(a.store.addHighlight(h, a.nowS()) > 0);
+            }
+        }
+        QVERIFY(a.store.endBulk());
+        QElapsedTimer timer;
+        timer.start();
+        QVERIFY(a.store.enableReadLaterSync("dev-a"));
+        const auto enrolled = timer.restart();
+        QVERIFY(b.store.enableReadLaterSync("dev-b"));
+        const auto segments = a.publish();
+        const auto published = timer.restart();
+        QVERIFY(applyAll(b, "dev-a", segments) > 0);
+        const auto applied = timer.restart();
+        a.store.setRead(a.article("https://example.org/p/1"), true);
+        const auto oneEdit = timer.restart();
+        qInfo("%d items: enroll %lld ms, publish %lld ms (%lld segments), apply %lld ms, one edit %lld ms",
+              count, enrolled, published, qint64(segments.size()), applied, oneEdit);
+        QVERIFY(applyAll(b, "dev-a", a.publish()) > 0);
+        QVERIFY2(a.dump() == b.dump(), qPrintable(firstDifference(a.dump(), b.dump())));
+        QCOMPARE(a.view(), b.view());
+        QVERIFY(b.publish().isEmpty());
     }
 
     void enablingSyncIsExplicit() {
