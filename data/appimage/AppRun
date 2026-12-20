@@ -1,0 +1,19 @@
+#!/bin/sh
+# The AppImage's entry point: Rill, unless the first argument asks for its browser host (docs/browser.md).
+#   --browser-host          run the host; the launcher that --browser-host-install registers does this
+#   --browser-host-install  register that launcher for this user, or remove it with --uninstall
+here=$(dirname "$(readlink -f "$0")")
+case ${1-} in
+--browser-host)
+    shift
+    # The save runs the AppImage again, so that it keeps its own mount when the host exits first.
+    exec "$here/usr/libexec/rill/rill-browser-host" --rill "${APPIMAGE:-$here/usr/bin/rill}" "$@" ;;
+--browser-host-install)
+    shift
+    if [ -z "${APPIMAGE-}" ]; then
+        echo "Run --browser-host-install from the AppImage." >&2
+        exit 1
+    fi
+    exec "$here/usr/share/rill/browser/install.sh" --appimage "$APPIMAGE" "$@" ;;
+esac
+exec "$here/usr/bin/rill" "$@"

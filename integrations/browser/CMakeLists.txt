@@ -23,6 +23,10 @@ if(RILL_BUNDLE_QT)   # the AppImage: Qt is in usr/lib, two folders up from usr/l
 endif()
 install(TARGETS rill-browser-host RUNTIME DESTINATION ${RILL_BROWSER_HOST_DIR})
 
+# The unpacked extension and the per-user installer, for loading and registering from an installed Rill.
+install(DIRECTORY extension/ DESTINATION ${CMAKE_INSTALL_DATADIR}/rill/browser/extension)
+install(PROGRAMS host/install.sh DESTINATION ${CMAKE_INSTALL_DATADIR}/rill/browser)
+
 # A distribution package registers the host for every user, as plasma-browser-integration does. These
 # folders are fixed by the browsers, whatever the prefix. Brave's system folder is undocumented: Brave users
 # run install.sh.

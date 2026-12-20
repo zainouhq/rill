@@ -31,7 +31,9 @@ test -s "$appdir/usr/resources/qtwebengine_resources.pak"
 for platform in wayland xcb offscreen; do
     test -s "$appdir/usr/plugins/platforms/libq$platform.so"
 done
-ln -s usr/bin/rill "$appdir/AppRun"
+# Starts Rill, or its browser host for install.sh --appimage.
+install -m755 data/appimage/AppRun "$appdir/AppRun"
+test -x "$appdir/usr/libexec/rill/rill-browser-host"
 ln -s usr/share/icons/hicolor/256x256/apps/rill.png "$appdir/rill.png"
 # A portable copy doesn't require a separate rill executable on PATH.
 sed -i '/^TryExec=/d' "$appdir/usr/share/applications/rill.desktop"
