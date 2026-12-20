@@ -246,3 +246,8 @@ and offers open, star, read and refresh. It uses only the commands and JSON docu
 After `open` it asks Hyprland, through `hyprctl`, to focus the window that `open` names.
 It supports output version 1, and reports any other version, or a Rill without these commands, as
 unsupported instead of guessing. See its README for installing and removing it.
+
+## Browser extension
+
+`integrations/browser` saves the current browser tab to Read Later. Its host runs `save` with `--json`
+and passes the `extracted` acknowledgement to the extension's popup. See `docs/browser.md`.
