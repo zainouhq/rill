@@ -40,6 +40,12 @@ bool hasTagTables(const QSqlDatabase& db) {
                   "FROM saved_items i, tags t, saved_item_tags l LIMIT 0");
 }
 
+bool hasHighlightTable(const QSqlDatabase& db) {
+    QSqlQuery q(db);
+    return q.exec("SELECT id, uid, article_id, quote, prefix, suffix, start_offset, end_offset, text_hash, note, "
+                  "created_at, updated_at FROM highlights LIMIT 0");
+}
+
 bool hasFilterColumns(const QSqlDatabase& db) {
     QSqlQuery q(db);
     return q.exec("SELECT a.filtered, r.id, r.pattern, r.is_regex, r.match_title, r.match_summary, r.enabled "
@@ -307,6 +313,7 @@ bool Store::endBulk(bool success) {
     const bool queue = std::exchange(m_pendingQueueChanged, false);
     const bool rules = std::exchange(m_pendingRulesChanged, false);
     const bool tags = std::exchange(m_pendingTagsChanged, false);
+    const auto highlighted = std::exchange(m_pendingHighlights, {});
     const auto removedActions = std::exchange(m_removedActions, {});
     const QSet<qint64> feedStates = std::exchange(m_pendingFeedStateChanged, {});
     if (!committed) {
@@ -319,6 +326,7 @@ bool Store::endBulk(bool success) {
     if (syncResult) emit accountsChanged();
     if (feeds) emit feedsChanged();
     if (tags) emit tagsChanged();       // before articles: a list reloading for a tag finds its row
+    for (qint64 articleId : highlighted) emit highlightsChanged(articleId);
     if (articles) emit articlesChanged(markedUnread, flags);
     for (qint64 feedId : feedStates) emit feedStateChanged(feedId);
     if (queue) emit pendingActionsChanged({});
@@ -417,6 +425,11 @@ void Store::signalTagsChanged() {
     emit tagsChanged();
 }
 
+void Store::signalHighlightsChanged(qint64 articleId) {
+    if (m_bulkDepth > 0) { m_pendingHighlights.insert(articleId); return; }
+    emit highlightsChanged(articleId);
+}
+
 void Store::signalPendingActionsChanged() {
     if (m_bulkDepth > 0) { m_pendingQueueChanged = true; return; }
     emit pendingActionsChanged({});
@@ -471,12 +484,18 @@ bool Store::initializeSchema(QString* error) {
         for (const auto& stmt : splitStatements(QString::fromUtf8(schema::kUpgradeToV6)))
             if (!q.exec(stmt)) return fail(q.lastError().text());
     }
+    if (version < 7) {
+        for (const auto& stmt : splitStatements(QString::fromUtf8(schema::kUpgradeToV7)))
+            if (!q.exec(stmt)) return fail(q.lastError().text());
+    }
     if (!hasFeedPreferences(m_db))
         return fail(QStringLiteral("Incompatible feed preferences. Keep the original database as a backup."));
     if (!hasFilterColumns(m_db))
         return fail(QStringLiteral("Incompatible article rules. Keep the original database as a backup."));
     if (!hasTagTables(m_db))
         return fail(QStringLiteral("Incompatible Read Later tags. Keep the original database as a backup."));
+    if (!hasHighlightTable(m_db))
+        return fail(QStringLiteral("Incompatible highlights. Keep the original database as a backup."));
     if (schemaVersion() != schema::kVersion || !hasQueueColumns(m_db))
         return fail(QStringLiteral("Incompatible action queue. Keep the original database as a backup."));
     q.finish();
@@ -2235,6 +2254,99 @@ bool Store::removeTag(qint64 id) {
     const bool ok = exec(unlink, "removeTag/unlink") && exec(drop, "removeTag") && drop.numRowsAffected() == 1;
     if (ok) { signalTagsChanged(); signalArticlesChanged(); }
     return endBulk(ok) && ok;
+}
+
+// ---- highlights --------------------------------------------------------
+
+namespace {
+// An empty text column, never NULL: Qt binds a null QString as NULL.
+QString notNull(const QString& text) { return text.isNull() ? QStringLiteral("") : text; }
+constexpr auto kHighlightColumns = "id, uid, article_id, quote, prefix, suffix, start_offset, end_offset, text_hash, note, created_at, updated_at";
+HighlightRecord highlightFrom(const QSqlQuery& q) {
+    HighlightRecord h;
+    h.id = q.value(0).toLongLong(); h.uid = q.value(1).toString(); h.articleId = q.value(2).toLongLong();
+    h.quote = q.value(3).toString(); h.prefix = q.value(4).toString(); h.suffix = q.value(5).toString();
+    h.start = q.value(6).toLongLong(); h.end = q.value(7).toLongLong(); h.textHash = q.value(8).toString();
+    h.note = q.value(9).toString(); h.createdAt = q.value(10).toLongLong(); h.updatedAt = q.value(11).toLongLong();
+    return h;
+}
+}
+
+std::optional<QList<HighlightRecord>> Store::highlights(qint64 articleId) const {
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT %1 FROM highlights WHERE article_id = ? ORDER BY start_offset, id").arg(kHighlightColumns));
+    q.addBindValue(articleId);
+    if (!exec(q, "highlights")) return std::nullopt;
+    QList<HighlightRecord> out;
+    while (q.next()) out.append(highlightFrom(q));
+    if (q.lastError().isValid()) return std::nullopt;
+    return out;
+}
+
+std::optional<HighlightRecord> Store::highlight(qint64 id) const {
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT %1 FROM highlights WHERE id = ?").arg(kHighlightColumns));
+    q.addBindValue(id);
+    if (!exec(q, "highlight") || !q.next()) return std::nullopt;
+    return highlightFrom(q);
+}
+
+qint64 Store::addHighlight(const HighlightRecord& h, qint64 now) {
+    if (h.quote.isEmpty() || h.quote.size() > kMaxHighlightLength || h.note.size() > kMaxNoteLength
+        || h.start < 0 || h.end - h.start != h.quote.size() || h.textHash.isEmpty())
+        return 0;
+    if (!beginBulk(true)) return 0;
+    if (!ensureSavedItem(h.articleId)) return endBulk(!m_bulkFailed), 0;
+    QSqlQuery q(m_db);
+    q.prepare("INSERT INTO highlights(uid, article_id, quote, prefix, suffix, start_offset, end_offset, text_hash, note, created_at, updated_at) "
+              "VALUES (lower(hex(randomblob(16))), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+    q.addBindValue(h.articleId); q.addBindValue(h.quote); q.addBindValue(notNull(h.prefix)); q.addBindValue(notNull(h.suffix));
+    q.addBindValue(h.start); q.addBindValue(h.end); q.addBindValue(h.textHash); q.addBindValue(notNull(h.note));
+    q.addBindValue(now); q.addBindValue(now);
+    const bool ok = exec(q, "addHighlight");
+    const qint64 id = ok ? q.lastInsertId().toLongLong() : 0;
+    if (ok) signalHighlightsChanged(h.articleId);
+    return endBulk(ok) ? id : 0;
+}
+
+bool Store::setHighlightNote(qint64 id, const QString& note, qint64 now) {
+    if (note.size() > kMaxNoteLength) return false;
+    if (!beginBulk(true)) return false;
+    const auto existing = highlight(id);
+    if (!existing) return endBulk(!m_bulkFailed), false;
+    QSqlQuery q(m_db);
+    q.prepare("UPDATE highlights SET note = ?, updated_at = ? WHERE id = ?");
+    q.addBindValue(notNull(note)); q.addBindValue(now); q.addBindValue(id);
+    const bool ok = exec(q, "setHighlightNote") && q.numRowsAffected() == 1;
+    if (ok) signalHighlightsChanged(existing->articleId);
+    return endBulk(ok);
+}
+
+bool Store::removeHighlight(qint64 id) {
+    if (!beginBulk(true)) return false;
+    const auto existing = highlight(id);
+    if (!existing) return endBulk(!m_bulkFailed), false;
+    QSqlQuery q(m_db);
+    q.prepare("DELETE FROM highlights WHERE id = ?");
+    q.addBindValue(id);
+    const bool ok = exec(q, "removeHighlight") && q.numRowsAffected() == 1;
+    if (ok) signalHighlightsChanged(existing->articleId);
+    return endBulk(ok);
+}
+
+bool Store::moveHighlights(const QList<HighlightRecord>& moved) {
+    if (moved.isEmpty()) return true;
+    if (!beginBulk(true)) return false;
+    bool ok = true;
+    for (const auto& h : moved) {
+        QSqlQuery q(m_db);
+        q.prepare("UPDATE highlights SET prefix = ?, suffix = ?, start_offset = ?, end_offset = ?, text_hash = ? "
+                  "WHERE id = ? AND quote = ?");
+        q.addBindValue(notNull(h.prefix)); q.addBindValue(notNull(h.suffix)); q.addBindValue(h.start); q.addBindValue(h.end);
+        q.addBindValue(h.textHash); q.addBindValue(h.id); q.addBindValue(h.quote);
+        if (!(ok = exec(q, "moveHighlights"))) break;
+    }
+    return endBulk(ok);
 }
 
 QSet<QString> Store::remoteIdsForAccount(qint64 accountId) const {

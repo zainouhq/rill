@@ -254,6 +254,21 @@ public:
     bool mergeTags(qint64 from, qint64 into);
     // Deletes the tag and its links. No article is deleted.
     bool removeTag(qint64 id);
+
+    // Highlights on saved articles, by start offset. Each change is one transaction and emits
+    // highlightsChanged(articleId); moving anchors does not, as it changes nothing shown.
+    static constexpr int kMaxHighlightLength = 20000;   // UTF-16 code units of the quote
+    static constexpr int kMaxNoteLength = 10000;        // UTF-16 code units of a note
+    std::optional<QList<HighlightRecord>> highlights(qint64 articleId) const;
+    std::optional<HighlightRecord> highlight(qint64 id) const;
+    // Stores a new highlight (its id, uid and dates are assigned) on a saved article. 0 when the
+    // article is not a saved one or the write failed.
+    qint64 addHighlight(const HighlightRecord& highlight, qint64 now);
+    bool setHighlightNote(qint64 id, const QString& note, qint64 now);
+    bool removeHighlight(qint64 id);
+    // Writes where each highlight was placed again (offsets, context and text hash), for the rows
+    // whose quote is still the one given. One transaction.
+    bool moveHighlights(const QList<HighlightRecord>& moved);
     QSet<QString> remoteIdsForAccount(qint64 accountId) const;
     RemoteStateResult applyRemoteState(qint64 accountId, const QSet<QString>& unreadRemoteIds, const QSet<QString>& starredRemoteIds,
                                        const std::optional<QHash<QString, RemoteStateIds>>& byFeed = {});
@@ -353,6 +368,7 @@ signals:
     void pendingActionsChanged(const QList<qint64>& removedIds);
     void filterRulesChanged();
     void tagsChanged();
+    void highlightsChanged(qint64 articleId);
 
 private:
     bool exec(QSqlQuery& query, const char* what) const;
@@ -388,6 +404,7 @@ private:
     void signalFeedStateChanged(qint64 feedId);
     void signalPendingActionsChanged();
     void signalTagsChanged();
+    void signalHighlightsChanged(qint64 articleId);
     bool ensureSavedItem(qint64 articleId, qint64 savedAt = 0);
     std::optional<qint64> tagIdByKey(const QString& key) const;
     TagChange findOrCreateTag(const QString& label);
@@ -415,6 +432,7 @@ private:
     mutable std::shared_ptr<const FilterState> m_filterState;
     bool m_pendingRulesChanged = false;
     bool m_pendingTagsChanged = false;
+    QSet<qint64> m_pendingHighlights;
     mutable bool m_bulkFailed = false;  // failed lookups also invalidate the transaction
     mutable std::optional<bool> m_orderedIndex;
     quint64 m_writeStamp = 0;                       // every article or feed change this Store signals
