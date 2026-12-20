@@ -70,9 +70,17 @@ assert json.loads(p.stdout)['item']['extracted'] is True, p
 server.shutdown()
 PY
 
-# The packaging job already ran the fixture suite before bundling. Avoid
-# extracting the entire AppImage again for every synthetic query.
-if [[ ${APPIMAGE_EXTRACT_AND_RUN:-} == 1 ]]; then exit 0; fi
+# Without FUSE every call to an AppImage extracts the whole image again. The checks above went through its
+# runtime; the fixture queries below run the image's own entry point from a single extraction, so they still
+# exercise the packaged binary, its bundled Qt plugins and its SQLite.
+if [[ ${APPIMAGE_EXTRACT_AND_RUN:-} == 1 ]]; then
+    image=$(readlink -f "$app")
+    (cd "$home" && env -u APPIMAGE_EXTRACT_AND_RUN "$image" --appimage-extract >/dev/null)
+    app=$home/squashfs-root/AppRun
+    test -x "$app"
+    unset APPIMAGE_EXTRACT_AND_RUN
+fi
+echo "tst_cli: running the fixture queries with $app"
 
 python3 - "$app" "$home/feeds.db" <<'PY'
 import json, os, sqlite3, subprocess, sys, time
@@ -709,3 +717,4 @@ for appdir, from_image in ((str(work), False), (os.path.dirname(os.path.dirname(
             time.sleep(0.05)
 server.shutdown()
 PY
+echo "tst_cli: all checks passed with $app"
