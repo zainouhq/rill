@@ -24,11 +24,7 @@ Result<Unit> AppController::openArticle(qint64 id, qint64 accountId) {
     if (account->kind == "readlater") {
         openView(int(ViewKind::ReadLater), 0);
     } else if (m_sidebar.contains(ViewKind::Feed, feed->id)) {
-        // Held, so its row shows whatever the mode, and revealed in any collapsed folder.
-        const int kind = int(ViewKind::Feed);
-        openView(kind, feed->id);
-        for (int row = m_sidebar.hiddenParentRow(kind, feed->id); row >= 0; row = m_sidebar.hiddenParentRow(kind, feed->id))
-            m_sidebar.toggleFolder(m_sidebar.rows().at(row).itemId);
+        openFeedView(feed->id);
     } else {
         openView(int(ViewKind::All), 0);
     }

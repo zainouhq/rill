@@ -109,6 +109,22 @@ public:
     Q_INVOKABLE bool renameFeed(qint64 feedId, const QString& title);
     Q_INVOKABLE QVariantMap feedDetails(const QVariant& feedIdValue);
     Q_INVOKABLE void openFeedMenuAction(const QVariant& feedIdValue, const QString& action);
+    // The article list's context menu for one article: {id, feedId, feedTitle, canGoToFeed, canRefresh, siteUrl,
+    // canCopySite, feedUrl, canCopyFeed, canMarkRead, above, below}; empty for an unknown article. above and below
+    // count the unread articles before and after it in the list on screen that can be marked read, never the
+    // article itself. They are what markReadAround() marks for this article, whatever arrives or changes meanwhile.
+    Q_INVOKABLE QVariantMap articleMenu(const QVariant& articleId);
+    // Marks those articles read, as one batch Undo restores. Without a menu open on this article it counts them
+    // now. Nothing is marked once the list it counted is gone: another view, search or day.
+    Q_INVOKABLE int markReadAround(const QVariant& articleId, bool above);
+    // Selects the article's feed in the sidebar, revealing it in collapsed folders and lifting an account filter
+    // that hides it. Read Later articles go to Read Later. The view mode stays.
+    Q_INVOKABLE bool showArticleFeed(const QVariant& articleId);
+    // Copies the article's feed address ("feed") or its feed's home page ("site"): web addresses only, without
+    // credentials.
+    Q_INVOKABLE bool copyFeedAddress(const QVariant& articleId, const QString& which);
+    // Refreshes every feed in the folder and its subfolders, each once. The number of feeds asked for.
+    Q_INVOKABLE int refreshFolder(const QVariant& folderId);
     Q_INVOKABLE QString importOpml(const QString& path, bool refreshAfter = true);
     Q_INVOKABLE QString exportOpml(const QString& path);
     Q_INVOKABLE QVariantMap articleDetails(const QVariant& id);
@@ -253,6 +269,13 @@ private:
     void scheduleDayCheck();
     void openView(int viewKind, qint64 id);     // selectView without the checks; holds the view's sidebar row
     void leaveRemovedTag();
+    void openFeedView(qint64 feedId);           // openView of a feed the sidebar has, revealed in collapsed folders
+    void copyText(const QString& text);
+    QString searchKey() const;
+    // The unread articles before (above) or after the article in the open view and search, by unread revision.
+    std::optional<QHash<qint64, qint64>> unreadAround(qint64 articleId, bool above) const;
+    struct AroundSnapshot { qint64 articleId = 0; rill::ViewSelector view; QString search; QHash<qint64, qint64> above, below; };
+    std::optional<AroundSnapshot> m_around;     // what the open article menu counted
     qint64 m_tagSuccessor = 0;                  // during mergeTags: where an open view of the merged tag goes
     void applyViewMode(int mode, bool remember);   // remember: save it as the mode Rill opens in
     QNetworkAccessManager* networkManager();
