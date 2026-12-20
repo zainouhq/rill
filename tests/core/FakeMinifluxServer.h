@@ -39,6 +39,7 @@ public:
 
     QList<qint64> entryIds() const { return {1, 21, 22, 9007199254740993LL}; }
     int feedCount(qint64 category) const;
+    bool feedHeld() const;           // feed 3, which owns every entry, is still subscribed
 
 private:
     Response write(const Request& req);

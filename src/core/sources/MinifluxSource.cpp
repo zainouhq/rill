@@ -548,7 +548,10 @@ void MinifluxSource::planChange(const std::shared_ptr<Edit>& edit, const Subscri
     case Kind::RemoveFolder: {
         if (!category) return confirmChange(edit, before, {}, done);
         // Miniflux deletes a category's feeds and all their entries, starred ones included.
-        // Refuse unless the server lists the category as empty.
+        // Refuse unless the server lists the category as empty. A feed another client moves
+        // in after this listing is still deleted: no supported version can delete a category
+        // only while it is empty, and the Google Reader API's disable-tag, which moves feeds
+        // out first, loses such a feed too (RILL-65).
         int feeds = 0;
         for (auto it = before.feedFolderRemoteIds.cbegin(); it != before.feedFolderRemoteIds.cend(); ++it)
             feeds += it.value() == change.folderRemoteId;
@@ -655,6 +658,30 @@ void MinifluxSource::confirmChange(const std::shared_ptr<Edit>& edit, const Subs
     case Kind::RenameFolder: matched = category && category->title == change.title; break;
     case Kind::RemoveFolder: matched = !category; break;
     case Kind::CreateFolder: break;
+    }
+    if (matched && change.kind == Kind::RemoveFolder && !missing.isEmpty()) {
+        // Feeds listed before the delete are gone. Another client may have moved them into the
+        // category, so Miniflux deleted them with it, or removed them itself. Either way the
+        // category is gone and a retry cannot help. The copies Rill stored are the last ones
+        // until the next refresh reconciles them away, so say what was lost. A feed added on
+        // the server since the last refresh has no local title or copies yet.
+        QString title;
+        qsizetype held = 0;
+        for (const auto& local : m_store.feeds(m_account.id))
+            if (missing.contains(local.remoteId)) title = local.title, ++held;
+        const bool one = missing.size() == 1;
+        const auto lost = !one ? QStringLiteral("%1 feeds").arg(missing.size())
+                        : title.isEmpty() ? QStringLiteral("a feed")
+                                          : QStringLiteral("“%1”").arg(title);
+        const auto copies = held == 0 ? QString()
+            : held == missing.size() ? QStringLiteral(" Rill keeps %1 local copies until the next refresh.")
+                                           .arg(one ? QStringLiteral("its") : QStringLiteral("their"))
+                                     : QStringLiteral(" Rill keeps local copies of %1 of them until the next refresh.").arg(held);
+        return done(Result<Unit>::failure(
+            QStringLiteral("Miniflux removed the category, but %1 %2 also gone from the server, with %3 articles, "
+                           "starred ones included. Another client may have moved %4 into the category or removed %4.%5")
+                .arg(lost, one ? QStringLiteral("is") : QStringLiteral("are"), one ? QStringLiteral("its") : QStringLiteral("their"),
+                     one ? QStringLiteral("it") : QStringLiteral("them"), copies)));
     }
     if (!matched || !missing.isEmpty()) {
         const bool definite = !writeError.isEmpty() && !writeError.startsWith("network:") && !writeError.startsWith("bad response:");

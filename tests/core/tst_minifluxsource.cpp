@@ -1039,6 +1039,132 @@ private slots:
         QVERIFY(e.folder("2"));
     }
 
+    void categoryRemovalWindowIsTheServersDelete() {
+        // RILL-65: Miniflux deletes a category with whatever feeds it holds when the delete runs,
+        // and no API of any supported version deletes one only while it is empty. Neither REST nor
+        // the Google Reader API's disable-tag keeps a feed another client moves in during the
+        // request: checked against real 2.0.49 and 2.3.6 servers, see PR #29. The fake below models
+        // that cascade. Rill can only decide on a listing taken right before the delete.
+        using Kind = SubscriptionChange::Kind;
+        Env e;
+        FakeMinifluxServer other;
+        const auto second = e.add(other, "Home");
+        other.categories.insert(5, "Empty");
+        e.server.categories.insert(5, "Empty");
+        e.server.categories.insert(6, "Spare");
+        QVERIFY(e.refresh());
+        const auto starred = e.article("21");
+        QVERIFY(starred && e.store.article(starred)->isStarred);
+        auto remove = [&](const QString& remote) {
+            SubscriptionChange c{Kind::RemoveFolder};
+            c.folderId = e.folder(remote);
+            return e.change(c);
+        };
+        auto sent = [&](qsizetype from) {
+            QStringList out;
+            for (const auto& r : e.server.requests.mid(from)) out << r.method + ' ' + r.path.mid(QStringLiteral("/reader/v1/").size());
+            return out;
+        };
+        // Another client adds a feed to the empty category just before the delete runs.
+        e.server.refuse = [&](const auto& req) {
+            if (req.method == "DELETE") e.server.feeds.append({40, "Theirs", "https://example.test/theirs", 5});
+            return 0;
+        };
+        auto from = e.server.requests.size();
+        auto reply = remove("5");
+        e.server.refuse = nullptr;
+        // Nothing but the delete itself separates Rill's fresh listing from the server's decision.
+        QCOMPARE(sent(from), QStringList({"GET me", "GET categories", "GET feeds", "DELETE categories/5",
+                                          "GET categories", "GET feeds"}));
+        // Rill never listed that feed, so the removal looks clean.
+        QVERIFY2(reply.ok, qPrintable(reply.error));
+        QVERIFY(!e.folder("5"));
+        const auto kept = [&](qint64 id) {
+            return std::any_of(e.server.feeds.cbegin(), e.server.feeds.cend(), [id](const auto& f) { return f.id == id; });
+        };
+        QEXPECT_FAIL("", "RILL-65: Miniflux deletes a feed moved into the category while the delete runs", Continue);
+        QVERIFY(kept(40));
+
+        // A feed Rill did list, moved in by another client just before the delete, is lost the
+        // same way, starred entries included. Rill says so instead of asking for a retry. Its
+        // local copy stays until the next refresh shows what the server holds.
+        e.server.refuse = [&](const auto& req) {
+            if (req.method == "DELETE") e.server.feeds.first().category = 6;
+            return 0;
+        };
+        from = e.server.requests.size();
+        reply = remove("6");
+        e.server.refuse = nullptr;
+        QCOMPARE(sent(from), QStringList({"GET me", "GET categories", "GET feeds", "DELETE categories/6",
+                                          "GET categories", "GET feeds"}));
+        QEXPECT_FAIL("", "RILL-65: Miniflux deletes a feed moved into the category while the delete runs", Continue);
+        QVERIFY(kept(3));
+        QVERIFY(!reply.ok);
+        QCOMPARE(reply.error, QStringLiteral("Miniflux removed the category, but “Daily” is also gone from the server, "
+                                             "with its articles, starred ones included. Another client may have moved it "
+                                             "into the category or removed it. Rill keeps its local copies until the next refresh."));
+        QVERIFY(e.feed("3") && e.folder("6") && e.store.article(starred));
+        QVERIFY(e.store.article(starred)->isStarred);
+        QVERIFY(e.refresh());
+        QVERIFY(!e.feed("3") && !e.folder("6"));
+        QVERIFY(!e.store.article(starred));
+        QVERIFY(e.folder("2"));
+        // One that arrived on the server after the last refresh has no local name yet.
+        e.server.categories.insert(7, "Late");
+        QVERIFY(e.refresh());
+        e.server.feeds.append({41, "Unseen", "https://example.test/unseen", 2});
+        e.server.refuse = [&](const auto& req) {
+            if (req.method == "DELETE") e.server.feeds.last().category = 7;
+            return 0;
+        };
+        reply = remove("7");
+        e.server.refuse = nullptr;
+        QVERIFY(!reply.ok);
+        // Rill never stored its articles, so it claims no copies.
+        QVERIFY2(reply.error.contains("removed the category, but a feed is also gone")
+                     && reply.error.endsWith("moved it into the category or removed it."), qPrintable(reply.error));
+        // Several are counted.
+        e.server.categories.insert(8, "Twice");
+        e.server.feeds = {{42, "One", "https://example.test/one", 2}, {43, "Two", "https://example.test/two", 2}};
+        QVERIFY(e.refresh());
+        e.server.refuse = [&](const auto& req) {
+            if (req.method == "DELETE") for (auto& f : e.server.feeds) f.category = 8;
+            return 0;
+        };
+        reply = remove("8");
+        e.server.refuse = nullptr;
+        QVERIFY(!reply.ok);
+        QVERIFY2(reply.error.contains("but 2 feeds are also gone from the server, with their articles")
+                     && reply.error.contains("moved them into the category or removed them. Rill keeps their local copies"),
+                 qPrintable(reply.error));
+        QVERIFY(e.refresh());
+        QVERIFY(!e.feed("42") && !e.feed("43") && !e.folder("8"));
+        // Copies are claimed only for the feeds Rill stored.
+        e.server.categories.insert(9, "Mixed");
+        e.server.feeds = {{45, "Stored", "https://example.test/stored", 2}};
+        QVERIFY(e.refresh());
+        e.server.feeds.append({46, "Fresh", "https://example.test/fresh", 2});
+        e.server.refuse = [&](const auto& req) {
+            if (req.method == "DELETE") for (auto& f : e.server.feeds) f.category = 9;
+            return 0;
+        };
+        reply = remove("9");
+        e.server.refuse = nullptr;
+        QVERIFY2(!reply.ok && reply.error.contains("but 2 feeds are also gone")
+                     && reply.error.endsWith("Rill keeps local copies of 1 of them until the next refresh."),
+                 qPrintable(reply.error));
+        QVERIFY(e.refresh());
+
+        // The refusals and the other account are unchanged.
+        reply = remove("2");
+        QVERIFY(!reply.ok);
+        QVERIFY2(reply.error.contains("at least one category"), qPrintable(reply.error));
+        QCOMPARE(e.writes("DELETE"), QStringList({"categories/5 ", "categories/6 ", "categories/7 ", "categories/8 ", "categories/9 "}));
+        QVERIFY(other.writes.isEmpty());
+        QCOMPARE(other.categories.size(), 2);
+        QVERIFY(e.feed("3", second) && e.folder("5", second));
+    }
+
     void subscriptionEditsStayWithTheirAccount() {
         using Kind = SubscriptionChange::Kind;
         Env e;
