@@ -21,6 +21,10 @@ public:
     QList<Request> requests;
     // Answers paths without an exact route, e.g. ones that carry an ID.
     Handler fallback;
+    // While set, finished answers wait in `held` until the test calls them, in any order.
+    // Calling one after the client hung up does nothing. Streams are never held.
+    bool holdResponses = false;
+    QList<std::function<void()>> held;
 
 private:
     void onNewConnection();

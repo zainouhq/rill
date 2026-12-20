@@ -40,6 +40,12 @@ bool hasTagTables(const QSqlDatabase& db) {
                   "FROM saved_items i, tags t, saved_item_tags l LIMIT 0");
 }
 
+bool hasHighlightTable(const QSqlDatabase& db) {
+    QSqlQuery q(db);
+    return q.exec("SELECT id, uid, article_id, quote, prefix, suffix, start_offset, end_offset, text_hash, note, "
+                  "created_at, updated_at FROM highlights LIMIT 0");
+}
+
 bool hasFilterColumns(const QSqlDatabase& db) {
     QSqlQuery q(db);
     return q.exec("SELECT a.filtered, r.id, r.pattern, r.is_regex, r.match_title, r.match_summary, r.enabled "
@@ -51,6 +57,7 @@ constexpr auto kVisible = "(a.filtered = 0 OR a.is_starred = 1)";
 
 Store::FilterBudget s_filterBudget;
 int s_orderedWindow = 4096;   // rows read in list order before an account or folder falls back to its feeds
+Store::PageQueryObserver s_pageQueryObserver;
 Store::DecisionReuse s_decisionReuse;
 
 bool hasQueueColumns(const QSqlDatabase& db) {
@@ -307,6 +314,7 @@ bool Store::endBulk(bool success) {
     const bool queue = std::exchange(m_pendingQueueChanged, false);
     const bool rules = std::exchange(m_pendingRulesChanged, false);
     const bool tags = std::exchange(m_pendingTagsChanged, false);
+    const auto highlighted = std::exchange(m_pendingHighlights, {});
     const auto removedActions = std::exchange(m_removedActions, {});
     const QSet<qint64> feedStates = std::exchange(m_pendingFeedStateChanged, {});
     if (!committed) {
@@ -319,6 +327,7 @@ bool Store::endBulk(bool success) {
     if (syncResult) emit accountsChanged();
     if (feeds) emit feedsChanged();
     if (tags) emit tagsChanged();       // before articles: a list reloading for a tag finds its row
+    for (qint64 articleId : highlighted) emit highlightsChanged(articleId);
     if (articles) emit articlesChanged(markedUnread, flags);
     for (qint64 feedId : feedStates) emit feedStateChanged(feedId);
     if (queue) emit pendingActionsChanged({});
@@ -417,6 +426,11 @@ void Store::signalTagsChanged() {
     emit tagsChanged();
 }
 
+void Store::signalHighlightsChanged(qint64 articleId) {
+    if (m_bulkDepth > 0) { m_pendingHighlights.insert(articleId); return; }
+    emit highlightsChanged(articleId);
+}
+
 void Store::signalPendingActionsChanged() {
     if (m_bulkDepth > 0) { m_pendingQueueChanged = true; return; }
     emit pendingActionsChanged({});
@@ -471,12 +485,18 @@ bool Store::initializeSchema(QString* error) {
         for (const auto& stmt : splitStatements(QString::fromUtf8(schema::kUpgradeToV6)))
             if (!q.exec(stmt)) return fail(q.lastError().text());
     }
+    if (version < 7) {
+        for (const auto& stmt : splitStatements(QString::fromUtf8(schema::kUpgradeToV7)))
+            if (!q.exec(stmt)) return fail(q.lastError().text());
+    }
     if (!hasFeedPreferences(m_db))
         return fail(QStringLiteral("Incompatible feed preferences. Keep the original database as a backup."));
     if (!hasFilterColumns(m_db))
         return fail(QStringLiteral("Incompatible article rules. Keep the original database as a backup."));
     if (!hasTagTables(m_db))
         return fail(QStringLiteral("Incompatible Read Later tags. Keep the original database as a backup."));
+    if (!hasHighlightTable(m_db))
+        return fail(QStringLiteral("Incompatible highlights. Keep the original database as a backup."));
     if (schemaVersion() != schema::kVersion || !hasQueueColumns(m_db))
         return fail(QStringLiteral("Incompatible action queue. Keep the original database as a backup."));
     q.finish();
@@ -664,12 +684,16 @@ static const QString folderTree = QStringLiteral(
 static const QString folderFeeds = folderTree + QStringLiteral(
     "SELECT f.id FROM tree t JOIN feeds f ON f.account_id = t.account_id AND f.folder_id = t.id");
 
-QSet<qint64> Store::folderFeedIds(qint64 folderId) const {
+QSet<qint64> Store::folderFeedIds(qint64 folderId, bool* ok) const {
+    if (ok) *ok = false;
     QSet<qint64> ids;
     QSqlQuery q(m_db);
     q.prepare(folderFeeds);
     q.addBindValue(folderId);
-    if (exec(q, "folderFeedIds")) while (q.next()) ids.insert(q.value(0).toLongLong());
+    if (!exec(q, "folderFeedIds")) return {};
+    while (q.next()) ids.insert(q.value(0).toLongLong());
+    if (q.lastError().isValid()) return {};
+    if (ok) *ok = true;
     return ids;
 }
 
@@ -1736,9 +1760,10 @@ ArticlePage Store::queryArticles(const ViewSelector& view, const SearchQuery& qu
                              "AND +f.rowid IN (SELECT id FROM page) ORDER BY %3")
                   .arg(sql, aliasedColumns(fields), order);
     }
+    if (highlight) binds << *match;
+    if (s_pageQueryObserver) s_pageQueryObserver(sql, binds);
     q.prepare(sql);
     for (const auto& b : binds) q.addBindValue(b);
-    if (highlight) q.addBindValue(*match);
     return readPage(q, highlight);
 }
 
@@ -1805,34 +1830,55 @@ bool Store::setReaderHtml(qint64 articleId, const QString& url, const QString& h
     return true;
 }
 
-QHash<qint64, qint64> Store::unreadSnapshot(const ViewSelector& view, qint64 cutoffFetchedAt,
-                                             const SearchQuery& query, const QSet<qint64>& excludedAccounts,
-                                             const ArticleFlagPreviews& previews, bool* ok) const {
-    if (ok) *ok = false;
+bool Store::visitUnread(const ViewSelector& view, qint64 cutoffFetchedAt, const SearchQuery& query,
+                        const QSet<qint64>& excludedAccounts, const ArticleFlagPreviews& previews,
+                        const std::function<void(qint64, qint64, ArticleCursor)>& visit) const {
     QVariantList binds;
     // Keep account, folder, search and cutoff in SQL. Include newly unread
     // rows and check starred membership against the same flags as the UI.
     QSqlQuery snapshot(m_db);
     const auto where = unreadWhere(snapshot, view, binds, query, excludedAccounts, previews);
-    if (!where) return {};
+    if (!where) return false;
     const auto unread = includeIds("a.is_read = 0", previews.unreadChanges.keys());
     QSqlQuery q(m_db);
-    q.prepare(QStringLiteral("SELECT a.id, a.unread_revision, a.is_starred FROM articles a "
+    q.prepare(QStringLiteral("SELECT a.id, a.unread_revision, a.is_starred, a.published_at FROM articles a "
                              "WHERE %1 AND a.fetched_at <= ? AND %2").arg(unread, *where));
     q.addBindValue(cutoffFetchedAt);
     for (const auto& b : binds) q.addBindValue(b);
-    if (!exec(q, "unreadSnapshot")) return {};
-    QHash<qint64, qint64> revisions;
+    if (!exec(q, "unreadSnapshot")) return false;
     while (q.next()) {
         const auto id = q.value(0).toLongLong();
         if (previews.read.value(id)) continue;
         if (view.filter == ViewFilter::Starred && !previews.star.value(id, q.value(2).toBool())) continue;
         // Each earlier queued transition to unread fires articles_unread_revision.
-        revisions.insert(id, q.value(1).toLongLong() + previews.unreadChanges.value(id));
+        visit(id, q.value(1).toLongLong() + previews.unreadChanges.value(id), ArticleCursor{q.value(3).toLongLong(), id});
     }
-    if (q.lastError().isValid()) return {};
+    return !q.lastError().isValid();
+}
+
+QHash<qint64, qint64> Store::unreadSnapshot(const ViewSelector& view, qint64 cutoffFetchedAt,
+                                             const SearchQuery& query, const QSet<qint64>& excludedAccounts,
+                                             const ArticleFlagPreviews& previews, bool* ok) const {
+    if (ok) *ok = false;
+    QHash<qint64, qint64> revisions;
+    if (!visitUnread(view, cutoffFetchedAt, query, excludedAccounts, previews,
+                     [&](qint64 id, qint64 revision, ArticleCursor) { revisions.insert(id, revision); }))
+        return {};
     if (ok) *ok = true;
     return revisions;
+}
+
+std::optional<Store::UnreadSplit> Store::unreadAround(const ViewSelector& view, qint64 cutoffFetchedAt, ArticleCursor pivot,
+                                                      const SearchQuery& query, const QSet<qint64>& excludedAccounts,
+                                                      const ArticleFlagPreviews& previews) const {
+    UnreadSplit split;
+    const bool ok = visitUnread(view, cutoffFetchedAt, query, excludedAccounts, previews,
+                                [&](qint64 id, qint64 revision, ArticleCursor at) {
+        if (at > pivot) split.newer.insert(id, revision);
+        else if (at < pivot) split.older.insert(id, revision);
+    });
+    if (!ok) return std::nullopt;
+    return split;
 }
 
 MarkAllReadResult Store::markAllRead(const ViewSelector& view, qint64 cutoffFetchedAt, const QSet<qint64>& excludedAccounts) {
@@ -2267,6 +2313,99 @@ bool Store::removeTag(qint64 id) {
     return endBulk(ok) && ok;
 }
 
+// ---- highlights --------------------------------------------------------
+
+namespace {
+// An empty text column, never NULL: Qt binds a null QString as NULL.
+QString notNull(const QString& text) { return text.isNull() ? QStringLiteral("") : text; }
+constexpr auto kHighlightColumns = "id, uid, article_id, quote, prefix, suffix, start_offset, end_offset, text_hash, note, created_at, updated_at";
+HighlightRecord highlightFrom(const QSqlQuery& q) {
+    HighlightRecord h;
+    h.id = q.value(0).toLongLong(); h.uid = q.value(1).toString(); h.articleId = q.value(2).toLongLong();
+    h.quote = q.value(3).toString(); h.prefix = q.value(4).toString(); h.suffix = q.value(5).toString();
+    h.start = q.value(6).toLongLong(); h.end = q.value(7).toLongLong(); h.textHash = q.value(8).toString();
+    h.note = q.value(9).toString(); h.createdAt = q.value(10).toLongLong(); h.updatedAt = q.value(11).toLongLong();
+    return h;
+}
+}
+
+std::optional<QList<HighlightRecord>> Store::highlights(qint64 articleId) const {
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT %1 FROM highlights WHERE article_id = ? ORDER BY start_offset, id").arg(kHighlightColumns));
+    q.addBindValue(articleId);
+    if (!exec(q, "highlights")) return std::nullopt;
+    QList<HighlightRecord> out;
+    while (q.next()) out.append(highlightFrom(q));
+    if (q.lastError().isValid()) return std::nullopt;
+    return out;
+}
+
+std::optional<HighlightRecord> Store::highlight(qint64 id) const {
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT %1 FROM highlights WHERE id = ?").arg(kHighlightColumns));
+    q.addBindValue(id);
+    if (!exec(q, "highlight") || !q.next()) return std::nullopt;
+    return highlightFrom(q);
+}
+
+qint64 Store::addHighlight(const HighlightRecord& h, qint64 now) {
+    if (h.quote.isEmpty() || h.quote.size() > kMaxHighlightLength || h.note.size() > kMaxNoteLength
+        || h.start < 0 || h.end - h.start != h.quote.size() || h.textHash.isEmpty())
+        return 0;
+    if (!beginBulk(true)) return 0;
+    if (!ensureSavedItem(h.articleId)) return endBulk(!m_bulkFailed), 0;
+    QSqlQuery q(m_db);
+    q.prepare("INSERT INTO highlights(uid, article_id, quote, prefix, suffix, start_offset, end_offset, text_hash, note, created_at, updated_at) "
+              "VALUES (lower(hex(randomblob(16))), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+    q.addBindValue(h.articleId); q.addBindValue(h.quote); q.addBindValue(notNull(h.prefix)); q.addBindValue(notNull(h.suffix));
+    q.addBindValue(h.start); q.addBindValue(h.end); q.addBindValue(h.textHash); q.addBindValue(notNull(h.note));
+    q.addBindValue(now); q.addBindValue(now);
+    const bool ok = exec(q, "addHighlight");
+    const qint64 id = ok ? q.lastInsertId().toLongLong() : 0;
+    if (ok) signalHighlightsChanged(h.articleId);
+    return endBulk(ok) ? id : 0;
+}
+
+bool Store::setHighlightNote(qint64 id, const QString& note, qint64 now) {
+    if (note.size() > kMaxNoteLength) return false;
+    if (!beginBulk(true)) return false;
+    const auto existing = highlight(id);
+    if (!existing) return endBulk(!m_bulkFailed), false;
+    QSqlQuery q(m_db);
+    q.prepare("UPDATE highlights SET note = ?, updated_at = ? WHERE id = ?");
+    q.addBindValue(notNull(note)); q.addBindValue(now); q.addBindValue(id);
+    const bool ok = exec(q, "setHighlightNote") && q.numRowsAffected() == 1;
+    if (ok) signalHighlightsChanged(existing->articleId);
+    return endBulk(ok);
+}
+
+bool Store::removeHighlight(qint64 id) {
+    if (!beginBulk(true)) return false;
+    const auto existing = highlight(id);
+    if (!existing) return endBulk(!m_bulkFailed), false;
+    QSqlQuery q(m_db);
+    q.prepare("DELETE FROM highlights WHERE id = ?");
+    q.addBindValue(id);
+    const bool ok = exec(q, "removeHighlight") && q.numRowsAffected() == 1;
+    if (ok) signalHighlightsChanged(existing->articleId);
+    return endBulk(ok);
+}
+
+bool Store::moveHighlights(const QList<HighlightRecord>& moved) {
+    if (moved.isEmpty()) return true;
+    if (!beginBulk(true)) return false;
+    bool ok = true;
+    for (const auto& h : moved) {
+        QSqlQuery q(m_db);
+        q.prepare("UPDATE highlights SET prefix = ?, suffix = ?, start_offset = ?, end_offset = ?, text_hash = ? "
+                  "WHERE id = ? AND quote = ?");
+        q.addBindValue(notNull(h.prefix)); q.addBindValue(notNull(h.suffix)); q.addBindValue(h.start); q.addBindValue(h.end);
+        q.addBindValue(h.textHash); q.addBindValue(h.id); q.addBindValue(h.quote);
+        if (!(ok = exec(q, "moveHighlights"))) break;
+    }
+    return endBulk(ok);
+}
+
 QSet<QString> Store::remoteIdsForAccount(qint64 accountId) const {
     QSet<QString> out;
     QSqlQuery q(m_db);
@@ -2555,6 +2694,10 @@ FilterRule normalized(FilterRule rule) {
 
 Store::FilterBudget Store::setFilterBudget(FilterBudget budget) { return std::exchange(s_filterBudget, budget); }
 int Store::setOrderedWindow(int rows) { return std::exchange(s_orderedWindow, std::max(rows, 1)); }
+
+Store::PageQueryObserver Store::setPageQueryObserver(PageQueryObserver observer) {
+    return std::exchange(s_pageQueryObserver, std::move(observer));
+}
 
 QString Store::scopeFeeds(const ViewSelector& view, QVariantList& binds) const {
     if (view.kind == ViewKind::Feed) {

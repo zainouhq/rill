@@ -149,7 +149,7 @@ public:
     bool moveFolder(qint64 id, std::optional<qint64> parentId, const QString& newTitle = {});
     // A server renamed the folder's stream. Keep the row, and with it selection and collapse state.
     bool setFolderRemoteId(qint64 id, const QString& remoteId);
-    QSet<qint64> folderFeedIds(qint64 folderId) const;  // includes subfolders
+    QSet<qint64> folderFeedIds(qint64 folderId, bool* ok = nullptr) const;  // includes subfolders
     QList<FolderRecord> folders(qint64 accountId) const;
     SubscriptionTree subscriptions(qint64 accountId) const;
     bool canReparent(const SubscriptionMove& move) const;
@@ -211,6 +211,12 @@ public:
                                         const SearchQuery& query = {},
                                         const QSet<qint64>& excludedAccounts = {},
                                         const ArticleFlagPreviews& previews = {}, bool* ok = nullptr) const;
+    // unreadSnapshot() in one pass, split around an article in list order (published_at, then id, both
+    // descending): the rows before it (newer) and after it (older). The article itself is in neither.
+    struct UnreadSplit { QHash<qint64, qint64> newer, older; };
+    std::optional<UnreadSplit> unreadAround(const ViewSelector& view, qint64 cutoffFetchedAt, ArticleCursor pivot,
+                                            const SearchQuery& query = {}, const QSet<qint64>& excludedAccounts = {},
+                                            const ArticleFlagPreviews& previews = {}) const;
     // Rows a rule hides stay unread unless includeHidden says they were shown.
     MarkAllReadResult markReadByIds(const QList<qint64>& ids, const QHash<qint64, qint64>& revisions = {},
                                     const QSet<qint64>& excludedAccounts = {}, bool includeHidden = false);
@@ -262,6 +268,21 @@ public:
     bool mergeTags(qint64 from, qint64 into);
     // Deletes the tag and its links. No article is deleted.
     bool removeTag(qint64 id);
+
+    // Highlights on saved articles, by start offset. Each change is one transaction and emits
+    // highlightsChanged(articleId); moving anchors does not, as it changes nothing shown.
+    static constexpr int kMaxHighlightLength = 20000;   // UTF-16 code units of the quote
+    static constexpr int kMaxNoteLength = 10000;        // UTF-16 code units of a note
+    std::optional<QList<HighlightRecord>> highlights(qint64 articleId) const;
+    std::optional<HighlightRecord> highlight(qint64 id) const;
+    // Stores a new highlight (its id, uid and dates are assigned) on a saved article. 0 when the
+    // article is not a saved one or the write failed.
+    qint64 addHighlight(const HighlightRecord& highlight, qint64 now);
+    bool setHighlightNote(qint64 id, const QString& note, qint64 now);
+    bool removeHighlight(qint64 id);
+    // Writes where each highlight was placed again (offsets, context and text hash), for the rows
+    // whose quote is still the one given. One transaction.
+    bool moveHighlights(const QList<HighlightRecord>& moved);
     QSet<QString> remoteIdsForAccount(qint64 accountId) const;
     RemoteStateResult applyRemoteState(qint64 accountId, const QSet<QString>& unreadRemoteIds, const QSet<QString>& starredRemoteIds,
                                        const std::optional<QHash<QString, RemoteStateIds>>& byFeed = {});
@@ -298,6 +319,13 @@ public:
     // its feeds' index: 16 times the page, at least this and at most 32768 (or this, if larger).
     // Returns the previous value.
     static int setOrderedWindow(int rows);
+    // For tests: called with the SQL and bind values of the last statement of each article list
+    // page that queryArticles reads with one statement, just before it runs: any view, search or
+    // not. Not called for an account or folder page read through its window or its feeds. For a
+    // search that skips more hidden rows than the page holds, it sees the statement that reads the
+    // chosen ids, not the ordered one that chose them. Returns the previous observer.
+    using PageQueryObserver = std::function<void(const QString& sql, const QVariantList& binds)>;
+    static PageQueryObserver setPageQueryObserver(PageQueryObserver observer);
     // Whether a feed, folder or account view under Unread or Starred, or walking Next unread, reads
     // its feeds' own index instead of the flag's, because the library has a large backlog
     // elsewhere. It changes only which index SQLite reads, never the rows. Held until this Store
@@ -361,6 +389,7 @@ signals:
     void pendingActionsChanged(const QList<qint64>& removedIds);
     void filterRulesChanged();
     void tagsChanged();
+    void highlightsChanged(qint64 articleId);
 
 private:
     bool exec(QSqlQuery& query, const char* what) const;
@@ -392,11 +421,16 @@ private:
                                        const QSet<qint64>& hidden = {}, const QSet<qint64>& sticky = {}) const;
     std::optional<QString> unreadWhere(QSqlQuery& snapshot, const ViewSelector& view, QVariantList& binds, const SearchQuery& query,
                                         const QSet<qint64>& excludedAccounts = {}, const ArticleFlagPreviews& previews = {}) const;
+    // The rows unreadSnapshot() takes, each with its unread revision and place in list order. False on failure.
+    bool visitUnread(const ViewSelector& view, qint64 cutoffFetchedAt, const SearchQuery& query,
+                     const QSet<qint64>& excludedAccounts, const ArticleFlagPreviews& previews,
+                     const std::function<void(qint64 id, qint64 revision, ArticleCursor at)>& visit) const;
     void signalFeedsChanged();
     void signalArticlesChanged(qint64 markedUnread = 0, qint64 flagId = 0);
     void signalFeedStateChanged(qint64 feedId);
     void signalPendingActionsChanged();
     void signalTagsChanged();
+    void signalHighlightsChanged(qint64 articleId);
     bool ensureSavedItem(qint64 articleId, qint64 savedAt = 0);
     std::optional<qint64> tagIdByKey(const QString& key) const;
     TagChange findOrCreateTag(const QString& label);
@@ -424,6 +458,7 @@ private:
     mutable std::shared_ptr<const FilterState> m_filterState;
     bool m_pendingRulesChanged = false;
     bool m_pendingTagsChanged = false;
+    QSet<qint64> m_pendingHighlights;
     mutable bool m_bulkFailed = false;  // failed lookups also invalidate the transaction
     mutable std::optional<bool> m_orderedIndex;
     quint64 m_writeStamp = 0;                       // every article or feed change this Store signals

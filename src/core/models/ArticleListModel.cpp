@@ -105,10 +105,11 @@ void ArticleListModel::setView(int viewKind, qint64 id, qint64 accountId) {
     setView(v);
 }
 
-void ArticleListModel::setView(const ViewSelector& view) {
+void ArticleListModel::setView(const ViewSelector& view, qint64 keep) {
     m_view = view;
-    m_current = 0;
+    m_current = keep;
     m_sticky.clear();
+    if (keep) m_sticky.insert(keep);
     m_heldPreviews.clear();
     m_hidden.clear();
     m_clearedPreviews.clear();

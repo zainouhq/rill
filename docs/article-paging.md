@@ -1,0 +1,106 @@
+# Article paging performance
+
+All Articles and Today list newest first and break ties by article ID. Each page
+continues from the previous page's last `(published_at, id)` key, and paging up
+continues from the first key of the topmost page. Schema version 5 adds
+`articles_published ON articles(published_at DESC, id DESC)`, which matches this
+order exactly. So SQLite reads a page of All Articles or Today by walking that
+index from the cursor. Neither scans the library nor sorts it. Pages read list
+columns only, never article bodies.
+
+SQLite seeks to the cursor's timestamp, not to the full `(published_at, id)`
+key. A page that starts inside a group of articles sharing a timestamp first
+skips the part of the group already listed. The extra work is at most one group.
+Undated articles take the time of the fetch or sync that brought them, so a
+group is about one fetch or sync. With all 50,000 articles of the benchmark below on one timestamp, a
+middle page took 1.3 ms and the last page 2.1 ms. Without the index they took
+18.6 ms and 4.4 ms.
+
+`tst_store` `allArticlesPagesWalkThePublishedIndex` pins this. It reads the SQL
+that the Store runs for each page, not a copy, and checks its query plan for
+the first page, every later page, every page up, a page that hides rows the
+list has read, and Today's pages in both directions. Each must be one step on
+the index with no sort. It also checks that pages meet exactly, with no article
+repeated or skipped, when 37 articles share a timestamp, a page boundary splits
+such a group, and articles arrive between pages (above, at and below the
+boundary). It checks that Unread, Starred and a feed keep their own indexes and
+that a broad
+search still starts from its matches.
+
+## Benchmark
+
+`bench_articlepaging` is built with the tests but is not part of the suite.
+Run it by hand:
+
+```bash
+cmake --build build --target bench_articlepaging
+build/tests/core/bench_articlepaging [--articles 50000] [--feeds 150] [--ties 37] [--runs 21] [--builds 6]
+```
+
+It builds two synthetic libraries in a temporary directory. Both hold the same
+stories spread over the feeds, in groups that share a timestamp. Half are read
+and one in twenty is starred. One library has its index dropped before any
+article is written, as a version 4 library lacks it. Each timing is the median
+of the runs after one warm-up. Each run reads a 200-row page plus its one-row
+lookahead through the Store's public paging calls. The benchmark also reports
+the database file size and the time to build the index on the populated library
+(what the version 5 upgrade does). It reports each query's plan and the time to
+insert every article. Insert time is the median over fresh libraries of each
+kind, six by default, built in alternating order. The results below used five.
+
+Results on 2026-12-20: 50,000 articles, 150 feeds, 37 per timestamp, median of
+21 runs. SQLite 3.55.0 through Qt 6.12.1, Debug build, AMD Ryzen 7 7800X3D,
+files on local disk. A second run differed by at most 8% on every page
+timing.
+
+| Query | Without index (ms) | With index (ms) |
+|---|---:|---:|
+| All, first page | 4.87 | 0.39 |
+| All, page 2 | 5.29 | 0.40 |
+| All, middle page | 4.94 | 0.41 |
+| All, last page | 4.13 | 0.33 |
+| All, page up from the middle | 5.08 | 0.45 |
+| All, page up from the end | 5.49 | 0.45 |
+| Unread, first page | 0.45 | 0.44 |
+| Unread, middle page | 0.46 | 0.45 |
+| Starred, first page | 0.47 | 0.46 |
+| Feed, first page | 0.44 | 0.44 |
+| Account, first page | 25.13 | 1.52 |
+| Account, middle page | 21.40 | 1.65 |
+| Search "story" (every article), first page | 13.14 | 12.55 |
+| Search "story", middle page | 13.17 | 12.59 |
+
+Without the index every All Articles page reads the whole library
+(`SCAN a; USE TEMP B-TREE FOR ORDER BY`). With it, the first page is
+`SCAN a USING INDEX articles_published`. Later pages are
+`SEARCH a USING INDEX articles_published (published_at<?)` and pages up are
+`(published_at>?)`, with no sort. Unread, Starred and a feed keep the plans they
+had (`articles_unread`, `articles_starred`, `articles_feed_pub`). They sort only
+articles that share a timestamp, so their timings do not change. An account
+reads the newest rows of the library through the same index and keeps its own.
+Without the index it falls back to merging its feeds. A broad search reads its
+full-text matches and sorts them either way.
+
+| Cost | Without index | With index |
+|---|---:|---:|
+| Database file | 18.56 MiB | 19.38 MiB (+4.4%) |
+| Inserting every article, median of 5 | 4.43 s (4.42 to 4.47) | 4.94 s (4.90 to 4.96), +11.5% |
+| Building the index during the version 5 upgrade | | 11 ms |
+
+The second run measured 4.49 s against 5.23 s (+16%), with a wider spread
+(4.43 to 7.50 s and 5.05 to 5.88 s). Earlier single-sample runs that always
+built the unindexed library first measured +11% and +12%, and one measured
+−10%. Expect roughly a tenth more time to insert articles. The insert time
+includes the full-text index and the triggers. Changing read or starred status
+does not touch the new index.
+
+## Upgrade and restoring a backup
+
+The index arrives in the ordered version 5 migration. A fresh library takes the
+same migration path. The migration adds only the index, so article IDs, read
+and starred flags and queued edits stay as they were. `tst_store` covers the
+upgrade from a populated version 1 and version 4 library. It also covers a
+failed upgrade rolling back to version 4 without the index, the retry
+succeeding, and the library reopening. The README describes backing up the
+library before an upgrade and restoring it. A restored version 4 library is
+upgraded again on its next open.

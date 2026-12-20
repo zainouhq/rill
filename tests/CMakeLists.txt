@@ -2,6 +2,9 @@ add_subdirectory(core)
 add_subdirectory(app)
 add_subdirectory(qml)
 add_subdirectory(integrations/bar)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_subdirectory(integrations/browser)
+endif()
 
 # The RILL-56 Read Later sync prototype: two simulated devices over a synchronized folder and a
 # loopback WebDAV server. Research code in Python, run so its evidence stays reproducible.

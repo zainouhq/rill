@@ -26,10 +26,15 @@ FocusScope {
         const i = stops.findIndex(s => s.activeFocus)
         const next = stops[i < 0 ? (step > 0 ? 0 : stops.length - 1) : (i + step + stops.length) % stops.length]
         next.forceActiveFocus(Qt.TabFocusReason)
-        const y = next.mapToItem(body, 0, 0).y
-        if (y < scroll.contentY) scroll.contentY = y
-        else if (y + next.height > scroll.contentY + scroll.height) scroll.contentY = y + next.height - scroll.height
+        reveal(next)
         return true
+    }
+    // Scrolls the card's body so that `item`, inside it, is in view.
+    function reveal(item) {
+        body.forceLayout()                   // an item just shown may not have its place in the column yet
+        const y = item.mapToItem(body, 0, 0).y
+        if (y < scroll.contentY) scroll.contentY = y
+        else if (y + item.height > scroll.contentY + scroll.height) scroll.contentY = y + item.height - scroll.height
     }
     Keys.onTabPressed: e => e.accepted = focusStep(e.modifiers & Qt.ShiftModifier ? -1 : 1)
     Keys.onBacktabPressed: e => e.accepted = focusStep(-1)

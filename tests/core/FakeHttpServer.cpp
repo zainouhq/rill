@@ -1,4 +1,5 @@
 #include "FakeHttpServer.h"
+#include <QPointer>
 #include <QTcpSocket>
 #include <QTimer>
 
@@ -77,8 +78,13 @@ void FakeHttpServer::onNewConnection() {
                 timer->start(res.streamIntervalMs);
                 return;
             }
-            sock->write(out + res.body);
-            sock->disconnectFromHost();
+            auto send = [alive = QPointer<QTcpSocket>(sock), data = out + res.body] {
+                if (!alive) return;
+                alive->write(data);
+                alive->disconnectFromHost();
+            };
+            if (holdResponses) held.append(send);
+            else send();
         });
     }
 }

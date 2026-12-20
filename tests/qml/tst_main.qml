@@ -1,5 +1,6 @@
 import QtQuick
 import QtTest
+import QtWebEngine
 import Rill
 
 TestCase {
@@ -775,6 +776,56 @@ TestCase {
         keyClick(Qt.Key_S)
         verify(App.articleDetails(id).isStarred); compare(p.view.info.isStarred, true)
     }
+    // RILL-40: Shift+F10 in the focused list opens the selected article's menu. While it is open the keys walk the
+    // menu, letters do nothing behind it, and Escape closes only the menu; choosing an item acts and Undo restores.
+    function test_articleMenuTakesTheKeys() {
+        const win = makeWin(1400, true)
+        const p = win.parts
+        activate(win)
+        p.list.activate(1)                              // Beta one: Alpha two and Beta two are unread below it
+        win.focusPane(2)
+        tryVerify(() => p.list.activeFocus)
+        keyClick(Qt.Key_F10, Qt.ShiftModifier)
+        const menu = p.list.contextMenu
+        tryCompare(menu, "opened", true)
+        verify(win.menuOpen); verify(!win.keysEnabled)
+        keyClick(Qt.Key_A)                              // mark all read: not behind the menu
+        keyClick(Qt.Key_J)
+        compare(App.unreadCountInView(3, 0), 3)
+        compare(p.list.currentArticleId, App.articles.articleIdAt(1))
+        keyClick(Qt.Key_Escape)
+        tryCompare(menu, "opened", false)
+        compare(win.focusedPane, 2)
+        keyClick(Qt.Key_F10, Qt.ShiftModifier)
+        tryCompare(menu, "opened", true)
+        let below = -1
+        for (let i = 0; i < menu.count; ++i) if (menu.itemAt(i).objectName === "markBelow") below = i
+        verify(below >= 0)
+        menu.currentIndex = below
+        keyClick(Qt.Key_Return)
+        tryCompare(menu, "opened", false)
+        compare(App.unreadCountInView(3, 0), 1)         // Alpha one, above, stays unread
+        keyClick(Qt.Key_Z, Qt.ControlModifier)
+        compare(App.unreadCountInView(3, 0), 3)
+    }
+    // In stack mode Escape goes back a pane; with the article menu open it only closes the menu.
+    function test_escapeClosesOnlyTheArticleMenu() {
+        const win = makeWin(600, true)
+        compare(win.mode, 1)
+        activate(win)
+        const p = win.parts
+        p.list.select(App.articles.articleIdAt(0))      // selected, not opened: the list stays on top
+        compare(win.visiblePanes(), [2])
+        win.focusPane(2)
+        tryVerify(() => p.list.activeFocus)
+        keyClick(Qt.Key_Menu)
+        tryCompare(p.list.contextMenu, "opened", true)
+        keyClick(Qt.Key_Escape)
+        tryCompare(p.list.contextMenu, "opened", false)
+        compare(win.visiblePanes(), [2])
+        keyClick(Qt.Key_Escape)                         // and then goes back as before
+        compare(win.visiblePanes(), [1])
+    }
     // M7: '/' in stack mode opened the search field on the (off-screen) list.
     function test_slashInStackModeShowsTheSearchField() {
         const win = makeWin(600, true)
@@ -1050,6 +1101,54 @@ TestCase {
         compare(App.unreadCountInView(5, feedId), 0)
         compare(App.unreadCountInView(3, 0), 4)
         win.confirmDialog.close()
+    }
+    // Highlights (RILL-55): H and Shift+H reach the open saved article; Escape closes the list and
+    // the next key acts on the pane that had focus.
+    function test_highlightKeysInTheWindow() {
+        const win = makeWin(1400, true)
+        activate(win)
+        const saved = TestSeed.saveLink("https://saved.example/highlighted", "Highlight me")
+        try {
+            verify(TestSeed.setSavedContent(saved, "<p>Some words worth keeping.</p><p>More words after them.</p>"))
+            const dialog = findItem(win.contentItem, c => c.objectName === "highlightsDialog", "children")
+            const view = win.parts.view
+            win.currentArticleId = saved
+            win.focusPane(2)
+            tryVerify(() => view.highlights !== null, 15000)
+            // Nothing selected: H says how.
+            const toasts = []
+            const record = m => toasts.push(m)
+            App.toast.connect(record)
+            keyClick(Qt.Key_H)
+            tryVerify(() => toasts.length === 1)
+            App.toast.disconnect(record)
+            verify(!dialog.open)
+            // A selection: H highlights it.
+            let web = null
+            ;(function find(it) { for (let i = 0; i < it.children.length && !web; ++i) { const c = it.children[i]; if (typeof c.loadHtml === "function") web = c; else find(c) } })(view)
+            let done = false
+            web.runJavaScript("(function(){const r=document.createRange();r.selectNodeContents(document.querySelector('.rill-body p'));"
+                              + "getSelection().removeAllRanges();getSelection().addRange(r);return true})()", WebEngineScript.ApplicationWorld, () => done = true)
+            tryVerify(() => done)
+            keyClick(Qt.Key_H)
+            tryVerify(() => view.highlights !== null && view.highlights.length === 1, 5000)
+            compare(view.highlights[0].quote, "Some words worth keeping.")
+            verify(!dialog.open)
+            // Shift+H lists it; Escape closes the list and focus goes back to the list pane.
+            keyClick(Qt.Key_H, Qt.ShiftModifier)
+            tryVerify(() => dialog.open)
+            compare(dialog.ordered.length, 1)
+            keyClick(Qt.Key_E)
+            verify(dialog.editingId !== null)
+            keyClick(Qt.Key_Escape)
+            tryVerify(() => !dialog.open)
+            compare(App.highlights(saved)[0].note, "")              // Esc saved nothing
+            compare(win.focusedPane, 2)
+            verify(win.parts.list.activeFocus)
+        } finally {
+            win.currentArticleId = 0
+            TestSeed.clearReadLater()
+        }
     }
     // Read Later tags (RILL-54): G edits the open saved article's tags; spelling and case variants
     // land on one tag, a suggestion is picked with the arrows, and each change shows in the header.

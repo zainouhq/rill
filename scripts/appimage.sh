@@ -31,7 +31,9 @@ test -s "$appdir/usr/resources/qtwebengine_resources.pak"
 for platform in wayland xcb offscreen; do
     test -s "$appdir/usr/plugins/platforms/libq$platform.so"
 done
-ln -s usr/bin/rill "$appdir/AppRun"
+# Starts Rill, or its browser host for install.sh --appimage.
+install -m755 data/appimage/AppRun "$appdir/AppRun"
+test -x "$appdir/usr/libexec/rill/rill-browser-host"
 ln -s usr/share/icons/hicolor/256x256/apps/rill.png "$appdir/rill.png"
 # A portable copy doesn't require a separate rill executable on PATH.
 sed -i '/^TryExec=/d' "$appdir/usr/share/applications/rill.desktop"
@@ -46,9 +48,37 @@ ARCH=x86_64 VERSION=$version "$tools/squashfs-root/AppRun" --no-appstream \
 chmod +x "$dist/$name"
 
 # Exercise the final image without FUSE or a display. Only the container's
-# offscreen smoke test needs Chromium's root-user flags.
+# offscreen smoke test needs Chromium's root-user flags. The CLI script runs
+# its first checks through the image, then all its fixture queries from one
+# extraction of it.
 export APPIMAGE_EXTRACT_AND_RUN=1
-timeout 240 bash tests/app/tst_cli.sh "$dist/$name" tests/fixtures/opml/nested.opml
+timeout 360 bash tests/app/tst_cli.sh "$dist/$name" tests/fixtures/opml/nested.opml
+# The browser host inside the image starts with the image's Qt and saves through the image: here it reaches
+# Rill, which answers that there is no library.
+python3 - "$dist/$name" <<'PY'
+import json, os, struct, subprocess, sys, tempfile
+body = json.dumps({'version': 1, 'url': 'http://127.0.0.1:9/'}).encode()
+db = os.path.join(tempfile.mkdtemp(), 'missing.db')
+out = subprocess.run([sys.argv[1], '--browser-host', '--db', db, 'chrome-extension://defnchfghchileojeakfgljbkcclmgco/'],
+                     input=struct.pack('=I', len(body)) + body, capture_output=True, timeout=180).stdout
+reply = json.loads(out[4:4 + struct.unpack('=I', out[:4])[0]])
+assert reply['ok'] is False and reply['error'] == 'failed' and 'No library' in reply['detail'], reply
+PY
+# Registering from the image names the image itself (AppRun trusts the runtime's APPIMAGE only for its own
+# folder), and the registration's uninstall removes it.
+registration=$(mktemp -d)
+mkdir -p "$registration/.config/chromium"
+for args in "--browser chromium" "--uninstall"; do
+    # shellcheck disable=SC2086 # two words, on purpose
+    HOME=$registration XDG_CONFIG_HOME=$registration/.config XDG_DATA_HOME=$registration/.local/share \
+        "$dist/$name" --browser-host-install $args >/dev/null
+    if [[ $args != --uninstall ]]; then
+        grep -qF "'$dist/$name' '--browser-host'" "$registration/.local/share/rill-browser-host/rill-browser-host" ||
+            { echo "The registered launcher does not run this AppImage" >&2; exit 1; }
+    fi
+done
+test ! -e "$registration/.local/share/rill-browser-host"
+rm -rf "$registration"
 rm -f "$build/preview.png"
 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
     QTWEBENGINE_CHROMIUM_FLAGS="--no-sandbox --disable-gpu" \

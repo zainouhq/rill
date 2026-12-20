@@ -10,6 +10,7 @@ Item {
     id: root
     width: 900; height: 700
     ArticleView { id: view; anchors.fill: parent }
+    HighlightsDialog { id: highlightsDlg; onJumpRequested: function(id) { view.jumpToHighlight(id) } }
 
     TestCase {
         id: tc
@@ -18,6 +19,8 @@ Item {
         SignalSpy { id: toastSpy; target: App; signalName: "toast" }
         SignalSpy { id: endSpy; target: view; signalName: "reachedEnd" }
         SignalSpy { id: tagsSpy; target: view; signalName: "tagsRequested" }
+        SignalSpy { id: highlightsSpy; target: view; signalName: "highlightsRequested" }
+        SignalSpy { id: jumpSpy; target: highlightsDlg; signalName: "jumpRequested" }
 
         property int fixtureFeed: 0
         property var statuses: []
@@ -108,6 +111,367 @@ Item {
                 verify(App.renameTag(rust, "Rust lang").error === "")
                 tryVerify(() => header.text.indexOf("async, Rust lang") >= 0)
             } finally {
+                view.articleId = 0
+                TestSeed.clearReadLater()
+            }
+        }
+
+        // ---- highlights (RILL-55) -------------------------------------------------------------
+        // The same sentence twice, its words split differently by markup each time.
+        readonly property string repeated: "<p>Intro paragraph text here.</p>"
+            + "<p>The <em>same</em> sentence <a href=\"https://elsewhere.example/\">repeats</a> here.</p>"
+            + "<p>Some middle words between.</p>"
+            + "<p>The same <strong>sentence repeats</strong> here.</p>"
+            + "<p>Closing paragraph text.</p>"
+        function savedWith(html) {
+            const id = TestSeed.saveLink("https://saved.example/highlights", "Highlights")
+            verify(id > 0)
+            verify(TestSeed.setSavedContent(id, html))
+            return id
+        }
+        // Each highlight mark: its highlight, its text and which paragraph of the article it is in.
+        function marks() {
+            return appJs("Array.from(document.querySelectorAll('mark[data-rill-hl]')).map(m => ({id: m.dataset.rillHl, text: m.textContent,"
+                         + " note: m.classList.contains('rill-note'), p: Array.from(document.querySelectorAll('.rill-body p')).indexOf(m.closest('p'))}))")
+        }
+        function markedText(id) { return marks().filter(m => m.id === String(id)).map(m => m.text).join("") }
+        function markedParagraphs(id) { return Array.from(new Set(marks().filter(m => m.id === String(id)).map(m => m.p))) }
+        function selectParagraph(p) {
+            verify(appJs("(function(){const r=document.createRange();r.selectNodeContents(document.querySelectorAll('.rill-body p')[" + p + "]);"
+                         + "const s=getSelection();s.removeAllRanges();s.addRange(r);return s.toString().length>0})()"))
+        }
+        // Waits for the next render of the open article to be shown and its highlights placed.
+        function placedAfter(action) {
+            const before = view.shownDocument
+            action()
+            tryVerify(() => view.shownDocument !== before && view.shownDocument !== "" && view.highlights !== null, 10000)
+        }
+        function openSaved(id) {
+            view.articleId = 0
+            open(id)
+            tryVerify(() => view.highlights !== null, 10000)
+        }
+        function test_highlightSecondOccurrenceAcrossMarkup() {
+            const id = savedWith(repeated)
+            try {
+                openSaved(id)
+                compare(view.highlights.length, 0)
+                selectParagraph(3)
+                view.highlightSelection(false)
+                tryVerify(() => view.highlights !== null && view.highlights.length === 1, 5000)
+                const h = view.highlights[0]
+                verify(h.placed === true)
+                compare(h.quote, "The same sentence repeats here.")
+                compare(markedText(h.id), "The same sentence repeats here.")
+                compare(markedParagraphs(h.id), [3])                       // the second occurrence, not the first
+                verify(appJs("getSelection().isCollapsed"))                 // the selection is done with
+                compare(App.setHighlightNote(h.id, "The second one"), "")
+                tryVerify(() => marks().length > 0 && marks().every(m => m.note))
+
+                // Typography and Bionic Reading re-render the same text: the same place, exactly.
+                placedAfter(() => { App.settings.readingFontSize = 21 })
+                compare(markedParagraphs(h.id), [3])
+                compare(markedText(h.id), "The same sentence repeats here.")
+                placedAfter(() => { App.settings.readingLineHeight = 190; App.settings.readingMeasure = -1 })
+                compare(markedParagraphs(h.id), [3])
+                placedAfter(() => { App.settings.bionic = true })
+                verify(appJs("document.querySelectorAll('b.rb').length > 0"))
+                compare(markedParagraphs(h.id), [3])
+                compare(markedText(h.id), "The same sentence repeats here.")
+                placedAfter(() => { App.settings.bionic = false })
+                compare(markedParagraphs(h.id), [3])
+
+                // Reopened from the stored copy (no network involved): still the second one.
+                openSaved(id)
+                compare(markedParagraphs(h.id), [3])
+                compare(view.highlights[0].note, "The second one")
+
+                // Re-extracted with a new first paragraph: it follows the second occurrence, and the
+                // new place is stored.
+                const before = App.highlights(id)[0].start
+                verify(TestSeed.setSavedContent(id, "<p>A brand new lead paragraph.</p>" + repeated))
+                openSaved(id)
+                verify(view.highlights[0].placed === true)
+                compare(markedParagraphs(h.id), [4])
+                compare(markedText(h.id), "The same sentence repeats here.")
+                compare(App.highlights(id)[0].start, before + "A brand new lead paragraph. ".length)
+
+                // Re-extracted so that the two occurrences can no longer be told apart: listed as not
+                // found, unmarked, its note kept.
+                const same = "<p>Same context.</p><p>The same sentence repeats here.</p><p>Same context.</p>"
+                verify(TestSeed.setSavedContent(id, same + "<p>The same sentence repeats here.</p><p>Same context.</p>"))
+                toastSpy.clear()
+                openSaved(id)
+                compare(view.highlights.length, 1)
+                verify(view.highlights[0].placed === false)
+                compare(view.highlights[0].note, "The second one")
+                compare(marks().length, 0)
+                compare(App.highlights(id).length, 1)
+                // Said once, not again on every restyle.
+                tryVerify(() => toastSpy.count === 1)
+                verify(toastSpy.signalArguments[0][0].indexOf("1 highlight is not in this version") === 0)
+                placedAfter(() => { App.settings.readingFontSize = 19 })
+                compare(toastSpy.count, 1)
+
+                // The original text back: placed on the second occurrence again.
+                verify(TestSeed.setSavedContent(id, repeated))
+                openSaved(id)
+                verify(view.highlights[0].placed === true)
+                compare(markedParagraphs(h.id), [3])
+            } finally {
+                App.settings.bionic = false
+                view.articleId = 0
+                TestSeed.clearReadLater()
+            }
+        }
+        function test_highlightRefusals() {
+            const feedArticle = fixture("Feed story", "<p>Feed words to select.</p>", "https://example.test/feed")
+            const id = savedWith(repeated)
+            try {
+                // A feed article: highlights are for saved copies.
+                open(feedArticle)
+                toastSpy.clear()
+                view.highlightSelection(false)
+                compare(toastSpy.count, 1)
+                verify(toastSpy.signalArguments[0][0].indexOf("Read Later") >= 0)
+                verify(!findChild(view, "highlightButton").visible)
+                openSaved(id)
+                verify(findChild(view, "highlightButton").visible)
+                // Nothing selected: H says how; the toolbar button opens the list instead.
+                toastSpy.clear()
+                highlightsSpy.clear()
+                appJs("getSelection().removeAllRanges()")
+                view.highlightSelection(false)
+                tryVerify(() => toastSpy.count === 1)
+                view.highlightSelection(true)
+                tryVerify(() => highlightsSpy.count === 1)
+                compare(highlightsSpy.signalArguments[0][0], 0)
+                // An overlapping selection opens the highlight it touches instead of adding another.
+                selectParagraph(1)
+                view.highlightSelection(false)
+                tryVerify(() => view.highlights !== null && view.highlights.length === 1, 5000)
+                const first = view.highlights[0].id
+                compare(markedParagraphs(first), [1])
+                verify(appJs("(function(){const r=document.createRange();const p=document.querySelectorAll('.rill-body p');"
+                             + "r.setStart(p[1].lastChild,1);r.setEnd(p[2].firstChild,4);const s=getSelection();s.removeAllRanges();s.addRange(r);return true})()"))
+                highlightsSpy.clear()
+                view.highlightSelection(false)
+                tryVerify(() => highlightsSpy.count === 1)
+                compare(String(highlightsSpy.signalArguments[0][0]), String(first))
+                compare(App.highlights(id).length, 1)
+                // The controller refuses an overlap on its own too.
+                const text = appJs(App.highlightScript() + ";window.rillHighlights.text().text")
+                const at = text.indexOf("The same sentence")
+                verify(App.addHighlight(id, text, at + 4, at + 12).error.indexOf("overlaps") >= 0)
+                verify(App.addHighlight(feedArticle, text, 0, 5).error.indexOf("Read Later") >= 0)
+                verify(App.addHighlight(id, text, 3, 3).error !== "")
+            } finally {
+                view.articleId = 0
+                TestSeed.clearReadLater()
+            }
+        }
+        function test_highlightsDialog() {
+            const id = savedWith(repeated)
+            try {
+                openSaved(id)
+                const text = appJs(App.highlightScript() + ";window.rillHighlights.text().text")
+                const intro = App.addHighlight(id, text, 0, "Intro paragraph".length)
+                const second = App.addHighlight(id, text, text.lastIndexOf("The same"), text.lastIndexOf("The same") + 8)
+                verify(intro.error === "" && second.error === "")
+                tryVerify(() => view.highlights !== null && view.highlights.length === 2, 5000)
+                compare(App.setHighlightNote(second.id, "Note on the second"), "")
+                // A highlight the current text cannot hold any more: from an older version.
+                verify(TestSeed.setSavedContent(id, repeated.replace("Intro paragraph text here.", "Different opening text.")))
+                openSaved(id)
+                tryVerify(() => view.highlights.length === 2 && view.highlights.some(h => h.placed === false))
+
+                highlightsDlg.begin(view, 0)
+                verify(highlightsDlg.open)
+                const rows = findChild(highlightsDlg, "highlightRow")
+                compare(highlightsDlg.ordered.length, 2)
+                verify(highlightsDlg.ordered[0].placed === true)            // placed first, then not found
+                compare(String(highlightsDlg.ordered[0].id), String(second.id))
+                verify(highlightsDlg.ordered[1].placed === false)
+                compare(highlightsDlg.ordered[1].quote, "Intro paragraph")
+                // Enter jumps to the placed one.
+                keyClick(Qt.Key_Return)
+                compare(jumpSpy.count, 1)
+                compare(String(jumpSpy.signalArguments[0][0]), String(second.id))
+                verify(!highlightsDlg.open)
+                tryVerify(() => appJs("document.querySelector('mark.rill-hl-focus') !== null"))
+
+                // Edit the not-found one's note, then remove it; it cannot be jumped to.
+                highlightsDlg.begin(view, 0)
+                keyClick(Qt.Key_Down)
+                compare(highlightsDlg.current, 1)
+                keyClick(Qt.Key_Return)
+                verify(highlightsDlg.open)
+                verify(findChild(highlightsDlg, "highlightError").text !== "")
+                keyClick(Qt.Key_E)
+                verify(highlightsDlg.editingId !== null)
+                keyClick(Qt.Key_A, Qt.ControlModifier)
+                keyClick(Qt.Key_O); keyClick(Qt.Key_K)
+                keyClick(Qt.Key_Return)
+                compare(App.highlights(id).find(h => String(h.id) === String(intro.id)).note, "ok")
+                verify(highlightsDlg.editingId === null)
+                keyClick(Qt.Key_Delete)                                    // a note: asks once more
+                compare(App.highlights(id).length, 2)
+                keyClick(Qt.Key_Delete)
+                compare(App.highlights(id).length, 1)
+                tryVerify(() => highlightsDlg.ordered.length === 1)
+                highlightsDlg.close()
+
+                // H with the caret on a highlight opens it, at its note.
+                highlightsSpy.clear()
+                verify(appJs("(function(){const m=document.querySelector('mark[data-rill-hl]');const r=document.createRange();"
+                             + "r.setStart(m.firstChild,1);r.collapse(true);const s=getSelection();s.removeAllRanges();s.addRange(r);return true})()"))
+                view.highlightSelection(false)
+                tryVerify(() => highlightsSpy.count === 1)
+                highlightsDlg.begin(view, highlightsSpy.signalArguments[0][0])
+                verify(highlightsDlg.editingId !== null)
+                compare(findChild(highlightsDlg, "highlightNoteInput").text, "Note on the second")
+                highlightsDlg.close()
+            } finally {
+                highlightsDlg.close()
+                view.articleId = 0
+                TestSeed.clearReadLater()
+            }
+        }
+        // A long list: the note being edited is scrolled into view, the first time too.
+        function test_highlightsDialogShowsTheNoteBeingEdited() {
+            let html = ""
+            for (let i = 0; i < 30; ++i) html += "<p>Passage number " + i + " with words.</p>"
+            const id = savedWith(html)
+            try {
+                openSaved(id)
+                const text = appJs(App.highlightScript() + ";window.rillHighlights.text().text")
+                for (let i = 0; i < 30; ++i) {
+                    const quote = "Passage number " + i + " with words."
+                    compare(App.addHighlight(id, text, text.indexOf(quote), text.indexOf(quote) + quote.length).error, "")
+                }
+                tryVerify(() => view.highlights !== null && view.highlights.length === 30, 5000)
+                highlightsDlg.begin(view, 0)
+                for (let i = 0; i < 29; ++i) keyClick(Qt.Key_Down)
+                compare(highlightsDlg.current, 29)
+                keyClick(Qt.Key_E)
+                const input = findChild(highlightsDlg, "highlightNoteInput")
+                verify(input.inputFocused)
+                wait(100)                                                  // the dialog's deferred reveal has run
+                const y = input.mapToItem(root, 0, 0).y
+                verify(y >= 0 && y + input.height <= root.height, "note field at " + y)
+            } finally {
+                highlightsDlg.close()
+                view.articleId = 0
+                TestSeed.clearReadLater()
+            }
+        }
+        // A frame named like the script's object, whose properties cannot be read, does not stop it.
+        function test_highlightsSurviveANamedFrame() {
+            const id = savedWith("<iframe name=\"rillHighlights\" src=\"data:text/html,x\"></iframe><p>Words to keep here.</p>")
+            try {
+                openSaved(id)
+                selectParagraph(0)
+                view.highlightSelection(false)
+                tryVerify(() => view.highlights !== null && view.highlights.length === 1, 5000)
+                compare(markedText(view.highlights[0].id), "Words to keep here.")
+            } finally {
+                view.articleId = 0
+                TestSeed.clearReadLater()
+            }
+        }
+        // Article markup cannot switch highlights off: an element named like the script's object, or
+        // a stray closing tag that ends the article's wrapper early.
+        function test_highlightsSurviveHostileMarkup() {
+            const id = savedWith("<div id=\"rillHighlights\">Named block.</div><p>Words one here.</p></div><p>After the stray close tag.</p>")
+            try {
+                openSaved(id)
+                verify(appJs("(function(){const p=document.querySelectorAll('p')[1];if(p.closest('.rill-body'))return false;"
+                             + "const r=document.createRange();r.selectNodeContents(p);getSelection().removeAllRanges();getSelection().addRange(r);return true})()"))
+                view.highlightSelection(false)
+                tryVerify(() => view.highlights !== null && view.highlights.length === 1, 5000)
+                compare(view.highlights[0].quote, "After the stray close tag.")
+                compare(markedText(view.highlights[0].id), "After the stray close tag.")
+            } finally {
+                view.articleId = 0
+                TestSeed.clearReadLater()
+            }
+        }
+        function test_highlightsDialogKeys() {
+            const id = savedWith("<p>First passage words.</p><p>Second passage words.</p><p>Third passage words.</p>")
+            try {
+                openSaved(id)
+                const text = appJs(App.highlightScript() + ";window.rillHighlights.text().text")
+                for (const quote of ["First passage", "Second passage", "Third passage"]) {
+                    const added = App.addHighlight(id, text, text.indexOf(quote), text.indexOf(quote) + quote.length)
+                    compare(added.error, "")
+                    compare(App.setHighlightNote(added.id, "Note on " + quote), "")
+                }
+                tryVerify(() => view.highlights !== null && view.highlights.length === 3, 5000)
+                highlightsDlg.begin(view, 0)
+                const keys = findChild(highlightsDlg, "highlightKeys")
+                verify(keys.activeFocus)
+                // A held Delete neither confirms a removal nor goes on to the next highlights.
+                keyClick(Qt.Key_Delete)
+                compare(App.highlights(id).length, 3)
+                for (let i = 0; i < 6; ++i) verify(TestSeed.repeatKey(Qt.Key_Delete))
+                compare(App.highlights(id).length, 3)
+                keyClick(Qt.Key_Delete)
+                compare(App.highlights(id).length, 2)
+                tryCompare(highlightsDlg.ordered, "length", 2)
+                compare(highlightsDlg.currentRow.quote, "Second passage")   // the pick moved on to the next one
+                // The pick follows its highlight when the rows are placed in another order.
+                tryVerify(() => view.highlights.length === 2)              // placed again after the removal
+                keyClick(Qt.Key_Down)
+                compare(highlightsDlg.currentRow.quote, "Third passage")
+                view.highlights = view.highlights.slice().reverse()
+                compare(highlightsDlg.currentRow.quote, "Third passage")
+                compare(highlightsDlg.current, 0)
+                // Tab leaves the list keys and comes back to them.
+                keyClick(Qt.Key_Tab)
+                verify(!keys.activeFocus)
+                for (let i = 0; i < 12 && !keys.activeFocus; ++i) keyClick(Qt.Key_Tab)
+                verify(keys.activeFocus)
+                keyClick(Qt.Key_Down)                                       // in the new order, Second follows Third
+                compare(highlightsDlg.currentRow.quote, "Second passage")
+                // A held E opens the note once it comes up, without typing into it.
+                keyPress(Qt.Key_E)
+                for (let i = 0; i < 4; ++i) verify(TestSeed.repeatKey(Qt.Key_E))
+                verify(highlightsDlg.editingId === null)
+                keyRelease(Qt.Key_E)
+                verify(highlightsDlg.editingId !== null)
+                compare(findChild(highlightsDlg, "highlightNoteInput").text, "Note on Second passage")
+                keyClick(Qt.Key_Tab)
+                for (let i = 0; i < 12 && !keys.activeFocus; ++i) keyClick(Qt.Key_Tab)
+                verify(keys.activeFocus)
+                // An E typed into the note and still down when Enter saves it does not reopen the note.
+                keyClick(Qt.Key_E)
+                verify(highlightsDlg.editingId !== null)
+                keyPress(Qt.Key_X)
+                keyRelease(Qt.Key_X)
+                keyPress(Qt.Key_E)
+                keyClick(Qt.Key_Return)
+                verify(highlightsDlg.editingId === null)
+                verify(keys.activeFocus)
+                keyRelease(Qt.Key_E)
+                verify(highlightsDlg.editingId === null)
+                compare(App.highlights(id).find(h => h.quote === highlightsDlg.currentRow.quote).note, "Note on Second passagexe")
+                // An arrow that cannot move still takes back a removal waiting for its second Delete.
+                tryVerify(() => view.highlights.some(h => h.note === "Note on Second passagexe"))   // placed again
+                keyClick(Qt.Key_Down)
+                compare(highlightsDlg.current, highlightsDlg.ordered.length - 1)
+                keyClick(Qt.Key_Delete)
+                keyClick(Qt.Key_Down)
+                keyClick(Qt.Key_Delete)
+                compare(App.highlights(id).length, 2)
+                keyClick(Qt.Key_Up)
+                // The mouse confirms a removal with a second click too.
+                const remove = findChild(highlightsDlg, "removeHighlight")
+                remove.clicked()
+                compare(App.highlights(id).length, 2)
+                remove.clicked()
+                compare(App.highlights(id).length, 1)
+            } finally {
+                highlightsDlg.close()
                 view.articleId = 0
                 TestSeed.clearReadLater()
             }

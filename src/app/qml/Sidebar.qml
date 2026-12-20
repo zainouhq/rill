@@ -105,6 +105,10 @@ Rectangle {
     Keys.onShortcutOverride: event => { if (reordering || (pendingDrag && event.key === Qt.Key_Escape)) event.accepted = true }
     Keys.onPressed: event => {
         if (pendingDrag && event.key === Qt.Key_Escape) { cancelMove(); event.accepted = true; return }
+        if (!reordering && !pendingDrag && Style.isMenuKey(event)) {
+            event.accepted = openMenu(list.currentIndex, true)
+            return
+        }
         if (!reordering) return
         if (!event.isAutoRepeat || (event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter))
             moveKey(event.key)
@@ -202,24 +206,35 @@ Rectangle {
             dropPosition: pane.validDrop && index === pane.targetRow ? pane.placement : ""
             onActivated: if (!drag.cancelled) pane.selectRow(index)
             onToggled: if (!drag.cancelled) App.sidebar.toggleFolder(model.itemId)
-            onMenuRequested: function(x, y) {
-                feedMenu.isTag = model.kind === "tag"
-                if (feedMenu.isTag) {
-                    feedMenu.feedId = model.itemId; feedMenu.isFeed = false; feedMenu.isFolder = false; feedMenu.error = ""
-                    feedMenu.editable = false; feedMenu.remoteEdit = false; feedMenu.remoteRemove = false
-                    feedMenu.popup()
-                    return
-                }
-                const isFeed = model.kind === "feed", d = isFeed ? App.feedDetails(model.itemId) : App.folderDetails(model.itemId)
-                feedMenu.isFolder = model.kind === "folder"
-                feedMenu.feedId = model.itemId; feedMenu.isFeed = isFeed; feedMenu.readingMode = d.readingMode ?? "feed"; feedMenu.error = d.lastError ?? ""
-                const r = isFeed ? d : feedMenu.isFolder ? App.remoteFolderDetails(model.itemId) : ({})
-                feedMenu.remoteEdit = !!(isFeed ? r.canRename || r.canMove : r.canRename)
-                feedMenu.remoteRemove = !!(isFeed ? r.canUnsubscribe : r.canRemove)
-                feedMenu.editable = isFeed ? d.editable === true : !!d.id
-                feedMenu.popup()
-            }
+            onMenuRequested: function(x, y) { pane.openMenu(index, false) }
         }
+    }
+    // The context menu of a row: at the pointer for a right-click, under the row for Shift+F10 or the Menu key.
+    // Feeds, folders, tags and the All row have one.
+    function openMenu(row, fromKeyboard) {
+        if (row < 0 || row >= list.count) return false
+        const kind = roleAt(row, Qt.UserRole + 1), itemId = roleAt(row, Qt.UserRole + 5)
+        if (kind !== "feed" && kind !== "folder" && kind !== "tag" && roleAt(row, Qt.UserRole + 6) !== 3) return false
+        feedMenu.isTag = kind === "tag"
+        if (feedMenu.isTag) {
+            feedMenu.feedId = itemId; feedMenu.isFeed = false; feedMenu.isFolder = false; feedMenu.error = ""
+            feedMenu.editable = false; feedMenu.remoteEdit = false; feedMenu.remoteRemove = false
+        } else {
+            const isFeed = kind === "feed", d = isFeed ? App.feedDetails(itemId) : App.folderDetails(itemId)
+            feedMenu.isFolder = kind === "folder"
+            feedMenu.canRefresh = !feedMenu.isFolder || App.canRefreshFolder(itemId)
+            feedMenu.feedId = itemId; feedMenu.isFeed = isFeed; feedMenu.readingMode = d.readingMode ?? "feed"; feedMenu.error = d.lastError ?? ""
+            const r = isFeed ? d : feedMenu.isFolder ? App.remoteFolderDetails(itemId) : ({})
+            feedMenu.remoteEdit = !!(isFeed ? r.canRename || r.canMove : r.canRename)
+            feedMenu.remoteRemove = !!(isFeed ? r.canUnsubscribe : r.canRemove)
+            feedMenu.editable = isFeed ? d.editable === true : !!d.id
+        }
+        if (!fromKeyboard) { feedMenu.popup(); return true }
+        list.positionViewAtIndex(row, ListView.Contain)
+        const item = list.itemAtIndex(row)
+        const at = item ? item.mapToItem(pane, 24, item.height) : Qt.point(24, 0)
+        feedMenu.popup(pane, at.x, at.y)
+        return true
     }
     // Keep the grab on the viewport, not a row that can scroll out of existence.
     DragHandler {
@@ -312,13 +327,7 @@ Rectangle {
               + (pane.validDrop ? "\nEnter Move" : pane.placement ? "\nCannot move here" : "\nChoose a target")
     }
 
-    component StyledItem: Controls.MenuItem {
-        id: mi
-        height: visible ? implicitHeight : 0
-        property color textColor: highlighted ? Theme.brightForeground : Theme.foreground
-        contentItem: Text { text: mi.text; textFormat: Text.PlainText; color: mi.textColor; font.family: Theme.fontFamily; font.pixelSize: Style.px(12); verticalAlignment: Text.AlignVCenter; leftPadding: 10; elide: Text.ElideRight }
-        background: Rectangle { implicitHeight: 28; color: Theme.foreground; opacity: mi.highlighted ? Style.fillHover : 0 }
-    }
+    component StyledItem: MenuEntry {}
     Controls.Menu {
         id: feedMenu
         property var feedId: 0
@@ -329,10 +338,19 @@ Rectangle {
         property bool remoteEdit: false
         property bool remoteRemove: false
         property bool editable: false
+        property bool canRefresh: true
         property string error: ""
         background: Rectangle { implicitWidth: 220; color: Theme.darkBackground; border.width: 1; border.color: Theme.withAlpha(Theme.foreground, Style.borderAlpha) }
         StyledItem { text: feedMenu.error; visible: feedMenu.isFeed && feedMenu.error !== ""; enabled: false; implicitWidth: 220; textColor: Theme.red }
-        StyledItem { text: feedMenu.error !== "" ? "Retry now" : "Refresh"; visible: feedMenu.isFeed; onTriggered: App.openFeedMenuAction(feedMenu.feedId, "refresh") }
+        StyledItem {
+            text: feedMenu.isFolder ? "Refresh folder" : feedMenu.error !== "" ? "Retry now" : "Refresh"
+            visible: feedMenu.isFeed || feedMenu.isFolder
+            enabled: !feedMenu.isFolder || feedMenu.canRefresh
+            onTriggered: {
+                if (feedMenu.isFolder) App.refreshFolder(feedMenu.feedId)       // every feed under it, once
+                else App.openFeedMenuAction(feedMenu.feedId, "refresh")
+            }
+        }
         component ReadingChoice: StyledItem {
             required property string mode
             required property string label
