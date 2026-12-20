@@ -65,7 +65,8 @@ void FreshRssSource::applySubscriptionChange(const SubscriptionChange& request, 
     auto change = request;
     change.title = change.title.trimmed();
     if (change.kind == Kind::Subscribe) change.url = subscriptionUrl(change.url).toString(QUrl::FullyEncoded);
-    if (change.kind == Kind::MoveFeed && !change.folderId && !change.category.trimmed().isEmpty())
+    // A category named instead of chosen, as for an OPML import, is the label of that name.
+    if ((change.kind == Kind::MoveFeed || change.kind == Kind::Subscribe) && !change.folderId && !change.category.trimmed().isEmpty())
         change.folderRemoteId = "user/-/label/" + change.category.trimmed();
     const bool folderChange = change.kind == Kind::RenameFolder || change.kind == Kind::RemoveFolder;
     const bool feedChange = change.kind != Kind::Subscribe && !folderChange;
@@ -119,6 +120,7 @@ void FreshRssSource::applySubscriptionChange(const SubscriptionChange& request, 
             const auto& listed = snapshot.feedFolderRemoteIds;
             bool matched = change.kind == Kind::Unsubscribe || change.kind == Kind::RenameFolder || change.kind == Kind::RemoveFolder;
             bool kept = false;   // the category FreshRSS should have left still holds the feed
+            QString filed;       // a subscription's category, when it is not the one asked for
             for (const auto& feed : snapshot.feeds) {
                 missing.remove(feed.remoteId);
                 const auto category = listed.value(feed.remoteId);
@@ -134,6 +136,8 @@ void FreshRssSource::applySubscriptionChange(const SubscriptionChange& request, 
                 }
                 if (!sameFeed(feed)) continue;
                 if (unfile && sameLabel(category, from)) kept = true;
+                if (change.kind == Kind::Subscribe && !change.folderRemoteId.isEmpty() && !sameLabel(category, change.folderRemoteId))
+                    filed = category.isEmpty() ? QStringLiteral("its default category") : "“" + name(category) + "”";
                 matched = change.kind == Kind::Subscribe
                     || (change.kind != Kind::Unsubscribe
                         && (change.title.isEmpty() || feed.title == change.title || feed.title == listedTitle(change.title))
@@ -154,7 +158,7 @@ void FreshRssSource::applySubscriptionChange(const SubscriptionChange& request, 
                 return;
             }
             m_confirmedSubscriptions = std::move(snapshot);
-            done(Result<Unit>::success({}));
+            done(Result<Unit>::success({}, filed.isEmpty() ? QString() : QStringLiteral("FreshRSS keeps this feed in %1.").arg(filed)));
         };
 
         bool exists = false;

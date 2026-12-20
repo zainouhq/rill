@@ -514,8 +514,12 @@ void MinifluxSource::planChange(const std::shared_ptr<Edit>& edit, const Subscri
                 return confirmChange(edit, before, {}, done);
         }
         if (!change.folderRemoteId.isEmpty() && !category) return done(Response::failure("Category no longer available"));
+        // A category named instead of chosen, as an OPML import's, is matched by name or created first.
+        const auto* destination = category ? category : change.category.isEmpty() ? nullptr : categoryNamed(before, change.category);
+        if (!destination && !change.category.isEmpty())
+            return createCategory(edit, [this, edit, done](const SubscriptionSnapshot& after) { planChange(edit, after, done); }, done);
         QJsonObject body{{"feed_url", change.url}};
-        if (category) body.insert("category_id", category->remoteId.toLongLong());
+        if (destination) body.insert("category_id", destination->remoteId.toLongLong());
         edit->posted = true;
         return writeChange(edit, "POST", "feeds", body, done);
     }
@@ -568,20 +572,8 @@ void MinifluxSource::moveFeed(const std::shared_ptr<Edit>& edit, const Subscript
     const auto* destination = change.folderRemoteId.isEmpty() ? categoryNamed(before, change.category)
                                                               : listedCategory(before, change.folderRemoteId);
     if (!destination && !change.folderRemoteId.isEmpty()) return done(Response::failure("Category no longer available"));
-    if (!destination) {
-        // A lost reply may follow a created category. Look it up by name before moving.
-        if (change.cancelled && change.cancelled()) return done(Response::failure("Subscription change cancelled"));
-        return m_client.send("POST", "categories", {{"title", change.category}}, [this, edit, done](Result<QJsonDocument> created) {
-            if (!created.ok && created.error.startsWith("auth:")) return done(Response::failure(created.error));
-            listSubscriptions([this, edit, done, created](Result<SubscriptionSnapshot> after) {
-                if (!after.ok) return done(Response::failure(created.ok ? after.error : created.error));
-                if (!categoryNamed(after.value, edit->change.category))
-                    return done(Response::failure(created.ok ? QStringLiteral("Miniflux did not confirm the new category. Refresh and retry.")
-                                                             : created.error));
-                moveFeed(edit, after.value, done);
-            });
-        });
-    }
+    if (!destination)
+        return createCategory(edit, [this, edit, done](const SubscriptionSnapshot& after) { moveFeed(edit, after, done); }, done);
     edit->category = destination->remoteId;
     const auto* feed = listedFeed(before, change.feedRemoteId);
     if (!feed) return done(Response::failure("Subscription no longer available"));
@@ -591,6 +583,23 @@ void MinifluxSource::moveFeed(const std::shared_ptr<Edit>& edit, const Subscript
     QJsonObject body{{"category_id", edit->category.toLongLong()}};
     if (!change.title.isEmpty()) body.insert("title", change.title);
     writeChange(edit, "PUT", "feeds/" + change.feedRemoteId, body, done);
+}
+
+void MinifluxSource::createCategory(const std::shared_ptr<Edit>& edit, std::function<void(const SubscriptionSnapshot&)> next,
+                                    Callback<Unit> done) {
+    using Response = Result<Unit>;
+    // A lost reply may follow a created category. Look it up by name before using it.
+    if (edit->change.cancelled && edit->change.cancelled()) return done(Response::failure("Subscription change cancelled"));
+    m_client.send("POST", "categories", {{"title", edit->change.category}}, [this, edit, next, done](Result<QJsonDocument> created) {
+        if (!created.ok && created.error.startsWith("auth:")) return done(Response::failure(created.error));
+        listSubscriptions([edit, next, done, created](Result<SubscriptionSnapshot> after) {
+            if (!after.ok) return done(Response::failure(created.ok ? after.error : created.error));
+            if (!categoryNamed(after.value, edit->change.category))
+                return done(Response::failure(created.ok ? QStringLiteral("Miniflux did not confirm the new category. Refresh and retry.")
+                                                         : created.error));
+            next(after.value);
+        });
+    });
 }
 
 void MinifluxSource::writeChange(const std::shared_ptr<Edit>& edit, const QByteArray& verb, const QString& path,
