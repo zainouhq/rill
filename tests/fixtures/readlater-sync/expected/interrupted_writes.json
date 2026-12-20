@@ -36,11 +36,15 @@
         "late segment",
         "later",
         "partial",
+        "past a bad snapshot",
         "still flowing",
         "typed 0",
         "typed 1",
         "typed 2",
-        "typed 3"
+        "typed 3",
+        "typed 4",
+        "typed 5",
+        "typed 6"
       ],
       "title": "Offline first, honestly",
       "uid": "05a2f44b930875550d0abfa9cbda00f7",

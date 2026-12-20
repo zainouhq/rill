@@ -300,8 +300,15 @@ OP_FIELDS = {"save": ("uid", "saved_at"), "set": ("field", "value"), "tag": ("la
              "note": ("hid", "text"), "unhighlight": ("hid", "seen"), "delete": ("seen",)}
 
 
+def _is_dot(d) -> bool:
+    if not isinstance(d, str) or ":" not in d:
+        return False
+    seq = d.rsplit(":", 1)[1]
+    return seq.isascii() and seq.isdecimal()
+
+
 def _is_dots(v) -> bool:
-    return isinstance(v, list) and all(isinstance(d, str) and ":" in d and d.rsplit(":", 1)[1].isdigit() for d in v)
+    return isinstance(v, list) and all(_is_dot(d) for d in v)
 
 
 def _is_ctx(v) -> bool:
@@ -321,8 +328,17 @@ FIELD_TYPES = {
 
 def check_op(op, device: str, seq: int):
     """Refuses an op this version cannot apply exactly, before anything is applied: an unknown type,
-    a missing field or a field of the wrong type."""
-    if not isinstance(op, dict) or op.get("type") not in OP_FIELDS:
+    a missing field or a field of the wrong type. Any surprise while checking is a refusal too."""
+    try:
+        _check_op(op, device, seq)
+    except SyncError:
+        raise
+    except Exception as e:      # noqa: BLE001 (malformed input must never escape as a crash)
+        raise SyncError(f"op {seq} is malformed: {e!r}") from None
+
+
+def _check_op(op, device: str, seq: int):
+    if not isinstance(op, dict) or not isinstance(op.get("type"), str) or op["type"] not in OP_FIELDS:
         raise SyncError(f"op {seq} has an unknown type {op.get('type') if isinstance(op, dict) else op!r}")
     if op.get("dot") != f"{device}:{seq}" or not isinstance(op.get("url"), str) or not _is_hlc(op.get("hlc")):
         raise SyncError(f"op {seq} is malformed")
@@ -337,6 +353,7 @@ def check_op(op, device: str, seq: int):
     wrong += [f for f in ("replaces",) if f in op and not
               (isinstance(op[f], list) and all(isinstance(x, str) and "|" in x for x in op[f]))]
     wrong += [f for f in ("seen",) if f in op and not _is_ctx(op[f])]
+    wrong += [f for f in ("hdot",) if op.get(f) is not None and not _is_dot(op[f])]
     if op["type"] == "set":
         want = str if op["field"] == "title" else bool
         if not isinstance(op["value"], want):
@@ -347,6 +364,18 @@ def check_op(op, device: str, seq: int):
 
 def check_state(state):
     """The shape of a snapshot's library, checked before it is joined."""
+    try:
+        _check_state(state)
+    except SyncError:
+        raise
+    except Exception as e:      # noqa: BLE001
+        raise SyncError(f"snapshot is malformed: {e!r}") from None
+
+
+MADE_TYPES = {"dot": str, "quote": str, "prefix": str, "suffix": str, "start": int, "end": int, "text_hash": str}
+
+
+def _check_state(state):
     def bad(what):
         raise SyncError(f"snapshot is malformed: {what}")
     if not isinstance(state, dict) or not isinstance(state.get("items"), dict) or \
@@ -377,7 +406,11 @@ def check_state(state):
                                                                 isinstance(v[0], str) and _is_hlc(v[1])
                                                                 for v in h["notes"].values()) or \
                     not isinstance(h["removals"], dict) or not all(_is_ctx(v) for v in h["removals"].values()) or \
-                    not (h["made"] is None or (isinstance(h["made"], dict) and isinstance(h["made"].get("dot"), str))):
+                    not (h["hdot"] is None or _is_dot(h["hdot"])) or \
+                    not (h["note_quote"] is None or isinstance(h["note_quote"], str)) or \
+                    not (h["made"] is None or (isinstance(h["made"], dict) and set(h["made"]) == set(MADE_TYPES) and
+                                               _is_dot(h["made"]["dot"]) and
+                                               all(type(h["made"][k]) is t for k, t in MADE_TYPES.items()))):
                 bad("highlight")
     for v in state["labels"].values():
         if not (isinstance(v, list) and len(v) == 3 and isinstance(v[0], str) and _is_hlc(v[1])):
@@ -553,7 +586,12 @@ def strip_seen(rec: dict, seen: dict):
         kept = empty_highlight()
         kept["made"] = h["made"] if h["made"] and not covered(h["made"]["dot"], seen) else None
         kept["note_quote"] = h["note_quote"] or (h["made"]["quote"] if h["made"] else None)
-        kept["notes"], kept["removals"] = unseen(h["notes"]), unseen(h["removals"])
+        kept["notes"] = unseen(h["notes"])
+        # A removal the delete saw still goes, unless it covers a note or highlight that stays: then
+        # it stays too, or the removed note would come back with the recovered notes.
+        kept_dots = list(kept["notes"]) + ([kept["made"]["dot"]] if kept["made"] else [])
+        kept["removals"] = {d: r for d, r in h["removals"].items()
+                            if not covered(d, seen) or any(covered(x, r) for x in kept_dots)}
         kept["superseded"], kept["hdot"] = h["superseded"], h["hdot"] or (h["made"]["dot"] if h["made"] else None)
         if kept["made"] or kept["notes"] or kept["removals"] or kept["superseded"]:
             out["highlights"][hid] = kept
@@ -650,6 +688,14 @@ def decode(data: bytes, kind: str, device: str):
         return json.loads(doc["body"])
     except (UnicodeDecodeError, json.JSONDecodeError) as e:
         raise SyncError(f"unreadable {kind}: {e}") from None
+
+
+def decode_head(data: bytes, device: str) -> dict:
+    head = decode(data, "head", device)
+    if not (isinstance(head, dict) and type(head.get("seq")) is int and _is_ctx(head.get("ctx")) and
+            type(head.get("updated_ms")) is int and isinstance(head.get("snapshot"), (str, type(None)))):
+        raise SyncError("head is malformed")
+    return head
 
 
 # ---------------------------------------------------------------------------------------------
@@ -882,7 +928,7 @@ class Device:
         got = self.transport.get(f"{self._dir()}/head.json", if_none_match=self.head_etag)
         if got not in (None, "not-modified") and got[1] != self.head_etag:
             try:
-                head = decode(got[0], "head", self.id)
+                head = decode_head(got[0], self.id)
             except SyncError:
                 head = None
             if head and head["seq"] > self.published():
@@ -961,7 +1007,7 @@ class Device:
             current = self.transport.get(path)
             if current is not None:
                 try:
-                    theirs = decode(current[0], "head", self.id)
+                    theirs = decode_head(current[0], self.id)
                 except SyncError:
                     theirs = None
                 if theirs and theirs["seq"] > body["seq"]:
@@ -1125,11 +1171,7 @@ class Device:
         if got is None:
             return "read", None, None
         try:
-            head = decode(got[0], "head", dev)
-            if not (isinstance(head, dict) and type(head.get("seq")) is int and _is_ctx(head.get("ctx")) and
-                    type(head.get("updated_ms")) is int and isinstance(head.get("snapshot"), (str, type(None)))):
-                raise SyncError("head is malformed")
-            return "read", head, got[1]
+            return "read", decode_head(got[0], dev), got[1]
         except SyncError as e:
             self.stats["skipped"].append(f"{dev}/head.json: {e}")
             return "read", None, None
@@ -1181,7 +1223,7 @@ class Device:
             if got is None:
                 continue
             try:
-                head = decode(got[0], "head", dev)
+                head = decode_head(got[0], dev)
             except SyncError:
                 lowest = 0      # can't tell what it has applied: keep everything
                 continue

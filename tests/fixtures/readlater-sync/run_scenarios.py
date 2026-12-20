@@ -416,7 +416,9 @@ def scenario_interrupted_writes(w: World):
 
     # 11. A known op with a field of the wrong type is refused the same way, and nothing of it is
     #     kept that could break the library later.
-    for i, bad_op in enumerate([{"seen": "abc"}, {"seen": {a.id: "5"}}, {"hlc": ["1", 0, "dev-x"]}, {"replaces": 5}]):
+    for i, bad_op in enumerate([{"seen": "abc"}, {"seen": {a.id: "5"}}, {"hlc": ["1", 0, "dev-x"]}, {"replaces": 5},
+                                {"type": ["x"]}, {"origin": ["dev-x:\u00b2"]},
+                                {"type": "note", "hid": "h-new", "text": "t", "hdot": "abc"}]):
         op = {"type": "delete", "uid": "0" * 32, "url": URLS[0], "origin": [], "seen": {}, "dot": "dev-x:1",
               "hlc": [START_MS, 0, "dev-x"], **bad_op}
         a.transport.create("devices/dev-x/" + rlsync.segment_name(1, 1),
@@ -430,6 +432,28 @@ def scenario_interrupted_writes(w: World):
         b.view()
         a.transport.delete("devices/dev-x/" + rlsync.segment_name(1, 1))
         w.carry()
+
+    # 11b. A snapshot whose highlight lacks its anchor, and a head of the wrong shape, are refused the
+    #      same way, by pulls and by compaction.
+    snap_state = copy.deepcopy(b.state)
+    url0 = URLS[0]
+    hid0 = next(iter(snap_state["items"][url0]["highlights"]))
+    snap_state["items"][url0]["highlights"][hid0]["made"] = {"dot": "dev-x:1"}
+    snap_data = rlsync.encode("snapshot", "dev-x", {"state": snap_state, "hlc": [START_MS, 0]})
+    a.transport.create("devices/dev-x/" + rlsync.snapshot_name(1, snap_data), snap_data)
+    a.transport.create("devices/dev-x/head.json", rlsync.encode("head", "dev-x", {"seq": 0}))
+    a.tag(URLS[1], "past a bad snapshot")
+    a.publish()
+    w.carry()
+    b.pull()
+    check("past a bad snapshot" in item(b.view(), URLS[1])["tags"] and b.joined.get("dev-x") is None,
+          "a malformed snapshot is not joined and other changes still apply")
+    b = w.reload("b")
+    b.view()
+    b.compact()                    # reads dev-x's malformed head without stopping
+    for name in list(a.transport.list("devices/dev-x")):
+        a.transport.delete(f"devices/dev-x/{name}")
+    w.carry()
 
     # 12. A segment lands but its reply is lost; another device reads it before the writer retries.
     #     The writer's next pull is not mistaken for a second installation, and nothing is sent twice.
@@ -772,14 +796,17 @@ def scenario_skewed_bootstrap(w: World):
     first = item(view, URLS[0])
     check("SYNC" in first["tags"] and first["title"] == "Retitled on c",
           f"a later edit from a device that bootstrapped from a snapshot wins: {first}")
-    # Toggling a value many times leaves one value and no history behind it.
+    # Toggling a value many times leaves one value and no history behind it, for a tag whose
+    # name contains the separator the replaced list uses too.
     for i in range(50):
         c.set_starred(URLS[1], i % 2 == 0)
+    for i in range(10):
+        c.tag(URLS[1], "a|b", on=i % 2 == 0)
     view = w.converge("a", "b", "c")
     for d in w.devices.values():
         rec = d.state["items"][URLS[1]]
-        check(len(rec["starred"]) == 1 and not [e for e in rec["replaced"] if e.startswith("starred|")],
-              f"{d.id} keeps one starred value and no replaced entries: {len(rec['starred'])}, {rec['replaced']}")
+        check(len(rec["starred"]) == 1 and len(rec["tags"]["a|b"]) == 1 and not rec["replaced"],
+              f"{d.id} keeps one value each and no replaced entries: {len(rec['starred'])}, {rec['replaced']}")
     w.notes.append("a skewed device that bootstrapped from a snapshot relabels and retitles last; 50 toggles leave one value")
     return view
 
@@ -879,6 +906,38 @@ def scenario_expiry_waits(w: World):
     view = w.converge("a", "b", "c")
     check(item(view, url) is None, f"the item stays deleted on every device: {view['items']}")
     w.notes.append("a tombstone waits for everything its delete saw before it expires")
+    return view
+
+
+def scenario_removed_note_three_devices(w: World):
+    a, b, _ = seed(w)
+    c = w.device("c")
+    w.converge("a", "b", "c")
+    url = URLS[2]
+    hid = hid_of(a.view(), url, "order events by what each device has seen")
+    w.clock.advance(60_000)
+    c.note(hid, "c's note, removed later by b")
+    c.publish()
+    w.carry()
+    b.pull()
+    b.unhighlight(hid)                 # the removal saw c's note
+    b.publish()
+    w.carry()
+    devices = a.devices
+    a.devices = lambda: [x for x in devices() if x != c.id]
+    a.pull()                           # a has b's removal but not c's note
+    a.devices = devices
+    a.delete(url)                      # the delete saw the removal, not the note
+    a.publish()
+    view = w.converge("a", "b", "c")
+    gone = next(d for d in view["deleted"] if d["url"] == url)
+    check(gone["recoverable"] == [], f"a note a removal saw is not recoverable: {gone}")
+    w.clock.advance(200 * DAY_MS)
+    a.compact()
+    view = w.converge("a", "b", "c")
+    check(not [r for r in view["recovered"] if r["url"] == url],
+          f"nor does it come back after the tombstone expires: {view['recovered']}")
+    w.notes.append("a note removed with its highlight stays removed through a delete and compaction")
     return view
 
 
@@ -1249,6 +1308,7 @@ SCENARIOS = {
     "superseded_after_compaction": scenario_superseded_after_compaction,
     "expiry_waits": scenario_expiry_waits,
     "removed_note_after_collection": scenario_removed_note_after_collection,
+    "removed_note_three_devices": scenario_removed_note_three_devices,
     "compaction_interrupted": scenario_compaction_interrupted,
     "lost_authorization": scenario_lost_authorization,
 }

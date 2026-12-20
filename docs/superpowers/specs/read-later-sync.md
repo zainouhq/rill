@@ -321,14 +321,15 @@ transports converge to the same library.
 | Repeated compaction (`repeat_compaction`) | a compacts twice at the same sequence, the second time after the tombstone expired. The new snapshot takes a new name. On the folder transport it first reaches c truncated: c joins nothing and does not mark the head seen, then joins it once complete. All three devices drop what the delete saw. |
 | Snapshot bootstrap with a slow clock (`skewed_bootstrap`) | c's clock runs 2 h behind and it learns the library from a's snapshot alone. Its HLC catches up with a's, so its relabel and retitle a minute later win on every device. Fifty star toggles leave one value and no replaced entries on every device. |
 | A note after collection (`note_after_collection`) | a deletes an item; b, offline, rewrites a note, adds a highlight with a note and saves the link again; a compacts after expiry. The new highlight stays on the kept item, and the rewrite of the highlight the delete removed is listed as a recovered note. |
-| Interrupted compaction (`compaction_interrupted`) | a compacts after an expired delete; the snapshot lands but the reply is lost. A failed request while a settles it leaves it pending. a then adopts and announces the snapshot; after a re-save, both libraries export the same. A later snapshot cut to 200 bytes at its final name is replaced on the retry, and a new device reads all four items. |
+| Interrupted compaction (`compaction_interrupted`) | a compacts after an expired delete; the snapshot lands but the reply is lost. A failed request while a settles it leaves it pending. a then adopts and announces the snapshot; after a re-save, both libraries export the same. A later snapshot cut to 200 bytes at its final name is removed and written again on the retry, and a new device reads all four items. |
+| A removed note, three devices (`removed_note_three_devices`) | b removes a highlight after seeing c's note on it; a has b's removal but not c's note when it deletes the item. The note is not listed as recoverable, and it does not come back after the tombstone expires and a compacts. |
 | Expiry waits for what the delete saw (`expiry_waits`) | a deletes an item after seeing two saves of it; c, which has not received the second save, compacts after expiry. c keeps the tombstone, and the item stays deleted on all three devices. |
 | A removed note after collection (`removed_note_after_collection`) | b, offline, writes a note and removes its highlight, then saves the link again, while a deletes the item and compacts after expiry. The item is kept without the highlight, and the removed note does not come back as a recovered note. |
 | Replaced note and compaction (`superseded_after_compaction`) | b replaces a's note while c, which has b's files but not a's, deletes the item and compacts after expiry. a's replaced version does not come back on any device. |
 | Stale device reconnect (`stale_reconnect`) | b is away 200 days with unsent edits. Meanwhile a deletes an item, keeps editing and compacts: its segments go, and the expired tombstone goes. b returns: the item does not come back. b's read mark and tag arrive. b's note on the removed item is kept as a recovered note. A third, new device converges from the snapshot, and the export is identical on all three. |
 | Lost authorization (`lost_authorization`, WebDAV) | A revoked password gives 401; the edit waits in the outbox and is sent after signing in again. |
 | Convergence property | 2,000 random three-device histories in CTest (24,000 run by hand): saves, edits, tags, highlights, notes, removals, deletes and compactions, with clock skew, exchanged in random partial orders. Every device and a join of the whole libraries as snapshots show the same library. A fresh device replaying all journals in another order, twice, does too whenever nothing was compacted. |
-| Device property | 300 random three-device histories in CTest, and 600 more in which 15% of requests fail, half of them after taking effect (a lost reply). By hand: 2,400 more, plus 3,600 under Fable's fuzzer (separate folders filled in random order, 10–20% failures) and 2,500 under Opus's (lagging, held and truncated files, crashes). All go through the real publish, pull and compaction, with clock skew and expiring tombstones. Every device ends with the same library, and every note version that no edit replaced and no delete saw is shown: on an item, with a deleted item or as a recovered note. Adapted from the stress test the Fable review ran. |
+| Device property | 300 random three-device histories in CTest, and 600 more in which 15% of requests fail, half of them after taking effect (a lost reply). By hand: 2,400 more, plus 4,200 under Fable's fuzzer (separate folders filled in random order, 10–20% failures) and 2,500 under Opus's (lagging, held and truncated files, crashes). The two reviewers' harnesses are not in the repository; the CTest property with failures is the adapted, repeatable part. All go through the real publish, pull and compaction, with clock skew and expiring tombstones. Every device ends with the same library, and every note version that no edit replaced and no delete saw is shown: on an item, with a deleted item or as a recovered note. Adapted from the stress test the Fable review ran. |
 
 Mutation checks, run by hand on the final version: each rule broken on purpose made the scenarios
 or the property fail.
@@ -344,7 +345,7 @@ or the property fail.
 - turning off the duplicate-device checks;
 - registers that keep only the winning value (23 of 3,000 histories diverge).
 
-Checking the prototype found twenty-five problems in earlier versions, all fixed with a
+Checking the prototype found twenty-eight problems in earlier versions, all fixed with a
 regression above.
 
 An adversarial sequence and the randomized property found four:
@@ -385,6 +386,13 @@ now do. Fable 5.2's re-check found two more Important ones and several smaller o
 Fable's failure-injection fuzzer then found the last two: settling a pending snapshot forgot it
 when a request failed, and a duplicate-device verdict could rest on an unreadable own directory.
 The device property now injects the same failures.
+
+The final re-check (round 3) found no Critical or Important problems. Opus 5.5 reported three
+smaller ones, now fixed:
+- malformed ops and snapshot highlights that validation still let through;
+- compaction reading other devices' heads without the shape check;
+- a note removed with its highlight coming back after compaction when the deleting device had the
+  removal but not the note.
 
 ## Resource limits
 
