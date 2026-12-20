@@ -25,6 +25,7 @@ FocusScope {
         function onRowsInserted() { page.exportChoices = App.exportAccounts() }
         function onRowsRemoved() { page.exportChoices = App.exportAccounts() }
         function onModelReset() { page.exportChoices = App.exportAccounts() }
+        function onDataChanged() { page.exportChoices = App.exportAccounts() }   // a renamed account
     }
     function close() { if (!open) return; open = false; closed() }
     // Text buttons in a row of choices: at least as wide as the number buttons.

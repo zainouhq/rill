@@ -77,6 +77,46 @@ Item {
             tryVerify(() => !importDialog.visible)
             compare(TestSeed.localFeedId(url), 0)
         }
+        // A remote destination shows where nested folders go. With nothing to send, Enter sends nothing.
+        function test_opmlImportRemotePreviewAndEmptyPlan() {
+            const account = TestSeed.addRemoteAccount(false, true)
+            const mapped = TestSeed.writeTempFile("remote.opml", "<opml><body><outline text='Tech'><outline text='Deep'>"
+                                                  + "<outline text='New' xmlUrl='" + TestSeed.closedUrl() + "remote-feed'/></outline></outline></body></opml>")
+            const empty = TestSeed.writeTempFile("empty.opml", "<opml><body>"
+                                                 + "<outline text='Private' xmlUrl='https://me:pw@private.example/feed'/></body></opml>")
+            const combo = find(importDialog, c => c.objectName === "opmlDestination")
+            const choose = () => {
+                for (let i = 0; i < combo.count; ++i)
+                    if (Number(combo.model[i].id) === Number(account)) { combo.currentIndex = i; importDialog.refresh(); return true }
+                return false
+            }
+            importDialog.begin(mapped)
+            tryCompare(importDialog, "opacity", 1)
+            verify(combo.visible)
+            verify(choose())
+            const rows = []
+            ;(function walk(it) { for (let i = 0; i < it.children.length; ++i) { const c = it.children[i]; if (c.objectName === "opmlCategory") rows.push(c); walk(c) } })(importDialog)
+            compare(rows.length, 1)
+            verify(rows[0].text.indexOf("Tech / Deep") === 0, rows[0].text)
+            verify(rows[0].text.indexOf("“Tech › Deep” (new)") > 0, rows[0].text)
+            verify(find(importDialog, c => c.objectName === "opmlStart").enabled)
+            keyClick(Qt.Key_Escape)
+            tryVerify(() => !importDialog.visible)
+
+            importDialog.path = empty
+            importDialog.show()
+            tryCompare(importDialog, "opacity", 1)
+            verify(choose())
+            const preview = find(importDialog, c => c.objectName === "opmlPreview")
+            verify(preview.text.indexOf("0 new") > 0 && preview.text.indexOf("1 that can’t be added") > 0, preview.text)
+            verify(!find(importDialog, c => c.objectName === "opmlStart").enabled)
+            keyClick(Qt.Key_Return)
+            wait(50)
+            verify(!importDialog.running && !importDialog.summary)
+            keyClick(Qt.Key_Escape)
+            tryVerify(() => !importDialog.visible)
+            TestSeed.removeAccount(account)
+        }
         function test_exportRowPerAccount() {
             const rows = []
             ;(function walk(it) { for (let i = 0; i < it.children.length; ++i) { const c = it.children[i]; if (c.labelName === "exportOpml") rows.push(c); walk(c) } })(page)

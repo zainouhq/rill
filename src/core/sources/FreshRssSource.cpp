@@ -144,6 +144,21 @@ void FreshRssSource::applySubscriptionChange(const SubscriptionChange& request, 
                         && (unfile ? !sameLabel(category, from)
                                    : change.folderRemoteId.isEmpty() || sameLabel(category, change.folderRemoteId)));
             }
+            // FreshRSS may keep a redirect target Rill never saw. Without that address, the one
+            // feed this write added is the subscription.
+            if (change.kind == Kind::Subscribe && !matched && change.resolvedUrlHash.isEmpty()) {
+                const FeedRecord* added = nullptr;
+                int count = 0;
+                for (const auto& feed : snapshot.feeds)
+                    if (!required.contains(feed.remoteId)) added = &feed, ++count;
+                if (count == 1) {
+                    matched = true;
+                    if (!change.folderRemoteId.isEmpty() && !sameLabel(listed.value(added->remoteId), change.folderRemoteId)) {
+                        const auto category = listed.value(added->remoteId);
+                        filed = category.isEmpty() ? QStringLiteral("its default category") : "“" + name(category) + "”";
+                    }
+                }
+            }
             if (!matched || !missing.isEmpty()) {
                 // FreshRSS answers OK even when it keeps its default category or refuses a name.
                 QString error = QStringLiteral("FreshRSS did not confirm the change. Refresh and retry.");

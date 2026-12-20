@@ -45,8 +45,10 @@ Accounts stays hidden until you press `Left` on the subscriptions pane; `Right` 
   Rill shows how many feeds are new and how many you already have before it writes anything. Local is
   the default and keeps nested folders. A FreshRSS or Miniflux account gets one request per new feed,
   and each nested folder path becomes one category, such as “Tech › Linux”. Failed feeds are listed
-  with the server's reason, and **Retry failed feeds** sends only those again. Each account has its own
-  export, which leaves out the server address, your user name and credentials in feed addresses.
+  with the reason the server or the connection gave, and **Retry failed feeds** sends them again,
+  starting with any the import did not get to. Large imports take a while: each feed is confirmed
+  against the server's subscription list. Each account has its own export, which leaves out the
+  server address, your user name and credentials in feed addresses.
 - **Reorder Local.** Drag a feed or folder to a row’s top or bottom edge, the center of a
   folder, or the Local heading to move it to the top level. Hover over a closed folder to
   expand it. You can also choose **Reorder…** from the context menu or press `Ctrl+M`

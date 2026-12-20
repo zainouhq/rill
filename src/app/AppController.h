@@ -277,8 +277,8 @@ signals:
     void hideRulesChanged();
     void hideRulePreviewReady(const QVariantMap& preview);   // {count, unread, titles, error}
     void opmlImportProgress(int done, int total);
-    // {added, duplicates, skipped, failed, notSent, failures: [{title, url, category, error}], notices, message,
-    // retryable}. Counts cover the whole plan, including earlier runs of it.
+    // {added, duplicates, skipped, failed, notSent, failures and skippedRows: [{title, url, category, error}],
+    // notices, message, retryable}. Counts cover the whole plan, including earlier runs of it.
     void opmlImportFinished(const QVariantMap& summary);
 
 private:
@@ -290,6 +290,8 @@ private:
     std::shared_ptr<OpmlImport> m_opml;   // the previewed plan, until another preview or a cancel
     void runOpmlImport(const std::shared_ptr<OpmlImport>& run);
     void sendNextOpmlRow(const std::shared_ptr<OpmlImport>& run);
+    void sendOpmlRow(const std::shared_ptr<OpmlImport>& run, int index, const QByteArray& resolved, const QByteArray& legacy);
+    void nextOpmlRow(const std::shared_ptr<OpmlImport>& run);
     void finishOpmlImport(const std::shared_ptr<OpmlImport>& run);
     static QVariantMap opmlSummary(const OpmlImport& run);
     void commitSubscription(qint64 accountId, const rill::FeedCandidate& candidate, const QString& title,
@@ -348,7 +350,7 @@ private:
     QStringList m_renderedCopies;
     QNetworkAccessManager* m_nam = nullptr;
     quint64 m_addGeneration = 0, m_editGeneration = 0;
-    rill::FeedDiscovery m_discovery, m_editDiscovery;
+    rill::FeedDiscovery m_discovery, m_editDiscovery, m_opmlDiscovery;
     rill::SidebarModel m_sidebar;
     rill::ArticleListModel m_articles;
     QSet<qint64> m_seenArticles;

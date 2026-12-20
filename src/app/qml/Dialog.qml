@@ -5,6 +5,7 @@ FocusScope {
     id: dialog
     property string title: ""
     property bool open: false
+    property bool closeOnOutsideClick: true   // false while closing would interrupt work the dialog shows
     readonly property real maxBodyHeight: height - 24 - heading.height - 48
     readonly property real bodySpacing: body.spacing
     default property alias content: body.data
@@ -44,7 +45,7 @@ FocusScope {
     // outside the card. Not a MouseArea inside the card: disabling the card mid-click would drop its grab and leak the tap.
     MouseArea {
         anchors.fill: parent; acceptedButtons: Qt.AllButtons; hoverEnabled: true
-        onClicked: m => { if (!card.contains(mapToItem(card, m.x, m.y))) dialog.close() }
+        onClicked: m => { if (dialog.closeOnOutsideClick && !card.contains(mapToItem(card, m.x, m.y))) dialog.close() }
         onWheel: w => w.accepted = true
         Rectangle { anchors.fill: parent; color: Theme.darkerBackground; opacity: 0.5 }
     }

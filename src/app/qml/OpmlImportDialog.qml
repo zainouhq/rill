@@ -10,14 +10,18 @@ Dialog {
     property var preview: ({})
     property var summary: null
     property bool running: false
+    property bool attempted: false     // the plan has been sent once: its preview no longer describes it
     property int sent: 0
     property int total: 0
     readonly property bool remote: preview.ok === true && preview.remote === true
+    readonly property bool canStart: preview.ok === true && (!remote || preview.newFeeds > 0)
     title: "Import OPML"
+    // A stray click must not stop an import halfway. Esc and Cancel still do.
+    closeOnOutsideClick: !running
 
     function begin(file) { path = file; show() }
     onOpened: {
-        summary = null; running = false; sent = 0; total = 0
+        summary = null; running = false; attempted = false; sent = 0; total = 0
         destination.model = App.subscriptionAccounts()
         destination.currentIndex = 0
         refresh()
@@ -28,8 +32,9 @@ Dialog {
 
     function refresh() { preview = App.previewOpmlImport(path, destination.currentValue) }
     function start() {
-        if (!open || running || summary || preview.ok !== true) return
+        if (!open || running || summary || attempted || !canStart) return
         running = true
+        attempted = true
         if (!App.startOpmlImport()) running = false
     }
     function retry() {
@@ -49,6 +54,7 @@ Dialog {
             dlg.summary = result
             const target = result.retryable ? retryButton : closeButton
             target.forceActiveFocus()
+            dlg.reveal(target)
         }
     }
 
@@ -57,7 +63,7 @@ Dialog {
         objectName: "opmlDestination"
         width: parent.width
         visible: count > 1
-        enabled: !dlg.running && !dlg.summary
+        enabled: !dlg.running && !dlg.attempted
         textRole: "name"
         valueRole: "id"
         displayText: "Import into " + currentText
@@ -80,7 +86,7 @@ Dialog {
     Text {
         objectName: "opmlPreview"
         width: parent.width
-        visible: !dlg.summary
+        visible: !dlg.attempted
         text: {
             const p = dlg.preview
             if (p.ok !== true) return p.error || ""
@@ -102,7 +108,7 @@ Dialog {
     // Each nested folder path becomes one category on a server with flat categories.
     Column {
         width: parent.width
-        visible: dlg.remote && !dlg.summary && (dlg.preview.categories || []).length > 0
+        visible: dlg.remote && !dlg.attempted && (dlg.preview.categories || []).length > 0
         spacing: 4
         Text {
             width: parent.width
@@ -150,6 +156,17 @@ Dialog {
             color: Theme.red; font.family: Theme.fontFamily; font.pixelSize: Style.px(11)
         }
     }
+    Repeater {
+        model: dlg.summary ? dlg.summary.skippedRows : []
+        Text {
+            required property var modelData
+            objectName: "opmlSkipped"
+            width: parent.width
+            text: "Skipped " + (modelData.title || modelData.url) + ": " + modelData.error
+            textFormat: Text.PlainText; wrapMode: Text.WordWrap
+            color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11)
+        }
+    }
     Row {
         spacing: 8; anchors.right: parent.right
         ToolButton { id: closeButton; glyph: Icons.close; label: dlg.summary ? "Close (Esc)" : "Cancel (Esc)"; onClicked: dlg.close() }
@@ -165,7 +182,7 @@ Dialog {
             visible: !dlg.summary
             glyph: dlg.running ? Icons.refresh : Icons.plus
             label: "Import (Enter)"; active: true
-            enabled: !dlg.running && dlg.preview.ok === true && (!dlg.remote || dlg.preview.newFeeds > 0)
+            enabled: !dlg.running && dlg.canStart
             onClicked: dlg.start()
         }
     }

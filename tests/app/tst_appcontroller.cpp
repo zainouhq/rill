@@ -4832,8 +4832,9 @@ private slots:
         const auto categories = preview["categories"].toList();
         QCOMPARE(categories.size(), 2);
         QCOMPARE(categories[0].toMap()["path"].toStringList(), QStringList{"Tech"});
-        QCOMPARE(categories[0].toMap()["category"].toString(), "Tech");
-        QVERIFY(categories[0].toMap()["existing"].toBool());     // FreshRSS matches names regardless of case
+        // The account's own spelling, so FreshRSS files it there whether its database compares case or not.
+        QCOMPARE(categories[0].toMap()["category"].toString(), "tech");
+        QVERIFY(categories[0].toMap()["existing"].toBool());
         QCOMPARE(categories[0].toMap()["feeds"].toInt(), 1);
         QCOMPARE(categories[1].toMap()["category"].toString(), "Tech › Deep");
         QVERIFY(!categories[1].toMap()["existing"].toBool());
@@ -4872,7 +4873,10 @@ private slots:
         auto failures = summary["failures"].toList();
         QCOMPARE(failures.size(), 1);
         QCOMPARE(failures.first().toMap()["url"].toString(), "https://broken.example/feed");
-        QCOMPARE(failures.first().toMap()["category"].toString(), "Tech");
+        QCOMPARE(failures.first().toMap()["category"].toString(), "tech");
+        QCOMPARE(summary["skippedRows"].toList().size(), 1);
+        QVERIFY(summary["skippedRows"].toList().first().toMap()["error"].toString().contains("credentials"));
+        QVERIFY(!summary["skippedRows"].toList().first().toMap()["url"].toString().contains("pw"));
         QVERIFY(!failures.first().toMap()["error"].toString().isEmpty());
         QVERIFY(summary["message"].toString().contains("1 failed"));
         QVERIFY(!progress.isEmpty());
@@ -4954,10 +4958,11 @@ private slots:
         QVERIFY(categories[0].toMap()["existing"].toBool());
         QVERIFY(!categories[1].toMap()["existing"].toBool());
 
-        // The server goes offline after the first feed: the rest wait for a retry instead of failing one by one.
+        // The server goes offline after the first feed. Two failures in a row stop the run, and the
+        // rest wait for a retry instead of failing one by one.
         int sent = 0;
         server.refuse = [&](const auto& req) {
-            if (req.method == "POST" && req.body.contains("rejected.example")) return 400;
+            if (req.method == "POST" && req.body.contains("rejected.example")) return 500;
             return req.method == "POST" && req.path.endsWith("/feeds") && ++sent > 1 ? 503 : 0;
         };
         QSignalSpy finished(&e.c, &AppController::opmlImportFinished);
@@ -4965,12 +4970,14 @@ private slots:
         QTRY_COMPARE(finished.size(), 1);
         auto summary = finished.takeFirst().first().toMap();
         QCOMPARE(summary["added"].toInt(), 1);
-        QCOMPARE(summary["failed"].toInt(), 1);
-        QCOMPARE(summary["notSent"].toInt(), 2);
+        QCOMPARE(summary["failed"].toInt(), 2);
+        QCOMPARE(summary["notSent"].toInt(), 1);
         QCOMPARE(server.feeds.size(), 2);
         QCOMPARE(server.categories.size(), 2);                    // "Lab" was created before the outage
 
-        server.refuse = [](const auto& req) { return req.method == "POST" && req.body.contains("rejected.example") ? 400 : 0; };
+        // Miniflux answers 500 for a feed it cannot fetch. Retry sends the unsent row first, and that
+        // one failure does not stop the others.
+        server.refuse = [](const auto& req) { return req.method == "POST" && req.body.contains("rejected.example") ? 500 : 0; };
         QTRY_VERIFY(!e.engine.isSyncing());
         QVERIFY(e.c.retryOpmlImport());
         QTRY_COMPARE(finished.size(), 1);
@@ -4998,6 +5005,94 @@ private slots:
         QCOMPARE(e.store.feeds(work).size(), 4);
         QVERIFY(other.writes.isEmpty());
         QCOMPARE(e.store.feeds(home).size(), homeFeeds.size());
+    }
+    void opmlImportRecognizesFeedsFreshRssKeepsUnderTheirRedirectTarget() {
+        Env e;
+        FakeGReaderServer server;
+        FakeHttpServer site;
+        site.routeStatic("/feed", 200, "<rss><channel><title>Site</title><item><guid>1</guid><title>One</title></item></channel></rss>");
+        site.routeStatic("/old", 301, {}, {{"Location", site.baseUrl() + "/feed"}});
+        QNetworkAccessManager nam;
+        e.engine.setProviders(appProviders(e.store, nam));
+        AccountRecord a; a.kind = "freshrss"; a.name = "Work"; a.authToken = server.validToken; a.endpoint = server.baseUrl();
+        const auto work = e.store.addAccount(a);
+        server.subscribeStoresUrl = site.baseUrl() + "/feed";
+        const auto write = [&](const QString& name, const QString& url) {
+            const auto path = e.dir.filePath(name);
+            QFile file(path);
+            if (!file.open(QIODevice::WriteOnly)) return QString();
+            file.write("<opml><body><outline text='Moved' xmlUrl='" + url.toUtf8() + "'/></body></opml>");
+            return path;
+        };
+        const auto moved = write("moved.opml", site.baseUrl() + "/old");
+        QSignalSpy finished(&e.c, &AppController::opmlImportFinished);
+        const auto run = [&] {
+            const int n = finished.size();
+            if (!e.c.previewOpmlImport(moved, work)["ok"].toBool() || !e.c.startOpmlImport()) return QVariantMap();
+            if (!QTest::qWaitFor([&] { return finished.size() > n; }, 10000)) return QVariantMap();
+            return finished.last().first().toMap();
+        };
+        auto summary = run();
+        QCOMPARE(summary["added"].toInt(), 1);
+        QCOMPARE(summary["failed"].toInt(), 0);
+        QCOMPARE(server.subscriptionWrites, 1);
+        QTRY_VERIFY(!e.engine.isSyncing());
+        QCOMPARE(e.store.feeds(work).size(), 1);
+        // Repeating the import finds the feed under its new address and sends nothing.
+        summary = run();
+        QCOMPARE(summary["added"].toInt(), 0);
+        QCOMPARE(summary["duplicates"].toInt(), 1);
+        QCOMPARE(server.subscriptionWrites, 1);
+        QCOMPARE(server.subscriptions.size(), 1);
+        // When Rill cannot reach the address itself, the one feed the write added is the subscription.
+        QTRY_VERIFY(!e.engine.isSyncing());
+        server.subscribeStoresUrl = "https://kept.example/feed";
+        const auto unreachable = write("unreachable.opml", "https://unreachable.example/feed");
+        QVERIFY(e.c.previewOpmlImport(unreachable, work)["ok"].toBool());
+        QVERIFY(e.c.startOpmlImport());
+        QTRY_COMPARE(finished.size(), 3);
+        summary = finished.last().first().toMap();
+        QVERIFY2(summary["failed"].toInt() == 0, qPrintable(summary["message"].toString()));
+        QCOMPARE(summary["added"].toInt(), 1);
+        QCOMPARE(server.subscriptionWrites, 2);
+    }
+    void opmlImportStopsAndRefreshesWhenRillsCopyIsOutdated() {
+        Env e;
+        FakeGReaderServer server;
+        QNetworkAccessManager nam;
+        e.engine.setProviders(appProviders(e.store, nam));
+        AccountRecord a; a.kind = "freshrss"; a.name = "Work"; a.authToken = server.validToken; a.endpoint = server.baseUrl();
+        const auto work = e.store.addAccount(a);
+        server.subscriptions << FakeGReaderServer::Subscription{"feed/https://kept.example/feed", "Kept", "https://kept.example/feed", {}, {}}
+                             << FakeGReaderServer::Subscription{"feed/https://gone.example/feed", "Gone", "https://gone.example/feed", {}, {}};
+        QSignalSpy synced(&e.engine, &SyncEngine::finished);
+        e.engine.refreshAccount(work);
+        QTRY_COMPARE(synced.size(), 1);
+        QCOMPARE(e.store.feeds(work).size(), 2);
+        server.subscriptions.removeLast();                        // unsubscribed in the FreshRSS web UI
+        const auto path = e.dir.filePath("three.opml");
+        QFile file(path); QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("<opml><body><outline xmlUrl='https://a.example/feed'/><outline xmlUrl='https://b.example/feed'/>"
+                   "<outline xmlUrl='https://c.example/feed'/></body></opml>");
+        file.close();
+        QVERIFY(e.c.previewOpmlImport(path, work)["ok"].toBool());
+        QSignalSpy finished(&e.c, &AppController::opmlImportFinished);
+        QVERIFY(e.c.startOpmlImport());
+        QTRY_COMPARE(finished.size(), 1);
+        auto summary = finished.takeFirst().first().toMap();
+        QCOMPARE(summary["failed"].toInt(), 1);
+        QCOMPARE(summary["notSent"].toInt(), 2);
+        QCOMPARE(server.subscriptionWrites, 0);
+        // The run refreshed the account, so a retry goes through.
+        QTRY_VERIFY(!e.engine.isSyncing());
+        QCOMPARE(e.store.feeds(work).size(), 1);
+        QVERIFY(e.c.retryOpmlImport());
+        QTRY_COMPARE(finished.size(), 1);
+        summary = finished.takeFirst().first().toMap();
+        QCOMPARE(summary["added"].toInt(), 3);
+        QCOMPARE(summary["failed"].toInt(), 0);
+        QCOMPARE(server.subscriptionWrites, 3);
+        QTRY_VERIFY(!e.engine.isSyncing());
     }
     void opmlExportCoversOnlyTheChosenAccount() {
         Env e;
