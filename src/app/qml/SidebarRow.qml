@@ -101,7 +101,7 @@ Item {
         text: model.title
         textFormat: Text.PlainText                   // feed titles are untrusted: never markup
         color: row.isAccount ? Theme.darkForeground : model.hasError ? Theme.red : model.unreadCount > 0 ? Theme.brightForeground : Theme.foreground
-        font.family: Theme.fontFamily
+        font.family: Style.desktop.uiFamily
         font.pixelSize: Style.px(row.isAccount ? 11 : 13)
         font.bold: row.isAccount
         font.capitalization: row.isAccount ? Font.AllUppercase : Font.MixedCase

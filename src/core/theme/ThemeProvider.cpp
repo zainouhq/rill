@@ -146,6 +146,7 @@ QHash<QString, QString> ThemeProvider::parseColorsToml(const QString& text) {
 }
 
 void ThemeProvider::setFallbackDark(bool dark) {
+    if (m_fallbackDark == dark) return;
     m_fallbackDark = dark;
     if (!m_omarchy) { applyFallback(); emit changed(); }
 }
@@ -153,7 +154,7 @@ void ThemeProvider::setFallbackDark(bool dark) {
 void ThemeProvider::setFontResolver(std::function<QString(const QString&)> resolver) {
     m_fontResolver = std::move(resolver);
     m_fontFamily = m_fontResolver("monospace");
-    m_readingFontFamily = m_fontResolver("sans-serif");
+    m_systemFontFamily = m_fontResolver("sans-serif");
     emit changed();
 }
 
@@ -172,7 +173,7 @@ void ThemeProvider::applyFallback() {
 
 void ThemeProvider::reload() {
     const auto oldColors = m_colors;
-    const auto oldName = m_themeName, oldMono = m_fontFamily, oldSans = m_readingFontFamily;
+    const auto oldName = m_themeName, oldMono = m_fontFamily, oldSans = m_systemFontFamily;
     const int oldSize = m_textSize;
     const bool wasOmarchy = m_omarchy;
     watchPaths();
@@ -195,11 +196,11 @@ void ThemeProvider::reload() {
         applyFallback();
     }
     m_fontFamily = m_fontResolver("monospace");
-    m_readingFontFamily = m_fontResolver("sans-serif");
+    m_systemFontFamily = m_fontResolver("sans-serif");
     m_textSize = shellTextSize(m_stateDir + "/theme/shell.toml", 12);
     if (!m_configDir.isEmpty()) m_textSize = shellTextSize(m_configDir + "/omarchy/shell.toml", m_textSize);
     if (wasOmarchy != m_omarchy || oldName != m_themeName || oldColors != m_colors ||
-        oldMono != m_fontFamily || oldSans != m_readingFontFamily || oldSize != m_textSize)
+        oldMono != m_fontFamily || oldSans != m_systemFontFamily || oldSize != m_textSize)
         emit changed();
 }
 
@@ -225,9 +226,9 @@ void ThemeProvider::watchPaths() {
 }
 
 QString ThemeProvider::resolveFont(const QString& alias) const {
-#ifndef Q_OS_MACOS
-    // fontconfig (Linux, Omarchy) knows what "monospace" and "sans-serif" mean on this machine. On macOS
-    // a Homebrew fontconfig may exist too, but CoreText, not fontconfig, is the font authority there.
+#if !defined(Q_OS_MACOS) && !defined(Q_OS_WIN)
+    // Keep fontconfig aliases live on Omarchy. On macOS and Windows Qt knows
+    // the native defaults even if a separate fontconfig installation is present.
     if (!QStandardPaths::findExecutable(QStringLiteral("fc-match")).isEmpty()) {
         QProcess p;
         p.start("fc-match", {alias, "-f", "%{family}"});
@@ -236,7 +237,7 @@ QString ThemeProvider::resolveFont(const QString& alias) const {
         return family.isEmpty() ? alias : family;
     }
 #endif
-    // Without fontconfig (macOS) Qt's font database answers instead: the UI's glyph icons need a Nerd
+    // Without fontconfig Qt's font database answers instead: the UI's glyph icons need a Nerd
     // Font, so an installed one wins for the monospace face, else the system's fixed and UI fonts.
     if (!qobject_cast<QGuiApplication*>(QCoreApplication::instance())) return alias;
     if (alias == QLatin1String("monospace")) {

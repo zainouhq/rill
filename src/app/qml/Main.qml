@@ -9,7 +9,7 @@ ApplicationWindow {
     visible: true
     title: "Rill"
     color: Theme.background
-    font.family: Theme.fontFamily
+    font.family: Style.desktop.uiFamily
     font.pixelSize: Style.px(13)
 
     Binding { target: Style; property: "reduceMotion"; value: App.settings.reduceMotion }
