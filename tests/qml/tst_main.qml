@@ -680,6 +680,88 @@ TestCase {
         verify(!web.loading)
         compare(web.title, "rill-test:")
     }
+    function test_heldSpaceCannotStarTheNextStory() {
+        const win = makeWin(1280, true)
+        activate(win)
+        win.showArticle(App.articles.articleIdAt(0))
+        const star = findItem(win.parts.view, c => c.label === "Star (S)")
+        star.forceActiveFocus()
+        tryVerify(() => star.activeFocus)
+        keyPress(Qt.Key_Space)
+        const next = App.articles.articleIdAt(1)
+        win.showArticle(next)
+        keyRelease(Qt.Key_Space)
+        verify(!App.articleDetails(next).isStarred)
+        keyClick(Qt.Key_Space)
+        verify(App.articleDetails(next).isStarred)
+        verify(star.Accessible.checked)
+        star.Accessible.toggleAction()
+        verify(!App.articleDetails(next).isStarred && !star.Accessible.checked)
+    }
+
+    function test_heldSpaceOpeningTagsLeavesInputEmpty() {
+        const win = makeWin(1280, true)
+        activate(win)
+        const id = TestSeed.saveLink("https://saved.example/space", "Held Space")
+        try {
+            win.showArticle(id)
+            const tags = findChild(win.parts.view, "tagsButton")
+            const input = findChild(win.contentItem, "tagInput")
+            tags.forceActiveFocus()
+            tryVerify(() => tags.activeFocus)
+            compare(win.focusedPane, 3)
+            keyPress(Qt.Key_Space)
+            TestSeed.repeatSpace()
+            TestSeed.repeatSpace()
+            keyRelease(Qt.Key_Space)
+            tryVerify(() => input.inputFocused)
+            compare(input.text, "")
+            keyClick(Qt.Key_Space)
+            compare(input.text, " ")
+            keyClick(Qt.Key_Escape)
+            // The focused action belongs to the reader. Escape restores its
+            // pane, then Left must return to the list.
+            tryVerify(() => !win.modal && win.parts.view.activeFocus)
+            keyClick(Qt.Key_Left)
+            tryVerify(() => win.parts.list.activeFocus)
+        } finally {
+            win.currentArticleId = 0
+            TestSeed.clearReadLater()
+        }
+    }
+
+    function test_heldSpaceStartingReaderDoesNotPage() {
+        const win = makeWin(1280, true)
+        activate(win)
+        const view = win.parts.view
+        const url = TestSeed.servePage("Story").replace(/\/page\d+$/, "/held/space")
+        const id = TestSeed.addArticle("Delayed", "<p>text</p>".repeat(300), url)
+        bulkFeed = App.articleDetails(id).feedId
+        try {
+            win.showArticle(id)
+            readers.waitForDocument(view)
+            const web = view.scrollTarget()
+            tryVerify(() => web.contentsSize.height > 2000)
+            const reader = findItem(view, c => c.iconSource === Icons.reader)
+            reader.forceActiveFocus()
+            tryVerify(() => reader.activeFocus)
+            keyPress(Qt.Key_Space)
+            TestSeed.repeatSpace()
+            TestSeed.repeatSpace()
+            keyRelease(Qt.Key_Space)
+            verify(view.readerLoading && !reader.enabled)
+            compare(TestSeed.heldReaders(), 1)
+            web.runJavaScript("document.title = 'after repeat'", WebEngineScript.ApplicationWorld)
+            tryCompare(web, "title", "after repeat")
+            compare(web.scrollPosition.y, 0)
+            keyClick(Qt.Key_Space)
+            tryVerify(() => web.scrollPosition.y > 0)
+            compare(win.currentArticleId, id)
+        } finally {
+            if (TestSeed.heldReaders()) TestSeed.releaseReader(false, "")
+        }
+    }
+
     function test_heldSpaceDoesNotPagePastImages() {
         try {
             App.settings.remoteImages = false
@@ -1257,10 +1339,10 @@ TestCase {
             tryCompare(win, "mode", 2)
             win.ensureFocusVisible(1)
             verify(win.overlayOpen)
-            list.viewSwitch.unread.Accessible.pressAction()
+            list.viewSwitch.unread.Accessible.toggleAction()
             compare(App.viewMode, 0)
             verify(win.popStack())
-            list.viewSwitch.unread.Accessible.pressAction()
+            list.viewSwitch.unread.Accessible.toggleAction()
             compare(App.viewMode, 1)
         } finally {
             App.settings.reduceMotion = motion
@@ -1273,9 +1355,12 @@ TestCase {
         win.showArticle(App.articles.articleIdAt(0))
         win.width = 1280
         tryCompare(win, "mode", 3)
+        readers.waitForDocument(win.parts.view)
         keyClick(Qt.Key_Slash)
-        verify(win.typing)
+        tryVerify(() => win.active && win.typing)
         keyClick(Qt.Key_A)
+        let query = "a"
+        compare(win.parts.list.searchText, query)
         const input = win.activeFocusItem
         keyClick(Qt.Key_E, Qt.ControlModifier)
         const widths = [1100, 1099, 900, 700, 699, 480, 1280]
@@ -1285,12 +1370,39 @@ TestCase {
             tryCompare(win, "mode", Style.modeFor(width))
             verify(input.activeFocus && win.visiblePanes().includes(2))
             verify(App.articles.exactSearch)
+            compare(win.parts.list.searchText, query)
             keyClick(Qt.Key_B)
+            query += "b"
+            compare(win.parts.list.searchText, query)
         }
-        compare(win.parts.list.searchText, "a" + "b".repeat(widths.length))
         keyClick(Qt.Key_E, Qt.ControlModifier)
+        const exact = findChild(win.parts.list, "exactSearch")
+        const initial = App.articles.exactSearch
+        exact.Accessible.toggleAction()
+        compare(App.articles.exactSearch, !initial)
+        exact.Accessible.toggleAction()
+        compare(App.articles.exactSearch, initial)
         keyClick(Qt.Key_Escape)
         verify(!win.typing)
+    }
+
+    function test_searchEscapeRestoresVisibleList() {
+        const win = makeWin(480, true)
+        activate(win)
+        const list = win.parts.list
+        keyClick(Qt.Key_Slash)
+        verify(win.typing)
+        list.searchText = "Alpha"
+        tryVerify(() => App.articles.count > 0)
+        list.activate(0)
+        compare(win.visiblePanes(), [3])
+        verify(list.searchOpen)
+        keyClick(Qt.Key_Escape)
+        verify(!list.searchOpen)
+        compare(win.visiblePanes(), [2])
+        verify(list.activeFocus)
+        keyClick(Qt.Key_Tab)
+        verify(within(win.activeFocusItem, list))
     }
 
     function test_accessiblePressRespectsModalLayers() {
@@ -1766,10 +1878,13 @@ TestCase {
         const sw = win.parts.list.viewSwitch
         verify(sw.visible); verify(sw.height > 0)
         compare(sw.all.active, true)
+        compare(sw.all.Accessible.role, Accessible.RadioButton)
+        verify(sw.all.Accessible.checked)
         const title = () => App.sidebar.data(App.sidebar.index(0, 0), Qt.UserRole + 2)
         mouseClick(sw.unread)
         compare(App.viewMode, 1); compare(App.articles.count, 4); compare(title(), "All Unread")
         verify(sw.unread.active); verify(!sw.all.active)
+        verify(sw.unread.Accessible.checked && !sw.all.Accessible.checked)
         mouseClick(sw.starred)
         compare(App.viewMode, 2); compare(App.articles.count, 0); compare(title(), "All Starred")
         mouseClick(sw.all)

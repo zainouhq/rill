@@ -12,11 +12,10 @@ Item {
     property bool accentText: active
     property bool wrapText: false
     implicitHeight: wrapText ? glyphText.implicitHeight : 0
-    // A reused button can change targets while the pointer is held.
+    // A reused button can change targets while the pointer or Space is held.
     property int targetGeneration: 0
     property bool unmodifiedKeysOnly: false
-    // A button that disappears on activation must not send held Space repeats to the page.
-    property bool activateSpaceOnRelease: false
+    // Activate on release so repeated Space events never reach a newly focused page or input.
     property int spaceGeneration: -1
     onActiveFocusChanged: if (!activeFocus) spaceGeneration = -1
     signal clicked()
@@ -43,7 +42,7 @@ Item {
     function activate(event) {
         if (unmodifiedKeysOnly && (event.modifiers & ~Qt.KeypadModifier)) { event.accepted = false; return }
         if (event.isAutoRepeat) return
-        if (activateSpaceOnRelease && event.key === Qt.Key_Space) spaceGeneration = targetGeneration
+        if (event.key === Qt.Key_Space) spaceGeneration = targetGeneration
         else clicked()
     }
     Keys.onReleased: event => {

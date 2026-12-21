@@ -111,6 +111,25 @@ Item {
             const actions = findChild(bar, "tagsButton").parent
             return actions.children.find(c => c instanceof ToolButton && c.iconSource === source)
         }
+        function test_toggleStates() {
+            const star = buttonWithIcon(Icons.starOutline)
+            const reader = buttonWithIcon(Icons.reader)
+            const bionic = buttonWithIcon(Icons.bionic)
+            const original = bar.info
+            try {
+                for (const action of [star, reader, bionic]) {
+                    compare(action.Accessible.role, Accessible.CheckBox)
+                    verify(!action.Accessible.checked)
+                }
+                bar.info = Object.assign({}, original, {isStarred: true})
+                bar.readerView = bar.bionic = true
+                for (const action of [star, reader, bionic]) verify(action.Accessible.checked)
+                compare(buttonWithIcon(Icons.bookmark).Accessible.role, Accessible.Button)
+            } finally {
+                bar.info = original
+                bar.readerView = bar.bionic = false
+            }
+        }
         function test_tooltipAndDisabledAction() {
             const button = findChild(bar, "tagsButton")
             clicks.clear()
