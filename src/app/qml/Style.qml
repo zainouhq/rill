@@ -42,7 +42,10 @@ QtObject {
     function px(size) { return desktop.px(size) }
     function fit(size) { return desktop.fit(size) }
 
-    readonly property int rowHeight: desktop.standardRowHeight
+    readonly property bool compactList: App.settings.compactList
+    readonly property int rowHeight: compactList
+        ? Math.max(fit(47), desktop.metadataHeight + Math.ceil(desktop.title.height) + 10)
+        : desktop.standardRowHeight
     readonly property int sidebarRowHeight: fit(28)
     readonly property int accountHeaderHeight: fit(32)
     readonly property int accountsMin: 140
@@ -53,7 +56,7 @@ QtObject {
     readonly property int listMax: 480
     readonly property int articleMin: 400
     readonly property int splitterMargin: 4
-    readonly property int footerHeight: fit(24)
+    readonly property int footerHeight: Math.max(fit(24), desktop.metadataHeight + 6)
     readonly property int toolbarHeight: Math.max(49, Math.ceil(desktop.title.height) + 22)
     readonly property int navigationFooterHeight: Math.max(40, Math.ceil(desktop.label.height) + 16)
 
@@ -99,6 +102,48 @@ QtObject {
         for (let p = item.parent; p; p = p.parent)
             if (typeof p.focusStep === "function") return p.focusStep(step)
         return false
+    }
+    // Keep an explicit boundary even when Qt would otherwise move Tab into the
+    // window behind a modal. Look up the stops afresh when rows change or hide.
+    function tabTarget(container, step) {
+        const stops = []
+        function visit(item) {
+            for (const child of item.children) {
+                if (!child.visible || !child.enabled) continue
+                if (child.activeFocusOnTab) stops.push(child)
+                else visit(child)
+            }
+        }
+        visit(container)
+        if (!stops.length) return null
+        const i = stops.findIndex(item => item.activeFocus)
+        if (i < 0) return step > 0 ? stops[0] : stops[stops.length - 1]
+        return stops[(i + step + stops.length) % stops.length]
+    }
+    function scrollToY(area, y) {
+        area.cancelFlick()
+        area.contentY = Math.max(0, Math.min(y, area.contentHeight - area.height))
+    }
+    function reveal(area, item) {
+        // Fixed controls and the active item in a different modal stay put.
+        let p = item
+        while (p && p !== area.contentItem) p = p.parent
+        if (!p) return
+        const y = item.mapToItem(area.contentItem, 0, 0).y
+        if (y < area.contentY) scrollToY(area, y - 6)
+        else if (y + item.height > area.contentY + area.height)
+            scrollToY(area, y + item.height - area.height + 6)
+    }
+    function pageKey(area, event) {
+        if (event.modifiers & ~Qt.KeypadModifier) return false
+        switch (event.key) {
+        case Qt.Key_PageDown: scrollToY(area, area.contentY + area.height * 0.9); break
+        case Qt.Key_PageUp: scrollToY(area, area.contentY - area.height * 0.9); break
+        case Qt.Key_Home: scrollToY(area, 0); break
+        case Qt.Key_End: scrollToY(area, area.contentHeight); break
+        default: return false
+        }
+        return true
     }
     function modeFor(width) { return width >= 1100 ? 3 : (width >= 700 ? 2 : 1) }
     function swipeThreshold() { return 64 }

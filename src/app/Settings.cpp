@@ -1,6 +1,6 @@
 #include "Settings.h"
+#include "FilePermissions.h"
 #include <QDir>
-#include <QFile>
 #include <QFileInfo>
 #include <QStandardPaths>
 #include <algorithm>
@@ -30,6 +30,12 @@ void Settings::migrate() {
 
 QString Settings::defaultPath() {
     return QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation) + "/rill.conf";
+}
+
+bool Settings::getBool(const char* key, bool fallback) const {
+    // QVariant::toBool treats even "off" as true. Require a positive value when present.
+    const auto value = get(key, fallback).toString().trimmed().toLower();
+    return value == u"true" || value == u"1" || value == u"yes" || value == u"on";
 }
 
 int Settings::getInt(const IntKey& k) const {
@@ -114,5 +120,5 @@ void Settings::set(const char* key, const QVariant& value) {
 }
 
 void Settings::restrictPermissions() {
-    QFile::setPermissions(m_settings.fileName(), QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    rill::restrictToOwner(m_settings.fileName());
 }

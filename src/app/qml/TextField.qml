@@ -8,7 +8,7 @@ Rectangle {
     property string placeholder: ""
     readonly property bool inputFocused: input.activeFocus
     signal accepted()
-    height: 32
+    height: Math.max(32, Math.ceil(Style.desktop.title.height) + 10)
     color: Theme.darkerBackground
     border.width: 1
     border.color: input.activeFocus ? Theme.accent : Theme.withAlpha(Theme.foreground, Style.borderAlpha)
@@ -19,8 +19,10 @@ Rectangle {
         anchors { fill: parent; leftMargin: 8; rightMargin: 8 }
         verticalAlignment: TextInput.AlignVCenter
         activeFocusOnTab: true
+        Accessible.name: field.placeholder
         readOnly: !field.enabled
-        color: field.enabled ? Theme.brightForeground : Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(13)
+        color: Style.readable(field.enabled ? Theme.brightForeground : Theme.darkForeground, field.color)
+        font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13)
         Behavior on color { ColorAnimation { duration: Style.d(Style.hover) } }
         selectionColor: Theme.selection; selectedTextColor: Theme.brightForeground
         clip: true
@@ -31,6 +33,6 @@ Rectangle {
         }
         Keys.onTabPressed: e => e.accepted = Style.tabStep(field, e.modifiers & Qt.ShiftModifier ? -1 : 1)
         Keys.onBacktabPressed: e => e.accepted = Style.tabStep(field, -1)
-        Text { anchors.fill: parent; verticalAlignment: Text.AlignVCenter; text: field.placeholder; color: Theme.darkForeground; font: input.font; visible: !input.text }
+        Text { anchors.fill: parent; verticalAlignment: Text.AlignVCenter; text: field.placeholder; elide: Text.ElideRight; color: Style.readable(Theme.darkForeground, field.color); font: input.font; visible: !input.text }
     }
 }

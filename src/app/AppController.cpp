@@ -51,7 +51,7 @@ AppController::AppController(Store& store, SyncEngine& engine, Settings& setting
         const auto acc = m_store.account(accountId);
         if (!acc || accountId == m_rotatingMiniflux) return;   // removed or replaced while its sync was in flight: nothing was updated
         setStatus(error.isEmpty() ? QStringLiteral("Updated %1 at %2").arg(acc->name, QDateTime::currentDateTime().toString("HH:mm"))
-                                  : QStringLiteral("%1: %2").arg(acc->name, error));
+                                  : QStringLiteral("%1: %2").arg(acc->name, error), !error.isEmpty());
         // Offline is reported once (spec §17: the footer's pending count carries it after that), not
         // with a toast on every cycle until the network comes back.
         const bool offline = error.startsWith("network:") || error.startsWith("keyring:");
@@ -189,6 +189,15 @@ void AppController::ensureDefaultAccounts() {
     auto rl = m_store.accountByKind("readlater");
     if (!rl) { AccountRecord a; a.kind = "readlater"; a.name = "Read Later"; rl = m_store.account(m_store.addAccount(a)); }
     if (rl && m_store.feeds(rl->id).isEmpty()) { FeedRecord f; f.accountId = rl->id; f.url = "rill:readlater"; f.title = "Read Later"; m_store.upsertFeed(f); }
+}
+
+bool AppController::hasSavedItems() const {
+    // The first-launch check also needs already-read and hidden links. Fetch
+    // only one row of metadata, independent of the current view and account.
+    ViewSelector saved;
+    saved.kind = ViewKind::ReadLater;
+    saved.includeHidden = true;
+    return !m_store.articles(saved, 1, 0, Store::Fields::List).isEmpty();
 }
 
 ViewSelector AppController::scoped(int viewKind, qint64 id) const {
@@ -563,6 +572,16 @@ void AppController::copyLink(const QString& url) {
 void AppController::noteVisibleRows(int first, int end) {
     for (int i = std::max(first, 0); i < std::min(end, m_articles.count()); ++i)
         if (!m_articles.isReadAt(i)) m_seenArticles.insert(m_articles.articleIdAt(i));
+}
+
+void AppController::resetVisibleRows(int passed) {
+    // Discard the old viewport without writing. Keep only IDs already
+    // scrolled past if the user's last scroll is still awaiting its timer.
+    const auto seen = std::exchange(m_seenArticles, {});
+    for (int i = 0; i < std::min(passed, m_articles.count()); ++i) {
+        const auto id = m_articles.articleIdAt(i);
+        if (seen.contains(id)) m_seenArticles.insert(id);
+    }
 }
 
 void AppController::markScrolledRows(int passed) {
@@ -1926,9 +1945,10 @@ void AppController::updatePendingCount(const QList<qint64>& removedIds) {
     emit pendingCountChanged();
 }
 
-void AppController::setStatus(const QString& s) {
-    if (s == m_status) return;
+void AppController::setStatus(const QString& s, bool error) {
+    if (s == m_status && error == m_statusError) return;
     m_status = s;
+    m_statusError = error;
     emit statusMessageChanged();
 }
 

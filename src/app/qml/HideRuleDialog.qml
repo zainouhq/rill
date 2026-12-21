@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import Rill
 
@@ -38,7 +39,12 @@ Dialog {
         if (!open) return
         previewTimer.stop()
         const message = App.saveHideRule(current())
-        if (message) { error.text = message; return }
+        if (message) {
+            error.text = message
+            pattern.focusInput()
+            scrollToTop()
+            return
+        }
         committed = true
         close()
     }
@@ -61,7 +67,7 @@ Dialog {
         width: parent.width
         textFormat: Text.PlainText
         wrapMode: Text.Wrap
-        color: Theme.foreground
+        color: dlg.bodyColor
         font.family: Theme.fontFamily
         font.pixelSize: Style.px(12)
     }
@@ -75,28 +81,33 @@ Dialog {
         onTextChanged: dlg.changed()
         onAccepted: dlg.submit()
     }
+    Dialog.Feedback { id: error; objectName: "ruleError"; font.pixelSize: Style.px(12) }
     SettingRow {
+        surface: Theme.darkBackground
         label: "Regular expression"
         hint: dlg.regex ? "Case is ignored unless the pattern starts with (?-i)" : "Off: matches whole words and phrases, ignoring case"
-        Toggle { objectName: "ruleRegex"; checked: dlg.regex; onToggled: function(c) { dlg.regex = c; dlg.changed() } }
+        Toggle { label: "Regular expression"; objectName: "ruleRegex"; checked: dlg.regex; onToggled: function(c) { dlg.regex = c; dlg.changed() } }
     }
     SettingRow {
+        surface: Theme.darkBackground
         label: "Match titles"
-        Toggle { objectName: "ruleTitle"; checked: dlg.matchTitle; onToggled: function(c) { dlg.matchTitle = c; dlg.changed() } }
+        Toggle { label: "Match titles"; objectName: "ruleTitle"; checked: dlg.matchTitle; onToggled: function(c) { dlg.matchTitle = c; dlg.changed() } }
     }
     SettingRow {
+        surface: Theme.darkBackground
         label: "Match summaries"
-        Toggle { objectName: "ruleSummary"; checked: dlg.matchSummary; onToggled: function(c) { dlg.matchSummary = c; dlg.changed() } }
+        Toggle { label: "Match summaries"; objectName: "ruleSummary"; checked: dlg.matchSummary; onToggled: function(c) { dlg.matchSummary = c; dlg.changed() } }
     }
     SettingRow {
+        surface: Theme.darkBackground
         label: "Enabled"
-        Toggle { objectName: "ruleEnabled"; checked: dlg.ruleEnabled; onToggled: function(c) { dlg.ruleEnabled = c; dlg.changed() } }
+        Toggle { label: "Enabled"; objectName: "ruleEnabled"; checked: dlg.ruleEnabled; onToggled: function(c) { dlg.ruleEnabled = c; dlg.changed() } }
     }
     Caption {
         id: previewText
         objectName: "rulePreview"
         visible: text !== ""
-        color: dlg.preview.error ? Theme.red : Theme.foreground
+        color: dlg.preview.error ? Style.readable(Theme.red, Theme.darkBackground) : dlg.bodyColor
         maximumLineCount: 8
         elide: Text.ElideRight
         text: {
@@ -109,12 +120,9 @@ Dialog {
             return [head].concat(p.titles.map(t => "• " + t)).join("\n")
         }
     }
-    Caption { color: Theme.darkForeground; text: "Starred and Read Later articles are never hidden." }
-    Caption { id: error; objectName: "ruleError"; visible: text !== ""; color: Theme.red }
-    Row {
-        spacing: 8
-        anchors.right: parent.right
-        ToolButton { iconSource: Icons.close; label: "Cancel (Esc)"; onClicked: dlg.close() }
-        ToolButton { objectName: "saveRule"; iconSource: Icons.check; label: "Save (Enter)"; active: true; onClicked: dlg.submit() }
-    }
+    Caption { color: dlg.hintColor; text: "Starred and Read Later articles are never hidden." }
+    buttons: [
+        Dialog.Action { glyph: "Cancel"; label: "Cancel (Esc)"; onClicked: dlg.close() },
+        Dialog.Action { objectName: "saveRule"; glyph: "Save"; label: "Save (Enter)"; active: true; onClicked: dlg.submit() }
+    ]
 }

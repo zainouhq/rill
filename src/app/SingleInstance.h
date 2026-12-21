@@ -1,12 +1,16 @@
 #pragma once
 #include <QJsonObject>
 #include <QLocalServer>
+#include <QDeadlineTimer>
+#ifndef Q_OS_WIN
 #include <QLockFile>
+#endif
 #include <QObject>
 #include <QPointer>
 #include <memory>
 
 class QLocalSocket;
+class QProcess;
 
 // One versioned request from another process. The primary has acknowledged it already; finish() sends the
 // answer once. The client gives up after its timeout and disconnects: abandoned() then fires, isOpen() turns
@@ -29,9 +33,8 @@ private:
     bool m_finished = false;
 };
 
-// One Rill per session: the first launch holds <socket>.lock for its lifetime and listens on the
-// socket; later launches find the lock taken and forward their request over the socket. A socket path
-// too long for a Unix socket is reached through a short alias in /tmp/rill-<uid>, private to the user.
+// The first launch holds the socket lock for its lifetime. Other launches forward to that socket.
+// Unix uses a private short alias for long paths. Windows uses a named pipe for this user.
 //
 // Two kinds of line travel over the socket. A launch forwards a one-line message ("raise", "add URL",
 // "subscribe URL", "import PATH") and the primary answers "ok", or "busy" when it serves only command-line
@@ -56,24 +59,35 @@ public:
     static constexpr qsizetype MaxRequestSize = 1 << 20;   // bytes per request line, newline excluded
     static constexpr int ProtocolVersion = 1;
 
+    // Select the socket and the library together, once per launch. A writer
+    // may wait for a busy process and have to claim the library much later.
+    struct LibraryTarget {
+        QString socket, identity;
+#ifdef Q_OS_WIN
+        // A window started by rill open must select the file the parent checked.
+        void prepareWindow(QProcess& window) const;
+        bool matchesWindowRequest() const;
+        QString windowSocket() const;
+#else
+        QString windowSocket() const { return socket; }
+#endif
+    };
+    explicit SingleInstance(const LibraryTarget& target, QObject* parent = nullptr);
     explicit SingleInstance(const QString& socketPath, QObject* parent = nullptr);
     ~SingleInstance() override;
     Role tryListen();
     // The lock is ours: no other process can open the library through this socket path.
-    bool ownsLock() const { return m_lock.isLocked(); }
+    bool ownsLock() const;
     QString errorString() const { return m_error; }
     // Stop accepting connections. The lock stays held until destruction.
-    void stopListening() { m_server.close(); }
+    void stopListening();
     // Stop listening and give up the library and the socket, before a slow shutdown. Also on destruction.
     void release();
     // After tryListen(): take the library's own lock, so that one process writes it whatever socket each
-    // was started with (--socket). The holder records its socket next to the lock. On false, another
-    // process writes the library: this one has given up its socket, and owner names the socket to forward
-    // to, or is empty while that process is still starting. A lock left by another machine is taken over.
-    // Without a usable lock file the library is not guarded, as before.
+    // was started with (--socket). On contention, give up our socket and return false with the owner's
+    // address (empty while starting). A Windows lock error also returns false with errorString() set.
     bool claimLibrary(const QString& databasePath, QString* owner);
-    // The library's lock (<base>.lock) and socket record (<base>.socket): beside the library when only this
-    // user can write its directory, otherwise in the private /tmp/rill-<uid>. Never environment-dependent.
+    // Unix lock and socket record base, or the Windows library's rendezvous name.
     static QString libraryFiles(const QString& databasePath);
     // The one spelling of a library file that requests carry, so a primary can refuse one meant for another.
     static QString libraryIdentity(const QString& databasePath);
@@ -90,8 +104,13 @@ public:
     static Response request(const QString& socketPath, QJsonObject request, int timeoutMs, int ackTimeoutMs = 5000,
                             int connectTimeoutMs = 1000);
     static QString defaultSocketPath();
-    static QString socketForDatabase(const QString& path, const QString& defaultPath);
+    static LibraryTarget targetForDatabase(const QString& path, const QString& defaultPath, const QString& socketOverride = {});
+    static QString socketForDatabase(const QString& path, const QString& defaultPath, const QString& socketOverride = {}) {
+        return targetForDatabase(path, defaultPath, socketOverride).socket;
+    }
+#ifndef Q_OS_WIN
     static void setAliasRootForTesting(const QString& root);   // where rill-<uid> lives; /tmp by default
+#endif
 
 signals:
     void messageReceived(const QByteArray& line);
@@ -100,12 +119,25 @@ signals:
 private:
     void readLines(QLocalSocket* socket);
     void handleRequest(QLocalSocket* socket, const QByteArray& line);
-    bool claimRecord(const QString& recordPath);
+    void initializeServer(QLocalServer& server);
+    static QString socketAddress(const QString& socketPath, QString* error);
+    static bool peerIsThisUser(const QLocalSocket& sock);
+    static bool connectBefore(QLocalSocket& sock, const QString& path, const QDeadlineTimer& deadline);
 
     QString m_path, m_address, m_error;   // configured path (and lock name), socket actually used
+#ifdef Q_OS_WIN
+    friend class LibraryPath;   // verify the claimed handle before opening SQLite
+    struct CloseHandle { void operator()(void* handle) const; };
+    using Handle = std::unique_ptr<void, CloseHandle>;
+    Handle m_lock, m_library, m_file;
+    QString m_selectedId;
+    QLocalServer m_libraryServer;
+#else
+    bool claimRecord(const QString& recordPath);
     std::unique_ptr<QLockFile> m_library;   // released after the socket lock: declared first
     QString m_ownerFile;                     // the socket record this process wrote, removed on exit
     QLockFile m_lock;          // declared before m_server so the socket closes before the lock is released
+#endif
     QLocalServer m_server;
     bool m_legacy = true;
 };

@@ -146,6 +146,34 @@ class tst_appcontroller : public QObject {
         }
     };
 private slots:
+    void unfilteredLibraryPresence() {
+        Env e;
+        QCOMPARE(e.c.viewMode(), int(ViewFilter::Unread));
+        QVERIFY(!e.c.hasSubscriptions());
+        QVERIFY(!e.c.hasSavedItems()); // the built-in Read Later feed is not a subscription
+        const auto readLater = e.store.accountByKind("readlater")->id;
+        const auto saved = e.store.saveReadLater(e.store.feeds(readLater).first().id, "https://saved.test/page", 100);
+        QVERIFY(saved > 0);
+        e.store.setRead(saved, true);
+        QVERIFY(e.c.hasSavedItems());
+        QVERIFY(!e.c.hasSubscriptions());
+        e.c.setAccountFilter(readLater);
+        e.c.setViewMode(int(ViewFilter::Starred));
+        const auto local = e.addFeedWithArticles("https://test.example/feed", 0);
+        QVERIFY(local > 0);
+        QCOMPARE(e.c.articles()->count(), 0);
+        QVERIFY(e.c.hasSubscriptions());
+        QVERIFY(e.store.removeFeed(local));
+        QVERIFY(!e.c.hasSubscriptions());
+        const auto remote = addRemoteAccounts(e.store);
+        QVERIFY(e.c.hasSubscriptions());
+        QVERIFY(e.store.removeAccount(remote.accA));
+        QVERIFY(e.c.hasSubscriptions());
+        QVERIFY(e.store.removeAccount(remote.accB));
+        QVERIFY(!e.c.hasSubscriptions());
+        QVERIFY(e.c.hasSavedItems());
+    }
+
     void remoteSubscriptionFollowsSelectedAccount() {
         Env e;
         FakeHttpServer site;
@@ -3763,7 +3791,9 @@ private slots:
         emit e.engine.accountFinished(acc, "network: Connection refused");   // still offline: status only
         QCOMPARE(toast.count(), 1);
         QCOMPARE(e.c.statusMessage(), "FR: network: Connection refused");
+        QVERIFY(e.c.statusError());
         emit e.engine.accountFinished(acc, QString());                        // back online
+        QVERIFY(!e.c.statusError());
         emit e.engine.accountFinished(acc, "network: Host not found");        // a new spell toasts again
         QCOMPARE(toast.count(), 2);
         emit e.engine.accountFinished(acc, "http 404: not found");            // non-network errors always toast
@@ -5140,6 +5170,7 @@ private slots:
         QCOMPARE(e.c.exportOpml(out, work), "Exported 2 feeds");
         QFile file(out); QVERIFY(file.open(QIODevice::ReadOnly));
         const auto xml = file.readAll();
+        file.close();   // the next export replaces this file, including on Windows
         for (const auto* secret : {"SECRET-TOKEN", "rss.private.example", "ana", "hunter2", "user:", "feed/42", "label"})
             QVERIFY2(!xml.contains(secret), secret);
         QVERIFY(!xml.contains("nested.example"));
@@ -6086,13 +6117,16 @@ private slots:
         service.run(request, [&](const ScriptReply& r) { first = r; });
         service.run(request, [&](const ScriptReply& r) { second = r; });
         QTRY_VERIFY_WITH_TIMEOUT(first && second, 15000);
-        QCOMPARE(first->exit, 0);
-        QCOMPARE(second->exit, 1);
-        QVERIFY2(second->error.contains("Already subscribed"), qPrintable(second->error));
+        // Either request can finish discovering the feed first.
+        const auto& won = first->exit == 0 ? *first : *second;
+        const auto& lost = first->exit == 0 ? *second : *first;
+        QCOMPARE(won.exit, 0);
+        QCOMPARE(lost.exit, 1);
+        QVERIFY2(lost.error.contains("Already subscribed"), qPrintable(lost.error));
         QTRY_VERIFY(!e.engine.isSyncing());
         QCOMPARE(server.subscriptionWrites, 1);
         QCOMPARE(e.store.feeds(account).size(), 1);
-        QCOMPARE(first->result.value("item").toObject().value("id").toString().toLongLong(), e.store.feeds(account).first().id);
+        QCOMPARE(won.result.value("item").toObject().value("id").toString().toLongLong(), e.store.feeds(account).first().id);
         QCOMPARE(script(service, request).exit, 1);
         QCOMPARE(server.subscriptionWrites, 1);
         // FreshRSS keeps the address a feed redirects to. The answer still names the feed it saved.

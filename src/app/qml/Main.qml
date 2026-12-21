@@ -33,6 +33,7 @@ ApplicationWindow {
     property bool overlayOpen: false
     property int stackDepth: 2                                 // 0 accounts, 1 sidebar, 2 list, 3 article
     property int focusedPane: 2
+    property Item paneControl: null
     property var currentArticleId: 0
     property int paneBeforeWebsite: -1                         // focused when the Website default took focus
     property alias confirmDialog: confirm
@@ -50,27 +51,34 @@ ApplicationWindow {
     // the accounts pane and sidebar for as long as it is open, without touching accountsVisible or
     // the persisted sidebarCollapsed, so closing it brings back exactly what was there.
     readonly property bool browserOpen: articleView.browserOpen
+    // Let the first screen use the vacant reader area. Keep the saved pane
+    // widths intact for the first subscription or saved article.
+    readonly property bool welcome: !currentArticleId && articleList.emptyKind === "firstLaunch"
 
     onModeChanged: { overlayOpen = false; ensureFocusVisible() }
     onSidebarCollapsedChanged: App.settings.sidebarCollapsed = sidebarCollapsed
     // Tab can cross panes without going through moveFocus. Keep the button's
     // own Enter/Space handling, but send navigation keys to its pane.
     onActiveFocusItemChanged: {
-        if (!(activeFocusItem instanceof ToolButton || activeFocusItem instanceof TextInput) || modal || browserOpen) return
+        if (modal || browserOpen || !activeFocusItem) return
+        if (activeFocusItem === sidebar || activeFocusItem === articleList || activeFocusItem === articleView || activeFocusItem === accountsPane)
+            paneControl = null
+        if (!(activeFocusItem instanceof ToolButton || activeFocusItem instanceof TextInput)) return
         for (let item = activeFocusItem; item; item = item.parent) {
-            if (item === sidebar) { focusedPane = 1; return }
-            if (item === articleList || item === macToolbar.listHost) { focusedPane = 2; return }
-            if (item === articleView || item === macToolbar.articleHost) { focusedPane = 3; return }
+            if (item === sidebar) { paneControl = activeFocusItem; focusedPane = 1; return }
+            if (item === articleList || item === macToolbar.listHost) { paneControl = activeFocusItem; focusedPane = 2; return }
+            if (item === articleView || item === macToolbar.articleHost) { paneControl = null; focusedPane = 3; return }
         }
     }
 
     function visiblePanes() {
         if (mode === 1) return [stackDepth]
-        if (mode === 2) return overlayOpen ? (accountsVisible ? [0, 1] : [1]) : [2, 3]
+        if (mode === 2) return overlayOpen ? (accountsVisible ? [0, 1] : [1]) : welcome ? [2] : [2, 3]
         const v = []
         if (accountsVisible && !browserOpen) v.push(0)
         if (!sidebarCollapsed && !browserOpen) v.push(1)
-        v.push(2); v.push(3)
+        v.push(2)
+        if (!welcome) v.push(3)
         return v
     }
     // Focuses pane `p` (default: the focused pane) and makes sure it is on screen, so J/K/X never act
@@ -80,6 +88,7 @@ ApplicationWindow {
     function ensureFocusVisible(p) {
         const keep = p === undefined
         if (keep) p = focusedPane
+        if (p === 3 && welcome) p = 2
         if (p === 0 && !accountsVisible) p = 1
         if (mode === 1) stackDepth = p = Math.max(accountsVisible ? 0 : 1, Math.min(3, p))
         else if (mode === 2) overlayOpen = p <= 1
@@ -90,6 +99,7 @@ ApplicationWindow {
         if (!visiblePanes().includes(p)) { ensureFocusVisible(p); return }
         focusedPane = p
         if (p >= 2) accountsVisible = false                    // done picking an account
+        if (modal) return                                     // a resize must not take the dialog's keys
         if (p === 0) accountsPane.forceActiveFocus()
         else if (p === 1) sidebar.forceActiveFocus()
         else if (p === 2) articleList.forceActiveFocus()
@@ -106,6 +116,7 @@ ApplicationWindow {
     function moveFocus(step) {
         // While the web page is open, Left only closes it (focus back to the list).
         if (step < 0 && browserOpen) { closeBrowser(); return }
+        if (step > 0 && focusedPane === 2 && !currentArticleId && articleList.emptyKind) return
         if (step > 0 && focusedPane === 2 && openBrowser()) return
         // The accounts pane only comes in on Left from the sidebar, and Right puts it away again.
         if (step < 0 && focusedPane === 1 && !accountsVisible) { accountsVisible = true; ensureFocusVisible(0); return }
@@ -154,7 +165,12 @@ ApplicationWindow {
     // Down/Up: as J/K, except that the focused article pane scrolls the article a line instead.
     function arrowStep(d) { if (focusedPane === 3) articleView.scrollLines(d); else step(d) }
     function browseSidebar(step) { browsingSidebar = true; if (step > 0) sidebar.next(); else sidebar.previous(); browsingSidebar = false }
-    function restoreFocus() { if (settingsPage.open) settingsPage.forceActiveFocus(); else focusPane(focusedPane) }
+    function restoreFocus() {
+        if (dialogs.dialogOpen) return
+        if (settingsPage.open) settingsPage.forceActiveFocus()
+        else if (paneControl && paneControl.visible && paneControl.enabled) paneControl.forceActiveFocus(Qt.TabFocusReason)
+        else focusPane(focusedPane)
+    }
     function popStack() {
         if (browserOpen) { closeBrowser(); return true }        // Escape, the stack's back swipe
         if (mode === 1 && stackDepth > (accountsVisible ? 0 : 1)) { stackDepth--; focusPane(stackDepth); return true }
@@ -169,7 +185,7 @@ ApplicationWindow {
         enabled: !win.modal
         readonly property var exposed: win.visiblePanes()
         anchors.fill: parent
-        anchors.bottomMargin: win.mode === 1 ? footer.height : 0
+        anchors.bottomMargin: footer.fullWidth ? footer.height : 0
 
         // Persisted widths are capped so the article pane keeps Style.articleMin (spec §13) at any
         // window width: the list gives way first, then the sidebar, then the accounts pane. The
@@ -203,7 +219,7 @@ ApplicationWindow {
             if (win.mode === 1) return width
             if (i === 0) return accountsW
             if (i === 1) return win.mode === 2 ? App.settings.sidebarWidth : sidebarW
-            if (i === 2) return listW
+            if (i === 2) return win.welcome ? width - paneX(2) : listW
             return win.mode === 3 ? width - paneX(3) : width - listW - 1
         }
         function paneOpacity(i) { return win.mode === 1 && i < win.stackDepth ? 0.6 : 1 }
@@ -249,7 +265,11 @@ ApplicationWindow {
             viewSwitch.nextControl: headerHost && articleView.toolbar.visible ? articleView.toolbar.firstControl : null
             enabled: panes.exposed.includes(2)
             onSearchRequested: win.openSearch()
-            x: panes.paneX(2) + articleList.dragOffset; width: panes.paneW(2); height: parent.height
+            onSubscribeRequested: addFeed.show()
+            onImportRequested: settingsPage.chooseImport()
+            onConnectRequested: settingsPage.showAccounts()
+            x: panes.paneX(2) + articleList.dragOffset; width: panes.paneW(2)
+            height: parent.height - (win.welcome && !footer.fullWidth ? footer.height : 0)
             opacity: panes.paneOpacity(2); clip: true
             paneFocused: win.focusedPane === 2
             paneExposed: enabled && !settingsPage.visible
@@ -265,13 +285,15 @@ ApplicationWindow {
         ArticleView {
             id: articleView
             toolbarHost: Style.desktop.macOS ? macToolbar.articleHost : null
+            visible: !win.welcome
             enabled: panes.exposed.includes(3)
             x: panes.paneX(3) + articleView.dragOffset; width: panes.paneW(3)
-            height: parent.height - (win.mode === 1 ? 0 : footer.height)
+            height: parent.height - (footer.fullWidth ? 0 : footer.height)
             opacity: panes.paneOpacity(3); clip: true
             paneFocused: win.focusedPane === 3
             stackMode: win.mode === 1
             articleId: win.currentArticleId
+            showPrompt: articleList.emptyKind === ""
             onArticleFocusRequested: win.ensureFocusVisible(3)
             // An automatic page takes focus like Right does. When it closes itself (the next story
             // is not Website, or the load failed), focus goes back to the list it came from, so
@@ -307,7 +329,7 @@ ApplicationWindow {
                            }
                            else App.settings.sidebarWidth = v
                        } }
-        PaneSplitter { id: listSplit; visible: win.mode !== 1; x: panes.paneX(3) - 1; height: parent.height; z: 3
+        PaneSplitter { id: listSplit; visible: win.mode !== 1 && !win.welcome; x: panes.paneX(3) - 1; height: parent.height; z: 3
                        value: App.settings.listWidth; minimum: Style.listMin; maximum: Math.min(Style.listMax, panes.listMaxW)
                        onCommitted: function(v) { App.settings.listWidth = v } }
     }
@@ -315,29 +337,89 @@ ApplicationWindow {
     // ---- footer -----------------------------------------------------------------
     Rectangle {
         id: footer
+        // Keep a stable strip across compact panes. Standard density keeps
+        // status under the reader so a refresh doesn't resize the list.
+        readonly property bool fullWidth: win.mode === 1 || Style.compactList
+        anchors { left: parent.left; leftMargin: fullWidth ? 0 : win.welcome ? articleList.x : articleView.x; right: parent.right; bottom: parent.bottom }
         // The Accounts and sidebar overlay can extend past the list over the reader.
         z: -1
-        anchors { left: parent.left; leftMargin: win.mode === 1 ? 0 : articleView.x; right: parent.right; bottom: parent.bottom }
-        visible: syncMessage.text !== "" || App.pendingCount > 0
+        visible: Style.compactList || syncMessage.text !== "" || pending.text !== ""
         height: visible ? Style.footerHeight : 0
         color: Theme.darkBackground
         Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: Style.divider }
         Text {
             id: syncMessage
             objectName: "syncMessage"
-            anchors { left: parent.left; right: pending.left; margins: 12; verticalCenter: parent.verticalCenter }
+            property bool refreshing: App.syncing
+            property bool failed: App.statusError
+            anchors { left: parent.left; leftMargin: 12; verticalCenter: parent.verticalCenter }
+            width: Math.min(implicitWidth, Math.max(0, pending.x - x - 12))
             elide: Text.ElideRight
-            text: App.syncing ? "Refreshing…" : App.statusMessage
+            text: refreshing ? "Refreshing…" : App.statusMessage
             textFormat: Text.PlainText
-            leftPadding: App.syncing ? refreshIcon.width + 6 : 0
+            leftPadding: refreshing ? refreshIcon.width + 6 : 0
             color: Style.readable(Theme.lightForeground, footer.color); font: Style.desktop.metadata.font
-            Icon { id: refreshIcon; visible: App.syncing; anchors.verticalCenter: parent.verticalCenter; source: Icons.refresh; size: 14; color: syncMessage.color }
+            Icon { id: refreshIcon; visible: syncMessage.refreshing; anchors.verticalCenter: parent.verticalCenter; source: Icons.refresh; size: 14; color: syncMessage.color }
         }
         Text {
             id: pending
+            objectName: "pendingChanges"
             anchors { right: parent.right; rightMargin: 12; verticalCenter: parent.verticalCenter }
             text: App.pendingCount > 0 ? App.pendingCount + " pending" : ""
             color: Style.readable(Theme.foreground, footer.color); font: Style.desktop.metadata.font
+        }
+        component Hint: Item {
+            id: hint
+            required property string key
+            required property string action
+            implicitWidth: pair.implicitWidth
+            implicitHeight: pair.implicitHeight
+            // Leave the slot in the Row so hiding a pair never changes its own x.
+            Row {
+                id: pair
+                visible: hint.x + width <= hint.parent.width
+                spacing: 6
+                Text { text: KeyMap.label(hint.key); color: Style.readable(Theme.accent, Theme.darkBackground); font: Style.desktop.metadata.font }
+                Text { text: hint.action; color: Style.readable(Theme.foreground, Theme.darkBackground); font: Style.desktop.metadata.font }
+            }
+        }
+        Item {
+            id: hints
+            objectName: "shortcutHints"
+            // Successful sync messages persist. Only use the space they leave free.
+            x: syncMessage.x + (syncMessage.text ? syncMessage.width + 24 : 0)
+            width: Math.max(0, parent.width - x - 12)
+            height: parent.height
+            clip: true
+            readonly property bool searching: win.typing && win.focusedPane === 2 && articleList.searchOpen
+            visible: Style.compactList && !syncMessage.refreshing && !syncMessage.failed && !pending.text
+                     && !banner.shown && !toast.shown && !App.articles.loadFailed && !win.modal && !win.menuOpen
+                     && (win.keysEnabled || searching)
+            Row {
+                anchors.verticalCenter: parent.verticalCenter
+                width: Math.max(0, help.visible ? help.x - spacing : parent.width)
+                spacing: 20
+                Hint { key: KeyMap.primary.navigate; action: "Navigate"; visible: win.keysEnabled && !win.welcome }
+                Hint { key: KeyMap.primary.read; action: "Read"; visible: articleList.activeFocus && articleView.articleId > 0 }
+                Hint {
+                    key: KeyMap.primary.star
+                    action: articleView.info.isStarred ? "Unstar" : "Star"
+                    visible: win.keysEnabled && articleView.info.canStar === true
+                }
+                Hint { key: KeyMap.primary.toggleRead; action: "Toggle read"; visible: win.keysEnabled && articleView.info.canMarkRead === true }
+                Hint { key: KeyMap.primary.save; action: "Save"; visible: win.keysEnabled && articleView.info.hasWebLink === true && !articleView.info.saved }
+                Hint { key: KeyMap.primary.search; action: "Search"; visible: win.keysEnabled }
+                Hint { key: KeyMap.primary.markAll; action: "Mark all read"; visible: win.keysEnabled && App.articles.count > 0 }
+                Hint { key: KeyMap.primary.exact; action: "Exact words"; visible: hints.searching }
+                Hint { key: KeyMap.primary.escape; action: "Close search"; visible: hints.searching }
+            }
+            Hint {
+                id: help
+                anchors { right: parent.right; verticalCenter: parent.verticalCenter }
+                visible: win.keysEnabled && width <= parent.width
+                key: KeyMap.primary.help
+                action: "Shortcuts"
+            }
         }
     }
 
@@ -346,13 +428,13 @@ ApplicationWindow {
         anchors.fill: parent
         z: 50                                                  // above the Banner (40): the z values inside only order the modals
         readonly property bool dialogOpen: addFeed.open || addUrl.open || confirm.open || editor.open || freshRss.open || miniflux.open || shortcutsDlg.open
-                                           || ruleEditor.open || tagsDlg.open || tagEditor.open || highlightsDlg.open || opmlImport.open
+                                           || ruleEditor.open || tagsDlg.open || tagEditor.open || highlightsDlg.open || opmlImport.open || settingsPage.choosingFile
         readonly property bool open: dialogOpen || settingsPage.open
         AddFeedDialog {
             id: addFeed
             otherModalVisible: addUrl.visible || confirm.visible || editor.visible || freshRss.visible || miniflux.visible
                                || shortcutsDlg.visible || settingsPage.visible || win.menuOpen || ruleEditor.visible
-                               || tagsDlg.visible || tagEditor.visible || highlightsDlg.visible || opmlImport.visible
+                               || tagsDlg.visible || tagEditor.visible || highlightsDlg.visible || opmlImport.visible || settingsPage.choosingFile
             onClosed: win.restoreFocus()
         }
         AddUrlDialog { id: addUrl; onClosed: win.restoreFocus() }
@@ -433,7 +515,9 @@ ApplicationWindow {
         else if (kind === "freshrss") { freshRss.accountId = id; freshRss.show() }
     }
     Connections { target: settingsPage
-        function onClosed() { if (!dialogs.dialogOpen) win.focusPane(win.focusedPane) }   // keyboard focus back to the pane
+        function onClosed() { win.restoreFocus() }
+        // The Qt file picker releases its focus after emitting rejected.
+        function onFileCancelled() { Qt.callLater(win.restoreFocus) }
         function onAddFreshRss() { freshRss.accountId = 0; freshRss.show() }
         function onAddMiniflux() { miniflux.accountId = 0; miniflux.show() }
         function onRelogin(id) { win.relogin(id) }
@@ -511,16 +595,14 @@ ApplicationWindow {
     // Shift+/ on most layouts and platforms differ in whether the event keeps the Shift, so both
     // are bound (and a platform that matches both reports the press as ambiguous).
     function toggleShortcuts() { if (shortcutsDlg.open) shortcutsDlg.close(); else shortcutsDlg.show() }
-    Shortcut { sequences: ["?", "Shift+?"]; enabled: !win.typing && (!dialogs.dialogOpen || shortcutsDlg.open)
+    Shortcut { autoRepeat: false; sequences: ["?", "Shift+?"]; enabled: !win.typing && (!dialogs.dialogOpen || shortcutsDlg.open)
                onActivated: win.toggleShortcuts(); onActivatedAmbiguously: win.toggleShortcuts() }
     // Dialogs first: one opened from Settings sits above it and must close before Settings does.
-    Shortcut { sequences: ["Ctrl+,"]; enabled: !dialogs.dialogOpen; onActivated: win.toggleSettings() }
-    // An open context menu closes on Escape itself, without also going back a pane.
-    Shortcut { autoRepeat: false; sequences: ["Escape"]; enabled: !sidebar.pendingDrag && !win.menuOpen; onActivated: {
-        if (shortcutsDlg.open) shortcutsDlg.close(); else if (addFeed.open) addFeed.close(); else if (addUrl.open) addUrl.close(); else if (confirm.open) confirm.close(); else if (editor.open) editor.close(); else if (freshRss.open) freshRss.close(); else if (miniflux.open) miniflux.close()
-        else if (tagsDlg.open) tagsDlg.close(); else if (tagEditor.open) tagEditor.close(); else if (highlightsDlg.open) highlightsDlg.close()
-        else if (settingsPage.open) settingsPage.close()
-        else if (articleList.searchOpen) { articleList.closeSearch(); win.ensureFocusVisible(2) }
+    Shortcut { autoRepeat: false; sequences: ["Ctrl+,"]; enabled: !dialogs.dialogOpen; onActivated: win.toggleSettings() }
+    // Let the focused dialog, picker or menu handle its own Escape, including
+    // when it is on top of Settings or has an open combo box.
+    Shortcut { autoRepeat: false; sequences: ["Escape"]; enabled: !win.modal && !sidebar.pendingDrag && !win.menuOpen; onActivated: {
+        if (articleList.searchOpen) { articleList.closeSearch(); win.ensureFocusVisible(2) }
         else if (win.typing) win.focusPane(win.focusedPane)
         else win.popStack() } }
 

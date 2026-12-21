@@ -1533,8 +1533,9 @@ def main():
     failures = run(kinds, args.update_expected, set(args.scenario))
     if not args.scenario:
         failures += property_convergence()
-        failures += property_devices()
-        failures += property_devices(trials=600, seed=58, failures_rate=0.15)
+        if "folder" in kinds:  # Both randomized device trials use FlakyFolder.
+            failures += property_devices()
+            failures += property_devices(trials=600, seed=58, failures_rate=0.15)
     if args.measure:
         measure()
     print("FAILED" if failures else "ALL PASSED", f"({failures} failures)" if failures else "")

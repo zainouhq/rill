@@ -889,6 +889,24 @@ Item {
             }
         }
 
+        function test_emptyAndFailureMessageContrast() {
+            const dark = Theme.dark
+            try {
+                const palette = 'background = "#fffcf0"\nforeground = "#100f0f"\ndark_foreground = "#878580"\n'
+                verify(TestSeed.writeTempFile("colors.toml", palette).length > 0)
+                verify(TestSeed.setTheme(false, 20))
+                verify(findChild(view, "articlePrompt").visible)
+                const bg = Style.luminance(view.color)
+                for (const name of ["articlePrompt", "articleRemoved", "rendererStopped", "pageStopped"]) {
+                    const fg = Style.luminance(findChild(view, name).color)
+                    const ratio = (Math.max(bg, fg) + 0.05) / (Math.min(bg, fg) + 0.05)
+                    verify(ratio >= 4.5, name + " contrast " + ratio)
+                }
+            } finally {
+                TestSeed.clearDesktopLibrary(0, dark)
+            }
+        }
+
         // Deletion while open says so, drops the content and leaves no action behind.
         function test_removedArticleState() {
             App.settings.remoteImages = false
@@ -1922,12 +1940,20 @@ Item {
             const image = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="600"/>')
             const html = '<div id="readability-page-1" class="page">' + ('<img src="' + image + '" width="400" height="600">').repeat(10) + paragraphs() + "</div>"
             open(fixture("Wrapped", html, "https://example.test/wrapped"))
-            appJs("document.getElementById('p70').scrollIntoView(); scrollBy(0, " + data.into + "); 1")
-            const where = "(function(){const r=document.getElementById('p70').getBoundingClientRect();return Math.round(r.top)})()"
-            compare(appJs(where), -data.into)
+            const where = "document.getElementById('p70').getBoundingClientRect().top"
+            // WebEngine snaps scroll offsets to its pixel grid. Measure where
+            // this paragraph can actually be placed at the current scale.
+            function place(top) {
+                return appJs("scrollTo(0, 0); scrollBy(0, " + where + " - (" + top + ")); " + where)
+            }
+            const before = place(-data.into)
+            verify(Math.abs(before + data.into) < 1, "initial paragraph top " + before)
             expectLoad(() => { App.settings.readingLineHeight = 180 })
             tryVerify(() => topParagraph() === data.top, 3000, "top paragraph " + topParagraph() + " at " + appJs(where))
-            if (data.into < 0) compare(appJs(where), -data.into)          // still just below the viewport top
+            if (data.into < 0) {
+                const restored = appJs(where)
+                compare(restored, place(before))  // same gap on the reflowed page
+            }
         }
         // A restyle never follows the reader to another article: the next one opens at its top.
         // Neither the pending answer nor its timeout restyles or scrolls the next article later.

@@ -11,6 +11,7 @@ TestCase {
 
     Component { id: comp; ArticleList { width: 360; height: 600 } }
     Component { id: shortComp; ArticleList { width: 360; height: 300 } }
+    ReaderWindows { id: readers; testCase: tc }
 
     function listView(l) {
         for (let i = 0; i < l.children.length; ++i) if (l.children[i].model === App.articles) return l.children[i]
@@ -24,7 +25,16 @@ TestCase {
     // tests (in this file or another) did.
     function init() { TestSeed.resetArticles(); App.viewMode = 0; App.selectView(3, 0); tryCompare(App.articles, "count", 5) }   // All
     property int bulkFeed: 0
-    function cleanup() { if (bulkFeed > 0) { App.selectView(3, 0); TestSeed.removeFeed(bulkFeed); bulkFeed = 0 } }
+    function cleanup() {
+        // Removing the current article can enqueue one last reader update.
+        if (bulkFeed > 0) { App.selectView(3, 0); TestSeed.removeFeed(bulkFeed); bulkFeed = 0 }
+        if (readers.windows.length) {
+            readers.closeAll()
+            // Return shortcut delivery to Quick Test's original window.
+            tc.Window.window.requestActivate()
+            tryCompare(tc.Window.window, "active", true)
+        }
+    }
 
     function test_seedIsVisibleNewestFirst() {
         const l = createTemporaryObject(comp, tc); verify(l)
@@ -258,6 +268,191 @@ TestCase {
             compare(App.unreadCountInView(5, bulkFeed), unread - 1)
         } finally {
             App.setMarkReadOnScroll(account, before)
+        }
+    }
+
+    function test_densityPreservesAnchorAndReadState() {
+        const account = App.articles.accountIdAt(0)
+        const marking = App.markReadOnScroll(account)
+        const fontBefore = App.settings.readingFont
+        try {
+            App.setMarkReadOnScroll(account, false)
+            const win = readers.create(1280, 800, true)
+            readers.activate(win)
+            bulkFeed = TestSeed.addFeedWithUnread(1776)
+            App.viewMode = 1
+            App.selectView(5, bulkFeed)
+            const rows = listView(win.parts.list)
+            for (let i = 200; i < 1400; i += 200) App.articles.ensureRow(i)
+            compare(App.articles.count, 1400)
+            rows.positionViewAtIndex(1280, ListView.Beginning)
+            rows.contentY += 31
+            const selectedId = App.articles.articleIdAt(1285)
+            mouseClick(rows.itemAtIndex(1285))
+            compare(win.currentArticleId, selectedId)
+            // Finish the initial jump before enabling read-on-scroll.
+            tryCompare(findChild(rows, "scrollMark"), "running", false)
+            App.setMarkReadOnScroll(account, true)
+            TestSeed.addFeedWithUnread(1976)
+            tryCompare(rows, "currentIndex", 1485)
+
+            function topRow() { return rows.indexAt(10, rows.contentY) }
+            function topArticleId() { return App.articles.articleIdAt(topRow()) }
+            function offset() { return rows.contentY - rows.itemAtIndex(topRow()).y }
+            function unreadIds() {
+                const ids = []
+                for (let i = 0; i < App.articles.count; ++i)
+                    if (!App.articles.isReadAt(i)) ids.push(App.articles.articleIdAt(i))
+                return ids
+            }
+            function scrollOnce() {
+                const first = topRow()
+                const unread = unreadIds()
+                mouseWheel(rows, 80, 120, 0, -360)
+                tryVerify(() => topRow() > first)
+                tryVerify(() => App.articles.isReadAt(first))
+                const passed = []
+                for (let i = first; i < topRow(); ++i) passed.push(App.articles.articleIdAt(i))
+                compare(unreadIds(), unread.filter(id => !passed.includes(id)))
+            }
+            tryCompare(rows, "count", 1600)
+            tryVerify(() => topRow() === 1480 && offset() === 31)
+            scrollOnce()
+            const beforeId = topArticleId()
+            let beforeOffset = offset()
+            const beforeUnread = unreadIds()
+            const count = App.unreadCountInView(5, bulkFeed)
+            compare(App.settings.compactList, false)
+            keyClick(Qt.Key_Comma, Qt.ControlModifier)
+            tryCompare(win.parts.settings, "open", true)
+            for (let i = 0; i < 20 && win.activeFocusItem.glyph !== "Ultra-compact"; ++i) keyClick(Qt.Key_Tab)
+            compare(win.activeFocusItem.glyph, "Ultra-compact")
+            keyClick(Qt.Key_Return)
+            tryCompare(App.settings, "compactList", true)
+            keyClick(Qt.Key_Escape)
+            tryCompare(win.parts.settings, "visible", false)
+            tryCompare(win.parts.list, "activeFocus", true)
+            for (const size of [12, 20, 12]) {
+                verify(TestSeed.setTheme(size === 12, size))
+                wait(650) // include a complete read-on-scroll debounce after each reflow
+                compare(rows.currentItem.height, Style.rowHeight)
+                verify(rows.currentItem.height < Style.desktop.standardRowHeight)
+                compare(topArticleId(), beforeId)
+                beforeOffset = Math.min(beforeOffset, Style.rowHeight - 1)
+                compare(offset(), beforeOffset)
+                compare(win.currentArticleId, selectedId)
+                verify(rows.currentItem.selected)
+                compare(unreadIds(), beforeUnread)
+                compare(App.unreadCountInView(5, bulkFeed), count)
+                compare(App.settings.readingFont, fontBefore)
+            }
+            scrollOnce()
+            const next = App.articles.articleIdAt(1486)
+            keyClick(Qt.Key_J)
+            compare(win.currentArticleId, next)
+            readers.waitForDocument(win.parts.view)
+            compare(win.parts.view.info.id, next)
+        } finally {
+            App.setMarkReadOnScroll(account, marking)
+            if (App.settings.compactList) App.settings.compactList = false
+            TestSeed.setTheme(true, 12)
+        }
+    }
+
+    function test_densityReplacesVisibleReadRange() {
+        bulkFeed = TestSeed.addFeedWithUnread(120)
+        App.selectView(5, bulkFeed)
+        const account = App.articles.accountIdAt(0)
+        const marking = App.markReadOnScroll(account)
+        try {
+            App.settings.compactList = true
+            App.setMarkReadOnScroll(account, true)
+            const pane = createTemporaryObject(shortComp, tc)
+            const rows = listView(pane)
+            verify(waitForRendering(rows))
+            verify(rows.itemAtIndex(4).y < rows.contentY + rows.height)
+            App.settings.compactList = false
+            verify(waitForRendering(rows))
+            compare(rows.indexAt(10, rows.contentY + rows.height - 1), 2)
+            // Jump before a debounce could clear the former compact viewport.
+            rows.positionViewAtIndex(40, ListView.Beginning)
+            // A second resize must retain the real jump still awaiting its debounce.
+            App.settings.compactList = true
+            tryVerify(() => App.articles.isReadAt(2))
+            verify(!App.articles.isReadAt(3) && !App.articles.isReadAt(4))
+            compare(App.unreadCountInView(5, bulkFeed), 117)
+        } finally {
+            App.setMarkReadOnScroll(account, marking)
+            App.settings.compactList = false
+        }
+    }
+
+    function test_densityAnchorAcrossRemovalAndNewSearch() {
+        bulkFeed = TestSeed.addFeedWithUnread(120)
+        App.selectView(5, bulkFeed)
+        const account = App.articles.accountIdAt(0)
+        const marking = App.markReadOnScroll(account)
+        const motion = Style.reduceMotion
+        try {
+            Style.reduceMotion = true
+            App.setMarkReadOnScroll(account, false)
+            const pane = createTemporaryObject(shortComp, tc)
+            const rows = listView(pane)
+            rows.positionViewAtIndex(53, ListView.Beginning)
+            rows.contentY += 13
+            tryCompare(findChild(rows, "scrollMark"), "running", false)
+            App.setMarkReadOnScroll(account, true)
+            const successor = App.articles.articleIdAt(54)
+            App.settings.compactList = true
+            verify(TestSeed.removeArticle(App.articles.articleIdAt(53)))
+            wait(650)
+            compare(App.unreadCountInView(5, bulkFeed), 119)
+            const first = rows.indexAt(10, rows.contentY)
+            compare(App.articles.articleIdAt(first), successor)
+            compare(rows.contentY - rows.itemAtIndex(first).y, 13)
+            App.settings.compactList = false
+            pane.focusSearch()
+            pane.searchText = "Bulk"
+            wait(650)
+            compare(rows.contentY, rows.originY)
+            compare(App.unreadCountInView(5, bulkFeed), 119)
+        } finally {
+            App.articles.searchQuery = ""
+            App.setMarkReadOnScroll(account, marking)
+            App.settings.compactList = false
+            Style.reduceMotion = motion
+        }
+    }
+
+    function test_densityAnchorBeyondSafeInteger() {
+        const id = "9007199254740993"
+        bulkFeed = TestSeed.addFeedWithUnread(1)
+        let fixture = 0
+        try {
+            for (let i = 0; i < 6; ++i) {
+                const older = TestSeed.addArticle("Older " + i, "<p>Body</p>", "https://example.test/older/" + i)
+                fixture = App.articleDetails(older).feedId
+            }
+            verify(fixture > 0)
+            // Assign the 64-bit key last so new fixture IDs stay in the safe range.
+            verify(TestSeed.seedLargeArticleId(bulkFeed, id))
+            const pane = createTemporaryObject(shortComp, tc)
+            const rows = listView(pane)
+            compare(App.articles.articleIdAt(5), id)
+            pane.activate(5)
+            rows.positionViewAtIndex(5, ListView.Beginning)
+            rows.contentY += 13
+            App.settings.compactList = true
+            tryVerify(() => rows.currentItem && rows.contentY - rows.currentItem.y === 13 && rows.currentItem.height === Style.rowHeight)
+            compare(rows.currentItem.model.articleId, id)
+            verify(rows.currentItem.selected)
+            pane.next()
+            compare(pane.currentArticleId, App.articles.articleIdAt(6))
+            verify(waitForRendering(rows))
+        } finally {
+            App.settings.compactList = false
+            App.selectView(5, bulkFeed)
+            if (fixture) TestSeed.removeFeed(fixture)
         }
     }
 
