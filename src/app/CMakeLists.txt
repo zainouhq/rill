@@ -9,6 +9,12 @@ qt_add_library(rillapp STATIC
     Settings.h Settings.cpp
     SingleInstance.h SingleInstance.cpp
 )
+if(WIN32)
+    target_sources(rillapp PRIVATE SingleInstanceWindows.cpp)
+    target_link_libraries(rillapp PRIVATE advapi32)
+else()
+    target_sources(rillapp PRIVATE SingleInstanceUnix.cpp)
+endif()
 target_include_directories(rillapp PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(rillapp PUBLIC rillcore rilltheme rillreader Qt6::Gui Qt6::Network)
 
@@ -16,7 +22,9 @@ add_subdirectory(qml)
 
 qt_add_executable(rill main.cpp cli/Commands.cpp cli/Commands.h)
 target_link_libraries(rill PRIVATE rillapp rillqmlplugin Qt6::Gui Qt6::Quick Qt6::WebEngineQuick)
-if(APPLE)
+if(WIN32)
+    target_link_libraries(rill PRIVATE shell32)
+elseif(APPLE)
     enable_language(OBJCXX)
     target_sources(rill PRIVATE cli/MacBackground.mm)
     target_link_libraries(rill PRIVATE "-framework AppKit")

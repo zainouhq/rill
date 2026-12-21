@@ -18,6 +18,10 @@
 #include <QtQml/qqmlextensionplugin.h>
 #include <QtWebEngineQuick/qtwebenginequickglobal.h>
 #include <optional>
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#include <shellapi.h>
+#endif
 #include "AppController.h"
 #include "FaviconFetcher.h"
 #include "LaunchArgument.h"
@@ -67,7 +71,17 @@ static void capturePreview(QQuickWindow* window, const QString& path) {
 
 int main(int argc, char* argv[]) {
     QStringList arguments;
+#ifdef Q_OS_WIN
+    // Dispatch happens before Qt constructs the application. The CRT's narrow
+    // argv loses paths and search terms outside the system code page.
+    int count = 0;
+    auto** wide = CommandLineToArgvW(GetCommandLineW(), &count);
+    if (!wide) return fail("cannot read the command line");
+    for (int i = 0; i < count; ++i) arguments << QString::fromWCharArray(wide[i]);
+    LocalFree(wide);
+#else
     for (int i = 0; i < argc; ++i) arguments << QString::fromLocal8Bit(argv[i]);
+#endif
     if (isLibraryQuery(arguments)) return runCommand(argc, argv, arguments);
     if (const auto word = unknownCommand(arguments); !word.isEmpty()) {
         QCoreApplication app(argc, argv);
@@ -164,6 +178,9 @@ int main(int argc, char* argv[]) {
         bool waiting = false;
         for (;;) {
             const auto role = instance.tryListen();
+#ifdef Q_OS_WIN
+            if (role == SingleInstance::Error) return fail(instance.errorString());
+#endif
             QString target = socketPath;
             if (role != SingleInstance::Forward) {
                 if (preview || instance.claimLibrary(dbPath, &target)) {
@@ -172,6 +189,7 @@ int main(int argc, char* argv[]) {
                     break;
                 }
             }
+            if (target.isEmpty() && !instance.errorString().isEmpty()) return fail(instance.errorString());
             // An owner still starting has not recorded its socket yet.
             const auto delivery = target.isEmpty() ? SingleInstance::Delivery::Failed
                                                    : SingleInstance::forward(target, message, 2000);
