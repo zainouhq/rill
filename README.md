@@ -299,6 +299,8 @@ tests stay on Linux. The bar model runs everywhere. With Python installed,
 Windows runs the WebDAV scenarios and convergence checks of the Read Later
 prototype. The folder scenarios and folder-based device trials need POSIX
 directory `fsync`.
+The skipped-day test checks for the 2011 date-line change in Pacific/Apia
+and reports a skip when the Windows time zone data lacks that transition.
 
 ### macOS
 

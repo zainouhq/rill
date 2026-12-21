@@ -892,6 +892,7 @@ private slots:
                 const auto day = localDay(QDateTime(date, {12, 0}, zone));
                 QCOMPARE(QDateTime::fromSecsSinceEpoch(day.start, zone).date(), date);
                 QCOMPARE(QDateTime::fromSecsSinceEpoch(day.start - 1, zone).date(), date.addDays(-1));
+                QCOMPARE(QDateTime::fromSecsSinceEpoch(day.end - 1, zone).date(), date);
                 QCOMPARE(QDateTime::fromSecsSinceEpoch(day.end, zone).date(), date.addDays(1));
             }
         }
@@ -900,6 +901,12 @@ private slots:
         // Samoa skipped 30 December 2011 when it crossed the date line.
         const QTimeZone zone("Pacific/Apia");
         if (!zone.isValid()) QSKIP("no Pacific/Apia time zone data");
+#ifdef Q_OS_WIN
+        // Some Windows time zone tables map Apia without the historical date-line change.
+        if (zone.offsetFromUtc(QDateTime({2011, 12, 29}, {12, 0}, QTimeZone::UTC))
+            == zone.offsetFromUtc(QDateTime({2011, 12, 31}, {12, 0}, QTimeZone::UTC)))
+            QSKIP("Windows time zone data omits Apia's 2011 date-line change");
+#endif
         const auto day = localDay(QDateTime({2011, 12, 29}, {12, 0}, zone));
         QCOMPARE(QDateTime::fromSecsSinceEpoch(day.start, zone), QDateTime({2011, 12, 29}, {0, 0}, zone));
         QCOMPARE(QDateTime::fromSecsSinceEpoch(day.end, zone), QDateTime({2011, 12, 31}, {0, 0}, zone));
@@ -907,6 +914,14 @@ private slots:
     }
     void localDayFollowsTheSystemTimeZone() {
         // The window's clock reads local time, so a new system zone moves the day.
+#ifdef Q_OS_WIN
+        // The Windows CRT does not accept IANA zones in TZ. Check the actual
+        // system clock, then exercise the two named zones without changing it.
+        const QDateTime local({2026, 3, 29}, {12, 0});
+        QCOMPARE(local.timeSpec(), Qt::LocalTime);
+        QCOMPARE(localDay(local), localDay(local.toTimeZone(QTimeZone::systemTimeZone())));
+        const QDateTime noon({2026, 3, 29}, {12, 0}, QTimeZone("Europe/Bratislava"));
+#else
         const QByteArray saved = qgetenv("TZ");
         const bool had = qEnvironmentVariableIsSet("TZ");
         const auto restore = qScopeGuard([&] {
@@ -917,14 +932,20 @@ private slots:
         tzset();
         const QDateTime noon({2026, 3, 29}, {12, 0});
         QCOMPARE(noon.timeSpec(), Qt::LocalTime);
+#endif
         const auto spring = localDay(noon);
         QCOMPARE(spring.end - spring.start, qint64(23 * 3600));
         QCOMPARE(QDateTime::fromSecsSinceEpoch(spring.start, QTimeZone::UTC), QDateTime({2026, 3, 28}, {23, 0}, QTimeZone::UTC));
         const auto instant = QDateTime({2026, 6, 15}, {23, 30}, QTimeZone("Europe/Bratislava"));
+#ifdef Q_OS_WIN
+        const auto here = localDay(instant);
+        const auto there = localDay(instant.toTimeZone(QTimeZone("America/Los_Angeles")));
+#else
         const auto here = localDay(QDateTime::fromSecsSinceEpoch(instant.toSecsSinceEpoch()));
         qputenv("TZ", "America/Los_Angeles");
         tzset();
         const auto there = localDay(QDateTime::fromSecsSinceEpoch(instant.toSecsSinceEpoch()));
+#endif
         QVERIFY(here != there);
         QCOMPARE(QDateTime::fromSecsSinceEpoch(there.start, QTimeZone::UTC), QDateTime({2026, 6, 15}, {7, 0}, QTimeZone::UTC));
     }
