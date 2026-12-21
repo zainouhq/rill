@@ -368,9 +368,11 @@ Rectangle {
             required property string label
             visible: feedMenu.isFeed
             text: "Default: " + label
-            Accessible.checkable: true
-            Accessible.checked: feedMenu.readingMode === mode
-            icon.source: Accessible.checked ? Icons.check : ""
+            checkable: true
+            autoExclusive: true
+            checked: feedMenu.readingMode === mode
+            indicator: null
+            icon.source: checked ? Icons.check : ""
             onTriggered: App.openFeedMenuAction(feedMenu.feedId, "reading:" + mode)
         }
         ReadingChoice { mode: "feed"; label: "Feed" }

@@ -53,7 +53,11 @@ Item {
                 }
                 const folder = arrow(first)
                 tryCompare(folder, "rotation", 90)
+                verify(!folder.Accessible.ignored)
+                compare(folder.Accessible.name, "Collapse Field journals")
+                const view = App.viewKind
                 mouseClick(folder)
+                compare(App.viewKind, view, "Toggling the disclosure must not open the folder")
                 tryCompare(list, "count", App.sidebar.rowCount())
                 compare(rowOf("folder", "Design"), first + 1)
                 if (data.change) {
@@ -61,6 +65,7 @@ Item {
                     Style.reduceMotion = true
                 }
                 tryCompare(folder, "rotation", 0)
+                compare(folder.Accessible.name, "Expand Field journals")
                 // A removed feed must not cover the folder that moved up into its place.
                 tryVerify(() => !Array.from(list.contentItem.children).some(
                     c => c instanceof SidebarRow && c.index < 0 && c.visible && c.opacity > 0))
@@ -70,6 +75,13 @@ Item {
                 mouseClick(next)
                 tryCompare(next, "rotation", 0)
                 compare(rowOf("folder", "Computing"), first + 2)
+                next.Accessible.pressAction()
+                tryCompare(next, "rotation", 90)
+                verify(rowOf("folder", "Computing") > first + 2)
+                compare(App.viewKind, view)
+                mouseClick(next.parent, 100, next.parent.height / 2)
+                compare(App.viewKind, 4)
+                compare(App.viewId, next.parent.model.itemId)
             } finally {
                 App.accountFilter = 0
                 App.viewMode = 0
@@ -1071,23 +1083,29 @@ Item {
             const shown = []
             for (let i = 0; i < menu.count; ++i) if (menu.itemAt(i).visible) shown.push(menu.itemAt(i).text)
             compare(shown, ["Refresh", "Default: Feed", "Default: Reader", "Default: Website", "Edit subscription…", "Reorder…", "New folder…", "Remove subscription…"])
-            verify(menu.itemAt(2).Accessible.checked)
+            verify(menu.itemAt(2).checkable && menu.itemAt(2).checked)
             compare(menu.itemAt(2).icon.source, Icons.check)
-            verify(!menu.itemAt(4).Accessible.checked)
+            verify(!menu.itemAt(4).checked)
             const feed = menu.feedId
             try {
-                menu.itemAt(4).triggered()
+                tryVerify(() => menu.itemAt(4).y > menu.itemAt(3).y)
+                mouseClick(menu.itemAt(4))
                 compare(App.feedDetails(feed).readingMode, "website")
-                menu.close()
                 tryVerify(() => !menu.opened)
                 const beta = listView().itemAtIndex(rowOf("feed", "Beta"))
                 mouseClick(beta, 40, beta.height / 2, Qt.RightButton)
                 tryVerify(() => menu.opened)
                 compare(menu.itemAt(4).text, "Default: Website")
-                verify(menu.itemAt(4).Accessible.checked)
+                verify(menu.itemAt(4).checkable && menu.itemAt(4).checked)
                 compare(menu.itemAt(4).icon.source, Icons.check)
-                verify(!menu.itemAt(2).Accessible.checked)
+                verify(!menu.itemAt(2).checked)
                 compare(menu.itemAt(2).icon.source.toString(), "")
+                mouseClick(menu.itemAt(4))
+                tryVerify(() => !menu.opened)
+                const current = listView().itemAtIndex(rowOf("feed", "Beta"))
+                mouseClick(current, 40, current.height / 2, Qt.RightButton)
+                tryVerify(() => menu.opened)
+                verify(menu.itemAt(4).checked)
             } finally {
                 menu.close()
                 App.openFeedMenuAction(feed, "reading:feed")

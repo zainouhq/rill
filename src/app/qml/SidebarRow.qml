@@ -54,7 +54,12 @@ Item {
         id: favicon
         anchors.centerIn: symbol
         width: 14; height: 14
-        source: row.isFeed && model.iconPath ? (model.iconPath.startsWith("/") ? "file://" : "file:///") + model.iconPath : ""
+        source: {
+            if (!row.isFeed || !model.iconPath) return ""
+            // The cache path is a filename, including any literal %, # or ? in the profile directory.
+            const path = encodeURI(model.iconPath).replace(/#/g, "%23").replace(/\?/g, "%3F")
+            return (path.startsWith("/") ? "file://" : "file:///") + path
+        }
         visible: status === Image.Ready && !model.hasError
         sourceSize: Qt.size(28, 28)
         Accessible.ignored: true
@@ -75,7 +80,11 @@ Item {
         color: model.hasError ? Theme.red : Theme.darkForeground
         rotation: row.isFolder && model.expanded ? 90 : 0
         Behavior on rotation { NumberAnimation { duration: Style.d(180); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
-        TapHandler { enabled: row.isFolder; onTapped: row.toggled() }
+        Accessible.ignored: !row.isFolder
+        Accessible.role: Accessible.Button
+        Accessible.name: row.isFolder ? (model.expanded ? "Collapse " : "Expand ") + model.title : ""
+        Accessible.onPressAction: if (row.isFolder && row.index >= 0 && enabled && visible) row.toggled()
+        TapHandler { enabled: row.isFolder; gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: row.toggled() }
     }
     Text {
         anchors.verticalCenter: parent.verticalCenter

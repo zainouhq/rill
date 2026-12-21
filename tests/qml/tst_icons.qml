@@ -54,7 +54,8 @@ Item {
                 let ink = 0
                 for (let y = 0; y < image.height; ++y) {
                     for (let x = 0; x < image.width; ++x) {
-                        if ((size === 16 ? image.red(x, y) : image.blue(x, y)) > 160) ++ink
+                        const red = image.red(x, y), blue = image.blue(x, y)
+                        if (size === 16 ? red > 160 && blue < 60 : blue > 160 && red < 60) ++ink
                     }
                 }
                 verify(ink >= size / 2 && ink < image.width * image.height / 2,
@@ -119,6 +120,8 @@ Item {
                 choice.glyph = "Reset"
                 choice.iconSource = Icons.refresh
                 verify(!text.visible)
+                choice.iconSource = "file:///not-bundled.svg"
+                verify(text.visible)
                 choice.iconSource = ""
                 verify(text.visible)
                 compare(text.text, "Reset")
@@ -140,10 +143,11 @@ Item {
             const favicon = row.children.find(child => child instanceof Image)
             verify(symbol.visible && symbol.ready)
             compare(symbol.source, Icons.rss)
-            const path = TestSeed.writeTempFile("feed.ppm", "P3\n1 1\n255\n220 60 90\n")
+            const path = TestSeed.writeTempFile("feed #1%23.ppm", "P3\n1 1\n255\n220 60 90\n")
             verify(path !== "")
             row.model = Object.assign({}, feed, {iconPath: path})
             tryVerify(() => favicon.visible && !symbol.visible)
+            verify(favicon.Accessible.ignored && symbol.Accessible.ignored)
             row.model = Object.assign({}, row.model, {hasError: true, errorText: "Timeout"})
             verify(!favicon.visible && symbol.visible && symbol.ready)
             compare(symbol.source, Icons.warning)
