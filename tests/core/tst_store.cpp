@@ -136,12 +136,13 @@ private slots:
     void readOnlySnapshotSummaries() {
         QTemporaryDir dir;
         const auto path = dir.filePath("snapshot.db");
-        {
+        for (int attempt = 0; attempt < 2; ++attempt) {
             Store missing; QString error;
             QVERIFY(!missing.openSnapshot(path, &error));
             QVERIFY2(error.startsWith("Cannot open"), qPrintable(error));
+            Store::removeIdleWal(path);
+            QVERIFY(!QFile::exists(path));
         }
-        QVERIFY(!QFile::exists(path));
         { Store initial; QVERIFY(initial.open(path)); }
         const auto sql = [&](const QStringList& statements) {
             {
@@ -170,16 +171,19 @@ private slots:
         QVERIFY(library.open(QIODevice::ReadOnly));
         const auto before = library.readAll();
         library.close();
-        {
-            Store s; QString error;
-            QVERIFY2(s.openSnapshot(path, &error), qPrintable(error));
+        const auto verifyReadOnly = [](const QString& name) {
             const auto snapshots = QSqlDatabase::connectionNames().filter("rill_");
             QCOMPARE(snapshots.size(), 1);
             const auto db = QSqlDatabase::database(snapshots.first());
-            QCOMPARE(db.databaseName(), path);
+            QCOMPARE(db.databaseName(), name);
             QSqlQuery write(db);
             QVERIFY(!write.exec("UPDATE articles SET is_read=1 WHERE id=9"));
             QCOMPARE(write.lastError().nativeErrorCode(), QStringLiteral("8")); // SQLITE_READONLY
+        };
+        {
+            Store s; QString error;
+            QVERIFY2(s.openSnapshot(path, &error), qPrintable(error));
+            verifyReadOnly(path);
             QCOMPARE(s.unreadTotal(0), std::optional<qint64>(2));
             QCOMPARE(s.unreadTotal(2), std::optional<qint64>(1));
             const auto feeds = s.feedSummaries(0);
@@ -202,9 +206,15 @@ private slots:
         auto holder = QSqlDatabase::addDatabase("QSQLITE", "holder");
         holder.setDatabaseName(path);
         QVERIFY(holder.open());
-        QVERIFY(QSqlQuery(holder).exec("SELECT count(*) FROM articles"));
+        QVERIFY(holder.transaction());
+        QVERIFY(QSqlQuery(holder).exec("UPDATE articles SET is_read=1 WHERE id=9"));
+        {
+            Store concurrent; QVERIFY(concurrent.openSnapshot(path));
+            QCOMPARE(concurrent.unreadTotal(0), std::optional<qint64>(2));
+        }
         Store::removeIdleWal(path);
         QVERIFY(QFile::exists(path + "-wal"));
+        QVERIFY(holder.rollback());
         holder.close();
         holder = QSqlDatabase();
         QSqlDatabase::removeDatabase("holder");
@@ -227,6 +237,7 @@ private slots:
             {
                 Store snapshot; QString why;
                 QVERIFY2(snapshot.openSnapshot(copy, &why), qPrintable(why));
+                verifyReadOnly(copy);
                 QCOMPARE(snapshot.unreadTotal(0), std::optional<qint64>(2));
             }
             Store::removeIdleWal(copy);
@@ -234,6 +245,21 @@ private slots:
             QVERIFY(closed.open(QIODevice::ReadOnly));
             QCOMPARE(closed.readAll(), before);
         }
+
+#ifdef Q_OS_UNIX
+        const auto locked = dir.filePath("read-only");
+        QVERIFY(QDir().mkdir(locked));
+        const auto inaccessible = locked + "/closed.db";
+        QVERIFY(QFile::copy(path, inaccessible));
+        const auto restore = qScopeGuard([&] { QFile::setPermissions(locked, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner); });
+        QVERIFY(QFile::setPermissions(locked, QFile::ReadOwner | QFile::ExeOwner));
+        if (!QFileInfo(locked).isWritable()) {
+            Store snapshot; QString why;
+            QVERIFY(!snapshot.openSnapshot(inaccessible, &why));
+            QVERIFY2(why.startsWith("Cannot read the library:"), qPrintable(why));
+            QVERIFY(!QFile::exists(inaccessible + "-wal") && !QFile::exists(inaccessible + "-shm"));
+        }
+#endif
 
         sql({"UPDATE schema_version SET version=1"});
         Store old; QString error;
