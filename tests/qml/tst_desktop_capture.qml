@@ -107,7 +107,8 @@ TestCase {
         const entry = findChild(list.contextMenu, "goToFeed")
         const toolbar = findChild(win.parts.view, "articleToolbar")
         const status = Array.from(toolbar.children).find(child => child instanceof Text)
-        for (const label of [input, findChild(search, "exactSearch"), entry.contentItem, status])
+        for (const label of [input, findChild(search, "exactSearch"), entry.contentItem, status,
+                             findChild(list, "retryRefresh"), findChild(win.parts.view, "loadImagesOnce")])
             compare(label.font.family, Style.desktop.uiFamily)
     }
     function capture(win, name, width = 1280, height = 800) {
