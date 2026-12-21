@@ -165,6 +165,11 @@ Item {
                 font.weight: row.model.highlightedTitle && text.includes("<b>") ? Font.Normal : Font.DemiBold
                 wrapMode: Text.Wrap
                 maximumLineCount: 2
+                // Allow a tall fallback face to use the available leading, but
+                // keep room for both lines. Bound the sample even for huge titles.
+                readonly property real naturalLineHeight: Math.max(Style.desktop.title.height,
+                    Style.desktop.title.boundingRect((row.model.title || "").slice(0, 64)).height)
+                lineHeight: Math.min(1, details.bodyHeight / (maximumLineCount * naturalLineHeight))
                 height: Math.min(implicitHeight, details.bodyHeight)
                 fontSizeMode: Text.VerticalFit
                 minimumPixelSize: Style.px(10)

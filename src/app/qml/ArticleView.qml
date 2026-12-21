@@ -274,9 +274,12 @@ Rectangle {
     function settled(s, bounds) {
         settling = null
         settle.stop()
-        shownDocument = String(s.document)
-        updateColumn(s.id, shownDocument, bounds)
-        placeHighlights()
+        if (bounds) loadFailed = false
+        if (!loadFailed) {
+            shownDocument = String(s.document)
+            updateColumn(s.id, shownDocument, bounds)
+            placeHighlights()
+        }
         if (s.shot === snapshotId) snapshotFade.restart()
         if (restyleQueued) { restyleQueued = false; Qt.callLater(rerender) }
     }
@@ -528,7 +531,7 @@ Rectangle {
             anchors { top: toolbar.bottom; topMargin: 10 }
             x: pane.column ? pane.column.left : 24
             width: Math.max(0, pane.column ? Math.min(pane.column.width, parent.width - x) : parent.width - 2 * x)
-            opacity: pane.column || !pane.settling ? 1 : 0
+            opacity: pane.column || pane.loadFailed || !pane.settling ? 1 : 0
             spacing: pane.height < 400 ? 4 : 7
             visible: pane.articleId > 0 && !pane.articleRemoved && !pane.browserOpen
             Item {
@@ -540,9 +543,11 @@ Rectangle {
                     id: headline
                     objectName: "articleHeadline"
                     width: parent.width
+                    // Reserve a full 40 px line at double spacing and its inset.
                     readonly property real available: pane.height - header.y - byline.height - header.spacing
-                        - (tags.visible ? tags.height + header.spacing : 0) - loadImages.height - 96
-                    height: Math.min(implicitHeight, Math.max(font.pixelSize, available))
+                        - (tags.visible ? tags.height + header.spacing : 0)
+                        - loadImages.height - loadImages.anchors.topMargin - 96
+                    height: Math.min(implicitHeight, Math.max(minimumPixelSize, available))
                     text: pane.info.title || ""
                     textFormat: Text.PlainText
                     color: Theme.brightForeground
@@ -550,7 +555,13 @@ Rectangle {
                     font.pixelSize: Math.max(Math.ceil(App.settings.readingFontSize * 1.6), Math.min(Style.px(38), Math.round(width / 12)))
                     font.weight: Font.Medium
                     wrapMode: Text.Wrap
-                    maximumLineCount: 3
+                    // Drop lines before scaling the headline. A fallback font
+                    // can be more than twice as tall as its nominal pixel size.
+                    FontMetrics { id: titleMetrics; font: headline.font }
+                    readonly property real naturalLine: Math.max(titleMetrics.height, titleMetrics.boundingRect(text.slice(0, 64)).height)
+                    maximumLineCount: Math.max(1, Math.min(3, Math.floor(available / naturalLine)))
+                    fontSizeMode: Text.VerticalFit
+                    minimumPixelSize: Math.min(font.pixelSize, Style.px(12))
                     elide: Text.ElideRight
                 }
                 TapHandler { onTapped: pane.openInBrowser(false) }
@@ -708,9 +719,11 @@ Rectangle {
             onLoadingChanged: function(change) {
                 if (change.status === WebEngineView.LoadStartedStatus) { pane.loadFailed = false; pane.rendererStopped = false; return }
                 if (change.status === WebEngineView.LoadStoppedStatus) return          // superseded by a newer load
-                pane.loadFailed = change.status === WebEngineView.LoadFailedStatus && pane.articleId > 0
-                // A failed document never settles: show what there is at once.
-                if (pane.loadFailed && pane.settling) pane.settled(pane.settling)
+                // A failed load can belong to a superseded story, even at the
+                // same URL. Show the error without consuming the next render's
+                // position, measurements or highlights. Only its marker can settle it.
+                pane.loadFailed = change.status === WebEngineView.LoadFailedStatus && !!pane.settling
+                if (pane.loadFailed) snapshotFade.restart()
             }
         }
         Image {

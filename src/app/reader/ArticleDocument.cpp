@@ -50,6 +50,10 @@ QString articleCss(const ThemeProvider& theme, const ArticleDocumentOptions& opt
 html { background: %1; color: %2; }
 body { margin: 0; padding: 32px 24px 64px; font-family: %3; font-size: %4px; line-height: %13; }
 .rill-body { max-width: %7; margin: 0 auto; overflow-wrap: anywhere; }
+@media (max-height: 180px) {
+    body { padding-top: 8px; }
+    .rill-body > :first-child, .rill-body > :first-child > :first-child { margin-block-start: 0; }
+}
 h1, h2, h3, h4, h5, h6 { color: %5; line-height: 1.25; font-weight: 700; }
 h1 { font-size: 1.5em; }
 h2 { font-size: 1.3em; }
