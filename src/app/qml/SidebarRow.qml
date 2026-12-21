@@ -110,8 +110,9 @@ Item {
         elide: Text.ElideRight
         text: row.model.title
         textFormat: Text.PlainText                   // feed titles are untrusted: never markup
+        maximumLineCount: 1
         color: row.isAccount ? row.secondary : row.model.hasError ? Style.readable(Theme.red, row.surface)
-               : row.selected || row.isFolder ? Theme.brightForeground : Theme.foreground
+               : Style.readable(row.selected || row.isFolder ? Theme.brightForeground : Theme.foreground, row.surface)
         font.family: Style.desktop.uiFamily
         font.pixelSize: Style.px(row.isAccount ? 11 : 12)
         font.weight: row.isAccount || row.isFolder || row.selected ? Font.DemiBold : Font.Normal

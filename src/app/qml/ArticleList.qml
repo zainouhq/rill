@@ -180,7 +180,7 @@ Rectangle {
         }
     }
 
-    FocusInset { active: pane.paneFocused && pane.activeFocus && list.currentIndex < 0 }
+    FocusInset { active: pane.paneFocused && pane.activeFocus && !Style.focusedRowVisible(list) }
     Item {
         anchors { left: parent.left; top: parent.top; bottom: parent.bottom }
         width: 24
@@ -207,6 +207,7 @@ Rectangle {
             visible: !search.open
             text: App.sidebar.heldTitle
             textFormat: Text.PlainText
+            maximumLineCount: 1
             color: Theme.brightForeground
             font: Style.desktop.title.font
             elide: Text.ElideRight

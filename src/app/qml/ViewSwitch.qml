@@ -49,7 +49,7 @@ Rectangle {
             id: caption
             anchors { right: parent.right; rightMargin: bar.padding; verticalCenter: parent.verticalCenter }
             text: segment.title
-            color: segment.active ? Style.activeButtonText(bar.color) : Theme.lightForeground
+            color: segment.active ? Style.activeButtonText(bar.color) : Style.readable(Theme.lightForeground, bar.color)
             font: Style.desktop.label.font
             Accessible.ignored: true
         }

@@ -16,7 +16,7 @@ Rectangle {
     readonly property bool hasFocus: input.activeFocus || closeButton.activeFocus
     function focusInput() { input.forceActiveFocus(); input.selectAll() }
 
-    Icon { id: searchIcon; x: 12; anchors.verticalCenter: parent.verticalCenter; source: Icons.search; color: Theme.lightForeground }
+    Icon { id: searchIcon; x: 12; anchors.verticalCenter: parent.verticalCenter; source: Icons.search; color: Style.readable(Theme.lightForeground, field.color, 3) }
     TextInput {
         id: input
         anchors { left: searchIcon.right; right: exact.left; leftMargin: 6; rightMargin: 6; verticalCenter: parent.verticalCenter }
@@ -27,21 +27,26 @@ Rectangle {
         enabled: field.open      // a collapsed field must not keep focus or swallow keystrokes
         activeFocusOnTab: true
         Keys.onEscapePressed: field.dismissed()
-        Text { anchors.fill: parent; text: "Search"; color: Theme.lightForeground; font: input.font; visible: !input.text && !input.activeFocus }
+        Text { anchors.fill: parent; text: "Search"; color: Style.readable(Theme.lightForeground, field.color); font: input.font; visible: !input.text && !input.activeFocus }
     }
-    TextMetrics { id: metrics; text: "Exact"; font: input.font }
     ToolButton {
         id: exact
         objectName: "exactSearch"
         anchors { right: closeButton.left; rightMargin: 6; verticalCenter: parent.verticalCenter }
-        width: metrics.advanceWidth + 16
-        height: Math.max(28, metrics.height + 4)
+        width: Math.ceil(caption.implicitWidth) + 16
+        height: Math.max(28, Math.ceil(caption.implicitHeight) + 4)
         enabled: field.open
         activeFocusOnTab: false
-        glyph: metrics.text
-        font: metrics.font
+        font: input.font
         active: field.articles.exactSearch
-        accentText: active && Qt.colorEqual(Theme.accent, Style.activeButtonText(field.color))
+        Text {
+            id: caption
+            anchors.centerIn: parent
+            text: "Exact"
+            font: exact.font
+            color: exact.active ? Style.activeButtonText(field.color) : Style.readable(Theme.foreground, field.color)
+            Accessible.ignored: true
+        }
         label: "Match whole words only (" + KeyMap.label("Ctrl+E") + ")"
         Accessible.role: Accessible.CheckBox
         Accessible.checked: active

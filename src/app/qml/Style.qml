@@ -72,8 +72,14 @@ QtObject {
         return 0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
     }
     function readable(color, surface, minimum = 4.5) {
-        const a = luminance(color), b = luminance(surface)
-        return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) >= minimum ? color : Theme.foreground
+        const bg = luminance(surface)
+        function contrast(ink) {
+            const fg = luminance(ink)
+            return (Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05)
+        }
+        if (contrast(color) >= minimum) return color
+        const normal = contrast(Theme.foreground)
+        return normal >= minimum || normal >= contrast(Theme.brightForeground) ? Theme.foreground : Theme.brightForeground
     }
     function activeButtonText(background) {
         return readable(Theme.accent, Qt.tint(background, Theme.withAlpha(Theme.foreground, fillSelected)))
@@ -81,6 +87,11 @@ QtObject {
     function rowFill(selected, focused, hovered) {
         if (selected) return focused ? desktop.selectionFill : desktop.inactiveFill
         return Theme.withAlpha(Theme.foreground, hovered ? 0.055 : 0)
+    }
+    // A ListView keeps its current item alive even when its edge is clipped away.
+    function focusedRowVisible(view) {
+        const row = view.currentItem
+        return row && row.focused && row.y < view.contentY + view.height && row.y + row.height > view.contentY
     }
 
     // Dialogs and Settings keep Tab focus inside the nearest open surface.

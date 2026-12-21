@@ -43,9 +43,10 @@ TestCase {
             row.model = Object.assign({}, original, {summary: ""})
             verify(!summary.visible)
             compare(row.height, shortHeight)
-            row.model = Object.assign({}, original, {feedTitle: "A very long feed name ".repeat(5),
+            row.model = Object.assign({}, original, {feedTitle: "A very long feed name ".repeat(5) + "\nSecond\nThird\nFourth",
                 title: "Long title ".repeat(15), isStarred: true, publishedAt: 1700000000})
             compare(row.height, shortHeight)
+            compare(source.lineCount, 1)
             compare(title.lineCount, 2)
             verify(!summary.visible)
             verify(title.mapToItem(row, 0, title.paintedHeight).y < row.height)
@@ -85,6 +86,35 @@ TestCase {
             testCase.visible = false
         }
     }
+    function test_generatedLightPalette() {
+        const original = row.model
+        const dark = Theme.dark
+        const motion = Style.reduceMotion
+        try {
+            // Generated Solarized Light has no separate metadata or bright text tokens.
+            const palette = 'accent = "#268bd2"\nselection = "#eee8d5"\nbackground = "#fdf6e3"\nforeground = "#657b83"\n'
+            verify(TestSeed.writeTempFile("colors.toml", palette).length > 0)
+            verify(TestSeed.setTheme(false, 12))
+            Style.reduceMotion = true
+            row.model = Object.assign({}, original, {isRead: true, publishedAt: 1700000000})
+            row.selected = true
+            for (const focused of [true, false]) {
+                row.paneFocused = focused
+                const bg = Style.luminance(row.surface)
+                for (const name of ["storySource", "storyTime", "storySummary", "storyTitle"]) {
+                    const fg = Style.luminance(findChild(row, name).color)
+                    const ratio = (Math.max(bg, fg) + 0.05) / (Math.min(bg, fg) + 0.05)
+                    verify(ratio >= 4.5, name + " contrast " + ratio)
+                }
+            }
+        } finally {
+            row.selected = row.paneFocused = false
+            row.model = original
+            Style.reduceMotion = motion
+            TestSeed.clearDesktopLibrary(0, dark)
+        }
+    }
+
     function test_unsupportedSwipesStayClosed() {
         const account = TestSeed.addRemoteAccount() // unknown provider
         const original = row.model
