@@ -1631,7 +1631,7 @@ TestCase {
             const more = findChild(bar, "moreCommands")
             const menu = findChild(bar, "commandMenu")
             verify(!!menu && !!more && more.visible)
-            const read = findItem(bar, c => c.iconSource === Icons.circle || c.iconSource === Icons.check)
+            const read = findChild(bar, "markButton")
             const copy = findItem(bar, c => c.iconSource === Icons.link)
             const external = findItem(bar, c => c.iconSource === Icons.external)
             const position = b => b.mapToItem(bar, 0, 0).x
@@ -1696,6 +1696,38 @@ TestCase {
             App.settings.reduceMotion = motion
             App.settings.bionic = bionic
             TestSeed.setTheme(true, 12)
+            windowsPreview = false
+        }
+    }
+
+    function test_windowsSearchAfterWebsite() {
+        const motion = App.settings.reduceMotion
+        try {
+            windowsPreview = true
+            App.settings.reduceMotion = true
+            const win = makeWin(1280, true)
+            activate(win)
+            const list = win.parts.list
+            list.activate(0)
+            keyClick(Qt.Key_F, Qt.ControlModifier)
+            keyClick("a")
+            const input = win.activeFocusItem
+            win.focusPane(2)
+            keyClick(Qt.Key_Right)
+            verify(win.browserOpen && win.focusedPane === 3)
+            mouseClick(input)
+            verify(input.activeFocus && win.typing)
+            win.width = 480
+            tryCompare(win, "mode", 1)
+            keyClick("/")
+            compare(list.searchText, "a/")
+            compare(win.focusedPane, 2)
+            compare(win.activeFocusItem, input)
+            keyClick(Qt.Key_Escape)
+            verify(!list.searchOpen && list.activeFocus && win.browserOpen)
+        } finally {
+            App.settings.reduceMotion = motion
+            App.articles.searchQuery = ""
             windowsPreview = false
         }
     }
@@ -1788,7 +1820,12 @@ TestCase {
             if (Qt.platform.os === "windows") {
                 win.showMaximized()
                 tryCompare(win, "visibility", Window.Maximized)
-                checkFrame(true, search.parent.fits ? null : input)
+                // Maximizing can drop the compositor's caption buttons. Wait
+                // for the restored system frame or the new extended frame.
+                tryVerify(() => TestSeed.captionHits(win, input.mapToItem(null, 0, 0)).maximize)
+                checkFrame(true, within(input, list) ? input : null)
+                compare(win.activeFocusItem, input)
+                compare(list.searchText, "a/")
                 win.showNormal()
                 tryCompare(win, "visibility", Window.Windowed)
                 checkFrame(false)

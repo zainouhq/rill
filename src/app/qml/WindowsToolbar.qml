@@ -31,6 +31,7 @@ Rectangle {
     Connections {
         target: bar.Window.window
         function onVisibilityChanged() { Qt.callLater(bar.updateFrame) }
+        function onActiveChanged() { if (bar.Window.window.active) Qt.callLater(bar.updateFrame) }
     }
 
     Text {

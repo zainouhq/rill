@@ -9,6 +9,31 @@
 #include <dwmapi.h>
 #include <windowsx.h>
 
+namespace {
+int resizeBorder(UINT dpi) {
+    return GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+}
+
+// Some Windows desktops stop providing the extended caption when maximized.
+// Check DWM itself before keeping that layout. Never synthesize button hits.
+bool hasCaptionButtons(HWND hwnd, UINT dpi) {
+    RECT outer{};
+    if (!GetWindowRect(hwnd, &outer)) return false;
+    const int y = outer.top + resizeBorder(dpi) + GetSystemMetricsForDpi(SM_CYCAPTION, dpi) / 2;
+    bool minimize = false, maximize = false, close = false;
+    for (int offset = 8; offset < 180; offset += 8) {
+        LRESULT hit = 0;
+        const int x = outer.right - MulDiv(offset, dpi, 96);
+        if (!DwmDefWindowProc(hwnd, WM_NCHITTEST, 0, MAKELPARAM(x, y), &hit)) continue;
+        if (hit == HTMINBUTTON) minimize = true;
+        if (hit == HTMAXBUTTON) maximize = true;
+        if (hit == HTCLOSE) close = true;
+        if (minimize && maximize && close) return true;
+    }
+    return false;
+}
+}
+
 // Qt 6.9's ExpandedClientAreaHint paints its own buttons. Keep the decorated
 // HWND and let DWM draw and hit-test the real buttons, including Snap Layouts.
 class WindowsCaption::Frame : public QObject, public QAbstractNativeEventFilter {
@@ -51,8 +76,7 @@ public:
             return false; // system side and bottom resize borders
         const auto pos = QPointF(point.x, point.y) / search->window()->devicePixelRatio();
         if (!search->parentItem() || pos.y() >= search->parentItem()->height()) return false;
-        const UINT dpi = GetDpiForWindow(hwnd);
-        const int border = GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+        const int border = resizeBorder(GetDpiForWindow(hwnd));
         if (!IsZoomed(hwnd) && point.y < border) {
             *result = point.x < border ? HTTOPLEFT : point.x >= client.right - border ? HTTOPRIGHT : HTTOP;
         } else {
@@ -84,15 +108,21 @@ bool WindowsCaption::configure(QQuickItem* search, bool requested, bool dark) {
     }
     // DWM clips the system buttons (including their hit targets) to this
     // margin. Use the complete native caption, even at fractional DPI.
-    const int top = requested ? GetSystemMetricsForDpi(SM_CYCAPTION, dpi)
-                                + GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi)
-                                + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi) : 0;
+    int top = requested ? GetSystemMetricsForDpi(SM_CYCAPTION, dpi) + resizeBorder(dpi) : 0;
     const int previous = m_frame->topMargin;
-    if (top == previous) return top > 0;
+    if (!top && !previous) return false;
+    // DWM may recreate the non-client area on activation or maximize at
+    // unchanged DPI. Reapply the margin, but only relayout on mode changes.
     const MARGINS margins{0, 0, top, 0};
     if (FAILED(DwmExtendFrameIntoClientArea(hwnd, &margins)) && top) return previous > 0;
+    if (top && IsZoomed(hwnd) && !hasCaptionButtons(hwnd, dpi)) {
+        const MARGINS normal{};
+        DwmExtendFrameIntoClientArea(hwnd, &normal);
+        top = 0;
+        if (!previous) return false;
+    }
     m_frame->topMargin = top;
-    if (previous && top) return true; // changed DPI, same client layout
+    if (previous && top) return true;
     const QSize size = window->size();
     if (!SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
                       SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)) {
@@ -101,7 +131,7 @@ bool WindowsCaption::configure(QQuickItem* search, bool requested, bool dark) {
         m_frame->topMargin = previous;
         return previous > 0;
     }
-    if (!IsZoomed(hwnd) && !IsIconic(hwnd) && window->size() != size)
+    if (!IsZoomed(hwnd) && !IsIconic(hwnd) && !IsWindowArranged(hwnd) && window->size() != size)
         window->resize(size);
     return top > 0;
 }

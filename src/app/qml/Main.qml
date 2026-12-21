@@ -50,7 +50,9 @@ ApplicationWindow {
     // Tab can cross panes without going through moveFocus. Keep the button's
     // own Enter/Space handling, but send navigation keys to its pane.
     onActiveFocusItemChanged: {
-        if (!(activeFocusItem instanceof ToolButton || activeFocusItem instanceof TextInput) || modal || browserOpen) return
+        // A click back into an open query must keep its pane on the stack
+        // even while the selected story's website is still open.
+        if (modal || !(activeFocusItem instanceof TextInput || (!browserOpen && activeFocusItem instanceof ToolButton))) return
         for (let item = activeFocusItem; item; item = item.parent) {
             if (item === sidebar) { focusedPane = 1; return }
             if (item === articleList || item === windowsToolbar.searchHost) { focusedPane = 2; return }
