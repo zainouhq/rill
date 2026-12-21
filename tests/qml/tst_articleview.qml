@@ -57,8 +57,6 @@ Item {
         }
         function init() { TestSeed.resetArticles(); TestSeed.clearOpenedUrls(); toastSpy.clear(); endSpy.clear(); Style.reduceMotion = false }
         function cleanup() {
-            // Until the Highlights fade finishes its backdrop still owns pointer input.
-            tryVerify(() => !highlightsDlg.visible)
             view.closeBrowser()
             view.browserLoads = true
             view.articleId = 0
@@ -69,6 +67,8 @@ Item {
             App.settings.resetReadingTypography()
             App.settings.listWidth = 320
             root.width = 900
+            // The closing backdrop still consumes clicks until its fade ends.
+            tryCompare(highlightsDlg, "visible", false)
         }
 
         function images(prefix) {
@@ -1114,10 +1114,18 @@ Item {
         }
         // L5: a document over Chromium's ~2 MB data: URL cap failed silently.
         function test_tooLargeArticleShowsAMessage() {
+            const valid = fixture("Working", paragraphs(), "https://example.test/ok")
+            open(valid)
+            tryVerify(() => view.column && view.shownDocument === String(view.renderGeneration))
             open(fixture("Huge", "<p>" + "x".repeat(2200000) + "</p>", "https://example.test/huge"))
             tryVerify(() => view.loadFailed, 5000)
-            open(App.articles.articleIdAt(0))
+            verify(!web().visible)    // Chromium still holds the previous story underneath
+            verify(!view.scrollTarget())
+            verify(find(view, o => o.visible && typeof o.text === "string" && o.text.includes("too large to display")))
+            open(valid)
+            tryVerify(() => web().visible && view.column && view.shownDocument === String(view.renderGeneration))
             verify(!view.loadFailed)
+            compare(topParagraph(), "p0")
         }
         function test_failedLoadCannotSettleNextArticle_data() {
             return [{tag: "different URLs", url: "https://example.test/next"},
@@ -1204,12 +1212,20 @@ Item {
                 compare(firstVisibleBlock, savedBlock)
             }
         }
-        function test_positionWaitsForCurrentViewport() {
+        function test_positionWaitsForCurrentViewport_data() {
+            return [{tag: "reader", website: false}, {tag: "under Website", website: true}]
+        }
+        function test_positionWaitsForCurrentViewport(data) {
             Style.reduceMotion = true
             open(fixture("Pending viewport", paragraphs(), "https://example.test/pending"))
             tryVerify(() => view.shownDocument !== "" && !view.settling)
             appJs("document.getElementById('p70').scrollIntoView(); scrollBy(0, 30); 1")
             const position = appJs(view.readingPosition)
+            if (data.website) {
+                view.browserLoads = false
+                verify(view.openBrowser())
+                verify(!web().readerVisible)
+            }
             const script = view.settleScript(position, Number(view.shownDocument))
             // Chromium can parse the right document before exposing its new viewport.
             // Supply those dimensions to its first two polls in the real renderer.
@@ -1217,11 +1233,141 @@ Item {
             compare(appJs("((innerWidth,innerHeight) => " + script + ")(0,0)"), false)
             compare(appJs("((innerWidth) => " + script + ")(400)"), false)
             compare(topParagraph(), "p0")
+            if (data.website) view.closeBrowser()
             verify(appJs(script))
             compare(topParagraph(), "p70")
             appJs("document.getElementById('p80').scrollIntoView(); 1")
             verify(appJs(script))
             compare(topParagraph(), "p80")
+        }
+        function test_positionAtFractionalViewport() {
+            Style.reduceMotion = true
+            root.width = 480
+            const id = savedWith(paragraphs())
+            try {
+                openSaved(id)
+                compare(web().width, 480)
+                appJs("document.getElementById('p70').scrollIntoView(); scrollBy(0, 30); 1")
+                selectParagraph(70)
+                view.highlightSelection(false)
+                tryVerify(() => view.highlights.length === 1)
+                const mark = view.highlights[0], doc = view.shownDocument
+                const script = view.settleScript(appJs(view.readingPosition), Number(doc))
+                appJs("delete window.rillSettled; scrollTo(0, 0); 1")
+                // Qt 6.9.3 at 125% reported 480 logical pixels and a settled
+                // 482 CSS pixel viewport. A previous width must still wait.
+                const probe = width => appJs("((innerWidth,innerHeight) => " + script + ")(" + width + ",576)")
+                const bounds = width => ({document: doc, viewport: width, left: 24, width: width - 48})
+                for (const width of [700, 477, 483]) {
+                    verify(!probe(width))
+                    verify(!view.viewportReady(bounds(width)))
+                }
+                compare(topParagraph(), "p0")
+                verify(probe(482))
+                compare(topParagraph(), "p70")
+                view.column = null
+                view.updateColumn(id, doc, bounds(482))
+                verify(view.column !== null)
+                for (const label of ["articleHeadline", "articleByline"]) {
+                    const item = findChild(view, label)
+                    verify(Math.abs(item.mapToItem(view, 0, 0).x - 24 * 480 / 482) <= 1)
+                    verify(Math.abs(item.width - 434 * 480 / 482) <= 1)
+                }
+                appJs("document.getElementById('p80').scrollIntoView(); scrollBy(0, 30); 1")
+                verify(probe(482))
+                placedAfter(() => { App.settings.readingStyle = "classic" })
+                compare(view.articleId, id)
+                compare(topParagraph(), "p80")
+                compare(markedText(mark.id), mark.quote)
+            } finally {
+                view.articleId = 0
+                TestSeed.clearReadLater()
+            }
+        }
+        function test_positionAfterSnapshotTimeout_data() {
+            return [{tag: "reader", website: false}, {tag: "under Website", website: true},
+                    {tag: "different article", website: true, switchStory: true}]
+        }
+        function test_positionAfterSnapshotTimeout(data) {
+            const url = "https://example.test/paused"
+            const id = fixture("Waiting", paragraphs(), url)
+            const next = data.switchStory ? fixture("Another story", paragraphs(), url) : id
+            open(id)
+            tryVerify(() => view.column && !view.settling && !web().loading)
+            appJs("document.getElementById('p70').scrollIntoView(); scrollBy(0, 30); 1")
+            compare(topParagraph(), "p70")
+            let pending = null, opacity = 0
+            const stall = function() {
+                if (!view.settling || pending) return
+                pending = view.settling
+                opacity = snapshot().opacity
+                if (data.website) {
+                    view.browserLoads = false
+                    view.openBrowser()
+                }
+                // Expire the existing poll budget with no usable viewport.
+                root.width = 0
+                pending.ticks = Number.MAX_SAFE_INTEGER
+            }
+            view.settlingChanged.connect(stall)
+            try {
+                App.settings.readingStyle = "classic"
+                tryVerify(() => !!pending && snapshot().opacity === 0 && view.renderedKey === view.renderKey && !web().loading)
+                compare(opacity, 1)
+                verify(pending.position)
+                compare(view.browserOpen, data.website)
+                tryVerify(() => appJs("document.querySelector('head meta[name=rill-document]')?.content") === String(pending.document))
+                compare(view.shownDocument, "")
+                verify(!appJs("window.rillSettled"))
+                if (data.switchStory) view.articleId = next
+                root.width = 1280
+                view.closeBrowser()
+                tryVerify(() => !view.settling && view.shownDocument === String(view.renderGeneration) && view.column && view.column.left > 250)
+                compare(view.articleId, next)
+                compare(topParagraph(), data.switchStory ? "p0" : "p70")
+                verify(appJs("getComputedStyle(document.body).fontFamily").endsWith("sans-serif"))
+                appJs("document.getElementById('p80').scrollIntoView(); scrollBy(0, 30); 1")
+                root.width = 1440
+                tryVerify(() => view.column.left > 350)
+                compare(topParagraph(), "p80")
+            } finally {
+                view.settlingChanged.disconnect(stall)
+            }
+        }
+        function test_documentReadyBetweenLastPollAndTimeout() {
+            const id = savedWith(paragraphs())
+            try {
+                openSaved(id)
+                appJs("document.getElementById('p70').scrollIntoView(); scrollBy(0, 30); 1")
+                selectParagraph(70)
+                view.highlightSelection(false)
+                tryVerify(() => view.highlights.length === 1)
+                const mark = view.highlights[0]
+                const position = appJs(view.readingPosition)
+                verify(position)
+                view.render(false, position)
+                // Simulate the last probe still seeing the previous document.
+                // The new document becomes available before the timeout tick.
+                const pending = view.settling, doc = pending.document
+                pending.document = -1
+                tryVerify(() => pending.ticks > 1 && !web().loading
+                          && appJs("document.querySelector('head meta[name=rill-document]')?.content") === String(doc))
+                compare(topParagraph(), "p0")
+                compare(marks().length, 0)
+                pending.ticks = Number.MAX_SAFE_INTEGER
+                pending.document = doc
+                view.resumeSettlement()
+                tryVerify(() => view.shownDocument === String(doc) && view.highlights !== null)
+                compare(topParagraph(), "p70")
+                compare(markedText(mark.id), mark.quote)
+                appJs("document.getElementById('p80').scrollIntoView(); scrollBy(0, 30); 1")
+                root.width = 1280
+                tryVerify(() => view.column.left > 250)
+                compare(topParagraph(), "p80")
+            } finally {
+                view.articleId = 0
+                TestSeed.clearReadLater()
+            }
         }
         function test_bylineKeepsPlainMetadataAndLocalTime() {
             Style.reduceMotion = true
@@ -1266,9 +1412,14 @@ Item {
             const title = findChild(view, "articleHeadline")
             appJs("document.getElementById('p70').scrollIntoView(); scrollBy(0, 30); 1")
             compare(topParagraph(), "p70")
+            verify(appJs("scrollBy(300, 0); scrollX > 24"))
             for (const width of [400, 670, 780, 1100]) {
                 root.width = width
                 tryVerify(() => Math.abs(appJs("innerWidth") - width) <= 1)
+                if (width === 400) {
+                    verify(appJs("scrollX > 24"))
+                    appJs("scrollTo(0, scrollY); 1")
+                }
                 compare(topParagraph(), "p70")
                 const bounds = appJs("(() => {const r=document.querySelector('.rill-body').getBoundingClientRect();return [r.left,r.width]})()")
                 tryVerify(() => Math.abs(title.mapToItem(view, 0, 0).x - bounds[0]) <= 1
@@ -1385,8 +1536,8 @@ Item {
                 compare(App.tagArticle(saved, "Travel").error, "")
                 const code = "<pre><code>" + "const sample = 1; ".repeat(100) + "</code></pre>"
                 const intro = "<p>Reading starts here.</p>"
-                verify(TestSeed.setSavedContent(saved, (data.byline ? "<div>" + intro + "</div>" : intro)
-                                               + "<h2>Section</h2><p>Text</p>" + code))
+                verify(TestSeed.setSavedContent(saved, (data.byline ? "<article><section><div>" + intro + "</div></section></article>" : intro)
+                                               + "<h2>Section</h2><section><p id='later'>Text</p></section>" + code))
                 openSaved(saved)
                 if (data.byline)
                     view.info = Object.assign({}, view.info, {author: data.sample})
@@ -1401,7 +1552,12 @@ Item {
                 compare(bar.height, Style.toolbarHeight)
                 verify(bar.height >= 49)
                 verify(headline.mapToItem(view, 0, 0).y >= bar.height)
-                verify(headline.font.pixelSize > parseFloat(appJs("getComputedStyle(document.querySelector('h2')).fontSize")))
+                // At the largest setting in a short pane a complete line of
+                // article text takes priority over the nominal headline size.
+                if (!data.fontSize)
+                    verify(headline.fontInfo.pixelSize > parseFloat(appJs("getComputedStyle(document.querySelector('h2')).fontSize")))
+                verify(headline.fontInfo.pixelSize >= headline.minimumPixelSize)
+                verify(appJs("parseFloat(getComputedStyle(document.getElementById('later')).marginTop) > 0"))
                 compare(headline.effectiveHorizontalAlignment, data.sample ? Text.AlignLeft : Text.AlignRight)
                 const byline = findChild(view, "articleByline")
                 const source = findChild(view, "articleSource")
