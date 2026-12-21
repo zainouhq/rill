@@ -16,7 +16,7 @@ Dialog {
             Column {
                 id: group
                 required property var modelData
-                width: groups.width
+                width: parent.width
                 spacing: 8
                 Text {
                     objectName: "shortcutGroup"
@@ -31,7 +31,7 @@ Dialog {
                     Grid {
                         id: binding
                         required property var modelData
-                        width: group.width
+                        width: parent.width
                         columns: width < Style.fit(360) ? 1 : 2
                         columnSpacing: 12
                         rowSpacing: 2

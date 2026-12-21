@@ -209,7 +209,7 @@ Dialog {
     TextField {
         id: category
         objectName: "subscriptionCategory"
-        visible: !!dlg.remote && dlg.remote.canMove && !dlg.removing
+        visible: !!dlg.remote && dlg.remote.canMove === true && !dlg.removing
         enabled: !dlg.busy
         width: parent.width
         height: Style.fit(32)

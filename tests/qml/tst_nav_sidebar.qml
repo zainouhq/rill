@@ -313,6 +313,19 @@ Item {
             tryVerify(() => win.active)
             try {
                 App.accountFilter = account
+                // The same card edits feeds and categories. A feed's destination
+                // must leave the Tab order when the next editor is for a category.
+                const feed = role(rowOf("feed", "Remote feed"), 5)
+                verify(feed > 0)
+                App.selectView(5, feed)
+                win.focusPane(1)
+                keyClick(Qt.Key_F2)
+                tryVerify(() => win.modal)
+                const category = findChild(win.contentItem, "subscriptionCategory")
+                keyClick(Qt.Key_Tab)
+                verify(category.inputFocused)
+                keyClick(Qt.Key_Escape)
+                verify(!win.modal)
                 App.selectView(4, id)
                 compare(App.viewId, id)
                 win.focusPane(1)
@@ -324,6 +337,10 @@ Item {
                 tryVerify(() => title.inputFocused)
                 compare(title.text, "World")
                 verify(!findChild(win.contentItem, "subscriptionCategory").visible)
+                keyClick(Qt.Key_Tab)
+                compare(win.activeFocusItem.label, "Cancel (Esc)")
+                keyClick(Qt.Key_Backtab)
+                verify(title.inputFocused)
                 title.text = " "
                 keyClick(Qt.Key_Return)
                 verify(win.modal)

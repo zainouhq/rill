@@ -329,7 +329,7 @@ FocusScope {
                             }
                         }
                     }
-                    SettingRow { label: "Bionic Reading"; hint: "Shift+B toggles this setting"
+                    SettingRow { label: "Bionic Reading"; hint: KeyMap.label("Shift+B") + " toggles this setting"
                         Toggle { label: "Bionic Reading"; checked: App.settings.bionic; onToggled: function(c) { App.settings.bionic = c } } }
                 }
 
@@ -344,16 +344,7 @@ FocusScope {
                         Toggle { label: "Show hidden articles"; objectName: "showHidden"; checked: App.settings.showHidden; onToggled: function(c) { App.settings.showHidden = c } }
                     }
                     Repeater {
-                        id: rules
                         model: App.hideRules
-                        onItemAdded: function(index, item) {
-                            if (index !== page.focusRule) return
-                            const part = item.part(page.focusPart)
-                            page.focusRule = -1
-                            // Active at once while Settings has focus. Behind the rule editor, it is
-                            // where focus returns when the editor closes.
-                            part.focus = true
-                        }
                         SettingRow {
                             id: ruleRow
                             required property int index
@@ -363,7 +354,13 @@ FocusScope {
                             hint: (modelData.regex ? "Regular expression" : "Words") + " in "
                                   + (modelData.title && modelData.summary ? "titles and summaries" : modelData.title ? "titles" : "summaries")
                                   + (modelData.enabled ? "" : " · off")
-                            function part(name) { return name === "edit" ? edit : enabledToggle }
+                            Component.onCompleted: {
+                                if (index !== page.focusRule) return
+                                page.focusRule = -1
+                                // Keep focus inside Settings without taking it from the editor.
+                                const target = page.focusPart === "edit" ? edit : enabledToggle
+                                target.focus = true
+                            }
                             Toggle {
                                 id: enabledToggle
                                 label: "Enable rule " + ruleRow.modelData.pattern
@@ -453,16 +450,22 @@ FocusScope {
                     title: "OPML"
                     Heading { text: "Import and export" }
                     SettingRow { label: "Import OPML"; hint: "shows what will be added to Local or a FreshRSS or Miniflux account before anything is written"
-                        Dialog.Action { glyph: "Choose file"; label: "Choose file"; onClicked: page.chooseImport() } }
+                        Dialog.Action { glyph: "Choose file"; label: glyph; Accessible.name: "Choose OPML file to import"; onClicked: page.chooseImport() } }
                     // One row per account: an export holds only that account's subscriptions.
                     Repeater {
                         model: page.exportChoices
                         SettingRow {
+                            id: exportRow
                             required property var modelData
                             labelName: "exportOpml"
                             label: "Export OPML"
                             hint: modelData.name + " subscriptions"
-                            Dialog.Action { glyph: "Choose file"; label: "Choose file"; onClicked: { exportDialog.accountId = modelData.id; exportDialog.open() } }
+                            Dialog.Action {
+                                glyph: "Choose file"
+                                label: glyph
+                                Accessible.name: "Export " + exportRow.modelData.name + " subscriptions as OPML"
+                                onClicked: { exportDialog.accountId = exportRow.modelData.id; exportDialog.open() }
+                            }
                         }
                     }
                 }

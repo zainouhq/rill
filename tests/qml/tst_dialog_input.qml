@@ -437,8 +437,8 @@ Item {
                 root.height = 400
                 addFeed.show()
                 tryCompare(addFeed, "opacity", 1)
-                const url = field(addFeed, "Website or feed URL")
-                const submit = button(addFeed, "Add (Enter)")
+                const url = root.field(addFeed, "Website or feed URL")
+                const submit = root.button(addFeed, "Add (Enter)")
                 compare(submit.glyph, "Subscribe")
                 verify(!submit.enabled)
                 const combo = findChild(addFeed, "subscriptionAccount")
@@ -453,10 +453,10 @@ Item {
                 verify(url.inputFocused)
                 url.text = "https://alpha.example/feed"
                 keyClick(Qt.Key_Return)
-                compare(errorText(addFeed), "Already subscribed or invalid URL")
+                compare(root.errorText(addFeed), "Already subscribed or invalid URL")
                 verify(addFeed.open && url.inputFocused)
                 url.text = feed
-                compare(errorText(addFeed), "")
+                compare(root.errorText(addFeed), "")
                 for (let i = 0; i < 6 && !submit.activeFocus; ++i) keyClick(Qt.Key_Tab)
                 verify(submit.activeFocus && submit.enabled)
                 const viewport = findChild(addFeed, "dialogContent")
