@@ -163,9 +163,23 @@ private slots:
              "INSERT INTO feeds(id,account_id,folder_id,url,title) VALUES(10,2,5,'https://b.example/rss','B')",
              "INSERT INTO articles(id,feed_id,guid,title,published_at,fetched_at,is_read) "
              "VALUES(9,8,'a','A',1,1,0),(11,10,'b','B',1,1,0),(12,10,'c','C',1,1,1)"});
+        // Apple SQLite may retain both sidecars even after the last writable
+        // connection closes (PERSIST_WAL). Observe this library's own policy.
+        const bool persistentWal = QFile::exists(path + "-wal") && QFile::exists(path + "-shm");
+        QFile library(path);
+        QVERIFY(library.open(QIODevice::ReadOnly));
+        const auto before = library.readAll();
+        library.close();
         {
             Store s; QString error;
             QVERIFY2(s.openSnapshot(path, &error), qPrintable(error));
+            const auto snapshots = QSqlDatabase::connectionNames().filter("rill_");
+            QCOMPARE(snapshots.size(), 1);
+            const auto db = QSqlDatabase::database(snapshots.first());
+            QCOMPARE(db.databaseName(), path);
+            QSqlQuery write(db);
+            QVERIFY(!write.exec("UPDATE articles SET is_read=1 WHERE id=9"));
+            QCOMPARE(write.lastError().nativeErrorCode(), QStringLiteral("8")); // SQLITE_READONLY
             QCOMPARE(s.unreadTotal(0), std::optional<qint64>(2));
             QCOMPARE(s.unreadTotal(2), std::optional<qint64>(1));
             const auto feeds = s.feedSummaries(0);
@@ -183,7 +197,7 @@ private slots:
             QVERIFY(accounts->at(1).authToken.isEmpty());
             QVERIFY(s.accountSummaries(99)->isEmpty());
         }
-        // A read-only connection leaves an empty log, removed once nothing else uses the library.
+        // Cleanup must leave the log alone while another connection holds it.
         QVERIFY(QFile::exists(path + "-wal"));
         auto holder = QSqlDatabase::addDatabase("QSQLITE", "holder");
         holder.setDatabaseName(path);
@@ -197,7 +211,12 @@ private slots:
         QVERIFY(!QFile::exists(path + "-wal") || QFileInfo(path + "-wal").size() == 0);
         { Store s; QVERIFY(s.openSnapshot(path)); }
         Store::removeIdleWal(path);
-        QVERIFY(!QFile::exists(path + "-wal") && !QFile::exists(path + "-shm"));
+        QCOMPARE(QFile::exists(path + "-wal"), persistentWal);
+        QCOMPARE(QFile::exists(path + "-shm"), persistentWal);
+        if (persistentWal) QCOMPARE(QFileInfo(path + "-wal").size(), 0);
+        QVERIFY(library.open(QIODevice::ReadOnly));
+        QCOMPARE(library.readAll(), before);
+        library.close();
 
         sql({"UPDATE schema_version SET version=1"});
         Store old; QString error;
