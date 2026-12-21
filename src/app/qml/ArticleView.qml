@@ -214,19 +214,34 @@ Rectangle {
     readonly property string columnScript: "(() => {const m=document.querySelector('head meta[name=\"rill-document\"]'),"
         + "body=document.querySelector('body > .rill-body');if(!m||!body)return null;"
         + "const r=body.getBoundingClientRect();return {document:m.content,left:r.left,width:r.width,viewport:innerWidth}})()"
-    function updateColumn(id, doc, bounds) {
+    function updateColumn(id, doc, bounds, attempt = 0) {
         if (id !== articleId || doc !== shownDocument || !bounds || bounds.document !== doc
                 || !(bounds.viewport > 0) || !(bounds.width > 0) || bounds.left < 0
                 || bounds.left + bounds.width > bounds.viewport + 1) return
-        if (Math.abs(bounds.viewport * web.zoomFactor - web.width) > Math.max(1, web.zoomFactor)) return
+        // Qt can resize before Chromium. An overflowing table may keep contentsSize
+        // constant, so wait for the viewport itself, bounded as for a new document.
+        if (Math.abs(bounds.viewport * web.zoomFactor - web.width) > Math.max(1, web.zoomFactor)) {
+            if (web.readerVisible && attempt < 100) {
+                columnRetry.attempt = attempt + 1
+                columnRetry.restart()
+            }
+            return
+        }
+        columnRetry.stop()
         const scale = web.width / bounds.viewport
         column = { left: bounds.left * scale, width: bounds.width * scale }
     }
-    function measureColumn() {
+    Timer {
+        id: columnRetry
+        interval: settle.interval
+        property int attempt: 0
+        onTriggered: pane.measureColumn(attempt)
+    }
+    function measureColumn(attempt = 0) {
         if (!shownDocument || !web.readerVisible || web.width <= 0) return
         const id = articleId, doc = shownDocument
         web.runJavaScript(columnScript, WebEngineScript.ApplicationWorld, function(bounds) {
-            if (web.readerVisible) pane.updateColumn(id, doc, bounds)
+            if (web.readerVisible) pane.updateColumn(id, doc, bounds, attempt)
         })
     }
 
@@ -364,6 +379,7 @@ Rectangle {
         renderedKey = renderKey
         restyleQueued = false
         highlights = null
+        columnRetry.stop()
         shownDocument = ""
         settling = displayedContent ? { id: articleId, document: renderGeneration, position: articleId > 0 ? position : null,
                                         shot: snapshot.opacity > 0 ? snapshotId : -1, ticks: 0 } : null
@@ -658,10 +674,6 @@ Rectangle {
             readonly property bool readerVisible: visible && !!Window.window && Window.window.visible
             onReaderVisibleChanged: if (readerVisible) Qt.callLater(pane.measureColumn)
             onWidthChanged: Qt.callLater(pane.measureColumn)
-            // A late image or a header reflow can change height alone. Only a
-            // change in the renderer's width can invalidate the column here.
-            readonly property real contentWidth: contentsSize.width
-            onContentWidthChanged: Qt.callLater(pane.measureColumn)
             onZoomFactorChanged: Qt.callLater(pane.measureColumn)
             onNavigationRequested: function(request) {
                 // The article body is set via setHtml (a data: URL) as the one navigation we

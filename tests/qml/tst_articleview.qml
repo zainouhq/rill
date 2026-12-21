@@ -1191,19 +1191,22 @@ Item {
         }
         function test_columnResizeKeepsReadingPosition() {
             Style.reduceMotion = true
-            const id = fixture("Changing width", paragraphs(), "https://example.test/resize")
+            // A wide table can keep contentsSize.width fixed across viewport changes.
+            const table = "<table><tr>" + "<td>1</td>".repeat(80) + "</tr></table>"
+            const id = fixture("Changing width", paragraphs() + table, "https://example.test/resize")
             open(id)
             tryVerify(() => view.shownDocument !== "" && !view.settling)
             const doc = view.shownDocument
             const title = findChild(view, "articleHeadline")
             appJs("document.getElementById('p70').scrollIntoView(); scrollBy(0, 30); 1")
             compare(topParagraph(), "p70")
-            for (const width of [400, 780, 1100]) {
+            for (const width of [400, 670, 780, 1100]) {
                 root.width = width
                 tryVerify(() => Math.abs(appJs("innerWidth") - width) <= 1)
                 compare(topParagraph(), "p70")
-                const left = appJs("document.querySelector('.rill-body').getBoundingClientRect().left")
-                tryVerify(() => Math.abs(title.mapToItem(view, 0, 0).x - left) <= 1)
+                const bounds = appJs("(() => {const r=document.querySelector('.rill-body').getBoundingClientRect();return [r.left,r.width]})()")
+                tryVerify(() => Math.abs(title.mapToItem(view, 0, 0).x - bounds[0]) <= 1
+                             && Math.abs(title.width - bounds[1]) <= 1)
                 compare(view.shownDocument, doc)
                 compare(view.articleId, id)
             }
