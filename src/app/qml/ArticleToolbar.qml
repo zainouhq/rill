@@ -161,6 +161,11 @@ Rectangle {
         id: overflow
         objectName: "commandMenu"
         modal: true
+        // Closing the popup does not necessarily cancel a pending activation.
+        // Keep the command attached to the story that opened the menu.
+        property int openedFor: -1
+        onAboutToShow: openedFor = bar.targetGeneration
+        readonly property bool current: openedFor === bar.targetGeneration && bar.visible && bar.enabled && bar.windows
         // The account permission message is longer than the action itself.
         width: Math.max(Style.fit(244), Math.ceil(readCommand.implicitWidth))
         background: Rectangle { radius: 5; color: Theme.lighterBackground; border.color: Style.divider }
@@ -168,17 +173,17 @@ Rectangle {
             objectName: "toggleBionic"
             icon.source: bionicButton.iconSource
             text: (bar.bionic ? "Disable " : "Enable ") + bionicButton.label
-            onTriggered: bionicButton.clicked()
+            onTriggered: if (overflow.current) bionicButton.clicked()
         }
         MenuEntry {
             id: readCommand
             icon.source: mark.iconSource
             text: mark.label
             enabled: mark.enabled
-            onTriggered: mark.clicked()
+            onTriggered: if (overflow.current && mark.enabled) mark.clicked()
         }
-        MenuEntry { icon.source: copy.iconSource; text: copy.label; onTriggered: copy.clicked() }
-        MenuEntry { icon.source: Icons.external; text: "Open in background (B)"; onTriggered: bar.openRequested(true) }
+        MenuEntry { icon.source: copy.iconSource; text: copy.label; onTriggered: if (overflow.current) copy.clicked() }
+        MenuEntry { icon.source: Icons.external; text: "Open in background (B)"; onTriggered: if (overflow.current) bar.openRequested(true) }
     }
     Text {
         anchors { left: bar.grouped ? reading.right : actions.right; right: bar.grouped ? actions.left : links.left; margins: 8; verticalCenter: parent.verticalCenter }

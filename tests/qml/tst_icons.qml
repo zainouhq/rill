@@ -87,6 +87,13 @@ Item {
                 tryVerify(() => !menu.visible)
                 mouseRelease(root, point.x, point.y)
                 compare(copies.count, 1)
+                // A platform menu can deliver its activation after close.
+                // Returning to the original story does not renew the press.
+                bar.info = {id: 1, canStar: true, canMarkRead: true}
+                held.triggered()
+                compare(copies.count, 1)
+                mouseClick(entry("Copy link"))
+                compare(copies.count, 2)
             } finally {
                 bar.info = original
                 bar.LayoutMirroring.enabled = false
