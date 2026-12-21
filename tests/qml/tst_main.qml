@@ -359,6 +359,8 @@ TestCase {
             activate(win)
             win.showArticle(id)
             tryVerify(() => TestSeed.imageRequests().length === start + 1)
+            const view = win.parts.view
+            const initial = view.renderGeneration
             win.parts.settings.show()
             const toggle = findChild(win.parts.settings, "remoteImages")
             toggle.forceActiveFocus()
@@ -371,12 +373,27 @@ TestCase {
             verify(!App.settings.remoteImages)
             win.parts.settings.close()
             tryVerify(() => !win.parts.settings.visible)
+            // Closing Settings can beat the position capture and blocked render.
+            // The grant is disabled until the article can accept another action.
+            readers.waitForDocument(view)
+            compare(view.articleId, id)
+            verify(view.renderGeneration > initial)
+            const blocked = view.shownDocument
+            compare(blocked, String(view.renderGeneration))
+            const once = findChild(view, "loadImagesOnce")
+            verify(once.visible && once.enabled && !view.imagesOnce)
             compare(TestSeed.imageRequests().length, start + 1)
-            mouseClick(findChild(win.parts.view, "loadImagesOnce"))
+            mouseClick(once)
             tryVerify(() => TestSeed.imageRequests().length === start + 2)
+            readers.waitForDocument(view)
+            verify(view.imagesOnce && view.shownDocument !== blocked)
+            verify(!App.settings.remoteImages)
             win.close()
             const reopened = makeWin(1400, true)
             reopened.showArticle(id)
+            readers.waitForDocument(reopened.parts.view)
+            compare(reopened.parts.view.articleId, id)
+            verify(!reopened.parts.view.imagesOnce)
             const web = findItem(reopened.parts.view, c => typeof c.loadHtml === "function", "children")
             tryVerify(() => web.contentsSize.height > 1000 && !web.loading)
             verify(findChild(reopened.parts.view, "loadImagesOnce").visible)
