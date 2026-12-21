@@ -227,7 +227,8 @@ Rectangle {
             objectName: "refreshAll"
             parent: pane.refreshHost || refreshSlot
             anchors.centerIn: parent
-            KeyNavigation.tab: pane.refreshHost && pane.enabled ? subscribe : null
+            // When the sidebar collapses, keep the query's reverse link on Refresh.
+            KeyNavigation.tab: !pane.refreshHost ? null : pane.enabled ? subscribe : pane.nextControl
             iconSource: Icons.refresh
             label: "Refresh all (R)"
             active: App.syncing
@@ -434,7 +435,7 @@ Rectangle {
     ToolButton {
         id: settings
         objectName: "openSettings"
-        KeyNavigation.tab: pane.nextControl
+        KeyNavigation.tab: pane.enabled ? pane.nextControl : null
         anchors { right: parent.right; bottom: parent.bottom }
         width: pane.refreshHost
             ? Math.max(32, Math.min(48, parent.width - addFeedLabel.x - Math.ceil(addFeedLabel.implicitWidth) - addFeedLabel.anchors.rightMargin))

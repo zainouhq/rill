@@ -5,6 +5,7 @@ Rectangle {
     id: field
     required property var articles
     property alias text: input.text
+    property alias inputControl: input
     property Item nextControl
     property bool open: false
     signal dismissed()

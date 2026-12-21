@@ -357,14 +357,18 @@ TestCase {
             verify(win.typing)
             const input = win.activeFocusItem
             win.parts.list.searchText = "Alpha"
-            for (const [width, inset] of [[700, 0], [700, 44], [1100, 0], [480, 44]]) {
+            for (const [width, inset] of [[1280, 0], [480, 44], [700, 0], [700, 44], [1100, 0], [1280, 0]]) {
                 win.width = width
                 win.header.SafeArea.additionalMargins.left = inset
                 win.header.SafeArea.additionalMargins.right = inset
-                if (width === 1100) win.sidebarCollapsed = true
+                win.sidebarCollapsed = width === 1100
                 tryCompare(win.header, "width", width)
-                verify(waitForRendering(input))
+                verify(waitForPolish(win))
                 verify(input.activeFocus && input.width >= input.contentWidth, "Show the complete query at large type")
+                keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+                compare(win.activeFocusItem.objectName, width === 1280 ? "openSettings" : "refreshAll", "width " + width)
+                keyClick(Qt.Key_Tab)
+                verify(input.activeFocus)
                 const close = findChild(win.header, "closeSearch")
                 if (win.mode !== 1)
                     verify(close.mapToItem(null, close.width, 0).x <= win.parts.view.toolbar.mapToItem(null, 0, 0).x)
@@ -380,11 +384,11 @@ TestCase {
             keyClick(Qt.Key_Escape)
             verify(win.parts.list.activeFocus)
             keyClick(Qt.Key_Tab)
-            verify(win.parts.list.searchButton.activeFocus)
+            verify(win.parts.list.firstControl.activeFocus)
             keyClick(Qt.Key_Tab)
             verify(win.parts.list.viewSwitch.starred.activeFocus)
             keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
-            verify(win.parts.list.searchButton.activeFocus)
+            verify(win.parts.list.firstControl.activeFocus)
             keyClick(Qt.Key_J)
             compare(win.currentArticleId, App.articles.articleIdAt(1))
         } finally {
@@ -429,7 +433,7 @@ TestCase {
                 tryCompare(win.header, "width", width)
                 win.ensureFocusVisible(3)
                 tryVerify(() => tags.visible && highlight.visible && toolbar.grouped)
-                verify(waitForRendering(toolbar))
+                verify(waitForPolish(win))
                 const toggle = findChild(win.header, "toggleSidebar")
                 verify(toggle.mapToItem(null, 0, 0).x >= win.header.SafeArea.margins.left)
                 const refresh = findChild(win.header, "refreshAll")
@@ -1956,7 +1960,7 @@ TestCase {
         compare(win.visiblePanes(), [2])
         verify(list.activeFocus)
         keyClick(Qt.Key_Tab)
-        verify(within(win.activeFocusItem, list) || win.activeFocusItem === list.searchButton)
+        verify(within(win.activeFocusItem, list) || win.activeFocusItem === list.firstControl)
     }
 
     function test_accessiblePressRespectsModalLayers() {

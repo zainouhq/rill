@@ -8,7 +8,7 @@ Rectangle {
     color: Theme.background
     property bool paneFocused: false
     property Item headerHost
-    property alias searchButton: openSearch
+    readonly property Item firstControl: search.open ? search.inputControl : openSearch
     readonly property int rowHeight: Style.rowHeight
     signal searchRequested()
     property bool paneExposed: true
@@ -231,7 +231,7 @@ Rectangle {
             iconSource: Icons.search
             label: "Search (/ or " + KeyMap.label("Ctrl+F") + ")"
             onClicked: pane.searchRequested()
-            KeyNavigation.tab: visible ? listHeader.nextControl : null
+            KeyNavigation.tab: !search.open ? listHeader.nextControl : null
         }
         SearchField {
             id: search
