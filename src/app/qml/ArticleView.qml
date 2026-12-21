@@ -816,8 +816,9 @@ Rectangle {
                 // iframes, where most cookie-consent popups live. Rill's window shortcuts still win
                 // over the focused page, so single keys, arrows and Space keep acting on Rill; the
                 // cost (spec non-goal) is that a page form or search box can't be typed into.
+                // Leave the browser canvas at its default. Pages with no CSS
+                // background can otherwise paint black text on a dark theme.
                 activeFocusOnPress: true
-                backgroundColor: Theme.background
                 profile: pane.browserProfile
                 // As for the article view: a live site's console output names its URLs and resources.
                 onJavaScriptConsoleMessage: function(level, message, line, source) {}
