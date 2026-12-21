@@ -105,15 +105,39 @@ private slots:
         QFETCH(QString, socket);
         QTemporaryDir root;
         LibraryPath::setRootForTesting(root.path());
-        const auto path = root.filePath("current.db"), first = root.filePath("first.db");
-        // Model a junction by supplying its resolved file to claimLibrary.
-        // Both launches see the same missing name but resolve it differently.
+        QVERIFY(QDir().mkdir(root.filePath("a")));
+        QVERIFY(QDir().mkdir(root.filePath("b")));
+        const auto junction = QDir::toNativeSeparators(root.filePath("current"));
+        const auto linkTo = [&](const QString& name) {
+            QProcess shell;
+            shell.setWorkingDirectory(root.path());
+            shell.start("cmd.exe", {"/d", "/c", "mklink", "/J", "current", name});
+            return shell.waitForFinished(10000) && shell.exitStatus() == QProcess::NormalExit && shell.exitCode() == 0;
+        };
+        QVERIFY(linkTo("a"));
+        const auto cleanup = qScopeGuard([&] { RemoveDirectoryW(qUtf16Printable(junction)); });
+        const auto path = root.filePath("current/notes.db"), first = root.filePath("a/notes.db");
         SingleInstance a(SingleInstance::targetForDatabase(path, path, socket));
-        QCOMPARE(writeAccount(a, first, "first"), 0);
-        SingleInstance b(SingleInstance::targetForDatabase(path, path, socket));
-        QCOMPARE(writeAccount(b, path, "second"), 0);
+        QString owner;
+        QCOMPARE(a.tryListen(), SingleInstance::Primary);
+        QVERIFY(a.claimLibrary(path, &owner));
+        {
+            const LibraryPath library(path, &a);
+            rill::Store store;
+            QVERIFY(store.open(library.path()));
+            QVERIFY(appendAccount(store, "first"));
+            QVERIFY(RemoveDirectoryW(qUtf16Printable(junction)));
+            QVERIFY(linkTo("b"));
+            QVERIFY(!QFileInfo::exists(path));
+            QCOMPARE(readAccounts(first), QStringList{"first"});
+            SingleInstance b(SingleInstance::targetForDatabase(path, path, socket));
+            QCOMPARE(writeAccount(b, path, "second"), 0);
+            // The original window still has a live WAL. Both libraries
+            // must remain readable without switching the junction back.
+            QCOMPARE(readAccounts(first), QStringList{"first"});
+            QCOMPARE(readAccounts(path), QStringList{"second"});
+        }
         a.release();
-        b.release();
         QCOMPARE(writeAccount(first, "next"), 0);
         QCOMPARE(readAccounts(first), QStringList({"first", "next"}));
         QCOMPARE(readAccounts(path), QStringList{"second"});

@@ -49,7 +49,8 @@ LibraryPath::LibraryPath(const QString& path, const SingleInstance* writer, cons
     // pathname before SQLite can create a journal. Only this brief decision
     // needs serialization; readers never wait for a refresh to finish.
     m_error = QStringLiteral("Cannot identify the library.");
-    const auto id = rill::windowsFileId(path);
+    QString canonical;
+    const auto id = rill::windowsFileId(path, &canonical);
     if (id.isEmpty()) return;
     // A redirectable name may have changed since the CLI prepared its request
     // or the writer claimed a file. Never open a different database under that lock.
@@ -65,7 +66,6 @@ LibraryPath::LibraryPath(const QString& path, const SingleInstance* writer, cons
     if (QFileInfo::exists(record)) {
         if (!rill::restrictToOwner(record)) return;
     } else {
-        const auto canonical = QFileInfo(path).canonicalFilePath();
         if (canonical.isEmpty() || rill::windowsFileId(canonical) != id) return;
         const auto bytes = canonical.toUtf8();
         // Protect the still-empty file, then publish the complete record in
