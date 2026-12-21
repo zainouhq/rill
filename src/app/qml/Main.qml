@@ -216,7 +216,7 @@ ApplicationWindow {
         }
         Sidebar {
             id: sidebar
-            nextControl: articleList.searchHost && articleList.enabled && !articleList.searchOpen ? articleList.searchButton : null
+            nextControl: articleList.searchHost && articleList.enabled ? articleList.searchButton : null
             enabled: panes.exposed.includes(1)
             x: panes.paneX(1); width: panes.paneW(1); height: parent.height; z: win.mode === 2 ? 5 : win.mode === 1 ? 0 : 1
             opacity: panes.paneOpacity(1); clip: true

@@ -1700,6 +1700,50 @@ TestCase {
         }
     }
 
+    function test_windowsSearchTabOrder() {
+        try {
+            windowsPreview = true
+            const win = makeWin(1280, true)
+            activate(win)
+            const list = win.parts.list
+            keyClick(Qt.Key_F, Qt.ControlModifier)
+            keyClick("a")
+            const input = win.activeFocusItem
+            for (const w of [1280, 900, 480, 1280]) {
+                win.width = w
+                tryCompare(win, "width", w)
+                tryVerify(() => within(input, list) === (w < 700))
+                keyClick(Qt.Key_Tab)
+                compare(win.activeFocusItem.objectName, "closeSearch")
+                keyClick(Qt.Key_Tab)
+                verify(list.viewSwitch.starred.activeFocus)
+                keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+                compare(win.activeFocusItem.objectName, "closeSearch")
+                keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+                compare(win.activeFocusItem, input)
+                if (w === 1280) {
+                    keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+                    compare(win.activeFocusItem.objectName, "openSettings")
+                    keyClick(Qt.Key_Tab)
+                    compare(win.activeFocusItem, input)
+                }
+            }
+            keyClick("/")
+            compare(list.searchText, "a/")
+            keyClick(Qt.Key_Escape)
+            verify(list.activeFocus && !list.searchOpen)
+            keyClick(Qt.Key_Tab)
+            compare(win.activeFocusItem.objectName, "openSearch")
+            keyClick(Qt.Key_Tab)
+            verify(list.viewSwitch.starred.activeFocus)
+            keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+            compare(win.activeFocusItem.objectName, "openSearch")
+        } finally {
+            App.articles.searchQuery = ""
+            windowsPreview = false
+        }
+    }
+
     function test_windowsSearchAfterWebsite() {
         const motion = App.settings.reduceMotion
         try {
@@ -1756,6 +1800,13 @@ TestCase {
                 mouseClick(search)
                 verify(input.activeFocus && list.enabled && !win.overlayOpen)
                 compare(list.searchText, "a")
+                keyClick(Qt.Key_Tab)
+                keyClick(Qt.Key_Tab)
+                verify(list.viewSwitch.starred.activeFocus)
+                keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+                compare(win.activeFocusItem.objectName, "closeSearch")
+                keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+                verify(input.activeFocus)
                 keyClick(Qt.Key_Escape)
                 verify(!list.searchOpen && list.activeFocus && !win.typing)
             }

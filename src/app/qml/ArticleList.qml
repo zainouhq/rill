@@ -24,7 +24,7 @@ Rectangle {
     property alias searchOpen: search.open
     property alias searchText: search.text
     property Item searchHost
-    property alias searchButton: openSearch
+    readonly property Item searchButton: search.open ? search.inputControl : openSearch
     property alias viewSwitch: viewSwitch
     readonly property int currentIndex: list.currentIndex
     signal articleActivated(var id)
@@ -201,6 +201,8 @@ Rectangle {
     }
     Item {
         id: listHeader
+        // Keep both directions of the tab chain intact when the field moves.
+        readonly property Item nextControl: Style.desktop.windows ? refreshRetry : null
         anchors { left: parent.left; right: parent.right; top: parent.top }
         height: Style.toolbarHeight
         Text {
@@ -223,7 +225,7 @@ Rectangle {
             anchors { right: parent.right; rightMargin: pane.searchHost ? 0 : 10; verticalCenter: parent.verticalCenter }
             width: pane.searchHost ? parent.width : 28
             height: pane.searchHost ? parent.height : 28
-            KeyNavigation.tab: pane.searchHost ? viewSwitch.starred : null
+            KeyNavigation.tab: search.open ? null : listHeader.nextControl
             // The caption remains a search command above the sidebar overlay.
             // Reopen the list before sending input to a previously open field.
             visible: !search.open || (!!pane.searchHost && !pane.enabled)
@@ -236,6 +238,7 @@ Rectangle {
             id: search
             parent: pane.searchHost || listHeader
             inTitleBar: !!pane.searchHost
+            nextControl: listHeader.nextControl
             enabled: open && pane.enabled
             articles: list.model
             anchors.fill: parent
@@ -331,6 +334,7 @@ Rectangle {
     ToolButton {
         id: refreshRetry
         objectName: "retryRefresh"
+        KeyNavigation.tab: Style.desktop.windows ? viewSwitch.starred : null
         anchors { left: parent.left; right: parent.right; bottom: viewSwitch.top }
         visible: list.count > 0 && list.model.loadFailed
         height: visible ? Math.max(32, implicitHeight + 10) : 0
