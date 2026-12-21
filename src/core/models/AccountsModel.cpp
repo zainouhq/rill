@@ -36,6 +36,17 @@ int AccountsModel::rowForAccount(qint64 accountId) const {
     return -1;
 }
 
+// Keep Settings delegates (and keyboard focus) alive across unread and sync updates.
+QVariantList AccountsModel::settingsRows(bool remote) const {
+    QVariantList rows;
+    for (const auto& r : m_rows) {
+        const bool local = r.kind == "local" || r.kind == "readlater";
+        if (!r.accountId || local == remote) continue;
+        rows.append(QVariantMap{{"accountId", r.accountId}, {"kind", r.kind}, {"name", r.name}});
+    }
+    return rows;
+}
+
 void AccountsModel::rebuild() {
     QList<Row> rows;
     Row all; all.name = "All accounts"; all.kind = "all";
@@ -54,13 +65,17 @@ void AccountsModel::rebuild() {
         beginResetModel();
         m_rows = std::move(rows);
         endResetModel();
+        emit accountsChanged();
         return;
     }
+    bool renamed = false;
     for (int i = 0; i < rows.size(); ++i) {
         if (rows[i] == m_rows[i]) continue;
+        renamed |= rows[i].name != m_rows[i].name || rows[i].kind != m_rows[i].kind;
         m_rows[i] = rows[i];
         emit dataChanged(index(i), index(i));
     }
+    if (renamed) emit accountsChanged();
 }
 
 void AccountsModel::refreshCounts() {

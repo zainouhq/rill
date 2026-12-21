@@ -2374,6 +2374,66 @@ TestCase {
         verify(win.parts.list.activeFocus)
     }
 
+    function test_savedAccountRevealed_data() {
+        return [{tag: "FreshRSS", fresh: true}, {tag: "Miniflux", fresh: false}]
+    }
+    function test_savedAccountRevealed(data) {
+        const win = makeWin(380, true)
+        activate(win)
+        const settings = win.parts.settings
+        const kind = data.fresh ? "freshrss" : "miniflux"
+        const others = []
+        if (!data.fresh) {
+            for (let i = 0; i < 6; ++i) others.push(TestSeed.addRemoteAccount(false, true, kind, "Work"))
+        }
+        const url = TestSeed.loginServer(data.fresh)
+        try {
+            settings.showAccounts()
+            if (data.fresh) settings.addFreshRss()
+            else settings.addMiniflux()
+            const dialog = findItem(win.contentItem, item => item.provider === kind && item.open)
+            const fill = (placeholder, value) => findItem(dialog, item => item.placeholder === placeholder).text = value
+            fill(data.fresh ? "Server URL, e.g. https://rss.example.com" : "Server URL", url)
+            fill("Account name", "Work")
+            if (data.fresh) fill("Username or email", "reader")
+            fill(data.fresh ? "API password" : "API key", "corrected")
+            dialog.submit(false)
+            tryVerify(() => TestSeed.pendingLogins() === 1)
+            TestSeed.releaseLogins(true)
+            tryVerify(() => !dialog.open)
+            const id = TestSeed.loginId(kind)
+            verify(id > 0)
+            const row = findChild(settings, "connectedAccount" + id)
+            verify(row)
+            tryVerify(() => row.preference.activeFocus && settings.open)
+            const area = findChild(settings, "settingsContent")
+            tryVerify(() => row.mapToItem(area, 0, 0).y >= 0 && row.mapToItem(area, 0, row.height).y <= area.height)
+            verify(row.hint.includes(url) && row.hint.includes(data.fresh ? "reader" : "User ID 7"))
+            verify(!row.hint.includes("corrected"))
+            verify(findItem(settings, item => item.glyph === "Add another account" && item.visible))
+            tryVerify(() => TestSeed.pendingLogins() > 0 && row.hint.includes("First sync in progress"))
+            TestSeed.releaseLogins()
+            tryVerify(() => row.hint.includes("Sync failed"))
+            keyClick(Qt.Key_Tab)
+            verify(within(win.activeFocusItem, row))
+            compare(win.activeFocusItem.label, "Retry sync")
+            keyClick(Qt.Key_Return)
+            tryVerify(() => row.preference.activeFocus && row.hint.includes("Sync failed"))
+            settings.close()
+            settings.showAccounts()
+            verify(row.visible && row.hint.includes(url) && row.hint.includes("Sync failed"))
+            TestSeed.recordSuccessfulSync(id)
+            tryVerify(() => row.hint.includes("0 subscriptions") && row.hint.includes("Last successful sync"))
+            TestSeed.addRemoteCategory(id, "News")
+            tryVerify(() => row.hint.includes("1 subscription"))
+        } finally {
+            TestSeed.releaseLogins()
+            const id = TestSeed.loginId(kind)
+            if (id) TestSeed.removeAccount(id)
+            for (const other of others) TestSeed.removeAccount(other)
+        }
+    }
+
     function test_viewConnectedAccount() {
         const win = makeWin(380, true)
         activate(win)

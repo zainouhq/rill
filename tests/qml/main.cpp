@@ -549,8 +549,11 @@ public:
         return m_login->baseUrl();
     }
     Q_INVOKABLE int pendingLogins() const { return m_login->held.size(); }
-    Q_INVOKABLE void releaseLogins() {
-        m_login->holdResponses = false;
+    Q_INVOKABLE void recordSuccessfulSync(qint64 id) {
+        m_store.setAccountSyncResult(id, QDateTime::currentSecsSinceEpoch(), {});
+    }
+    Q_INVOKABLE void releaseLogins(bool holdNext = false) {
+        m_login->holdResponses = holdNext;
         for (auto& answer : std::exchange(m_login->held, {})) answer();
     }
     Q_INVOKABLE qint64 loginId(const QString& kind) const {

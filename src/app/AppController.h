@@ -221,6 +221,7 @@ public:
     Q_INVOKABLE void addFreshRssAccount(const QString& name, const QString& endpoint, const QString& email, const QString& password);
     Q_INVOKABLE void reloginAccount(qint64 accountId, const QString& password);
     Q_INVOKABLE bool removeAccount(qint64 accountId);
+    Q_INVOKABLE void refreshAccount(qint64 accountId);
     Q_INVOKABLE QVariantMap accountDetails(qint64 accountId);
 
     QVariantList hideRules() const;
@@ -286,6 +287,7 @@ signals:
     void minifluxSetupFinished(const QString& error, bool serverField = false);
     void accountAlreadyConnected(const QString& kind, qint64 accountId);
     void accountSetupFailed(const QString& message, bool serverField = false);
+    void accountStatusChanged(qint64 accountId);
     void accountSetupSucceeded(qint64 accountId);
     void authRequired(qint64 accountId, const QString& name);
     void hideRulesChanged();
@@ -380,6 +382,8 @@ private:
     QHash<qint64, qint64> m_readStreams; // account -> queued stream action id
     qint64 m_accountFilter = 0;
     int m_pendingCount = 0;
+    qint64 m_refreshingAccount = 0;
+    QHash<qint64, int> m_requestedRefreshes;
     qint64 m_pendingAtJobStart = 0;               // largest pending ID when the current account job began
     QHash<qint64, QSet<qint64>> m_survivors;        // account -> pending ids its last finished job left behind
     QString m_status;

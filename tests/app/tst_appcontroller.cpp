@@ -4321,6 +4321,61 @@ private slots:
         QVERIFY2(!e.c.statusMessage().contains("FR") && !e.c.statusMessage().contains(QString::number(id)), qPrintable(e.c.statusMessage()));
         QCOMPARE(toast.count(), 0);
     }
+    void accountDisplayKeepsInstallationPathWithoutSecrets() {
+        Env e;
+        AccountRecord a;
+        a.kind = "freshrss";
+        a.name = "Work";
+        a.username = "reader";
+        a.authToken = "private-token";
+        a.endpoint = "https://legacy:private-password@reader.example:8443/team/rss?key=private-query#private-fragment";
+        const auto id = AccountFixture::insert(e.store, a);
+        const auto details = e.c.accountDetails(id);
+        QCOMPARE(details["endpoint"].toString(), "https://reader.example:8443/team/rss");
+        QCOMPARE(details["username"].toString(), "reader");
+        QVERIFY(!details.contains("authToken"));
+        QVERIFY(!e.c.exportAccounts().last().toMap()["name"].toString().contains("private"));
+    }
+    void savedAccountSurvivesFirstSyncFailureAndRetry() {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("library.db");
+        FakeGReaderServer server;
+        QNetworkAccessManager nam;
+        qint64 id = 0;
+        {
+            Env e(path);
+            e.engine.setProviders(appProviders(e.store, nam));
+            server.overridePath = "/reader/api/0/subscription/list";
+            server.overrideStatus = 503;
+            QSignalSpy finished(&e.engine, &SyncEngine::finished);
+            e.c.addFreshRssAccount("Work", server.baseUrl(), server.email, server.password);
+            QTRY_COMPARE(finished.size(), 1);
+            id = e.store.accountByKind("freshrss")->id;
+            QVERIFY(!e.c.accountDetails(id)["lastError"].toString().isEmpty());
+            QCOMPARE(e.store.account(id)->lastSyncAt, 0);
+        }
+        {
+            Env e(path);
+            e.engine.setProviders(appProviders(e.store, nam));
+            QVERIFY(!e.c.accountDetails(id)["lastError"].toString().isEmpty());
+            QSignalSpy finished(&e.engine, &SyncEngine::finished);
+            e.c.refreshAccount(id);
+            QVERIFY(e.c.accountDetails(id)["syncing"].toBool());
+            QTRY_COMPARE(finished.size(), 1);
+            QVERIFY(!e.c.accountDetails(id)["syncing"].toBool());
+            QVERIFY(e.c.accountDetails(id)["lastError"].toString().isEmpty());
+            QVERIFY(e.store.account(id)->lastSyncAt > 0);
+            QCOMPARE(e.c.accountDetails(id)["subscriptions"].toInt(), 0);
+            server.subscriptions << FakeGReaderServer::Subscription{"feed/1", "News", "https://example.test/rss", {}, {}};
+            e.c.refreshAccount(id);
+            QTRY_COMPARE(finished.size(), 2);
+            QCOMPARE(e.c.accountDetails(id)["subscriptions"].toInt(), 1);
+            QCOMPARE(server.loginCalls, 1);
+        }
+        Env reopened(path);
+        QCOMPARE(reopened.c.accountDetails(id)["subscriptions"].toInt(), 1);
+        QVERIFY(reopened.c.accountDetails(id)["lastSyncAt"].toLongLong() > 0);
+    }
     void reconnectAndRemovalLeaveTheOtherServerAndLocalLibraryAlone() {
         FakeGReaderServer first, second;
         QNetworkAccessManager nam;

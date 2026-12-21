@@ -94,7 +94,8 @@ void AppController::setupMiniflux(qint64 accountId, const QString& name, const Q
             }
             if (previous) forgetMinifluxKey(*previous);
             emit minifluxSetupFinished({});
-            m_engine.refreshAccount(id);
+            emit accountSetupSucceeded(id);
+            refreshAccount(id);
         });
     });
 }

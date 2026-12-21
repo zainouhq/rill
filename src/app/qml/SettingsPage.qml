@@ -37,20 +37,100 @@ FocusScope {
         show()
         jumpTo(accountsSection, addFresh)
     }
+    function revealAccount(id) {
+        if (!open || !enabled) return
+        for (let i = 0; i < servers.count; ++i) {
+            const row = servers.itemAt(i)
+            if (row && row.modelData.accountId === id) {
+                jumpTo(accountsSection, row.preference)
+                return
+            }
+        }
+    }
+    function hasProvider(kind) { return App.accounts.connectedServers.some(a => a.kind === kind) }
+    component AccountRow: SettingRow {
+        id: accountRow
+        required property var modelData
+        property bool remote: false
+        property alias preference: preference
+        property bool on: App.markReadOnScroll(modelData.accountId)
+        property var details: App.accountDetails(modelData.accountId)
+        readonly property bool supported: modelData.kind === "miniflux" || modelData.kind === "freshrss"
+        objectName: remote ? "connectedAccount" + modelData.accountId : ""
+        label: modelData.name
+        hint: {
+            if (!remote) return modelData.kind === "readlater" ? "Saved links" : "Local feeds"
+            if (!supported) return "Remote feeds"
+            const mini = modelData.kind === "miniflux"
+            const user = details.username ? " · " + (mini ? "User ID " : "") + details.username : ""
+            const lines = [(mini ? "Miniflux" : "FreshRSS") + user + " · #" + modelData.accountId]
+            if (details.endpoint) lines.push(details.endpoint)
+            const count = details.subscriptions
+            const total = count >= 0 ? count + (count === 1 ? " subscription" : " subscriptions") : ""
+            if (details.syncing) lines.push(details.lastSyncAt ? "Syncing…" : "Signed in · First sync in progress…")
+            else if (details.needsLogin) lines.push("Sync failed · Sign in again")
+            else if (details.lastError) {
+                const help = details.lastError.startsWith("keyring:") ? "Unlock the keyring and retry"
+                           : details.lastError.startsWith("network:") ? "Check your connection and retry" : "Retry sync"
+                lines.push((details.lastSyncAt ? "" : "Account saved · ") + "Sync failed · " + help)
+            } else if (!details.lastSyncAt) lines.push("Signed in · First sync pending")
+            else lines.push("Signed in · Sync complete")
+            if (total && (details.lastSyncAt || count)) lines.push(total)
+            if (details.lastSyncAt) lines.push("Last successful sync " + new Date(details.lastSyncAt * 1000).toLocaleString(Qt.locale(), Locale.ShortFormat))
+            return lines.join("\n")
+        }
+        Connections {
+            target: App
+            function onAccountStatusChanged(id) {
+                if (!id || id === accountRow.modelData.accountId)
+                    accountRow.details = App.accountDetails(accountRow.modelData.accountId)
+            }
+            function onScrollPreferenceRejected(accountId, on) {
+                if (accountId === accountRow.modelData.accountId) accountRow.on = on
+            }
+        }
+        Text {
+            width: Math.min(implicitWidth, Math.max(50, accountRow.width - preference.width - 3 * (removeButton.width + 8) - 8))
+            wrapMode: Text.Wrap
+            text: "mark read on scroll"
+            color: Style.readable(Theme.darkForeground, Theme.background)
+            font.family: Style.desktop.uiFamily
+            font.pixelSize: Style.px(11)
+            anchors.verticalCenter: parent.verticalCenter
+        }
+        Toggle {
+            id: preference
+            Accessible.description: accountRow.hint
+            label: "Mark read on scroll for " + accountRow.modelData.name
+            enabled: checked || accountRow.details.canMarkRead === true
+            opacity: enabled ? 1 : 0.4
+            checked: accountRow.on
+            onToggled: function(c) {
+                // Move focus before the last allowed toggle disables this control.
+                if (activeFocus && !c && !accountRow.details.canMarkRead) page.focusStep(1)
+                accountRow.on = c
+                App.setMarkReadOnScroll(accountRow.modelData.accountId, c)
+            }
+        }
+        ToolButton {
+            visible: accountRow.supported && !accountRow.details.syncing && !accountRow.details.needsLogin
+                     && (!!accountRow.details.lastError || !accountRow.details.lastSyncAt)
+            iconSource: Icons.refresh
+            label: "Retry sync"
+            onClicked: { preference.forceActiveFocus(); App.refreshAccount(accountRow.modelData.accountId) }
+        }
+        ToolButton { visible: accountRow.supported; iconSource: Icons.user; label: "Sign in again"; onClicked: { forceActiveFocus(); page.relogin(accountRow.modelData.accountId) } }
+        ToolButton { id: removeButton; visible: accountRow.details.canRemove === true; iconSource: Icons.trash; label: "Remove account"; onClicked: { forceActiveFocus(); page.removeAccount(accountRow.modelData.accountId) } }
+    }
     function chooseImport() { importDialog.open() }
     property var exportChoices: []
-    // Unread counts change the accounts model all the time. Rebuild the export rows, and lose
-    // keyboard focus on them, only when an account is added, removed or renamed.
     function refreshExports() {
         const next = App.exportAccounts()
         if (JSON.stringify(next) !== JSON.stringify(exportChoices)) exportChoices = next
     }
     Connections {
         target: App.accounts
-        function onRowsInserted() { page.refreshExports() }
-        function onRowsRemoved() { page.refreshExports() }
-        function onModelReset() { page.refreshExports() }
-        function onDataChanged() { page.refreshExports() }
+        function onAccountsChanged() { page.refreshExports() }
     }
     function close() { if (!open) return; open = false; closed() }
     function megabytes(bytes) { return bytes > 0 && bytes < 100 * 1024 ? "under 0.1 MB" : (bytes / (1024 * 1024)).toFixed(1) + " MB" }
@@ -134,7 +214,11 @@ FocusScope {
         // Keep both providers in view after the account rows finish laying out.
         const both = (addFresh.activeFocus || addMinifluxButton.activeFocus)
                      && connectionOptions.height <= content.height
-        Style.reveal(content, both ? connectionOptions : Window.activeFocusItem)
+        let target = both ? connectionOptions : Window.activeFocusItem
+        for (let p = target; p && p !== content; p = p.parent) {
+            if (p instanceof AccountRow && p.height <= content.height) { target = p; break }
+        }
+        Style.reveal(content, target)
     }
     onActiveFocusChanged: if (activeFocus) Qt.callLater(revealFocus)
     Keys.onPressed: e => e.accepted = Style.pageKey(content.visible ? content : menu, e)
@@ -148,6 +232,7 @@ FocusScope {
     property int hiddenCount: 0
     Connections {
         target: App
+        function onAccountSetupSucceeded(id) { if (page.open) Qt.callLater(page.revealAccount, id) }
         function onHideRulesChanged() { page.hiddenCount = App.hideRuleSummary().hidden }
         // Stars and refreshes change what rules hide too.
         function onArticleDetailsChanged() { if (page.open) page.hiddenCount = App.hideRuleSummary().hidden }
@@ -464,54 +549,18 @@ FocusScope {
                     id: accountsSection
                     title: "Accounts"
                     objectName: "accountsSection"
-                    Heading { text: accountsSection.title }
-                    Repeater {
-                        model: App.accounts
-                        SettingRow {
-                            id: accountRow
-                            required property var model
-                            property bool on: App.markReadOnScroll(model.accountId)
-                            property var details: App.accountDetails(model.accountId)
-                            visible: model.accountId > 0
-                            height: visible ? implicitHeight : 0
-                            label: model.name
-                            hint: model.kind === "miniflux" ? "Miniflux" : model.kind === "freshrss" ? "FreshRSS" : model.kind === "readlater" ? "Saved links"
-                                  : accountRow.details.canRemove ? "Remote feeds" : "Local feeds"
-                            Connections {
-                                target: App.accounts
-                                function onDataChanged() { accountRow.details = App.accountDetails(accountRow.model.accountId) }
-                                function onModelReset() { accountRow.details = App.accountDetails(accountRow.model.accountId) }
-                            }
-                            Connections {
-                                target: App
-                                function onScrollPreferenceRejected(accountId, on) {
-                                    if (accountId === accountRow.model.accountId) accountRow.on = on
-                                }
-                            }
-                            Text { text: "mark read on scroll"; color: Style.readable(Theme.darkForeground, Theme.background); font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(11); anchors.verticalCenter: parent.verticalCenter }
-                            Toggle {
-                                label: "Mark read on scroll for " + accountRow.model.name
-                                enabled: checked || accountRow.details.canMarkRead === true
-                                opacity: enabled ? 1 : 0.4
-                                checked: accountRow.on
-                                onToggled: function(c) {
-                                    // Move focus before the last allowed toggle disables this control.
-                                    if (activeFocus && !c && !accountRow.details.canMarkRead) page.focusStep(1)
-                                    accountRow.on = c
-                                    App.setMarkReadOnScroll(accountRow.model.accountId, c)
-                                }
-                            }
-                            ToolButton { visible: accountRow.details.canRemove === true; iconSource: Icons.trash; label: "Remove account"; onClicked: { forceActiveFocus(); page.removeAccount(accountRow.model.accountId) } }
-                            ToolButton { visible: accountRow.model.kind === "miniflux" || accountRow.details.needsLogin === true; iconSource: Icons.user; label: "Sign in again"; onClicked: { forceActiveFocus(); page.relogin(accountRow.model.accountId) } }
-                        }
-                    }
+                    Heading { text: "Local sources" }
+                    Repeater { model: App.accounts.localSources; AccountRow {} }
+                    Heading { text: "Connected servers"; visible: servers.count > 0; topPadding: 12 }
+                    Repeater { id: servers; model: App.accounts.connectedServers; AccountRow { remote: true } }
+                    Heading { text: "Add an account"; topPadding: 12 }
                     Column {
                         id: connectionOptions
                         width: parent.width
                         SettingRow { label: "FreshRSS"; hint: "Sync with a FreshRSS server (Google Reader API)"
-                            Dialog.Action { id: addFresh; glyph: "Connect"; label: "Add account…"; Accessible.name: "Connect FreshRSS account"; onClicked: { forceActiveFocus(); page.addFreshRss() } } }
+                            Dialog.Action { id: addFresh; glyph: page.hasProvider("freshrss") ? "Add another account" : "Connect"; label: "Add account…"; Accessible.name: glyph + " · FreshRSS"; onClicked: { forceActiveFocus(); page.addFreshRss() } } }
                         SettingRow { label: "Miniflux"; hint: "Sync with a Miniflux server (API key)"
-                            Dialog.Action { id: addMinifluxButton; glyph: "Connect"; label: "Add Miniflux account…"; Accessible.name: "Connect Miniflux account"; onClicked: { forceActiveFocus(); page.addMiniflux() } } }
+                            Dialog.Action { id: addMinifluxButton; glyph: page.hasProvider("miniflux") ? "Add another account" : "Connect"; label: "Add Miniflux account…"; Accessible.name: glyph + " · Miniflux"; onClicked: { forceActiveFocus(); page.addMiniflux() } } }
                     }
                 }
 

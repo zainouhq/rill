@@ -1038,6 +1038,13 @@ qint64 Store::insertFeedRow(const FeedRecord& f) {
     return q.lastInsertId().toLongLong();
 }
 
+int Store::subscriptionCount(qint64 accountId) const {
+    QSqlQuery q(m_db);
+    q.prepare("SELECT COUNT(*) FROM feeds WHERE account_id = ?");
+    q.addBindValue(accountId);
+    return exec(q, "subscriptionCount") && q.next() ? q.value(0).toInt() : -1;
+}
+
 QList<FeedRecord> Store::feeds(std::optional<qint64> accountId) const {
     QList<FeedRecord> out;
     QSqlQuery q(m_db);
