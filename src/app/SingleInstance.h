@@ -67,6 +67,9 @@ public:
         // A window started by rill open must select the file the parent checked.
         void prepareWindow(QProcess& window) const;
         bool matchesWindowRequest() const;
+        QString windowSocket() const;
+#else
+        QString windowSocket() const { return socket; }
 #endif
     };
     explicit SingleInstance(const LibraryTarget& target, QObject* parent = nullptr);

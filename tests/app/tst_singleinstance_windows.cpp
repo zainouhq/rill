@@ -51,10 +51,12 @@ QStringList readAccounts(const QString& database) {
 
 // Both contenders wait for the parent at the same barrier. Keep the writer serving
 // until it is killed, so the test observes delivery and can simulate a crash.
-int contend(const QString& database, const QString& socket) {
-    std::puts("ready");
-    std::fflush(stdout);
-    if (std::getchar() != 'g') return 2;
+int contend(const QString& database, const QString& socket, bool detached = false) {
+    if (!detached) {
+        std::puts("ready");
+        std::fflush(stdout);
+        if (std::getchar() != 'g') return 2;
+    }
     SingleInstance instance(socket);
     const QDeadlineTimer deadline(5000);
     for (;;) {
@@ -77,10 +79,13 @@ int contend(const QString& database, const QString& socket) {
     });
     QObject::connect(&instance, &SingleInstance::requestReceived, [&](InstanceRequest* request) {
         if (request->body()["command"] == "busy") instance.setLegacyMessages(false);
+        if (request->body()["command"] == "quit") QCoreApplication::quit();
         request->finish({{"raises", raises}, {"library", SingleInstance::libraryIdentity(database)}});
     });
-    std::puts("primary");
-    std::fflush(stdout);
+    if (!detached) {
+        std::puts("primary");
+        std::fflush(stdout);
+    }
     QTimer::singleShot(30000, qApp, &QCoreApplication::quit);
     return QCoreApplication::exec();
 }
@@ -171,6 +176,57 @@ private slots:
         QVERIFY(!QFileInfo::exists(missing));
         QCOMPARE(launch(alias), 0);
         QCOMPARE(launch(first), 0);
+    }
+
+    void detachedWindowHandoff_data() {
+        QTest::addColumn<QString>("winner");
+        QTest::addColumn<DWORD>("channel");
+        QTest::newRow("default window") << QString() << STD_OUTPUT_HANDLE;
+        QTest::newRow("another socket wins") << QStringLiteral("alternate") << STD_ERROR_HANDLE;
+    }
+
+    void detachedWindowHandoff() {
+        QFETCH(QString, winner);
+        QFETCH(DWORD, channel);
+        QTemporaryDir root;
+        const auto db = root.filePath("first.db"), alias = root.filePath("alias.db");
+        QVERIFY(QFile(db).open(QIODevice::WriteOnly));
+        QVERIFY(CreateHardLinkW(qUtf16Printable(alias), qUtf16Printable(db), nullptr));
+        const auto selected = SingleInstance::targetForDatabase(db, {});
+        const auto actual = SingleInstance::targetForDatabase(alias, {}, winner);
+        // A caller capturing the CLI output holds the read end. Even with
+        // redirection to NUL, an inherited writer prevents it from seeing EOF.
+        SECURITY_ATTRIBUTES attributes{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
+        HANDLE reader, writer;
+        QVERIFY(CreatePipe(&reader, &writer, &attributes, 0));
+        const auto closeReader = qScopeGuard([&] { CloseHandle(reader); });
+        QProcess window;
+        window.setProgram(QCoreApplication::applicationFilePath());
+        window.setArguments({"--serve-window", alias, actual.socket});
+        selected.prepareWindow(window);
+        qint64 pid;
+        {
+            const auto closeWriter = qScopeGuard([&] { CloseHandle(writer); });
+            const auto original = GetStdHandle(channel);
+            QVERIFY(SetStdHandle(channel, writer));
+            const bool started = window.startDetached(&pid);
+            QVERIFY(SetStdHandle(channel, original));
+            QVERIFY2(started, qPrintable(window.errorString()));
+        }
+        HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, DWORD(pid));
+        QVERIFY(process);
+        const auto closeProcess = qScopeGuard([&] { CloseHandle(process); });
+        const auto ready = SingleInstance::request(actual.socket, {}, 10000, 5000, 5000);
+        DWORD available;
+        const DWORD pipeStatus = PeekNamedPipe(reader, nullptr, 0, nullptr, &available, nullptr)
+                                     ? ERROR_SUCCESS : GetLastError();
+        const auto next = SingleInstance::request(selected.windowSocket(), {{"command", "open"}}, 5000);
+        SingleInstance::request(actual.socket, {{"command", "quit"}}, 5000);
+        QCOMPARE(WaitForSingleObject(process, 5000), DWORD(WAIT_OBJECT_0));
+        QCOMPARE(ready.status, SingleInstance::Response::Done);
+        QCOMPARE(next.status, SingleInstance::Response::Done);
+        QCOMPARE(next.body["library"].toString(), selected.identity);
+        QCOMPARE(pipeStatus, DWORD(ERROR_BROKEN_PIPE));
     }
 
     void busyRetryKeepsOriginalLibrary_data() {
@@ -560,6 +616,7 @@ private slots:
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     const auto args = app.arguments();
+    if (args.size() == 4 && args[1] == "--serve-window") return contend(args[2], args[3], true);
     if (args.size() == 3 && args[1] == "--window") {
         const auto selected = SingleInstance::targetForDatabase(args[2], {});
         if (!selected.matchesWindowRequest()) return 1;

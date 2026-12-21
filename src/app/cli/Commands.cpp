@@ -588,12 +588,13 @@ QString startWindow(const Action& a, [[maybe_unused]] const SingleInstance::Libr
     window.setArguments({QStringLiteral("--db"), a.path});
 #ifdef Q_OS_WIN
     selected.prepareWindow(window);
-#endif
+#else
     // The window outlives this command: it must not hold the caller's pipes open, or a caller reading
     // standard output to its end waits for the window to close.
     window.setStandardInputFile(QProcess::nullDevice());
     window.setStandardOutputFile(QProcess::nullDevice());
     window.setStandardErrorFile(QProcess::nullDevice());
+#endif
     if (!window.startDetached()) return QStringLiteral("Cannot start Rill: %1").arg(window.errorString());
     return {};
 }
@@ -637,7 +638,7 @@ int openInWindow(const Action& a, char* program) {
                     instance.release();   // nothing holds the library: let the window have it
                     if (const auto error = startWindow(a, selected); !error.isEmpty()) return fail(1, error);
                     started = true;
-                    target = socket;
+                    target = selected.windowSocket();
                     reach = deadline;
                     continue;
                 }

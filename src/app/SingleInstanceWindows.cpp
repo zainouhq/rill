@@ -20,6 +20,10 @@ QString digest(const QByteArray& bytes) {
     return QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
 }
 
+QString librarySocket(const QString& identity) {
+    return QStringLiteral("library-") + identity;
+}
+
 QString& pathRoot() {
     static QString root = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
     return root;
@@ -182,6 +186,20 @@ void SingleInstance::LibraryTarget::prepareWindow(QProcess& window) const {
     auto environment = QProcessEnvironment::systemEnvironment();
     environment.insert(windowLibrary, identity);
     window.setProcessEnvironment(environment);
+    // Neither inherit open handles nor attach to the caller's console.
+    // Redirecting just the standard streams to NUL leaves pipe writers
+    // open, so a caller capturing rill open waits for the window to close.
+    window.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* args) {
+        args->inheritHandles = false;
+        args->startupInfo->dwFlags &= ~STARTF_USESTDHANDLES;
+        args->flags = (args->flags & ~(CREATE_NO_WINDOW | CREATE_NEW_CONSOLE)) | DETACHED_PROCESS;
+    });
+}
+
+QString SingleInstance::LibraryTarget::windowSocket() const {
+    // A window with a custom socket can win the library between releasing
+    // the lock and starting our child. Both serve this same file-ID endpoint.
+    return librarySocket(identity);
 }
 
 bool SingleInstance::LibraryTarget::matchesWindowRequest() const {
@@ -192,7 +210,7 @@ bool SingleInstance::LibraryTarget::matchesWindowRequest() const {
 }
 
 QString SingleInstance::libraryFiles(const QString& databasePath) {
-    return QStringLiteral("library-") + libraryIdentity(databasePath);
+    return librarySocket(libraryIdentity(databasePath));
 }
 
 bool SingleInstance::claimLibrary(const QString& databasePath, QString* owner) {
@@ -237,7 +255,7 @@ bool SingleInstance::claimLibrary(const QString& databasePath, QString* owner) {
     m_selectedId = id;   // the first successful open gives a new library its identity
     // A second, deterministic pipe reaches the writer even with a custom --socket,
     // a hard link, or a launch racing the creation of the file. No stale socket record.
-    const auto name = QStringLiteral("library-") + id;
+    const auto name = librarySocket(id);
     HANDLE lock;
     const auto role = takeLock(name, lock, m_error);
     if (role != Primary) {
