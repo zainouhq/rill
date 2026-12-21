@@ -1,4 +1,4 @@
-qt_add_executable(tst_qml main.cpp)
+qt_add_executable(tst_qml main.cpp ../core/FakeHttpServer.cpp ../core/FakeHttpServer.h)
 rill_add_reader_resources(tst_qml)
 target_link_libraries(tst_qml PRIVATE rillqmlplugin rillapp rillreader rilltheme rillcore Qt6::QuickTest Qt6::Qml Qt6::Quick Qt6::WebEngineQuick Qt6::Network)
 target_include_directories(tst_qml PRIVATE ${CMAKE_SOURCE_DIR}/src/app ${CMAKE_SOURCE_DIR}/src/core)

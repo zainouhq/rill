@@ -462,6 +462,18 @@ private slots:
         QVERIFY2(same->ok, qPrintable(same->error));
         QCOMPARE(srv.requests().last().headers.value("authorization"), "GoogleLogin auth=AUTHTOKEN");
     }
+    void signInTimeout() {
+        FakeHttpServer server;
+        server.holdResponses = true;
+        std::optional<Result<QString>> reply;
+        FreshRssClient client(&nam);
+        client.setEndpoint(server.baseUrl());
+        client.setLimits(150, 1024);
+        client.login("reader", "secret", [&](auto result) { reply = result; });
+        QTRY_VERIFY(reply.has_value());
+        QCOMPARE(server.held.size(), 1);
+        QVERIFY(!reply->ok && client.timedOut());
+    }
     void slowDripHitsTheDeadline() {
         // A byte every 50 ms never trips the 20 s inactivity timeout; only the hard deadline ends it.
         DripServer drip("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 1000000\r\n\r\n{", " ", 50);

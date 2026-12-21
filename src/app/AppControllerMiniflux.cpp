@@ -1,4 +1,5 @@
 #include "AppController.h"
+#include "SignInError.h"
 #include "sources/MinifluxClient.h"
 #include <QtConcurrentRun>
 #include <QUuid>
@@ -45,7 +46,13 @@ void AppController::setupMiniflux(qint64 accountId, const QString& name, const Q
         [this, client, session, previous, name, testOnly, secret](Result<QString> result) {
         client->deleteLater();
         if (session != m_minifluxSession) return;
-        if (!result.ok) return emit minifluxSetupFinished(result.error);
+        if (!result.ok) {
+            using Invalid = MinifluxClient::InvalidInput;
+            if (client->invalidInput() != Invalid::None)
+                return emit minifluxSetupFinished(result.error, client->invalidInput() == Invalid::Endpoint);
+            const auto error = signInError("Miniflux", client->lastStatus(), client->timedOut());
+            return emit minifluxSetupFinished(error.message, error.serverField);
+        }
         if (previous && result.value != previous->username)
             return emit minifluxSetupFinished("This key belongs to a different Miniflux user.");
 

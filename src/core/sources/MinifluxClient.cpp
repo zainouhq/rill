@@ -10,13 +10,16 @@
 namespace rill {
 
 void MinifluxClient::authenticate(const QString& endpoint, const QByteArray& key, Callback<QString> done) {
+    m_invalidInput = InvalidInput::None;
     QUrl url(endpoint.trimmed(), QUrl::StrictMode);
     if (!isWebUrl(url) || !url.userInfo().isEmpty() || url.hasQuery() || url.hasFragment()
         || (url.scheme() != "https" && !QHostAddress(url.host()).isLoopback() && url.host() != "localhost")) {
+        m_invalidInput = InvalidInput::Endpoint;
         done(Result<QString>::failure("Enter the HTTPS base URL of your Miniflux server."));
         return;
     }
     if (key.isEmpty() || !std::all_of(key.begin(), key.end(), [](uchar c) { return c > 32 && c < 127; })) {
+        m_invalidInput = InvalidInput::Key;
         done(Result<QString>::failure("Enter a valid Miniflux API key."));
         return;
     }
@@ -64,7 +67,11 @@ void MinifluxClient::request(const QByteArray& verb, const QString& path, const 
     auto* reply = write ? m_network.sendCustomRequest(req, verb, body) : m_network.get(req);
     m_active = reply;
     // The transfer timeout only covers inactivity, not an endless trickle.
-    QTimer::singleShot(m_deadlineMs, reply, [reply] { if (reply->isRunning()) reply->abort(); });
+    QTimer::singleShot(m_deadlineMs, reply, [reply] {
+        if (!reply->isRunning()) return;
+        reply->setProperty("deadlineExpired", true);
+        reply->abort();
+    });
     connect(reply, &QNetworkReply::readyRead, this, [this, reply] {
         const auto size = reply->bytesAvailable();
         if (size > std::min<qint64>(m_remaining, 64 * 1024 * 1024)) {
@@ -81,6 +88,7 @@ void MinifluxClient::request(const QByteArray& verb, const QString& path, const 
         if (m_replyTooLarge) return done(Response::failure("Miniflux response exceeds 64 MiB."));
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         m_lastStatus = status;
+        m_timedOut = reply->error() == QNetworkReply::TimeoutError || reply->property("deadlineExpired").toBool();
         // Neither the response body nor network diagnostics are safe to display.
         if (status == 401)
             return done(Response::failure("auth: Miniflux rejected the API key."));
