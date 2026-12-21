@@ -182,6 +182,7 @@ public:
 
     // feeds
     qint64 upsertFeed(const FeedRecord& f);
+    int subscriptionCount(qint64 accountId) const;
     QList<FeedRecord> feeds(std::optional<qint64> accountId = std::nullopt) const;
     std::optional<QList<FeedRecord>> feedSummaries(qint64 accountId) const;
     std::optional<QList<FolderRecord>> folderSummaries(qint64 accountId) const;

@@ -6,6 +6,8 @@ namespace rill {
 
 class AccountsModel : public QAbstractListModel {
     Q_OBJECT
+    Q_PROPERTY(QVariantList localSources READ localSources NOTIFY accountsChanged)
+    Q_PROPERTY(QVariantList connectedServers READ connectedServers NOTIFY accountsChanged)
 public:
     enum Roles { AccountIdRole = Qt::UserRole + 1, NameRole, KindRole, UnreadCountRole, LastErrorRole, LastSyncAtRole };
     struct Row {
@@ -24,11 +26,18 @@ public:
     // Count articles that rules hide too, as the list does while it shows them.
     void setIncludeHidden(bool include);
 
+    QVariantList localSources() const { return settingsRows(false); }
+    QVariantList connectedServers() const { return settingsRows(true); }
+
+signals:
+    void accountsChanged();
+
 public slots:
     void rebuild();
     void refreshCounts();
 
 private:
+    QVariantList settingsRows(bool remote) const;
     Store& m_store;
     bool m_includeHidden = false;
     QList<Row> m_rows;

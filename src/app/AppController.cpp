@@ -38,12 +38,22 @@ AppController::AppController(Store& store, SyncEngine& engine, Settings& setting
       m_accounts(store) {
     connect(&m_store, &Store::importReleased, this, &AppController::flushImportEdits);
     connect(&m_engine, &SyncEngine::syncingChanged, this, &AppController::syncingChanged);
+    connect(&m_store, &Store::feedsChanged, this, [this] { emit accountStatusChanged(0); });
+    connect(&m_store, &Store::accountsChanged, this, [this] { emit accountStatusChanged(0); });
+    connect(&m_engine, &SyncEngine::refreshStarted, this, [this](qint64 id) {
+        m_refreshingAccount = id;
+        emit accountStatusChanged(id);
+    });
     // Only count edits that survived their own account's drain. A subscription
     // job may have kept the engine busy while new article actions arrived.
     connect(&m_engine, &SyncEngine::accountStarted, this, [this] {
         m_pendingAtJobStart = m_store.lastPendingActionId();
     });
     connect(&m_engine, &SyncEngine::accountFinished, this, [this](qint64 accountId, const QString& error) {
+        if (m_refreshingAccount == accountId) {
+            m_refreshingAccount = 0;
+            emit accountStatusChanged(accountId);
+        }
         QSet<qint64> survivors;
         for (const auto& p : m_store.pendingActions(accountId)) if (p.id <= m_pendingAtJobStart) survivors.insert(p.id);
         if (survivors.isEmpty()) m_survivors.remove(accountId); else m_survivors.insert(accountId, survivors);
@@ -664,7 +674,7 @@ static QString providerName(const AccountRecord& account) {
 
 // Two accounts can share a name and host. The user and endpoint tell them apart.
 static QString accountLabel(const AccountRecord& account) {
-    QString where = QUrl(account.endpoint).adjusted(QUrl::RemoveScheme | QUrl::RemoveUserInfo).toDisplayString().mid(2);
+    QString where = QUrl(account.endpoint).adjusted(QUrl::RemoveScheme | QUrl::RemoveUserInfo | QUrl::RemoveQuery | QUrl::RemoveFragment).toDisplayString().mid(2);
     if (!account.username.isEmpty()) where = account.username + '@' + where;
     return where.isEmpty() ? account.name : account.name + " · " + where;
 }
@@ -1910,7 +1920,7 @@ void AppController::addFreshRssAccount(const QString& name, const QString& endpo
         const bool plain = QUrl(a.endpoint).scheme().compare(QLatin1String("http"), Qt::CaseInsensitive) == 0;
         emit toast(plain ? QStringLiteral("Signed in to %1. Warning: plain http sends your password and token unencrypted").arg(a.name)
                          : QStringLiteral("Signed in to %1").arg(a.name));
-        m_engine.refreshAccount(id);
+        refreshAccount(id);
     });
 }
 
@@ -1932,7 +1942,7 @@ void AppController::reloginAccount(qint64 accountId, const QString& password) {
             return emit accountSetupFailed("Could not update the account. Please try again.");
         emit accountSetupSucceeded(accountId);
         emit toast(QStringLiteral("Signed in to %1").arg(acc->name));
-        m_engine.refreshAccount(accountId);
+        refreshAccount(accountId);
     });
 }
 
@@ -1949,12 +1959,27 @@ bool AppController::removeAccount(qint64 accountId) {
     return true;
 }
 
+void AppController::refreshAccount(qint64 id) {
+    if (!m_store.account(id)) return;
+    // Keep a saved account busy even while another account owns the sync queue.
+    ++m_requestedRefreshes[id];
+    emit accountStatusChanged(id);
+    m_engine.refreshAccount(id, [self = QPointer(this), id](std::optional<QString>) {
+        if (!self || --self->m_requestedRefreshes[id] > 0) return;
+        self->m_requestedRefreshes.remove(id);
+        emit self->accountStatusChanged(id);
+    });
+}
+
 QVariantMap AppController::accountDetails(qint64 accountId) {
     const auto a = m_store.account(accountId);
     if (!a) return {};
     const auto actions = articleActions(*a);
     return {{"canMarkRead", actions.read}, {"canStar", actions.star}, {"canRemove", actions.remote},
-            {"id", a->id}, {"name", a->name}, {"kind", a->kind}, {"endpoint", a->endpoint}, {"username", a->username},
+            {"id", a->id}, {"name", a->name}, {"kind", a->kind}, {"username", a->username},
+            {"endpoint", QUrl(a->endpoint).toDisplayString(QUrl::RemoveUserInfo | QUrl::RemoveQuery | QUrl::RemoveFragment)},
+            {"syncing", m_refreshingAccount == accountId || m_requestedRefreshes.contains(accountId)},
+            {"subscriptions", actions.remote ? m_store.subscriptionCount(accountId) : 0},
             {"lastError", a->lastError}, {"lastSyncAt", a->lastSyncAt}, {"needsLogin", (a->kind == "freshrss" || a->kind == "miniflux") && a->lastError.startsWith("auth:")}};
 }
 

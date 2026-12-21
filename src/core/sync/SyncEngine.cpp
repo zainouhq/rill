@@ -363,6 +363,7 @@ void SyncEngine::runAccount(const Job& job) {
         emit progress(id, done, total);
     });
 
+    emit refreshStarted(account.id);
     emit accountStarted(account.id);
     m_queue.drain(*source, account.id, [this, source, account, job, now](ActionQueue::DrainResult result) {
         if (result.dropped > 0) emit actionsDropped(account.id, result.dropped);
