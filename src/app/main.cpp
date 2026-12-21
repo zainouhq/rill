@@ -263,7 +263,8 @@ int main(int argc, char* argv[]) {
     const LibraryPath library(dbPath, &instance);
     if (library.path().isEmpty()) {
         fail(library.errorString());
-        return libraryFailed(library.errorString(), rill::Store::OpenError::Unreadable);
+        libraryFailed(library.errorString(), rill::Store::OpenError::Unreadable);
+        return 1;
     }
     rill::Store store;
     QString error;

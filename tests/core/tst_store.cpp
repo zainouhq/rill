@@ -842,6 +842,26 @@ private slots:
         QVERIFY(bytes() == before);
         QCOMPARE(QFile::permissions(path), permissions);
     }
+#ifdef Q_OS_UNIX
+    // The database can hold account tokens, and so can its log, wherever a link to it lives.
+    void openedLibraryIsPrivateBehindALink() {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkdir("real"));
+        const auto real = dir.filePath("real/library.db"), link = dir.filePath("link.db");
+        { Store s; QVERIFY(s.open(real)); }
+        constexpr auto shared = QFile::ReadOwner | QFile::WriteOwner | QFile::ReadGroup | QFile::ReadOther;
+        QVERIFY(QFile::setPermissions(real, shared));
+        QVERIFY(QFile::link(real, link));
+        Store s;
+        QVERIFY(s.open(link));
+        AccountRecord a; a.kind = "local"; a.name = "L";
+        QVERIFY(s.addAccount(a) > 0);
+        for (const auto* suffix : {"", "-wal", "-shm"}) {
+            QVERIFY2(QFile::exists(real + suffix), suffix);
+            QVERIFY2(!(QFile::permissions(real + suffix) & (QFile::ReadGroup | QFile::ReadOther)), suffix);
+        }
+    }
+#endif
     // A writer that crashed leaves its last commits in the log. Refusing the library must not write them back.
     void refusedLibraryKeepsACrashedWritersLog() {
         QTemporaryDir dir;

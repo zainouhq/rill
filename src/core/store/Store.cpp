@@ -77,7 +77,10 @@ bool hasQueueColumns(const QSqlDatabase& db) {
 // The auth token lives in this database (accounts.auth_token); keep the file and its WAL/SHM
 // siblings readable/writable only by the owner, regardless of the process umask.
 void restrictPermissions(const QString& path) {
-    for (const QString& p : {path, path + QStringLiteral("-wal"), path + QStringLiteral("-shm")}) {
+    // SQLite keeps its files beside the target of a symbolic link.
+    const QString library = QFileInfo(path).canonicalFilePath();
+    if (library.isEmpty()) return;
+    for (const QString& p : {library, library + QStringLiteral("-wal"), library + QStringLiteral("-shm")}) {
         if (QFile::exists(p) && !restrictToOwner(p))
             qCWarning(rillStore) << "failed to restrict permissions on" << p;
     }
@@ -288,6 +291,8 @@ bool Store::open(const QString& path, QString* error) {
     // Check the schema before switching to WAL, which rewrites the file header: a library this
     // build refuses must keep every byte.
     const bool ok = initializeSchema(error);
+    // Not before the check: a refused file keeps its permissions. The WAL files take over the library's.
+    if (ok && path != ":memory:") restrictPermissions(path);
     if (ok && path != ":memory:" && !q.exec("PRAGMA journal_mode = WAL"))
         qCWarning(rillStore) << "PRAGMA journal_mode failed:" << q.lastError().text();
     // The pragma returns a row. An unfetched result keeps a statement "in progress" on this
@@ -295,7 +300,7 @@ bool Store::open(const QString& path, QString* error) {
     q.finish();
     m_readLaterJournal = ok;
     if (!ok) closeUnchanged(m_db, path);
-    else if (path != ":memory:") restrictPermissions(path);   // not before: a refused file keeps its permissions
+    else if (path != ":memory:") restrictPermissions(path);   // WAL files that were there already
     return ok;
 }
 
