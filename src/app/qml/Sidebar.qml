@@ -6,6 +6,8 @@ Rectangle {
     id: pane
     color: Theme.darkBackground
     property bool paneFocused: false
+    property Item refreshHost
+    property Item nextControl
     property alias currentRow: list.currentIndex
     property string viewTitle: ""
     signal refreshRequested()
@@ -196,10 +198,16 @@ Rectangle {
     TapHandler { gesturePolicy: TapHandler.ReleaseWithinBounds }
     Item {
         id: header
-        anchors { left: parent.left; right: parent.right; top: parent.top }
-        height: Style.toolbarHeight
+        anchors {
+            left: parent.left; right: pane.refreshHost ? settings.left : parent.right
+            top: pane.refreshHost ? undefined : parent.top
+            bottom: pane.refreshHost ? parent.bottom : undefined
+        }
+        visible: !pane.refreshHost || !pane.picking
+        height: pane.refreshHost ? Style.navigationFooterHeight : Style.toolbarHeight
         Icon {
             id: brand
+            visible: !pane.refreshHost
             x: 16
             anchors.verticalCenter: parent.verticalCenter
             source: Icons.rss
@@ -207,7 +215,8 @@ Rectangle {
             color: Theme.accent
         }
         Text {
-            anchors { left: brand.right; leftMargin: 9; right: refresh.left; rightMargin: 4; verticalCenter: parent.verticalCenter }
+            visible: !pane.refreshHost
+            anchors { left: brand.right; leftMargin: 9; right: refreshSlot.left; rightMargin: 4; verticalCenter: parent.verticalCenter }
             text: "Rill"
             color: Theme.brightForeground
             font.family: Style.desktop.uiFamily
@@ -217,10 +226,17 @@ Rectangle {
             font.weight: Font.DemiBold
             elide: Text.ElideRight
         }
+        Item {
+            id: refreshSlot
+            anchors { right: subscribe.left; rightMargin: 5; verticalCenter: parent.verticalCenter }
+            width: 28; height: 28
+        }
         ToolButton {
             id: refresh
             objectName: "refreshAll"
-            anchors { right: subscribe.left; rightMargin: 5; verticalCenter: parent.verticalCenter }
+            parent: pane.refreshHost || refreshSlot
+            anchors.centerIn: parent
+            KeyNavigation.tab: pane.refreshHost && pane.enabled ? subscribe : null
             iconSource: Icons.refresh
             label: "Refresh all (R)"
             active: App.syncing
@@ -229,16 +245,33 @@ Rectangle {
         ToolButton {
             id: subscribe
             objectName: "addSubscription"
-            anchors { right: parent.right; rightMargin: 11; verticalCenter: parent.verticalCenter }
-            iconSource: Icons.plus
+            anchors { right: parent.right; rightMargin: pane.refreshHost ? 0 : 11; verticalCenter: parent.verticalCenter }
+            width: pane.refreshHost ? parent.width : 28
+            height: pane.refreshHost ? parent.height : 28
+            iconSource: pane.refreshHost ? "" : Icons.plus
             label: "Add subscription (" + KeyMap.label("Ctrl+N") + ")"
             onClicked: pane.subscribeRequested()
+            Icon {
+                id: addIcon
+                visible: !!pane.refreshHost
+                anchors.verticalCenter: parent.verticalCenter
+                x: 16; size: 16; source: Icons.plus; color: Theme.lightForeground
+            }
+            Text {
+                visible: !!pane.refreshHost
+                anchors { left: addIcon.right; leftMargin: 6; right: parent.right; rightMargin: 4; verticalCenter: parent.verticalCenter }
+                text: "Add Feed"
+                font: Style.desktop.label.font
+                color: Theme.lightForeground
+                elide: Text.ElideRight
+                Accessible.ignored: true
+            }
         }
-        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Style.divider }
+        Rectangle { y: pane.refreshHost ? 0 : parent.height - 1; width: parent.width; height: 1; color: Style.divider }
     }
     ListView {
         id: list
-        anchors { left: parent.left; right: parent.right; top: header.bottom; topMargin: 9; bottom: parent.bottom }
+        anchors { left: parent.left; right: parent.right; top: parent.top; topMargin: (pane.refreshHost ? 0 : header.height) + 9; bottom: parent.bottom }
         // Change the footer reservation atomically. Even a momentary expansion while
         // releasing a drag scrolls a list at its end and changes the drop target.
         anchors.bottomMargin: pane.picking ? hint.implicitHeight : Style.navigationFooterHeight
@@ -406,7 +439,9 @@ Rectangle {
     ToolButton {
         id: settings
         objectName: "openSettings"
-        anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+        KeyNavigation.tab: pane.nextControl
+        anchors { right: parent.right; bottom: parent.bottom }
+        width: pane.refreshHost ? 48 : parent.width
         visible: !pane.picking
         height: Style.navigationFooterHeight
         label: "Settings (" + shortcut.text + ")"
@@ -422,6 +457,7 @@ Rectangle {
         }
         Text {
             id: caption
+            visible: !pane.refreshHost
             anchors { left: gear.right; leftMargin: 9; verticalCenter: parent.verticalCenter }
             text: "Settings"
             font: Style.desktop.label.font
@@ -431,7 +467,7 @@ Rectangle {
         Text {
             id: shortcut
             anchors { right: parent.right; rightMargin: 16; verticalCenter: parent.verticalCenter }
-            visible: x > caption.x + caption.width + 8
+            visible: !pane.refreshHost && x > caption.x + caption.width + 8
             text: KeyMap.label("Ctrl+,")
             font: Style.desktop.metadata.font
             color: Theme.lightForeground

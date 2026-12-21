@@ -108,8 +108,11 @@ Item {
             }
         }
         function buttonWithIcon(source) {
-            const actions = findChild(bar, "tagsButton").parent
-            return actions.children.find(c => c instanceof ToolButton && c.iconSource === source)
+            for (const group of bar.children) {
+                const button = group.children.find(c => c instanceof ToolButton && c.iconSource === source)
+                if (button) return button
+            }
+            fail("Missing toolbar action for " + source)
         }
         function test_toggleStates() {
             const star = buttonWithIcon(Icons.starOutline)

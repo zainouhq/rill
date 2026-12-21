@@ -9,11 +9,14 @@ Rectangle {
     property bool readerView: false
     property bool readerLoading: false
     property bool bionic: false
+    property bool grouped: false
     property real columnInset: 20
     // Keep the command groups over the article where there is room. At the
     // smallest pane size the saved-story actions still need their full targets.
-    readonly property real inset: Math.max(0, Math.min(columnInset, (width - actions.width - links.width - 24) / 2))
-    readonly property int gap: width < 440 ? 4 : 10
+    readonly property real inset: grouped ? (width < 460 ? 14 : 26)
+                                         : Math.max(0, Math.min(columnInset, (width - reading.width - gap - actions.width - links.width - 24) / 2))
+    readonly property int gap: grouped ? 0 : width < 440 ? 4 : 10
+    function focusFirst() { (reader.enabled ? reader : bionicButton).forceActiveFocus(Qt.TabFocusReason) }
     signal readerToggled()
     signal bionicToggled()
     signal starToggled()
@@ -26,10 +29,13 @@ Rectangle {
 
     height: Style.toolbarHeight
     color: Theme.background
-    Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.withAlpha(Theme.foreground, Style.borderAlpha) }
+    Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Style.divider }
 
     component StoryButton: ToolButton {
         targetGeneration: bar.targetGeneration
+        width: bar.grouped ? (bar.width < 460 ? 32 : 39) : 28
+        height: bar.grouped ? 30 : 28
+        cornerRadius: bar.grouped ? 15 : 0
     }
     component StoryToggle: StoryButton {
         Accessible.role: Accessible.CheckBox
@@ -37,16 +43,36 @@ Rectangle {
         Accessible.onToggleAction: Accessible.pressAction()
     }
 
+    component Capsule: Rectangle {
+        required property Item group
+        visible: bar.grouped
+        anchors.centerIn: group
+        width: group.width + 8
+        height: group.height + 4
+        radius: height / 2
+        color: Theme.lighterBackground
+        border.color: Style.divider
+    }
+    Capsule { group: reading }
+    Capsule { group: actions }
+    Capsule { group: links }
     Row {
-        id: actions
+        id: reading
         anchors { left: parent.left; leftMargin: bar.inset; verticalCenter: parent.verticalCenter }
         spacing: bar.gap
-        StoryToggle { iconSource: Icons.reader; label: "Reader View (T)"; active: bar.readerView; enabled: !bar.readerLoading; onClicked: bar.readerToggled() }
-        StoryToggle { iconSource: Icons.bionic; label: "Bionic Reading (Shift+B)"; active: bar.bionic; onClicked: bar.bionicToggled() }
+        StoryToggle { id: reader; iconSource: Icons.reader; label: "Reader View (T)"; active: bar.readerView; enabled: !bar.readerLoading; onClicked: bar.readerToggled() }
+        StoryToggle { id: bionicButton; iconSource: Icons.bionic; label: "Bionic Reading (Shift+B)"; active: bar.bionic; onClicked: bar.bionicToggled() }
         Item {
+            visible: !bar.grouped
             width: 10; height: 28
             Rectangle { anchors.centerIn: parent; width: 1; height: 18; color: Theme.withAlpha(Theme.foreground, Style.borderAlpha) }
         }
+    }
+    Row {
+        id: actions
+        x: bar.grouped ? links.x - width - 20 : reading.x + reading.width + bar.gap
+        anchors.verticalCenter: parent.verticalCenter
+        spacing: bar.gap
         StoryToggle {
             readonly property bool allowed: bar.info.canStar === true
             enabled: allowed
@@ -74,7 +100,7 @@ Rectangle {
         StoryButton { iconSource: Icons.external; label: "Open in browser (V) · background (B)"; onClicked: bar.openRequested(false) }
     }
     Text {
-        anchors { left: actions.right; right: links.left; margins: 8; verticalCenter: parent.verticalCenter }
+        anchors { left: bar.grouped ? reading.right : actions.right; right: bar.grouped ? actions.left : links.left; margins: 8; verticalCenter: parent.verticalCenter }
         horizontalAlignment: Text.AlignHCenter
         elide: Text.ElideRight
         visible: bar.readerLoading

@@ -8,6 +8,8 @@ Rectangle {
     color: Theme.background
     property bool paneFocused: false
     property string viewTitle: ""
+    property Item headerHost
+    property alias searchButton: openSearch
     readonly property int rowHeight: Style.rowHeight
     signal searchRequested()
     property bool paneExposed: true
@@ -183,9 +185,14 @@ Rectangle {
         }
     }
     Item {
-        id: listHeader
+        id: headerSpace
         anchors { left: parent.left; right: parent.right; top: parent.top }
-        height: Style.toolbarHeight
+        height: pane.headerHost ? 0 : Style.toolbarHeight
+    }
+    Item {
+        id: listHeader
+        parent: pane.headerHost || headerSpace
+        anchors.fill: parent
         Text {
             objectName: "viewTitle"
             anchors { left: parent.left; leftMargin: 20; right: openSearch.left; rightMargin: 6; verticalCenter: parent.verticalCenter }
@@ -204,6 +211,7 @@ Rectangle {
             iconSource: Icons.search
             label: "Search (/ or " + KeyMap.label("Ctrl+F") + ")"
             onClicked: pane.searchRequested()
+            KeyNavigation.tab: pane.headerHost ? viewSwitch.starred : null
         }
         SearchField {
             id: search
@@ -222,14 +230,14 @@ Rectangle {
     PullIndicator {
         id: pull
         z: 1
-        anchors { left: parent.left; right: parent.right; top: listHeader.bottom }
+        anchors { left: parent.left; right: parent.right; top: headerSpace.bottom }
         progress: list.contentY < list.originY ? Math.min(1, (list.originY - list.contentY) / 80) : 0
         spinning: App.syncing && pane.pullRefreshing
         visible: progress > 0 || spinning
     }
     ListView {
         id: list
-        anchors { left: parent.left; right: parent.right; top: listHeader.bottom; bottom: refreshRetry.top; topMargin: pull.spinning ? pull.height : 0 }
+        anchors { left: parent.left; right: parent.right; top: headerSpace.bottom; bottom: refreshRetry.top; topMargin: pull.spinning ? pull.height : 0 }
         Behavior on anchors.topMargin { NumberAnimation { duration: Style.d(Style.reflow); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeInOutCubic } }
         model: App.articles
         clip: true

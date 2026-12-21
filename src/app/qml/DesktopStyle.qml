@@ -6,17 +6,19 @@ import Rill
 QtObject {
     id: desktop
     property string platform: Theme.omarchy ? "omarchy" : Qt.platform.os === "osx" ? "macos" : Qt.platform.os
-    readonly property bool nativeUi: platform === "macos" || platform === "windows"
+    readonly property bool macOS: platform === "macos"
+    readonly property bool nativeUi: macOS || platform === "windows"
     readonly property string uiFamily: nativeUi ? Theme.systemFontFamily : Theme.fontFamily
     readonly property string readingFamily: Theme.readingFontFamily
 
     readonly property real fillSelected: 0.18
-    readonly property color selectionFill: platform === "macos" || platform === "omarchy" ? Theme.selection
+    readonly property color selectionFill: macOS || platform === "omarchy" ? Theme.selection
                                            : Theme.withAlpha(platform === "windows" ? Theme.accent : Theme.foreground, fillSelected)
+    readonly property color storySelection: macOS ? (Theme.dark ? "#075fc7" : "#096bdc") : selectionFill
     readonly property color inactiveFill: Theme.withAlpha(Theme.foreground, 0.10)
-    readonly property int selectionRadius: platform === "macos" ? 9 : platform === "windows" ? 5 : 0
+    readonly property int selectionRadius: macOS ? 9 : platform === "windows" ? 5 : 0
     readonly property int focusWidth: nativeUi ? 2 : 1
-    readonly property int rowEdge: platform === "macos" ? 0 : 3
+    readonly property int rowEdge: macOS ? 0 : 3
 
     // Shrinking text keeps the original hit areas. Larger type grows the rows.
     function px(size) { return Math.round(size * Theme.textSize / 12) }
@@ -39,5 +41,5 @@ QtObject {
     readonly property int metadataHeight: Math.max(fit(14), Math.ceil(metadata.height))
     readonly property int rowTextHeight: metadataHeight + Math.ceil(title.height) +
                                          Math.ceil(Math.max(title.height, label.height)) + 8
-    readonly property int standardRowHeight: Math.max(fit(79), rowTextHeight + 12)
+    readonly property int standardRowHeight: Math.max(fit(macOS ? 87 : 79), rowTextHeight + 12)
 }

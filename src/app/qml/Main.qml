@@ -14,6 +14,18 @@ ApplicationWindow {
 
     Binding { target: Style; property: "reduceMotion"; value: App.settings.reduceMotion }
 
+    header: MacToolbar {
+        id: macToolbar
+        visible: Style.desktop.macOS
+        enabled: !win.modal && !win.menuOpen && !sidebar.reordering
+        listLeft: win.mode === 3 ? panes.paneX(2) : 0
+        readerLeft: panes.paneX(3)
+        sidebarShown: panes.exposed.includes(1)
+        listShown: panes.exposed.includes(2)
+        readerShown: panes.exposed.includes(3)
+        onSidebarRequested: win.toggleSidebar()
+    }
+
     // ---- state ----------------------------------------------------------------
     readonly property int mode: Style.modeFor(width)           // 3 panes, 2 overlay, 1 stack
     property bool accountsVisible: false                     // shown on Left from the sidebar, not persisted
@@ -47,8 +59,8 @@ ApplicationWindow {
         if (!(activeFocusItem instanceof ToolButton || activeFocusItem instanceof TextInput) || modal || browserOpen) return
         for (let item = activeFocusItem; item; item = item.parent) {
             if (item === sidebar) { focusedPane = 1; return }
-            if (item === articleList) { focusedPane = 2; return }
-            if (item === articleView) { focusedPane = 3; return }
+            if (item === articleList || item === macToolbar.listHost) { focusedPane = 2; return }
+            if (item === articleView || item === macToolbar.articleHost) { focusedPane = 3; return }
         }
     }
 
@@ -124,8 +136,10 @@ ApplicationWindow {
         if (accountsVisible) ensureFocusVisible(0); else ensureFocusVisible()
     }
     function toggleSidebar() {
-        sidebarCollapsed = !sidebarCollapsed
-        ensureFocusVisible(!sidebarCollapsed ? 1 : focusedPane === 1 ? 2 : focusedPane)
+        const shown = visiblePanes().includes(1)
+        if (browserOpen) closeBrowser()
+        if (mode === 3) sidebarCollapsed = shown
+        ensureFocusVisible(!shown ? 1 : focusedPane <= 1 ? 2 : focusedPane)
     }
     function openSearch() { ensureFocusVisible(2); articleList.focusSearch() }
     function toggleSettings() { if (settingsPage.open) settingsPage.close(); else settingsPage.show() }
@@ -208,6 +222,8 @@ ApplicationWindow {
         }
         Sidebar {
             id: sidebar
+            refreshHost: Style.desktop.macOS ? macToolbar.refreshHost : null
+            nextControl: refreshHost && articleList.enabled && !articleList.searchOpen ? articleList.searchButton : null
             enabled: panes.exposed.includes(1)
             x: panes.paneX(1); width: panes.paneW(1); height: parent.height; z: win.mode === 2 ? 5 : win.mode === 1 ? 0 : 1
             opacity: panes.paneOpacity(1); clip: true
@@ -228,6 +244,7 @@ ApplicationWindow {
         Scrim { shown: win.mode === 2 && win.overlayOpen; z: 4; onClicked: win.popStack() }
         ArticleList {
             id: articleList
+            headerHost: Style.desktop.macOS ? macToolbar.listHost : null
             enabled: panes.exposed.includes(2)
             viewTitle: sidebar.viewTitle
             onSearchRequested: win.openSearch()
@@ -246,6 +263,7 @@ ApplicationWindow {
         }
         ArticleView {
             id: articleView
+            toolbarHost: Style.desktop.macOS ? macToolbar.articleHost : null
             enabled: panes.exposed.includes(3)
             x: panes.paneX(3) + articleView.dragOffset; width: panes.paneW(3)
             height: parent.height - (win.mode === 1 ? 0 : footer.height)

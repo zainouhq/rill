@@ -6,6 +6,12 @@ Rectangle {
     id: pane
     color: Theme.background
     property bool paneFocused: false
+    property Item toolbarHost
+    property alias toolbar: toolbar
+    Keys.onTabPressed: event => {
+        if (toolbarHost && toolbar.visible) toolbar.focusFirst()
+        else event.accepted = false
+    }
     property var articleId: 0
     property var info: ({})
     // Deleted or pruned while open: nothing to show or act on until the next selection.
@@ -515,7 +521,7 @@ Rectangle {
 
         Column {
             id: header
-            anchors { top: toolbar.bottom; topMargin: 10 }
+            anchors { top: toolbarSpace.bottom; topMargin: 10 }
             x: pane.column ? pane.column.left : 24
             width: Math.max(0, pane.column ? Math.min(pane.column.width, parent.width - x) : parent.width - 2 * x)
             opacity: pane.column || !pane.settling ? 1 : 0
@@ -606,10 +612,17 @@ Rectangle {
                 HoverHandler { cursorShape: Qt.PointingHandCursor }
             }
         }
+        Item {
+            id: toolbarSpace
+            width: parent.width
+            height: pane.toolbarHost ? 0 : Style.toolbarHeight
+        }
         ArticleToolbar {
             id: toolbar
             objectName: "articleToolbar"
-            anchors { left: parent.left; right: parent.right; top: parent.top }
+            parent: pane.toolbarHost || toolbarSpace
+            anchors.fill: parent
+            grouped: !!pane.toolbarHost
             visible: pane.articleId > 0 && !pane.articleRemoved
             columnInset: pane.browserOpen ? 20 : header.x
             info: pane.info
@@ -744,7 +757,7 @@ Rectangle {
         // Created only while the page is shown: closing it destroys the page (audio and video stop).
         Loader {
             id: browserLoader
-            anchors { left: parent.left; right: parent.right; top: toolbar.bottom; bottom: parent.bottom }
+            anchors { left: parent.left; right: parent.right; top: toolbarSpace.bottom; bottom: parent.bottom }
             active: pane.browserOpen && pane.browserUrl !== ""
             sourceComponent: WebEngineView {
                 id: page
