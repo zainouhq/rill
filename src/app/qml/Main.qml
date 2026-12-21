@@ -136,8 +136,9 @@ ApplicationWindow {
     // ---- panes ------------------------------------------------------------------
     Item {
         id: panes
-        // Assistive Press actions bypass the modal's pointer grab.
+        // Tab and assistive Press actions can reach panes behind a dialog, overlay or stack.
         enabled: !win.modal
+        readonly property var exposed: win.visiblePanes()
         anchors { left: parent.left; right: parent.right; top: parent.top; bottom: footer.top }
 
         // Persisted widths are capped so the article pane keeps Style.articleMin (spec §13) at any
@@ -179,6 +180,7 @@ ApplicationWindow {
 
         AccountsPane {
             id: accountsPane
+            enabled: panes.exposed.includes(0)
             // Stack mode: z 0 for every pane, so declaration order (accounts < sidebar < list < view)
             // keeps the pane on top of the stack above the ones it was pushed over.
             x: panes.paneX(0); width: panes.paneW(0); height: parent.height; z: win.mode === 2 ? 5 : win.mode === 1 ? 0 : 1
@@ -190,6 +192,7 @@ ApplicationWindow {
         }
         Sidebar {
             id: sidebar
+            enabled: panes.exposed.includes(1)
             x: panes.paneX(1); width: panes.paneW(1); height: parent.height; z: win.mode === 2 ? 5 : win.mode === 1 ? 0 : 1
             opacity: panes.paneOpacity(1); clip: true
             paneFocused: win.focusedPane === 1
@@ -206,10 +209,11 @@ ApplicationWindow {
         Scrim { shown: win.mode === 2 && win.overlayOpen; z: 4; onClicked: win.popStack() }
         ArticleList {
             id: articleList
+            enabled: panes.exposed.includes(2)
             x: panes.paneX(2) + articleList.dragOffset; width: panes.paneW(2); height: parent.height
             opacity: panes.paneOpacity(2); clip: true
             paneFocused: win.focusedPane === 2
-            paneExposed: !win.modal && !settingsPage.visible && win.visiblePanes().includes(2)
+            paneExposed: enabled && !settingsPage.visible
             stackMode: win.mode === 1
             onArticleActivated: function(id) { win.showArticle(id) }
             onPopRequested: win.popStack()
@@ -219,6 +223,7 @@ ApplicationWindow {
         }
         ArticleView {
             id: articleView
+            enabled: panes.exposed.includes(3)
             x: panes.paneX(3) + articleView.dragOffset; width: panes.paneW(3); height: parent.height
             opacity: panes.paneOpacity(3); clip: true
             paneFocused: win.focusedPane === 3
