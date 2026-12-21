@@ -2587,6 +2587,32 @@ TestCase {
         keyClick(Qt.Key_Z, Qt.ControlModifier)
         compare(App.unreadCountInView(3, 0), 3)
     }
+    // RILL-89: a view change clears the list's selection while the article stays in the reading pane. Go to feed
+    // on that article keeps it open and selected; on another one it opens the feed at its top.
+    function test_goToFeedKeepsTheArticleBeingRead_data() {
+        return [{ tag: "being read", same: true }, { tag: "another article", same: false }]
+    }
+    function test_goToFeedKeepsTheArticleBeingRead(data) {
+        const win = makeWin(1400, true)
+        const p = win.parts
+        activate(win)
+        p.list.activate(2)                              // Alpha two
+        const read = p.list.currentArticleId
+        const title = p.view.info.title
+        const other = App.articles.articleIdAt(4)       // Beta two
+        App.selectView(5, App.articleDetails(read).feedId)
+        App.selectView(3, 0)                            // All lists both again
+        compare(p.list.currentArticleId, 0)
+        compare(win.currentArticleId, read)
+        const target = data.same ? read : other
+        p.list.goToFeed(target)
+        compare(App.viewKind, 5)
+        compare(App.viewId, App.articleDetails(target).feedId)
+        compare(p.list.currentArticleId, data.same ? read : 0)
+        compare(p.list.currentIndex, data.same ? App.articles.rowForArticle(read) : -1)
+        compare(win.currentArticleId, read)
+        compare(p.view.info.title, title)
+    }
     // In stack mode Escape goes back a pane; with the article menu open it only closes the menu.
     function test_escapeClosesOnlyTheArticleMenu() {
         const win = makeWin(600, true)
