@@ -76,14 +76,22 @@ TestCase {
         web.runJavaScript(`(() => {
             const report = () => document.title = "${tag}" + JSON.stringify([
                 document.images[0]?.naturalWidth, getComputedStyle(document.documentElement).colorScheme,
-                innerWidth, innerHeight])
+                visualViewport.width, visualViewport.height])
             if (${exposed}) requestAnimationFrame(() => requestAnimationFrame(report))
             else report()
         })()`, WebEngineScript.ApplicationWorld)
         return tag
     }
     function checkPage(web, exposed) {
-        if (exposed) tryVerify(() => Math.abs(web.contentsSize.width - web.width) <= 1)
+        // Qt 6.9 can paint a 480 px item as 481.6 CSS px at 125%. Match
+        // device pixels before integer CSS rounding, allowing one per edge.
+        const dpr = web.Screen.devicePixelRatio
+        function viewportMatches(css, logical) {
+            const rendered = css * web.zoomFactor
+            if (Number.isInteger(dpr)) return Math.abs(rendered - logical) <= 1
+            return Math.abs(Math.round(rendered * dpr) - Math.ceil(logical * dpr)) <= 2
+        }
+        if (exposed) tryVerify(() => viewportMatches(web.contentsSize.width, web.width))
         // A font change can resize just the header. Chromium can paint the
         // previous viewport even after the document and its width have settled.
         let tag = samplePage(web, exposed)
@@ -91,7 +99,7 @@ TestCase {
         tryVerify(() => {
             if (!web.title.startsWith(tag)) return false
             page = JSON.parse(web.title.slice(tag.length))
-            if (!exposed || (Math.abs(page[2] - web.width) <= 1 && Math.abs(page[3] - web.height) <= 1))
+            if (!exposed || (viewportMatches(page[2], web.width) && viewportMatches(page[3], web.height)))
                 return true
             tag = samplePage(web, exposed)
             return false
