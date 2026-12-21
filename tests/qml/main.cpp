@@ -187,6 +187,12 @@ public:
         return image.size() == window->size() * window->effectiveDevicePixelRatio()
             && QDir().mkpath(dir) && image.save(QDir(dir).filePath(name + ".png"));
     }
+    // Sample the composited window, including overlapping panes, at a logical position.
+    Q_INVOKABLE QColor windowPixel(QQuickWindow* window, const QPointF& point) const {
+        const QImage image = window->grabWindow();
+        const QPoint pixel = (point * window->effectiveDevicePixelRatio()).toPoint();
+        return image.valid(pixel) ? image.pixelColor(pixel) : QColor{};
+    }
     Q_INVOKABLE qint64 addDesktopLibrary() {
         const QDateTime now(QDate(2026, 12, 21), QTime(12, 55));
         m_controller->setClock([now] { return now; });

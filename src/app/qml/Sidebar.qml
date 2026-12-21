@@ -182,7 +182,7 @@ Rectangle {
         function onRowsInserted() { Qt.callLater(pane.syncSelection) }    // folder expand restores it
     }
 
-    FocusInset { active: pane.paneFocused && pane.activeFocus && list.currentIndex < 0 }
+    FocusInset { active: pane.paneFocused && pane.activeFocus && !Style.focusedRowVisible(list) }
     // Keep a cancelled row tap from reaching the overlay scrim underneath.
     TapHandler { gesturePolicy: TapHandler.ReleaseWithinBounds }
     Item {
@@ -229,10 +229,9 @@ Rectangle {
     }
     ListView {
         id: list
-        anchors { left: parent.left; right: parent.right; top: header.bottom; topMargin: 9; bottom: parent.bottom }
         // Change the footer reservation atomically. Even a momentary expansion while
         // releasing a drag scrolls a list at its end and changes the drop target.
-        anchors.bottomMargin: pane.picking ? hint.implicitHeight : Style.navigationFooterHeight
+        anchors { left: parent.left; right: parent.right; top: header.bottom; topMargin: 9; bottom: pane.picking ? hint.top : settings.top }
         acceptedButtons: Qt.NoButton // keep touch flicks and wheel scrolling, reserve mouse drags for moves
         onContentYChanged: {
             if (drag.active && pane.reordering)
@@ -388,7 +387,7 @@ Rectangle {
         padding: 6
         font.family: Style.desktop.uiFamily
         font.pixelSize: Style.px(11)
-        color: Theme.foreground
+        color: Style.readable(Theme.foreground, pane.color)
         wrapMode: Text.Wrap
         text: "↑↓ Target   ←→ Position\nHome Root   Esc Cancel"
               + (pane.validDrop ? "\nEnter Move" : pane.placement ? "\nCannot move here" : "\nChoose a target")
@@ -409,14 +408,14 @@ Rectangle {
             x: 16
             source: Icons.settings
             size: 15
-            color: Theme.lightForeground
+            color: caption.color
         }
         Text {
             id: caption
             anchors { left: gear.right; leftMargin: 9; verticalCenter: parent.verticalCenter }
             text: "Settings"
             font: Style.desktop.label.font
-            color: Theme.lightForeground
+            color: Style.readable(Theme.lightForeground, pane.color)
             Accessible.ignored: true
         }
         Text {
@@ -425,7 +424,7 @@ Rectangle {
             visible: x > caption.x + caption.width + 8
             text: KeyMap.label("Ctrl+,")
             font: Style.desktop.metadata.font
-            color: Theme.lightForeground
+            color: caption.color
             Accessible.ignored: true
         }
     }

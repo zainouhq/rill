@@ -321,6 +321,7 @@ ApplicationWindow {
         // status under the reader so a refresh doesn't resize the list.
         readonly property bool fullWidth: win.mode === 1 || Style.compactList
         anchors { left: parent.left; leftMargin: fullWidth ? 0 : win.welcome ? articleList.x : articleView.x; right: parent.right; bottom: parent.bottom }
+        // The Accounts and sidebar overlay can extend past the list over the reader.
         z: -1
         visible: Style.compactList || syncMessage.text !== "" || pending.text !== ""
         height: visible ? Style.footerHeight : 0
