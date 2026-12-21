@@ -532,6 +532,7 @@ Rectangle {
             width: Math.min(parent.width, Style.fit(180))
             height: visible ? Style.fit(30) : 0
             glyph: "Load images once"
+            font.family: Style.desktop.uiFamily
             label: "Load remote images for this article only"
             Accessible.name: glyph
             unmodifiedKeysOnly: true
