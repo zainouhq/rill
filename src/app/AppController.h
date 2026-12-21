@@ -219,7 +219,7 @@ public:
                                   const QString& key, bool testOnly);
     Q_INVOKABLE void cancelMinifluxSetup();
     Q_INVOKABLE void cancelFreshRssSetup() { ++m_freshRssSession; }
-    Q_INVOKABLE void addFreshRssAccount(const QString& name, const QString& endpoint, const QString& email, const QString& password);
+    Q_INVOKABLE void addFreshRssAccount(const QString& name, const QString& endpoint, const QString& email, const QString& password, bool testOnly = false);
     Q_INVOKABLE void reloginAccount(qint64 accountId, const QString& password);
     Q_INVOKABLE bool removeAccount(qint64 accountId);
     Q_INVOKABLE void refreshAccount(qint64 accountId);
@@ -289,6 +289,7 @@ signals:
     void accountAlreadyConnected(const QString& kind, qint64 accountId);
     void accountSetupFailed(const QString& message, bool serverField = false);
     void accountStatusChanged(qint64 accountId);
+    void freshRssTestSucceeded();
     void accountSetupSucceeded(qint64 accountId);
     void authRequired(qint64 accountId, const QString& name);
     void hideRulesChanged();

@@ -18,8 +18,8 @@ Item {
     TextInput { id: outside; width: 100; height: 20; activeFocusOnTab: true }   // a tab stop behind the modal
 
     ConfirmDialog { id: confirm; message: "Sure?" }
-    FreshRssDialog { id: fresh }
-    MinifluxDialog { id: mini }
+    AccountDialog { id: fresh; provider: "freshrss" }
+    AccountDialog { id: mini; provider: "miniflux" }
     AddUrlDialog { id: addUrl }
     AddFeedDialog { id: addFeed }
     SignalSpy { id: acceptedSpy; target: confirm; signalName: "accepted" }
@@ -94,14 +94,14 @@ Item {
                 root.height = 400
                 verify(TestSeed.setTheme(true, 12))
                 const cancel = root.button(fresh, "Cancel (Esc)")
-                const signIn = root.button(fresh, "Sign in (Enter)")
+                const signIn = root.button(fresh, "Test connection")
                 const initial = signIn.width
                 for (const size of [20, 9, 12]) {
                     verify(TestSeed.setTheme(true, size))
                     fresh.show()
                     tryCompare(fresh, "opacity", 1)
                     const left = root.find(cancel, c => c.text === "Cancel")
-                    const right = root.find(signIn, c => c.text === "Sign in")
+                    const right = root.find(signIn, c => c.text === "Test")
                     verify(left.contentWidth <= cancel.width && right.contentWidth <= signIn.width)
                     verify(left.mapToItem(right, left.contentWidth, 0).x < 0)
                     if (size === 9) verify(signIn.width < initial)
@@ -166,15 +166,17 @@ Item {
         }
         function test_tabCyclesInsideDialog() {
             fresh.accountId = 0; fresh.show()
-            const f = ["Account name", "Server URL, e.g. https://rss.example.com", "Username or email", "API password"].map(p => field(fresh, p))
-            const cancel = button(fresh, "Cancel (Esc)"), signIn = button(fresh, "Sign in (Enter)")
+            const f = ["Account name", "Server URL", "Username or email", "API password"].map(p => field(fresh, p))
+            const cancel = button(fresh, "Cancel (Esc)"), signIn = button(fresh, "Test connection")
             verify(f[1].inputFocused)
             keyClick(Qt.Key_Tab); verify(f[2].inputFocused)
             keyClick(Qt.Key_Tab); verify(f[3].inputFocused)
             keyClick(Qt.Key_Tab); verify(cancel.activeFocus)
+            keyClick(Qt.Key_Tab); verify(button(fresh, "Back").activeFocus)
             keyClick(Qt.Key_Tab); verify(signIn.activeFocus)
             keyClick(Qt.Key_Tab); verify(f[0].inputFocused)          // wraps instead of leaving the modal
             keyClick(Qt.Key_Backtab); verify(signIn.activeFocus)
+            keyClick(Qt.Key_Tab, Qt.ShiftModifier); verify(button(fresh, "Back").activeFocus)
             keyClick(Qt.Key_Tab, Qt.ShiftModifier); verify(cancel.activeFocus)
             verify(!outside.activeFocus)
             keyClick(Qt.Key_Space); verify(!fresh.open)               // Space activates the focused button
@@ -226,7 +228,7 @@ Item {
         }
         function test_staleSignInResultIgnored() {
             fresh.accountId = 0; fresh.show()
-            const server = field(fresh, "Server URL, e.g. https://rss.example.com"), email = field(fresh, "Username or email"), password = field(fresh, "API password")
+            const server = field(fresh, "Server URL"), email = field(fresh, "Username or email"), password = field(fresh, "API password")
             server.text = "http://127.0.0.1:9"; email.text = "u"; password.text = "p"
             fresh.submit(); verify(fresh.busy)
             fresh.close(); compare(password.text, "")
@@ -256,14 +258,14 @@ Item {
                     miniResult.clear()
                     root.field(mini, "Server URL").text = "://"
                     root.field(mini, "API key").text = "example"
-                    mini.submit(true)
+                    mini.submit()
                     tryCompare(miniResult, "count", 1)
                     expected = miniResult.signalArguments[0][0]
                 }
                 verify(expected.length > 0)
                 const error = root.find(dialog, c => c.text === expected)
                 const hint = root.find(dialog, c => typeof c.text === "string" && c.text.startsWith(
-                                       dialog === fresh ? "Uses the Google" : "Create an API key"))
+                                       dialog === fresh ? "In FreshRSS" : "In Miniflux"))
                 verify(error && hint)
                 // Change to Flexoki Light while the error is on the screen.
                 const palette = 'background = "#fffcf0"\nforeground = "#100f0f"\ndark_background = "#f2efe4"\n'
@@ -298,7 +300,7 @@ Item {
             const isFresh = d === fresh
             const count = App.accounts.rowCount()
             const secret = field(d, isFresh ? "API password" : "API key")
-            const server = field(d, isFresh ? "Server URL, e.g. https://rss.example.com" : "Server URL")
+            const server = field(d, "Server URL")
             const name = field(d, "Account name")
             freshSaved.clear()
             miniResult.clear()
@@ -339,6 +341,7 @@ Item {
                     tryVerify(() => !d.busy)
                     verify(d.open)
                     compare(App.accounts.rowCount(), count + Number(again))
+                    compare(secret.text, "")
                     compare(name.text, "Work")
                     compare(server.text, url)
                     verify(secret.inputFocused)
@@ -356,13 +359,28 @@ Item {
                     verify(error.mapToItem(d, 0, error.height).y <= d.height)
                     secret.focusInput()
                     secret.text = "corrected"
-                    if (again) keyClick(Qt.Key_Return)
-                    else mouseClick(button(d, isFresh ? "Sign in (Enter)" : "Save (Enter)"))
+                    if (!again) {
+                        for (const input of [name, server, secret]) {
+                            keyClick(Qt.Key_Return)
+                            tryVerify(() => !d.busy)
+                            verify(d.open && d.feedback.includes("Connected"))
+                            compare(TestSeed.loginId(d.provider), 0)
+                            const original = input.text
+                            input.text += "x"
+                            compare(d.feedback, "")
+                            input.text = original
+                            compare(d.feedback, "")
+                        }
+                        keyClick(Qt.Key_Return)
+                        tryVerify(() => !d.busy && d.feedback.includes("Connected"))
+                        compare(TestSeed.loginId(d.provider), 0)
+                    }
+                    keyClick(Qt.Key_Return)
                     tryVerify(() => !d.open)
                     compare(App.accounts.rowCount(), count + 1)
                     if (isFresh) compare(freshSaved.count, again ? 2 : 1)
                     else {
-                        compare(miniResult.count, again ? 4 : 2)
+                        compare(miniResult.count, again ? 8 : 6)
                         compare(miniResult.signalArguments[miniResult.count - 1][0], "")
                     }
                 }
@@ -390,12 +408,12 @@ Item {
                 const inView = field => field.inputFocused && field.mapToItem(area, 0, 0).y >= 0
                                && field.mapToItem(area, 0, field.height).y <= area.height
                                && error.visible && field.feedback === error.text
-                const server = root.field(fresh, "Server URL, e.g. https://rss.example.com")
+                const server = root.field(fresh, "Server URL")
                 server.text = TestSeed.closedUrl()
                 root.field(fresh, "Username or email").text = "test"
                 keyClick(Qt.Key_Backtab)
                 keyClick(Qt.Key_Backtab)
-                verify(root.button(fresh, "Sign in (Enter)").activeFocus)
+                verify(root.button(fresh, "Test connection").activeFocus)
                 keyClick(Qt.Key_Return)
                 tryVerify(() => inView(password))
                 compare(failedSpy.count, 0)

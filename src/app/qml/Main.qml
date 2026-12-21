@@ -290,7 +290,7 @@ ApplicationWindow {
             onSearchRequested: win.openSearch()
             onSubscribeRequested: addFeed.show()
             onImportRequested: settingsPage.chooseImport()
-            onConnectRequested: settingsPage.showAccounts()
+            onConnectRequested: chooser.show()
             x: panes.paneX(2) + articleList.dragOffset; width: panes.paneW(2)
             height: parent.height - (win.welcome && !footer.fullWidth ? footer.height : 0)
             opacity: panes.paneOpacity(2); clip: true
@@ -450,12 +450,12 @@ ApplicationWindow {
         id: dialogs
         anchors.fill: parent
         z: 50                                                  // above the Banner (40): the z values inside only order the modals
-        readonly property bool dialogOpen: addFeed.open || addUrl.open || confirm.open || editor.open || freshRss.open || miniflux.open || shortcutsDlg.open
+        readonly property bool dialogOpen: addFeed.open || addUrl.open || confirm.open || editor.open || chooser.open || accountDialog.open || shortcutsDlg.open
                                            || ruleEditor.open || tagsDlg.open || tagEditor.open || highlightsDlg.open || opmlImport.open || settingsPage.choosingFile
         readonly property bool open: dialogOpen || settingsPage.open
         AddFeedDialog {
             id: addFeed
-            otherModalVisible: addUrl.visible || confirm.visible || editor.visible || freshRss.visible || miniflux.visible
+            otherModalVisible: addUrl.visible || confirm.visible || editor.visible || chooser.visible || accountDialog.visible
                                || shortcutsDlg.visible || settingsPage.visible || win.menuOpen || ruleEditor.visible
                                || tagsDlg.visible || tagEditor.visible || highlightsDlg.visible || opmlImport.visible || settingsPage.choosingFile
             onClosed: win.restoreFocus()
@@ -478,9 +478,47 @@ ApplicationWindow {
                 Qt.callLater(sidebar.revealSelection)
             }
         }
-        MinifluxDialog { id: miniflux; onViewAccount: id => win.viewAccount(id); onClosed: win.restoreFocus() }
+        Dialog {
+            id: chooser
+            objectName: "serverChooser"
+            title: "Connect a server"
+            onOpened: freshOption.forceActiveFocus()
+            onClosed: win.restoreFocus()
+            function choose(kind) {
+                close()
+                accountDialog.provider = kind
+                accountDialog.accountId = 0
+                accountDialog.show()
+            }
+            Text {
+                width: parent.width
+                text: "Local subscriptions need no account. Choose a service to sync your existing feeds."
+                wrapMode: Text.Wrap
+                font: Style.desktop.title.font
+                color: chooser.bodyColor
+            }
+            Dialog.Action { id: freshOption; width: parent.width; glyph: "FreshRSS"; label: glyph; onClicked: chooser.choose("freshrss") }
+            Dialog.Action { id: miniOption; width: parent.width; glyph: "Miniflux"; label: glyph; onClicked: chooser.choose("miniflux") }
+            buttons: [Dialog.Action { glyph: "Cancel"; label: "Cancel (Esc)"; onClicked: chooser.close() }]
+        }
+        AccountDialog {
+            id: accountDialog
+            provider: "freshrss"
+            onViewAccount: id => win.viewAccount(id)
+            onClosed: win.restoreFocus()
+            onSaved: id => {
+                if (!settingsPage.open && accountId) return
+                if (!settingsPage.open) settingsPage.showAccounts()
+                Qt.callLater(settingsPage.revealAccount, id)
+            }
+            onBack: {
+                chooser.show()
+                const option = fresh ? freshOption : miniOption
+                option.forceActiveFocus()
+                chooser.reveal(option)
+            }
+        }
         OpmlImportDialog { id: opmlImport; onClosed: win.restoreFocus() }
-        FreshRssDialog { id: freshRss; onViewAccount: id => win.viewAccount(id); onClosed: win.restoreFocus() }
         ShortcutsDialog { id: shortcutsDlg; onClosed: win.restoreFocus() }
         HideRuleDialog { id: ruleEditor; objectName: "ruleEditor"; onClosed: win.restoreFocus() }
         TagsDialog { id: tagsDlg; onClosed: win.restoreFocus() }
@@ -540,15 +578,16 @@ ApplicationWindow {
     }
     function relogin(id) {
         const kind = App.accountDetails(id).kind
-        if (kind === "miniflux") { miniflux.accountId = id; miniflux.show() }
-        else if (kind === "freshrss") { freshRss.accountId = id; freshRss.show() }
+        if (kind !== "miniflux" && kind !== "freshrss") return
+        accountDialog.provider = kind
+        accountDialog.accountId = id
+        accountDialog.show()
     }
     Connections { target: settingsPage
         function onClosed() { win.restoreFocus() }
         // The Qt file picker releases its focus after emitting rejected.
         function onFileCancelled() { Qt.callLater(win.restoreFocus) }
-        function onAddFreshRss() { freshRss.accountId = 0; freshRss.show() }
-        function onAddMiniflux() { miniflux.accountId = 0; miniflux.show() }
+        function onConnectRequested() { chooser.show() }
         function onRelogin(id) { win.relogin(id) }
         function onEditHideRule(rule) { ruleEditor.begin(rule) }
         function onImportRequested(path) { opmlImport.begin(path) }

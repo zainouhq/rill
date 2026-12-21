@@ -6,8 +6,7 @@ import Rill
 FocusScope {
     id: page
     property bool open: false
-    signal addFreshRss()
-    signal addMiniflux()
+    signal connectRequested()
     signal relogin(var accountId)
     signal removeAccount(var accountId)
     signal editHideRule(var rule)          // null adds a rule
@@ -35,7 +34,7 @@ FocusScope {
     }
     function showAccounts() {
         show()
-        jumpTo(accountsSection, addFresh)
+        jumpTo(accountsSection, connectButton)
     }
     function revealAccount(id) {
         if (!open || !enabled) return
@@ -47,7 +46,6 @@ FocusScope {
             }
         }
     }
-    function hasProvider(kind) { return App.accounts.connectedServers.some(a => a.kind === kind) }
     component AccountRow: SettingRow {
         id: accountRow
         required property var modelData
@@ -211,10 +209,7 @@ FocusScope {
     function revealFocus() {
         if (!open || !activeFocus) return
         Style.reveal(menu, Window.activeFocusItem)
-        // Keep both providers in view after the account rows finish laying out.
-        const both = (addFresh.activeFocus || addMinifluxButton.activeFocus)
-                     && connectionOptions.height <= content.height
-        let target = both ? connectionOptions : Window.activeFocusItem
+        let target = Window.activeFocusItem
         for (let p = target; p && p !== content; p = p.parent) {
             if (p instanceof AccountRow && p.height <= content.height) { target = p; break }
         }
@@ -232,7 +227,6 @@ FocusScope {
     property int hiddenCount: 0
     Connections {
         target: App
-        function onAccountSetupSucceeded(id) { if (page.open) Qt.callLater(page.revealAccount, id) }
         function onHideRulesChanged() { page.hiddenCount = App.hideRuleSummary().hidden }
         // Stars and refreshes change what rules hide too.
         function onArticleDetailsChanged() { if (page.open) page.hiddenCount = App.hideRuleSummary().hidden }
@@ -553,14 +547,15 @@ FocusScope {
                     Repeater { model: App.accounts.localSources; AccountRow {} }
                     Heading { text: "Connected servers"; visible: servers.count > 0; topPadding: 12 }
                     Repeater { id: servers; model: App.accounts.connectedServers; AccountRow { remote: true } }
-                    Heading { text: "Add an account"; topPadding: 12 }
-                    Column {
-                        id: connectionOptions
-                        width: parent.width
-                        SettingRow { label: "FreshRSS"; hint: "Sync with a FreshRSS server (Google Reader API)"
-                            Dialog.Action { id: addFresh; glyph: page.hasProvider("freshrss") ? "Add another account" : "Connect"; label: "Add account…"; Accessible.name: glyph + " · FreshRSS"; onClicked: { forceActiveFocus(); page.addFreshRss() } } }
-                        SettingRow { label: "Miniflux"; hint: "Sync with a Miniflux server (API key)"
-                            Dialog.Action { id: addMinifluxButton; glyph: page.hasProvider("miniflux") ? "Add another account" : "Connect"; label: "Add Miniflux account…"; Accessible.name: glyph + " · Miniflux"; onClicked: { forceActiveFocus(); page.addMiniflux() } } }
+                    SettingRow {
+                        label: "Connect a server"
+                        hint: "FreshRSS or Miniflux. Local subscriptions need no account."
+                        Dialog.Action {
+                            id: connectButton
+                            glyph: App.accounts.connectedServers.length ? "Add another account" : "Connect"
+                            label: "Add account…"
+                            onClicked: { forceActiveFocus(); page.connectRequested() }
+                        }
                     }
                 }
 

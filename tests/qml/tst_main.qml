@@ -418,19 +418,16 @@ TestCase {
             tabToAction(win, connect)
             for (let i = 0; i < 2; ++i) {
                 keyClick(Qt.Key_Return)
-                tryVerify(() => settings.open && win.activeFocusItem.label === "Add account…")
-                const viewport = findChild(settings, "settingsContent")
-                const second = findItem(settings, item => item.label === "Add Miniflux account…")
-                tryVerify(() => second.mapToItem(viewport, 0, second.height).y <= viewport.height)
+                tryVerify(() => !settings.open && win.activeFocusItem.label === "FreshRSS")
                 if (i) keyClick(Qt.Key_Tab)
                 const opener = win.activeFocusItem
-                compare(opener.label, i ? "Add Miniflux account…" : "Add account…")
+                compare(opener.label, i ? "Miniflux" : "FreshRSS")
                 keyClick(Qt.Key_Return)
                 tryVerify(() => win.typing && win.activeFocusItem.parent.placeholder.startsWith("Server URL"))
                 let card = win.activeFocusItem.parent
                 while (card && !(card instanceof Dialog)) card = card.parent
                 verify(card)
-                const primary = findItem(card, button => button.glyph === (i ? "Save" : "Sign in"))
+                const primary = findItem(card, button => button.glyph === "Test")
                 const area = findChild(card, "dialogContent")
                 tryVerify(() => primary.mapToItem(area, 0, 0).y >= area.height
                           && primary.mapToItem(card, primary.width, primary.height).y <= card.height)
@@ -439,11 +436,19 @@ TestCase {
                 compare(win.activeFocusItem.parent.placeholder, i ? "API key" : "API password")
                 keyClick(Qt.Key_X)
                 keyClick(Qt.Key_Tab)
-                if (i) keyClick(Qt.Key_Tab)
                 keyClick(Qt.Key_Tab)
-                verify(primary.activeFocus)
+                compare(win.activeFocusItem.label, "Back")
+                keyClick(Qt.Key_Return)
+                tryVerify(() => opener.activeFocus && !settings.open)
+                keyClick(Qt.Key_Return)
+                tryVerify(() => win.typing)
+                keyClick(Qt.Key_Tab)
+                if (!i) keyClick(Qt.Key_Tab)
+                compare(win.activeFocusItem.text, "")
                 keyClick(Qt.Key_Escape)
-                tryVerify(() => opener.activeFocus && settings.open)
+                tryVerify(() => connect.activeFocus && !win.modal)
+                keyClick(Qt.Key_Return)
+                tryVerify(() => win.activeFocusItem.label === "FreshRSS")
                 keyClick(Qt.Key_Escape)
                 tryVerify(() => connect.activeFocus && !win.modal)
             }
@@ -2526,30 +2531,110 @@ TestCase {
         verify(win.parts.list.activeFocus)
     }
 
-    function test_savedAccountRevealed_data() {
+    function chooseServer(win, fresh) {
+        win.parts.settings.connectRequested()
+        compare(win.activeFocusItem.label, "FreshRSS")
+        if (!fresh) keyClick(Qt.Key_Tab)
+        keyClick(Qt.Key_Return)
+    }
+
+    function test_backDuringSave_data() {
         return [{tag: "FreshRSS", fresh: true}, {tag: "Miniflux", fresh: false}]
     }
+    function test_backDuringSave(data) {
+        const win = makeWin(480, true)
+        win.height = 400
+        activate(win)
+        const settings = win.parts.settings
+        const url = TestSeed.loginServer(data.fresh)
+        const kind = data.fresh ? "freshrss" : "miniflux"
+        try {
+            verify(TestSeed.setTheme(true, 20))
+            settings.showAccounts()
+            const opener = win.activeFocusItem
+            keyClick(Qt.Key_Return)
+            if (!data.fresh) keyClick(Qt.Key_Tab)
+            const option = win.activeFocusItem
+            keyClick(Qt.Key_Return)
+            const dialog = findItem(win.contentItem, item => item.provider === kind && item.open)
+            win.activeFocusItem.text = url
+            keyClick(Qt.Key_Tab)
+            if (data.fresh) {
+                win.activeFocusItem.text = "reader"
+                keyClick(Qt.Key_Tab)
+            }
+            const input = win.activeFocusItem
+            input.text = "corrected"
+            keyClick(Qt.Key_Return)
+            tryVerify(() => TestSeed.pendingLogins() === 1)
+            TestSeed.releaseLogins(true)
+            tryVerify(() => dialog.tested)
+            keyClick(Qt.Key_Return)
+            tryVerify(() => TestSeed.pendingLogins() === 1)
+            tabToAction(win, findItem(dialog, item => item.label === "Back"))
+            keyClick(Qt.Key_Return)
+            verify(option.activeFocus)
+            compare(input.text, "")
+            keyClick(data.fresh ? Qt.Key_Tab : Qt.Key_Backtab)
+            keyClick(Qt.Key_Return)
+            verify(dialog.open && dialog.fresh !== data.fresh)
+            TestSeed.releaseLogins()
+            wait(100)
+            verify(dialog.open && !dialog.tested && !dialog.busy && !dialog.feedback)
+            compare(TestSeed.loginId(kind), 0)
+            keyClick(Qt.Key_Escape)
+            tryVerify(() => opener.activeFocus)
+        } finally {
+            TestSeed.releaseLogins()
+            const id = TestSeed.loginId(kind)
+            if (id) TestSeed.removeAccount(id)
+            TestSeed.setTheme(true, 12)
+        }
+    }
+
+    function test_savedAccountRevealed_data() {
+        return [{tag: "FreshRSS", fresh: true}, {tag: "Miniflux", fresh: false},
+                {tag: "welcome FreshRSS", fresh: true, welcome: true},
+                {tag: "welcome Miniflux", fresh: false, welcome: true}]
+    }
     function test_savedAccountRevealed(data) {
-        const win = makeWin(380, true)
+        if (data.welcome) TestSeed.setSeedSubscriptions(false)
+        const win = makeWin(480, true)
+        win.height = 400
         activate(win)
         const settings = win.parts.settings
         const kind = data.fresh ? "freshrss" : "miniflux"
         const others = []
-        if (!data.fresh) {
+        if (!data.fresh && !data.welcome) {
             for (let i = 0; i < 6; ++i) others.push(TestSeed.addRemoteAccount(false, true, kind, "Work"))
         }
         const url = TestSeed.loginServer(data.fresh)
         try {
-            settings.showAccounts()
-            if (data.fresh) settings.addFreshRss()
-            else settings.addMiniflux()
+            verify(TestSeed.setTheme(true, 20))
+            if (data.welcome) tabToAction(win, findChild(win.parts.list, "welcomeConnect"))
+            else settings.showAccounts()
+            keyClick(Qt.Key_Return)
+            tryVerify(() => win.activeFocusItem.label === "FreshRSS")
+            if (!data.fresh) keyClick(Qt.Key_Tab)
+            keyClick(Qt.Key_Return)
             const dialog = findItem(win.contentItem, item => item.provider === kind && item.open)
-            const fill = (placeholder, value) => findItem(dialog, item => item.placeholder === placeholder).text = value
-            fill(data.fresh ? "Server URL, e.g. https://rss.example.com" : "Server URL", url)
-            fill("Account name", "Work")
-            if (data.fresh) fill("Username or email", "reader")
-            fill(data.fresh ? "API password" : "API key", "corrected")
-            dialog.submit(false)
+            verify(dialog)
+            win.activeFocusItem.text = url
+            keyClick(Qt.Key_Backtab)
+            win.activeFocusItem.text = "Work"
+            keyClick(Qt.Key_Tab)
+            keyClick(Qt.Key_Tab)
+            if (data.fresh) {
+                win.activeFocusItem.text = "reader"
+                keyClick(Qt.Key_Tab)
+            }
+            win.activeFocusItem.text = "corrected"
+            keyClick(Qt.Key_Return)
+            tryVerify(() => TestSeed.pendingLogins() === 1)
+            TestSeed.releaseLogins(true)
+            tryVerify(() => dialog.tested)
+            compare(TestSeed.loginId(kind), 0)
+            keyClick(Qt.Key_Return)
             tryVerify(() => TestSeed.pendingLogins() === 1)
             TestSeed.releaseLogins(true)
             tryVerify(() => !dialog.open)
@@ -2583,6 +2668,8 @@ TestCase {
             const id = TestSeed.loginId(kind)
             if (id) TestSeed.removeAccount(id)
             for (const other of others) TestSeed.removeAccount(other)
+            if (data.welcome) TestSeed.setSeedSubscriptions(true)
+            TestSeed.setTheme(true, 12)
         }
     }
 
@@ -2593,7 +2680,7 @@ TestCase {
         try {
             const settings = win.parts.settings
             settings.show()
-            settings.addFreshRss()
+            chooseServer(win, true)
             const dialog = findItem(win.contentItem, item => item.provider === "freshrss" && item.open)
             verify(dialog)
             dialog.busy = true
@@ -2620,13 +2707,14 @@ TestCase {
             verify(TestSeed.setTheme(data.dark, data.size))
             const settings = win.parts.settings
             settings.show()
-            settings.addMiniflux()
+            chooseServer(win, false)
             tryVerify(() => win.activeFocusItem && win.activeFocusItem.parent.placeholder === "Server URL")
             keyClick(Qt.Key_Tab)
             const input = win.activeFocusItem
             compare(input.parent.placeholder, "API key")
             compare(input.echoMode, TextInput.Password)
             input.text = "dummy"
+            keyClick(Qt.Key_Tab)
             keyClick(Qt.Key_Tab)
             keyClick(Qt.Key_Tab)
             compare(win.activeFocusItem.label, "Test connection")
@@ -2647,15 +2735,15 @@ TestCase {
         const p = win.parts
         activate(win)
         p.settings.show()
-        p.settings.addFreshRss()                                // what "Add account…" emits
+        chooseServer(win, true)
         const field = () => win.activeFocusItem && win.activeFocusItem.parent ? win.activeFocusItem.parent.placeholder : undefined
         tryVerify(() => field() !== undefined)
         const order = [field()]
-        for (let i = 0; i < 5; ++i) { keyClick(Qt.Key_Tab); order.push(field() ?? "button") }
+        for (let i = 0; i < 6; ++i) { keyClick(Qt.Key_Tab); order.push(field() ?? "button") }
         compare(order.filter(f => f !== "button").length, 4)    // all four fields reached
         compare(new Set(order.filter(f => f !== "button")).size, 4)
         keyClick(Qt.Key_Tab); compare(field(), order[0])        // wraps inside the dialog
-        keyClick(Qt.Key_Tab, Qt.ShiftModifier); compare(field(), order[5])
+        keyClick(Qt.Key_Tab, Qt.ShiftModifier); compare(field(), order[6])
         keyClick(Qt.Key_Escape); keyClick(Qt.Key_Escape)
     }
     function test_actionsFollowVisiblePanes_data() {
@@ -3234,7 +3322,7 @@ TestCase {
         const settings = win.parts.settings
         const close = findItem(settings, c => c.label === "Close (Esc)", "children")
         settings.show()
-        settings.addFreshRss()
+        chooseServer(win, true)
         const cancel = findItem(win.contentItem, c => c.visible && c.label === "Cancel (Esc)", "children")
         verify(cancel && close)
         close.Accessible.pressAction()

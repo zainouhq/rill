@@ -1893,7 +1893,7 @@ static SignInError freshRssSignInError(const FreshRssClient& client) {
     return signInError("FreshRSS", client.lastStatus(), client.timedOut());
 }
 
-void AppController::addFreshRssAccount(const QString& name, const QString& endpoint, const QString& email, const QString& password) {
+void AppController::addFreshRssAccount(const QString& name, const QString& endpoint, const QString& email, const QString& password, bool testOnly) {
     const auto session = ++m_freshRssSession;
     auto* client = new FreshRssClient(networkManager(), this);
     client->setEndpoint(endpoint.trimmed());
@@ -1904,13 +1904,14 @@ void AppController::addFreshRssAccount(const QString& name, const QString& endpo
         client->deleteLater();
         return emit accountAlreadyConnected(a.kind, existing);
     }
-    client->login(a.username, password, [this, client, session, a](Result<QString> r) mutable {
+    client->login(a.username, password, [this, client, session, a, testOnly](Result<QString> r) mutable {
         client->deleteLater();
         if (session != m_freshRssSession) return;
         if (!r.ok) {
             const auto error = freshRssSignInError(*client);
             return emit accountSetupFailed(error.message, error.serverField);
         }
+        if (testOnly) return emit freshRssTestSucceeded();
         a.authToken = r.value;
         qint64 duplicate = 0;
         const qint64 id = m_store.addAccount(a, &duplicate);
