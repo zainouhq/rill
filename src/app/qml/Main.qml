@@ -598,7 +598,7 @@ ApplicationWindow {
         if (error) { App.toast(error); return }
         if (!open) return
         // Shown as a selection, without marking it read: deleting one article says nothing about the next.
-        if (next) articleList.select(next)
+        articleList.select(next)
         currentArticleId = next
         if (next) return
         if (browserOpen) closeBrowser()

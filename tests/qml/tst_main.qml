@@ -2654,6 +2654,7 @@ TestCase {
             win.confirmDialog.accept()
             compare(App.articles.count, 0)
             compare(win.currentArticleId, 0)
+            compare(p.list.currentArticleId, 0)
             compare(win.focusedPane, 2)                         // nothing to read: back to the list
         } finally {
             TestSeed.clearReadLater()
