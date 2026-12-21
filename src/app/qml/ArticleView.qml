@@ -224,9 +224,10 @@ Rectangle {
     }
     function updateColumn(id, doc, bounds, attempt = 0) {
         if (id !== articleId || doc !== shownDocument || !bounds || bounds.document !== doc) return
-        // Qt can resize before Chromium. An overflowing table may keep contentsSize
-        // constant, so wait for the viewport itself, bounded as for a new document.
-        if (!viewportReady(bounds)) {
+        // Qt can resize before Chromium, even with no contentsSize change
+        // (a wide table). Confirm a resize's first inexact measurement once
+        // before treating a small difference as fractional-scale rounding.
+        if ((attempt === 1 && bounds.viewport !== Math.round(cssViewport)) || !viewportReady(bounds)) {
             if (web.readerVisible && attempt < settle.limit) {
                 columnRetry.attempt = attempt + 1
                 columnRetry.restart()
@@ -244,13 +245,13 @@ Rectangle {
         property int attempt: 0
         onTriggered: pane.measureColumn(attempt)
     }
-    function measureColumn(attempt = 0) {
+    function measureColumn(attempt = 1) {
         if (!web.readerVisible || web.width <= 0) return
         if (settling) { resumeSettlement(); return }
         if (!shownDocument) return
-        const id = articleId, doc = shownDocument
+        const id = articleId, doc = shownDocument, viewport = cssViewport
         web.runJavaScript(columnScript, WebEngineScript.ApplicationWorld, function(bounds) {
-            if (web.readerVisible) pane.updateColumn(id, doc, bounds, attempt)
+            if (web.readerVisible && pane.cssViewport === viewport) pane.updateColumn(id, doc, bounds, attempt)
         })
     }
 

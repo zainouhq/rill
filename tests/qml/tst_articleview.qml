@@ -1395,7 +1395,9 @@ Item {
             appJs("document.getElementById('p70').scrollIntoView(); scrollBy(0, 30); 1")
             compare(topParagraph(), "p70")
             verify(appJs("scrollBy(300, 0); scrollX > 24"))
-            for (const width of [400, 670, 780, 1100]) {
+            // A two-pixel step can also be the previous viewport, even though
+            // some fractional desktop scales have that much rounding.
+            for (const width of [400, 670, 780, 778, 776, 1100]) {
                 root.width = width
                 tryVerify(() => Math.abs(appJs("innerWidth") - width) <= 1)
                 if (width === 400) {
