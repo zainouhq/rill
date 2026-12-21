@@ -607,6 +607,47 @@ TestCase {
         }
     }
 
+    function test_macHeaderFocusAfterSettings() {
+        const motion = App.settings.reduceMotion
+        const retention = App.settings.retentionDays
+        try {
+            macPreview = true
+            App.settings.reduceMotion = true
+            App.settings.retentionDays = 0
+            const win = makeWin(1280, true)
+            activate(win)
+            function openAndCloseSettings(name) {
+                const button = win.activeFocusItem
+                compare(button.objectName, name)
+                keyClick(Qt.Key_Comma, Qt.ControlModifier)
+                verify(win.modal)
+                keyClick(Qt.Key_Escape)
+                tryVerify(() => !win.modal && button.activeFocus)
+            }
+            keyClick(Qt.Key_Left)
+            keyClick(Qt.Key_Tab)
+            openAndCloseSettings("toggleSidebar")
+            keyClick(Qt.Key_Return)
+            verify(win.sidebarCollapsed && win.parts.list.activeFocus)
+            keyClick(Qt.Key_F, Qt.ControlModifier)
+            win.parts.list.searchText = "Alpha"
+            keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+            openAndCloseSettings("refreshAll")
+            refreshSpy.clear()
+            keyClick(Qt.Key_Return)
+            tryCompare(refreshSpy, "count", 2)
+            keyClick(Qt.Key_Tab)
+            verify(win.typing)
+            compare(win.parts.list.searchText, "Alpha")
+            keyClick(Qt.Key_Escape)
+            verify(win.parts.list.activeFocus)
+        } finally {
+            App.settings.retentionDays = retention
+            App.settings.reduceMotion = motion
+            macPreview = false
+        }
+    }
+
     function resizeReader(win, width) {
         win.width = width
         // A simulated 1× Cocoa window can only represent even widths. If
