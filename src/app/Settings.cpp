@@ -32,6 +32,12 @@ QString Settings::defaultPath() {
     return QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation) + "/rill.conf";
 }
 
+bool Settings::getBool(const char* key, bool fallback) const {
+    // QVariant::toBool treats even "off" as true. Require a positive value when present.
+    const auto value = get(key, fallback).toString().trimmed().toLower();
+    return value == u"true" || value == u"1" || value == u"yes" || value == u"on";
+}
+
 int Settings::getInt(const IntKey& k) const {
     bool ok = false;
     const int v = get(k.key, k.fallback).toInt(&ok);

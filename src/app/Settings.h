@@ -17,6 +17,7 @@ class Settings : public QObject {
     Q_PROPERTY(int offlineImageLimitMB READ offlineImageLimitMB WRITE setOfflineImageLimitMB NOTIFY changed)
     Q_PROPERTY(bool bionic READ bionic WRITE setBionic NOTIFY changed)
     Q_PROPERTY(bool reduceMotion READ reduceMotion WRITE setReduceMotion NOTIFY changed)
+    Q_PROPERTY(bool compactList READ compactList WRITE setCompactList NOTIFY changed)
     Q_PROPERTY(bool showHidden READ showHidden WRITE setShowHidden NOTIFY changed)
     Q_PROPERTY(int accountsWidth READ accountsWidth WRITE setAccountsWidth NOTIFY changed)
     Q_PROPERTY(int sidebarWidth READ sidebarWidth WRITE setSidebarWidth NOTIFY changed)
@@ -49,18 +50,11 @@ public:
     bool readingTypographyIsDefault() const;
     // Article style, font, size, line spacing and column width back to their defaults, as one change.
     Q_INVOKABLE void resetReadingTypography();
-    bool remoteImages() const {
-        // QVariant::toBool treats even "off" as true. Require a positive value when present.
-        const auto value = get("reading/remoteImages", true).toString().trimmed().toLower();
-        return value == u"true" || value == u"1" || value == u"yes" || value == u"on";
-    }
+    bool remoteImages() const { return getBool("reading/remoteImages", true); }
     void setRemoteImages(bool v) { if (v != remoteImages()) set("reading/remoteImages", v); }
     // Keep copies of Read Later pages' images for offline reading (OfflineImageCache). Off unless
     // the file says a positive value, as for remoteImages.
-    bool offlineImages() const {
-        const auto value = get("reading/offlineImages", false).toString().trimmed().toLower();
-        return value == u"true" || value == u"1" || value == u"yes" || value == u"on";
-    }
+    bool offlineImages() const { return getBool("reading/offlineImages", false); }
     void setOfflineImages(bool v) { if (v != offlineImages()) set("reading/offlineImages", v); }
     // The copies' storage limit in megabytes: 100, 250 (the default), 500 or 1000. Any other value
     // reads as the default, and setting one does nothing.
@@ -69,6 +63,8 @@ public:
     bool bionic() const { return get("reading/bionic", false).toBool(); }
     void setBionic(bool v) { if (v == bionic()) return; set("reading/bionic", v); }
     bool reduceMotion() const { return get("ui/reduceMotion", false).toBool(); }
+    bool compactList() const { return getBool("ui/compactList", false); }
+    void setCompactList(bool v) { if (v != compactList()) set("ui/compactList", v); }
     // List and count articles that rules hide, marked as hidden.
     bool showHidden() const { return get("filters/showHidden", false).toBool(); }
     void setShowHidden(bool v) { if (v == showHidden()) return; set("filters/showHidden", v); }
@@ -100,6 +96,7 @@ private:
     static constexpr IntKey ListWidth{"ui/listWidth", 320, 260, 480};
     static constexpr IntKey ViewMode{"ui/viewMode", 1, 0, 2};                              // the Starred / Unread / All switch
     void migrate();
+    bool getBool(const char* key, bool fallback) const;
     int getInt(const IntKey& k) const;
     void setInt(const IntKey& k, int v);
     QVariant get(const char* key, const QVariant& fallback) const { return m_settings.value(QLatin1String(key), fallback); }

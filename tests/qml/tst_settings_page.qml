@@ -295,6 +295,35 @@ Item {
         }
         // The reading controls update the same preview and share one Reset.
         function choice(name, glyph) { return find(page, c => c.objectName === name && c.glyph === glyph) }
+        function test_listDensityKeepsReadingPreviewAndFocus() {
+            const standard = choice("listDensity", "Standard")
+            const compact = choice("listDensity", "Ultra-compact")
+            const preview = findChild(page, "typographyPreview")
+            const font = preview.font
+            const lineHeight = preview.lineHeight
+            verify(standard && compact)
+            verify(standard.Accessible.checked && !compact.Accessible.checked)
+            try {
+                verify(tabTo(f => f === compact))
+                compare(compact.Accessible.role, Accessible.RadioButton)
+                keyClick(Qt.Key_Return)
+                verify(compact.activeFocus && App.settings.compactList)
+                verify(!standard.Accessible.checked && compact.Accessible.checked)
+                compare(preview.font, font)
+                compare(preview.lineHeight, lineHeight)
+                page.close()
+                page.show()
+                verify(compact.Accessible.checked)
+                standard.Accessible.toggleAction()
+                verify(standard.Accessible.checked && !App.settings.compactList)
+                mouseClick(compact)
+                verify(App.settings.compactList)
+                keyClick(Qt.Key_Escape)
+                verify(!page.open)
+            } finally {
+                App.settings.compactList = false
+            }
+        }
         function test_typographyChoicesPreviewAndReset() {
             const font = App.settings.readingFont, size = App.settings.readingFontSize
             App.settings.resetReadingTypography()
@@ -393,7 +422,7 @@ Item {
                 verify(TestSeed.setTheme(data.dark, data.size))
                 for (const width of [1000, 360]) {
                     root.width = width
-                    for (const label of ["Reading style", "Line spacing", "Column width", "Reset typography"]) {
+                    for (const label of ["List density", "Reading style", "Line spacing", "Column width", "Reset typography"]) {
                         const row = find(page, c => c.label === label && c.hint !== undefined)
                         verify(row, label)
                         const buttons = []

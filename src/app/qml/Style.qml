@@ -42,7 +42,10 @@ QtObject {
     function px(size) { return desktop.px(size) }
     function fit(size) { return desktop.fit(size) }
 
-    readonly property int rowHeight: desktop.standardRowHeight
+    readonly property bool compactList: App.settings.compactList
+    readonly property int rowHeight: compactList
+        ? Math.max(fit(47), desktop.metadataHeight + Math.ceil(desktop.title.height) + 10)
+        : desktop.standardRowHeight
     readonly property int sidebarRowHeight: fit(28)
     readonly property int accountHeaderHeight: fit(32)
     readonly property int accountsMin: 140

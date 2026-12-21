@@ -19,12 +19,44 @@ private slots:
         QVERIFY(s.readingTypographyIsDefault());
         QVERIFY(!s.bionic());
         QVERIFY(!s.reduceMotion());
+        QVERIFY(!s.compactList());
         QVERIFY(!s.showHidden());
         QCOMPARE(s.accountsWidth(), 180);
         QCOMPARE(s.sidebarWidth(), 240);
         QCOMPARE(s.listWidth(), 320);
         QVERIFY(!s.sidebarCollapsed());
         QCOMPARE(s.viewMode(), 1);                // Unread
+    }
+    void compactListSurvivesRestartIndependentlyOfTypography() {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("rill.conf");
+        {
+            Settings s(path);
+            s.setReadingFont("Literata");
+            s.setReadingFontSize(21);
+            QSignalSpy changed(&s, &Settings::changed);
+            s.setCompactList(true);
+            s.setCompactList(true);
+            QCOMPARE(changed.count(), 1);
+        }
+        {
+            Settings s(path);
+            QVERIFY(s.compactList());
+            QCOMPARE(s.readingFont(), "Literata");
+            QCOMPARE(s.readingFontSize(), 21);
+            s.resetReadingTypography();
+            QVERIFY(s.compactList());
+            s.setCompactList(false);
+        }
+        QVERIFY(!Settings(path).compactList());
+        for (const auto* value : {"off", "no", "2", "garbage", ""}) {
+            QSettings raw(path, QSettings::IniFormat);
+            raw.setValue("ui/compactList", value);
+            raw.sync();
+            QVERIFY(!Settings(path).compactList());
+        }
+        QSettings(path, QSettings::IniFormat).setValue("ui/compactList", " On ");
+        QVERIFY(Settings(path).compactList());
     }
     void remoteImagesSurviveRestart() {
         QTemporaryDir dir;

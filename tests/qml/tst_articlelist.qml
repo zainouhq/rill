@@ -11,6 +11,7 @@ TestCase {
 
     Component { id: comp; ArticleList { width: 360; height: 600 } }
     Component { id: shortComp; ArticleList { width: 360; height: 300 } }
+    ReaderWindows { id: readers; testCase: tc }
 
     function listView(l) {
         for (let i = 0; i < l.children.length; ++i) if (l.children[i].model === App.articles) return l.children[i]
@@ -258,6 +259,87 @@ TestCase {
             compare(App.unreadCountInView(5, bulkFeed), unread - 1)
         } finally {
             App.setMarkReadOnScroll(account, before)
+        }
+    }
+
+    function test_densityPreservesAnchorAndReadState() {
+        const account = App.articles.accountIdAt(0)
+        const marking = App.markReadOnScroll(account)
+        const fontBefore = App.settings.readingFont
+        try {
+            App.setMarkReadOnScroll(account, false)
+            const win = readers.create(1280, 800, true)
+            readers.activate(win)
+            bulkFeed = TestSeed.addFeedWithUnread(1776)
+            App.viewMode = 1
+            App.selectView(5, bulkFeed)
+            const rows = listView(win.parts.list)
+            for (let i = 200; i < 1400; i += 200) App.articles.ensureRow(i)
+            compare(App.articles.count, 1400)
+            rows.positionViewAtIndex(1280, ListView.Beginning)
+            rows.contentY += 31
+            const selectedId = App.articles.articleIdAt(1285)
+            mouseClick(rows.itemAtIndex(1285))
+            compare(win.currentArticleId, selectedId)
+            wait(650) // settle the initial jump before enabling read-on-scroll
+            App.setMarkReadOnScroll(account, true)
+            TestSeed.addFeedWithUnread(1976)
+            tryCompare(rows, "currentIndex", 1485)
+
+            function topRow() { return rows.indexAt(10, rows.contentY) }
+            function topArticleId() { return App.articles.articleIdAt(topRow()) }
+            function offset() { return rows.contentY - rows.itemAtIndex(topRow()).y }
+            function unreadIds() {
+                const ids = []
+                for (let i = 0; i < App.articles.count; ++i)
+                    if (!App.articles.isReadAt(i)) ids.push(App.articles.articleIdAt(i))
+                return ids
+            }
+            function scrollOnce() {
+                const first = topRow()
+                const unread = unreadIds()
+                mouseWheel(rows, 80, 120, 0, -360)
+                tryVerify(() => topRow() > first)
+                tryVerify(() => App.articles.isReadAt(first))
+                const passed = []
+                for (let i = first; i < topRow(); ++i) passed.push(App.articles.articleIdAt(i))
+                compare(unreadIds(), unread.filter(id => !passed.includes(id)))
+            }
+            tryCompare(rows, "count", 1600)
+            tryVerify(() => topRow() === 1480 && offset() === 31)
+            scrollOnce()
+            const beforeId = topArticleId()
+            let beforeOffset = offset()
+            const beforeUnread = unreadIds()
+            const count = App.unreadCountInView(5, bulkFeed)
+            compare(App.settings.compactList, false)
+            App.settings.compactList = true
+            for (const size of [12, 20, 12]) {
+                verify(TestSeed.setTheme(size === 12, size))
+                wait(650) // include a complete read-on-scroll debounce after each reflow
+                compare(rows.currentItem.height, Style.rowHeight)
+                verify(rows.currentItem.height < Style.desktop.standardRowHeight)
+                compare(topArticleId(), beforeId)
+                beforeOffset = Math.min(beforeOffset, Style.rowHeight - 1)
+                compare(offset(), beforeOffset)
+                compare(win.currentArticleId, selectedId)
+                verify(rows.currentItem.selected)
+                compare(unreadIds(), beforeUnread)
+                compare(App.unreadCountInView(5, bulkFeed), count)
+                compare(App.settings.readingFont, fontBefore)
+            }
+            scrollOnce()
+            const next = App.articles.articleIdAt(1486)
+            keyClick(Qt.Key_J)
+            compare(win.currentArticleId, next)
+        } finally {
+            App.setMarkReadOnScroll(account, marking)
+            if (App.settings.compactList) App.settings.compactList = false
+            TestSeed.setTheme(true, 12)
+            readers.closeAll()
+            // Return shortcut delivery to Quick Test's original window.
+            tc.Window.window.requestActivate()
+            tryCompare(tc.Window.window, "active", true)
         }
     }
 
