@@ -217,6 +217,7 @@ Item {
                 // Said once, not again on every restyle.
                 tryVerify(() => toastSpy.count === 1)
                 verify(toastSpy.signalArguments[0][0].indexOf("1 highlight is not in this version") === 0)
+                verify(toastSpy.signalArguments[0][0].includes(KeyMap.label("Shift+H")))
                 placedAfter(() => { App.settings.readingFontSize = 19 })
                 compare(toastSpy.count, 1)
 

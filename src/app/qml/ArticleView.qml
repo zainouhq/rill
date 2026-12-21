@@ -142,8 +142,11 @@ Rectangle {
     function noticeUnmatched(id, count) {
         if (String(unmatchedNotice.id) === String(id) && unmatchedNotice.count === count) return
         unmatchedNotice = { id: id, count: count }
-        if (count > 0) App.toast(count === 1 ? "1 highlight is not in this version of the article (Shift+H lists it)"
-                                              : count + " highlights are not in this version of the article (Shift+H lists them)")
+        if (count > 0) {
+            const shortcut = KeyMap.label("Shift+H")
+            App.toast(count === 1 ? `1 highlight is not in this version of the article (${shortcut} lists it)`
+                                  : `${count} highlights are not in this version of the article (${shortcut} lists them)`)
+        }
     }
     // H: highlights the selected text. With the caret or the selection on a highlight, opens that
     // one instead; with nothing selected, says how (or, from the toolbar, opens the list).
