@@ -13,7 +13,7 @@
 namespace {
 bool appendAccount(rill::Store& store, const QString& name) {
     rill::AccountRecord account;
-    account.kind = "local";
+    account.kind = "freshrss"; account.endpoint = "https://example.test"; account.username = name;
     account.name = name;
     return store.addAccount(account) > 0;
 }

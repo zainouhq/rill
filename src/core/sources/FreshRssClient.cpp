@@ -42,15 +42,7 @@ QString itemId(const QJsonValue& value) {
 FreshRssClient::FreshRssClient(QNetworkAccessManager* nam, QObject* parent) : QObject(parent), m_nam(nam) {}
 
 void FreshRssClient::setEndpoint(const QString& endpoint) {
-    const QUrl url = normalizeWebUrl(endpoint);
-    if (url.isEmpty() || url.hasQuery() || url.hasFragment()) {
-        m_endpoint.clear();
-        return;
-    }
-    QString e = url.toString(QUrl::FullyEncoded | QUrl::StripTrailingSlash);
-    if (e.endsWith(kBase, Qt::CaseInsensitive)) e.chop(kBase.size());
-    while (e.endsWith('/')) e.chop(1);
-    m_endpoint = e;
+    m_endpoint = accountEndpoint(endpoint, true);
 }
 
 QString FreshRssClient::longItemId(const QString& id) {

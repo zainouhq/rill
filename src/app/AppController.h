@@ -217,6 +217,7 @@ public:
     Q_INVOKABLE void setupMiniflux(qint64 accountId, const QString& name, const QString& endpoint,
                                   const QString& key, bool testOnly);
     Q_INVOKABLE void cancelMinifluxSetup();
+    Q_INVOKABLE void cancelFreshRssSetup() { ++m_freshRssSession; }
     Q_INVOKABLE void addFreshRssAccount(const QString& name, const QString& endpoint, const QString& email, const QString& password);
     Q_INVOKABLE void reloginAccount(qint64 accountId, const QString& password);
     Q_INVOKABLE bool removeAccount(qint64 accountId);
@@ -283,6 +284,7 @@ signals:
     void feedRemovalRequested(const QVariant& feedId);
     void scrollPreferenceRejected(qint64 accountId, bool on);
     void minifluxSetupFinished(const QString& error);
+    void accountAlreadyConnected(const QString& kind, qint64 accountId);
     void accountSetupFailed(const QString& message);
     void accountSetupSucceeded(qint64 accountId);
     void authRequired(qint64 accountId, const QString& name);
@@ -351,6 +353,7 @@ private:
     int m_readerHeadStartMs = 4000;
     int m_readerQueueLimitMs = 10000;
     QHash<qint64, qint64> m_fullTextOfflineUntil;   // account -> when to ask its server for full text again
+    quint64 m_freshRssSession = 0;
     quint64 m_minifluxSession = 0;
     qint64 m_rotatingMiniflux = 0;
     rill::Store& m_store;

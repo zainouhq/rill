@@ -519,7 +519,7 @@ private slots:
         qint64 feedId;
         {
             Store store; QVERIFY(store.open(path));
-            a.id = store.addAccount(a);
+            a.username = srv.email; a.id = store.addAccount(a);
             SyncEngine engine(store); engine.setSourceFactory(factory(store));
             RUN_AND_WAIT(engine, engine.refreshAccount(a.id));
             QCOMPARE(store.feeds(a.id).size(), 1);

@@ -1,3 +1,4 @@
+#include "../AccountFixture.h"
 #include <QtQuickTest/quicktest.h>
 #include <QGuiApplication>
 #include <QBuffer>
@@ -155,7 +156,8 @@ qint64 desktopLibrary(rill::Store& store, qint64 now) {
     rill::AccountRecord account;
     account.kind = "local";
     account.name = "Local";
-    const auto id = store.addAccount(account);
+    // This disposable library lives alongside the harness’s default Local account.
+    const auto id = rill::AccountFixture::insert(store, account);
     if (!id) return 0;
     QList<qint64> folders;
     for (const auto& title : {"Field journals", "Design", "Computing", "Culture"}) {
@@ -380,7 +382,7 @@ public:
         rill::AccountRecord account; account.kind = !kind.isEmpty() ? kind : supported ? "freshrss" : "unsupported";
         account.name = name.isEmpty() ? QStringLiteral("Remote") : name;
         account.markReadOnScroll = markOnScroll;
-        return m_store.addAccount(account);
+        return rill::AccountFixture::insert(m_store, account);
     }
     Q_INVOKABLE void removeAccount(qint64 id) { m_store.removeAccount(id); }
     // A synced category holding one feed, as a FreshRSS listing would create it.

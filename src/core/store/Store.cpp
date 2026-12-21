@@ -547,7 +547,54 @@ bool Store::initializeSchema(QString* error) {
 
 // ---- accounts ----------------------------------------------------------
 
-qint64 Store::addAccount(const AccountRecord& a) {
+namespace {
+// New providers must define a stable identity here before Store will save them.
+// Compare legacy rows on read so even libraries with duplicates need no migration.
+using AccountIdentity = std::tuple<QString, QString, QString>;
+std::optional<AccountIdentity> accountIdentity(const AccountRecord& a) {
+    if (a.kind == "local" || a.kind == "readlater") return AccountIdentity{a.kind, {}, {}};
+    QString user;
+    if (a.kind == "freshrss") user = a.username.trimmed();
+    else if (a.kind == "miniflux") {
+        const auto id = a.username.toLongLong();
+        if (id <= 0) return {};
+        user = QString::number(id);
+    } else return {};
+    const auto endpoint = accountEndpoint(a.endpoint, a.kind == "freshrss");
+    if (user.isEmpty() || endpoint.isEmpty()) return {};
+    return AccountIdentity{a.kind, endpoint, user};
+}
+}
+
+qint64 Store::matchingAccount(const AccountRecord& a) const {
+    const auto identity = accountIdentity(a);
+    if (!identity) return 0;
+    QSqlQuery q(m_db);
+    q.prepare("SELECT id, endpoint, username FROM accounts WHERE kind=? ORDER BY id");
+    q.addBindValue(a.kind);
+    if (!exec(q, "matchingAccount")) return 0;
+    AccountRecord existing;
+    existing.kind = a.kind;
+    while (q.next()) {
+        existing.endpoint = q.value(1).toString();
+        existing.username = q.value(2).toString();
+        if (accountIdentity(existing) == identity) return q.value(0).toLongLong();
+    }
+    if (q.lastError().isValid() && m_bulkDepth) m_bulkFailed = true;
+    return 0;
+}
+
+qint64 Store::addAccount(const AccountRecord& a, qint64* duplicate) {
+    if (duplicate) *duplicate = 0;
+    if (!accountIdentity(a) || !beginBulk(/*reserveWriter=*/true)) return 0;
+    const auto existing = matchingAccount(a);
+    const auto id = existing ? 0 : insertAccount(a);
+    if (!endBulk()) return 0;
+    if (duplicate) *duplicate = existing;
+    return id;
+}
+
+qint64 Store::insertAccount(const AccountRecord& a) {
     QSqlQuery q(m_db);
     q.prepare("INSERT INTO accounts(kind, name, endpoint, username, auth_token, mark_read_on_scroll, last_sync_at, last_error) "
               "VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
@@ -556,7 +603,8 @@ qint64 Store::addAccount(const AccountRecord& a) {
     q.addBindValue(a.markReadOnScroll ? 1 : 0); q.addBindValue(a.lastSyncAt); q.addBindValue(nullIfEmpty(a.lastError));
     if (!exec(q, "addAccount")) return 0;
     signalFeedsChanged();
-    emit accountsChanged();
+    if (m_bulkDepth) m_pendingSyncResult = true;
+    else emit accountsChanged();
     return q.lastInsertId().toLongLong();
 }
 
@@ -587,9 +635,9 @@ std::optional<AccountRecord> Store::accountByKind(const QString& kind) const {
 
 void Store::updateAccount(const AccountRecord& a) {
     QSqlQuery q(m_db);
-    q.prepare("UPDATE accounts SET kind=?, name=?, endpoint=?, username=?, auth_token=?, mark_read_on_scroll=?, last_sync_at=?, last_error=? WHERE id=?");
-    q.addBindValue(a.kind); q.addBindValue(a.name); q.addBindValue(nullIfEmpty(a.endpoint));
-    q.addBindValue(nullIfEmpty(a.username)); q.addBindValue(nullIfEmpty(a.authToken));
+    // Identity is immutable. Credentials have their own compare-and-swap path.
+    q.prepare("UPDATE accounts SET name=?, mark_read_on_scroll=?, last_sync_at=?, last_error=? WHERE id=?");
+    q.addBindValue(a.name);
     q.addBindValue(a.markReadOnScroll ? 1 : 0); q.addBindValue(a.lastSyncAt); q.addBindValue(nullIfEmpty(a.lastError));
     q.addBindValue(a.id);
     if (exec(q, "updateAccount")) emit accountsChanged();
@@ -627,13 +675,13 @@ bool Store::setAccountMarkReadOnScroll(qint64 id, bool on) {
 bool Store::replaceCredential(const AccountRecord& previous, const QString& reference) {
     QSqlQuery q(m_db);
     q.prepare("UPDATE accounts SET auth_token=?, last_error=NULL WHERE id=? AND kind=? AND endpoint=? "
-              "AND username=? AND auth_token=?");
+              "AND username=? AND auth_token IS ?");
     q.addBindValue(reference);
     q.addBindValue(previous.id);
     q.addBindValue(previous.kind);
     q.addBindValue(previous.endpoint);
     q.addBindValue(previous.username);
-    q.addBindValue(previous.authToken);
+    q.addBindValue(nullIfEmpty(previous.authToken));
     if (!exec(q, "replaceCredential") || q.numRowsAffected() != 1) return false;
     emit accountsChanged();
     return true;
