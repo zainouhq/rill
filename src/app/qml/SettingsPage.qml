@@ -25,14 +25,17 @@ FocusScope {
         fontField.text = App.settings.readingFont
         hiddenCount = App.hideRuleSummary().hidden
         refreshExports()
+        currentSection = 0
+        browsing = narrow
         open = true
+        Style.scrollToY(menu, 0)
         Style.scrollToY(content, 0)
-        content.forceActiveFocus()
+        if (narrow) navigation.itemAt(0).forceActiveFocus(Qt.TabFocusReason)
+        else content.forceActiveFocus()
     }
     function showAccounts() {
         show()
         jumpTo(accountsSection, addFresh)
-        revealFocus()
     }
     function chooseImport() { importDialog.open() }
     property var exportChoices: []
@@ -73,6 +76,8 @@ FocusScope {
     }
     component Section: Column {
         required property string title
+        visible: page.sections[page.currentSection] === this
+        spacing: 6
         width: parent.width
     }
     component Heading: Text {
@@ -84,26 +89,32 @@ FocusScope {
         wrapMode: Text.Wrap
         bottomPadding: 8
     }
-    readonly property var sections: [general, reading, hidden, accountsSection, files, shortcuts]
-    // Keep keyboard navigation stable while a resize reflows the rows above
-    // the focused control. When focus is in the header, follow the viewport.
-    readonly property int currentSection: {
-        for (let p = page.activeFocus ? Window.activeFocusItem : null; p; p = p.parent) {
-            const index = sections.indexOf(p)
-            if (index >= 0) return index
-        }
-        for (let i = sections.length - 1; i > 0; --i)
-            if (content.contentY >= sections[i].y - 8) return i
-        return 0
+    readonly property var sections: [general, reading, images, hidden, accountsSection, files, shortcuts]
+    property int currentSection: 0
+    readonly property bool narrow: width < Math.max(760, Style.fit(600))
+    property bool browsing: false
+
+    function browse() {
+        browsing = true
+        navigation.itemAt(currentSection).forceActiveFocus(Qt.TabFocusReason)
+        revealFocus()
+    }
+    onNarrowChanged: {
+        if (!open) return
+        if (narrow) browsing = sectionsBar.children.some(button => button.focus)
+        else if (backButton.focus) navigation.itemAt(currentSection).focus = true
+        Qt.callLater(revealFocus)
     }
     function jumpTo(section, target) {
+        currentSection = sections.indexOf(section)
+        browsing = false
         column.forceLayout()
-        Style.scrollToY(content, section.y)
+        Style.scrollToY(content, 0)
         content.forceActiveFocus()
-        // Help has no editable controls. Keep the section key focused for paging.
-        const next = target || Style.tabTarget(section, 1) || navigation.itemAt(sections.indexOf(section))
+        const next = target || Style.tabTarget(section, 1)
+                     || (narrow ? backButton : navigation.itemAt(currentSection))
         next.forceActiveFocus(Qt.TabFocusReason)
-        Style.reveal(content, next)
+        revealFocus()
     }
     function moveSection(step) {
         jumpTo(sections[(currentSection + step + sections.length) % sections.length])
@@ -114,18 +125,19 @@ FocusScope {
         const next = Style.tabTarget(page, step)
         if (!next) return true
         next.forceActiveFocus(step > 0 ? Qt.TabFocusReason : Qt.BacktabFocusReason)
-        Style.reveal(content, next)
+        revealFocus()
         return true
     }
     function revealFocus() {
         if (!open || !activeFocus) return
+        Style.reveal(menu, Window.activeFocusItem)
         // Keep both providers in view after the account rows finish laying out.
         const both = (addFresh.activeFocus || addMinifluxButton.activeFocus)
                      && connectionOptions.height <= content.height
         Style.reveal(content, both ? connectionOptions : Window.activeFocusItem)
     }
     onActiveFocusChanged: if (activeFocus) Qt.callLater(revealFocus)
-    Keys.onPressed: e => e.accepted = Style.pageKey(content, e)
+    Keys.onPressed: e => e.accepted = Style.pageKey(content.visible ? content : menu, e)
     Keys.onTabPressed: e => e.accepted = focusStep(e.modifiers & Qt.ShiftModifier ? -1 : 1)
     Keys.onBacktabPressed: e => e.accepted = focusStep(-1)
     Keys.onEscapePressed: e => { if (!e.isAutoRepeat) page.close() }
@@ -146,10 +158,22 @@ FocusScope {
     Rectangle { anchors.fill: parent; color: Theme.background }
     Item {
         id: frame
-        anchors.fill: parent
-        anchors.margins: page.width < 700 ? 16 : 24
+        anchors.horizontalCenter: parent.horizontalCenter
+        y: page.narrow ? 16 : 24
+        height: parent.height - 2 * y
+        readonly property real sidebarWidth: Math.max(200, Style.fit(164))
+        width: Math.min(parent.width - 2 * y, sidebarWidth + 32 + 992)
+        Dialog.Action {
+            id: backButton
+            objectName: "settingsBack"
+            visible: page.narrow && content.visible
+            glyph: "Back"
+            label: "Back to categories"
+            onClicked: page.browse()
+        }
         Text {
             id: title
+            x: backButton.visible ? backButton.width + 16 : 0
             text: "Settings"
             color: Theme.brightForeground
             font.family: Style.desktop.uiFamily
@@ -159,7 +183,9 @@ FocusScope {
         Flickable {
             id: content
             objectName: "settingsContent"
-            anchors { left: parent.left; right: parent.right; top: sectionsBar.bottom; topMargin: 16; bottom: parent.bottom }
+            visible: !page.narrow || !page.browsing
+            anchors { left: parent.left; leftMargin: page.narrow ? 0 : frame.sidebarWidth + 32
+                      right: parent.right; top: menu.top; bottom: parent.bottom }
             onHeightChanged: Qt.callLater(page.revealFocus)
             onContentHeightChanged: Qt.callLater(page.revealFocus)
             contentHeight: column.height
@@ -168,7 +194,7 @@ FocusScope {
             focus: true
             Column {
                 id: column
-                width: Math.min(640, content.width)
+                width: reading.visible && content.width >= 632 + Style.fit(320) ? 600 : content.width
                 spacing: 24
 
                 Section {
@@ -318,6 +344,14 @@ FocusScope {
                             }
                         }
                     }
+                    SettingRow { label: "Bionic Reading"; hint: KeyMap.label("Shift+B") + " toggles this setting"
+                        Toggle { label: "Bionic Reading"; checked: App.settings.bionic; onToggled: function(c) { App.settings.bionic = c } } }
+                }
+
+                Section {
+                    id: images
+                    title: "Images & storage"
+                    Heading { text: images.title }
                     SettingRow {
                         label: "Load remote images"
                         hint: "Applies to Feed and Reader. When off, remote audio, video, embedded players and other external resources stay blocked, even after Load images once. The original website is separate and always connects to the site."
@@ -367,14 +401,12 @@ FocusScope {
                             }
                         }
                     }
-                    SettingRow { label: "Bionic Reading"; hint: KeyMap.label("Shift+B") + " toggles this setting"
-                        Toggle { label: "Bionic Reading"; checked: App.settings.bionic; onToggled: function(c) { App.settings.bionic = c } } }
                 }
 
                 Section {
                     id: hidden
-                    title: "Rules"
-                    Heading { text: "Hidden articles" }
+                    title: "Filters"
+                    Heading { text: hidden.title }
                     SettingRow {
                         label: "Show hidden articles"
                         hint: (page.hiddenCount === 1 ? "1 article is hidden now" : page.hiddenCount + " articles are hidden now")
@@ -413,7 +445,7 @@ FocusScope {
                             ToolButton {
                                 id: edit
                                 iconSource: Icons.pencil; label: "Edit rule…"
-                                onClicked: { page.focusRule = ruleRow.index; page.focusPart = "edit"; page.editHideRule(ruleRow.modelData) }
+                                onClicked: { forceActiveFocus(); page.focusRule = ruleRow.index; page.focusPart = "edit"; page.editHideRule(ruleRow.modelData) }
                             }
                             ToolButton {
                                 iconSource: Icons.trash; label: "Remove rule"
@@ -425,7 +457,7 @@ FocusScope {
                         }
                     }
                     SettingRow { label: "Hide articles"; hint: "by a word, phrase or regular expression in the title or summary"
-                        Dialog.Action { id: addRule; glyph: "Add rule"; label: "Add rule…"; onClicked: { page.focusRule = -1; page.editHideRule(null) } } }
+                        Dialog.Action { id: addRule; glyph: "Add rule"; label: "Add rule…"; onClicked: { forceActiveFocus(); page.focusRule = -1; page.editHideRule(null) } } }
                 }
 
                 Section {
@@ -469,26 +501,26 @@ FocusScope {
                                     App.setMarkReadOnScroll(accountRow.model.accountId, c)
                                 }
                             }
-                            ToolButton { visible: accountRow.details.canRemove === true; iconSource: Icons.trash; label: "Remove account"; onClicked: page.removeAccount(accountRow.model.accountId) }
-                            ToolButton { visible: accountRow.model.kind === "miniflux" || accountRow.details.needsLogin === true; iconSource: Icons.user; label: "Sign in again"; onClicked: page.relogin(accountRow.model.accountId) }
+                            ToolButton { visible: accountRow.details.canRemove === true; iconSource: Icons.trash; label: "Remove account"; onClicked: { forceActiveFocus(); page.removeAccount(accountRow.model.accountId) } }
+                            ToolButton { visible: accountRow.model.kind === "miniflux" || accountRow.details.needsLogin === true; iconSource: Icons.user; label: "Sign in again"; onClicked: { forceActiveFocus(); page.relogin(accountRow.model.accountId) } }
                         }
                     }
                     Column {
                         id: connectionOptions
                         width: parent.width
                         SettingRow { label: "FreshRSS"; hint: "Sync with a FreshRSS server (Google Reader API)"
-                            Dialog.Action { id: addFresh; glyph: "Connect"; label: "Add account…"; Accessible.name: "Connect FreshRSS account"; onClicked: page.addFreshRss() } }
+                            Dialog.Action { id: addFresh; glyph: "Connect"; label: "Add account…"; Accessible.name: "Connect FreshRSS account"; onClicked: { forceActiveFocus(); page.addFreshRss() } } }
                         SettingRow { label: "Miniflux"; hint: "Sync with a Miniflux server (API key)"
-                            Dialog.Action { id: addMinifluxButton; glyph: "Connect"; label: "Add Miniflux account…"; Accessible.name: "Connect Miniflux account"; onClicked: page.addMiniflux() } }
+                            Dialog.Action { id: addMinifluxButton; glyph: "Connect"; label: "Add Miniflux account…"; Accessible.name: "Connect Miniflux account"; onClicked: { forceActiveFocus(); page.addMiniflux() } } }
                     }
                 }
 
                 Section {
                     id: files
-                    title: "OPML"
-                    Heading { text: "Import and export" }
+                    title: "Import & export"
+                    Heading { text: files.title }
                     SettingRow { label: "Import OPML"; hint: "shows what will be added to Local or a FreshRSS or Miniflux account before anything is written"
-                        Dialog.Action { glyph: "Choose file"; label: glyph; Accessible.name: "Choose OPML file to import"; onClicked: page.chooseImport() } }
+                        Dialog.Action { glyph: "Choose file"; label: glyph; Accessible.name: "Choose OPML file to import"; onClicked: { forceActiveFocus(); page.chooseImport() } } }
                     // One row per account: an export holds only that account's subscriptions.
                     Repeater {
                         model: page.exportChoices
@@ -502,7 +534,7 @@ FocusScope {
                                 glyph: "Choose file"
                                 label: glyph
                                 Accessible.name: "Export " + exportRow.modelData.name + " subscriptions as OPML"
-                                onClicked: { exportDialog.accountId = exportRow.modelData.id; exportDialog.open() }
+                                onClicked: { forceActiveFocus(); exportDialog.accountId = exportRow.modelData.id; exportDialog.open() }
                             }
                         }
                     }
@@ -516,26 +548,38 @@ FocusScope {
                 }
             }
         }
-        Flow {
-            id: sectionsBar
-            y: Math.max(title.height, closeButton.height) + 10
-            width: parent.width
-            spacing: 4
-            Repeater {
-                id: navigation
-                model: page.sections
-                ToolButton {
-                    required property int index
-                    required property var modelData
-                    glyph: modelData.title
-                    font: Style.desktop.label.font
-                    width: Math.ceil(implicitWidth) + 20
-                    height: Math.max(30, Math.ceil(implicitHeight) + 10)
-                    active: index === page.currentSection
-                    textColor: active ? Style.activeButtonText(Theme.background) : Style.readable(Theme.foreground, Theme.background)
-                    Accessible.role: Accessible.PageTab
-                    Accessible.selected: active
-                    onClicked: page.jumpTo(modelData)
+        Flickable {
+            id: menu
+            visible: !page.narrow || page.browsing
+            y: Math.max(title.height, closeButton.height) + 16
+            width: page.narrow ? parent.width : frame.sidebarWidth
+            height: parent.height - y
+            contentHeight: sectionsBar.height
+            boundsBehavior: Flickable.StopAtBounds
+            clip: true
+            onHeightChanged: Qt.callLater(page.revealFocus)
+            onContentHeightChanged: Qt.callLater(page.revealFocus)
+            Column {
+                id: sectionsBar
+                width: menu.width
+                spacing: 4
+                Repeater {
+                    id: navigation
+                    model: page.sections
+                    ToolButton {
+                        required property int index
+                        required property var modelData
+                        glyph: modelData.title
+                        objectName: "settings" + glyph
+                        font: Style.desktop.label.font
+                        width: sectionsBar.width
+                        wrapText: true
+                        height: Math.max(36, Math.ceil(implicitHeight) + 16)
+                        active: index === page.currentSection
+                        textColor: active ? Style.activeButtonText(Theme.background) : Style.readable(Theme.foreground, Theme.background)
+                        Accessible.selected: active
+                        onClicked: page.jumpTo(modelData)
+                    }
                 }
             }
         }

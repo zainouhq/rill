@@ -70,6 +70,51 @@ TestCase {
         tryCompare(Theme, "dark", dark)
         tryCompare(Theme, "textSize", size)
     }
+    function test_settingsCategories() {
+        const win = readers.create(1280, 800, true)
+        readers.activate(win)
+        const page = win.parts.settings
+        for (const dark of [false, true]) {
+            verify(TestSeed.setTheme(dark, 20))
+            for (const [w, h] of [[1810, 2000], [1280, 800], [480, 400]]) {
+                win.width = w
+                win.height = h
+                tryCompare(page, "width", w)
+                page.show()
+                tryCompare(page, "opacity", 1)
+                const accounts = findChild(page, "settingsAccounts")
+                accounts.Accessible.pressAction()
+                tryVerify(() => findChild(page, "accountsSection").visible)
+                waitForRendering(page)
+                capture(win, "accounts-" + (dark ? "dark" : "light"), w, h)
+                page.close()
+            }
+        }
+        for (const profile of ["omarchy", "macos", "windows"]) {
+            preview = profile
+            for (const width of [1280, 480]) {
+                win.width = width
+                tryCompare(page, "width", width)
+                page.show()
+                waitForRendering(page)
+                const reading = findChild(page, "settingsReading")
+                mouseClick(reading)
+                compare(win.activeFocusItem.glyph, "Editorial", profile + " at " + width)
+                keyClick(Qt.Key_PageDown, Qt.ControlModifier)
+                compare(win.activeFocusItem.objectName, "remoteImages")
+                if (width === 480) {
+                    mouseClick(findChild(page, "settingsBack"))
+                    compare(win.activeFocusItem.glyph, "Images & storage")
+                    keyClick(Qt.Key_Return)
+                    compare(win.activeFocusItem.objectName, "remoteImages")
+                }
+                keyClick(Qt.Key_Escape)
+                verify(!page.open)
+            }
+        }
+        preview = ""
+        verify(TestSeed.setTheme(true, 12))
+    }
     property int sample: 0
     function samplePage(web, exposed) {
         const tag = "rill-capture-" + (++sample) + ":"

@@ -499,7 +499,7 @@ Rectangle {
                     nextControl: clearSearch
                     objectName: "welcomeConnect"
                     glyph: "Connect account"
-                    onClicked: pane.connectRequested()
+                    onClicked: { forceActiveFocus(); pane.connectRequested() }
                 }
             }
             EmptyAction {
