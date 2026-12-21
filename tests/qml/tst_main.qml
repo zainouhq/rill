@@ -407,6 +407,18 @@ TestCase {
         compare(readers.windows.length, 0)
         verify(!first.visible && !second.visible)
     }
+    function test_closeWaitsForClearedReader() {
+        const win = makeWin(1400, true)
+        const view = win.parts.view
+        win.showArticle(App.articles.articleIdAt(0))
+        readers.waitForDocument(view)
+        win.currentArticleId = 0
+        readers.closeAll()
+        const web = view.scrollTarget()
+        verify(!web.loading)
+        compare(String(web.url), "about:blank")
+        compare(web.title, "rill-test:")
+    }
     function test_heldSpaceDoesNotPagePastImages() {
         try {
             App.settings.remoteImages = false

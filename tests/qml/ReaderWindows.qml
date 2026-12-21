@@ -28,9 +28,11 @@ QtObject {
 
     function waitForDocument(view) {
         const web = view.scrollTarget()
+        // Clearing the selection queues loadHtml("", ""). The old article
+        // can still report loading == false until that navigation starts.
         testCase.tryVerify(() => !view.transitioning && !view.settling && !web.loading
-                           && (!view.displayedContent || (view.renderedKey === view.renderKey
-                                                          && view.shownDocument !== "")), 10000)
+                           && (view.displayedContent ? view.renderedKey === view.renderKey && view.shownDocument !== ""
+                                                     : String(web.url) === "about:blank"), 10000)
     }
 
     function closeAll() {
