@@ -21,7 +21,7 @@ Rectangle {
     // Let Qt finish changing the native geometry before asking for a frame
     // recalculation. The same field can stay focused throughout the change.
     function updateFrame() {
-        if (Window.window && Window.window.visible && (requested || extended))
+        if (Window.window && Window.window.visible && (Style.desktop.windows || extended))
             extended = caption.configure(box, requested, dark)
     }
     onRequestedChanged: Qt.callLater(updateFrame)

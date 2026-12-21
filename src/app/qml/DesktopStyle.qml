@@ -26,16 +26,16 @@ QtObject {
     // agree on the same height, whether a story has a summary or a second title line.
     readonly property FontMetrics title: FontMetrics {
         font.family: desktop.uiFamily
-        font.pixelSize: desktop.px(13)
+        font.pixelSize: desktop.px(desktop.windows ? 14 : 13)
         font.weight: Font.DemiBold
     }
     readonly property FontMetrics metadata: FontMetrics {
         font.family: desktop.uiFamily
-        font.pixelSize: desktop.px(11)
+        font.pixelSize: desktop.px(desktop.windows ? 12 : 11)
     }
     readonly property FontMetrics label: FontMetrics {
         font.family: desktop.uiFamily
-        font.pixelSize: desktop.px(12)
+        font.pixelSize: desktop.px(desktop.windows ? 13 : 12)
     }
     readonly property int metadataHeight: Math.max(fit(14), Math.ceil(metadata.height))
     readonly property int rowTextHeight: metadataHeight + Math.ceil(title.height) +

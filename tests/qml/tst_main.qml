@@ -1497,7 +1497,10 @@ TestCase {
     property bool windowsPreview: false
     Binding { target: Style.desktop; property: "platform"; value: "windows"; when: tc.windowsPreview }
 
-    function test_windowsCommands() {
+    function test_windowsCommands_data() {
+        return [{tag: "left to right", mirrored: false}, {tag: "right to left", mirrored: true}]
+    }
+    function test_windowsCommands(data) {
         const motion = App.settings.reduceMotion
         const bionic = App.settings.bionic
         let win
@@ -1514,11 +1517,16 @@ TestCase {
             const view = win.parts.view
             readers.waitForDocument(view)
             const bar = findChild(view, "articleToolbar")
+            bar.LayoutMirroring.childrenInherit = true
+            bar.LayoutMirroring.enabled = data.mirrored
+            verify(waitForPolish(win))
             const command = caption => {
                 const text = findItem(bar, c => c instanceof Text && c.visible && c.text === caption)
                 verify(!!text && !text.truncated, caption)
                 const button = text.parent
                 verify(button.enabled && text.paintedWidth < button.width && text.paintedHeight <= button.height)
+                const icon = button.children.find(c => c instanceof Icon)
+                verify(icon.visible && (data.mirrored ? text.x + text.width <= icon.x : icon.x + icon.width <= text.x))
                 return button
             }
             const reader = command("Reader view"), star = command("Star"), save = command("Save")
@@ -1536,6 +1544,14 @@ TestCase {
             const more = findChild(bar, "moreCommands")
             const menu = findChild(bar, "commandMenu")
             verify(!!menu && !!more && more.visible)
+            const read = findItem(bar, c => c.iconSource === Icons.circle || c.iconSource === Icons.check)
+            const copy = findItem(bar, c => c.iconSource === Icons.link)
+            const external = findItem(bar, c => c.iconSource === Icons.external)
+            const position = b => b.mapToItem(bar, 0, 0).x
+            const ordered = [reader, star, save, read, copy, external, more]
+            if (data.mirrored) ordered.reverse()
+            for (let i = 1; i < ordered.length; ++i)
+                verify(position(ordered[i - 1]) + ordered[i - 1].width <= position(ordered[i]), ordered[i].label)
             mouseClick(more)
             tryVerify(() => win.menuOpen)
             keyClick(Qt.Key_J)
@@ -1575,17 +1591,17 @@ TestCase {
                 tryCompare(win, "width", w)
                 verify(TestSeed.setTheme(w === 700, w === 1280 ? 12 : 20))
                 tryVerify(() => bar.width <= w && bar.width >= 400)
-                verify(waitForRendering(bar))
+                verify(waitForPolish(win))
                 const bounds = []
-                for (const group of bar.children) for (const button of group.children) {
-                    if (!button.visible || !button.label) continue
+                for (const button of [...ordered, findChild(bar, "tagsButton"), findChild(bar, "highlightButton")]) {
+                    verify(button.visible && button.Accessible.name.length > 0)
                     const rect = button.mapToItem(bar, 0, 0, button.width, button.height)
                     verify(rect.width >= 28 && rect.height >= 28 && rect.x >= 0 && rect.x + rect.width <= bar.width)
                     for (const other of bounds)
                         verify(other.x + other.width <= rect.x || rect.x + rect.width <= other.x, button.label)
                     bounds.push(rect)
                 }
-                verify(bounds.length >= 5 && more.visible)
+                compare(bounds.length, 9)
             }
         } finally {
             if (win) win.currentArticleId = 0
@@ -1597,34 +1613,83 @@ TestCase {
         }
     }
 
-    function test_windowsCaptionHitTargets() {
+    function test_windowsSearchFromOverlay() {
         const motion = App.settings.reduceMotion
         try {
             windowsPreview = true
             App.settings.reduceMotion = true
-            const win = makeWin(844, true)
+            const win = makeWin(900, true)
+            activate(win)
+            const list = win.parts.list
+            const search = findChild(win.header, "titleSearch")
+            tryVerify(() => search.visible)
+            for (const command of ["click", "ctrl-f", "slash"]) {
+                win.ensureFocusVisible(1)
+                verify(win.overlayOpen && !list.enabled)
+                if (command === "click") mouseClick(search)
+                else if (command === "ctrl-f") keyClick(Qt.Key_F, Qt.ControlModifier)
+                else keyClick(Qt.Key_Slash)
+                verify(list.enabled && !win.overlayOpen && win.typing && list.searchOpen, command)
+                keyClick("a")
+                const input = win.activeFocusItem
+                win.ensureFocusVisible(1)
+                verify(win.parts.sidebar.activeFocus && !input.activeFocus)
+                mouseClick(search)
+                verify(input.activeFocus && list.enabled && !win.overlayOpen)
+                compare(list.searchText, "a")
+                keyClick(Qt.Key_Escape)
+                verify(!list.searchOpen && list.activeFocus && !win.typing)
+            }
+        } finally {
+            App.settings.reduceMotion = motion
+            App.articles.searchQuery = ""
+            windowsPreview = false
+        }
+    }
+
+    function test_windowsCaptionHitTargets_data() {
+        return [{tag: "title search", width: 844}, {tag: "standard caption", width: 480}]
+    }
+    function test_windowsCaptionHitTargets(data) {
+        const motion = App.settings.reduceMotion
+        try {
+            windowsPreview = true
+            App.settings.reduceMotion = true
+            const win = makeWin(data.width, true)
             activate(win)
             const list = win.parts.list
             function checkFrame(maximized, fallbackInput = null) {
-                const search = fallbackInput || findChild(win.header, "titleSearch")
+                const title = findChild(win.header, "titleSearch")
+                const search = fallbackInput || title
                 tryVerify(() => search && search.visible && search.enabled && search.width > 0)
-                verify(waitForRendering(search))
+                tryVerify(() => fallbackInput ? within(search, list) && !title.parent.extended
+                                             : Math.abs(search.mapToItem(null, search.width / 2, 0).x - win.width / 2) <= 1)
+                verify(waitForPolish(win))
                 const center = search.mapToItem(null, search.width / 2, search.height / 2)
-                if (fallbackInput) {
-                    verify(!win.header.visible && within(search, list))
-                } else {
-                    verify(Math.abs(center.x - win.width / 2) <= 1)
+                if (!fallbackInput) {
                     verify(search.width >= 260 && search.height >= 32)
                     verify(search.x >= 160 && win.width - search.x - search.width >= 160)
                 }
                 verify(!(win.flags & Qt.FramelessWindowHint))
                 if (Qt.platform.os === "windows") {
                     const hits = TestSeed.captionHits(win, center)
+                    compare(hits.maximized, maximized)
+                    compare(hits.standardCaption, !!fallbackInput)
                     for (const target of ["systemFrame", "minimize", "maximize", "close", "drag", "search"])
                         verify(hits[target], target + " at " + win.screen.devicePixelRatio + "x " + JSON.stringify(hits))
                     if (!maximized) verify(hits.resize)
                 }
                 return search
+            }
+            if (data.width === 480) {
+                mouseClick(checkFrame(false, list.searchButton))
+                tryVerify(() => win.typing && list.searchOpen)
+                keyClick("/")
+                compare(list.searchText, "/")
+                checkFrame(false, win.activeFocusItem)
+                keyClick(Qt.Key_Escape)
+                verify(list.activeFocus && !list.searchOpen)
+                return
             }
             win.focusPane(3)
             const search = checkFrame(false)
@@ -1636,7 +1701,7 @@ TestCase {
             if (Qt.platform.os === "windows") {
                 win.showMaximized()
                 tryCompare(win, "visibility", Window.Maximized)
-                if (win.header.visible) checkFrame(true)
+                checkFrame(true, search.parent.fits ? null : input)
                 win.showNormal()
                 tryCompare(win, "visibility", Window.Windowed)
                 checkFrame(false)
@@ -1679,6 +1744,7 @@ TestCase {
             const win = makeWin(1280, true)
             activate(win)
             const list = win.parts.list
+            const title = findChild(win.header, "titleSearch")
             const first = App.articles.articleIdAt(0)
             keyClick(Qt.Key_Slash)
             verify(list.searchOpen && win.typing)
@@ -1692,10 +1758,20 @@ TestCase {
             for (const c of "trail/atlas") keyClick(c)
             keyClick(Qt.Key_E, Qt.ControlModifier)
             input.cursorPosition = 5
-            for (const w of [1280, 1100, 1099, 700, 699, 480, 900, 1280, 480]) {
+            for (const w of [1280, 1100, 1099, 700, 699, 480, 900, 700, 1280, 480]) {
                 win.width = w
                 tryCompare(win, "width", w)
                 tryCompare(win, "mode", Style.modeFor(w))
+                if (w === 900) verify(TestSeed.setTheme(false, 20))
+                if (w === 1280 && Theme.textSize === 20) verify(TestSeed.setTheme(true, 12))
+                // QWindow may report the new size before the header and its
+                // native margins have received the corresponding resize event.
+                if (w >= 1100)
+                    tryVerify(() => within(input, title), 5000, "Wide Windows search belongs in the title bar")
+                else if (w < 700 || (w === 700 && Theme.textSize === 20))
+                    tryVerify(() => within(input, list), 5000, "Narrow windows need an in-list search")
+                tryVerify(() => title.parent.width === w && title.parent.extended === title.parent.requested)
+                verify(waitForPolish(win))
                 compare(win.parts.list.searchText, "trail/atlas")
                 compare(App.articles.searchQuery, "trail/atlas")
                 compare(App.articles.exactSearch, true)
@@ -1703,13 +1779,8 @@ TestCase {
                 compare(win.activeFocusItem, input)
                 compare(input.cursorPosition, 5)
                 compare(win.focusedPane, 2)
-                verify(list.enabled && input.visible && input.enabled)
-                if (w >= 1100) {
-                    tryVerify(() => win.header && within(input, win.header), 1000, "Wide Windows search belongs in the title bar")
-                    verify(input.mapToItem(list, 0, input.height).y <= 0)
-                } else if (w < 700) {
-                    verify(within(input, list), "Narrow windows need an in-list search")
-                }
+                verify(list.enabled && input.visible && input.enabled && input.width > 40)
+                if (title.visible) verify(input.mapToItem(list, 0, input.height).y <= 0)
                 keyClick("/")
                 compare(list.searchText, "trail//atlas")
                 keyClick(Qt.Key_Backspace)
@@ -1726,6 +1797,7 @@ TestCase {
             App.settings.reduceMotion = motion
             App.articles.exactSearch = false
             App.articles.searchQuery = ""
+            TestSeed.setTheme(true, 12)
             windowsPreview = false
         }
     }

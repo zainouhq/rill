@@ -45,6 +45,7 @@ Rectangle {
     component StoryButton: ToolButton {
         targetGeneration: bar.targetGeneration
         textBesideIcon: bar.showLabels && glyph !== "" && iconSource.toString() !== ""
+        accentText: active && (!bar.windows || Qt.colorEqual(Theme.accent, Style.activeButtonText(bar.color)))
         width: textBesideIcon ? labeledWidth : bar.windows ? 32 : 28
         height: bar.windows ? Math.max(32, Math.ceil(Style.desktop.title.height) + 4) : 28
     }
@@ -84,7 +85,8 @@ Rectangle {
         }
         StoryButton {
             id: mark
-            parent: bar.windows ? links : actions
+            objectName: "markButton"
+            parent: bar.windows ? readSlot : actions
             readonly property bool allowed: bar.info.canMarkRead === true
             enabled: allowed
             iconSource: bar.info.isRead ? Icons.circle : Icons.check
@@ -95,7 +97,7 @@ Rectangle {
             id: save
             iconSource: Icons.bookmark
             glyph: bar.windows ? "Save" : ""
-            label: "Read Later (L)"
+            label: bar.windows ? "Save to Read Later (L)" : "Read Later (L)"
             onClicked: bar.readLaterRequested()
         }
         StoryButton { objectName: "tagsButton"; visible: bar.info.saved === true; iconSource: Icons.tag; label: "Tags (G)"; onClicked: bar.tagsRequested() }
@@ -105,6 +107,7 @@ Rectangle {
         id: links
         anchors { right: parent.right; rightMargin: bar.inset; verticalCenter: parent.verticalCenter }
         spacing: bar.gap
+        Row { id: readSlot; visible: bar.windows }
         StoryButton { id: copy; iconSource: Icons.link; label: "Copy link (Shift+C)"; onClicked: bar.copyRequested() }
         StoryButton { iconSource: Icons.external; label: "Open in browser (V) · background (B)"; onClicked: bar.openRequested(false) }
         StoryButton {

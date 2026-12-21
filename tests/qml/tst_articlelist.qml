@@ -58,7 +58,11 @@ TestCase {
                 compare(edge.width, 3)
                 compare(edge.x, fill.x)
                 verify(edge.x > 0 && edge.height > 0 && edge.height < row.height)
-                compare(findChild(row, "storyTitle").font.family, Theme.systemFontFamily)
+                const title = findChild(row, "storyTitle")
+                compare(title.font.family, Theme.systemFontFamily)
+                compare(title.font.pixelSize, 14)
+                compare(findChild(row, "storySource").font.pixelSize, 12)
+                compare(findChild(row, "storySummary").font.pixelSize, 13)
                 compare(row.model.articleId, id)
                 pane.paneFocused = false
                 verify(!edge.active && row.selected)

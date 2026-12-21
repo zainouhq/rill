@@ -220,12 +220,16 @@ public:
         const int y = origin.y + qRound(search.y() * scale);
         const auto styles = GetWindowLongPtrW(hwnd, GWL_STYLE);
         return {{"systemFrame", (styles & WS_OVERLAPPEDWINDOW) == WS_OVERLAPPEDWINDOW},
+                {"standardCaption", origin.y - outer.top >= height},
+                {"maximized", IsZoomed(hwnd) != FALSE},
                 {"minimize", widths[HTMINBUTTON] >= minimum},
                 {"maximize", widths[HTMAXBUTTON] >= minimum},
                 {"close", widths[HTCLOSE] >= minimum},
                 {"search", hit(x, y) == HTCLIENT},
                 {"drag", hit(origin.x + qRound(96 * scale), top + height / 2) == HTCAPTION},
-                {"resize", hit(x, outer.top + 1) == HTTOP}};
+                {"resize", hit(x, outer.top + 1) == HTTOP
+                           && hit(outer.right - 1, (outer.top + outer.bottom) / 2) == HTRIGHT
+                           && hit(x, outer.bottom - 1) == HTBOTTOM}};
     }
 #endif
     Q_INVOKABLE qint64 addDesktopLibrary() {

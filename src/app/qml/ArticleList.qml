@@ -210,7 +210,9 @@ Rectangle {
             text: App.sidebar.heldTitle
             textFormat: Text.PlainText
             color: Theme.brightForeground
-            font: Style.desktop.title.font
+            font.family: Style.desktop.uiFamily
+            font.pixelSize: Style.desktop.windows ? Style.px(18) : Style.desktop.title.font.pixelSize
+            font.weight: Font.DemiBold
             elide: Text.ElideRight
         }
         ToolButton {
@@ -221,7 +223,10 @@ Rectangle {
             width: pane.searchHost ? parent.width : 28
             height: pane.searchHost ? parent.height : 28
             KeyNavigation.tab: pane.searchHost ? viewSwitch.starred : null
-            visible: !search.open
+            // The caption remains a search command above the sidebar overlay.
+            // Reopen the list before sending input to a previously open field.
+            visible: !search.open || (!!pane.searchHost && !pane.enabled)
+            activeFocusOnTab: pane.enabled
             iconSource: pane.searchHost ? "" : Icons.search
             label: "Search (/ or " + KeyMap.label("Ctrl+F") + ")"
             onClicked: pane.searchRequested()
@@ -230,6 +235,7 @@ Rectangle {
             id: search
             parent: pane.searchHost || listHeader
             inTitleBar: !!pane.searchHost
+            enabled: open && pane.enabled
             articles: list.model
             anchors.fill: parent
             onTextChanged: if (open) articles.searchQuery = text

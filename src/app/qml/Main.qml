@@ -17,7 +17,7 @@ ApplicationWindow {
     header: WindowsToolbar {
         id: windowsToolbar
         searching: articleList.searchOpen
-        enabled: !win.modal && !win.menuOpen && !sidebar.reordering && articleList.enabled
+        enabled: !win.modal && !win.menuOpen && !sidebar.reordering
     }
 
     // ---- state ----------------------------------------------------------------

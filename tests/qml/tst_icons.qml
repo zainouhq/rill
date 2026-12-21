@@ -90,7 +90,8 @@ Item {
         }
         function test_permissionLabelsWhenCovered() {
             const star = buttonWithIcon(Icons.starOutline)
-            const read = buttonWithIcon(Icons.check)
+            const read = findChild(bar, "markButton")
+            compare(read.iconSource, Icons.check)
             const original = bar.info
             try {
                 bar.enabled = false
@@ -108,10 +109,8 @@ Item {
             }
         }
         function buttonWithIcon(source) {
-            for (const group of bar.children) {
-                const button = group.children.find(c => c instanceof ToolButton && c.iconSource === source)
-                if (button) return button
-            }
+            const actions = findChild(bar, "tagsButton").parent
+            return actions.children.find(c => c instanceof ToolButton && c.iconSource === source)
         }
         function test_toggleStates() {
             const star = buttonWithIcon(Icons.starOutline)
