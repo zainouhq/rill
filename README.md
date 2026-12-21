@@ -129,9 +129,11 @@ Accounts stays hidden until you press `Left` on the subscriptions pane; `Right` 
 
 ## FreshRSS
 
-Open Settings (`Ctrl+,`) → Accounts → "Add account…" under FreshRSS. Rill uses the Google
-Reader compatible API: enable it in FreshRSS under Settings → Authentication and set an API
-password. Rill stores only the auth token it receives at sign-in, never the password. When a
+Choose **Connect account** on first launch or Settings (`Ctrl+,`) → Accounts → **Connect**,
+then **FreshRSS**. Enable API access in FreshRSS under Settings → Authentication and set a
+separate API password in Profile. Enter the base URL (e.g. `https://rss.example.org/freshrss`),
+username and API password. Choose **Test**, then **Save** after the connection succeeds.
+Rill stores only the auth token it receives at sign-in, never the password. When a
 token stops working, a banner offers "Sign in again"; queued read/star changes are pushed on
 the next successful sync.
 
@@ -146,9 +148,10 @@ dialog cannot undo a write already sent to the server.
 
 ## Miniflux
 
-In Settings → Accounts, choose **Add Miniflux account**. Enter the HTTPS base URL
+Choose **Connect account** on first launch or Settings → Accounts → **Connect**,
+then **Miniflux**. Enter the HTTPS base URL
 (including any subdirectory) and a key from Miniflux Settings → API Keys.
-Use the link button to test the connection, then press Enter to save. Plain HTTP
+Choose **Test**, then **Save** after the connection succeeds. Plain HTTP
 is supported only on loopback. On Linux, install `secret-tool` (Arch package
 `libsecret`, Ubuntu package `libsecret-tools`) and unlock a Secret Service
 keyring. This also applies to the AppImage. On macOS, Rill uses Keychain.

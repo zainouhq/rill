@@ -390,7 +390,7 @@ Item {
                     }
                     compare(root.Window.activeFocusItem, first)
                 }
-                for (const label of ["Add rule…", "Add account…", "Add Miniflux account…", "Choose file", "Close (Esc)"])
+                for (const label of ["Add rule…", "Add account…", "Choose file", "Close (Esc)"])
                     verify(reached.includes(label), label)
             } finally {
                 root.width = 1000
@@ -576,8 +576,6 @@ Item {
                 compare(root.Window.activeFocusItem, root.find(page, c => c.label === "Remove account" && c.visible))
                 keyClick(Qt.Key_Tab)
                 compare(root.Window.activeFocusItem, root.find(page, c => c.label === "Add account…" && c.visible))
-                keyClick(Qt.Key_Tab)
-                compare(root.Window.activeFocusItem.label, "Add Miniflux account…")
             } finally {
                 TestSeed.removeAccount(account)
             }
