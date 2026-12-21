@@ -136,6 +136,8 @@ ApplicationWindow {
     // ---- panes ------------------------------------------------------------------
     Item {
         id: panes
+        // Assistive Press actions bypass the modal's pointer grab.
+        enabled: !win.modal
         anchors { left: parent.left; right: parent.right; top: parent.top; bottom: footer.top }
 
         // Persisted widths are capped so the article pane keeps Style.articleMin (spec §13) at any
@@ -316,7 +318,7 @@ ApplicationWindow {
         TagsDialog { id: tagsDlg; onClosed: win.restoreFocus() }
         TagDialog { id: tagEditor; onClosed: win.restoreFocus() }
         HighlightsDialog { id: highlightsDlg; onClosed: win.restoreFocus(); onJumpRequested: function(id) { articleView.jumpToHighlight(id) } }
-        SettingsPage { id: settingsPage }
+        SettingsPage { id: settingsPage; enabled: open && !dialogs.dialogOpen }
     }
     function markAllRead() {
         // The confirmation threshold and action must use the same search snapshot.
@@ -352,6 +354,7 @@ ApplicationWindow {
         } }
     Banner {
         id: banner
+        enabled: !win.modal
         property var accountId: 0
         onActionTriggered: { win.relogin(banner.accountId); banner.hide() }
     }

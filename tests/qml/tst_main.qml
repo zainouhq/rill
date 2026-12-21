@@ -959,6 +959,29 @@ TestCase {
         keyClick(Qt.Key_Tab, Qt.ShiftModifier); compare(field(), order[5])
         keyClick(Qt.Key_Escape); keyClick(Qt.Key_Escape)
     }
+    function test_accessiblePressRespectsModalLayers() {
+        const win = makeWin(1280, true)
+        activate(win)
+        const unread = win.parts.list.viewSwitch.unread
+        const settings = win.parts.settings
+        const close = findItem(settings, c => c.label === "Close (Esc)", "children")
+        settings.show()
+        settings.addFreshRss()
+        const cancel = findItem(win.contentItem, c => c.visible && c.label === "Cancel (Esc)", "children")
+        verify(cancel && close)
+        close.Accessible.pressAction()
+        verify(settings.open)
+        unread.Accessible.pressAction()
+        compare(App.viewMode, 0)
+        cancel.Accessible.pressAction()
+        tryVerify(() => settings.activeFocus)
+        unread.Accessible.pressAction()
+        compare(App.viewMode, 0)
+        close.Accessible.pressAction()
+        tryVerify(() => !win.modal && win.parts.list.activeFocus)
+        unread.Accessible.pressAction()
+        compare(App.viewMode, 1)
+    }
     // L3: the Banner (z 40) drew above every modal, whose z only ordered them inside their container.
     function test_modalsDrawAboveTheBanner() {
         const win = makeWin(1400, true)
