@@ -551,6 +551,7 @@ Rectangle {
                 objectName: "articleByline"
                 width: parent.width
                 readonly property bool hasDetails: !!pane.info.author || !!pane.info.publishedAt
+                readonly property color secondary: Style.readable(Theme.lightForeground, Theme.background)
                 Text {
                     id: publication
                     objectName: "articleSource"
@@ -559,15 +560,14 @@ Rectangle {
                     textFormat: Text.PlainText
                     elide: Text.ElideRight
                     maximumLineCount: 1
-                    color: Theme.foreground
-                    font.family: Style.desktop.uiFamily
-                    font.pixelSize: Style.px(12)
+                    color: Style.readable(Theme.accent, Theme.background)
+                    font: Style.desktop.label.font
                 }
                 Text {
                     id: separator
                     visible: !!publication.text && byline.hasDetails
                     text: "  ·  "
-                    color: Theme.foreground
+                    color: byline.secondary
                     font: publication.font
                 }
                 Text {
@@ -577,9 +577,8 @@ Rectangle {
                     horizontalAlignment: Text.AlignLeft
                     elide: Text.ElideRight
                     maximumLineCount: 1
-                    color: Theme.foreground
+                    color: byline.secondary
                     font: publication.font
-                    FontMetrics { id: bylineFont; font: publication.font }
                     text: {
                         const author = pane.info.author || ""
                         if (!pane.info.publishedAt) return author
@@ -588,7 +587,7 @@ Rectangle {
                         const order = pattern.startsWith("y") ? "yyyy MMM d" : pattern.startsWith("M") ? "MMM d, yyyy" : "d MMM yyyy"
                         const prefix = author ? author + "  ·  " : ""
                         const full = prefix + date.toLocaleString(locale, order + " " + locale.timeFormat(Locale.ShortFormat))
-                        return bylineFont.advanceWidth(full) <= width ? full : prefix + date.toLocaleString(locale, Locale.ShortFormat)
+                        return Style.desktop.label.advanceWidth(full) <= width ? full : prefix + date.toLocaleString(locale, Locale.ShortFormat)
                     }
                 }
             }

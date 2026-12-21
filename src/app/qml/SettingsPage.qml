@@ -121,6 +121,7 @@ FocusScope {
                                     glyph: modelData
                                     label: modelData + " reading style"
                                     active: App.settings.readingStyle === modelData.toLowerCase()
+                                    accentText: active && Qt.colorEqual(Theme.accent, Style.activeButtonText(Theme.background))
                                     Accessible.role: Accessible.RadioButton
                                     Accessible.checked: active
                                     Accessible.onToggleAction: Accessible.pressAction()
