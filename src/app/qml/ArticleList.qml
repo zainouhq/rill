@@ -236,7 +236,7 @@ Rectangle {
             maximumLineCount: 1
             color: Theme.brightForeground
             font.family: Style.desktop.uiFamily
-            font.pixelSize: Style.desktop.windows ? Style.px(18) : pane.headerHost ? Style.px(17) : Style.desktop.title.font.pixelSize
+            font.pixelSize: Style.desktop.windows ? Style.px(18) : Style.desktop.macOS ? Style.px(18) : pane.headerHost ? Style.px(17) : Style.desktop.title.font.pixelSize
             font.weight: Font.DemiBold
             elide: Text.ElideRight
         }

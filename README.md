@@ -24,6 +24,11 @@ setting under `[font]` in `~/.config/omarchy/shell.toml` overrides the active th
 (`Ctrl+,`) → Reading, choose **Editorial** for the system serif or **Classic** for sans-serif.
 A custom article font takes precedence over either style. Clear the field and press Enter to
 use the selected style again. You can also adjust the size, line spacing and column width.
+On macOS, the default is Classic at 17 px with 1.6 line spacing and a 60-character
+maximum. Smaller windows narrow the column automatically. Use Fluid to fill wider panes.
+On macOS you can enable **Story thumbnails** to request preview images from publishers
+as you browse the standard list, even before you open a story. They are off by default
+and require **Load remote images**. Compact and narrow lists omit them.
 Changes keep your place in the open article. **Reset** restores the reading defaults.
 
 ## Using Rill
@@ -389,11 +394,12 @@ back to the default.
 | --- | --- | --- |
 | `sync/refreshIntervalMinutes` | `15` | 0–1440 minutes; `0` refreshes only on request |
 | `sync/retentionDays` | `30` | 0–3650 days to keep read articles; `0` keeps them all |
-| `reading/style` | `editorial` | `editorial` for serif or `classic` for sans-serif. An existing `reading/font` key without a style keeps the classic fallback. |
+| `reading/style` | `classic` on macOS, otherwise `editorial` | `editorial` for serif or `classic` for sans-serif. An existing `reading/font` key without a style keeps the classic fallback. |
 | `reading/font` | empty | custom article font family. An empty value uses the selected style. |
 | `reading/fontSize` | `17` | 10–40 px |
 | `reading/lineHeight` | `160` | 120–200, percent of the font size (`160` is 1.6) |
-| `reading/measure` | `0` | `60`, `72` or `84` characters per line, `0` for the classic 680 px column, `-1` to fill the pane |
+| `reading/storyThumbnails` | `false` | opt in to remote story previews in the Mac list |
+| `reading/measure` | `60` on macOS, otherwise `0` | `60`, `72` or `84` characters per line, `0` for the classic 680 px column, `-1` to fill the pane |
 | `reading/remoteImages` | `true` | load remote images in feed and Reader text |
 | `reading/offlineImages` | `false` | keep copies of Read Later pages' images for offline reading |
 | `reading/offlineImageLimit` | `250` | storage for those copies: `100`, `250`, `500` or `1000` MB; any other value reads as `250` |

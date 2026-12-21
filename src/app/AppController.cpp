@@ -1654,6 +1654,15 @@ QString AppController::articleHtml(const QVariant& id, bool readerView) {
 }
 
 // savedAccount: the Read Later account of a saved page, whose images may have stored copies.
+QUrl AppController::storyThumbnail(const QVariant& id) const {
+    if (!m_settings.storyThumbnails() || !m_settings.remoteImages()) return {};
+    const auto article = m_store.article(id.toLongLong());
+    if (!article) return {};
+    // Bound the scan on the UI thread, even for long saved pages.
+    const auto urls = documentImages(article->contentHtml.left(32768), QUrl(article->url));
+    return urls.isEmpty() ? QUrl{} : urls.first();
+}
+
 QVariantMap AppController::articleContent(const QVariant& id, bool readerView) {
     const auto a = m_store.article(id.toLongLong());
     if (!a) return {};

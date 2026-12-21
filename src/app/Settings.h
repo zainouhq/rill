@@ -12,6 +12,7 @@ class Settings : public QObject {
     Q_PROPERTY(int readingLineHeight READ readingLineHeight WRITE setReadingLineHeight NOTIFY changed)
     Q_PROPERTY(int readingMeasure READ readingMeasure WRITE setReadingMeasure NOTIFY changed)
     Q_PROPERTY(bool readingTypographyIsDefault READ readingTypographyIsDefault NOTIFY changed)
+    Q_PROPERTY(bool storyThumbnails READ storyThumbnails WRITE setStoryThumbnails NOTIFY changed)
     Q_PROPERTY(bool remoteImages READ remoteImages WRITE setRemoteImages NOTIFY changed)
     Q_PROPERTY(bool offlineImages READ offlineImages WRITE setOfflineImages NOTIFY changed)
     Q_PROPERTY(int offlineImageLimitMB READ offlineImageLimitMB WRITE setOfflineImageLimitMB NOTIFY changed)
@@ -26,7 +27,9 @@ class Settings : public QObject {
     // Read-only for QML: the mode changes through App.viewMode, which keeps the sidebar and list in step.
     Q_PROPERTY(int viewMode READ viewMode NOTIFY changed)
 public:
-    explicit Settings(const QString& path, QObject* parent = nullptr);
+    enum class ReadingDefaults { Editorial, Mac };
+    explicit Settings(const QString& path, QObject* parent = nullptr,
+                      ReadingDefaults defaults = ReadingDefaults::Editorial);
     static QString defaultPath();
     QString path() const { return m_settings.fileName(); }
 
@@ -50,6 +53,8 @@ public:
     bool readingTypographyIsDefault() const;
     // Article style, font, size, line spacing and column width back to their defaults, as one change.
     Q_INVOKABLE void resetReadingTypography();
+    bool storyThumbnails() const { return getBool("reading/storyThumbnails", false); }
+    void setStoryThumbnails(bool v) { if (v != storyThumbnails()) set("reading/storyThumbnails", v); }
     bool remoteImages() const { return getBool("reading/remoteImages", true); }
     void setRemoteImages(bool v) { if (v != remoteImages()) set("reading/remoteImages", v); }
     // Keep copies of Read Later pages' images for offline reading (OfflineImageCache). Off unless
@@ -103,5 +108,6 @@ private:
     void set(const char* key, const QVariant& value);
     void restrictPermissions();
 
+    const ReadingDefaults m_defaults;
     QSettings m_settings;
 };

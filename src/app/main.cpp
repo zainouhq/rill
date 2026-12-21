@@ -3,6 +3,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QOperatingSystemVersion>
 #include <QKeyEvent>
 #include <QKeySequence>
 #include <QNetworkAccessManager>
@@ -240,7 +241,9 @@ int main(int argc, char* argv[]) {
     FaviconFetcher favicons(store, &nam, cache + "/icons");
     QObject::connect(&engine, &rill::SyncEngine::accountFinished, &favicons,
                       [&favicons](qint64 accountId, const QString&) { favicons.fetchMissing(accountId); });
-    Settings settings(preview ? preview->filePath("rill.conf") : Settings::defaultPath());
+    Settings settings(preview ? preview->filePath("rill.conf") : Settings::defaultPath(), nullptr,
+                      QOperatingSystemVersion::currentType() == QOperatingSystemVersion::MacOS
+                          ? Settings::ReadingDefaults::Mac : Settings::ReadingDefaults::Editorial);
     rill::ThemeProvider theme;
     theme.setFallbackDark(app.styleHints()->colorScheme() != Qt::ColorScheme::Light);
     // Without an Omarchy theme (macOS, other desktops) the palette follows the system appearance live.

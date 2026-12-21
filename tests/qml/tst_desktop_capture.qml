@@ -199,10 +199,9 @@ TestCase {
         verify(TestSeed.capture(win, file, Style.desktop.platform), "Could not capture " + file)
     }
     function checkStandard(rows) {
-        // The Windows command bar and the taller Mac rows each leave room
-        // for eight complete stories. Count only rows inside the viewport.
+        // Count only rows fully inside the viewport.
         const platform = Style.desktop.platform
-        const expected = platform === "macos" || platform === "windows" ? 8 : 9
+        const expected = platform === "macos" ? 7 : platform === "windows" ? 8 : 9
         if (platform === "omarchy") {
             compare(Style.rowHeight, 79)
             compare(rows.y, 49)

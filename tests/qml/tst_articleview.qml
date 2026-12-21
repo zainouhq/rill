@@ -9,6 +9,8 @@ import Rill
 Item {
     id: root
     width: 900; height: 700
+    property bool macReader: false
+    Binding { target: Style.desktop; property: "platform"; value: "macos"; when: root.macReader }
     ArticleView { id: view; anchors.fill: parent }
     HighlightsDialog { id: highlightsDlg; onJumpRequested: function(id) { view.jumpToHighlight(id) } }
 
@@ -1185,6 +1187,69 @@ Item {
         }
         function topParagraph() {
             return appJs("(function(){for(const p of document.querySelectorAll('p')){const r=p.getBoundingClientRect();if(r.bottom>1)return p.id}return ''})()")
+        }
+        Component {
+            id: previewDelegate
+            ArticleRow { width: 420; index: 0 }
+        }
+        function test_macStoryThumbnailPolicy() {
+            root.macReader = true
+            const before = TestSeed.imageRequests().length
+            const id = fixture("Cover", '<img src="/images/thumbnail.png">', TestSeed.servePage("Cover"))
+            const model = {articleId: id, title: "Cover", feedTitle: "News", isRead: false,
+                           isStarred: false, publishedAt: 0, summary: "", highlightedTitle: "", isHidden: false}
+            const row = createTemporaryObject(previewDelegate, root, {model})
+            row.width = 320
+            try {
+                const thumb = findChild(row, "storyThumbnail")
+                verify(thumb && !thumb.ready)
+                App.settings.remoteImages = false
+                App.settings.storyThumbnails = true
+                compare(App.storyThumbnail(id).toString(), "")
+                compare(thumb.source.toString(), "")
+                App.settings.remoteImages = true
+                tryVerify(() => thumb.ready)
+                compare(TestSeed.imageRequests().slice(before), ["/images/thumbnail.png"])
+                row.width = 280
+                verify(!thumb.ready)
+                App.settings.remoteImages = false
+                row.width = 420
+                compare(thumb.source.toString(), "")
+            } finally {
+                App.settings.storyThumbnails = false
+                root.macReader = false
+            }
+        }
+        function test_macResizeKeepsSingleImageSurface() {
+            root.macReader = true
+            try {
+                Style.reduceMotion = true
+                App.settings.readingStyle = "classic"
+                App.settings.readingMeasure = 60
+                root.width = 1200
+                const id = fixture("Mac reader", '<img width="640" height="320" alt="Cover">' + paragraphs(), "https://example.test/resize")
+                open(id)
+                tryVerify(() => view.column && !view.settling && web().width < 900)
+                const fixed = web().width
+                const generation = view.renderGeneration
+                for (const w of [1400, 960, 1180, 1420, 1024]) {
+                    root.width = w
+                    compare(web().width, fixed)
+                    verify(Math.abs(web().x * 2 + fixed - w) <= 1)
+                }
+                root.width = 480
+                tryCompare(web(), "width", 480)
+                tryVerify(() => view.column.width <= 434)
+                root.width = 1200
+                tryCompare(web(), "width", fixed)
+                tryVerify(() => view.column.width > 434)
+                compare(view.renderGeneration, generation)
+                compare(view.articleId, id)
+                compare(appJs("document.querySelectorAll('.rill-body img').length"), 1)
+                const title = findChild(view, "articleHeadline")
+                verify(Math.abs(title.mapToItem(view, 0, 0).x - web().x - view.column.left) < 1)
+                compare(title.font.pixelSize, 32)
+            } finally { root.macReader = false }
         }
         function test_headerTracksReadingColumn_data() {
             return [{ tag: "1280", width: 1280 }, { tag: "1440", width: 1440 }]

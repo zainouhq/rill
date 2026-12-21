@@ -324,6 +324,17 @@ FocusScope {
                         Toggle { label: "Load remote images"; objectName: "remoteImages"; checked: App.settings.remoteImages; onToggled: function(c) { App.settings.remoteImages = c } }
                     }
                     SettingRow {
+                        visible: Style.desktop.macOS
+                        label: "Story thumbnails"
+                        hint: "Fetch previews from publishers while browsing the standard list. Requires Load remote images."
+                        Toggle {
+                            label: "Story thumbnails"
+                            enabled: App.settings.remoteImages
+                            checked: App.settings.storyThumbnails
+                            onToggled: function(c) { App.settings.storyThumbnails = c }
+                        }
+                    }
+                    SettingRow {
                         label: "Keep saved images offline"
                         hint: "Read Later pages keep copies of their images, so they show without a connection. Rill downloads them when you save or open a page, "
                               + "and when you turn this on." + (App.settings.remoteImages ? "" : " Needs Load remote images: nothing is downloaded or shown while it is off.")

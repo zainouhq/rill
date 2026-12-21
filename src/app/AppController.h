@@ -159,6 +159,7 @@ public:
     // Discards the plan. A running import sends nothing more; a request already sent still completes.
     Q_INVOKABLE void cancelOpmlImport();
     Q_INVOKABLE QVariantMap articleDetails(const QVariant& id);
+    Q_INVOKABLE QUrl storyThumbnail(const QVariant& id) const;
     Q_INVOKABLE QString articleHtml(const QVariant& id, bool readerView);
     Q_INVOKABLE QVariantMap articleContent(const QVariant& id, bool readerView);
     Q_INVOKABLE QString renderArticle(const QVariantMap& content, bool loadImagesOnce);
