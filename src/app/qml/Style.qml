@@ -77,7 +77,7 @@ QtObject {
     readonly property Timer ticker: Timer { interval: 60000; running: true; repeat: true; onTriggered: style.minuteTick++ }
     function relativeTime(secs) {
         if (!secs || minuteTick < 0) return ""
-        const diff = Math.max(0, Date.now() / 1000 - secs)
+        const diff = Math.max(0, App.currentTimeMs() / 1000 - secs)
         if (diff < 60) return "now"
         if (diff < 3600) return Math.floor(diff / 60) + "m"
         if (diff < 86400) return Math.floor(diff / 3600) + "h"

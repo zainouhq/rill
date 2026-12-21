@@ -198,6 +198,7 @@ public:
     // checked at its end, every interval in between (a resumed machine or a new time zone) and
     // before each Today count or bulk action.
     void setClock(std::function<QDateTime()> clock);
+    Q_INVOKABLE qint64 currentTimeMs() const { return m_clock().toMSecsSinceEpoch(); }
     void setDayCheckInterval(int ms);
     // How long Reader View waits on a server's full text before also extracting locally: from
     // when the request reaches the server, and at most `queued` from when it was made.

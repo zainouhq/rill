@@ -8,6 +8,7 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QSaveFile>
 #include <QDesktopServices>
 #include <QUrl>
 #include <QTimeZone>
@@ -81,6 +82,81 @@ QList<qint64> seed(rill::Store& store) {
     return {alphaRows[0].id, alphaRows[1].id, alphaRows[2].id, betaRows[0].id, betaRows[1].id};
 }
 
+// The same lead story in each layout. The illustration travels with the HTML even offline.
+QString meadowArticle() {
+    const QByteArray svg = R"SVG(<svg xmlns="http://www.w3.org/2000/svg" width="960" height="480" viewBox="0 0 960 480">
+<defs>
+ <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#f6bd72"/><stop offset="1" stop-color="#ffe4a8"/></linearGradient>
+ <path id="pine" d="M0 0l-13 34h6l-12 26h9l-15 30h21v14h8V90h21L10 60h9L7 34h6Z"/>
+</defs>
+<path fill="url(#sky)" d="M0 0h960v480H0z"/>
+<circle fill="#ee8147" cx="674" cy="145" r="52"/>
+<path fill="#799996" d="M0 162L90 99l123 107 84-78 102 87 101-83 43 29 66-65 121 106 88-76 142 78v276H0Z"/>
+<path fill="#fff1cd" d="M247 175l50-47 60 51-45-21-19 7-7-10zM543 161l66-65 68 60-50-24-9 12-20-10z"/>
+<path fill="#346b6a" d="M0 110l144 52 140 92 163-26 64 27 121-42 80 13 248-123v377H0Z"/>
+<path fill="#77a370" d="M0 256Q188 199 407 277Q575 302 960 206V480H0Z"/>
+<path fill="#dfb258" d="M0 317Q370 253 598 330T960 307v173H0Z"/>
+<path fill="#fbe8ae" d="M522 271Q298 288 502 314T482 383Q239 410 284 480H624Q391 418 547 391T530 307T522 271Z"/>
+<path fill="#3c9091" d="M522 271Q341 288 509 314T496 386Q290 410 329 480H579Q375 418 536 388T527 310T522 271Z"/>
+<path fill="#284f45" d="M0 285Q169 281 357 392L227 480H0ZM960 256Q736 324 583 411L736 480h224Z"/>
+<g fill="#183c36">
+ <use href="#pine" transform="translate(49 125) scale(2.2)"/><use href="#pine" transform="translate(126 196) scale(1.7)"/>
+ <use href="#pine" transform="translate(174 243)"/><use href="#pine" transform="translate(768 194) scale(1.6)"/>
+ <use href="#pine" transform="translate(854 54) scale(3.2)"/><use href="#pine" transform="translate(942 136) scale(2.7)"/>
+ <path d="M0 330Q145 335 292 480H0ZM960 337Q810 332 632 480H960Z"/>
+</g></svg>)SVG";
+    return QStringLiteral("<img alt=\"A river through a mountain meadow at sunrise\" src=\"data:image/svg+xml;base64,%1\">"
+                          "<p>We reached the pass just as the first light came over the ridge. Below us, a silver thread of water "
+                          "wound through a field of yellow flowers.</p>"
+                          "<p>On the map, the river starts about a mile from here. On foot, it is harder to say where it begins.</p>"
+                          "<h2>Following the water</h2><p>We packed a book, two apples and a flask of coffee. There was no reason to hurry.</p>")
+        .arg(QString::fromLatin1(svg.toBase64()));
+}
+
+qint64 desktopLibrary(rill::Store& store, qint64 now) {
+    const struct { int folder; QString feed, title, summary; int minutes; } stories[] = {
+        {0, "North Country", "A river in the high meadows", "We reached the pass at first light.", 6},
+        {1, "Open Type", "A typeface for train stations", "Letters seen from a moving train.", 30},
+        {0, "Bird Notes", "The return of the swallows", "A familiar shape over the farm.", 55},
+        {2, "Kernel Log", "Why I keep a tiny home server", "A little box under the stairs.", 65},
+        {2, "Studio Radio", "Listening to the city at dawn", "Field recordings from a rooftop.", 90},
+        {3, "Offprint", "The last letterpress on the island", "A visit to the print shop.", 121},
+        {2, "Plain Text", "Notes on a quieter desktop", "Small changes to my setup.", 130},
+        {0, "Trail Atlas", "A pocket guide to the night sky", "Three constellations to find.", 145},
+        {1, "Small Objects", "A chair made from a single board", "A simple workshop project.", 180},
+        {3, "The Index", "What the card catalogue forgot", "", 200},
+        {1, "Soft Edges", "From the first paper sketch to the very last prototype: what we learned from a year of designing a public library", "Making room for everyone.", 240},
+        {3, "After Hours", "A walk through a sleeping city with the people who keep its streets and stations running through the night", "", 300},
+    };
+    rill::AccountRecord account;
+    account.kind = "local";
+    account.name = "Local";
+    const auto id = store.addAccount(account);
+    if (!id) return 0;
+    QList<qint64> folders;
+    for (const auto& title : {"Field journals", "Design", "Computing", "Culture"}) {
+        rill::FolderRecord folder;
+        folder.accountId = id;
+        folder.title = title;
+        folders << store.upsertFolder(folder);
+    }
+    for (const auto& story : stories) {
+        rill::FeedRecord feed;
+        feed.accountId = id;
+        feed.folderId = folders.at(story.folder);
+        feed.title = story.feed;
+        feed.url = QStringLiteral("https://desktop.example/feed/%1").arg(story.minutes);
+        const auto feedId = store.upsertFeed(feed);
+        auto article = item(story.title, now - 60 * story.minutes);
+        article.url = QStringLiteral("https://desktop.example/story/%1").arg(story.minutes);
+        article.author = "Ada Ellis";
+        article.summary = story.summary;
+        if (story.minutes == 6) article.contentHtml = meadowArticle();
+        if (!store.upsertArticles(feedId, {article}, now).ok) return 0;
+    }
+    return id;
+}
+
 // Test-only helper exposed to QML as the "TestSeed" singleton:
 //  - resetArticles() restores the fixed seed's read/starred state before every ArticleList
 //    test. App's models wrap one Store shared by the whole test binary, and activating a
@@ -100,6 +176,31 @@ public:
     TestSeed(rill::Store& store, qint64 accountId, const QList<qint64>& seedIds,
              rill::ThemeProvider& theme, const QString& themeDir, LoopbackReader& reader)
         : m_store(store), m_accountId(accountId), m_seedIds(seedIds), m_theme(theme), m_themeDir(themeDir), m_reader(reader) {}
+
+    Q_INVOKABLE QString captureDir() const { return qEnvironmentVariable("RILL_CAPTURE_DIR"); }
+    Q_INVOKABLE qint64 addDesktopLibrary() {
+        const QDateTime now(QDate(2026, 12, 21), QTime(12, 55));
+        m_controller->setClock([now] { return now; });
+        return desktopLibrary(m_store, now.toSecsSinceEpoch());
+    }
+    Q_INVOKABLE void clearDesktopLibrary(qint64 account) {
+        if (account) m_store.removeAccount(account);
+        m_controller->setClock([] { return QDateTime::currentDateTime(); });
+        QFile::remove(m_themeDir + "/colors.toml");
+        QFile::remove(m_themeDir + "/shell.toml");
+        m_theme.reload();
+    }
+    // Exercise the same directory watcher as an atomic Omarchy theme and shell update.
+    Q_INVOKABLE bool writeDesktopTheme(bool dark, int size) {
+        const auto write = [this](const QString& name, const QByteArray& data) {
+            QSaveFile file(m_themeDir + "/" + name);
+            return file.open(QIODevice::WriteOnly) && file.write(data) == data.size() && file.commit();
+        };
+        return write("colors.toml", dark
+                     ? "background = \"#0e1416\"\nforeground = \"#dae5e5\"\naccent = \"#efa45a\"\n"
+                     : "background = \"#f9f8f2\"\nforeground = \"#263537\"\naccent = \"#894517\"\n")
+            && write("shell.toml", "[font]\nbase-size = " + QByteArray::number(size) + "\n");
+    }
 
     Q_INVOKABLE int heldReaders() const { return m_reader.held(); }
     Q_INVOKABLE bool releaseReader(bool ok, const QString& html) { return m_reader.release(ok, html); }
@@ -417,11 +518,11 @@ int main(int argc, char** argv) {
     rill::Store store;
     if (!store.open(":memory:")) return 2;
     QTemporaryDir tmp;
+    if (!tmp.isValid() || !QDir(tmp.path()).mkdir("theme")) return 2;
     Settings settings(tmp.filePath("settings.ini"));
     settings.setViewMode(0);                        // All: the tests count the seed's 5 rows; mode tests set and restore it
-    if (!tmp.isValid() || !QDir(tmp.path()).mkdir("theme")) return 2;
     rill::ThemeProvider theme(tmp.path());
-    theme.setFontResolver([](const QString&) { return QStringLiteral("monospace"); });
+    theme.setFontResolver([](const QString& alias) { return alias; });
     QNetworkAccessManager nam;
     rill::SyncEngine engine(store);
     auto providers = appProviders(store, nam);
