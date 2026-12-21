@@ -67,7 +67,7 @@ Dialog {
         text: dlg.articleTitle
         textFormat: Text.PlainText
         elide: Text.ElideRight
-        color: Theme.foreground; font.family: Theme.fontFamily; font.pixelSize: Style.px(12)
+        color: dlg.bodyColor; font.family: Theme.fontFamily; font.pixelSize: Style.px(12)
     }
     Flow {
         width: parent.width
@@ -75,7 +75,7 @@ Dialog {
         Text {
             visible: dlg.current.length === 0
             text: "No tags yet."
-            color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(12)
+            color: dlg.hintColor; font.family: Theme.fontFamily; font.pixelSize: Style.px(12)
         }
         Repeater {
             model: dlg.current
@@ -143,20 +143,14 @@ Dialog {
                     id: count
                     anchors { right: parent.right; rightMargin: 8; verticalCenter: parent.verticalCenter }
                     text: suggestion.modelData.items
-                    color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11)
+                    color: Style.readable(Theme.darkForeground, Qt.tint(Theme.darkBackground, suggestion.color)); font.family: Theme.fontFamily; font.pixelSize: Style.px(11)
                 }
                 HoverHandler { id: hover }
                 TapHandler { onTapped: { dlg.picked = suggestion.index; dlg.add(); field.focusInput() } }
             }
         }
     }
-    Text {
-        id: error
-        objectName: "tagError"
-        width: parent.width; visible: text !== ""
-        color: Theme.red; font.family: Theme.fontFamily; font.pixelSize: Style.px(11)
-        textFormat: Text.PlainText; wrapMode: Text.WordWrap
-    }
+    Dialog.Feedback { id: error; objectName: "tagError" }
     buttons: [
         Dialog.Action { glyph: "Done"; label: "Done (Esc)"; onClicked: dlg.close() },
         Dialog.Action { glyph: "Add"; label: "Add (Enter)"; active: true; enabled: field.text.trim() !== "" || dlg.picked >= 0; onClicked: dlg.add() }

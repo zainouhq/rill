@@ -21,7 +21,8 @@ Rectangle {
         activeFocusOnTab: true
         Accessible.name: field.placeholder
         readOnly: !field.enabled
-        color: field.enabled ? Theme.brightForeground : Theme.darkForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13)
+        color: Style.readable(field.enabled ? Theme.brightForeground : Theme.darkForeground, field.color)
+        font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13)
         Behavior on color { ColorAnimation { duration: Style.d(Style.hover) } }
         selectionColor: Theme.selection; selectedTextColor: Theme.brightForeground
         clip: true

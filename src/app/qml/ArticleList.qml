@@ -381,7 +381,7 @@ Rectangle {
         width: parent.width
         wrapText: true
         height: Math.max(34, implicitHeight + 14)
-        accentText: active && Qt.colorEqual(Theme.accent, Style.activeButtonText(Theme.background))
+        textColor: active ? Style.activeButtonText(Theme.background) : Style.readable(Theme.foreground, Theme.background)
         // A refresh or a view change can remove the focused action.
         onVisibleChanged: if (!visible && activeFocus) pane.forceActiveFocus()
         onActiveFocusChanged: if (activeFocus) Style.reveal(empty, this)

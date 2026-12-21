@@ -37,7 +37,7 @@ Dialog {
             if (!error && !dlg.testing) { dlg.close(); return }
             key.focusInput()
             message.text = error || "Connected. Press Enter to save."
-            message.color = error ? Theme.red : Theme.foreground
+            message.isError = !!error
             dlg.reveal(message)
         }
     }
@@ -52,19 +52,11 @@ Dialog {
         onAccepted: dlg.submit(false)
         onTextChanged: message.text = ""
     }
-    Text {
-        id: message
-        width: parent.width
-        visible: text !== ""
-        textFormat: Text.PlainText
-        font.family: Style.desktop.uiFamily
-        font.pixelSize: Style.px(11)
-        wrapMode: Text.Wrap
-    }
+    Dialog.Feedback { id: message }
     Text {
         width: parent.width
         text: dlg.busy ? "Connecting…" : "Create an API key in Miniflux Settings. Rill saves it in your system keyring."
-        color: Theme.darkForeground
+        color: dlg.hintColor
         font.family: Style.desktop.uiFamily
         font.pixelSize: Style.px(11)
         wrapMode: Text.Wrap

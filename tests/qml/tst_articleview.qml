@@ -57,6 +57,8 @@ Item {
         }
         function init() { TestSeed.resetArticles(); TestSeed.clearOpenedUrls(); toastSpy.clear(); endSpy.clear(); Style.reduceMotion = false }
         function cleanup() {
+            // Until the Highlights fade finishes its backdrop still owns pointer input.
+            tryVerify(() => !highlightsDlg.visible)
             view.closeBrowser()
             view.browserLoads = true
             view.articleId = 0
@@ -879,6 +881,24 @@ Item {
             } finally {
                 App.settings.bionic = bionic
                 TestSeed.setTheme(true, 12)
+            }
+        }
+
+        function test_emptyAndFailureMessageContrast() {
+            const dark = Theme.dark
+            try {
+                const palette = 'background = "#fffcf0"\nforeground = "#100f0f"\ndark_foreground = "#878580"\n'
+                verify(TestSeed.writeTempFile("colors.toml", palette).length > 0)
+                verify(TestSeed.setTheme(false, 20))
+                verify(findChild(view, "articlePrompt").visible)
+                const bg = Style.luminance(view.color)
+                for (const name of ["articlePrompt", "articleRemoved", "rendererStopped", "pageStopped"]) {
+                    const fg = Style.luminance(findChild(view, name).color)
+                    const ratio = (Math.max(bg, fg) + 0.05) / (Math.min(bg, fg) + 0.05)
+                    verify(ratio >= 4.5, name + " contrast " + ratio)
+                }
+            } finally {
+                TestSeed.clearDesktopLibrary(0, dark)
             }
         }
 

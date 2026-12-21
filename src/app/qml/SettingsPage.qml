@@ -58,7 +58,7 @@ FocusScope {
     component Choice: ToolButton {
         width: page.choiceWidth(glyph)
         height: Math.max(28, Math.ceil(buttonFont.height) + 8)
-        accentText: active && Qt.colorEqual(Theme.accent, Style.activeButtonText(Theme.background))
+        textColor: active ? Style.activeButtonText(Theme.background) : Style.readable(Theme.foreground, Theme.background)
         Accessible.role: Accessible.RadioButton
         Accessible.checked: active
         Accessible.onToggleAction: Accessible.pressAction()
@@ -267,7 +267,7 @@ FocusScope {
                                     text: "Rill keeps your place in the article while the type changes. This sample uses the article font, size and line spacing, and wraps at the column width as far as this page allows."
                                     textFormat: Text.PlainText
                                     wrapMode: Text.Wrap
-                                    color: Theme.foreground
+                                    color: Style.readable(Theme.foreground, sample.color)
                                     font.family: Style.desktop.readingFamily
                                     font.pixelSize: App.settings.readingFontSize
                                     lineHeightMode: Text.FixedHeight
@@ -418,7 +418,7 @@ FocusScope {
                                     if (accountId === accountRow.model.accountId) accountRow.on = on
                                 }
                             }
-                            Text { text: "mark read on scroll"; color: Theme.darkForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(11); anchors.verticalCenter: parent.verticalCenter }
+                            Text { text: "mark read on scroll"; color: Style.readable(Theme.darkForeground, Theme.background); font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(11); anchors.verticalCenter: parent.verticalCenter }
                             Toggle {
                                 label: "Mark read on scroll for " + accountRow.model.name
                                 enabled: checked || accountRow.details.canMarkRead === true
@@ -494,7 +494,7 @@ FocusScope {
                     width: Math.ceil(Style.desktop.label.advanceWidth(glyph)) + 20
                     height: Math.max(30, Math.ceil(Style.desktop.label.height) + 10)
                     active: index === page.currentSection
-                    accentText: active && Qt.colorEqual(Theme.accent, Style.activeButtonText(Theme.background))
+                    textColor: active ? Style.activeButtonText(Theme.background) : Style.readable(Theme.foreground, Theme.background)
                     Accessible.role: Accessible.PageTab
                     Accessible.selected: active
                     onClicked: page.jumpTo(modelData)
