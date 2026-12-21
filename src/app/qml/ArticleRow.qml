@@ -103,7 +103,7 @@ Item {
             Item {
                 id: metadata
                 width: parent.width
-                height: Math.max(Style.desktop.metadataHeight, sourceText.implicitHeight)
+                height: Math.max(Style.desktop.metadataHeight, sourceText.implicitHeight, stamp.implicitHeight)
                 Text {
                     id: sourceText
                     objectName: "storySource"

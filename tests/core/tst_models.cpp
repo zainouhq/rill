@@ -810,13 +810,25 @@ private slots:
     }
     void emptyTitledFeedFallsBackToHostInSidebar() {
         Store s; QVERIFY(s.open(":memory:"));
-        AccountRecord a; a.kind = "local"; a.name = "Local"; const qint64 acc = s.addAccount(a);
-        FeedRecord f; f.accountId = acc; f.url = "https://example.com/feed.xml";   // no title
+        const auto fx = seed(s);
+        FeedRecord f; f.accountId = fx.acc; f.folderId = fx.folder; f.url = "https://example.com/feed.xml";   // no title
         const qint64 feedId = s.upsertFeed(f);
         SidebarModel m(s);
         const int row = m.rowForView(int(ViewKind::Feed), feedId);
         QVERIFY(row >= 0);
         QCOMPARE(role(m, row, "title").toString(), "example.com");
+        m.toggleFolder(fx.folder);
+        QCOMPARE(m.rowForView(int(ViewKind::Feed), feedId), -1);
+        m.setHeld(ViewKind::Feed, feedId);
+        QCOMPARE(m.heldTitle(), "example.com");
+        QSignalSpy changed(&m, &SidebarModel::heldTitleChanged);
+        m.rebuild();
+        QCOMPARE(changed.count(), 0);
+        m.setAccountFilter(s.accountByKind("readlater")->id);
+        QVERIFY(m.heldTitle().isEmpty());
+        m.setAccountFilter(0);
+        QCOMPARE(m.heldTitle(), "example.com");
+        QCOMPARE(changed.count(), 2);
     }
     void sidebarCountsChangeInPlace() {
         Store s; QVERIFY(s.open(":memory:"));
@@ -1567,8 +1579,10 @@ private slots:
         QVERIFY(m.contains(ViewKind::Tag, alpha));
         m.setHeld(ViewKind::Tag, alpha);
         QCOMPARE(m.rowForView(int(ViewKind::Tag), alpha), 3);
+        QCOMPARE(m.heldTitle(), "alpha");
         m.setHeld(ViewKind::Tag, zeta);
         s.setRead(unread, true);                                     // read to zero under the cursor: stays
+        QCOMPARE(m.heldTitle(), "Zeta");
         QCOMPARE(m.rowForView(int(ViewKind::Tag), zeta), 3);
         QCOMPARE(role(m, 3, "unreadCount").toInt(), 0);
         QCOMPARE(m.rowForView(int(ViewKind::Tag), alpha), -1);
