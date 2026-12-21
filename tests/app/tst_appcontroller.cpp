@@ -5140,6 +5140,7 @@ private slots:
         QCOMPARE(e.c.exportOpml(out, work), "Exported 2 feeds");
         QFile file(out); QVERIFY(file.open(QIODevice::ReadOnly));
         const auto xml = file.readAll();
+        file.close();   // the next export replaces this file, including on Windows
         for (const auto* secret : {"SECRET-TOKEN", "rss.private.example", "ana", "hunter2", "user:", "feed/42", "label"})
             QVERIFY2(!xml.contains(secret), secret);
         QVERIFY(!xml.contains("nested.example"));
@@ -6086,13 +6087,16 @@ private slots:
         service.run(request, [&](const ScriptReply& r) { first = r; });
         service.run(request, [&](const ScriptReply& r) { second = r; });
         QTRY_VERIFY_WITH_TIMEOUT(first && second, 15000);
-        QCOMPARE(first->exit, 0);
-        QCOMPARE(second->exit, 1);
-        QVERIFY2(second->error.contains("Already subscribed"), qPrintable(second->error));
+        // Either request can finish discovering the feed first.
+        const auto& won = first->exit == 0 ? *first : *second;
+        const auto& lost = first->exit == 0 ? *second : *first;
+        QCOMPARE(won.exit, 0);
+        QCOMPARE(lost.exit, 1);
+        QVERIFY2(lost.error.contains("Already subscribed"), qPrintable(lost.error));
         QTRY_VERIFY(!e.engine.isSyncing());
         QCOMPARE(server.subscriptionWrites, 1);
         QCOMPARE(e.store.feeds(account).size(), 1);
-        QCOMPARE(first->result.value("item").toObject().value("id").toString().toLongLong(), e.store.feeds(account).first().id);
+        QCOMPARE(won.result.value("item").toObject().value("id").toString().toLongLong(), e.store.feeds(account).first().id);
         QCOMPARE(script(service, request).exit, 1);
         QCOMPARE(server.subscriptionWrites, 1);
         // FreshRSS keeps the address a feed redirects to. The answer still names the feed it saved.

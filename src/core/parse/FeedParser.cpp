@@ -343,17 +343,22 @@ public:
 // which the XML reader would otherwise reject outright.
 std::optional<QString> decodeWithCharset(const QByteArray& xml, const QByteArray& charset) {
     if (xml.startsWith("\xFF\xFE") || xml.startsWith("\xFE\xFF")) return std::nullopt;
-    static const QRegularExpression declaredEncoding(R"(^<\?xml[^>]*\sencoding\s*=)");
-    if (declaredEncoding.match(QString::fromLatin1(xml.left(256))).hasMatch()) return std::nullopt;
-    if (!charset.isEmpty()) {
-        QStringDecoder decoder(charset.constData());
-        if (decoder.isValid()) return QString(decoder(xml));
+    // Leave declared encodings to the XML reader except for Windows code pages
+    // that may only be available through the operating system.
+    static const QRegularExpression declaredEncoding(R"(^<\?xml[^>]*\sencoding\s*=\s*(?:["']((?:windows-|cp)125[0-8])["'])?)",
+                                                     QRegularExpression::CaseInsensitiveOption);
+    const auto declaration = declaredEncoding.match(QString::fromLatin1(xml.left(256)));
+    if (declaration.hasMatch()) {
+        if (declaration.hasCaptured(1)) return HtmlText::decodeCharset(xml, declaration.captured(1).toLatin1());
+        return std::nullopt;
     }
+    if (!charset.isEmpty())
+        if (auto decoded = HtmlText::decodeCharset(xml, charset)) return decoded;
     QStringDecoder utf8(QStringDecoder::Utf8);
     const QString asUtf8 = utf8(xml);           // the decoder is lazy: only the QString conversion runs it
     if (!utf8.hasError()) return std::nullopt;
-    QStringDecoder cp1252("windows-1252");
-    return cp1252.isValid() ? QString(cp1252(xml)) : QString::fromLatin1(xml);
+    if (auto decoded = HtmlText::decodeCharset(xml, "windows-1252")) return decoded;
+    return QString::fromLatin1(xml);
 }
 
 // RFC 822 dates as found in the wild: missing or wrong weekdays, 2-digit years, full or "Sept"

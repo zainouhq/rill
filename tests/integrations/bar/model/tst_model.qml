@@ -108,11 +108,11 @@ TestCase {
         // Markup stays text, and control and direction characters cannot reorder or break the row.
         compare(r.items[0].title, "<img src=\"https://example.invalid/t\">Hi there")
         compare(r.items[1].title, "")
-        const long = Model.parseStories(JSON.stringify({ command: "articles", version: 1, next: null,
+        const longTitle = Model.parseStories(JSON.stringify({ command: "articles", version: 1, next: null,
             items: [{ id: "1", feedId: "1", title: "x".repeat(1000), publishedAt: 1, read: false, starred: false }] }))
-        compare(long.more, false)
-        compare(long.items[0].title.length, Model.MAX_TITLE)
-        verify(long.items[0].title.endsWith("…"))
+        compare(longTitle.more, false)
+        compare(longTitle.items[0].title.length, Model.MAX_TITLE)
+        verify(longTitle.items[0].title.endsWith("…"))
         compare(Model.parseStories('{"command":"articles","version":1,"items":{},"next":null}').problem, "malformed")
         compare(Model.parseStories('{"command":"articles","version":1,"items":[],"next":null}').items.length, 0)
     }

@@ -502,6 +502,28 @@ private slots:
         QVERIFY(send("timely", now + 5000).value("ack").toBool());
         QCOMPARE(spy.count(), 1);
     }
+    void socketErrorDoesNotSurviveLibraryRetry() {
+        QTemporaryDir dir;
+        const auto socket = dir.filePath("custom.sock"), db = dir.filePath("reader.db");
+        QLockFile starting(SingleInstance::libraryFiles(db) + ".lock");
+        QVERIFY(starting.tryLock());
+        QVERIFY(QFile(socket).open(QIODevice::WriteOnly));
+        SingleInstance launcher(socket);
+        QCOMPARE(launcher.tryListen(), SingleInstance::Error);
+        QVERIFY(!launcher.errorString().isEmpty());
+        QString owner;
+        QVERIFY(!launcher.claimLibrary(db, &owner));
+        QVERIFY(owner.isEmpty());   // the other process hasn't yet published its socket
+        QVERIFY(QFile::remove(socket));
+        QCOMPARE(launcher.tryListen(), SingleInstance::Primary);
+        QVERIFY(!launcher.claimLibrary(db, &owner));
+        QVERIFY(owner.isEmpty());
+        QVERIFY(launcher.errorString().isEmpty());
+        starting.unlock();
+        QCOMPARE(launcher.tryListen(), SingleInstance::Primary);
+        QVERIFY(launcher.claimLibrary(db, &owner));
+    }
+
     void oneProcessWritesALibraryWhateverItsSocket() {
         // A window started with --socket and a command using the database's own socket take different
         // socket locks. The library's lock still lets only one of them write, and names its socket.
