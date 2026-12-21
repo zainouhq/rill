@@ -61,10 +61,7 @@ TestCase {
         tryCompare(Theme, "textSize", size)
     }
     property int sample: 0
-    function checkPage(web, exposed) {
-        // A settled document can still show the previous viewport. Allow a
-        // Chromium paint at the new size before grabWindow renders the scene.
-        if (exposed) tryVerify(() => Math.abs(web.contentsSize.width - web.width) <= 1)
+    function samplePage(web, exposed) {
         const tag = "rill-capture-" + (++sample) + ":"
         web.runJavaScript(`(() => {
             const report = () => document.title = "${tag}" + JSON.stringify([
@@ -73,11 +70,24 @@ TestCase {
             if (${exposed}) requestAnimationFrame(() => requestAnimationFrame(report))
             else report()
         })()`, WebEngineScript.ApplicationWorld)
-        tryVerify(() => web.title.startsWith(tag))
-        const page = JSON.parse(web.title.slice(tag.length))
+        return tag
+    }
+    function checkPage(web, exposed) {
+        if (exposed) tryVerify(() => Math.abs(web.contentsSize.width - web.width) <= 1)
+        // A font change can resize just the header. Chromium can paint the
+        // previous viewport even after the document and its width have settled.
+        let tag = samplePage(web, exposed)
+        let page
+        tryVerify(() => {
+            if (!web.title.startsWith(tag)) return false
+            page = JSON.parse(web.title.slice(tag.length))
+            if (!exposed || (Math.abs(page[2] - web.width) <= 1 && Math.abs(page[3] - web.height) <= 1))
+                return true
+            tag = samplePage(web, exposed)
+            return false
+        }, 5000, "Waiting for a painted page matching the reader viewport")
         compare(page[0], 960)
         compare(page[1], Theme.dark ? "dark" : "light")
-        if (exposed) verify(Math.abs(page[2] - web.width) <= 1 && Math.abs(page[3] - web.height) <= 1)
     }
     function checkReader(win, id, pane) {
         const view = win.parts.view
