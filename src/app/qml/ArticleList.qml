@@ -135,6 +135,23 @@ Rectangle {
     // A new view, account or search (the model announces those before resetting) starts at the top.
     property bool keepScroll: true
     property var scrollAnchor: null
+    // A font change can resize the rows several times before the next layout.
+    // Keep the first visible story and its offset from before those changes.
+    property int previousRowHeight: 0
+    onRowHeightChanged: {
+        if (previousRowHeight > 0) {
+            if (!scrollAnchor) scrollAnchor = viewportAnchor(previousRowHeight)
+            Qt.callLater(list.restoreAnchor)
+            Qt.callLater(list.noteViewport)
+        }
+        previousRowHeight = rowHeight
+    }
+    function viewportAnchor(extent) {
+        const y = list.contentY - list.originY
+        if (y <= 0) return null
+        const row = Math.floor(y / extent)
+        return { id: App.articles.articleIdAt(row), offset: y - row * extent }
+    }
     Connections {
         target: App.articles
         function onViewChanged() { pane.keepScroll = false }
@@ -152,8 +169,7 @@ Rectangle {
         }
         function onModelAboutToBeReset() {
             scrollMark.stop()
-            const y = list.contentY - list.originY, row = Math.floor(y / pane.rowHeight)
-            pane.scrollAnchor = y > 0 ? { id: App.articles.articleIdAt(row), offset: y - row * pane.rowHeight } : null
+            if (!pane.scrollAnchor) pane.scrollAnchor = pane.viewportAnchor(pane.rowHeight)
         }
         function onModelReset() {
             Qt.callLater(list.noteViewport)
@@ -262,8 +278,11 @@ Rectangle {
             pane.scrollAnchor = null
             const row = anchor ? App.articles.rowForArticle(anchor.id) : -1
             if (row < 0) return
+            // positionViewAtIndex can otherwise use stale delegate positions during a resize.
+            forceLayout()
             positionViewAtIndex(row, ListView.Beginning)
-            contentY = Math.min(contentY + anchor.offset, originY + Math.max(0, contentHeight - height))
+            const offset = Math.min(anchor.offset, pane.rowHeight - 1)
+            contentY = Math.min(contentY + offset, originY + Math.max(0, contentHeight - height))
         }
 
         // Record visible IDs after layout. A jump, prepend or recycled delegate must not
