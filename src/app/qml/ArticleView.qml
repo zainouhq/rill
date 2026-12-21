@@ -6,6 +6,13 @@ Rectangle {
     id: pane
     color: Theme.background
     property bool paneFocused: false
+    readonly property bool menuOpen: toolbar.menuOpen
+    property Item toolbarHost
+    property alias toolbar: toolbar
+    Keys.onTabPressed: event => {
+        if (toolbarHost && toolbar.visible) toolbar.firstControl.forceActiveFocus(Qt.TabFocusReason)
+        else event.accepted = false
+    }
     property bool showPrompt: true
     readonly property color messageColor: Style.readable(Theme.darkForeground, color)
     property var articleId: 0
@@ -138,8 +145,11 @@ Rectangle {
     function noticeUnmatched(id, count) {
         if (String(unmatchedNotice.id) === String(id) && unmatchedNotice.count === count) return
         unmatchedNotice = { id: id, count: count }
-        if (count > 0) App.toast(count === 1 ? "1 highlight is not in this version of the article (Shift+H lists it)"
-                                              : count + " highlights are not in this version of the article (Shift+H lists them)")
+        if (count > 0) {
+            const shortcut = KeyMap.label("Shift+H")
+            App.toast(count === 1 ? `1 highlight is not in this version of the article (${shortcut} lists it)`
+                                  : `${count} highlights are not in this version of the article (${shortcut} lists them)`)
+        }
     }
     // H: highlights the selected text. With the caret or the selection on a highlight, opens that
     // one instead; with nothing selected, says how (or, from the toolbar, opens the list).
@@ -548,7 +558,7 @@ Rectangle {
 
         Column {
             id: header
-            anchors { top: toolbar.bottom; topMargin: 10 }
+            anchors { top: toolbarSpace.bottom; topMargin: 10 }
             x: pane.column ? pane.column.left : 24
             width: Math.max(0, pane.column ? Math.min(pane.column.width, parent.width - x) : parent.width - 2 * x)
             opacity: pane.column || pane.loadFailed || !settle.running ? 1 : 0
@@ -647,10 +657,18 @@ Rectangle {
                 HoverHandler { cursorShape: Qt.PointingHandCursor }
             }
         }
+        Item {
+            id: toolbarSpace
+            width: parent.width
+            height: pane.toolbarHost ? 0 : Style.toolbarHeight
+        }
         ArticleToolbar {
             id: toolbar
             objectName: "articleToolbar"
-            anchors { left: parent.left; right: parent.right; top: parent.top }
+            parent: pane.toolbarHost || toolbarSpace
+            anchors.fill: parent
+            grouped: !!pane.toolbarHost
+            nextControl: !grouped ? null : loadImages.visible && loadImages.enabled ? loadImages : pane.scrollTarget()
             visible: pane.articleId > 0 && !pane.articleRemoved
             columnInset: pane.browserOpen ? 20 : header.x
             info: pane.info
@@ -790,7 +808,7 @@ Rectangle {
         // Created only while the page is shown: closing it destroys the page (audio and video stop).
         Loader {
             id: browserLoader
-            anchors { left: parent.left; right: parent.right; top: toolbar.bottom; bottom: parent.bottom }
+            anchors { left: parent.left; right: parent.right; top: toolbarSpace.bottom; bottom: parent.bottom }
             active: pane.browserOpen && pane.browserUrl !== ""
             sourceComponent: WebEngineView {
                 id: page

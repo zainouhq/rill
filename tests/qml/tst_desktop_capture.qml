@@ -129,7 +129,9 @@ TestCase {
             const edge = findChild(row, "storyEdge")
             verify(edge && edge.active)
             compare(edge.width, Style.desktop.rowEdge)
-            compare(edge.height, row.height)
+            if (Style.desktop.windows)
+                verify(edge.height > 0 && Math.abs(2 * edge.y + edge.height - row.height) <= 1)
+            else compare(edge.height, row.height)
             verify(row.focused && row.surface !== Theme.background)
             for (const name of ["storySource", "storyTitle", "storyTime"]) {
                 const ink = Style.luminance(findChild(row, name).color)
@@ -168,7 +170,7 @@ TestCase {
                 } else visit(child)
             }
         }
-        visit(findChild(win.parts.view, "articleToolbar"))
+        visit(win.parts.view.toolbar)
         // Windows places Mark in a slot inside the right-hand command group.
         verify(buttons.some(button => button.label === "Mark unread (M)"))
         const star = buttons.find(button => button.label === "Star (S)")
@@ -183,7 +185,7 @@ TestCase {
         const search = findChild(list, "exactSearch").parent
         const input = Array.from(search.children).find(child => child instanceof TextInput)
         const entry = findChild(list.contextMenu, "goToFeed")
-        const toolbar = findChild(win.parts.view, "articleToolbar")
+        const toolbar = win.parts.view.toolbar
         const status = Array.from(toolbar.children).find(child => child instanceof Text)
         for (const label of [input, findChild(search, "exactSearch"), entry.contentItem, status,
                              findChild(list, "retryRefresh"), findChild(win.parts.view, "loadImagesOnce")])

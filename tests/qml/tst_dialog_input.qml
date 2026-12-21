@@ -45,8 +45,13 @@ Item {
     }
 
     TestCase {
+        id: tc
         name: "DialogInput"
         when: windowShown
+        ReaderWindows { id: readers; testCase: tc }
+        function initTestCase() {
+            if (Qt.platform.os === "osx") readers.activate(root.Window.window)
+        }
 
         function init() { Style.reduceMotion = false; acceptedSpy.clear(); closedSpy.clear(); toastSpy.clear(); failedSpy.clear(); root.underTaps = 0; root.underWheels = 0 }
         function cleanup() {

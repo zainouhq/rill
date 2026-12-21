@@ -14,6 +14,27 @@ ApplicationWindow {
 
     Binding { target: Style; property: "reduceMotion"; value: App.settings.reduceMotion }
 
+    header: Item {
+        height: windowsToolbar.height + macToolbar.height
+        enabled: !win.modal && !win.menuOpen && !sidebar.reordering
+        WindowsToolbar {
+            id: windowsToolbar
+            width: parent.width
+            searching: articleList.searchOpen
+        }
+        MacToolbar {
+            id: macToolbar
+            width: parent.width
+            visible: Style.desktop.macOS
+            listLeft: win.mode === 3 ? panes.paneX(2) : 0
+            readerLeft: panes.paneX(3)
+            sidebarShown: panes.exposed.includes(1)
+            listShown: panes.exposed.includes(2)
+            readerShown: panes.exposed.includes(3)
+            onSidebarRequested: win.toggleSidebar()
+        }
+    }
+
     // ---- state ----------------------------------------------------------------
     readonly property int mode: Style.modeFor(width)           // 3 panes, 2 overlay, 1 stack
     property bool accountsVisible: false                     // shown on Left from the sidebar, not persisted
@@ -48,14 +69,19 @@ ApplicationWindow {
     // Tab can cross panes without going through moveFocus. Keep the button's
     // own Enter/Space handling, but send navigation keys to its pane.
     onActiveFocusItemChanged: {
-        if (modal || browserOpen || !activeFocusItem) return
+        // A click back into an open query must keep its pane on the stack
+        // even while the selected story's website is still open.
+        if (modal || !activeFocusItem || (browserOpen && !(activeFocusItem instanceof TextInput))) return
         if (activeFocusItem === sidebar || activeFocusItem === articleList || activeFocusItem === articleView || activeFocusItem === accountsPane)
             paneControl = null
         if (!(activeFocusItem instanceof ToolButton || activeFocusItem instanceof TextInput)) return
         for (let item = activeFocusItem; item; item = item.parent) {
             if (item === sidebar) { paneControl = activeFocusItem; focusedPane = 1; return }
-            if (item === articleList) { paneControl = activeFocusItem; focusedPane = 2; return }
-            if (item === articleView) { paneControl = null; focusedPane = 3; return }
+            if (item === articleList || item === macToolbar.listHost || item === windowsToolbar.searchHost) { paneControl = activeFocusItem; focusedPane = 2; return }
+            if (item === articleView || item === macToolbar.articleHost) { paneControl = null; focusedPane = 3; return }
+            // Sidebar and Refresh live outside the panes. Restore the button
+            // after a dialog without switching the pane behind it.
+            if (item === macToolbar) { paneControl = activeFocusItem; return }
         }
     }
 
@@ -135,8 +161,10 @@ ApplicationWindow {
         if (accountsVisible) ensureFocusVisible(0); else ensureFocusVisible()
     }
     function toggleSidebar() {
-        sidebarCollapsed = !sidebarCollapsed
-        ensureFocusVisible(!sidebarCollapsed ? 1 : focusedPane === 1 ? 2 : focusedPane)
+        const shown = visiblePanes().includes(1)
+        if (browserOpen) closeBrowser()
+        if (mode === 3) sidebarCollapsed = shown
+        ensureFocusVisible(!shown ? 1 : focusedPane <= 1 ? 2 : focusedPane)
     }
     function openSearch() { ensureFocusVisible(2); articleList.focusSearch() }
     function toggleSettings() { if (settingsPage.open) settingsPage.close(); else settingsPage.show() }
@@ -222,8 +250,18 @@ ApplicationWindow {
             Behavior on width { enabled: panes.animate; NumberAnimation { duration: Style.d(Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
             Behavior on opacity { NumberAnimation { duration: Style.d(Style.fade) } }
         }
+        // Qt retains the implicit return link to Settings when the sidebar
+        // disappears. Release it so Backtab wraps within the visible panes.
+        Binding {
+            when: Style.desktop.windows
+            target: articleList.firstControl.KeyNavigation
+            property: "backtab"
+            value: articleList.searchHost && sidebar.enabled ? sidebar.lastControl : null
+        }
         Sidebar {
             id: sidebar
+            refreshHost: Style.desktop.macOS ? macToolbar.refreshHost : null
+            nextControl: (refreshHost || articleList.searchHost) && articleList.enabled ? articleList.firstControl : null
             enabled: panes.exposed.includes(1)
             x: panes.paneX(1); width: panes.paneW(1); height: parent.height; z: win.mode === 2 ? 5 : win.mode === 1 ? 0 : 1
             opacity: panes.paneOpacity(1); clip: true
@@ -244,6 +282,10 @@ ApplicationWindow {
         Scrim { shown: win.mode === 2 && win.overlayOpen; z: 4; onClicked: win.popStack() }
         ArticleList {
             id: articleList
+            searchHost: windowsToolbar.searchHost
+            headerHost: Style.desktop.macOS ? macToolbar.listHost : null
+            // Reparenting into the header moves the buttons ahead of the list in Qt's Tab chain.
+            viewSwitch.nextControl: headerHost && articleView.toolbar.visible ? articleView.toolbar.firstControl : null
             enabled: panes.exposed.includes(2)
             onSearchRequested: win.openSearch()
             onSubscribeRequested: addFeed.show()
@@ -265,6 +307,7 @@ ApplicationWindow {
         }
         ArticleView {
             id: articleView
+            toolbarHost: Style.desktop.macOS ? macToolbar.articleHost : null
             visible: !win.welcome
             enabled: panes.exposed.includes(3)
             x: panes.paneX(3) + articleView.dragOffset; width: panes.paneW(3)
@@ -522,7 +565,7 @@ ApplicationWindow {
 
     // ---- keyboard map -----------------------------------------------------------
     // An open context menu takes the keys: arrows walk its items, and letters must not act behind it.
-    readonly property bool menuOpen: sidebar.menuOpen || articleList.menuOpen
+    readonly property bool menuOpen: sidebar.menuOpen || articleList.menuOpen || articleView.menuOpen
     readonly property bool keysEnabled: !typing && !modal && !menuOpen
     readonly property bool arrowsEnabled: keysEnabled
     Shortcut { sequences: ["Left"]; enabled: win.arrowsEnabled; onActivated: win.moveFocus(-1) }
@@ -560,7 +603,7 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+Z"; autoRepeat: false; enabled: win.keysEnabled; onActivated: App.undoMarkRead() }
     Shortcut { sequences: ["A"]; autoRepeat: false; enabled: win.keysEnabled; onActivated: win.markAllRead() }
     Shortcut { sequences: ["/"]; enabled: win.keysEnabled; onActivated: win.openSearch() }
-    Shortcut { sequences: ["Ctrl+F"]; enabled: !win.modal; onActivated: win.openSearch() }
+    Shortcut { sequences: ["Ctrl+F"]; enabled: !win.modal && !win.menuOpen; onActivated: win.openSearch() }
     Shortcut { sequence: "Ctrl+Shift+N"; enabled: win.keysEnabled; onActivated: editor.begin(4, 0, false, 0) }
     Shortcut { sequence: "Ctrl+M"; enabled: win.arrowsEnabled && win.focusedPane === 1; onActivated: sidebar.startMove(App.sidebar.rowForView(App.viewKind, App.viewId)) }
     Shortcut { sequence: "F2"; enabled: win.arrowsEnabled && win.focusedPane === 1; onActivated: sidebar.manageCurrent(false) }

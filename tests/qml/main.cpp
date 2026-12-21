@@ -27,6 +27,10 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QPointer>
+#include <utility>
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
 #include "store/Store.h"
 #include "sync/SyncEngine.h"
 #include "theme/ThemeProvider.h"
@@ -37,6 +41,16 @@
 Q_IMPORT_QML_PLUGIN(RillPlugin)
 
 namespace {
+// A developer's pasteboard must stay untouched even when a WebEngine link
+// requests a background tab or a toolbar button invokes Copy.
+class TestController : public AppController {
+public:
+    using AppController::AppController;
+    QStringList copies;
+private:
+    void copyText(const QString& text) override { copies << text; }
+};
+
 // Exercise delayed Reader completion without fetching the seed's example.test URLs.
 // A loopback path under /held/ waits until the test releases it, for deterministic ordering.
 class LoopbackReader : public rill::ReaderExtractor {
@@ -223,6 +237,48 @@ public:
         QSaveFile file(QDir(qEnvironmentVariable("RILL_CAPTURE_DIR")).filePath("manifest.json"));
         return file.open(QIODevice::WriteOnly) && file.write(data) == data.size() && file.commit();
     }
+#ifdef Q_OS_WIN
+    // Probe the actual top-level HWND. These are hit tests, not evidence that
+    // Explorer displayed its snap flyout or the desktop received a drag.
+    Q_INVOKABLE QVariantMap captionHits(QQuickWindow* window, QPointF search) const {
+        const auto hwnd = reinterpret_cast<HWND>(window->winId());
+        RECT outer{};
+        POINT origin{};
+        if (!GetWindowRect(hwnd, &outer) || !ClientToScreen(hwnd, &origin)) return {};
+        const auto hit = [hwnd](int x, int y) {
+            return int(SendMessageW(hwnd, WM_NCHITTEST, 0, MAKELPARAM(x, y)));
+        };
+        // The three native targets are not equal thirds of the DWM bounds.
+        // Require a useful width across two rows inside the actual caption.
+        const UINT dpi = GetDpiForWindow(hwnd);
+        const int top = outer.top + GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi)
+                        + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+        const int height = GetSystemMetricsForDpi(SM_CYCAPTION, dpi);
+        const int step = MulDiv(2, dpi, 96);
+        QHash<int, int> widths;
+        for (int offset = 0; offset < MulDiv(180, dpi, 96); offset += step) {
+            const int cx = outer.right - offset;
+            const int code = hit(cx, top + height / 3);
+            if (code == hit(cx, top + 2 * height / 3)) widths[code] += step;
+        }
+        const int minimum = MulDiv(20, dpi, 96);
+        const qreal scale = window->devicePixelRatio();
+        const int x = origin.x + qRound(search.x() * scale);
+        const int y = origin.y + qRound(search.y() * scale);
+        const auto styles = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        return {{"systemFrame", (styles & WS_OVERLAPPEDWINDOW) == WS_OVERLAPPEDWINDOW},
+                {"standardCaption", origin.y - outer.top >= height},
+                {"maximized", IsZoomed(hwnd) != FALSE},
+                {"minimize", widths[HTMINBUTTON] >= minimum},
+                {"maximize", widths[HTMAXBUTTON] >= minimum},
+                {"close", widths[HTCLOSE] >= minimum},
+                {"search", hit(x, y) == HTCLIENT},
+                {"drag", hit(origin.x + qRound(96 * scale), top + height / 2) == HTCAPTION},
+                {"resize", hit(x, outer.top + 1) == HTTOP
+                           && hit(outer.right - 1, (outer.top + outer.bottom) / 2) == HTRIGHT
+                           && hit(x, outer.bottom - 1) == HTBOTTOM}};
+    }
+#endif
     // Sample the composited window, including overlapping panes, at a logical position.
     Q_INVOKABLE QColor windowPixel(QQuickWindow* window, const QPointF& point) const {
         const QImage image = window->grabWindow();
@@ -314,11 +370,14 @@ public:
         return file.fileName();
     }
     // As a command-line "rill open" request does in the window.
-    void setController(AppController* controller) { m_controller = controller; }
+    void setController(TestController* controller) { m_controller = controller; }
+    Q_INVOKABLE QStringList takeCopies() { return std::exchange(m_controller->copies, {}); }
     Q_INVOKABLE bool openArticle(qint64 id, qint64 accountId = 0) { return m_controller && m_controller->openArticle(id, accountId).ok; }
 
-    Q_INVOKABLE qint64 addRemoteAccount(bool markOnScroll = false, bool supported = false, const QString& kind = {}) {
-        rill::AccountRecord account; account.kind = !kind.isEmpty() ? kind : supported ? "freshrss" : "unsupported"; account.name = "Remote";
+    Q_INVOKABLE qint64 addRemoteAccount(bool markOnScroll = false, bool supported = false,
+                                        const QString& kind = {}, const QString& name = {}) {
+        rill::AccountRecord account; account.kind = !kind.isEmpty() ? kind : supported ? "freshrss" : "unsupported";
+        account.name = name.isEmpty() ? QStringLiteral("Remote") : name;
         account.markReadOnScroll = markOnScroll;
         return m_store.addAccount(account);
     }
@@ -606,7 +665,7 @@ private:
     rill::ThemeProvider& m_theme;
     QString m_themeDir;
     LoopbackReader& m_reader;
-    AppController* m_controller = nullptr;
+    TestController* m_controller = nullptr;
     QStringList m_opened;
     QJsonArray m_captures;
 };
@@ -636,7 +695,7 @@ int main(int argc, char** argv) {
     engine.setProviders(providers);
     LoopbackReader reader(&nam);
     rill::OfflineImageCache offlineImages(store, &nam, tmp.filePath("offline-images"));
-    AppController controller(store, engine, settings, theme, &reader);
+    TestController controller(store, engine, settings, theme, &reader);
     controller.ensureDefaultAccounts();
     controller.setOfflineImages(&offlineImages);
     const QList<qint64> seedIds = seed(store);
@@ -652,7 +711,7 @@ int main(int argc, char** argv) {
     }
 
     qmlRegisterSingletonInstance("Rill", 1, 0, "Theme", &theme);
-    qmlRegisterSingletonInstance("Rill", 1, 0, "App", &controller);
+    qmlRegisterSingletonInstance<AppController>("Rill", 1, 0, "App", &controller);
     qmlRegisterSingletonInstance("Rill", 1, 0, "TestSeed", &testSeed);
     for (const char* scheme : {"http", "https", "mailto"}) QDesktopServices::setUrlHandler(scheme, &testSeed, "openUrl");
     const int rc = quick_test_main(argc, argv, "rillqml", QUICK_TEST_SOURCE_DIR);

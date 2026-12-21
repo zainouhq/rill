@@ -331,7 +331,7 @@ private:
     void openView(int viewKind, qint64 id, qint64 keep = 0);
     void leaveRemovedTag();
     void openFeedView(qint64 feedId, qint64 keep = 0);   // openView of a feed the sidebar has, revealed in collapsed folders
-    void copyText(const QString& text);
+    virtual void copyText(const QString& text);
     QString searchKey() const;
     // The unread articles before (newer) and after (older) the article in the open view and search, by unread
     // revision, in one pass.

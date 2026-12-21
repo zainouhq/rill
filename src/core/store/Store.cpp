@@ -184,6 +184,21 @@ bool Store::connectDatabase(const QString& path, bool readOnly, QString* error) 
     return true;
 }
 
+// Have SQLite manage the WAL and shared memory under its own locks. mode=rw
+// cannot create a missing database. Never use this connection for a query
+// requested by the caller, a migration or a data change.
+static bool inspectWal(const QString& library) {
+    static std::atomic<int> counter = 0;
+    const QString name = QStringLiteral("rill_idle_wal_%1").arg(++counter);
+    const auto cleanup = qScopeGuard([&] { QSqlDatabase::removeDatabase(name); });
+    auto db = QSqlDatabase::addDatabase("QSQLITE", name);
+    db.setConnectOptions("QSQLITE_OPEN_URI");
+    db.setDatabaseName(QUrl::fromLocalFile(library).toString(QUrl::FullyEncoded) + "?mode=rw");
+    if (!db.open()) return false;
+    QSqlQuery q(db);
+    return q.exec("SELECT 1 FROM sqlite_master LIMIT 1") && q.next();
+}
+
 bool Store::openSnapshot(const QString& path, QString* error) {
     const auto fail = [&](const QString& message) {
         if (error) *error = message;
@@ -194,15 +209,32 @@ bool Store::openSnapshot(const QString& path, QString* error) {
     if (!connectDatabase(path, true, &reason)) return fail("Cannot open the library read-only: " + reason);
     // The first read fixes the snapshot. A lock, or a WAL library in a read-only
     // directory without its shared-memory file, fails here.
-    QSqlQuery q(m_db);
-    if (!m_db.transaction()) return fail("Cannot read the library: " + m_db.lastError().text());
-    if (!q.exec("SELECT version FROM schema_version") || !q.next())
-        return fail("Cannot read the library: " + q.lastError().text());
-    const int version = q.value(0).toInt();
-    q.finish();
-    if (version < schema::kOldestReadable)
+    QSqlError problem;
+    const auto readVersion = [&]() -> std::optional<int> {
+        if (!m_db.transaction()) { problem = m_db.lastError(); return {}; }
+        QSqlQuery q(m_db);
+        if (!q.exec("SELECT version FROM schema_version") || !q.next()) { problem = q.lastError(); return {}; }
+        return q.value(0).toInt();
+    };
+    auto version = readVersion();
+#ifdef Q_OS_MACOS
+    // Apple SQLite cannot create missing WAL files on a read-only handle.
+    // For a standalone, checkpointed copy, let SQLite initialize them and
+    // retry once on the original read-only connection. Never bypass locking
+    // or try to recover a journal left by a writer.
+    if (!version && problem.nativeErrorCode() == QStringLiteral("14")) { // SQLITE_CANTOPEN
+        const QString library = QFileInfo(path).canonicalFilePath();
+        if (!library.isEmpty() && !QFileInfo::exists(library + "-wal") && !QFileInfo::exists(library + "-shm")
+            && !QFileInfo::exists(library + "-journal")) {
+            m_db.close();
+            if (inspectWal(library) && m_db.open()) version = readVersion();
+        }
+    }
+#endif
+    if (!version) return fail("Cannot read the library: " + problem.text());
+    if (*version < schema::kOldestReadable)
         return fail("The library needs an upgrade. Quit any running Rill first. Open it once in Rill, then retry.");
-    if (version > schema::kVersion) return fail("The library was created by a newer version of Rill.");
+    if (*version > schema::kVersion) return fail("The library was created by a newer version of Rill.");
     if (!hasLibraryColumns(m_db) || !hasFeedPreferences(m_db) || !hasQueueColumns(m_db) || !hasFilterColumns(m_db))
         return fail("Incompatible library schema.");
     return true;
@@ -216,18 +248,8 @@ void Store::removeIdleWal(const QString& path) {
     // checkpointed here, exactly as Rill's next open would recover it.
     const QFileInfo log(library + "-wal");
     if (library.isEmpty() || !log.exists() || log.size() != 0) return;
-    static std::atomic<int> counter = 0;   // connections open on several threads
-    const QString name = QStringLiteral("rill_idle_wal_%1").arg(++counter);
-    {
-        auto db = QSqlDatabase::addDatabase("QSQLITE", name);
-        db.setConnectOptions("QSQLITE_OPEN_URI");
-        db.setDatabaseName(QUrl::fromLocalFile(library).toString(QUrl::FullyEncoded) + "?mode=rw");
-        // The last connection to close removes the log and shared memory.
-        // SQLite keeps both while any other connection has the library open.
-        if (db.open()) QSqlQuery(db).exec("SELECT 1 FROM sqlite_master LIMIT 1");
-        db.close();
-    }
-    QSqlDatabase::removeDatabase(name);
+    // On the last close SQLite removes the log unless it uses PERSIST_WAL.
+    inspectWal(library);
 }
 
 std::optional<qint64> Store::unreadTotal(qint64 accountId, bool includeHidden) const {

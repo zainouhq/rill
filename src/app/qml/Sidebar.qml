@@ -4,8 +4,11 @@ import Rill
 
 Rectangle {
     id: pane
-    color: Theme.darkBackground
+    color: Style.desktop.sidebarSurface
     property bool paneFocused: false
+    property Item refreshHost
+    property Item nextControl
+    property alias lastControl: settings
     property alias currentRow: list.currentIndex
     signal refreshRequested()
     signal subscribeRequested()
@@ -112,6 +115,12 @@ Rectangle {
     Keys.onShortcutOverride: event => { if (reordering || (pendingDrag && event.key === Qt.Key_Escape)) event.accepted = true }
     Keys.onPressed: event => {
         if (pendingDrag && event.key === Qt.Key_Escape) { cancelMove(); event.accepted = true; return }
+        // A window header comes before the sidebar in Qt's default tab chain.
+        if (pane.activeFocus && !refreshHost && nextControl && !reordering && event.key === Qt.Key_Tab && !event.modifiers) {
+            refresh.forceActiveFocus(Qt.TabFocusReason)
+            event.accepted = true
+            return
+        }
         if (!reordering && !pendingDrag && Style.isMenuKey(event)) {
             event.accepted = openMenu(list.currentIndex, true)
             return
@@ -187,19 +196,27 @@ Rectangle {
     TapHandler { gesturePolicy: TapHandler.ReleaseWithinBounds }
     Item {
         id: header
-        anchors { left: parent.left; right: parent.right; top: parent.top }
-        height: Style.toolbarHeight
+        readonly property bool tight: Style.desktop.windows && width < Style.fit(Style.sidebarMin)
+        anchors {
+            left: parent.left; right: pane.refreshHost ? settings.left : parent.right
+            top: pane.refreshHost ? undefined : parent.top
+            bottom: pane.refreshHost ? parent.bottom : undefined
+        }
+        visible: !pane.refreshHost || !pane.picking
+        height: pane.refreshHost ? Style.navigationFooterHeight : Style.toolbarHeight
         Icon {
             id: brand
-            x: 16
+            visible: !pane.refreshHost
+            x: header.tight ? 8 : 16
             anchors.verticalCenter: parent.verticalCenter
             source: Icons.rss
             size: 18
             color: Theme.accent
         }
         Text {
-            anchors { left: brand.right; leftMargin: 9; right: refresh.left; rightMargin: 4; verticalCenter: parent.verticalCenter }
-            text: "Rill"
+            visible: !pane.refreshHost
+            anchors { left: brand.right; leftMargin: header.tight ? 4 : 9; right: refreshSlot.left; rightMargin: 4; verticalCenter: parent.verticalCenter }
+            text: Style.desktop.windows ? "Library" : "Rill"
             color: Theme.brightForeground
             font.family: Style.desktop.uiFamily
             font.pixelSize: Style.px(16)
@@ -208,10 +225,18 @@ Rectangle {
             font.weight: Font.DemiBold
             elide: Text.ElideRight
         }
+        Item {
+            id: refreshSlot
+            anchors { right: subscribe.left; rightMargin: 5; verticalCenter: parent.verticalCenter }
+            width: 28; height: 28
+        }
         ToolButton {
             id: refresh
             objectName: "refreshAll"
-            anchors { right: subscribe.left; rightMargin: 5; verticalCenter: parent.verticalCenter }
+            parent: pane.refreshHost || refreshSlot
+            anchors.centerIn: parent
+            // When the sidebar collapses, keep the query's reverse link on Refresh.
+            KeyNavigation.tab: !pane.refreshHost ? null : pane.enabled ? subscribe : pane.nextControl
             iconSource: Icons.refresh
             label: "Refresh all (R)"
             active: App.syncing
@@ -220,18 +245,40 @@ Rectangle {
         ToolButton {
             id: subscribe
             objectName: "addSubscription"
-            anchors { right: parent.right; rightMargin: 11; verticalCenter: parent.verticalCenter }
-            iconSource: Icons.plus
+            anchors { right: parent.right; rightMargin: pane.refreshHost ? 0 : header.tight ? 6 : 11; verticalCenter: parent.verticalCenter }
+            width: pane.refreshHost ? parent.width : 28
+            height: pane.refreshHost ? parent.height : 28
+            iconSource: pane.refreshHost ? "" : Icons.plus
             label: "Add subscription (" + KeyMap.label("Ctrl+N") + ")"
             onClicked: pane.subscribeRequested()
+            Icon {
+                id: addIcon
+                visible: !!pane.refreshHost
+                anchors.verticalCenter: parent.verticalCenter
+                x: 16; size: 16; source: Icons.plus; color: Theme.lightForeground
+            }
+            Text {
+                id: addFeedLabel
+                visible: !!pane.refreshHost
+                anchors { left: addIcon.right; leftMargin: 6; right: parent.right; rightMargin: 4; verticalCenter: parent.verticalCenter }
+                text: "Add Feed"
+                font: Style.desktop.label.font
+                color: Theme.lightForeground
+                elide: Text.ElideRight
+                Accessible.ignored: true
+            }
         }
-        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Style.divider }
+        Rectangle { y: pane.refreshHost ? 0 : parent.height - 1; width: parent.width; height: 1; color: Style.divider }
     }
     ListView {
         id: list
         // Change the footer reservation atomically. Even a momentary expansion while
         // releasing a drag scrolls a list at its end and changes the drop target.
-        anchors { left: parent.left; right: parent.right; top: header.bottom; topMargin: 9; bottom: pane.picking ? hint.top : settings.top }
+        anchors {
+            left: parent.left; right: parent.right
+            top: pane.refreshHost ? parent.top : header.bottom; topMargin: 9
+            bottom: pane.picking ? hint.top : settings.top
+        }
         acceptedButtons: Qt.NoButton // keep touch flicks and wheel scrolling, reserve mouse drags for moves
         onContentYChanged: {
             if (drag.active && pane.reordering)
@@ -396,7 +443,11 @@ Rectangle {
     ToolButton {
         id: settings
         objectName: "openSettings"
-        anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+        KeyNavigation.tab: pane.enabled ? pane.nextControl : null
+        anchors { right: parent.right; bottom: parent.bottom }
+        width: pane.refreshHost
+            ? Math.max(32, Math.min(48, parent.width - addFeedLabel.x - Math.ceil(addFeedLabel.implicitWidth) - addFeedLabel.anchors.rightMargin))
+            : parent.width
         visible: !pane.picking
         height: Style.navigationFooterHeight
         label: "Settings (" + shortcut.text + ")"
@@ -405,13 +456,14 @@ Rectangle {
         Icon {
             id: gear
             anchors.verticalCenter: parent.verticalCenter
-            x: 16
+            x: pane.refreshHost ? Math.round((parent.width - width) / 2) : 16
             source: Icons.settings
             size: 15
             color: caption.color
         }
         Text {
             id: caption
+            visible: !pane.refreshHost
             anchors { left: gear.right; leftMargin: 9; verticalCenter: parent.verticalCenter }
             text: "Settings"
             font: Style.desktop.label.font
@@ -421,7 +473,7 @@ Rectangle {
         Text {
             id: shortcut
             anchors { right: parent.right; rightMargin: 16; verticalCenter: parent.verticalCenter }
-            visible: x > caption.x + caption.width + 8
+            visible: !pane.refreshHost && x > caption.x + caption.width + 8
             text: KeyMap.label("Ctrl+,")
             font: Style.desktop.metadata.font
             color: caption.color

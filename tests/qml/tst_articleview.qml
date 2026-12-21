@@ -16,6 +16,7 @@ Item {
         id: tc
         name: "ArticleView"
         when: windowShown
+        ReaderWindows { id: readers; testCase: tc }
         SignalSpy { id: toastSpy; target: App; signalName: "toast" }
         SignalSpy { id: endSpy; target: view; signalName: "reachedEnd" }
         SignalSpy { id: tagsSpy; target: view; signalName: "tagsRequested" }
@@ -52,8 +53,12 @@ Item {
         // The snapshot's opacity each time a rendered document settles (is shown and back in place).
         property var settleOpacities: []
         function initTestCase() {
+            if (Qt.platform.os === "osx") readers.activate(root.Window.window)
             web().loadingChanged.connect(function(c) { tc.statuses.push(c.status) })
             view.settlingChanged.connect(function() { if (view.settling === null) tc.settleOpacities.push(snapshot().opacity) })
+        }
+        function cleanupTestCase() {
+            if (view.renderGeneration) readers.drainScripts(view)
         }
         function init() { TestSeed.resetArticles(); TestSeed.clearOpenedUrls(); toastSpy.clear(); endSpy.clear(); Style.reduceMotion = false }
         function cleanup() {
@@ -212,6 +217,7 @@ Item {
                 // Said once, not again on every restyle.
                 tryVerify(() => toastSpy.count === 1)
                 verify(toastSpy.signalArguments[0][0].indexOf("1 highlight is not in this version") === 0)
+                verify(toastSpy.signalArguments[0][0].includes(KeyMap.label("Shift+H")))
                 placedAfter(() => { App.settings.readingFontSize = 19 })
                 compare(toastSpy.count, 1)
 
@@ -434,8 +440,7 @@ Item {
             try {
                 openSaved(id)
                 // The native repeat events go to the application's focus window.
-                root.Window.window.requestActivate()
-                tryCompare(root.Window.window, "active", true)
+                readers.activate(root.Window.window)
                 const text = appJs(App.highlightScript() + ";window.rillHighlights.text().text")
                 for (const quote of ["First passage", "Second passage", "Third passage"]) {
                     const added = App.addHighlight(id, text, text.indexOf(quote), text.indexOf(quote) + quote.length)
@@ -1038,6 +1043,7 @@ Item {
 
         // M3: every new-window request used to be copied; only a middle click (background tab) copies.
         function test_newWindowRequestsOpenOrCopy() {
+            TestSeed.takeCopies()
             open(fixture("Links", '<a id="b" target="_blank" href="https://example.test/blank">blank</a> <a id="p" href="https://example.test/plain">plain</a>', "https://example.test/links"))
             web().settings.javascriptCanOpenWindows = true      // scripted clicks carry no user gesture
             appJs("document.getElementById('b').click(); 1")
@@ -1048,6 +1054,7 @@ Item {
             appJs("document.getElementById('p').dispatchEvent(new MouseEvent('click', {" + modifier + ": true, bubbles: true, cancelable: true})); 1")
             tryCompare(toastSpy, "count", 1, 3000)
             compare(toastSpy.signalArguments[0][0], "Link copied")
+            compare(TestSeed.takeCopies(), ["https://example.test/plain"])
             compare(TestSeed.openedUrls(), [])
             appJs("document.getElementById('p').click(); 1")    // a plain link click opens in the browser
             tryVerify(() => TestSeed.openedUrls().indexOf("https://example.test/plain") >= 0, 3000)
@@ -1401,6 +1408,15 @@ Item {
             tryCompare(details, "x", 0)
             compare(details.text, author)
         }
+        function viewportMatches(css, logical) {
+            // At 125% a 400 px view can be 401.6 CSS px, which innerWidth
+            // rounds again to 402. Compare the visual viewport with the device
+            // pixels covering the Qt item, allowing one per edge for snapping.
+            const dpr = root.Screen.devicePixelRatio
+            const rendered = css * web().zoomFactor
+            if (Number.isInteger(dpr)) return Math.abs(rendered - logical) <= 1
+            return Math.abs(Math.round(rendered * dpr) - Math.ceil(logical * dpr)) <= 2
+        }
         function test_columnResizeKeepsReadingPosition() {
             Style.reduceMotion = true
             // A wide table can keep contentsSize.width fixed across viewport changes.
@@ -1410,22 +1426,33 @@ Item {
             tryVerify(() => view.shownDocument !== "" && !view.settling)
             const doc = view.shownDocument
             const title = findChild(view, "articleHeadline")
+            const byline = findChild(view, "articleByline")
             appJs("document.getElementById('p70').scrollIntoView(); scrollBy(0, 30); 1")
             compare(topParagraph(), "p70")
             verify(appJs("scrollBy(300, 0); scrollX > 24"))
             // A two-pixel step can also be the previous viewport, even though
             // some fractional desktop scales have that much rounding.
             for (const width of [400, 670, 780, 778, 776, 1100]) {
+                const previous = appJs("visualViewport.width")
+                const column = view.column
                 root.width = width
-                tryVerify(() => Math.abs(appJs("innerWidth") - width) <= 1)
+                tryCompare(web(), "width", width)
+                tryVerify(() => {
+                    const current = appJs("visualViewport.width")
+                    return current !== previous && viewportMatches(current, width)
+                })
                 if (width === 400) {
                     verify(appJs("scrollX > 24"))
                     appJs("scrollTo(0, scrollY); 1")
                 }
                 compare(topParagraph(), "p70")
-                const bounds = appJs("(() => {const r=document.querySelector('.rill-body').getBoundingClientRect();return [r.left,r.width]})()")
-                tryVerify(() => Math.abs(title.mapToItem(view, 0, 0).x - bounds[0]) <= 1
-                             && Math.abs(title.width - bounds[1]) <= 1)
+                const bounds = appJs("(() => {const r=document.querySelector('.rill-body').getBoundingClientRect();"
+                                     + "return [r.left,r.width,visualViewport.width]})()")
+                const scale = web().width / bounds[2]
+                const left = web().mapToItem(view, bounds[0] * scale, 0).x
+                tryVerify(() => view.column !== column && [title, byline].every(label =>
+                              Math.abs(label.mapToItem(view, 0, 0).x - left) <= 1
+                              && Math.abs(label.width - bounds[1] * scale) <= 1))
                 compare(view.shownDocument, doc)
                 compare(view.articleId, id)
             }
@@ -1570,10 +1597,15 @@ Item {
                 verify(tags.mapToItem(view, 0, tags.height).y <= once.y)
                 // Include body padding and the first paragraph's margin. A
                 // positive viewport alone can leave every word below the fold.
-                tryVerify(() => Math.abs(appJs("innerHeight") - web().height) <= 1)
-                const line = appJs("(() => {const r=document.createRange();r.selectNodeContents(document.querySelector('p'));"
-                                  + "const b=r.getClientRects()[0];return [b.top,b.bottom,innerHeight]})()")
-                verify(line[0] >= 0 && line[1] <= line[2], "first line and reader height " + line)
+                let line
+                tryVerify(() => {
+                    line = appJs("(() => {const r=document.createRange();r.selectNodeContents(document.querySelector('p'));"
+                                 + "const b=r.getClientRects()[0];return [b.top,b.bottom,visualViewport.height]})()")
+                    return viewportMatches(line[2], web().height)
+                })
+                // The complete line must fit in both the page and its Qt clip.
+                verify(line[0] >= 0 && line[1] <= line[2] && line[1] * web().zoomFactor <= web().height,
+                       "first line and reader height " + line + ", Qt " + web().height)
                 verify(web().height >= 64, "remaining reader height " + web().height)
                 if (data.sample) {
                     view.pageDown()
@@ -1583,13 +1615,17 @@ Item {
                     tryVerify(() => appJs("Math.abs(scrollY * devicePixelRatio) <= 1.001"))
                 }
                 let right = 0, count = 0
-                for (const group of bar.children) for (const button of group.children) {
-                    if (!button.visible || !button.label) continue
-                    const x = button.mapToItem(bar, 0, 0).x
-                    verify(x >= right && x + button.width <= bar.width, button.label)
-                    right = x + button.width
-                    ++count
+                function checkCommands(group) {
+                    for (const child of group.children) {
+                        if (!child.visible) continue
+                        if (!(child instanceof ToolButton)) { checkCommands(child); continue }
+                        const x = child.mapToItem(bar, 0, 0).x
+                        verify(child.label && x >= right && x + child.width <= bar.width, child.label)
+                        right = x + child.width
+                        ++count
+                    }
                 }
+                checkCommands(bar)
                 compare(count, 9)
                 view.browserLoads = false
                 verify(view.openBrowser())
@@ -2039,7 +2075,7 @@ Item {
                            + " or <code>" + "unbroken_identifier_".repeat(15) + "</code>.</p>"
                 open(fixture("Layout", html, "https://example.test/layout"))
                 tryVerify(() => view.shownDocument === String(view.renderGeneration) && !view.settling
-                             && Math.abs(appJs("innerWidth") - data.width) <= 1, 5000)
+                             && viewportMatches(appJs("visualViewport.width"), data.width), 5000)
                 // Chromium snaps CSS borders to device pixels. Measure a plain
                 // 2px control in the same viewport, including fractional scales.
                 const m = appJs("(function(){const col=document.querySelector('.rill-body'),c=col.getBoundingClientRect(),r=e=>document.getElementById(e).getBoundingClientRect(),"

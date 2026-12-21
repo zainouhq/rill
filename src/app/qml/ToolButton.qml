@@ -6,12 +6,16 @@ Item {
     id: button
     property url iconSource
     property string glyph: ""
+    property bool textBesideIcon: false
+    readonly property int labeledWidth: Math.ceil(glyphText.implicitWidth) + Math.min(Style.fit(18), 22) + 22
     property alias font: glyphText.font
     property alias textColor: glyphText.color
     property string label: ""
     property bool active: false
     property bool accentText: active
     property bool wrapText: false
+    property real cornerRadius: 0
+    property color activeFill: Theme.withAlpha(Theme.foreground, Style.fillSelected)
     // Text metrics change with the resolved desktop font, even for an unchanged label.
     implicitWidth: glyphText.implicitWidth
     implicitHeight: glyphText.implicitHeight
@@ -63,14 +67,16 @@ Item {
 
     Rectangle {
         anchors.fill: parent
-        color: Theme.foreground
-        opacity: tap.pressed ? Style.fillPressed : button.active ? Style.fillSelected : hover.hovered ? Style.fillHover : 0
-        Behavior on opacity { NumberAnimation { duration: Style.d(Style.hover) } }
+        radius: button.cornerRadius
+        color: tap.pressed ? Theme.withAlpha(Theme.foreground, Style.fillPressed) : button.active ? button.activeFill
+             : Theme.withAlpha(Theme.foreground, hover.hovered ? Style.fillHover : 0)
+        Behavior on color { ColorAnimation { duration: Style.d(Style.hover) } }
     }
-    Rectangle { anchors.fill: parent; color: "transparent"; border.width: 1; border.color: Theme.accent; visible: button.activeFocus }
+    Rectangle { anchors.fill: parent; radius: button.cornerRadius; color: "transparent"; border.width: 1; border.color: Theme.accent; visible: button.activeFocus }
     Icon {
         id: icon
         anchors.centerIn: parent
+        anchors.horizontalCenterOffset: button.textBesideIcon ? -(glyphText.implicitWidth + 6) / 2 : 0
         size: Math.min(Style.fit(18), 22, button.width, button.height)
         source: button.iconSource
         color: glyphText.color
@@ -78,9 +84,10 @@ Item {
     }
     Text {
         id: glyphText
-        visible: !icon.ready
+        visible: !icon.ready || button.textBesideIcon
         Accessible.ignored: true
         anchors.centerIn: parent
+        anchors.horizontalCenterOffset: button.textBesideIcon && icon.ready ? (icon.size + 6) / 2 : 0
         width: button.wrapText ? Math.max(0, button.width - 16) : implicitWidth
         wrapMode: button.wrapText ? Text.Wrap : Text.NoWrap
         horizontalAlignment: Text.AlignHCenter
