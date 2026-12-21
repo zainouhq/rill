@@ -370,7 +370,8 @@ Rectangle {
             text: "Default: " + label
             checkable: true
             autoExclusive: true
-            checked: feedMenu.readingMode === mode
+            // Reset the native check state between popups, even if the next feed has the same default.
+            checked: feedMenu.visible && feedMenu.readingMode === mode
             indicator: null
             icon.source: checked ? Icons.check : ""
             onTriggered: App.openFeedMenuAction(feedMenu.feedId, "reading:" + mode)
