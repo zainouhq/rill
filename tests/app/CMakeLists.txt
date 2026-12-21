@@ -4,10 +4,15 @@ target_compile_definitions(tst_appcontroller PRIVATE RILL_FIXTURES_DIR="${CMAKE_
 add_test(NAME tst_appcontroller COMMAND tst_appcontroller)
 
 foreach(t tst_settings tst_singleinstance tst_launchargument)
-    qt_add_executable(${t} ${t}.cpp)
+    if(WIN32 AND t STREQUAL "tst_singleinstance")
+        qt_add_executable(${t} tst_singleinstance_windows.cpp ../OwnerOnlyFile.cpp)
+    else()
+        qt_add_executable(${t} ${t}.cpp)
+    endif()
     target_link_libraries(${t} PRIVATE rillapp Qt6::Test)
     add_test(NAME ${t} COMMAND ${t})
 endforeach()
+target_sources(tst_settings PRIVATE ../OwnerOnlyFile.cpp)
 
 qt_add_executable(tst_articledocument tst_articledocument.cpp)
 target_link_libraries(tst_articledocument PRIVATE rillreader Qt6::Test)

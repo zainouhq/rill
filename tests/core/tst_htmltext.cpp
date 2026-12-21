@@ -7,6 +7,11 @@ using namespace rill;
 class tst_htmltext : public QObject {
     Q_OBJECT
 private slots:
+    void legacyHeaderAndBom() {
+        QCOMPARE(HtmlText::decode("caf\xe9 \x80", "Windows-1252"), QStringLiteral("café €"));
+        QCOMPARE(HtmlText::decode("\xcf\xf0\xe8\xe2\xe5\xf2", "cp1251"), QStringLiteral("Привет"));
+        QCOMPARE(HtmlText::decode("\xef\xbb\xbf" "caf\xc3\xa9", "windows-1251"), QStringLiteral("café"));
+    }
     void stripsTags() {
         QCOMPARE(HtmlText::toPlainText("<p>Hello <b>world</b></p>"), "Hello world");
     }

@@ -1,4 +1,5 @@
 #include "Store.h"
+#include "FilePermissions.h"
 #include <chrono>
 #include "Schema.h"
 #include "Url.h"
@@ -77,7 +78,7 @@ bool hasQueueColumns(const QSqlDatabase& db) {
 // siblings readable/writable only by the owner, regardless of the process umask.
 void restrictPermissions(const QString& path) {
     for (const QString& p : {path, path + QStringLiteral("-wal"), path + QStringLiteral("-shm")}) {
-        if (QFile::exists(p) && !QFile::setPermissions(p, QFile::ReadOwner | QFile::WriteOwner))
+        if (QFile::exists(p) && !restrictToOwner(p))
             qCWarning(rillStore) << "failed to restrict permissions on" << p;
     }
 }

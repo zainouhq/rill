@@ -7,8 +7,14 @@ qt_add_library(rillapp STATIC
     LaunchArgument.h LaunchArgument.cpp
     Providers.h
     Settings.h Settings.cpp
-    SingleInstance.h SingleInstance.cpp
+    LibraryPath.h SingleInstance.h SingleInstance.cpp
 )
+if(WIN32)
+    target_sources(rillapp PRIVATE SingleInstanceWindows.cpp)
+    target_link_libraries(rillapp PRIVATE advapi32)
+else()
+    target_sources(rillapp PRIVATE SingleInstanceUnix.cpp)
+endif()
 target_include_directories(rillapp PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(rillapp PUBLIC rillcore rilltheme rillreader Qt6::Gui Qt6::Network)
 
@@ -16,7 +22,9 @@ add_subdirectory(qml)
 
 qt_add_executable(rill main.cpp cli/Commands.cpp cli/Commands.h)
 target_link_libraries(rill PRIVATE rillapp rillqmlplugin Qt6::Gui Qt6::Quick Qt6::WebEngineQuick)
-if(APPLE)
+if(WIN32)
+    target_link_libraries(rill PRIVATE shell32)
+elseif(APPLE)
     enable_language(OBJCXX)
     target_sources(rill PRIVATE cli/MacBackground.mm)
     target_link_libraries(rill PRIVATE "-framework AppKit")
@@ -48,9 +56,14 @@ endif()
 include(GNUInstallDirs)
 install(TARGETS rill BUNDLE DESTINATION . RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
-# Only the AppImage carries its own Qt, QML imports and WebEngine helpers.
+# Use Qt's native deployment tool for QML imports, plugins and the WebEngine runtime.
+# SQLite and SVG are loaded through plugins and need not appear in the executable's imports.
 option(RILL_BUNDLE_QT "Deploy the Linux Qt runtime alongside Rill" OFF)
-if(RILL_BUNDLE_QT)
+if(WIN32 AND NOT CMAKE_CROSSCOMPILING)
+    qt_generate_deploy_qml_app_script(TARGET rill OUTPUT_SCRIPT deploy_script
+        DEPLOY_TOOL_OPTIONS --include-plugins qsqlite,qsvg,qsvgicon)
+    install(SCRIPT ${deploy_script})
+elseif(RILL_BUNDLE_QT)
     set_target_properties(rill PROPERTIES INSTALL_RPATH "$ORIGIN/../lib")
     qt_generate_deploy_qml_app_script(TARGET rill OUTPUT_SCRIPT deploy_script
         EXCLUDE_PLUGIN_TYPES sqldrivers qmltooling
