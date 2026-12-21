@@ -217,7 +217,9 @@ Rectangle {
         + "body=document.querySelector('body > .rill-body');if(!m||!body)return null;"
         + "const r=body.getBoundingClientRect();return {document:m.content,left:r.left+scrollX,width:r.width,viewport:innerWidth}})()"
     readonly property real cssViewport: web.width / web.zoomFactor
-    readonly property real viewportTolerance: Math.max(1, 1 / web.zoomFactor)
+    // At fractional desktop scales Qt and Chromium can round a settled
+    // viewport two logical pixels apart. innerWidth itself is in whole CSS pixels.
+    readonly property real viewportTolerance: Math.max(1, 2 / web.zoomFactor)
     function viewportReady(bounds) {
         return bounds.viewport > 0 && bounds.width > 0 && Math.abs(bounds.viewport - cssViewport) <= viewportTolerance
     }
@@ -272,7 +274,12 @@ Rectangle {
         onTriggered: {
             const s = pane.settling
             if (!s) { stop(); return }
-            if (++s.ticks > limit) { pane.endPolling(s); return }
+            // Stop before the last probe. A readiness signal since the previous
+            // probe is covered by this one, and any later signal can resume us.
+            if (++s.ticks >= limit) {
+                pane.endPolling(s)
+                if (pane.settling !== s) return
+            }
             const script = pane.settleScript(s.position, s.document) + " && " + pane.columnScript
             web.runJavaScript(script, WebEngineScript.ApplicationWorld, function(bounds) {
                 if (pane.settling === s && pane.articleId === s.id && bounds && bounds.document === String(s.document)
