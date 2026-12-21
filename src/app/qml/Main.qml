@@ -317,26 +317,29 @@ ApplicationWindow {
     // ---- footer -----------------------------------------------------------------
     Rectangle {
         id: footer
-        // Keep sync status under the reader. A status update never changes list capacity.
+        // The Accounts and sidebar overlay can extend past the list over the reader.
+        z: -1
         anchors { left: parent.left; leftMargin: win.mode === 1 ? 0 : win.welcome ? articleList.x : articleView.x; right: parent.right; bottom: parent.bottom }
-        visible: App.syncing || App.statusMessage !== "" || App.pendingCount > 0
+        visible: syncMessage.text !== "" || App.pendingCount > 0
         height: visible ? Style.footerHeight : 0
         color: Theme.darkBackground
         Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: Style.divider }
         Text {
+            id: syncMessage
+            objectName: "syncMessage"
             anchors { left: parent.left; right: pending.left; margins: 12; verticalCenter: parent.verticalCenter }
             elide: Text.ElideRight
             text: App.syncing ? "Refreshing…" : App.statusMessage
             textFormat: Text.PlainText
             leftPadding: App.syncing ? refreshIcon.width + 6 : 0
-            color: Theme.lightForeground; font: Style.desktop.metadata.font
-            Icon { id: refreshIcon; visible: App.syncing; anchors.verticalCenter: parent.verticalCenter; source: Icons.refresh; size: 14; color: Theme.lightForeground }
+            color: Style.readable(Theme.lightForeground, footer.color); font: Style.desktop.metadata.font
+            Icon { id: refreshIcon; visible: App.syncing; anchors.verticalCenter: parent.verticalCenter; source: Icons.refresh; size: 14; color: syncMessage.color }
         }
         Text {
             id: pending
             anchors { right: parent.right; rightMargin: 12; verticalCenter: parent.verticalCenter }
             text: App.pendingCount > 0 ? App.pendingCount + " pending" : ""
-            color: Theme.foreground; font: Style.desktop.metadata.font
+            color: Style.readable(Theme.foreground, footer.color); font: Style.desktop.metadata.font
         }
     }
 
