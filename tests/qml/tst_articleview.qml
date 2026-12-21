@@ -1237,9 +1237,12 @@ Item {
                     compare(web().width, fixed)
                     verify(Math.abs(web().x * 2 + fixed - w) <= 1)
                 }
-                root.width = 480
-                tryCompare(web(), "width", 480)
-                tryVerify(() => view.column.width <= 434)
+                for (const w of [480, 540, 480]) {
+                    root.width = w
+                    compare(web().width, fixed)
+                    tryVerify(() => Math.abs(view.column.width - (w - 48)) <= 2)
+                    verify(Math.abs(web().x + view.column.left - 24) <= 2)
+                }
                 root.width = 1200
                 tryCompare(web(), "width", fixed)
                 tryVerify(() => view.column.width > 434)

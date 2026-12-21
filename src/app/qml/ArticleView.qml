@@ -224,8 +224,15 @@ Rectangle {
     // A wide table can scroll the page sideways. Keep the document's inset,
     // independent of that temporary scroll offset.
     property var column: null
+    // Let CSS reflow inside a stable Chromium surface, including when the pane
+    // is narrower than the chosen measure. Apply this before restoring scroll.
+    readonly property bool macColumn: Style.desktop.macOS && App.settings.readingMeasure > 0
+    readonly property string fitColumn: macColumn
+        ? "document.body.style.maxWidth='" + Math.max(1, width / web.zoomFactor - 48) + "px';document.body.style.marginInline='auto';" : ""
+    onFitColumnChanged: Qt.callLater(measureColumn)
     readonly property string columnScript: "(() => {const m=document.querySelector('head meta[name=\"rill-document\"]'),"
         + "body=document.querySelector('body > .rill-body');if(!m||!body)return null;"
+        + fitColumn
         + "const r=body.getBoundingClientRect();return {document:m.content,left:r.left+scrollX,width:r.width,limit:parseFloat(getComputedStyle(body).maxWidth)||0,viewport:innerWidth}})()"
     readonly property real cssViewport: web.width / web.zoomFactor
     // At fractional desktop scales Qt and Chromium can round a settled
@@ -261,9 +268,9 @@ Rectangle {
         if (!web.readerVisible || web.width <= 0) return
         if (settling) { resumeSettlement(); return }
         if (!shownDocument) return
-        const id = articleId, doc = shownDocument, viewport = cssViewport
+        const id = articleId, doc = shownDocument, viewport = cssViewport, fit = fitColumn
         web.runJavaScript(columnScript, WebEngineScript.ApplicationWorld, function(bounds) {
-            if (web.readerVisible && pane.cssViewport === viewport) pane.updateColumn(id, doc, bounds, attempt)
+            if (web.readerVisible && pane.fitColumn === fit && pane.cssViewport === viewport) pane.updateColumn(id, doc, bounds, attempt)
         })
     }
 
@@ -292,9 +299,10 @@ Rectangle {
                 pane.endPolling(s)
                 if (pane.settling !== s) return
             }
+            const fit = pane.fitColumn
             const script = pane.settleScript(s.position, s.document) + " && " + pane.columnScript
             web.runJavaScript(script, WebEngineScript.ApplicationWorld, function(bounds) {
-                if (pane.settling === s && pane.articleId === s.id && bounds && bounds.document === String(s.document)
+                if (pane.fitColumn === fit && pane.settling === s && pane.articleId === s.id && bounds && bounds.document === String(s.document)
                         && ((!s.position && !web.readerVisible) || pane.viewportReady(bounds)))
                     pane.endPolling(s, bounds)
             })
@@ -350,7 +358,7 @@ Rectangle {
         const viewport = web.readerVisible || position ? "if(!innerWidth||!innerHeight||Math.abs(innerWidth-" + cssViewport + ")>" + viewportTolerance + ")return false;" : ""
         return "(function(p,d){const m=document.querySelector('head meta[name=\"rill-document\"]');"
              + "if(!m||m.content!==String(d)||document.readyState==='loading')return false;"
-             + viewport
+             + viewport + fitColumn
              + "if(window.rillSettled===d||!p)return (window.rillSettled=d,true);window.rillSettled=d;"
              + "const r=document.scrollingElement||document.documentElement;"
              + "if(p.fraction!==undefined){r.scrollTop=p.fraction*r.scrollHeight;return true}"
@@ -544,6 +552,7 @@ Rectangle {
 
     Item {
         id: body
+        clip: pane.macColumn
         anchors.fill: parent
         opacity: 1
         // anchors.fill pins y to the parent, so animating body.y directly is a no-op; a Translate
@@ -718,8 +727,8 @@ Rectangle {
             // for every extra pixel of empty margin can expose stale image tiles.
             // Use Chromium's own computed ch width plus the CSS body padding
             // and scrollbar space. Narrow panes and Fluid still reflow normally.
-            width: Style.desktop.macOS && App.settings.readingMeasure > 0 && pane.column && pane.column.limit > 0
-                   ? Math.min(parent.width, Math.ceil((pane.column.limit + 48 + 20) * zoomFactor))
+            width: pane.macColumn && pane.column && pane.column.limit > 0
+                   ? Math.ceil((pane.column.limit + 48 + 20) * zoomFactor)
                    : parent.width
             clip: Style.desktop.macOS
             anchors { horizontalCenter: parent.horizontalCenter; top: pane.articleId > 0 && !pane.articleRemoved ? loadImages.bottom : parent.top; bottom: parent.bottom }
