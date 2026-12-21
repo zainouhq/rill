@@ -71,6 +71,26 @@ static void capturePreview(QQuickWindow* window, const QString& path) {
     });
 }
 
+// A launch from the desktop has no terminal to show why it stopped, so say it in a window. The library is
+// closed, so this window has the theme and no AppController.
+static int showLibraryError(const QString& path, const QString& reason, rill::Store::OpenError kind) {
+    using OpenError = rill::Store::OpenError;
+    rill::ThemeProvider theme;
+    theme.setFallbackDark(QGuiApplication::styleHints()->colorScheme() != Qt::ColorScheme::Light);
+    QObject::connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, &theme,
+                     [&theme](Qt::ColorScheme scheme) { theme.setFallbackDark(scheme != Qt::ColorScheme::Light); });
+    qmlRegisterSingletonInstance("Rill", 1, 0, "Theme", &theme);
+    QQmlApplicationEngine qml;
+    qml.setInitialProperties({{"path", QDir::toNativeSeparators(QFileInfo(path).absoluteFilePath())},
+                              {"reason", reason},
+                              {"kind", kind == OpenError::Newer          ? "newer"
+                                       : kind == OpenError::Incompatible ? "incompatible"
+                                                                         : "unreadable"}});
+    qml.loadFromModule("Rill", "LibraryErrorWindow");
+    if (!qml.rootObjects().isEmpty()) QCoreApplication::exec();
+    return 2;
+}
+
 int main(int argc, char* argv[]) {
     QStringList arguments;
 #ifdef Q_OS_WIN
@@ -225,13 +245,23 @@ int main(int argc, char* argv[]) {
     if (headless && importPath.isEmpty() && !preview)
         return fail("a display or running Rill instance is required");
 #endif
+    const auto libraryFailed = [&](const QString& reason, rill::Store::OpenError kind) {
+        if (preview || !importPath.isEmpty()) return 2;   // an import reports to its terminal and ends
+        // Nothing here answers other launches or commands while the window is open: let them reach the
+        // library and report the same problem themselves.
+        instance.release();
+        return showLibraryError(dbPath, reason, kind);
+    };
     const LibraryPath library(dbPath, &instance);
-    if (library.path().isEmpty()) return fail(library.errorString());
+    if (library.path().isEmpty()) {
+        fail(library.errorString());
+        return libraryFailed(library.errorString(), rill::Store::OpenError::Unreadable);
+    }
     rill::Store store;
     QString error;
     if (!store.open(library.path(), &error)) {
         QTextStream(stderr) << "Cannot open database " << dbPath << ": " << error << '\n';
-        return 2;
+        return libraryFailed(error, store.openError());
     }
 
     QNetworkAccessManager nam;

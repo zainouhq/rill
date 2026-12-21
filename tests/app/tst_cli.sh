@@ -719,4 +719,48 @@ for appdir, from_image in ((str(work), False), (mount, True)):
             time.sleep(0.05)
 server.shutdown()
 PY
+
+# A window launch explains a library it cannot open and leaves the file alone. Meanwhile commands and a second
+# launch still get their own answer, and without a display or for an import nothing waits for a window.
+python3 - "$app" "$home/refused.db" "$opml" <<'PY'
+import os, subprocess, sys, time
+app, path, opml = sys.argv[1:]
+with open(path, 'wb') as f: f.write(b'x' * 8192)
+def content():
+    with open(path, 'rb') as f: return f.read()
+before = content()
+bare = {k: v for k, v in os.environ.items() if k not in ('QT_QPA_PLATFORM', 'DISPLAY', 'WAYLAND_DISPLAY')}
+shown = dict(bare, QT_QPA_PLATFORM='offscreen', QTWEBENGINE_CHROMIUM_FLAGS='--no-sandbox --disable-gpu')
+def run(env, *args):
+    return subprocess.run([app, *args], env=env, capture_output=True, text=True, timeout=60)
+p = run(bare, '--db', path)
+assert p.returncode == 1 and 'display' in p.stderr, p
+p = run(shown, '--db', path, '--import', opml)
+assert p.returncode == 2 and 'Cannot open database' in p.stderr, p
+log = path + '.log'
+with open(log, 'wb') as err:
+    window = subprocess.Popen([app, '--db', path], env=shown, stdout=err, stderr=err)
+second = None
+try:
+    for _ in range(300):
+        with open(log) as f:
+            if 'Cannot open database' in f.read(): break
+        assert window.poll() is None
+        time.sleep(0.1)
+    time.sleep(2)
+    assert window.poll() is None, 'the error window closed by itself'
+    p = run(bare, 'star', '1', '--db', path, '--timeout', '20')
+    assert p.returncode == 1 and 'Cannot open database' in p.stderr, p
+    second = subprocess.Popen([app, '--db', path], env=shown, stderr=subprocess.PIPE, text=True)
+    # Blocks until the second launch reports, and the harness limits the whole test.
+    assert any('Cannot open database' in line for line in second.stderr), 'the second launch said nothing'
+finally:
+    for p in (window, second):
+        if p:
+            p.terminate()
+            p.wait(30)
+with open(log) as f: text = f.read()
+assert 'qrc:' not in text and '.qml' not in text, text
+assert content() == before
+PY
 echo "tst_cli: all checks passed with $app"

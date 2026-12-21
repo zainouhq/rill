@@ -796,6 +796,49 @@ private slots:
         QVERIFY(!s.open(dir.filePath("file/rill.db"), &err));
         QVERIFY(!err.isEmpty());
     }
+    void refusedLibraryStaysUntouched_data() {
+        QTest::addColumn<QString>("change");
+        QTest::addColumn<int>("kind");
+        QTest::newRow("development build") << "ALTER TABLE feeds DROP COLUMN address_revision" << int(Store::OpenError::Incompatible);
+        QTest::newRow("later table missing") << "DROP TABLE highlights" << int(Store::OpenError::Incompatible);
+        QTest::newRow("newer Rill") << "UPDATE schema_version SET version = 999" << int(Store::OpenError::Newer);
+        QTest::newRow("not a database") << QString() << int(Store::OpenError::Unreadable);
+    }
+    void refusedLibraryStaysUntouched() {
+        QFETCH(QString, change);
+        QFETCH(int, kind);
+        QTemporaryDir dir;
+        const auto path = dir.filePath("refused.db");
+        const auto bytes = [&] {
+            QFile file(path);
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        };
+        if (change.isEmpty()) {
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write(QByteArray(8192, 'x'));
+        } else {
+            { Store s; QVERIFY(s.open(path)); QCOMPARE(s.openError(), Store::OpenError::None); }
+            const auto cleanup = qScopeGuard([] { QSqlDatabase::removeDatabase("refused"); });
+            auto db = QSqlDatabase::addDatabase("QSQLITE", "refused");
+            db.setDatabaseName(path);
+            QVERIFY(db.open());
+            // A copy that left WAL mode must not be switched back before the check.
+            QVERIFY(QSqlQuery(db).exec("PRAGMA journal_mode = DELETE"));
+            QVERIFY(QSqlQuery(db).exec(change));
+            db.close();
+        }
+        const auto before = bytes();
+        QVERIFY(!before.isEmpty());
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            Store s; QString error;
+            QVERIFY(!s.open(path, &error));
+            QVERIFY(!error.isEmpty());
+            QCOMPARE(int(s.openError()), kind);
+            QVERIFY(!s.isOpen());
+        }
+        QVERIFY(bytes() == before);
+    }
     void persistsToFileAcrossReopen() {
         // Regression: schema creation's db.commit() used to fail silently for file-backed databases
         // because the PRAGMA journal_mode=WAL query's unfetched result kept a statement "in
