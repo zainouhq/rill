@@ -1257,6 +1257,29 @@ Item {
                 compare(view.articleId, id)
             }
         }
+        function test_expandingShortReaderKeepsFirstVisibleParagraph() {
+            Style.reduceMotion = true
+            root.width = 480
+            root.height = 400
+            try {
+                App.settings.readingFontSize = 40
+                App.settings.remoteImages = false
+                open(fixture("A long title ".repeat(12), paragraphs(), "https://example.test/short"))
+                tryVerify(() => view.shownDocument === String(view.renderGeneration) && !view.settling)
+                const doc = view.shownDocument
+                const top = "document.getElementById('p70').getBoundingClientRect().top"
+                appJs("document.getElementById('p70').scrollIntoView(); scrollBy(0, 1); 1")
+                const before = appJs(top)
+                compare(topParagraph(), "p70")
+                root.height = 850
+                tryVerify(() => appJs("innerHeight") > 400)
+                compare(view.shownDocument, doc)
+                compare(topParagraph(), "p70")
+                verify(Math.abs(appJs(top) - before) <= 1)
+            } finally {
+                root.height = 700
+            }
+        }
         function test_editorialRestyleWhileLoadingThenSwitchStories() {
             const image = '<img width="400" height="300" src="' + TestSeed.hungUrl() + '">'
             const saved = TestSeed.savePage(TestSeed.servePage("Saved story"), image + paragraphs())

@@ -546,7 +546,7 @@ Rectangle {
                     // Reserve a full 40 px line at double spacing and its inset.
                     readonly property real available: pane.height - header.y - byline.height - header.spacing
                         - (tags.visible ? tags.height + header.spacing : 0)
-                        - loadImages.height - loadImages.anchors.topMargin - 96
+                        - loadImages.height - loadImages.anchors.topMargin - 112
                     height: Math.min(implicitHeight, Math.max(minimumPixelSize, available))
                     text: pane.info.title || ""
                     textFormat: Text.PlainText
