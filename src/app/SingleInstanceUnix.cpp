@@ -189,7 +189,8 @@ QString SingleInstance::defaultSocketPath() {
     return localData + "/rill.sock";
 }
 
-QString SingleInstance::socketForDatabase(const QString& path, const QString& defaultPath) {
+QString SingleInstance::socketForDatabase(const QString& path, const QString& defaultPath, const QString& socketOverride) {
+    if (!socketOverride.isEmpty()) return socketOverride;
     const auto key = libraryKey(path);
     if (key == libraryKey(defaultPath)) return defaultSocketPath();
     const auto hash = QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha256).toHex().left(16);

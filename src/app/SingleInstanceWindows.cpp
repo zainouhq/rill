@@ -75,6 +75,7 @@ void SingleInstance::release() {
 
 SingleInstance::Role SingleInstance::tryListen() {
     if (m_address.isEmpty()) return Error;
+    m_error.clear();
     HANDLE lock;
     const auto role = takeLock(m_address, lock, m_error);
     if (role != Primary) return role;
@@ -94,12 +95,17 @@ QString SingleInstance::libraryIdentity(const QString& databasePath) {
         Handle opened(file);
         if (const auto id = fileId(file); !id.isEmpty()) return id;
     }
-    // A provisional name for socket selection on first launch. Never used to lock a library.
-    return path.toCaseFolded();
+    // Keep distinct spellings separate until the file exists. Windows allows
+    // case-sensitive directories, and a launch line has no library ID.
+    return path;
 }
 
-QString SingleInstance::socketForDatabase(const QString& path, const QString& defaultPath) {
+QString SingleInstance::socketForDatabase(const QString& path, const QString& defaultPath, const QString& socketOverride) {
     const auto key = libraryIdentity(path);
+    // Legacy launches carry no library ID. Even an explicit socket name must
+    // never deliver an import or a saved URL to a different library.
+    if (!socketOverride.isEmpty())
+        return QStringLiteral("custom-") + digest(key.toUtf8() + '\0' + socketOverride.toUtf8());
     if (key == libraryIdentity(defaultPath)) return defaultSocketPath();
     return defaultSocketPath() + '-' + digest(key.toUtf8());
 }
@@ -111,9 +117,21 @@ QString SingleInstance::libraryFiles(const QString& databasePath) {
 bool SingleInstance::claimLibrary(const QString& databasePath, QString* owner) {
     owner->clear();
     if (databasePath == ":memory:") return true;
-    // Create a missing library atomically before asking for its ID. Keep the handle
-    // without delete sharing so the file cannot be swapped out before SQLite opens it.
     const auto path = QDir::toNativeSeparators(QFileInfo(databasePath).absoluteFilePath());
+    // Two first launches can use different sockets and casing. Serialize the
+    // lookup and creation on filesystems that emulate case-insensitive opens.
+    // A contender retries while there is no file ID to route a request to.
+    Handle creating;
+    if (!QFileInfo::exists(databasePath)) {
+        HANDLE lock;
+        if (takeLock(QStringLiteral("create-") + digest(path.toCaseFolded().toUtf8()), lock, m_error) != Primary) {
+            release();
+            return false;
+        }
+        creating.reset(lock);
+    }
+    // Keep the handle without delete sharing so the file cannot be swapped
+    // out before SQLite opens it. Only the file ID decides who may write.
     HANDLE file = CreateFileW(qUtf16Printable(path), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
                               nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) {

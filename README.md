@@ -351,7 +351,7 @@ Useful flags:
   without a display. An open instance handles the import and refreshes the new feeds.
 - `--add <url>` — save a URL to Read Later; if Rill is already running, this is forwarded to
   the running instance instead of starting a second one.
-- `--socket <path>` — override the single-instance socket path (a name on Windows).
+- `--socket <path>` — override the single-instance socket path (a per-library name on Windows).
   On Linux and macOS, a path Qt cannot bind as a Unix
   socket (over 106 bytes on Linux or 102 on macOS, or one in a directory within 9 bytes of that)
   is reached through a short alias in `/tmp/rill-<uid>`, a directory only you own, so a deep

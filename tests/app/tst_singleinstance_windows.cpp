@@ -14,10 +14,17 @@ int contend(const QString& database, const QString& socket) {
     std::fflush(stdout);
     if (std::getchar() != 'g') return 2;
     SingleInstance instance(socket);
-    QString target = socket;
-    const auto role = instance.tryListen();
-    if (role == SingleInstance::Error) return 3;
-    if (role == SingleInstance::Forward || !instance.claimLibrary(database, &target)) {
+    const QDeadlineTimer deadline(5000);
+    for (;;) {
+        QString target = socket;
+        const auto role = instance.tryListen();
+        if (role == SingleInstance::Error) return 3;
+        if (role == SingleInstance::Primary && instance.claimLibrary(database, &target)) break;
+        if (target.isEmpty()) {
+            if (!instance.errorString().isEmpty() || deadline.hasExpired()) return 3;
+            QThread::msleep(25);
+            continue;
+        }
         if (SingleInstance::forward(target, "raise", 5000) != SingleInstance::Delivery::Delivered) return 4;
         std::puts("forwarded");
         return 0;
@@ -27,6 +34,7 @@ int contend(const QString& database, const QString& socket) {
         if (line == "raise") ++raises;
     });
     QObject::connect(&instance, &SingleInstance::requestReceived, [&](InstanceRequest* request) {
+        if (request->body()["command"] == "busy") instance.setLegacyMessages(false);
         request->finish({{"raises", raises}, {"library", SingleInstance::libraryIdentity(database)}});
     });
     std::puts("primary");
@@ -51,6 +59,7 @@ private slots:
         QTest::newRow("first creation with different sockets") << "new";
         QTest::newRow("hard link with different sockets") << "link";
         QTest::newRow("different libraries") << "distinct";
+        QTest::newRow("different libraries, same socket override") << "shared";
     }
 
     void concurrentWindowsLibraryLaunch() {
@@ -59,16 +68,22 @@ private slots:
         QVERIFY(dir.isValid());
         const auto db = dir.filePath("Ríll.db");
         const auto other = dir.filePath("other.db");
-        const bool distinct = alias == "distinct";
+        const bool distinct = alias == "distinct" || alias == "shared";
         const bool link = alias == "link";
-        const auto second = distinct || link ? other : dir.filePath("./ríll.DB");
+        const auto second = distinct || link ? other : dir.filePath(alias == "same" ? "./Ríll.db" : "./ríll.DB");
         if (link) {
             QVERIFY(QFile(db).open(QIODevice::WriteOnly));
             QVERIFY(CreateHardLinkW(qUtf16Printable(other), qUtf16Printable(db), nullptr));
             QCOMPARE(SingleInstance::libraryIdentity(db), SingleInstance::libraryIdentity(other));
         }
         const QString paths[] = {db, second};
-        const QString sockets[] = {dir.filePath("one.sock"), dir.filePath(alias == "same" ? "one.sock" : "two.sock")};
+        const auto defaultDb = dir.filePath("default.db");
+        const auto one = alias == "distinct" ? QString() : dir.filePath("one.sock");
+        const auto two = distinct || alias == "same" ? one : dir.filePath("two.sock");
+        const QString sockets[] = {
+            SingleInstance::socketForDatabase(db, defaultDb, one),
+            SingleInstance::socketForDatabase(second, defaultDb, two)
+        };
         QProcess children[2];
         for (int i = 0; i < 2; ++i) {
             children[i].start(QCoreApplication::applicationFilePath(), {"--contend", paths[i], sockets[i]});
@@ -97,9 +112,11 @@ private slots:
             forwardedRequestCount += reply.body["raises"].toInt(-1);
         }
         if (distinct) {
+            QVERIFY(SingleInstance::libraryIdentity(db) != SingleInstance::libraryIdentity(second));
             QCOMPARE(primaryCount, 2);
             QCOMPARE(forwardedRequestCount, 0);
         } else {
+            QCOMPARE(SingleInstance::libraryIdentity(db), SingleInstance::libraryIdentity(second));
             QCOMPARE(primaryCount, 1);
             QCOMPARE(forwardedRequestCount, 1);
             QString owner;
@@ -108,6 +125,10 @@ private slots:
             QVERIFY(!third.claimLibrary(second, &owner));
             QVERIFY(!owner.isEmpty());
             QVERIFY(!third.ownsLock());
+            QCOMPARE(SingleInstance::request(owner, {}, 5000).body["raises"].toInt(), 1);
+            // A command-line primary must explicitly refuse a window launch.
+            QCOMPARE(SingleInstance::request(owner, {{"command", "busy"}}, 5000).status, SingleInstance::Response::Done);
+            QCOMPARE(SingleInstance::forward(owner, "raise", 5000), SingleInstance::Delivery::Busy);
             QCOMPARE(SingleInstance::request(owner, {}, 5000).body["raises"].toInt(), 1);
             SingleInstance independent(dir.filePath("independent.sock"));
             const bool otherLibraryOwnsLock = independent.tryListen() == SingleInstance::Primary
@@ -123,6 +144,57 @@ private slots:
         QCOMPARE(retry.tryListen(), SingleInstance::Primary);
         QString owner;
         QVERIFY(retry.claimLibrary(db, &owner));
+    }
+
+    void firstLaunchDoesNotAssumeCaseInsensitivity() {
+        QTemporaryDir dir;
+        const auto a = dir.filePath("notes.db"), b = dir.filePath("Notes.db"), fallback = dir.filePath("default.db");
+        QVERIFY(SingleInstance::socketForDatabase(a, fallback) != SingleInstance::socketForDatabase(b, fallback));
+        QVERIFY(QFile(a).open(QIODevice::WriteOnly));
+        if (QFileInfo::exists(b)) {
+            QCOMPARE(SingleInstance::socketForDatabase(a, fallback), SingleInstance::socketForDatabase(b, fallback));
+        } else {
+            QVERIFY(QFile(b).open(QIODevice::WriteOnly));
+            QVERIFY(SingleInstance::libraryIdentity(a) != SingleInstance::libraryIdentity(b));
+        }
+    }
+
+    void releasingTheLibraryAllowsTheNextWriter() {
+        QTemporaryDir dir;
+        const auto db = dir.filePath("reader.db");
+        const auto other = dir.filePath("second.db");
+        const auto firstSocket = SingleInstance::socketForDatabase(db, other);
+        SingleInstance first(firstSocket);
+        QString owner;
+        QCOMPARE(first.tryListen(), SingleInstance::Primary);
+        QVERIFY(first.claimLibrary(db, &owner));
+        QVERIFY(!QFile::remove(db));   // a writer pins this file until it closes the store
+        first.stopListening();
+        SingleInstance next(dir.filePath("retry.sock"));
+        QCOMPARE(next.tryListen(), SingleInstance::Primary);
+        QVERIFY(!next.claimLibrary(db, &owner));
+        QCOMPARE(owner, SingleInstance::libraryFiles(db));
+        QVERIFY(!next.ownsLock());
+        first.release();
+        QCOMPARE(next.tryListen(), SingleInstance::Primary);
+        QVERIFY(next.claimLibrary(db, &owner));
+        next.release();
+        QVERIFY(QFile::remove(db));
+    }
+
+    void cannotCreateLibrary() {
+        QTemporaryDir dir;
+        const auto socket = dir.filePath("one.sock");
+        QString owner;
+        SingleInstance first(socket);
+        QCOMPARE(first.tryListen(), SingleInstance::Primary);
+        QVERIFY(!first.claimLibrary(dir.filePath("missing/reader.db"), &owner));
+        QVERIFY(owner.isEmpty());
+        QVERIFY(!first.errorString().isEmpty());
+        QVERIFY(!first.ownsLock());
+        SingleInstance next(socket);
+        QCOMPARE(next.tryListen(), SingleInstance::Primary);
+        QVERIFY(next.claimLibrary(dir.filePath("reader.db"), &owner));
     }
 };
 

@@ -163,8 +163,8 @@ int main(int argc, char* argv[]) {
     }
     const QString defaultDb = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/rill.db";
     const QString dbPath = preview ? QStringLiteral(":memory:") : parser.isSet(dbOpt) ? parser.value(dbOpt) : defaultDb;
-    const QString socketPath = preview ? preview->filePath("rill.sock") : parser.isSet(socketOpt) ? parser.value(socketOpt)
-                              : SingleInstance::socketForDatabase(dbPath, defaultDb);
+    const QString socketPath = preview ? preview->filePath("rill.sock")
+                                       : SingleInstance::socketForDatabase(dbPath, defaultDb, parser.value(socketOpt));
     if (dbPath == defaultDb) QDir().mkpath(QFileInfo(dbPath).absolutePath());   // for the library's lock too
     SingleInstance instance(socketPath);   // holds the single-instance and library locks until exit
     {

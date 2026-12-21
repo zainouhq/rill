@@ -89,7 +89,7 @@ public:
     static Response request(const QString& socketPath, QJsonObject request, int timeoutMs, int ackTimeoutMs = 5000,
                             int connectTimeoutMs = 1000);
     static QString defaultSocketPath();
-    static QString socketForDatabase(const QString& path, const QString& defaultPath);
+    static QString socketForDatabase(const QString& path, const QString& defaultPath, const QString& socketOverride = {});
 #ifndef Q_OS_WIN
     static void setAliasRootForTesting(const QString& root);   // where rill-<uid> lives; /tmp by default
 #endif
