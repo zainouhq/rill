@@ -17,7 +17,7 @@ qt_add_qml_module(rillqml
         icons/users.svg icons/trash.svg icons/back.svg icons/clock.svg
         icons/pencil.svg icons/eye-slash.svg icons/tag.svg icons/highlight.svg icons/sidebar.svg
     QML_FILES
-        Main.qml Welcome.qml MacToolbar.qml WindowsToolbar.qml Style.qml DesktopStyle.qml Icons.qml Icon.qml KeyMap.qml ViewSwitch.qml ShortcutsDialog.qml
+        Main.qml Welcome.qml MacToolbar.qml WindowsToolbar.qml Style.qml DesktopStyle.qml Icons.qml Icon.qml FeedIcon.qml KeyMap.qml ViewSwitch.qml ShortcutsDialog.qml
         FocusInset.qml PaneSplitter.qml Scrim.qml Badge.qml Toast.qml
         AccountsPane.qml Sidebar.qml SidebarRow.qml ArticleList.qml ArticleView.qml
         ArticleRow.qml MenuEntry.qml SearchField.qml PullIndicator.qml ArticleToolbar.qml ToolButton.qml
