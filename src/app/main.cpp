@@ -193,6 +193,16 @@ int main(int argc, char* argv[]) {
     const auto& socketPath = selected.socket;
     if (dbPath == defaultDb) QDir().mkpath(QFileInfo(dbPath).absolutePath());   // for the library's lock too
     SingleInstance instance(selected);   // holds the single-instance and library locks until exit
+    const auto libraryFailed = [&](const QString& reason, rill::Store::OpenError kind) {
+        if (preview || !importPath.isEmpty()) return 2;   // an import reports to its terminal and ends
+#ifdef Q_OS_LINUX
+        if (headless) return 2;
+#endif
+        // Nothing here answers other launches or commands while the window is open: let them reach the
+        // library and report the same problem themselves.
+        instance.release();
+        return showLibraryError(dbPath, reason, kind);
+    };
     {
         // A running instance already owns the store: forward the request over its socket instead of
         // opening a second process against the same database file. That may be another socket than ours
@@ -217,8 +227,13 @@ int main(int argc, char* argv[]) {
             }
             // A Unix listen error still allows a library-only lock. Only an
             // error after listening succeeded can be a failed library claim.
-            if (role == SingleInstance::Primary && target.isEmpty() && !instance.errorString().isEmpty())
-                return fail(instance.errorString());
+            // Windows opens the file for the claim, so a denied or busy library stops here.
+            if (role == SingleInstance::Primary && target.isEmpty() && !instance.errorString().isEmpty()) {
+                const QString reason = instance.errorString();
+                fail(reason);
+                libraryFailed(reason, rill::Store::OpenError::Unreadable);
+                return 1;
+            }
             // An owner still starting has not recorded its socket yet.
             const auto delivery = target.isEmpty() ? SingleInstance::Delivery::Failed
                                                    : SingleInstance::forward(target, message, 2000);
@@ -245,13 +260,6 @@ int main(int argc, char* argv[]) {
     if (headless && importPath.isEmpty() && !preview)
         return fail("a display or running Rill instance is required");
 #endif
-    const auto libraryFailed = [&](const QString& reason, rill::Store::OpenError kind) {
-        if (preview || !importPath.isEmpty()) return 2;   // an import reports to its terminal and ends
-        // Nothing here answers other launches or commands while the window is open: let them reach the
-        // library and report the same problem themselves.
-        instance.release();
-        return showLibraryError(dbPath, reason, kind);
-    };
     const LibraryPath library(dbPath, &instance);
     if (library.path().isEmpty()) {
         fail(library.errorString());

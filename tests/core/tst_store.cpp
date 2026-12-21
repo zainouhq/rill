@@ -828,6 +828,8 @@ private slots:
             QVERIFY(QSqlQuery(db).exec(change));
             db.close();
         }
+        QVERIFY(QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner | QFile::ReadGroup));
+        const auto permissions = QFile::permissions(path);
         const auto before = bytes();
         QVERIFY(!before.isEmpty());
         for (int attempt = 0; attempt < 2; ++attempt) {
@@ -838,6 +840,35 @@ private slots:
             QVERIFY(!s.isOpen());
         }
         QVERIFY(bytes() == before);
+        QCOMPARE(QFile::permissions(path), permissions);
+    }
+    // A writer that crashed leaves its last commits in the log. Refusing the library must not write them back.
+    void refusedLibraryKeepsACrashedWritersLog() {
+        QTemporaryDir dir;
+        const auto live = dir.filePath("live.db"), path = dir.filePath("refused.db");
+        const auto bytes = [&](const QString& suffix) {
+            QFile file(path + suffix);
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        };
+        {
+            Store s; QVERIFY(s.open(live));
+            const auto cleanup = qScopeGuard([] { QSqlDatabase::removeDatabase("crashed"); });
+            auto db = QSqlDatabase::addDatabase("QSQLITE", "crashed");
+            db.setDatabaseName(live);
+            QVERIFY(db.open());
+            QVERIFY(QSqlQuery(db).exec("UPDATE schema_version SET version = 999"));
+            QVERIFY(QFile::copy(live, path) && QFile::copy(live + "-wal", path + "-wal"));
+            db.close();
+        }
+        const auto library = bytes(""), log = bytes("-wal");
+        QVERIFY(!log.isEmpty());
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            Store s;
+            QVERIFY(!s.open(path));
+            QCOMPARE(int(s.openError()), int(Store::OpenError::Newer));   // read from the log
+        }
+        QVERIFY(bytes("") == library);
+        QVERIFY(bytes("-wal") == log);
     }
     void persistsToFileAcrossReopen() {
         // Regression: schema creation's db.commit() used to fail silently for file-backed databases

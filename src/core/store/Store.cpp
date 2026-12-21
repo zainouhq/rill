@@ -199,6 +199,22 @@ static bool inspectWal(const QString& library) {
     return q.exec("SELECT 1 FROM sqlite_master LIMIT 1") && q.next();
 }
 
+// The last connection to close writes a log left by a crashed writer into the library and deletes it. A refused
+// library keeps both, so let that last connection be a read-only one, which can do neither.
+static void closeUnchanged(QSqlDatabase& writable, const QString& path) {
+    const QString library = QFileInfo(path).canonicalFilePath();
+    if (library.isEmpty() || QFileInfo(library + "-wal").size() == 0) return writable.close();
+    static std::atomic<int> counter = 0;
+    const QString name = QStringLiteral("rill_keep_wal_%1").arg(++counter);
+    const auto cleanup = qScopeGuard([&] { QSqlDatabase::removeDatabase(name); });
+    auto reader = QSqlDatabase::addDatabase("QSQLITE", name);
+    reader.setConnectOptions("QSQLITE_OPEN_READONLY");
+    reader.setDatabaseName(path);
+    // Reading makes it join the log's shared locks.
+    if (reader.open()) QSqlQuery(reader).exec("SELECT 1 FROM sqlite_master LIMIT 1");
+    writable.close();
+}
+
 bool Store::openSnapshot(const QString& path, QString* error) {
     const auto fail = [&](const QString& message) {
         if (error) *error = message;
@@ -266,7 +282,6 @@ std::optional<qint64> Store::unreadTotal(qint64 accountId, bool includeHidden) c
 bool Store::open(const QString& path, QString* error) {
     m_openError = OpenError::Unreadable;   // until the schema check says otherwise
     if (!connectDatabase(path, false, error)) return false;
-    if (path != ":memory:") restrictPermissions(path);
     QSqlQuery q(m_db);
     if (!q.exec("PRAGMA foreign_keys = ON"))
         qCWarning(rillStore) << "PRAGMA foreign_keys failed:" << q.lastError().text();
@@ -278,9 +293,9 @@ bool Store::open(const QString& path, QString* error) {
     // The pragma returns a row. An unfetched result keeps a statement "in progress" on this
     // connection, and Qt's QSQLITE driver then refuses to COMMIT any later transaction.
     q.finish();
-    if (!ok) m_db.close();
     m_readLaterJournal = ok;
-    if (path != ":memory:") restrictPermissions(path);   // the schema and WAL may have just created -wal/-shm
+    if (!ok) closeUnchanged(m_db, path);
+    else if (path != ":memory:") restrictPermissions(path);   // not before: a refused file keeps its permissions
     return ok;
 }
 
