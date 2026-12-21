@@ -3,11 +3,8 @@ import QtTest
 import QtWebEngine
 import Rill
 
-// From the repo root, after building with tests (omit -platform offscreen on macOS):
-// RILL_CAPTURE_DIR="$PWD/build/desktop" QT_SCALE_FACTOR=1 \
-//   QTWEBENGINE_CHROMIUM_FLAGS="--no-sandbox --disable-gpu" build/verify/tests/qml/tst_qml \
-//   -platform offscreen -input tests/qml/tst_desktop_capture.qml
-// Normal test runs exercise the same window and assertions without writing images.
+// See docs/desktop-ui-verification.md for native captures. Without RILL_CAPTURE_DIR
+// the same windows and assertions run without writing images.
 TestCase {
     id: tc
     name: "DesktopCapture"
@@ -20,31 +17,43 @@ TestCase {
     property int account: 0
     property int interval
     property bool motion
+    property bool compact
     property bool fallbackDark
+    property bool systemTheme
     function initTestCase() {
         interval = App.settings.refreshIntervalMinutes
         motion = App.settings.reduceMotion
+        compact = App.settings.compactList
         fallbackDark = Theme.dark
         App.settings.refreshIntervalMinutes = 0
         App.settings.reduceMotion = true
-        account = TestSeed.addDesktopLibrary()
-        verify(account > 0)
-        App.accountFilter = account
+        App.settings.compactList = false
+        TestSeed.setSeedSubscriptions(false)
+    }
+    // Removing the open story or changing the theme can queue new WebEngine
+    // work. Wait for Quick Test to destroy the previous window first.
+    function resetLibrary() {
+        tryCompare(tc, "readerWindow", null)
+        App.accountFilter = 0
+        TestSeed.clearDesktopLibrary(account, fallbackDark)
+        account = 0
+    }
+    function init() {
+        resetLibrary()
         App.viewMode = 1
         App.selectView(3, 0)
-        tryCompare(App.articles, "count", 12)
-        App.setStarred(App.articles.articleIdAt(1), true)
-        App.setStarred(App.articles.articleIdAt(5), true)
+        tryCompare(App.articles, "count", 0)
+        verify(!App.hasSubscriptions && !App.hasSavedItems)
     }
     function cleanupTestCase() {
-        App.accountFilter = 0
+        resetLibrary()
+        TestSeed.setSeedSubscriptions(true)
         App.viewMode = 0
         App.selectView(3, 0)
-        TestSeed.clearDesktopLibrary(account, fallbackDark)
         App.settings.refreshIntervalMinutes = interval
         App.settings.reduceMotion = motion
+        App.settings.compactList = compact
         tryCompare(App.articles, "count", 5)
-        tryCompare(tc, "readerWindow", null)
         verify(!Theme.omarchy)
         compare(Theme.dark, fallbackDark)
         compare(Theme.textSize, 12)
@@ -55,8 +64,9 @@ TestCase {
     }
 
     function appearance(dark, size) {
-        verify(TestSeed.writeDesktopTheme(dark, size))
-        tryCompare(Theme, "omarchy", true)
+        if (systemTheme) verify(TestSeed.setTheme(dark, size))
+        else verify(TestSeed.writeDesktopTheme(dark, size))
+        tryCompare(Theme, "omarchy", !systemTheme)
         tryCompare(Theme, "dark", dark)
         tryCompare(Theme, "textSize", size)
     }
@@ -107,10 +117,17 @@ TestCase {
         tryCompare(win, "active", true)
         tryCompare(focused, "activeFocus", true)
         if (pane === 2) {
-            const edge = findChild(rows.currentItem, "storyEdge")
+            const row = rows.currentItem
+            const edge = findChild(row, "storyEdge")
             verify(edge && edge.active)
             compare(edge.width, Style.desktop.rowEdge)
-            compare(edge.height, rows.currentItem.height)
+            compare(edge.height, row.height)
+            verify(row.focused && row.surface !== Theme.background)
+            for (const name of ["storySource", "storyTitle", "storyTime"]) {
+                const ink = Style.luminance(findChild(row, name).color)
+                const paper = Style.luminance(row.surface)
+                verify((Math.max(ink, paper) + 0.05) / (Math.min(ink, paper) + 0.05) >= 4.5, name)
+            }
         } else {
             const inset = Array.from(focused.children).find(child => child instanceof FocusInset)
             verify(inset && inset.active)
@@ -144,9 +161,11 @@ TestCase {
     function capture(win, name, width = 1280, height = 800) {
         compare(win.width, width)
         compare(win.height, height)
-        verify(TestSeed.capture(win, name + "-" + width + "x" + height), "Could not capture " + name)
+        compare(preview, "")
+        const file = (systemTheme ? "system-" : "") + name + "-" + width + "x" + height
+        verify(TestSeed.capture(win, file, Style.desktop.platform), "Could not capture " + file)
     }
-    function checkCompact(win, lead) {
+    function checkCompact(win, lead, name) {
         try {
             App.settings.compactList = true
             const rows = checkReader(win, lead, 2)
@@ -166,16 +185,38 @@ TestCase {
                 verify(title.mapToItem(source, 0, title.paintedHeight).y <= 0)
                 verify(source.mapToItem(row, 0, source.paintedHeight).y < row.height)
             }
-            if (Style.desktop.platform === "omarchy") capture(win, "compact")
+            if (name) capture(win, name)
         } finally {
             App.settings.compactList = false
         }
     }
-    function test_desktopCapture() {
-        // Exercise the host profile before installing the synthetic Omarchy theme.
-        verify(TestSeed.setTheme(false, 12))
-        verify(!Theme.omarchy)
-        compare(Style.desktop.platform, Qt.platform.os === "osx" ? "macos" : Qt.platform.os)
+    function test_desktopCapture_data() {
+        return [{tag: "system", system: true}, {tag: "omarchy", system: false}]
+    }
+    function test_desktopCapture(data) {
+        systemTheme = data.system
+        appearance(false, 12)
+        const host = Qt.platform.os === "osx" ? "macos" : Qt.platform.os
+        compare(Style.desktop.platform, systemTheme ? host : "omarchy")
+        const win = readers.create(1280, 800, true)
+        readerWindow = win
+        readers.activate(win)
+        tryCompare(win.parts.list, "activeFocus", true)
+        verify(Style.reduceMotion && !App.syncing)
+        compare(win.parts.list.emptyKind, "firstLaunch")
+        for (const name of ["welcomeSubscribe", "welcomeImport", "welcomeConnect"]) {
+            const action = findChild(win.parts.list, name)
+            checkReachable(win, action)
+            verify(action.Accessible.name.length > 0)
+        }
+        capture(win, "empty")
+
+        account = TestSeed.addDesktopLibrary()
+        verify(account > 0)
+        App.accountFilter = account
+        tryCompare(App.articles, "count", 12)
+        App.setStarred(App.articles.articleIdAt(1), true)
+        App.setStarred(App.articles.articleIdAt(5), true)
         const lead = App.articles.articleIdAt(0)
         const next = App.articles.articleIdAt(1)
         const story = App.articleDetails(lead)
@@ -184,28 +225,29 @@ TestCase {
         compare(Style.relativeTime(story.publishedAt), "6m")
         compare(App.articleDetails(App.articles.articleIdAt(9)).summary, "")
         verify(App.articleDetails(App.articles.articleIdAt(10)).title.length > 100)
-        const win = readers.create(1280, 800, true)
-        readerWindow = win
-        readers.activate(win)
-        tryCompare(win.parts.list, "activeFocus", true)
-        verify(Style.reduceMotion)
         keyClick(Qt.Key_J)
         checkReader(win, lead, 2)
-        capture(win, "system-light")
-        verify(TestSeed.setTheme(true, 12))
-        checkReader(win, lead, 2)
-        capture(win, "system-dark")
-        appearance(false, 12)
-        checkReader(win, lead, 2)
-        compare(Style.desktop.platform, "omarchy")
-        compare(Style.rowHeight, 79)
+        if (!systemTheme) compare(Style.rowHeight, 79)
         capture(win, "light")
+        checkCompact(win, lead, "compact-light")
         appearance(true, 12)
         const rows = checkReader(win, lead, 2)
         tryVerify(() => rows.itemAtIndex(8) && rows.itemAtIndex(8).y + rows.itemAtIndex(8).height <= rows.contentY + rows.height)
-        compare(rows.y, 49)
-        compare(rows.height, 9 * 79)
+        if (!systemTheme) {
+            compare(rows.y, 49)
+            compare(rows.height, 9 * 79)
+        }
         capture(win, "dark")
+        keyClick(Qt.Key_Comma, Qt.ControlModifier)
+        tryVerify(() => win.parts.settings.open && win.parts.settings.activeFocus)
+        capture(win, "settings")
+        keyClick(Qt.Key_Escape)
+        tryVerify(() => !win.modal && win.parts.list.activeFocus)
+        keyClick(Qt.Key_Question)
+        tryVerify(() => win.shortcutsDialog.open && win.shortcutsDialog.opacity === 1)
+        capture(win, "shortcuts")
+        keyClick(Qt.Key_Escape)
+        tryVerify(() => !win.modal && win.parts.list.activeFocus)
         // Keep the illustrated story open while showing the longest rows.
         rows.positionViewAtEnd()
         tryVerify(() => rows.atYEnd && rows.itemAtIndex(11))
@@ -215,18 +257,20 @@ TestCase {
         capture(win, "stories")
         rows.positionViewAtBeginning()
         tryVerify(() => rows.atYBeginning)
-        checkCompact(win, lead)
-        for (const platform of ["macos", "windows"]) {
-            preview = platform
-            checkReader(win, lead, 2)
-            checkProfileText(win)
-            checkCompact(win, lead)
+        checkCompact(win, lead, "compact")
+        if (!systemTheme) {
+            for (const platform of ["macos", "windows"]) {
+                preview = platform
+                checkReader(win, lead, 2)
+                checkProfileText(win)
+                checkCompact(win, lead)
+            }
+            preview = ""
+            compare(Style.desktop.platform, "omarchy")
         }
-        preview = ""
-        compare(Style.desktop.platform, "omarchy")
         appearance(true, 20)
         checkReader(win, lead, 2)
-        compare(Style.rowHeight, 132)
+        if (!systemTheme) compare(Style.rowHeight, 132)
         capture(win, "large")
         appearance(true, 12)
         win.width = 900
@@ -244,7 +288,7 @@ TestCase {
 
         appearance(true, 9)
         checkReader(win, lead, 3)
-        compare(Style.rowHeight, 79)
+        if (!systemTheme) compare(Style.rowHeight, 79)
         const toolbar = findChild(win.parts.view, "articleToolbar")
         for (const group of toolbar.children) {
             for (const button of group.children) {

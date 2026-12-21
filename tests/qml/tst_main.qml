@@ -41,6 +41,109 @@ TestCase {
         App.viewMode = 0; App.selectView(3, 0); tryCompare(App.articles, "count", 5)
     }
 
+    function test_desktopReadingRoundTrip() {
+        const motion = App.settings.reduceMotion
+        const compact = App.settings.compactList
+        App.settings.reduceMotion = true
+        App.settings.compactList = false
+        const title = "A river in the high meadows"
+        const page = TestSeed.servePage("<title>" + title + "</title><article>" + TestSeed.meadowArticleHtml()
+                                        + "<p>" + "Wildflowers line the banks of the river. ".repeat(8) + "</p></article>")
+        const feed = TestSeed.servePage("<rss><channel><title>North Country</title>"
+            + "<item><title>" + title + "</title><link>" + page + "</link>"
+            + "<description>We reached the pass at first light.</description><pubDate>Mon, 21 Dec 2026 12:49:00 GMT</pubDate></item>"
+            + "<item><title>The return of the swallows</title><link>" + TestSeed.servePage("Swallows") + "</link>"
+            + "<pubDate>Mon, 21 Dec 2026 12:00:00 GMT</pubDate></item></channel></rss>")
+        try {
+            const win = makeWin(1280, true)
+            activate(win)
+            const { list, view, settings } = win.parts
+            keyClick(Qt.Key_N, Qt.ControlModifier)
+            tryVerify(() => win.typing && win.activeFocusItem.Accessible.name === "Website or feed URL")
+            win.activeFocusItem.text = feed
+            keyClick(Qt.Key_Return)
+            tryVerify(() => !win.modal && list.activeFocus)
+            tryCompare(App.articles, "count", 7)
+            const selectedId = App.articles.articleIdAt(0)
+            const nextId = App.articles.articleIdAt(1)
+            compare(App.articleDetails(selectedId).title, title)
+            compare(App.articleDetails(nextId).title, "The return of the swallows")
+
+            keyClick(Qt.Key_Slash)
+            tryVerify(() => win.typing && win.activeFocusItem.Accessible.name === "Search")
+            for (const key of [Qt.Key_R, Qt.Key_I, Qt.Key_V, Qt.Key_E, Qt.Key_R]) keyClick(key)
+            tryCompare(App.articles, "count", 1)
+            const rows = list.children.find(item => item.model === App.articles)
+            tryVerify(() => rows.itemAtIndex(0) && rows.itemAtIndex(0).model.articleId === selectedId)
+            mouseClick(rows.itemAtIndex(0))
+            compare(win.currentArticleId, selectedId)
+            keyClick(Qt.Key_Escape)
+            tryCompare(App.articles, "count", 7)
+            keyClick(Qt.Key_J)
+            compare(win.currentArticleId, nextId)
+            keyClick(Qt.Key_K)
+            compare(win.currentArticleId, selectedId)
+            keyClick(Qt.Key_Return)
+            compare(win.focusedPane, 3)
+            readers.waitForDocument(view)
+            verify(view.displayedContent.body.includes("first light"))
+            keyClick(Qt.Key_T)
+            tryVerify(() => view.readerView && !view.readerLoading, 10000)
+            readers.waitForDocument(view)
+            verify(view.displayedContent.body.includes("Wildflowers"))
+            keyClick(Qt.Key_Left)
+            compare(view.info.url, page)
+            view.browserLoads = true // only the loopback story may load
+            keyClick(Qt.Key_Right)
+            tryVerify(() => win.browserOpen && view.browser && !view.browser.loading && view.browser.title === title)
+            keyClick(Qt.Key_Left)
+            verify(!win.browserOpen && list.activeFocus)
+            view.browserLoads = false
+            compare(win.currentArticleId, selectedId)
+            compare(win.focusedPane, 2)
+            verify(!win.parts.list.searchOpen)
+            verify(view.readerView && view.displayedContent.body.includes("Wildflowers"))
+
+            const star = findItem(view, item => item.label === "Star (S)")
+            compare(star.Accessible.name, "Star (S)")
+            mouseClick(star)
+            verify(star.Accessible.checked && App.articleDetails(selectedId).isStarred)
+            keyClick(Qt.Key_S)
+            verify(!star.Accessible.checked && !App.articleDetails(selectedId).isStarred)
+            keyClick(Qt.Key_S)
+            keyClick(Qt.Key_L)
+            tryVerify(() => App.hasSavedItems)
+            keyClick(Qt.Key_Comma, Qt.ControlModifier)
+            tryVerify(() => settings.open && settings.activeFocus)
+            const density = findItem(settings, item => item.label === "Ultra-compact list density")
+            mouseClick(density)
+            verify(density.Accessible.checked && App.settings.compactList)
+            keyClick(Qt.Key_Escape)
+            tryVerify(() => list.activeFocus && !win.modal)
+            compare(win.currentArticleId, selectedId)
+            keyClick(Qt.Key_J)
+            compare(win.currentArticleId, nextId)
+            verify(!App.articleDetails(nextId).isStarred)
+            App.selectView(2, 0) // Read Later
+            tryCompare(App.articles, "count", 1)
+            const savedId = App.articles.articleIdAt(0)
+            tryVerify(() => App.articleContent(savedId, false).body.includes("Wildflowers"), 10000)
+            win.close() // cleanup drains the renderer after removing the temporary feed
+            const state = TestSeed.reopenDesktopState(selectedId)
+            verify(!state.error, state.error)
+            compare(state.subscription, feed)
+            verify(state.read && state.starred && state.compact)
+            compare(state.savedUrl, page)
+            verify(state.savedBody.includes("Wildflowers"))
+        } finally {
+            App.articles.searchQuery = ""
+            App.settings.reduceMotion = motion
+            App.settings.compactList = compact
+            TestSeed.clearReadLater()
+            bulkFeed = TestSeed.localFeedId(feed)
+        }
+    }
+
     function test_emptySearchIsNotFirstLaunch() {
         const remote = TestSeed.addRemoteAccount()
         try {

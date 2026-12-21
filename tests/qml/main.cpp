@@ -9,6 +9,12 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
+#include <QFontDatabase>
+#include <QFontInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QSaveFile>
 #include <QDesktopServices>
 #include <QUrl>
@@ -178,20 +184,60 @@ public:
              rill::ThemeProvider& theme, const QString& themeDir, LoopbackReader& reader)
         : m_store(store), m_accountId(accountId), m_seedIds(seedIds), m_theme(theme), m_themeDir(themeDir), m_reader(reader) {}
 
-    Q_INVOKABLE bool capture(QQuickWindow* window, const QString& name) const {
+    Q_INVOKABLE bool capture(QQuickWindow* window, const QString& name, const QString& profile) {
         const auto dir = qEnvironmentVariable("RILL_CAPTURE_DIR");
         if (dir.isEmpty()) return true;
         // Qt Quick Test's grabImage(item) crops the device image to the logical
         // item bounds on high-DPI screens. Grab just this window, at native scale.
         const QImage image = window->grabWindow();
-        return image.size() == window->size() * window->effectiveDevicePixelRatio()
-            && QDir().mkpath(dir) && image.save(QDir(dir).filePath(name + ".png"));
+        const auto scale = window->effectiveDevicePixelRatio();
+        const auto file = name + ".png";
+        if (image.size() != window->size() * scale || !QDir().mkpath(dir) || !image.save(QDir(dir).filePath(file))) return false;
+        const QFontInfo font(window->property("font").value<QFont>());
+        m_captures.append(QJsonObject{
+            {"file", file}, {"profile", profile}, {"theme", m_theme.dark() ? "dark" : "light"},
+            {"density", m_controller->settings()->compactList() ? "compact" : "standard"},
+            {"textSize", m_theme.textSize()}, {"uiFont", font.family()}, {"scale", scale},
+            {"width", window->width()}, {"height", window->height()},
+            {"pixelWidth", image.width()}, {"pixelHeight", image.height()}});
+        return true;
+    }
+    bool writeCaptureManifest() const {
+        if (m_captures.isEmpty()) return true;
+        const auto revision = qEnvironmentVariable("RILL_CAPTURE_REVISION", "unrecorded");
+        const QJsonObject run{
+            {"revision", revision}, {"os", QSysInfo::prettyProductName()}, {"arch", QSysInfo::currentCpuArchitecture()},
+            {"qt", qVersion()}, {"platformPlugin", QGuiApplication::platformName()},
+            {"nerdFontFamilies", QFontDatabase::families().filter("Nerd Font", Qt::CaseInsensitive).size()},
+            {"captures", m_captures}};
+        const auto data = QJsonDocument(run).toJson();
+        QSaveFile file(QDir(qEnvironmentVariable("RILL_CAPTURE_DIR")).filePath("manifest.json"));
+        return file.open(QIODevice::WriteOnly) && file.write(data) == data.size() && file.commit();
     }
     // Sample the composited window, including overlapping panes, at a logical position.
     Q_INVOKABLE QColor windowPixel(QQuickWindow* window, const QPointF& point) const {
         const QImage image = window->grabWindow();
         const QPoint pixel = (point * window->effectiveDevicePixelRatio()).toPoint();
         return image.valid(pixel) ? image.pixelColor(pixel) : QColor{};
+    }
+    Q_INVOKABLE QString meadowArticleHtml() const { return meadowArticle(); }
+    // Read the committed library through a new connection and bypass QSettings' shared
+    // per-path cache. A new Main window alone still sees the live controller's state.
+    Q_INVOKABLE QVariantMap reopenDesktopState(qint64 articleId) const {
+        rill::Store reopened;
+        QString error;
+        if (!reopened.openSnapshot(m_store.databasePath(), &error)) return {{"error", error}};
+        const auto article = reopened.article(articleId);
+        const auto saved = reopened.articles({rill::ViewKind::ReadLater});
+        if (!article || saved.size() != 1) return {};
+        const auto feed = reopened.feed(article->feedId);
+        QTemporaryDir tmp;
+        const auto ini = tmp.filePath("settings.ini");
+        const auto original = QFileInfo(m_store.databasePath()).dir().filePath("settings.ini");
+        if (!feed || !tmp.isValid() || !QFile::copy(original, ini)) return {};
+        Settings settings(ini);
+        return {{"subscription", feed->url}, {"read", article->isRead}, {"starred", article->isStarred},
+                {"compact", settings.compactList()}, {"savedUrl", saved.first().url}, {"savedBody", saved.first().contentHtml}};
     }
     Q_INVOKABLE qint64 addDesktopLibrary() {
         const QDateTime now(QDate(2026, 12, 21), QTime(12, 55));
@@ -264,15 +310,20 @@ public:
         return id && m_store.upsertFeed(feed) ? id : 0;
     }
 
-    // Exercise a real first launch in the shared in-memory library. Re-create the
+    // Exercise a real first launch in the shared temporary library. Re-create the
     // seed's IDs for later tests even if an assertion stops a first-launch test.
     Q_INVOKABLE void setSeedSubscriptions(bool present) {
         if (present) {
             m_seedIds = seed(m_store);
             return;
         }
-        for (const auto id : std::as_const(m_seedIds))
-            if (const auto article = m_store.article(id)) m_store.removeFeed(article->feedId);
+        for (const auto id : std::as_const(m_seedIds)) {
+            const auto article = m_store.article(id);
+            if (!article) continue;
+            const auto feed = m_store.feed(article->feedId);
+            m_store.removeFeed(article->feedId);
+            if (feed && feed->folderId) m_store.removeFolder(*feed->folderId);
+        }
         m_seedIds.clear();
     }
     Q_INVOKABLE void resetArticles() {
@@ -534,6 +585,7 @@ private:
     LoopbackReader& m_reader;
     AppController* m_controller = nullptr;
     QStringList m_opened;
+    QJsonArray m_captures;
 };
 }
 
@@ -543,10 +595,10 @@ int main(int argc, char** argv) {
     QGuiApplication app(argc, argv);
     QGuiApplication::setApplicationName("rill-qml-tests");
 
-    rill::Store store;
-    if (!store.open(":memory:")) return 2;
     QTemporaryDir tmp;
     if (!tmp.isValid() || !QDir(tmp.path()).mkdir("theme")) return 2;
+    rill::Store store;
+    if (!store.open(tmp.filePath("library.db"))) return 2;
     Settings settings(tmp.filePath("settings.ini"));
     settings.setViewMode(0);                        // All: the tests count the seed's 5 rows; mode tests set and restore it
     rill::ThemeProvider theme(tmp.path());
@@ -576,6 +628,10 @@ int main(int argc, char** argv) {
     for (const char* scheme : {"http", "https", "mailto"}) QDesktopServices::setUrlHandler(scheme, &testSeed, "openUrl");
     const int rc = quick_test_main(argc, argv, "rillqml", QUICK_TEST_SOURCE_DIR);
     for (const char* scheme : {"http", "https", "mailto"}) QDesktopServices::unsetUrlHandler(scheme);
+    if (!rc && !testSeed.writeCaptureManifest()) {
+        qWarning() << "Could not write desktop capture manifest";
+        return 2;
+    }
     return rc;
 }
 #include "main.moc"
