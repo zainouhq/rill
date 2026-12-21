@@ -41,6 +41,7 @@ Rectangle {
     property alias viewSwitch: viewSwitch
     readonly property int currentIndex: list.currentIndex
     signal articleActivated(var id)
+    signal deleteRequested(var id)
     signal focusRequested()
     readonly property bool menuOpen: articleMenu.opened       // the context menu keeps the keys
     property alias contextMenu: articleMenu
@@ -102,6 +103,15 @@ Rectangle {
         list.currentIndex = App.articles.rowForArticle(id)
         if (list.currentIndex >= 0) list.positionViewAtIndex(list.currentIndex, ListView.Contain)
     }
+    // The article to select once `id` is gone: the one below it, or above it at the end of the list.
+    function neighborOf(id) {
+        let row = App.articles.rowForArticle(id)
+        if (row < 0) return 0
+        App.articles.ensureRow(row + 1)
+        if (row + 1 < list.count) return App.articles.articleIdAt(row + 1)
+        if (row === 0) row = App.articles.fetchNewer()
+        return row > 0 ? App.articles.articleIdAt(row - 1) : 0
+    }
     // The context menu of the article at `row`, under the pointer (x, y in the row) or, from the keyboard, under the
     // row. It acts on that article whatever is selected when an item is chosen.
     function openMenu(row, item, x, y) {
@@ -117,6 +127,7 @@ Rectangle {
         articleMenu.canCopySite = d.canCopySite
         articleMenu.canCopyFeed = d.canCopyFeed
         articleMenu.canRefresh = d.canRefresh
+        articleMenu.canDelete = d.canDelete
         if (!item) {
             list.positionViewAtIndex(row, ListView.Contain)
             item = list.itemAtIndex(row)
@@ -404,6 +415,7 @@ Rectangle {
         property bool canCopySite: false
         property bool canCopyFeed: false
         property bool canRefresh: false
+        property bool canDelete: false
         background: Rectangle { implicitWidth: Style.fit(240); color: Theme.darkBackground; border.width: 1; border.color: Theme.withAlpha(Theme.foreground, Style.borderAlpha) }
         MenuEntry { objectName: "goToFeed"; icon.source: Icons.rss; text: "Go to " + (articleMenu.feedTitle || "feed"); enabled: articleMenu.canGoToFeed; implicitWidth: Style.fit(240)
                     onTriggered: pane.goToFeed(articleMenu.articleId) }
@@ -420,6 +432,8 @@ Rectangle {
         MenuEntry { objectName: "markBelow"; icon.source: Icons.check; enabled: articleMenu.belowCount > 0
                     text: articleMenu.belowCount > 0 ? "Mark " + articleMenu.belowCount + " below as read" : "Mark below as read"
                     onTriggered: App.markReadAround(articleMenu.articleId, false) }
+        MenuEntry { objectName: "deleteSaved"; icon.source: Icons.trash; text: "Delete from Read Later…"; visible: articleMenu.canDelete
+                    onTriggered: pane.deleteRequested(articleMenu.articleId) }
     }
     component EmptyAction: ToolButton {
         required property Item nextControl

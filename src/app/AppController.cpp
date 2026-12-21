@@ -1148,7 +1148,7 @@ QVariantMap AppController::articleMenu(const QVariant& articleId) {
     return {{"id", itemKey(article->id)}, {"feedId", itemKey(feed->id)}, {"feedTitle", saved ? account->name : displayTitle(*feed)},
             {"canGoToFeed", true}, {"canRefresh", !saved && m_engine.refreshes(*account)},
             {"siteUrl", site}, {"canCopySite", !site.isEmpty()}, {"feedUrl", address}, {"canCopyFeed", !address.isEmpty()},
-            {"canMarkRead", articleActions(*account).read},
+            {"canMarkRead", articleActions(*account).read}, {"canDelete", saved},
             {"above", m_around ? int(m_around->above.size()) : 0}, {"below", m_around ? int(m_around->below.size()) : 0}};
 }
 
@@ -1881,6 +1881,30 @@ bool AppController::saveReadLater(const QString& url, Callback<SavedLink> done) 
         done(Result<SavedLink>::success({id, false, saved && !saved->readerHtml.isEmpty(), r.error}));
     });
     return true;
+}
+
+QVariantMap AppController::savedArticle(const QVariant& articleId) const {
+    const auto article = m_store.article(articleId.toLongLong());
+    const auto feed = article ? m_store.feed(article->feedId) : std::nullopt;
+    const auto account = feed ? m_store.account(feed->accountId) : std::nullopt;
+    if (!account || account->kind != "readlater") return {};
+    // Unreadable highlights are unknown, not absent: the prompt must not promise there are none.
+    const auto highlights = m_store.highlights(article->id);
+    const auto notes = highlights ? std::count_if(highlights->cbegin(), highlights->cend(),
+                                                  [](const HighlightRecord& h) { return !h.note.isEmpty(); }) : -1;
+    return {{"id", itemKey(article->id)}, {"title", article->title},
+            {"highlights", highlights ? int(highlights->size()) : -1}, {"notes", int(notes)}};
+}
+
+QString AppController::removeSavedArticle(const QVariant& articleId) {
+    if (m_store.publishingImport()) return QStringLiteral("Wait for the import to finish, then try again.");
+    const auto id = articleId.toLongLong();
+    const auto images = savedPageImages(id);
+    if (!m_store.removeSavedItem(id))
+        return m_store.article(id) ? QStringLiteral("Could not delete the article.")
+                                   : QStringLiteral("This article is no longer in the library.");
+    savedPageChanged(id, images);
+    return {};
 }
 
 bool AppController::addReadLater(const QString& url) {

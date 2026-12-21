@@ -54,8 +54,9 @@ ApplicationWindow {
                                    && ("cursorPosition" in activeFocusItem)
     readonly property bool modal: dialogs.open
     property bool browsingSidebar: false                      // J/K moving through the sidebar: select, don't navigate
-    property string confirmAction: ""                         // what the open confirm dialog does: "markAllRead" | "removeAccount"
+    property string confirmAction: ""                         // what the open confirm dialog does: "markAllRead" | "removeAccount" | "deleteSaved"
     property var confirmAccountId: 0
+    property var confirmArticleId: 0
 
     // The article's web page in the article pane (Right from the list). In three-pane mode it hides
     // the accounts pane and sidebar for as long as it is open, without touching accountsVisible or
@@ -312,6 +313,7 @@ ApplicationWindow {
         ArticleList {
             id: articleList
             searchHost: windowsToolbar.searchHost
+            onDeleteRequested: id => win.requestDeleteSaved(id)
             headerHost: Style.desktop.macOS ? macToolbar.listHost : null
             // Reparenting into the header moves the buttons ahead of the list in Qt's Tab chain.
             viewSwitch.nextControl: headerHost && articleView.toolbar.visible ? articleView.toolbar.firstControl : null
@@ -574,6 +576,33 @@ ApplicationWindow {
         const changed = searching ? App.confirmMarkAllRead() : App.markAllRead(App.viewKind, App.viewId)
         if (changed > 0 && skipped) App.toast("Articles in read-only accounts stayed unread.")
     }
+    // Deleting takes the tags, highlights and notes along and cannot be undone, so it always asks.
+    function requestDeleteSaved(id) {
+        const d = App.savedArticle(id)
+        if (!d.id) return
+        const title = d.title.length > 120 ? d.title.slice(0, 119) + "…" : d.title
+        const some = (n, what) => n + " " + what + (n === 1 ? "" : "s")
+        confirmAction = "deleteSaved"
+        confirmArticleId = d.id
+        confirm.message = "Delete “" + title + "” from Read Later?"
+            + (d.highlights < 0 ? " Any highlights and notes on it will be deleted too."
+               : d.highlights ? " Its " + some(d.highlights, "highlight") + (d.notes ? " and " + some(d.notes, "note") : "") + " will be deleted too." : "")
+            + " This can't be undone."
+        confirm.show()
+    }
+    function deleteSaved(id) {
+        const open = String(id) === String(currentArticleId)
+        const next = open ? articleList.neighborOf(id) : 0
+        const error = App.removeSavedArticle(id)
+        if (error) { App.toast(error); return }
+        if (!open) return
+        // Shown as a selection, without marking it read: deleting one article says nothing about the next.
+        if (next) articleList.select(next)
+        currentArticleId = next
+        if (next) return
+        if (browserOpen) closeBrowser()
+        if (focusedPane === 3) ensureFocusVisible(2)
+    }
     // One action per open dialog: it is cleared on the first accept (and on close), so a second
     // accept from a double click does nothing instead of falling through to another action.
     Connections { target: confirm
@@ -582,6 +611,7 @@ ApplicationWindow {
             win.confirmAction = ""
             if (action === "removeAccount") App.removeAccount(win.confirmAccountId)
             else if (action === "markAllRead") App.confirmMarkAllRead()
+            else if (action === "deleteSaved") win.deleteSaved(win.confirmArticleId)
         } }
     Banner {
         id: banner
@@ -679,6 +709,10 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+M"; enabled: win.arrowsEnabled && win.focusedPane === 1; onActivated: sidebar.startMove(App.sidebar.rowForView(App.viewKind, App.viewId)) }
     Shortcut { sequence: "F2"; enabled: win.arrowsEnabled && win.focusedPane === 1; onActivated: sidebar.manageCurrent(false) }
     Shortcut { sequence: "Delete"; enabled: win.arrowsEnabled && win.focusedPane === 1; onActivated: sidebar.manageCurrent(true) }
+    // The open article, as S and M. The web page keeps its own Delete.
+    Shortcut { sequence: "Delete"; autoRepeat: false
+               enabled: win.arrowsEnabled && win.focusedPane >= 2 && !win.browserOpen && articleView.info.saved === true
+               onActivated: win.requestDeleteSaved(win.currentArticleId) }
     Shortcut { sequences: ["Ctrl+N", "Meta+N"]; enabled: !win.modal; onActivated: addFeed.show() }
     // The view-mode switch, left to right: Starred, Unread, All.
     Shortcut { sequences: ["Ctrl+1"]; enabled: win.readerEnabled; onActivated: articleList.viewSwitch.selectMode(2) }

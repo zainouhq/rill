@@ -206,6 +206,10 @@ public:
     Q_INVOKABLE QVariantMap addHighlight(const QVariant& articleId, const QString& text, int start, int end);
     Q_INVOKABLE QString setHighlightNote(const QVariant& highlightId, const QString& note);
     Q_INVOKABLE QString removeHighlight(const QVariant& highlightId);
+    // What deleting a saved article would take with it: {id, title, highlights, notes}. Empty for any other article.
+    Q_INVOKABLE QVariantMap savedArticle(const QVariant& articleId) const;
+    // Deletes the article with its tags, highlights and stored images. Answers an error, empty on success.
+    Q_INVOKABLE QString removeSavedArticle(const QVariant& articleId);
     Q_INVOKABLE void handleInstanceMessage(const QString& line);
     void setMinifluxKeyring(std::shared_ptr<rill::MinifluxKeyring> keys) { m_minifluxKeys = std::move(keys); }
     // Today follows this clock's calendar day, in the time zone of the times it returns. The day is

@@ -2587,6 +2587,99 @@ TestCase {
         keyClick(Qt.Key_Z, Qt.ControlModifier)
         compare(App.unreadCountInView(3, 0), 3)
     }
+    // RILL-88: Delete asks, then removes the open saved article and selects the one below it, still unread; at the
+    // end of the list the one above. Cancel keeps everything, and a feed article ignores the key.
+    function test_deleteSavedArticle_data() {
+        return [{ tag: "three panes", width: 1400 }, { tag: "stack", width: 600 }]
+    }
+    function test_deleteSavedArticle(data) {
+        const win = makeWin(data.width, true)
+        const p = win.parts
+        activate(win)
+        try {
+            p.list.activate(0)
+            win.focusPane(3)
+            keyClick(Qt.Key_Delete)
+            verify(!win.confirmDialog.open)                     // a feed article
+            for (const t of ["One", "Two", "Three"]) verify(TestSeed.saveLink("https://saved.example/" + t, t) > 0)
+            App.selectView(2, 0)
+            tryCompare(App.articles, "count", 3)
+            win.focusPane(2)
+            const order = [0, 1, 2].map(i => App.articles.articleIdAt(i))
+            p.list.activate(1)
+            win.focusPane(3)
+            const unread = App.unreadCountInView(2, 0)
+            keyClick(Qt.Key_Delete)
+            tryCompare(win.confirmDialog, "open", true)
+            verify(win.confirmDialog.message.includes(App.articleDetails(order[1]).title))
+            keyClick(Qt.Key_Escape)
+            tryCompare(win.confirmDialog, "open", false)
+            compare(App.articles.count, 3)
+            compare(win.currentArticleId, order[1])
+
+            tryVerify(() => win.keysEnabled)
+            keyClick(Qt.Key_Delete)
+            tryCompare(win.confirmDialog, "open", true)
+            keyClick(Qt.Key_Return)
+            compare(App.articles.count, 2)
+            compare(win.currentArticleId, order[2])             // below it
+            compare(p.list.currentArticleId, order[2])
+            wait(50)                                            // the list applies a removed row at its next layout
+            compare(p.list.currentIndex, 1)
+            compare(p.view.info.title, App.articleDetails(order[2]).title)
+            verify(!App.articleDetails(order[2]).isRead)
+            compare(App.unreadCountInView(2, 0), unread)        // the deleted one was read already
+            tryVerify(() => win.keysEnabled)
+            compare(win.focusedPane, 3)
+
+            keyClick(Qt.Key_Delete)
+            tryCompare(win.confirmDialog, "open", true)
+            win.confirmDialog.accept()
+            compare(win.currentArticleId, order[0])             // the last row: above it
+            tryVerify(() => win.keysEnabled)
+            keyClick(Qt.Key_Delete)
+            tryCompare(win.confirmDialog, "open", true)
+            win.confirmDialog.accept()
+            compare(App.articles.count, 0)
+            compare(win.currentArticleId, 0)
+            compare(win.focusedPane, 2)                         // nothing to read: back to the list
+        } finally {
+            TestSeed.clearReadLater()
+        }
+    }
+    // From the menu of another row: the open article stays open, selected and unread neighbors stay as they are.
+    function test_deleteAnotherSavedArticleFromTheMenu() {
+        const win = makeWin(1400, true)
+        const p = win.parts
+        activate(win)
+        try {
+            p.list.openMenu(0)
+            const entry = () => { const m = p.list.contextMenu; for (let i = 0; i < m.count; ++i) if (m.itemAt(i).objectName === "deleteSaved") return m.itemAt(i) }
+            tryCompare(p.list.contextMenu, "opened", true)
+            verify(!entry().visible)                            // a feed article
+            p.list.contextMenu.close()
+            tryCompare(p.list.contextMenu, "opened", false)
+
+            for (const t of ["One", "Two", "Three"]) verify(TestSeed.saveLink("https://saved.example/" + t, t) > 0)
+            App.selectView(2, 0)
+            tryCompare(App.articles, "count", 3)
+            p.list.activate(2)
+            const open = win.currentArticleId, gone = App.articles.articleIdAt(0)
+            p.list.openMenu(0)
+            tryCompare(p.list.contextMenu, "opened", true)
+            verify(entry().visible)
+            entry().triggered()
+            p.list.contextMenu.close()
+            tryCompare(win.confirmDialog, "open", true)
+            win.confirmDialog.accept()
+            compare(App.articles.rowForArticle(gone), -1)
+            compare(win.currentArticleId, open)
+            compare(p.list.currentArticleId, open)
+            tryCompare(p.list, "currentIndex", App.articles.rowForArticle(open))
+        } finally {
+            TestSeed.clearReadLater()
+        }
+    }
     // In stack mode Escape goes back a pane; with the article menu open it only closes the menu.
     function test_escapeClosesOnlyTheArticleMenu() {
         const win = makeWin(600, true)
