@@ -121,6 +121,9 @@ FocusScope {
                                     glyph: modelData
                                     label: modelData + " reading style"
                                     active: App.settings.readingStyle === modelData.toLowerCase()
+                                    Accessible.role: Accessible.RadioButton
+                                    Accessible.checked: active
+                                    Accessible.onToggleAction: Accessible.pressAction()
                                     onClicked: App.settings.readingStyle = modelData.toLowerCase()
                                 }
                             }
