@@ -47,14 +47,9 @@ TestCase {
         App.settings.reduceMotion = true
         App.settings.compactList = false
         const title = "A river in the high meadows"
-        const page = TestSeed.servePage("<title>" + title + "</title><article>" + TestSeed.meadowArticleHtml()
-                                        + "<p>" + "Wildflowers line the banks of the river. ".repeat(8) + "</p></article>")
-        const feed = TestSeed.servePage("<rss><channel><title>North Country</title>"
-            + "<item><title>" + title + "</title><link>" + page + "</link>"
-            + "<description>We reached the pass at first light.</description><pubDate>Mon, 21 Dec 2026 12:49:00 GMT</pubDate></item>"
-            + "<item><title>The return of the swallows</title><link>" + TestSeed.servePage("Swallows") + "</link>"
-            + "<pubDate>Mon, 21 Dec 2026 12:00:00 GMT</pubDate></item></channel></rss>")
+        const { feed, page } = TestSeed.desktopFeed()
         try {
+            verify(feed && page, "The local test feed could not start")
             const win = makeWin(1280, true)
             activate(win)
             const { list, view, settings } = win.parts

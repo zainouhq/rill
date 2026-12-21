@@ -17,6 +17,7 @@
 #include <QJsonObject>
 #include <QSaveFile>
 #include <QSysInfo>
+#include <QTextStream>
 #include <QDesktopServices>
 #include <QUrl>
 #include <QTimeZone>
@@ -228,7 +229,21 @@ public:
         const QPoint pixel = (point * window->effectiveDevicePixelRatio()).toPoint();
         return image.valid(pixel) ? image.pixelColor(pixel) : QColor{};
     }
-    Q_INVOKABLE QString meadowArticleHtml() const { return meadowArticle(); }
+    // Both Quick Test and the packaged application can subscribe to this same
+    // loopback feed. Only the full page contains the text checked after saving.
+    Q_INVOKABLE QVariantMap desktopFeed() {
+        const auto page = servePage(QStringLiteral("<title>A river in the high meadows</title><article>%1<p>%2</p></article>")
+            .arg(meadowArticle(), QStringLiteral("Wildflowers line the banks of the river. ").repeated(8)));
+        const auto feed = servePage(QStringLiteral(
+            "<rss><channel><title>North Country</title>"
+            "<item><title>A river in the high meadows</title><link>%1</link>"
+            "<description>We reached the pass at first light.</description><pubDate>Mon, 21 Dec 2026 12:49:00 GMT</pubDate></item>"
+            "<item><title>The return of the swallows</title><link>%2</link>"
+            "<pubDate>Mon, 21 Dec 2026 12:00:00 GMT</pubDate></item></channel></rss>")
+            .arg(page, servePage("Swallows")));
+        if (!m_server.isListening()) return {};
+        return {{"feed", feed}, {"page", page}};
+    }
     // Read the committed library through a new connection and bypass QSettings' shared
     // per-path cache. A new Main window alone still sees the live controller's state.
     Q_INVOKABLE QVariantMap reopenDesktopState(qint64 articleId) const {
@@ -629,6 +644,12 @@ int main(int argc, char** argv) {
     const qint64 localAccountId = store.accountByKind("local")->id;
     TestSeed testSeed(store, localAccountId, seedIds, theme, tmp.filePath("theme"), reader);
     testSeed.setController(&controller);
+    if (app.arguments().mid(1) == QStringList{"--serve-desktop-feed"}) {
+        const auto feed = testSeed.desktopFeed().value("feed").toString();
+        if (feed.isEmpty()) return 2;
+        QTextStream(stdout) << feed << Qt::endl;
+        return app.exec();
+    }
 
     qmlRegisterSingletonInstance("Rill", 1, 0, "Theme", &theme);
     qmlRegisterSingletonInstance("Rill", 1, 0, "App", &controller);
