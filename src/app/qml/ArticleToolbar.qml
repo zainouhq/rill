@@ -16,7 +16,8 @@ Rectangle {
     readonly property real inset: grouped ? (width < 460 ? 14 : 26)
                                          : Math.max(0, Math.min(columnInset, (width - reading.width - gap - actions.width - links.width - 24) / 2))
     readonly property int gap: grouped ? 0 : width < 440 ? 4 : 10
-    function focusFirst() { (reader.enabled ? reader : bionicButton).forceActiveFocus(Qt.TabFocusReason) }
+    readonly property Item firstControl: reader.enabled ? reader : bionicButton
+    property Item nextControl
     signal readerToggled()
     signal bionicToggled()
     signal starToggled()
@@ -97,7 +98,12 @@ Rectangle {
         anchors { right: parent.right; rightMargin: bar.inset; verticalCenter: parent.verticalCenter }
         spacing: bar.gap
         StoryButton { iconSource: Icons.link; label: "Copy link (Shift+C)"; onClicked: bar.copyRequested() }
-        StoryButton { iconSource: Icons.external; label: "Open in browser (V) · background (B)"; onClicked: bar.openRequested(false) }
+        StoryButton {
+            iconSource: Icons.external
+            label: "Open in browser (V) · background (B)"
+            KeyNavigation.tab: bar.nextControl
+            onClicked: bar.openRequested(false)
+        }
     }
     Text {
         anchors { left: bar.grouped ? reading.right : actions.right; right: bar.grouped ? actions.left : links.left; margins: 8; verticalCenter: parent.verticalCenter }

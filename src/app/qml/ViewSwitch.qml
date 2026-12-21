@@ -8,6 +8,7 @@ Rectangle {
     property alias starred: starredButton
     property alias unread: unreadButton
     property alias all: allButton
+    property Item nextControl
     readonly property bool segmented: Style.desktop.macOS
     height: segmented ? Math.max(50, Style.navigationFooterHeight) : Style.navigationFooterHeight
     color: Theme.background
@@ -75,6 +76,6 @@ Rectangle {
         anchors { verticalCenter: parent.verticalCenter; horizontalCenter: parent.horizontalCenter }
         Segment { id: starredButton; mode: 2; title: "Starred"; symbol: Icons.starOutline }
         Segment { id: unreadButton; mode: 1; title: "Unread"; symbol: Icons.circle }
-        Segment { id: allButton; mode: 0; title: "All"; symbol: Icons.list }
+        Segment { id: allButton; mode: 0; title: "All"; symbol: Icons.list; KeyNavigation.tab: bar.nextControl }
     }
 }

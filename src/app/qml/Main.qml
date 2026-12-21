@@ -245,6 +245,8 @@ ApplicationWindow {
         ArticleList {
             id: articleList
             headerHost: Style.desktop.macOS ? macToolbar.listHost : null
+            // Reparenting into the header moves the buttons ahead of the list in Qt's Tab chain.
+            viewSwitch.nextControl: headerHost && articleView.toolbar.visible ? articleView.toolbar.firstControl : null
             enabled: panes.exposed.includes(2)
             viewTitle: sidebar.viewTitle
             onSearchRequested: win.openSearch()

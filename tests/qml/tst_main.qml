@@ -209,6 +209,13 @@ TestCase {
             compare(TestSeed.takeCopies(), [App.articleDetails(id).url, App.articleDetails(id).url])
             const modes = win.parts.list.viewSwitch
             verify(modes.segmented && !modes.showIcons)
+            modes.all.forceActiveFocus()
+            keyClick(Qt.Key_Tab)
+            compare(win.activeFocusItem.iconSource, Icons.reader)
+            compare(win.focusedPane, 3)
+            keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+            verify(modes.all.activeFocus)
+            compare(win.focusedPane, 2)
             for (const [button, key, mode] of [[modes.starred, Qt.Key_1, 2], [modes.unread, Qt.Key_2, 1], [modes.all, Qt.Key_3, 0]]) {
                 mouseClick(button)
                 compare(App.viewMode, mode)
@@ -250,6 +257,14 @@ TestCase {
             win.showArticle(saved)
             readers.waitForDocument(win.parts.view)
             const toolbar = win.parts.view.toolbar
+            win.focusPane(3)
+            for (const icon of [Icons.reader, Icons.bionic, Icons.starOutline, Icons.check, Icons.bookmark,
+                                Icons.tag, Icons.highlight, Icons.link, Icons.external]) {
+                keyClick(Qt.Key_Tab)
+                compare(win.activeFocusItem.iconSource, icon)
+            }
+            keyClick(Qt.Key_Tab)
+            verify(within(win.activeFocusItem, win.parts.view), "Tab reaches the article after its commands")
             for (const width of [1280, 1100, 1099, 700, 699, 480]) {
                 win.width = width
                 tryCompare(win.header, "width", width)
@@ -1359,6 +1374,10 @@ TestCase {
         verify(win.menuOpen); verify(!win.keysEnabled)
         keyClick(Qt.Key_A)                              // mark all read: not behind the menu
         keyClick(Qt.Key_J)
+        keyClick(Qt.Key_F, Qt.ControlModifier)
+        keyClick(Qt.Key_1, Qt.ControlModifier)
+        verify(!p.list.searchOpen)
+        compare(App.viewMode, 0)
         compare(App.unreadCountInView(3, 0), 3)
         compare(p.list.currentArticleId, App.articles.articleIdAt(1))
         keyClick(Qt.Key_Escape)

@@ -9,7 +9,7 @@ Rectangle {
     property Item toolbarHost
     property alias toolbar: toolbar
     Keys.onTabPressed: event => {
-        if (toolbarHost && toolbar.visible) toolbar.focusFirst()
+        if (toolbarHost && toolbar.visible) toolbar.firstControl.forceActiveFocus(Qt.TabFocusReason)
         else event.accepted = false
     }
     property var articleId: 0
@@ -623,6 +623,7 @@ Rectangle {
             parent: pane.toolbarHost || toolbarSpace
             anchors.fill: parent
             grouped: !!pane.toolbarHost
+            nextControl: !grouped ? null : loadImages.visible && loadImages.enabled ? loadImages : pane.scrollTarget()
             visible: pane.articleId > 0 && !pane.articleRemoved
             columnInset: pane.browserOpen ? 20 : header.x
             info: pane.info
