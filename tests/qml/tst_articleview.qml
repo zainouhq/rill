@@ -1808,11 +1808,15 @@ Item {
                            + '<p id="long">See https://example.test/' + "a-very-long-path-segment".repeat(12) + " and " + "Donaudampfschifffahrtsgesellschaft".repeat(6)
                            + " or <code>" + "unbroken_identifier_".repeat(15) + "</code>.</p>"
                 open(fixture("Layout", html, "https://example.test/layout"))
-                tryVerify(() => appJs("innerWidth") <= data.width, 3000)
+                tryVerify(() => view.shownDocument === String(view.renderGeneration) && !view.settling
+                             && Math.abs(appJs("innerWidth") - data.width) <= 1, 5000)
+                // Chromium snaps CSS borders to device pixels. Measure a plain
+                // 2px control in the same viewport, including fractional scales.
                 const m = appJs("(function(){const col=document.querySelector('.rill-body'),c=col.getBoundingClientRect(),r=e=>document.getElementById(e).getBoundingClientRect(),"
                               + "pre=document.getElementById('code'),q=getComputedStyle(document.getElementById('quote')),probe=document.createElement('span');"
-                              + "probe.style.cssText='position:absolute;width:1ch';col.appendChild(probe);const ch=probe.getBoundingClientRect().width;probe.remove();"
-                              + "return {page:document.scrollingElement.scrollWidth,inner:innerWidth,colLeft:c.left,colRight:c.right,colWidth:c.width,ch:ch,"
+                              + "probe.style.cssText='position:absolute;width:1ch';col.appendChild(probe);const ch=probe.getBoundingClientRect().width;"
+                              + "probe.style.borderRight='2px solid';const border=getComputedStyle(probe).borderRightWidth;probe.remove();"
+                              + "return {page:document.scrollingElement.scrollWidth,inner:innerWidth,colLeft:c.left,colRight:c.right,colWidth:c.width,ch:ch,border:border,"
                               + "preWidth:r('code').width,preScrolls:pre.scrollWidth>pre.clientWidth,imgWidth:r('img').width,imgRight:r('img').right,"
                               + "rtlRight:r('rtl').right,rtlLeft:r('rtl').left,ltrLeft:r('ltr').left,quoteRight:q.borderRightWidth,quoteLeft:q.borderLeftWidth,"
                               + "lineHeight:getComputedStyle(document.getElementById('ltr')).lineHeight,bionic:document.querySelectorAll('b.rb').length}})()")
@@ -1825,7 +1829,8 @@ Item {
                 verify(m.preWidth <= m.colWidth + 0.5 && m.preScrolls, "code block: " + JSON.stringify(m))
                 verify(m.imgWidth <= m.colWidth + 0.5 && m.imgRight <= m.colRight + 0.5, "image: " + JSON.stringify(m))
                 verify(Math.abs(m.rtlRight - m.colRight) < 1 && Math.abs(m.ltrLeft - m.colLeft) < 1, "text sides: " + JSON.stringify(m))
-                compare(m.quoteRight, "2px"); compare(m.quoteLeft, "0px")
+                verify(parseFloat(m.border) > 0)
+                compare(m.quoteRight, m.border); compare(m.quoteLeft, "0px")
                 compare(m.lineHeight, (17 * 1.4).toFixed(1).replace(/\.0$/, "") + "px")
                 compare(m.bionic > 0, data.bionic)
             } finally {
