@@ -298,15 +298,29 @@ TestCase {
         const win = readers.create(1280, 800, true)
         readerWindow = win
         readers.activate(win)
-        tryCompare(win.parts.list, "activeFocus", true)
+        tryCompare(findChild(win.contentItem, "welcomeSubscribe"), "activeFocus", true)
         verify(Style.reduceMotion && !App.syncing)
         compare(win.parts.list.emptyKind, "firstLaunch")
         for (const name of ["welcomeSubscribe", "welcomeImport", "welcomeConnect"]) {
-            const action = findChild(win.parts.list, name)
+            const action = findChild(win.contentItem, name)
             checkReachable(win, action)
             verify(action.Accessible.name.length > 0)
         }
         capture(win, "empty")
+        win.width = win.minimumWidth
+        win.height = win.minimumHeight
+        appearance(false, 20)
+        const welcome = findChild(win.contentItem, "firstLaunch")
+        tryCompare(welcome, "width", 480)
+        tryCompare(welcome, "height", 400)
+        tryVerify(() => welcome.contentHeight <= welcome.height)
+        checkReachable(win, findChild(welcome, "welcomeSettings"))
+        capture(win, "empty", 480, 400)
+        appearance(false, 12)
+        win.width = 1280
+        win.height = 800
+        tryCompare(welcome, "width", 1280)
+        tryCompare(welcome, "height", 800)
 
         account = TestSeed.addDesktopLibrary()
         verify(account > 0)

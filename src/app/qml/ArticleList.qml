@@ -11,9 +11,6 @@ Rectangle {
     readonly property Item firstControl: search.open ? search.inputControl : openSearch
     readonly property int rowHeight: Style.rowHeight
     signal searchRequested()
-    signal subscribeRequested()
-    signal importRequested()
-    signal connectRequested()
     // The sidebar can hide an entire library in Unread or Starred. A search
     // within that view still has its own recovery action.
     readonly property string emptyKind: {
@@ -382,7 +379,7 @@ Rectangle {
         objectName: "retryRefresh"
         // Link the window header to the list actions. KeyNavigation skips
         // hidden buttons in both directions as the results change.
-        KeyNavigation.tab: listHeader.nextControl ? welcomeSubscribe : null
+        KeyNavigation.tab: listHeader.nextControl ? clearSearch : null
         anchors { left: parent.left; right: parent.right; bottom: viewSwitch.top }
         visible: list.count > 0 && list.model.loadFailed
         height: visible ? Math.max(32, implicitHeight + 10) : 0
@@ -440,7 +437,7 @@ Rectangle {
     Flickable {
         id: empty
         anchors.fill: list
-        visible: pane.emptyKind !== ""
+        visible: pane.emptyKind !== "" && pane.emptyKind !== "firstLaunch"
         clip: true
         contentHeight: actions.height + 16
         interactive: contentHeight > height
@@ -452,15 +449,14 @@ Rectangle {
         }
         Column {
             id: actions
-            readonly property bool welcome: pane.emptyKind === "firstLaunch"
             anchors.horizontalCenter: parent.horizontalCenter
             y: Math.max(8, (empty.height - height) / 2)
-            width: Math.min(Style.fit(welcome ? 276 : 228), empty.width - 32)
+            width: Math.min(Style.fit(228), empty.width - 32)
             spacing: 8
             Icon {
                 anchors.horizontalCenter: parent.horizontalCenter
-                size: actions.welcome ? Math.min(42, Style.fit(32)) : Style.fit(20)
-                source: pane.emptyKind === "firstLaunch" ? Icons.rss : pane.emptyKind === "noMatches" ? Icons.search
+                size: Style.fit(20)
+                source: pane.emptyKind === "noMatches" ? Icons.search
                       : pane.emptyKind === "loadFailed" ? Icons.warning : pane.emptyKind === "caughtUp" ? Icons.check
                       : pane.emptyKind === "noStarred" ? Icons.starOutline : Icons.inbox
                 color: Style.readable(Theme.accent, pane.color, 3)
@@ -469,7 +465,6 @@ Rectangle {
                 width: parent.width
                 text: {
                     switch (pane.emptyKind) {
-                    case "firstLaunch": return "Welcome to Rill"
                     case "noMatches": return "No matches"
                     case "noStarred": return "No starred articles"
                     case "caughtUp": return "You’re all caught up"
@@ -480,41 +475,12 @@ Rectangle {
                     }
                 }
                 font.family: Style.desktop.uiFamily
-                font.pixelSize: Style.px(actions.welcome ? 18 : 14)
+                font.pixelSize: Style.px(14)
                 font.weight: Font.DemiBold
                 color: Style.readable(Theme.brightForeground, pane.color)
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.Wrap
                 bottomPadding: 6
-            }
-            Column {
-                objectName: "firstLaunch"
-                visible: actions.welcome
-                width: parent.width
-                spacing: 6
-                EmptyAction {
-                    id: welcomeSubscribe
-                    nextControl: welcomeImport
-                    objectName: "welcomeSubscribe"
-                    glyph: "Add subscription"
-                    label: glyph + " (" + KeyMap.label("Ctrl+N") + ")"
-                    active: true
-                    onClicked: pane.subscribeRequested()
-                }
-                EmptyAction {
-                    id: welcomeImport
-                    nextControl: welcomeConnect
-                    objectName: "welcomeImport"
-                    glyph: "Import OPML"
-                    onClicked: pane.importRequested()
-                }
-                EmptyAction {
-                    id: welcomeConnect
-                    nextControl: clearSearch
-                    objectName: "welcomeConnect"
-                    glyph: "Connect account"
-                    onClicked: { forceActiveFocus(); pane.connectRequested() }
-                }
             }
             EmptyAction {
                 id: clearSearch
