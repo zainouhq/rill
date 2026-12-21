@@ -47,6 +47,6 @@ Rectangle {
         elide: Text.ElideRight
         visible: bar.readerLoading
         text: "Loading Reader View…"
-        color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11)
+        color: Theme.darkForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(11)
     }
 }

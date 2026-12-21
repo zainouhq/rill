@@ -24,6 +24,44 @@ static void writeTheme(const QString& stateDir, const QString& colorsToml, const
 class tst_themeprovider : public QObject {
     Q_OBJECT
 private slots:
+    void desktopDefaultsSurviveReadingOverrides() {
+        QTemporaryDir dir;
+        ThemeProvider t(dir.path());
+        QString sans = "System UI";
+        t.setFontResolver([&](const QString& alias) { return alias == "monospace" ? QString("Mono") : sans; });
+        t.setReadingFontOverride("Literata");
+        QCOMPARE(t.fontFamily(), "Mono");
+        QCOMPARE(t.systemFontFamily(), "System UI");
+        QCOMPARE(t.readingFontFamily(), "Literata");
+        sans = "New UI";
+        t.reload();
+        QCOMPARE(t.systemFontFamily(), "New UI");
+        QCOMPARE(t.readingFontFamily(), "Literata");
+        t.setReadingFontOverride({});
+        QCOMPARE(t.readingFontFamily(), "New UI");
+    }
+    void followsSystemAppearanceAfterThemeRemoval() {
+        QTemporaryDir dir;
+        ThemeProvider t(dir.path());
+        t.setFontResolver([](const QString& alias) { return alias; });
+        QSignalSpy spy(&t, &ThemeProvider::changed);
+        t.setFallbackDark(false);
+        QCOMPARE(t.background(), QColor("#fafafa"));
+        t.setFallbackDark(false);
+        QCOMPARE(spy.count(), 1);
+        writeTheme(dir.path(), fixtureText(), "osaka-jade");
+        QTRY_VERIFY(t.omarchy());
+        spy.clear();
+        t.setFallbackDark(true);
+        t.setFallbackDark(false);
+        QCOMPARE(spy.count(), 0);
+        QCOMPARE(t.background(), QColor("#111c18"));
+        QVERIFY(QFile::remove(dir.filePath("theme/colors.toml")));
+        QTRY_VERIFY(!t.omarchy());
+        QCOMPARE(t.background(), QColor("#fafafa"));
+        t.setFallbackDark(true);
+        QCOMPARE(t.background(), QColor("#1e1e1e"));
+    }
     void picksUpLateInstallAndLiveDesktopOverrides() {
         QTemporaryDir dir;
         const auto state = dir.filePath("state/omarchy/current");

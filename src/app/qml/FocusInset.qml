@@ -4,7 +4,7 @@ import Rill
 Rectangle {
     property bool active: false
     anchors { left: parent.left; right: parent.right; top: parent.top }
-    height: 1
+    height: Style.desktop.focusWidth
     color: Theme.accent
     opacity: active ? 1 : 0
     z: 10
