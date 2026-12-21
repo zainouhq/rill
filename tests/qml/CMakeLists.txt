@@ -3,9 +3,8 @@ rill_add_reader_resources(tst_qml)
 target_link_libraries(tst_qml PRIVATE rillqmlplugin rillapp rillreader rilltheme rillcore Qt6::QuickTest Qt6::Qml Qt6::Quick Qt6::WebEngineQuick Qt6::Network)
 target_include_directories(tst_qml PRIVATE ${CMAKE_SOURCE_DIR}/src/app ${CMAKE_SOURCE_DIR}/src/core)
 target_compile_definitions(tst_qml PRIVATE QUICK_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
-# Headless Linux needs the offscreen platform; on macOS WebEngine renders through Cocoa, so the
-# default platform plugin is used there.
-if(APPLE)
+# Only headless Linux needs offscreen. Let WebEngine use the native desktop on macOS and Windows.
+if(APPLE OR WIN32)
     add_test(NAME tst_qml COMMAND tst_qml)
 else()
     add_test(NAME tst_qml COMMAND tst_qml -platform offscreen)

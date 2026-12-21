@@ -20,12 +20,17 @@ if(CMAKE_BUILD_TYPE STREQUAL "Release")
 endif()
 
 find_package(Qt6 6.9 REQUIRED COMPONENTS Core Concurrent Network Sql Gui Quick QuickControls2 WebEngineCore WebEngineQuick)
+if(WIN32)
+    find_package(Qt6 6.9 REQUIRED COMPONENTS Svg)
+endif()
 if(RILL_BUILD_TESTS)
     find_package(Qt6 6.9 REQUIRED COMPONENTS QuickTest Test)
 endif()
 qt_standard_project_setup(REQUIRES 6.9)
 
-if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+if(MSVC)
+    add_compile_options(/utf-8)
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     add_compile_options(-Wall -Wextra -Wpedantic)
 endif()
 

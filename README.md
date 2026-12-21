@@ -255,6 +255,51 @@ podman run --rm -v "$PWD:/work" localhost/rill-appimage-builder scripts/appimage
 
 The AppImage and `SHA256SUMS` are in `build/appimage/dist/`.
 
+### Windows 11 (x64)
+
+Use a Visual Studio 2022 x64 Developer PowerShell with C++ tools, CMake 3.25+,
+Ninja and a matching **MSVC** Qt 6.9+ desktop kit including Qt WebEngine, Qt
+Positioning, Qt WebChannel, Qt SVG and Qt's test modules. From the repository root,
+point these commands at that kit. Use a short build path and an empty staging directory.
+
+```powershell
+$qt = 'C:\Qt\6.9.3\msvc2022_64'
+$env:PATH = "$qt\bin;$env:PATH"
+cmake -S . -B build/verify -G Ninja -DCMAKE_BUILD_TYPE=Release -DRILL_BUILD_TESTS=ON "-DCMAKE_PREFIX_PATH=$qt"
+cmake --build build/verify
+ctest --test-dir build/verify --output-on-failure --no-tests=error
+cmake --install build/verify --prefix "$PWD\build\stage"
+```
+
+The install step runs Qt's deployment tools. Copy the **whole** stage directory
+to a clean Windows profile with the Visual C++ x64 runtime. Keep the Qt Quick and
+WebEngine QML imports, SQLite driver, SVG plugins, QtWebEngineProcess, resources
+and locales together. Test from a normal PowerShell without the Qt kit on PATH,
+Qt plugin or import paths, or any WebEngine overrides. From the copied directory,
+use a disposable library and a sample OPML file containing a local test feed.
+
+```powershell
+$db = Join-Path $env:TEMP "Rill $([guid]::NewGuid()).db"
+.\bin\rill.exe --db $db --import .\sample.opml
+.\bin\rill.exe --db $db status --json
+Start-Process .\bin\rill.exe -ArgumentList "--db `"$db`""
+.\bin\rill.exe --db $db status --json
+.\bin\rill.exe --db $db refresh --json
+```
+
+Open an article, then its website in Rill. Launch the same database again to
+raise the first window. Try another database in a second window. Windows uses
+per-user named pipes and identifies an open library by its volume and file ID,
+so a different path or `--socket` name still reaches the same writer. Exiting
+or terminating the writer releases its locks.
+
+Windows runs the Windows single-instance and credential tests. The Linux-only
+CLI shell harness, Secret Service, browser extension and Omarchy bar integration
+tests stay on Linux. The bar model runs everywhere. With Python installed,
+Windows runs the WebDAV scenarios and convergence checks of the Read Later
+prototype. The folder scenarios and folder-based device trials need POSIX
+directory `fsync`.
+
 ### macOS
 
 Install Xcode's command line tools (`xcode-select --install`) and the dependencies from Homebrew,
@@ -304,7 +349,8 @@ Useful flags:
   without a display. An open instance handles the import and refreshes the new feeds.
 - `--add <url>` — save a URL to Read Later; if Rill is already running, this is forwarded to
   the running instance instead of starting a second one.
-- `--socket <path>` — override the single-instance socket path. A path Qt cannot bind as a Unix
+- `--socket <path>` — override the single-instance socket path (a name on Windows).
+  On Linux and macOS, a path Qt cannot bind as a Unix
   socket (over 106 bytes on Linux or 102 on macOS, or one in a directory within 9 bytes of that)
   is reached through a short alias in `/tmp/rill-<uid>`, a directory only you own, so a deep
   `XDG_RUNTIME_DIR` still works. One process still writes each library: the instance that has it

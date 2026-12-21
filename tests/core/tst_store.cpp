@@ -642,7 +642,10 @@ private slots:
     }
     void openFailsOnUnwritablePath() {
         Store s; QString err;
-        QVERIFY(!s.open("/proc/rill-not-writable/rill.db", &err));
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(QFile(dir.filePath("file")).open(QIODevice::WriteOnly));
+        QVERIFY(!s.open(dir.filePath("file/rill.db"), &err));
         QVERIFY(!err.isEmpty());
     }
     void persistsToFileAcrossReopen() {
