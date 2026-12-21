@@ -7,7 +7,6 @@ Rectangle {
     id: pane
     color: Theme.background
     property bool paneFocused: false
-    property string viewTitle: ""
     property Item headerHost
     property alias searchButton: openSearch
     readonly property int rowHeight: Style.rowHeight
@@ -197,7 +196,7 @@ Rectangle {
             objectName: "viewTitle"
             anchors { left: parent.left; leftMargin: 20; right: openSearch.left; rightMargin: 6; verticalCenter: parent.verticalCenter }
             visible: !search.open
-            text: pane.viewTitle
+            text: App.sidebar.heldTitle
             textFormat: Text.PlainText
             color: Theme.brightForeground
             font.family: Style.desktop.uiFamily
@@ -361,6 +360,7 @@ Rectangle {
         wrapMode: Text.Wrap
         horizontalAlignment: Text.AlignHCenter
         TapHandler { enabled: App.articles.loadFailed; onTapped: App.articles.reload() }
-        color: Theme.darkForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13)
+        color: Style.readable(Theme.lightForeground, pane.color)
+        font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13)
     }
 }

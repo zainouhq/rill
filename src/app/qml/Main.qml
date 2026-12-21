@@ -248,7 +248,6 @@ ApplicationWindow {
             // Reparenting into the header moves the buttons ahead of the list in Qt's Tab chain.
             viewSwitch.nextControl: headerHost && articleView.toolbar.visible ? articleView.toolbar.firstControl : null
             enabled: panes.exposed.includes(2)
-            viewTitle: sidebar.viewTitle
             onSearchRequested: win.openSearch()
             x: panes.paneX(2) + articleList.dragOffset; width: panes.paneW(2); height: parent.height
             opacity: panes.paneOpacity(2); clip: true

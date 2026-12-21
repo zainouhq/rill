@@ -1028,19 +1028,40 @@ Item {
             compare(sb.currentRow, rowOf("feed", "Beta"))           // used to drift one row down
             wait(100); compare(sb.currentRow, rowOf("feed", "Beta"))
         }
+        function test_openHiddenFeed() {
+            const win = activeWindow({width: 1100, height: 500})
+            win.focusPane(2)
+            const heading = findChild(win.parts.list, "viewTitle")
+            const id = role(rowOf("feed", "Alpha"), 5)
+            setTechExpanded(false)
+            try {
+                App.selectView(5, id)
+                compare(App.viewId, id)
+                compare(sb.currentRow, -1)
+                compare(heading.text, "Alpha")
+                verify(App.renameFeed(id, "Updated Alpha"))
+                tryCompare(heading, "text", "Updated Alpha")
+                compare(sb.currentRow, -1)
+                keyClick(Qt.Key_P)
+                compare(heading.text, "Tech")
+                verify(!role(sb.currentRow, 11))
+            } finally {
+                App.renameFeed(id, "Alpha")
+            }
+        }
         function test_nextPreviousFromFeedHiddenInCollapsedFolder() {
             const alphaId = role(rowOf("feed", "Alpha"), 5), techId = role(rowOf("folder", "Tech"), 5)
             if (App.feedDetails(alphaId).folderId === undefined) skip("needs App.feedDetails().folderId")
             sb.selectRow(rowOf("feed", "Alpha")); setTechExpanded(false)
             compare(sb.currentRow, -1)
-            compare(sb.viewTitle, "Alpha")
+            compare(App.sidebar.heldTitle, "Alpha")
             sb.next()                                                // continues after the folder, not from the top
             compare(sb.currentRow, rowOf("folder", "Tech") + 1)
-            compare(sb.viewTitle, role(sb.currentRow, 2))
+            compare(App.sidebar.heldTitle, role(sb.currentRow, 2))
             setTechExpanded(true); sb.selectRow(rowOf("feed", "Alpha")); setTechExpanded(false)
             sb.previous()                                            // lands on the folder hiding it
             compare(App.viewKind, 4); compare(App.viewId, techId)
-            compare(sb.viewTitle, "Tech")
+            compare(App.sidebar.heldTitle, "Tech")
         }
         function test_nestedNavigation_data() {
             return [{tag: "dark", dark: true, size: 12}, {tag: "light", dark: false, size: 20}]
@@ -1068,6 +1089,9 @@ Item {
                 sb.selectRow(rowOf("folder", "Tech"))
                 App.sidebar.toggleFolder(top)
                 tryCompare(sb, "currentRow", -1)
+                compare(App.sidebar.heldTitle, "Tech")
+                App.selectView(4, middle)
+                compare(App.sidebar.heldTitle, "Middle")
                 sb.previous()
                 compare(App.viewKind, 4)
                 compare(App.viewId, top)

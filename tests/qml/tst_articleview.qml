@@ -1102,6 +1102,30 @@ Item {
             open(App.articles.articleIdAt(0))
             verify(!view.loadFailed)
         }
+        function test_failedLoadCannotSettleNextArticle_data() {
+            return [{tag: "different URLs", url: "https://example.test/next"},
+                    {tag: "shared URL", url: "https://example.test/huge"}]
+        }
+        function test_failedLoadCannotSettleNextArticle(data) {
+            Style.reduceMotion = true
+            const huge = fixture("Huge", "<p>" + "x".repeat(2200000) + "</p>", "https://example.test/huge")
+            const next = fixture("Next article", paragraphs(), data.url)
+            verify(huge !== next)
+            view.articleId = huge
+            view.articleId = next
+            const doc = String(view.renderGeneration)
+            tryVerify(() => !web().loading && !view.loadFailed && !view.settling && view.shownDocument === doc)
+            compare(appJs("String(window.rillSettled)"), doc)
+            const title = findChild(view, "articleHeadline")
+            const left = appJs("document.querySelector('.rill-body').getBoundingClientRect().left")
+            verify(Math.abs(title.mapToItem(view, 0, 0).x - left) <= 1)
+            appJs("document.getElementById('p70').scrollIntoView(); scrollBy(0, 30); 1")
+            compare(topParagraph(), "p70")
+            App.settings.readingStyle = "classic"
+            tryVerify(() => view.shownDocument !== doc && view.shownDocument === String(view.renderGeneration) && !view.settling)
+            compare(view.articleId, next)
+            compare(topParagraph(), "p70")
+        }
         // L8 + L7: reading settings re-render the open article (unrelated settings do not), and the
         // cross-fade snapshot stays fully opaque until the new document is shown, then fades out.
         function test_readingSettingsRerender() {
@@ -1139,6 +1163,7 @@ Item {
             const selectedId = fixture("A river in the high meadows", paragraphs(), "https://example.test/column")
             open(selectedId)
             tryVerify(() => view.shownDocument !== "" && !view.settling)
+            verify(view.column !== null)
             const title = findChild(view, "articleHeadline")
             const byline = findChild(view, "articleByline")
             verify(title && byline)
@@ -1161,6 +1186,25 @@ Item {
                 const firstVisibleBlock = topParagraph()
                 compare(firstVisibleBlock, savedBlock)
             }
+        }
+        function test_positionWaitsForCurrentViewport() {
+            Style.reduceMotion = true
+            open(fixture("Pending viewport", paragraphs(), "https://example.test/pending"))
+            tryVerify(() => view.shownDocument !== "" && !view.settling)
+            appJs("document.getElementById('p70').scrollIntoView(); scrollBy(0, 30); 1")
+            const position = appJs(view.readingPosition)
+            const script = view.settleScript(position, Number(view.shownDocument))
+            // Chromium can parse the right document before exposing its new viewport.
+            // Supply those dimensions to its first two polls in the real renderer.
+            appJs("delete window.rillSettled; scrollTo(0, 0); 1")
+            compare(appJs("((innerWidth,innerHeight) => " + script + ")(0,0)"), false)
+            compare(appJs("((innerWidth) => " + script + ")(400)"), false)
+            compare(topParagraph(), "p0")
+            verify(appJs(script))
+            compare(topParagraph(), "p70")
+            appJs("document.getElementById('p80').scrollIntoView(); 1")
+            verify(appJs(script))
+            compare(topParagraph(), "p80")
         }
         function test_bylineKeepsPlainMetadataAndLocalTime() {
             Style.reduceMotion = true
@@ -1214,6 +1258,29 @@ Item {
                              && Math.abs(title.width - bounds[1]) <= 1)
                 compare(view.shownDocument, doc)
                 compare(view.articleId, id)
+            }
+        }
+        function test_expandingShortReaderKeepsFirstVisibleParagraph() {
+            Style.reduceMotion = true
+            root.width = 480
+            root.height = 400
+            try {
+                App.settings.readingFontSize = 40
+                App.settings.remoteImages = false
+                open(fixture("A long title ".repeat(12), paragraphs(), "https://example.test/short"))
+                tryVerify(() => view.shownDocument === String(view.renderGeneration) && !view.settling)
+                const doc = view.shownDocument
+                const top = "document.getElementById('p70').getBoundingClientRect().top"
+                appJs("document.getElementById('p70').scrollIntoView(); scrollBy(0, 1); 1")
+                const before = appJs(top)
+                compare(topParagraph(), "p70")
+                root.height = 850
+                tryVerify(() => appJs("innerHeight") > 400)
+                compare(view.shownDocument, doc)
+                compare(topParagraph(), "p70")
+                verify(Math.abs(appJs(top) - before) <= 1)
+            } finally {
+                root.height = 700
             }
         }
         function test_editorialRestyleWhileLoadingThenSwitchStories() {
@@ -1282,10 +1349,13 @@ Item {
         function test_readingCommandsAboveHeadline_data() {
             return [{tag: "dark", dark: true, size: 12, width: 900, height: 700},
                     {tag: "large light", dark: false, size: 20, width: 400, height: 360},
-                    {tag: "largest reading font", dark: true, size: 20, width: 400, height: 360, fontSize: 40}]
+                    {tag: "largest reading font", dark: true, size: 20, width: 400, height: 360, fontSize: 40},
+                    {tag: "Myanmar", dark: true, size: 20, width: 400, height: 360, fontSize: 40, sample: "မြန်မာစာ "},
+                    {tag: "Myanmar byline", dark: true, size: 20, width: 480, height: 400, fontSize: 40, sample: "မြန်မာစာ ", byline: true},
+                    {tag: "Tibetan", dark: false, size: 20, width: 480, height: 400, fontSize: 40, sample: "བོད་ཡིག་ "}]
         }
         function test_readingCommandsAboveHeadline(data) {
-            const title = "رحلة إلى قمم الجبال ".repeat(10).trim()
+            const title = (data.sample || "رحلة إلى قمم الجبال ").repeat(10).trim()
             const saved = TestSeed.saveLink("https://saved.example/commands", title)
             try {
                 Style.reduceMotion = true
@@ -1293,11 +1363,16 @@ Item {
                 root.width = data.width
                 root.height = data.height
                 App.settings.readingFontSize = data.fontSize || 17
+                if (data.byline) App.settings.readingLineHeight = 200
                 App.settings.remoteImages = false
                 compare(App.tagArticle(saved, "Travel").error, "")
                 const code = "<pre><code>" + "const sample = 1; ".repeat(100) + "</code></pre>"
-                verify(TestSeed.setSavedContent(saved, "<h2>Section</h2><p>Text</p>" + code))
+                const intro = "<p>Reading starts here.</p>"
+                verify(TestSeed.setSavedContent(saved, (data.byline ? "<div>" + intro + "</div>" : intro)
+                                               + "<h2>Section</h2><p>Text</p>" + code))
                 openSaved(saved)
+                if (data.byline)
+                    view.info = Object.assign({}, view.info, {author: data.sample})
                 const bar = findChild(view, "articleToolbar")
                 const headline = findChild(view, "articleHeadline")
                 const tags = findChild(view, "articleTags")
@@ -1310,7 +1385,7 @@ Item {
                 verify(bar.height >= 49)
                 verify(headline.mapToItem(view, 0, 0).y >= bar.height)
                 verify(headline.font.pixelSize > parseFloat(appJs("getComputedStyle(document.querySelector('h2')).fontSize")))
-                verify(headline.effectiveHorizontalAlignment === Text.AlignRight)
+                compare(headline.effectiveHorizontalAlignment, data.sample ? Text.AlignLeft : Text.AlignRight)
                 const byline = findChild(view, "articleByline")
                 const source = findChild(view, "articleSource")
                 compare(source.color, Style.readable(Theme.accent, Theme.background))
@@ -1318,7 +1393,20 @@ Item {
                 verify(appJs("document.querySelector('pre').scrollWidth > document.querySelector('pre').clientWidth"
                              + " && document.documentElement.scrollWidth <= innerWidth"))
                 verify(tags.mapToItem(view, 0, tags.height).y <= once.y)
+                // Include body padding and the first paragraph's margin. A
+                // positive viewport alone can leave every word below the fold.
+                tryVerify(() => Math.abs(appJs("innerHeight") - web().height) <= 1)
+                const line = appJs("(() => {const r=document.createRange();r.selectNodeContents(document.querySelector('p'));"
+                                  + "const b=r.getClientRects()[0];return [b.top,b.bottom,innerHeight]})()")
+                verify(line[0] >= 0 && line[1] <= line[2], "first line and reader height " + line)
                 verify(web().height >= 64, "remaining reader height " + web().height)
+                if (data.sample) {
+                    view.pageDown()
+                    tryVerify(() => appJs("scrollY") > 0)
+                    view.pageUp()
+                    // Opposite 90% steps can round apart by one device pixel.
+                    tryVerify(() => appJs("Math.abs(scrollY * devicePixelRatio) <= 1.001"))
+                }
                 let right = 0, count = 0
                 for (const group of bar.children) for (const button of group.children) {
                     if (!button.visible || !button.label) continue
@@ -1767,11 +1855,15 @@ Item {
                            + '<p id="long">See https://example.test/' + "a-very-long-path-segment".repeat(12) + " and " + "Donaudampfschifffahrtsgesellschaft".repeat(6)
                            + " or <code>" + "unbroken_identifier_".repeat(15) + "</code>.</p>"
                 open(fixture("Layout", html, "https://example.test/layout"))
-                tryVerify(() => appJs("innerWidth") <= data.width, 3000)
+                tryVerify(() => view.shownDocument === String(view.renderGeneration) && !view.settling
+                             && Math.abs(appJs("innerWidth") - data.width) <= 1, 5000)
+                // Chromium snaps CSS borders to device pixels. Measure a plain
+                // 2px control in the same viewport, including fractional scales.
                 const m = appJs("(function(){const col=document.querySelector('.rill-body'),c=col.getBoundingClientRect(),r=e=>document.getElementById(e).getBoundingClientRect(),"
                               + "pre=document.getElementById('code'),q=getComputedStyle(document.getElementById('quote')),probe=document.createElement('span');"
-                              + "probe.style.cssText='position:absolute;width:1ch';col.appendChild(probe);const ch=probe.getBoundingClientRect().width;probe.remove();"
-                              + "return {page:document.scrollingElement.scrollWidth,inner:innerWidth,colLeft:c.left,colRight:c.right,colWidth:c.width,ch:ch,"
+                              + "probe.style.cssText='position:absolute;width:1ch';col.appendChild(probe);const ch=probe.getBoundingClientRect().width;"
+                              + "probe.style.borderRight='2px solid';const border=getComputedStyle(probe).borderRightWidth;probe.remove();"
+                              + "return {page:document.scrollingElement.scrollWidth,inner:innerWidth,colLeft:c.left,colRight:c.right,colWidth:c.width,ch:ch,border:border,"
                               + "preWidth:r('code').width,preScrolls:pre.scrollWidth>pre.clientWidth,imgWidth:r('img').width,imgRight:r('img').right,"
                               + "rtlRight:r('rtl').right,rtlLeft:r('rtl').left,ltrLeft:r('ltr').left,quoteRight:q.borderRightWidth,quoteLeft:q.borderLeftWidth,"
                               + "lineHeight:getComputedStyle(document.getElementById('ltr')).lineHeight,bionic:document.querySelectorAll('b.rb').length}})()")
@@ -1784,7 +1876,8 @@ Item {
                 verify(m.preWidth <= m.colWidth + 0.5 && m.preScrolls, "code block: " + JSON.stringify(m))
                 verify(m.imgWidth <= m.colWidth + 0.5 && m.imgRight <= m.colRight + 0.5, "image: " + JSON.stringify(m))
                 verify(Math.abs(m.rtlRight - m.colRight) < 1 && Math.abs(m.ltrLeft - m.colLeft) < 1, "text sides: " + JSON.stringify(m))
-                compare(m.quoteRight, "2px"); compare(m.quoteLeft, "0px")
+                verify(parseFloat(m.border) > 0)
+                compare(m.quoteRight, m.border); compare(m.quoteLeft, "0px")
                 compare(m.lineHeight, (17 * 1.4).toFixed(1).replace(/\.0$/, "") + "px")
                 compare(m.bionic > 0, data.bionic)
             } finally {

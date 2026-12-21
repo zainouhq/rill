@@ -9,7 +9,6 @@ Rectangle {
     property Item refreshHost
     property Item nextControl
     property alias currentRow: list.currentIndex
-    property string viewTitle: ""
     signal refreshRequested()
     signal subscribeRequested()
     signal settingsRequested()
@@ -165,12 +164,8 @@ Rectangle {
     function next() { const h = hiddenParentRow(), r = App.sidebar.nextSelectableRow(h >= 0 ? h : list.currentIndex, 1); if (r >= 0) selectRow(r) }
     function previous() { const h = hiddenParentRow(), r = h >= 0 ? h : App.sidebar.nextSelectableRow(list.currentIndex, -1); if (r >= 0) selectRow(r) }
     function toggleFolder() { if (roleAt(list.currentIndex, Qt.UserRole + 1) === "folder") App.sidebar.toggleFolder(roleAt(list.currentIndex, Qt.UserRole + 5)) }
-    function syncSelection() {
-        // Applying pending row changes may itself shift the index. Retain the title if a
-        // collapsed ancestor hides the selected feed without changing the open view.
-        list.currentIndex = App.sidebar.rowForView(App.viewKind, App.viewId)
-        if (list.currentIndex >= 0) viewTitle = roleAt(list.currentIndex, Qt.UserRole + 2)
-    }
+    // Assigning always (not only when it differs) makes ListView apply its pending row changes first.
+    function syncSelection() { list.currentIndex = App.sidebar.rowForView(App.viewKind, App.viewId) }   // -1 when hidden in a collapsed folder
     // A reset (every sync rebuilds the sidebar) would otherwise scroll it back to the top.
     property real _savedY: -1                   // >= 0 while a restore is pending, so back-to-back resets keep the first position
     function afterReset() {
@@ -183,10 +178,6 @@ Rectangle {
     // Model change handlers are connected before ListView's own, so defer: syncing now would be shifted again by the view.
     Connections {
         target: App.sidebar
-        function onDataChanged(first, last, roles) {
-            if (first.row <= list.currentIndex && last.row >= list.currentIndex && (!roles.length || roles.includes(Qt.UserRole + 2)))
-                pane.viewTitle = pane.roleAt(list.currentIndex, Qt.UserRole + 2)
-        }
         function onModelAboutToBeReset() { pane.cancelMove(); if (pane._savedY < 0) pane._savedY = list.contentY }
         function onModelReset() { Qt.callLater(pane.afterReset) }
         function onRowsRemoved() { Qt.callLater(pane.syncSelection) }     // folder collapse can remove the currently-selected feed's row

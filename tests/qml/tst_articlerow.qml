@@ -50,6 +50,9 @@ TestCase {
             verify(!summary.visible)
             verify(title.mapToItem(row, 0, title.paintedHeight).y < row.height)
             verify(time.text.length > 0 && !time.truncated)
+            verify(waitForRendering(row))
+            verify(time.mapToItem(title, 0, time.paintedHeight).y <= 0,
+                   "The localized date overlaps the title")
             verify(source.width > 0 && source.width <= sourceWidth)
             verify(source.mapToItem(star, source.width, 0).x <= 0)
             verify(star.mapToItem(time, star.width, 0).x <= 0)
@@ -57,6 +60,24 @@ TestCase {
             const reserved = source.width
             row.model = Object.assign({}, row.model, {isStarred: false})
             compare(source.width, reserved)
+
+            // A fallback font can have taller line boxes than the UI font.
+            for (const sample of ["မြန်မာစာ", "བོད་ཡིག་"]) {
+                for (const text of [sample, sample.repeat(20)]) {
+                    row.model = Object.assign({}, original, {feedTitle: sample, title: text, summary: sample})
+                    verify(waitForRendering(row))
+                    compare(row.height, shortHeight)
+                    if (text !== sample) compare(title.lineCount, 2)
+                    let bottom = 0
+                    for (const part of [source, title, summary]) {
+                        if (!part.visible) continue
+                        const top = part.mapToItem(row, 0, 0).y
+                        verify(top >= bottom, part.objectName + " overlaps the previous line")
+                        bottom = top + part.paintedHeight
+                    }
+                    verify(bottom <= row.height)
+                }
+            }
         } finally {
             row.width = 320
             row.model = original

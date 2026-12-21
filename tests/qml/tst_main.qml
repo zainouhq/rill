@@ -790,6 +790,9 @@ TestCase {
         compare(win.currentArticleId, id)
         compare(win.parts.view.articleId, id)
         compare(win.parts.view.info.title, "Agentic")
+        const rows = pane.children.find(c => c.model === App.articles)
+        tryVerify(() => rows.currentItem && rows.currentItem.selected)
+        compare(rows.currentItem.model.articleId, id)
         verify(App.articleContent(id, false).body.includes("Bulk 0"))
         compare(App.articles.rowForArticle(id), 0)
         compare(App.articleDetails(id).id, id)
@@ -948,6 +951,93 @@ TestCase {
         verify(star.Accessible.checked)
         star.Accessible.toggleAction()
         verify(!App.articleDetails(next).isStarred && !star.Accessible.checked)
+    }
+
+    function test_heldSpaceCancelledByWebsiteFallback() {
+        const win = makeWin(1280, true)
+        activate(win)
+        const view = win.parts.view
+        const first = App.articles.articleIdAt(0), next = App.articles.articleIdAt(1)
+        const site = App.articleDetails(first).feedId
+        App.openFeedMenuAction(site, "reading:website")
+        try {
+            win.focusPane(2)
+            win.parts.list.activate(0)
+            verify(view.automaticWebsite && win.focusedPane === 3)
+            const star = findItem(view.toolbar, c => c.label === "Star (S)")
+            star.forceActiveFocus()
+            tryVerify(() => star.activeFocus)
+            keyPress(Qt.Key_Space)
+            view.closeBrowser() // the first load failed, returning focus to the list
+            readers.waitForDocument(view)
+            verify(win.parts.list.activeFocus && !App.articleDetails(next).isRead)
+            const web = view.scrollTarget()
+            TestSeed.repeatSpace()
+            TestSeed.repeatSpace()
+            keyRelease(Qt.Key_Space)
+            web.runJavaScript("document.title = 'after repeat'", WebEngineScript.ApplicationWorld)
+            tryVerify(() => web.title === "after repeat" || win.currentArticleId !== first)
+            compare(web.scrollPosition.y, 0)
+            compare(win.currentArticleId, first)
+            verify(!App.articleDetails(first).isStarred && !App.articleDetails(next).isRead)
+            keyClick(Qt.Key_Space)
+            tryCompare(win, "currentArticleId", next)
+            verify(App.articleDetails(next).isRead)
+        } finally {
+            App.openFeedMenuAction(site, "reading:feed")
+        }
+    }
+
+    function test_heldSpaceCancelledBySearch() {
+        const win = makeWin(1280, true)
+        activate(win)
+        const id = App.articles.articleIdAt(0)
+        win.showArticle(id)
+        const star = findItem(win.parts.view.toolbar, c => c.label === "Star (S)")
+        star.forceActiveFocus()
+        tryVerify(() => star.activeFocus)
+        keyPress(Qt.Key_Space)
+        keyClick(Qt.Key_F, Qt.ControlModifier)
+        tryVerify(() => win.typing)
+        TestSeed.repeatSpace()
+        keyRelease(Qt.Key_Space)
+        compare(win.parts.list.searchText, "")
+        verify(!App.articleDetails(id).isStarred)
+        keyPress(Qt.Key_Space)
+        TestSeed.repeatSpace()
+        keyRelease(Qt.Key_Space)
+        compare(win.parts.list.searchText, "  ")
+        keyClick(Qt.Key_Escape)
+    }
+
+    function test_heldSpaceSurvivesReaderCompletion() {
+        const win = makeWin(1280, true)
+        activate(win)
+        const view = win.parts.view
+        const id = TestSeed.addArticle("Delayed", "<p>Original</p>", "http://127.0.0.1/held/star")
+        bulkFeed = App.articleDetails(id).feedId
+        App.openFeedMenuAction(bulkFeed, "reading:reader")
+        try {
+            win.showArticle(id)
+            readers.waitForDocument(view)
+            verify(view.readerLoading)
+            const star = findItem(view.toolbar, c => c.label === "Star (S)")
+            star.forceActiveFocus()
+            tryVerify(() => star.activeFocus)
+            keyPress(Qt.Key_Space)
+            verify(TestSeed.releaseReader(true, "<p>Extracted</p>"))
+            readers.waitForDocument(view)
+            verify(view.readerView && star.activeFocus)
+            keyRelease(Qt.Key_Space)
+            verify(App.articleDetails(id).isStarred)
+            keyPress(Qt.Key_Space)
+            win.showArticle(App.articles.articleIdAt(0))
+            win.showArticle(id)
+            keyRelease(Qt.Key_Space)
+            verify(App.articleDetails(id).isStarred)
+        } finally {
+            if (TestSeed.heldReaders()) TestSeed.releaseReader(false, "")
+        }
     }
 
     function test_heldSpaceOpeningTagsLeavesInputEmpty() {
@@ -1605,20 +1695,32 @@ TestCase {
     }
 
     function test_searchFocusSurvivesResize() {
+        checkSearchResize([1100, 1099, 900, 700, 699, 480, 1280], false)
+    }
+
+    // At a simulated half scale a native pixel represents two logical pixels.
+    // Exercise both sides of each boundary independently of the exact-width test.
+    function test_searchFocusAtAdjacentWidths() {
+        checkSearchResize([1100, 1098, 900, 700, 698, 480, 1280], true)
+    }
+
+    function checkSearchResize(widths, useCtrlF) {
         const win = makeWin(480, true)
         activate(win)
-        win.showArticle(App.articles.articleIdAt(0))
+        const first = App.articles.articleIdAt(0)
+        const second = App.articles.articleIdAt(1)
+        win.parts.list.activate(0)
         win.width = 1280
         tryCompare(win, "mode", 3)
         readers.waitForDocument(win.parts.view)
-        keyClick(Qt.Key_Slash)
+        if (useCtrlF) keyClick(Qt.Key_F, Qt.ControlModifier)
+        else keyClick(Qt.Key_Slash)
         tryVerify(() => win.active && win.typing)
         keyClick(Qt.Key_A)
         let query = "a"
         compare(win.parts.list.searchText, query)
         const input = win.activeFocusItem
         keyClick(Qt.Key_E, Qt.ControlModifier)
-        const widths = [1100, 1099, 900, 700, 699, 480, 1280]
         for (const width of widths) {
             win.width = width
             tryCompare(win, "width", width)
@@ -1639,6 +1741,12 @@ TestCase {
         compare(App.articles.exactSearch, initial)
         keyClick(Qt.Key_Escape)
         verify(!win.typing)
+        verify(win.parts.list.activeFocus)
+        compare(win.currentArticleId, first)
+        compare(win.parts.list.currentArticleId, first)
+        keyClick(Qt.Key_J)
+        compare(win.currentArticleId, second)
+        compare(win.parts.list.currentArticleId, second)
     }
 
     function test_searchEscapeRestoresVisibleList() {
