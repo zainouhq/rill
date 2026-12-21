@@ -17,6 +17,8 @@ public:
     static QUrl faviconUrl(const QString& siteUrl);
     // The icons a page names, the most suitable first.
     static QList<QUrl> pageIcons(const QString& html, const QUrl& pageUrl);
+    // Channels share YouTube's /favicon.ico. Their own picture is on the channel's page.
+    static bool isYouTubeChannel(const QUrl& site);
 
 signals:
     void fetched(qint64 feedId, const QString& path);
@@ -27,9 +29,12 @@ private:
     struct Search {
         qint64 feedId = 0, accountId = 0;
         Attempt attempt;
-        QList<QUrl> icons;       // still to try
+        QList<QUrl> icons{};     // still to try
         bool pageRead = false;
+        bool channel = false;    // the page comes first and /favicon.ico is the fallback
+        bool hasIcon = false;    // the fallback is already in place
     };
+    QString cachePath(const QUrl& icon) const;
     QNetworkReply* get(const QUrl& url, const QByteArray& accept);
     bool current(const Search& search) const { return m_attempted.value(search.feedId).id == search.attempt.id; }
     void tryNext(Search search);
