@@ -25,7 +25,16 @@ TestCase {
     // tests (in this file or another) did.
     function init() { TestSeed.resetArticles(); App.viewMode = 0; App.selectView(3, 0); tryCompare(App.articles, "count", 5) }   // All
     property int bulkFeed: 0
-    function cleanup() { if (bulkFeed > 0) { App.selectView(3, 0); TestSeed.removeFeed(bulkFeed); bulkFeed = 0 } }
+    function cleanup() {
+        // Removing the current article can enqueue one last reader update.
+        if (bulkFeed > 0) { App.selectView(3, 0); TestSeed.removeFeed(bulkFeed); bulkFeed = 0 }
+        if (readers.windows.length) {
+            readers.closeAll()
+            // Return shortcut delivery to Quick Test's original window.
+            tc.Window.window.requestActivate()
+            tryCompare(tc.Window.window, "active", true)
+        }
+    }
 
     function test_seedIsVisibleNewestFirst() {
         const l = createTemporaryObject(comp, tc); verify(l)
@@ -281,7 +290,8 @@ TestCase {
             const selectedId = App.articles.articleIdAt(1285)
             mouseClick(rows.itemAtIndex(1285))
             compare(win.currentArticleId, selectedId)
-            wait(650) // settle the initial jump before enabling read-on-scroll
+            // Finish the initial jump before enabling read-on-scroll.
+            tryCompare(findChild(rows, "scrollMark"), "running", false)
             App.setMarkReadOnScroll(account, true)
             TestSeed.addFeedWithUnread(1976)
             tryCompare(rows, "currentIndex", 1485)
@@ -346,10 +356,6 @@ TestCase {
             App.setMarkReadOnScroll(account, marking)
             if (App.settings.compactList) App.settings.compactList = false
             TestSeed.setTheme(true, 12)
-            readers.closeAll()
-            // Return shortcut delivery to Quick Test's original window.
-            tc.Window.window.requestActivate()
-            tryCompare(tc.Window.window, "active", true)
         }
     }
 
@@ -394,7 +400,7 @@ TestCase {
             const rows = listView(pane)
             rows.positionViewAtIndex(53, ListView.Beginning)
             rows.contentY += 13
-            wait(600)
+            tryCompare(findChild(rows, "scrollMark"), "running", false)
             App.setMarkReadOnScroll(account, true)
             const successor = App.articles.articleIdAt(54)
             App.settings.compactList = true

@@ -333,7 +333,8 @@ TestCase {
             compare(win.currentArticleId, selectedId)
             compare(win.focusedPane, 2)
 
-            wait(600)                                  // finish the jump's scroll debounce
+            // A busy renderer can defer the timer past its nominal 500 ms.
+            tryCompare(findChild(rows, "scrollMark"), "running", false)
             App.setMarkReadOnScroll(account, true)
             TestSeed.addFeedWithUnread(801)              // a whole page arrives ahead of the viewport
             tryCompare(App.articles, "count", 600)
@@ -1427,6 +1428,10 @@ TestCase {
             tryCompare(win.parts.list, "activeFocus", true)
             tryVerify(() => labels().length === normal.length)
             compare(labels(), normal)
+            keyClick(Qt.Key_S)
+            tryVerify(() => labels().includes("Unstar"))
+            keyClick(Qt.Key_S)
+            tryVerify(() => labels().includes("Star"))
             const listHeight = win.parts.list.height
             keyClick(Qt.Key_Slash)
             tryVerify(() => win.typing)

@@ -381,7 +381,11 @@ ApplicationWindow {
                 spacing: 20
                 Hint { key: KeyMap.primary.navigate; action: "Navigate"; visible: win.keysEnabled && !win.welcome }
                 Hint { key: KeyMap.primary.read; action: "Read"; visible: articleList.activeFocus && articleView.articleId > 0 }
-                Hint { key: KeyMap.primary.star; action: "Star"; visible: win.keysEnabled && articleView.info.canStar === true }
+                Hint {
+                    key: KeyMap.primary.star
+                    action: articleView.info.isStarred ? "Unstar" : "Star"
+                    visible: win.keysEnabled && articleView.info.canStar === true
+                }
                 Hint { key: KeyMap.primary.toggleRead; action: "Toggle read"; visible: win.keysEnabled && articleView.info.canMarkRead === true }
                 Hint { key: KeyMap.primary.save; action: "Save"; visible: win.keysEnabled && articleView.info.hasWebLink === true && !articleView.info.saved }
                 Hint { key: KeyMap.primary.search; action: "Search"; visible: win.keysEnabled }
