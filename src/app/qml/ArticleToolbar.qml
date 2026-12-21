@@ -68,7 +68,7 @@ Rectangle {
         anchors { left: parent.left; leftMargin: bar.inset; verticalCenter: parent.verticalCenter }
         spacing: bar.gap
         StoryToggle { id: reader; iconSource: Icons.reader; label: "Reader View (T)"; active: bar.readerView; enabled: !bar.readerLoading; onClicked: bar.readerToggled() }
-        StoryToggle { id: bionicButton; iconSource: Icons.bionic; label: "Bionic Reading (Shift+B)"; active: bar.bionic; onClicked: bar.bionicToggled() }
+        StoryToggle { id: bionicButton; iconSource: Icons.bionic; label: "Bionic Reading (" + KeyMap.label("Shift+B") + ")"; active: bar.bionic; onClicked: bar.bionicToggled() }
         Item {
             visible: !bar.grouped
             width: 10; height: 28
@@ -97,13 +97,13 @@ Rectangle {
         }
         StoryButton { iconSource: Icons.bookmark; label: "Read Later (L)"; onClicked: bar.readLaterRequested() }
         StoryButton { objectName: "tagsButton"; visible: bar.info.saved === true; iconSource: Icons.tag; label: "Tags (G)"; onClicked: bar.tagsRequested() }
-        StoryButton { objectName: "highlightButton"; visible: bar.info.saved === true; iconSource: Icons.highlight; label: "Highlight the selection (H) · all highlights (Shift+H)"; onClicked: bar.highlightRequested() }
+        StoryButton { objectName: "highlightButton"; visible: bar.info.saved === true; iconSource: Icons.highlight; label: "Highlight the selection (H) · all highlights (" + KeyMap.label("Shift+H") + ")"; onClicked: bar.highlightRequested() }
     }
     Row {
         id: links
         anchors { right: parent.right; rightMargin: bar.inset; verticalCenter: parent.verticalCenter }
         spacing: bar.gap
-        StoryButton { iconSource: Icons.link; label: "Copy link (Shift+C)"; onClicked: bar.copyRequested() }
+        StoryButton { iconSource: Icons.link; label: "Copy link (" + KeyMap.label("Shift+C") + ")"; onClicked: bar.copyRequested() }
         StoryButton {
             iconSource: Icons.external
             label: "Open in browser (V) · background (B)"

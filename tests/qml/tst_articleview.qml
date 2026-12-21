@@ -57,6 +57,9 @@ Item {
             web().loadingChanged.connect(function(c) { tc.statuses.push(c.status) })
             view.settlingChanged.connect(function() { if (view.settling === null) tc.settleOpacities.push(snapshot().opacity) })
         }
+        function cleanupTestCase() {
+            if (view.renderGeneration) readers.drainScripts(view)
+        }
         function init() { TestSeed.resetArticles(); TestSeed.clearOpenedUrls(); toastSpy.clear(); endSpy.clear(); Style.reduceMotion = false }
         function cleanup() {
             view.closeBrowser()
@@ -69,6 +72,8 @@ Item {
             App.settings.resetReadingTypography()
             App.settings.listWidth = 320
             root.width = 900
+            // The closing backdrop still consumes clicks until its fade ends.
+            tryCompare(highlightsDlg, "visible", false)
         }
 
         function images(prefix) {

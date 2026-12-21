@@ -163,6 +163,7 @@ TestCase {
             activate(win)
             verify(win.header && win.header.visible, "The Mac window must expose its toolbar")
             compare(KeyMap.label("Ctrl+F"), "⌘F")
+            compare(KeyMap.label("Ctrl+Shift+N"), "⇧⌘N")
             const toggle = findChild(win.header, "toggleSidebar")
             const refresh = findChild(win.header, "refreshAll")
             const search = findChild(win.header, "openSearch")
@@ -203,6 +204,7 @@ TestCase {
             keyClick(Qt.Key_S)
             verify(!App.articleDetails(id).isStarred)
             const link = findItem(win.header, c => c.iconSource === Icons.link)
+            verify(link.label.includes("⇧C"))
             TestSeed.takeCopies()
             mouseClick(link)
             keyClick(Qt.Key_C, Qt.ShiftModifier)
@@ -254,6 +256,7 @@ TestCase {
             const tags = findChild(win.header, "tagsButton")
             const highlight = findChild(win.header, "highlightButton")
             verify(tags && highlight && !tags.visible && !highlight.visible)
+            verify(highlight.label.includes("⇧H"))
             win.showArticle(saved)
             readers.waitForDocument(win.parts.view)
             const toolbar = win.parts.view.toolbar
@@ -910,6 +913,11 @@ TestCase {
         first.parts.view.shownDocument = "stale"
         const second = makeWin(1400, true)
         second.showArticle(App.articles.articleIdAt(1))
+        let document = "", title = ""
+        second.closing.connect(() => {
+            document = second.parts.view.shownDocument
+            title = second.parts.view.scrollTarget().title
+        })
         let failure = ""
         try {
             readers.closeAll()
@@ -917,9 +925,8 @@ TestCase {
             failure = error.message
         }
         verify(failure.includes("stale"))
-        const view = second.parts.view
-        verify(view.shownDocument !== "")
-        compare(view.scrollTarget().title, "rill-test:" + view.shownDocument)
+        verify(document !== "")
+        compare(title, "rill-test:" + document)
         compare(readers.windows.length, 0)
         verify(!first.visible && !second.visible)
     }
@@ -933,6 +940,26 @@ TestCase {
         const web = view.scrollTarget()
         verify(!web.loading)
         compare(web.title, "rill-test:")
+    }
+    function test_closeDoesNotRestartArticleAfterSettingsReset() {
+        const original = App.settings.remoteImages
+        const win = makeWin(1280, true)
+        const view = win.parts.view
+        try {
+            App.settings.remoteImages = false
+            win.showArticle(App.articles.articleIdAt(0))
+            readers.waitForDocument(view)
+            verify(view.displayedContent)
+            readers.closeAll()
+            const generation = view.renderGeneration
+            verify(!view.displayedContent)
+            App.settings.remoteImages = true
+            verify(!view.transitioning)
+            compare(view.renderGeneration, generation)
+        } finally {
+            win.currentArticleId = 0
+            App.settings.remoteImages = original
+        }
     }
     function test_heldSpaceCannotStarTheNextStory() {
         const win = makeWin(1280, true)

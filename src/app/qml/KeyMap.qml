@@ -56,6 +56,7 @@ QtObject {
     ]
     // Qt maps Ctrl to Command on macOS, so show the key the user actually presses there.
     function label(keys) {
-        return Qt.platform.os === "osx" || Style.desktop.macOS ? keys.replace(/Ctrl\+/g, "⌘") : keys
+        if (Qt.platform.os !== "osx" && !Style.desktop.macOS) return keys
+        return keys.replace(/Ctrl\+Shift\+/g, "⇧⌘").replace(/Ctrl\+/g, "⌘").replace(/Shift\+/g, "⇧")
     }
 }

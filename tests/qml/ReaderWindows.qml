@@ -39,6 +39,25 @@ QtObject {
                                                           && view.shownDocument !== "")), 10000)
     }
 
+    // A reply in the reader's world follows its last script. Use the document
+    // title so a timeout leaves no callback pointing at the retiring QML engine.
+    function drainScripts(view) {
+        const web = view.scrollTarget()
+        // A clear can be queued before loading turns true. Only the replacement
+        // page lacks the reader's document marker.
+        const probe = view.displayedContent
+            ? "document.title = 'rill-test:' + (window.rillSettled || '')"
+            : `if (!document.querySelector('meta[name="rill-document"]')) document.title = 'rill-test:'`
+        testCase.tryVerify(() => {
+            if (web.loading) return false
+            if (web.title.startsWith("rill-test:")) return true
+            web.runJavaScript(probe, WebEngineScript.ApplicationWorld)
+            return false
+        })
+        if (web.title !== "rill-test:" + view.shownDocument)
+            throw new Error("Expected document " + view.shownDocument + ", received " + web.title)
+    }
+
     function closeAll() {
         const failures = []
         for (const win of windows) {
@@ -50,27 +69,14 @@ QtObject {
                 // Stop resize measurements before draining existing scripts.
                 // A pane animation may still be running when the test ends.
                 win.hide()
-                // This reply follows the reader's last script in the same world.
-                // Use the test document's title so even a timeout leaves no
-                // JavaScript callback pointing at the retiring QML engine.
-                const web = view.scrollTarget()
-                // A clear can be queued before loading turns true. Only the
-                // replacement page lacks the reader's document marker.
-                const probe = view.displayedContent
-                    ? "document.title = 'rill-test:' + (window.rillSettled || '')"
-                    : `if (!document.querySelector('meta[name="rill-document"]')) document.title = 'rill-test:'`
-                testCase.tryVerify(() => {
-                    if (web.loading) return false
-                    if (web.title.startsWith("rill-test:")) return true
-                    web.runJavaScript(probe, WebEngineScript.ApplicationWorld)
-                    return false
-                })
-                if (web.title !== "rill-test:" + view.shownDocument)
-                    throw new Error("Expected document " + view.shownDocument + ", received " + web.title)
+                drainScripts(view)
             } catch (error) {
                 failures.push(error.message)
             } finally {
                 win.close()
+                // Quick Test can restore settings before destroying this object.
+                // A closed article must not queue a fresh position callback.
+                win.currentArticleId = 0
             }
         }
         windows = []
