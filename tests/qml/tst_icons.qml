@@ -39,10 +39,17 @@ Item {
         SignalSpy { id: copies; target: bar; signalName: "copyRequested" }
         SignalSpy { id: opens; target: bar; signalName: "openRequested" }
         SignalSpy { id: reads; target: bar; signalName: "readToggled" }
-        function test_windowsOverflow() {
+        function test_windowsOverflow_data() {
+            return [{tag: "light", dark: false, mirrored: false, size: 12},
+                    {tag: "large dark mirrored", dark: true, mirrored: true, size: 20}]
+        }
+        function test_windowsOverflow(data) {
             const original = bar.info
             try {
                 windowsPreview = true
+                verify(TestSeed.setTheme(data.dark, data.size))
+                bar.LayoutMirroring.childrenInherit = true
+                bar.LayoutMirroring.enabled = data.mirrored
                 copies.clear(); opens.clear(); reads.clear()
                 const more = findChild(bar, "moreCommands")
                 const menu = findChild(bar, "commandMenu")
@@ -52,7 +59,11 @@ Item {
                     tryVerify(() => menu.opened && menu.height > 0)
                     for (let i = 0; i < menu.count; ++i) {
                         const item = menu.itemAt(i)
-                        if (item.text.startsWith(label)) return item
+                        if (!item.text.startsWith(label)) continue
+                        verify(!item.contentItem.truncated, item.text)
+                        const x = item.mapToItem(root, 0, 0).x
+                        verify(x >= 0 && x + item.width <= root.width)
+                        return item
                     }
                     fail("Missing " + label)
                 }
@@ -78,6 +89,9 @@ Item {
                 compare(copies.count, 1)
             } finally {
                 bar.info = original
+                bar.LayoutMirroring.enabled = false
+                bar.LayoutMirroring.childrenInherit = false
+                TestSeed.setTheme(true, 12)
                 windowsPreview = false
             }
         }

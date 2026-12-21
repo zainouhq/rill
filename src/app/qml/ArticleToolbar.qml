@@ -123,7 +123,8 @@ Rectangle {
         id: overflow
         objectName: "commandMenu"
         modal: true
-        width: Style.fit(244)
+        // The account permission message is longer than the action itself.
+        width: Math.max(Style.fit(244), Math.ceil(readCommand.implicitWidth))
         background: Rectangle { radius: 5; color: Theme.lighterBackground; border.color: Style.divider }
         MenuEntry {
             objectName: "toggleBionic"
@@ -131,7 +132,13 @@ Rectangle {
             text: (bar.bionic ? "Disable " : "Enable ") + bionicButton.label
             onTriggered: bionicButton.clicked()
         }
-        MenuEntry { icon.source: mark.iconSource; text: mark.label; enabled: mark.enabled; onTriggered: mark.clicked() }
+        MenuEntry {
+            id: readCommand
+            icon.source: mark.iconSource
+            text: mark.label
+            enabled: mark.enabled
+            onTriggered: mark.clicked()
+        }
         MenuEntry { icon.source: copy.iconSource; text: copy.label; onTriggered: copy.clicked() }
         MenuEntry { icon.source: Icons.external; text: "Open in background (B)"; onTriggered: bar.openRequested(true) }
     }
