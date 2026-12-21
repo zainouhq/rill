@@ -530,18 +530,57 @@ Rectangle {
                 TapHandler { onTapped: pane.openInBrowser(false) }
                 HoverHandler { cursorShape: Qt.PointingHandCursor }
             }
-            Text {
+            Row {
                 id: byline
                 objectName: "articleByline"
-                width: parent.width; elide: Text.ElideRight
-                text: [pane.info.feedTitle, pane.info.author, pane.info.publishedAt ? new Date(pane.info.publishedAt * 1000).toLocaleString(Qt.locale(), Locale.ShortFormat) : ""].filter(function(s) { return !!s }).join("  ·  ")
-                textFormat: Text.PlainText
-                color: Theme.foreground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(12)
+                width: parent.width
+                readonly property bool hasDetails: !!pane.info.author || !!pane.info.publishedAt
+                Text {
+                    id: publication
+                    objectName: "articleSource"
+                    width: Math.min(Math.ceil(implicitWidth), byline.hasDetails ? byline.width / 2 : byline.width)
+                    text: pane.info.feedTitle || ""
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    maximumLineCount: 1
+                    color: Theme.foreground
+                    font.family: Style.desktop.uiFamily
+                    font.pixelSize: Style.px(12)
+                }
+                Text {
+                    id: separator
+                    visible: !!publication.text && byline.hasDetails
+                    text: "  ·  "
+                    color: Theme.foreground
+                    font: publication.font
+                }
+                Text {
+                    objectName: "articleDetails"
+                    width: Math.max(0, byline.width - publication.width - (separator.visible ? separator.width : 0))
+                    textFormat: Text.PlainText
+                    horizontalAlignment: Text.AlignLeft
+                    elide: Text.ElideRight
+                    maximumLineCount: 1
+                    color: Theme.foreground
+                    font: publication.font
+                    FontMetrics { id: bylineFont; font: publication.font }
+                    text: {
+                        const author = pane.info.author || ""
+                        if (!pane.info.publishedAt) return author
+                        const date = new Date(pane.info.publishedAt * 1000), locale = Qt.locale()
+                        const pattern = locale.dateFormat(Locale.ShortFormat)
+                        const order = pattern.startsWith("y") ? "yyyy MMM d" : pattern.startsWith("M") ? "MMM d, yyyy" : "d MMM yyyy"
+                        const prefix = author ? author + "  ·  " : ""
+                        const full = prefix + date.toLocaleString(locale, order + " " + locale.timeFormat(Locale.ShortFormat))
+                        return bylineFont.advanceWidth(full) <= width ? full : prefix + date.toLocaleString(locale, Locale.ShortFormat)
+                    }
+                }
             }
             Text {
                 id: tags
                 objectName: "articleTags"
                 width: parent.width; elide: Text.ElideRight
+                maximumLineCount: 1
                 visible: pane.info.saved === true && (pane.info.tags || []).length > 0
                 text: (pane.info.tags || []).join(", ")
                 leftPadding: tagIcon.width + 6

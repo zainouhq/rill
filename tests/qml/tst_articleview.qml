@@ -1136,7 +1136,7 @@ Item {
             const selectedId = fixture("A river in the high meadows", paragraphs(), "https://example.test/column")
             open(selectedId)
             tryVerify(() => view.shownDocument !== "" && !view.settling)
-            const title = find(view, item => item.text === view.info.title)
+            const title = findChild(view, "articleHeadline")
             const byline = findChild(view, "articleByline")
             verify(title && byline)
             appJs("document.getElementById('p70').scrollIntoView(); scrollBy(0, 30); 1")
@@ -1159,13 +1159,43 @@ Item {
                 compare(firstVisibleBlock, savedBlock)
             }
         }
+        function test_bylineKeepsPlainMetadataAndLocalTime() {
+            Style.reduceMotion = true
+            open(fixture("Metadata", "<p>Small</p>", "https://example.test/metadata"))
+            tryVerify(() => view.shownDocument !== "" && !view.settling)
+            const date = new Date(Date.UTC(2026, 11, 31, 23, 55))
+            const locale = Qt.locale()
+            const feed = "جريدة <b>News</b>"
+            const author = "A. Writer & Co."
+            view.info = Object.assign({}, view.info, {feedTitle: feed, author, publishedAt: date.getTime() / 1000})
+            const source = findChild(view, "articleSource")
+            const details = findChild(view, "articleDetails")
+            verify(source && details)
+            compare(source.textFormat, Text.PlainText)
+            compare(details.textFormat, Text.PlainText)
+            compare(source.text, feed)
+            verify(details.text.startsWith(author))
+            verify(details.text.includes(date.toLocaleDateString(locale, "MMM")))
+            verify(details.text.includes(date.toLocaleTimeString(locale, Locale.ShortFormat)))
+            root.width = 400
+            view.info = Object.assign({}, view.info, {feedTitle: (feed + "\n").repeat(10), author: (author + "\n").repeat(10)})
+            tryVerify(() => details.text.endsWith(date.toLocaleString(locale, Locale.ShortFormat)))
+            waitForItemPolished(source.parent)
+            compare(source.lineCount, 1)
+            compare(details.lineCount, 1)
+            verify(source.truncated && details.truncated)
+            verify(details.x >= source.x + source.width && details.x + details.width <= source.parent.width + 1)
+            view.info = Object.assign({}, view.info, {feedTitle: "", author, publishedAt: 0})
+            tryCompare(details, "x", 0)
+            compare(details.text, author)
+        }
         function test_columnResizeKeepsReadingPosition() {
             Style.reduceMotion = true
             const id = fixture("Changing width", paragraphs(), "https://example.test/resize")
             open(id)
             tryVerify(() => view.shownDocument !== "" && !view.settling)
             const doc = view.shownDocument
-            const title = find(view, item => item.text === view.info.title)
+            const title = findChild(view, "articleHeadline")
             appJs("document.getElementById('p70').scrollIntoView(); scrollBy(0, 30); 1")
             compare(topParagraph(), "p70")
             for (const width of [400, 780, 1100]) {
@@ -1210,7 +1240,7 @@ Item {
                 compare(topParagraph(), "p70")
                 compare(markedText(mark.id), mark.quote)
                 verify(appJs("!!document.querySelector('b.rb') && !document.images[0].complete"))
-                const title = find(view, item => item.text === view.info.title)
+                const title = findChild(view, "articleHeadline")
                 const left = appJs("document.querySelector('.rill-body').getBoundingClientRect().left")
                 view.updateColumn(saved, old.document, old)  // late reply for the previous render of this story
                 verify(Math.abs(title.mapToItem(view, 0, 0).x - left) <= 1)
@@ -1261,7 +1291,7 @@ Item {
                 verify(TestSeed.setSavedContent(saved, "<h2>Section</h2><p>Text</p>" + code))
                 openSaved(saved)
                 const bar = findChild(view, "articleToolbar")
-                const headline = find(view, item => item.text === title)
+                const headline = findChild(view, "articleHeadline")
                 const tags = findChild(view, "articleTags")
                 const once = findChild(view, "loadImagesOnce")
                 verify(headline)
