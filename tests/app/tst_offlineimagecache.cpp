@@ -187,12 +187,10 @@ private slots:
         QCOMPARE(firstDoc.count("src=\"rill-image:"), 2);
         QCOMPARE(secondDoc.count("src=\"rill-image:"), 1);          // the shared copy
         QVERIFY(secondDoc.contains("/img/b.gif"));                  // evicted: left as it was
-        const auto copy = f.cache->open(f.cache->localUrl(f.account, QUrl(f.url("/img/a.gif"))));
+        auto copy = f.cache->open(f.cache->localUrl(f.account, QUrl(f.url("/img/a.gif"))));
         QVERIFY(copy);
         QCOMPARE(copy->mimeType, "image/gif");
-        QFile file(copy->path);
-        QVERIFY(file.open(QIODevice::ReadOnly));
-        QCOMPARE(file.readAll(), gif(1000, 'a'));
+        QCOMPARE(copy->file->readAll(), gif(1000, 'a'));
         QCOMPARE(f.imageRequests(), before);
 
         // Deleting the first page removes its own copy and keeps the shared one.
@@ -202,6 +200,11 @@ private slots:
         QVERIFY(f.cache->localUrl(f.account, QUrl(f.url("/img/a.gif"))).isEmpty());
         QVERIFY(!f.cache->localUrl(f.account, QUrl(f.url("/img/shared.gif"))).isEmpty());
         QCOMPARE(f.cache->imageCount(), 1);
+        // A WebEngine job may still be reading the removed image. Windows can
+        // refuse to unlink it until that job releases its device.
+        QVERIFY(copy->file->seek(0));
+        QCOMPARE(copy->file->readAll(), gif(1000, 'a'));
+        copy.reset();
         QCOMPARE(filesUnder(f.cache->directory()).size(), 1);
 
         // Clearing leaves nothing, the text stays, and nothing is downloaded again by itself.
@@ -215,6 +218,76 @@ private slots:
         QVERIFY(!f.render(second).contains("rill-image:"));
         QTest::qWait(50);
         QCOMPARE(f.cache->pendingDownloads(), 0);
+    }
+
+    void fillFollowsSaveOrder_data() {
+        QTest::addColumn<QString>("order");
+        for (const char* order : {"sab", "sba", "asb", "abs", "bsa", "bas"})
+            QTest::newRow(order) << QString::fromLatin1(order);
+    }
+
+    void fillFollowsSaveOrder() {
+        QFETCH(QString, order);
+        Fixture f;
+        const auto first = f.save("/first", "<img src='/img/shared.gif'><img src='/img/a.gif'>", 100);
+        const auto second = f.save("/second", "<img src='/img/shared.gif'><img src='/img/b.gif'>", 200);
+        f.server.holdResponses = true;
+        QSignalSpy finished(&f.nam, &QNetworkAccessManager::finished);
+        f.turnOn(2000);
+        QTRY_COMPARE(f.server.held.size(), 3);
+        for (const auto name : order) {
+            const auto it = std::find_if(f.server.requests.cbegin(), f.server.requests.cend(),
+                                         [name](const auto& r) { return r.path.startsWith(u"/img/"_s + name); });
+            QVERIFY(it != f.server.requests.cend());
+            f.server.held.at(it - f.server.requests.cbegin())();
+            QVERIFY(finished.wait(5000));
+        }
+        QVERIFY(f.settle());
+        QCOMPARE(f.cache->sizeBytes(), 2000);
+        QCOMPARE(f.render(second).count("rill-image:"), 2);
+        QCOMPARE(f.render(first).count("rill-image:"), 1);
+
+        // Reading the older page can now evict the newer page's non-shared image.
+        f.server.holdResponses = false;
+        f.cache->cachePage(first);
+        QVERIFY(f.settle());
+        QCOMPARE(f.imageRequests(), 4);
+        QCOMPARE(f.render(first).count("rill-image:"), 2);
+        QCOMPARE(f.render(second).count("rill-image:"), 1);
+    }
+
+    void readingOrRemovingAPageWhileAFillWaits_data() {
+        QTest::addColumn<bool>("dropNewer");
+        QTest::newRow("promote finished image") << false;
+        QTest::newRow("cancel preceding image") << true;
+    }
+
+    void readingOrRemovingAPageWhileAFillWaits() {
+        QFETCH(bool, dropNewer);
+        Fixture f;
+        const auto older = f.save("/first", "<img src='/img/a.gif'>", 100);
+        const auto newer = f.save("/second", "<img src='/img/b.gif'>", 200);
+        f.server.holdResponses = true;
+        QSignalSpy finished(&f.nam, &QNetworkAccessManager::finished);
+        f.turnOn(1000);
+        QTRY_COMPARE(f.server.held.size(), 2);
+        const int a = f.server.requests.first().path == "/img/a.gif" ? 0 : 1;
+        f.server.held[a]();
+        QVERIFY(finished.wait(5000));
+        QCOMPARE(f.cache->imageCount(), 0);   // newest save still has first claim
+        if (dropNewer) {
+            const auto before = f.cache->pageKeys(newer);
+            f.store.setReadLaterContent(newer, "Newer", {}, "<p>No image</p>");
+            f.cache->pageChanged(newer, before);
+        } else {
+            f.cache->cachePage(older);
+            QCOMPARE(f.render(older).count("rill-image:"), 1);
+        }
+        f.server.held[1 - a]();
+        QVERIFY(f.settle());
+        QCOMPARE(f.imageRequests(), 2);
+        QCOMPARE(f.render(older).count("rill-image:"), 1);
+        QCOMPARE(f.render(newer).count("rill-image:"), 0);
     }
 
     void evictsTheLeastRecentlyUsedCopy() {
@@ -450,6 +523,27 @@ private slots:
         QVERIFY(filesUnder(f.cache->directory()).isEmpty());
     }
 
+    void clearingWhileAnImageIsInUse() {
+        Fixture f;
+        const auto page = f.save("/page", "<img src='/img/a.gif'>", 100);
+        f.turnOn();
+        QVERIFY(f.settle());
+        const auto url = f.cache->localUrl(f.account, QUrl(f.url("/img/a.gif")));
+        auto first = f.cache->open(url);
+        auto second = f.cache->open(url);
+        QVERIFY(first && second);
+        f.cache->clear();
+        QVERIFY(!f.cache->open(url));
+        first.reset();
+        QCOMPARE(second->file->readAll(), gif(1000, 'a'));
+        second.reset();
+        QVERIFY(filesUnder(f.cache->directory()).isEmpty());
+        f.cache->cachePage(page);
+        QVERIFY(f.settle());
+        QCOMPARE(f.imageRequests(), 2);
+        QVERIFY(f.cache->open(url));
+    }
+
     void copiesBelongToTheirAccountAndLibrary() {
         Fixture f;
         f.save("/page", "<img src=\"/img/a.gif\">", 100);
@@ -468,12 +562,12 @@ private slots:
         // A fresh start keeps complete copies, forgets leftovers of an interrupted write and drops
         // copies of accounts that are gone.
         const QString dir = f.cache->directory();
-        QFile junk(dir + "/" + QString::number(f.account) + "/" + QFileInfo(f.cache->open(local)->path).fileName() + ".AbCdEf");
+        QFile junk(dir + "/" + QString::number(f.account) + "/" + QFileInfo(f.cache->open(local)->file->fileName()).fileName() + ".AbCdEf");
         QVERIFY(junk.open(QIODevice::WriteOnly));
         junk.write("partial");
         junk.close();
         QVERIFY(QDir().mkpath(dir + "/999"));
-        QFile stale(dir + "/999/" + QFileInfo(f.cache->open(local)->path).fileName());
+        QFile stale(dir + "/999/" + QFileInfo(f.cache->open(local)->file->fileName()).fileName());
         QVERIFY(stale.open(QIODevice::WriteOnly));
         stale.write(gif(100));
         stale.close();
@@ -488,7 +582,7 @@ private slots:
         QVERIFY(!f.cache->localUrl(f.account, image).isEmpty());
 
         // A copy deleted behind the cache's back is forgotten, not served or recreated empty.
-        const QString path = f.cache->open(f.cache->localUrl(f.account, image))->path;
+        const QString path = f.cache->open(f.cache->localUrl(f.account, image))->file->fileName();
         QVERIFY(QFile::remove(path));
         QVERIFY(!f.cache->open(f.cache->localUrl(f.account, image)));
         QVERIFY(!QFile::exists(path));
