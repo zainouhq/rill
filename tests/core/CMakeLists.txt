@@ -29,7 +29,9 @@ rill_add_test(tst_minifluxsource FakeHttpServer.cpp FakeMinifluxServer.cpp)
 qt_add_executable(bench_articlepaging bench_articlepaging.cpp)
 target_link_libraries(bench_articlepaging PRIVATE rillcore)
 
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+if(WIN32)
+    rill_add_test(tst_minifluxkeyring_windows)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     qt_add_executable(tst_minifluxkeyring tst_minifluxkeyring.cpp)
     target_link_libraries(tst_minifluxkeyring PRIVATE rillcore)
     add_test(NAME tst_minifluxkeyring COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tst_minifluxkeyring.sh"
