@@ -8,7 +8,7 @@ qt_add_qml_module(rillqml
     DEPENDENCIES QtWebEngine
     SOURCES ArticleImagePolicy.h
     QML_FILES
-        Main.qml Style.qml Icons.qml KeyMap.qml ViewSwitch.qml ShortcutsDialog.qml
+        Main.qml Style.qml DesktopStyle.qml Icons.qml KeyMap.qml ViewSwitch.qml ShortcutsDialog.qml
         FocusInset.qml PaneSplitter.qml Scrim.qml Badge.qml Toast.qml
         AccountsPane.qml Sidebar.qml SidebarRow.qml ArticleList.qml ArticleView.qml
         ArticleRow.qml MenuEntry.qml SearchField.qml PullIndicator.qml ArticleToolbar.qml ToolButton.qml

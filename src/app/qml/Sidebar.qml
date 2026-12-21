@@ -195,7 +195,7 @@ Rectangle {
         currentIndex: -1
         highlightMoveDuration: Style.d(Style.selectionMove)
         highlightResizeDuration: 0
-        highlight: Rectangle { color: Theme.withAlpha(Theme.foreground, Style.fillSelected) }
+        highlight: Rectangle { color: Style.desktop.selectionFill; radius: Style.desktop.selectionRadius }
         add: Transition { NumberAnimation { properties: "opacity"; from: 0; to: 1; duration: Style.d(Style.folder); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.almostLinear } }
         remove: Transition { NumberAnimation { properties: "opacity"; to: 0; duration: Style.d(Style.fade) } }
         displaced: Transition { NumberAnimation { properties: "y"; duration: Style.d(Style.folder); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeInOutCubic } }
@@ -319,7 +319,7 @@ Rectangle {
         anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
         visible: pane.picking
         padding: 6
-        font.family: Theme.fontFamily
+        font.family: Style.desktop.uiFamily
         font.pixelSize: Style.px(11)
         color: Theme.foreground
         wrapMode: Text.Wrap

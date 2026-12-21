@@ -20,7 +20,7 @@ Rectangle {
     }
 
     FocusInset { active: pane.paneFocused }
-    Text { x: 12; y: 10; text: "ACCOUNTS"; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11); font.bold: true }
+    Text { x: 12; y: 10; text: "ACCOUNTS"; color: Theme.darkForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(11); font.bold: true }
     ListView {
         id: list
         anchors.fill: parent
@@ -33,7 +33,8 @@ Rectangle {
             required property var model
             width: ListView.view.width
             height: Style.sidebarRowHeight
-            color: index === list.currentIndex ? Theme.withAlpha(Theme.foreground, Style.fillSelected)
+            radius: Style.desktop.selectionRadius
+            color: index === list.currentIndex ? Style.desktop.selectionFill
                  : hover.hovered ? Theme.withAlpha(Theme.foreground, Style.fillHover) : "transparent"
             Behavior on color { ColorAnimation { duration: Style.d(Style.hover) } }
             HoverHandler { id: hover }

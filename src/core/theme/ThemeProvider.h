@@ -15,6 +15,7 @@ class ThemeProvider : public QObject {
     Q_PROPERTY(bool omarchy READ omarchy NOTIFY changed)
     Q_PROPERTY(QString themeName READ themeName NOTIFY changed)
     Q_PROPERTY(QString fontFamily READ fontFamily NOTIFY changed)
+    Q_PROPERTY(QString systemFontFamily READ systemFontFamily NOTIFY changed)
     Q_PROPERTY(QString readingFontFamily READ readingFontFamily NOTIFY changed)
     Q_PROPERTY(QColor accent READ accent NOTIFY changed)
     Q_PROPERTY(QColor selection READ selection NOTIFY changed)
@@ -53,7 +54,8 @@ public:
     bool omarchy() const { return m_omarchy; }
     QString themeName() const { return m_themeName; }
     QString fontFamily() const { return m_fontFamily; }
-    QString readingFontFamily() const { return m_readingOverride.isEmpty() ? m_readingFontFamily : m_readingOverride; }
+    QString systemFontFamily() const { return m_systemFontFamily; }
+    QString readingFontFamily() const { return m_readingOverride.isEmpty() ? m_systemFontFamily : m_readingOverride; }
 
     Q_INVOKABLE QColor color(const QString& token) const;
     Q_INVOKABLE QColor withAlpha(const QColor& c, qreal alpha) const;
@@ -92,7 +94,7 @@ private:
     int m_textSize = 12;
     QHash<QString, QString> m_colors;
     bool m_dark = true, m_fallbackDark = true, m_omarchy = false;
-    QString m_themeName, m_fontFamily, m_readingFontFamily, m_readingOverride;
+    QString m_themeName, m_fontFamily, m_systemFontFamily, m_readingOverride;
     std::function<QString(const QString&)> m_fontResolver;
     QFileSystemWatcher m_watcher;
     QTimer m_debounce;

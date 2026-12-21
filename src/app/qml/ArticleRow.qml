@@ -66,8 +66,12 @@ Item {
         color: Theme.background
         Behavior on x { enabled: !drag.active && !row.wheelActive && !Style.reduceMotion; SpringAnimation { spring: Style.spring; damping: Style.damping; epsilon: Style.epsilon } }
 
-        Rectangle { anchors.fill: parent; color: Theme.foreground; opacity: row.selected ? Style.fillSelected : hover.hovered ? Style.fillHover : 0
-                    Behavior on opacity { NumberAnimation { duration: Style.d(Style.hover) } } }
+        Rectangle {
+            anchors.fill: parent
+            radius: Style.desktop.selectionRadius
+            color: row.selected ? Style.desktop.selectionFill : Theme.withAlpha(Theme.foreground, hover.hovered ? Style.fillHover : 0)
+            Behavior on color { ColorAnimation { duration: Style.d(Style.hover) } }
+        }
         HoverHandler { id: hover }
 
         Rectangle {
@@ -82,17 +86,17 @@ Item {
             x: 28; y: 10; width: parent.width - 40 - star.width; spacing: 3
             Row {
                 width: parent.width; spacing: 6
-                Text { text: row.model.feedTitle || ""; textFormat: Text.PlainText; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11); elide: Text.ElideRight
+                Text { text: row.model.feedTitle || ""; textFormat: Text.PlainText; color: Theme.darkForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(11); elide: Text.ElideRight
                        width: parent.width - stamp.width - 6 - (hiddenTag.visible ? hiddenTag.width + 6 : 0) }
                 // Shown only while Settings lists hidden articles.
                 Text { id: hiddenTag; objectName: "hiddenTag"; visible: row.model.hiddenByRule === true; text: Icons.eyeSlash + " Hidden"; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11) }
-                Text { id: stamp; text: Style.relativeTime(row.model.publishedAt); color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11) }
+                Text { id: stamp; text: Style.relativeTime(row.model.publishedAt); color: Theme.darkForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(11) }
             }
             // highlightedTitle is escaped HTML with <b> around search matches; anything else is plain text.
             // `|| ""`: a removed row animating out (remove transition) has no role data left.
             Text { width: parent.width; text: row.model.highlightedTitle || row.model.title || ""; textFormat: row.model.highlightedTitle ? Text.StyledText : Text.PlainText
-                   color: row.model.isRead ? Theme.foreground : Theme.brightForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(13); wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight }
-            Text { width: parent.width; text: row.model.summary || ""; textFormat: Text.PlainText; color: Theme.lightForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11); elide: Text.ElideRight }
+                   color: row.model.isRead ? Theme.foreground : Theme.brightForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13); wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight }
+            Text { width: parent.width; text: row.model.summary || ""; textFormat: Text.PlainText; color: Theme.lightForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(11); elide: Text.ElideRight }
         }
         Text { id: star; anchors.right: parent.right; anchors.rightMargin: 10; y: 12; text: Icons.star; color: Theme.yellow; font.family: Theme.fontFamily; font.pixelSize: Style.px(11)
                opacity: row.model.isStarred ? 1 : 0; Behavior on opacity { NumberAnimation { duration: Style.d(Style.dot) } } }

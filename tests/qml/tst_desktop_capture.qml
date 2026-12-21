@@ -4,7 +4,7 @@ import QtWebEngine
 import Rill
 
 // From the repo root, after building with tests (omit -platform offscreen on macOS):
-// mkdir -p build/desktop && RILL_CAPTURE_DIR="$PWD/build/desktop" QT_SCALE_FACTOR=1 \
+// RILL_CAPTURE_DIR="$PWD/build/desktop" QT_SCALE_FACTOR=1 \
 //   QTWEBENGINE_CHROMIUM_FLAGS="--no-sandbox --disable-gpu" build/verify/tests/qml/tst_qml \
 //   -platform offscreen -input tests/qml/tst_desktop_capture.qml
 // Normal test runs exercise the same window and assertions without writing images.
@@ -13,6 +13,8 @@ TestCase {
     name: "DesktopCapture"
     when: windowShown
     Component { id: reader; Main { visible: true } }
+    property string preview: ""
+    Binding { target: Style.desktop; property: "platform"; value: tc.preview; when: tc.preview !== "" }
 
     property int account: 0
     property int interval
@@ -62,8 +64,14 @@ TestCase {
         compare(rows.currentItem.model.articleId, id)
         compare(rows.currentItem.height, Style.rowHeight)
         compare(win.focusedPane, pane)
-        tryCompare(pane === 2 ? list : view, "activeFocus", true)
+        const focused = pane === 2 ? list : view
+        tryCompare(focused, "activeFocus", true)
+        const inset = Array.from(focused.children).find(child => child instanceof FocusInset)
+        verify(inset && inset.active)
+        compare(inset.height, Style.desktop.focusWidth)
         compare(win.color, Theme.background)
+        compare(win.font.family, Style.desktop.uiFamily)
+        compare(win.font.pixelSize, Style.px(13))
         compare(list.color, Theme.background)
         compare(view.color, Theme.background)
         let page
@@ -80,14 +88,16 @@ TestCase {
         verify(bounds.x + bounds.width <= win.width && bounds.y + bounds.height <= win.height)
         verify(bounds.width >= 24 && bounds.height >= 24)
     }
-    function capture(win, name) {
-        const dir = TestSeed.captureDir()
-        if (!dir) return
-        const image = grabImage(win.contentItem)
-        image.save(dir + "/" + name + ".png")
+    function capture(win, name, width = 1280, height = 800) {
+        compare(win.width, width)
+        compare(win.height, height)
+        verify(TestSeed.capture(win, name + "-" + width + "x" + height), "Could not capture " + name)
     }
     function test_desktopCapture() {
-        appearance(false, 12)
+        // Exercise the host profile before installing the synthetic Omarchy theme.
+        verify(TestSeed.setTheme(false, 12))
+        verify(!Theme.omarchy)
+        compare(Style.desktop.platform, Qt.platform.os === "osx" ? "macos" : Qt.platform.os)
         const lead = App.articles.articleIdAt(0)
         const next = App.articles.articleIdAt(1)
         const story = App.articleDetails(lead)
@@ -104,28 +114,41 @@ TestCase {
         verify(Style.reduceMotion)
         keyClick(Qt.Key_J)
         checkReader(win, lead, 2)
+        capture(win, "system-light")
+        verify(TestSeed.setTheme(true, 12))
+        checkReader(win, lead, 2)
+        capture(win, "system-dark")
+        appearance(false, 12)
+        checkReader(win, lead, 2)
+        compare(Style.desktop.platform, "omarchy")
         compare(Style.rowHeight, 84)
-        capture(win, "light-1280x800")
+        capture(win, "light")
         appearance(true, 12)
         checkReader(win, lead, 2)
-        capture(win, "dark-1280x800")
+        capture(win, "dark")
+        for (const platform of ["macos", "windows"]) {
+            preview = platform
+            checkReader(win, lead, 2)
+        }
+        preview = ""
+        compare(Style.desktop.platform, "omarchy")
         appearance(true, 20)
         checkReader(win, lead, 2)
         compare(Style.rowHeight, 140)
-        capture(win, "large-1280x800")
+        capture(win, "large")
         appearance(true, 12)
         win.width = 900
         tryCompare(win, "mode", 2)
         checkReader(win, lead, 2)
-        capture(win, "two-900x800")
+        capture(win, "two", 900, 800)
         win.width = 480
         win.height = 400
         tryCompare(win, "mode", 1)
         checkReader(win, lead, 2)
-        capture(win, "list-480x400")
+        capture(win, "list", 480, 400)
         keyClick(Qt.Key_Return)
         checkReader(win, lead, 3)
-        capture(win, "reader-480x400")
+        capture(win, "reader", 480, 400)
 
         appearance(true, 9)
         checkReader(win, lead, 3)

@@ -3,12 +3,67 @@ import QtTest
 import Rill
 
 TestCase {
+    id: tc
     name: "Style"
-    function test_modeBoundaries() {
-        compare(Style.modeFor(1100), 3)
-        compare(Style.modeFor(1099), 2)
-        compare(Style.modeFor(700), 2)
+    Component { id: desktop; DesktopStyle {} }
+    function profile(platform) {
+        return createTemporaryObject(desktop, tc, {platform: platform})
+    }
+    function test_desktopProfiles() {
         compare(Style.modeFor(699), 1)
+        compare(Style.modeFor(700), 2)
+        compare(Style.modeFor(1099), 2)
+        compare(Style.modeFor(1100), 3)
+
+        const omarchy = profile("omarchy")
+        const mac = profile("macos")
+        const windows = profile("windows")
+        const generic = profile("unknown")
+        compare(omarchy.selectionRadius, 0)
+        compare(mac.selectionRadius, 9)
+        compare(windows.selectionRadius, 5)
+        compare(generic.selectionRadius, 0)
+        compare(omarchy.uiFamily, Theme.fontFamily)
+        compare(generic.uiFamily, omarchy.uiFamily)
+        compare(mac.uiFamily, Theme.systemFontFamily)
+        compare(windows.uiFamily, mac.uiFamily)
+        compare(mac.selectionFill, Theme.selection)
+        compare(windows.selectionFill, Theme.withAlpha(Theme.accent, 0.18))
+        compare(omarchy.selectionFill, Theme.withAlpha(Theme.foreground, 0.18))
+        compare(generic.selectionFill, omarchy.selectionFill)
+        compare(Style.rowHeight, Style.desktop.standardRowHeight)
+        for (const style of [omarchy, mac, windows, generic]) {
+            verify(style.uiFamily.length > 0)
+            compare(style.readingFamily, Theme.readingFontFamily)
+            verify(style.focusWidth > 0)
+            verify(style.selectionFill.a > 0)
+        }
+    }
+    function test_liveProfiles() {
+        const mac = profile("macos")
+        const omarchy = profile("omarchy")
+        const defaultFont = App.settings.readingFont
+        const ui = mac.uiFamily
+        try {
+            App.settings.readingFont = "Literata"
+            compare(mac.readingFamily, "Literata")
+            compare(omarchy.readingFamily, "Literata")
+            compare(mac.uiFamily, ui)
+            const selected = String(mac.selectionFill)
+            verify(TestSeed.setTheme(false, 20))
+            verify(String(mac.selectionFill) !== selected)
+            compare(mac.selectionFill, Theme.selection)
+            compare(omarchy.standardRowHeight, 140)
+            compare(Style.rowHeight, 140)
+            verify(TestSeed.setTheme(true, 9))
+            compare(omarchy.standardRowHeight, 84)
+            compare(Style.px(12), 9)
+            compare(Style.fit(28), 28)
+            compare(mac.readingFamily, "Literata")
+        } finally {
+            App.settings.readingFont = defaultFont
+            TestSeed.setTheme(true, 12)
+        }
     }
     function test_reduceMotionZeroesDurations() {
         Style.reduceMotion = false

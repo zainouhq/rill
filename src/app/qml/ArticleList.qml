@@ -321,6 +321,6 @@ Rectangle {
         wrapMode: Text.Wrap
         horizontalAlignment: Text.AlignHCenter
         TapHandler { enabled: App.articles.loadFailed; onTapped: App.articles.reload() }
-        color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(13)
+        color: Theme.darkForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13)
     }
 }

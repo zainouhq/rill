@@ -21,7 +21,7 @@ Item {
         y: 0
         text: badge.value > 0 ? String(badge.value) : ""
         color: badge.color
-        font.family: Theme.fontFamily
+        font.family: Style.desktop.uiFamily
         font.pixelSize: Style.px(11)
         verticalAlignment: Text.AlignVCenter
         height: parent.height
@@ -32,7 +32,7 @@ Item {
         y: parent.height
         text: ""
         color: badge.color
-        font.family: Theme.fontFamily
+        font.family: Style.desktop.uiFamily
         font.pixelSize: Style.px(11)
         verticalAlignment: Text.AlignVCenter
         height: parent.height

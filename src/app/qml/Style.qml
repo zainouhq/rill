@@ -38,12 +38,11 @@ QtObject {
     readonly property real damping: 0.35
     readonly property real epsilon: 0.25
 
-    // Scale text from Omarchy's 12 px default. Keep room for the original
-    // controls when shrinking text, and grow rows with larger type.
-    function px(size) { return Math.round(size * Theme.textSize / 12) }
-    function fit(size) { return Math.max(size, px(size)) }
+    readonly property DesktopStyle desktop: DesktopStyle {}
+    function px(size) { return desktop.px(size) }
+    function fit(size) { return desktop.fit(size) }
 
-    readonly property int rowHeight: fit(84)
+    readonly property int rowHeight: desktop.standardRowHeight
     readonly property int sidebarRowHeight: fit(28)
     readonly property int accountHeaderHeight: fit(32)
     readonly property int accountsMin: 140
@@ -59,7 +58,7 @@ QtObject {
     // Surface alphas.
     readonly property real fillNormal: 0.04
     readonly property real fillHover: 0.08
-    readonly property real fillSelected: 0.18
+    readonly property real fillSelected: desktop.fillSelected
     readonly property real fillPressed: 0.22
     readonly property real borderAlpha: 0.25
 

@@ -3,6 +3,7 @@
 #include <QKeyEvent>
 #include <QtTest/qtestkeyboard.h>
 #include <QWindow>
+#include <QQuickWindow>
 #include <QSqlQuery>
 #include <QTemporaryDir>
 #include <QDateTime>
@@ -177,7 +178,15 @@ public:
              rill::ThemeProvider& theme, const QString& themeDir, LoopbackReader& reader)
         : m_store(store), m_accountId(accountId), m_seedIds(seedIds), m_theme(theme), m_themeDir(themeDir), m_reader(reader) {}
 
-    Q_INVOKABLE QString captureDir() const { return qEnvironmentVariable("RILL_CAPTURE_DIR"); }
+    Q_INVOKABLE bool capture(QQuickWindow* window, const QString& name) const {
+        const auto dir = qEnvironmentVariable("RILL_CAPTURE_DIR");
+        if (dir.isEmpty()) return true;
+        // Qt Quick Test's grabImage(item) crops the device image to the logical
+        // item bounds on high-DPI screens. Grab just this window, at native scale.
+        const QImage image = window->grabWindow();
+        return image.size() == window->size() * window->effectiveDevicePixelRatio()
+            && QDir().mkpath(dir) && image.save(QDir(dir).filePath(name + ".png"));
+    }
     Q_INVOKABLE qint64 addDesktopLibrary() {
         const QDateTime now(QDate(2026, 12, 21), QTime(12, 55));
         m_controller->setClock([now] { return now; });
@@ -522,7 +531,10 @@ int main(int argc, char** argv) {
     Settings settings(tmp.filePath("settings.ini"));
     settings.setViewMode(0);                        // All: the tests count the seed's 5 rows; mode tests set and restore it
     rill::ThemeProvider theme(tmp.path());
-    theme.setFontResolver([](const QString& alias) { return alias; });
+    // Screenshots use the desktop's actual font resolver. Keep other tests independent
+    // of installed fonts and external fontconfig calls when switching themes.
+    if (qEnvironmentVariableIsEmpty("RILL_CAPTURE_DIR"))
+        theme.setFontResolver([](const QString& alias) { return alias; });
     QNetworkAccessManager nam;
     rill::SyncEngine engine(store);
     auto providers = appProviders(store, nam);
