@@ -29,8 +29,58 @@ Item {
     Component { id: sidebarRow; SidebarRow { width: 220; y: 160; index: 0 } }
 
     TestCase {
+        id: tc
         name: "Icons"
         when: windowShown
+
+        // Observe toolbar signals without launching a browser or touching the system clipboard.
+        property bool windowsPreview: false
+        Binding { target: Style.desktop; property: "platform"; value: "windows"; when: tc.windowsPreview }
+        SignalSpy { id: copies; target: bar; signalName: "copyRequested" }
+        SignalSpy { id: opens; target: bar; signalName: "openRequested" }
+        SignalSpy { id: reads; target: bar; signalName: "readToggled" }
+        function test_windowsOverflow() {
+            const original = bar.info
+            try {
+                windowsPreview = true
+                copies.clear(); opens.clear(); reads.clear()
+                const more = findChild(bar, "moreCommands")
+                const menu = findChild(bar, "commandMenu")
+                function entry(label) {
+                    verify(waitForPolish(root.Window.window))
+                    mouseClick(more)
+                    tryVerify(() => menu.opened && menu.height > 0)
+                    for (let i = 0; i < menu.count; ++i) {
+                        const item = menu.itemAt(i)
+                        if (item.text.startsWith(label)) return item
+                    }
+                    fail("Missing " + label)
+                }
+                mouseClick(entry("Copy link"))
+                compare(copies.count, 1)
+                mouseClick(entry("Open in background"))
+                compare(opens.count, 1)
+                compare(opens.signalArguments[0][0], true)
+                mouseClick(entry("Mark read"))
+                compare(reads.count, 1)
+                bar.info = {id: 1, canStar: true, canMarkRead: false}
+                const denied = entry("Read changes unavailable")
+                verify(!denied.enabled)
+                mouseClick(denied)
+                compare(reads.count, 1)
+                menu.close()
+                const held = entry("Copy link")
+                const point = held.mapToItem(root, held.width / 2, held.height / 2)
+                mousePress(held)
+                bar.info = {id: 2, canStar: true, canMarkRead: true}
+                tryVerify(() => !menu.visible)
+                mouseRelease(root, point.x, point.y)
+                compare(copies.count, 1)
+            } finally {
+                bar.info = original
+                windowsPreview = false
+            }
+        }
 
         function test_bundledArtwork_data() {
             const rows = []
