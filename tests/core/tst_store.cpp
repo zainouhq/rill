@@ -218,6 +218,23 @@ private slots:
         QCOMPARE(library.readAll(), before);
         library.close();
 
+        // A clean backup can contain only the checkpointed database. Exercise
+        // the same open, read and close sequence as two successive status calls.
+        const auto copy = dir.filePath("closed copy #1.db");
+        QVERIFY(QFile::copy(path, copy));
+        QVERIFY(!QFile::exists(copy + "-wal") && !QFile::exists(copy + "-shm"));
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            {
+                Store snapshot; QString why;
+                QVERIFY2(snapshot.openSnapshot(copy, &why), qPrintable(why));
+                QCOMPARE(snapshot.unreadTotal(0), std::optional<qint64>(2));
+            }
+            Store::removeIdleWal(copy);
+            QFile closed(copy);
+            QVERIFY(closed.open(QIODevice::ReadOnly));
+            QCOMPARE(closed.readAll(), before);
+        }
+
         sql({"UPDATE schema_version SET version=1"});
         Store old; QString error;
         QVERIFY(!old.openSnapshot(path, &error));
