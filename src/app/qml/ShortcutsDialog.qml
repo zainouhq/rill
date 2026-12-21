@@ -49,7 +49,7 @@ Dialog {
                             text: binding.modelData[1]
                             textFormat: Text.PlainText
                             wrapMode: Text.Wrap
-                            color: Theme.foreground
+                            color: Style.readable(Theme.foreground, Theme.darkBackground)
                             font: Style.desktop.label.font
                         }
                     }

@@ -60,14 +60,9 @@ Dialog {
                               + dlg.items + " move to “" + dlg.mergeLabel + "”. No article is deleted."
             : ""
         textFormat: Text.PlainText
-        color: Theme.foreground; font.family: Theme.fontFamily; font.pixelSize: Style.px(13); wrapMode: Text.WordWrap
+        color: dlg.bodyColor; font.family: Theme.fontFamily; font.pixelSize: Style.px(13); wrapMode: Text.WordWrap
     }
-    Text {
-        id: error
-        width: parent.width; visible: text !== ""
-        color: Theme.red; font.family: Theme.fontFamily; font.pixelSize: Style.px(11)
-        textFormat: Text.PlainText; wrapMode: Text.WordWrap
-    }
+    Dialog.Feedback { id: error }
     buttons: [
         Dialog.Action { glyph: "Cancel"; label: "Cancel (Esc)"; onClicked: dlg.close() },
         Dialog.Action {

@@ -112,7 +112,7 @@ Dialog {
         visible: !error.visible && (dlg.busy || feeds.visible)
         text: dlg.busy ? "Checking feed…" : "Feed " + (feeds.currentIndex + 1) + " of " + feeds.count + " · Enter to subscribe"
         font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(12)
-        color: Theme.foreground
+        color: dlg.bodyColor
         wrapMode: Text.WordWrap
     }
     ListView {
@@ -159,7 +159,7 @@ Dialog {
                     visible: row.modelData.title !== ""
                     text: row.modelData.displayUrl
                     textFormat: Text.PlainText
-                    color: Theme.foreground
+                    color: Style.readable(Theme.foreground, row.color)
                     font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(11)
                     elide: Text.ElideMiddle
                 }
@@ -168,12 +168,7 @@ Dialog {
             TapHandler { onTapped: { feeds.currentIndex = row.index; feeds.forceActiveFocus() } }
         }
     }
-    Text {
-        id: error
-        width: parent.width; visible: text !== ""
-        color: Theme.red; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(11)
-        textFormat: Text.PlainText; wrapMode: Text.WordWrap
-    }
+    Dialog.Feedback { id: error }
     buttons: [
         Dialog.Action { glyph: "Cancel"; label: "Cancel (Esc)"; onClicked: dlg.close() },
         Dialog.Action {

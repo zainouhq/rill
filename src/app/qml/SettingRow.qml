@@ -5,6 +5,7 @@ Item {
     id: row
     property string label: ""
     property string hint: ""
+    property color surface: Theme.background
     property string labelName: ""            // objectName of the label, for tests
     default property alias content: slot.data
     width: parent.width
@@ -15,8 +16,8 @@ Item {
         id: labels
         y: row.stacked ? 4 : (parent.height - height) / 2
         width: row.stacked ? parent.width : parent.width - slot.width - 16
-        Text { objectName: row.labelName; width: parent.width; wrapMode: Text.Wrap; text: row.label; textFormat: Text.PlainText; color: Theme.foreground; font: Style.desktop.title.font }
-        Text { visible: row.hint !== ""; text: row.hint; textFormat: Text.PlainText; color: Style.readable(Theme.darkForeground, Theme.background); font: Style.desktop.metadata.font; width: parent.width; wrapMode: Text.Wrap }
+        Text { objectName: row.labelName; width: parent.width; wrapMode: Text.Wrap; text: row.label; textFormat: Text.PlainText; color: Style.readable(Theme.foreground, row.surface); font: Style.desktop.title.font }
+        Text { visible: row.hint !== ""; text: row.hint; textFormat: Text.PlainText; color: Style.readable(Theme.darkForeground, row.surface); font: Style.desktop.metadata.font; width: parent.width; wrapMode: Text.Wrap }
     }
     Row {
         id: slot

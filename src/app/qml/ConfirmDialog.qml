@@ -7,7 +7,7 @@ Dialog {
     signal accepted()
     title: "Are you sure?"
     function accept() { if (!dlg.open) return; dlg.accepted(); dlg.close() }   // at most one accepted() per open
-    Text { width: parent.width; text: dlg.message; textFormat: Text.PlainText; color: Theme.foreground; font.family: Theme.fontFamily; font.pixelSize: Style.px(13); wrapMode: Text.WordWrap }
+    Text { width: parent.width; text: dlg.message; textFormat: Text.PlainText; color: dlg.bodyColor; font.family: Theme.fontFamily; font.pixelSize: Style.px(13); wrapMode: Text.WordWrap }
     buttons: [
         Dialog.Action { glyph: "Cancel"; label: "Cancel (Esc)"; onClicked: dlg.close() },
         Dialog.Action { glyph: "Confirm"; label: "Confirm (Enter)"; active: true; onClicked: dlg.accept() }

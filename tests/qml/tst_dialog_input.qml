@@ -19,6 +19,7 @@ Item {
 
     ConfirmDialog { id: confirm; message: "Sure?" }
     FreshRssDialog { id: fresh }
+    MinifluxDialog { id: mini }
     AddUrlDialog { id: addUrl }
     AddFeedDialog { id: addFeed }
     SignalSpy { id: acceptedSpy; target: confirm; signalName: "accepted" }
@@ -26,6 +27,7 @@ Item {
     SignalSpy { id: subscriptionFailures; target: App; signalName: "feedSubscriptionFailed" }
     SignalSpy { id: toastSpy; target: App; signalName: "toast" }
     SignalSpy { id: failedSpy; target: App; signalName: "accountSetupFailed" }
+    SignalSpy { id: miniResult; target: App; signalName: "minifluxSetupFinished" }
 
     function find(it, pred) {
         if (pred(it)) return it
@@ -35,7 +37,7 @@ Item {
     function cardOf(dlg) { return find(dlg, c => c.parent === dlg && c.width > 0 && c.width < dlg.width) }
     function button(dlg, label) { return find(dlg, c => c.label === label) }
     function field(dlg, placeholder) { return find(dlg, c => c.placeholder === placeholder) }
-    function errorText(dlg) { const t = find(dlg, c => c.wrapMode !== undefined && c.text !== undefined && Qt.colorEqual(c.color, Theme.red)); return t ? t.text : null }
+    function errorText(dlg) { return find(dlg, c => c.objectName === "dialogFeedback").text }
     function localAccountId() {
         for (let i = 0; i < App.accounts.rowCount(); ++i)
             if (App.accounts.data(App.accounts.index(i, 0), Qt.UserRole + 3) === "local") return App.accounts.data(App.accounts.index(i, 0), Qt.UserRole + 1)
@@ -48,8 +50,8 @@ Item {
 
         function init() { Style.reduceMotion = false; acceptedSpy.clear(); closedSpy.clear(); toastSpy.clear(); failedSpy.clear(); root.underTaps = 0; root.underWheels = 0 }
         function cleanup() {
-            for (const d of [confirm, fresh, addUrl, addFeed]) d.close()
-            tryVerify(() => !confirm.visible && !fresh.visible && !addUrl.visible && !addFeed.visible, 2000)
+            for (const d of [confirm, fresh, mini, addUrl, addFeed]) d.close()
+            tryVerify(() => !confirm.visible && !fresh.visible && !mini.visible && !addUrl.visible && !addFeed.visible, 2000)
         }
 
         function test_subscriptionAccount_data() {
@@ -177,6 +179,57 @@ Item {
             fresh.close(); fresh.show()
             compare(errorText(fresh), ""); compare(password.text, "")  // no stale error or password on reopen
         }
+        function test_accountFeedbackContrast_data() {
+            return [{tag: "FreshRSS", dialog: fresh}, {tag: "Miniflux", dialog: mini}]
+        }
+        function test_accountFeedbackContrast(data) {
+            const dialog = data.dialog
+            const dark = Theme.dark
+            try {
+                Style.reduceMotion = true
+                dialog.show()
+                let expected
+                if (dialog === fresh) {
+                    keyClick(Qt.Key_Return)
+                    expected = "Enter your API password."
+                } else {
+                    miniResult.clear()
+                    root.field(mini, "Server URL").text = "://"
+                    root.field(mini, "API key").text = "example"
+                    mini.submit(true)
+                    tryCompare(miniResult, "count", 1)
+                    expected = miniResult.signalArguments[0][0]
+                }
+                verify(expected.length > 0)
+                const error = root.find(dialog, c => c.text === expected)
+                const hint = root.find(dialog, c => typeof c.text === "string" && c.text.startsWith(
+                                       dialog === fresh ? "Uses the Google" : "Create an API key"))
+                verify(error && hint)
+                // Change to Flexoki Light while the error is on the screen.
+                const palette = 'background = "#fffcf0"\nforeground = "#100f0f"\ndark_background = "#f2efe4"\n'
+                              + 'dark_foreground = "#878580"\ncolor1 = "#d14d41"\n'
+                verify(TestSeed.writeTempFile("colors.toml", palette).length > 0)
+                verify(TestSeed.setTheme(false, 20))
+                const bg = Style.luminance(root.cardOf(dialog).color)
+                for (const label of [error, hint]) {
+                    const fg = Style.luminance(label.color)
+                    const ratio = (Math.max(bg, fg) + 0.05) / (Math.min(bg, fg) + 0.05)
+                    verify(ratio >= 4.5, label.text + " contrast " + ratio)
+                }
+                compare(error.text, expected)
+                verify(dialog.activeFocus)
+                // A generated palette may also need the bright fallback for a selected action.
+                const solarized = 'background = "#fdf6e3"\nforeground = "#657b83"\naccent = "#268bd2"\n'
+                verify(TestSeed.writeTempFile("colors.toml", solarized).length > 0)
+                verify(TestSeed.setTheme(false, 12))
+                const primary = root.find(dialog, c => c.active === true && c.glyph)
+                const title = root.find(primary, c => c.text === primary.glyph)
+                compare(title.color, Style.activeButtonText(root.cardOf(dialog).color))
+            } finally {
+                dialog.close()
+                TestSeed.clearDesktopLibrary(0, dark)
+            }
+        }
         function test_signInErrorsStayWithPassword() {
             try {
                 verify(TestSeed.setTheme(false, 20))
@@ -186,7 +239,7 @@ Item {
                 fresh.show()
                 const password = root.field(fresh, "API password")
                 const area = findChild(fresh, "dialogContent")
-                const error = root.find(fresh, c => c.wrapMode !== undefined && Qt.colorEqual(c.color, Theme.red))
+                const error = findChild(fresh, "dialogFeedback")
                 const inView = () => password.inputFocused && password.mapToItem(area, 0, 0).y >= 0
                                && error.visible && error.mapToItem(area, 0, error.height).y <= area.height
                 root.field(fresh, "Server URL, e.g. https://rss.example.com").text = "http://127.0.0.1:9"

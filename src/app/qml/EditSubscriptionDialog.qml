@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls.Basic as Controls
 import Rill
@@ -145,7 +146,7 @@ Dialog {
     component Caption: Text {
         width: parent.width
         textFormat: Text.PlainText
-        color: Theme.foreground
+        color: dlg.bodyColor
         font.family: Theme.fontFamily
         font.pixelSize: Style.px(12)
         wrapMode: Text.Wrap
@@ -256,7 +257,7 @@ Dialog {
         }
     }
     Caption { visible: dlg.busy; text: dlg.remote ? "Saving…" : "Checking feed…" }
-    Caption { id: error; visible: text !== ""; color: Theme.red }
+    Dialog.Feedback { id: error; font.pixelSize: Style.px(12) }
     buttons: [
         Dialog.Action { id: cancel; glyph: "Cancel"; label: "Cancel (Esc)"; onClicked: dlg.close() },
         Dialog.Action {

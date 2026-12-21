@@ -9,6 +9,8 @@ FocusScope {
     readonly property real maxBodyHeight: Math.max(0, height - 24 - heading.height - 48 - footerSpace)
     readonly property real footerSpace: footer.height > 0 ? footer.height + bodySpacing : 0
     readonly property real bodySpacing: body.spacing
+    readonly property color hintColor: Style.readable(Theme.darkForeground, card.color)
+    readonly property color bodyColor: Style.readable(Theme.foreground, card.color)
     default property alias content: body.data
     property alias buttons: footer.data
     anchors.fill: parent
@@ -25,7 +27,20 @@ FocusScope {
         font: Style.desktop.title.font
         width: Math.ceil(Style.desktop.title.advanceWidth(glyph)) + 22
         height: Math.max(32, Math.ceil(Style.desktop.title.height) + 10)
-        accentText: active && Qt.colorEqual(Theme.accent, Style.activeButtonText(Theme.darkBackground))
+        textColor: active ? Style.activeButtonText(Theme.darkBackground) : Style.readable(Theme.foreground, Theme.darkBackground)
+    }
+    component Feedback: Text {
+        property bool isError: true
+        objectName: "dialogFeedback"
+        width: parent.width
+        visible: text !== ""
+        textFormat: Text.PlainText
+        wrapMode: Text.Wrap
+        font.family: Style.desktop.uiFamily
+        font.pixelSize: Style.px(11)
+        // Keep the distinction when a low-contrast red falls back to normal text.
+        font.bold: isError
+        color: Style.readable(isError ? Theme.red : Theme.foreground, Theme.darkBackground)
     }
     function focusStep(step) {
         const next = Style.tabTarget(card, step)

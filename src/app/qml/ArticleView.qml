@@ -7,6 +7,7 @@ Rectangle {
     color: Theme.background
     property bool paneFocused: false
     property bool showPrompt: true
+    readonly property color messageColor: Style.readable(Theme.darkForeground, color)
     property var articleId: 0
     property var info: ({})
     // Deleted or pruned while open: nothing to show or act on until the next selection.
@@ -740,7 +741,7 @@ Rectangle {
             visible: pane.loadFailed && !pane.browserOpen
             horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
             text: "This article is too large to display — press V to open it in the browser"
-            color: Theme.darkForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13)
+            color: Theme.foreground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13)
         }
         Text {
             objectName: "articleRemoved"
@@ -749,7 +750,7 @@ Rectangle {
             visible: pane.articleRemoved && !pane.browserOpen
             horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
             text: "This article was removed from your library"
-            color: Theme.darkForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13)
+            color: pane.messageColor; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13)
         }
         Text {
             objectName: "rendererStopped"
@@ -758,7 +759,7 @@ Rectangle {
             visible: pane.rendererStopped && !pane.browserOpen
             horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
             text: "This article stopped displaying — click to reload"
-            color: Theme.darkForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13)
+            color: pane.messageColor; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13)
             TapHandler { onTapped: { pane.rendererStopped = false; pane.render() } }
             HoverHandler { cursorShape: Qt.PointingHandCursor }
         }
@@ -850,7 +851,7 @@ Rectangle {
             visible: pane.browserOpen && (pane.browserFailed || pane.browserUrl === "")
             horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
             text: pane.browserUrl === "" ? "This article has no web page" : "This page could not be loaded — press V to open it in the browser"
-            color: Theme.darkForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13)
+            color: pane.messageColor; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13)
         }
         Text {
             objectName: "pageStopped"
@@ -859,7 +860,7 @@ Rectangle {
             visible: pane.browserOpen && pane.pageStopped && pane.browser !== null
             horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
             text: "This page stopped unexpectedly — click to reload, or press V to open it in the browser"
-            color: Theme.darkForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13)
+            color: pane.messageColor; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13)
             TapHandler { onTapped: { pane.pageStopped = false; pane.browser.reload() } }
             HoverHandler { cursorShape: Qt.PointingHandCursor }
         }
@@ -868,7 +869,7 @@ Rectangle {
             anchors.centerIn: parent
             visible: pane.articleId <= 0 && pane.showPrompt
             text: "Select an article"
-            color: Theme.darkForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13)
+            color: pane.messageColor; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13)
         }
     }
 }
