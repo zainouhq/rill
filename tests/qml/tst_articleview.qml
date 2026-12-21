@@ -4,7 +4,7 @@ import QtWebEngine
 import Rill
 
 // The view sits outside the TestCase (which is invisible) so the web view renders and grabs.
-// Link clicks are scripted from the ApplicationWorld (a ctrl-click carries the same background-tab
+// Link clicks are scripted from the ApplicationWorld (a Ctrl/Cmd-click carries the same background-tab
 // disposition as a real middle click); the frame tests use real synthetic mouse clicks.
 Item {
     id: root
@@ -64,8 +64,8 @@ Item {
             App.settings.remoteImages = true
             web().settings.javascriptCanOpenWindows = false
             if (fixtureFeed > 0) { TestSeed.removeFeed(fixtureFeed); fixtureFeed = 0 }
-            App.settings.readingFontSize = 17; App.settings.listWidth = 320
-            App.settings.readingLineHeight = 160; App.settings.readingMeasure = 0
+            App.settings.resetReadingTypography()
+            App.settings.listWidth = 320
             root.width = 900
         }
 
@@ -265,6 +265,37 @@ Item {
                 verify(App.addHighlight(id, text, at + 4, at + 12).error.indexOf("overlaps") >= 0)
                 verify(App.addHighlight(feedArticle, text, 0, 5).error.indexOf("Read Later") >= 0)
                 verify(App.addHighlight(id, text, 3, 3).error !== "")
+            } finally {
+                view.articleId = 0
+                TestSeed.clearReadLater()
+            }
+        }
+        function test_highlightRefreshKeepsCaretOnSurvivingMark() {
+            const id = savedWith(repeated)
+            try {
+                openSaved(id)
+                const text = appJs(view.highlightCall("text().text"))
+                const first = App.addHighlight(id, text, 0, 5)
+                const at = text.lastIndexOf("The same")
+                const second = App.addHighlight(id, text, at, at + 8)
+                compare(first.error, "")
+                compare(second.error, "")
+                tryVerify(() => view.highlights.length === 2)
+                // Force the placement to run *after* the reader has put the caret in the other mark.
+                verify(appJs("(() => {const mark=document.querySelectorAll('mark[data-rill-hl]')[1];"
+                             + "getSelection().collapse(mark.firstChild, 1); return true})()"))
+                compare(appJs(view.highlightCall("selection()")).marks, [String(second.id)])
+                compare(App.removeHighlight(first.id), "")
+                tryVerify(() => view.highlights.length === 1 && view.highlights[0].id === second.id)
+                compare(marks().length, 1)
+                compare(appJs(view.highlightCall("selection()")).marks, [String(second.id)])
+                compare(App.setHighlightNote(second.id, "Still here"), "")
+                tryVerify(() => view.highlights[0].note === "Still here")
+                verify(marks()[0].note)
+                highlightsSpy.clear()
+                view.highlightSelection(false)
+                tryCompare(highlightsSpy, "count", 1)
+                compare(String(highlightsSpy.signalArguments[0][0]), String(second.id))
             } finally {
                 view.articleId = 0
                 TestSeed.clearReadLater()
@@ -990,7 +1021,8 @@ Item {
             tryVerify(() => TestSeed.openedUrls().indexOf("https://example.test/blank") >= 0, 3000)
             compare(toastSpy.count, 0)
             TestSeed.clearOpenedUrls()
-            appJs("document.getElementById('p').dispatchEvent(new MouseEvent('click', {ctrlKey: true, bubbles: true, cancelable: true})); 1")
+            const modifier = Qt.platform.os === "osx" ? "metaKey" : "ctrlKey"
+            appJs("document.getElementById('p').dispatchEvent(new MouseEvent('click', {" + modifier + ": true, bubbles: true, cancelable: true})); 1")
             tryCompare(toastSpy, "count", 1, 3000)
             compare(toastSpy.signalArguments[0][0], "Link copied")
             compare(TestSeed.openedUrls(), [])
@@ -1091,6 +1123,173 @@ Item {
         }
         function topParagraph() {
             return appJs("(function(){for(const p of document.querySelectorAll('p')){const r=p.getBoundingClientRect();if(r.bottom>1)return p.id}return ''})()")
+        }
+        function test_headerTracksReadingColumn_data() {
+            return [{ tag: "1280", width: 1280 }, { tag: "1440", width: 1440 }]
+        }
+        function test_headerTracksReadingColumn(data) {
+            Style.reduceMotion = true
+            root.width = data.width
+            const selectedId = fixture("A river in the high meadows", paragraphs(), "https://example.test/column")
+            open(selectedId)
+            tryVerify(() => view.shownDocument !== "" && !view.settling)
+            const title = find(view, item => item.text === view.info.title)
+            const byline = find(view, item => typeof item.text === "string" && item.text.startsWith(view.info.feedTitle))
+            verify(title && byline)
+            appJs("document.getElementById('p70').scrollIntoView(); scrollBy(0, 30); 1")
+            const savedBlock = topParagraph()
+            compare(savedBlock, "p70")
+            for (const measure of [0, 60, 72, 84, -1]) {
+                App.settings.readingMeasure = measure
+                tryVerify(() => view.renderedKey === view.renderKey && !view.transitioning && !view.settling && view.shownDocument !== "")
+                const bounds = appJs("(() => {const r = document.querySelector('.rill-body').getBoundingClientRect();"
+                                     + "return {left:r.left,width:r.width,viewport:innerWidth}})()")
+                const scale = web().width / bounds.viewport
+                const bodyLeft = web().mapToItem(view, bounds.left * scale, 0).x
+                for (const label of [title, byline]) {
+                    const headerLeft = label.mapToItem(view, 0, 0).x
+                    verify(Math.abs(headerLeft - bodyLeft) <= 1, "measure " + measure + ", header " + headerLeft + ", article " + bodyLeft)
+                    verify(Math.abs(label.width - bounds.width * scale) <= 1)
+                }
+                compare(view.articleId, selectedId)
+                const firstVisibleBlock = topParagraph()
+                compare(firstVisibleBlock, savedBlock)
+            }
+        }
+        function test_columnResizeKeepsReadingPosition() {
+            Style.reduceMotion = true
+            const id = fixture("Changing width", paragraphs(), "https://example.test/resize")
+            open(id)
+            tryVerify(() => view.shownDocument !== "" && !view.settling)
+            const doc = view.shownDocument
+            const title = find(view, item => item.text === view.info.title)
+            appJs("document.getElementById('p70').scrollIntoView(); scrollBy(0, 30); 1")
+            compare(topParagraph(), "p70")
+            for (const width of [400, 780, 1100]) {
+                root.width = width
+                tryVerify(() => Math.abs(appJs("innerWidth") - width) <= 1)
+                compare(topParagraph(), "p70")
+                const left = appJs("document.querySelector('.rill-body').getBoundingClientRect().left")
+                tryVerify(() => Math.abs(title.mapToItem(view, 0, 0).x - left) <= 1)
+                compare(view.shownDocument, doc)
+                compare(view.articleId, id)
+            }
+        }
+        function test_editorialRestyleWhileLoadingThenSwitchStories() {
+            const image = '<img width="400" height="300" src="' + TestSeed.hungUrl() + '">'
+            const saved = TestSeed.savePage(TestSeed.servePage("Saved story"), image + paragraphs())
+            const other = fixture("Next article", paragraphs(), "https://example.test/next")
+            const bionic = App.settings.bionic
+            try {
+                view.articleId = saved
+                tryVerify(() => view.highlights !== null && view.shownDocument === String(view.renderGeneration))
+                compare(appJs("getComputedStyle(document.body).fontFamily"), "serif")
+                verify(appJs("!document.images[0].complete"))
+                appJs("document.getElementById('p70').scrollIntoView(); scrollBy(0,30); 1")
+                selectParagraph(70)
+                view.highlightSelection(false)
+                tryVerify(() => view.highlights.length === 1)
+                const mark = view.highlights[0]
+                const old = appJs(view.columnScript)
+                placedAfter(() => { App.settings.readingStyle = "classic" })
+                verify(appJs("getComputedStyle(document.body).fontFamily").endsWith("sans-serif"))
+                compare(topParagraph(), "p70")
+                compare(markedText(mark.id), mark.quote)
+                placedAfter(() => {
+                    App.settings.readingMeasure = 60
+                    App.settings.readingFont = Theme.systemFontFamily
+                    App.settings.readingStyle = "editorial"
+                    App.settings.bionic = true
+                    verify(TestSeed.setTheme(false, 12))
+                })
+                const font = appJs("getComputedStyle(document.body).fontFamily")
+                verify(font.includes(Theme.systemFontFamily) && font.endsWith(", serif"), font)
+                compare(topParagraph(), "p70")
+                compare(markedText(mark.id), mark.quote)
+                verify(appJs("!!document.querySelector('b.rb') && !document.images[0].complete"))
+                const title = find(view, item => item.text === view.info.title)
+                const left = appJs("document.querySelector('.rill-body').getBoundingClientRect().left")
+                view.updateColumn(saved, old.document, old)  // late reply for the previous render of this story
+                verify(Math.abs(title.mapToItem(view, 0, 0).x - left) <= 1)
+
+                // Leave with both a measurement and the next position capture outstanding.
+                view.measureColumn()
+                App.settings.readingMeasure = -1
+                view.rerender()
+                verify(view.transitioning)
+                view.articleId = other
+                TestSeed.releaseHung()
+                tryVerify(() => !view.settling && !view.transitioning && view.shownDocument === String(view.renderGeneration))
+                compare(view.articleId, other)
+                compare(appJs("document.URL"), "https://example.test/next")
+                compare(topParagraph(), "p0")
+                compare(marks().length, 0)
+                compare(App.highlights(saved).length, 1)
+                const here = appJs(view.columnScript)
+                view.updateColumn(saved, here.document, Object.assign({}, old, {document: here.document}))
+                view.updateColumn(other, here.document, old)
+                verify(Math.abs(title.mapToItem(view, 0, 0).x - here.left) <= 1)
+                compare(title.text, "Next article")
+            } finally {
+                TestSeed.releaseHung()
+                view.articleId = 0
+                TestSeed.clearReadLater()
+                App.settings.bionic = bionic
+                TestSeed.setTheme(true, 12)
+            }
+        }
+        function test_readingCommandsAboveHeadline_data() {
+            return [{tag: "dark", dark: true, size: 12, width: 900, height: 700},
+                    {tag: "large light", dark: false, size: 20, width: 400, height: 360}]
+        }
+        function test_readingCommandsAboveHeadline(data) {
+            const title = "رحلة إلى قمم الجبال ".repeat(10).trim()
+            const saved = TestSeed.saveLink("https://saved.example/commands", title)
+            try {
+                Style.reduceMotion = true
+                verify(TestSeed.setTheme(data.dark, data.size))
+                root.width = data.width
+                root.height = data.height
+                App.settings.remoteImages = false
+                compare(App.tagArticle(saved, "Travel").error, "")
+                verify(TestSeed.setSavedContent(saved, "<h2>Section</h2><p>Text</p>"))
+                openSaved(saved)
+                const bar = findChild(view, "articleToolbar")
+                const headline = find(view, item => item.text === title)
+                const tags = findChild(view, "articleTags")
+                const once = findChild(view, "loadImagesOnce")
+                verify(headline)
+                verify(tags.visible && once.visible)
+                waitForItemPolished(headline.parent)
+                compare(bar.y, 0)
+                compare(bar.height, Style.toolbarHeight)
+                verify(headline.mapToItem(view, 0, 0).y >= bar.height)
+                verify(headline.font.pixelSize > parseFloat(appJs("getComputedStyle(document.querySelector('h2')).fontSize")))
+                verify(headline.effectiveHorizontalAlignment === Text.AlignRight)
+                verify(tags.mapToItem(view, 0, tags.height).y <= once.y)
+                verify(web().height >= 64, "remaining reader height " + web().height)
+                let right = 0, count = 0
+                for (const group of bar.children) for (const button of group.children) {
+                    if (!button.visible || !button.label) continue
+                    const x = button.mapToItem(bar, 0, 0).x
+                    verify(x >= right && x + button.width <= bar.width, button.label)
+                    right = x + button.width
+                    ++count
+                }
+                compare(count, 9)
+                view.browserLoads = false
+                verify(view.openBrowser())
+                verify(!headline.visible && !once.visible)
+                compare(bar.y, 0)
+                compare(bar.height, Style.toolbarHeight)
+                compare(view.browser.mapToItem(view, 0, 0).y, bar.height)
+            } finally {
+                view.closeBrowser()
+                view.articleId = 0
+                TestSeed.clearReadLater()
+                root.height = 700
+                TestSeed.setTheme(true, 12)
+            }
         }
         function test_typographyKeepsReadingPosition_data() {
             const changes = [
@@ -1244,10 +1443,15 @@ Item {
             try {
                 Style.reduceMotion = data.reduce
                 const html = '<img src="' + TestSeed.hungUrl() + '" width="400" height="300">' + paragraphs() + '<img src="' + TestSeed.hungUrl() + '">'
-                view.articleId = fixture("Hung", html, "https://example.test/hung")
+                // Same loopback origin as the images, independent of Chromium's local network policy.
+                const url = TestSeed.servePage("Hung image article")
+                view.articleId = fixture("Hung", html, url)
+                const doc = String(view.renderGeneration)
                 // A script sent while the document commits can go unanswered: wait for the view to settle.
-                tryVerify(() => view.settling === null, 5000)
-                tryVerify(() => appJs("document.readyState") !== "loading" && appJs("!!document.getElementById('p119')") === true, 10000)
+                tryVerify(() => view.settling === null && view.shownDocument === doc, 5000)
+                compare(appJs("document.querySelector('head meta[name=\"rill-document\"]').content"), doc)
+                compare(appJs("document.URL"), url)
+                verify(appJs("!!document.getElementById('p119') && Array.from(document.images).some(img => !img.complete)"))
                 verify(web().loading)                           // the hung images keep the load open
                 appJs("document.getElementById('p70').scrollIntoView(); scrollBy(0, 40); 1")
                 tryVerify(() => topParagraph() === "p70", 3000)
@@ -1262,6 +1466,12 @@ Item {
             } finally {
                 TestSeed.releaseHung()
             }
+            // Finish this render before the next row. Otherwise its late load success
+            // can clear WebEngine's loading flag while the next article's images hang.
+            tryVerify(() => !web().loading && !view.settling && view.shownDocument === String(view.renderGeneration))
+            verify(appJs("document.readyState === 'complete' && document.images.length === 2"
+                         + " && Array.from(document.images).every(img => img.naturalWidth === 1)"))
+            compare(topParagraph(), "p70")
         }
         // Re-rendering the same article for anything but a new selection keeps the reader's place too:
         // the remote-image setting, Load images once, leaving the article with a grant, T and a
@@ -1463,14 +1673,15 @@ Item {
         // Article typography is the rendered copy's own stylesheet; the live website keeps its own.
         function test_typographyLeavesWebsiteAlone() {
             Style.reduceMotion = true
-            const url = TestSeed.servePage('<title>site</title><style>body { line-height: 22px; max-width: 500px }</style><p id="x">site text</p>')
+            const url = TestSeed.servePage('<title>site</title><style>body { font-family: monospace; line-height: 22px; max-width: 500px }</style><p id="x">site text</p>')
             openPage(url)
             waitLoaded()
-            const style = "(function(){const s=getComputedStyle(document.body);return s.lineHeight+' '+s.maxWidth+' '+document.styleSheets.length})()"
+            const style = "(function(){const s=getComputedStyle(document.body);return s.fontFamily+' '+s.lineHeight+' '+s.maxWidth+' '+document.styleSheets.length})()"
             const before = browserJs(style)
-            compare(before, "22px 500px 1")
+            compare(before, "monospace 22px 500px 1")
             pageStatuses = []
             statuses = []
+            App.settings.readingStyle = "classic"
             App.settings.readingLineHeight = 180
             App.settings.readingMeasure = 60
             tryVerify(() => statuses.indexOf(WebEngineView.LoadSucceededStatus) >= 0, 5000)    // the rendered copy restyles underneath
@@ -1585,8 +1796,9 @@ Item {
             compare(pageStatuses.indexOf(WebEngineView.LoadFailedStatus), -1)
             compare(browserJs("document.URL"), url)
             verify(!web().visible)
-            const header = find(view, o => o.text === "Page" && o.font !== undefined && o.font.pixelSize === 20)
-            verify(header); verify(!header.parent.visible)     // the title/metadata header is hidden
+            const headline = findChild(view, "articleHeadline")
+            compare(headline.text, "Page")
+            verify(!headline.parent.visible)                   // the title/metadata header is hidden
             const ua = TestSeed.userAgents()
             verify(ua.length > 0)
             const sent = ua[ua.length - 1]

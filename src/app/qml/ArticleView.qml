@@ -208,7 +208,29 @@ Rectangle {
     // A page that never answers (its renderer just stopped, say) still gets re-rendered, from the top.
     Timer { id: positionTimeout; interval: 1000; property var proceed: null; onTriggered: if (proceed) proceed(null) }
 
-    // {document, position, shot, ticks}: the latest render's document until it is shown and parsed. It
+    // Measure the actual CSS column, including the chosen face's ch and any page zoom.
+    // Resize replies can arrive after a new selection, a restyle or a second resize.
+    property var column: null
+    readonly property string columnScript: "(() => {const m=document.querySelector('head meta[name=\"rill-document\"]'),"
+        + "body=document.querySelector('body > .rill-body');if(!m||!body)return null;"
+        + "const r=body.getBoundingClientRect();return {document:m.content,left:r.left,width:r.width,viewport:innerWidth}})()"
+    function updateColumn(id, doc, bounds) {
+        if (id !== articleId || doc !== shownDocument || !bounds || bounds.document !== doc
+                || !(bounds.viewport > 0) || !(bounds.width > 0) || bounds.left < 0
+                || bounds.left + bounds.width > bounds.viewport + 1) return
+        if (Math.abs(bounds.viewport * web.zoomFactor - web.width) > Math.max(1, web.zoomFactor)) return
+        const scale = web.width / bounds.viewport
+        column = { left: bounds.left * scale, width: bounds.width * scale }
+    }
+    function measureColumn() {
+        if (!shownDocument || web.width <= 0) return
+        const id = articleId, doc = shownDocument
+        web.runJavaScript(columnScript, WebEngineScript.ApplicationWorld, function(bounds) {
+            pane.updateColumn(id, doc, bounds)
+        })
+    }
+
+    // {id, document, position, shot, ticks}: the latest render's document until it is shown and parsed. It
     // is then scrolled back to the reader's place (a restyle's `position`), and the snapshot it was
     // rendered under (`shot`) fades. Images and frames may still be loading; Chromium's load event
     // waits for them, so the document is polled instead. After 3 s it is given up on.
@@ -221,15 +243,18 @@ Rectangle {
             const s = pane.settling
             if (!s) { stop(); return }
             if (++s.ticks > 100) { pane.settled(s); return }
-            web.runJavaScript(pane.settleScript(s.position, s.document), WebEngineScript.ApplicationWorld, function(done) {
-                if (done === true && pane.settling === s) pane.settled(s)
+            const script = pane.settleScript(s.position, s.document) + " && " + pane.columnScript
+            web.runJavaScript(script, WebEngineScript.ApplicationWorld, function(bounds) {
+                if (pane.settling === s && pane.articleId === s.id && bounds && bounds.document === String(s.document))
+                    pane.settled(s, bounds)
             })
         }
     }
-    function settled(s) {
+    function settled(s, bounds) {
         settling = null
         settle.stop()
         shownDocument = String(s.document)
+        updateColumn(s.id, shownDocument, bounds)
         placeHighlights()
         if (s.shot === snapshotId) snapshotFade.restart()
         if (restyleQueued) { restyleQueued = false; Qt.callLater(rerender) }
@@ -340,7 +365,7 @@ Rectangle {
         restyleQueued = false
         highlights = null
         shownDocument = ""
-        settling = displayedContent ? { document: renderGeneration, position: articleId > 0 ? position : null,
+        settling = displayedContent ? { id: articleId, document: renderGeneration, position: articleId > 0 ? position : null,
                                         shot: snapshot.opacity > 0 ? snapshotId : -1, ticks: 0 } : null
         if (settling) settle.restart(); else { settle.stop(); snapshotFade.restart() }
         if (!displayedContent) { web.loadHtml("", ""); return }
@@ -357,7 +382,7 @@ Rectangle {
     // reload and a settings change arriving together into one render.
     property int themeGeneration: 0
     property string renderedKey: ""
-    readonly property string renderKey: [themeGeneration, App.settings.readingFont, App.settings.readingFontSize, App.settings.readingLineHeight,
+    readonly property string renderKey: [themeGeneration, App.settings.readingStyle, App.settings.readingFont, App.settings.readingFontSize, App.settings.readingLineHeight,
                                          App.settings.readingMeasure, App.settings.bionic,
                                          savedAccount ? [App.settings.offlineImages, App.offlineImages ? App.offlineImages.generation : 0].join(",") : ""].join("|")
     onRenderKeyChanged: Qt.callLater(pane.rerender)
@@ -388,6 +413,7 @@ Rectangle {
         // Detach the old live page before publishing the next link. Otherwise
         // switching to a Feed story can briefly load its URL in the live profile.
         if (automaticWebsite) closeBrowser()
+        column = null
         reload()
         resetDocument()
     }
@@ -473,29 +499,49 @@ Rectangle {
 
         Column {
             id: header
-            anchors { left: parent.left; right: parent.right; top: parent.top; margins: 24 }
-            spacing: 6
+            anchors { top: toolbar.bottom; topMargin: 10 }
+            x: pane.column ? pane.column.left : 24
+            width: Math.max(0, pane.column ? Math.min(pane.column.width, parent.width - x) : parent.width - 2 * x)
+            opacity: pane.column || !pane.settling ? 1 : 0
+            spacing: 7
             visible: pane.articleId > 0 && !pane.articleRemoved && !pane.browserOpen
             Text {
-                width: parent.width; text: pane.info.title || ""; textFormat: Text.PlainText; color: Theme.brightForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(20); font.bold: true; wrapMode: Text.Wrap; maximumLineCount: 3; elide: Text.ElideRight
+                objectName: "articleHeadline"
+                width: parent.width
+                text: pane.info.title || ""
+                textFormat: Text.PlainText
+                color: Theme.brightForeground
+                font.family: Style.desktop.readingFamily
+                font.pixelSize: Math.max(Math.ceil(App.settings.readingFontSize * 1.6), Math.min(Style.px(38), Math.round(width / 12)))
+                font.weight: Font.Medium
+                wrapMode: Text.Wrap
+                // Fallback glyphs can be taller than the main font. Let Text fit
+                // complete lines while reserving space for the article and controls.
+                readonly property real available: pane.height - header.y - byline.height - header.spacing
+                    - (tags.visible ? tags.height + header.spacing : 0) - loadImages.height - 96
+                height: Math.min(implicitHeight, Math.max(font.pixelSize, available))
+                maximumLineCount: 3
+                elide: Text.ElideRight
                 TapHandler { onTapped: pane.openInBrowser(false) }
                 HoverHandler { cursorShape: Qt.PointingHandCursor }
             }
             Text {
+                id: byline
                 width: parent.width; elide: Text.ElideRight
                 text: [pane.info.feedTitle, pane.info.author, pane.info.publishedAt ? new Date(pane.info.publishedAt * 1000).toLocaleString(Qt.locale(), Locale.ShortFormat) : ""].filter(function(s) { return !!s }).join("  ·  ")
                 textFormat: Text.PlainText
-                color: Theme.darkForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(12)
+                color: Theme.foreground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(12)
             }
             Text {
+                id: tags
                 objectName: "articleTags"
                 width: parent.width; elide: Text.ElideRight
                 visible: pane.info.saved === true && (pane.info.tags || []).length > 0
                 text: (pane.info.tags || []).join(", ")
                 leftPadding: tagIcon.width + 6
                 textFormat: Text.PlainText
-                color: Theme.darkForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(12)
-                Icon { id: tagIcon; anchors.verticalCenter: parent.verticalCenter; source: Icons.tag; color: Theme.darkForeground }
+                color: Theme.foreground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(12)
+                Icon { id: tagIcon; anchors.verticalCenter: parent.verticalCenter; source: Icons.tag; color: Theme.foreground }
                 TapHandler { onTapped: pane.editTags() }
                 HoverHandler { cursorShape: Qt.PointingHandCursor }
             }
@@ -503,9 +549,9 @@ Rectangle {
         ArticleToolbar {
             id: toolbar
             objectName: "articleToolbar"
-            // On the web page the header goes and the toolbar moves up, still in reach of the mouse.
-            anchors { left: parent.left; right: parent.right; top: pane.browserOpen ? parent.top : header.bottom; topMargin: pane.browserOpen ? 0 : 12 }
+            anchors { left: parent.left; right: parent.right; top: parent.top }
             visible: pane.articleId > 0 && !pane.articleRemoved
+            columnInset: pane.browserOpen ? 20 : header.x
             info: pane.info
             readerView: pane.readerView
             readerLoading: pane.readerLoading
@@ -523,7 +569,7 @@ Rectangle {
         ToolButton {
             objectName: "loadImagesOnce"
             id: loadImages
-            anchors { horizontalCenter: parent.horizontalCenter; top: toolbar.bottom }
+            anchors { horizontalCenter: parent.horizontalCenter; top: header.bottom; topMargin: visible ? 8 : 0 }
             visible: !!pane.displayedContent && !pane.automaticImages && !pane.imagesOnce
                      && !pane.awayFromArticle && !pane.loadFailed && !pane.rendererStopped
             enabled: !pane.readerLoading && !pane.transitioning && !web.loading
@@ -562,6 +608,12 @@ Rectangle {
             settings.localStorageEnabled: false
             settings.pluginsEnabled: false
             settings.showScrollBars: false
+            onWidthChanged: Qt.callLater(pane.measureColumn)
+            // A late image or a header reflow can change height alone. Only a
+            // change in the renderer's width can invalidate the column here.
+            readonly property real contentWidth: contentsSize.width
+            onContentWidthChanged: Qt.callLater(pane.measureColumn)
+            onZoomFactorChanged: Qt.callLater(pane.measureColumn)
             onNavigationRequested: function(request) {
                 // The article body is set via setHtml (a data: URL) as the one navigation we
                 // want the view to actually perform. Everything else — redirects, meta-refresh,

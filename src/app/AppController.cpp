@@ -15,6 +15,7 @@
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QFile>
+#include <QFont>
 #include <QSaveFile>
 #include <QGuiApplication>
 #include <QNetworkAccessManager>
@@ -128,7 +129,17 @@ void AppController::applySettings() {
     const int interval = m_settings.refreshIntervalMinutes();
     if (interval != m_appliedInterval) { m_appliedInterval = interval; m_engine.setIntervalMinutes(interval); }
     m_engine.setRetentionDays(m_settings.retentionDays());
-    const QString font = m_settings.readingFont();
+    QString font = m_settings.readingFont();
+    if (font.isEmpty() && m_settings.readingStyle() == u"editorial") {
+        // Qt Quick needs a family name for the headline and preview. Ask Qt for
+        // the desktop's serif face, just as the article asks WebEngine for serif.
+        font = QStringLiteral("serif");
+        if (qobject_cast<QGuiApplication*>(QCoreApplication::instance())) {
+            QFont serif;
+            serif.setStyleHint(QFont::Serif);
+            font = serif.defaultFamily();
+        }
+    }
     if (font != m_appliedFont) { m_appliedFont = font; m_theme.setReadingFontOverride(font); }
     applyShowHidden();
     applyOfflineImages();
@@ -1610,6 +1621,7 @@ QVariantMap AppController::articleDetails(const QVariant& id) {
 ArticleDocumentOptions AppController::documentOptions() const {
     ArticleDocumentOptions opt;
     opt.readingFont = m_settings.readingFont();
+    opt.editorial = m_settings.readingStyle() == u"editorial";
     opt.fontSize = m_settings.readingFontSize();
     opt.lineHeight = m_settings.readingLineHeight();
     opt.measure = m_settings.readingMeasure();
