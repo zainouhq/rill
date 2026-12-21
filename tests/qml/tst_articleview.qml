@@ -1437,8 +1437,8 @@ Item {
                 compare(App.tagArticle(saved, "Travel").error, "")
                 const code = "<pre><code>" + "const sample = 1; ".repeat(100) + "</code></pre>"
                 const intro = "<p>Reading starts here.</p>"
-                verify(TestSeed.setSavedContent(saved, (data.byline ? "<div>" + intro + "</div>" : intro)
-                                               + "<h2>Section</h2><p>Text</p>" + code))
+                verify(TestSeed.setSavedContent(saved, (data.byline ? "<article><section><div>" + intro + "</div></section></article>" : intro)
+                                               + "<h2>Section</h2><section><p id='later'>Text</p></section>" + code))
                 openSaved(saved)
                 if (data.byline)
                     view.info = Object.assign({}, view.info, {author: data.sample})
@@ -1453,7 +1453,12 @@ Item {
                 compare(bar.height, Style.toolbarHeight)
                 verify(bar.height >= 49)
                 verify(headline.mapToItem(view, 0, 0).y >= bar.height)
-                verify(headline.font.pixelSize > parseFloat(appJs("getComputedStyle(document.querySelector('h2')).fontSize")))
+                // At the largest setting in a short pane a complete line of
+                // article text takes priority over the nominal headline size.
+                if (!data.fontSize)
+                    verify(headline.fontInfo.pixelSize > parseFloat(appJs("getComputedStyle(document.querySelector('h2')).fontSize")))
+                verify(headline.fontInfo.pixelSize >= headline.minimumPixelSize)
+                verify(appJs("parseFloat(getComputedStyle(document.getElementById('later')).marginTop) > 0"))
                 compare(headline.effectiveHorizontalAlignment, data.sample ? Text.AlignLeft : Text.AlignRight)
                 const byline = findChild(view, "articleByline")
                 const source = findChild(view, "articleSource")
