@@ -1047,11 +1047,14 @@ Item {
             if (App.feedDetails(alphaId).folderId === undefined) skip("needs App.feedDetails().folderId")
             sb.selectRow(rowOf("feed", "Alpha")); setTechExpanded(false)
             compare(sb.currentRow, -1)
+            compare(sb.viewTitle, "Alpha")
             sb.next()                                                // continues after the folder, not from the top
             compare(sb.currentRow, rowOf("folder", "Tech") + 1)
+            compare(sb.viewTitle, role(sb.currentRow, 2))
             setTechExpanded(true); sb.selectRow(rowOf("feed", "Alpha")); setTechExpanded(false)
             sb.previous()                                            // lands on the folder hiding it
             compare(App.viewKind, 4); compare(App.viewId, techId)
+            compare(sb.viewTitle, "Tech")
         }
         function test_nestedNavigation_data() {
             return [{tag: "dark", dark: true, size: 12}, {tag: "light", dark: false, size: 20}]

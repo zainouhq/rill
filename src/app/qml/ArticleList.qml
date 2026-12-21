@@ -113,6 +113,12 @@ Rectangle {
         if (!Style.isMenuKey(event) || search.hasFocus) return   // the search field keeps its own keys
         event.accepted = openMenu(list.currentIndex >= 0 ? list.currentIndex : App.articles.rowForArticle(currentArticleId))
     }
+    // The pane itself is focused by navigation, outside Qt's button Tab chain.
+    Keys.onTabPressed: event => {
+        if (!pane.activeFocus) { event.accepted = false; return }
+        if (search.open) search.focusInput()
+        else openSearch.forceActiveFocus(Qt.TabFocusReason)
+    }
     function nextUnread() { const r = App.articles.nextUnreadRow(navigationRow()); if (r >= 0) activate(r) }
     function toggleRead() { if (currentArticleId > 0) App.setRead(currentArticleId, !App.articleDetails(currentArticleId).isRead) }
     function toggleStar() { if (currentArticleId > 0) App.setStarred(currentArticleId, !App.articleDetails(currentArticleId).isStarred) }

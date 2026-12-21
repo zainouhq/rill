@@ -117,7 +117,13 @@ Item {
                     objectName: "hiddenTag"
                     anchors { right: star.left; rightMargin: 6; verticalCenter: parent.verticalCenter }
                     visible: row.model.hiddenByRule === true
-                    text: "Hidden"; leftPadding: eye.width + 4
+                    // Preserve a recognizable source beside a long date at large type.
+                    readonly property bool compact: visible && star.x < Style.px(36) + 12 + eye.width + 4 +
+                                                                     Style.desktop.metadata.advanceWidth("Hidden")
+                    text: compact ? "" : "Hidden"
+                    Accessible.name: "Hidden"
+                    leftPadding: eye.width + (compact ? 0 : 4)
+                    width: compact ? eye.width : implicitWidth
                     font: Style.desktop.metadata.font
                     color: row.secondary
                     Icon { id: eye; anchors.verticalCenter: parent.verticalCenter; source: Icons.eyeSlash; size: 14; color: hiddenTag.color }

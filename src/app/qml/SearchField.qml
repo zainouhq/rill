@@ -13,7 +13,7 @@ Rectangle {
     clip: true
     color: Theme.darkerBackground
     Behavior on opacity { NumberAnimation { duration: Style.d(Style.fade) } }
-    readonly property bool hasFocus: input.activeFocus
+    readonly property bool hasFocus: input.activeFocus || closeButton.activeFocus
     function focusInput() { input.forceActiveFocus(); input.selectAll() }
 
     Icon { id: searchIcon; x: 12; anchors.verticalCenter: parent.verticalCenter; source: Icons.search; color: Theme.lightForeground }
@@ -25,6 +25,7 @@ Rectangle {
         selectionColor: Theme.selection; selectedTextColor: Theme.brightForeground
         clip: true
         enabled: field.open      // a collapsed field must not keep focus or swallow keystrokes
+        activeFocusOnTab: true
         Keys.onEscapePressed: field.dismissed()
         Text { anchors.fill: parent; text: "Search"; color: Theme.lightForeground; font: input.font; visible: !input.text && !input.activeFocus }
     }
@@ -40,6 +41,7 @@ Rectangle {
         glyph: metrics.text
         font: metrics.font
         active: field.articles.exactSearch
+        accentText: active && Qt.colorEqual(Theme.accent, Style.activeButtonText(field.color))
         label: "Match whole words only (" + KeyMap.label("Ctrl+E") + ")"
         Accessible.role: Accessible.CheckBox
         Accessible.checked: active

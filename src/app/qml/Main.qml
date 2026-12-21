@@ -41,6 +41,16 @@ ApplicationWindow {
 
     onModeChanged: { overlayOpen = false; ensureFocusVisible() }
     onSidebarCollapsedChanged: App.settings.sidebarCollapsed = sidebarCollapsed
+    // Tab can cross panes without going through moveFocus. Keep the button's
+    // own Enter/Space handling, but send navigation keys to its pane.
+    onActiveFocusItemChanged: {
+        if (!(activeFocusItem instanceof ToolButton || activeFocusItem instanceof TextInput) || modal || browserOpen) return
+        for (let item = activeFocusItem; item; item = item.parent) {
+            if (item === sidebar) { focusedPane = 1; return }
+            if (item === articleList) { focusedPane = 2; return }
+            if (item === articleView) { focusedPane = 3; return }
+        }
+    }
 
     function visiblePanes() {
         if (mode === 1) return [stackDepth]
@@ -121,6 +131,8 @@ ApplicationWindow {
     function toggleSettings() { if (settingsPage.open) settingsPage.close(); else settingsPage.show() }
     // J/K: the next / previous account, sidebar row or article, by focused pane.
     function step(d) {
+        if ((focusedPane === 1 && !sidebar.activeFocus) || (focusedPane === 2 && !articleList.activeFocus))
+            focusPane(focusedPane)
         if (focusedPane === 0) { if (d > 0) accountsPane.next(); else accountsPane.previous() }
         else if (focusedPane === 1) browseSidebar(d)
         else if (d > 0) articleList.next(); else articleList.previous()

@@ -28,6 +28,7 @@ Rectangle {
         active: App.viewMode === mode
         Accessible.role: Accessible.RadioButton
         Accessible.checked: active
+        Accessible.onToggleAction: Accessible.pressAction()
         onClicked: bar.selectMode(mode)
         Icon {
             x: bar.padding
@@ -48,7 +49,7 @@ Rectangle {
             id: caption
             anchors { right: parent.right; rightMargin: bar.padding; verticalCenter: parent.verticalCenter }
             text: segment.title
-            color: segment.active ? Style.readable(Theme.accent, Qt.tint(bar.color, Theme.withAlpha(Theme.foreground, Style.fillSelected))) : Theme.lightForeground
+            color: segment.active ? Style.activeButtonText(bar.color) : Theme.lightForeground
             font: Style.desktop.label.font
             Accessible.ignored: true
         }

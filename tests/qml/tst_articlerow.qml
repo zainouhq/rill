@@ -89,12 +89,18 @@ TestCase {
             verify(TestSeed.setTheme(data.dark, data.size))
             const tag = findChild(row, "hiddenTag")
             verify(!tag.visible)
-            row.model = Object.assign({}, original, {hiddenByRule: true, feedTitle: "A feed with a long name that has to elide"})
+            row.model = Object.assign({}, original, {hiddenByRule: true, isStarred: true, publishedAt: 1700000000,
+                                          feedTitle: "A feed with a long name that has to elide"})
             verify(tag.visible)
             const feedTitle = tag.parent.children[0]
             verify(feedTitle.width + tag.width + 6 <= tag.parent.width + 1)
             verify(tag.text.indexOf("Hidden") >= 0)
+            row.width = Style.listMin
+            verify(feedTitle.width >= Style.px(36))
+            verify(tag.visible && tag.Accessible.name === "Hidden")
+            verify(tag.x >= feedTitle.width && tag.x + tag.width <= findChild(row, "storyStar").x)
         } finally {
+            row.width = 320
             testCase.visible = false
             row.model = original
             TestSeed.setTheme(true, 12)

@@ -56,6 +56,12 @@ TestCase {
                 compare(App.viewMode, mode)
                 verify(button.active && button.Accessible.checked)
             }
+            bar.starred.Accessible.toggleAction()
+            compare(App.viewMode, 2)
+            bar.unread.Accessible.toggleAction()
+            compare(App.viewMode, 1)
+            bar.all.Accessible.toggleAction()
+            compare(App.viewMode, 0)
         } finally {
             TestSeed.setTheme(true, 12)
         }

@@ -13,7 +13,7 @@ QtObject {
     readonly property real fillSelected: 0.18
     readonly property color selectionFill: platform === "macos" || platform === "omarchy" ? Theme.selection
                                            : Theme.withAlpha(platform === "windows" ? Theme.accent : Theme.foreground, fillSelected)
-    readonly property color inactiveFill: Theme.withAlpha(Theme.foreground, 0.11)
+    readonly property color inactiveFill: Theme.withAlpha(Theme.foreground, 0.10)
     readonly property int selectionRadius: platform === "macos" ? 9 : platform === "windows" ? 5 : 0
     readonly property int focusWidth: nativeUi ? 2 : 1
     readonly property int rowEdge: platform === "macos" ? 0 : 3

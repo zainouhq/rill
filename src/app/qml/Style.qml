@@ -75,6 +75,9 @@ QtObject {
         const a = luminance(color), b = luminance(surface)
         return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) >= minimum ? color : Theme.foreground
     }
+    function activeButtonText(background) {
+        return readable(Theme.accent, Qt.tint(background, Theme.withAlpha(Theme.foreground, fillSelected)))
+    }
     function rowFill(selected, focused, hovered) {
         if (selected) return focused ? desktop.selectionFill : desktop.inactiveFill
         return Theme.withAlpha(Theme.foreground, hovered ? 0.055 : 0)
