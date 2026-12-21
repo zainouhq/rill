@@ -42,6 +42,7 @@ Rectangle {
         label: "Match whole words only (" + KeyMap.label("Ctrl+E") + ")"
         Accessible.role: Accessible.CheckBox
         Accessible.checked: active
+        Accessible.onToggleAction: Accessible.pressAction()
         onClicked: {
             field.articles.exactSearch = !active
             input.forceActiveFocus()

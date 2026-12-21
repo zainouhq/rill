@@ -269,7 +269,6 @@ Rectangle {
         accentText: true
         label: "Retry article refresh"
         Accessible.name: glyph
-        activateSpaceOnRelease: true
         unmodifiedKeysOnly: true
         onClicked: list.model.reload()
         // A background reload can also recover while the button has focus.
