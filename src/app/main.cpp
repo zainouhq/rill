@@ -166,6 +166,9 @@ int main(int argc, char* argv[]) {
     const QString dbPath = preview ? QStringLiteral(":memory:") : parser.isSet(dbOpt) ? parser.value(dbOpt) : defaultDb;
     const auto selected = preview ? SingleInstance::LibraryTarget{preview->filePath("rill.sock"), {}}
                                   : SingleInstance::targetForDatabase(dbPath, defaultDb, parser.value(socketOpt));
+#ifdef Q_OS_WIN
+    if (!selected.matchesWindowRequest()) return fail("The library changed while starting the window.");
+#endif
     const auto& socketPath = selected.socket;
     if (dbPath == defaultDb) QDir().mkpath(QFileInfo(dbPath).absolutePath());   // for the library's lock too
     SingleInstance instance(selected);   // holds the single-instance and library locks until exit

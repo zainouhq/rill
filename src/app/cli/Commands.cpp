@@ -271,8 +271,8 @@ bool writeOut(const QByteArray& bytes) {
 // Use the same journal name through the final cleanup and close the snapshot
 // before any output to a potentially slow pipe.
 template<typename Read>
-void withSnapshot(const QString& path, QString& error, Read read) {
-    const LibraryPath library(path);
+void withSnapshot(const QString& path, QString& error, Read read, const QString& requested = {}) {
+    const LibraryPath library(path, nullptr, requested);
     if (library.path().isEmpty()) { error = library.errorString(); return; }
     {
         rill::Store store;
@@ -569,7 +569,7 @@ int serve(SingleInstance& instance, const Action& a, const QJsonObject& request,
 // rill open (RILL-48) needs a window: the one that holds the library, or one this command starts. Unlike the
 // other write commands it never opens the library itself. A command-line Rill holding it answers "retry", and
 // this command waits for it within its timeout, as a launch of the window does.
-QString startWindow(const Action& a) {
+QString startWindow(const Action& a, [[maybe_unused]] const SingleInstance::LibraryTarget& selected) {
 #ifdef Q_OS_LINUX
     if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM") && qEnvironmentVariableIsEmpty("DISPLAY")
         && qEnvironmentVariableIsEmpty("WAYLAND_DISPLAY"))
@@ -586,11 +586,15 @@ QString startWindow(const Action& a) {
     window.setProgram(fromImage ? image : QCoreApplication::applicationFilePath());
     // The same spelling of the library as this command, so the window listens on the socket it computes.
     window.setArguments({QStringLiteral("--db"), a.path});
+#ifdef Q_OS_WIN
+    selected.prepareWindow(window);
+#else
     // The window outlives this command: it must not hold the caller's pipes open, or a caller reading
     // standard output to its end waits for the window to close.
     window.setStandardInputFile(QProcess::nullDevice());
     window.setStandardOutputFile(QProcess::nullDevice());
     window.setStandardErrorFile(QProcess::nullDevice());
+#endif
     if (!window.startDetached()) return QStringLiteral("Cannot start Rill: %1").arg(window.errorString());
     return {};
 }
@@ -613,7 +617,7 @@ int openInWindow(const Action& a, char* program) {
             const auto article = store.article(a.article);
             const auto feed = article ? store.feed(article->feedId) : std::nullopt;
             found = feed && (!a.account || feed->accountId == a.account);
-        });
+        }, selected.identity);
         if (!error.isEmpty()) return fail(1, error);
         if (!found) return fail(1, QStringLiteral("No article with that ID in the selected accounts."));
     }
@@ -632,9 +636,9 @@ int openInWindow(const Action& a, char* program) {
             if (role == SingleInstance::Primary || (role == SingleInstance::Error && instance.ownsLock())) {
                 if (instance.claimLibrary(a.path, &target)) {
                     instance.release();   // nothing holds the library: let the window have it
-                    if (const auto error = startWindow(a); !error.isEmpty()) return fail(1, error);
+                    if (const auto error = startWindow(a, selected); !error.isEmpty()) return fail(1, error);
                     started = true;
-                    target = socket;
+                    target = selected.windowSocket();
                     reach = deadline;
                     continue;
                 }
@@ -672,6 +676,12 @@ int openInWindow(const Action& a, char* program) {
             QThread::msleep(50);
             continue;
         case SingleInstance::Response::Unreachable:
+#ifdef Q_OS_WIN
+            // The child refuses a changed file before listening. Tell the
+            // caller why while the redirect is still visible.
+            if (started && SingleInstance::libraryIdentity(a.path) != selected.identity)
+                return fail(1, "The library changed while starting the window.");
+#endif
             if (reach.hasExpired() || deadline.hasExpired()) {
                 if (started) return fail(1, QStringLiteral("Started Rill, but it did not answer within %1 s.").arg(a.timeoutMs / 1000));
                 if (target.isEmpty())

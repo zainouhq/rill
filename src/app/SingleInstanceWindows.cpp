@@ -8,12 +8,20 @@
 #include <QFileInfo>
 #include <QLocalSocket>
 #include <QLockFile>
+#include <QProcess>
 #include <QStandardPaths>
 #include <QTemporaryFile>
+#include <QUuid>
 
 namespace {
+constexpr auto windowLibrary = "RILL_OPEN_LIBRARY_ID";
+
 QString digest(const QByteArray& bytes) {
     return QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
+}
+
+QString librarySocket(const QString& identity) {
+    return QStringLiteral("library-") + identity;
 }
 
 QString& pathRoot() {
@@ -45,7 +53,8 @@ LibraryPath::LibraryPath(const QString& path, const SingleInstance* writer, cons
     // pathname before SQLite can create a journal. Only this brief decision
     // needs serialization; readers never wait for a refresh to finish.
     m_error = QStringLiteral("Cannot identify the library.");
-    const auto id = rill::windowsFileId(path);
+    QString canonical;
+    const auto id = rill::windowsFileId(path, &canonical);
     if (id.isEmpty()) return;
     // A redirectable name may have changed since the CLI prepared its request
     // or the writer claimed a file. Never open a different database under that lock.
@@ -61,7 +70,6 @@ LibraryPath::LibraryPath(const QString& path, const SingleInstance* writer, cons
     if (QFileInfo::exists(record)) {
         if (!rill::restrictToOwner(record)) return;
     } else {
-        const auto canonical = QFileInfo(path).canonicalFilePath();
         if (canonical.isEmpty() || rill::windowsFileId(canonical) != id) return;
         const auto bytes = canonical.toUtf8();
         // Protect the still-empty file, then publish the complete record in
@@ -165,16 +173,44 @@ QString SingleInstance::libraryIdentity(const QString& databasePath) {
 SingleInstance::LibraryTarget SingleInstance::targetForDatabase(const QString& path, const QString&, const QString& socketOverride) {
     const auto name = QDir::toNativeSeparators(QFileInfo(path).absoluteFilePath());
     const auto id = rill::windowsFileId(name);
-    const auto key = (id.isEmpty() ? name : id).toUtf8();
-    // Legacy launches carry no library ID. Scope even the default and custom
-    // names to the selected library so a redirected directory can't reuse one.
+    // A missing path can point elsewhere on the next launch. Give each
+    // first launch a private listener until claimLibrary can route by file ID.
+    if (id.isEmpty()) return {QUuid::createUuid().toString(QUuid::WithoutBraces), {}};
+    const auto key = id.toUtf8();
     if (!socketOverride.isEmpty())
         return {QStringLiteral("custom-") + digest(key + '\0' + socketOverride.toUtf8()), id};
     return {defaultSocketPath() + '-' + digest(key), id};
 }
 
+void SingleInstance::LibraryTarget::prepareWindow(QProcess& window) const {
+    auto environment = QProcessEnvironment::systemEnvironment();
+    environment.insert(windowLibrary, identity);
+    window.setProcessEnvironment(environment);
+    // Neither inherit open handles nor attach to the caller's console.
+    // Redirecting just the standard streams to NUL leaves pipe writers
+    // open, so a caller capturing rill open waits for the window to close.
+    window.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* args) {
+        args->inheritHandles = false;
+        args->startupInfo->dwFlags &= ~STARTF_USESTDHANDLES;
+        args->flags = (args->flags & ~(CREATE_NO_WINDOW | CREATE_NEW_CONSOLE)) | DETACHED_PROCESS;
+    });
+}
+
+QString SingleInstance::LibraryTarget::windowSocket() const {
+    // A window with a custom socket can win the library between releasing
+    // the lock and starting our child. Both serve this same file-ID endpoint.
+    return librarySocket(identity);
+}
+
+bool SingleInstance::LibraryTarget::matchesWindowRequest() const {
+    const auto expected = qEnvironmentVariable(windowLibrary);
+    if (expected.isEmpty()) return true;
+    qunsetenv(windowLibrary);   // only the window started by this command
+    return expected == identity;
+}
+
 QString SingleInstance::libraryFiles(const QString& databasePath) {
-    return QStringLiteral("library-") + libraryIdentity(databasePath);
+    return librarySocket(libraryIdentity(databasePath));
 }
 
 bool SingleInstance::claimLibrary(const QString& databasePath, QString* owner) {
@@ -219,7 +255,7 @@ bool SingleInstance::claimLibrary(const QString& databasePath, QString* owner) {
     m_selectedId = id;   // the first successful open gives a new library its identity
     // A second, deterministic pipe reaches the writer even with a custom --socket,
     // a hard link, or a launch racing the creation of the file. No stale socket record.
-    const auto name = QStringLiteral("library-") + id;
+    const auto name = librarySocket(id);
     HANDLE lock;
     const auto role = takeLock(name, lock, m_error);
     if (role != Primary) {
