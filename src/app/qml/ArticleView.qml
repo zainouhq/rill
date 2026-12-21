@@ -623,7 +623,6 @@ Rectangle {
             visible: pane.articleId > 0 && !pane.articleRemoved
             columnInset: pane.browserOpen ? 20 : header.x
             info: pane.info
-            targetGeneration: pane.renderGeneration
             readerView: pane.readerView
             readerLoading: pane.readerLoading
             bionic: App.settings.bionic

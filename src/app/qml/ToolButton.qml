@@ -15,7 +15,7 @@ Item {
     // A reused button can change targets while the pointer or Space is held.
     property int targetGeneration: 0
     property bool unmodifiedKeysOnly: false
-    // Activate on release so repeated Space events never reach a newly focused page or input.
+    // Cancel activation if focus leaves the button before the release.
     property int spaceGeneration: -1
     onActiveFocusChanged: if (!activeFocus) spaceGeneration = -1
     signal clicked()
@@ -42,8 +42,10 @@ Item {
     function activate(event) {
         if (unmodifiedKeysOnly && (event.modifiers & ~Qt.KeypadModifier)) { event.accepted = false; return }
         if (event.isAutoRepeat) return
-        if (event.key === Qt.Key_Space) spaceGeneration = targetGeneration
-        else clicked()
+        if (event.key === Qt.Key_Space) {
+            ButtonKeys.holdSpace(button.Window.window)
+            spaceGeneration = targetGeneration
+        } else clicked()
     }
     Keys.onReleased: event => {
         if (event.key !== Qt.Key_Space || event.isAutoRepeat || spaceGeneration < 0) return
