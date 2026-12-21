@@ -57,6 +57,23 @@ TestCase {
             const reserved = source.width
             row.model = Object.assign({}, row.model, {isStarred: false})
             compare(source.width, reserved)
+
+            // A fallback font can have taller line boxes than the UI font.
+            const sample = "မြန်မာစာ"
+            for (const text of [sample, sample.repeat(20)]) {
+                row.model = Object.assign({}, original, {feedTitle: sample, title: text, summary: sample})
+                verify(waitForRendering(row))
+                compare(row.height, shortHeight)
+                if (text !== sample) compare(title.lineCount, 2)
+                let bottom = 0
+                for (const part of [source, title, summary]) {
+                    if (!part.visible) continue
+                    const top = part.mapToItem(row, 0, 0).y
+                    verify(top >= bottom, part.objectName + " overlaps the previous line")
+                    bottom = top + part.paintedHeight
+                }
+                verify(bottom <= row.height)
+            }
         } finally {
             row.width = 320
             row.model = original
