@@ -1,6 +1,7 @@
 #include "SingleInstance.h"
 #include "LibraryPath.h"
 #include "store/Store.h"
+#include "../OwnerOnlyFile.h"
 #include <QProcess>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -153,6 +154,29 @@ private slots:
         QCOMPARE(writeAccount(a, "three"), 0);
         QCOMPARE(readAccounts(b), QStringList({"one", "two", "three"}));
         QVERIFY(records.entryList(QDir::Files).isEmpty());
+    }
+
+    void journalRecordsRemainPrivate() {
+        QTemporaryDir dir;
+        LibraryPath::setRootForTesting(dir.path());
+        const auto db = dir.filePath("first.db");
+        QCOMPARE(writeAccount(db, "one"), 0);
+        const auto record = dir.filePath("library-paths/" + SingleInstance::libraryIdentity(db));
+        {
+            const LibraryPath library(db);
+            QVERIFY(!library.path().isEmpty());
+            verifyOwnerOnlyFile(record);
+        }
+        QVERIFY(!QFileInfo::exists(record));
+        // A pre-existing record with inherited grants must be protected too.
+        QFile old(record);
+        QVERIFY(old.open(QIODevice::WriteOnly));
+        const auto path = QFileInfo(db).canonicalFilePath().toUtf8();
+        QCOMPARE(old.write(path), path.size());
+        old.close();
+        const LibraryPath library(db);
+        QVERIFY(!library.path().isEmpty());
+        verifyOwnerOnlyFile(record);
     }
 
     void staleOrInterruptedRecordCannotRedirectTheLibrary() {

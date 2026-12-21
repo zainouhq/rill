@@ -7,8 +7,8 @@
 #include <QFileInfo>
 #include <QLocalSocket>
 #include <QLockFile>
-#include <QSaveFile>
 #include <QStandardPaths>
+#include <QTemporaryFile>
 
 namespace {
 QString digest(const QByteArray& bytes) {
@@ -68,13 +68,18 @@ LibraryPath::LibraryPath(const QString& path) {
     const auto record = root + '/' + id;
     QLockFile gate(record + ".lock");
     if (!gate.tryLock(5000)) return;
-    if (!QFileInfo::exists(record)) {
+    if (QFileInfo::exists(record)) {
+        if (!rill::restrictToOwner(record)) return;
+    } else {
         const auto canonical = QFileInfo(path).canonicalFilePath();
         if (canonical.isEmpty() || pathId(canonical) != id) return;
         const auto bytes = canonical.toUtf8();
-        QSaveFile out(record);
-        if (!out.open(QIODevice::WriteOnly) || out.write(bytes) != bytes.size() || !out.commit()
-            || !rill::restrictToOwner(record)) return;
+        // Protect the still-empty file, then publish the complete record in
+        // one rename. A failed ACL change must never expose the pathname.
+        QTemporaryFile out(record + ".XXXXXX");
+        if (!out.open() || !rill::restrictToOwner(out.fileName()) || out.write(bytes) != bytes.size()
+            || !out.flush() || !out.rename(record)) return;
+        out.setAutoRemove(false);
     }
     // Retain both handles without delete sharing. A stale record must never
     // redirect a connection to a replacement file at the previous name.

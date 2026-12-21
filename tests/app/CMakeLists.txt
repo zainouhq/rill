@@ -5,7 +5,7 @@ add_test(NAME tst_appcontroller COMMAND tst_appcontroller)
 
 foreach(t tst_settings tst_singleinstance tst_launchargument)
     if(WIN32 AND t STREQUAL "tst_singleinstance")
-        qt_add_executable(${t} tst_singleinstance_windows.cpp)
+        qt_add_executable(${t} tst_singleinstance_windows.cpp ../OwnerOnlyFile.cpp)
     else()
         qt_add_executable(${t} ${t}.cpp)
     endif()
