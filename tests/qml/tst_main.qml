@@ -1903,6 +1903,8 @@ TestCase {
             App.settings.compactList = true
             // Quick Test disables local providers. Exercise the real footer
             // with a synthetic sync and the message it leaves behind.
+            // A previous sign-in test can leave a failed sync in the shared controller.
+            status.failed = false
             status.refreshing = true
             compare(status.text, "Refreshing…")
             verify(status.visible && !hints.visible)
