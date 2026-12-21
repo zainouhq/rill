@@ -229,7 +229,6 @@ ApplicationWindow {
         ArticleList {
             id: articleList
             enabled: panes.exposed.includes(2)
-            viewTitle: sidebar.viewTitle
             onSearchRequested: win.openSearch()
             x: panes.paneX(2) + articleList.dragOffset; width: panes.paneW(2); height: parent.height
             opacity: panes.paneOpacity(2); clip: true

@@ -9,6 +9,7 @@ namespace rill {
 class SidebarModel : public QAbstractListModel {
     Q_OBJECT
     Q_PROPERTY(qint64 accountFilter READ accountFilter WRITE setAccountFilter NOTIFY accountFilterChanged)
+    Q_PROPERTY(QString heldTitle READ heldTitle NOTIFY heldTitleChanged)
 public:
     enum Roles { KindRole = Qt::UserRole + 1, TitleRole, UnreadCountRole, DepthRole, ItemIdRole, ViewKindRole,
                  IconPathRole, HasErrorRole, ErrorTextRole, AccountIdRole, ExpandedRole };
@@ -42,6 +43,7 @@ public:
     // A held folder keeps only its own row: its feeds follow the mode. Rebuilds only when that
     // changes which rows are shown.
     void setHeld(ViewKind kind, qint64 id);
+    QString heldTitle() const { return m_heldTitle; }
     // Read Later's tags are rows under it, by name, shown with the Read Later account (or no account
     // filter). Outside All, like feeds, a tag shows while it has something to show or is held.
     // Whether a feed, folder or tag belongs to the filtered account, even when collapsed.
@@ -73,8 +75,10 @@ public slots:
 
 signals:
     void accountFilterChanged();
+    void heldTitleChanged();
 
 private:
+    void setHeldTitle(const QString& title);
     std::optional<SubscriptionMove> dropMove(int source, int target, const QString& placement) const;
     int countFor(const Row& row, const UnreadCounts& counts) const;
     void appendChildren(QList<Row>& rows, const SubscriptionTree& tree, qint64 parent, int depth) const;
@@ -97,6 +101,7 @@ private:
     ViewFilter m_mode = ViewFilter::All;
     ViewKind m_heldKind = ViewKind::All;
     qint64 m_heldId = 0;
+    QString m_heldTitle;
     // As of the last build, count refresh or feed state change (only consulted outside All mode):
     QSet<qint64> m_feedIds, m_folderIds, m_tagIds;
     QSet<qint64> m_nonEmptyTags;                // tags with unread (Unread) or starred (Starred) articles

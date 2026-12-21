@@ -7,7 +7,6 @@ Rectangle {
     id: pane
     color: Theme.background
     property bool paneFocused: false
-    property string viewTitle: ""
     readonly property int rowHeight: Style.rowHeight
     signal searchRequested()
     property bool paneExposed: true
@@ -190,7 +189,7 @@ Rectangle {
             objectName: "viewTitle"
             anchors { left: parent.left; leftMargin: 20; right: openSearch.left; rightMargin: 6; verticalCenter: parent.verticalCenter }
             visible: !search.open
-            text: pane.viewTitle
+            text: App.sidebar.heldTitle
             textFormat: Text.PlainText
             color: Theme.brightForeground
             font: Style.desktop.title.font

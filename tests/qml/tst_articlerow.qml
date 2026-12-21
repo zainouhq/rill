@@ -50,6 +50,9 @@ TestCase {
             verify(!summary.visible)
             verify(title.mapToItem(row, 0, title.paintedHeight).y < row.height)
             verify(time.text.length > 0 && !time.truncated)
+            verify(waitForRendering(row))
+            verify(time.mapToItem(title, 0, time.paintedHeight).y <= 0,
+                   "The localized date overlaps the title")
             verify(source.width > 0 && source.width <= sourceWidth)
             verify(source.mapToItem(star, source.width, 0).x <= 0)
             verify(star.mapToItem(time, star.width, 0).x <= 0)

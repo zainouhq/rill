@@ -1481,20 +1481,32 @@ TestCase {
     }
 
     function test_searchFocusSurvivesResize() {
+        checkSearchResize([1100, 1099, 900, 700, 699, 480, 1280], false)
+    }
+
+    // At a simulated half scale a native pixel represents two logical pixels.
+    // Exercise both sides of each boundary independently of the exact-width test.
+    function test_searchFocusAtAdjacentWidths() {
+        checkSearchResize([1100, 1098, 900, 700, 698, 480, 1280], true)
+    }
+
+    function checkSearchResize(widths, useCtrlF) {
         const win = makeWin(480, true)
         activate(win)
-        win.showArticle(App.articles.articleIdAt(0))
+        const first = App.articles.articleIdAt(0)
+        const second = App.articles.articleIdAt(1)
+        win.parts.list.activate(0)
         win.width = 1280
         tryCompare(win, "mode", 3)
         readers.waitForDocument(win.parts.view)
-        keyClick(Qt.Key_Slash)
+        if (useCtrlF) keyClick(Qt.Key_F, Qt.ControlModifier)
+        else keyClick(Qt.Key_Slash)
         tryVerify(() => win.active && win.typing)
         keyClick(Qt.Key_A)
         let query = "a"
         compare(win.parts.list.searchText, query)
         const input = win.activeFocusItem
         keyClick(Qt.Key_E, Qt.ControlModifier)
-        const widths = [1100, 1099, 900, 700, 699, 480, 1280]
         for (const width of widths) {
             win.width = width
             tryCompare(win, "width", width)
@@ -1515,6 +1527,12 @@ TestCase {
         compare(App.articles.exactSearch, initial)
         keyClick(Qt.Key_Escape)
         verify(!win.typing)
+        verify(win.parts.list.activeFocus)
+        compare(win.currentArticleId, first)
+        compare(win.parts.list.currentArticleId, first)
+        keyClick(Qt.Key_J)
+        compare(win.currentArticleId, second)
+        compare(win.parts.list.currentArticleId, second)
     }
 
     function test_searchEscapeRestoresVisibleList() {
