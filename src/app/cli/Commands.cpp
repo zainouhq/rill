@@ -636,7 +636,8 @@ int openInWindow(const Action& a, char* program) {
                     reach = deadline;
                     continue;
                 }
-                if (target.isEmpty() && !instance.errorString().isEmpty()) return fail(1, instance.errorString());
+                if (role == SingleInstance::Primary && target.isEmpty() && !instance.errorString().isEmpty())
+                    return fail(1, instance.errorString());
             } else if (role == SingleInstance::Error) {
                 return fail(1, "Cannot take the single-instance lock: " + instance.errorString());
             }
@@ -748,7 +749,8 @@ int runWrite(const Action& a, char* program) {
         // with --socket may hold the library through another socket: then the request goes there.
         if (role == SingleInstance::Primary || (role == SingleInstance::Error && instance.ownsLock())) {
             if (instance.claimLibrary(a.path, &target)) return serve(instance, a, request, deadline);
-            if (target.isEmpty() && !instance.errorString().isEmpty()) return fail(1, instance.errorString());
+            if (role == SingleInstance::Primary && target.isEmpty() && !instance.errorString().isEmpty())
+                return fail(1, instance.errorString());
         } else if (role == SingleInstance::Error) {
             return fail(1, "Cannot take the single-instance lock: " + instance.errorString());
         }

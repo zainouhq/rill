@@ -216,7 +216,10 @@ SingleInstance::Role SingleInstance::tryListen() {
         QLocalServer::removeServer(m_address);   // left behind by a crashed instance
     }
     m_server.setSocketOptions(QLocalServer::UserAccessOption);
-    if (m_server.listen(m_address)) return Primary;
+    if (m_server.listen(m_address)) {
+        m_error.clear();   // the previous attempt may have failed while another process held the library
+        return Primary;
+    }
     m_error = QStringLiteral("cannot listen on %1: %2").arg(m_address, m_server.errorString());
     return Error;
 }

@@ -190,7 +190,10 @@ int main(int argc, char* argv[]) {
                     break;
                 }
             }
-            if (target.isEmpty() && !instance.errorString().isEmpty()) return fail(instance.errorString());
+            // A Unix listen error still allows a library-only lock. Only an
+            // error after listening succeeded can be a failed library claim.
+            if (role == SingleInstance::Primary && target.isEmpty() && !instance.errorString().isEmpty())
+                return fail(instance.errorString());
             // An owner still starting has not recorded its socket yet.
             const auto delivery = target.isEmpty() ? SingleInstance::Delivery::Failed
                                                    : SingleInstance::forward(target, message, 2000);
