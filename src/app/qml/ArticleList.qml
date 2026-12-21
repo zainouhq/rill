@@ -208,6 +208,8 @@ Rectangle {
         id: listHeader
         parent: pane.headerHost || headerSpace
         anchors.fill: parent
+        // Only the visible search control should own the return path for Shift+Tab.
+        readonly property Item nextControl: pane.headerHost ? refreshRetry : null
         Text {
             objectName: "viewTitle"
             anchors { left: parent.left; leftMargin: 20; right: openSearch.left; rightMargin: 6; verticalCenter: parent.verticalCenter }
@@ -229,11 +231,12 @@ Rectangle {
             iconSource: Icons.search
             label: "Search (/ or " + KeyMap.label("Ctrl+F") + ")"
             onClicked: pane.searchRequested()
-            KeyNavigation.tab: pane.headerHost ? viewSwitch.starred : null
+            KeyNavigation.tab: visible ? listHeader.nextControl : null
         }
         SearchField {
             id: search
             articles: list.model
+            nextControl: listHeader.nextControl
             anchors.fill: parent
             onTextChanged: if (open) articles.searchQuery = text
             onDismissed: pane.closeSearch()
@@ -327,6 +330,8 @@ Rectangle {
     ToolButton {
         id: refreshRetry
         objectName: "retryRefresh"
+        // KeyNavigation skips this button in both directions while it is hidden.
+        KeyNavigation.tab: pane.headerHost ? viewSwitch.starred : null
         anchors { left: parent.left; right: parent.right; bottom: viewSwitch.top }
         visible: list.count > 0 && list.model.loadFailed
         height: visible ? Math.max(32, implicitHeight + 10) : 0

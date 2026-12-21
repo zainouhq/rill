@@ -5,6 +5,7 @@ Rectangle {
     id: field
     required property var articles
     property alias text: input.text
+    property Item nextControl
     property bool open: false
     signal dismissed()
     enabled: open
@@ -62,6 +63,7 @@ Rectangle {
         anchors { right: parent.right; rightMargin: 8; verticalCenter: parent.verticalCenter }
         iconSource: Icons.close
         label: "Close search (Esc)"
+        KeyNavigation.tab: field.open ? field.nextControl : null
         onClicked: field.dismissed()
     }
     Shortcut {

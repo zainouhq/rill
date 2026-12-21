@@ -357,7 +357,7 @@ TestCase {
             verify(win.typing)
             const input = win.activeFocusItem
             win.parts.list.searchText = "Alpha"
-            for (const [width, inset] of [[700, 0], [700, 44], [1100, 0]]) {
+            for (const [width, inset] of [[700, 0], [700, 44], [1100, 0], [480, 44]]) {
                 win.width = width
                 win.header.SafeArea.additionalMargins.left = inset
                 win.header.SafeArea.additionalMargins.right = inset
@@ -366,10 +366,25 @@ TestCase {
                 verify(waitForRendering(input))
                 verify(input.activeFocus && input.width >= input.contentWidth, "Show the complete query at large type")
                 const close = findChild(win.header, "closeSearch")
-                verify(close.mapToItem(null, close.width, 0).x <= win.parts.view.toolbar.mapToItem(null, 0, 0).x)
+                if (win.mode !== 1)
+                    verify(close.mapToItem(null, close.width, 0).x <= win.parts.view.toolbar.mapToItem(null, 0, 0).x)
+                keyClick(Qt.Key_Tab)
+                verify(close.activeFocus)
+                keyClick(Qt.Key_Tab)
+                verify(win.parts.list.viewSwitch.starred.activeFocus)
+                keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+                verify(close.activeFocus)
+                keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+                verify(input.activeFocus)
             }
             keyClick(Qt.Key_Escape)
             verify(win.parts.list.activeFocus)
+            keyClick(Qt.Key_Tab)
+            verify(win.parts.list.searchButton.activeFocus)
+            keyClick(Qt.Key_Tab)
+            verify(win.parts.list.viewSwitch.starred.activeFocus)
+            keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+            verify(win.parts.list.searchButton.activeFocus)
             keyClick(Qt.Key_J)
             compare(win.currentArticleId, App.articles.articleIdAt(1))
         } finally {
@@ -881,7 +896,13 @@ TestCase {
             App.articles.reload()
             const retry = findChild(list, "retryRefresh")
             verify(retry.visible)
-            retry.forceActiveFocus()
+            keyClick(Qt.Key_Tab)
+            verify(findChild(list, "closeSearch").activeFocus)
+            keyClick(Qt.Key_Tab)
+            verify(retry.activeFocus)
+            keyClick(Qt.Key_Tab)
+            verify(list.viewSwitch.starred.activeFocus)
+            keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
             tryVerify(() => retry.activeFocus)
             verify(TestSeed.setVocabularyUnavailable(false))
             keyClick(data.key)
