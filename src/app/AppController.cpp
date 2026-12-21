@@ -1868,6 +1868,7 @@ bool AppController::saveReadLater(const QString& url, Callback<SavedLink> done) 
     m_extractor->extract(target, [this, id, done](ExtractResult r) {
         if (r.ok) {
             auto save = [this, id, done, r = std::move(r)] {
+                if (!m_store.article(id)) return done(Result<SavedLink>::failure("The article was deleted before its page arrived"));
                 const auto before = savedPageImages(id);
                 m_store.setReadLaterContent(id, r.title, r.byline, r.contentHtml);
                 savedPageChanged(id, before);
@@ -1878,7 +1879,8 @@ bool AppController::saveReadLater(const QString& url, Callback<SavedLink> done) 
             return;
         }
         const auto saved = m_store.article(id);
-        done(Result<SavedLink>::success({id, false, saved && !saved->readerHtml.isEmpty(), r.error}));
+        if (!saved) return done(Result<SavedLink>::failure("The article was deleted before its page arrived"));
+        done(Result<SavedLink>::success({id, false, !saved->readerHtml.isEmpty(), r.error}));
     });
     return true;
 }
@@ -1888,11 +1890,12 @@ QVariantMap AppController::savedArticle(const QVariant& articleId) const {
     const auto feed = article ? m_store.feed(article->feedId) : std::nullopt;
     const auto account = feed ? m_store.account(feed->accountId) : std::nullopt;
     if (!account || account->kind != "readlater") return {};
-    // Unreadable highlights are unknown, not absent: the prompt must not promise there are none.
+    // Unreadable tags or highlights are unknown, not absent: the prompt must not promise there are none.
+    const auto tags = m_store.articleTags(article->id);
     const auto highlights = m_store.highlights(article->id);
     const auto notes = highlights ? std::count_if(highlights->cbegin(), highlights->cend(),
                                                   [](const HighlightRecord& h) { return !h.note.isEmpty(); }) : -1;
-    return {{"id", itemKey(article->id)}, {"title", article->title},
+    return {{"id", itemKey(article->id)}, {"title", article->title}, {"tags", tags ? int(tags->size()) : -1},
             {"highlights", highlights ? int(highlights->size()) : -1}, {"notes", int(notes)}};
 }
 

@@ -581,12 +581,13 @@ ApplicationWindow {
         const d = App.savedArticle(id)
         if (!d.id) return
         const title = d.title.length > 120 ? d.title.slice(0, 119) + "…" : d.title
-        const some = (n, what) => n + " " + what + (n === 1 ? "" : "s")
+        const lost = [[d.tags, "tag"], [d.highlights, "highlight"], [d.notes, "note"]].filter(l => l[0] > 0)
+            .map(l => l[0] + " " + l[1] + (l[0] === 1 ? "" : "s"))
         confirmAction = "deleteSaved"
         confirmArticleId = d.id
         confirm.message = "Delete “" + title + "” from Read Later?"
-            + (d.highlights < 0 ? " Any highlights and notes on it will be deleted too."
-               : d.highlights ? " Its " + some(d.highlights, "highlight") + (d.notes ? " and " + some(d.notes, "note") : "") + " will be deleted too." : "")
+            + (d.tags < 0 || d.highlights < 0 ? " Any tags, highlights and notes on it will be deleted too."
+               : lost.length ? " Its " + lost.join(", ").replace(/, ([^,]*)$/, " and $1") + " will be deleted too." : "")
             + " This can't be undone."
         confirm.show()
     }

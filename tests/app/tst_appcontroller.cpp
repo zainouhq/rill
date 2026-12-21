@@ -4223,6 +4223,7 @@ private slots:
         QVERIFY(e.c.setHighlightNote(second.value("id"), "Why").isEmpty());
         const auto details = e.c.savedArticle(gone);
         QCOMPARE(details.value("title").toString(), "gone");
+        QCOMPARE(details.value("tags").toInt(), 1);
         QCOMPARE(details.value("highlights").toInt(), 2);
         QCOMPARE(details.value("notes").toInt(), 1);
 
@@ -4261,6 +4262,7 @@ private slots:
         QCOMPARE(rows.first().title, "https://example.com/late");      // not extracted yet
         QCOMPARE(e.c.removeSavedArticle(rows.first().id), QString());
         QTRY_COMPARE(toast.count(), 1);
+        QVERIFY(toast.first().first().toString().contains("deleted"));
         QVERIFY(e.store.articles({ViewKind::ReadLater}).isEmpty());
     }
     // A link saved without its page gets its images once Reader View extracts it later.

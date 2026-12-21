@@ -206,7 +206,7 @@ public:
     Q_INVOKABLE QVariantMap addHighlight(const QVariant& articleId, const QString& text, int start, int end);
     Q_INVOKABLE QString setHighlightNote(const QVariant& highlightId, const QString& note);
     Q_INVOKABLE QString removeHighlight(const QVariant& highlightId);
-    // What deleting a saved article would take with it: {id, title, highlights, notes}. Empty for any other article.
+    // What deleting a saved article would take with it: {id, title, tags, highlights, notes}. Empty for any other article.
     Q_INVOKABLE QVariantMap savedArticle(const QVariant& articleId) const;
     // Deletes the article with its tags, highlights and stored images. Answers an error, empty on success.
     Q_INVOKABLE QString removeSavedArticle(const QVariant& articleId);

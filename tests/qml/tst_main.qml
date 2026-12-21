@@ -2609,9 +2609,21 @@ TestCase {
             p.list.activate(1)
             win.focusPane(3)
             const unread = App.unreadCountInView(2, 0)
+            const message = () => win.confirmDialog.message
+            win.requestDeleteSaved(order[1])
+            verify(!message().includes("too"))                  // nothing else to lose
+            win.confirmDialog.close()
+            compare(App.tagArticle(order[1], "Later").error || "", "")
+            compare(App.tagArticle(order[1], "Sooner").error || "", "")
+            tryVerify(() => win.keysEnabled)
             keyClick(Qt.Key_Delete)
             tryCompare(win.confirmDialog, "open", true)
-            verify(win.confirmDialog.message.includes(App.articleDetails(order[1]).title))
+            verify(message().includes(App.articleDetails(order[1]).title))
+            verify(message().includes("Its 2 tags will be deleted too."), message())
+            verify(TestSeed.setSavedContent(order[1], "<p>Quoted words</p>"))
+            verify(App.addHighlight(order[1], "Quoted", 0, 6).id)
+            win.requestDeleteSaved(order[1])
+            verify(message().includes("Its 2 tags and 1 highlight will be deleted too."), message())
             keyClick(Qt.Key_Escape)
             tryCompare(win.confirmDialog, "open", false)
             compare(App.articles.count, 3)
@@ -2643,6 +2655,32 @@ TestCase {
             compare(App.articles.count, 0)
             compare(win.currentArticleId, 0)
             compare(win.focusedPane, 2)                         // nothing to read: back to the list
+        } finally {
+            TestSeed.clearReadLater()
+        }
+    }
+    // The open article can lie past the rows the list has loaded, after leaving its view and coming back.
+    function test_deleteSavedArticlePastTheLoadedPage() {
+        const win = makeWin(1400, true)
+        const p = win.parts
+        activate(win)
+        try {
+            for (let i = 0; i < 210; ++i) verify(TestSeed.saveLink("https://saved.example/" + i, "Saved " + i) > 0)
+            App.selectView(2, 0)
+            App.articles.ensureRow(App.articles.count)
+            compare(App.articles.count, 210)
+            const open = App.articles.articleIdAt(204), below = App.articles.articleIdAt(205)
+            p.list.activate(204)
+            compare(win.currentArticleId, open)
+            App.selectView(3, 0)
+            App.selectView(2, 0)
+            compare(App.articles.rowForArticle(open), -1)
+            win.focusPane(3)
+            win.requestDeleteSaved(open)
+            tryCompare(win.confirmDialog, "open", true)
+            win.confirmDialog.accept()
+            compare(win.currentArticleId, below)
+            compare(p.list.currentArticleId, below)
         } finally {
             TestSeed.clearReadLater()
         }

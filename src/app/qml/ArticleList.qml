@@ -106,7 +106,12 @@ Rectangle {
     // The article to select once `id` is gone: the one below it, or above it at the end of the list.
     function neighborOf(id) {
         let row = App.articles.rowForArticle(id)
-        if (row < 0) return 0
+        if (row < 0) {                                  // the open article, on a page the list has not loaded
+            const selected = currentArticleId
+            currentArticleId = id
+            row = App.articles.navigationRow(-1)
+            if (row < 0 || String(App.articles.articleIdAt(row)) !== String(id)) { currentArticleId = selected; return 0 }
+        }
         App.articles.ensureRow(row + 1)
         if (row + 1 < list.count) return App.articles.articleIdAt(row + 1)
         if (row === 0) row = App.articles.fetchNewer()
