@@ -3,8 +3,10 @@ import Rill
 
 Rectangle {
     property bool active: false
-    anchors { left: parent.left; right: parent.right; top: parent.top }
-    height: Style.desktop.focusWidth
+    property bool rowEdge: false
+    anchors { left: parent.left; top: parent.top }
+    width: rowEdge ? Style.desktop.rowEdge : parent.width
+    height: rowEdge ? parent.height : Style.desktop.focusWidth
     color: Theme.accent
     opacity: active ? 1 : 0
     z: 10
