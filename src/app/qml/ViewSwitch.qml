@@ -65,7 +65,7 @@ Rectangle {
             anchors { right: parent.right; rightMargin: bar.segmented ? (parent.width - width) / 2 : bar.padding; verticalCenter: parent.verticalCenter }
             text: segment.title
             color: bar.segmented ? (segment.active ? Theme.brightForeground : Theme.foreground)
-                 : segment.active ? Style.activeButtonText(bar.color) : Theme.lightForeground
+                 : segment.active ? Style.activeButtonText(bar.color) : Style.readable(Theme.lightForeground, bar.color)
             font: Style.desktop.label.font
             Accessible.ignored: true
         }

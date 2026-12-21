@@ -43,12 +43,16 @@ TestCase {
         App.viewMode = 0; App.selectView(3, 0); tryCompare(App.articles, "count", 5)
     }
 
-    function test_focusAndPagedRows() {
+    function test_focusAndPagedRows_data() {
+        return [{tag: "reduced", first: 300, offset: 13, reduced: true},
+                {tag: "animated, partly obscured", first: 202, offset: 40, reduced: false}]
+    }
+    function test_focusAndPagedRows(data) {
         const motion = App.settings.reduceMotion
         const account = App.articles.accountIdAt(0)
         const marking = App.markReadOnScroll(account)
         try {
-            App.settings.reduceMotion = true
+            App.settings.reduceMotion = data.reduced
             App.setMarkReadOnScroll(account, false)
             const win = makeWin(1280, true)
             win.height = 800
@@ -60,14 +64,14 @@ TestCase {
             const rows = list.children.find(c => c.model === App.articles)
             rows.positionViewAtEnd()
             tryCompare(App.articles, "count", 400)
-            rows.positionViewAtIndex(300, ListView.Beginning)
-            rows.contentY += 13
-            const anchorId = App.articles.articleIdAt(300)
-            const selectedId = App.articles.articleIdAt(302)
-            const nextId = App.articles.articleIdAt(303)
+            rows.positionViewAtIndex(data.first, ListView.Beginning)
+            rows.contentY += data.offset
+            const anchorId = App.articles.articleIdAt(data.first)
+            const selectedId = App.articles.articleIdAt(data.first + 2)
+            const nextId = App.articles.articleIdAt(data.first + 3)
             keyClick(Qt.Key_Left)
             compare(win.focusedPane, 1)
-            mouseClick(rows.itemAtIndex(302))
+            mouseClick(rows.itemAtIndex(data.first + 2))
             compare(win.currentArticleId, selectedId)
             compare(win.focusedPane, 2)
 
@@ -79,13 +83,13 @@ TestCase {
                 rows.forceLayout()
                 const topRow = rows.indexAt(10, rows.contentY)
                 compare(App.articles.articleIdAt(topRow), anchorId)
-                compare(rows.contentY - rows.itemAtIndex(topRow).y, 13)
+                compare(rows.contentY - rows.itemAtIndex(topRow).y, data.offset)
                 compare(win.focusedPane, 2)
                 compare(win.currentArticleId, selectedId)
                 compare(rows.currentItem.model.articleId, selectedId)
                 verify(rows.currentItem.selected && list.activeFocus)
             }
-            tryCompare(rows, "currentIndex", 502)
+            tryCompare(rows, "currentIndex", data.first + 202)
             checkPosition()
             for (const size of [20, 9, 12]) {
                 verify(TestSeed.setTheme(size !== 20, size))
@@ -97,8 +101,101 @@ TestCase {
             compare(Math.floor(rows.height / rows.currentItem.height), Style.desktop.macOS ? 8 : 9)
             keyClick(Qt.Key_J)
             compare(win.currentArticleId, nextId)
+            verify(!App.articleDetails(anchorId).isRead)
+            mouseWheel(rows, 80, 120, 0, -480)
+            tryVerify(() => App.articleDetails(anchorId).isRead)
+            verify(!App.articles.isReadAt(0))           // arrivals were never in view
+            compare(win.currentArticleId, nextId)
         } finally {
             App.setMarkReadOnScroll(account, marking)
+            App.settings.reduceMotion = motion
+            TestSeed.setTheme(true, 12)
+        }
+    }
+
+    function test_syncStatusBehindSidebar() {
+        const motion = App.settings.reduceMotion
+        try {
+            App.settings.reduceMotion = true
+            App.settings.accountsWidth = Style.accountsMax
+            App.settings.listWidth = Style.listMin
+            verify(TestSeed.setTheme(true, 20))
+            const win = makeWin(700, true)
+            win.height = 400
+            activate(win)
+            const p = win.parts
+            // The test harness disables local sync. Supply its retained message.
+            findChild(win.contentItem, "syncMessage").text = "Updated Local at 10:00"
+            compare(p.view.height, win.contentItem.height - Style.footerHeight)
+            keyClick(Qt.Key_Left)
+            keyClick(Qt.Key_Left)
+            compare(win.focusedPane, 0)
+            const settings = findChild(p.sidebar, "openSettings")
+            // The footer and sidebar normally share a background. Make any
+            // overpainting apparent even along the control's unlabelled edge.
+            p.sidebar.color = Theme.accent
+            const point = settings.mapToItem(win.contentItem, settings.width - 6, settings.height - 4)
+            verify(point.x > p.view.x && point.y > p.view.height)
+            // grabWindow includes the window header above the content item.
+            const sample = win.contentItem.mapToItem(null, point.x, point.y)
+            verify(waitForRendering(p.sidebar))
+            compare(TestSeed.windowPixel(win, sample), p.sidebar.color)
+            mouseClick(settings)
+            verify(p.settings.open)
+            keyClick(Qt.Key_Escape)
+            tryVerify(() => !win.modal)
+            let row = 0
+            while (row < App.sidebar.rowCount() && !App.sidebar.canDrag(row)) ++row
+            p.sidebar.startMove(row)
+            verify(p.sidebar.picking)
+            verify(waitForRendering(p.sidebar))
+            compare(TestSeed.windowPixel(win, sample), p.sidebar.color)
+            keyClick(Qt.Key_Escape)
+            verify(!p.sidebar.picking && p.sidebar.activeFocus)
+            keyClick(Qt.Key_Escape)
+            verify(!win.overlayOpen)
+            verify(waitForRendering(win.contentItem))
+            compare(TestSeed.windowPixel(win, sample), Theme.darkBackground)
+        } finally {
+            App.settings.reduceMotion = motion
+            TestSeed.setTheme(true, 12)
+        }
+    }
+
+    function test_scrolledPaneFocus_data() {
+        return [{tag: "stories", sidebar: false}, {tag: "subscriptions", sidebar: true}]
+    }
+    function test_scrolledPaneFocus(data) {
+        const motion = App.settings.reduceMotion
+        try {
+            App.settings.reduceMotion = true
+            verify(TestSeed.setTheme(false, 20))
+            const win = makeWin(1100, true)
+            win.height = 400
+            activate(win)
+            if (data.sidebar) keyClick(Qt.Key_Left)
+            else keyClick(Qt.Key_J)
+            const pane = data.sidebar ? win.parts.sidebar : win.parts.list
+            const rows = pane.children.find(child => child.model === (data.sidebar ? App.sidebar : App.articles))
+            const inset = pane.children.find(child => child instanceof FocusInset)
+            tryVerify(() => rows.currentItem && rows.currentItem.focused)
+            verify(waitForRendering(rows))
+            compare(inset.opacity, 0)
+            const index = rows.currentIndex
+            mouseWheel(rows, 80, 120, 0, -960)
+            tryVerify(() => !rows.moving && rows.currentItem.y + rows.currentItem.height <= rows.contentY)
+            tryCompare(inset, "opacity", 1)
+            const offset = rows.contentY
+            keyClick(data.sidebar ? Qt.Key_Right : Qt.Key_Left)
+            compare(inset.opacity, 0)
+            keyClick(data.sidebar ? Qt.Key_Left : Qt.Key_Right)
+            compare(inset.opacity, 1)
+            compare(rows.currentIndex, index)
+            compare(rows.contentY, offset)
+            keyClick(Qt.Key_J)
+            compare(rows.currentIndex, index + 1)
+            tryVerify(() => rows.currentItem.focused && inset.opacity === 0)
+        } finally {
             App.settings.reduceMotion = motion
             TestSeed.setTheme(true, 12)
         }
