@@ -431,6 +431,9 @@ Item {
             const id = savedWith("<p>First passage words.</p><p>Second passage words.</p><p>Third passage words.</p>")
             try {
                 openSaved(id)
+                // The native repeat events go to the application's focus window.
+                root.Window.window.requestActivate()
+                tryCompare(root.Window.window, "active", true)
                 const text = appJs(App.highlightScript() + ";window.rillHighlights.text().text")
                 for (const quote of ["First passage", "Second passage", "Third passage"]) {
                     const added = App.addHighlight(id, text, text.indexOf(quote), text.indexOf(quote) + quote.length)
@@ -1134,7 +1137,7 @@ Item {
             open(selectedId)
             tryVerify(() => view.shownDocument !== "" && !view.settling)
             const title = find(view, item => item.text === view.info.title)
-            const byline = find(view, item => typeof item.text === "string" && item.text.startsWith(view.info.feedTitle))
+            const byline = findChild(view, "articleByline")
             verify(title && byline)
             appJs("document.getElementById('p70').scrollIntoView(); scrollBy(0, 30); 1")
             const savedBlock = topParagraph()
@@ -1240,7 +1243,8 @@ Item {
         }
         function test_readingCommandsAboveHeadline_data() {
             return [{tag: "dark", dark: true, size: 12, width: 900, height: 700},
-                    {tag: "large light", dark: false, size: 20, width: 400, height: 360}]
+                    {tag: "large light", dark: false, size: 20, width: 400, height: 360},
+                    {tag: "largest reading font", dark: true, size: 20, width: 400, height: 360, fontSize: 40}]
         }
         function test_readingCommandsAboveHeadline(data) {
             const title = "رحلة إلى قمم الجبال ".repeat(10).trim()
@@ -1250,9 +1254,11 @@ Item {
                 verify(TestSeed.setTheme(data.dark, data.size))
                 root.width = data.width
                 root.height = data.height
+                App.settings.readingFontSize = data.fontSize || 17
                 App.settings.remoteImages = false
                 compare(App.tagArticle(saved, "Travel").error, "")
-                verify(TestSeed.setSavedContent(saved, "<h2>Section</h2><p>Text</p>"))
+                const code = "<pre><code>" + "const sample = 1; ".repeat(100) + "</code></pre>"
+                verify(TestSeed.setSavedContent(saved, "<h2>Section</h2><p>Text</p>" + code))
                 openSaved(saved)
                 const bar = findChild(view, "articleToolbar")
                 const headline = find(view, item => item.text === title)
@@ -1260,12 +1266,16 @@ Item {
                 const once = findChild(view, "loadImagesOnce")
                 verify(headline)
                 verify(tags.visible && once.visible)
-                waitForItemPolished(headline.parent)
+                waitForItemPolished(tags.parent)
                 compare(bar.y, 0)
                 compare(bar.height, Style.toolbarHeight)
                 verify(headline.mapToItem(view, 0, 0).y >= bar.height)
                 verify(headline.font.pixelSize > parseFloat(appJs("getComputedStyle(document.querySelector('h2')).fontSize")))
                 verify(headline.effectiveHorizontalAlignment === Text.AlignRight)
+                const byline = findChild(view, "articleByline")
+                verify(headline.lineCount > 0 && headline.mapToItem(byline, 0, headline.paintedHeight).y <= 0)
+                verify(appJs("document.querySelector('pre').scrollWidth > document.querySelector('pre').clientWidth"
+                             + " && document.documentElement.scrollWidth <= innerWidth"))
                 verify(tags.mapToItem(view, 0, tags.height).y <= once.y)
                 verify(web().height >= 64, "remaining reader height " + web().height)
                 let right = 0, count = 0

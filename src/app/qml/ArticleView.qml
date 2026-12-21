@@ -503,30 +503,36 @@ Rectangle {
             x: pane.column ? pane.column.left : 24
             width: Math.max(0, pane.column ? Math.min(pane.column.width, parent.width - x) : parent.width - 2 * x)
             opacity: pane.column || !pane.settling ? 1 : 0
-            spacing: 7
+            spacing: pane.height < 400 ? 4 : 7
             visible: pane.articleId > 0 && !pane.articleRemoved && !pane.browserOpen
-            Text {
-                objectName: "articleHeadline"
+            Item {
                 width: parent.width
-                text: pane.info.title || ""
-                textFormat: Text.PlainText
-                color: Theme.brightForeground
-                font.family: Style.desktop.readingFamily
-                font.pixelSize: Math.max(Math.ceil(App.settings.readingFontSize * 1.6), Math.min(Style.px(38), Math.round(width / 12)))
-                font.weight: Font.Medium
-                wrapMode: Text.Wrap
-                // Fallback glyphs can be taller than the main font. Let Text fit
-                // complete lines while reserving space for the article and controls.
-                readonly property real available: pane.height - header.y - byline.height - header.spacing
-                    - (tags.visible ? tags.height + header.spacing : 0) - loadImages.height - 96
-                height: Math.min(implicitHeight, Math.max(font.pixelSize, available))
-                maximumLineCount: 3
-                elide: Text.ElideRight
+                // Fit complete lines in the remaining space. A single line of
+                // fallback glyphs may be taller, so lay out the byline below the ink.
+                height: headline.paintedHeight
+                Text {
+                    id: headline
+                    objectName: "articleHeadline"
+                    width: parent.width
+                    readonly property real available: pane.height - header.y - byline.height - header.spacing
+                        - (tags.visible ? tags.height + header.spacing : 0) - loadImages.height - 96
+                    height: Math.min(implicitHeight, Math.max(font.pixelSize, available))
+                    text: pane.info.title || ""
+                    textFormat: Text.PlainText
+                    color: Theme.brightForeground
+                    font.family: Style.desktop.readingFamily
+                    font.pixelSize: Math.max(Math.ceil(App.settings.readingFontSize * 1.6), Math.min(Style.px(38), Math.round(width / 12)))
+                    font.weight: Font.Medium
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 3
+                    elide: Text.ElideRight
+                }
                 TapHandler { onTapped: pane.openInBrowser(false) }
                 HoverHandler { cursorShape: Qt.PointingHandCursor }
             }
             Text {
                 id: byline
+                objectName: "articleByline"
                 width: parent.width; elide: Text.ElideRight
                 text: [pane.info.feedTitle, pane.info.author, pane.info.publishedAt ? new Date(pane.info.publishedAt * 1000).toLocaleString(Qt.locale(), Locale.ShortFormat) : ""].filter(function(s) { return !!s }).join("  ·  ")
                 textFormat: Text.PlainText
