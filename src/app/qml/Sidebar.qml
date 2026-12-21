@@ -207,7 +207,7 @@ Rectangle {
         Icon {
             id: brand
             visible: !pane.refreshHost
-            x: header.tight ? 8 : 16
+            x: header.tight ? 6 : 16
             anchors.verticalCenter: parent.verticalCenter
             source: Icons.rss
             size: 18
@@ -227,7 +227,7 @@ Rectangle {
         }
         Item {
             id: refreshSlot
-            anchors { right: subscribe.left; rightMargin: 5; verticalCenter: parent.verticalCenter }
+            anchors { right: subscribe.left; rightMargin: header.tight ? 2 : 5; verticalCenter: parent.verticalCenter }
             width: 28; height: 28
         }
         ToolButton {
