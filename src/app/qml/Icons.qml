@@ -1,38 +1,38 @@
 pragma Singleton
 import QtQuick
 
+// Original Rill icons, distributed under the project's MIT license.
 QtObject {
-    // Nerd Font (Font Awesome range) glyphs rendered with Theme.fontFamily.
-    readonly property string star: ""
-    readonly property string starOutline: ""
-    readonly property string refresh: ""
-    readonly property string folder: ""
-    readonly property string folderOpen: ""
-    readonly property string chevronRight: ""
-    readonly property string chevronDown: ""
-    readonly property string rss: ""
-    readonly property string inbox: ""
-    readonly property string bookmark: ""
-    readonly property string list: ""
-    readonly property string globe: ""
-    readonly property string check: ""
-    readonly property string circle: ""
-    readonly property string warning: ""
-    readonly property string reader: ""
-    readonly property string bionic: ""
-    readonly property string link: ""
-    readonly property string external: ""
-    readonly property string search: ""
-    readonly property string settings: ""
-    readonly property string close: ""
-    readonly property string plus: ""
-    readonly property string user: ""
-    readonly property string users: ""
-    readonly property string trash: ""
-    readonly property string back: ""
-    readonly property string clock: ""
-    readonly property string pencil: "\uf040"
-    readonly property string eyeSlash: "\uf070"
-    readonly property string tag: "\uf02b"
-    readonly property string highlight: "\uf044"
+    readonly property url star: Qt.resolvedUrl("icons/star.svg")
+    readonly property url starOutline: Qt.resolvedUrl("icons/star-outline.svg")
+    readonly property url refresh: Qt.resolvedUrl("icons/refresh.svg")
+    readonly property url folder: Qt.resolvedUrl("icons/folder.svg")
+    readonly property url folderOpen: Qt.resolvedUrl("icons/folder-open.svg")
+    readonly property url chevronRight: Qt.resolvedUrl("icons/chevron-right.svg")
+    readonly property url chevronDown: Qt.resolvedUrl("icons/chevron-down.svg")
+    readonly property url rss: Qt.resolvedUrl("icons/rss.svg")
+    readonly property url inbox: Qt.resolvedUrl("icons/inbox.svg")
+    readonly property url bookmark: Qt.resolvedUrl("icons/bookmark.svg")
+    readonly property url list: Qt.resolvedUrl("icons/list.svg")
+    readonly property url globe: Qt.resolvedUrl("icons/globe.svg")
+    readonly property url check: Qt.resolvedUrl("icons/check.svg")
+    readonly property url circle: Qt.resolvedUrl("icons/circle.svg")
+    readonly property url warning: Qt.resolvedUrl("icons/warning.svg")
+    readonly property url reader: Qt.resolvedUrl("icons/reader.svg")
+    readonly property url bionic: Qt.resolvedUrl("icons/bionic.svg")
+    readonly property url link: Qt.resolvedUrl("icons/link.svg")
+    readonly property url external: Qt.resolvedUrl("icons/external.svg")
+    readonly property url search: Qt.resolvedUrl("icons/search.svg")
+    readonly property url settings: Qt.resolvedUrl("icons/settings.svg")
+    readonly property url close: Qt.resolvedUrl("icons/close.svg")
+    readonly property url plus: Qt.resolvedUrl("icons/plus.svg")
+    readonly property url user: Qt.resolvedUrl("icons/user.svg")
+    readonly property url users: Qt.resolvedUrl("icons/users.svg")
+    readonly property url trash: Qt.resolvedUrl("icons/trash.svg")
+    readonly property url back: Qt.resolvedUrl("icons/back.svg")
+    readonly property url clock: Qt.resolvedUrl("icons/clock.svg")
+    readonly property url pencil: Qt.resolvedUrl("icons/pencil.svg")
+    readonly property url eyeSlash: Qt.resolvedUrl("icons/eye-slash.svg")
+    readonly property url tag: Qt.resolvedUrl("icons/tag.svg")
+    readonly property url highlight: Qt.resolvedUrl("icons/highlight.svg")
 }

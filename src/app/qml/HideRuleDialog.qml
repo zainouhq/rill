@@ -114,7 +114,7 @@ Dialog {
     Row {
         spacing: 8
         anchors.right: parent.right
-        ToolButton { glyph: Icons.close; label: "Cancel (Esc)"; onClicked: dlg.close() }
-        ToolButton { objectName: "saveRule"; glyph: Icons.check; label: "Save (Enter)"; active: true; onClicked: dlg.submit() }
+        ToolButton { iconSource: Icons.close; label: "Cancel (Esc)"; onClicked: dlg.close() }
+        ToolButton { objectName: "saveRule"; iconSource: Icons.check; label: "Save (Enter)"; active: true; onClicked: dlg.submit() }
     }
 }

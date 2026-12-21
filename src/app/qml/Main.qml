@@ -65,6 +65,7 @@ ApplicationWindow {
         if (!keep || p !== focusedPane) focusPane(p)
     }
     function focusPane(p) {
+        if (!visiblePanes().includes(p)) { ensureFocusVisible(p); return }
         focusedPane = p
         if (p >= 2) accountsVisible = false                    // done picking an account
         if (p === 0) accountsPane.forceActiveFocus()
@@ -136,6 +137,9 @@ ApplicationWindow {
     // ---- panes ------------------------------------------------------------------
     Item {
         id: panes
+        // Tab and assistive Press actions can reach panes behind a dialog, overlay or stack.
+        enabled: !win.modal
+        readonly property var exposed: win.visiblePanes()
         anchors { left: parent.left; right: parent.right; top: parent.top; bottom: footer.top }
 
         // Persisted widths are capped so the article pane keeps Style.articleMin (spec §13) at any
@@ -177,6 +181,7 @@ ApplicationWindow {
 
         AccountsPane {
             id: accountsPane
+            enabled: panes.exposed.includes(0)
             // Stack mode: z 0 for every pane, so declaration order (accounts < sidebar < list < view)
             // keeps the pane on top of the stack above the ones it was pushed over.
             x: panes.paneX(0); width: panes.paneW(0); height: parent.height; z: win.mode === 2 ? 5 : win.mode === 1 ? 0 : 1
@@ -188,6 +193,7 @@ ApplicationWindow {
         }
         Sidebar {
             id: sidebar
+            enabled: panes.exposed.includes(1)
             x: panes.paneX(1); width: panes.paneW(1); height: parent.height; z: win.mode === 2 ? 5 : win.mode === 1 ? 0 : 1
             opacity: panes.paneOpacity(1); clip: true
             paneFocused: win.focusedPane === 1
@@ -204,10 +210,11 @@ ApplicationWindow {
         Scrim { shown: win.mode === 2 && win.overlayOpen; z: 4; onClicked: win.popStack() }
         ArticleList {
             id: articleList
+            enabled: panes.exposed.includes(2)
             x: panes.paneX(2) + articleList.dragOffset; width: panes.paneW(2); height: parent.height
             opacity: panes.paneOpacity(2); clip: true
             paneFocused: win.focusedPane === 2
-            paneExposed: !win.modal && !settingsPage.visible && win.visiblePanes().includes(2)
+            paneExposed: enabled && !settingsPage.visible
             stackMode: win.mode === 1
             onArticleActivated: function(id) { win.showArticle(id) }
             onPopRequested: win.popStack()
@@ -217,6 +224,7 @@ ApplicationWindow {
         }
         ArticleView {
             id: articleView
+            enabled: panes.exposed.includes(3)
             x: panes.paneX(3) + articleView.dragOffset; width: panes.paneW(3); height: parent.height
             opacity: panes.paneOpacity(3); clip: true
             paneFocused: win.focusedPane === 3
@@ -268,9 +276,11 @@ ApplicationWindow {
         Text {
             anchors.verticalCenter: parent.verticalCenter; x: 12
             width: parent.width - 24; elide: Text.ElideRight
-            text: App.syncing ? Icons.refresh + "  Refreshing…" : (App.statusMessage + (App.pendingCount > 0 ? "  ·  " + App.pendingCount + " pending" : ""))
+            text: App.syncing ? "Refreshing…" : (App.statusMessage + (App.pendingCount > 0 ? "  ·  " + App.pendingCount + " pending" : ""))
+            leftPadding: App.syncing ? refreshIcon.width + 6 : 0
             textFormat: Text.PlainText
-            color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11)
+            color: Theme.darkForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(11)
+            Icon { id: refreshIcon; visible: App.syncing; anchors.verticalCenter: parent.verticalCenter; source: Icons.refresh; size: 14; color: Theme.darkForeground }
         }
     }
 
@@ -314,7 +324,7 @@ ApplicationWindow {
         TagsDialog { id: tagsDlg; onClosed: win.restoreFocus() }
         TagDialog { id: tagEditor; onClosed: win.restoreFocus() }
         HighlightsDialog { id: highlightsDlg; onClosed: win.restoreFocus(); onJumpRequested: function(id) { articleView.jumpToHighlight(id) } }
-        SettingsPage { id: settingsPage }
+        SettingsPage { id: settingsPage; enabled: open && !dialogs.dialogOpen }
     }
     function markAllRead() {
         // The confirmation threshold and action must use the same search snapshot.
@@ -350,6 +360,7 @@ ApplicationWindow {
         } }
     Banner {
         id: banner
+        enabled: !win.modal
         property var accountId: 0
         onActionTriggered: { win.relogin(banner.accountId); banner.hide() }
     }

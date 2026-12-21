@@ -19,7 +19,7 @@ if(CMAKE_BUILD_TYPE STREQUAL "Release")
     endif()
 endif()
 
-find_package(Qt6 6.9 REQUIRED COMPONENTS Core Concurrent Network Sql Gui Quick QuickControls2 WebEngineCore WebEngineQuick)
+find_package(Qt6 6.9 REQUIRED COMPONENTS Core Concurrent Network Sql Gui Quick QuickControls2 Svg WebEngineCore WebEngineQuick)
 if(RILL_BUILD_TESTS)
     find_package(Qt6 6.9 REQUIRED COMPONENTS QuickTest Test)
 endif()

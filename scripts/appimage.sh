@@ -28,6 +28,8 @@ cp "$appdir/usr/bin/qt.conf" "$appdir/usr/libexec/qt.conf"
 install -Dm644 -t "$appdir/usr/share/licenses/Qt" /usr/share/common-licenses/{LGPL-3,GPL-3}
 test -x "$appdir/usr/libexec/QtWebEngineProcess"
 test -s "$appdir/usr/resources/qtwebengine_resources.pak"
+test -s "$appdir/usr/lib/libQt6Svg.so.6"
+test -s "$appdir/usr/share/licenses/rill/LICENSE"
 for platform in wayland xcb offscreen; do
     test -s "$appdir/usr/plugins/platforms/libq$platform.so"
 done

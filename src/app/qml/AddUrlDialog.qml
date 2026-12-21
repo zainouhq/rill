@@ -17,7 +17,7 @@ Dialog {
     Text { id: error; width: parent.width; color: Theme.red; font.family: Theme.fontFamily; font.pixelSize: Style.px(11); wrapMode: Text.WordWrap; visible: text !== "" }
     Row {
         spacing: 8; anchors.right: parent.right
-        ToolButton { glyph: Icons.close; label: "Cancel (Esc)"; onClicked: dlg.close() }
-        ToolButton { glyph: Icons.bookmark; label: "Save (Enter)"; active: true; onClicked: dlg.submit() }
+        ToolButton { iconSource: Icons.close; label: "Cancel (Esc)"; onClicked: dlg.close() }
+        ToolButton { iconSource: Icons.bookmark; label: "Save (Enter)"; active: true; onClicked: dlg.submit() }
     }
 }

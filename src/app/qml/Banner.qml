@@ -22,8 +22,12 @@ Rectangle {
     // the dismiss button also reached the article row underneath.)
     TapHandler { gesturePolicy: TapHandler.ReleaseWithinBounds }
     Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.red }
-    Text { x: 16; anchors.verticalCenter: parent.verticalCenter; width: parent.width - action.width - 90; elide: Text.ElideRight
-           text: Icons.warning + "  " + banner.text; textFormat: Text.PlainText; color: Theme.foreground; font.family: Theme.fontFamily; font.pixelSize: Style.px(12) }
+    Icon { id: warning; x: 16; anchors.verticalCenter: parent.verticalCenter; source: Icons.warning; color: Theme.red }
+    Text {
+        anchors { left: warning.right; leftMargin: 8; right: action.left; rightMargin: 12; verticalCenter: parent.verticalCenter }
+        elide: Text.ElideRight; text: banner.text; textFormat: Text.PlainText
+        color: Theme.foreground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(12)
+    }
     Rectangle {
         id: action
         anchors { right: parent.right; rightMargin: 44; verticalCenter: parent.verticalCenter }
@@ -33,5 +37,5 @@ Rectangle {
         TapHandler { gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: banner.actionTriggered() }
     }
     Text { id: actionText; anchors.centerIn: action; text: banner.actionLabel; textFormat: Text.PlainText; color: Theme.accent; font.family: Theme.fontFamily; font.pixelSize: Style.px(12) }
-    ToolButton { anchors { right: parent.right; rightMargin: 8; verticalCenter: parent.verticalCenter } glyph: Icons.close; label: "Dismiss"; onClicked: banner.hide() }
+    ToolButton { anchors { right: parent.right; rightMargin: 8; verticalCenter: parent.verticalCenter } iconSource: Icons.close; label: "Dismiss"; onClicked: banner.hide() }
 }
