@@ -1199,8 +1199,8 @@ bool Store::setFeedReadingMode(qint64 id, ReadingMode mode) {
 
 bool Store::setFeedIcon(const FeedRecord& f, const QString& path) {
     QSqlQuery q(m_db);
-    q.prepare("UPDATE feeds SET icon_path=? WHERE id=? AND address_revision=? AND site_url=?");
-    q.addBindValue(path); q.addBindValue(f.id); q.addBindValue(f.addressRevision); q.addBindValue(f.siteUrl);
+    q.prepare("UPDATE feeds SET icon_path=? WHERE id=? AND address_revision=? AND COALESCE(site_url, '')=COALESCE(?, '')");
+    q.addBindValue(nullIfEmpty(path)); q.addBindValue(f.id); q.addBindValue(f.addressRevision); q.addBindValue(f.siteUrl);
     if (!exec(q, "setFeedIcon") || q.numRowsAffected() != 1) return false;
     signalFeedStateChanged(f.id);
     return true;

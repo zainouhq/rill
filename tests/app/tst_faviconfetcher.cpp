@@ -195,6 +195,96 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(spy.size(), 1, 1500);
         QVERIFY(QFile::exists(f.store.feed(f.feed)->iconPath));
     }
+    // A sync that changes a feed's website replaces its icon. Until the new one arrives, and for good when the
+    // new site has none or is no website at all, the old site's icon is not shown.
+    void changedSiteReplacesItsIcon_data() {
+        QTest::addColumn<bool>("hasIcon");
+        QTest::addColumn<bool>("hasSite");
+        QTest::newRow("new icon") << true << true;
+        QTest::newRow("no icon") << false << true;
+        QTest::newRow("no website") << false << false;
+    }
+    void changedSiteReplacesItsIcon() {
+        QFETCH(bool, hasIcon);
+        QFETCH(bool, hasSite);
+        FakeHttpServer before, after;
+        before.routeStatic("/favicon.ico", 200, kPng);
+        if (hasIcon) after.routeStatic("/favicon.ico", 200, kPng);
+        after.holdResponses = true;
+        QTemporaryDir cache;
+        Fixture f(before.baseUrl());
+        const qint64 neighbor = f.addFeed(before.baseUrl());
+        FaviconFetcher fetcher(f.store, &nam, cache.path());
+        QSignalSpy saved(&fetcher, &FaviconFetcher::fetched);
+        fetcher.fetchMissing(f.account);
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 2, 5000);
+        const auto requests = before.requests.size();
+        const QString old = iconPath(cache.path(), before.baseUrl());
+        QCOMPARE(f.store.feed(f.feed)->iconPath, old);
+
+        // A new page on the same site keeps its icon and downloads nothing.
+        auto feed = *f.store.feed(f.feed);
+        feed.siteUrl = before.baseUrl() + "/blog";
+        f.store.upsertFeed(feed);
+        fetcher.fetchMissing(f.account);
+        QTest::qWait(100);
+        QCOMPARE(f.store.feed(f.feed)->iconPath, old);
+        QCOMPARE(before.requests.size(), requests);
+
+        feed.siteUrl = hasSite ? after.baseUrl() : QString();
+        f.store.upsertFeed(feed);
+        QSignalSpy state(&f.store, &Store::feedStateChanged);
+        fetcher.fetchMissing(f.account);
+        QVERIFY(f.store.feed(f.feed)->iconPath.isEmpty());
+        QCOMPARE(state.size(), 1);                          // the sidebar drops it at once
+        QCOMPARE(f.store.feed(neighbor)->iconPath, old);
+        if (hasSite) {
+            QTRY_COMPARE_WITH_TIMEOUT(after.held.size(), 1, 5000);
+            after.holdResponses = false;
+            after.held[0]();
+        }
+        if (hasIcon) QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 3, 5000);
+        else QTest::qWait(200);
+        const QString now = hasIcon ? iconPath(cache.path(), after.baseUrl()) : QString();
+        QCOMPARE(f.store.feed(f.feed)->iconPath, now);
+        fetcher.fetchMissing(f.account);
+        QTest::qWait(100);
+        QCOMPARE(f.store.feed(f.feed)->iconPath, now);
+        QCOMPARE(after.requests.size(), hasSite ? 1 : 0);
+        QCOMPARE(before.requests.size(), requests);
+    }
+    // The import owns the writer: the old icon goes, and a known site's icon is linked, once it is released.
+    void changedSiteDuringImport() {
+        FakeHttpServer before, after;
+        before.routeStatic("/favicon.ico", 200, kPng);
+        after.routeStatic("/favicon.ico", 200, kPng);
+        QTemporaryDir dir;
+        Fixture f(before.baseUrl(), dir.filePath("library.db"));
+        const qint64 neighbor = f.addFeed(after.baseUrl());
+        FaviconFetcher fetcher(f.store, &nam, dir.filePath("icons"));
+        QSignalSpy saved(&fetcher, &FaviconFetcher::fetched);
+        fetcher.fetchMissing(f.account);
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 2, 5000);
+        auto feed = *f.store.feed(f.feed);
+        feed.siteUrl = after.baseUrl();
+        f.store.upsertFeed(feed);
+        auto release = std::make_shared<QSemaphore>();
+        bool finished = false;
+        f.store.publishImport(this, [] { return true; }, [=](Store&) {
+            return release->tryAcquire(1, 5000) ? QString() : QString("timeout");
+        }, [&](QString) { finished = true; });
+        QTRY_VERIFY(f.store.publishingImport());
+        fetcher.fetchMissing(f.account);
+        fetcher.fetchMissing(f.account);
+        QTest::qWait(50);
+        release->release();
+        QTRY_VERIFY(finished);
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 3, 5000);
+        QCOMPARE(f.store.feed(f.feed)->iconPath, f.store.feed(neighbor)->iconPath);
+        QTest::qWait(100);
+        QCOMPARE(saved.size(), 3);
+        QCOMPARE(before.requests.size() + after.requests.size(), 2);
+    }
     void independentLibrariesDoNotOverwriteIcons() {
         FakeHttpServer first, second;
         first.routeStatic("/favicon.ico", 200, kPng);
@@ -408,6 +498,46 @@ private slots:
         QCOMPARE(saved.size(), 2);
         QCOMPARE(log.count(QtWarningMsg, "favicon"), 1);
     }
+    // One icon that cannot be saved takes its turn: the others still get theirs.
+    void oneFailingIconDoesNotHoldBackTheOthers() {
+        FakeHttpServer bad, late;
+        bad.routeStatic("/favicon.ico", 200, kPng);
+        late.routeStatic("/favicon.ico", 200, kPng);
+        QTemporaryDir cache;
+        Fixture f(bad.baseUrl());
+        QVERIFY(QDir().mkpath(iconPath(cache.path(), bad.baseUrl())));
+        FaviconFetcher fetcher(f.store, &nam, cache.path());
+        QSignalSpy saved(&fetcher, &FaviconFetcher::fetched);
+        QSignalSpy network(&nam, &QNetworkAccessManager::finished);
+        fetcher.fetchMissing(f.account);
+        QTRY_COMPARE_WITH_TIMEOUT(network.size(), 1, 5000);
+        const qint64 other = f.addFeed(late.baseUrl());
+        fetcher.fetchMissing(f.account);
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 1, 5000);
+        QCOMPARE(saved.first().at(0).toLongLong(), other);
+        QVERIFY(f.store.feed(f.feed)->iconPath.isEmpty());
+    }
+    // The same across accounts: one checked while another's icon fails to save gets its own turn.
+    void oneFailingIconDoesNotHoldBackOtherAccounts() {
+        FakeHttpServer bad, good;
+        bad.routeStatic("/favicon.ico", 200, kPng);
+        good.routeStatic("/favicon.ico", 200, kPng);
+        QTemporaryDir cache;
+        Fixture f(bad.baseUrl());
+        QVERIFY(QDir().mkpath(iconPath(cache.path(), bad.baseUrl())));
+        FaviconFetcher fetcher(f.store, &nam, cache.path());
+        QSignalSpy saved(&fetcher, &FaviconFetcher::fetched);
+        QSignalSpy network(&nam, &QNetworkAccessManager::finished);
+        fetcher.fetchMissing(f.account);
+        QTRY_COMPARE_WITH_TIMEOUT(network.size(), 1, 5000);
+        AccountRecord a; a.kind = "local"; a.name = "Second"; const qint64 second = rill::AccountFixture::insert(f.store, a);
+        FeedRecord feed; feed.accountId = second; feed.url = good.baseUrl() + "/feed"; feed.title = "S"; feed.siteUrl = good.baseUrl();
+        const qint64 other = f.store.upsertFeed(feed);
+        fetcher.fetchMissing(f.account);
+        fetcher.fetchMissing(second);
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 1, 5000);
+        QCOMPARE(saved.first().at(0).toLongLong(), other);
+    }
     // After the cache recovers, a first feed whose site has no icon does not end the check.
     void recoveryGoesPastAFeedWithoutAnIcon() {
         FakeHttpServer noIcon, site;
@@ -584,7 +714,7 @@ private slots:
         QVERIFY(QFileInfo::exists(path));
         fetcher.fetchMissing(f.account);
         QTest::qWait(200);
-        QCOMPARE(srv.requests.size(), 2);
+        QCOMPARE(srv.requests.size(), 1);                  // the icon was on disk already
         QCOMPARE(saved.size(), 1);
     }
     // The same failures while an import holds the writer, where the database save waits for release.
@@ -632,7 +762,7 @@ private slots:
         QVERIFY(QFileInfo::exists(f.store.feed(f.feed)->iconPath));
         fetcher.fetchMissing(f.account);
         QTest::qWait(200);
-        QCOMPARE(srv.requests.size(), 2);
+        QCOMPARE(srv.requests.size(), blockCache ? 2 : 1);
         QCOMPARE(saved.size(), 1);
     }
     void stopsAnEndlessIcon() {

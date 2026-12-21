@@ -11,6 +11,8 @@
 #include <QScopeGuard>
 #include <QTemporaryFile>
 #include <QTimer>
+#include <algorithm>
+#include <utility>
 
 using namespace rill;
 
@@ -21,6 +23,9 @@ constexpr qint64 kMaxIconBytes = 512 * 1024;
 FaviconFetcher::FaviconFetcher(Store& store, QNetworkAccessManager* nam, const QString& cacheDir, QObject* parent)
     : QObject(parent), m_store(store), m_nam(nam), m_cacheDir(cacheDir) {
     QDir().mkpath(m_cacheDir);
+    connect(&m_store, &Store::importReleased, this, [this] {
+        for (const qint64 id : std::exchange(m_importDeferred, {})) fetchMissing(id);
+    });
 }
 
 QUrl FaviconFetcher::faviconUrl(const QString& siteUrl) {
@@ -34,18 +39,44 @@ QUrl FaviconFetcher::faviconUrl(const QString& siteUrl) {
     return out;
 }
 
+// Named after the address, not the feed: independent --db instances share this directory and can reuse feed IDs.
+QString FaviconFetcher::iconPath(const QUrl& url) const {
+    const auto key = QCryptographicHash::hash(url.toEncoded(), QCryptographicHash::Sha256).toHex();
+    return m_cacheDir + "/" + QString::fromLatin1(key) + ".ico";
+}
+
 void FaviconFetcher::fetchMissing(qint64 accountId) {
-    bool checkedCache = false;
-    for (const auto& feed : m_store.feeds(accountId)) {
-        if ((!feed.iconPath.isEmpty() && QFileInfo::exists(feed.iconPath)) || feed.siteUrl.isEmpty()) continue;
+    const bool othersTrial = m_trial;
+    bool checkedCache = false, blocked = false;
+    auto feeds = m_store.feeds(accountId);
+    // One icon that cannot be saved must not take every trial.
+    if (m_cacheFailing)
+        std::stable_sort(feeds.begin(), feeds.end(), [this](const FeedRecord& a, const FeedRecord& b) {
+            return m_failedAttempts.value(a.id) < m_failedAttempts.value(b.id);
+        });
+    for (const auto& feed : feeds) {
         const QUrl url = faviconUrl(feed.siteUrl);
-        if (!url.isValid() || m_attempted.value(feed.id).url == url) continue;
+        const QString path = url.isValid() ? iconPath(url) : QString();
+        const QFileInfo icon(feed.iconPath);
+        const bool ofThisSite = feed.iconPath.isEmpty() || icon.fileName() == QFileInfo(path).fileName();
+        if (ofThisSite && (path.isEmpty() || icon.isFile())) continue;
+        const bool cached = QFileInfo(path).isFile();
+        if (cached || !ofThisSite) {
+            if (m_store.publishingImport()) m_importDeferred.insert(accountId);
+            else if (m_store.setFeedIcon(feed, cached ? path : QString()) && cached) {
+                m_attempted.remove(feed.id);
+                emit fetched(feed.id, path);
+            }
+        }
+        if (cached || blocked || !url.isValid() || m_attempted.value(feed.id).url == url) continue;
         // While saves keep failing, one download at a time tests the cache. Unless its save fails
         // too, it resumes its own check and the ones skipped meanwhile when it ends.
         // Download nothing that could not be saved. The skipped icons stay missing until then.
         if (m_trial || (!checkedCache && !cacheWritable())) {
             m_skippedAccounts.insert(accountId);
-            return;
+            if (othersTrial) m_waitingAccounts.insert(accountId);
+            blocked = true;
+            continue;
         }
         checkedCache = true;
         const Attempt attempt{url, ++m_lastAttempt};
@@ -66,6 +97,7 @@ bool FaviconFetcher::cacheWritable() {
 
 void FaviconFetcher::resumeChecks(qint64 accountId) {
     const QSet<qint64> skipped = std::exchange(m_skippedAccounts, {});
+    m_waitingAccounts.clear();
     fetchMissing(accountId);
     for (const qint64 id : skipped)
         if (id != accountId) fetchMissing(id);
@@ -113,17 +145,23 @@ void FaviconFetcher::fetchOne(const FeedRecord& feed, const Attempt& attempt) {
             m_attempted.remove(feedId);
             return;
         }
-        // Independent --db instances share this directory and can reuse feed IDs.
-        const auto key = QCryptographicHash::hash(attempt.url.toEncoded(), QCryptographicHash::Sha256).toHex();
-        const QString path = m_cacheDir + "/" + QString::fromLatin1(key) + ".ico";
+        const QString path = iconPath(attempt.url);
         QDir().mkpath(m_cacheDir);
         QSaveFile file(path);
         if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit()) {
             resumeCheck.dismiss();
             m_attempted.remove(feedId);
+            m_failedAttempts.insert(feedId, attempt.id);
             cacheFailed(path, file.errorString());
+            m_waitingAccounts.remove(accountId);          // this was its turn
+            while (trial && !m_trial && !m_waitingAccounts.isEmpty()) {
+                const qint64 next = *m_waitingAccounts.cbegin();
+                m_waitingAccounts.remove(next);
+                fetchMissing(next);
+            }
             return;
         }
+        m_failedAttempts.remove(feedId);
         if (m_cacheFailing) {
             m_cacheFailing = false;
             qCInfo(rillSync) << "favicon cache is writable again";

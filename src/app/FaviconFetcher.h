@@ -10,6 +10,8 @@ class FaviconFetcher : public QObject {
     Q_OBJECT
 public:
     FaviconFetcher(rill::Store& store, QNetworkAccessManager* nam, const QString& cacheDir, QObject* parent = nullptr);
+    // Gives each feed its current site's icon: from the cache if it is there, otherwise by download.
+    // An icon left from a feed's previous site is dropped first.
     void fetchMissing(qint64 accountId);
     // Bounds each download; the transfer timeout alone misses a server that trickles.
     void setDeadline(int ms) { m_deadlineMs = ms; }
@@ -23,6 +25,7 @@ private:
     // One download of a feed's icon. A newer download for the feed replaces it, even for the same URL.
     struct Attempt { QUrl url; quint64 id = 0; };
     void fetchOne(const rill::FeedRecord& feed, const Attempt& attempt);
+    QString iconPath(const QUrl& url) const;
     bool cacheWritable();
     void resumeChecks(qint64 accountId);
     void cacheFailed(const QString& path, const QString& error);
@@ -37,5 +40,9 @@ private:
     bool m_cacheFailing = false;
     quint64 m_trial = 0;
     QSet<qint64> m_skippedAccounts;
+    // Accounts checked during another check's trial. If that trial fails, they get their own.
+    QSet<qint64> m_waitingAccounts;
+    QSet<qint64> m_importDeferred;             // checked again once the import releases the database
+    QHash<qint64, quint64> m_failedAttempts;   // each feed's last attempt that could not be saved
     int m_deadlineMs = 30000;
 };
