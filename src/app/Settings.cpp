@@ -43,6 +43,26 @@ void Settings::setInt(const IntKey& k, int v) {
     if (v != getInt(k)) set(k.key, v);
 }
 
+QString Settings::readingStyle() const {
+    // Before presets, an explicitly empty family meant system sans. Keep that
+    // fallback for saved families too, including when a font is unavailable.
+    const auto style = get("reading/style", {});
+    if ((!style.isValid() && m_settings.contains(QStringLiteral("reading/font"))) || style.toString() == u"classic")
+        return QStringLiteral("classic");
+    return QStringLiteral("editorial");
+}
+
+void Settings::setReadingStyle(const QString& v) {
+    if ((v == u"editorial" || v == u"classic") && v != readingStyle()) set("reading/style", v);
+}
+
+void Settings::setReadingFont(const QString& v) {
+    if (v == readingFont()) return;
+    // Remember the current preset alongside a new override, even on first use.
+    m_settings.setValue(QStringLiteral("reading/style"), readingStyle());
+    set("reading/font", v);
+}
+
 namespace {
 constexpr int kMeasures[] = {0, 60, 72, 84, -1};
 bool offeredMeasure(int v) { return std::find(std::begin(kMeasures), std::end(kMeasures), v) != std::end(kMeasures); }
@@ -74,13 +94,13 @@ void Settings::setOfflineImageLimitMB(int v) {
 }
 
 bool Settings::readingTypographyIsDefault() const {
-    return readingFont().isEmpty() && readingFontSize() == FontSize.fallback
+    return readingStyle() == u"editorial" && readingFont().isEmpty() && readingFontSize() == FontSize.fallback
         && readingLineHeight() == LineHeight.fallback && readingMeasure() == 0;
 }
 
 void Settings::resetReadingTypography() {
     if (readingTypographyIsDefault()) return;
-    for (const char* key : {"reading/font", FontSize.key, LineHeight.key, MeasureKey}) m_settings.remove(QLatin1String(key));
+    for (const char* key : {"reading/style", "reading/font", FontSize.key, LineHeight.key, MeasureKey}) m_settings.remove(QLatin1String(key));
     m_settings.sync();
     restrictPermissions();
     emit changed();

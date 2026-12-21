@@ -218,8 +218,7 @@ Item {
             page.close(); page.show()
             compare(tf.text, saved); compare(App.settings.readingFont, saved)
         }
-        // RILL-51: line spacing and column width beside the article font and size, previewed at once,
-        // with one Reset for all four.
+        // The reading controls update the same preview and share one Reset.
         function choice(name, glyph) { return find(page, c => c.objectName === name && c.glyph === glyph) }
         function test_typographyChoicesPreviewAndReset() {
             const font = App.settings.readingFont, size = App.settings.readingFontSize
@@ -230,6 +229,24 @@ Item {
                 const preview = findChild(page, "typographyPreview")
                 const tf = find(page, c => c.placeholder === "Font family")
                 verify(!reset.enabled, "nothing to reset")
+                const editorial = choice("readingStyle", "Editorial")
+                const classic = choice("readingStyle", "Classic")
+                verify(editorial && classic && editorial.active && !classic.active)
+                compare(editorial.Accessible.role, Accessible.RadioButton)
+                compare(classic.Accessible.role, Accessible.RadioButton)
+                verify(editorial.Accessible.checked && !classic.Accessible.checked)
+                const serif = preview.font.family
+                mouseClick(classic)
+                verify(classic.active && !editorial.active && reset.enabled)
+                verify(!editorial.Accessible.checked && classic.Accessible.checked)
+                compare(preview.font.family, Theme.systemFontFamily)
+                verify(serif !== preview.font.family)
+                editorial.Accessible.toggleAction()
+                verify(editorial.Accessible.checked && !classic.Accessible.checked)
+                compare(preview.font.family, serif)
+                classic.Accessible.pressAction()
+                verify(!editorial.Accessible.checked && classic.Accessible.checked)
+                compare(preview.font.family, Theme.systemFontFamily)
                 verify(choice("lineSpacing", "1.6").active && choice("columnWidth", "680 px").active)
                 compare(preview.font.pixelSize, 17)
                 compare(preview.lineHeight, 17 * 1.6)
@@ -268,6 +285,12 @@ Item {
                 tf.text = "Literata"; tf.focusInput(); keyClick(Qt.Key_Return)
                 compare(App.settings.readingFont, "Literata")
                 compare(preview.font.family, "Literata")
+                verify(tabTo(f => f === editorial))
+                keyClick(Qt.Key_Return)
+                verify(editorial.active && !classic.active)
+                compare(preview.font.family, "Literata")   // a custom family still wins
+                compare(App.settings.readingMeasure, -1)
+                compare(App.settings.readingLineHeight, 140)
                 // Reset from the keyboard: everything back, and focus stays inside Settings.
                 verify(reset.enabled)
                 verify(tabTo(f => f === reset), "Reset is reachable with Tab")
@@ -277,6 +300,8 @@ Item {
                 compare(App.settings.readingLineHeight, 160)
                 compare(App.settings.readingMeasure, 0)
                 compare(tf.text, "")
+                compare(preview.font.family, serif)
+                verify(editorial.active)
                 verify(!reset.enabled)
                 verify(inside(root.Window.activeFocusItem, page) && root.Window.activeFocusItem !== reset)
                 verify(choice("lineSpacing", "1.6").active && choice("columnWidth", "680 px").active)
@@ -293,7 +318,7 @@ Item {
                 verify(TestSeed.setTheme(data.dark, data.size))
                 for (const width of [1000, 360]) {
                     root.width = width
-                    for (const label of ["Line spacing", "Column width", "Reset typography"]) {
+                    for (const label of ["Reading style", "Line spacing", "Column width", "Reset typography"]) {
                         const row = find(page, c => c.label === label && c.hint !== undefined)
                         verify(row, label)
                         const buttons = []

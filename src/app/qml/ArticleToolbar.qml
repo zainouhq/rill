@@ -12,6 +12,11 @@ Rectangle {
     property bool readerView: false
     property bool readerLoading: false
     property bool bionic: false
+    property real columnInset: 20
+    // Keep the command groups over the article where there is room. At the
+    // smallest pane size the saved-story actions still need their full targets.
+    readonly property real inset: Math.max(0, Math.min(columnInset, (width - actions.width - links.width - 24) / 2))
+    readonly property int gap: width < 440 ? 4 : 10
     signal readerToggled()
     signal bionicToggled()
     signal starToggled()
@@ -37,11 +42,14 @@ Rectangle {
 
     Row {
         id: actions
-        anchors { left: parent.left; leftMargin: 20; verticalCenter: parent.verticalCenter }
-        spacing: 4
+        anchors { left: parent.left; leftMargin: bar.inset; verticalCenter: parent.verticalCenter }
+        spacing: bar.gap
         StoryToggle { iconSource: Icons.reader; label: "Reader View (T)"; active: bar.readerView; enabled: !bar.readerLoading; onClicked: bar.readerToggled() }
         StoryToggle { iconSource: Icons.bionic; label: "Bionic Reading (Shift+B)"; active: bar.bionic; onClicked: bar.bionicToggled() }
-        Item { width: 8; height: 1 }
+        Item {
+            width: 10; height: 28
+            Rectangle { anchors.centerIn: parent; width: 1; height: 18; color: Theme.withAlpha(Theme.foreground, Style.borderAlpha) }
+        }
         StoryToggle {
             readonly property bool allowed: bar.info.canStar === true
             enabled: allowed
@@ -63,8 +71,8 @@ Rectangle {
     }
     Row {
         id: links
-        anchors { right: parent.right; rightMargin: 20; verticalCenter: parent.verticalCenter }
-        spacing: 4
+        anchors { right: parent.right; rightMargin: bar.inset; verticalCenter: parent.verticalCenter }
+        spacing: bar.gap
         StoryButton { iconSource: Icons.link; label: "Copy link (Shift+C)"; onClicked: bar.copyRequested() }
         StoryButton { iconSource: Icons.external; label: "Open in browser (V) · background (B)"; onClicked: bar.openRequested(false) }
     }
@@ -74,6 +82,6 @@ Rectangle {
         elide: Text.ElideRight
         visible: bar.readerLoading
         text: "Loading Reader View…"
-        color: Theme.darkForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(11)
+        color: Theme.foreground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(11)
     }
 }

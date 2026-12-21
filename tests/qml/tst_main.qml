@@ -719,6 +719,8 @@ TestCase {
             activate(win)
             win.showArticle(id)
             tryVerify(() => TestSeed.imageRequests().length === start + 1)
+            const view = win.parts.view
+            const initial = view.renderGeneration
             win.parts.settings.show()
             const toggle = findChild(win.parts.settings, "remoteImages")
             toggle.forceActiveFocus()
@@ -731,12 +733,27 @@ TestCase {
             verify(!App.settings.remoteImages)
             win.parts.settings.close()
             tryVerify(() => !win.parts.settings.visible)
+            // Closing Settings can beat the position capture and blocked render.
+            // The grant is disabled until the article can accept another action.
+            readers.waitForDocument(view)
+            compare(view.articleId, id)
+            verify(view.renderGeneration > initial)
+            const blocked = view.shownDocument
+            compare(blocked, String(view.renderGeneration))
+            const once = findChild(view, "loadImagesOnce")
+            verify(once.visible && once.enabled && !view.imagesOnce)
             compare(TestSeed.imageRequests().length, start + 1)
-            mouseClick(findChild(win.parts.view, "loadImagesOnce"))
+            mouseClick(once)
             tryVerify(() => TestSeed.imageRequests().length === start + 2)
+            readers.waitForDocument(view)
+            verify(view.imagesOnce && view.shownDocument !== blocked)
+            verify(!App.settings.remoteImages)
             win.close()
             const reopened = makeWin(1400, true)
             reopened.showArticle(id)
+            readers.waitForDocument(reopened.parts.view)
+            compare(reopened.parts.view.articleId, id)
+            verify(!reopened.parts.view.imagesOnce)
             const web = findItem(reopened.parts.view, c => typeof c.loadHtml === "function", "children")
             tryVerify(() => web.contentsSize.height > 1000 && !web.loading)
             verify(findChild(reopened.parts.view, "loadImagesOnce").visible)
@@ -746,6 +763,30 @@ TestCase {
         } finally {
             App.settings.remoteImages = true
         }
+    }
+    function test_readerResumesMeasurementAfterHiddenResize() {
+        const win = makeWin(1400, true)
+        activate(win)
+        const view = win.parts.view
+        const web = view.scrollTarget()
+        const article = App.articles.articleIdAt(0)
+        win.showArticle(article)
+        readers.waitForDocument(view)
+        const doc = view.shownDocument
+        tryVerify(() => view.column && view.column.left > 24)
+        win.hide()
+        const before = view.column
+        win.width = 1140
+        // A final script in the same world must drain a retiring reader,
+        // even while its pane width is changing.
+        view.measureColumn()
+        web.runJavaScript("document.title = 'hidden:' + window.rillSettled", WebEngineScript.ApplicationWorld)
+        tryCompare(web, "title", "hidden:" + doc)
+        verify(view.column === before)
+        win.show()
+        tryVerify(() => view.column.left < before.left && Math.abs(view.column.width + 48 - web.width) <= 1)
+        compare(view.shownDocument, doc)
+        compare(view.articleId, article)
     }
     function test_closeChecksEveryReaderAfterStaleDocument() {
         const first = makeWin(1400, true)
