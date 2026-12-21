@@ -10,6 +10,7 @@
 #include <memory>
 
 class QLocalSocket;
+class QProcess;
 
 // One versioned request from another process. The primary has acknowledged it already; finish() sends the
 // answer once. The client gives up after its timeout and disconnects: abandoned() then fires, isOpen() turns
@@ -60,7 +61,14 @@ public:
 
     // Select the socket and the library together, once per launch. A writer
     // may wait for a busy process and have to claim the library much later.
-    struct LibraryTarget { QString socket, identity; };
+    struct LibraryTarget {
+        QString socket, identity;
+#ifdef Q_OS_WIN
+        // A window started by rill open must select the file the parent checked.
+        void prepareWindow(QProcess& window) const;
+        bool matchesWindowRequest() const;
+#endif
+    };
     explicit SingleInstance(const LibraryTarget& target, QObject* parent = nullptr);
     explicit SingleInstance(const QString& socketPath, QObject* parent = nullptr);
     ~SingleInstance() override;

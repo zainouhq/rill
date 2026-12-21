@@ -18,8 +18,7 @@ bool appendAccount(rill::Store& store, const QString& name) {
     return store.addAccount(account) > 0;
 }
 
-int writeAccount(const QString& database, const QString& name, bool hold = false) {
-    SingleInstance instance(database + ".fixture");
+int writeAccount(SingleInstance& instance, const QString& database, const QString& name, bool hold = false) {
     QString owner;
     if (instance.tryListen() != SingleInstance::Primary || !instance.claimLibrary(database, &owner)) return 1;
     const LibraryPath library(database, &instance);
@@ -30,6 +29,11 @@ int writeAccount(const QString& database, const QString& name, bool hold = false
     std::fflush(stdout);
     QTimer::singleShot(30000, qApp, &QCoreApplication::quit);
     return QCoreApplication::exec();
+}
+
+int writeAccount(const QString& database, const QString& name, bool hold = false) {
+    SingleInstance instance(database + ".fixture");
+    return writeAccount(instance, database, name, hold);
 }
 
 QStringList readAccounts(const QString& database) {
@@ -91,6 +95,60 @@ QByteArray nextLine(QProcess& child) {
 class tst_singleinstance : public QObject {
     Q_OBJECT
 private slots:
+    void redirectedFirstCreation_data() {
+        QTest::addColumn<QString>("socket");
+        QTest::newRow("default socket") << QString();
+        QTest::newRow("same custom socket") << QStringLiteral("same");
+    }
+
+    void redirectedFirstCreation() {
+        QFETCH(QString, socket);
+        QTemporaryDir root;
+        LibraryPath::setRootForTesting(root.path());
+        const auto path = root.filePath("current.db"), first = root.filePath("first.db");
+        // Model a junction by supplying its resolved file to claimLibrary.
+        // Both launches see the same missing name but resolve it differently.
+        SingleInstance a(SingleInstance::targetForDatabase(path, path, socket));
+        QCOMPARE(writeAccount(a, first, "first"), 0);
+        SingleInstance b(SingleInstance::targetForDatabase(path, path, socket));
+        QCOMPARE(writeAccount(b, path, "second"), 0);
+        a.release();
+        b.release();
+        QCOMPARE(writeAccount(first, "next"), 0);
+        QCOMPARE(readAccounts(first), QStringList({"first", "next"}));
+        QCOMPARE(readAccounts(path), QStringList{"second"});
+    }
+
+    void detachedWindowKeepsSelectedLibrary() {
+        QTemporaryDir root;
+        LibraryPath::setRootForTesting(root.path());
+        const auto first = root.filePath("first.db"), second = root.filePath("second.db");
+        const auto alias = root.filePath("alias.db"), missing = root.filePath("missing.db");
+        QCOMPARE(writeAccount(first, "one"), 0);
+        QCOMPARE(writeAccount(second, "two"), 0);
+        QVERIFY(CreateHardLinkW(qUtf16Printable(alias), qUtf16Printable(first), nullptr));
+        const auto selected = SingleInstance::targetForDatabase(first, {});
+        QVERIFY(LibraryPath(second, nullptr, selected.identity).path().isEmpty());
+        const auto launch = [&](const QString& path) {
+            QProcess window;
+            selected.prepareWindow(window);
+            window.start(QCoreApplication::applicationFilePath(), {"--window", path});
+            if (!window.waitForFinished(10000) || window.exitStatus() != QProcess::NormalExit) return -1;
+            return window.exitCode();
+        };
+        // A changed target must be rejected before creating a file or
+        // forwarding a raise to an existing owner.
+        SingleInstance other(SingleInstance::targetForDatabase(second, {}));
+        QString owner;
+        QCOMPARE(other.tryListen(), SingleInstance::Primary);
+        QVERIFY(other.claimLibrary(second, &owner));
+        QCOMPARE(launch(second), 1);
+        QCOMPARE(launch(missing), 1);
+        QVERIFY(!QFileInfo::exists(missing));
+        QCOMPARE(launch(alias), 0);
+        QCOMPARE(launch(first), 0);
+    }
+
     void busyRetryKeepsOriginalLibrary_data() {
         QTest::addColumn<bool>("occupied");
         QTest::newRow("changed to a free library") << false;
@@ -478,6 +536,13 @@ private slots:
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     const auto args = app.arguments();
+    if (args.size() == 3 && args[1] == "--window") {
+        const auto selected = SingleInstance::targetForDatabase(args[2], {});
+        if (!selected.matchesWindowRequest()) return 1;
+        SingleInstance window(selected);
+        QString owner;
+        return window.tryListen() == SingleInstance::Primary && window.claimLibrary(args[2], &owner) ? 0 : 2;
+    }
     if (args.size() == 4 && args[1] == "--commit") {
         LibraryPath::setRootForTesting(args[3]);
         return writeAccount(args[2], "two", true);

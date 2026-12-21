@@ -8,10 +8,14 @@
 #include <QFileInfo>
 #include <QLocalSocket>
 #include <QLockFile>
+#include <QProcess>
 #include <QStandardPaths>
 #include <QTemporaryFile>
+#include <QUuid>
 
 namespace {
+constexpr auto windowLibrary = "RILL_OPEN_LIBRARY_ID";
+
 QString digest(const QByteArray& bytes) {
     return QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
 }
@@ -165,12 +169,26 @@ QString SingleInstance::libraryIdentity(const QString& databasePath) {
 SingleInstance::LibraryTarget SingleInstance::targetForDatabase(const QString& path, const QString&, const QString& socketOverride) {
     const auto name = QDir::toNativeSeparators(QFileInfo(path).absoluteFilePath());
     const auto id = rill::windowsFileId(name);
-    const auto key = (id.isEmpty() ? name : id).toUtf8();
-    // Legacy launches carry no library ID. Scope even the default and custom
-    // names to the selected library so a redirected directory can't reuse one.
+    // A missing path can point elsewhere on the next launch. Give each
+    // first launch a private listener until claimLibrary can route by file ID.
+    if (id.isEmpty()) return {QUuid::createUuid().toString(QUuid::WithoutBraces), {}};
+    const auto key = id.toUtf8();
     if (!socketOverride.isEmpty())
         return {QStringLiteral("custom-") + digest(key + '\0' + socketOverride.toUtf8()), id};
     return {defaultSocketPath() + '-' + digest(key), id};
+}
+
+void SingleInstance::LibraryTarget::prepareWindow(QProcess& window) const {
+    auto environment = QProcessEnvironment::systemEnvironment();
+    environment.insert(windowLibrary, identity);
+    window.setProcessEnvironment(environment);
+}
+
+bool SingleInstance::LibraryTarget::matchesWindowRequest() const {
+    const auto expected = qEnvironmentVariable(windowLibrary);
+    if (expected.isEmpty()) return true;
+    qunsetenv(windowLibrary);   // only the window started by this command
+    return expected == identity;
 }
 
 QString SingleInstance::libraryFiles(const QString& databasePath) {
