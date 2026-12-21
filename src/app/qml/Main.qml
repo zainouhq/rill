@@ -14,6 +14,12 @@ ApplicationWindow {
 
     Binding { target: Style; property: "reduceMotion"; value: App.settings.reduceMotion }
 
+    header: WindowsToolbar {
+        id: windowsToolbar
+        searching: articleList.searchOpen
+        enabled: !win.modal && !win.menuOpen && !sidebar.reordering && articleList.enabled
+    }
+
     // ---- state ----------------------------------------------------------------
     readonly property int mode: Style.modeFor(width)           // 3 panes, 2 overlay, 1 stack
     property bool accountsVisible: false                     // shown on Left from the sidebar, not persisted
@@ -47,7 +53,7 @@ ApplicationWindow {
         if (!(activeFocusItem instanceof ToolButton || activeFocusItem instanceof TextInput) || modal || browserOpen) return
         for (let item = activeFocusItem; item; item = item.parent) {
             if (item === sidebar) { focusedPane = 1; return }
-            if (item === articleList) { focusedPane = 2; return }
+            if (item === articleList || item === windowsToolbar.searchHost) { focusedPane = 2; return }
             if (item === articleView) { focusedPane = 3; return }
         }
     }
@@ -228,6 +234,7 @@ ApplicationWindow {
         Scrim { shown: win.mode === 2 && win.overlayOpen; z: 4; onClicked: win.popStack() }
         ArticleList {
             id: articleList
+            searchHost: windowsToolbar.searchHost
             enabled: panes.exposed.includes(2)
             onSearchRequested: win.openSearch()
             x: panes.paneX(2) + articleList.dragOffset; width: panes.paneW(2); height: parent.height
@@ -473,7 +480,7 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+Z"; autoRepeat: false; enabled: win.keysEnabled; onActivated: App.undoMarkRead() }
     Shortcut { sequences: ["A"]; autoRepeat: false; enabled: win.keysEnabled; onActivated: win.markAllRead() }
     Shortcut { sequences: ["/"]; enabled: win.keysEnabled; onActivated: win.openSearch() }
-    Shortcut { sequences: ["Ctrl+F"]; enabled: !win.modal; onActivated: win.openSearch() }
+    Shortcut { sequences: ["Ctrl+F"]; enabled: !win.modal && !win.menuOpen; onActivated: win.openSearch() }
     Shortcut { sequence: "Ctrl+Shift+N"; enabled: win.keysEnabled; onActivated: editor.begin(4, 0, false, 0) }
     Shortcut { sequence: "Ctrl+M"; enabled: win.arrowsEnabled && win.focusedPane === 1; onActivated: sidebar.startMove(App.sidebar.rowForView(App.viewKind, App.viewId)) }
     Shortcut { sequence: "F2"; enabled: win.arrowsEnabled && win.focusedPane === 1; onActivated: sidebar.manageCurrent(false) }

@@ -23,6 +23,7 @@ Rectangle {
     onCurrentArticleIdChanged: App.articles.setCurrentArticle(currentArticleId)
     property alias searchOpen: search.open
     property alias searchText: search.text
+    property Item searchHost
     property alias viewSwitch: viewSwitch
     readonly property int currentIndex: list.currentIndex
     signal articleActivated(var id)
@@ -187,8 +188,8 @@ Rectangle {
         height: Style.toolbarHeight
         Text {
             objectName: "viewTitle"
-            anchors { left: parent.left; leftMargin: 20; right: openSearch.left; rightMargin: 6; verticalCenter: parent.verticalCenter }
-            visible: !search.open
+            anchors { left: parent.left; leftMargin: 20; right: parent.right; rightMargin: pane.searchHost ? 20 : 44; verticalCenter: parent.verticalCenter }
+            visible: !!pane.searchHost || !search.open
             text: App.sidebar.heldTitle
             textFormat: Text.PlainText
             color: Theme.brightForeground
@@ -198,14 +199,20 @@ Rectangle {
         ToolButton {
             id: openSearch
             objectName: "openSearch"
-            anchors { right: parent.right; rightMargin: 10; verticalCenter: parent.verticalCenter }
+            parent: pane.searchHost || listHeader
+            anchors { right: parent.right; rightMargin: pane.searchHost ? 0 : 10; verticalCenter: parent.verticalCenter }
+            width: pane.searchHost ? parent.width : 28
+            height: pane.searchHost ? parent.height : 28
+            KeyNavigation.tab: pane.searchHost ? viewSwitch.starred : null
             visible: !search.open
-            iconSource: Icons.search
+            iconSource: pane.searchHost ? "" : Icons.search
             label: "Search (/ or " + KeyMap.label("Ctrl+F") + ")"
             onClicked: pane.searchRequested()
         }
         SearchField {
             id: search
+            parent: pane.searchHost || listHeader
+            inTitleBar: !!pane.searchHost
             articles: list.model
             anchors.fill: parent
             onTextChanged: if (open) articles.searchQuery = text

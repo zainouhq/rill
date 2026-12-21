@@ -6,12 +6,13 @@ Rectangle {
     required property var articles
     property alias text: input.text
     property bool open: false
+    property bool inTitleBar: false
     signal dismissed()
     enabled: open
     visible: open || opacity > 0
     opacity: open ? 1 : 0
     clip: true
-    color: Theme.darkerBackground
+    color: inTitleBar ? "transparent" : Theme.darkerBackground
     Behavior on opacity { NumberAnimation { duration: Style.d(Style.fade) } }
     readonly property bool hasFocus: input.activeFocus || closeButton.activeFocus
     function focusInput() { input.forceActiveFocus(); input.selectAll() }
@@ -41,7 +42,7 @@ Rectangle {
         glyph: metrics.text
         font: metrics.font
         active: field.articles.exactSearch
-        accentText: active && Qt.colorEqual(Theme.accent, Style.activeButtonText(field.color))
+        accentText: active && Qt.colorEqual(Theme.accent, Style.activeButtonText(field.inTitleBar ? Theme.background : field.color))
         label: "Match whole words only (" + KeyMap.label("Ctrl+E") + ")"
         Accessible.role: Accessible.CheckBox
         Accessible.checked: active

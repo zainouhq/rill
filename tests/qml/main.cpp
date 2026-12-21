@@ -19,6 +19,10 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QPointer>
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#include <dwmapi.h>
+#endif
 #include "store/Store.h"
 #include "sync/SyncEngine.h"
 #include "theme/ThemeProvider.h"
@@ -187,6 +191,35 @@ public:
         return image.size() == window->size() * window->effectiveDevicePixelRatio()
             && QDir().mkpath(dir) && image.save(QDir(dir).filePath(name + ".png"));
     }
+#ifdef Q_OS_WIN
+    // Probe the actual top-level HWND. These are hit tests, not evidence that
+    // Explorer displayed its snap flyout or the desktop received a drag.
+    Q_INVOKABLE QVariantMap captionHits(QQuickWindow* window, QPointF search) const {
+        const auto hwnd = reinterpret_cast<HWND>(window->winId());
+        RECT outer{}, buttons{};
+        POINT origin{};
+        if (!GetWindowRect(hwnd, &outer) || !ClientToScreen(hwnd, &origin)
+            || FAILED(DwmGetWindowAttribute(hwnd, DWMWA_CAPTION_BUTTON_BOUNDS, &buttons, sizeof(buttons)))
+            || buttons.right <= buttons.left || buttons.bottom <= buttons.top) return {};
+        const auto hit = [hwnd](int x, int y) {
+            return int(SendMessageW(hwnd, WM_NCHITTEST, 0, MAKELPARAM(x, y)));
+        };
+        const int right = outer.left + buttons.right;
+        const int cy = outer.top + (buttons.top + buttons.bottom) / 2;
+        const int unit = (buttons.right - buttons.left) / 6;
+        const qreal scale = window->devicePixelRatio();
+        const int x = origin.x + qRound(search.x() * scale);
+        const int y = origin.y + qRound(search.y() * scale);
+        const auto styles = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        return {{"systemFrame", (styles & WS_OVERLAPPEDWINDOW) == WS_OVERLAPPEDWINDOW},
+                {"minimize", hit(right - 5 * unit, cy) == HTMINBUTTON},
+                {"maximize", hit(right - 3 * unit, cy) == HTMAXBUTTON},
+                {"close", hit(right - unit, cy) == HTCLOSE},
+                {"search", hit(x, y) == HTCLIENT},
+                {"drag", hit(origin.x + qRound(96 * scale), y) == HTCAPTION},
+                {"resize", hit(x, outer.top + 1) == HTTOP}};
+    }
+#endif
     Q_INVOKABLE qint64 addDesktopLibrary() {
         const QDateTime now(QDate(2026, 12, 21), QTime(12, 55));
         m_controller->setClock([now] { return now; });

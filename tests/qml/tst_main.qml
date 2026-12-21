@@ -1480,6 +1480,127 @@ TestCase {
         }
     }
 
+    property bool windowsPreview: false
+    Binding { target: Style.desktop; property: "platform"; value: "windows"; when: tc.windowsPreview }
+
+    function test_windowsCaptionHitTargets() {
+        const motion = App.settings.reduceMotion
+        try {
+            windowsPreview = true
+            App.settings.reduceMotion = true
+            const win = makeWin(844, true)
+            activate(win)
+            const list = win.parts.list
+            function checkFrame(maximized) {
+                const search = findChild(win.header, "titleSearch")
+                tryVerify(() => search && search.visible && search.enabled)
+                const center = search.mapToItem(null, search.width / 2, search.height / 2)
+                verify(Math.abs(center.x - win.width / 2) <= 1)
+                verify(search.width >= 260 && search.height >= 32)
+                verify(search.x >= 160 && win.width - search.x - search.width >= 160)
+                verify(!(win.flags & Qt.FramelessWindowHint))
+                if (Qt.platform.os === "windows") {
+                    const hits = TestSeed.captionHits(win, center)
+                    for (const target of ["systemFrame", "minimize", "maximize", "close", "drag", "search"])
+                        verify(hits[target], target + " at " + win.screen.devicePixelRatio + "x " + JSON.stringify(hits))
+                    if (!maximized) verify(hits.resize)
+                }
+                return search
+            }
+            win.focusPane(3)
+            const search = checkFrame(false)
+            mouseClick(search)
+            tryVerify(() => list.searchOpen && win.typing && win.focusedPane === 2)
+            keyClick("a")
+            keyClick("/")
+            const input = win.activeFocusItem
+            if (Qt.platform.os === "windows") {
+                win.showMaximized()
+                tryCompare(win, "visibility", Window.Maximized)
+                if (win.header.visible) checkFrame(true)
+                win.showNormal()
+                tryCompare(win, "visibility", Window.Windowed)
+                checkFrame(false)
+                compare(win.activeFocusItem, input)
+            }
+            keyClick(Qt.Key_F, Qt.ControlModifier)
+            compare(win.activeFocusItem, input)
+            compare(input.selectedText, "a/")
+            mouseClick(findChild(search, "exactSearch"))
+            verify(App.articles.exactSearch && input.activeFocus)
+            keyClick(Qt.Key_E, Qt.ControlModifier)
+            verify(!App.articles.exactSearch)
+            mouseClick(findChild(search, "closeSearch"))
+            verify(list.activeFocus && !list.searchOpen && !win.typing)
+            keyClick(Qt.Key_J)
+            compare(win.currentArticleId, App.articles.articleIdAt(0))
+        } finally {
+            App.settings.reduceMotion = motion
+            App.articles.exactSearch = false
+            App.articles.searchQuery = ""
+            windowsPreview = false
+        }
+    }
+
+    function test_windowsSearchAcrossResize() {
+        const motion = App.settings.reduceMotion
+        try {
+            windowsPreview = true
+            App.settings.reduceMotion = true
+            const win = makeWin(1280, true)
+            activate(win)
+            const list = win.parts.list
+            const first = App.articles.articleIdAt(0)
+            keyClick(Qt.Key_Slash)
+            verify(list.searchOpen && win.typing)
+            const input = win.activeFocusItem
+            function activeSearchInputs(item = win.header ? win.header.parent : win.contentItem) {
+                if (!item.visible || !item.enabled) return 0
+                let count = item instanceof TextInput && item.Accessible.name === "Search" ? 1 : 0
+                for (const child of item.children) count += activeSearchInputs(child)
+                return count
+            }
+            for (const c of "trail/atlas") keyClick(c)
+            keyClick(Qt.Key_E, Qt.ControlModifier)
+            input.cursorPosition = 5
+            for (const w of [1280, 1100, 1099, 700, 699, 480, 900, 1280, 480]) {
+                win.width = w
+                tryCompare(win, "width", w)
+                tryCompare(win, "mode", Style.modeFor(w))
+                compare(win.parts.list.searchText, "trail/atlas")
+                compare(App.articles.searchQuery, "trail/atlas")
+                compare(App.articles.exactSearch, true)
+                compare(activeSearchInputs(), 1)
+                compare(win.activeFocusItem, input)
+                compare(input.cursorPosition, 5)
+                compare(win.focusedPane, 2)
+                verify(list.enabled && input.visible && input.enabled)
+                if (w >= 1100) {
+                    tryVerify(() => win.header && within(input, win.header), 1000, "Wide Windows search belongs in the title bar")
+                    verify(input.mapToItem(list, 0, input.height).y <= 0)
+                } else if (w < 700) {
+                    verify(within(input, list), "Narrow windows need an in-list search")
+                }
+                keyClick("/")
+                compare(list.searchText, "trail//atlas")
+                keyClick(Qt.Key_Backspace)
+            }
+            keyClick(Qt.Key_Escape)
+            verify(!list.searchOpen && !win.typing && list.activeFocus)
+            compare(activeSearchInputs(), 0)
+            compare(win.visiblePanes(), [2])
+            compare(App.articles.searchQuery, "")
+            keyClick(Qt.Key_J)
+            compare(win.currentArticleId, first)
+            compare(win.focusedPane, 3)
+        } finally {
+            App.settings.reduceMotion = motion
+            App.articles.exactSearch = false
+            App.articles.searchQuery = ""
+            windowsPreview = false
+        }
+    }
+
     function test_searchFocusSurvivesResize() {
         checkSearchResize([1100, 1099, 900, 700, 699, 480, 1280], false)
     }

@@ -6,7 +6,7 @@ qt_add_qml_module(rillqml
     STATIC
     OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/qml/Rill
     DEPENDENCIES QtWebEngine
-    SOURCES ArticleImagePolicy.h ButtonKeys.h SvgIcon.h
+    SOURCES ArticleImagePolicy.h ButtonKeys.h SvgIcon.h WindowsCaption.h
     RESOURCES
         icons/star.svg icons/star-outline.svg icons/refresh.svg icons/folder.svg
         icons/folder-open.svg icons/chevron-right.svg icons/chevron-down.svg icons/rss.svg
@@ -18,10 +18,14 @@ qt_add_qml_module(rillqml
         icons/pencil.svg icons/eye-slash.svg icons/tag.svg icons/highlight.svg
     QML_FILES
         Main.qml Style.qml DesktopStyle.qml Icons.qml Icon.qml KeyMap.qml ViewSwitch.qml ShortcutsDialog.qml
-        FocusInset.qml PaneSplitter.qml Scrim.qml Badge.qml Toast.qml
+        FocusInset.qml PaneSplitter.qml Scrim.qml Badge.qml Toast.qml WindowsToolbar.qml
         AccountsPane.qml Sidebar.qml SidebarRow.qml ArticleList.qml ArticleView.qml
         ArticleRow.qml MenuEntry.qml SearchField.qml PullIndicator.qml ArticleToolbar.qml ToolButton.qml
         Dialog.qml AddFeedDialog.qml AddUrlDialog.qml ConfirmDialog.qml TextField.qml EditSubscriptionDialog.qml
         Toggle.qml SettingRow.qml SettingsPage.qml Banner.qml OpmlImportDialog.qml FreshRssDialog.qml MinifluxDialog.qml HideRuleDialog.qml TagsDialog.qml TagDialog.qml HighlightsDialog.qml
 )
 target_link_libraries(rillqml PUBLIC rillreader Qt6::Quick Qt6::QuickControls2 Qt6::Svg Qt6::WebEngineQuick)
+if(WIN32)
+    target_sources(rillqml PRIVATE WindowsCaption.cpp)
+    target_link_libraries(rillqml PRIVATE dwmapi)
+endif()
