@@ -71,7 +71,7 @@ Rectangle {
         App.openInBrowser(url, false)
     }
     // Space, Shift+Space and Down/Up scroll whichever document is shown.
-    function scrollTarget() { return browserOpen ? browser : web }
+    function scrollTarget() { return browserOpen ? browser : loadFailed ? null : web }
 
     function reload() {
         const next = articleId > 0 ? App.articleDetails(articleId) : ({})
@@ -176,7 +176,7 @@ Rectangle {
         // Chromium can merge or lose a load that replaces one it has not shown yet, so a restyle
         // waits until the shown document is the latest render's (see settling), then restyles once
         // to the latest settings from the place it was brought back to.
-        if (settling) { restyleQueued = true; return }
+        if (settling && settle.running) { restyleQueued = true; return }
         crossFade(true)
     }
     // Re-rendering the same article (a restyle, T, Reader ready, an image setting or grant) keeps
@@ -209,11 +209,12 @@ Rectangle {
     Timer { id: positionTimeout; interval: 1000; property var proceed: null; onTriggered: if (proceed) proceed(null) }
 
     // Measure the actual CSS column, including the chosen face's ch and any page zoom.
-    // Resize replies can arrive after a new selection, a restyle or a second resize.
+    // A wide table can scroll the page sideways. Keep the document's inset,
+    // independent of that temporary scroll offset.
     property var column: null
     readonly property string columnScript: "(() => {const m=document.querySelector('head meta[name=\"rill-document\"]'),"
         + "body=document.querySelector('body > .rill-body');if(!m||!body)return null;"
-        + "const r=body.getBoundingClientRect();return {document:m.content,left:r.left,width:r.width,viewport:innerWidth}})()"
+        + "const r=body.getBoundingClientRect();return {document:m.content,left:r.left+scrollX,width:r.width,viewport:innerWidth}})()"
     readonly property real cssViewport: web.width / web.zoomFactor
     readonly property real viewportTolerance: Math.max(1, 1 / web.zoomFactor)
     function viewportReady(bounds) {
@@ -242,7 +243,9 @@ Rectangle {
         onTriggered: pane.measureColumn(attempt)
     }
     function measureColumn(attempt = 0) {
-        if (!shownDocument || !web.readerVisible || web.width <= 0) return
+        if (!web.readerVisible || web.width <= 0) return
+        if (settling) { resumeSettlement(); return }
+        if (!shownDocument) return
         const id = articleId, doc = shownDocument
         web.runJavaScript(columnScript, WebEngineScript.ApplicationWorld, function(bounds) {
             if (web.readerVisible) pane.updateColumn(id, doc, bounds, attempt)
@@ -252,9 +255,15 @@ Rectangle {
     // {id, document, position, shot, ticks}: the latest render's document until it is shown and parsed. It
     // is then scrolled back to the reader's place (a restyle's `position`), and the snapshot it was
     // rendered under (`shot`) fades. Images and frames may still be loading; Chromium's load event
-    // waits for them, so the document is polled instead. After 3 s it is given up on.
+    // waits for them, so the document is polled instead. After 3 s release the
+    // snapshot but keep the pending place until the page or viewport changes.
     property var settling: null
     property int snapshotId: 0
+    function resumeSettlement() {
+        if (!settling || settle.running || !web.readerVisible || web.width <= 0 || web.height <= 0) return
+        settling.ticks = 0
+        settle.start()
+    }
     Timer {
         id: settle
         readonly property int limit: 100
@@ -262,20 +271,20 @@ Rectangle {
         onTriggered: {
             const s = pane.settling
             if (!s) { stop(); return }
-            if (++s.ticks > limit) { pane.settled(s); return }
+            if (++s.ticks > limit) { pane.endPolling(s); return }
             const script = pane.settleScript(s.position, s.document) + " && " + pane.columnScript
             web.runJavaScript(script, WebEngineScript.ApplicationWorld, function(bounds) {
                 if (pane.settling === s && pane.articleId === s.id && bounds && bounds.document === String(s.document)
-                        && (!web.readerVisible || pane.viewportReady(bounds)))
-                    pane.settled(s, bounds)
+                        && ((!s.position && !web.readerVisible) || pane.viewportReady(bounds)))
+                    pane.endPolling(s, bounds)
             })
         }
     }
-    function settled(s, bounds) {
-        settling = null
+    function endPolling(s, bounds) {
         settle.stop()
-        if (bounds) loadFailed = false
-        if (!loadFailed) {
+        if (bounds || loadFailed || rendererStopped) settling = null
+        if (bounds) {
+            loadFailed = false
             shownDocument = String(s.document)
             updateColumn(s.id, shownDocument, bounds)
             placeHighlights()
@@ -316,8 +325,9 @@ Rectangle {
     // with its text, nearest the same relative place if several do), else by index all the same.
     function settleScript(position, document) {
         // A newly parsed page can still have a zero-sized or previous viewport.
-        // Do not consume the saved position until the article can lay out there.
-        const viewport = web.readerVisible ? "if(!innerWidth||!innerHeight||Math.abs(innerWidth-" + cssViewport + ")>" + viewportTolerance + ")return false;" : ""
+        // A hidden article can be parsed without a viewport, but must never
+        // consume a saved position until it can lay out at the current width.
+        const viewport = web.readerVisible || position ? "if(!innerWidth||!innerHeight||Math.abs(innerWidth-" + cssViewport + ")>" + viewportTolerance + ")return false;" : ""
         return "(function(p,d){const m=document.querySelector('head meta[name=\"rill-document\"]');"
              + "if(!m||m.content!==String(d)||document.readyState==='loading')return false;"
              + viewport
@@ -531,7 +541,7 @@ Rectangle {
             anchors { top: toolbar.bottom; topMargin: 10 }
             x: pane.column ? pane.column.left : 24
             width: Math.max(0, pane.column ? Math.min(pane.column.width, parent.width - x) : parent.width - 2 * x)
-            opacity: pane.column || pane.loadFailed || !pane.settling ? 1 : 0
+            opacity: pane.column || pane.loadFailed || !settle.running ? 1 : 0
             spacing: pane.height < 400 ? 4 : 7
             visible: pane.articleId > 0 && !pane.articleRemoved && !pane.browserOpen
             Item {
@@ -675,7 +685,8 @@ Rectangle {
             // Chromium includes potentially private resource URLs in CSP diagnostics.
             onJavaScriptConsoleMessage: function(level, message, line, source) {}
             anchors { left: parent.left; right: parent.right; top: pane.articleId > 0 && !pane.articleRemoved ? loadImages.bottom : parent.top; bottom: parent.bottom }
-            visible: !pane.browserOpen               // kept loaded underneath, so closing the page is instant
+            // A rejected loadHtml can leave the previous article in Chromium.
+            visible: !pane.browserOpen && !pane.loadFailed
             // A click gives the view focus, or Chromium drops clicks in cross-site iframes (embedded
             // players); Rill's window shortcuts still win over the focused view.
             activeFocusOnPress: true
@@ -694,6 +705,8 @@ Rectangle {
             onReaderVisibleChanged: if (readerVisible) Qt.callLater(pane.measureColumn)
             onWidthChanged: Qt.callLater(pane.measureColumn)
             onZoomFactorChanged: Qt.callLater(pane.measureColumn)
+            onHeightChanged: pane.resumeSettlement()
+            onContentsSizeChanged: pane.resumeSettlement()
             onNavigationRequested: function(request) {
                 // The article body is set via setHtml (a data: URL) as the one navigation we
                 // want the view to actually perform. Everything else — redirects, meta-refresh,
@@ -714,7 +727,7 @@ Rectangle {
             onRenderProcessTerminated: function(status, exitCode) {
                 if (!pane.stopped(status, exitCode)) return
                 pane.rendererStopped = true
-                if (pane.settling) pane.settled(pane.settling)   // no answer will come: drop the snapshot now
+                if (pane.settling) pane.endPolling(pane.settling)   // no answer will come: drop the snapshot now
             }
             onLoadingChanged: function(change) {
                 if (change.status === WebEngineView.LoadStartedStatus) { pane.loadFailed = false; pane.rendererStopped = false; return }
@@ -724,13 +737,14 @@ Rectangle {
                 // position, measurements or highlights. Only its marker can settle it.
                 pane.loadFailed = change.status === WebEngineView.LoadFailedStatus && !!pane.settling
                 if (pane.loadFailed) snapshotFade.restart()
+                else pane.resumeSettlement()
             }
         }
         Image {
             id: snapshot
             anchors.fill: web
             opacity: 0
-            visible: opacity > 0 && !pane.browserOpen
+            visible: opacity > 0 && !pane.browserOpen && !pane.loadFailed
             NumberAnimation { id: snapshotFade; target: snapshot; property: "opacity"; to: 0; duration: Style.d(200); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.almostLinear }
         }
         Text {
@@ -739,7 +753,7 @@ Rectangle {
             visible: pane.loadFailed && !pane.browserOpen
             horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
             text: "This article is too large to display — press V to open it in the browser"
-            color: Theme.darkForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13)
+            color: Theme.foreground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13)
         }
         Text {
             objectName: "articleRemoved"
