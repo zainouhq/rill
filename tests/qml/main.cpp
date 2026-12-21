@@ -192,11 +192,12 @@ public:
         m_controller->setClock([now] { return now; });
         return desktopLibrary(m_store, now.toSecsSinceEpoch());
     }
-    Q_INVOKABLE void clearDesktopLibrary(qint64 account) {
+    Q_INVOKABLE void clearDesktopLibrary(qint64 account, bool fallbackDark) {
         if (account) m_store.removeAccount(account);
         m_controller->setClock([] { return QDateTime::currentDateTime(); });
         QFile::remove(m_themeDir + "/colors.toml");
         QFile::remove(m_themeDir + "/shell.toml");
+        m_theme.setFallbackDark(fallbackDark);
         m_theme.reload();
     }
     // Exercise the same directory watcher as an atomic Omarchy theme and shell update.

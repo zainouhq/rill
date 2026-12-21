@@ -9,18 +9,15 @@ TestCase {
     when: windowShown
     width: 200; height: 200
 
-    Component { id: mainComp; Main { visible: false } }
-    Component { id: shownComp; Main { visible: true } }      // for real mouse/keyboard input
+    ReaderWindows { id: readers; testCase: tc }
 
     function makeWin(w, shown) {
-        const win = createTemporaryObject(shown ? shownComp : mainComp, tc, { width: w, height: 700 })
-        verify(win)
+        const win = readers.create(w, 700, shown)
         win.accountsVisible = false
         win.sidebarCollapsed = false
         win.overlayOpen = false
         win.currentArticleId = 0
         win.focusedPane = 2
-        win.parts.view.browserLoads = false                     // the browser view never loads the seed's example.test links
         return win
     }
     function activate(win) { win.requestActivate(); tryVerify(() => win.active, 2000) }
@@ -31,7 +28,11 @@ TestCase {
     // state and the default pane widths before every test so App.articles.articleIdAt(0)
     // always returns a real seeded row, regardless of what an earlier test left behind.
     property int bulkFeed: 0
-    function cleanup() { if (bulkFeed > 0) { App.selectView(3, 0); TestSeed.removeFeed(bulkFeed); bulkFeed = 0 } App.settings.sidebarCollapsed = false }
+    function cleanup() {
+        if (bulkFeed > 0) { App.selectView(3, 0); TestSeed.removeFeed(bulkFeed); bulkFeed = 0 }
+        App.settings.sidebarCollapsed = false
+        readers.closeAll()
+    }
     function init() {
         TestSeed.resetArticles()
         App.settings.accountsWidth = 180; App.settings.sidebarWidth = 240; App.settings.listWidth = 320
@@ -462,7 +463,7 @@ TestCase {
     // The accounts pane is hidden at start and only comes in on Left from the sidebar; Right (or
     // focusing the list or article) puts it away again.
     function test_accountsPaneOpensOnLeftFromSidebar() {
-        const win = createTemporaryObject(mainComp, tc, { width: 1400, height: 700 })
+        const win = readers.create(1400, 700, false)
         verify(!win.accountsVisible)
         compare(win.visiblePanes(), [1, 2, 3])
         win.focusPane(1)

@@ -19,7 +19,7 @@ Rectangle {
     TextInput {
         id: input
         anchors { left: parent.left; right: exact.left; leftMargin: 32; rightMargin: 6; verticalCenter: parent.verticalCenter }
-        color: Theme.brightForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(13)
+        color: Theme.brightForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13)
         selectionColor: Theme.selection; selectedTextColor: Theme.brightForeground
         clip: true
         enabled: field.open      // a collapsed field must not keep focus or swallow keystrokes
@@ -36,6 +36,7 @@ Rectangle {
         enabled: field.open
         activeFocusOnTab: false
         glyph: metrics.text
+        font: metrics.font
         active: field.articles.exactSearch
         label: "Match whole words only (" + KeyMap.label("Ctrl+E") + ")"
         Accessible.role: Accessible.CheckBox

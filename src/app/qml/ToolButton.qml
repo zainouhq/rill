@@ -5,6 +5,7 @@ import Rill
 Item {
     id: button
     property string glyph: ""
+    property alias font: glyphText.font
     property string label: ""
     property bool active: false
     property bool accentText: active
