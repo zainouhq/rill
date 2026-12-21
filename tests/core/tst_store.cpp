@@ -14,6 +14,7 @@
 #include "store/Schema.h"
 #include "store/Store.h"
 #include "parse/HtmlText.h"
+#include "../OwnerOnlyFile.h"
 
 using namespace rill;
 
@@ -675,11 +676,9 @@ private slots:
         const QString path = dir.filePath("rill.db");
         Store s; QString err;
         QVERIFY2(s.open(path, &err), qPrintable(err));
-        const QFile::Permissions perms = QFile(path).permissions();
-        QCOMPARE(perms & (QFile::ReadGroup | QFile::WriteGroup | QFile::ExeGroup |
-                           QFile::ReadOther | QFile::WriteOther | QFile::ExeOther), QFile::Permissions());
-        QVERIFY(perms & QFile::ReadOwner);
-        QVERIFY(perms & QFile::WriteOwner);
+        AccountRecord a; a.kind = "local"; a.name = "Local";
+        QVERIFY(s.addAccount(a) > 0);
+        for (const auto& file : {path, path + "-wal", path + "-shm"}) verifyOwnerOnlyFile(file);
     }
     void accountsCrud() {
         Store s; QVERIFY(s.open(":memory:"));

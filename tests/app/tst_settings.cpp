@@ -2,6 +2,7 @@
 #include <QTemporaryDir>
 #include <QFileInfo>
 #include "Settings.h"
+#include "../OwnerOnlyFile.h"
 
 class tst_settings : public QObject {
     Q_OBJECT
@@ -168,11 +169,10 @@ private slots:
         QVERIFY(again.bionic());
         QCOMPARE(again.listWidth(), 400);
         QVERIFY(again.showHidden());
-        const auto perms = QFileInfo(path).permissions();
-        QVERIFY(perms.testFlag(QFileDevice::ReadOwner));
-        QVERIFY(perms.testFlag(QFileDevice::WriteOwner));
-        QVERIFY(!perms.testFlag(QFileDevice::ReadGroup));
-        QVERIFY(!perms.testFlag(QFileDevice::ReadOther));
+        verifyOwnerOnlyFile(path);
+        again.setListWidth(430);
+        verifyOwnerOnlyFile(path);   // a settings sync may replace the file
+        QCOMPARE(Settings(path).listWidth(), 430);
     }
     void settingSameValueDoesNotEmit() {
         QTemporaryDir dir;

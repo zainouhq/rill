@@ -1,28 +1,11 @@
 #include "SingleInstance.h"
+#include "WindowsUser.h"
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFileInfo>
 #include <QLocalSocket>
-#include <QScopeGuard>
-#include <qt_windows.h>
 
 namespace {
-QByteArray userSid(HANDLE process) {
-    HANDLE token;
-    if (!OpenProcessToken(process, TOKEN_QUERY, &token)) return {};
-    const auto close = qScopeGuard([&] { CloseHandle(token); });
-    alignas(TOKEN_USER) BYTE storage[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
-    DWORD size;
-    if (!GetTokenInformation(token, TokenUser, storage, sizeof storage, &size)) return {};
-    const auto sid = reinterpret_cast<TOKEN_USER*>(storage)->User.Sid;
-    return QByteArray(static_cast<const char*>(sid), GetLengthSid(sid));
-}
-
-const QByteArray& ourSid() {
-    static const QByteArray sid = userSid(GetCurrentProcess());
-    return sid;
-}
-
 QString digest(const QByteArray& bytes) {
     return QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
 }
@@ -55,18 +38,18 @@ void SingleInstance::CloseHandle::operator()(void* handle) const { ::CloseHandle
 QString SingleInstance::defaultSocketPath() { return QStringLiteral("rill"); }
 
 QString SingleInstance::socketAddress(const QString& socketPath, QString* error) {
-    if (ourSid().isEmpty()) {
+    if (rill::currentUserSid().isEmpty()) {
         *error = QStringLiteral("cannot identify the current Windows user");
         return {};
     }
-    return QStringLiteral("Rill-") + digest(ourSid() + socketPath.toUtf8());
+    return QStringLiteral("Rill-") + digest(rill::currentUserSid() + socketPath.toUtf8());
 }
 
 bool SingleInstance::peerIsThisUser(const QLocalSocket& sock) {
     ULONG pid;
     if (!GetNamedPipeServerProcessId(reinterpret_cast<HANDLE>(sock.socketDescriptor()), &pid)) return false;
     Handle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
-    return process && !ourSid().isEmpty() && userSid(process.get()) == ourSid();
+    return process && !rill::currentUserSid().isEmpty() && rill::userSid(process.get()) == rill::currentUserSid();
 }
 
 SingleInstance::SingleInstance(const QString& socketPath, QObject* parent)
