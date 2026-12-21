@@ -29,6 +29,7 @@ QVariant SidebarModel::data(const QModelIndex& index, int role) const {
     case IconPathRole: return r.iconPath;
     case HasErrorRole: return !r.errorText.isEmpty();
     case ErrorTextRole: return r.errorText;
+    case LastSyncRole: return r.lastSyncAt;
     case AccountIdRole: return r.accountId;
     case ExpandedRole: return r.expanded;
     }
@@ -38,7 +39,7 @@ QVariant SidebarModel::data(const QModelIndex& index, int role) const {
 QHash<int, QByteArray> SidebarModel::roleNames() const {
     return {{KindRole, "kind"}, {TitleRole, "title"}, {UnreadCountRole, "unreadCount"}, {DepthRole, "depth"},
             {ItemIdRole, "itemId"}, {ViewKindRole, "viewKind"}, {IconPathRole, "iconPath"},
-            {HasErrorRole, "hasError"}, {ErrorTextRole, "errorText"}, {AccountIdRole, "accountId"},
+            {HasErrorRole, "hasError"}, {ErrorTextRole, "errorText"}, {AccountIdRole, "accountId"}, {LastSyncRole, "lastSyncAt"},
             {ExpandedRole, "expanded"}};
 }
 
@@ -352,6 +353,7 @@ void SidebarModel::rebuild() {
         appendChildren(body, *tree, 0, 1);
         if (body.isEmpty() && m_mode != ViewFilter::All) continue;   // no header over nothing
         Row header; header.kind = "account"; header.title = acc.name; header.accountId = acc.id;
+        header.lastSyncAt = acc.lastSyncAt;
         rows << header << body;
     }
     for (auto& r : rows) {

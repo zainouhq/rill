@@ -934,8 +934,9 @@ TestCase {
                 keyClick(Qt.Key_J)
                 const row = rows.currentItem
                 verify(row.focused && row.solid)
-                compare(row.height, 87)
-                compare(Math.floor(rows.height / row.height), 8)
+                compare(row.height, 98)
+                compare(Math.floor(rows.height / row.height), 7)
+                compare(findChild(row, "storyTitle").font.pixelSize, 15)
                 // The selection and its white text need to change in the same frame.
                 compare(row.surface, Style.desktop.storySelection)
                 verify(1.05 / (Style.luminance(row.surface) + 0.05) >= 4.5)

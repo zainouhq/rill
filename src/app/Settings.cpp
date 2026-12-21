@@ -5,8 +5,8 @@
 #include <QStandardPaths>
 #include <algorithm>
 
-Settings::Settings(const QString& path, QObject* parent)
-    : QObject(parent), m_settings(path, QSettings::IniFormat) {
+Settings::Settings(const QString& path, QObject* parent, ReadingDefaults defaults)
+    : QObject(parent), m_defaults(defaults), m_settings(path, QSettings::IniFormat) {
     QDir().mkpath(QFileInfo(path).absolutePath());
     migrate();
 }
@@ -53,7 +53,7 @@ QString Settings::readingStyle() const {
     // Before presets, an explicitly empty family meant system sans. Keep that
     // fallback for saved families too, including when a font is unavailable.
     const auto style = get("reading/style", {});
-    if ((!style.isValid() && m_settings.contains(QStringLiteral("reading/font"))) || style.toString() == u"classic")
+    if ((!style.isValid() && (m_defaults == ReadingDefaults::Mac || m_settings.contains(QStringLiteral("reading/font")))) || style.toString() == u"classic")
         return QStringLiteral("classic");
     return QStringLiteral("editorial");
 }
@@ -76,7 +76,7 @@ bool offeredMeasure(int v) { return std::find(std::begin(kMeasures), std::end(kM
 
 int Settings::readingMeasure() const {
     bool ok = false;
-    const int v = get(MeasureKey, 0).toInt(&ok);
+    const int v = get(MeasureKey, m_defaults == ReadingDefaults::Mac ? 60 : 0).toInt(&ok);
     return ok && offeredMeasure(v) ? v : 0;
 }
 
@@ -100,8 +100,9 @@ void Settings::setOfflineImageLimitMB(int v) {
 }
 
 bool Settings::readingTypographyIsDefault() const {
-    return readingStyle() == u"editorial" && readingFont().isEmpty() && readingFontSize() == FontSize.fallback
-        && readingLineHeight() == LineHeight.fallback && readingMeasure() == 0;
+    const bool mac = m_defaults == ReadingDefaults::Mac;
+    return readingStyle() == (mac ? u"classic" : u"editorial") && readingFont().isEmpty() && readingFontSize() == FontSize.fallback
+        && readingLineHeight() == LineHeight.fallback && readingMeasure() == (mac ? 60 : 0);
 }
 
 void Settings::resetReadingTypography() {

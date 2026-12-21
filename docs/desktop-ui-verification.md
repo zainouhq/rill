@@ -133,7 +133,7 @@ diff would confuse different fonts and native controls with layout regressions.
 | Refined Omarchy | Nine full 79 px rows at base size, live monospace UI, square selection and an accent edge. The default dividers are at 240 and 561 px. |
 | Editorial | A separate serif reading column keeps its measure in both densities. The shared sample uses an embedded SVG instead of the concept painting. There is no ornamental drop cap. |
 | Ultra-compact | Twelve visible rows at 47 px on Omarchy, one-line titles, contextual hints and the same article styling. |
-| macOS light and dark | System type, grouped toolbar, native title strip, solid selected row and a segmented switch. Eight full 87 px stories fit the standard client area. |
+| macOS light and dark | System type, grouped toolbar, native title strip, solid selected row and a segmented switch. Seven full 98 px stories fit the standard client area. With Classic at 60 characters, drag the right edge rapidly across the column width. Verify a single centered image, aligned headline and uninterrupted reading position. Check thumbnail opt-in, then disable remote images and check the visible list again. |
 | Windows 11 light and dark | Search in the command bar at wide sizes, labeled actions and an inset tinted selection with an accent. Eight full 81 px stories fit below the 48 px bar. |
 
 ## Native evidence

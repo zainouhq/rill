@@ -107,13 +107,23 @@ Item {
             Behavior on opacity { NumberAnimation { duration: Style.d(Style.dot); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.almostLinear } }
             Behavior on scale { NumberAnimation { duration: Style.d(Style.dot); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.almostLinear } }
         }
+        StoryThumbnail {
+            id: thumbnail
+            objectName: "storyThumbnail"
+            anchors { right: parent.right; rightMargin: 18; verticalCenter: parent.verticalCenter }
+            width: 64; height: width
+            visible: ready
+            readonly property bool allowed: Style.desktop.macOS && !Style.compactList && row.visible && row.width >= Style.fit(300)
+                                             && App.settings.storyThumbnails && App.settings.remoteImages
+            source: allowed && row.model.articleId ? App.storyThumbnail(row.model.articleId) : ""
+        }
         Item {
             id: details
             x: 29
-            y: Math.max(0, Math.floor((row.height - (Style.compactList ? height : Math.max(height, Style.desktop.rowTextHeight))) / 2))
-            width: Math.max(0, parent.width - x - 16)
+            y: Math.max(0, Math.floor((row.height - (Style.compactList ? height : Math.max(height, Style.desktop.rowTextHeight + (Style.desktop.macOS ? 4 : 0)))) / 2))
+            width: Math.max(0, parent.width - x - 16 - (thumbnail.visible ? thumbnail.width + 14 : 0))
             height: metadata.height + spacing + title.height + (summary.visible ? spacing + summary.height : 0)
-            readonly property int spacing: Style.compactList ? 2 : 4
+            readonly property int spacing: Style.compactList ? 2 : Style.desktop.macOS ? 6 : 4
             // Fallback fonts can exceed the measured UI font. Keep the common
             // height and at least two pixels of padding above and below the text.
             readonly property real bodyHeight: Math.max(1, Style.rowHeight - metadata.height - spacing - 4)
@@ -191,7 +201,8 @@ Item {
                 color: row.solid ? "white" : Style.readable(row.model.isRead ? Theme.foreground : Theme.brightForeground, row.surface)
                 font.family: Style.desktop.uiFamily
                 font.pixelSize: Style.desktop.title.font.pixelSize
-                font.weight: row.model.highlightedTitle && text.includes("<b>") ? Font.Normal : Font.DemiBold
+                font.weight: row.model.highlightedTitle && text.includes("<b>") ? Font.Normal
+                           : Style.desktop.macOS && row.model.isRead ? Font.Medium : Font.DemiBold
                 wrapMode: Style.compactList ? Text.NoWrap : Text.Wrap
                 maximumLineCount: Style.compactList ? 1 : 2
                 // Allow a tall fallback face to use the available leading, but

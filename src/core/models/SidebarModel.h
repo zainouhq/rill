@@ -12,12 +12,13 @@ class SidebarModel : public QAbstractListModel {
     Q_PROPERTY(QString heldTitle READ heldTitle NOTIFY heldTitleChanged)
 public:
     enum Roles { KindRole = Qt::UserRole + 1, TitleRole, UnreadCountRole, DepthRole, ItemIdRole, ViewKindRole,
-                 IconPathRole, HasErrorRole, ErrorTextRole, AccountIdRole, ExpandedRole };
+                 IconPathRole, HasErrorRole, ErrorTextRole, AccountIdRole, ExpandedRole, LastSyncRole };
 
     struct Row {
         QString kind, title, iconPath, errorText;
         int unread = 0, depth = 0, viewKind = -1;
         qint64 itemId = 0, accountId = 0, folderId = 0;   // folderId: immediate parent, or 0 at the root
+        qint64 lastSyncAt = 0;
         bool expanded = true;
         bool operator==(const Row&) const = default;
     };

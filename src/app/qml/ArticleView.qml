@@ -224,9 +224,16 @@ Rectangle {
     // A wide table can scroll the page sideways. Keep the document's inset,
     // independent of that temporary scroll offset.
     property var column: null
+    // Let CSS reflow inside a stable Chromium surface, including when the pane
+    // is narrower than the chosen measure. Apply this before restoring scroll.
+    readonly property bool macColumn: Style.desktop.macOS && App.settings.readingMeasure > 0
+    readonly property string fitColumn: macColumn
+        ? "document.body.style.maxWidth='" + Math.max(1, width / web.zoomFactor - 48) + "px';document.body.style.marginInline='auto';" : ""
+    onFitColumnChanged: Qt.callLater(measureColumn)
     readonly property string columnScript: "(() => {const m=document.querySelector('head meta[name=\"rill-document\"]'),"
         + "body=document.querySelector('body > .rill-body');if(!m||!body)return null;"
-        + "const r=body.getBoundingClientRect();return {document:m.content,left:r.left+scrollX,width:r.width,viewport:innerWidth}})()"
+        + fitColumn
+        + "const r=body.getBoundingClientRect();return {document:m.content,left:r.left+scrollX,width:r.width,limit:parseFloat(getComputedStyle(body).maxWidth)||0,viewport:innerWidth}})()"
     readonly property real cssViewport: web.width / web.zoomFactor
     // At fractional desktop scales Qt and Chromium can round a settled
     // viewport two logical pixels apart. innerWidth itself is in whole CSS pixels.
@@ -249,7 +256,7 @@ Rectangle {
         if (!(bounds.left >= 0 && bounds.left + bounds.width <= bounds.viewport + 1)) return
         columnRetry.stop()
         const scale = web.width / bounds.viewport
-        column = { left: bounds.left * scale, width: bounds.width * scale }
+        column = { left: bounds.left * scale, width: bounds.width * scale, limit: bounds.limit || 0 }
     }
     Timer {
         id: columnRetry
@@ -261,9 +268,9 @@ Rectangle {
         if (!web.readerVisible || web.width <= 0) return
         if (settling) { resumeSettlement(); return }
         if (!shownDocument) return
-        const id = articleId, doc = shownDocument, viewport = cssViewport
+        const id = articleId, doc = shownDocument, viewport = cssViewport, fit = fitColumn
         web.runJavaScript(columnScript, WebEngineScript.ApplicationWorld, function(bounds) {
-            if (web.readerVisible && pane.cssViewport === viewport) pane.updateColumn(id, doc, bounds, attempt)
+            if (web.readerVisible && pane.fitColumn === fit && pane.cssViewport === viewport) pane.updateColumn(id, doc, bounds, attempt)
         })
     }
 
@@ -292,9 +299,10 @@ Rectangle {
                 pane.endPolling(s)
                 if (pane.settling !== s) return
             }
+            const fit = pane.fitColumn
             const script = pane.settleScript(s.position, s.document) + " && " + pane.columnScript
             web.runJavaScript(script, WebEngineScript.ApplicationWorld, function(bounds) {
-                if (pane.settling === s && pane.articleId === s.id && bounds && bounds.document === String(s.document)
+                if (pane.fitColumn === fit && pane.settling === s && pane.articleId === s.id && bounds && bounds.document === String(s.document)
                         && ((!s.position && !web.readerVisible) || pane.viewportReady(bounds)))
                     pane.endPolling(s, bounds)
             })
@@ -350,7 +358,7 @@ Rectangle {
         const viewport = web.readerVisible || position ? "if(!innerWidth||!innerHeight||Math.abs(innerWidth-" + cssViewport + ")>" + viewportTolerance + ")return false;" : ""
         return "(function(p,d){const m=document.querySelector('head meta[name=\"rill-document\"]');"
              + "if(!m||m.content!==String(d)||document.readyState==='loading')return false;"
-             + viewport
+             + viewport + fitColumn
              + "if(window.rillSettled===d||!p)return (window.rillSettled=d,true);window.rillSettled=d;"
              + "const r=document.scrollingElement||document.documentElement;"
              + "if(p.fraction!==undefined){r.scrollTop=p.fraction*r.scrollHeight;return true}"
@@ -544,6 +552,7 @@ Rectangle {
 
     Item {
         id: body
+        clip: pane.macColumn
         anchors.fill: parent
         opacity: 1
         // anchors.fill pins y to the parent, so animating body.y directly is a no-op; a Translate
@@ -559,7 +568,7 @@ Rectangle {
         Column {
             id: header
             anchors { top: toolbarSpace.bottom; topMargin: 10 }
-            x: pane.column ? pane.column.left : 24
+            x: pane.column ? web.x + pane.column.left : 24
             width: Math.max(0, pane.column ? Math.min(pane.column.width, parent.width - x) : parent.width - 2 * x)
             opacity: pane.column || pane.loadFailed || !settle.running ? 1 : 0
             spacing: pane.height < 400 ? 4 : 7
@@ -582,8 +591,10 @@ Rectangle {
                     textFormat: Text.PlainText
                     color: Theme.brightForeground
                     font.family: Style.desktop.readingFamily
-                    font.pixelSize: Math.max(Math.ceil(App.settings.readingFontSize * 1.6), Math.min(Style.px(38), Math.round(width / 12)))
-                    font.weight: Font.Medium
+                    readonly property bool macSans: Style.desktop.macOS && App.settings.readingStyle === "classic"
+                    font.pixelSize: Math.max(Math.ceil(App.settings.readingFontSize * 1.6),
+                                             Math.min(Style.px(macSans ? 32 : 38), Math.round(width / 12)))
+                    font.weight: macSans ? Font.Bold : Font.Medium
                     wrapMode: Text.Wrap
                     // Drop lines before scaling the headline. A fallback font
                     // can be more than twice as tall as its nominal pixel size.
@@ -612,7 +623,7 @@ Rectangle {
                     elide: Text.ElideRight
                     maximumLineCount: 1
                     color: Style.readable(Theme.accent, Theme.background)
-                    font: Style.desktop.label.font
+                    font: Style.desktop.macOS ? Style.desktop.metadata.font : Style.desktop.label.font
                 }
                 Text {
                     id: separator
@@ -712,7 +723,15 @@ Rectangle {
             id: web
             // Chromium includes potentially private resource URLs in CSP diagnostics.
             onJavaScriptConsoleMessage: function(level, message, line, source) {}
-            anchors { left: parent.left; right: parent.right; top: pane.articleId > 0 && !pane.articleRemoved ? loadImages.bottom : parent.top; bottom: parent.bottom }
+            // Move a centered surface during live Mac resizes. Resizing Chromium
+            // for every extra pixel of empty margin can expose stale image tiles.
+            // Use Chromium's own computed ch width plus the CSS body padding
+            // and scrollbar space. Narrow panes and Fluid still reflow normally.
+            width: pane.macColumn && pane.column && pane.column.limit > 0
+                   ? Math.ceil((pane.column.limit + 48 + 20) * zoomFactor)
+                   : parent.width
+            clip: Style.desktop.macOS
+            anchors { horizontalCenter: parent.horizontalCenter; top: pane.articleId > 0 && !pane.articleRemoved ? loadImages.bottom : parent.top; bottom: parent.bottom }
             // A rejected loadHtml can leave the previous article in Chromium.
             visible: !pane.browserOpen && !pane.loadFailed
             // A click gives the view focus, or Chromium drops clicks in cross-site iframes (embedded

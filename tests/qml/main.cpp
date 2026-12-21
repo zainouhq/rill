@@ -1,5 +1,6 @@
 #include <QtQuickTest/quicktest.h>
 #include <QGuiApplication>
+#include <QBuffer>
 #include <QKeyEvent>
 #include <QtTest/qtestkeyboard.h>
 #include <QWindow>
@@ -633,7 +634,15 @@ private:
         if (path.startsWith("/images/")) {
             m_images << QString::fromUtf8(path);
             if (m_imagesOffline) { s->abort(); return; }
-            if (path.endsWith("/redirect")) {
+            if (path.endsWith("/thumbnail.png")) {
+                QImage image(120, 80, QImage::Format_RGB32);
+                image.fill(Qt::cyan);
+                QBuffer png;
+                png.open(QIODevice::WriteOnly);
+                image.save(&png, "PNG");
+                s->write("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nConnection: close\r\nContent-Length: "
+                         + QByteArray::number(png.size()) + "\r\n\r\n" + png.data());
+            } else if (path.endsWith("/redirect")) {
                 s->write("HTTP/1.1 302 Found\r\nLocation: " + path + "-target\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
             } else {
                 const auto gif = QByteArray::fromBase64("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==");

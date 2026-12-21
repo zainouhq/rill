@@ -24,7 +24,10 @@ Item {
     readonly property bool isTag: model.kind === "tag"
     // Leave space for the label and badge even at the deepest supported level.
     readonly property real indent: Math.min(Math.max(0, model.depth - 1) * 20, Math.max(0, width - badge.width - 60 - Style.px(36)))
-    height: isAccount ? Style.fit(50) : Style.fit(model.kind === "smart" || isFolder ? 34 : 30)
+    readonly property bool macHeader: isAccount && Style.desktop.macOS
+    height: macHeader ? Style.fit(79) : isAccount ? Style.fit(50)
+            : Style.desktop.macOS ? Style.fit(isFolder ? 39 : 33)
+            : Style.fit(model.kind === "smart" || isFolder ? 34 : 30)
 
     Controls.ToolTip.visible: model.hasError && hover.hovered
     Controls.ToolTip.text: model.errorText
@@ -70,7 +73,7 @@ Item {
     Image {
         id: favicon
         anchors.centerIn: symbol
-        width: 14; height: 14
+        width: Style.desktop.macOS ? Style.fit(20) : 14; height: width
         source: {
             if (!row.isFeed || !row.model.iconPath) return ""
             // The cache path is a filename, including any literal %, # or ? in the profile directory.
@@ -78,7 +81,7 @@ Item {
             return (path.startsWith("/") ? "file://" : "file:///") + path
         }
         visible: status === Image.Ready && !row.model.hasError
-        sourceSize: Qt.size(28, 28)
+        sourceSize: Qt.size(width * 2, height * 2)
         Accessible.ignored: true
     }
     Icon {
@@ -86,7 +89,7 @@ Item {
         x: (row.isFolder ? 12 : 16) + row.indent
         anchors.verticalCenter: parent.verticalCenter
         visible: ready && !favicon.visible
-        size: row.isFolder ? 14 : 16
+        size: row.isFolder ? 14 : Style.desktop.macOS && row.isFeed ? Style.fit(20) : 16
         source: {
             if (row.isFolder) return Icons.chevronRight
             if (row.isFeed) return row.model.hasError ? Icons.warning : Icons.rss
@@ -108,20 +111,36 @@ Item {
     Text {
         objectName: "sidebarLabel"
         anchors.verticalCenter: parent.verticalCenter
-        anchors.verticalCenterOffset: row.isAccount ? 8 : 0
+        anchors.verticalCenterOffset: row.macHeader ? -3 : row.isAccount ? 8 : 0
         x: row.isAccount ? 16 : symbol.x + symbol.width + (row.isFolder ? 8 : 10)
         width: Math.max(0, parent.width - x - 18 - (badge.visible ? badge.width : 0))
         elide: Text.ElideRight
         text: row.model.title
         textFormat: Text.PlainText                   // feed titles are untrusted: never markup
         maximumLineCount: 1
-        color: row.isAccount ? row.secondary : row.model.hasError ? Style.readable(Theme.red, row.surface)
+        color: row.macHeader ? Style.readable(Theme.brightForeground, row.surface) : row.isAccount ? row.secondary : row.model.hasError ? Style.readable(Theme.red, row.surface)
                : Style.readable(row.selected || row.isFolder ? Theme.brightForeground : Theme.foreground, row.surface)
         font.family: Style.desktop.uiFamily
-        font.pixelSize: row.isAccount ? Style.px(11) : Style.desktop.label.font.pixelSize
-        font.weight: row.isAccount || row.isFolder || row.selected ? Font.DemiBold : Font.Normal
+        font.pixelSize: row.macHeader ? Style.px(23) : row.isAccount ? Style.px(11)
+                        : Style.desktop.macOS ? Style.px(14) : Style.desktop.label.font.pixelSize
+        font.weight: row.macHeader ? Font.Bold : row.isAccount || row.isFolder || row.selected ? Font.DemiBold
+                     : Style.desktop.macOS ? Font.Medium : Font.Normal
         font.letterSpacing: row.isAccount && !Style.desktop.macOS ? 1 : 0
         font.capitalization: row.isAccount && !Style.desktop.macOS ? Font.AllUppercase : Font.MixedCase
+    }
+    Text {
+        objectName: "accountSyncTime"
+        visible: row.macHeader
+        x: 16
+        width: Math.max(0, parent.width - 32)
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: Style.fit(9)
+        text: !visible ? "" : row.model.lastSyncAt > 0
+              ? "Last synced " + Qt.formatDateTime(new Date(row.model.lastSyncAt * 1000), "ddd d MMM, HH:mm")
+              : "Not yet synced"
+        color: row.secondary
+        font: Style.desktop.metadata.font
+        elide: Text.ElideRight
     }
     Badge {
         id: badge

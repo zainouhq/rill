@@ -1010,6 +1010,10 @@ private slots:
         QSignalSpy reset(&m, &QAbstractItemModel::modelReset);
         QSignalSpy changed(&m, &QAbstractItemModel::dataChanged);
         s.setAccountSyncResult(f.acc, 123, QString());               // every sync end
+        QCOMPARE(changed.count(), 1);
+        QCOMPARE(changed.takeFirst()[0].toModelIndex().row(), 3);
+        QCOMPARE(role(m, 3, "lastSyncAt").toLongLong(), 123);
+        s.setAccountSyncResult(f.acc, 123, QString());  // identical timestamp needs no repaint
         s.setAccountMarkReadOnScroll(f.acc, true);
         auto beta = *s.feed(f.feedB); beta.title = "Beta 2"; s.updateFeed(beta);
         QCOMPARE(reset.count(), 0);

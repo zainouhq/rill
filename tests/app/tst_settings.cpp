@@ -7,6 +7,28 @@
 class tst_settings : public QObject {
     Q_OBJECT
 private slots:
+    void macReaderDefaults() {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("rill.conf");
+        {
+            Settings s(path, nullptr, Settings::ReadingDefaults::Mac);
+            QCOMPARE(s.readingStyle(), "classic");
+            QCOMPARE(s.readingMeasure(), 60);
+            QVERIFY(s.readingTypographyIsDefault());
+            QVERIFY(!s.storyThumbnails());
+            s.setStoryThumbnails(true);
+            s.setReadingStyle("editorial");
+            s.setReadingMeasure(0);
+        }
+        Settings s(path, nullptr, Settings::ReadingDefaults::Mac);
+        QCOMPARE(s.readingStyle(), "editorial");
+        QCOMPARE(s.readingMeasure(), 0);
+        QVERIFY(!s.readingTypographyIsDefault());
+        s.resetReadingTypography();
+        QCOMPARE(s.readingStyle(), "classic");
+        QCOMPARE(s.readingMeasure(), 60);
+        QVERIFY(s.storyThumbnails());
+    }
     void defaults() {
         QTemporaryDir dir;
         Settings s(dir.path() + "/rill.conf");

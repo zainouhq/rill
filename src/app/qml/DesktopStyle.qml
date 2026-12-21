@@ -19,7 +19,7 @@ QtObject {
     readonly property real fillSelected: 0.18
     readonly property color selectionFill: macOS || platform === "omarchy" ? Theme.selection
                                            : Theme.withAlpha(windows ? Theme.accent : Theme.foreground, fillSelected)
-    readonly property color storySelection: macOS ? (Theme.dark ? "#075fc7" : "#096bdc") : selectionFill
+    readonly property color storySelection: macOS ? (Theme.dark ? "#414d60" : "#49617c") : selectionFill
     readonly property color inactiveFill: Theme.withAlpha(Theme.foreground, 0.10)
     readonly property int selectionRadius: macOS ? 9 : windows ? 5 : 0
     readonly property int focusWidth: nativeUi ? 2 : 1
@@ -37,7 +37,7 @@ QtObject {
     // agree on the same height, whether a story has a summary or a second title line.
     readonly property FontMetrics title: FontMetrics {
         font.family: desktop.uiFamily
-        font.pixelSize: desktop.px(desktop.nativeUi ? 14 : 13)
+        font.pixelSize: desktop.px(desktop.macOS && !App.settings.compactList ? 15 : desktop.nativeUi ? 14 : 13)
         font.weight: Font.DemiBold
     }
     readonly property FontMetrics metadata: FontMetrics {
@@ -51,5 +51,5 @@ QtObject {
     readonly property int metadataHeight: Math.max(fit(14), Math.ceil(metadata.height))
     readonly property int rowTextHeight: metadataHeight + Math.ceil(title.height) +
                                          Math.ceil(Math.max(title.height, label.height)) + 8
-    readonly property int standardRowHeight: Math.max(fit(macOS ? 87 : windows ? 81 : 79), rowTextHeight + 12)
+    readonly property int standardRowHeight: Math.max(fit(macOS ? 98 : windows ? 81 : 79), rowTextHeight + 12)
 }
