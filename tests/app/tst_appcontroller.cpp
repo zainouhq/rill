@@ -3791,7 +3791,9 @@ private slots:
         emit e.engine.accountFinished(acc, "network: Connection refused");   // still offline: status only
         QCOMPARE(toast.count(), 1);
         QCOMPARE(e.c.statusMessage(), "FR: network: Connection refused");
+        QVERIFY(e.c.statusError());
         emit e.engine.accountFinished(acc, QString());                        // back online
+        QVERIFY(!e.c.statusError());
         emit e.engine.accountFinished(acc, "network: Host not found");        // a new spell toasts again
         QCOMPARE(toast.count(), 2);
         emit e.engine.accountFinished(acc, "http 404: not found");            // non-network errors always toast

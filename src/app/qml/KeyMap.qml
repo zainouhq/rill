@@ -1,28 +1,33 @@
 pragma Singleton
 import QtQuick
 
-// Every key binding, grouped, for the shortcuts popup (?) and Settings → Shortcuts. Main.qml's
+// Every key binding, grouped, for the footer, shortcuts popup (?) and Settings → Shortcuts. Main.qml's
 // Shortcut items are the bindings themselves; keep this list in step with them.
 QtObject {
+    // The footer shows only the primary binding where an action has alternatives.
+    readonly property var primary: ({
+        navigate: "J / K", read: "Enter", star: "S", toggleRead: "M", save: "L",
+        search: "/", markAll: "A", help: "?", exact: "Ctrl+E", escape: "Escape"
+    })
     readonly property var groups: [
         { title: "Navigation", keys: [
             ["Left / Right", "focus previous / next pane (Left from the subscriptions shows Accounts)"],
-            ["J / K or Down / Up", "next / previous item in the focused pane; in the article pane, Down / Up scroll the article"],
+            [primary.navigate + " or Down / Up", "next / previous item in the focused pane; in the article pane, Down / Up scroll the article"],
             ["N / P", "next / previous subscription"],
-            ["Enter", "open the selected subscription (narrow windows); in the list, read the article in the article pane"],
+            [primary.read, "open the selected subscription (narrow windows); in the list, read the article in the article pane"],
             ["X", "expand / collapse folder"],
             ["U", "show / hide Accounts"],
             ["Ctrl+\\", "collapse / expand the sidebar"] ] },
         { title: "Articles", keys: [
             ["Ctrl+1 / Ctrl+2 / Ctrl+3", "show Starred / Unread / All"],
-            ["M", "toggle read"],
-            ["S", "toggle starred"],
-            ["A", "mark all read"],
+            [primary.toggleRead, "toggle read"],
+            [primary.star, "toggle starred"],
+            [primary.markAll, "mark all read"],
             ["Ctrl+Z", "undo last mark all read"],
             ["C", "clear read items"],
             ["R", "refresh all"],
-            ["/ or Ctrl+F", "search"],
-            ["Ctrl+E", "toggle exact words while typing a search"] ] },
+            [primary.search + " or Ctrl+F", "search"],
+            [primary.exact, "toggle exact words while typing a search"] ] },
         { title: "Reading", keys: [
             ["Space / Shift+Space", "page down (then next unread) / page up"],
             ["T", "Reader View"],
@@ -30,7 +35,7 @@ QtObject {
             ["V", "open in browser"],
             ["B", "open in browser (background)"],
             ["Shift+C", "copy link"],
-            ["L", "save to Read Later"],
+            [primary.save, "save to Read Later"],
             ["G", "edit a saved article's tags"],
             ["H", "highlight the selected text of a saved article; on a highlight, edit its note"],
             ["Shift+H", "a saved article's highlights: Enter shows one, E edits its note, Delete removes it"] ] },
@@ -50,8 +55,8 @@ QtObject {
             ["Shift+F10 or Menu", "context menu of the selected article or sidebar row"],
             ["Ctrl+L", "save a URL to Read Later"],
             ["Ctrl+,", "settings"],
-            ["?", "keyboard shortcuts"],
-            ["Escape", "close / back"] ] },
+            [primary.help, "keyboard shortcuts"],
+            [primary.escape, "close / back"] ] },
         { title: "Settings and dialogs", keys: [
             ["Tab / Shift+Tab", "next / previous control"],
             ["Ctrl+PgUp / Ctrl+PgDown", "previous / next Settings section"],

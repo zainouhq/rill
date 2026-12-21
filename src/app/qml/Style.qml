@@ -56,7 +56,7 @@ QtObject {
     readonly property int listMax: 480
     readonly property int articleMin: 400
     readonly property int splitterMargin: 4
-    readonly property int footerHeight: fit(24)
+    readonly property int footerHeight: Math.max(fit(24), desktop.metadataHeight + 6)
     readonly property int toolbarHeight: Math.max(49, Math.ceil(desktop.title.height) + 22)
     readonly property int navigationFooterHeight: Math.max(40, Math.ceil(desktop.label.height) + 16)
 

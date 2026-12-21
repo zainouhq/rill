@@ -1300,6 +1300,92 @@ TestCase {
         win.width = 600; compare(win.mode, 1); compare(win.visiblePanes(), [2])
         win.width = 1400; compare(win.mode, 3); compare(win.visiblePanes(), [1, 2, 3])
     }
+    function test_compactFooter() {
+        const win = makeWin(1280, true)
+        activate(win)
+        const hints = findChild(win.contentItem, "shortcutHints")
+        verify(hints)
+        verify(!hints.visible)
+        const status = findChild(win.contentItem, "syncMessage")
+        const pending = findChild(win.contentItem, "pendingChanges")
+        function labels() {
+            const result = []
+            function visit(item) {
+                if (!item.visible) return
+                if (item.text) {
+                    const p = item.mapToItem(hints, 0, 0)
+                    verify(p.x >= 0 && p.x + item.paintedWidth <= hints.width + 1, item.text)
+                    verify(p.y >= 0 && p.y + item.paintedHeight <= hints.height + 1, item.text)
+                    result.push(item.text)
+                }
+                for (const child of item.children) visit(child)
+            }
+            visit(hints)
+            return result
+        }
+        try {
+            status.text = ""
+            App.settings.compactList = true
+            tryVerify(() => hints.visible && labels().includes("Navigate"))
+            verify(!labels().includes("Read") && !labels().includes("Star"))
+            keyClick(Qt.Key_J)
+            const normal = ["J / K", "Navigate", "Enter", "Read", "S", "Star", "M", "Toggle read",
+                            "L", "Save", "/", "Search", "A", "Mark all read", "?", "Shortcuts"]
+            tryCompare(win.parts.list, "activeFocus", true)
+            tryVerify(() => labels().length === normal.length)
+            compare(labels(), normal)
+            const listHeight = win.parts.list.height
+            keyClick(Qt.Key_Slash)
+            tryVerify(() => win.typing)
+            compare(labels(), [KeyMap.label("Ctrl+E"), "Exact words", "Escape", "Close search"])
+            keyClick(Qt.Key_S)
+            compare(App.articles.searchQuery, "s")
+            keyClick(Qt.Key_Escape)
+            tryVerify(() => labels().includes("Navigate"))
+            keyClick(Qt.Key_A)
+            const undo = findChild(win.contentItem, "undoMarkRead")
+            tryVerify(() => undo.visible && undo.enabled)
+            verify(!hints.visible)
+            keyClick(Qt.Key_Z, Qt.ControlModifier)
+            tryCompare(hints, "visible", true)
+            win.banner.show("Sign-in expired", "Sign in again")
+            verify(!hints.visible)
+            win.banner.hide()
+
+            // Local sync providers are disabled in Quick Test. Exercise each
+            // presentation with a synthetic status in the real footer.
+            status.refreshing = true
+            verify(!hints.visible)
+            status.refreshing = false
+            pending.text = "3 pending"
+            verify(!hints.visible)
+            pending.text = ""
+            status.text = "Feed: network error"
+            status.failed = true
+            verify(!hints.visible)
+            status.failed = false
+            status.text = "Updated Local at 10:34"
+            tryVerify(() => hints.visible && labels().includes("Navigate"))
+            verify(!status.truncated && hints.x > status.x + status.width)
+            status.text = "A very long account name ".repeat(20)
+            tryVerify(() => status.truncated && labels().length === 0)
+            compare(win.parts.list.height, listHeight)
+            status.text = ""
+            win.width = 480
+            verify(TestSeed.setTheme(false, 20))
+            verify(waitForRendering(hints))
+            const small = labels()
+            verify(small.includes("?") && small.includes("Shortcuts") && small.length < normal.length)
+            keyClick(Qt.Key_Slash)
+            verify(waitForRendering(hints))
+            verify(labels().includes(KeyMap.label("Ctrl+E")) && !labels().includes("?"))
+        } finally {
+            App.articles.searchQuery = ""
+            App.settings.compactList = false
+            TestSeed.setTheme(true, 12)
+        }
+    }
+
     function test_bannerHiddenUntilAuthRequired() {
         const win = makeWin(1400)
         tryVerify(() => !win.banner.visible)

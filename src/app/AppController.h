@@ -36,6 +36,7 @@ class AppController : public QObject {
     Q_PROPERTY(bool syncing READ syncing NOTIFY syncingChanged)
     Q_PROPERTY(int pendingCount READ pendingCount NOTIFY pendingCountChanged)
     Q_PROPERTY(QString statusMessage READ statusMessage NOTIFY statusMessageChanged)
+    Q_PROPERTY(bool statusError READ statusError NOTIFY statusMessageChanged)
     Q_PROPERTY(qint64 accountFilter READ accountFilter WRITE setAccountFilter NOTIFY accountFilterChanged)
     Q_PROPERTY(int viewKind READ viewKind NOTIFY viewChanged)
     Q_PROPERTY(QVariant viewId READ viewKey NOTIFY viewChanged)
@@ -61,6 +62,7 @@ public:
     bool syncing() const { return m_engine.isSyncing(); }
     int pendingCount() const { return m_pendingCount; }
     QString statusMessage() const { return m_status; }
+    bool statusError() const { return m_statusError; }
     qint64 accountFilter() const { return m_accountFilter; }
     void setAccountFilter(qint64 accountId);
     int viewKind() const { return int(m_view.kind); }
@@ -314,7 +316,7 @@ private:
     void applyShowHidden();
     rill::SearchQuery searchFor(const rill::ViewSelector& view) const;
     void updatePendingCount(const QList<qint64>& removedIds = {});
-    void setStatus(const QString& s);
+    void setStatus(const QString& s, bool error);
     void applySettings();
     void applyOfflineImages();
     QSet<QString> savedPageImages(qint64 articleId) const;
@@ -376,6 +378,7 @@ private:
     qint64 m_pendingAtJobStart = 0;               // largest pending ID when the current account job began
     QHash<qint64, QSet<qint64>> m_survivors;        // account -> pending ids its last finished job left behind
     QString m_status;
+    bool m_statusError = false;
     QHash<qint64, bool> m_readerPending;  // true if explicitly requested with T
     QSet<qint64> m_offlineAccounts;                 // accounts whose last sync failed with a "network:" error
     int m_appliedInterval = -1;
