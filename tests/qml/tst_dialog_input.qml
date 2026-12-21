@@ -82,6 +82,33 @@ Item {
             }
         }
 
+        function test_footerGrowsAndShrinksWithTheText() {
+            try {
+                root.width = 480
+                root.height = 400
+                verify(TestSeed.setTheme(true, 12))
+                const cancel = root.button(fresh, "Cancel (Esc)")
+                const signIn = root.button(fresh, "Sign in (Enter)")
+                const initial = signIn.width
+                for (const size of [20, 9, 12]) {
+                    verify(TestSeed.setTheme(true, size))
+                    fresh.show()
+                    tryCompare(fresh, "opacity", 1)
+                    const left = root.find(cancel, c => c.text === "Cancel")
+                    const right = root.find(signIn, c => c.text === "Sign in")
+                    verify(left.contentWidth <= cancel.width && right.contentWidth <= signIn.width)
+                    verify(left.mapToItem(right, left.contentWidth, 0).x < 0)
+                    if (size === 9) verify(signIn.width < initial)
+                    if (size === 12) compare(signIn.width, initial)
+                    keyClick(Qt.Key_Escape)
+                    tryVerify(() => !fresh.visible)
+                }
+            } finally {
+                root.width = 800
+                root.height = 600
+                TestSeed.setTheme(true, 12)
+            }
+        }
         function test_backdropClosesAndSwallowsInput() {
             confirm.show(); tryCompare(confirm, "opacity", 1)
             mouseClick(root, 5, 300)
