@@ -7,6 +7,7 @@ Rectangle {
     color: Theme.darkBackground
     property bool paneFocused: false
     property Item nextControl
+    property alias lastControl: settings
     property alias currentRow: list.currentIndex
     signal refreshRequested()
     signal subscribeRequested()
@@ -194,19 +195,20 @@ Rectangle {
     TapHandler { gesturePolicy: TapHandler.ReleaseWithinBounds }
     Item {
         id: header
+        readonly property bool tight: Style.desktop.windows && width < Style.fit(Style.sidebarMin)
         anchors { left: parent.left; right: parent.right; top: parent.top }
         height: Style.toolbarHeight
         Icon {
             id: brand
-            x: 16
+            x: header.tight ? 8 : 16
             anchors.verticalCenter: parent.verticalCenter
             source: Icons.rss
             size: 18
             color: Theme.accent
         }
         Text {
-            anchors { left: brand.right; leftMargin: 9; right: refresh.left; rightMargin: 4; verticalCenter: parent.verticalCenter }
-            text: "Rill"
+            anchors { left: brand.right; leftMargin: header.tight ? 4 : 9; right: refresh.left; rightMargin: 4; verticalCenter: parent.verticalCenter }
+            text: Style.desktop.windows ? "Library" : "Rill"
             color: Theme.brightForeground
             font.family: Style.desktop.uiFamily
             font.pixelSize: Style.px(16)
@@ -227,7 +229,7 @@ Rectangle {
         ToolButton {
             id: subscribe
             objectName: "addSubscription"
-            anchors { right: parent.right; rightMargin: 11; verticalCenter: parent.verticalCenter }
+            anchors { right: parent.right; rightMargin: header.tight ? 6 : 11; verticalCenter: parent.verticalCenter }
             iconSource: Icons.plus
             label: "Add subscription (" + KeyMap.label("Ctrl+N") + ")"
             onClicked: pane.subscribeRequested()

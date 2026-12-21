@@ -282,8 +282,8 @@ TestCase {
             }
             keyClick(Qt.Key_Left)
             checkPane(p.sidebar, 1)
-            const brand = findChild(p.sidebar, "refreshAll").parent.children.find(c => c.text === "Rill")
-            verify(!brand.truncated && brand.paintedWidth <= brand.width)
+            const brand = findItem(p.sidebar, c => c.text === (Style.desktop.windows ? "Library" : "Rill"))
+            verify(brand && brand.visible && !brand.truncated && brand.paintedWidth <= brand.width)
             keyClick(Qt.Key_Left)
             checkPane(p.accounts, 0)
             keyClick(Qt.Key_Right)
@@ -1700,6 +1700,60 @@ TestCase {
         }
     }
 
+    function test_windowsLibraryHeading() {
+        const motion = App.settings.reduceMotion
+        const sidebarWidth = App.settings.sidebarWidth
+        const name = "North Country field journals and research subscriptions"
+        const remote = TestSeed.addRemoteAccount(false, false, "", name)
+        try {
+            windowsPreview = true
+            App.settings.reduceMotion = true
+            App.settings.sidebarWidth = Style.sidebarMin
+            verify(TestSeed.addRemoteCategory(remote, "Journals"))
+            App.accountFilter = remote
+            const win = makeWin(1100, true)
+            win.height = 400
+            activate(win)
+            const sidebar = win.parts.sidebar
+            const refresh = findChild(sidebar, "refreshAll")
+            const add = findChild(sidebar, "addSubscription")
+            compare(win.title, "Rill")
+            for (const [w, size] of [[1100, 12], [1100, 20], [700, 20], [480, 20]]) {
+                win.width = w
+                tryCompare(win, "width", w)
+                win.ensureFocusVisible(1)
+                verify(TestSeed.setTheme(w === 700, size))
+                tryCompare(sidebar, "width", w === 480 ? w : Style.sidebarMin)
+                verify(waitForPolish(win))
+                const title = findItem(sidebar, c => c instanceof Text && c.text === "Library")
+                verify(!!title && title.visible && !title.truncated && title.paintedWidth <= title.width)
+                const icon = title.parent.children.find(c => c instanceof Icon && c.source === Icons.rss)
+                verify(!!icon && icon.ready)
+                let right = 0
+                for (const item of [icon, title, refresh, add]) {
+                    verify(!!item && item.visible && item.enabled && item.width > 0)
+                    const rect = item.mapToItem(sidebar, 0, 0, item.width, item.height)
+                    verify(rect.x >= right && rect.x + rect.width <= sidebar.width)
+                    verify(Math.abs(rect.y + rect.height / 2 - title.parent.height / 2) <= 1)
+                    right = rect.x + rect.width
+                }
+                const account = findItem(sidebar, c => c.objectName === "sidebarLabel" && c.text === name)
+                verify(!!account && account.visible && account.elide === Text.ElideRight)
+                const y = account.mapToItem(sidebar, 0, 0).y
+                verify(y >= title.parent.height && y + account.height <= sidebar.height)
+                verify(account.paintedWidth <= account.width + 1)
+                if (w !== 480) verify(account.truncated)
+            }
+        } finally {
+            App.accountFilter = 0
+            TestSeed.removeAccount(remote)
+            App.settings.sidebarWidth = sidebarWidth
+            TestSeed.setTheme(true, 12)
+            App.settings.reduceMotion = motion
+            windowsPreview = false
+        }
+    }
+
     function test_windowsSearchTabOrder() {
         try {
             windowsPreview = true
@@ -1721,9 +1775,10 @@ TestCase {
                 compare(win.activeFocusItem.objectName, "closeSearch")
                 keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
                 compare(win.activeFocusItem, input)
-                if (w === 1280) {
+                if (w === 1280 || w === 480) {
+                    const previous = w === 480 ? list.viewSwitch.all : findChild(win.parts.sidebar, "openSettings")
                     keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
-                    compare(win.activeFocusItem.objectName, "openSettings")
+                    compare(win.activeFocusItem, previous)
                     keyClick(Qt.Key_Tab)
                     compare(win.activeFocusItem, input)
                 }

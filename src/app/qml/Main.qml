@@ -214,6 +214,14 @@ ApplicationWindow {
             Behavior on width { enabled: panes.animate; NumberAnimation { duration: Style.d(Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
             Behavior on opacity { NumberAnimation { duration: Style.d(Style.fade) } }
         }
+        // Qt retains the implicit return link to Settings when the sidebar
+        // disappears. Release it so Backtab wraps within the visible panes.
+        Binding {
+            when: Style.desktop.windows
+            target: articleList.searchButton.KeyNavigation
+            property: "backtab"
+            value: articleList.searchHost && sidebar.enabled ? sidebar.lastControl : null
+        }
         Sidebar {
             id: sidebar
             nextControl: articleList.searchHost && articleList.enabled ? articleList.searchButton : null

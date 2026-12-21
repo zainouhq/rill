@@ -292,8 +292,10 @@ public:
     void setController(AppController* controller) { m_controller = controller; }
     Q_INVOKABLE bool openArticle(qint64 id, qint64 accountId = 0) { return m_controller && m_controller->openArticle(id, accountId).ok; }
 
-    Q_INVOKABLE qint64 addRemoteAccount(bool markOnScroll = false, bool supported = false, const QString& kind = {}) {
-        rill::AccountRecord account; account.kind = !kind.isEmpty() ? kind : supported ? "freshrss" : "unsupported"; account.name = "Remote";
+    Q_INVOKABLE qint64 addRemoteAccount(bool markOnScroll = false, bool supported = false,
+                                        const QString& kind = {}, const QString& name = {}) {
+        rill::AccountRecord account; account.kind = !kind.isEmpty() ? kind : supported ? "freshrss" : "unsupported";
+        account.name = name.isEmpty() ? QStringLiteral("Remote") : name;
         account.markReadOnScroll = markOnScroll;
         return m_store.addAccount(account);
     }
