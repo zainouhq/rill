@@ -60,7 +60,22 @@ void SidebarModel::setHeld(ViewKind kind, qint64 id) {
     if (kind == m_heldKind && id == m_heldId) return;
     m_heldKind = kind;
     m_heldId = id;
-    if (shownSetChanged()) rebuild();
+    if (shownSetChanged()) { rebuild(); return; }
+    const int row = rowForView(int(kind), id);
+    if (row >= 0) setHeldTitle(m_rows.at(row).title);
+    else if (kind == ViewKind::Feed && m_feedIds.contains(id)) {
+        const auto feed = m_store.feed(id);
+        setHeldTitle(feed ? displayTitle(*feed) : QString());
+    } else if (kind == ViewKind::Folder && m_folderIds.contains(id)) {
+        const auto folder = m_store.folder(id);
+        setHeldTitle(folder ? folder->title : QString());
+    } else setHeldTitle({});
+}
+
+void SidebarModel::setHeldTitle(const QString& title) {
+    if (m_heldTitle == title) return;
+    m_heldTitle = title;
+    emit heldTitleChanged();
 }
 
 bool SidebarModel::contains(ViewKind kind, qint64 id) const {
@@ -276,6 +291,9 @@ void SidebarModel::rebuild() {
     if (!m_store.endBulk() || !tags) return;
 
     QList<Row> rows;
+    // A collapsed ancestor removes the row. Its title can still change during
+    // sync, so read it from the same snapshot as the visible subscriptions.
+    QString heldTitle;
     const auto smart = [](const QString& title, ViewKind k) { Row r; r.kind = "smart"; r.title = title; r.viewKind = int(k); return r; };
     const QString top = m_mode == ViewFilter::Unread ? "All Unread" : m_mode == ViewFilter::Starred ? "All Starred" : "All Articles";
     rows << smart(top, ViewKind::All) << smart("Today", ViewKind::Today) << smart("Read Later", ViewKind::ReadLater);
@@ -309,12 +327,14 @@ void SidebarModel::rebuild() {
         for (auto [parent, children] : tree.folders.asKeyValueRange()) {
             for (const auto& folder : children) {
                 if (included) m_folderIds.insert(folder.id);
+                if (included && m_heldKind == ViewKind::Folder && m_heldId == folder.id) heldTitle = folder.title;
                 if (parent) m_parentOf.insert(folder.id, parent);
             }
         }
         for (auto [parent, feeds] : tree.feeds.asKeyValueRange()) {
             for (const auto& f : feeds) {
                 if (included) m_feedIds.insert(f.id);
+                if (included && m_heldKind == ViewKind::Feed && m_heldId == f.id) heldTitle = displayTitle(f);
                 if (!f.lastError.isEmpty()) m_failing.insert(f.id);
                 if (parent) m_folderOf.insert(f.id, parent);
             }
@@ -332,7 +352,11 @@ void SidebarModel::rebuild() {
         Row header; header.kind = "account"; header.title = acc.name; header.accountId = acc.id;
         rows << header << body;
     }
-    for (auto& r : rows) r.unread = countFor(r, counts);
+    for (auto& r : rows) {
+        r.unread = countFor(r, counts);
+        if (r.viewKind == int(m_heldKind) && (r.kind == "smart" || r.itemId == m_heldId)) heldTitle = r.title;
+    }
+    setHeldTitle(heldTitle);
 
     // Every sync end and account toggle lands here. When the same rows come back in the same
     // order, update them in place: a reset scrolls the sidebar to the top and drops the highlight.
