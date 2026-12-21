@@ -1409,12 +1409,16 @@ Item {
             const image = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="600"/>')
             const html = '<div id="readability-page-1" class="page">' + ('<img src="' + image + '" width="400" height="600">').repeat(10) + paragraphs() + "</div>"
             open(fixture("Wrapped", html, "https://example.test/wrapped"))
-            appJs("document.getElementById('p70').scrollIntoView(); scrollBy(0, " + data.into + "); 1")
-            const where = "(function(){const r=document.getElementById('p70').getBoundingClientRect();return Math.round(r.top)})()"
-            compare(appJs(where), -data.into)
+            // Block tops can be fractional. Scroll once, then compare the real
+            // coordinates to the nearest physical pixel, including at 125% scale.
+            const where = "document.getElementById('p70').getBoundingClientRect().top"
+            const halfPixel = 0.5 / appJs("devicePixelRatio") + 0.00001  // DOM float precision
+            appJs("scrollBy(0, " + where + " + (" + data.into + ")); 1")
+            const before = appJs(where)
+            fuzzyCompare(before, -data.into, halfPixel)
             expectLoad(() => { App.settings.readingLineHeight = 180 })
             tryVerify(() => topParagraph() === data.top, 3000, "top paragraph " + topParagraph() + " at " + appJs(where))
-            if (data.into < 0) compare(appJs(where), -data.into)          // still just below the viewport top
+            if (data.into < 0) fuzzyCompare(appJs(where), before, halfPixel)
         }
         // A restyle never follows the reader to another article: the next one opens at its top.
         // Neither the pending answer nor its timeout restyles or scrolls the next article later.
