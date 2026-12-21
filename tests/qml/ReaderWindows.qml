@@ -19,6 +19,13 @@ QtObject {
         return win
     }
 
+    function activate(win) {
+        // Request activation only once the native window has rendered its first frame.
+        testCase.verify(testCase.waitForRendering(win.contentItem))
+        win.requestActivate()
+        testCase.tryCompare(win, "active", true)
+    }
+
     function waitForDocument(view) {
         const web = view.scrollTarget()
         testCase.tryVerify(() => !view.transitioning && !view.settling && !web.loading
@@ -27,23 +34,29 @@ QtObject {
     }
 
     function closeAll() {
-        try {
-            for (const win of windows) {
+        const failures = []
+        for (const win of windows) {
+            try {
                 const view = win.parts.view
                 if (view.browserOpen) view.closeBrowser()
                 if (!view.renderGeneration) continue
                 waitForDocument(view)
-                // loading can clear before the settle poll returns. Request a
-                // reply in the same world after the reader has stopped polling.
-                let document
-                view.scrollTarget().runJavaScript("String(window.rillSettled || '')",
-                    WebEngineScript.ApplicationWorld, value => { document = value })
-                testCase.tryVerify(() => document !== undefined)
-                if (view.displayedContent) testCase.compare(document, view.shownDocument)
+                // This reply follows the reader's last script in the same world.
+                // Use the test document's title so even a timeout leaves no
+                // JavaScript callback pointing at the retiring QML engine.
+                const web = view.scrollTarget()
+                web.runJavaScript("document.title = 'rill-test:' + (window.rillSettled || '')",
+                                  WebEngineScript.ApplicationWorld)
+                testCase.tryVerify(() => web.title.startsWith("rill-test:"))
+                if (view.displayedContent && web.title !== "rill-test:" + view.shownDocument)
+                    throw new Error("Expected document " + view.shownDocument + ", received " + web.title)
+            } catch (error) {
+                failures.push(error.message)
+            } finally {
+                win.close()
             }
-        } finally {
-            for (const win of windows) win.close()
-            windows = []
         }
+        windows = []
+        if (failures.length) throw new Error(failures.join("\n"))
     }
 }

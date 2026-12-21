@@ -60,17 +60,30 @@ TestCase {
         tryCompare(Theme, "dark", dark)
         tryCompare(Theme, "textSize", size)
     }
+    property int sample: 0
+    function checkPage(web, exposed) {
+        // A settled document can still show the previous viewport. Allow a
+        // Chromium paint at the new size before grabWindow renders the scene.
+        if (exposed) tryVerify(() => Math.abs(web.contentsSize.width - web.width) <= 1)
+        const tag = "rill-capture-" + (++sample) + ":"
+        web.runJavaScript(`(() => {
+            const report = () => document.title = "${tag}" + JSON.stringify([
+                document.images[0]?.naturalWidth, getComputedStyle(document.documentElement).colorScheme,
+                innerWidth, innerHeight])
+            if (${exposed}) requestAnimationFrame(() => requestAnimationFrame(report))
+            else report()
+        })()`, WebEngineScript.ApplicationWorld)
+        tryVerify(() => web.title.startsWith(tag))
+        const page = JSON.parse(web.title.slice(tag.length))
+        compare(page[0], 960)
+        compare(page[1], Theme.dark ? "dark" : "light")
+        if (exposed) verify(Math.abs(page[2] - web.width) <= 1 && Math.abs(page[3] - web.height) <= 1)
+    }
     function checkReader(win, id, pane) {
         const view = win.parts.view
         const list = win.parts.list
-        const web = view.scrollTarget()
         readers.waitForDocument(view)
-        let page
-        web.runJavaScript("[document.images[0].naturalWidth, getComputedStyle(document.documentElement).colorScheme]",
-                          WebEngineScript.ApplicationWorld, value => { page = value })
-        tryVerify(() => page !== undefined)
-        compare(page[0], 960)
-        compare(page[1], Theme.dark ? "dark" : "light")
+        checkPage(view.scrollTarget(), win.visiblePanes().includes(3))
         compare(win.currentArticleId, id)
         compare(view.info.id, id)
         compare(list.currentArticleId, id)
@@ -131,11 +144,7 @@ TestCase {
         verify(App.articleDetails(App.articles.articleIdAt(10)).title.length > 100)
         const win = readers.create(1280, 800, true)
         readerWindow = win
-        // Activate after the native window's first frame. Later changes must
-        // keep real keyboard focus without another activation request.
-        verify(waitForRendering(win.contentItem))
-        win.requestActivate()
-        tryCompare(win, "active", true)
+        readers.activate(win)
         tryCompare(win.parts.list, "activeFocus", true)
         verify(Style.reduceMotion)
         keyClick(Qt.Key_J)

@@ -20,7 +20,7 @@ TestCase {
         win.focusedPane = 2
         return win
     }
-    function activate(win) { win.requestActivate(); tryVerify(() => win.active, 2000) }
+    function activate(win) { readers.activate(win) }
     function focusVisible(win) { return win.visiblePanes().indexOf(win.focusedPane) >= 0 }
 
     // QtQuickTest runs test functions in alphabetical order, not declaration order, and App
@@ -386,6 +386,26 @@ TestCase {
         } finally {
             App.settings.remoteImages = true
         }
+    }
+    function test_closeChecksEveryReaderAfterStaleDocument() {
+        const first = makeWin(1400, true)
+        first.showArticle(App.articles.articleIdAt(0))
+        readers.waitForDocument(first.parts.view)
+        first.parts.view.shownDocument = "stale"
+        const second = makeWin(1400, true)
+        second.showArticle(App.articles.articleIdAt(1))
+        let failure = ""
+        try {
+            readers.closeAll()
+        } catch (error) {
+            failure = error.message
+        }
+        verify(failure.includes("stale"))
+        const view = second.parts.view
+        verify(view.shownDocument !== "")
+        compare(view.scrollTarget().title, "rill-test:" + view.shownDocument)
+        compare(readers.windows.length, 0)
+        verify(!first.visible && !second.visible)
     }
     function test_heldSpaceDoesNotPagePastImages() {
         try {
@@ -1452,16 +1472,20 @@ TestCase {
         const win = makeWin(1400, true)
         const p = win.parts
         tryCompare(p.list, "x", 241)
-        App.settings.reduceMotion = true
-        p.list.activate(0)
-        win.moveFocus(1)
-        verify(win.browserOpen)
-        wait(30)
-        compare(p.list.x, 0); compare(p.view.x, 321)
-        win.moveFocus(-1)
-        wait(30)
-        compare(p.list.x, 241)
-        App.settings.reduceMotion = false
+        const motion = App.settings.reduceMotion
+        try {
+            App.settings.reduceMotion = true
+            p.list.activate(0)
+            win.moveFocus(1)
+            verify(win.browserOpen)
+            wait(30)
+            compare(p.list.x, 0); compare(p.view.x, 321)
+            win.moveFocus(-1)
+            wait(30)
+            compare(p.list.x, 241)
+        } finally {
+            App.settings.reduceMotion = motion
+        }
     }
     // Opening and closing never touch the persisted sidebar/accounts state; a collapsed sidebar stays so.
     function test_browserRestoresTheLeftPanes() {
