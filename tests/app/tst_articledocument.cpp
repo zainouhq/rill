@@ -53,9 +53,24 @@ private slots:
         QVERIFY(css.contains("max-width: 680px"));
         QVERIFY(css.contains(theme.background().name()));
         QVERIFY(css.contains(theme.accent().name()));
+        QVERIFY(css.contains("figcaption, .byline, small { color: " + theme.foreground().name()));
         QVERIFY(css.contains("border-radius: 0"));
         ArticleDocumentOptions fallback;
+        QVERIFY(articleCss(theme, fallback).contains("font-family: serif;"));
+        fallback.editorial = false;
         QVERIFY(articleCss(theme, fallback).contains("font-family: \"TestSans\""));
+    }
+    void readingFamilyPrecedesThePreset() {
+        QTemporaryDir dir;
+        ThemeProvider theme(dir.path());
+        theme.setFontResolver([](const QString&) { return "TestSans"; });
+        ArticleDocumentOptions opt;
+        opt.readingFont = "Literata";
+        QVERIFY(articleCss(theme, opt).contains("font-family: \"Literata\", serif;"));
+        opt.editorial = false;
+        QVERIFY(articleCss(theme, opt).contains("font-family: \"Literata\", sans-serif;"));
+        opt.readingFont = "Name \"</style><p>not markup</p>";
+        QVERIFY(!articleCss(theme, opt).contains("</style>"));
     }
     // Line spacing and column width: the defaults keep the classic look, the choices replace only
     // the body's line-height and the column's max-width.
@@ -80,6 +95,7 @@ private slots:
         QTemporaryDir dir;
         ThemeProvider theme(dir.path());
         ArticleDocumentOptions opt;
+        opt.editorial = false;
         opt.readingFont = "Literata"; opt.fontSize = 19; opt.lineHeight = lineHeight; opt.measure = measure;
         const QString css = articleCss(theme, opt);
         QVERIFY2(css.contains(bodyRule), qPrintable(css));

@@ -14,7 +14,8 @@ inline constexpr int kMeasureClassic = 0;    // Rill's original 680 px column, t
 inline constexpr int kMeasureFluid = -1;     // as wide as the pane
 
 struct ArticleDocumentOptions {
-    QString readingFont;   // empty → theme.readingFontFamily()
+    QString readingFont;                // optional family ahead of the preset
+    bool editorial = true;              // system serif, or classic system sans
     int fontSize = 17;
     int lineHeight = 160;                // percent of the font size
     int measure = kMeasureClassic;       // characters per line, or kMeasureClassic / kMeasureFluid

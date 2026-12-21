@@ -104,7 +104,33 @@ FocusScope {
 
                 Column { width: parent.width; spacing: 0
                     Text { text: "READING"; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11); font.bold: true; bottomPadding: 8 }
-                    SettingRow { label: "Article font"; hint: "empty = system sans-serif (" + Theme.readingFontFamily + ")"
+                    SettingRow {
+                        id: styleRow
+                        label: "Reading style"
+                        hint: "Editorial uses the system serif. Classic uses the system sans-serif."
+                        Flow {
+                            spacing: 4
+                            width: Math.min(styleRow.width, page.choiceWidth("Editorial") + spacing + page.choiceWidth("Classic"))
+                            Repeater {
+                                model: ["Editorial", "Classic"]
+                                ToolButton {
+                                    required property string modelData
+                                    objectName: "readingStyle"
+                                    width: page.choiceWidth(modelData)
+                                    height: Math.max(28, Math.ceil(buttonFont.height) + 6)
+                                    glyph: modelData
+                                    label: modelData + " reading style"
+                                    active: App.settings.readingStyle === modelData.toLowerCase()
+                                    accentText: active && Qt.colorEqual(Theme.accent, Style.activeButtonText(Theme.background))
+                                    Accessible.role: Accessible.RadioButton
+                                    Accessible.checked: active
+                                    Accessible.onToggleAction: Accessible.pressAction()
+                                    onClicked: App.settings.readingStyle = modelData.toLowerCase()
+                                }
+                            }
+                        }
+                    }
+                    SettingRow { label: "Article font"; hint: "A custom family overrides the reading style. Clear it and press Enter to use the style."
                         TextField { id: fontField; width: 220; text: App.settings.readingFont; placeholder: "Font family"; onAccepted: App.settings.readingFont = text } }
                     SettingRow { label: "Article size"
                         Row { spacing: 4
@@ -140,7 +166,7 @@ FocusScope {
                             textFormat: Text.PlainText
                             wrapMode: Text.Wrap
                             color: Theme.foreground
-                            font.family: App.settings.readingFont || Theme.readingFontFamily
+                            font.family: Style.desktop.readingFamily
                             font.pixelSize: App.settings.readingFontSize
                             lineHeightMode: Text.FixedHeight
                             lineHeight: App.settings.readingFontSize * App.settings.readingLineHeight / 100
@@ -162,7 +188,7 @@ FocusScope {
                         }
                         Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.withAlpha(Theme.foreground, 0.08) }
                     }
-                    SettingRow { label: "Reset typography"; hint: "article font, size, line spacing and column width"
+                    SettingRow { label: "Reset typography"; hint: "reading style, font, size, line spacing and column width"
                         ToolButton {
                             objectName: "resetTypography"
                             width: page.choiceWidth(glyph)

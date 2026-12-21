@@ -13,6 +13,7 @@ private slots:
         QCOMPARE(s.refreshIntervalMinutes(), 15);
         QCOMPARE(s.retentionDays(), 30);
         QCOMPARE(s.readingFont(), QString());
+        QCOMPARE(s.readingStyle(), "editorial");
         QCOMPARE(s.readingFontSize(), 17);
         QCOMPARE(s.readingLineHeight(), 160);
         QCOMPARE(s.readingMeasure(), 0);          // the classic 680 px column
@@ -75,6 +76,7 @@ private slots:
         {
             Settings s(path);
             QCOMPARE(s.readingFont(), "Literata");
+            QCOMPARE(s.readingStyle(), "classic");
             QCOMPARE(s.readingFontSize(), 21);
             QCOMPARE(s.readingLineHeight(), 160);
             QCOMPARE(s.readingMeasure(), 0);
@@ -96,6 +98,48 @@ private slots:
         }
         QCOMPARE(Settings(path).readingMeasure(), -1);  // fluid
     }
+    void readingStyleKeepsOverridesAcrossRestart() {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("rill.conf");
+        {
+            Settings s(path);
+            s.setReadingFont("Literata");
+            s.setReadingFontSize(23);
+            s.setReadingMeasure(84);
+            s.setReadingLineHeight(145);
+            s.setBionic(true);
+        }
+        {
+            Settings s(path);
+            QCOMPARE(s.readingStyle(), "editorial");
+            QSignalSpy changed(&s, &Settings::changed);
+            s.setReadingStyle("classic");
+            s.setReadingStyle("classic");
+            s.setReadingStyle("unknown");
+            QCOMPARE(changed.count(), 1);
+        }
+        Settings s(path);
+        QCOMPARE(s.readingStyle(), "classic");
+        QCOMPARE(s.readingFont(), "Literata");
+        QCOMPARE(s.readingFontSize(), 23);
+        QCOMPARE(s.readingMeasure(), 84);
+        QCOMPARE(s.readingLineHeight(), 145);
+        QVERIFY(s.bionic());
+        s.resetReadingTypography();
+        QCOMPARE(Settings(path).readingStyle(), "editorial");
+        QVERIFY(s.bionic());
+    }
+    void explicitlyClearedLegacyFamilyKeepsSans() {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("rill.conf");
+        { QSettings old(path, QSettings::IniFormat); old.setValue("reading/font", ""); }
+        Settings s(path);
+        QCOMPARE(s.readingStyle(), "classic");
+        QVERIFY(!s.readingTypographyIsDefault());
+        s.setReadingStyle("editorial");
+        QVERIFY(s.readingTypographyIsDefault());
+        QCOMPARE(Settings(path).readingStyle(), "editorial");
+    }
     // Reset restores the article font, size, spacing and column in one change and leaves the rest.
     void resetTypographyRestoresDefaults() {
         QTemporaryDir dir;
@@ -103,6 +147,7 @@ private slots:
         {
             Settings s(path);
             s.setReadingFont("Literata");
+            s.setReadingStyle("classic");
             s.setReadingFontSize(21);
             s.setReadingLineHeight(140);
             s.setReadingMeasure(60);
@@ -117,6 +162,7 @@ private slots:
         }
         Settings s(path);
         QCOMPARE(s.readingFont(), QString());
+        QCOMPARE(s.readingStyle(), "editorial");
         QCOMPARE(s.readingFontSize(), 17);
         QCOMPARE(s.readingLineHeight(), 160);
         QCOMPARE(s.readingMeasure(), 0);

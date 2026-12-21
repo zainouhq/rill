@@ -41,6 +41,9 @@ QtObject {
                 if (view.browserOpen) view.closeBrowser()
                 if (!view.renderGeneration) continue
                 waitForDocument(view)
+                // Stop resize measurements before draining existing scripts.
+                // A pane animation may still be running when the test ends.
+                win.hide()
                 // This reply follows the reader's last script in the same world.
                 // Use the test document's title so even a timeout leaves no
                 // JavaScript callback pointing at the retiring QML engine.

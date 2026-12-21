@@ -20,10 +20,11 @@ entry registers Rill for) subscribes to the feed. If a FreshRSS account can also
 Rill fills in the address and waits for you to choose the account.
 
 The interface follows Omarchy’s desktop text size (9–20 px, default 12). The `base-size`
-setting under `[font]` in `~/.config/omarchy/shell.toml` overrides the active theme. To change
-the font, size, line spacing or column width of article text independently, open Settings
-(`Ctrl+,`) → Reading. Changes apply to the open article at once and keep your place in it;
-**Reset** returns all four to the defaults.
+setting under `[font]` in `~/.config/omarchy/shell.toml` overrides the active theme. In Settings
+(`Ctrl+,`) → Reading, choose **Editorial** for the system serif or **Classic** for sans-serif.
+A custom article font takes precedence over either style. Clear the field and press Enter to
+use the selected style again. You can also adjust the size, line spacing and column width.
+Changes keep your place in the open article. **Reset** restores the reading defaults.
 
 ## Using Rill
 
@@ -388,7 +389,8 @@ back to the default.
 | --- | --- | --- |
 | `sync/refreshIntervalMinutes` | `15` | 0–1440 minutes; `0` refreshes only on request |
 | `sync/retentionDays` | `30` | 0–3650 days to keep read articles; `0` keeps them all |
-| `reading/font` | empty | article font family; empty uses the system sans-serif |
+| `reading/style` | `editorial` | `editorial` for serif or `classic` for sans-serif. An existing `reading/font` key without a style keeps the classic fallback. |
+| `reading/font` | empty | custom article font family. An empty value uses the selected style. |
 | `reading/fontSize` | `17` | 10–40 px |
 | `reading/lineHeight` | `160` | 120–200, percent of the font size (`160` is 1.6) |
 | `reading/measure` | `0` | `60`, `72` or `84` characters per line, `0` for the classic 680 px column, `-1` to fill the pane |

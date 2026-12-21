@@ -24,25 +24,38 @@ QString measureCss(int measure) {
     return u"680px"_s;
 }
 
+// Quote a family as one CSS string, also inside an HTML style element.
+QString cssFamily(QString family) {
+    family.replace(u'\\', u"\\\\"_s).replace(u'"', u"\\\""_s).replace(u'<', u"\\3c "_s);
+    family.replace(u'\n', u' ').replace(u'\r', u' ').replace(u'\f', u' ');
+    return u'"' + family + u'"';
+}
+
 }
 
 QString articleCss(const ThemeProvider& theme, const ArticleDocumentOptions& opt) {
-    const QString font = opt.readingFont.isEmpty() ? theme.readingFontFamily() : opt.readingFont;
+    QString font = opt.editorial ? u"serif"_s : u"sans-serif"_s;
+    if (!opt.readingFont.isEmpty()) font.prepend(cssFamily(opt.readingFont) + u", "_s);
+    else if (!opt.editorial) font.prepend(cssFamily(theme.systemFontFamily()) + u", "_s);
     const QString bg = theme.background().name();
     const QString fg = theme.foreground().name();
     const QString bright = theme.brightForeground().name();
     const QString light = theme.lightForeground().name();
-    const QString dark = theme.darkForeground().name();
     const QString accent = theme.accent().name();
     const QString codeBg = theme.darkBackground().name();
     const QString muted = theme.muted().name();
-    const QString mono = theme.fontFamily();
+    const QString mono = cssFamily(theme.fontFamily());
     return QStringLiteral(R"CSS(
 :root { color-scheme: %12; }
 html { background: %1; color: %2; }
-body { margin: 0; padding: 32px 24px 64px; font-family: "%3", sans-serif; font-size: %4px; line-height: %13; }
-.rill-body { max-width: %14; margin: 0 auto; overflow-wrap: anywhere; }
+body { margin: 0; padding: 32px 24px 64px; font-family: %3; font-size: %4px; line-height: %13; }
+.rill-body { max-width: %7; margin: 0 auto; overflow-wrap: anywhere; }
+/* The body supplies the top inset. Follow first children through Reader
+   wrappers, leaving the spacing inside all subsequent sections alone. */
+.rill-body :first-child:not(.rill-body :not(:first-child) *) { margin-block-start: 0; }
 h1, h2, h3, h4, h5, h6 { color: %5; line-height: 1.25; font-weight: 700; }
+h1 { font-size: 1.5em; }
+h2 { font-size: 1.3em; }
 a { color: %6; text-decoration: none; border-bottom: 1px solid %6; }
 a:hover { border-bottom-width: 2px; }
 p, li { color: %2; }
@@ -50,8 +63,8 @@ img, video { max-width: 100%; height: auto; }
 figure { max-width: 100%; margin: 1.5em 0; }
 iframe { max-width: 100%; border: 0; }
 iframe:not([width]):not([height]) { width: 100%; height: auto; aspect-ratio: 16 / 9; }
-figcaption, .byline, small { color: %7; font-size: 0.9em; }
-pre, code { font-family: "%8", monospace; background: %9; font-size: 0.9em; }
+figcaption, .byline, small { color: %2; font-size: 0.9em; }
+pre, code { font-family: %8, monospace; background: %9; font-size: 0.9em; }
 pre { padding: 12px 14px; overflow-x: auto; }
 code { padding: 1px 4px; }
 blockquote { margin: 1.5em 0; padding: 0; padding-inline-start: 16px; border-inline-start: 2px solid %10; color: %11; }
@@ -63,8 +76,8 @@ mark.rill-hl { background: color-mix(in srgb, %6 32%, transparent); color: inher
 mark.rill-hl.rill-note { border-bottom: 2px solid %6; }
 mark.rill-hl.rill-hl-focus { background: color-mix(in srgb, %6 60%, transparent); }
 * { border-radius: 0 !important; box-shadow: none !important; }
-)CSS").arg(bg, fg, font, QString::number(opt.fontSize), bright, accent, dark, mono, codeBg, muted)
-        .arg(light, theme.dark() ? QStringLiteral("dark") : QStringLiteral("light"), lineHeightCss(opt.lineHeight), measureCss(opt.measure));
+)CSS").arg(bg, fg, font, QString::number(opt.fontSize), bright, accent, measureCss(opt.measure), mono, codeBg, muted,
+           light, theme.dark() ? QStringLiteral("dark") : QStringLiteral("light"), lineHeightCss(opt.lineHeight));
 }
 
 namespace {
@@ -696,11 +709,8 @@ QString highlightScript() {
     return lo < state.nodes.length ? state.nodes[lo].map[0] : state.text.length;
   }
   function marks() { return Array.from(document.querySelectorAll('mark[data-rill-hl]')); }
-  function clear() {
-    const all = marks();
-    for (const m of all) m.replaceWith(...m.childNodes);
-    if (all.length && document.body) document.body.normalize();
-  }
+  // Only marks created here belong to Rill. Feed HTML can contain the same attributes.
+  const placed = new WeakMap();
   // The first index whose offset is at least `target`.
   function local(map, target) {
     let lo = 0, hi = map.length - 1;
@@ -726,12 +736,25 @@ QString highlightScript() {
       return {document: doc, text: state.text, start: start, end: end, marks: ids};
     },
     clearSelection: function() { const s = getSelection(); if (s) s.removeAllRanges(); },
-    // Marks each placed range [{id, start, end, note}] in the document `doc`, replacing earlier marks.
+    // Keep unchanged marks in the DOM. Unwrapping even briefly moves the reader's
+    // selection out of the mark, so H can miss a caret placed during a note update.
     apply: function(doc, ranges) {
       if (documentId() !== String(doc)) return -1;
-      clear();
-      const state = read();
+      const byId = new Map(ranges.map(r => [r.id, r])), kept = new Set();
       let count = 0;
+      const all = marks();
+      for (const m of all) {
+        const old = placed.get(m), next = old && byId.get(old.id);
+        if (next && old.start === next.start && old.end === next.end) {
+          m.classList.toggle('rill-note', next.note);
+          kept.add(next);
+          ++count;
+        } else m.replaceWith(...m.childNodes);
+      }
+      if (count < all.length && document.body) document.body.normalize();
+      ranges = ranges.filter(r => !kept.has(r));
+      if (!ranges.length) return count;
+      const state = read();
       for (const entry of state.nodes) {
         const map = entry.map, first = map[0], last = map[map.length - 1];
         const here = [];
@@ -755,6 +778,7 @@ QString highlightScript() {
             const mark = document.createElement('mark');
             mark.className = h.range.note ? 'rill-hl rill-note' : 'rill-hl';
             mark.dataset.rillHl = String(h.range.id);
+            placed.set(mark, h.range);
             piece.replaceWith(mark);
             mark.appendChild(piece);
             ++count;

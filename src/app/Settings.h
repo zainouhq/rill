@@ -6,6 +6,7 @@ class Settings : public QObject {
     Q_OBJECT
     Q_PROPERTY(int refreshIntervalMinutes READ refreshIntervalMinutes WRITE setRefreshIntervalMinutes NOTIFY changed)
     Q_PROPERTY(int retentionDays READ retentionDays WRITE setRetentionDays NOTIFY changed)
+    Q_PROPERTY(QString readingStyle READ readingStyle WRITE setReadingStyle NOTIFY changed)
     Q_PROPERTY(QString readingFont READ readingFont WRITE setReadingFont NOTIFY changed)
     Q_PROPERTY(int readingFontSize READ readingFontSize WRITE setReadingFontSize NOTIFY changed)
     Q_PROPERTY(int readingLineHeight READ readingLineHeight WRITE setReadingLineHeight NOTIFY changed)
@@ -32,8 +33,10 @@ public:
     void setRefreshIntervalMinutes(int v) { setInt(RefreshInterval, v); }
     int retentionDays() const { return getInt(RetentionDays); }
     void setRetentionDays(int v) { setInt(RetentionDays, v); }
+    QString readingStyle() const;
+    void setReadingStyle(const QString& v);
     QString readingFont() const { return get("reading/font", QString()).toString(); }
-    void setReadingFont(const QString& v) { if (v == readingFont()) return; set("reading/font", v); }
+    void setReadingFont(const QString& v);
     int readingFontSize() const { return getInt(FontSize); }
     void setReadingFontSize(int v) { setInt(FontSize, v); }
     // Line spacing in percent of the article font size: reading/lineHeight=160 is 1.6.
@@ -44,7 +47,7 @@ public:
     int readingMeasure() const;
     void setReadingMeasure(int v);
     bool readingTypographyIsDefault() const;
-    // Article font, size, line spacing and column width back to their defaults, as one change.
+    // Article style, font, size, line spacing and column width back to their defaults, as one change.
     Q_INVOKABLE void resetReadingTypography();
     bool remoteImages() const {
         // QVariant::toBool treats even "off" as true. Require a positive value when present.
