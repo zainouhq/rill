@@ -176,6 +176,7 @@ TestCase {
         }
     }
     function test_desktopCapture() {
+        failOnWarning(/Sidebar.qml:.*Binding loop detected for property "width"/)
         // Exercise the host profile before installing the synthetic Omarchy theme.
         verify(TestSeed.setTheme(false, 12))
         verify(!Theme.omarchy)

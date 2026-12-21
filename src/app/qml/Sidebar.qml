@@ -440,13 +440,17 @@ Rectangle {
               + (pane.validDrop ? "\nEnter Move" : pane.placement ? "\nCannot move here" : "\nChoose a target")
     }
 
+    // Measure the full label independently. Its elided width already
+    // depends on the space left by Settings in the Mac footer.
+    TextMetrics { id: addFeedMetrics; font: addFeedLabel.font; text: addFeedLabel.text }
     ToolButton {
         id: settings
         objectName: "openSettings"
         KeyNavigation.tab: pane.enabled ? pane.nextControl : null
         anchors { right: parent.right; bottom: parent.bottom }
         width: pane.refreshHost
-            ? Math.max(32, Math.min(48, parent.width - addFeedLabel.x - Math.ceil(addFeedLabel.implicitWidth) - addFeedLabel.anchors.rightMargin))
+            ? Math.max(32, Math.min(48, parent.width - addIcon.x - addIcon.width - addFeedLabel.anchors.leftMargin
+                                    - Math.ceil(addFeedMetrics.advanceWidth) - addFeedLabel.anchors.rightMargin))
             : parent.width
         visible: !pane.picking
         height: Style.navigationFooterHeight
