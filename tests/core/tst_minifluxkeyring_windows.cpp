@@ -2,6 +2,8 @@
 #include <QScopeGuard>
 #include <QUuid>
 #include <QtTest>
+#include <qt_windows.h>
+#include <wincred.h>
 
 using namespace rill;
 
@@ -28,6 +30,14 @@ private slots:
         QVERIFY(store->write(slot, sample));
         QVERIFY(store->read(other).isEmpty());
         QVERIFY(store->write(other, second));
+
+        // Reopening the backend within this logon also works for session-only keys.
+        const auto target = (QStringLiteral("org.rill.Rill.Miniflux/") + slot).toStdWString();
+        PCREDENTIALW saved = nullptr;
+        QVERIFY(CredReadW(target.c_str(), CRED_TYPE_GENERIC, 0, &saved));
+        const auto persistence = saved->Persist;
+        CredFree(saved);
+        QCOMPARE(persistence, DWORD{CRED_PERSIST_LOCAL_MACHINE});
 
         store = MinifluxKeyring::platform();
         QCOMPARE(store->read(slot), sample);
