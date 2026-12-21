@@ -33,7 +33,7 @@ Rectangle {
         else {
             list.cancelFlick()
             scrollMark.stop()
-            App.markScrolledRows(0) // discard the preceding viewport
+            App.resetVisibleRows()
         }
     }
     property var currentArticleId: 0
@@ -303,11 +303,11 @@ Rectangle {
         }
 
         function finishReflow() {
+            const pending = scrollMark.running
             restoreAnchor()
-            // Repositioning is not a scroll. Rows outside the new, possibly
-            // shorter viewport must not count toward the next read batch.
-            scrollMark.stop()
-            App.markScrolledRows(0)
+            // Only a scroll that preceded the reflow can have passed any rows.
+            if (!pending) scrollMark.stop()
+            App.resetVisibleRows(pending ? Math.floor((contentY - originY) / pane.rowHeight) : 0)
             noteViewport()
         }
 

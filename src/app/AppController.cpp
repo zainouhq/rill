@@ -574,6 +574,16 @@ void AppController::noteVisibleRows(int first, int end) {
         if (!m_articles.isReadAt(i)) m_seenArticles.insert(m_articles.articleIdAt(i));
 }
 
+void AppController::resetVisibleRows(int passed) {
+    // Discard the old viewport without writing. Keep only IDs already
+    // scrolled past if the user's last scroll is still awaiting its timer.
+    const auto seen = std::exchange(m_seenArticles, {});
+    for (int i = 0; i < std::min(passed, m_articles.count()); ++i) {
+        const auto id = m_articles.articleIdAt(i);
+        if (seen.contains(id)) m_seenArticles.insert(id);
+    }
+}
+
 void AppController::markScrolledRows(int passed) {
     const auto seen = std::exchange(m_seenArticles, {});
     // Take one snapshot of the account preferences and publish one model update

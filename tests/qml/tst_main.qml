@@ -1411,8 +1411,14 @@ TestCase {
             return result
         }
         try {
-            status.text = ""
             App.settings.compactList = true
+            // Quick Test disables local providers. Exercise the real footer
+            // with a synthetic sync and the message it leaves behind.
+            status.refreshing = true
+            compare(status.text, "Refreshing…")
+            verify(status.visible && !hints.visible)
+            status.refreshing = false
+            status.text = ""
             tryVerify(() => hints.visible && labels().includes("Navigate"))
             verify(!labels().includes("Read") && !labels().includes("Star"))
             keyClick(Qt.Key_J)
@@ -1439,11 +1445,6 @@ TestCase {
             verify(!hints.visible)
             win.banner.hide()
 
-            // Local sync providers are disabled in Quick Test. Exercise each
-            // presentation with a synthetic status in the real footer.
-            status.refreshing = true
-            verify(!hints.visible)
-            status.refreshing = false
             pending.text = "3 pending"
             verify(!hints.visible)
             pending.text = ""

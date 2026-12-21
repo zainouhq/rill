@@ -146,6 +146,31 @@ TestCase {
         compare(win.height, height)
         verify(TestSeed.capture(win, name + "-" + width + "x" + height), "Could not capture " + name)
     }
+    function checkCompact(win, lead) {
+        try {
+            App.settings.compactList = true
+            const rows = checkReader(win, lead, 2)
+            if (Style.desktop.platform === "omarchy") compare(Style.rowHeight, 47)
+            verify(Style.rowHeight >= 47 && Style.rowHeight < Style.desktop.standardRowHeight)
+            verify(findChild(win.contentItem, "shortcutHints").visible)
+            tryVerify(() => rows.itemAtIndex(11) && rows.itemAtIndex(11).y + Style.rowHeight <= rows.contentY + rows.height)
+            for (let i = 0; i < 12; ++i) {
+                const row = rows.itemAtIndex(i)
+                verify(row && row.y >= rows.contentY && row.y + row.height <= rows.contentY + rows.height)
+                const title = findChild(row, "storyTitle")
+                const source = findChild(row, "storySource")
+                const time = findChild(row, "storyTime")
+                compare(title.lineCount, 1)
+                verify(title.visible && source.visible && time.visible && !time.truncated)
+                verify(!findChild(row, "storySummary").visible)
+                verify(title.mapToItem(source, 0, title.paintedHeight).y <= 0)
+                verify(source.mapToItem(row, 0, source.paintedHeight).y < row.height)
+            }
+            if (Style.desktop.platform === "omarchy") capture(win, "compact")
+        } finally {
+            App.settings.compactList = false
+        }
+    }
     function test_desktopCapture() {
         // Exercise the host profile before installing the synthetic Omarchy theme.
         verify(TestSeed.setTheme(false, 12))
@@ -190,31 +215,12 @@ TestCase {
         capture(win, "stories")
         rows.positionViewAtBeginning()
         tryVerify(() => rows.atYBeginning)
-        try {
-            App.settings.compactList = true
-            checkReader(win, lead, 2)
-            compare(Style.rowHeight, 47)
-            tryVerify(() => rows.itemAtIndex(11) && rows.itemAtIndex(11).y + 47 <= rows.contentY + rows.height)
-            for (let i = 0; i < 12; ++i) {
-                const row = rows.itemAtIndex(i)
-                verify(row && row.y >= rows.contentY && row.y + row.height <= rows.contentY + rows.height)
-                const title = findChild(row, "storyTitle")
-                const source = findChild(row, "storySource")
-                const time = findChild(row, "storyTime")
-                compare(title.lineCount, 1)
-                verify(title.visible && source.visible && time.visible && !time.truncated)
-                verify(!findChild(row, "storySummary").visible)
-                verify(title.mapToItem(source, 0, title.paintedHeight).y <= 0)
-                verify(source.mapToItem(row, 0, source.paintedHeight).y < row.height)
-            }
-            capture(win, "compact")
-        } finally {
-            App.settings.compactList = false
-        }
+        checkCompact(win, lead)
         for (const platform of ["macos", "windows"]) {
             preview = platform
             checkReader(win, lead, 2)
             checkProfileText(win)
+            checkCompact(win, lead)
         }
         preview = ""
         compare(Style.desktop.platform, "omarchy")

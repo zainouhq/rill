@@ -90,6 +90,7 @@ public:
     Q_INVOKABLE void openInBrowser(const QString& url, bool background);
     Q_INVOKABLE void copyLink(const QString& url);
     Q_INVOKABLE void noteVisibleRows(int first, int end);
+    Q_INVOKABLE void resetVisibleRows(int passed = 0);
     Q_INVOKABLE void markScrolledRows(int passed);
     Q_INVOKABLE bool markReadOnScroll(qint64 accountId);
     Q_INVOKABLE void setMarkReadOnScroll(qint64 accountId, bool on);

@@ -313,7 +313,15 @@ TestCase {
             const beforeUnread = unreadIds()
             const count = App.unreadCountInView(5, bulkFeed)
             compare(App.settings.compactList, false)
-            App.settings.compactList = true
+            keyClick(Qt.Key_Comma, Qt.ControlModifier)
+            tryCompare(win.parts.settings, "open", true)
+            for (let i = 0; i < 20 && win.activeFocusItem.glyph !== "Ultra-compact"; ++i) keyClick(Qt.Key_Tab)
+            compare(win.activeFocusItem.glyph, "Ultra-compact")
+            keyClick(Qt.Key_Return)
+            tryCompare(App.settings, "compactList", true)
+            keyClick(Qt.Key_Escape)
+            tryCompare(win.parts.settings, "visible", false)
+            tryCompare(win.parts.list, "activeFocus", true)
             for (const size of [12, 20, 12]) {
                 verify(TestSeed.setTheme(size === 12, size))
                 wait(650) // include a complete read-on-scroll debounce after each reflow
@@ -332,6 +340,8 @@ TestCase {
             const next = App.articles.articleIdAt(1486)
             keyClick(Qt.Key_J)
             compare(win.currentArticleId, next)
+            readers.waitForDocument(win.parts.view)
+            compare(win.parts.view.info.id, next)
         } finally {
             App.setMarkReadOnScroll(account, marking)
             if (App.settings.compactList) App.settings.compactList = false
@@ -360,6 +370,8 @@ TestCase {
             compare(rows.indexAt(10, rows.contentY + rows.height - 1), 2)
             // Jump before a debounce could clear the former compact viewport.
             rows.positionViewAtIndex(40, ListView.Beginning)
+            // A second resize must retain the real jump still awaiting its debounce.
+            App.settings.compactList = true
             tryVerify(() => App.articles.isReadAt(2))
             verify(!App.articles.isReadAt(3) && !App.articles.isReadAt(4))
             compare(App.unreadCountInView(5, bulkFeed), 117)
