@@ -17,6 +17,9 @@
 #include <QWebEngineUrlScheme>
 #include <QWebEngineUrlSchemeHandler>
 #include <algorithm>
+#ifdef Q_OS_WIN
+#include "WindowsFile.h"
+#endif
 
 namespace rill {
 
@@ -78,9 +81,10 @@ class Handler : public QWebEngineUrlSchemeHandler {
 public:
     explicit Handler(OfflineImageCache* cache) : QWebEngineUrlSchemeHandler(cache), m_cache(cache) {}
     void requestStarted(QWebEngineUrlRequestJob* job) override {
-        const auto copy = job->requestMethod() == "GET" ? m_cache->open(job->requestUrl()) : std::nullopt;
-        auto* file = copy ? new QFile(copy->path, job) : nullptr;
-        if (!file || !file->open(QIODevice::ReadOnly)) return job->fail(QWebEngineUrlRequestJob::UrlNotFound);
+        auto copy = job->requestMethod() == "GET" ? m_cache->open(job->requestUrl()) : std::nullopt;
+        if (!copy) return job->fail(QWebEngineUrlRequestJob::UrlNotFound);
+        auto* file = copy->file.release();
+        file->setParent(job);
         m_cache->noteServed();
         // Never reused from Chromium's caches: each load passes the article's image policy, so
         // a later document in the same view cannot show a copy it may not load.
@@ -105,11 +109,18 @@ void OfflineImageCache::registerScheme() {
 }
 
 QString OfflineImageCache::directoryFor(const QString& cacheRoot, const QString& libraryPath) {
-    // The same library by any of its paths (a symlink, a relative --db) shares its copies.
-    const QFileInfo info(libraryPath);
-    const QString canonical = info.canonicalFilePath();
-    const QString path = libraryPath == u":memory:" ? libraryPath : !canonical.isEmpty() ? canonical : info.absoluteFilePath();
-    const QByteArray id = QCryptographicHash::hash(path.toUtf8(), QCryptographicHash::Sha256).toHex().left(16);
+    // A hard link can become the name SQLite uses after a clean restart. Its
+    // images still belong to the same library, even when opened offline.
+    QString key;
+#ifdef Q_OS_WIN
+    if (libraryPath != u":memory:") key = windowsFileId(libraryPath);
+#endif
+    if (key.isEmpty()) {
+        const QFileInfo info(libraryPath);
+        const QString canonical = info.canonicalFilePath();
+        key = libraryPath == u":memory:" ? libraryPath : !canonical.isEmpty() ? canonical : info.absoluteFilePath();
+    }
+    const QByteArray id = QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha256).toHex().left(16);
     return cacheRoot + u"/offline-images/"_s + QString::fromLatin1(id);
 }
 
@@ -188,16 +199,30 @@ std::optional<OfflineImageCache::Copy> OfflineImageCache::open(const QUrl& url) 
     const QString key = match.captured(1) + u'/' + match.captured(2);
     const auto it = m_entries.find(key);
     if (it == m_entries.end()) return std::nullopt;
-    QFile file(it->path);
-    if (!file.open(QIODevice::ReadOnly)) {   // removed behind our back
+    auto file = std::make_unique<QFile>(it->path);
+    if (!file->open(QIODevice::ReadOnly)) {   // removed behind our back
         remove(key);
         emit changed();
         return std::nullopt;
     }
     // The file's time is the copy's last use, so the order survives a restart.
     it->lastUsed = now();
-    file.setFileTime(QDateTime::fromMSecsSinceEpoch(it->lastUsed), QFileDevice::FileModificationTime);
-    return Copy{it->path, mimeFor(QFileInfo(it->path).suffix())};
+    const auto used = QDateTime::fromMSecsSinceEpoch(it->lastUsed);
+#ifdef Q_OS_WIN
+    // SetFileTime needs write access to the attributes. Keep the WebEngine
+    // device read-only and never create or truncate a missing copy.
+    QFile stamp(it->path);
+    if (stamp.open(QIODevice::ReadWrite | QIODevice::ExistingOnly))
+        stamp.setFileTime(used, QFileDevice::FileModificationTime);
+    // A clear, eviction or orphan sweep can retire a file while WebEngine has it
+    // open. Retry removal after the handle closes, unless a new copy took its place.
+    connect(file.get(), &QObject::destroyed, this, [this, key, path = it->path] {
+        if (m_entries.value(key).path != path) QFile::remove(path);
+    });
+#else
+    file->setFileTime(used, QFileDevice::FileModificationTime);
+#endif
+    return Copy{std::move(file), mimeFor(QFileInfo(it->path).suffix())};
 }
 
 void OfflineImageCache::cachePage(qint64 articleId) { enqueue(articleId, Mode::Evict); }
@@ -269,8 +294,24 @@ void OfflineImageCache::pageChanged(qint64 articleId, const QSet<QString>& befor
 }
 
 void OfflineImageCache::startNext() {
+    // A fill gives the newest saves first claim on space, whatever the response order.
+    // Leave early replies in their slots so at most kParallel images are buffered.
+    // Opening a page promotes its jobs, which need not wait for a background fill.
+    const bool busy = !m_running.isEmpty();
+    for (;;) {
+        auto ready = std::find_if(m_running.cbegin(), m_running.cend(), [](const Job& job) {
+            return job.mode == Mode::Evict && job.reply->isFinished();
+        });
+        if (ready == m_running.cend())
+            ready = std::find_if(m_running.cbegin(), m_running.cend(), [](const Job& job) { return job.mode == Mode::Fill; });
+        if (ready == m_running.cend() || !ready->reply->isFinished()) break;
+        finished(m_running.takeAt(ready - m_running.cbegin()));
+    }
     while (m_running.size() < kParallel && !m_queue.isEmpty()) {
-        const Job job = m_queue.takeFirst();
+        // A stalled fill can hold even its completed replies. Leave one slot
+        // for the next page the reader opens, within the same memory limit.
+        if (m_running.size() == kParallel - 1 && m_queue.first().mode == Mode::Fill) break;
+        Job job = m_queue.takeFirst();
         QNetworkRequest request(job.url);
         request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
         request.setMaximumRedirectsAllowed(5);
@@ -281,25 +322,24 @@ void OfflineImageCache::startNext() {
         if (job.referrer.isValid()) request.setRawHeader("Referer", job.referrer.toEncoded());
         request.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
         request.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
+        request.setAttribute(QNetworkRequest::AutoDeleteReplyOnFinishAttribute, false);
         QNetworkReply* reply = m_nam->get(request);
-        m_running.insert(reply, job);
+        job.reply = reply;
+        m_running.append(job);
         const auto tooLarge = [this, reply] {
-            if (!m_running.contains(reply)) return;
             if (reply->bytesAvailable() > m_maxImageBytes || reply->header(QNetworkRequest::ContentLengthHeader).toLongLong() > m_maxImageBytes)
                 reply->abort();
         };
         connect(reply, &QNetworkReply::metaDataChanged, this, tooLarge);
         connect(reply, &QNetworkReply::readyRead, this, tooLarge);
-        connect(reply, &QNetworkReply::finished, this, [this, reply] { finished(reply); });
+        connect(reply, &QNetworkReply::finished, this, &OfflineImageCache::startNext);
     }
+    if (busy && m_running.isEmpty()) emit downloadsFinished();
 }
 
-void OfflineImageCache::finished(QNetworkReply* reply) {
+void OfflineImageCache::finished(const Job& job) {
+    QNetworkReply* reply = job.reply;
     reply->deleteLater();
-    const auto it = m_running.find(reply);
-    if (it == m_running.end()) return;   // stopped: nothing it brought is kept
-    const Job job = *it;
-    m_running.erase(it);
     m_pending.remove(job.key);
     const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     QByteArray data;
@@ -310,8 +350,6 @@ void OfflineImageCache::finished(QNetworkReply* reply) {
     }
     if (type.isEmpty()) m_failedAt.insert(job.key, now());
     else store(job, data, type.toLatin1());
-    startNext();
-    if (m_queue.isEmpty() && m_running.isEmpty()) emit downloadsFinished();
 }
 
 void OfflineImageCache::store(const Job& job, const QByteArray& data, const QByteArray& mimeType) {
@@ -426,22 +464,23 @@ void OfflineImageCache::cancel(const QSet<QString>& keys) {
     if (keys.isEmpty() || !m_pending.intersects(keys)) return;
     m_queue.removeIf([&](const Job& job) { return keys.contains(job.key); });
     QList<QNetworkReply*> stopped;
-    for (auto it = m_running.begin(); it != m_running.end();) {
-        if (keys.contains(it->key)) { stopped.append(it.key()); it = m_running.erase(it); }
-        else ++it;
+    m_running.removeIf([&](const Job& job) {
+        if (!keys.contains(job.key)) return false;
+        stopped.append(job.reply);
+        return true;
+    });
+    m_pending.subtract(keys);
+    for (QNetworkReply* reply : stopped) {
+        reply->disconnect(this);
+        reply->abort();
+        reply->deleteLater();   // a finished fill may still be waiting for its turn
     }
-    for (const QString& key : keys) m_pending.remove(key);
-    for (QNetworkReply* reply : stopped) reply->abort();
-    startNext();
     if (m_queue.isEmpty() && m_running.isEmpty()) emit downloadsFinished();
+    else startNext();
 }
 
 void OfflineImageCache::stopDownloads() {
-    const bool busy = !m_queue.isEmpty() || !m_running.isEmpty();
-    m_queue.clear();
-    m_pending.clear();
-    for (QNetworkReply* reply : std::exchange(m_running, {}).keys()) reply->abort();
-    if (busy) emit downloadsFinished();
+    cancel(m_pending);
 }
 
 void OfflineImageCache::clear() { removeAll(); }

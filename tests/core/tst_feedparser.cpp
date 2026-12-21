@@ -441,6 +441,13 @@ second line</summary></entry>
         r = FeedParser::parse("<rss version=\"2.0\"><channel><title>caf\xC3\xA9</title></channel></rss>", QUrl("https://e.com/f"));
         QCOMPARE(r.feed.title, QString::fromUtf8("café"));
     }
+    void legacyXmlDeclarationOutranksHttpCharset() {
+        const QByteArray xml = "<?xml version='1.0' encoding = 'WINDOWS-1251'?><rss><channel>"
+                               "<title>\xcf\xf0\xe8\xe2\xe5\xf2</title></channel></rss>";
+        const auto r = FeedParser::parse(xml, QUrl("https://e.com/f"), "windows-1252");
+        QVERIFY2(r.ok, qPrintable(r.error));
+        QCOMPARE(r.feed.title, QStringLiteral("Привет"));
+    }
     void oversizedDatesAreRejectedQuickly() {
         // A feed-controlled "date" must not drive the RFC 822 regex into heavy backtracking.
         QElapsedTimer t; t.start();

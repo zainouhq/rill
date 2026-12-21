@@ -1,5 +1,6 @@
 #include <QtTest>
 #include <QDir>
+#include <QUrl>
 #include "LaunchArgument.h"
 
 class tst_launchargument : public QObject {
@@ -57,14 +58,16 @@ private slots:
             QVERIFY(!isLibraryQuery({"rill", arg, "search"}));
     }
     void fileUriIsImportOpml() {
-        const LaunchArgument a = classifyLaunchArgument("file:///tmp/a.opml");
+        const auto path = QDir::temp().filePath("Café A.opml");
+        const LaunchArgument a = classifyLaunchArgument(QUrl::fromLocalFile(path).toString(QUrl::FullyEncoded));
         QCOMPARE(a.kind, LaunchArgument::ImportOpml);
-        QCOMPARE(a.value, QString("/tmp/a.opml"));
+        QCOMPARE(a.value, path);
     }
     void localPathIsImportOpmlCaseInsensitive() {
-        const LaunchArgument a = classifyLaunchArgument("/tmp/B.OPML");
+        const auto path = QDir::temp().filePath("B.OPML");
+        const LaunchArgument a = classifyLaunchArgument(QDir::toNativeSeparators(path));
         QCOMPARE(a.kind, LaunchArgument::ImportOpml);
-        QCOMPARE(a.value, QString("/tmp/B.OPML"));
+        QCOMPARE(a.value, path);
     }
     void relativeOpmlPathIsMadeAbsolute() {
         // The running instance resolves paths against its own cwd, not the launcher's.

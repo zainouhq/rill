@@ -3,6 +3,9 @@
 #include <QHash>
 #include <QSet>
 #include <QStringDecoder>
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
 
 namespace rill::HtmlText {
 
@@ -216,10 +219,32 @@ QString stripMarkup(const QString& html, bool titleTagsOnly) {
 
 } // namespace
 
+std::optional<QString> decodeCharset(const QByteArray& bytes, const QByteArray& charset) {
+#ifdef Q_OS_WIN
+    // Qt's MSVC builds without ICU lack these single-byte codecs. Use the named
+    // code page regardless of the machine's language or default ANSI code page.
+    const auto name = charset.toLower();
+    if ((name.startsWith("windows-125") && name.size() == 12) || (name.startsWith("cp125") && name.size() == 6)) {
+        const int digit = name.back() - '0';
+        if (digit >= 0 && digit <= 8 && !bytes.isEmpty() && bytes.size() <= INT_MAX) {
+            QString text(bytes.size(), Qt::Uninitialized);
+            const int count = MultiByteToWideChar(1250 + digit, 0, bytes.constData(), int(bytes.size()),
+                                                   reinterpret_cast<wchar_t*>(text.data()), int(text.size()));
+            if (count > 0) {
+                text.truncate(count);
+                return text;
+            }
+        }
+    }
+#endif
+    if (QStringDecoder decoder(charset); decoder.isValid()) return QString(decoder(bytes));
+    return std::nullopt;
+}
+
 // Browsers' order: a byte order mark, then the Content-Type charset, then a <meta> declaration.
 QString decode(const QByteArray& bytes, const QByteArray& charset) {
     if (!charset.isEmpty() && !QStringConverter::encodingForData(bytes))
-        if (QStringDecoder decoder(charset); decoder.isValid()) return decoder.decode(bytes);
+        if (auto text = decodeCharset(bytes, charset)) return *text;
     QStringDecoder decoder = QStringDecoder::decoderForHtml(bytes);
     return decoder.isValid() ? QString(decoder.decode(bytes)) : QString::fromUtf8(bytes);
 }

@@ -10,8 +10,12 @@ endif()
 # loopback WebDAV server. Research code in Python, run so its evidence stays reproducible.
 find_package(Python3 3.9 COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
+    if(WIN32)
+        # The folder transport needs POSIX directory fsync. Keep the loopback WebDAV scenarios.
+        set(prototype_options --transport webdav)
+    endif()
     add_test(NAME tst_readlatersync_prototype
-             COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/readlater-sync/run_scenarios.py")
+             COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/readlater-sync/run_scenarios.py" ${prototype_options})
     set_tests_properties(tst_readlatersync_prototype PROPERTIES TIMEOUT 180)
 else()
     message(STATUS "Python 3.9 or later not found: tst_readlatersync_prototype (RILL-56 sync prototype) is not registered")
