@@ -38,8 +38,12 @@ Rectangle {
             compare(root.underneath, 0)
         }
         function test_messageIsPlainText() {
-            const label = banner.childAt(16 + 4, 18)
-            verify(label.text.indexOf("<b>X</b>") >= 0)
+            const warning = banner.children.find(child => child instanceof Icon)
+            verify(warning.visible && warning.ready)
+            compare(warning.source, Icons.warning)
+            const label = banner.children.find(child => child.text === banner.text)
+            verify(label && label.x >= warning.x + warning.width)
+            compare(label.text, "Sign-in expired for <b>X</b>")
             compare(label.textFormat, Text.PlainText)
         }
     }

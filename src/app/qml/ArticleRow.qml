@@ -41,18 +41,18 @@ Item {
     // Behind-row icons.
     Item {
         anchors.fill: parent
-        Text {
+        Icon {
             anchors.verticalCenter: parent.verticalCenter; x: 20
-            text: row.model.isRead ? Icons.circle : Icons.check
-            color: Theme.accent; font.family: Theme.fontFamily; font.pixelSize: Style.px(16)
+            source: row.model.isRead ? Icons.circle : Icons.check
+            color: Theme.accent; size: 20
             opacity: row.offset > 0 ? row.revealProgress : 0
             scale: row.offset > 0 ? (row.overshoot ? 1.15 : 0.6 + 0.4 * row.revealProgress) : 0.6
             Behavior on scale { NumberAnimation { duration: Style.d(40) } }
         }
-        Text {
+        Icon {
             anchors.verticalCenter: parent.verticalCenter; anchors.right: parent.right; anchors.rightMargin: 20
-            text: row.model.isStarred ? Icons.starOutline : Icons.star
-            color: Theme.yellow; font.family: Theme.fontFamily; font.pixelSize: Style.px(16)
+            source: row.model.isStarred ? Icons.starOutline : Icons.star
+            color: Theme.yellow; size: 20
             opacity: row.offset < 0 ? row.revealProgress : 0
             scale: row.offset < 0 ? (row.overshoot ? 1.15 : 0.6 + 0.4 * row.revealProgress) : 0.6
             Behavior on scale { NumberAnimation { duration: Style.d(40) } }
@@ -87,9 +87,17 @@ Item {
             Row {
                 width: parent.width; spacing: 6
                 Text { text: row.model.feedTitle || ""; textFormat: Text.PlainText; color: Theme.darkForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(11); elide: Text.ElideRight
-                       width: parent.width - stamp.width - 6 - (hiddenTag.visible ? hiddenTag.width + 6 : 0) }
+                       width: Math.max(0, parent.width - stamp.width - 6 - (hiddenTag.visible ? hiddenTag.width + 6 : 0)) }
                 // Shown only while Settings lists hidden articles.
-                Text { id: hiddenTag; objectName: "hiddenTag"; visible: row.model.hiddenByRule === true; text: Icons.eyeSlash + " Hidden"; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11) }
+                Text {
+                    id: hiddenTag
+                    objectName: "hiddenTag"
+                    visible: row.model.hiddenByRule === true
+                    text: "Hidden"; leftPadding: eye.width + 4
+                    font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(11)
+                    color: Theme.darkForeground
+                    Icon { id: eye; anchors.verticalCenter: parent.verticalCenter; source: Icons.eyeSlash; size: 14; color: hiddenTag.color }
+                }
                 Text { id: stamp; text: Style.relativeTime(row.model.publishedAt); color: Theme.darkForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(11) }
             }
             // highlightedTitle is escaped HTML with <b> around search matches; anything else is plain text.
@@ -98,7 +106,7 @@ Item {
                    color: row.model.isRead ? Theme.foreground : Theme.brightForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13); wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight }
             Text { width: parent.width; text: row.model.summary || ""; textFormat: Text.PlainText; color: Theme.lightForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(11); elide: Text.ElideRight }
         }
-        Text { id: star; anchors.right: parent.right; anchors.rightMargin: 10; y: 12; text: Icons.star; color: Theme.yellow; font.family: Theme.fontFamily; font.pixelSize: Style.px(11)
+        Icon { id: star; anchors.right: parent.right; anchors.rightMargin: 10; y: 10; source: Icons.star; size: 14; color: Theme.yellow
                opacity: row.model.isStarred ? 1 : 0; Behavior on opacity { NumberAnimation { duration: Style.d(Style.dot) } } }
         Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.withAlpha(Theme.foreground, 0.08) }
 

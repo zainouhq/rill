@@ -196,9 +196,20 @@ Rectangle {
         highlightMoveDuration: Style.d(Style.selectionMove)
         highlightResizeDuration: 0
         highlight: Rectangle { color: Style.desktop.selectionFill; radius: Style.desktop.selectionRadius }
-        add: Transition { NumberAnimation { properties: "opacity"; from: 0; to: 1; duration: Style.d(Style.folder); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.almostLinear } }
-        remove: Transition { NumberAnimation { properties: "opacity"; to: 0; duration: Style.d(Style.fade) } }
-        displaced: Transition { NumberAnimation { properties: "y"; duration: Style.d(Style.folder); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeInOutCubic } }
+        // A zero-duration ListView transition can leave a removed feed covering the next folder.
+        // Skip new transitions in reduced motion and let any in flight finish normally.
+        add: Transition {
+            enabled: !Style.reduceMotion
+            NumberAnimation { properties: "opacity"; from: 0; to: 1; duration: Style.folder; easing.type: Easing.BezierSpline; easing.bezierCurve: Style.almostLinear }
+        }
+        remove: Transition {
+            enabled: !Style.reduceMotion
+            NumberAnimation { properties: "opacity"; to: 0; duration: Style.fade }
+        }
+        displaced: Transition {
+            enabled: !Style.reduceMotion
+            NumberAnimation { properties: "y"; duration: Style.folder; easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeInOutCubic }
+        }
         delegate: SidebarRow {
             width: ListView.view.width
             selected: pane.reordering && pane.sourceKind === model.viewKind && pane.sourceId === model.itemId
@@ -340,9 +351,10 @@ Rectangle {
         property bool editable: false
         property bool canRefresh: true
         property string error: ""
-        background: Rectangle { implicitWidth: 220; color: Theme.darkBackground; border.width: 1; border.color: Theme.withAlpha(Theme.foreground, Style.borderAlpha) }
-        StyledItem { text: feedMenu.error; visible: feedMenu.isFeed && feedMenu.error !== ""; enabled: false; implicitWidth: 220; textColor: Theme.red }
+        background: Rectangle { implicitWidth: Style.fit(220); color: Theme.darkBackground; border.width: 1; border.color: Theme.withAlpha(Theme.foreground, Style.borderAlpha) }
+        StyledItem { icon.source: Icons.warning; text: feedMenu.error; visible: feedMenu.isFeed && feedMenu.error !== ""; enabled: false; implicitWidth: Style.fit(220); textColor: Theme.red }
         StyledItem {
+            icon.source: Icons.refresh
             text: feedMenu.isFolder ? "Refresh folder" : feedMenu.error !== "" ? "Retry now" : "Refresh"
             visible: feedMenu.isFeed || feedMenu.isFolder
             enabled: !feedMenu.isFolder || feedMenu.canRefresh
@@ -355,18 +367,23 @@ Rectangle {
             required property string mode
             required property string label
             visible: feedMenu.isFeed
-            text: "Default: " + label + (feedMenu.readingMode === mode ? " ✓" : "")
+            text: "Default: " + label
+            Accessible.checkable: true
+            Accessible.checked: feedMenu.readingMode === mode
+            icon.source: Accessible.checked ? Icons.check : ""
             onTriggered: App.openFeedMenuAction(feedMenu.feedId, "reading:" + mode)
         }
         ReadingChoice { mode: "feed"; label: "Feed" }
         ReadingChoice { mode: "reader"; label: "Reader" }
         ReadingChoice { mode: "website"; label: "Website" }
         StyledItem {
+            icon.source: Icons.pencil
             text: feedMenu.isFeed ? "Edit subscription…" : "Edit folder…"
             visible: feedMenu.editable || feedMenu.remoteEdit
             onTriggered: pane.manageRequested(feedMenu.isFeed ? 5 : 4, feedMenu.feedId, false, 0)
         }
         StyledItem {
+            icon.source: Icons.list
             text: "Reorder…"
             visible: feedMenu.editable
             onTriggered: {
@@ -376,11 +393,13 @@ Rectangle {
             }
         }
         StyledItem {
+            icon.source: Icons.folder
             text: feedMenu.isFolder ? "New subfolder…" : "New folder…"
             visible: feedMenu.editable || (!feedMenu.isFeed && !feedMenu.isFolder && !feedMenu.isTag)
             onTriggered: pane.manageRequested(4, 0, false, feedMenu.isFolder ? feedMenu.feedId : 0)
         }
         StyledItem {
+            icon.source: Icons.trash
             text: feedMenu.isFeed ? "Remove subscription…" : "Remove folder…"
             visible: feedMenu.editable || feedMenu.remoteRemove
             onTriggered: {
@@ -388,8 +407,8 @@ Rectangle {
                 else pane.manageRequested(4, feedMenu.feedId, true, 0)
             }
         }
-        StyledItem { text: "Collapse / expand"; visible: feedMenu.isFolder; onTriggered: App.sidebar.toggleFolder(feedMenu.feedId) }
-        StyledItem { text: "Rename tag…"; visible: feedMenu.isTag; onTriggered: pane.tagManageRequested(feedMenu.feedId, false) }
-        StyledItem { text: "Delete tag…"; visible: feedMenu.isTag; onTriggered: pane.tagManageRequested(feedMenu.feedId, true) }
+        StyledItem { icon.source: Icons.folderOpen; text: "Collapse / expand"; visible: feedMenu.isFolder; onTriggered: App.sidebar.toggleFolder(feedMenu.feedId) }
+        StyledItem { icon.source: Icons.pencil; text: "Rename tag…"; visible: feedMenu.isTag; onTriggered: pane.tagManageRequested(feedMenu.feedId, false) }
+        StyledItem { icon.source: Icons.trash; text: "Delete tag…"; visible: feedMenu.isTag; onTriggered: pane.tagManageRequested(feedMenu.feedId, true) }
     }
 }

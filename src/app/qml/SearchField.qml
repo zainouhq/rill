@@ -15,11 +15,12 @@ Rectangle {
     function focusInput() { input.forceActiveFocus(); input.selectAll() }
 
     Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.withAlpha(Theme.foreground, Style.borderAlpha) }
-    Text { x: 12; anchors.verticalCenter: parent.verticalCenter; text: Icons.search; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(12) }
+    Icon { id: searchIcon; x: 10; anchors.verticalCenter: parent.verticalCenter; source: Icons.search; color: Theme.darkForeground }
     TextInput {
         id: input
-        anchors { left: parent.left; right: exact.left; leftMargin: 32; rightMargin: 6; verticalCenter: parent.verticalCenter }
-        color: Theme.brightForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(13)
+        anchors { left: searchIcon.right; right: exact.left; leftMargin: 6; rightMargin: 6; verticalCenter: parent.verticalCenter }
+        color: Theme.brightForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13)
+        Accessible.name: "Search"
         selectionColor: Theme.selection; selectedTextColor: Theme.brightForeground
         clip: true
         enabled: field.open      // a collapsed field must not keep focus or swallow keystrokes
@@ -39,9 +40,7 @@ Rectangle {
         active: field.articles.exactSearch
         label: "Match whole words only (" + KeyMap.label("Ctrl+E") + ")"
         Accessible.role: Accessible.CheckBox
-        Accessible.name: label
         Accessible.checked: active
-        Accessible.onPressAction: clicked()
         onClicked: {
             field.articles.exactSearch = !active
             input.forceActiveFocus()

@@ -4,6 +4,7 @@ import Rill
 
 Item {
     id: button
+    property url iconSource
     property string glyph: ""
     property string label: ""
     property bool active: false
@@ -22,6 +23,9 @@ Item {
     opacity: enabled ? 1 : 0.4
     Behavior on opacity { NumberAnimation { duration: Style.d(Style.hover) } }
     activeFocusOnTab: true
+    Accessible.role: Accessible.Button
+    Accessible.name: label || glyph
+    Accessible.onPressAction: if (enabled && visible) clicked()
     Controls.ToolTip.visible: hover.hovered && label !== ""
     Controls.ToolTip.text: label
     Controls.ToolTip.delay: 600
@@ -29,6 +33,12 @@ Item {
     // Tab inside a dialog or Settings stays there: the nearest ancestor with focusStep() owns the order.
     Keys.onTabPressed: e => e.accepted = Style.tabStep(button, e.modifiers & Qt.ShiftModifier ? -1 : 1)
     Keys.onBacktabPressed: e => e.accepted = Style.tabStep(button, -1)
+    // A focused button owns plain Enter and Space ahead of Main's reading shortcuts.
+    Keys.onShortcutOverride: event => {
+        if (!(event.modifiers & ~Qt.KeypadModifier)
+                && [Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space].includes(event.key))
+            event.accepted = true
+    }
     function activate(event) {
         if (unmodifiedKeysOnly && (event.modifiers & ~Qt.KeypadModifier)) { event.accepted = false; return }
         if (event.isAutoRepeat) return
@@ -53,15 +63,26 @@ Item {
         Behavior on opacity { NumberAnimation { duration: Style.d(Style.hover) } }
     }
     Rectangle { anchors.fill: parent; color: "transparent"; border.width: 1; border.color: Theme.accent; visible: button.activeFocus }
+    Icon {
+        id: icon
+        anchors.centerIn: parent
+        size: Math.min(Style.fit(18), 22, button.width, button.height)
+        source: button.iconSource
+        color: glyphText.color
+        visible: ready
+    }
     Text {
         id: glyphText
+        visible: !icon.ready
+        Accessible.ignored: true
         anchors.centerIn: parent
         width: button.wrapText ? Math.max(0, button.width - 16) : implicitWidth
         wrapMode: button.wrapText ? Text.Wrap : Text.NoWrap
         horizontalAlignment: Text.AlignHCenter
         text: button.glyph
+        textFormat: Text.PlainText
         color: button.accentText ? Theme.accent : Theme.foreground
-        font.family: Theme.fontFamily; font.pixelSize: Style.px(13)
+        font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13)
         Behavior on color { ColorAnimation { duration: Style.d(Style.hover) } }
     }
     HoverHandler { id: hover }

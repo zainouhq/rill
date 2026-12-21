@@ -45,7 +45,7 @@ Dialog {
     Text { width: parent.width; text: "Uses the Google Reader compatible API. Enable it in FreshRSS under Authentication and set an API password."; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11); wrapMode: Text.WordWrap }
     Row {
         spacing: 8; anchors.right: parent.right
-        ToolButton { glyph: Icons.close; label: "Cancel (Esc)"; onClicked: dlg.close() }
-        ToolButton { glyph: dlg.busy ? Icons.refresh : Icons.check; label: dlg.busy ? "Signing in…" : "Sign in (Enter)"; active: true; enabled: !dlg.busy; onClicked: dlg.submit() }
+        ToolButton { iconSource: Icons.close; label: "Cancel (Esc)"; onClicked: dlg.close() }
+        ToolButton { iconSource: dlg.busy ? Icons.refresh : Icons.check; label: dlg.busy ? "Signing in…" : "Sign in (Enter)"; active: true; enabled: !dlg.busy; onClicked: dlg.submit() }
     }
 }

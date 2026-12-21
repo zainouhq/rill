@@ -268,9 +268,11 @@ ApplicationWindow {
         Text {
             anchors.verticalCenter: parent.verticalCenter; x: 12
             width: parent.width - 24; elide: Text.ElideRight
-            text: App.syncing ? Icons.refresh + "  Refreshing…" : (App.statusMessage + (App.pendingCount > 0 ? "  ·  " + App.pendingCount + " pending" : ""))
+            text: App.syncing ? "Refreshing…" : (App.statusMessage + (App.pendingCount > 0 ? "  ·  " + App.pendingCount + " pending" : ""))
+            leftPadding: App.syncing ? refreshIcon.width + 6 : 0
             textFormat: Text.PlainText
-            color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11)
+            color: Theme.darkForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(11)
+            Icon { id: refreshIcon; visible: App.syncing; anchors.verticalCenter: parent.verticalCenter; source: Icons.refresh; size: 14; color: Theme.darkForeground }
         }
     }
 

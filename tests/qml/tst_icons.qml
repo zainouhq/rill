@@ -1,0 +1,158 @@
+import QtQuick
+import QtQuick.Controls.Basic as Controls
+import QtTest
+import Rill
+
+Item {
+    id: root
+    width: 480; height: 240
+
+    // At the window origin so grabImage also covers the device pixels on a Retina display.
+    Rectangle {
+        id: swatch
+        width: 80; height: 80
+        color: "black"
+        Icon { id: sample }
+    }
+    ArticleToolbar {
+        id: bar
+        y: 80
+        width: parent.width
+        info: ({saved: true, canStar: true, canMarkRead: true})
+    }
+    SignalSpy { id: clicks; target: bar; signalName: "tagsRequested" }
+    // Main has reading shortcuts for these same keys.
+    Shortcut { id: page; sequences: ["Space", "Return", "Enter"] }
+    SignalSpy { id: pages; target: page; signalName: "activated" }
+    ToolButton { id: choice; y: 120; width: 80; glyph: "17" }
+    SignalSpy { id: choices; target: choice; signalName: "clicked" }
+    Component { id: sidebarRow; SidebarRow { width: 220; y: 160; index: 0 } }
+
+    TestCase {
+        name: "Icons"
+        when: windowShown
+
+        function test_bundledArtwork_data() {
+            const rows = []
+            for (const name of Object.keys(Icons)) {
+                if (name === "objectName" || typeof Icons[name] === "function") continue
+                rows.push({tag: name, source: Icons[name]})
+            }
+            return rows
+        }
+        function test_bundledArtwork(data) {
+            verify(String(data.source).startsWith("qrc:/"))
+            sample.source = data.source
+            verify(sample.ready)
+            verify(sample.Accessible.ignored)
+            for (const size of [16, 32]) {
+                sample.size = size
+                sample.color = size === 16 ? "red" : "blue"
+                compare(sample.width, size)
+                compare(sample.height, size)
+                const image = grabImage(swatch)
+                let ink = 0
+                for (let y = 0; y < image.height; ++y) {
+                    for (let x = 0; x < image.width; ++x) {
+                        if ((size === 16 ? image.red(x, y) : image.blue(x, y)) > 160) ++ink
+                    }
+                }
+                verify(ink >= size / 2 && ink < image.width * image.height / 2,
+                       "Expected a tinted silhouette for " + data.tag + " at " + size + " px, got " + ink + " pixels")
+            }
+        }
+        function test_iconsWithoutNerdFont() {
+            const button = findChild(bar, "tagsButton")
+            verify(button.visible && button.enabled)
+            verify(String(button.iconSource).startsWith("qrc:/"), "Tags must use a bundled icon")
+            const icon = button.children.find(child => child instanceof Icon)
+            verify(icon.ready)
+            verify(icon.visible)
+            compare(icon.source, Icons.tag)
+            compare(button.Accessible.name, button.label)
+            compare(button.Accessible.role, Accessible.Button)
+            clicks.clear()
+            pages.clear()
+            button.forceActiveFocus()
+            keyClick(Qt.Key_Tab)
+            verify(findChild(bar, "highlightButton").activeFocus)
+            keyClick(Qt.Key_Backtab)
+            verify(button.activeFocus)
+            keyClick(Qt.Key_Return)
+            compare(clicks.count, 1)
+            keyPress(Qt.Key_Space)
+            TestSeed.repeatSpace()
+            TestSeed.repeatSpace()
+            keyRelease(Qt.Key_Space)
+            compare(clicks.count, 2)
+            compare(pages.count, 0)
+        }
+        function test_tooltipAndDisabledAction() {
+            const button = findChild(bar, "tagsButton")
+            clicks.clear()
+            try {
+                mouseMove(button, 10, 10)
+                tryVerify(() => button.Controls.ToolTip.toolTip.visible)
+                compare(button.Controls.ToolTip.toolTip.text, button.label)
+                button.enabled = false
+                tryCompare(button, "opacity", 0.4)
+                mouseClick(button)
+                button.Accessible.pressAction()
+                compare(clicks.count, 0)
+                button.enabled = true
+                mouseClick(button)
+                compare(clicks.count, 1)
+                button.Accessible.pressAction()
+                compare(clicks.count, 2)
+            } finally {
+                mouseMove(root, root.width - 1, root.height - 1)
+                button.enabled = true
+            }
+        }
+        function test_textOnlyAndFallback() {
+            const text = choice.children.find(child => child instanceof Text)
+            try {
+                verify(text.visible && text.Accessible.ignored)
+                compare(text.text, "17")
+                compare(choice.Accessible.name, "17")
+                choice.label = "Reset article typography"
+                choice.glyph = "Reset"
+                choice.iconSource = Icons.refresh
+                verify(!text.visible)
+                choice.iconSource = ""
+                verify(text.visible)
+                compare(text.text, "Reset")
+                compare(choice.Accessible.name, choice.label)
+                choices.clear()
+                mouseClick(choice)
+                compare(choices.count, 1)
+            } finally {
+                choice.iconSource = ""
+                choice.label = ""
+                choice.glyph = "17"
+            }
+        }
+        function test_feedImageAndErrorRecovery() {
+            const feed = {kind: "feed", depth: 0, title: "Test", unreadCount: 1, viewKind: 5,
+                          hasError: false, errorText: "", expanded: false, iconPath: ""}
+            const row = createTemporaryObject(sidebarRow, root, {model: feed})
+            const symbol = row.children.find(child => child instanceof Icon)
+            const favicon = row.children.find(child => child instanceof Image)
+            verify(symbol.visible && symbol.ready)
+            compare(symbol.source, Icons.rss)
+            const path = TestSeed.writeTempFile("feed.ppm", "P3\n1 1\n255\n220 60 90\n")
+            verify(path !== "")
+            row.model = Object.assign({}, feed, {iconPath: path})
+            tryVerify(() => favicon.visible && !symbol.visible)
+            row.model = Object.assign({}, row.model, {hasError: true, errorText: "Timeout"})
+            verify(!favicon.visible && symbol.visible && symbol.ready)
+            compare(symbol.source, Icons.warning)
+            compare(symbol.color, Theme.red)
+            row.model = Object.assign({}, row.model, {hasError: false})
+            verify(favicon.visible && !symbol.visible)
+            row.model = feed
+            verify(symbol.visible && !favicon.visible)
+            compare(symbol.source, Icons.rss)
+        }
+    }
+}

@@ -30,6 +30,54 @@ Item {
         function init() { App.accountFilter = 0; App.viewMode = 0; setTechExpanded(true); App.selectView(3, 0) }
         function cleanup() { setTechExpanded(true); App.selectView(3, 0) }
 
+        function test_folderIconsAfterCollapse_data() {
+            return [{tag: "reduced", reduced: true}, {tag: "reduce during collapse", reduced: false, change: true},
+                    {tag: "animated", reduced: false}]
+        }
+        function test_folderIconsAfterCollapse(data) {
+            const motion = Style.reduceMotion
+            const account = TestSeed.addDesktopLibrary()
+            const list = listView()
+            try {
+                Style.reduceMotion = data.reduced
+                App.accountFilter = account
+                App.viewMode = 1
+                const first = rowOf("folder", "Field journals")
+                verify(first >= 0)
+                function arrow(index) {
+                    tryVerify(() => !!list.itemAtIndex(index))
+                    const icon = find(list.itemAtIndex(index), c => c instanceof Icon)
+                    verify(icon && icon.visible && icon.ready)
+                    compare(icon.source, Icons.chevronRight)
+                    return icon
+                }
+                const folder = arrow(first)
+                tryCompare(folder, "rotation", 90)
+                mouseClick(folder)
+                tryCompare(list, "count", App.sidebar.rowCount())
+                compare(rowOf("folder", "Design"), first + 1)
+                if (data.change) {
+                    tryVerify(() => list.remove.running)
+                    Style.reduceMotion = true
+                }
+                tryCompare(folder, "rotation", 0)
+                // A removed feed must not cover the folder that moved up into its place.
+                tryVerify(() => !Array.from(list.contentItem.children).some(
+                    c => c instanceof SidebarRow && c.index < 0 && c.visible && c.opacity > 0))
+                const next = arrow(first + 1)
+                tryCompare(next.parent, "y", folder.parent.y + folder.parent.height)
+                compare(next.rotation, 90)
+                mouseClick(next)
+                tryCompare(next, "rotation", 0)
+                compare(rowOf("folder", "Computing"), first + 2)
+            } finally {
+                App.accountFilter = 0
+                App.viewMode = 0
+                TestSeed.clearDesktopLibrary(account)
+                Style.reduceMotion = motion
+            }
+        }
+
         function activeWindow(options) {
             const win = createTemporaryObject(windowComponent, root, options || {})
             win.requestActivate()
@@ -1022,7 +1070,10 @@ Item {
             verify(menu.editable); compare(menu.error, "")
             const shown = []
             for (let i = 0; i < menu.count; ++i) if (menu.itemAt(i).visible) shown.push(menu.itemAt(i).text)
-            compare(shown, ["Refresh", "Default: Feed ✓", "Default: Reader", "Default: Website", "Edit subscription…", "Reorder…", "New folder…", "Remove subscription…"])
+            compare(shown, ["Refresh", "Default: Feed", "Default: Reader", "Default: Website", "Edit subscription…", "Reorder…", "New folder…", "Remove subscription…"])
+            verify(menu.itemAt(2).Accessible.checked)
+            compare(menu.itemAt(2).icon.source, Icons.check)
+            verify(!menu.itemAt(4).Accessible.checked)
             const feed = menu.feedId
             try {
                 menu.itemAt(4).triggered()
@@ -1032,7 +1083,11 @@ Item {
                 const beta = listView().itemAtIndex(rowOf("feed", "Beta"))
                 mouseClick(beta, 40, beta.height / 2, Qt.RightButton)
                 tryVerify(() => menu.opened)
-                compare(menu.itemAt(4).text, "Default: Website ✓")
+                compare(menu.itemAt(4).text, "Default: Website")
+                verify(menu.itemAt(4).Accessible.checked)
+                compare(menu.itemAt(4).icon.source, Icons.check)
+                verify(!menu.itemAt(2).Accessible.checked)
+                compare(menu.itemAt(2).icon.source.toString(), "")
             } finally {
                 menu.close()
                 App.openFeedMenuAction(feed, "reading:feed")
@@ -1062,7 +1117,9 @@ Item {
             menu.popup(10, 10); tryVerify(() => menu.opened)
             const shown = []
             for (let i = 0; i < menu.count; ++i) if (menu.itemAt(i).visible) shown.push(menu.itemAt(i))
-            compare(shown.map(it => it.text), [menu.error, "Retry now", "Default: Feed ✓", "Default: Reader", "Default: Website"])   // no Rename/Remove when not editable
+            compare(shown.map(it => it.text), [menu.error, "Retry now", "Default: Feed", "Default: Reader", "Default: Website"])   // no Rename/Remove when not editable
+            compare(shown[0].icon.source, Icons.warning)
+            compare(shown[2].icon.source, Icons.check)
             verify(!shown[0].enabled); verify(shown[0].contentItem.truncated)                      // shown, elided, not clickable
             verify(menu.width <= 260, "menu grew to " + menu.width)
             menu.close(); menu.error = ""

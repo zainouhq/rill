@@ -25,21 +25,21 @@ Rectangle {
         id: actions
         anchors { left: parent.left; leftMargin: 20; verticalCenter: parent.verticalCenter }
         spacing: 4
-        ToolButton { glyph: Icons.reader; label: "Reader View (T)"; active: bar.readerView; enabled: !bar.readerLoading; onClicked: bar.readerToggled() }
-        ToolButton { glyph: Icons.bionic; label: "Bionic Reading (Shift+B)"; active: bar.bionic; onClicked: bar.bionicToggled() }
+        ToolButton { iconSource: Icons.reader; label: "Reader View (T)"; active: bar.readerView; enabled: !bar.readerLoading; onClicked: bar.readerToggled() }
+        ToolButton { iconSource: Icons.bionic; label: "Bionic Reading (Shift+B)"; active: bar.bionic; onClicked: bar.bionicToggled() }
         Item { width: 8; height: 1 }
-        ToolButton { enabled: bar.info.canStar === true; glyph: bar.info.isStarred ? Icons.star : Icons.starOutline; label: enabled ? "Star (S)" : "Starring unavailable for this account"; active: bar.info.isStarred === true; onClicked: bar.starToggled() }
-        ToolButton { enabled: bar.info.canMarkRead === true; glyph: bar.info.isRead ? Icons.circle : Icons.check; label: !enabled ? "Read changes unavailable for this account" : bar.info.isRead ? "Mark unread (M)" : "Mark read (M)"; onClicked: bar.readToggled() }
-        ToolButton { glyph: Icons.bookmark; label: "Read Later (L)"; onClicked: bar.readLaterRequested() }
-        ToolButton { objectName: "tagsButton"; visible: bar.info.saved === true; glyph: Icons.tag; label: "Tags (G)"; onClicked: bar.tagsRequested() }
-        ToolButton { objectName: "highlightButton"; visible: bar.info.saved === true; glyph: Icons.highlight; label: "Highlight the selection (H) · all highlights (Shift+H)"; onClicked: bar.highlightRequested() }
+        ToolButton { enabled: bar.info.canStar === true; iconSource: bar.info.isStarred ? Icons.star : Icons.starOutline; label: enabled ? "Star (S)" : "Starring unavailable for this account"; active: bar.info.isStarred === true; onClicked: bar.starToggled() }
+        ToolButton { enabled: bar.info.canMarkRead === true; iconSource: bar.info.isRead ? Icons.circle : Icons.check; label: !enabled ? "Read changes unavailable for this account" : bar.info.isRead ? "Mark unread (M)" : "Mark read (M)"; onClicked: bar.readToggled() }
+        ToolButton { iconSource: Icons.bookmark; label: "Read Later (L)"; onClicked: bar.readLaterRequested() }
+        ToolButton { objectName: "tagsButton"; visible: bar.info.saved === true; iconSource: Icons.tag; label: "Tags (G)"; onClicked: bar.tagsRequested() }
+        ToolButton { objectName: "highlightButton"; visible: bar.info.saved === true; iconSource: Icons.highlight; label: "Highlight the selection (H) · all highlights (Shift+H)"; onClicked: bar.highlightRequested() }
     }
     Row {
         id: links
         anchors { right: parent.right; rightMargin: 20; verticalCenter: parent.verticalCenter }
         spacing: 4
-        ToolButton { glyph: Icons.link; label: "Copy link (Shift+C)"; onClicked: bar.copyRequested() }
-        ToolButton { glyph: Icons.external; label: "Open in browser (V) · background (B)"; onClicked: bar.openRequested(false) }
+        ToolButton { iconSource: Icons.link; label: "Copy link (Shift+C)"; onClicked: bar.copyRequested() }
+        ToolButton { iconSource: Icons.external; label: "Open in browser (V) · background (B)"; onClicked: bar.openRequested(false) }
     }
     Text {
         anchors { left: actions.right; right: links.left; margins: 8; verticalCenter: parent.verticalCenter }

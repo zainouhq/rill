@@ -225,19 +225,19 @@ Dialog {
                     ToolButton {
                         objectName: "jumpToHighlight"
                         visible: row.modelData.placed === true
-                        glyph: Icons.chevronRight
+                        iconSource: Icons.chevronRight
                         label: "Show in the article (Enter)"
                         onClicked: { dlg.pick(row.index); dlg.jump() }
                     }
                     ToolButton {
                         objectName: "editHighlightNote"
-                        glyph: Icons.pencil
+                        iconSource: Icons.pencil
                         label: "Edit note (E)"
                         onClicked: { dlg.pick(row.index); dlg.startEdit() }
                     }
                     ToolButton {
                         objectName: "removeHighlight"
-                        glyph: Icons.trash
+                        iconSource: Icons.trash
                         label: "Remove highlight (Delete)"
                         onClicked: { dlg.pick(row.index); dlg.remove() }
                     }
@@ -273,7 +273,7 @@ Dialog {
     }
     Row {
         spacing: 8; anchors.right: parent.right
-        ToolButton { glyph: Icons.check; label: "Done (Esc)"; onClicked: dlg.close() }
-        ToolButton { visible: dlg.editingId !== null; glyph: Icons.check; label: "Save note (Enter)"; active: true; onClicked: dlg.saveNote() }
+        ToolButton { iconSource: Icons.check; label: "Done (Esc)"; onClicked: dlg.close() }
+        ToolButton { visible: dlg.editingId !== null; iconSource: Icons.check; label: "Save note (Enter)"; active: true; onClicked: dlg.saveNote() }
     }
 }

@@ -38,13 +38,20 @@ Rectangle {
                  : hover.hovered ? Theme.withAlpha(Theme.foreground, Style.fillHover) : "transparent"
             Behavior on color { ColorAnimation { duration: Style.d(Style.hover) } }
             HoverHandler { id: hover }
-            Text {
+            Icon {
+                id: accountIcon
                 anchors.verticalCenter: parent.verticalCenter; x: 12
-                text: (model.kind === "all" ? Icons.users : model.kind === "readlater" ? Icons.bookmark : model.kind === "local" ? Icons.rss : Icons.globe) + "  " + model.name
-                textFormat: Text.PlainText
+                source: model.kind === "all" ? Icons.users : model.kind === "readlater" ? Icons.bookmark
+                      : model.kind === "local" ? Icons.rss : Icons.globe
                 color: index === list.currentIndex ? Theme.brightForeground : Theme.foreground
-                font.family: Theme.fontFamily; font.pixelSize: Style.px(13)
-                elide: Text.ElideRight; width: Math.max(0, parent.width - 32 - badge.width)
+            }
+            Text {
+                anchors { left: accountIcon.right; leftMargin: 6; right: badge.left; rightMargin: 6; verticalCenter: parent.verticalCenter }
+                text: model.name
+                textFormat: Text.PlainText
+                color: accountIcon.color
+                font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13)
+                elide: Text.ElideRight
             }
             Badge { id: badge; anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter; value: model.unreadCount }
             TapHandler { onTapped: { list.currentIndex = index; pane.select() } }
