@@ -2874,18 +2874,30 @@ TestCase {
         compare(App.viewMode, 1)
     }
     // L3: the Banner (z 40) drew above every modal, whose z only ordered them inside their container.
-    function test_modalsDrawAboveTheBanner() {
-        const win = makeWin(1400, true)
-        const p = win.parts
-        verify(p.settings.parent.z > win.banner.z)
-        p.settings.show()
-        win.banner.show("Sign-in expired for X", "Sign in again")
-        tryCompare(win.banner, "y", 0)
-        tryCompare(p.settings, "opacity", 1)
-        wait(50)
-        const img = grabImage(win.contentItem)
-        verify(Qt.colorEqual(img.pixel(700, 10), Theme.background), "banner painted over Settings: " + img.pixel(700, 10))
-        p.settings.close(); win.banner.hide()
+    function test_modalsDrawAboveTheBanner_data() {
+        return [{tag: "host"}, {tag: "windows", windows: true}]
+    }
+    function test_modalsDrawAboveTheBanner(data) {
+        try {
+            if (data.windows) windowsPreview = true
+            const win = makeWin(1400, true)
+            const p = win.parts
+            verify(p.settings.parent.z > win.banner.z)
+            p.settings.show()
+            win.banner.show("Sign-in expired for X", "Sign in again")
+            tryCompare(win.banner, "y", 0)
+            tryCompare(p.settings, "opacity", 1)
+            // Use one point in the composited window. Cropping the content
+            // item at logical bounds can sample the header on HiDPI screens.
+            const sample = win.banner.mapToItem(null, win.banner.width / 2, 10)
+            tryVerify(() => Qt.colorEqual(TestSeed.windowPixel(win, sample), Theme.background))
+            p.settings.close()
+            tryCompare(p.settings, "visible", false)
+            tryVerify(() => Qt.colorEqual(TestSeed.windowPixel(win, sample), win.banner.color))
+            win.banner.hide()
+        } finally {
+            windowsPreview = false
+        }
     }
     // QD-02: the confirm handler treated "no account pending" as "mark all read", so a second
     // accept (double click on Confirm) after removing an account marked the whole view read.
