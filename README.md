@@ -201,7 +201,7 @@ invalidate it on the server.
 
 ## Build
 
-Requires Qt 6.9+ (Core, Concurrent, Network, Sql, Gui, Quick, QuickControls2, WebEngineCore,
+Requires Qt 6.9+ (Core, Concurrent, Network, Sql, Gui, Quick, QuickControls2, Svg, WebEngineCore,
 WebEngineQuick, plus DBus on Linux) and CMake 3.25+. The tests also need Qt's QuickTest and Test modules; they are
 built by default, and `-DRILL_BUILD_TESTS=OFF` skips them. To install runtime and build
 dependencies on Arch, run:
@@ -222,7 +222,7 @@ The Linux CLI tests use Python 3 with its standard SQLite module.
 
 Run `scripts/check.sh [build-dir]` to validate packaging metadata, configure, build and run
 the tests. On Arch the checks also need `desktop-file-utils`, `appstream` and `libxml2`.
-Install a Nerd Font for the interface icons if your desktop does not include one.
+Rill bundles its interface icons as SVGs. No icon font is required.
 
 ### Linux AppImage (x86_64)
 
@@ -235,8 +235,8 @@ chmod +x Rill-*.AppImage
 ./Rill-*.AppImage
 ```
 
-The AppImage bundles Qt Quick, WebEngine and SQLite. It targets Linux desktops with
-glibc 2.39 or newer, Wayland or X11, and a Nerd Font for icons. Without FUSE, use
+The AppImage bundles Qt Quick, Qt SVG, WebEngine and SQLite. It targets Linux desktops with
+glibc 2.39 or newer and Wayland or X11. Without FUSE, use
 `APPIMAGE_EXTRACT_AND_RUN=1 ./Rill-*.AppImage`.
 
 The two jobs use the same `linux-amd64` runner and container engine. The first job
@@ -318,7 +318,7 @@ and reports a skip when the Windows time zone data lacks that transition.
 
 Install Xcode's command line tools (`xcode-select --install`) and the dependencies from Homebrew,
 whose `qt` formula pulls in every module including Qt WebEngine (the Qt online installer works
-too: pick the macOS kit plus Qt WebEngine, and point `CMAKE_PREFIX_PATH` at that kit instead):
+too: pick the macOS kit with Qt SVG and Qt WebEngine, and point `CMAKE_PREFIX_PATH` at that kit instead):
 
 ```bash
 brew install qt cmake ninja
@@ -341,9 +341,7 @@ runtime), then notarise the DMG with `xcrun notarytool submit … --wait` and `x
 
 The command-line flags below work on the bundle's executable, e.g.
 `build-release/src/app/Rill.app/Contents/MacOS/Rill --add <url>`. Data lives in
-`~/Library/Application Support/rill/`. The interface's icons are Nerd Font glyphs, so install one
-(`brew install --cask font-jetbrains-mono-nerd-font`); without it Rill uses the system's
-monospace font and the icons show as boxes. Shortcuts written with `Ctrl` use `⌘` on macOS.
+`~/Library/Application Support/rill/`. Shortcuts written with `Ctrl` use `⌘` on macOS.
 
 ## Run
 
@@ -483,7 +481,7 @@ omarchy agent look app --theme catppuccin-latte --keys 'Ctrl+,' -- ./build/src/a
 
 ## License
 
-Rill is MIT licensed (`LICENSE`). It bundles Mozilla's Readability.js, which is Apache-2.0
+Rill and its original SVG controls are MIT licensed (`LICENSE`). It bundles Mozilla's Readability.js, which is Apache-2.0
 (`third_party/readability/LICENSE.md`). The Arch package installs both licenses under
 `/usr/share/licenses/rill-reader/`.
 

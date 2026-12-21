@@ -268,17 +268,8 @@ Rectangle {
         wrapText: true
         accentText: true
         label: "Retry article refresh"
-        Accessible.role: Accessible.Button
         Accessible.name: glyph
-        Accessible.onPressAction: clicked()
-        activateSpaceOnRelease: true
         unmodifiedKeysOnly: true
-        // Main also binds Enter and Space for reading the open article.
-        Keys.onShortcutOverride: event => {
-            if (!(event.modifiers & ~Qt.KeypadModifier)
-                    && [Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space].includes(event.key))
-                event.accepted = true
-        }
         onClicked: list.model.reload()
         // A background reload can also recover while the button has focus.
         onVisibleChanged: if (!visible && activeFocus) pane.forceActiveFocus()
@@ -296,19 +287,19 @@ Rectangle {
         property bool canCopyFeed: false
         property bool canRefresh: false
         background: Rectangle { implicitWidth: Style.fit(240); color: Theme.darkBackground; border.width: 1; border.color: Theme.withAlpha(Theme.foreground, Style.borderAlpha) }
-        MenuEntry { objectName: "goToFeed"; text: "Go to " + (articleMenu.feedTitle || "feed"); enabled: articleMenu.canGoToFeed; implicitWidth: Style.fit(240)
+        MenuEntry { objectName: "goToFeed"; icon.source: Icons.rss; text: "Go to " + (articleMenu.feedTitle || "feed"); enabled: articleMenu.canGoToFeed; implicitWidth: Style.fit(240)
                     onTriggered: pane.goToFeed(articleMenu.articleId) }
-        MenuEntry { objectName: "copySite"; text: "Copy home page address"; enabled: articleMenu.canCopySite
+        MenuEntry { objectName: "copySite"; icon.source: Icons.globe; text: "Copy home page address"; enabled: articleMenu.canCopySite
                     onTriggered: App.copyFeedAddress(articleMenu.articleId, "site") }
-        MenuEntry { objectName: "copyFeed"; text: "Copy feed address"; enabled: articleMenu.canCopyFeed
+        MenuEntry { objectName: "copyFeed"; icon.source: Icons.link; text: "Copy feed address"; enabled: articleMenu.canCopyFeed
                     onTriggered: App.copyFeedAddress(articleMenu.articleId, "feed") }
-        MenuEntry { objectName: "refreshFeed"; text: "Refresh feed"; enabled: articleMenu.canRefresh
+        MenuEntry { objectName: "refreshFeed"; icon.source: Icons.refresh; text: "Refresh feed"; enabled: articleMenu.canRefresh
                     onTriggered: App.openFeedMenuAction(articleMenu.feedId, "refresh") }
         // Counted when the menu opened, in the list as it is shown: the selected article is never one of them.
-        MenuEntry { objectName: "markAbove"; enabled: articleMenu.aboveCount > 0
+        MenuEntry { objectName: "markAbove"; icon.source: Icons.check; enabled: articleMenu.aboveCount > 0
                     text: articleMenu.aboveCount > 0 ? "Mark " + articleMenu.aboveCount + " above as read" : "Mark above as read"
                     onTriggered: App.markReadAround(articleMenu.articleId, true) }
-        MenuEntry { objectName: "markBelow"; enabled: articleMenu.belowCount > 0
+        MenuEntry { objectName: "markBelow"; icon.source: Icons.check; enabled: articleMenu.belowCount > 0
                     text: articleMenu.belowCount > 0 ? "Mark " + articleMenu.belowCount + " below as read" : "Mark below as read"
                     onTriggered: App.markReadAround(articleMenu.articleId, false) }
     }

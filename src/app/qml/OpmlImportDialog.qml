@@ -169,18 +169,18 @@ Dialog {
     }
     Row {
         spacing: 8; anchors.right: parent.right
-        ToolButton { id: closeButton; glyph: Icons.close; label: dlg.summary ? "Close (Esc)" : "Cancel (Esc)"; onClicked: dlg.close() }
+        ToolButton { id: closeButton; iconSource: Icons.close; label: dlg.summary ? "Close (Esc)" : "Cancel (Esc)"; onClicked: dlg.close() }
         ToolButton {
             id: retryButton
             objectName: "opmlRetry"
             visible: !!dlg.summary && dlg.summary.retryable
-            glyph: Icons.refresh; label: "Retry failed feeds"; active: true
+            iconSource: Icons.refresh; label: "Retry failed feeds"; active: true
             onClicked: dlg.retry()
         }
         ToolButton {
             objectName: "opmlStart"
             visible: !dlg.summary
-            glyph: dlg.running ? Icons.refresh : Icons.plus
+            iconSource: dlg.running ? Icons.refresh : Icons.plus
             label: "Import (Enter)"; active: true
             enabled: !dlg.running && dlg.canStart
             onClicked: dlg.start()

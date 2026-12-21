@@ -177,9 +177,9 @@ Dialog {
     Row {
         id: actions
         spacing: 8; anchors.right: parent.right
-        ToolButton { glyph: Icons.close; label: "Cancel (Esc)"; onClicked: dlg.close() }
+        ToolButton { iconSource: Icons.close; label: "Cancel (Esc)"; onClicked: dlg.close() }
         ToolButton {
-            glyph: dlg.busy ? Icons.refresh : Icons.plus
+            iconSource: dlg.busy ? Icons.refresh : Icons.plus
             label: "Add (Enter)"; active: true
             enabled: !dlg.busy && url.text.trim() !== ""
             onClicked: dlg.submit()

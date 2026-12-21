@@ -491,9 +491,11 @@ Rectangle {
                 objectName: "articleTags"
                 width: parent.width; elide: Text.ElideRight
                 visible: pane.info.saved === true && (pane.info.tags || []).length > 0
-                text: Icons.tag + "  " + (pane.info.tags || []).join(", ")
+                text: (pane.info.tags || []).join(", ")
+                leftPadding: tagIcon.width + 6
                 textFormat: Text.PlainText
-                color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(12)
+                color: Theme.darkForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(12)
+                Icon { id: tagIcon; anchors.verticalCenter: parent.verticalCenter; source: Icons.tag; color: Theme.darkForeground }
                 TapHandler { onTapped: pane.editTags() }
                 HoverHandler { cursorShape: Qt.PointingHandCursor }
             }
@@ -525,7 +527,6 @@ Rectangle {
             visible: !!pane.displayedContent && !pane.automaticImages && !pane.imagesOnce
                      && !pane.awayFromArticle && !pane.loadFailed && !pane.rendererStopped
             enabled: !pane.readerLoading && !pane.transitioning && !web.loading
-            activateSpaceOnRelease: true
             targetGeneration: pane.renderGeneration
             width: Math.min(parent.width, Style.fit(180))
             height: visible ? Style.fit(30) : 0
@@ -534,11 +535,6 @@ Rectangle {
             label: "Load remote images for this article only"
             Accessible.name: glyph
             unmodifiedKeysOnly: true
-            Keys.onShortcutOverride: event => {
-                if (event.modifiers & ~Qt.KeypadModifier) return
-                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space)
-                    event.accepted = true
-            }
             onClicked: {
                 if (!visible || !enabled || pane.articleRemoved) return
                 pane.forceActiveFocus()

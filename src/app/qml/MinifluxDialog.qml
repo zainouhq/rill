@@ -71,8 +71,8 @@ Dialog {
     Row {
         spacing: 8
         anchors.right: parent.right
-        ToolButton { glyph: Icons.close; label: "Cancel (Esc)"; onClicked: dlg.close() }
-        ToolButton { glyph: Icons.link; label: "Test connection"; enabled: !dlg.busy && !!key.text; onClicked: dlg.submit(true) }
-        ToolButton { glyph: Icons.check; label: "Save (Enter)"; active: true; enabled: !dlg.busy && !!key.text; onClicked: dlg.submit(false) }
+        ToolButton { iconSource: Icons.close; label: "Cancel (Esc)"; onClicked: dlg.close() }
+        ToolButton { iconSource: Icons.link; label: "Test connection"; enabled: !dlg.busy && !!key.text; onClicked: dlg.submit(true) }
+        ToolButton { iconSource: Icons.check; label: "Save (Enter)"; active: true; enabled: !dlg.busy && !!key.text; onClicked: dlg.submit(false) }
     }
 }

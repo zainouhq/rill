@@ -237,16 +237,9 @@ QString ThemeProvider::resolveFont(const QString& alias) const {
         return family.isEmpty() ? alias : family;
     }
 #endif
-    // Without fontconfig Qt's font database answers instead: the UI's glyph icons need a Nerd
-    // Font, so an installed one wins for the monospace face, else the system's fixed and UI fonts.
+    // Without fontconfig, respect the system's fixed and UI font choices.
     if (!qobject_cast<QGuiApplication*>(QCoreApplication::instance())) return alias;
-    if (alias == QLatin1String("monospace")) {
-        const QStringList families = QFontDatabase::families();
-        for (const QString& preferred : {QStringLiteral("JetBrainsMono Nerd Font"), QStringLiteral("JetBrainsMono Nerd Font Mono")})
-            if (families.contains(preferred)) return preferred;
-        for (const QString& f : families) if (f.contains(QLatin1String("Nerd Font"), Qt::CaseInsensitive)) return f;
-        return QFontDatabase::systemFont(QFontDatabase::FixedFont).family();
-    }
+    if (alias == QLatin1String("monospace")) return QFontDatabase::systemFont(QFontDatabase::FixedFont).family();
     if (alias == QLatin1String("sans-serif")) return QFontDatabase::systemFont(QFontDatabase::GeneralFont).family();
     return alias;
 }

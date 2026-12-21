@@ -35,7 +35,7 @@ FocusScope {
     }
     function close() { if (!open) return; open = false; closed() }
     // Text buttons in a row of choices: at least as wide as the number buttons.
-    FontMetrics { id: buttonFont; font.family: Theme.fontFamily; font.pixelSize: Style.px(13) }
+    FontMetrics { id: buttonFont; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13) }
     function choiceWidth(glyph) { return Math.max(Style.fit(36), Math.ceil(buttonFont.advanceWidth(glyph)) + 16) }
     function megabytes(bytes) { return bytes > 0 && bytes < 100 * 1024 ? "under 0.1 MB" : (bytes / (1024 * 1024)).toFixed(1) + " MB" }
 
@@ -260,11 +260,11 @@ FocusScope {
                             }
                             ToolButton {
                                 id: edit
-                                glyph: Icons.pencil; label: "Edit rule…"
+                                iconSource: Icons.pencil; label: "Edit rule…"
                                 onClicked: { page.focusRule = ruleRow.index; page.focusPart = "edit"; page.editHideRule(ruleRow.modelData) }
                             }
                             ToolButton {
-                                glyph: Icons.trash; label: "Remove rule"
+                                iconSource: Icons.trash; label: "Remove rule"
                                 onClicked: {
                                     addRule.forceActiveFocus(Qt.TabFocusReason)
                                     if (!App.removeHideRule(ruleRow.modelData.id)) App.toast("Could not remove the rule. Try again.")
@@ -273,7 +273,7 @@ FocusScope {
                         }
                     }
                     SettingRow { label: "Hide articles"; hint: "by a word, phrase or regular expression in the title or summary"
-                        ToolButton { id: addRule; glyph: Icons.plus; label: "Add rule…"; onClicked: { page.focusRule = -1; page.editHideRule(null) } } }
+                        ToolButton { id: addRule; iconSource: Icons.plus; label: "Add rule…"; onClicked: { page.focusRule = -1; page.editHideRule(null) } } }
                 }
 
                 Column { width: parent.width; spacing: 0
@@ -313,20 +313,20 @@ FocusScope {
                                     App.setMarkReadOnScroll(accountRow.model.accountId, c)
                                 }
                             }
-                            ToolButton { visible: accountRow.details.canRemove === true; glyph: Icons.trash; label: "Remove account"; onClicked: page.removeAccount(accountRow.model.accountId) }
-                            ToolButton { visible: accountRow.model.kind === "miniflux" || accountRow.details.needsLogin === true; glyph: Icons.user; label: "Sign in again"; onClicked: page.relogin(accountRow.model.accountId) }
+                            ToolButton { visible: accountRow.details.canRemove === true; iconSource: Icons.trash; label: "Remove account"; onClicked: page.removeAccount(accountRow.model.accountId) }
+                            ToolButton { visible: accountRow.model.kind === "miniflux" || accountRow.details.needsLogin === true; iconSource: Icons.user; label: "Sign in again"; onClicked: page.relogin(accountRow.model.accountId) }
                         }
                     }
                     SettingRow { label: "FreshRSS"; hint: "Sync with a FreshRSS server (Google Reader API)"
-                        ToolButton { glyph: Icons.plus; label: "Add account…"; onClicked: page.addFreshRss() } }
+                        ToolButton { iconSource: Icons.plus; label: "Add account…"; onClicked: page.addFreshRss() } }
                     SettingRow { label: "Miniflux"; hint: "Sync with a Miniflux server (API key)"
-                        ToolButton { glyph: Icons.plus; label: "Add Miniflux account…"; onClicked: page.addMiniflux() } }
+                        ToolButton { iconSource: Icons.plus; label: "Add Miniflux account…"; onClicked: page.addMiniflux() } }
                 }
 
                 Column { width: parent.width; spacing: 0
                     Text { text: "IMPORT / EXPORT"; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11); font.bold: true; bottomPadding: 8 }
                     SettingRow { label: "Import OPML"; hint: "shows what will be added to Local or a FreshRSS or Miniflux account before anything is written"
-                        ToolButton { glyph: Icons.plus; label: "Choose file"; onClicked: importDialog.open() } }
+                        ToolButton { iconSource: Icons.plus; label: "Choose file"; onClicked: importDialog.open() } }
                     // One row per account: an export holds only that account's subscriptions.
                     Repeater {
                         model: page.exportChoices
@@ -335,7 +335,7 @@ FocusScope {
                             labelName: "exportOpml"
                             label: "Export OPML"
                             hint: modelData.name + " subscriptions"
-                            ToolButton { glyph: Icons.external; label: "Choose file"; onClicked: { exportDialog.accountId = modelData.id; exportDialog.open() } }
+                            ToolButton { iconSource: Icons.external; label: "Choose file"; onClicked: { exportDialog.accountId = modelData.id; exportDialog.open() } }
                         }
                     }
                 }
@@ -349,7 +349,7 @@ FocusScope {
                 }
             }
         }
-        ToolButton { id: closeButton; anchors { right: parent.right; top: parent.top; margins: 20 } glyph: Icons.close; label: "Close (Esc)"; onClicked: page.close() }   // last in the Tab order
+        ToolButton { id: closeButton; anchors { right: parent.right; top: parent.top; margins: 20 } iconSource: Icons.close; label: "Close (Esc)"; onClicked: page.close() }   // last in the Tab order
     }
     FileDialog { id: importDialog; title: "Import OPML"; nameFilters: ["OPML files (*.opml *.xml)", "All files (*)"]
                  onAccepted: page.importRequested(decodeURIComponent(selectedFile.toString().replace("file://", ""))) }

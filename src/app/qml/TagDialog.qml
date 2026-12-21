@@ -70,11 +70,11 @@ Dialog {
     }
     Row {
         spacing: 8; anchors.right: parent.right
-        ToolButton { glyph: Icons.close; label: "Cancel (Esc)"; onClicked: dlg.close() }
+        ToolButton { iconSource: Icons.close; label: "Cancel (Esc)"; onClicked: dlg.close() }
         ToolButton {
             id: confirm
             objectName: "tagConfirm"
-            glyph: dlg.removing ? Icons.trash : Icons.check
+            iconSource: dlg.removing ? Icons.trash : Icons.check
             label: dlg.removing ? "Delete (Enter)" : dlg.mergeInto ? "Merge (Enter)" : "Rename (Enter)"
             active: true
             onClicked: dlg.submit()

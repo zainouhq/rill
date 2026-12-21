@@ -102,9 +102,8 @@ Dialog {
                     objectName: "removeTag"
                     anchors { right: parent.right; verticalCenter: parent.verticalCenter }
                     height: parent.height
-                    glyph: Icons.close
+                    iconSource: Icons.close
                     label: "Remove “" + chip.modelData.label + "”"
-                    Accessible.name: label
                     onClicked: dlg.remove(chip.modelData)
                 }
             }
@@ -160,7 +159,7 @@ Dialog {
     }
     Row {
         spacing: 8; anchors.right: parent.right
-        ToolButton { glyph: Icons.check; label: "Done (Esc)"; onClicked: dlg.close() }
-        ToolButton { glyph: Icons.plus; label: "Add (Enter)"; active: true; enabled: field.text.trim() !== "" || dlg.picked >= 0; onClicked: dlg.add() }
+        ToolButton { iconSource: Icons.check; label: "Done (Esc)"; onClicked: dlg.close() }
+        ToolButton { iconSource: Icons.plus; label: "Add (Enter)"; active: true; enabled: field.text.trim() !== "" || dlg.picked >= 0; onClicked: dlg.add() }
     }
 }

@@ -49,49 +49,42 @@ Item {
         border.color: Theme.accent
     }
 
-    // Folder chevron rotates 90 degrees when expanded.
-    Text {
-        visible: row.isFolder
-        x: 12 + row.indent - 2
-        anchors.verticalCenter: parent.verticalCenter
-        text: Icons.chevronRight
-        color: Theme.darkForeground
-        font.family: Theme.fontFamily; font.pixelSize: Style.px(10)
-        rotation: model.expanded ? 90 : 0
-        Behavior on rotation { NumberAnimation { duration: Style.d(180); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
-        TapHandler { onTapped: row.toggled() }
-    }
-    // Favicon with glyph fallback.
-    Item {
-        visible: row.isFeed
-        x: 12 + row.indent - 2
+    // Keep a feed's own colors. A missing or unreadable image falls back to RSS.
+    Image {
+        id: favicon
+        anchors.centerIn: symbol
         width: 14; height: 14
-        anchors.verticalCenter: parent.verticalCenter
-        Image {
-            id: iconImage
-            anchors.fill: parent
-            source: model.iconPath ? "file://" + model.iconPath : ""
-            visible: status === Image.Ready && !model.hasError
-            sourceSize: Qt.size(28, 28)
-            smooth: true
+        source: {
+            if (!row.isFeed || !model.iconPath) return ""
+            // The cache path is a filename, including any literal %, # or ? in the profile directory.
+            const path = encodeURI(model.iconPath).replace(/#/g, "%23").replace(/\?/g, "%3F")
+            return (path.startsWith("/") ? "file://" : "file:///") + path
         }
-        Text {
-            anchors.centerIn: parent
-            visible: !iconImage.visible
-            text: model.hasError ? Icons.warning : Icons.rss
-            color: model.hasError ? Theme.red : Theme.darkForeground
-            font.family: Theme.fontFamily; font.pixelSize: Style.px(11)
-        }
+        visible: status === Image.Ready && !model.hasError
+        sourceSize: Qt.size(28, 28)
+        Accessible.ignored: true
     }
-    Text {
-        visible: row.isTag
-        x: 12 + row.indent - 2
-        width: 14
-        horizontalAlignment: Text.AlignHCenter
+    Icon {
+        id: symbol
+        x: 10 + row.indent
         anchors.verticalCenter: parent.verticalCenter
-        text: Icons.tag
-        color: Theme.darkForeground
-        font.family: Theme.fontFamily; font.pixelSize: Style.px(11)
+        visible: ready && !favicon.visible
+        source: {
+            if (row.isFolder) return Icons.chevronRight
+            if (row.isFeed) return model.hasError ? Icons.warning : Icons.rss
+            if (row.isTag) return Icons.tag
+            if (model.kind === "smart")
+                return model.viewKind === 2 ? Icons.bookmark : model.viewKind === 6 ? Icons.clock : Icons.inbox
+            return ""
+        }
+        color: model.hasError ? Theme.red : Theme.darkForeground
+        rotation: row.isFolder && model.expanded ? 90 : 0
+        Behavior on rotation { NumberAnimation { duration: Style.d(180); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
+        Accessible.ignored: !row.isFolder
+        Accessible.role: Accessible.Button
+        Accessible.name: row.isFolder ? (model.expanded ? "Collapse " : "Expand ") + model.title : ""
+        Accessible.onPressAction: if (row.isFolder && row.index >= 0 && enabled && visible) row.toggled()
+        TapHandler { enabled: row.isFolder; gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: row.toggled() }
     }
     Text {
         anchors.verticalCenter: parent.verticalCenter
