@@ -1136,6 +1136,7 @@ Item {
             const selectedId = fixture("A river in the high meadows", paragraphs(), "https://example.test/column")
             open(selectedId)
             tryVerify(() => view.shownDocument !== "" && !view.settling)
+            verify(view.column !== null)
             const title = findChild(view, "articleHeadline")
             const byline = findChild(view, "articleByline")
             verify(title && byline)
@@ -1158,6 +1159,25 @@ Item {
                 const firstVisibleBlock = topParagraph()
                 compare(firstVisibleBlock, savedBlock)
             }
+        }
+        function test_positionWaitsForCurrentViewport() {
+            Style.reduceMotion = true
+            open(fixture("Pending viewport", paragraphs(), "https://example.test/pending"))
+            tryVerify(() => view.shownDocument !== "" && !view.settling)
+            appJs("document.getElementById('p70').scrollIntoView(); scrollBy(0, 30); 1")
+            const position = appJs(view.readingPosition)
+            const script = view.settleScript(position, Number(view.shownDocument))
+            // Chromium can parse the right document before exposing its new viewport.
+            // Supply those dimensions to its first two polls in the real renderer.
+            appJs("delete window.rillSettled; scrollTo(0, 0); 1")
+            compare(appJs("((innerWidth,innerHeight) => " + script + ")(0,0)"), false)
+            compare(appJs("((innerWidth) => " + script + ")(400)"), false)
+            compare(topParagraph(), "p0")
+            verify(appJs(script))
+            compare(topParagraph(), "p70")
+            appJs("document.getElementById('p80').scrollIntoView(); 1")
+            verify(appJs(script))
+            compare(topParagraph(), "p80")
         }
         function test_bylineKeepsPlainMetadataAndLocalTime() {
             Style.reduceMotion = true

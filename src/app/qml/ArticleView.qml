@@ -214,19 +214,23 @@ Rectangle {
     readonly property string columnScript: "(() => {const m=document.querySelector('head meta[name=\"rill-document\"]'),"
         + "body=document.querySelector('body > .rill-body');if(!m||!body)return null;"
         + "const r=body.getBoundingClientRect();return {document:m.content,left:r.left,width:r.width,viewport:innerWidth}})()"
+    readonly property real cssViewport: web.width / web.zoomFactor
+    readonly property real viewportTolerance: Math.max(1, 1 / web.zoomFactor)
+    function viewportReady(bounds) {
+        return bounds.viewport > 0 && bounds.width > 0 && Math.abs(bounds.viewport - cssViewport) <= viewportTolerance
+    }
     function updateColumn(id, doc, bounds, attempt = 0) {
-        if (id !== articleId || doc !== shownDocument || !bounds || bounds.document !== doc
-                || !(bounds.viewport > 0) || !(bounds.width > 0) || bounds.left < 0
-                || bounds.left + bounds.width > bounds.viewport + 1) return
+        if (id !== articleId || doc !== shownDocument || !bounds || bounds.document !== doc) return
         // Qt can resize before Chromium. An overflowing table may keep contentsSize
         // constant, so wait for the viewport itself, bounded as for a new document.
-        if (Math.abs(bounds.viewport * web.zoomFactor - web.width) > Math.max(1, web.zoomFactor)) {
-            if (web.readerVisible && attempt < 100) {
+        if (!viewportReady(bounds)) {
+            if (web.readerVisible && attempt < settle.limit) {
                 columnRetry.attempt = attempt + 1
                 columnRetry.restart()
             }
             return
         }
+        if (!(bounds.left >= 0 && bounds.left + bounds.width <= bounds.viewport + 1)) return
         columnRetry.stop()
         const scale = web.width / bounds.viewport
         column = { left: bounds.left * scale, width: bounds.width * scale }
@@ -253,14 +257,16 @@ Rectangle {
     property int snapshotId: 0
     Timer {
         id: settle
+        readonly property int limit: 100
         interval: 30; repeat: true
         onTriggered: {
             const s = pane.settling
             if (!s) { stop(); return }
-            if (++s.ticks > 100) { pane.settled(s); return }
+            if (++s.ticks > limit) { pane.settled(s); return }
             const script = pane.settleScript(s.position, s.document) + " && " + pane.columnScript
             web.runJavaScript(script, WebEngineScript.ApplicationWorld, function(bounds) {
-                if (pane.settling === s && pane.articleId === s.id && bounds && bounds.document === String(s.document))
+                if (pane.settling === s && pane.articleId === s.id && bounds && bounds.document === String(s.document)
+                        && (!web.readerVisible || pane.viewportReady(bounds)))
                     pane.settled(s, bounds)
             })
         }
@@ -306,8 +312,12 @@ Rectangle {
     // by index when the blocks are the same, else by the text anchor (the innermost block starting
     // with its text, nearest the same relative place if several do), else by index all the same.
     function settleScript(position, document) {
+        // A newly parsed page can still have a zero-sized or previous viewport.
+        // Do not consume the saved position until the article can lay out there.
+        const viewport = web.readerVisible ? "if(!innerWidth||!innerHeight||Math.abs(innerWidth-" + cssViewport + ")>" + viewportTolerance + ")return false;" : ""
         return "(function(p,d){const m=document.querySelector('head meta[name=\"rill-document\"]');"
              + "if(!m||m.content!==String(d)||document.readyState==='loading')return false;"
+             + viewport
              + "if(window.rillSettled===d||!p)return (window.rillSettled=d,true);window.rillSettled=d;"
              + "const r=document.scrollingElement||document.documentElement;"
              + "if(p.fraction!==undefined){r.scrollTop=p.fraction*r.scrollHeight;return true}"
