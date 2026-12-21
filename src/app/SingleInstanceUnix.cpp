@@ -65,6 +65,8 @@ QString SingleInstance::socketAddress(const QString& socketPath, QString* error)
     return dir.isEmpty() ? QString() : dir + '/' + QString::fromLatin1(hash) + ".sock";
 }
 
+SingleInstance::SingleInstance(const LibraryTarget& target, QObject* parent) : SingleInstance(target.socket, parent) {}
+
 SingleInstance::SingleInstance(const QString& socketPath, QObject* parent)
     : QObject(parent), m_path(absolute(socketPath)), m_lock(m_path + ".lock") {
     m_address = socketAddress(m_path, &m_error);
@@ -189,12 +191,13 @@ QString SingleInstance::defaultSocketPath() {
     return localData + "/rill.sock";
 }
 
-QString SingleInstance::socketForDatabase(const QString& path, const QString& defaultPath, const QString& socketOverride) {
-    if (!socketOverride.isEmpty()) return socketOverride;
+SingleInstance::LibraryTarget SingleInstance::targetForDatabase(const QString& path, const QString& defaultPath,
+                                                              const QString& socketOverride) {
     const auto key = libraryKey(path);
-    if (key == libraryKey(defaultPath)) return defaultSocketPath();
+    if (!socketOverride.isEmpty()) return {socketOverride, key};
+    if (key == libraryKey(defaultPath)) return {defaultSocketPath(), key};
     const auto hash = QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha256).toHex().left(16);
-    return defaultSocketPath() + "-" + QString::fromLatin1(hash);
+    return {defaultSocketPath() + "-" + QString::fromLatin1(hash), key};
 }
 
 SingleInstance::Role SingleInstance::tryListen() {

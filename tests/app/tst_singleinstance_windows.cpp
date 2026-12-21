@@ -1,5 +1,6 @@
 #include "SingleInstance.h"
 #include "LibraryPath.h"
+#include "parse/Opml.h"
 #include "store/Store.h"
 #include "../OwnerOnlyFile.h"
 #include <QProcess>
@@ -90,6 +91,92 @@ QByteArray nextLine(QProcess& child) {
 class tst_singleinstance : public QObject {
     Q_OBJECT
 private slots:
+    void busyRetryKeepsOriginalLibrary_data() {
+        QTest::addColumn<bool>("occupied");
+        QTest::newRow("changed to a free library") << false;
+        QTest::newRow("changed to another writer") << true;
+    }
+
+    void busyRetryKeepsOriginalLibrary() {
+        QFETCH(bool, occupied);
+        QTemporaryDir root;
+        LibraryPath::setRootForTesting(root.path());
+        QVERIFY(QDir().mkdir(root.filePath("other")));
+        const auto first = root.filePath("notes.db"), second = root.filePath("other/notes.db");
+        QCOMPARE(writeAccount(first, "one"), 0);
+        QCOMPARE(writeAccount(second, "two"), 0);
+        const auto previous = QDir::currentPath();
+        const auto restore = qScopeGuard([&] { QDir::setCurrent(previous); });
+        QVERIFY(QDir::setCurrent(root.path()));
+        const QString path = "notes.db";
+        const auto fallback = root.filePath("default.db");
+        const auto selected = SingleInstance::targetForDatabase(path, fallback);
+        const auto& socket = selected.socket;
+        QProcess child;
+        child.start(QCoreApplication::applicationFilePath(), {"--contend", first, socket});
+        QVERIFY(child.waitForStarted(10000));
+        QCOMPARE(nextLine(child), "ready");
+        child.write("g\n");
+        QCOMPARE(nextLine(child), "primary");
+        QCOMPARE(SingleInstance::request(socket, {{"command", "busy"}}, 5000).status, SingleInstance::Response::Done);
+        SingleInstance launcher(selected);
+        QCOMPARE(launcher.tryListen(), SingleInstance::Forward);
+        QCOMPARE(SingleInstance::forward(socket, "import next.opml", 5000), SingleInstance::Delivery::Busy);
+        // Change the destination while the GUI waits for the CLI owner to quit.
+        QVERIFY(QDir::setCurrent(root.filePath("other")));
+        child.kill();
+        QVERIFY(child.waitForFinished(10000));
+        SingleInstance other(root.filePath("other.sock"));
+        QString owner;
+        if (occupied) {
+            QCOMPARE(other.tryListen(), SingleInstance::Primary);
+            QVERIFY(other.claimLibrary(second, &owner));
+        }
+        QCOMPARE(launcher.tryListen(), SingleInstance::Primary);
+        QVERIFY(!launcher.claimLibrary(path, &owner));
+        QVERIFY(owner.isEmpty());   // no unversioned import can go to the other writer
+        QVERIFY(!launcher.errorString().isEmpty());
+        QVERIFY(!launcher.ownsLock());
+        other.release();
+        {
+            const auto alias = root.filePath("alias.db");
+            QVERIFY(CreateHardLinkW(qUtf16Printable(alias), qUtf16Printable(first), nullptr));
+            SingleInstance next(SingleInstance::targetForDatabase(first, fallback));
+            QCOMPARE(next.tryListen(), SingleInstance::Primary);
+            QVERIFY(next.claimLibrary(alias, &owner));
+            const LibraryPath library(alias, &next);
+            rill::Store store;
+            QVERIFY(store.open(library.path()));
+            rill::OpmlDocument doc;
+            doc.rootFeeds.append(rill::OpmlFeed{"Next", "https://example.test/next", {}});
+            const auto imported = store.importOpml(store.accounts().first().id, doc);
+            QVERIFY(imported);
+            QCOMPARE(imported->imported, 1);
+        }
+        rill::Store a, b;
+        QVERIFY(a.openSnapshot(first));
+        QVERIFY(b.openSnapshot(second));
+        QCOMPARE(a.feeds().size(), 1);
+        QVERIFY(b.feeds().isEmpty());
+    }
+
+    void missingSelectedLibraryIsNotRecreated() {
+        QTemporaryDir root;
+        const auto first = root.filePath("first.db"), second = root.filePath("second.db");
+        QVERIFY(QFile(first).open(QIODevice::WriteOnly));
+        QVERIFY(QFile(second).open(QIODevice::WriteOnly));
+        const auto selected = SingleInstance::targetForDatabase(first, first);
+        QVERIFY(selected.socket != SingleInstance::targetForDatabase(second, second).socket);
+        QVERIFY(QFile::remove(first));
+        SingleInstance launcher(selected);
+        QCOMPARE(launcher.tryListen(), SingleInstance::Primary);
+        QString owner;
+        QVERIFY(!launcher.claimLibrary(first, &owner));
+        QVERIFY(owner.isEmpty());
+        QVERIFY(!launcher.errorString().isEmpty());
+        QVERIFY(!QFileInfo::exists(first));
+    }
+
     void changedPathCannotWriteAnotherLibrary() {
         QTemporaryDir root;
         LibraryPath::setRootForTesting(root.path());

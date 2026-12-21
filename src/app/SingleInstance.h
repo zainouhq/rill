@@ -58,6 +58,10 @@ public:
     static constexpr qsizetype MaxRequestSize = 1 << 20;   // bytes per request line, newline excluded
     static constexpr int ProtocolVersion = 1;
 
+    // Select the socket and the library together, once per launch. A writer
+    // may wait for a busy process and have to claim the library much later.
+    struct LibraryTarget { QString socket, identity; };
+    explicit SingleInstance(const LibraryTarget& target, QObject* parent = nullptr);
     explicit SingleInstance(const QString& socketPath, QObject* parent = nullptr);
     ~SingleInstance() override;
     Role tryListen();
@@ -89,7 +93,10 @@ public:
     static Response request(const QString& socketPath, QJsonObject request, int timeoutMs, int ackTimeoutMs = 5000,
                             int connectTimeoutMs = 1000);
     static QString defaultSocketPath();
-    static QString socketForDatabase(const QString& path, const QString& defaultPath, const QString& socketOverride = {});
+    static LibraryTarget targetForDatabase(const QString& path, const QString& defaultPath, const QString& socketOverride = {});
+    static QString socketForDatabase(const QString& path, const QString& defaultPath, const QString& socketOverride = {}) {
+        return targetForDatabase(path, defaultPath, socketOverride).socket;
+    }
 #ifndef Q_OS_WIN
     static void setAliasRootForTesting(const QString& root);   // where rill-<uid> lives; /tmp by default
 #endif
@@ -112,6 +119,7 @@ private:
     struct CloseHandle { void operator()(void* handle) const; };
     using Handle = std::unique_ptr<void, CloseHandle>;
     Handle m_lock, m_library, m_file;
+    QString m_selectedId;
     QLocalServer m_libraryServer;
 #else
     bool claimRecord(const QString& recordPath);

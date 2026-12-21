@@ -115,6 +115,10 @@ bool SingleInstance::peerIsThisUser(const QLocalSocket& sock) {
     return process && !rill::currentUserSid().isEmpty() && rill::userSid(process.get()) == rill::currentUserSid();
 }
 
+SingleInstance::SingleInstance(const LibraryTarget& target, QObject* parent) : SingleInstance(target.socket, parent) {
+    m_selectedId = target.identity;
+}
+
 SingleInstance::SingleInstance(const QString& socketPath, QObject* parent)
     : QObject(parent), m_path(socketPath) {
     m_address = socketAddress(m_path, &m_error);
@@ -158,14 +162,15 @@ QString SingleInstance::libraryIdentity(const QString& databasePath) {
     return path;
 }
 
-QString SingleInstance::socketForDatabase(const QString& path, const QString& defaultPath, const QString& socketOverride) {
-    const auto key = libraryIdentity(path);
-    // Legacy launches carry no library ID. Even an explicit socket name must
-    // never deliver an import or a saved URL to a different library.
+SingleInstance::LibraryTarget SingleInstance::targetForDatabase(const QString& path, const QString&, const QString& socketOverride) {
+    const auto name = QDir::toNativeSeparators(QFileInfo(path).absoluteFilePath());
+    const auto id = rill::windowsFileId(name);
+    const auto key = (id.isEmpty() ? name : id).toUtf8();
+    // Legacy launches carry no library ID. Scope even the default and custom
+    // names to the selected library so a redirected directory can't reuse one.
     if (!socketOverride.isEmpty())
-        return QStringLiteral("custom-") + digest(key.toUtf8() + '\0' + socketOverride.toUtf8());
-    if (key == libraryIdentity(defaultPath)) return defaultSocketPath();
-    return defaultSocketPath() + '-' + digest(key.toUtf8());
+        return {QStringLiteral("custom-") + digest(key + '\0' + socketOverride.toUtf8()), id};
+    return {defaultSocketPath() + '-' + digest(key), id};
 }
 
 QString SingleInstance::libraryFiles(const QString& databasePath) {
@@ -180,7 +185,7 @@ bool SingleInstance::claimLibrary(const QString& databasePath, QString* owner) {
     // lookup and creation on filesystems that emulate case-insensitive opens.
     // A contender retries while there is no file ID to route a request to.
     Handle creating;
-    if (!QFileInfo::exists(databasePath)) {
+    if (m_selectedId.isEmpty() && !QFileInfo::exists(databasePath)) {
         HANDLE lock;
         if (takeLock(QStringLiteral("create-") + digest(path.toCaseFolded().toUtf8()), lock, m_error) != Primary) {
             release();
@@ -191,7 +196,7 @@ bool SingleInstance::claimLibrary(const QString& databasePath, QString* owner) {
     // Keep the handle without delete sharing so the file cannot be swapped
     // out before SQLite opens it. Only the file ID decides who may write.
     HANDLE file = CreateFileW(qUtf16Printable(path), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                              nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+                              nullptr, m_selectedId.isEmpty() ? OPEN_ALWAYS : OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) {
         m_error = QStringLiteral("cannot open the library: %1").arg(qt_error_string(GetLastError()));
         release();
@@ -204,6 +209,14 @@ bool SingleInstance::claimLibrary(const QString& databasePath, QString* owner) {
         release();
         return false;
     }
+    // A busy owner may have kept this launch waiting while a junction or
+    // relative path changed. Neither serve nor forward through the new file.
+    if (!m_selectedId.isEmpty() && id != m_selectedId) {
+        m_error = QStringLiteral("The library changed while waiting. The request was not applied.");
+        release();
+        return false;
+    }
+    m_selectedId = id;   // the first successful open gives a new library its identity
     // A second, deterministic pipe reaches the writer even with a custom --socket,
     // a hard link, or a launch racing the creation of the file. No stale socket record.
     const auto name = QStringLiteral("library-") + id;

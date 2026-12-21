@@ -396,9 +396,9 @@ bool parseAction(const QStringList& arguments, Action& a) {
     return true;
 }
 
-QJsonObject requestFor(const Action& a) {
+QJsonObject requestFor(const Action& a, const SingleInstance::LibraryTarget& selected) {
     QJsonObject request{{"command", a.command == "article" ? QStringLiteral("extract") : a.command},
-                        {"library", SingleInstance::libraryIdentity(a.path)}};
+                        {"library", selected.identity}};
     const auto id = [](qint64 value) { return QString::number(value); };
     if (!a.ids.isEmpty()) request["ids"] = a.ids;
     if (a.account) request["account"] = id(a.account);
@@ -602,6 +602,9 @@ int openInWindow(const Action& a, char* program) {
     QCoreApplication::setApplicationName("rill");
     if (!QFileInfo::exists(a.path))
         return fail(1, QStringLiteral("No library at %1. Start Rill once, or import with rill --import FILE.").arg(a.path));
+    const QString defaultDb = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/rill.db";
+    const auto selected = SingleInstance::targetForDatabase(a.path, defaultDb);
+    if (selected.identity.isEmpty()) return fail(1, "Cannot identify the library.");
     // An unknown article starts nothing. The window checks again: the article may go meanwhile.
     {
         QString error;
@@ -615,16 +618,15 @@ int openInWindow(const Action& a, char* program) {
         if (!found) return fail(1, QStringLiteral("No article with that ID in the selected accounts."));
     }
     const QDeadlineTimer deadline(a.timeoutMs);
-    const QString defaultDb = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/rill.db";
-    const QString socket = SingleInstance::socketForDatabase(a.path, defaultDb);
-    const QJsonObject request = requestFor(a);
+    const auto& socket = selected.socket;
+    const QJsonObject request = requestFor(a, selected);
     const auto timedOut = [&] { return fail(1, QStringLiteral("Timed out after %1 s.").arg(a.timeoutMs / 1000)); };
     QDeadlineTimer reach(std::min(5000, a.timeoutMs));
     QString target = socket;
     bool started = false;   // this command started the window: give it the whole timeout to start listening
     for (;;) {
         if (!started) {
-            SingleInstance instance(socket);
+            SingleInstance instance(selected);
             const auto role = instance.tryListen();
             target = socket;
             if (role == SingleInstance::Primary || (role == SingleInstance::Error && instance.ownsLock())) {
@@ -720,8 +722,10 @@ int runWrite(const Action& a, char* program) {
     QCoreApplication::setApplicationVersion(rill::version());
     const QDeadlineTimer deadline(a.timeoutMs);
     const QString defaultDb = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/rill.db";
-    const QString socket = SingleInstance::socketForDatabase(a.path, defaultDb);
-    const QJsonObject request = requestFor(a);
+    const auto selected = SingleInstance::targetForDatabase(a.path, defaultDb);
+    if (selected.identity.isEmpty()) return fail(1, "Cannot identify the library.");
+    const auto& socket = selected.socket;
+    const QJsonObject request = requestFor(a, selected);
     // Leave room for the fields the instance protocol adds.
     if (QJsonDocument(request).toJson(QJsonDocument::Compact).size() > SingleInstance::MaxRequestSize - 256)
         return fail(2, "The request is too large.");
@@ -742,7 +746,7 @@ int runWrite(const Action& a, char* program) {
     };
     bool reached = true;   // the last attempt connected to a primary
     for (;;) {
-        SingleInstance instance(socket);
+        SingleInstance instance(selected);
         const auto role = instance.tryListen();
         target = socket;
         // Without a usable socket the lock still keeps other processes off the library. A window started

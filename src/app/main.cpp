@@ -164,10 +164,11 @@ int main(int argc, char* argv[]) {
     }
     const QString defaultDb = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/rill.db";
     const QString dbPath = preview ? QStringLiteral(":memory:") : parser.isSet(dbOpt) ? parser.value(dbOpt) : defaultDb;
-    const QString socketPath = preview ? preview->filePath("rill.sock")
-                                       : SingleInstance::socketForDatabase(dbPath, defaultDb, parser.value(socketOpt));
+    const auto selected = preview ? SingleInstance::LibraryTarget{preview->filePath("rill.sock"), {}}
+                                  : SingleInstance::targetForDatabase(dbPath, defaultDb, parser.value(socketOpt));
+    const auto& socketPath = selected.socket;
     if (dbPath == defaultDb) QDir().mkpath(QFileInfo(dbPath).absolutePath());   // for the library's lock too
-    SingleInstance instance(socketPath);   // holds the single-instance and library locks until exit
+    SingleInstance instance(selected);   // holds the single-instance and library locks until exit
     {
         // A running instance already owns the store: forward the request over its socket instead of
         // opening a second process against the same database file. That may be another socket than ours
