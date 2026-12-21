@@ -1227,7 +1227,7 @@ Item {
                 App.settings.readingStyle = "classic"
                 App.settings.readingMeasure = 60
                 root.width = 1200
-                const id = fixture("Mac reader", '<img width="640" height="320" alt="Cover">' + paragraphs(), "https://example.test/resize")
+                const id = fixture("Mac reader", '<img src="/images/thumbnail.png" width="640" alt="Cover">' + paragraphs(), TestSeed.servePage("Resize"))
                 open(id)
                 tryVerify(() => view.column && !view.settling && web().width < 900)
                 const fixed = web().width
@@ -1249,6 +1249,11 @@ Item {
                 const title = findChild(view, "articleHeadline")
                 verify(Math.abs(title.mapToItem(view, 0, 0).x - web().x - view.column.left) < 1)
                 compare(title.font.pixelSize, 32)
+                compare(appJs("document.images[0].naturalWidth"), 120)
+                open(fixture("Next article", "<p>Next story</p>", "https://example.test/next"))
+                tryVerify(() => view.column && !view.settling)
+                compare(appJs("document.images.length"), 0)
+                compare(title.text, "Next article")
             } finally { root.macReader = false }
         }
         function test_headerTracksReadingColumn_data() {
