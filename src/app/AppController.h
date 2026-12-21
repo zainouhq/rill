@@ -41,6 +41,7 @@ class AppController : public QObject {
     Q_PROPERTY(int viewKind READ viewKind NOTIFY viewChanged)
     Q_PROPERTY(QVariant viewId READ viewKey NOTIFY viewChanged)
     Q_PROPERTY(int viewMode READ viewMode WRITE setViewMode NOTIFY viewModeChanged)
+    Q_PROPERTY(bool showWelcome READ showWelcome NOTIFY showWelcomeChanged)
     Q_PROPERTY(bool hasSubscriptions READ hasSubscriptions NOTIFY articleDetailsChanged)
     Q_PROPERTY(bool hasSavedItems READ hasSavedItems NOTIFY articleDetailsChanged)
     // Rules that hide articles: {id, pattern, regex, title, summary, enabled}, oldest first.
@@ -71,6 +72,7 @@ public:
     // The Starred / Unread / All switch (rill::ViewFilter), persisted in Settings.
     int viewMode() const { return int(m_view.filter); }
     void setViewMode(int mode);
+    bool showWelcome() const { return m_showWelcome; }
     bool hasSubscriptions() const { return m_sidebar.hasSubscriptions(); }
     bool hasSavedItems() const;
 
@@ -268,6 +270,7 @@ signals:
     void accountFilterChanged();
     void viewChanged();
     void viewModeChanged();
+    void showWelcomeChanged();
     void articleDetailsChanged();
     void highlightsChanged(const QVariant& articleId);
     void readerReady(const QVariant& articleId);
@@ -374,6 +377,8 @@ private:
     rill::ArticleListModel m_articles;
     QSet<qint64> m_seenArticles;
     rill::AccountsModel m_accounts;
+    bool m_showWelcome = false;
+    void updateWelcome();
     rill::ViewSelector m_view;
     QHash<qint64, qint64> m_confirmReadIds;
     bool m_confirmIncludesHidden = false;

@@ -371,7 +371,7 @@ TestCase {
             activate(win)
             const list = win.parts.list
             const settings = win.parts.settings
-            compare(list.emptyKind, "firstLaunch")
+            verify(win.welcome)
             verify(findChild(win.contentItem, "firstLaunch").visible)
             verify(!findChild(win.parts.view, "articlePrompt").visible)
             const add = findChild(win.contentItem, "welcomeSubscribe")
@@ -481,6 +481,145 @@ TestCase {
         }
     }
 
+    function test_welcomeSavedFilterAndLink() {
+        TestSeed.setSeedSubscriptions(false)
+        try {
+            App.viewMode = 2
+            const win = makeWin(480, true)
+            activate(win)
+            const primary = findChild(win.contentItem, "welcomeSubscribe")
+            tryCompare(primary, "activeFocus", true)
+            keyClick(Qt.Key_L, Qt.ControlModifier)
+            tryVerify(() => win.modal && win.typing)
+            keyClick(Qt.Key_Escape)
+            tryCompare(primary, "activeFocus", true)
+            verify(!App.hasSavedItems)
+            keyClick(Qt.Key_L, Qt.ControlModifier)
+            tryVerify(() => win.modal && win.typing)
+            win.activeFocusItem.text = TestSeed.closedUrl() + "saved"
+            keyClick(Qt.Key_Return)
+            tryVerify(() => win.parts.list.activeFocus && !win.modal)
+            compare(App.viewMode, 2)
+            compare(win.parts.list.emptyKind, "noStarred")
+            readers.closeAll()
+            const reopened = makeWin(480, true)
+            activate(reopened)
+            verify(!reopened.welcome)
+            App.viewMode = 0
+            App.selectView(2, 0)
+            reopened.parts.list.next()
+            verify(reopened.currentArticleId > 0)
+            TestSeed.clearReadLater()
+            tryCompare(findChild(reopened.contentItem, "welcomeSubscribe"), "activeFocus", true)
+            compare(reopened.currentArticleId, 0)
+            bulkFeed = TestSeed.addFeedWithUnread(1)
+            tryCompare(reopened.parts.list, "activeFocus", true)
+            compare(reopened.stackDepth, 2)
+        } finally {
+            TestSeed.clearReadLater()
+            TestSeed.setSeedSubscriptions(true)
+        }
+    }
+
+    function test_welcomeImportAndRemoveSelectedFeed() {
+        TestSeed.setSeedSubscriptions(false)
+        try {
+            const win = makeWin(1280, true)
+            activate(win)
+            verify(win.welcome)
+            const url = TestSeed.closedUrl() + "import"
+            const path = TestSeed.writeTempFile("start.opml", "<opml><body><outline text='News' xmlUrl='" + url + "'/></body></opml>")
+            const preview = findChild(win.contentItem, "opmlImport")
+            preview.begin(path)
+            tabToAction(win, findChild(preview, "opmlStart"))
+            keyClick(Qt.Key_Return)
+            tryVerify(() => preview.summary && !App.syncing)
+            bulkFeed = TestSeed.localFeedId(url)
+            verify(bulkFeed > 0 && !win.welcome)
+            keyClick(Qt.Key_Escape)
+            tryCompare(win.parts.list, "activeFocus", true)
+            App.selectView(5, bulkFeed)
+            compare(App.viewId, bulkFeed)
+            win.focusPane(1)
+            keyClick(Qt.Key_Delete)
+            tryVerify(() => win.modal)
+            keyClick(Qt.Key_Return)
+            tryVerify(() => !win.modal && !App.hasSubscriptions)
+            bulkFeed = 0
+            tryCompare(findChild(win.contentItem, "welcomeSubscribe"), "activeFocus", true)
+        } finally {
+            TestSeed.setSeedSubscriptions(true)
+        }
+    }
+
+    function test_welcomeWaitsForLoadRetry() {
+        TestSeed.setSeedSubscriptions(false)
+        try {
+            TestSeed.saveLink("https://saved.example/retry", "Page")
+            const win = makeWin(1280, true)
+            activate(win)
+            win.parts.list.focusSearch()
+            win.parts.list.searchText = "alphx"
+            verify(TestSeed.setVocabularyUnavailable(true))
+            App.articles.reload()
+            verify(App.articles.loadFailed)
+            TestSeed.clearReadLater()
+            verify(!win.welcome)
+            compare(win.parts.list.emptyKind, "loadFailed")
+            verify(TestSeed.setVocabularyUnavailable(false))
+            App.articles.reload()
+            tryCompare(findChild(win.contentItem, "welcomeSubscribe"), "activeFocus", true)
+        } finally {
+            TestSeed.setVocabularyUnavailable(false)
+            App.articles.searchQuery = ""
+            TestSeed.clearReadLater()
+            TestSeed.setSeedSubscriptions(true)
+        }
+    }
+
+    function test_welcomeRefreshKeepsFocus() {
+        TestSeed.setSeedSubscriptions(false)
+        try {
+            const win = makeWin(1280, true)
+            activate(win)
+            let changes = 0
+            win.welcomeChanged.connect(() => ++changes)
+            for (const name of ["welcomeImport", "welcomeConnect"]) {
+                const action = findChild(win.contentItem, name)
+                tabToAction(win, action)
+                refreshSpy.clear()
+                App.refresh()
+                tryCompare(App, "syncing", false)
+                verify(refreshSpy.count >= 2)
+                compare(changes, 0)
+                verify(action.activeFocus)
+            }
+        } finally {
+            TestSeed.setSeedSubscriptions(true)
+        }
+    }
+
+    function test_welcomeEmptyServerInAll() {
+        TestSeed.setSeedSubscriptions(false)
+        let account = 0
+        try {
+            const win = makeWin(1280, true)
+            activate(win)
+            verify(win.welcome)
+            account = TestSeed.addRemoteAccount(false, true)
+            compare(App.accountFilter, 0)
+            compare(App.viewKind, 3)
+            tryCompare(win.parts.list, "activeFocus", true)
+            compare(win.parts.list.emptyKind, "emptyView")
+            TestSeed.removeAccount(account)
+            account = 0
+            tryCompare(findChild(win.contentItem, "welcomeSubscribe"), "activeFocus", true)
+        } finally {
+            if (account) TestSeed.removeAccount(account)
+            TestSeed.setSeedSubscriptions(true)
+        }
+    }
+
     function test_welcomeOwnsWindowUntilFirstSubscription() {
         TestSeed.setSeedSubscriptions(false)
         const motion = App.settings.reduceMotion
@@ -498,7 +637,7 @@ TestCase {
                 verify(!win.header.enabled && !win.keysEnabled)
                 for (const key of [Qt.Key_Right, Qt.Key_Left, Qt.Key_U, Qt.Key_Slash, Qt.Key_Escape])
                     keyClick(key)
-                for (const key of [Qt.Key_F, Qt.Key_1, Qt.Key_L, Qt.Key_Backslash])
+                for (const key of [Qt.Key_F, Qt.Key_1, Qt.Key_Backslash])
                     keyClick(key, Qt.ControlModifier)
                 verify(!list.searchOpen && !win.accountsVisible && !win.sidebarCollapsed && !win.modal)
                 compare(App.viewMode, 0)
@@ -543,7 +682,7 @@ TestCase {
             compare(App.articles.articleIdAt(0), saved)
             verify(list.activeFocus)
             TestSeed.clearReadLater()
-            tryCompare(list, "emptyKind", "firstLaunch")
+            tryCompare(win, "welcome", true)
             const primary = findChild(win.contentItem, "welcomeSubscribe")
             tryCompare(primary, "activeFocus", true)
             keyClick(Qt.Key_Comma, Qt.ControlModifier)
@@ -2684,8 +2823,10 @@ TestCase {
             verify(!row.hint.includes("corrected"))
             verify(findItem(settings, item => item.glyph === "Add another account" && item.visible))
             tryVerify(() => TestSeed.pendingLogins() > 0 && row.hint.includes("First sync in progress"))
+            verify(!win.welcome)
             TestSeed.releaseLogins()
             tryVerify(() => row.hint.includes("Sync failed"))
+            verify(!win.welcome)
             keyClick(Qt.Key_Tab)
             verify(within(win.activeFocusItem, row))
             compare(win.activeFocusItem.label, "Retry sync")

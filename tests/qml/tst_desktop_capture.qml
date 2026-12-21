@@ -300,7 +300,7 @@ TestCase {
         readers.activate(win)
         tryCompare(findChild(win.contentItem, "welcomeSubscribe"), "activeFocus", true)
         verify(Style.reduceMotion && !App.syncing)
-        compare(win.parts.list.emptyKind, "firstLaunch")
+        verify(win.welcome)
         for (const name of ["welcomeSubscribe", "welcomeImport", "welcomeConnect"]) {
             const action = findChild(win.contentItem, name)
             checkReachable(win, action)

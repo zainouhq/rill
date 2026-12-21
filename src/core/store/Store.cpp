@@ -2209,6 +2209,13 @@ bool Store::ensureSavedItem(qint64 articleId, qint64 savedAt) {
     return exec(found, "ensureSavedItem/found") && found.next();
 }
 
+std::optional<bool> Store::hasSavedItems() const {
+    QSqlQuery q(m_db);
+    q.prepare("SELECT EXISTS(SELECT 1 FROM saved_items)");
+    if (!exec(q, "hasSavedItems") || !q.next()) return std::nullopt;
+    return q.value(0).toBool();
+}
+
 std::optional<QString> Store::savedItemUid(qint64 articleId) const {
     QSqlQuery q(m_db);
     q.prepare("SELECT uid FROM saved_items WHERE article_id = ?");

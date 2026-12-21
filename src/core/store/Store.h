@@ -277,6 +277,7 @@ public:
     // What makes two labels one tag: the label folded for case and compatibility forms, without
     // zero-width joiners. Empty for no label.
     static QString tagKey(const QString& text);
+    std::optional<bool> hasSavedItems() const;
     // The saved article's library-independent id; empty for an article that is not a saved one.
     std::optional<QString> savedItemUid(qint64 articleId) const;
     // Every tag by label, with how many saved articles carry it.

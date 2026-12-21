@@ -61,10 +61,18 @@ ApplicationWindow {
     // the accounts pane and sidebar for as long as it is open, without touching accountsVisible or
     // the persisted sidebarCollapsed, so closing it brings back exactly what was there.
     readonly property bool browserOpen: articleView.browserOpen
-    readonly property bool welcome: !currentArticleId && articleList.emptyKind === "firstLaunch"
+    readonly property bool welcome: App.showWelcome
 
     onWelcomeChanged: {
         paneControl = null
+        if (welcome) {
+            if (browserOpen) articleView.closeBrowser()
+            currentArticleId = 0
+            articleList.select(0)
+            focusedPane = 2
+            stackDepth = 2
+            overlayOpen = accountsVisible = false
+        }
         Qt.callLater(restoreFocus)
     }
     onModeChanged: { overlayOpen = false; ensureFocusVisible() }
@@ -676,7 +684,7 @@ ApplicationWindow {
     Shortcut { sequences: ["Ctrl+1"]; enabled: win.readerEnabled; onActivated: articleList.viewSwitch.selectMode(2) }
     Shortcut { sequences: ["Ctrl+2"]; enabled: win.readerEnabled; onActivated: articleList.viewSwitch.selectMode(1) }
     Shortcut { sequences: ["Ctrl+3"]; enabled: win.readerEnabled; onActivated: articleList.viewSwitch.selectMode(0) }
-    Shortcut { sequences: ["Ctrl+L"]; enabled: win.readerEnabled; onActivated: addUrl.show() }
+    Shortcut { sequences: ["Ctrl+L"]; enabled: !win.modal && !win.menuOpen; onActivated: addUrl.show() }
     // Also above Settings; the popup itself is a dialog, so this is what closes it again. "?" is
     // Shift+/ on most layouts and platforms differ in whether the event keeps the Shift, so both
     // are bound (and a platform that matches both reports the press as ambiguous).
