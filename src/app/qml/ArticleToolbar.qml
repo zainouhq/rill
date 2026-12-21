@@ -16,6 +16,9 @@ Rectangle {
     readonly property real inset: grouped ? (width < 460 ? 14 : 26)
                                          : Math.max(0, Math.min(columnInset, (width - reading.width - gap - actions.width - links.width - 24) / 2))
     readonly property int gap: grouped ? 0 : width < 440 ? 4 : 10
+    // Reserve room for all nine saved-story commands and two gaps, even
+    // when the OS adds horizontal safe insets to the smallest window.
+    readonly property int buttonWidth: grouped ? Math.max(28, Math.min(39, Math.floor((width - 2 * inset - 40) / 9))) : 28
     readonly property Item firstControl: reader.enabled ? reader : bionicButton
     property Item nextControl
     signal readerToggled()
@@ -34,7 +37,7 @@ Rectangle {
 
     component StoryButton: ToolButton {
         targetGeneration: bar.targetGeneration
-        width: bar.grouped ? (bar.width < 460 ? 32 : 39) : 28
+        width: bar.buttonWidth
         height: bar.grouped ? 30 : 28
         cornerRadius: bar.grouped ? 15 : 0
     }

@@ -265,18 +265,26 @@ TestCase {
             }
             keyClick(Qt.Key_Tab)
             verify(within(win.activeFocusItem, win.parts.view), "Tab reaches the article after its commands")
-            for (const width of [1280, 1100, 1099, 700, 699, 480]) {
+            for (const [width, inset] of [[1280, 0], [1100, 0], [1099, 0], [700, 0], [699, 0], [480, 0],
+                                          [700, 44], [480, 44]]) {
                 win.width = width
+                win.header.SafeArea.additionalMargins.top = inset
+                win.header.SafeArea.additionalMargins.left = inset
+                win.header.SafeArea.additionalMargins.right = inset
                 tryCompare(win.header, "width", width)
                 win.ensureFocusVisible(3)
                 tryVerify(() => tags.visible && highlight.visible && toolbar.grouped)
                 verify(waitForRendering(toolbar))
-                let right = findChild(win.header, "refreshAll").mapToItem(null, 28, 0).x
+                const toggle = findChild(win.header, "toggleSidebar")
+                verify(toggle.mapToItem(null, 0, 0).x >= win.header.SafeArea.margins.left)
+                const refresh = findChild(win.header, "refreshAll")
+                let right = refresh.mapToItem(null, refresh.width, 0).x
                 let count = 0
                 for (const group of toolbar.children) for (const button of group.children) {
                     if (!button.label || !button.visible) continue
                     const rect = button.mapToItem(null, 0, 0, button.width, button.height)
-                    verify(rect.width >= 28 && rect.height >= 28 && rect.x >= right && rect.x + rect.width <= win.width, button.label)
+                    verify(rect.width >= 28 && rect.height >= 28 && rect.x >= right
+                           && rect.x + rect.width <= win.width - win.header.SafeArea.margins.right, button.label)
                     verify(rect.y >= win.header.SafeArea.margins.top && rect.y + rect.height <= win.header.height)
                     right = rect.x + rect.width
                     ++count
@@ -304,6 +312,42 @@ TestCase {
             win.currentArticleId = 0
         } finally {
             TestSeed.clearReadLater()
+            App.settings.reduceMotion = motion
+            macPreview = false
+        }
+    }
+
+    function test_macReadingSurfaces() {
+        const motion = App.settings.reduceMotion
+        const original = Theme.dark
+        try {
+            macPreview = true
+            App.settings.reduceMotion = true
+            const win = makeWin(1280, true)
+            win.height = 800
+            activate(win)
+            keyClick(Qt.Key_J)
+            const rows = win.parts.list.children.find(c => c.model === App.articles)
+            const title = findChild(win.header, "viewTitle")
+            for (const dark of [false, true]) {
+                verify(TestSeed.setTheme(dark, 12))
+                compare(win.font.family, Theme.systemFontFamily)
+                const row = rows.currentItem
+                verify(row.focused && row.solid)
+                compare(row.height, 87)
+                compare(Math.floor(rows.height / row.height), 8)
+                compare(row.surface.a, 1)
+                verify(1.05 / (Style.luminance(row.surface) + 0.05) >= 4.5)
+                for (const name of ["storySource", "storyTitle", "storySummary", "storyTime"])
+                    verify(Qt.colorEqual(findChild(row, name).color, "white"))
+                verify(title.font.pixelSize > findChild(row, "storyTitle").font.pixelSize)
+                keyClick(Qt.Key_Left)
+                verify(row.selected && !row.solid)
+                keyClick(Qt.Key_Right)
+                verify(row.solid)
+            }
+        } finally {
+            TestSeed.setTheme(original, 12)
             App.settings.reduceMotion = motion
             macPreview = false
         }

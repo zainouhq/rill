@@ -200,7 +200,9 @@ Rectangle {
             text: pane.viewTitle
             textFormat: Text.PlainText
             color: Theme.brightForeground
-            font: Style.desktop.title.font
+            font.family: Style.desktop.uiFamily
+            font.pixelSize: pane.headerHost ? Style.px(17) : Style.desktop.title.font.pixelSize
+            font.weight: Font.DemiBold
             elide: Text.ElideRight
         }
         ToolButton {

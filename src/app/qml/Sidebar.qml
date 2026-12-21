@@ -4,7 +4,7 @@ import Rill
 
 Rectangle {
     id: pane
-    color: Theme.darkBackground
+    color: Style.desktop.sidebarSurface
     property bool paneFocused: false
     property Item refreshHost
     property Item nextControl
@@ -258,6 +258,7 @@ Rectangle {
                 x: 16; size: 16; source: Icons.plus; color: Theme.lightForeground
             }
             Text {
+                id: addFeedLabel
                 visible: !!pane.refreshHost
                 anchors { left: addIcon.right; leftMargin: 6; right: parent.right; rightMargin: 4; verticalCenter: parent.verticalCenter }
                 text: "Add Feed"
@@ -441,7 +442,9 @@ Rectangle {
         objectName: "openSettings"
         KeyNavigation.tab: pane.nextControl
         anchors { right: parent.right; bottom: parent.bottom }
-        width: pane.refreshHost ? 48 : parent.width
+        width: pane.refreshHost
+            ? Math.max(32, Math.min(48, parent.width - addFeedLabel.x - Math.ceil(addFeedLabel.implicitWidth) - addFeedLabel.anchors.rightMargin))
+            : parent.width
         visible: !pane.picking
         height: Style.navigationFooterHeight
         label: "Settings (" + shortcut.text + ")"
@@ -450,7 +453,7 @@ Rectangle {
         Icon {
             id: gear
             anchors.verticalCenter: parent.verticalCenter
-            x: 16
+            x: pane.refreshHost ? Math.round((parent.width - width) / 2) : 16
             source: Icons.settings
             size: 15
             color: Theme.lightForeground

@@ -160,7 +160,7 @@ Item {
                 textFormat: row.model.highlightedTitle ? Text.StyledText : Text.PlainText
                 color: row.solid ? "white" : row.model.isRead ? Theme.foreground : Theme.brightForeground
                 font.family: Style.desktop.uiFamily
-                font.pixelSize: Style.px(13)
+                font.pixelSize: Style.desktop.title.font.pixelSize
                 font.weight: row.model.highlightedTitle && text.includes("<b>") ? Font.Normal : Font.DemiBold
                 wrapMode: Text.Wrap
                 maximumLineCount: 2

@@ -28,9 +28,9 @@ Rectangle {
         }
         Rectangle {
             id: navigation
-            width: Math.max(80, bar.listLeft)
+            width: bar.listShown || bar.readerShown ? Math.max(80, bar.listLeft) : parent.width
             height: parent.height
-            color: bar.sidebarShown ? Theme.darkBackground : bar.color
+            color: bar.sidebarShown ? Style.desktop.sidebarSurface : bar.color
             ToolButton {
                 objectName: "toggleSidebar"
                 anchors { right: refresh.left; rightMargin: 4; verticalCenter: parent.verticalCenter }

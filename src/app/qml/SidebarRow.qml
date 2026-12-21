@@ -10,7 +10,7 @@ Item {
     property bool paneFocused: false
     property bool moving: false
     readonly property bool focused: selected && paneFocused
-    readonly property color surface: Qt.tint(Theme.darkBackground, fill.color)
+    readonly property color surface: Qt.tint(Style.desktop.sidebarSurface, fill.color)
     readonly property color secondary: Style.readable(Theme.lightForeground, surface)
     property bool invalidTarget: false
     property string dropPosition: ""
@@ -33,7 +33,11 @@ Item {
     Rectangle {
         id: fill
         anchors.fill: parent
+        anchors.leftMargin: Style.desktop.macOS ? 9 : 0
+        anchors.rightMargin: anchors.leftMargin
         radius: Style.desktop.selectionRadius
+        border.width: Style.desktop.macOS && row.focused ? Style.desktop.focusWidth : 0
+        border.color: Style.readable(Theme.accent, row.surface, 3)
         color: Style.rowFill(row.selected || row.moving, row.focused || row.moving, hover.hovered && row.model.viewKind >= 0)
         Behavior on color { ColorAnimation { duration: Style.d(Style.hover) } }
     }
@@ -113,10 +117,10 @@ Item {
         color: row.isAccount ? row.secondary : row.model.hasError ? Style.readable(Theme.red, row.surface)
                : row.selected || row.isFolder ? Theme.brightForeground : Theme.foreground
         font.family: Style.desktop.uiFamily
-        font.pixelSize: Style.px(row.isAccount ? 11 : 12)
+        font.pixelSize: row.isAccount ? Style.px(11) : Style.desktop.label.font.pixelSize
         font.weight: row.isAccount || row.isFolder || row.selected ? Font.DemiBold : Font.Normal
-        font.letterSpacing: row.isAccount ? 1 : 0
-        font.capitalization: row.isAccount ? Font.AllUppercase : Font.MixedCase
+        font.letterSpacing: row.isAccount && !Style.desktop.macOS ? 1 : 0
+        font.capitalization: row.isAccount && !Style.desktop.macOS ? Font.AllUppercase : Font.MixedCase
     }
     Badge {
         id: badge

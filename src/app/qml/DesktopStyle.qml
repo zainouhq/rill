@@ -11,6 +11,9 @@ QtObject {
     readonly property string uiFamily: nativeUi ? Theme.systemFontFamily : Theme.fontFamily
     readonly property string readingFamily: Theme.readingFontFamily
 
+    readonly property color sidebarSurface: macOS
+        ? Qt.tint(Theme.background, Theme.withAlpha(Theme.accent, Theme.dark ? 0.12 : 0.09))
+        : Theme.darkBackground
     readonly property real fillSelected: 0.18
     readonly property color selectionFill: macOS || platform === "omarchy" ? Theme.selection
                                            : Theme.withAlpha(platform === "windows" ? Theme.accent : Theme.foreground, fillSelected)
@@ -27,16 +30,16 @@ QtObject {
     // agree on the same height, whether a story has a summary or a second title line.
     readonly property FontMetrics title: FontMetrics {
         font.family: desktop.uiFamily
-        font.pixelSize: desktop.px(13)
+        font.pixelSize: desktop.px(desktop.macOS ? 14 : 13)
         font.weight: Font.DemiBold
     }
     readonly property FontMetrics metadata: FontMetrics {
         font.family: desktop.uiFamily
-        font.pixelSize: desktop.px(11)
+        font.pixelSize: desktop.px(desktop.macOS ? 12 : 11)
     }
     readonly property FontMetrics label: FontMetrics {
         font.family: desktop.uiFamily
-        font.pixelSize: desktop.px(12)
+        font.pixelSize: desktop.px(desktop.macOS ? 13 : 12)
     }
     readonly property int metadataHeight: Math.max(fit(14), Math.ceil(metadata.height))
     readonly property int rowTextHeight: metadataHeight + Math.ceil(title.height) +
