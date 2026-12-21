@@ -7,7 +7,7 @@ Item {
     id: root
     width: 300; height: 400
 
-    Component { id: windowComponent; Main { width: 480; height: 400 } }
+    ReaderWindows { id: readers; testCase: tc }
     Sidebar { id: sb; anchors.fill: parent }
 
     // SidebarModel roles: 1 kind, 2 title, 5 itemId, 6 viewKind, 11 expanded.
@@ -22,13 +22,14 @@ Item {
     function listView() { return find(sb, c => c.contentY !== undefined && c.currentIndex !== undefined) }
 
     TestCase {
+        id: tc
         name: "NavSidebar"
         when: windowShown
 
         function setTechExpanded(on) { const t = rowOf("folder", "Tech"); if (role(t, 11) !== on) App.sidebar.toggleFolder(role(t, 5)); wait(50) }
 
         function init() { App.accountFilter = 0; App.viewMode = 0; setTechExpanded(true); App.selectView(3, 0) }
-        function cleanup() { setTechExpanded(true); App.selectView(3, 0) }
+        function cleanup() { readers.closeAll(); setTechExpanded(true); App.selectView(3, 0) }
 
         function test_folderIconsAfterCollapse_data() {
             return [{tag: "reduced", reduced: true}, {tag: "reduce during collapse", reduced: false, change: true},
@@ -94,10 +95,13 @@ Item {
             }
         }
 
+        function makeWindow(options = {}) {
+            const win = readers.create(options.width || 480, options.height || 400, true)
+            readers.activate(win)
+            return win
+        }
         function activeWindow(options) {
-            const win = createTemporaryObject(windowComponent, root, options || {})
-            win.requestActivate()
-            tryVerify(() => win.active)
+            const win = makeWindow(options)
             win.ensureFocusVisible(1)
             return win
         }
@@ -307,10 +311,7 @@ Item {
             const account = TestSeed.addRemoteAccount(false, true)
             const id = TestSeed.addRemoteCategory(account, "World")
             verify(id > 0)
-            const win = createTemporaryObject(windowComponent, root)
-            verify(win)
-            win.requestActivate()
-            tryVerify(() => win.active)
+            const win = makeWindow()
             try {
                 App.accountFilter = account
                 // The same card edits feeds and categories. A feed's destination
@@ -368,10 +369,7 @@ Item {
             const lone = TestSeed.addRemoteAccount(false, false, "miniflux")
             const only = TestSeed.addRemoteCategory(lone, "All", false)
             verify(full > 0 && empty > 0 && only > 0)
-            const win = createTemporaryObject(windowComponent, root)
-            verify(win)
-            win.requestActivate()
-            tryVerify(() => win.active)
+            const win = makeWindow()
             try {
                 App.accountFilter = account
                 App.selectView(4, full)
@@ -417,10 +415,7 @@ Item {
             }
         }
         function test_createRenameAndMoveFolder() {
-            const win = createTemporaryObject(windowComponent, root)
-            verify(win)
-            win.requestActivate()
-            tryVerify(() => win.active)
+            const win = makeWindow()
             let id = 0
             try {
                 keyClick(Qt.Key_N, Qt.ControlModifier | Qt.ShiftModifier)
@@ -463,10 +458,7 @@ Item {
             try {
                 verify(TestSeed.setTheme(data.dark, data.size))
                 App.settings.reduceMotion = true
-                const win = createTemporaryObject(windowComponent, root)
-                verify(win)
-                win.requestActivate()
-                tryVerify(() => win.active)
+                const win = makeWindow()
                 const sidebar = win.parts.sidebar
                 win.ensureFocusVisible(1)
                 wait(100) // let the article list finish incubating rows before changing its model
@@ -735,10 +727,7 @@ Item {
             }
         }
         function test_keyboardMoveIgnoresStationaryMouse() {
-            const win = createTemporaryObject(windowComponent, root, {width: 1080, height: 620})
-            win.requestActivate()
-            tryVerify(() => win.active)
-            win.ensureFocusVisible(1)
+            const win = activeWindow({width: 1080, height: 620})
             const sidebar = win.parts.sidebar
             const lv = find(sidebar, c => c.itemAtIndex !== undefined)
             const beta = rowOf("feed", "Beta")
@@ -768,10 +757,7 @@ Item {
             try {
                 verify(TestSeed.setTheme(data.dark, data.size))
                 App.settings.reduceMotion = true
-                const win = createTemporaryObject(windowComponent, root)
-                verify(win)
-                win.requestActivate()
-                tryVerify(() => win.active)
+                const win = makeWindow()
                 const sidebar = win.parts.sidebar
                 win.ensureFocusVisible(1)
                 wait(100) // allow the initial article delegates to finish loading

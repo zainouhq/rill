@@ -16,6 +16,7 @@ Item {
         id: tc
         name: "ArticleView"
         when: windowShown
+        ReaderWindows { id: readers; testCase: tc }
         SignalSpy { id: toastSpy; target: App; signalName: "toast" }
         SignalSpy { id: endSpy; target: view; signalName: "reachedEnd" }
         SignalSpy { id: tagsSpy; target: view; signalName: "tagsRequested" }
@@ -52,8 +53,12 @@ Item {
         // The snapshot's opacity each time a rendered document settles (is shown and back in place).
         property var settleOpacities: []
         function initTestCase() {
+            if (Qt.platform.os === "osx") readers.activate(root.Window.window)
             web().loadingChanged.connect(function(c) { tc.statuses.push(c.status) })
             view.settlingChanged.connect(function() { if (view.settling === null) tc.settleOpacities.push(snapshot().opacity) })
+        }
+        function cleanupTestCase() {
+            if (view.renderGeneration) readers.drainScripts(view)
         }
         function init() { TestSeed.resetArticles(); TestSeed.clearOpenedUrls(); toastSpy.clear(); endSpy.clear(); Style.reduceMotion = false }
         function cleanup() {
@@ -212,6 +217,7 @@ Item {
                 // Said once, not again on every restyle.
                 tryVerify(() => toastSpy.count === 1)
                 verify(toastSpy.signalArguments[0][0].indexOf("1 highlight is not in this version") === 0)
+                verify(toastSpy.signalArguments[0][0].includes(KeyMap.label("Shift+H")))
                 placedAfter(() => { App.settings.readingFontSize = 19 })
                 compare(toastSpy.count, 1)
 
@@ -434,8 +440,7 @@ Item {
             try {
                 openSaved(id)
                 // The native repeat events go to the application's focus window.
-                root.Window.window.requestActivate()
-                tryCompare(root.Window.window, "active", true)
+                readers.activate(root.Window.window)
                 const text = appJs(App.highlightScript() + ";window.rillHighlights.text().text")
                 for (const quote of ["First passage", "Second passage", "Third passage"]) {
                     const added = App.addHighlight(id, text, text.indexOf(quote), text.indexOf(quote) + quote.length)
@@ -1038,6 +1043,7 @@ Item {
 
         // M3: every new-window request used to be copied; only a middle click (background tab) copies.
         function test_newWindowRequestsOpenOrCopy() {
+            TestSeed.takeCopies()
             open(fixture("Links", '<a id="b" target="_blank" href="https://example.test/blank">blank</a> <a id="p" href="https://example.test/plain">plain</a>', "https://example.test/links"))
             web().settings.javascriptCanOpenWindows = true      // scripted clicks carry no user gesture
             appJs("document.getElementById('b').click(); 1")
@@ -1048,6 +1054,7 @@ Item {
             appJs("document.getElementById('p').dispatchEvent(new MouseEvent('click', {" + modifier + ": true, bubbles: true, cancelable: true})); 1")
             tryCompare(toastSpy, "count", 1, 3000)
             compare(toastSpy.signalArguments[0][0], "Link copied")
+            compare(TestSeed.takeCopies(), ["https://example.test/plain"])
             compare(TestSeed.openedUrls(), [])
             appJs("document.getElementById('p').click(); 1")    // a plain link click opens in the browser
             tryVerify(() => TestSeed.openedUrls().indexOf("https://example.test/plain") >= 0, 3000)

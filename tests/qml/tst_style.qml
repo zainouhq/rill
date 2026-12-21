@@ -54,7 +54,7 @@ TestCase {
             verify(String(mac.selectionFill) !== selected)
             compare(mac.selectionFill, Theme.selection)
             compare(omarchy.standardRowHeight, 132)
-            compare(Style.rowHeight, 132)
+            compare(Style.rowHeight, Style.desktop.macOS ? 145 : 132)
             verify(TestSeed.setTheme(true, 9))
             compare(omarchy.standardRowHeight, 79)
             compare(Style.px(12), 9)

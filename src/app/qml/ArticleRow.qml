@@ -11,8 +11,9 @@ Item {
     property bool paneFocused: false
     readonly property bool focused: selected && paneFocused
     readonly property color surface: Qt.tint(Theme.background, fill.color)
-    readonly property color secondary: Style.readable(Theme.lightForeground, surface)
-    readonly property color accent: Style.readable(Theme.accent, surface, 3)
+    readonly property bool solid: focused && Style.desktop.macOS
+    readonly property color secondary: solid ? "white" : Style.readable(Theme.lightForeground, surface)
+    readonly property color accent: solid ? "white" : Style.readable(Theme.accent, surface, 3)
     property real offset: 0                                  // current horizontal displacement of the content
     property bool wheelActive: false                         // true while a horizontal wheel/trackpad swipe is in flight
     readonly property real revealProgress: Math.min(1, Math.abs(offset) / Style.swipeThreshold())
@@ -74,9 +75,15 @@ Item {
         Rectangle {
             id: fill
             anchors.fill: parent
+            anchors.leftMargin: Style.desktop.macOS ? 7 : 0
+            anchors.rightMargin: anchors.leftMargin
             radius: Style.desktop.selectionRadius
-            color: Style.rowFill(row.selected, row.focused, hover.hovered)
-            Behavior on color { ColorAnimation { duration: Style.d(Style.hover) } }
+            color: row.focused ? Style.desktop.storySelection : Style.rowFill(row.selected, false, hover.hovered)
+            // White type and its solid Mac selection must switch together.
+            Behavior on color {
+                enabled: !Style.desktop.macOS
+                ColorAnimation { duration: Style.d(Style.hover) }
+            }
         }
         HoverHandler { id: hover }
         FocusInset { objectName: "storyEdge"; rowEdge: true; active: row.focused; color: row.accent }
@@ -125,7 +132,7 @@ Item {
                     objectName: "storySource"
                     width: Math.max(0, (hiddenTag.visible ? hiddenTag.x : star.x) - 6)
                     text: row.model.feedTitle || ""
-                    color: row.focused ? Style.readable(Theme.accent, row.surface) : row.secondary
+                    color: row.focused && !row.solid ? Style.readable(Theme.accent, row.surface) : row.secondary
                     elide: Text.ElideRight
                 }
                 // Shown only while Settings lists hidden articles.
@@ -151,7 +158,7 @@ Item {
                     anchors { right: stamp.left; rightMargin: 8; verticalCenter: parent.verticalCenter }
                     source: Icons.star
                     size: Math.min(20, Style.fit(14))
-                    color: Style.readable(Theme.yellow, row.surface, 3)
+                    color: row.solid ? "white" : Style.readable(Theme.yellow, row.surface, 3)
                     opacity: row.model.isStarred ? 1 : 0
                     Behavior on opacity { NumberAnimation { duration: Style.d(Style.dot) } }
                 }
@@ -172,9 +179,9 @@ Item {
                 width: parent.width
                 text: row.model.highlightedTitle || row.model.title || ""
                 textFormat: row.model.highlightedTitle ? Text.StyledText : Text.PlainText
-                color: Style.readable(row.model.isRead ? Theme.foreground : Theme.brightForeground, row.surface)
+                color: row.solid ? "white" : Style.readable(row.model.isRead ? Theme.foreground : Theme.brightForeground, row.surface)
                 font.family: Style.desktop.uiFamily
-                font.pixelSize: Style.px(13)
+                font.pixelSize: Style.desktop.title.font.pixelSize
                 font.weight: row.model.highlightedTitle && text.includes("<b>") ? Font.Normal : Font.DemiBold
                 wrapMode: Style.compactList ? Text.NoWrap : Text.Wrap
                 maximumLineCount: Style.compactList ? 1 : 2
@@ -203,7 +210,13 @@ Item {
                 maximumLineCount: 1
             }
         }
-        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.withAlpha(Theme.foreground, 0.10) }
+        Rectangle {
+            anchors { bottom: parent.bottom; left: parent.left; right: parent.right }
+            anchors.leftMargin: Style.desktop.macOS ? details.x : 0
+            anchors.rightMargin: Style.desktop.macOS ? 16 : 0
+            visible: !row.solid
+            height: 1; color: Theme.withAlpha(Theme.foreground, 0.10)
+        }
 
         TapHandler { acceptedButtons: Qt.LeftButton; onTapped: row.activated() }
         TapHandler { acceptedButtons: Qt.RightButton; onTapped: eventPoint => row.menuRequested(eventPoint.position.x, eventPoint.position.y) }

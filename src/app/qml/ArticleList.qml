@@ -7,6 +7,8 @@ Rectangle {
     id: pane
     color: Theme.background
     property bool paneFocused: false
+    property Item headerHost
+    readonly property Item firstControl: search.open ? search.inputControl : openSearch
     readonly property int rowHeight: Style.rowHeight
     signal searchRequested()
     signal subscribeRequested()
@@ -214,9 +216,16 @@ Rectangle {
         }
     }
     Item {
-        id: listHeader
+        id: headerSpace
         anchors { left: parent.left; right: parent.right; top: parent.top }
-        height: Style.toolbarHeight
+        height: pane.headerHost ? 0 : Style.toolbarHeight
+    }
+    Item {
+        id: listHeader
+        parent: pane.headerHost || headerSpace
+        anchors.fill: parent
+        // Only the visible search control should own the return path for Shift+Tab.
+        readonly property Item nextControl: pane.headerHost ? refreshRetry : null
         Text {
             objectName: "viewTitle"
             anchors { left: parent.left; leftMargin: 20; right: openSearch.left; rightMargin: 6; verticalCenter: parent.verticalCenter }
@@ -225,7 +234,9 @@ Rectangle {
             textFormat: Text.PlainText
             maximumLineCount: 1
             color: Theme.brightForeground
-            font: Style.desktop.title.font
+            font.family: Style.desktop.uiFamily
+            font.pixelSize: pane.headerHost ? Style.px(17) : Style.desktop.title.font.pixelSize
+            font.weight: Font.DemiBold
             elide: Text.ElideRight
         }
         ToolButton {
@@ -236,10 +247,12 @@ Rectangle {
             iconSource: Icons.search
             label: "Search (/ or " + KeyMap.label("Ctrl+F") + ")"
             onClicked: pane.searchRequested()
+            KeyNavigation.tab: !search.open ? listHeader.nextControl : null
         }
         SearchField {
             id: search
             articles: list.model
+            nextControl: listHeader.nextControl
             anchors.fill: parent
             onTextChanged: if (open) articles.searchQuery = text
             onDismissed: pane.closeSearch()
@@ -254,14 +267,14 @@ Rectangle {
     PullIndicator {
         id: pull
         z: 1
-        anchors { left: parent.left; right: parent.right; top: listHeader.bottom }
+        anchors { left: parent.left; right: parent.right; top: headerSpace.bottom }
         progress: list.contentY < list.originY ? Math.min(1, (list.originY - list.contentY) / 80) : 0
         spinning: App.syncing && pane.pullRefreshing
         visible: progress > 0 || spinning
     }
     ListView {
         id: list
-        anchors { left: parent.left; right: parent.right; top: listHeader.bottom; bottom: refreshRetry.top; topMargin: pull.spinning ? pull.height : 0 }
+        anchors { left: parent.left; right: parent.right; top: headerSpace.bottom; bottom: refreshRetry.top; topMargin: pull.spinning ? pull.height : 0 }
         Behavior on anchors.topMargin { NumberAnimation { duration: Style.d(Style.reflow); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeInOutCubic } }
         model: App.articles
         clip: true
@@ -343,6 +356,9 @@ Rectangle {
     ToolButton {
         id: refreshRetry
         objectName: "retryRefresh"
+        // Link the window header to the list actions. KeyNavigation skips
+        // hidden buttons in both directions as the results change.
+        KeyNavigation.tab: pane.headerHost ? welcomeSubscribe : null
         anchors { left: parent.left; right: parent.right; bottom: viewSwitch.top }
         visible: list.count > 0 && list.model.loadFailed
         height: visible ? Math.max(32, implicitHeight + 10) : 0
@@ -387,6 +403,8 @@ Rectangle {
                     onTriggered: App.markReadAround(articleMenu.articleId, false) }
     }
     component EmptyAction: ToolButton {
+        required property Item nextControl
+        KeyNavigation.tab: pane.headerHost ? nextControl : null
         width: parent.width
         wrapText: true
         height: Math.max(34, implicitHeight + 14)
@@ -451,16 +469,32 @@ Rectangle {
                 width: parent.width
                 spacing: 6
                 EmptyAction {
+                    id: welcomeSubscribe
+                    nextControl: welcomeImport
                     objectName: "welcomeSubscribe"
                     glyph: "Add subscription"
                     label: glyph + " (" + KeyMap.label("Ctrl+N") + ")"
                     active: true
                     onClicked: pane.subscribeRequested()
                 }
-                EmptyAction { objectName: "welcomeImport"; glyph: "Import OPML"; onClicked: pane.importRequested() }
-                EmptyAction { objectName: "welcomeConnect"; glyph: "Connect account"; onClicked: pane.connectRequested() }
+                EmptyAction {
+                    id: welcomeImport
+                    nextControl: welcomeConnect
+                    objectName: "welcomeImport"
+                    glyph: "Import OPML"
+                    onClicked: pane.importRequested()
+                }
+                EmptyAction {
+                    id: welcomeConnect
+                    nextControl: clearSearch
+                    objectName: "welcomeConnect"
+                    glyph: "Connect account"
+                    onClicked: pane.connectRequested()
+                }
             }
             EmptyAction {
+                id: clearSearch
+                nextControl: viewAll
                 objectName: "clearSearch"
                 visible: pane.emptyKind === "noMatches"
                 glyph: "Clear search"
@@ -468,6 +502,8 @@ Rectangle {
                 onClicked: { pane.forceActiveFocus(); pane.closeSearch() }
             }
             EmptyAction {
+                id: viewAll
+                nextControl: allAccounts
                 objectName: "viewAll"
                 visible: pane.emptyKind === "caughtUp" || pane.emptyKind === "noStarred"
                 glyph: "View all"
@@ -476,12 +512,16 @@ Rectangle {
                 onClicked: { pane.forceActiveFocus(); viewSwitch.selectMode(0) }
             }
             EmptyAction {
+                id: allAccounts
+                nextControl: retryLoad
                 objectName: "allAccounts"
                 visible: App.accountFilter !== 0 && (pane.emptyKind === "emptyAccount" || pane.emptyKind === "caughtUp" || pane.emptyKind === "noStarred")
                 glyph: "Show all accounts"
                 onClicked: { pane.forceActiveFocus(); App.accountFilter = 0 }
             }
             EmptyAction {
+                id: retryLoad
+                nextControl: viewSwitch.starred
                 visible: pane.emptyKind === "loadFailed"
                 glyph: "Retry"
                 active: true

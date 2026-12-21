@@ -24,6 +24,10 @@ TestCase {
     }
     function activate(win) { readers.activate(win) }
     function focusVisible(win) { return win.visiblePanes().indexOf(win.focusedPane) >= 0 }
+    function rowCenter(win, index) {
+        const rows = win.parts.list.children.find(c => c.model === App.articles)
+        return rows.mapToItem(win.contentItem, 0, (index + 0.5) * Style.rowHeight).y
+    }
 
     // QtQuickTest runs test functions in alphabetical order, not declaration order, and App
     // is a singleton shared by the whole run: restore the All view, the seed's read/starred
@@ -360,7 +364,7 @@ TestCase {
                 checkPosition()
                 compare(App.unreadCountInView(5, bulkFeed), 800)
             }
-            compare(Math.floor(rows.height / rows.currentItem.height), 9)
+            compare(Math.floor(rows.height / rows.currentItem.height), Style.desktop.macOS ? 8 : 9)
             keyClick(Qt.Key_J)
             compare(win.currentArticleId, nextId)
             verify(!App.articleDetails(anchorId).isRead)
@@ -398,8 +402,10 @@ TestCase {
             p.sidebar.color = Theme.accent
             const point = settings.mapToItem(win.contentItem, settings.width - 6, settings.height - 4)
             verify(point.x > p.view.x && point.y > p.view.height)
+            // grabWindow includes the window header above the content item.
+            const sample = win.contentItem.mapToItem(null, point.x, point.y)
             verify(waitForRendering(p.sidebar))
-            compare(TestSeed.windowPixel(win, point), p.sidebar.color)
+            compare(TestSeed.windowPixel(win, sample), p.sidebar.color)
             mouseClick(settings)
             verify(p.settings.open)
             keyClick(Qt.Key_Escape)
@@ -409,13 +415,13 @@ TestCase {
             p.sidebar.startMove(row)
             verify(p.sidebar.picking)
             verify(waitForRendering(p.sidebar))
-            compare(TestSeed.windowPixel(win, point), p.sidebar.color)
+            compare(TestSeed.windowPixel(win, sample), p.sidebar.color)
             keyClick(Qt.Key_Escape)
             verify(!p.sidebar.picking && p.sidebar.activeFocus)
             keyClick(Qt.Key_Escape)
             verify(!win.overlayOpen)
             verify(waitForRendering(win.contentItem))
-            compare(TestSeed.windowPixel(win, point), Theme.darkBackground)
+            compare(TestSeed.windowPixel(win, sample), Theme.darkBackground)
         } finally {
             App.settings.reduceMotion = motion
             TestSeed.setTheme(true, 12)
@@ -481,7 +487,9 @@ TestCase {
             verify(!first.focused && first.selected && subs.currentItem.focused)
             tryVerify(() => String(first.surface) !== focused)
             verify(!Qt.colorEqual(first.surface, other.surface))
-            for (const name of ["refreshAll", "addSubscription", "openSettings", "openSearch"]) {
+            const order = ["refreshAll", "addSubscription", "openSettings", "openSearch"]
+            if (Style.desktop.macOS) order.unshift("toggleSidebar")
+            for (const name of order) {
                 keyClick(Qt.Key_Tab)
                 compare(win.activeFocusItem.objectName, name)
             }
@@ -504,6 +512,345 @@ TestCase {
     }
 
     SignalSpy { id: refreshSpy; target: App; signalName: "syncingChanged" }
+    property bool macPreview: false
+    Binding { target: Style.desktop; property: "platform"; value: "macos"; when: tc.macPreview }
+
+    function test_macToolbarCommands() {
+        const motion = App.settings.reduceMotion
+        const retention = App.settings.retentionDays
+        try {
+            macPreview = true
+            App.settings.reduceMotion = true
+            App.settings.retentionDays = 0
+            const win = makeWin(1280, true)
+            activate(win)
+            verify(win.header && win.header.visible, "The Mac window must expose its toolbar")
+            compare(KeyMap.label("Ctrl+F"), "⌘F")
+            compare(KeyMap.label("Ctrl+Shift+N"), "⇧⌘N")
+            const toggle = findChild(win.header, "toggleSidebar")
+            const refresh = findChild(win.header, "refreshAll")
+            const search = findChild(win.header, "openSearch")
+            verify(toggle && refresh && search)
+            mouseClick(toggle)
+            verify(win.sidebarCollapsed && App.settings.sidebarCollapsed)
+            keyClick(Qt.Key_Backslash, Qt.ControlModifier)
+            verify(!win.sidebarCollapsed && win.parts.sidebar.activeFocus)
+            for (const keyboard of [false, true]) {
+                refreshSpy.clear()
+                if (keyboard) keyClick(Qt.Key_R)
+                else mouseClick(refresh)
+                tryCompare(refreshSpy, "count", 2)
+                win.focusPane(1)
+                if (keyboard) keyClick(Qt.Key_F, Qt.ControlModifier)
+                else mouseClick(search)
+                verify(win.parts.list.searchOpen)
+                compare(win.focusedPane, 2)
+                verify(win.typing)
+                win.parts.list.searchText = "Alpha"
+                compare(App.articles.count, 3)
+                keyClick(Qt.Key_Escape)
+                verify(!win.parts.list.searchOpen && win.parts.list.activeFocus)
+                compare(win.focusedPane, 2)
+                compare(App.articles.count, 5)
+            }
+            keyClick(Qt.Key_J)
+            const id = win.currentArticleId
+            keyClick(Qt.Key_Right)
+            verify(win.browserOpen && !win.visiblePanes().includes(1))
+            mouseClick(toggle)
+            verify(!win.browserOpen && win.parts.sidebar.activeFocus && !App.settings.sidebarCollapsed)
+            keyClick(Qt.Key_Right)
+            verify(win.parts.list.activeFocus)
+            const star = findItem(win.header, c => c.label === "Star (S)")
+            verify(star && star.visible && star.enabled)
+            mouseClick(star)
+            verify(App.articleDetails(id).isStarred)
+            keyClick(Qt.Key_S)
+            verify(!App.articleDetails(id).isStarred)
+            const link = findItem(win.header, c => c.iconSource === Icons.link)
+            verify(link.label.includes("⇧C"))
+            TestSeed.takeCopies()
+            mouseClick(link)
+            keyClick(Qt.Key_C, Qt.ShiftModifier)
+            compare(TestSeed.takeCopies(), [App.articleDetails(id).url, App.articleDetails(id).url])
+            const modes = win.parts.list.viewSwitch
+            verify(modes.segmented && !modes.showIcons)
+            modes.all.forceActiveFocus()
+            keyClick(Qt.Key_Tab)
+            compare(win.activeFocusItem.iconSource, Icons.reader)
+            compare(win.focusedPane, 3)
+            keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+            verify(modes.all.activeFocus)
+            compare(win.focusedPane, 2)
+            for (const [button, key, mode] of [[modes.starred, Qt.Key_1, 2], [modes.unread, Qt.Key_2, 1], [modes.all, Qt.Key_3, 0]]) {
+                mouseClick(button)
+                compare(App.viewMode, mode)
+                verify(button.Accessible.checked)
+                keyClick(mode === 0 ? Qt.Key_1 : Qt.Key_3, Qt.ControlModifier)
+                verify(!button.Accessible.checked)
+                keyClick(key, Qt.ControlModifier)
+                verify(button.Accessible.checked)
+                compare(App.settings.viewMode, mode)
+            }
+            keyClick(Qt.Key_Comma, Qt.ControlModifier)
+            verify(win.modal)
+            keyClick(Qt.Key_F, Qt.ControlModifier)
+            search.Accessible.pressAction()
+            star.Accessible.toggleAction()
+            verify(!win.parts.list.searchOpen && !App.articleDetails(id).isStarred)
+            keyClick(Qt.Key_Escape)
+            tryVerify(() => !win.modal && modes.all.activeFocus)
+            compare(win.focusedPane, 2)
+            keyClick(Qt.Key_J)
+            verify(win.parts.list.activeFocus)
+        } finally {
+            App.settings.retentionDays = retention
+            App.settings.reduceMotion = motion
+            macPreview = false
+        }
+    }
+
+    function test_macHeaderFocusAfterSettings() {
+        const motion = App.settings.reduceMotion
+        const retention = App.settings.retentionDays
+        try {
+            macPreview = true
+            App.settings.reduceMotion = true
+            App.settings.retentionDays = 0
+            const win = makeWin(1280, true)
+            activate(win)
+            function openAndCloseSettings(name) {
+                const button = win.activeFocusItem
+                compare(button.objectName, name)
+                keyClick(Qt.Key_Comma, Qt.ControlModifier)
+                verify(win.modal)
+                keyClick(Qt.Key_Escape)
+                tryVerify(() => !win.modal && button.activeFocus)
+            }
+            keyClick(Qt.Key_Left)
+            keyClick(Qt.Key_Tab)
+            openAndCloseSettings("toggleSidebar")
+            keyClick(Qt.Key_Return)
+            verify(win.sidebarCollapsed && win.parts.list.activeFocus)
+            keyClick(Qt.Key_F, Qt.ControlModifier)
+            win.parts.list.searchText = "Alpha"
+            keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+            openAndCloseSettings("refreshAll")
+            refreshSpy.clear()
+            keyClick(Qt.Key_Return)
+            tryCompare(refreshSpy, "count", 2)
+            keyClick(Qt.Key_Tab)
+            verify(win.typing)
+            compare(win.parts.list.searchText, "Alpha")
+            keyClick(Qt.Key_Escape)
+            verify(win.parts.list.activeFocus)
+        } finally {
+            App.settings.retentionDays = retention
+            App.settings.reduceMotion = motion
+            macPreview = false
+        }
+    }
+
+    function resizeReader(win, width) {
+        win.width = width
+        // A simulated 1× Cocoa window can only represent even widths. If
+        // rounding crosses a breakpoint, use the nearest width on its intended side.
+        const tolerance = Qt.platform.os === "osx" ? 1 : 0
+        const mode = Style.modeFor(width)
+        tryVerify(() => Math.abs(win.width - width) <= tolerance && win.mode === Style.modeFor(win.width))
+        if (win.mode !== mode)
+            win.width = width + (width - win.width)
+        tryCompare(win, "mode", mode)
+        verify(Math.abs(win.width - width) <= tolerance)
+    }
+
+    function resizeMacHeader(win, width, inset) {
+        resizeReader(win, width)
+        win.header.SafeArea.additionalMargins.top = inset
+        win.header.SafeArea.additionalMargins.left = inset
+        win.header.SafeArea.additionalMargins.right = inset
+        tryCompare(win.header, "width", win.width)
+    }
+
+    function test_macSearchAtMinimumListWidth() {
+        const motion = App.settings.reduceMotion
+        const original = Theme.dark
+        const listWidth = App.settings.listWidth
+        try {
+            macPreview = true
+            App.settings.reduceMotion = true
+            App.settings.listWidth = Style.listMin
+            verify(TestSeed.setTheme(false, 20))
+            const win = makeWin(700, true)
+            activate(win)
+            keyClick(Qt.Key_J)
+            keyClick(Qt.Key_F, Qt.ControlModifier)
+            verify(win.typing)
+            const input = win.activeFocusItem
+            win.parts.list.searchText = "Alpha"
+            for (const [width, inset] of [[1280, 0], [480, 44], [700, 0], [700, 44], [1100, 0], [1280, 0]]) {
+                resizeMacHeader(win, width, inset)
+                win.sidebarCollapsed = width === 1100
+                verify(waitForPolish(win))
+                verify(input.activeFocus && input.width >= input.contentWidth, "Show the complete query at large type")
+                keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+                compare(win.activeFocusItem.objectName, width === 1280 ? "openSettings" : "refreshAll", "width " + width)
+                keyClick(Qt.Key_Tab)
+                verify(input.activeFocus)
+                const close = findChild(win.header, "closeSearch")
+                if (win.mode !== 1)
+                    verify(close.mapToItem(null, close.width, 0).x <= win.parts.view.toolbar.mapToItem(null, 0, 0).x)
+                keyClick(Qt.Key_Tab)
+                verify(close.activeFocus)
+                keyClick(Qt.Key_Tab)
+                verify(win.parts.list.viewSwitch.starred.activeFocus)
+                keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+                verify(close.activeFocus)
+                keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+                verify(input.activeFocus)
+            }
+            keyClick(Qt.Key_Escape)
+            verify(win.parts.list.activeFocus)
+            keyClick(Qt.Key_Tab)
+            verify(win.parts.list.firstControl.activeFocus)
+            keyClick(Qt.Key_Tab)
+            verify(win.parts.list.viewSwitch.starred.activeFocus)
+            keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+            verify(win.parts.list.firstControl.activeFocus)
+            keyClick(Qt.Key_J)
+            compare(win.currentArticleId, App.articles.articleIdAt(1))
+        } finally {
+            App.settings.listWidth = listWidth
+            App.settings.reduceMotion = motion
+            TestSeed.setTheme(original, 12)
+            macPreview = false
+        }
+    }
+
+    function test_macSavedActions() {
+        const motion = App.settings.reduceMotion
+        const saved = TestSeed.saveLink("https://saved.example/toolbar", "Toolbar")
+        try {
+            macPreview = true
+            App.settings.reduceMotion = true
+            const win = makeWin(1280, true)
+            activate(win)
+            const plain = App.articles.articleIdAt(1)
+            win.showArticle(plain)
+            const tags = findChild(win.header, "tagsButton")
+            const highlight = findChild(win.header, "highlightButton")
+            verify(tags && highlight && !tags.visible && !highlight.visible)
+            verify(highlight.label.includes("⇧H"))
+            win.showArticle(saved)
+            readers.waitForDocument(win.parts.view)
+            const toolbar = win.parts.view.toolbar
+            win.focusPane(3)
+            for (const icon of [Icons.reader, Icons.bionic, Icons.starOutline, Icons.check, Icons.bookmark,
+                                Icons.tag, Icons.highlight, Icons.link, Icons.external]) {
+                keyClick(Qt.Key_Tab)
+                compare(win.activeFocusItem.iconSource, icon)
+            }
+            keyClick(Qt.Key_Tab)
+            verify(within(win.activeFocusItem, win.parts.view), "Tab reaches the article after its commands")
+            for (const [width, inset] of [[1280, 0], [700, 44], [1100, 0], [1099, 0], [700, 0], [699, 0],
+                                          [480, 0], [480, 44]]) {
+                resizeMacHeader(win, width, inset)
+                win.ensureFocusVisible(3)
+                tryVerify(() => tags.visible && highlight.visible && toolbar.grouped)
+                // Row widths can still be pending after the window presents a frame.
+                verify(waitForPolish(win))
+                const toggle = findChild(win.header, "toggleSidebar")
+                verify(toggle.mapToItem(null, 0, 0).x >= win.header.SafeArea.margins.left)
+                const refresh = findChild(win.header, "refreshAll")
+                let right = refresh.mapToItem(null, refresh.width, 0).x
+                let count = 0
+                for (const group of toolbar.children) for (const button of group.children) {
+                    if (!button.label || !button.visible) continue
+                    const rect = button.mapToItem(null, 0, 0, button.width, button.height)
+                    verify(rect.width >= 28 && rect.height >= 28 && rect.x >= right
+                           && rect.x + rect.width <= win.width - win.header.SafeArea.margins.right,
+                           button.label + " at " + rect + ", previous right " + right + ", window " + win.width)
+                    verify(rect.y >= win.header.SafeArea.margins.top && rect.y + rect.height <= win.header.height)
+                    right = rect.x + rect.width
+                    ++count
+                }
+                compare(count, 9)
+                if (width === 700 && inset === 44) {
+                    const star = findItem(toolbar, c => c.iconSource === Icons.starOutline)
+                    mouseClick(star)
+                    verify(star.active && App.articleDetails(saved).isStarred)
+                    keyClick(Qt.Key_S)
+                    verify(!star.active && !App.articleDetails(saved).isStarred)
+                }
+            }
+            const input = findChild(win.contentItem, "tagInput")
+            const dialog = findChild(win.contentItem, "highlightsDialog")
+            for (const keyboard of [false, true]) {
+                if (keyboard) keyClick(Qt.Key_G)
+                else mouseClick(tags)
+                tryVerify(() => input.inputFocused)
+                keyClick(Qt.Key_Escape)
+                tryVerify(() => win.parts.view.activeFocus)
+                if (keyboard) keyClick(Qt.Key_H, Qt.ShiftModifier)
+                else mouseClick(highlight)
+                tryVerify(() => dialog.open)
+                keyClick(Qt.Key_Escape)
+                tryVerify(() => win.parts.view.activeFocus)
+            }
+            win.showArticle(plain)
+            verify(!tags.visible && !highlight.visible)
+            tags.Accessible.pressAction()
+            verify(!win.modal)
+            win.currentArticleId = 0
+        } finally {
+            TestSeed.clearReadLater()
+            App.settings.reduceMotion = motion
+            macPreview = false
+        }
+    }
+
+    function test_macReadingSurfaces_data() {
+        return [{tag: "reduced", reduced: true}, {tag: "animated", reduced: false}]
+    }
+    function test_macReadingSurfaces(data) {
+        const motion = App.settings.reduceMotion
+        const original = Theme.dark
+        try {
+            macPreview = true
+            App.settings.reduceMotion = data.reduced
+            const win = makeWin(1280, true)
+            win.height = 800
+            activate(win)
+            const rows = win.parts.list.children.find(c => c.model === App.articles)
+            const title = findChild(win.header, "viewTitle")
+            for (const dark of [false, true]) {
+                verify(TestSeed.setTheme(dark, 12))
+                compare(win.font.family, Theme.systemFontFamily)
+                keyClick(Qt.Key_J)
+                const row = rows.currentItem
+                verify(row.focused && row.solid)
+                compare(row.height, 87)
+                compare(Math.floor(rows.height / row.height), 8)
+                // The selection and its white text need to change in the same frame.
+                compare(row.surface, Style.desktop.storySelection)
+                verify(1.05 / (Style.luminance(row.surface) + 0.05) >= 4.5)
+                for (const name of ["storySource", "storyTitle", "storySummary", "storyTime"])
+                    verify(Qt.colorEqual(findChild(row, name).color, "white"))
+                verify(title.font.pixelSize > findChild(row, "storyTitle").font.pixelSize)
+                keyClick(Qt.Key_Left)
+                verify(row.selected && !row.solid)
+                verify(!Qt.colorEqual(row.surface, Style.desktop.storySelection))
+                keyClick(Qt.Key_Right)
+                verify(row.solid)
+                compare(row.surface, Style.desktop.storySelection)
+            }
+        } finally {
+            TestSeed.setTheme(original, 12)
+            App.settings.reduceMotion = motion
+            macPreview = false
+        }
+    }
+
     function test_navigationControls_data() {
         const cases = []
         for (const w of [480, 699, 700, 1099, 1100, 1280]) {
@@ -535,15 +882,15 @@ TestCase {
             const click = (parent, name) => {
                 const button = findChild(parent, name)
                 verify(button && button.enabled && button.visible, name)
-                const rect = button.mapToItem(win.contentItem, 0, 0, button.width, button.height)
+                const rect = button.mapToItem(null, 0, 0, button.width, button.height)
                 verify(rect.x >= 0 && rect.x + rect.width <= win.width && rect.y >= 0 && rect.y + rect.height <= win.height)
                 verify(rect.width >= 24 && rect.height >= 24 && button.Accessible.name.length > 0)
                 mouseClick(button)
             }
             keyClick(Qt.Key_Left)
             checkPane(p.sidebar, 1)
-            const brand = findChild(p.sidebar, "refreshAll").parent.children.find(c => c.text === "Rill")
-            verify(!brand.truncated && brand.paintedWidth <= brand.width)
+            const brand = findItem(p.sidebar, c => c.text === (Style.desktop.macOS ? "Add Feed" : "Rill"))
+            verify(brand.visible && !brand.truncated && brand.paintedWidth <= brand.width)
             keyClick(Qt.Key_Left)
             checkPane(p.accounts, 0)
             keyClick(Qt.Key_Right)
@@ -758,7 +1105,7 @@ TestCase {
             keyClick(Qt.Key_Left)
             compare(win.focusedPane, 1)
             tryCompare(win.parts.list, "x", 241)
-            mouseClick(win.contentItem, 300, Style.toolbarHeight + 40)
+            mouseClick(win.contentItem, 300, rowCenter(win, 0))
             compare(win.currentArticleId, first)
             verify(win.browserOpen)
             compare(win.focusedPane, 3)
@@ -886,7 +1233,13 @@ TestCase {
             App.articles.reload()
             const retry = findChild(list, "retryRefresh")
             verify(retry.visible)
-            retry.forceActiveFocus()
+            keyClick(Qt.Key_Tab)
+            verify(findChild(list, "closeSearch").activeFocus)
+            keyClick(Qt.Key_Tab)
+            verify(retry.activeFocus)
+            keyClick(Qt.Key_Tab)
+            verify(list.viewSwitch.starred.activeFocus)
+            keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
             tryVerify(() => retry.activeFocus)
             verify(TestSeed.setVocabularyUnavailable(false))
             keyClick(data.key)
@@ -1061,6 +1414,11 @@ TestCase {
         first.parts.view.shownDocument = "stale"
         const second = makeWin(1400, true)
         second.showArticle(App.articles.articleIdAt(1))
+        let document = "", title = ""
+        second.closing.connect(() => {
+            document = second.parts.view.shownDocument
+            title = second.parts.view.scrollTarget().title
+        })
         let failure = ""
         try {
             readers.closeAll()
@@ -1068,9 +1426,8 @@ TestCase {
             failure = error.message
         }
         verify(failure.includes("stale"))
-        const view = second.parts.view
-        verify(view.shownDocument !== "")
-        compare(view.scrollTarget().title, "rill-test:" + view.shownDocument)
+        verify(document !== "")
+        compare(title, "rill-test:" + document)
         compare(readers.windows.length, 0)
         verify(!first.visible && !second.visible)
     }
@@ -1085,11 +1442,31 @@ TestCase {
         verify(!web.loading)
         compare(web.title, "rill-test:")
     }
+    function test_closeDoesNotRestartArticleAfterSettingsReset() {
+        const original = App.settings.remoteImages
+        const win = makeWin(1280, true)
+        const view = win.parts.view
+        try {
+            App.settings.remoteImages = false
+            win.showArticle(App.articles.articleIdAt(0))
+            readers.waitForDocument(view)
+            verify(view.displayedContent)
+            readers.closeAll()
+            const generation = view.renderGeneration
+            verify(!view.displayedContent)
+            App.settings.remoteImages = true
+            verify(!view.transitioning)
+            compare(view.renderGeneration, generation)
+        } finally {
+            win.currentArticleId = 0
+            App.settings.remoteImages = original
+        }
+    }
     function test_heldSpaceCannotStarTheNextStory() {
         const win = makeWin(1280, true)
         activate(win)
         win.showArticle(App.articles.articleIdAt(0))
-        const star = findItem(win.parts.view, c => c.label === "Star (S)")
+        const star = findItem(win.parts.view.toolbar, c => c.label === "Star (S)")
         star.forceActiveFocus()
         tryVerify(() => star.activeFocus)
         keyPress(Qt.Key_Space)
@@ -1115,7 +1492,7 @@ TestCase {
             win.focusPane(2)
             win.parts.list.activate(0)
             verify(view.automaticWebsite && win.focusedPane === 3)
-            const star = findItem(view, c => c.label === "Star (S)")
+            const star = findItem(view.toolbar, c => c.label === "Star (S)")
             star.forceActiveFocus()
             tryVerify(() => star.activeFocus)
             keyPress(Qt.Key_Space)
@@ -1144,7 +1521,7 @@ TestCase {
         activate(win)
         const id = App.articles.articleIdAt(0)
         win.showArticle(id)
-        const star = findItem(win.parts.view, c => c.label === "Star (S)")
+        const star = findItem(win.parts.view.toolbar, c => c.label === "Star (S)")
         star.forceActiveFocus()
         tryVerify(() => star.activeFocus)
         keyPress(Qt.Key_Space)
@@ -1172,7 +1549,7 @@ TestCase {
             win.showArticle(id)
             readers.waitForDocument(view)
             verify(view.readerLoading)
-            const star = findItem(view, c => c.label === "Star (S)")
+            const star = findItem(view.toolbar, c => c.label === "Star (S)")
             star.forceActiveFocus()
             tryVerify(() => star.activeFocus)
             keyPress(Qt.Key_Space)
@@ -1234,7 +1611,7 @@ TestCase {
             readers.waitForDocument(view)
             const web = view.scrollTarget()
             tryVerify(() => web.contentsSize.height > 2000)
-            const reader = findItem(view, c => c.iconSource === Icons.reader)
+            const reader = findItem(view.toolbar, c => c.iconSource === Icons.reader)
             reader.forceActiveFocus()
             tryVerify(() => reader.activeFocus)
             keyPress(Qt.Key_Space)
@@ -1499,7 +1876,7 @@ TestCase {
         tryCompare(p.list, "x", 0)
         compare(p.panes.childAt(200, 300), p.list)
         const kind = App.viewKind
-        mouseClick(win.contentItem, 200, Style.toolbarHeight + 40)                    // the first article row
+        mouseClick(win.contentItem, 200, rowCenter(win, 0))                            // the first article row
         tryCompare(win, "currentArticleId", App.articles.articleIdAt(0))
         compare(App.viewKind, kind)                             // not a sidebar row underneath
         compare(win.stackDepth, 3)
@@ -1598,7 +1975,7 @@ TestCase {
         const win = makeWin(900, true)
         win.moveFocus(-1); verify(win.overlayOpen)
         tryCompare(win.parts.sidebar, "x", 0)
-        mouseClick(win.contentItem, 300, Style.toolbarHeight + 40)  // over the list's first row, outside the sidebar
+        mouseClick(win.contentItem, 300, rowCenter(win, 0))         // over the list's first row, outside the sidebar
         verify(!win.overlayOpen)
         wait(50)
         compare(win.currentArticleId, 0)
@@ -1750,6 +2127,10 @@ TestCase {
         verify(win.menuOpen); verify(!win.keysEnabled)
         keyClick(Qt.Key_A)                              // mark all read: not behind the menu
         keyClick(Qt.Key_J)
+        keyClick(Qt.Key_F, Qt.ControlModifier)
+        keyClick(Qt.Key_1, Qt.ControlModifier)
+        verify(!p.list.searchOpen)
+        compare(App.viewMode, 0)
         compare(App.unreadCountInView(3, 0), 3)
         compare(p.list.currentArticleId, App.articles.articleIdAt(1))
         keyClick(Qt.Key_Escape)
@@ -1947,7 +2328,7 @@ TestCase {
             const list = win.parts.list
             const id = App.articles.articleIdAt(0)
             win.showArticle(id)
-            const star = findItem(win.parts.view, c => c.label === "Star (S)")
+            const star = findItem(win.parts.view.toolbar, c => c.label === "Star (S)")
             verify(star && star.enabled)
             list.viewSwitch.unread.Accessible.pressAction()
             compare(App.viewMode, 0)
@@ -2007,9 +2388,7 @@ TestCase {
         const input = win.activeFocusItem
         keyClick(Qt.Key_E, Qt.ControlModifier)
         for (const width of widths) {
-            win.width = width
-            tryCompare(win, "width", width)
-            tryCompare(win, "mode", Style.modeFor(width))
+            resizeReader(win, width)
             verify(input.activeFocus && win.visiblePanes().includes(2))
             verify(App.articles.exactSearch)
             compare(win.parts.list.searchText, query)
@@ -2050,7 +2429,7 @@ TestCase {
         compare(win.visiblePanes(), [2])
         verify(list.activeFocus)
         keyClick(Qt.Key_Tab)
-        verify(within(win.activeFocusItem, list))
+        verify(within(win.activeFocusItem, list) || win.activeFocusItem === list.firstControl)
     }
 
     function test_accessiblePressRespectsModalLayers() {
@@ -2072,7 +2451,7 @@ TestCase {
         unread.Accessible.pressAction()
         compare(App.viewMode, 0)
         for (const name of ["openSettings", "addSubscription", "refreshAll", "openSearch"]) {
-            const action = findChild(win.contentItem, name)
+            const action = findChild(win.contentItem, name) || findChild(win.header, name)
             verify(!action.enabled)
             action.Accessible.pressAction()
             verify(settings.open && !win.parts.list.searchOpen)
@@ -2722,7 +3101,7 @@ TestCase {
         const p = win.parts
         keyClick(Qt.Key_Down); keyClick(Qt.Key_Right)
         tryCompare(p.list, "x", 0, 2000); tryCompare(p.view, "x", 321, 2000)
-        mouseClick(win.contentItem, 100, Style.toolbarHeight + 40 + 2 * Style.rowHeight)   // the third row
+        mouseClick(win.contentItem, 100, rowCenter(win, 2))                                // the third row
         compare(win.currentArticleId, App.articles.articleIdAt(2))
         verify(win.browserOpen); compare(win.focusedPane, 3)
         compare(p.view.browserUrl, App.articleDetails(App.articles.articleIdAt(2)).url)

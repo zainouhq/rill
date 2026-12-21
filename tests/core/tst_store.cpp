@@ -137,12 +137,13 @@ private slots:
     void readOnlySnapshotSummaries() {
         QTemporaryDir dir;
         const auto path = dir.filePath("snapshot.db");
-        {
+        for (int attempt = 0; attempt < 2; ++attempt) {
             Store missing; QString error;
             QVERIFY(!missing.openSnapshot(path, &error));
             QVERIFY2(error.startsWith("Cannot open"), qPrintable(error));
+            Store::removeIdleWal(path);
+            QVERIFY(!QFile::exists(path));
         }
-        QVERIFY(!QFile::exists(path));
         { Store initial; QVERIFY(initial.open(path)); }
         const auto sql = [&](const QStringList& statements) {
             {
@@ -164,9 +165,26 @@ private slots:
              "INSERT INTO feeds(id,account_id,folder_id,url,title) VALUES(10,2,5,'https://b.example/rss','B')",
              "INSERT INTO articles(id,feed_id,guid,title,published_at,fetched_at,is_read) "
              "VALUES(9,8,'a','A',1,1,0),(11,10,'b','B',1,1,0),(12,10,'c','C',1,1,1)"});
+        // Apple SQLite may retain both sidecars even after the last writable
+        // connection closes (PERSIST_WAL). Observe this library's own policy.
+        const bool persistentWal = QFile::exists(path + "-wal") && QFile::exists(path + "-shm");
+        QFile library(path);
+        QVERIFY(library.open(QIODevice::ReadOnly));
+        const auto before = library.readAll();
+        library.close();
+        const auto verifyReadOnly = [](const QString& name) {
+            const auto snapshots = QSqlDatabase::connectionNames().filter("rill_");
+            QCOMPARE(snapshots.size(), 1);
+            const auto db = QSqlDatabase::database(snapshots.first());
+            QCOMPARE(db.databaseName(), name);
+            QSqlQuery write(db);
+            QVERIFY(!write.exec("UPDATE articles SET is_read=1 WHERE id=9"));
+            QCOMPARE(write.lastError().nativeErrorCode(), QStringLiteral("8")); // SQLITE_READONLY
+        };
         {
             Store s; QString error;
             QVERIFY2(s.openSnapshot(path, &error), qPrintable(error));
+            verifyReadOnly(path);
             QCOMPARE(s.unreadTotal(0), std::optional<qint64>(2));
             QCOMPARE(s.unreadTotal(2), std::optional<qint64>(1));
             const auto feeds = s.feedSummaries(0);
@@ -184,21 +202,65 @@ private slots:
             QVERIFY(accounts->at(1).authToken.isEmpty());
             QVERIFY(s.accountSummaries(99)->isEmpty());
         }
-        // A read-only connection leaves an empty log, removed once nothing else uses the library.
+        // Cleanup must leave the log alone while another connection holds it.
         QVERIFY(QFile::exists(path + "-wal"));
         auto holder = QSqlDatabase::addDatabase("QSQLITE", "holder");
         holder.setDatabaseName(path);
         QVERIFY(holder.open());
-        QVERIFY(QSqlQuery(holder).exec("SELECT count(*) FROM articles"));
+        QVERIFY(holder.transaction());
+        QVERIFY(QSqlQuery(holder).exec("UPDATE articles SET is_read=1 WHERE id=9"));
+        {
+            Store concurrent; QVERIFY(concurrent.openSnapshot(path));
+            QCOMPARE(concurrent.unreadTotal(0), std::optional<qint64>(2));
+        }
         Store::removeIdleWal(path);
         QVERIFY(QFile::exists(path + "-wal"));
+        QVERIFY(holder.rollback());
         holder.close();
         holder = QSqlDatabase();
         QSqlDatabase::removeDatabase("holder");
         QVERIFY(!QFile::exists(path + "-wal") || QFileInfo(path + "-wal").size() == 0);
         { Store s; QVERIFY(s.openSnapshot(path)); }
         Store::removeIdleWal(path);
-        QVERIFY(!QFile::exists(path + "-wal") && !QFile::exists(path + "-shm"));
+        QCOMPARE(QFile::exists(path + "-wal"), persistentWal);
+        QCOMPARE(QFile::exists(path + "-shm"), persistentWal);
+        if (persistentWal) QCOMPARE(QFileInfo(path + "-wal").size(), 0);
+        QVERIFY(library.open(QIODevice::ReadOnly));
+        QCOMPARE(library.readAll(), before);
+        library.close();
+
+        // A clean backup can contain only the checkpointed database. Exercise
+        // the same open, read and close sequence as two successive status calls.
+        const auto copy = dir.filePath("closed copy #1.db");
+        QVERIFY(QFile::copy(path, copy));
+        QVERIFY(!QFile::exists(copy + "-wal") && !QFile::exists(copy + "-shm"));
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            {
+                Store snapshot; QString why;
+                QVERIFY2(snapshot.openSnapshot(copy, &why), qPrintable(why));
+                verifyReadOnly(copy);
+                QCOMPARE(snapshot.unreadTotal(0), std::optional<qint64>(2));
+            }
+            Store::removeIdleWal(copy);
+            QFile closed(copy);
+            QVERIFY(closed.open(QIODevice::ReadOnly));
+            QCOMPARE(closed.readAll(), before);
+        }
+
+#ifdef Q_OS_UNIX
+        const auto locked = dir.filePath("read-only");
+        QVERIFY(QDir().mkdir(locked));
+        const auto inaccessible = locked + "/closed.db";
+        QVERIFY(QFile::copy(path, inaccessible));
+        const auto restore = qScopeGuard([&] { QFile::setPermissions(locked, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner); });
+        QVERIFY(QFile::setPermissions(locked, QFile::ReadOwner | QFile::ExeOwner));
+        if (!QFileInfo(locked).isWritable()) {
+            Store snapshot; QString why;
+            QVERIFY(!snapshot.openSnapshot(inaccessible, &why));
+            QVERIFY2(why.startsWith("Cannot read the library:"), qPrintable(why));
+            QVERIFY(!QFile::exists(inaccessible + "-wal") && !QFile::exists(inaccessible + "-shm"));
+        }
+#endif
 
         sql({"UPDATE schema_version SET version=1"});
         Store old; QString error;

@@ -1,5 +1,6 @@
 pragma Singleton
 import QtQuick
+import Rill
 
 // Every key binding, grouped, for the footer, shortcuts popup (?) and Settings → Shortcuts. Main.qml's
 // Shortcut items are the bindings themselves; keep this list in step with them.
@@ -65,5 +66,8 @@ QtObject {
             ["Escape", "dismiss the current dialog"] ] }
     ]
     // Qt maps Ctrl to Command on macOS, so show the key the user actually presses there.
-    function label(keys) { return Qt.platform.os === "osx" ? keys.replace(/Ctrl\+/g, "⌘") : keys }
+    function label(keys) {
+        if (Qt.platform.os !== "osx" && !Style.desktop.macOS) return keys
+        return keys.replace(/Ctrl\+Shift\+/g, "⇧⌘").replace(/Ctrl\+/g, "⌘").replace(/Shift\+/g, "⇧")
+    }
 }

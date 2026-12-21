@@ -19,6 +19,7 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QPointer>
+#include <utility>
 #include "store/Store.h"
 #include "sync/SyncEngine.h"
 #include "theme/ThemeProvider.h"
@@ -29,6 +30,16 @@
 Q_IMPORT_QML_PLUGIN(RillPlugin)
 
 namespace {
+// A developer's pasteboard must stay untouched even when a WebEngine link
+// requests a background tab or a toolbar button invokes Copy.
+class TestController : public AppController {
+public:
+    using AppController::AppController;
+    QStringList copies;
+private:
+    void copyText(const QString& text) override { copies << text; }
+};
+
 // Exercise delayed Reader completion without fetching the seed's example.test URLs.
 // A loopback path under /held/ waits until the test releases it, for deterministic ordering.
 class LoopbackReader : public rill::ReaderExtractor {
@@ -245,7 +256,8 @@ public:
         return file.fileName();
     }
     // As a command-line "rill open" request does in the window.
-    void setController(AppController* controller) { m_controller = controller; }
+    void setController(TestController* controller) { m_controller = controller; }
+    Q_INVOKABLE QStringList takeCopies() { return std::exchange(m_controller->copies, {}); }
     Q_INVOKABLE bool openArticle(qint64 id, qint64 accountId = 0) { return m_controller && m_controller->openArticle(id, accountId).ok; }
 
     Q_INVOKABLE qint64 addRemoteAccount(bool markOnScroll = false, bool supported = false, const QString& kind = {}) {
@@ -532,7 +544,7 @@ private:
     rill::ThemeProvider& m_theme;
     QString m_themeDir;
     LoopbackReader& m_reader;
-    AppController* m_controller = nullptr;
+    TestController* m_controller = nullptr;
     QStringList m_opened;
 };
 }
@@ -561,7 +573,7 @@ int main(int argc, char** argv) {
     engine.setProviders(providers);
     LoopbackReader reader(&nam);
     rill::OfflineImageCache offlineImages(store, &nam, tmp.filePath("offline-images"));
-    AppController controller(store, engine, settings, theme, &reader);
+    TestController controller(store, engine, settings, theme, &reader);
     controller.ensureDefaultAccounts();
     controller.setOfflineImages(&offlineImages);
     const QList<qint64> seedIds = seed(store);
@@ -571,7 +583,7 @@ int main(int argc, char** argv) {
     testSeed.setController(&controller);
 
     qmlRegisterSingletonInstance("Rill", 1, 0, "Theme", &theme);
-    qmlRegisterSingletonInstance("Rill", 1, 0, "App", &controller);
+    qmlRegisterSingletonInstance<AppController>("Rill", 1, 0, "App", &controller);
     qmlRegisterSingletonInstance("Rill", 1, 0, "TestSeed", &testSeed);
     for (const char* scheme : {"http", "https", "mailto"}) QDesktopServices::setUrlHandler(scheme, &testSeed, "openUrl");
     const int rc = quick_test_main(argc, argv, "rillqml", QUICK_TEST_SOURCE_DIR);

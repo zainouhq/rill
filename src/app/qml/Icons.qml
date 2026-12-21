@@ -6,6 +6,7 @@ QtObject {
     readonly property url star: Qt.resolvedUrl("icons/star.svg")
     readonly property url starOutline: Qt.resolvedUrl("icons/star-outline.svg")
     readonly property url refresh: Qt.resolvedUrl("icons/refresh.svg")
+    readonly property url sidebar: Qt.resolvedUrl("icons/sidebar.svg")
     readonly property url folder: Qt.resolvedUrl("icons/folder.svg")
     readonly property url folderOpen: Qt.resolvedUrl("icons/folder-open.svg")
     readonly property url chevronRight: Qt.resolvedUrl("icons/chevron-right.svg")
