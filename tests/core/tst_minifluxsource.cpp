@@ -429,6 +429,38 @@ private slots:
         QVERIFY(store.setAccountSyncResult(a.id, 456, {}));
         QCOMPARE(changed.size(), 1);
     }
+    void changedEndpointCannotBorrowAKey() {
+        Env e;
+        FakeMinifluxServer other;
+        other.key = "synthetic-other-token";
+        const auto second = e.add(other, "Home");
+        QVERIFY(e.id && second);
+        auto account = *e.store.account(e.id);
+
+        // Same user ID on both servers. Neither the old endpoint's key nor
+        // the other account's key is valid for this changed account.
+        account.endpoint = other.endpoint();
+        e.store.updateAccount(account);
+        e.engine.refreshAccount(e.id);
+        QTRY_COMPARE(e.finished.size(), 1);
+        QVERIFY(e.server.requests.isEmpty());
+        QVERIFY(other.requests.isEmpty());
+        const auto failed = e.store.account(e.id);
+        QVERIFY(failed && failed->lastError.startsWith("keyring:"));
+        QCOMPARE(failed->authToken, account.authToken);
+        QCOMPARE(failed->lastSyncAt, 0);
+
+        account.endpoint = e.server.endpoint();
+        e.store.updateAccount(account);
+        QVERIFY(e.refresh());
+        QVERIFY(e.article("21") && e.article("21", second));
+        QVERIFY(e.store.account(e.id)->lastError.isEmpty());
+        QVERIFY(e.store.account(second)->lastError.isEmpty());
+        for (const auto& req : std::as_const(e.server.requests))
+            QVERIFY(req.headers.value("x-auth-token") == e.server.key);
+        for (const auto& req : std::as_const(other.requests))
+            QVERIFY(req.headers.value("x-auth-token") == other.key);
+    }
     void unlockAndRetryAutomatically() {
         Store store;
         QVERIFY(store.open(":memory:"));
@@ -449,15 +481,22 @@ private slots:
         old.title = "Expired"; old.publishedAt = old.fetchedAt = 1; old.isRead = true;
         const auto expired = store.insertRemoteArticle(old);
         QVERIFY(expired);
+        QTest::failOnWarning(QRegularExpression(QRegularExpression::escape(server.key)));
         keys->available = false;
         engine.refreshAll(false);
         QTRY_COMPARE(finished.size(), 1);
         QVERIFY(server.requests.isEmpty());
+        const auto failed = store.account(a.id);
+        QVERIFY(failed && failed->lastError.startsWith("keyring:"));
+        QVERIFY(!failed->lastError.contains(server.key));
+        QCOMPARE(failed->authToken, a.authToken);
         QVERIFY(store.article(expired));
         keys->available = true;
         engine.refreshAll(false);
         QTRY_COMPARE(finished.size(), 2);
         QVERIFY(store.account(a.id)->lastSyncAt > 0);
+        QVERIFY(store.account(a.id)->lastError.isEmpty());
+        QCOMPARE(store.account(a.id)->authToken, a.authToken);
         QVERIFY(!store.article(expired));
         QVERIFY(store.articleByRemoteId(a.id, "1")->isStarred);
     }
