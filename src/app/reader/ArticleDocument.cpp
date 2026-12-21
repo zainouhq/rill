@@ -49,7 +49,6 @@ p, li { color: %2; }
 img, video { max-width: 100%; height: auto; }
 figure { max-width: 100%; margin: 1.5em 0; }
 iframe { max-width: 100%; border: 0; }
-iframe[width][height]:not([width*="%"]):not([height*="%"]) { height: auto; aspect-ratio: attr(width type(<number>)) / attr(height type(<number>)); }
 iframe:not([width]):not([height]) { width: 100%; height: auto; aspect-ratio: 16 / 9; }
 figcaption, .byline, small { color: %7; font-size: 0.9em; }
 pre, code { font-family: "%8", monospace; background: %9; font-size: 0.9em; }
@@ -317,9 +316,24 @@ bool pictureShowsCopy(const QString& html, qsizetype from, const ImageSources& i
     return false;
 }
 
-QString transformHtml(const QString& html, bool bionic, bool blockLinks, const ImageSources* images = nullptr) {
+// Qt 6.9 WebEngine cannot use typed CSS attr() values in aspect-ratio. Keep
+// author styles and percentage heights intact. Only digits can enter the CSS.
+void addEmbedRatio(const Attributes& attrs, QSet<QString>& rules) {
+    const auto pixels = [](const QString& value) {
+        return value.size() <= 9 && std::all_of(value.cbegin(), value.cend(), [](QChar c) {
+            return c >= u'0' && c <= u'9';
+        }) && value.toUInt() > 0;
+    };
+    const auto width = attribute(attrs, u"width"), height = attribute(attrs, u"height");
+    if (pixels(width) && pixels(height))
+        rules.insert(u"iframe[width=\"%1\"][height=\"%2\"] { height: auto; aspect-ratio: %1 / %2; }\n"_s.arg(width, height));
+}
+
+QString transformHtml(const QString& html, bool bionic, bool blockLinks, const ImageSources* images = nullptr,
+                      QSet<QString>* embedRules = nullptr) {
     if (images && !html.contains(u"<img"_s, Qt::CaseInsensitive)) images = nullptr;
-    if (!bionic && !images && !(blockLinks && html.contains(u"<link"_s, Qt::CaseInsensitive))) return html;
+    if (embedRules && !html.contains(u"<iframe", Qt::CaseInsensitive)) embedRules = nullptr;
+    if (!bionic && !images && !embedRules && !(blockLinks && html.contains(u"<link"_s, Qt::CaseInsensitive))) return html;
     QString out;
     out.reserve(html.size() + html.size() / 4);
     QString skipping;                       // element whose content passes through untouched
@@ -345,6 +359,7 @@ QString transformHtml(const QString& html, bool bionic, bool blockLinks, const I
             // and MathML, also within <pre> or <code>, a self-closing tag really closes.
             if ((name == u"svg" || name == u"math") && !selfClosing) foreignDepth = std::max(0, foreignDepth + (closing ? -1 : 1));
             const bool foreign = foreignDepth > 0;
+            if (embedRules && !closing && name == u"iframe") addEmbedRatio(attributes(tag, k), *embedRules);
             if (images && name == u"template" && (!selfClosing || !foreign)) {
                 if (!closing) templates.append(!hasAttribute(attributes(tag, k), u"shadowrootmode"));
                 else if (!templates.isEmpty()) templates.removeLast();
@@ -468,13 +483,15 @@ QList<QUrl> documentImages(const QString& bodyHtml, const QUrl& baseUrl) {
 
 QString articleDocument(const QString& bodyHtml, const QUrl& baseUrl, const ThemeProvider& theme, const ArticleDocumentOptions& opt) {
     const ImageSources local{baseUrl, opt.localImage, opt.shownCopies};
-    QString body = transformHtml(bodyHtml, opt.bionic, !opt.remoteImages, opt.remoteImages && opt.localImage ? &local : nullptr);
+    QSet<QString> embedRules;
+    QString body = transformHtml(bodyHtml, opt.bionic, !opt.remoteImages, opt.remoteImages && opt.localImage ? &local : nullptr, &embedRules);
     if (!opt.remoteImages) body = neutralizeConnectionHints(body);
     QString base;
     if (rill::isWebUrl(baseUrl)) base = "<base href=\"" + baseUrl.toString(QUrl::FullyEncoded).toHtmlEscaped() + "\">";
     // Page scripts are blocked by CSP; the reader's own script runs from the ApplicationWorld via
     // WebEngineScript, which page-level CSP does not govern.
     QString css = articleCss(theme, opt);
+    for (const auto& rule : std::as_const(embedRules)) css += rule;
     QString policy = u"script-src 'none'"_s;
     QString hints;
     if (!opt.remoteImages) {
