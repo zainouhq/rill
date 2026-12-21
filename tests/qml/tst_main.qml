@@ -364,7 +364,7 @@ TestCase {
                 checkPosition()
                 compare(App.unreadCountInView(5, bulkFeed), 800)
             }
-            compare(Math.floor(rows.height / rows.currentItem.height), Style.desktop.macOS ? 8 : 9)
+            compare(Math.floor(rows.height / rows.currentItem.height), Style.desktop.nativeUi ? 8 : 9)
             keyClick(Qt.Key_J)
             compare(win.currentArticleId, nextId)
             verify(!App.articleDetails(anchorId).isRead)
@@ -467,9 +467,13 @@ TestCase {
         }
     }
 
-    function test_tabThenNavigate() {
+    function test_tabThenNavigate_data() {
+        return [{tag: "host"}, {tag: "windows", windows: true}]
+    }
+    function test_tabThenNavigate(data) {
         const motion = App.settings.reduceMotion
         try {
+            if (data.windows) windowsPreview = true
             App.settings.reduceMotion = true
             const win = makeWin(1100, true)
             activate(win)
@@ -508,6 +512,7 @@ TestCase {
             verify(!list.searchOpen && list.activeFocus)
         } finally {
             App.settings.reduceMotion = motion
+            windowsPreview = false
         }
     }
 
@@ -889,8 +894,8 @@ TestCase {
             }
             keyClick(Qt.Key_Left)
             checkPane(p.sidebar, 1)
-            const brand = findItem(p.sidebar, c => c.text === (Style.desktop.macOS ? "Add Feed" : "Rill"))
-            verify(brand.visible && !brand.truncated && brand.paintedWidth <= brand.width)
+            const brand = findItem(p.sidebar, c => c.text === (Style.desktop.macOS ? "Add Feed" : Style.desktop.windows ? "Library" : "Rill"))
+            verify(brand && brand.visible && !brand.truncated && brand.paintedWidth <= brand.width)
             keyClick(Qt.Key_Left)
             checkPane(p.accounts, 0)
             keyClick(Qt.Key_Right)
@@ -2360,6 +2365,457 @@ TestCase {
         }
     }
 
+    property bool windowsPreview: false
+    Binding { target: Style.desktop; property: "platform"; value: "windows"; when: tc.windowsPreview }
+
+    function test_windowsCommands_data() {
+        return [{tag: "left to right", mirrored: false}, {tag: "right to left", mirrored: true}]
+    }
+    function test_windowsCommands(data) {
+        const motion = App.settings.reduceMotion
+        const bionic = App.settings.bionic
+        let win
+        try {
+            windowsPreview = true
+            App.settings.reduceMotion = true
+            const url = "https://example.test/commands"
+            const story = TestSeed.addArticle("Windows commands", "<p>Original text</p>", url)
+            bulkFeed = App.articleDetails(story).feedId
+            verify(TestSeed.cacheReader(story, url, "<p>Reader text</p>"))
+            win = makeWin(1280, true)
+            activate(win)
+            win.showArticle(story)
+            const view = win.parts.view
+            readers.waitForDocument(view)
+            const bar = findChild(view, "articleToolbar")
+            bar.LayoutMirroring.childrenInherit = true
+            bar.LayoutMirroring.enabled = data.mirrored
+            verify(waitForPolish(win))
+            const command = caption => {
+                const text = findItem(bar, c => c instanceof Text && c.visible && c.text === caption)
+                verify(!!text && !text.truncated, caption)
+                const button = text.parent
+                verify(button.enabled && text.paintedWidth < button.width && text.paintedHeight <= button.height)
+                const icon = button.children.find(c => c instanceof Icon)
+                verify(icon.visible && (data.mirrored ? text.x + text.width <= icon.x : icon.x + icon.width <= text.x))
+                return button
+            }
+            const reader = command("Reader view"), star = command("Star"), save = command("Save")
+            mouseClick(reader)
+            tryVerify(() => view.readerView && reader.Accessible.checked)
+            readers.waitForDocument(view)
+            keyClick(Qt.Key_T)
+            tryVerify(() => !view.readerView && !reader.Accessible.checked)
+            readers.waitForDocument(view)
+            mouseClick(star)
+            tryVerify(() => App.articleDetails(story).isStarred && star.Accessible.checked)
+            keyClick(Qt.Key_S)
+            verify(!App.articleDetails(story).isStarred && !star.Accessible.checked)
+
+            const more = findChild(bar, "moreCommands")
+            const menu = findChild(bar, "commandMenu")
+            verify(!!menu && !!more && more.visible)
+            const read = findChild(bar, "markButton")
+            const copy = findItem(bar, c => c.iconSource === Icons.link)
+            const external = findItem(bar, c => c.iconSource === Icons.external)
+            const position = b => b.mapToItem(bar, 0, 0).x
+            const ordered = [reader, star, save, read, copy, external, more]
+            if (data.mirrored) ordered.reverse()
+            for (let i = 1; i < ordered.length; ++i)
+                verify(position(ordered[i - 1]) + ordered[i - 1].width <= position(ordered[i]), ordered[i].label)
+            mouseClick(more)
+            tryVerify(() => win.menuOpen)
+            keyClick(Qt.Key_J)
+            keyClick(Qt.Key_S)
+            keyClick(Qt.Key_F, Qt.ControlModifier)
+            verify(!win.parts.list.searchOpen && !App.articleDetails(story).isStarred)
+            compare(win.currentArticleId, story)
+            keyClick(Qt.Key_Escape)
+            tryVerify(() => !win.menuOpen)
+            more.forceActiveFocus()
+            keyClick(Qt.Key_Return)
+            tryVerify(() => win.menuOpen)
+            const toggle = findChild(menu, "toggleBionic")
+            verify(!!toggle && toggle.visible && toggle.enabled)
+            tryVerify(() => menu.height >= toggle.height && toggle.height > 0)
+            mouseClick(toggle)
+            tryCompare(App.settings, "bionic", !bionic)
+            keyClick(Qt.Key_B, Qt.ShiftModifier)
+            compare(App.settings.bionic, bionic)
+
+            mouseClick(save)
+            App.selectView(2, 0)
+            tryCompare(App.articles, "count", 1)
+            const saved = App.articles.articleIdAt(0)
+            compare(App.articleDetails(saved).url, url)
+            keyClick(Qt.Key_L)
+            compare(App.articles.count, 1)
+            compare(App.articles.articleIdAt(0), saved)
+            mouseClick(more)
+            tryVerify(() => win.menuOpen)
+            win.showArticle(saved)
+            tryVerify(() => !win.menuOpen)
+            verify(findChild(bar, "tagsButton").visible && findChild(bar, "highlightButton").visible)
+            for (const w of [1280, 700, 480]) {
+                win.width = w
+                win.ensureFocusVisible(3)
+                tryCompare(win, "width", w)
+                verify(TestSeed.setTheme(w === 700, w === 1280 ? 12 : 20))
+                tryVerify(() => bar.width <= w && bar.width >= 400)
+                verify(waitForPolish(win))
+                const bounds = []
+                for (const button of [...ordered, findChild(bar, "tagsButton"), findChild(bar, "highlightButton")]) {
+                    verify(button.visible && button.Accessible.name.length > 0)
+                    const rect = button.mapToItem(bar, 0, 0, button.width, button.height)
+                    verify(rect.width >= 28 && rect.height >= 28 && rect.x >= 0 && rect.x + rect.width <= bar.width)
+                    for (const other of bounds)
+                        verify(other.x + other.width <= rect.x || rect.x + rect.width <= other.x, button.label)
+                    bounds.push(rect)
+                }
+                compare(bounds.length, 9)
+            }
+        } finally {
+            if (win) win.currentArticleId = 0
+            TestSeed.clearReadLater()
+            App.settings.reduceMotion = motion
+            App.settings.bionic = bionic
+            TestSeed.setTheme(true, 12)
+            windowsPreview = false
+        }
+    }
+
+    function test_windowsLibraryHeading() {
+        const motion = App.settings.reduceMotion
+        const sidebarWidth = App.settings.sidebarWidth
+        const name = "North Country field journals and research subscriptions"
+        const remote = TestSeed.addRemoteAccount(false, false, "", name)
+        try {
+            windowsPreview = true
+            App.settings.reduceMotion = true
+            App.settings.sidebarWidth = Style.sidebarMin
+            verify(TestSeed.addRemoteCategory(remote, "Journals"))
+            App.accountFilter = remote
+            const win = makeWin(1100, true)
+            win.height = 400
+            activate(win)
+            const sidebar = win.parts.sidebar
+            const refresh = findChild(sidebar, "refreshAll")
+            const add = findChild(sidebar, "addSubscription")
+            compare(win.title, "Rill")
+            for (const [w, size] of [[1100, 12], [1100, 20], [700, 20], [480, 20]]) {
+                win.width = w
+                tryCompare(win, "width", w)
+                win.ensureFocusVisible(1)
+                verify(TestSeed.setTheme(w === 700, size))
+                tryCompare(sidebar, "width", w === 480 ? w : Style.sidebarMin)
+                verify(waitForPolish(win))
+                const title = findItem(sidebar, c => c instanceof Text && c.text === "Library")
+                verify(!!title && title.visible && !title.truncated && title.paintedWidth <= title.width)
+                const icon = title.parent.children.find(c => c instanceof Icon && c.source === Icons.rss)
+                verify(!!icon && icon.ready)
+                let right = 0
+                for (const item of [icon, title, refresh, add]) {
+                    verify(!!item && item.visible && item.enabled && item.width > 0)
+                    const rect = item.mapToItem(sidebar, 0, 0, item.width, item.height)
+                    verify(rect.x >= right && rect.x + rect.width <= sidebar.width)
+                    verify(Math.abs(rect.y + rect.height / 2 - title.parent.height / 2) <= 1)
+                    right = rect.x + rect.width
+                }
+                const account = findItem(sidebar, c => c.objectName === "sidebarLabel" && c.text === name)
+                verify(!!account && account.visible && account.elide === Text.ElideRight)
+                const y = account.mapToItem(sidebar, 0, 0).y
+                verify(y >= title.parent.height && y + account.height <= sidebar.height)
+                verify(account.paintedWidth <= account.width + 1)
+                if (w !== 480) verify(account.truncated)
+            }
+        } finally {
+            App.accountFilter = 0
+            TestSeed.removeAccount(remote)
+            App.settings.sidebarWidth = sidebarWidth
+            TestSeed.setTheme(true, 12)
+            App.settings.reduceMotion = motion
+            windowsPreview = false
+        }
+    }
+
+    function test_windowsSearchTabOrder() {
+        try {
+            windowsPreview = true
+            const win = makeWin(1280, true)
+            activate(win)
+            const list = win.parts.list
+            keyClick(Qt.Key_F, Qt.ControlModifier)
+            keyClick("a")
+            const input = win.activeFocusItem
+            for (const w of [1280, 900, 480, 1280]) {
+                win.width = w
+                tryCompare(win, "width", w)
+                tryVerify(() => within(input, list) === (w < 700))
+                keyClick(Qt.Key_Tab)
+                compare(win.activeFocusItem.objectName, "closeSearch")
+                keyClick(Qt.Key_Tab)
+                verify(list.viewSwitch.starred.activeFocus)
+                keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+                compare(win.activeFocusItem.objectName, "closeSearch")
+                keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+                compare(win.activeFocusItem, input)
+                if (w === 1280 || w === 480) {
+                    const previous = w === 480 ? list.viewSwitch.all : findChild(win.parts.sidebar, "openSettings")
+                    keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+                    compare(win.activeFocusItem, previous)
+                    keyClick(Qt.Key_Tab)
+                    compare(win.activeFocusItem, input)
+                }
+            }
+            keyClick("/")
+            compare(list.searchText, "a/")
+            keyClick(Qt.Key_Escape)
+            verify(list.activeFocus && !list.searchOpen)
+            keyClick(Qt.Key_Tab)
+            compare(win.activeFocusItem.objectName, "openSearch")
+            keyClick(Qt.Key_Tab)
+            verify(list.viewSwitch.starred.activeFocus)
+            keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+            compare(win.activeFocusItem.objectName, "openSearch")
+        } finally {
+            App.articles.searchQuery = ""
+            windowsPreview = false
+        }
+    }
+
+    function test_windowsSearchAfterWebsite() {
+        const motion = App.settings.reduceMotion
+        try {
+            windowsPreview = true
+            App.settings.reduceMotion = true
+            const win = makeWin(1280, true)
+            activate(win)
+            const list = win.parts.list
+            list.activate(0)
+            keyClick(Qt.Key_F, Qt.ControlModifier)
+            keyClick("a")
+            const input = win.activeFocusItem
+            win.focusPane(2)
+            keyClick(Qt.Key_Right)
+            verify(win.browserOpen && win.focusedPane === 3)
+            mouseClick(input)
+            verify(input.activeFocus && win.typing)
+            win.width = 480
+            tryCompare(win, "mode", 1)
+            keyClick("/")
+            compare(list.searchText, "a/")
+            compare(win.focusedPane, 2)
+            compare(win.activeFocusItem, input)
+            keyClick(Qt.Key_Escape)
+            verify(!list.searchOpen && list.activeFocus && win.browserOpen)
+        } finally {
+            App.settings.reduceMotion = motion
+            App.articles.searchQuery = ""
+            windowsPreview = false
+        }
+    }
+
+    function test_windowsSearchFromOverlay() {
+        const motion = App.settings.reduceMotion
+        try {
+            windowsPreview = true
+            App.settings.reduceMotion = true
+            const win = makeWin(900, true)
+            activate(win)
+            const list = win.parts.list
+            const search = findChild(win.header, "titleSearch")
+            tryVerify(() => search.visible)
+            for (const command of ["click", "ctrl-f", "slash"]) {
+                win.ensureFocusVisible(1)
+                verify(win.overlayOpen && !list.enabled)
+                if (command === "click") mouseClick(search)
+                else if (command === "ctrl-f") keyClick(Qt.Key_F, Qt.ControlModifier)
+                else keyClick(Qt.Key_Slash)
+                verify(list.enabled && !win.overlayOpen && win.typing && list.searchOpen, command)
+                keyClick("a")
+                const input = win.activeFocusItem
+                win.ensureFocusVisible(1)
+                verify(win.parts.sidebar.activeFocus && !input.activeFocus)
+                mouseClick(search)
+                verify(input.activeFocus && list.enabled && !win.overlayOpen)
+                compare(list.searchText, "a")
+                keyClick(Qt.Key_Tab)
+                keyClick(Qt.Key_Tab)
+                verify(list.viewSwitch.starred.activeFocus)
+                keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+                compare(win.activeFocusItem.objectName, "closeSearch")
+                keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+                verify(input.activeFocus)
+                keyClick(Qt.Key_Escape)
+                verify(!list.searchOpen && list.activeFocus && !win.typing)
+            }
+        } finally {
+            App.settings.reduceMotion = motion
+            App.articles.searchQuery = ""
+            windowsPreview = false
+        }
+    }
+
+    function test_windowsCaptionHitTargets_data() {
+        return [{tag: "title search", width: 844}, {tag: "standard caption", width: 480}]
+    }
+    function test_windowsCaptionHitTargets(data) {
+        const motion = App.settings.reduceMotion
+        try {
+            windowsPreview = true
+            App.settings.reduceMotion = true
+            const win = makeWin(data.width, true)
+            activate(win)
+            const list = win.parts.list
+            function checkFrame(maximized, fallbackInput = null) {
+                const title = findChild(win.header, "titleSearch")
+                const search = fallbackInput || title
+                tryVerify(() => search && search.visible && search.enabled && search.width > 0)
+                tryVerify(() => fallbackInput ? within(search, list) && !title.parent.extended
+                                             : Math.abs(search.mapToItem(null, search.width / 2, 0).x - win.width / 2) <= 1)
+                verify(waitForPolish(win))
+                const center = search.mapToItem(null, search.width / 2, search.height / 2)
+                if (!fallbackInput) {
+                    verify(search.width >= 260 && search.height >= 32)
+                    verify(search.x >= 160 && win.width - search.x - search.width >= 160)
+                }
+                verify(!(win.flags & Qt.FramelessWindowHint))
+                if (Qt.platform.os === "windows") {
+                    const hits = TestSeed.captionHits(win, center)
+                    compare(hits.maximized, maximized)
+                    compare(hits.standardCaption, !!fallbackInput)
+                    for (const target of ["systemFrame", "minimize", "maximize", "close", "drag", "search"])
+                        verify(hits[target], target + " at " + win.screen.devicePixelRatio + "x " + JSON.stringify(hits))
+                    if (!maximized) verify(hits.resize)
+                }
+                return search
+            }
+            if (data.width === 480) {
+                mouseClick(checkFrame(false, list.firstControl))
+                tryVerify(() => win.typing && list.searchOpen)
+                keyClick("/")
+                compare(list.searchText, "/")
+                checkFrame(false, win.activeFocusItem)
+                keyClick(Qt.Key_Escape)
+                verify(list.activeFocus && !list.searchOpen)
+                return
+            }
+            win.focusPane(3)
+            const search = checkFrame(false)
+            mouseClick(search)
+            tryVerify(() => list.searchOpen && win.typing && win.focusedPane === 2)
+            keyClick("a")
+            keyClick("/")
+            const input = win.activeFocusItem
+            if (Qt.platform.os === "windows") {
+                win.showMaximized()
+                tryCompare(win, "visibility", Window.Maximized)
+                // Maximizing can drop the compositor's caption buttons. Wait
+                // for the restored system frame or the new extended frame.
+                tryVerify(() => TestSeed.captionHits(win, input.mapToItem(null, 0, 0)).maximize)
+                checkFrame(true, within(input, list) ? input : null)
+                compare(win.activeFocusItem, input)
+                compare(list.searchText, "a/")
+                win.showNormal()
+                tryCompare(win, "visibility", Window.Windowed)
+                checkFrame(false)
+                compare(win.activeFocusItem, input)
+            }
+            keyClick(Qt.Key_F, Qt.ControlModifier)
+            compare(win.activeFocusItem, input)
+            compare(input.selectedText, "a/")
+            win.width = 480
+            tryCompare(win, "width", 480)
+            checkFrame(false, input)
+            compare(win.activeFocusItem, input)
+            compare(input.selectedText, "a/")
+            win.width = 844
+            tryCompare(win, "width", 844)
+            checkFrame(false)
+            compare(win.activeFocusItem, input)
+            compare(input.selectedText, "a/")
+            mouseClick(findChild(search, "exactSearch"))
+            verify(App.articles.exactSearch && input.activeFocus)
+            keyClick(Qt.Key_E, Qt.ControlModifier)
+            verify(!App.articles.exactSearch)
+            mouseClick(findChild(search, "closeSearch"))
+            verify(list.activeFocus && !list.searchOpen && !win.typing)
+            keyClick(Qt.Key_J)
+            compare(win.currentArticleId, App.articles.articleIdAt(0))
+        } finally {
+            App.settings.reduceMotion = motion
+            App.articles.exactSearch = false
+            App.articles.searchQuery = ""
+            windowsPreview = false
+        }
+    }
+
+    function test_windowsSearchAcrossResize() {
+        const motion = App.settings.reduceMotion
+        try {
+            windowsPreview = true
+            App.settings.reduceMotion = true
+            const win = makeWin(1280, true)
+            activate(win)
+            const list = win.parts.list
+            const title = findChild(win.header, "titleSearch")
+            const first = App.articles.articleIdAt(0)
+            keyClick(Qt.Key_Slash)
+            verify(list.searchOpen && win.typing)
+            const input = win.activeFocusItem
+            function activeSearchInputs(item = win.header ? win.header.parent : win.contentItem) {
+                if (!item.visible || !item.enabled) return 0
+                let count = item instanceof TextInput && item.Accessible.name === "Search" ? 1 : 0
+                for (const child of item.children) count += activeSearchInputs(child)
+                return count
+            }
+            for (const c of "trail/atlas") keyClick(c)
+            keyClick(Qt.Key_E, Qt.ControlModifier)
+            input.cursorPosition = 5
+            for (const w of [1280, 1100, 1099, 700, 699, 480, 900, 700, 1280, 480]) {
+                win.width = w
+                tryCompare(win, "width", w)
+                tryCompare(win, "mode", Style.modeFor(w))
+                if (w === 900) verify(TestSeed.setTheme(false, 20))
+                if (w === 1280 && Theme.textSize === 20) verify(TestSeed.setTheme(true, 12))
+                // QWindow may report the new size before the header and its
+                // native margins have received the corresponding resize event.
+                if (w >= 1100)
+                    tryVerify(() => within(input, title), 5000, "Wide Windows search belongs in the title bar")
+                else if (w < 700 || (w === 700 && Theme.textSize === 20))
+                    tryVerify(() => within(input, list), 5000, "Narrow windows need an in-list search")
+                tryVerify(() => title.parent.width === w && title.parent.extended === title.parent.requested)
+                verify(waitForPolish(win))
+                compare(win.parts.list.searchText, "trail/atlas")
+                compare(App.articles.searchQuery, "trail/atlas")
+                compare(App.articles.exactSearch, true)
+                compare(activeSearchInputs(), 1)
+                compare(win.activeFocusItem, input)
+                compare(input.cursorPosition, 5)
+                compare(win.focusedPane, 2)
+                verify(list.enabled && input.visible && input.enabled && input.width > 40)
+                if (title.visible) verify(input.mapToItem(list, 0, input.height).y <= 0)
+                keyClick("/")
+                compare(list.searchText, "trail//atlas")
+                keyClick(Qt.Key_Backspace)
+            }
+            keyClick(Qt.Key_Escape)
+            verify(!list.searchOpen && !win.typing && list.activeFocus)
+            compare(activeSearchInputs(), 0)
+            compare(win.visiblePanes(), [2])
+            compare(App.articles.searchQuery, "")
+            keyClick(Qt.Key_J)
+            compare(win.currentArticleId, first)
+            compare(win.focusedPane, 3)
+        } finally {
+            App.settings.reduceMotion = motion
+            App.articles.exactSearch = false
+            App.articles.searchQuery = ""
+            TestSeed.setTheme(true, 12)
+            windowsPreview = false
+        }
+    }
+
     function test_searchFocusSurvivesResize() {
         checkSearchResize([1100, 1099, 900, 700, 699, 480, 1280], false)
     }
@@ -2462,18 +2918,30 @@ TestCase {
         compare(App.viewMode, 1)
     }
     // L3: the Banner (z 40) drew above every modal, whose z only ordered them inside their container.
-    function test_modalsDrawAboveTheBanner() {
-        const win = makeWin(1400, true)
-        const p = win.parts
-        verify(p.settings.parent.z > win.banner.z)
-        p.settings.show()
-        win.banner.show("Sign-in expired for X", "Sign in again")
-        tryCompare(win.banner, "y", 0)
-        tryCompare(p.settings, "opacity", 1)
-        wait(50)
-        const img = grabImage(win.contentItem)
-        verify(Qt.colorEqual(img.pixel(700, 10), Theme.background), "banner painted over Settings: " + img.pixel(700, 10))
-        p.settings.close(); win.banner.hide()
+    function test_modalsDrawAboveTheBanner_data() {
+        return [{tag: "host"}, {tag: "windows", windows: true}]
+    }
+    function test_modalsDrawAboveTheBanner(data) {
+        try {
+            if (data.windows) windowsPreview = true
+            const win = makeWin(1400, true)
+            const p = win.parts
+            verify(p.settings.parent.z > win.banner.z)
+            p.settings.show()
+            win.banner.show("Sign-in expired for X", "Sign in again")
+            tryCompare(win.banner, "y", 0)
+            tryCompare(p.settings, "opacity", 1)
+            // Use one point in the composited window. Cropping the content
+            // item at logical bounds can sample the header on HiDPI screens.
+            const sample = win.banner.mapToItem(null, win.banner.width / 2, 10)
+            tryVerify(() => Qt.colorEqual(TestSeed.windowPixel(win, sample), Theme.background))
+            p.settings.close()
+            tryCompare(p.settings, "visible", false)
+            tryVerify(() => Qt.colorEqual(TestSeed.windowPixel(win, sample), win.banner.color))
+            win.banner.hide()
+        } finally {
+            windowsPreview = false
+        }
     }
     // QD-02: the confirm handler treated "no account pending" as "mark all read", so a second
     // accept (double click on Confirm) after removing an account marked the whole view read.

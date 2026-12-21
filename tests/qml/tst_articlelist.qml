@@ -43,6 +43,51 @@ TestCase {
         compare(App.articleDetails(App.articles.articleIdAt(1)).title, "Beta one")
     }
 
+    property bool windowsPreview: false
+    Binding { target: Style.desktop; property: "platform"; value: "windows"; when: tc.windowsPreview }
+    function test_windowsSelection() {
+        const motion = Style.reduceMotion
+        try {
+            windowsPreview = true
+            Style.reduceMotion = true
+            const pane = createTemporaryObject(comp, tc, {paneFocused: true})
+            pane.forceActiveFocus()
+            pane.activate(0)
+            const id = App.articles.articleIdAt(0)
+            const rows = listView(pane)
+            tryVerify(() => rows.currentItem && rows.currentItem.focused)
+            for (const dark of [false, true]) {
+                verify(TestSeed.setTheme(dark, 12))
+                const row = rows.currentItem
+                const edge = findChild(row, "storyEdge")
+                const fill = edge.parent.children.find(c => c instanceof Rectangle && c.radius === 5)
+                verify(!!edge && !!fill && edge.active)
+                compare(row.height, Math.max(81, Style.desktop.rowTextHeight + 12))
+                compare(fill.radius, 5)
+                compare(fill.color, Theme.withAlpha(Theme.accent, 0.18))
+                compare(edge.width, 3)
+                compare(edge.x, fill.x)
+                verify(edge.x > 0 && edge.height > 0 && edge.height < row.height)
+                const title = findChild(row, "storyTitle")
+                compare(title.font.family, Theme.systemFontFamily)
+                compare(title.font.pixelSize, 14)
+                compare(findChild(row, "storySource").font.pixelSize, 12)
+                compare(findChild(row, "storySummary").font.pixelSize, 13)
+                compare(row.model.articleId, id)
+                pane.paneFocused = false
+                verify(!edge.active && row.selected)
+                pane.paneFocused = true
+                verify(edge.active && row.selected)
+            }
+            pane.next()
+            compare(pane.currentArticleId, App.articles.articleIdAt(1))
+        } finally {
+            Style.reduceMotion = motion
+            TestSeed.setTheme(true, 12)
+            windowsPreview = false
+        }
+    }
+
     function test_labeledModes_data() {
         return [9, 12, 20].map(size => ({tag: String(size), size}))
     }

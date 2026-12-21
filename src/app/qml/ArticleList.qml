@@ -42,6 +42,7 @@ Rectangle {
     onCurrentArticleIdChanged: App.articles.setCurrentArticle(currentArticleId)
     property alias searchOpen: search.open
     property alias searchText: search.text
+    property Item searchHost
     property alias viewSwitch: viewSwitch
     readonly property int currentIndex: list.currentIndex
     signal articleActivated(var id)
@@ -225,32 +226,41 @@ Rectangle {
         parent: pane.headerHost || headerSpace
         anchors.fill: parent
         // Only the visible search control should own the return path for Shift+Tab.
-        readonly property Item nextControl: pane.headerHost ? refreshRetry : null
+        readonly property Item nextControl: pane.headerHost || Style.desktop.windows ? refreshRetry : null
         Text {
             objectName: "viewTitle"
-            anchors { left: parent.left; leftMargin: 20; right: openSearch.left; rightMargin: 6; verticalCenter: parent.verticalCenter }
-            visible: !search.open
+            anchors { left: parent.left; leftMargin: 20; right: parent.right; rightMargin: pane.searchHost ? 20 : 44; verticalCenter: parent.verticalCenter }
+            visible: !!pane.searchHost || !search.open
             text: App.sidebar.heldTitle
             textFormat: Text.PlainText
             maximumLineCount: 1
             color: Theme.brightForeground
             font.family: Style.desktop.uiFamily
-            font.pixelSize: pane.headerHost ? Style.px(17) : Style.desktop.title.font.pixelSize
+            font.pixelSize: Style.desktop.windows ? Style.px(18) : pane.headerHost ? Style.px(17) : Style.desktop.title.font.pixelSize
             font.weight: Font.DemiBold
             elide: Text.ElideRight
         }
         ToolButton {
             id: openSearch
             objectName: "openSearch"
-            anchors { right: parent.right; rightMargin: 10; verticalCenter: parent.verticalCenter }
-            visible: !search.open
-            iconSource: Icons.search
+            parent: pane.searchHost || listHeader
+            anchors { right: parent.right; rightMargin: pane.searchHost ? 0 : 10; verticalCenter: parent.verticalCenter }
+            width: pane.searchHost ? parent.width : 28
+            height: pane.searchHost ? parent.height : 28
+            // The caption remains a search command above the sidebar overlay.
+            // Reopen the list before sending input to a previously open field.
+            visible: !search.open || (!!pane.searchHost && !pane.enabled)
+            activeFocusOnTab: pane.enabled
+            iconSource: pane.searchHost ? "" : Icons.search
             label: "Search (/ or " + KeyMap.label("Ctrl+F") + ")"
             onClicked: pane.searchRequested()
             KeyNavigation.tab: !search.open ? listHeader.nextControl : null
         }
         SearchField {
             id: search
+            parent: pane.searchHost || listHeader
+            inTitleBar: !!pane.searchHost
+            enabled: open && pane.enabled
             articles: list.model
             nextControl: listHeader.nextControl
             anchors.fill: parent
@@ -358,7 +368,7 @@ Rectangle {
         objectName: "retryRefresh"
         // Link the window header to the list actions. KeyNavigation skips
         // hidden buttons in both directions as the results change.
-        KeyNavigation.tab: pane.headerHost ? welcomeSubscribe : null
+        KeyNavigation.tab: listHeader.nextControl ? welcomeSubscribe : null
         anchors { left: parent.left; right: parent.right; bottom: viewSwitch.top }
         visible: list.count > 0 && list.model.loadFailed
         height: visible ? Math.max(32, implicitHeight + 10) : 0
@@ -404,7 +414,7 @@ Rectangle {
     }
     component EmptyAction: ToolButton {
         required property Item nextControl
-        KeyNavigation.tab: pane.headerHost ? nextControl : null
+        KeyNavigation.tab: listHeader.nextControl ? nextControl : null
         width: parent.width
         wrapText: true
         height: Math.max(34, implicitHeight + 14)

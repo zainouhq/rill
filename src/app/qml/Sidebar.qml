@@ -8,6 +8,7 @@ Rectangle {
     property bool paneFocused: false
     property Item refreshHost
     property Item nextControl
+    property alias lastControl: settings
     property alias currentRow: list.currentIndex
     signal refreshRequested()
     signal subscribeRequested()
@@ -114,6 +115,12 @@ Rectangle {
     Keys.onShortcutOverride: event => { if (reordering || (pendingDrag && event.key === Qt.Key_Escape)) event.accepted = true }
     Keys.onPressed: event => {
         if (pendingDrag && event.key === Qt.Key_Escape) { cancelMove(); event.accepted = true; return }
+        // A window header comes before the sidebar in Qt's default tab chain.
+        if (pane.activeFocus && !refreshHost && nextControl && !reordering && event.key === Qt.Key_Tab && !event.modifiers) {
+            refresh.forceActiveFocus(Qt.TabFocusReason)
+            event.accepted = true
+            return
+        }
         if (!reordering && !pendingDrag && Style.isMenuKey(event)) {
             event.accepted = openMenu(list.currentIndex, true)
             return
@@ -189,6 +196,7 @@ Rectangle {
     TapHandler { gesturePolicy: TapHandler.ReleaseWithinBounds }
     Item {
         id: header
+        readonly property bool tight: Style.desktop.windows && width < Style.fit(Style.sidebarMin)
         anchors {
             left: parent.left; right: pane.refreshHost ? settings.left : parent.right
             top: pane.refreshHost ? undefined : parent.top
@@ -199,7 +207,7 @@ Rectangle {
         Icon {
             id: brand
             visible: !pane.refreshHost
-            x: 16
+            x: header.tight ? 6 : 16
             anchors.verticalCenter: parent.verticalCenter
             source: Icons.rss
             size: 18
@@ -207,8 +215,8 @@ Rectangle {
         }
         Text {
             visible: !pane.refreshHost
-            anchors { left: brand.right; leftMargin: 9; right: refreshSlot.left; rightMargin: 4; verticalCenter: parent.verticalCenter }
-            text: "Rill"
+            anchors { left: brand.right; leftMargin: header.tight ? 4 : 9; right: refreshSlot.left; rightMargin: 4; verticalCenter: parent.verticalCenter }
+            text: Style.desktop.windows ? "Library" : "Rill"
             color: Theme.brightForeground
             font.family: Style.desktop.uiFamily
             font.pixelSize: Style.px(16)
@@ -219,7 +227,7 @@ Rectangle {
         }
         Item {
             id: refreshSlot
-            anchors { right: subscribe.left; rightMargin: 5; verticalCenter: parent.verticalCenter }
+            anchors { right: subscribe.left; rightMargin: header.tight ? 2 : 5; verticalCenter: parent.verticalCenter }
             width: 28; height: 28
         }
         ToolButton {
@@ -237,7 +245,7 @@ Rectangle {
         ToolButton {
             id: subscribe
             objectName: "addSubscription"
-            anchors { right: parent.right; rightMargin: pane.refreshHost ? 0 : 11; verticalCenter: parent.verticalCenter }
+            anchors { right: parent.right; rightMargin: pane.refreshHost ? 0 : header.tight ? 6 : 11; verticalCenter: parent.verticalCenter }
             width: pane.refreshHost ? parent.width : 28
             height: pane.refreshHost ? parent.height : 28
             iconSource: pane.refreshHost ? "" : Icons.plus

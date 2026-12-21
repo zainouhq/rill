@@ -8,12 +8,14 @@ Rectangle {
     property alias inputControl: input
     property Item nextControl
     property bool open: false
+    property bool inTitleBar: false
     signal dismissed()
     enabled: open
     visible: open || opacity > 0
     opacity: open ? 1 : 0
     clip: true
-    color: Theme.darkerBackground
+    readonly property color surface: inTitleBar ? Style.desktop.titleSearchSurface : color
+    color: inTitleBar ? "transparent" : Theme.darkerBackground
     Behavior on opacity { NumberAnimation { duration: Style.d(Style.fade) } }
     readonly property bool hasFocus: input.activeFocus || closeButton.activeFocus
     function focusInput() { input.forceActiveFocus(); input.selectAll() }
@@ -23,7 +25,7 @@ Rectangle {
         x: field.width < Style.listMin ? 6 : 12
         anchors.verticalCenter: parent.verticalCenter
         source: Icons.search
-        color: Style.readable(Theme.lightForeground, field.color, 3)
+        color: Style.readable(Theme.lightForeground, field.surface, 3)
     }
     TextInput {
         id: input
@@ -31,11 +33,13 @@ Rectangle {
         color: Theme.brightForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13)
         Accessible.name: "Search"
         selectionColor: Theme.selection; selectedTextColor: Theme.brightForeground
+        // Qt briefly clears activeFocus when the same field changes parent.
+        persistentSelection: Style.desktop.windows
         clip: true
         enabled: field.open      // a collapsed field must not keep focus or swallow keystrokes
         activeFocusOnTab: true
         Keys.onEscapePressed: event => { if (!event.isAutoRepeat) field.dismissed() }
-        Text { anchors.fill: parent; text: "Search"; color: Style.readable(Theme.lightForeground, field.color); font: input.font; visible: !input.text && !input.activeFocus }
+        Text { anchors.fill: parent; text: "Search"; color: Style.readable(Theme.lightForeground, field.surface); font: input.font; visible: !input.text && !input.activeFocus }
     }
     ToolButton {
         id: exact
@@ -52,7 +56,7 @@ Rectangle {
             anchors.centerIn: parent
             text: "Exact"
             font: exact.font
-            color: exact.active ? Style.activeButtonText(field.color) : Style.readable(Theme.foreground, field.color)
+            color: exact.active ? Style.activeButtonText(field.surface) : Style.readable(Theme.foreground, field.surface)
             Accessible.ignored: true
         }
         label: "Match whole words only (" + KeyMap.label("Ctrl+E") + ")"

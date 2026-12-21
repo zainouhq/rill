@@ -110,7 +110,9 @@ TestCase {
             const edge = findChild(rows.currentItem, "storyEdge")
             verify(edge && edge.active)
             compare(edge.width, Style.desktop.rowEdge)
-            compare(edge.height, rows.currentItem.height)
+            if (Style.desktop.windows)
+                verify(edge.height > 0 && Math.abs(2 * edge.y + edge.height - rows.currentItem.height) <= 1)
+            else compare(edge.height, rows.currentItem.height)
         } else {
             const inset = Array.from(focused.children).find(child => child instanceof FocusInset)
             verify(inset && inset.active)

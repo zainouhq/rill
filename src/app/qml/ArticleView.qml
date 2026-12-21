@@ -6,6 +6,7 @@ Rectangle {
     id: pane
     color: Theme.background
     property bool paneFocused: false
+    readonly property bool menuOpen: toolbar.menuOpen
     property Item toolbarHost
     property alias toolbar: toolbar
     Keys.onTabPressed: event => {

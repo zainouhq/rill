@@ -75,7 +75,7 @@ Item {
         Rectangle {
             id: fill
             anchors.fill: parent
-            anchors.leftMargin: Style.desktop.macOS ? 7 : 0
+            anchors.leftMargin: Style.desktop.macOS ? 7 : Style.desktop.windows ? 6 : 0
             anchors.rightMargin: anchors.leftMargin
             radius: Style.desktop.selectionRadius
             color: row.focused ? Style.desktop.storySelection : Style.rowFill(row.selected, false, hover.hovered)
@@ -86,7 +86,16 @@ Item {
             }
         }
         HoverHandler { id: hover }
-        FocusInset { objectName: "storyEdge"; rowEdge: true; active: row.focused; color: row.accent }
+        FocusInset {
+            objectName: "storyEdge"
+            rowEdge: true
+            active: row.focused
+            color: row.accent
+            anchors.leftMargin: Style.desktop.windows ? fill.x : 0
+            height: Style.desktop.windows ? Math.round(parent.height * 0.44) : parent.height
+            anchors.topMargin: Math.floor((parent.height - height) / 2)
+            radius: Style.desktop.windows ? width / 2 : 0
+        }
 
         Rectangle {
             objectName: "unreadDot"

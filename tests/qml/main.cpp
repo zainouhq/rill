@@ -20,6 +20,9 @@
 #include <QTcpSocket>
 #include <QPointer>
 #include <utility>
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
 #include "store/Store.h"
 #include "sync/SyncEngine.h"
 #include "theme/ThemeProvider.h"
@@ -198,6 +201,48 @@ public:
         return image.size() == window->size() * window->effectiveDevicePixelRatio()
             && QDir().mkpath(dir) && image.save(QDir(dir).filePath(name + ".png"));
     }
+#ifdef Q_OS_WIN
+    // Probe the actual top-level HWND. These are hit tests, not evidence that
+    // Explorer displayed its snap flyout or the desktop received a drag.
+    Q_INVOKABLE QVariantMap captionHits(QQuickWindow* window, QPointF search) const {
+        const auto hwnd = reinterpret_cast<HWND>(window->winId());
+        RECT outer{};
+        POINT origin{};
+        if (!GetWindowRect(hwnd, &outer) || !ClientToScreen(hwnd, &origin)) return {};
+        const auto hit = [hwnd](int x, int y) {
+            return int(SendMessageW(hwnd, WM_NCHITTEST, 0, MAKELPARAM(x, y)));
+        };
+        // The three native targets are not equal thirds of the DWM bounds.
+        // Require a useful width across two rows inside the actual caption.
+        const UINT dpi = GetDpiForWindow(hwnd);
+        const int top = outer.top + GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi)
+                        + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+        const int height = GetSystemMetricsForDpi(SM_CYCAPTION, dpi);
+        const int step = MulDiv(2, dpi, 96);
+        QHash<int, int> widths;
+        for (int offset = 0; offset < MulDiv(180, dpi, 96); offset += step) {
+            const int cx = outer.right - offset;
+            const int code = hit(cx, top + height / 3);
+            if (code == hit(cx, top + 2 * height / 3)) widths[code] += step;
+        }
+        const int minimum = MulDiv(20, dpi, 96);
+        const qreal scale = window->devicePixelRatio();
+        const int x = origin.x + qRound(search.x() * scale);
+        const int y = origin.y + qRound(search.y() * scale);
+        const auto styles = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        return {{"systemFrame", (styles & WS_OVERLAPPEDWINDOW) == WS_OVERLAPPEDWINDOW},
+                {"standardCaption", origin.y - outer.top >= height},
+                {"maximized", IsZoomed(hwnd) != FALSE},
+                {"minimize", widths[HTMINBUTTON] >= minimum},
+                {"maximize", widths[HTMAXBUTTON] >= minimum},
+                {"close", widths[HTCLOSE] >= minimum},
+                {"search", hit(x, y) == HTCLIENT},
+                {"drag", hit(origin.x + qRound(96 * scale), top + height / 2) == HTCAPTION},
+                {"resize", hit(x, outer.top + 1) == HTTOP
+                           && hit(outer.right - 1, (outer.top + outer.bottom) / 2) == HTRIGHT
+                           && hit(x, outer.bottom - 1) == HTBOTTOM}};
+    }
+#endif
     // Sample the composited window, including overlapping panes, at a logical position.
     Q_INVOKABLE QColor windowPixel(QQuickWindow* window, const QPointF& point) const {
         const QImage image = window->grabWindow();
@@ -260,8 +305,10 @@ public:
     Q_INVOKABLE QStringList takeCopies() { return std::exchange(m_controller->copies, {}); }
     Q_INVOKABLE bool openArticle(qint64 id, qint64 accountId = 0) { return m_controller && m_controller->openArticle(id, accountId).ok; }
 
-    Q_INVOKABLE qint64 addRemoteAccount(bool markOnScroll = false, bool supported = false, const QString& kind = {}) {
-        rill::AccountRecord account; account.kind = !kind.isEmpty() ? kind : supported ? "freshrss" : "unsupported"; account.name = "Remote";
+    Q_INVOKABLE qint64 addRemoteAccount(bool markOnScroll = false, bool supported = false,
+                                        const QString& kind = {}, const QString& name = {}) {
+        rill::AccountRecord account; account.kind = !kind.isEmpty() ? kind : supported ? "freshrss" : "unsupported";
+        account.name = name.isEmpty() ? QStringLiteral("Remote") : name;
         account.markReadOnScroll = markOnScroll;
         return m_store.addAccount(account);
     }
