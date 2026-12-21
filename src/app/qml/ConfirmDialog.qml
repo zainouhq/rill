@@ -13,6 +13,6 @@ Dialog {
         Dialog.Action { glyph: "Cancel"; label: "Cancel (Esc)"; onClicked: dlg.close() }
         Dialog.Action { glyph: "Confirm"; label: "Confirm (Enter)"; active: true; onClicked: dlg.accept() }
     }
-    Keys.onReturnPressed: dlg.accept()
-    Keys.onEnterPressed: dlg.accept()
+    Keys.onReturnPressed: event => { if (!event.isAutoRepeat) dlg.accept() }
+    Keys.onEnterPressed: event => { if (!event.isAutoRepeat) dlg.accept() }
 }

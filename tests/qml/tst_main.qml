@@ -1691,6 +1691,11 @@ TestCase {
         verify(!opml.open && page.open && add.activeFocus)
         keyClick(Qt.Key_Escape)
         verify(search.activeFocus)
+        // A held Escape belongs to the dismissal. The restored search keeps
+        // its query until a fresh press.
+        verify(TestSeed.repeatKey(Qt.Key_Escape))
+        compare(App.articles.searchQuery, "a/")
+        verify(search.activeFocus)
         keyClick(Qt.Key_Slash)
         compare(App.articles.searchQuery, "a//")
         keyClick(Qt.Key_Escape)

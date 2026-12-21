@@ -110,6 +110,11 @@ Item {
         }
         function test_returnDuringFadeOutAcceptsOnce() {
             confirm.show(); verify(confirm.activeFocus)
+            // The Enter used to request the confirmation may still be down.
+            verify(TestSeed.repeatKey(Qt.Key_Return))
+            verify(TestSeed.repeatKey(Qt.Key_Enter))
+            verify(confirm.open)
+            compare(acceptedSpy.count, 0)
             keyClick(Qt.Key_Return); keyClick(Qt.Key_Return)
             compare(acceptedSpy.count, 1)
             confirm.close(); compare(closedSpy.count, 1)        // close() on a closed dialog doesn't emit again
