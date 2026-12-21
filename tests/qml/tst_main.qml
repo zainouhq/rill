@@ -404,6 +404,30 @@ TestCase {
             App.settings.remoteImages = true
         }
     }
+    function test_readerResumesMeasurementAfterHiddenResize() {
+        const win = makeWin(1400, true)
+        activate(win)
+        const view = win.parts.view
+        const web = view.scrollTarget()
+        const article = App.articles.articleIdAt(0)
+        win.showArticle(article)
+        readers.waitForDocument(view)
+        const doc = view.shownDocument
+        tryVerify(() => view.column && view.column.left > 24)
+        win.hide()
+        const before = view.column
+        win.width = 1140
+        // A final script in the same world must drain a retiring reader,
+        // even while its pane width is changing.
+        view.measureColumn()
+        web.runJavaScript("document.title = 'hidden:' + window.rillSettled", WebEngineScript.ApplicationWorld)
+        tryCompare(web, "title", "hidden:" + doc)
+        verify(view.column === before)
+        win.show()
+        tryVerify(() => view.column.left < before.left && Math.abs(view.column.width + 48 - web.width) <= 1)
+        compare(view.shownDocument, doc)
+        compare(view.articleId, article)
+    }
     function test_closeChecksEveryReaderAfterStaleDocument() {
         const first = makeWin(1400, true)
         first.showArticle(App.articles.articleIdAt(0))

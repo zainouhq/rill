@@ -223,10 +223,10 @@ Rectangle {
         column = { left: bounds.left * scale, width: bounds.width * scale }
     }
     function measureColumn() {
-        if (!shownDocument || web.width <= 0) return
+        if (!shownDocument || !web.readerVisible || web.width <= 0) return
         const id = articleId, doc = shownDocument
         web.runJavaScript(columnScript, WebEngineScript.ApplicationWorld, function(bounds) {
-            pane.updateColumn(id, doc, bounds)
+            if (web.readerVisible) pane.updateColumn(id, doc, bounds)
         })
     }
 
@@ -608,6 +608,10 @@ Rectangle {
             settings.localStorageEnabled: false
             settings.pluginsEnabled: false
             settings.showScrollBars: false
+            // A pane animation can still resize a hidden or closing window.
+            // Measure again on return, including when a Website closes.
+            readonly property bool readerVisible: visible && !!Window.window && Window.window.visible
+            onReaderVisibleChanged: if (readerVisible) Qt.callLater(pane.measureColumn)
             onWidthChanged: Qt.callLater(pane.measureColumn)
             // A late image or a header reflow can change height alone. Only a
             // change in the renderer's width can invalidate the column here.
