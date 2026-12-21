@@ -178,7 +178,7 @@ FocusScope {
                     SettingRow {
                         id: densityRow
                         label: "List density"
-                        hint: "Ultra-compact shows one headline line and hides summaries."
+                        hint: "Ultra-compact keeps headlines to one line and hides summaries."
                         Flow {
                             spacing: 4
                             width: Math.min(densityRow.width, page.choiceWidth("Standard") + spacing + page.choiceWidth("Ultra-compact"))

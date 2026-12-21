@@ -113,6 +113,14 @@ Item {
                     width: Math.max(0, (hiddenTag.visible ? hiddenTag.x : star.x) - 6)
                     text: row.model.feedTitle || ""
                     textFormat: Text.PlainText
+                    // Some fallback fonts reserve more than half the compact row
+                    // for one source line. Trim their leading evenly on both sides.
+                    readonly property real extraLeading: Style.compactList
+                        ? Math.max(0, Style.desktop.metadata.boundingRect(text.slice(0, 64)).height - Style.fit(18)) : 0
+                    lineHeightMode: extraLeading > 0 ? Text.FixedHeight : Text.ProportionalHeight
+                    lineHeight: extraLeading > 0 ? Style.fit(18) : 1
+                    topPadding: -Math.round(extraLeading / 2)
+                    bottomPadding: -topPadding
                     color: row.focused ? Style.readable(Theme.accent, row.surface) : row.secondary
                     font: Style.desktop.metadata.font
                     elide: Text.ElideRight

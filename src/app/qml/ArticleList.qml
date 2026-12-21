@@ -152,14 +152,13 @@ Rectangle {
     // A new view, account or search (the model announces those before resetting) starts at the top.
     property bool keepScroll: true
     property var scrollAnchor: null
-    // A font change can resize the rows several times before the next layout.
+    // A font or density change can resize the rows several times before the next layout.
     // Keep the first visible story and its offset from before those changes.
     property int previousRowHeight: 0
     onRowHeightChanged: {
         if (previousRowHeight > 0) {
             if (!scrollAnchor) scrollAnchor = viewportAnchor(previousRowHeight)
-            Qt.callLater(list.restoreAnchor)
-            Qt.callLater(list.noteViewport)
+            Qt.callLater(list.finishReflow)
         }
         previousRowHeight = rowHeight
     }
@@ -300,6 +299,15 @@ Rectangle {
             positionViewAtIndex(row, ListView.Beginning)
             const offset = Math.min(anchor.offset, pane.rowHeight - 1)
             contentY = Math.min(contentY + offset, originY + Math.max(0, contentHeight - height))
+        }
+
+        function finishReflow() {
+            restoreAnchor()
+            // Repositioning is not a scroll. Rows outside the new, possibly
+            // shorter viewport must not count toward the next read batch.
+            scrollMark.stop()
+            App.markScrolledRows(0)
+            noteViewport()
         }
 
         // Record visible IDs after layout. A jump, prepend or recycled delegate must not
