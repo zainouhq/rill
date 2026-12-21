@@ -18,8 +18,6 @@ Rectangle {
         if (App.articles.loadFailed) return "loadFailed"
         if (App.articles.searchQuery.trim()) return "noMatches"
         if (App.viewMode === 2) return "noStarred"
-        if (App.viewKind === 3 && !App.accountFilter && !App.hasSubscriptions && !App.hasSavedItems)
-            return "firstLaunch"
         if (App.viewMode === 1) return "caughtUp"
         if (App.accountFilter) return "emptyAccount"
         if (App.viewKind === 2) return "noSaved"
@@ -437,7 +435,7 @@ Rectangle {
     Flickable {
         id: empty
         anchors.fill: list
-        visible: pane.emptyKind !== "" && pane.emptyKind !== "firstLaunch"
+        visible: pane.emptyKind !== ""
         clip: true
         contentHeight: actions.height + 16
         interactive: contentHeight > height

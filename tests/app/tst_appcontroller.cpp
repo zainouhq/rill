@@ -103,10 +103,11 @@ class tst_appcontroller : public QObject {
         Store store;
         bool opened;           // members initialise in order: the store is open before the models exist
         SyncEngine engine{store};
-        Settings settings{dir.path() + "/rill.conf"};
+        Settings settings;
         ThemeProvider theme{dir.path()};
         AppController c{store, engine, settings, theme, nullptr};
-        explicit Env(const QString& path = ":memory:") : opened(store.open(path)) {
+        explicit Env(const QString& path = ":memory:", const QString& config = {})
+            : opened(store.open(path)), settings(config.isEmpty() ? dir.filePath("rill.conf") : config) {
             Q_ASSERT(opened);
             theme.setFontResolver([](const QString&) { return "T"; });
             engine.setProviders({{"freshrss", {FreshRssSource::providerCapabilities(), {}}}});
@@ -147,6 +148,49 @@ class tst_appcontroller : public QObject {
         }
     };
 private slots:
+    void welcomeAfterRestart() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("library.db");
+        const auto config = dir.filePath("rill.conf");
+        {
+            Env e(path, config);
+            e.c.setViewMode(int(ViewFilter::Starred));
+        }
+        {
+            Env e(path, config);
+            QCOMPARE(e.c.viewMode(), int(ViewFilter::Starred));
+            QVERIFY(e.c.showWelcome());
+            QVERIFY(e.c.addReadLater("https://saved.test/page"));
+            QVERIFY(!e.c.showWelcome());
+        }
+        Env reopened(path, config);
+        QCOMPARE(reopened.c.viewMode(), int(ViewFilter::Starred));
+        QCOMPARE(reopened.c.articles()->count(), 0);
+        QVERIFY(!reopened.c.showWelcome());
+    }
+
+    void welcomeWaitsForRefresh() {
+        Env e;
+        QSignalSpy changes(&e.c, &AppController::showWelcomeChanged);
+        e.engine.setSourceFactory([](const AccountRecord& account, QObject* parent) -> Source* {
+            return account.kind == "local" ? new FakeSource(parent) : nullptr;
+        });
+        e.engine.refreshAll(false);
+        QVERIFY(e.c.showWelcome());
+        QCOMPARE(changes.count(), 0);
+        const auto feed = e.addFeedWithArticles("https://example.test/rss", 1);
+        QVERIFY(!e.c.showWelcome());
+        connect(&e.engine, &SyncEngine::refreshStarted, &e.c, [&](qint64) {
+            QVERIFY(e.store.removeFeed(feed));
+            QVERIFY(e.c.syncing());
+            QVERIFY(!e.c.showWelcome());
+        });
+        e.engine.refreshAll(false);
+        QVERIFY(!e.c.syncing());
+        QVERIFY(e.c.showWelcome());
+        QCOMPARE(changes.count(), 2);
+    }
+
     void unfilteredLibraryPresence() {
         Env e;
         QCOMPARE(e.c.viewMode(), int(ViewFilter::Unread));
@@ -156,7 +200,13 @@ private slots:
         const auto saved = e.store.saveReadLater(e.store.feeds(readLater).first().id, "https://saved.test/page", 100);
         QVERIFY(saved > 0);
         e.store.setRead(saved, true);
-        QVERIFY(e.c.hasSavedItems());
+        // Presence checks must not page through the article list on each change.
+        int pages = 0;
+        const auto previous = Store::setPageQueryObserver([&](const QString&, const QVariantList&) { ++pages; });
+        const bool present = e.c.hasSavedItems();
+        Store::setPageQueryObserver(previous);
+        QVERIFY(present);
+        QCOMPARE(pages, 0);
         QVERIFY(!e.c.hasSubscriptions());
         e.c.setAccountFilter(readLater);
         e.c.setViewMode(int(ViewFilter::Starred));

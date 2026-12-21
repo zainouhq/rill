@@ -114,6 +114,12 @@ AppController::AppController(Store& store, SyncEngine& engine, Settings& setting
     m_sidebar.setIncludeHidden(m_view.includeHidden);
     m_accounts.setIncludeHidden(m_view.includeHidden);
     m_articles.setView(m_view);
+    connect(&m_store, &Store::feedsChanged, this, &AppController::updateWelcome);
+    connect(&m_store, &Store::articlesChanged, this, &AppController::updateWelcome);
+    connect(&m_store, &Store::accountsChanged, this, &AppController::updateWelcome);
+    connect(&m_articles, &ArticleListModel::countChanged, this, &AppController::updateWelcome);
+    connect(&m_engine, &SyncEngine::syncingChanged, this, &AppController::updateWelcome);
+    updateWelcome();
     applySettings();
     updatePendingCount();
 }
@@ -202,13 +208,20 @@ void AppController::ensureDefaultAccounts() {
     if (rl && m_store.feeds(rl->id).isEmpty()) { FeedRecord f; f.accountId = rl->id; f.url = "rill:readlater"; f.title = "Read Later"; m_store.upsertFeed(f); }
 }
 
+void AppController::updateWelcome() {
+    // Keep an active reader through intermediate sync snapshots. A background
+    // refresh of just the built-ins must also leave welcome's focus alone.
+    if (syncing() && !m_showWelcome) return;
+    const bool show = !m_articles.loadFailed() && !hasSubscriptions()
+                      && m_accounts.connectedServers().isEmpty() && !hasSavedItems();
+    if (show == m_showWelcome) return;
+    m_showWelcome = show;
+    emit showWelcomeChanged();
+}
+
 bool AppController::hasSavedItems() const {
-    // The first-launch check also needs already-read and hidden links. Fetch
-    // only one row of metadata, independent of the current view and account.
-    ViewSelector saved;
-    saved.kind = ViewKind::ReadLater;
-    saved.includeHidden = true;
-    return !m_store.articles(saved, 1, 0, Store::Fields::List).isEmpty();
+    // A failed read is not proof of an empty library.
+    return m_store.hasSavedItems().value_or(true);
 }
 
 ViewSelector AppController::scoped(int viewKind, qint64 id) const {
