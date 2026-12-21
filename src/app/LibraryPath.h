@@ -4,16 +4,18 @@
 #include <QFile>
 #endif
 
+class SingleInstance;
+
 // Keep this alive until the SQLite connection and its journal cleanup have
 // finished. Hard links have one file ID but different "-wal" file names.
 class LibraryPath {
 public:
 #ifdef Q_OS_WIN
-    explicit LibraryPath(const QString& path);
+    explicit LibraryPath(const QString& path, const SingleInstance* writer = nullptr, const QString& requested = {});
     ~LibraryPath();
     static void setRootForTesting(const QString& path);
 #else
-    explicit LibraryPath(const QString& path) : m_path(path) {}
+    explicit LibraryPath(const QString& path, const SingleInstance* = nullptr, const QString& = {}) : m_path(path) {}
 #endif
     QString path() const { return m_path; }
     QString errorString() const { return m_error; }

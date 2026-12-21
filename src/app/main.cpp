@@ -220,7 +220,7 @@ int main(int argc, char* argv[]) {
     if (headless && importPath.isEmpty() && !preview)
         return fail("a display or running Rill instance is required");
 #endif
-    const LibraryPath library(dbPath);
+    const LibraryPath library(dbPath, &instance);
     if (library.path().isEmpty()) return fail(library.errorString());
     rill::Store store;
     QString error;

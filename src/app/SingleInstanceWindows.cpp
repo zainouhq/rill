@@ -1,6 +1,7 @@
 #include "SingleInstance.h"
 #include "FilePermissions.h"
 #include "LibraryPath.h"
+#include "WindowsFile.h"
 #include "WindowsUser.h"
 #include <QCryptographicHash>
 #include <QDir>
@@ -13,22 +14,6 @@
 namespace {
 QString digest(const QByteArray& bytes) {
     return QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
-}
-
-QString fileId(HANDLE file) {
-    FILE_ID_INFO info{};
-    if (!GetFileInformationByHandleEx(file, FileIdInfo, &info, sizeof info)) return {};
-    const QByteArray id(reinterpret_cast<const char*>(info.FileId.Identifier), sizeof info.FileId.Identifier);
-    return QString::number(info.VolumeSerialNumber, 16) + '-' + QString::fromLatin1(id.toHex());
-}
-
-QString pathId(const QString& path) {
-    const auto native = QDir::toNativeSeparators(path);
-    HANDLE file = CreateFileW(qUtf16Printable(native), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                              nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) return {};
-    const auto close = qScopeGuard([&] { CloseHandle(file); });
-    return fileId(file);
 }
 
 QString& pathRoot() {
@@ -54,14 +39,19 @@ SingleInstance::Role takeLock(const QString& name, HANDLE& handle, QString& erro
 
 void LibraryPath::setRootForTesting(const QString& path) { pathRoot() = path; }
 
-LibraryPath::LibraryPath(const QString& path) {
+LibraryPath::LibraryPath(const QString& path, const SingleInstance* writer, const QString& requested) {
     if (path == ":memory:") { m_path = path; return; }
     // Both read-only snapshots and writers can be first. Publish the exact
     // pathname before SQLite can create a journal. Only this brief decision
     // needs serialization; readers never wait for a refresh to finish.
     m_error = QStringLiteral("Cannot identify the library.");
-    const auto id = pathId(path);
+    const auto id = rill::windowsFileId(path);
     if (id.isEmpty()) return;
+    // A redirectable name may have changed since the CLI prepared its request
+    // or the writer claimed a file. Never open a different database under that lock.
+    m_error = QStringLiteral("The library changed while opening it. The request was not applied.");
+    if (writer && (!writer->m_library || rill::windowsFileId(writer->m_file.get()) != id)) return;
+    if (!requested.isEmpty() && requested != id) return;
     m_error = QStringLiteral("Cannot reserve the library's SQLite journal path.");
     const auto root = pathRoot() + "/library-paths";
     if (pathRoot().isEmpty() || !QDir().mkpath(root)) return;
@@ -72,7 +62,7 @@ LibraryPath::LibraryPath(const QString& path) {
         if (!rill::restrictToOwner(record)) return;
     } else {
         const auto canonical = QFileInfo(path).canonicalFilePath();
-        if (canonical.isEmpty() || pathId(canonical) != id) return;
+        if (canonical.isEmpty() || rill::windowsFileId(canonical) != id) return;
         const auto bytes = canonical.toUtf8();
         // Protect the still-empty file, then publish the complete record in
         // one rename. A failed ACL change must never expose the pathname.
@@ -89,7 +79,7 @@ LibraryPath::LibraryPath(const QString& path) {
     m_error = QStringLiteral("The recorded library path no longer identifies this file. Restore the original library and journal.");
     if (!QDir::isAbsolutePath(selected)) return;
     m_database.setFileName(selected);
-    if (!m_database.open(QIODevice::ReadOnly) || pathId(selected) != id) return;
+    if (!m_database.open(QIODevice::ReadOnly) || rill::windowsFileId(selected) != id) return;
     m_path = selected;
     m_error.clear();
 }
@@ -162,7 +152,7 @@ SingleInstance::Role SingleInstance::tryListen() {
 
 QString SingleInstance::libraryIdentity(const QString& databasePath) {
     const QString path = QDir::toNativeSeparators(QFileInfo(databasePath).absoluteFilePath());
-    if (const auto id = pathId(path); !id.isEmpty()) return id;
+    if (const auto id = rill::windowsFileId(path); !id.isEmpty()) return id;
     // Keep distinct spellings separate until the file exists. Windows allows
     // case-sensitive directories, and a launch line has no library ID.
     return path;
@@ -208,7 +198,7 @@ bool SingleInstance::claimLibrary(const QString& databasePath, QString* owner) {
         return false;
     }
     m_file.reset(file);
-    const auto id = fileId(file);
+    const auto id = rill::windowsFileId(file);
     if (id.isEmpty()) {
         m_error = QStringLiteral("cannot identify the library: %1").arg(qt_error_string(GetLastError()));
         release();

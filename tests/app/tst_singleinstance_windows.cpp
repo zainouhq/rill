@@ -18,10 +18,10 @@ bool appendAccount(rill::Store& store, const QString& name) {
 }
 
 int writeAccount(const QString& database, const QString& name, bool hold = false) {
-    SingleInstance instance(SingleInstance::socketForDatabase(database, database));
+    SingleInstance instance(database + ".fixture");
     QString owner;
     if (instance.tryListen() != SingleInstance::Primary || !instance.claimLibrary(database, &owner)) return 1;
-    const LibraryPath library(database);
+    const LibraryPath library(database, &instance);
     rill::Store store;
     if (library.path().isEmpty() || !store.open(library.path()) || !appendAccount(store, name)) return 2;
     if (!hold) return 0;
@@ -90,6 +90,42 @@ QByteArray nextLine(QProcess& child) {
 class tst_singleinstance : public QObject {
     Q_OBJECT
 private slots:
+    void changedPathCannotWriteAnotherLibrary() {
+        QTemporaryDir root;
+        LibraryPath::setRootForTesting(root.path());
+        QVERIFY(QDir().mkdir(root.filePath("first")));
+        QVERIFY(QDir().mkdir(root.filePath("second")));
+        const auto first = root.filePath("first/notes.db"), second = root.filePath("second/notes.db");
+        QCOMPARE(writeAccount(first, "one"), 0);
+        QCOMPARE(writeAccount(second, "two"), 0);
+        const auto previous = QDir::currentPath();
+        const auto restore = qScopeGuard([&] { QDir::setCurrent(previous); });
+        QVERIFY(QDir::setCurrent(root.filePath("first")));
+        const QString path = "notes.db";
+        const auto requested = SingleInstance::libraryIdentity(path);
+        SingleInstance a(root.filePath("first.sock")), b(root.filePath("second.sock"));
+        QString owner;
+        QCOMPARE(a.tryListen(), SingleInstance::Primary);
+        QVERIFY(a.claimLibrary(path, &owner));
+        QCOMPARE(b.tryListen(), SingleInstance::Primary);
+        QVERIFY(b.claimLibrary(second, &owner));
+        // Change what the same path resolves to after claiming the first file.
+        // The second database already has a writer.
+        QVERIFY(QDir::setCurrent(root.filePath("second")));
+        const LibraryPath redirected(path, &a);
+        QVERIFY(redirected.path().isEmpty());
+        QVERIFY(!redirected.errorString().isEmpty());
+        const LibraryPath changedBeforeClaim(path, &b, requested);
+        QVERIFY(changedBeforeClaim.path().isEmpty());
+        QVERIFY(!changedBeforeClaim.errorString().isEmpty());
+        const auto link = root.filePath("alias.db");
+        QVERIFY(CreateHardLinkW(qUtf16Printable(link), qUtf16Printable(first), nullptr));
+        const LibraryPath sameFile(link, &a, requested);
+        QVERIFY(!sameFile.path().isEmpty());
+        QCOMPARE(readAccounts(first), QStringList{"one"});
+        QCOMPARE(readAccounts(second), QStringList{"two"});
+    }
+
     void hardLinkSharesCommittedJournal_data() {
         QTest::addColumn<bool>("readBeforeRecovery");
         QTest::newRow("query through the alias while writing and after a crash") << true;

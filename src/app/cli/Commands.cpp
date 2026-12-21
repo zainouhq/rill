@@ -527,7 +527,7 @@ int serve(SingleInstance& instance, const Action& a, const QJsonObject& request,
     std::optional<ScriptReply> own;
     bool timedOut = false;
     {
-        const LibraryPath library(a.path);
+        const LibraryPath library(a.path, &instance, request.value("library").toString());
         if (library.path().isEmpty()) return fail(1, library.errorString());
         Store store;
         QString error;

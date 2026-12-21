@@ -108,6 +108,7 @@ private:
 
     QString m_path, m_address, m_error;   // configured path (and lock name), socket actually used
 #ifdef Q_OS_WIN
+    friend class LibraryPath;   // verify the claimed handle before opening SQLite
     struct CloseHandle { void operator()(void* handle) const; };
     using Handle = std::unique_ptr<void, CloseHandle>;
     Handle m_lock, m_library, m_file;
