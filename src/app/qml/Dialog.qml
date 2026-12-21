@@ -7,11 +7,12 @@ FocusScope {
     property bool open: false
     property bool closeOnOutsideClick: true   // false while closing would interrupt work the dialog shows
     readonly property real maxBodyHeight: Math.max(0, height - 24 - heading.height - 48 - footerSpace)
-    readonly property real footerSpace: footer.height > 0 ? footer.height + bodySpacing : 0
+    readonly property real footerSpace: actions.height > 0 ? actions.height + bodySpacing : 0
     readonly property real bodySpacing: body.spacing
     readonly property color hintColor: Style.readable(Theme.darkForeground, card.color)
     readonly property color bodyColor: Style.readable(Theme.foreground, card.color)
     default property alias content: body.data
+    property alias footerMessage: messages.data
     property alias buttons: footer.data
     anchors.fill: parent
     visible: open || opacity > 0             // visible from the first frame, so Tab finds its stops at once
@@ -94,10 +95,12 @@ FocusScope {
             boundsBehavior: Flickable.StopAtBounds
             Column { id: body; width: scroll.width; spacing: 10 }
         }
-        Row {
-            id: footer
-            anchors { right: parent.right; bottom: parent.bottom; margins: 20 }
-            spacing: 8
+        Column {
+            id: actions
+            anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: 20 }
+            spacing: dialog.bodySpacing
+            Column { id: messages; width: parent.width }
+            Row { id: footer; anchors.right: parent.right; spacing: 8 }
         }
     }
 }

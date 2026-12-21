@@ -332,6 +332,17 @@ private slots:
         QVERIFY(store.article(old->id)->isStarred);
     }
 
+    void signInTimeout() {
+        FakeHttpServer server;
+        server.holdResponses = true;
+        std::optional<Result<QString>> reply;
+        MinifluxClient client;
+        client.setDeadline(150);
+        client.authenticate(server.baseUrl(), "secret", [&](auto result) { reply = result; });
+        QTRY_VERIFY(reply.has_value());
+        QCOMPARE(server.held.size(), 1);
+        QVERIFY(!reply->ok && client.timedOut());
+    }
     void proxyHeaders() {
         FakeMinifluxServer server;
         MinifluxClient client;

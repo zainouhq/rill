@@ -114,6 +114,7 @@ void FreshRssClient::track(QNetworkReply* reply, const char* method, const QStri
     // sync open forever. Both cut-offs abort the reply, which then finishes through the handler below.
     auto cutOff = std::make_shared<QString>();
     QTimer::singleShot(m_deadlineMs, reply, [reply, cutOff, secs = m_deadlineMs / 1000.0] {
+        reply->setProperty("deadlineExpired", true);
         *cutOff = QStringLiteral("network: no complete response within %1 s").arg(secs);
         reply->abort();
     });
@@ -135,8 +136,11 @@ void FreshRssClient::track(QNetworkReply* reply, const char* method, const QStri
         emit reply->redirectAllowed();
     });
     connect(reply, &QNetworkReply::finished, reply, &QObject::deleteLater);   // even if this client is gone by then
-    connect(reply, &QNetworkReply::finished, this, [reply, method, path, cutOff, ok = std::move(ok), fail = std::move(fail)] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, method, path, cutOff, ok = std::move(ok), fail = std::move(fail)] {
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        m_lastStatus = status;
+        m_timedOut = reply->error() == QNetworkReply::TimeoutError
+                     || reply->property("deadlineExpired").toBool();
         const QByteArray body = cutOff->isEmpty() && reply->isOpen() ? reply->readAll() : QByteArray();
         QString problem = cutOff->isEmpty() ? classify(reply, status) : *cutOff;
         if (problem.isEmpty()) problem = ok(body);

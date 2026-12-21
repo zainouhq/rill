@@ -1,4 +1,5 @@
 #include "AppController.h"
+#include "SignInError.h"
 #include <QPointer>
 #include <optional>
 #include "Log.h"
@@ -1855,6 +1856,12 @@ QNetworkAccessManager* AppController::networkManager() {
     return m_nam;
 }
 
+static SignInError freshRssSignInError(const FreshRssClient& client) {
+    if (client.endpoint().isEmpty())
+        return {"Enter a valid FreshRSS server URL without credentials, query or fragment.", true};
+    return signInError("FreshRSS", client.lastStatus(), client.timedOut());
+}
+
 void AppController::addFreshRssAccount(const QString& name, const QString& endpoint, const QString& email, const QString& password) {
     const auto session = ++m_freshRssSession;
     auto* client = new FreshRssClient(networkManager(), this);
@@ -1869,7 +1876,10 @@ void AppController::addFreshRssAccount(const QString& name, const QString& endpo
     client->login(a.username, password, [this, client, session, a](Result<QString> r) mutable {
         client->deleteLater();
         if (session != m_freshRssSession) return;
-        if (!r.ok) { emit accountSetupFailed(r.error); return; }
+        if (!r.ok) {
+            const auto error = freshRssSignInError(*client);
+            return emit accountSetupFailed(error.message, error.serverField);
+        }
         a.authToken = r.value;
         qint64 duplicate = 0;
         const qint64 id = m_store.addAccount(a, &duplicate);
@@ -1892,7 +1902,10 @@ void AppController::reloginAccount(qint64 accountId, const QString& password) {
     client->login(acc->username, password, [this, client, session, accountId, acc](Result<QString> r) {
         client->deleteLater();
         if (session != m_freshRssSession) return;
-        if (!r.ok) { emit accountSetupFailed(r.error); return; }
+        if (!r.ok) {
+            const auto error = freshRssSignInError(*client);
+            return emit accountSetupFailed(error.message, error.serverField);
+        }
         if (m_store.publishingImport()) return emit accountSetupFailed("An import is finishing. Please sign in again shortly.");
         if (!m_store.replaceCredential(*acc, r.value))
             return emit accountSetupFailed("Could not update the account. Please try again.");

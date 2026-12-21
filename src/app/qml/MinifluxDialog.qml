@@ -8,12 +8,12 @@ AccountDialog {
     property bool testing: false
     title: duplicateId ? "This account is already connected" : accountId ? "Sign in to Miniflux again" : "Add Miniflux account"
     onOpened: {
+        if (busy) { App.cancelMinifluxSetup(); busy = false }
         const account = accountId ? App.accountDetails(accountId) : null
         if (accountId && account.kind !== "miniflux") { dlg.close(); return }
         name.text = account ? account.name : ""
         server.text = account ? account.endpoint : "https://"
         key.text = ""
-        message.text = ""
         if (account) key.focusInput()
         else server.focusInput()
     }
@@ -23,41 +23,49 @@ AccountDialog {
         key.text = ""
     }
     function submit(testOnly) {
-        if (!open || duplicateId || busy || !key.text) return
+        if (!open || duplicateId || busy) return
+        if (!key.text) { showFeedback("Enter your Miniflux API key.", key); return }
         busy = true
         testing = testOnly
-        message.text = ""
+        dlg.feedback = ""
         App.setupMiniflux(accountId, name.text, server.text, key.text, testOnly)
     }
     Connections {
         target: App
-        function onMinifluxSetupFinished(error) {
+        function onMinifluxSetupFinished(error, serverField) {
             if (!dlg.open || !dlg.busy) return
             dlg.busy = false
             if (!error && !dlg.testing) { dlg.close(); return }
-            key.focusInput()
-            message.text = error || "Connected. Press Enter to save."
-            message.isError = !!error
-            dlg.reveal(message)
+            dlg.showFeedback(error || "Connected. Press Enter to save.",
+                             serverField && !dlg.accountId ? server : key, !!error)
         }
     }
     TextField { visible: !dlg.duplicateId; id: name; width: parent.width; placeholder: "Account name"; enabled: !dlg.accountId && !dlg.busy; onAccepted: server.focusInput() }
-    TextField { visible: !dlg.duplicateId; id: server; width: parent.width; placeholder: "Server URL"; enabled: !dlg.accountId && !dlg.busy; onAccepted: key.focusInput(); onTextChanged: message.text = "" }
+    TextField {
+        id: server
+        visible: !dlg.duplicateId
+        feedback: dlg.correction === server ? dlg.feedback : ""
+        width: parent.width
+        placeholder: "Server URL"
+        enabled: !dlg.accountId && !dlg.busy
+        onAccepted: key.text ? dlg.submit(false) : key.focusInput()
+        onTextChanged: dlg.feedback = ""
+    }
     TextField {
         visible: !dlg.duplicateId
         id: key
+        feedback: dlg.correction === key ? dlg.feedback : ""
         width: parent.width
         placeholder: "API key"
         echoMode: TextInput.Password
         enabled: !dlg.busy
         onAccepted: dlg.submit(false)
-        onTextChanged: message.text = ""
+        onTextChanged: dlg.feedback = ""
     }
-    Dialog.Feedback { id: message }
     Text {
         visible: !dlg.duplicateId
         width: parent.width
-        text: dlg.busy ? "Connecting…" : "Create an API key in Miniflux Settings. Rill saves it in your system keyring."
+        text: "Create an API key in Miniflux Settings. Rill saves it in your system keyring."
         color: dlg.hintColor
         font.family: Style.desktop.uiFamily
         font.pixelSize: Style.px(11)

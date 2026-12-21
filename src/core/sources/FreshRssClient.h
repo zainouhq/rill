@@ -27,6 +27,8 @@ public:
     // "https://<host>[/path]" with no trailing slash and no greader.php suffix, since request()
     // appends both the base and the endpoint path itself.
     void setEndpoint(const QString& endpoint);
+    int lastStatus() const { return m_lastStatus; }
+    bool timedOut() const { return m_timedOut; }
     QString endpoint() const { return m_endpoint; }
     void setAuthToken(const QString& token) { m_token = token; }
     QString authToken() const { return m_token; }
@@ -73,6 +75,8 @@ private:
 
     QNetworkAccessManager* m_nam;
     QString m_endpoint, m_token, m_writeToken;
+    int m_lastStatus = 0;
+    bool m_timedOut = false;
     int m_deadlineMs = 60000;
     qint64 m_maxBodyBytes = 50 << 20;
 };
