@@ -7,6 +7,9 @@ Rectangle {
     color: Theme.darkBackground
     property bool paneFocused: false
     property alias currentRow: list.currentIndex
+    signal refreshRequested()
+    signal subscribeRequested()
+    signal settingsRequested()
     readonly property bool menuOpen: feedMenu.opened             // the context menu keeps the arrow keys
     signal viewSelected(int viewKind, var itemId)
     signal manageRequested(int kind, var itemId, bool removing, var parentId)
@@ -22,7 +25,9 @@ Rectangle {
     readonly property bool pendingDrag: drag.pressedKind >= 0 && !reordering
     property bool validDrop: false
     readonly property bool reordering: sourceKind >= 0
-    readonly property bool picking: reordering && !drag.active
+    // DragHandler deactivates before the final release position is processed.
+    // Only a keyboard/menu move should make room for the destination picker.
+    property bool picking: false
     signal reorderStarted()
 
     function sourceRow() { return App.sidebar.rowForView(sourceKind, sourceId) }
@@ -30,16 +35,18 @@ Rectangle {
         if (drag.cancelled || !App.sidebar.canDrag(row)) return
         sourceId = roleAt(row, Qt.UserRole + 5)
         sourceKind = roleAt(row, Qt.UserRole + 6)
+        picking = !drag.active
         targetRow = row
         reorderStarted()
         forceActiveFocus()
-        if (!drag.active) list.positionViewAtIndex(row, ListView.Contain)
+        if (picking) list.positionViewAtIndex(row, ListView.Contain)
     }
     function cancelMove() {
         // Escape and model resets cancel the whole press, including a pending tap.
         if (drag.pressed) drag.cancelled = true
         pointerTarget = false
         drag.pressedKind = -1
+        picking = false
         expand.stop()
         sourceKind = -1
         targetRow = -1
@@ -175,14 +182,56 @@ Rectangle {
         function onRowsInserted() { Qt.callLater(pane.syncSelection) }    // folder expand restores it
     }
 
-    FocusInset { active: pane.paneFocused }
+    FocusInset { active: pane.paneFocused && pane.activeFocus && !Style.focusedRowVisible(list) }
     // Keep a cancelled row tap from reaching the overlay scrim underneath.
     TapHandler { gesturePolicy: TapHandler.ReleaseWithinBounds }
+    Item {
+        id: header
+        anchors { left: parent.left; right: parent.right; top: parent.top }
+        height: Style.toolbarHeight
+        Icon {
+            id: brand
+            x: 16
+            anchors.verticalCenter: parent.verticalCenter
+            source: Icons.rss
+            size: 18
+            color: Theme.accent
+        }
+        Text {
+            anchors { left: brand.right; leftMargin: 9; right: refresh.left; rightMargin: 4; verticalCenter: parent.verticalCenter }
+            text: "Rill"
+            color: Theme.brightForeground
+            font.family: Style.desktop.uiFamily
+            font.pixelSize: Style.px(16)
+            fontSizeMode: Text.HorizontalFit
+            minimumPixelSize: Style.px(12)
+            font.weight: Font.DemiBold
+            elide: Text.ElideRight
+        }
+        ToolButton {
+            id: refresh
+            objectName: "refreshAll"
+            anchors { right: subscribe.left; rightMargin: 5; verticalCenter: parent.verticalCenter }
+            iconSource: Icons.refresh
+            label: "Refresh all (R)"
+            active: App.syncing
+            onClicked: pane.refreshRequested()
+        }
+        ToolButton {
+            id: subscribe
+            objectName: "addSubscription"
+            anchors { right: parent.right; rightMargin: 11; verticalCenter: parent.verticalCenter }
+            iconSource: Icons.plus
+            label: "Add subscription (" + KeyMap.label("Ctrl+N") + ")"
+            onClicked: pane.subscribeRequested()
+        }
+        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Style.divider }
+    }
     ListView {
         id: list
-        anchors.fill: parent
-        anchors.topMargin: 8
-        anchors.bottomMargin: hint.visible ? hint.implicitHeight : 0
+        // Change the footer reservation atomically. Even a momentary expansion while
+        // releasing a drag scrolls a list at its end and changes the drop target.
+        anchors { left: parent.left; right: parent.right; top: header.bottom; topMargin: 9; bottom: pane.picking ? hint.top : settings.top }
         acceptedButtons: Qt.NoButton // keep touch flicks and wheel scrolling, reserve mouse drags for moves
         onContentYChanged: {
             if (drag.active && pane.reordering)
@@ -195,7 +244,7 @@ Rectangle {
         currentIndex: -1
         highlightMoveDuration: Style.d(Style.selectionMove)
         highlightResizeDuration: 0
-        highlight: Rectangle { color: Style.desktop.selectionFill; radius: Style.desktop.selectionRadius }
+        highlight: Rectangle { color: "transparent" }
         // A zero-duration ListView transition can leave a removed feed covering the next folder.
         // Skip new transitions in reduced motion and let any in flight finish normally.
         add: Transition {
@@ -212,7 +261,9 @@ Rectangle {
         }
         delegate: SidebarRow {
             width: ListView.view.width
-            selected: pane.reordering && pane.sourceKind === model.viewKind && pane.sourceId === model.itemId
+            selected: ListView.isCurrentItem
+            paneFocused: pane.paneFocused && pane.activeFocus
+            moving: pane.reordering && pane.sourceKind === model.viewKind && pane.sourceId === model.itemId
             invalidTarget: pane.picking && !pane.validDrop && pane.placement !== "" && index === pane.targetRow
             dropPosition: pane.validDrop && index === pane.targetRow ? pane.placement : ""
             onActivated: if (!drag.cancelled) pane.selectRow(index)
@@ -257,6 +308,7 @@ Rectangle {
         property int pressedKind: -1
         property var pressedId: 0
         onActiveChanged: if (active) {
+            pane.picking = false
             if (!pane.reordering && pressedKind >= 0)
                 pane.startMove(list.model.rowForView(pressedKind, pressedId))
             if (pane.reordering) pane.pointAt(centroid.position.x, centroid.position.y - list.y)
@@ -271,6 +323,9 @@ Rectangle {
                 pressedKind = -1
                 if (pane.reordering) return
                 const p = list.mapFromItem(null, point.scenePosition)
+                // A passive grab can see the same press as an adjacent divider.
+                if (p.x < Style.splitterMargin || p.x >= list.width - Style.splitterMargin ||
+                        p.y < 0 || p.y >= list.height) return
                 const row = list.indexAt(p.x, p.y + list.contentY)
                 if (list.model.canDrag(row)) {
                     pressedKind = pane.roleAt(row, Qt.UserRole + 6)
@@ -332,10 +387,46 @@ Rectangle {
         padding: 6
         font.family: Style.desktop.uiFamily
         font.pixelSize: Style.px(11)
-        color: Theme.foreground
+        color: Style.readable(Theme.foreground, pane.color)
         wrapMode: Text.Wrap
         text: "↑↓ Target   ←→ Position\nHome Root   Esc Cancel"
               + (pane.validDrop ? "\nEnter Move" : pane.placement ? "\nCannot move here" : "\nChoose a target")
+    }
+
+    ToolButton {
+        id: settings
+        objectName: "openSettings"
+        anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+        visible: !pane.picking
+        height: Style.navigationFooterHeight
+        label: "Settings (" + shortcut.text + ")"
+        onClicked: pane.settingsRequested()
+        Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: Style.divider }
+        Icon {
+            id: gear
+            anchors.verticalCenter: parent.verticalCenter
+            x: 16
+            source: Icons.settings
+            size: 15
+            color: caption.color
+        }
+        Text {
+            id: caption
+            anchors { left: gear.right; leftMargin: 9; verticalCenter: parent.verticalCenter }
+            text: "Settings"
+            font: Style.desktop.label.font
+            color: Style.readable(Theme.lightForeground, pane.color)
+            Accessible.ignored: true
+        }
+        Text {
+            id: shortcut
+            anchors { right: parent.right; rightMargin: 16; verticalCenter: parent.verticalCenter }
+            visible: x > caption.x + caption.width + 8
+            text: KeyMap.label("Ctrl+,")
+            font: Style.desktop.metadata.font
+            color: caption.color
+            Accessible.ignored: true
+        }
     }
 
     component StyledItem: MenuEntry {}

@@ -20,6 +20,101 @@ TestCase {
     }
 
     function init() { reads = 0; stars = 0 }
+
+    function test_titleAndMetadata_data() {
+        return [9, 12, 16, 20].map(size => ({tag: String(size), size}))
+    }
+    function test_titleAndMetadata(data) {
+        const original = row.model
+        try {
+            testCase.visible = true
+            verify(TestSeed.setTheme(data.size <= 12, data.size))
+            row.width = 260
+            const title = findChild(row, "storyTitle")
+            const source = findChild(row, "storySource")
+            const summary = findChild(row, "storySummary")
+            const star = findChild(row, "storyStar")
+            const time = findChild(row, "storyTime")
+            verify(title && source && summary && star && time)
+            verify(title.font.weight >= Font.DemiBold)
+            verify(summary.visible)
+            const shortHeight = row.height
+            const sourceWidth = source.width
+            row.model = Object.assign({}, original, {summary: ""})
+            verify(!summary.visible)
+            compare(row.height, shortHeight)
+            row.model = Object.assign({}, original, {feedTitle: "A very long feed name ".repeat(5) + "\nSecond\nThird\nFourth",
+                title: "Long title ".repeat(15), isStarred: true, publishedAt: 1700000000})
+            compare(row.height, shortHeight)
+            compare(source.lineCount, 1)
+            compare(title.lineCount, 2)
+            verify(!summary.visible)
+            verify(title.mapToItem(row, 0, title.paintedHeight).y < row.height)
+            verify(time.text.length > 0 && !time.truncated)
+            verify(waitForRendering(row))
+            verify(time.mapToItem(title, 0, time.paintedHeight).y <= 0,
+                   "The localized date overlaps the title")
+            verify(source.width > 0 && source.width <= sourceWidth)
+            verify(source.mapToItem(star, source.width, 0).x <= 0)
+            verify(star.mapToItem(time, star.width, 0).x <= 0)
+            verify(time.mapToItem(row, time.width, 0).x < row.width)
+            const reserved = source.width
+            row.model = Object.assign({}, row.model, {isStarred: false})
+            compare(source.width, reserved)
+
+            // A fallback font can have taller line boxes than the UI font.
+            for (const sample of ["မြန်မာစာ", "བོད་ཡིག་"]) {
+                for (const text of [sample, sample.repeat(20)]) {
+                    row.model = Object.assign({}, original, {feedTitle: sample, title: text, summary: sample})
+                    verify(waitForRendering(row))
+                    compare(row.height, shortHeight)
+                    if (text !== sample) compare(title.lineCount, 2)
+                    let bottom = 0
+                    for (const part of [source, title, summary]) {
+                        if (!part.visible) continue
+                        const top = part.mapToItem(row, 0, 0).y
+                        verify(top >= bottom, part.objectName + " overlaps the previous line")
+                        bottom = top + part.paintedHeight
+                    }
+                    verify(bottom <= row.height)
+                }
+            }
+        } finally {
+            row.width = 320
+            row.model = original
+            TestSeed.setTheme(true, 12)
+            testCase.visible = false
+        }
+    }
+    function test_generatedLightPalette() {
+        const original = row.model
+        const dark = Theme.dark
+        const motion = Style.reduceMotion
+        try {
+            // Generated Solarized Light has no separate metadata or bright text tokens.
+            const palette = 'accent = "#268bd2"\nselection = "#eee8d5"\nbackground = "#fdf6e3"\nforeground = "#657b83"\n'
+            verify(TestSeed.writeTempFile("colors.toml", palette).length > 0)
+            verify(TestSeed.setTheme(false, 12))
+            Style.reduceMotion = true
+            row.model = Object.assign({}, original, {isRead: true, publishedAt: 1700000000})
+            row.selected = true
+            for (const focused of [true, false]) {
+                row.paneFocused = focused
+                const bg = Style.luminance(row.surface)
+                for (const name of ["storySource", "storyTime", "storySummary", "storyTitle"]) {
+                    const fg = Style.luminance(findChild(row, name).color)
+                    const ratio = (Math.max(bg, fg) + 0.05) / (Math.min(bg, fg) + 0.05)
+                    verify(ratio >= 4.5, name + " contrast " + ratio)
+                }
+            }
+        } finally {
+            row.selected = row.paneFocused = false
+            row.model = original
+            Style.reduceMotion = motion
+            TestSeed.clearDesktopLibrary(0, dark)
+        }
+    }
+
     function test_unsupportedSwipesStayClosed() {
         const account = TestSeed.addRemoteAccount() // unknown provider
         const original = row.model
@@ -45,12 +140,18 @@ TestCase {
             verify(TestSeed.setTheme(data.dark, data.size))
             const tag = findChild(row, "hiddenTag")
             verify(!tag.visible)
-            row.model = Object.assign({}, original, {hiddenByRule: true, feedTitle: "A feed with a long name that has to elide"})
+            row.model = Object.assign({}, original, {hiddenByRule: true, isStarred: true, publishedAt: 1700000000,
+                                          feedTitle: "A feed with a long name that has to elide"})
             verify(tag.visible)
             const feedTitle = tag.parent.children[0]
             verify(feedTitle.width + tag.width + 6 <= tag.parent.width + 1)
             verify(tag.text.indexOf("Hidden") >= 0)
+            row.width = Style.listMin
+            verify(feedTitle.width >= Style.px(36))
+            verify(tag.visible && tag.Accessible.name === "Hidden")
+            verify(tag.x >= feedTitle.width && tag.x + tag.width <= findChild(row, "storyStar").x)
         } finally {
+            row.width = 320
             testCase.visible = false
             row.model = original
             TestSeed.setTheme(true, 12)
