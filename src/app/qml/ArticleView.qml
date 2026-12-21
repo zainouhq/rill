@@ -271,7 +271,12 @@ Rectangle {
         onTriggered: {
             const s = pane.settling
             if (!s) { stop(); return }
-            if (++s.ticks > limit) { pane.endPolling(s); return }
+            // Stop before the last probe. A readiness signal since the previous
+            // probe is covered by this one, and any later signal can resume us.
+            if (++s.ticks >= limit) {
+                pane.endPolling(s)
+                if (pane.settling !== s) return
+            }
             const script = pane.settleScript(s.position, s.document) + " && " + pane.columnScript
             web.runJavaScript(script, WebEngineScript.ApplicationWorld, function(bounds) {
                 if (pane.settling === s && pane.articleId === s.id && bounds && bounds.document === String(s.document)

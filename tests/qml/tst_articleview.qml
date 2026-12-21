@@ -1270,6 +1270,41 @@ Item {
                 view.settlingChanged.disconnect(stall)
             }
         }
+        function test_documentReadyBetweenLastPollAndTimeout() {
+            const id = savedWith(paragraphs())
+            try {
+                openSaved(id)
+                appJs("document.getElementById('p70').scrollIntoView(); scrollBy(0, 30); 1")
+                selectParagraph(70)
+                view.highlightSelection(false)
+                tryVerify(() => view.highlights.length === 1)
+                const mark = view.highlights[0]
+                const position = appJs(view.readingPosition)
+                verify(position)
+                view.render(false, position)
+                // Simulate the last probe still seeing the previous document.
+                // The new document becomes available before the timeout tick.
+                const pending = view.settling, doc = pending.document
+                pending.document = -1
+                tryVerify(() => pending.ticks > 1 && !web().loading
+                          && appJs("document.querySelector('head meta[name=rill-document]')?.content") === String(doc))
+                compare(topParagraph(), "p0")
+                compare(marks().length, 0)
+                pending.ticks = Number.MAX_SAFE_INTEGER
+                pending.document = doc
+                view.resumeSettlement()
+                tryVerify(() => view.shownDocument === String(doc) && view.highlights !== null)
+                compare(topParagraph(), "p70")
+                compare(markedText(mark.id), mark.quote)
+                appJs("document.getElementById('p80').scrollIntoView(); scrollBy(0, 30); 1")
+                root.width = 1280
+                tryVerify(() => view.column.left > 250)
+                compare(topParagraph(), "p80")
+            } finally {
+                view.articleId = 0
+                TestSeed.clearReadLater()
+            }
+        }
         function test_bylineKeepsPlainMetadataAndLocalTime() {
             Style.reduceMotion = true
             open(fixture("Metadata", "<p>Small</p>", "https://example.test/metadata"))
