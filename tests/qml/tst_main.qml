@@ -109,6 +109,93 @@ TestCase {
         }
     }
 
+    function test_syncStatusBehindSidebar() {
+        const motion = App.settings.reduceMotion
+        try {
+            App.settings.reduceMotion = true
+            App.settings.accountsWidth = Style.accountsMax
+            App.settings.listWidth = Style.listMin
+            verify(TestSeed.setTheme(true, 20))
+            const win = makeWin(700, true)
+            win.height = 400
+            activate(win)
+            const p = win.parts
+            // The test harness disables local sync. Supply its retained message.
+            findChild(win.contentItem, "syncMessage").text = "Updated Local at 10:00"
+            compare(p.view.height, win.contentItem.height - Style.footerHeight)
+            keyClick(Qt.Key_Left)
+            keyClick(Qt.Key_Left)
+            compare(win.focusedPane, 0)
+            const settings = findChild(p.sidebar, "openSettings")
+            // The footer and sidebar normally share a background. Make any
+            // overpainting apparent even along the control's unlabelled edge.
+            p.sidebar.color = Theme.accent
+            const local = settings.mapToItem(win.contentItem, settings.width - 6, settings.height - 4)
+            verify(local.x > p.view.x && local.y > p.view.height)
+            const point = win.contentItem.mapToItem(null, local.x, local.y)
+            verify(waitForRendering(p.sidebar))
+            compare(TestSeed.windowPixel(win, point), p.sidebar.color)
+            mouseClick(settings)
+            verify(p.settings.open)
+            keyClick(Qt.Key_Escape)
+            tryVerify(() => !win.modal)
+            let row = 0
+            while (row < App.sidebar.rowCount() && !App.sidebar.canDrag(row)) ++row
+            p.sidebar.startMove(row)
+            verify(p.sidebar.picking)
+            verify(waitForRendering(p.sidebar))
+            compare(TestSeed.windowPixel(win, point), p.sidebar.color)
+            keyClick(Qt.Key_Escape)
+            verify(!p.sidebar.picking && p.sidebar.activeFocus)
+            keyClick(Qt.Key_Escape)
+            verify(!win.overlayOpen)
+            verify(waitForRendering(win.contentItem))
+            compare(TestSeed.windowPixel(win, point), Theme.darkBackground)
+        } finally {
+            App.settings.reduceMotion = motion
+            TestSeed.setTheme(true, 12)
+        }
+    }
+
+    function test_scrolledPaneFocus_data() {
+        return [{tag: "stories", sidebar: false}, {tag: "subscriptions", sidebar: true}]
+    }
+    function test_scrolledPaneFocus(data) {
+        const motion = App.settings.reduceMotion
+        try {
+            App.settings.reduceMotion = true
+            verify(TestSeed.setTheme(false, 20))
+            const win = makeWin(1100, true)
+            win.height = 400
+            activate(win)
+            if (data.sidebar) keyClick(Qt.Key_Left)
+            else keyClick(Qt.Key_J)
+            const pane = data.sidebar ? win.parts.sidebar : win.parts.list
+            const rows = pane.children.find(child => child.model === (data.sidebar ? App.sidebar : App.articles))
+            const inset = pane.children.find(child => child instanceof FocusInset)
+            tryVerify(() => rows.currentItem && rows.currentItem.focused)
+            verify(waitForRendering(rows))
+            compare(inset.opacity, 0)
+            const index = rows.currentIndex
+            mouseWheel(rows, 80, 120, 0, -960)
+            tryVerify(() => !rows.moving && rows.currentItem.y + rows.currentItem.height <= rows.contentY)
+            tryCompare(inset, "opacity", 1)
+            const offset = rows.contentY
+            keyClick(data.sidebar ? Qt.Key_Right : Qt.Key_Left)
+            compare(inset.opacity, 0)
+            keyClick(data.sidebar ? Qt.Key_Left : Qt.Key_Right)
+            compare(inset.opacity, 1)
+            compare(rows.currentIndex, index)
+            compare(rows.contentY, offset)
+            keyClick(Qt.Key_J)
+            compare(rows.currentIndex, index + 1)
+            tryVerify(() => rows.currentItem.focused && inset.opacity === 0)
+        } finally {
+            App.settings.reduceMotion = motion
+            TestSeed.setTheme(true, 12)
+        }
+    }
+
     function test_tabThenNavigate_data() {
         return [{tag: "host"}, {tag: "windows", windows: true}]
     }

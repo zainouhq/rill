@@ -45,7 +45,7 @@ Rectangle {
         anchors.centerIn: parent
         width: Math.max(0, Math.min(Style.fit(362), bar.width - 2 * bar.clearance))
         height: Math.max(32, Math.ceil(Style.desktop.title.height) + 10)
-        color: Theme.dark ? Theme.lighterBackground : Theme.background
+        color: Style.desktop.titleSearchSurface
         radius: 5
         border.color: Style.divider
         Rectangle {

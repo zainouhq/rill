@@ -122,6 +122,7 @@ Item {
                     width: Math.max(0, (hiddenTag.visible ? hiddenTag.x : star.x) - 6)
                     text: row.model.feedTitle || ""
                     textFormat: Text.PlainText
+                    maximumLineCount: 1
                     color: row.focused ? Style.readable(Theme.accent, row.surface) : row.secondary
                     font: Style.desktop.metadata.font
                     elide: Text.ElideRight
@@ -170,7 +171,7 @@ Item {
                 width: parent.width
                 text: row.model.highlightedTitle || row.model.title || ""
                 textFormat: row.model.highlightedTitle ? Text.StyledText : Text.PlainText
-                color: row.model.isRead ? Theme.foreground : Theme.brightForeground
+                color: Style.readable(row.model.isRead ? Theme.foreground : Theme.brightForeground, row.surface)
                 font.family: Style.desktop.uiFamily
                 font.pixelSize: Style.desktop.title.font.pixelSize
                 font.weight: row.model.highlightedTitle && text.includes("<b>") ? Font.Normal : Font.DemiBold

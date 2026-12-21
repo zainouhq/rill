@@ -11,6 +11,7 @@ QtObject {
     readonly property string uiFamily: nativeUi ? Theme.systemFontFamily : Theme.fontFamily
     readonly property string readingFamily: Theme.readingFontFamily
 
+    readonly property color titleSearchSurface: Theme.dark ? Theme.lighterBackground : Theme.background
     readonly property real fillSelected: 0.18
     readonly property color selectionFill: platform === "macos" || platform === "omarchy" ? Theme.selection
                                            : Theme.withAlpha(windows ? Theme.accent : Theme.foreground, fillSelected)

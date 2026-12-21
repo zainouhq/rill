@@ -232,6 +232,12 @@ public:
                            && hit(x, outer.bottom - 1) == HTBOTTOM}};
     }
 #endif
+    // Sample the composited window, including overlapping panes, at a logical position.
+    Q_INVOKABLE QColor windowPixel(QQuickWindow* window, const QPointF& point) const {
+        const QImage image = window->grabWindow();
+        const QPoint pixel = (point * window->effectiveDevicePixelRatio()).toPoint();
+        return image.valid(pixel) ? image.pixelColor(pixel) : QColor{};
+    }
     Q_INVOKABLE qint64 addDesktopLibrary() {
         const QDateTime now(QDate(2026, 12, 21), QTime(12, 55));
         m_controller->setClock([now] { return now; });
