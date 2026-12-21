@@ -8,6 +8,7 @@ namespace rill {
 class MinifluxKeyring {
 public:
     virtual ~MinifluxKeyring() = default;
+    // Missing and unavailable keys both read as empty. Removing an absent key succeeds.
     virtual QByteArray read(const QString& slot) = 0;
     virtual bool write(const QString& slot, const QByteArray& key) = 0;
     virtual bool remove(const QString& slot) = 0;

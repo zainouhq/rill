@@ -2,7 +2,7 @@
 #include <QCryptographicHash>
 #ifdef Q_OS_MACOS
 #include <Security/Security.h>
-#else
+#elif !defined(Q_OS_WIN)
 #include <QProcess>
 #include <QStandardPaths>
 #include <QDir>
@@ -20,6 +20,7 @@ QString MinifluxKeyring::slotFor(const AccountRecord& account) {
     return QString::fromLatin1(QCryptographicHash::hash(identity.toUtf8(), QCryptographicHash::Sha256).toHex());
 }
 
+#ifndef Q_OS_WIN
 namespace {
 class PlatformKeyring final : public MinifluxKeyring {
 #ifdef Q_OS_MACOS
@@ -117,5 +118,6 @@ class PlatformKeyring final : public MinifluxKeyring {
 std::shared_ptr<MinifluxKeyring> MinifluxKeyring::platform() {
     return std::make_shared<PlatformKeyring>();
 }
+#endif
 
 }

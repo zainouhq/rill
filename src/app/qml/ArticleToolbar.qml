@@ -5,7 +5,10 @@ import Rill
 Rectangle {
     id: bar
     property var info: ({})
+    // A redraw or Reader completion keeps the story. Leaving it and returning cancels a held press.
+    readonly property string storyId: String(info.id || "")
     property int targetGeneration: 0
+    onStoryIdChanged: ++targetGeneration
     property bool readerView: false
     property bool readerLoading: false
     property bool bionic: false
