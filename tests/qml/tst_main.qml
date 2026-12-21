@@ -416,7 +416,6 @@ TestCase {
         readers.closeAll()
         const web = view.scrollTarget()
         verify(!web.loading)
-        compare(String(web.url), "about:blank")
         compare(web.title, "rill-test:")
     }
     function test_heldSpaceDoesNotPagePastImages() {

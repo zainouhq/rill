@@ -28,11 +28,9 @@ QtObject {
 
     function waitForDocument(view) {
         const web = view.scrollTarget()
-        // Clearing the selection queues loadHtml("", ""). The old article
-        // can still report loading == false until that navigation starts.
         testCase.tryVerify(() => !view.transitioning && !view.settling && !web.loading
-                           && (view.displayedContent ? view.renderedKey === view.renderKey && view.shownDocument !== ""
-                                                     : String(web.url) === "about:blank"), 10000)
+                           && (!view.displayedContent || (view.renderedKey === view.renderKey
+                                                          && view.shownDocument !== "")), 10000)
     }
 
     function closeAll() {
@@ -47,10 +45,18 @@ QtObject {
                 // Use the test document's title so even a timeout leaves no
                 // JavaScript callback pointing at the retiring QML engine.
                 const web = view.scrollTarget()
-                web.runJavaScript("document.title = 'rill-test:' + (window.rillSettled || '')",
-                                  WebEngineScript.ApplicationWorld)
-                testCase.tryVerify(() => web.title.startsWith("rill-test:"))
-                if (view.displayedContent && web.title !== "rill-test:" + view.shownDocument)
+                // A clear can be queued before loading turns true. Only the
+                // replacement page lacks the reader's document marker.
+                const probe = view.displayedContent
+                    ? "document.title = 'rill-test:' + (window.rillSettled || '')"
+                    : `if (!document.querySelector('meta[name="rill-document"]')) document.title = 'rill-test:'`
+                testCase.tryVerify(() => {
+                    if (web.loading) return false
+                    if (web.title.startsWith("rill-test:")) return true
+                    web.runJavaScript(probe, WebEngineScript.ApplicationWorld)
+                    return false
+                })
+                if (web.title !== "rill-test:" + view.shownDocument)
                     throw new Error("Expected document " + view.shownDocument + ", received " + web.title)
             } catch (error) {
                 failures.push(error.message)
