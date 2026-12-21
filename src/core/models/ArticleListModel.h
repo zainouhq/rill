@@ -26,6 +26,9 @@ public:
     void fetchMore(const QModelIndex& parent = {}) override;
     Q_INVOKABLE void ensureRow(int row);
     Q_INVOKABLE int fetchNewer();
+    bool atFeedEdge(bool forward) const;
+    enum class EdgeResult { Opened, Empty, Failed };
+    EdgeResult openFeedEdge(const ViewSelector& view, bool forward);
     // The open article's row for J (forward) or K. When the article left the
     // list, the row before (J) or after (K) the place it had.
     Q_INVOKABLE int navigationRow(int currentIndex, bool forward = true);
@@ -89,7 +92,9 @@ private:
     PageMembership pageMembership(PageMembership page) const;
     void holdStoredRow(const ArticleRecord& row, QSet<qint64>& sticky) const;
     bool updateFlags(const QSet<qint64>& flags);
+    void changeView(const ViewSelector& view, qint64 keep);
     void resetPages(bool restore = false);
+    void finishReset(ArticlePage page, bool restore);
     int showPageAt(const ArticleRecord& target);
     enum class Load { First, Restore, Refresh };
     struct Window {

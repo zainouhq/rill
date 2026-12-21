@@ -74,6 +74,7 @@ public:
     bool hasSubscriptions() const { return m_sidebar.hasSubscriptions(); }
     bool hasSavedItems() const;
 
+    Q_INVOKABLE int adjacentFeedArticle(bool forward);
     Q_INVOKABLE void selectView(int viewKind, const QVariant& idValue);
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void refreshFeed(qint64 feedId);
