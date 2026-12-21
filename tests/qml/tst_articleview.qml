@@ -1220,6 +1220,50 @@ Item {
             verify(appJs(script))
             compare(topParagraph(), "p80")
         }
+        function test_positionAtFractionalViewport() {
+            Style.reduceMotion = true
+            root.width = 480
+            const id = savedWith(paragraphs())
+            try {
+                openSaved(id)
+                compare(web().width, 480)
+                appJs("document.getElementById('p70').scrollIntoView(); scrollBy(0, 30); 1")
+                selectParagraph(70)
+                view.highlightSelection(false)
+                tryVerify(() => view.highlights.length === 1)
+                const mark = view.highlights[0], doc = view.shownDocument
+                const script = view.settleScript(appJs(view.readingPosition), Number(doc))
+                appJs("delete window.rillSettled; scrollTo(0, 0); 1")
+                // Qt 6.9.3 at 125% reported 480 logical pixels and a settled
+                // 482 CSS pixel viewport. A previous width must still wait.
+                const probe = width => appJs("((innerWidth,innerHeight) => " + script + ")(" + width + ",576)")
+                const bounds = width => ({document: doc, viewport: width, left: 24, width: width - 48})
+                for (const width of [700, 477, 483]) {
+                    verify(!probe(width))
+                    verify(!view.viewportReady(bounds(width)))
+                }
+                compare(topParagraph(), "p0")
+                verify(probe(482))
+                compare(topParagraph(), "p70")
+                view.column = null
+                view.updateColumn(id, doc, bounds(482))
+                verify(view.column !== null)
+                for (const label of ["articleHeadline", "articleByline"]) {
+                    const item = findChild(view, label)
+                    verify(Math.abs(item.mapToItem(view, 0, 0).x - 24 * 480 / 482) <= 1)
+                    verify(Math.abs(item.width - 434 * 480 / 482) <= 1)
+                }
+                appJs("document.getElementById('p80').scrollIntoView(); scrollBy(0, 30); 1")
+                verify(probe(482))
+                placedAfter(() => { App.settings.readingStyle = "classic" })
+                compare(view.articleId, id)
+                compare(topParagraph(), "p80")
+                compare(markedText(mark.id), mark.quote)
+            } finally {
+                view.articleId = 0
+                TestSeed.clearReadLater()
+            }
+        }
         function test_positionAfterSnapshotTimeout_data() {
             return [{tag: "reader", website: false}, {tag: "under Website", website: true},
                     {tag: "different article", website: true, switchStory: true}]
