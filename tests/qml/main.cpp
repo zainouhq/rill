@@ -19,6 +19,7 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QPointer>
+#include <utility>
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
 #endif
@@ -32,6 +33,16 @@
 Q_IMPORT_QML_PLUGIN(RillPlugin)
 
 namespace {
+// A developer's pasteboard must stay untouched even when a WebEngine link
+// requests a background tab or a toolbar button invokes Copy.
+class TestController : public AppController {
+public:
+    using AppController::AppController;
+    QStringList copies;
+private:
+    void copyText(const QString& text) override { copies << text; }
+};
+
 // Exercise delayed Reader completion without fetching the seed's example.test URLs.
 // A loopback path under /held/ waits until the test releases it, for deterministic ordering.
 class LoopbackReader : public rill::ReaderExtractor {
@@ -284,12 +295,14 @@ public:
     // Writes `content` to a file in the test's temporary directory and returns its path.
     Q_INVOKABLE QString writeTempFile(const QString& name, const QString& content) {
         QFile file(QDir(m_themeDir).filePath(name));
+        if (!QDir().mkpath(QFileInfo(file).absolutePath())) return {};
         if (!file.open(QIODevice::WriteOnly)) return {};
         file.write(content.toUtf8());
         return file.fileName();
     }
     // As a command-line "rill open" request does in the window.
-    void setController(AppController* controller) { m_controller = controller; }
+    void setController(TestController* controller) { m_controller = controller; }
+    Q_INVOKABLE QStringList takeCopies() { return std::exchange(m_controller->copies, {}); }
     Q_INVOKABLE bool openArticle(qint64 id, qint64 accountId = 0) { return m_controller && m_controller->openArticle(id, accountId).ok; }
 
     Q_INVOKABLE qint64 addRemoteAccount(bool markOnScroll = false, bool supported = false,
@@ -310,6 +323,17 @@ public:
         return id && m_store.upsertFeed(feed) ? id : 0;
     }
 
+    // Exercise a real first launch in the shared in-memory library. Re-create the
+    // seed's IDs for later tests even if an assertion stops a first-launch test.
+    Q_INVOKABLE void setSeedSubscriptions(bool present) {
+        if (present) {
+            m_seedIds = seed(m_store);
+            return;
+        }
+        for (const auto id : std::as_const(m_seedIds))
+            if (const auto article = m_store.article(id)) m_store.removeFeed(article->feedId);
+        m_seedIds.clear();
+    }
     Q_INVOKABLE void resetArticles() {
         for (int i = 0; i < m_seedIds.size(); ++i) {
             m_store.setStarred(m_seedIds[i], false);
@@ -567,7 +591,7 @@ private:
     rill::ThemeProvider& m_theme;
     QString m_themeDir;
     LoopbackReader& m_reader;
-    AppController* m_controller = nullptr;
+    TestController* m_controller = nullptr;
     QStringList m_opened;
 };
 }
@@ -596,7 +620,7 @@ int main(int argc, char** argv) {
     engine.setProviders(providers);
     LoopbackReader reader(&nam);
     rill::OfflineImageCache offlineImages(store, &nam, tmp.filePath("offline-images"));
-    AppController controller(store, engine, settings, theme, &reader);
+    TestController controller(store, engine, settings, theme, &reader);
     controller.ensureDefaultAccounts();
     controller.setOfflineImages(&offlineImages);
     const QList<qint64> seedIds = seed(store);
@@ -606,7 +630,7 @@ int main(int argc, char** argv) {
     testSeed.setController(&controller);
 
     qmlRegisterSingletonInstance("Rill", 1, 0, "Theme", &theme);
-    qmlRegisterSingletonInstance("Rill", 1, 0, "App", &controller);
+    qmlRegisterSingletonInstance<AppController>("Rill", 1, 0, "App", &controller);
     qmlRegisterSingletonInstance("Rill", 1, 0, "TestSeed", &testSeed);
     for (const char* scheme : {"http", "https", "mailto"}) QDesktopServices::setUrlHandler(scheme, &testSeed, "openUrl");
     const int rc = quick_test_main(argc, argv, "rillqml", QUICK_TEST_SOURCE_DIR);

@@ -32,7 +32,7 @@ Rectangle {
         clip: true
         enabled: field.open      // a collapsed field must not keep focus or swallow keystrokes
         activeFocusOnTab: true
-        Keys.onEscapePressed: field.dismissed()
+        Keys.onEscapePressed: event => { if (!event.isAutoRepeat) field.dismissed() }
         Text { anchors.fill: parent; text: "Search"; color: Style.readable(Theme.lightForeground, field.surface); font: input.font; visible: !input.text && !input.activeFocus }
     }
     ToolButton {

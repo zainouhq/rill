@@ -17,8 +17,14 @@ Dialog {
         }
         else { name.text = ""; server.text = "https://"; email.text = ""; server.focusInput() }
     }
+    function showError(message) {
+        error.text = message
+        password.focusInput()
+        reveal(error)
+    }
     function submit() {
-        if (!dlg.open || busy || !password.text) return
+        if (!dlg.open || busy) return
+        if (!password.text) { showError("Enter your API password."); return }
         busy = true; error.text = ""; requestSession = session
         if (accountId > 0) App.reloginAccount(accountId, password.text)
         else App.addFreshRssAccount(name.text, server.text, email.text, password.text)
@@ -26,7 +32,7 @@ Dialog {
     function finish(ok, message) {
         busy = false
         if (!dlg.open || requestSession !== session) return     // stale: cancelled, or answering an earlier open
-        if (ok) { password.text = ""; dlg.close() } else error.text = message
+        if (ok) { password.text = ""; dlg.close() } else showError(message)
     }
     Connections {
         target: App
@@ -40,12 +46,11 @@ Dialog {
     TextField { id: name; width: parent.width; placeholder: "Account name"; enabled: dlg.accountId === 0; onAccepted: dlg.submit() }
     TextField { id: server; width: parent.width; placeholder: "Server URL, e.g. https://rss.example.com"; enabled: dlg.accountId === 0; onAccepted: dlg.submit() }
     TextField { id: email; width: parent.width; placeholder: "Username or email"; enabled: dlg.accountId === 0; onAccepted: dlg.submit() }
-    TextField { id: password; width: parent.width; placeholder: "API password"; echoMode: TextInput.Password; onAccepted: dlg.submit() }
-    Text { id: error; width: parent.width; text: ""; textFormat: Text.PlainText; color: Theme.red; font.family: Theme.fontFamily; font.pixelSize: Style.px(11); wrapMode: Text.WordWrap; visible: text !== "" }
-    Text { width: parent.width; text: "Uses the Google Reader compatible API. Enable it in FreshRSS under Authentication and set an API password."; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11); wrapMode: Text.WordWrap }
-    Row {
-        spacing: 8; anchors.right: parent.right
-        ToolButton { iconSource: Icons.close; label: "Cancel (Esc)"; onClicked: dlg.close() }
-        ToolButton { iconSource: dlg.busy ? Icons.refresh : Icons.check; label: dlg.busy ? "Signing in…" : "Sign in (Enter)"; active: true; enabled: !dlg.busy; onClicked: dlg.submit() }
-    }
+    TextField { id: password; width: parent.width; placeholder: "API password"; echoMode: TextInput.Password; onAccepted: dlg.submit(); onTextChanged: error.text = "" }
+    Dialog.Feedback { id: error }
+    Text { width: parent.width; text: "Uses the Google Reader compatible API. Enable it in FreshRSS under Authentication and set an API password."; color: dlg.hintColor; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(11); wrapMode: Text.WordWrap }
+    buttons: [
+        Dialog.Action { glyph: "Cancel"; label: "Cancel (Esc)"; onClicked: dlg.close() },
+        Dialog.Action { glyph: dlg.busy ? "Signing in…" : "Sign in"; label: dlg.busy ? "Signing in…" : "Sign in (Enter)"; active: true; enabled: !dlg.busy; onClicked: dlg.submit() }
+    ]
 }

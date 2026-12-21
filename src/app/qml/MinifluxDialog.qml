@@ -37,7 +37,8 @@ Dialog {
             if (!error && !dlg.testing) { dlg.close(); return }
             key.focusInput()
             message.text = error || "Connected. Press Enter to save."
-            message.color = error ? Theme.red : Theme.foreground
+            message.isError = !!error
+            dlg.reveal(message)
         }
     }
     TextField { id: name; width: parent.width; placeholder: "Account name"; enabled: !dlg.accountId && !dlg.busy; onAccepted: server.focusInput() }
@@ -51,28 +52,18 @@ Dialog {
         onAccepted: dlg.submit(false)
         onTextChanged: message.text = ""
     }
-    Text {
-        id: message
-        width: parent.width
-        visible: text !== ""
-        textFormat: Text.PlainText
-        font.family: Theme.fontFamily
-        font.pixelSize: Style.px(11)
-        wrapMode: Text.Wrap
-    }
+    Dialog.Feedback { id: message }
     Text {
         width: parent.width
         text: dlg.busy ? "Connecting…" : "Create an API key in Miniflux Settings. Rill saves it in your system keyring."
-        color: Theme.darkForeground
-        font.family: Theme.fontFamily
+        color: dlg.hintColor
+        font.family: Style.desktop.uiFamily
         font.pixelSize: Style.px(11)
         wrapMode: Text.Wrap
     }
-    Row {
-        spacing: 8
-        anchors.right: parent.right
-        ToolButton { iconSource: Icons.close; label: "Cancel (Esc)"; onClicked: dlg.close() }
-        ToolButton { iconSource: Icons.link; label: "Test connection"; enabled: !dlg.busy && !!key.text; onClicked: dlg.submit(true) }
-        ToolButton { iconSource: Icons.check; label: "Save (Enter)"; active: true; enabled: !dlg.busy && !!key.text; onClicked: dlg.submit(false) }
-    }
+    buttons: [
+        Dialog.Action { glyph: "Cancel"; label: "Cancel (Esc)"; onClicked: dlg.close() },
+        Dialog.Action { glyph: "Test"; label: "Test connection"; enabled: !dlg.busy && !!key.text; onClicked: dlg.submit(true) },
+        Dialog.Action { glyph: "Save"; label: "Save (Enter)"; active: true; enabled: !dlg.busy && !!key.text; onClicked: dlg.submit(false) }
+    ]
 }

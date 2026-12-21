@@ -7,6 +7,14 @@ Rectangle {
     color: Theme.background
     property bool paneFocused: false
     readonly property bool menuOpen: toolbar.menuOpen
+    property Item toolbarHost
+    property alias toolbar: toolbar
+    Keys.onTabPressed: event => {
+        if (toolbarHost && toolbar.visible) toolbar.firstControl.forceActiveFocus(Qt.TabFocusReason)
+        else event.accepted = false
+    }
+    property bool showPrompt: true
+    readonly property color messageColor: Style.readable(Theme.darkForeground, color)
     property var articleId: 0
     property var info: ({})
     // Deleted or pruned while open: nothing to show or act on until the next selection.
@@ -137,8 +145,11 @@ Rectangle {
     function noticeUnmatched(id, count) {
         if (String(unmatchedNotice.id) === String(id) && unmatchedNotice.count === count) return
         unmatchedNotice = { id: id, count: count }
-        if (count > 0) App.toast(count === 1 ? "1 highlight is not in this version of the article (Shift+H lists it)"
-                                              : count + " highlights are not in this version of the article (Shift+H lists them)")
+        if (count > 0) {
+            const shortcut = KeyMap.label("Shift+H")
+            App.toast(count === 1 ? `1 highlight is not in this version of the article (${shortcut} lists it)`
+                                  : `${count} highlights are not in this version of the article (${shortcut} lists them)`)
+        }
     }
     // H: highlights the selected text. With the caret or the selection on a highlight, opens that
     // one instead; with nothing selected, says how (or, from the toolbar, opens the list).
@@ -547,7 +558,7 @@ Rectangle {
 
         Column {
             id: header
-            anchors { top: toolbar.bottom; topMargin: 10 }
+            anchors { top: toolbarSpace.bottom; topMargin: 10 }
             x: pane.column ? pane.column.left : 24
             width: Math.max(0, pane.column ? Math.min(pane.column.width, parent.width - x) : parent.width - 2 * x)
             opacity: pane.column || pane.loadFailed || !settle.running ? 1 : 0
@@ -646,10 +657,18 @@ Rectangle {
                 HoverHandler { cursorShape: Qt.PointingHandCursor }
             }
         }
+        Item {
+            id: toolbarSpace
+            width: parent.width
+            height: pane.toolbarHost ? 0 : Style.toolbarHeight
+        }
         ArticleToolbar {
             id: toolbar
             objectName: "articleToolbar"
-            anchors { left: parent.left; right: parent.right; top: parent.top }
+            parent: pane.toolbarHost || toolbarSpace
+            anchors.fill: parent
+            grouped: !!pane.toolbarHost
+            nextControl: !grouped ? null : loadImages.visible && loadImages.enabled ? loadImages : pane.scrollTarget()
             visible: pane.articleId > 0 && !pane.articleRemoved
             columnInset: pane.browserOpen ? 20 : header.x
             info: pane.info
@@ -771,7 +790,7 @@ Rectangle {
             visible: pane.articleRemoved && !pane.browserOpen
             horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
             text: "This article was removed from your library"
-            color: Theme.darkForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13)
+            color: pane.messageColor; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13)
         }
         Text {
             objectName: "rendererStopped"
@@ -780,7 +799,7 @@ Rectangle {
             visible: pane.rendererStopped && !pane.browserOpen
             horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
             text: "This article stopped displaying — click to reload"
-            color: Theme.darkForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13)
+            color: pane.messageColor; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13)
             TapHandler { onTapped: { pane.rendererStopped = false; pane.render() } }
             HoverHandler { cursorShape: Qt.PointingHandCursor }
         }
@@ -789,7 +808,7 @@ Rectangle {
         // Created only while the page is shown: closing it destroys the page (audio and video stop).
         Loader {
             id: browserLoader
-            anchors { left: parent.left; right: parent.right; top: toolbar.bottom; bottom: parent.bottom }
+            anchors { left: parent.left; right: parent.right; top: toolbarSpace.bottom; bottom: parent.bottom }
             active: pane.browserOpen && pane.browserUrl !== ""
             sourceComponent: WebEngineView {
                 id: page
@@ -872,7 +891,7 @@ Rectangle {
             visible: pane.browserOpen && (pane.browserFailed || pane.browserUrl === "")
             horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
             text: pane.browserUrl === "" ? "This article has no web page" : "This page could not be loaded — press V to open it in the browser"
-            color: Theme.darkForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13)
+            color: pane.messageColor; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13)
         }
         Text {
             objectName: "pageStopped"
@@ -881,15 +900,16 @@ Rectangle {
             visible: pane.browserOpen && pane.pageStopped && pane.browser !== null
             horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
             text: "This page stopped unexpectedly — click to reload, or press V to open it in the browser"
-            color: Theme.darkForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13)
+            color: pane.messageColor; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13)
             TapHandler { onTapped: { pane.pageStopped = false; pane.browser.reload() } }
             HoverHandler { cursorShape: Qt.PointingHandCursor }
         }
         Text {
+            objectName: "articlePrompt"
             anchors.centerIn: parent
-            visible: pane.articleId <= 0
+            visible: pane.articleId <= 0 && pane.showPrompt
             text: "Select an article"
-            color: Theme.darkForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13)
+            color: pane.messageColor; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13)
         }
     }
 }

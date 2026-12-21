@@ -9,11 +9,16 @@ Item {
     property bool textBesideIcon: false
     readonly property int labeledWidth: Math.ceil(glyphText.implicitWidth) + Math.min(Style.fit(18), 22) + 22
     property alias font: glyphText.font
+    property alias textColor: glyphText.color
     property string label: ""
     property bool active: false
     property bool accentText: active
     property bool wrapText: false
-    implicitHeight: wrapText ? glyphText.implicitHeight : 0
+    property real cornerRadius: 0
+    property color activeFill: Theme.withAlpha(Theme.foreground, Style.fillSelected)
+    // Text metrics change with the resolved desktop font, even for an unchanged label.
+    implicitWidth: glyphText.implicitWidth
+    implicitHeight: glyphText.implicitHeight
     // A reused button can change targets while the pointer or Space is held.
     property int targetGeneration: 0
     property bool unmodifiedKeysOnly: false
@@ -62,11 +67,12 @@ Item {
 
     Rectangle {
         anchors.fill: parent
-        color: Theme.foreground
-        opacity: tap.pressed ? Style.fillPressed : button.active ? Style.fillSelected : hover.hovered ? Style.fillHover : 0
-        Behavior on opacity { NumberAnimation { duration: Style.d(Style.hover) } }
+        radius: button.cornerRadius
+        color: tap.pressed ? Theme.withAlpha(Theme.foreground, Style.fillPressed) : button.active ? button.activeFill
+             : Theme.withAlpha(Theme.foreground, hover.hovered ? Style.fillHover : 0)
+        Behavior on color { ColorAnimation { duration: Style.d(Style.hover) } }
     }
-    Rectangle { anchors.fill: parent; color: "transparent"; border.width: 1; border.color: Theme.accent; visible: button.activeFocus }
+    Rectangle { anchors.fill: parent; radius: button.cornerRadius; color: "transparent"; border.width: 1; border.color: Theme.accent; visible: button.activeFocus }
     Icon {
         id: icon
         anchors.centerIn: parent

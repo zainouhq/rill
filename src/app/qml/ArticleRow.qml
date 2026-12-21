@@ -11,8 +11,9 @@ Item {
     property bool paneFocused: false
     readonly property bool focused: selected && paneFocused
     readonly property color surface: Qt.tint(Theme.background, fill.color)
-    readonly property color secondary: Style.readable(Theme.lightForeground, surface)
-    readonly property color accent: Style.readable(Theme.accent, surface, 3)
+    readonly property bool solid: focused && Style.desktop.macOS
+    readonly property color secondary: solid ? "white" : Style.readable(Theme.lightForeground, surface)
+    readonly property color accent: solid ? "white" : Style.readable(Theme.accent, surface, 3)
     property real offset: 0                                  // current horizontal displacement of the content
     property bool wheelActive: false                         // true while a horizontal wheel/trackpad swipe is in flight
     readonly property real revealProgress: Math.min(1, Math.abs(offset) / Style.swipeThreshold())
@@ -74,11 +75,15 @@ Item {
         Rectangle {
             id: fill
             anchors.fill: parent
-            anchors.leftMargin: Style.desktop.windows ? 6 : 0
+            anchors.leftMargin: Style.desktop.macOS ? 7 : Style.desktop.windows ? 6 : 0
             anchors.rightMargin: anchors.leftMargin
             radius: Style.desktop.selectionRadius
-            color: Style.rowFill(row.selected, row.focused, hover.hovered)
-            Behavior on color { ColorAnimation { duration: Style.d(Style.hover) } }
+            color: row.focused ? Style.desktop.storySelection : Style.rowFill(row.selected, false, hover.hovered)
+            // White type and its solid Mac selection must switch together.
+            Behavior on color {
+                enabled: !Style.desktop.macOS
+                ColorAnimation { duration: Style.d(Style.hover) }
+            }
         }
         HoverHandler { id: hover }
         FocusInset {
@@ -95,36 +100,48 @@ Item {
         Rectangle {
             objectName: "unreadDot"
             width: 6; height: width; radius: width / 2; x: 13
-            y: details.y + Math.round((metadata.height - height) / 2)
+            y: details.y + Math.round(((Style.compactList ? title.height : metadata.height) - height) / 2)
             color: row.accent
             opacity: row.model.isRead ? 0 : 1
             scale: row.model.isRead ? 0.4 : 1
             Behavior on opacity { NumberAnimation { duration: Style.d(Style.dot); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.almostLinear } }
             Behavior on scale { NumberAnimation { duration: Style.d(Style.dot); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.almostLinear } }
         }
-        Column {
+        Item {
             id: details
             x: 29
-            y: Math.max(0, Math.floor((row.height - Math.max(height, Style.desktop.rowTextHeight)) / 2))
+            y: Math.max(0, Math.floor((row.height - (Style.compactList ? height : Math.max(height, Style.desktop.rowTextHeight))) / 2))
             width: Math.max(0, parent.width - x - 16)
-            spacing: 4
+            height: metadata.height + spacing + title.height + (summary.visible ? spacing + summary.height : 0)
+            readonly property int spacing: Style.compactList ? 2 : 4
             // Fallback fonts can exceed the measured UI font. Keep the common
             // height and at least two pixels of padding above and below the text.
             readonly property real bodyHeight: Math.max(1, Style.rowHeight - metadata.height - spacing - 4)
             Item {
                 id: metadata
+                y: Style.compactList ? title.height + details.spacing : 0
                 width: parent.width
                 height: Math.max(Style.desktop.metadataHeight, sourceText.implicitHeight, stamp.implicitHeight)
-                Text {
-                    id: sourceText
-                    objectName: "storySource"
+                component MetadataText: Text {
                     anchors.verticalCenter: parent.verticalCenter
-                    width: Math.max(0, (hiddenTag.visible ? hiddenTag.x : star.x) - 6)
-                    text: row.model.feedTitle || ""
+                    font: Style.desktop.metadata.font
                     textFormat: Text.PlainText
                     maximumLineCount: 1
-                    color: row.focused ? Style.readable(Theme.accent, row.surface) : row.secondary
-                    font: Style.desktop.metadata.font
+                    // Some fallback fonts reserve more than half the compact row
+                    // for one metadata line. Trim their leading evenly on both sides.
+                    readonly property real extraLeading: Style.compactList
+                        ? Math.max(0, Style.desktop.metadata.boundingRect(text.slice(0, 64)).height - Style.fit(18)) : 0
+                    lineHeightMode: extraLeading > 0 ? Text.FixedHeight : Text.ProportionalHeight
+                    lineHeight: extraLeading > 0 ? Style.fit(18) : 1
+                    topPadding: -Math.round(extraLeading / 2)
+                    bottomPadding: -topPadding
+                }
+                MetadataText {
+                    id: sourceText
+                    objectName: "storySource"
+                    width: Math.max(0, (hiddenTag.visible ? hiddenTag.x : star.x) - 6)
+                    text: row.model.feedTitle || ""
+                    color: row.focused && !row.solid ? Style.readable(Theme.accent, row.surface) : row.secondary
                     elide: Text.ElideRight
                 }
                 // Shown only while Settings lists hidden articles.
@@ -150,17 +167,16 @@ Item {
                     anchors { right: stamp.left; rightMargin: 8; verticalCenter: parent.verticalCenter }
                     source: Icons.star
                     size: Math.min(20, Style.fit(14))
-                    color: Style.readable(Theme.yellow, row.surface, 3)
+                    color: row.solid ? "white" : Style.readable(Theme.yellow, row.surface, 3)
                     opacity: row.model.isStarred ? 1 : 0
                     Behavior on opacity { NumberAnimation { duration: Style.d(Style.dot) } }
                 }
-                Text {
+                MetadataText {
                     id: stamp
                     objectName: "storyTime"
-                    anchors { right: parent.right; verticalCenter: parent.verticalCenter }
+                    anchors.right: parent.right
                     text: Style.relativeTime(row.model.publishedAt)
                     color: row.secondary
-                    font: Style.desktop.metadata.font
                 }
             }
             // Only the escaped search result can carry markup. Keep matched words
@@ -168,15 +184,16 @@ Item {
             Text {
                 id: title
                 objectName: "storyTitle"
+                y: Style.compactList ? 0 : metadata.height + details.spacing
                 width: parent.width
                 text: row.model.highlightedTitle || row.model.title || ""
                 textFormat: row.model.highlightedTitle ? Text.StyledText : Text.PlainText
-                color: Style.readable(row.model.isRead ? Theme.foreground : Theme.brightForeground, row.surface)
+                color: row.solid ? "white" : Style.readable(row.model.isRead ? Theme.foreground : Theme.brightForeground, row.surface)
                 font.family: Style.desktop.uiFamily
                 font.pixelSize: Style.desktop.title.font.pixelSize
                 font.weight: row.model.highlightedTitle && text.includes("<b>") ? Font.Normal : Font.DemiBold
-                wrapMode: Text.Wrap
-                maximumLineCount: 2
+                wrapMode: Style.compactList ? Text.NoWrap : Text.Wrap
+                maximumLineCount: Style.compactList ? 1 : 2
                 // Allow a tall fallback face to use the available leading, but
                 // keep room for both lines. Bound the sample even for huge titles.
                 readonly property real naturalLineHeight: Math.max(Style.desktop.title.height,
@@ -188,9 +205,11 @@ Item {
                 elide: Text.ElideRight
             }
             Text {
+                id: summary
                 objectName: "storySummary"
+                y: title.y + title.height + details.spacing
                 width: parent.width
-                visible: text.length > 0 && title.lineCount === 1
+                visible: !Style.compactList && text.length > 0 && title.lineCount === 1
                          && title.height + details.spacing + implicitHeight <= details.bodyHeight
                 text: row.model.summary || ""
                 textFormat: Text.PlainText
@@ -200,7 +219,13 @@ Item {
                 maximumLineCount: 1
             }
         }
-        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.withAlpha(Theme.foreground, 0.10) }
+        Rectangle {
+            anchors { bottom: parent.bottom; left: parent.left; right: parent.right }
+            anchors.leftMargin: Style.desktop.macOS ? details.x : 0
+            anchors.rightMargin: Style.desktop.macOS ? 16 : 0
+            visible: !row.solid
+            height: 1; color: Theme.withAlpha(Theme.foreground, 0.10)
+        }
 
         TapHandler { acceptedButtons: Qt.LeftButton; onTapped: row.activated() }
         TapHandler { acceptedButtons: Qt.RightButton; onTapped: eventPoint => row.menuRequested(eventPoint.position.x, eventPoint.position.y) }

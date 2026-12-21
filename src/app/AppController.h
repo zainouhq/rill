@@ -7,6 +7,7 @@
 #include <QObject>
 #include <QSet>
 #include <QTimer>
+#include <QUrl>
 #include <optional>
 #include <QVariantMap>
 #include "Settings.h"
@@ -35,10 +36,13 @@ class AppController : public QObject {
     Q_PROPERTY(bool syncing READ syncing NOTIFY syncingChanged)
     Q_PROPERTY(int pendingCount READ pendingCount NOTIFY pendingCountChanged)
     Q_PROPERTY(QString statusMessage READ statusMessage NOTIFY statusMessageChanged)
+    Q_PROPERTY(bool statusError READ statusError NOTIFY statusMessageChanged)
     Q_PROPERTY(qint64 accountFilter READ accountFilter WRITE setAccountFilter NOTIFY accountFilterChanged)
     Q_PROPERTY(int viewKind READ viewKind NOTIFY viewChanged)
     Q_PROPERTY(QVariant viewId READ viewKey NOTIFY viewChanged)
     Q_PROPERTY(int viewMode READ viewMode WRITE setViewMode NOTIFY viewModeChanged)
+    Q_PROPERTY(bool hasSubscriptions READ hasSubscriptions NOTIFY articleDetailsChanged)
+    Q_PROPERTY(bool hasSavedItems READ hasSavedItems NOTIFY articleDetailsChanged)
     // Rules that hide articles: {id, pattern, regex, title, summary, enabled}, oldest first.
     Q_PROPERTY(QVariantList hideRules READ hideRules NOTIFY hideRulesChanged)
 public:
@@ -58,6 +62,7 @@ public:
     bool syncing() const { return m_engine.isSyncing(); }
     int pendingCount() const { return m_pendingCount; }
     QString statusMessage() const { return m_status; }
+    bool statusError() const { return m_statusError; }
     qint64 accountFilter() const { return m_accountFilter; }
     void setAccountFilter(qint64 accountId);
     int viewKind() const { return int(m_view.kind); }
@@ -66,6 +71,8 @@ public:
     // The Starred / Unread / All switch (rill::ViewFilter), persisted in Settings.
     int viewMode() const { return int(m_view.filter); }
     void setViewMode(int mode);
+    bool hasSubscriptions() const { return m_sidebar.hasSubscriptions(); }
+    bool hasSavedItems() const;
 
     Q_INVOKABLE void selectView(int viewKind, const QVariant& idValue);
     Q_INVOKABLE void refresh();
@@ -83,6 +90,7 @@ public:
     Q_INVOKABLE void openInBrowser(const QString& url, bool background);
     Q_INVOKABLE void copyLink(const QString& url);
     Q_INVOKABLE void noteVisibleRows(int first, int end);
+    Q_INVOKABLE void resetVisibleRows(int passed = 0);
     Q_INVOKABLE void markScrolledRows(int passed);
     Q_INVOKABLE bool markReadOnScroll(qint64 accountId);
     Q_INVOKABLE void setMarkReadOnScroll(qint64 accountId, bool on);
@@ -128,6 +136,8 @@ public:
     Q_INVOKABLE int refreshFolder(const QVariant& folderId);
     // Whether refreshFolder() can fetch anything for the folder's account.
     Q_INVOKABLE bool canRefreshFolder(const QVariant& folderId);
+    // FileDialog returns a URL, including drive letters and escaped characters.
+    Q_INVOKABLE QString localFilePath(const QUrl& url) const { return url.toLocalFile(); }
     // Imports into Local at once, as the command line and desktop launch do.
     Q_INVOKABLE QString importOpml(const QString& path, bool refreshAfter = true);
     // One account's subscriptions as OPML, Local when accountId is null. Remote accounts leave out
@@ -307,7 +317,7 @@ private:
     void applyShowHidden();
     rill::SearchQuery searchFor(const rill::ViewSelector& view) const;
     void updatePendingCount(const QList<qint64>& removedIds = {});
-    void setStatus(const QString& s);
+    void setStatus(const QString& s, bool error);
     void applySettings();
     void applyOfflineImages();
     QSet<QString> savedPageImages(qint64 articleId) const;
@@ -321,7 +331,7 @@ private:
     void openView(int viewKind, qint64 id, qint64 keep = 0);
     void leaveRemovedTag();
     void openFeedView(qint64 feedId, qint64 keep = 0);   // openView of a feed the sidebar has, revealed in collapsed folders
-    void copyText(const QString& text);
+    virtual void copyText(const QString& text);
     QString searchKey() const;
     // The unread articles before (newer) and after (older) the article in the open view and search, by unread
     // revision, in one pass.
@@ -369,6 +379,7 @@ private:
     qint64 m_pendingAtJobStart = 0;               // largest pending ID when the current account job began
     QHash<qint64, QSet<qint64>> m_survivors;        // account -> pending ids its last finished job left behind
     QString m_status;
+    bool m_statusError = false;
     QHash<qint64, bool> m_readerPending;  // true if explicitly requested with T
     QSet<qint64> m_offlineAccounts;                 // accounts whose last sync failed with a "network:" error
     int m_appliedInterval = -1;
