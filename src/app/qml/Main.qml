@@ -139,6 +139,9 @@ ApplicationWindow {
     // ---- panes ------------------------------------------------------------------
     Item {
         id: panes
+        // Tab and assistive Press actions can reach panes behind a dialog, overlay or stack.
+        enabled: !win.modal
+        readonly property var exposed: win.visiblePanes()
         anchors.fill: parent
         anchors.bottomMargin: win.mode === 1 ? footer.height : 0
 
@@ -181,7 +184,7 @@ ApplicationWindow {
 
         AccountsPane {
             id: accountsPane
-            enabled: win.visiblePanes().includes(0)
+            enabled: panes.exposed.includes(0)
             // Stack mode: z 0 for every pane, so declaration order (accounts < sidebar < list < view)
             // keeps the pane on top of the stack above the ones it was pushed over.
             x: panes.paneX(0); width: panes.paneW(0); height: parent.height; z: win.mode === 2 ? 5 : win.mode === 1 ? 0 : 1
@@ -193,7 +196,7 @@ ApplicationWindow {
         }
         Sidebar {
             id: sidebar
-            enabled: win.visiblePanes().includes(1)
+            enabled: panes.exposed.includes(1)
             x: panes.paneX(1); width: panes.paneW(1); height: parent.height; z: win.mode === 2 ? 5 : win.mode === 1 ? 0 : 1
             opacity: panes.paneOpacity(1); clip: true
             paneFocused: win.focusedPane === 1
@@ -213,13 +216,13 @@ ApplicationWindow {
         Scrim { shown: win.mode === 2 && win.overlayOpen; z: 4; onClicked: win.popStack() }
         ArticleList {
             id: articleList
-            enabled: win.visiblePanes().includes(2)
+            enabled: panes.exposed.includes(2)
             viewTitle: sidebar.viewTitle
             onSearchRequested: win.openSearch()
             x: panes.paneX(2) + articleList.dragOffset; width: panes.paneW(2); height: parent.height
             opacity: panes.paneOpacity(2); clip: true
             paneFocused: win.focusedPane === 2
-            paneExposed: !win.modal && !settingsPage.visible && win.visiblePanes().includes(2)
+            paneExposed: enabled && !settingsPage.visible
             stackMode: win.mode === 1
             // Clicking a story returns the keys to the list, except when following links in Website mode.
             onFocusRequested: if (!win.browserOpen) win.ensureFocusVisible(2)
@@ -231,7 +234,7 @@ ApplicationWindow {
         }
         ArticleView {
             id: articleView
-            enabled: win.visiblePanes().includes(3)
+            enabled: panes.exposed.includes(3)
             x: panes.paneX(3) + articleView.dragOffset; width: panes.paneW(3)
             height: parent.height - (win.mode === 1 ? 0 : footer.height)
             opacity: panes.paneOpacity(3); clip: true
@@ -344,7 +347,7 @@ ApplicationWindow {
         TagsDialog { id: tagsDlg; onClosed: win.restoreFocus() }
         TagDialog { id: tagEditor; onClosed: win.restoreFocus() }
         HighlightsDialog { id: highlightsDlg; onClosed: win.restoreFocus(); onJumpRequested: function(id) { articleView.jumpToHighlight(id) } }
-        SettingsPage { id: settingsPage }
+        SettingsPage { id: settingsPage; enabled: open && !dialogs.dialogOpen }
     }
     function markAllRead() {
         // The confirmation threshold and action must use the same search snapshot.
@@ -380,6 +383,7 @@ ApplicationWindow {
         } }
     Banner {
         id: banner
+        enabled: !win.modal
         property var accountId: 0
         onActionTriggered: { win.relogin(banner.accountId); banner.hide() }
     }

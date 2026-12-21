@@ -296,6 +296,7 @@ Rectangle {
         visible: list.count > 0 && list.model.loadFailed
         height: visible ? Math.max(32, implicitHeight + 10) : 0
         glyph: "Refresh failed. Retry"
+        font.family: Style.desktop.uiFamily
         wrapText: true
         accentText: true
         label: "Retry article refresh"

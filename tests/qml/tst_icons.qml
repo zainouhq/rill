@@ -88,6 +88,29 @@ Item {
             compare(clicks.count, 2)
             compare(pages.count, 0)
         }
+        function test_permissionLabelsWhenCovered() {
+            const star = buttonWithIcon(Icons.starOutline)
+            const read = buttonWithIcon(Icons.check)
+            const original = bar.info
+            try {
+                bar.enabled = false
+                verify(!star.enabled && !read.enabled)
+                compare(star.Accessible.name, "Star (S)")
+                compare(read.Accessible.name, "Mark read (M)")
+                bar.enabled = true
+                bar.info = {canStar: false, canMarkRead: false}
+                verify(!star.enabled && !read.enabled)
+                compare(star.Accessible.name, "Starring unavailable for this account")
+                compare(read.Accessible.name, "Read changes unavailable for this account")
+            } finally {
+                bar.enabled = true
+                bar.info = original
+            }
+        }
+        function buttonWithIcon(source) {
+            const actions = findChild(bar, "tagsButton").parent
+            return actions.children.find(c => c instanceof ToolButton && c.iconSource === source)
+        }
         function test_tooltipAndDisabledAction() {
             const button = findChild(bar, "tagsButton")
             clicks.clear()

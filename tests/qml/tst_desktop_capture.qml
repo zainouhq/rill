@@ -12,16 +12,19 @@ TestCase {
     id: tc
     name: "DesktopCapture"
     when: windowShown
-    Component { id: reader; Main { visible: true } }
+    ReaderWindows { id: readers; testCase: tc }
+    property Main readerWindow
     property string preview: ""
     Binding { target: Style.desktop; property: "platform"; value: tc.preview; when: tc.preview !== "" }
 
     property int account: 0
     property int interval
     property bool motion
+    property bool fallbackDark
     function initTestCase() {
         interval = App.settings.refreshIntervalMinutes
         motion = App.settings.reduceMotion
+        fallbackDark = Theme.dark
         App.settings.refreshIntervalMinutes = 0
         App.settings.reduceMotion = true
         account = TestSeed.addDesktopLibrary()
@@ -37,10 +40,18 @@ TestCase {
         App.accountFilter = 0
         App.viewMode = 0
         App.selectView(3, 0)
-        TestSeed.clearDesktopLibrary(account)
+        TestSeed.clearDesktopLibrary(account, fallbackDark)
         App.settings.refreshIntervalMinutes = interval
         App.settings.reduceMotion = motion
         tryCompare(App.articles, "count", 5)
+        tryCompare(tc, "readerWindow", null)
+        verify(!Theme.omarchy)
+        compare(Theme.dark, fallbackDark)
+        compare(Theme.textSize, 12)
+    }
+    function cleanup() {
+        preview = ""
+        readers.closeAll()
     }
 
     function appearance(dark, size) {
@@ -49,25 +60,51 @@ TestCase {
         tryCompare(Theme, "dark", dark)
         tryCompare(Theme, "textSize", size)
     }
-    function listRows(win) {
-        return Array.from(win.parts.list.children).find(child => child.model === App.articles)
+    property int sample: 0
+    function samplePage(web, exposed) {
+        const tag = "rill-capture-" + (++sample) + ":"
+        web.runJavaScript(`(() => {
+            const report = () => document.title = "${tag}" + JSON.stringify([
+                document.images[0]?.naturalWidth, getComputedStyle(document.documentElement).colorScheme,
+                innerWidth, innerHeight])
+            if (${exposed}) requestAnimationFrame(() => requestAnimationFrame(report))
+            else report()
+        })()`, WebEngineScript.ApplicationWorld)
+        return tag
+    }
+    function checkPage(web, exposed) {
+        if (exposed) tryVerify(() => Math.abs(web.contentsSize.width - web.width) <= 1)
+        // A font change can resize just the header. Chromium can paint the
+        // previous viewport even after the document and its width have settled.
+        let tag = samplePage(web, exposed)
+        let page
+        tryVerify(() => {
+            if (!web.title.startsWith(tag)) return false
+            page = JSON.parse(web.title.slice(tag.length))
+            if (!exposed || (Math.abs(page[2] - web.width) <= 1 && Math.abs(page[3] - web.height) <= 1))
+                return true
+            tag = samplePage(web, exposed)
+            return false
+        }, 5000, "Waiting for a painted page matching the reader viewport")
+        compare(page[0], 960)
+        compare(page[1], Theme.dark ? "dark" : "light")
     }
     function checkReader(win, id, pane) {
         const view = win.parts.view
         const list = win.parts.list
-        const web = view.scrollTarget()
-        tryVerify(() => view.renderedKey === view.renderKey && !view.settling
-                  && view.shownDocument !== "" && !web.loading, 10000)
+        readers.waitForDocument(view)
+        checkPage(view.scrollTarget(), win.visiblePanes().includes(3))
         compare(win.currentArticleId, id)
         compare(view.info.id, id)
         compare(list.currentArticleId, id)
         compare(list.currentIndex, 0)
-        const rows = listRows(win)
+        const rows = Array.from(list.children).find(child => child.model === App.articles)
         tryVerify(() => rows.currentItem && rows.currentItem.selected)
         compare(rows.currentItem.model.articleId, id)
         compare(rows.currentItem.height, Style.rowHeight)
         compare(win.focusedPane, pane)
         const focused = pane === 2 ? list : view
+        tryCompare(win, "active", true)
         tryCompare(focused, "activeFocus", true)
         if (pane === 2) {
             const edge = findChild(rows.currentItem, "storyEdge")
@@ -84,12 +121,7 @@ TestCase {
         compare(win.font.pixelSize, Style.px(13))
         compare(list.color, Theme.background)
         compare(view.color, Theme.background)
-        let page
-        web.runJavaScript("[document.images[0].naturalWidth, getComputedStyle(document.documentElement).colorScheme]",
-                          WebEngineScript.ApplicationWorld, value => { page = value })
-        tryVerify(() => page !== undefined)
-        compare(page[0], 960)
-        compare(page[1], Theme.dark ? "dark" : "light")
+        return rows
     }
     function checkReachable(win, button) {
         verify(button.visible && button.enabled)
@@ -97,6 +129,17 @@ TestCase {
         verify(bounds.x >= 0 && bounds.y >= 0)
         verify(bounds.x + bounds.width <= win.width && bounds.y + bounds.height <= win.height)
         verify(bounds.width >= 24 && bounds.height >= 24)
+    }
+    function checkProfileText(win) {
+        const list = win.parts.list
+        const search = findChild(list, "exactSearch").parent
+        const input = Array.from(search.children).find(child => child instanceof TextInput)
+        const entry = findChild(list.contextMenu, "goToFeed")
+        const toolbar = findChild(win.parts.view, "articleToolbar")
+        const status = Array.from(toolbar.children).find(child => child instanceof Text)
+        for (const label of [input, findChild(search, "exactSearch"), entry.contentItem, status,
+                             findChild(list, "retryRefresh"), findChild(win.parts.view, "loadImagesOnce")])
+            compare(label.font.family, Style.desktop.uiFamily)
     }
     function capture(win, name, width = 1280, height = 800) {
         compare(win.width, width)
@@ -116,11 +159,10 @@ TestCase {
         compare(Style.relativeTime(story.publishedAt), "6m")
         compare(App.articleDetails(App.articles.articleIdAt(9)).summary, "")
         verify(App.articleDetails(App.articles.articleIdAt(10)).title.length > 100)
-        const win = createTemporaryObject(reader, tc, {width: 1280, height: 800})
-        verify(win)
-        win.parts.view.browserLoads = false
-        win.requestActivate()
-        tryVerify(() => win.active)
+        const win = readers.create(1280, 800, true)
+        readerWindow = win
+        readers.activate(win)
+        tryCompare(win.parts.list, "activeFocus", true)
         verify(Style.reduceMotion)
         keyClick(Qt.Key_J)
         checkReader(win, lead, 2)
@@ -134,15 +176,24 @@ TestCase {
         compare(Style.rowHeight, 79)
         capture(win, "light")
         appearance(true, 12)
-        checkReader(win, lead, 2)
-        const rows = listRows(win)
+        const rows = checkReader(win, lead, 2)
         tryVerify(() => rows.itemAtIndex(8) && rows.itemAtIndex(8).y + rows.itemAtIndex(8).height <= rows.contentY + rows.height)
         compare(rows.y, 49)
         compare(rows.height, 9 * 79)
         capture(win, "dark")
+        // Keep the illustrated story open while showing the longest rows.
+        rows.positionViewAtEnd()
+        tryVerify(() => rows.atYEnd && rows.itemAtIndex(11))
+        const last = rows.itemAtIndex(11)
+        verify(last.model.title.length > 100 && !last.model.summary)
+        verify(last.y >= rows.contentY && last.y + last.height <= rows.contentY + rows.height)
+        capture(win, "stories")
+        rows.positionViewAtBeginning()
+        tryVerify(() => rows.atYBeginning)
         for (const platform of ["macos", "windows"]) {
             preview = platform
             checkReader(win, lead, 2)
+            checkProfileText(win)
         }
         preview = ""
         compare(Style.desktop.platform, "omarchy")
@@ -189,6 +240,10 @@ TestCase {
         mouseClick(modes.all)
         compare(App.viewMode, 0)
         compare(App.articles.count, 12)
+        compare(win.parts.list.currentArticleId, next)
+        const third = App.articles.articleIdAt(2)
+        keyClick(Qt.Key_J)
+        compare(win.currentArticleId, third)
         verify(!App.syncing)
     }
 }

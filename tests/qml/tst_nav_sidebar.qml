@@ -36,9 +36,11 @@ Item {
         }
         function test_folderIconsAfterCollapse(data) {
             const motion = Style.reduceMotion
+            const fallbackDark = Theme.dark
             const account = TestSeed.addDesktopLibrary()
             const list = listView()
             try {
+                verify(account > 0)
                 Style.reduceMotion = data.reduced
                 App.accountFilter = account
                 App.viewMode = 1
@@ -85,8 +87,10 @@ Item {
             } finally {
                 App.accountFilter = 0
                 App.viewMode = 0
-                TestSeed.clearDesktopLibrary(account)
+                App.selectView(3, 0)
+                TestSeed.clearDesktopLibrary(account, fallbackDark)
                 Style.reduceMotion = motion
+                compare(rowOf("folder", "Field journals"), -1)
             }
         }
 

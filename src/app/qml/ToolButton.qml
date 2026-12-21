@@ -6,6 +6,7 @@ Item {
     id: button
     property url iconSource
     property string glyph: ""
+    property alias font: glyphText.font
     property string label: ""
     property bool active: false
     property bool accentText: active

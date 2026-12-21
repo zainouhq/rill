@@ -9,21 +9,18 @@ TestCase {
     when: windowShown
     width: 200; height: 200
 
-    Component { id: mainComp; Main { visible: false } }
-    Component { id: shownComp; Main { visible: true } }      // for real mouse/keyboard input
+    ReaderWindows { id: readers; testCase: tc }
 
     function makeWin(w, shown) {
-        const win = createTemporaryObject(shown ? shownComp : mainComp, tc, { width: w, height: 700 })
-        verify(win)
+        const win = readers.create(w, 700, shown)
         win.accountsVisible = false
         win.sidebarCollapsed = false
         win.overlayOpen = false
         win.currentArticleId = 0
         win.focusedPane = 2
-        win.parts.view.browserLoads = false                     // the browser view never loads the seed's example.test links
         return win
     }
-    function activate(win) { win.requestActivate(); tryVerify(() => win.active, 2000) }
+    function activate(win) { readers.activate(win) }
     function focusVisible(win) { return win.visiblePanes().indexOf(win.focusedPane) >= 0 }
 
     // QtQuickTest runs test functions in alphabetical order, not declaration order, and App
@@ -31,7 +28,11 @@ TestCase {
     // state and the default pane widths before every test so App.articles.articleIdAt(0)
     // always returns a real seeded row, regardless of what an earlier test left behind.
     property int bulkFeed: 0
-    function cleanup() { if (bulkFeed > 0) { App.selectView(3, 0); TestSeed.removeFeed(bulkFeed); bulkFeed = 0 } App.settings.sidebarCollapsed = false }
+    function cleanup() {
+        if (bulkFeed > 0) { App.selectView(3, 0); TestSeed.removeFeed(bulkFeed); bulkFeed = 0 }
+        App.settings.sidebarCollapsed = false
+        readers.closeAll()
+    }
     function init() {
         TestSeed.resetArticles()
         App.settings.accountsWidth = 180; App.settings.sidebarWidth = 240; App.settings.listWidth = 320
@@ -595,6 +596,37 @@ TestCase {
             App.settings.remoteImages = true
         }
     }
+    function test_closeChecksEveryReaderAfterStaleDocument() {
+        const first = makeWin(1400, true)
+        first.showArticle(App.articles.articleIdAt(0))
+        readers.waitForDocument(first.parts.view)
+        first.parts.view.shownDocument = "stale"
+        const second = makeWin(1400, true)
+        second.showArticle(App.articles.articleIdAt(1))
+        let failure = ""
+        try {
+            readers.closeAll()
+        } catch (error) {
+            failure = error.message
+        }
+        verify(failure.includes("stale"))
+        const view = second.parts.view
+        verify(view.shownDocument !== "")
+        compare(view.scrollTarget().title, "rill-test:" + view.shownDocument)
+        compare(readers.windows.length, 0)
+        verify(!first.visible && !second.visible)
+    }
+    function test_closeWaitsForClearedReader() {
+        const win = makeWin(1400, true)
+        const view = win.parts.view
+        win.showArticle(App.articles.articleIdAt(0))
+        readers.waitForDocument(view)
+        win.currentArticleId = 0
+        readers.closeAll()
+        const web = view.scrollTarget()
+        verify(!web.loading)
+        compare(web.title, "rill-test:")
+    }
     function test_heldSpaceDoesNotPagePastImages() {
         try {
             App.settings.remoteImages = false
@@ -671,7 +703,7 @@ TestCase {
     // The accounts pane is hidden at start and only comes in on Left from the sidebar; Right (or
     // focusing the list or article) puts it away again.
     function test_accountsPaneOpensOnLeftFromSidebar() {
-        const win = createTemporaryObject(mainComp, tc, { width: 1400, height: 700 })
+        const win = readers.create(1400, 700, false)
         verify(!win.accountsVisible)
         compare(win.visiblePanes(), [1, 2, 3])
         win.focusPane(1)
@@ -1135,6 +1167,94 @@ TestCase {
         keyClick(Qt.Key_Tab); compare(field(), order[0])        // wraps inside the dialog
         keyClick(Qt.Key_Tab, Qt.ShiftModifier); compare(field(), order[5])
         keyClick(Qt.Key_Escape); keyClick(Qt.Key_Escape)
+    }
+    function test_actionsFollowVisiblePanes_data() {
+        return [{tag: "reduced", reduced: true}, {tag: "animated", reduced: false}]
+    }
+    function test_actionsFollowVisiblePanes(data) {
+        const motion = App.settings.reduceMotion
+        try {
+            App.settings.reduceMotion = data.reduced
+            const win = makeWin(480, true)
+            win.height = 400
+            compare(Style.reduceMotion, data.reduced)
+            activate(win)
+            const list = win.parts.list
+            const id = App.articles.articleIdAt(0)
+            win.showArticle(id)
+            const star = findItem(win.parts.view, c => c.label === "Star (S)")
+            verify(star && star.enabled)
+            list.viewSwitch.unread.Accessible.pressAction()
+            compare(App.viewMode, 0)
+            keyClick(Qt.Key_Tab)
+            verify(within(win.activeFocusItem, findChild(win.parts.view, "articleToolbar")))
+
+            verify(win.popStack())
+            const original = App.articleDetails(id).isStarred
+            star.Accessible.pressAction()
+            compare(App.articleDetails(id).isStarred, original)
+            keyClick(Qt.Key_S)
+            compare(App.articleDetails(id).isStarred, !original)
+            keyClick(Qt.Key_Tab)
+            verify(list.viewSwitch.starred.activeFocus)
+
+            win.width = 900
+            tryCompare(win, "mode", 2)
+            win.ensureFocusVisible(1)
+            verify(win.overlayOpen)
+            list.viewSwitch.unread.Accessible.pressAction()
+            compare(App.viewMode, 0)
+            verify(win.popStack())
+            list.viewSwitch.unread.Accessible.pressAction()
+            compare(App.viewMode, 1)
+        } finally {
+            App.settings.reduceMotion = motion
+        }
+    }
+
+    function test_searchFocusSurvivesResize() {
+        const win = makeWin(480, true)
+        activate(win)
+        win.showArticle(App.articles.articleIdAt(0))
+        win.width = 1280
+        tryCompare(win, "mode", 3)
+        keyClick(Qt.Key_Slash)
+        verify(win.typing)
+        keyClick(Qt.Key_A)
+        const input = win.activeFocusItem
+        for (const width of [900, 480, 1280]) {
+            win.width = width
+            tryCompare(win, "mode", Style.modeFor(width))
+            verify(input.activeFocus && win.visiblePanes().includes(2))
+            keyClick(Qt.Key_B)
+        }
+        compare(win.parts.list.searchText, "abbb")
+        keyClick(Qt.Key_Escape)
+        verify(!win.typing)
+    }
+
+    function test_accessiblePressRespectsModalLayers() {
+        const win = makeWin(1280, true)
+        activate(win)
+        const unread = win.parts.list.viewSwitch.unread
+        const settings = win.parts.settings
+        const close = findItem(settings, c => c.label === "Close (Esc)", "children")
+        settings.show()
+        settings.addFreshRss()
+        const cancel = findItem(win.contentItem, c => c.visible && c.label === "Cancel (Esc)", "children")
+        verify(cancel && close)
+        close.Accessible.pressAction()
+        verify(settings.open)
+        unread.Accessible.pressAction()
+        compare(App.viewMode, 0)
+        cancel.Accessible.pressAction()
+        tryVerify(() => settings.activeFocus)
+        unread.Accessible.pressAction()
+        compare(App.viewMode, 0)
+        close.Accessible.pressAction()
+        tryVerify(() => !win.modal && win.parts.list.activeFocus)
+        unread.Accessible.pressAction()
+        compare(App.viewMode, 1)
     }
     // L3: the Banner (z 40) drew above every modal, whose z only ordered them inside their container.
     function test_modalsDrawAboveTheBanner() {
@@ -1660,16 +1780,20 @@ TestCase {
         const win = makeWin(1400, true)
         const p = win.parts
         tryCompare(p.list, "x", 241)
-        App.settings.reduceMotion = true
-        p.list.activate(0)
-        win.moveFocus(1)
-        verify(win.browserOpen)
-        wait(30)
-        compare(p.list.x, 0); compare(p.view.x, 321)
-        win.moveFocus(-1)
-        wait(30)
-        compare(p.list.x, 241)
-        App.settings.reduceMotion = false
+        const motion = App.settings.reduceMotion
+        try {
+            App.settings.reduceMotion = true
+            p.list.activate(0)
+            win.moveFocus(1)
+            verify(win.browserOpen)
+            wait(30)
+            compare(p.list.x, 0); compare(p.view.x, 321)
+            win.moveFocus(-1)
+            wait(30)
+            compare(p.list.x, 241)
+        } finally {
+            App.settings.reduceMotion = motion
+        }
     }
     // Opening and closing never touch the persisted sidebar/accounts state; a collapsed sidebar stays so.
     function test_browserRestoresTheLeftPanes() {
