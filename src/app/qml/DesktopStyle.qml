@@ -4,19 +4,40 @@ import Rill
 // One instance for the window. A separate instance can preview a platform without
 // changing Qt's platform plugin or the application's live theme.
 QtObject {
+    id: desktop
     property string platform: Theme.omarchy ? "omarchy" : Qt.platform.os === "osx" ? "macos" : Qt.platform.os
     readonly property bool nativeUi: platform === "macos" || platform === "windows"
     readonly property string uiFamily: nativeUi ? Theme.systemFontFamily : Theme.fontFamily
     readonly property string readingFamily: Theme.readingFontFamily
 
     readonly property real fillSelected: 0.18
-    readonly property color selectionFill: platform === "macos" ? Theme.selection
+    readonly property color selectionFill: platform === "macos" || platform === "omarchy" ? Theme.selection
                                            : Theme.withAlpha(platform === "windows" ? Theme.accent : Theme.foreground, fillSelected)
+    readonly property color inactiveFill: Theme.withAlpha(Theme.foreground, 0.11)
     readonly property int selectionRadius: platform === "macos" ? 9 : platform === "windows" ? 5 : 0
     readonly property int focusWidth: nativeUi ? 2 : 1
+    readonly property int rowEdge: platform === "macos" ? 0 : 3
 
     // Shrinking text keeps the original hit areas. Larger type grows the rows.
     function px(size) { return Math.round(size * Theme.textSize / 12) }
     function fit(size) { return Math.max(size, px(size)) }
-    readonly property int standardRowHeight: fit(84)
+    // Measure the actual resolved family once. Every delegate and the paging math must
+    // agree on the same height, whether a story has a summary or a second title line.
+    readonly property FontMetrics title: FontMetrics {
+        font.family: desktop.uiFamily
+        font.pixelSize: desktop.px(13)
+        font.weight: Font.DemiBold
+    }
+    readonly property FontMetrics metadata: FontMetrics {
+        font.family: desktop.uiFamily
+        font.pixelSize: desktop.px(11)
+    }
+    readonly property FontMetrics label: FontMetrics {
+        font.family: desktop.uiFamily
+        font.pixelSize: desktop.px(12)
+    }
+    readonly property int metadataHeight: Math.max(fit(14), Math.ceil(metadata.height))
+    readonly property int rowTextHeight: metadataHeight + Math.ceil(title.height) +
+                                         Math.ceil(Math.max(title.height, label.height)) + 8
+    readonly property int standardRowHeight: Math.max(fit(79), rowTextHeight + 12)
 }

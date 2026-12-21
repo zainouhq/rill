@@ -52,8 +52,10 @@ QtObject {
     readonly property int listMin: 260
     readonly property int listMax: 480
     readonly property int articleMin: 400
+    readonly property int splitterMargin: 4
     readonly property int footerHeight: fit(24)
-    readonly property int toolbarHeight: 36
+    readonly property int toolbarHeight: Math.max(49, Math.ceil(desktop.title.height) + 22)
+    readonly property int navigationFooterHeight: Math.max(40, Math.ceil(desktop.label.height) + 16)
 
     // Surface alphas.
     readonly property real fillNormal: 0.04
@@ -61,6 +63,22 @@ QtObject {
     readonly property real fillSelected: desktop.fillSelected
     readonly property real fillPressed: 0.22
     readonly property real borderAlpha: 0.25
+    readonly property color divider: Theme.withAlpha(Theme.foreground, 0.16)
+
+    // Omarchy palettes supply their own accents. A yellow star on light paper, for
+    // example, can disappear. Test against the composited row, including selection.
+    function luminance(color) {
+        function linear(c) { return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4) }
+        return 0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
+    }
+    function readable(color, surface, minimum = 4.5) {
+        const a = luminance(color), b = luminance(surface)
+        return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) >= minimum ? color : Theme.foreground
+    }
+    function rowFill(selected, focused, hovered) {
+        if (selected) return focused ? desktop.selectionFill : desktop.inactiveFill
+        return Theme.withAlpha(Theme.foreground, hovered ? 0.055 : 0)
+    }
 
     // Dialogs and Settings keep Tab focus inside the nearest open surface.
     function tabStep(item, step) {

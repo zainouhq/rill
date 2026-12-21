@@ -49,6 +49,9 @@ TestCase {
         tryCompare(Theme, "dark", dark)
         tryCompare(Theme, "textSize", size)
     }
+    function listRows(win) {
+        return Array.from(win.parts.list.children).find(child => child.model === App.articles)
+    }
     function checkReader(win, id, pane) {
         const view = win.parts.view
         const list = win.parts.list
@@ -59,16 +62,23 @@ TestCase {
         compare(view.info.id, id)
         compare(list.currentArticleId, id)
         compare(list.currentIndex, 0)
-        const rows = Array.from(list.children).find(child => child.model === App.articles)
+        const rows = listRows(win)
         tryVerify(() => rows.currentItem && rows.currentItem.selected)
         compare(rows.currentItem.model.articleId, id)
         compare(rows.currentItem.height, Style.rowHeight)
         compare(win.focusedPane, pane)
         const focused = pane === 2 ? list : view
         tryCompare(focused, "activeFocus", true)
-        const inset = Array.from(focused.children).find(child => child instanceof FocusInset)
-        verify(inset && inset.active)
-        compare(inset.height, Style.desktop.focusWidth)
+        if (pane === 2) {
+            const edge = findChild(rows.currentItem, "storyEdge")
+            verify(edge && edge.active)
+            compare(edge.width, Style.desktop.rowEdge)
+            compare(edge.height, rows.currentItem.height)
+        } else {
+            const inset = Array.from(focused.children).find(child => child instanceof FocusInset)
+            verify(inset && inset.active)
+            compare(inset.height, Style.desktop.focusWidth)
+        }
         compare(win.color, Theme.background)
         compare(win.font.family, Style.desktop.uiFamily)
         compare(win.font.pixelSize, Style.px(13))
@@ -121,10 +131,14 @@ TestCase {
         appearance(false, 12)
         checkReader(win, lead, 2)
         compare(Style.desktop.platform, "omarchy")
-        compare(Style.rowHeight, 84)
+        compare(Style.rowHeight, 79)
         capture(win, "light")
         appearance(true, 12)
         checkReader(win, lead, 2)
+        const rows = listRows(win)
+        tryVerify(() => rows.itemAtIndex(8) && rows.itemAtIndex(8).y + rows.itemAtIndex(8).height <= rows.contentY + rows.height)
+        compare(rows.y, 49)
+        compare(rows.height, 9 * 79)
         capture(win, "dark")
         for (const platform of ["macos", "windows"]) {
             preview = platform
@@ -134,7 +148,7 @@ TestCase {
         compare(Style.desktop.platform, "omarchy")
         appearance(true, 20)
         checkReader(win, lead, 2)
-        compare(Style.rowHeight, 140)
+        compare(Style.rowHeight, 132)
         capture(win, "large")
         appearance(true, 12)
         win.width = 900
@@ -152,7 +166,7 @@ TestCase {
 
         appearance(true, 9)
         checkReader(win, lead, 3)
-        compare(Style.rowHeight, 84)
+        compare(Style.rowHeight, 79)
         const toolbar = findChild(win.parts.view, "articleToolbar")
         for (const group of toolbar.children) {
             for (const button of group.children) {

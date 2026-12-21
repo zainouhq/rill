@@ -20,6 +20,50 @@ TestCase {
     }
 
     function init() { reads = 0; stars = 0 }
+
+    function test_titleAndMetadata_data() {
+        return [9, 12, 16, 20].map(size => ({tag: String(size), size}))
+    }
+    function test_titleAndMetadata(data) {
+        const original = row.model
+        try {
+            testCase.visible = true
+            verify(TestSeed.setTheme(data.size <= 12, data.size))
+            row.width = 260
+            const title = findChild(row, "storyTitle")
+            const source = findChild(row, "storySource")
+            const summary = findChild(row, "storySummary")
+            const star = findChild(row, "storyStar")
+            const time = findChild(row, "storyTime")
+            verify(title && source && summary && star && time)
+            verify(title.font.weight >= Font.DemiBold)
+            verify(summary.visible)
+            const shortHeight = row.height
+            const sourceWidth = source.width
+            row.model = Object.assign({}, original, {summary: ""})
+            verify(!summary.visible)
+            compare(row.height, shortHeight)
+            row.model = Object.assign({}, original, {feedTitle: "A very long feed name ".repeat(5),
+                title: "Long title ".repeat(15), isStarred: true, publishedAt: 1700000000})
+            compare(row.height, shortHeight)
+            compare(title.lineCount, 2)
+            verify(!summary.visible)
+            verify(title.mapToItem(row, 0, title.paintedHeight).y < row.height)
+            verify(time.text.length > 0 && !time.truncated)
+            verify(source.width > 0 && source.width <= sourceWidth)
+            verify(source.mapToItem(star, source.width, 0).x <= 0)
+            verify(star.mapToItem(time, star.width, 0).x <= 0)
+            verify(time.mapToItem(row, time.width, 0).x < row.width)
+            const reserved = source.width
+            row.model = Object.assign({}, row.model, {isStarred: false})
+            compare(source.width, reserved)
+        } finally {
+            row.width = 320
+            row.model = original
+            TestSeed.setTheme(true, 12)
+            testCase.visible = false
+        }
+    }
     function test_unsupportedSwipesStayClosed() {
         const account = TestSeed.addRemoteAccount() // unknown provider
         const original = row.model

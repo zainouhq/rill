@@ -38,6 +38,215 @@ TestCase {
         App.viewMode = 0; App.selectView(3, 0); tryCompare(App.articles, "count", 5)
     }
 
+    function test_focusAndPagedRows() {
+        const motion = App.settings.reduceMotion
+        try {
+            App.settings.reduceMotion = true
+            const win = makeWin(1280, true)
+            win.height = 800
+            activate(win)
+            bulkFeed = TestSeed.addFeedWithUnread(601)
+            App.selectView(5, bulkFeed)
+            const list = win.parts.list
+            const rows = list.children.find(c => c.model === App.articles)
+            rows.positionViewAtEnd()
+            tryCompare(App.articles, "count", 400)
+            rows.positionViewAtIndex(300, ListView.Beginning)
+            rows.contentY += 13
+            const anchorId = App.articles.articleIdAt(300)
+            const selectedId = App.articles.articleIdAt(302)
+            const nextId = App.articles.articleIdAt(303)
+            keyClick(Qt.Key_Left)
+            compare(win.focusedPane, 1)
+            mouseClick(rows.itemAtIndex(302))
+            compare(win.currentArticleId, selectedId)
+            compare(win.focusedPane, 2)
+
+            TestSeed.addFeedWithUnread(801)              // a whole page arrives ahead of the viewport
+            tryCompare(App.articles, "count", 600)
+            function checkPosition() {
+                rows.forceLayout()
+                const topRow = rows.indexAt(10, rows.contentY)
+                compare(App.articles.articleIdAt(topRow), anchorId)
+                compare(rows.contentY - rows.itemAtIndex(topRow).y, 13)
+                compare(win.focusedPane, 2)
+                compare(win.currentArticleId, selectedId)
+                compare(rows.currentItem.model.articleId, selectedId)
+                verify(rows.currentItem.selected && list.activeFocus)
+            }
+            tryCompare(rows, "currentIndex", 502)
+            checkPosition()
+            for (const size of [20, 9, 12]) {
+                verify(TestSeed.setTheme(size !== 20, size))
+                tryCompare(rows.currentItem, "height", Style.rowHeight)
+                wait(0)                                // finish layout and any queued viewport restoration
+                checkPosition()
+            }
+            compare(Math.floor(rows.height / rows.currentItem.height), 9)
+            keyClick(Qt.Key_J)
+            compare(win.currentArticleId, nextId)
+        } finally {
+            App.settings.reduceMotion = motion
+            TestSeed.setTheme(true, 12)
+        }
+    }
+
+    function test_navigationControls_data() {
+        const cases = []
+        for (const w of [480, 699, 700, 1099, 1100, 1280]) {
+            cases.push({tag: String(w), w})
+            cases.push({tag: w + " large text", w, large: true})
+        }
+        return cases
+    }
+    function test_navigationControls(data) {
+        const motion = App.settings.reduceMotion
+        const retention = App.settings.retentionDays
+        try {
+            App.settings.reduceMotion = true
+            App.settings.retentionDays = 0              // Refresh must keep the fixed seed's old, read article
+            if (data.large) {
+                verify(TestSeed.setTheme(false, 20))
+                App.settings.sidebarWidth = Style.sidebarMin
+                App.settings.listWidth = Style.listMin
+            }
+            const win = makeWin(data.w, true)
+            win.height = 400
+            activate(win)
+            const p = win.parts
+            const checkPane = (pane, index) => {
+                compare(win.focusedPane, index)
+                verify(focusVisible(win))
+                tryVerify(() => pane.x >= 0 && pane.width > 0 && pane.x + pane.width <= win.width)
+            }
+            const click = (parent, name) => {
+                const button = findChild(parent, name)
+                verify(button && button.enabled && button.visible, name)
+                const rect = button.mapToItem(win.contentItem, 0, 0, button.width, button.height)
+                verify(rect.x >= 0 && rect.x + rect.width <= win.width && rect.y >= 0 && rect.y + rect.height <= win.height)
+                verify(rect.width >= 24 && rect.height >= 24 && button.Accessible.name.length > 0)
+                mouseClick(button)
+            }
+            keyClick(Qt.Key_Left)
+            checkPane(p.sidebar, 1)
+            const brand = findChild(p.sidebar, "refreshAll").parent.children.find(c => c.text === "Rill")
+            verify(!brand.truncated && brand.paintedWidth <= brand.width)
+            keyClick(Qt.Key_Left)
+            checkPane(p.accounts, 0)
+            keyClick(Qt.Key_Right)
+            checkPane(p.sidebar, 1)
+            verify(!win.accountsVisible)
+            click(p.sidebar, "addSubscription")
+            verify(win.modal)
+            keyClick(Qt.Key_Escape)
+            tryVerify(() => !win.modal && p.sidebar.activeFocus)
+            click(p.sidebar, "openSettings")
+            verify(p.settings.open)
+            keyClick(Qt.Key_Escape)
+            tryVerify(() => !win.modal && p.sidebar.activeFocus)
+            click(p.sidebar, "refreshAll")
+            keyClick(Qt.Key_J)
+            checkPane(p.sidebar, 1)
+            compare(App.viewKind, 6)                       // Today
+            keyClick(Qt.Key_K)
+            compare(App.viewKind, 3)
+            keyClick(win.mode === 3 ? Qt.Key_Right : Qt.Key_Return)
+            checkPane(p.list, 2)
+
+            const title = findChild(p.list, "viewTitle")
+            tryCompare(title, "text", "All Articles")
+            if (data.large && win.mode > 1) compare(p.list.width, Style.listMin)
+            const bar = p.list.viewSwitch
+            tryVerify(() => bar.all.x >= bar.unread.x + bar.unread.width)
+            verify(bar.starred.mapToItem(p.list, 0, 0).x >= 0)
+            verify(bar.all.mapToItem(p.list, bar.all.width, 0).x <= p.list.width)
+            click(p.list, "openSearch")
+            verify(win.typing)
+            p.list.searchText = "alp"
+            compare(App.articles.count, 3)
+            keyClick(Qt.Key_E, Qt.ControlModifier)
+            compare(App.articles.count, 0)
+            click(p.list, "exactSearch")
+            compare(App.articles.count, 3)
+            mouseClick(p.list.viewSwitch.unread)
+            compare(App.viewMode, 1)
+            compare(App.articles.count, 2)
+            compare(App.articles.searchQuery, "alp")
+            click(p.list, "closeSearch")
+            checkPane(p.list, 2)
+            verify(!win.typing && !p.list.searchOpen)
+            tryCompare(title, "text", "All Unread")
+            for (const [key, mode] of [[Qt.Key_1, 2], [Qt.Key_2, 1], [Qt.Key_3, 0]]) {
+                keyClick(key, Qt.ControlModifier)
+                compare(App.viewMode, mode)
+                checkPane(p.list, 2)
+            }
+            keyClick(Qt.Key_Down)
+            compare(win.currentArticleId, App.articles.articleIdAt(0))
+            checkPane(win.mode === 1 ? p.view : p.list, win.mode === 1 ? 3 : 2)
+            keyClick(Qt.Key_F, Qt.ControlModifier)
+            checkPane(p.list, 2)
+            verify(win.typing)
+            keyClick(Qt.Key_Escape)
+            verify(p.list.activeFocus)
+        } finally {
+            App.settings.reduceMotion = motion
+            App.settings.retentionDays = retention
+            App.articles.exactSearch = false
+            App.articles.searchQuery = ""
+            if (data.large) TestSeed.setTheme(true, 12)
+        }
+    }
+
+    function test_dragSplitters_data() {
+        return test_navigationControls_data().filter(d => d.w >= 700 && !d.large)
+    }
+    function test_dragSplitters(data) {
+        const win = makeWin(data.w, true)
+        activate(win)
+        const p = win.parts
+        function drag(pane, dx, inset = 0) {
+            const x = pane.x + pane.width - inset
+            mousePress(win.contentItem, x, 210)
+            mouseMove(win.contentItem, x + Math.sign(dx) * 18, 210)
+            mouseMove(win.contentItem, x + dx, 210)
+            mouseRelease(win.contentItem, x + dx, 210)
+        }
+        tryCompare(p.list, "width", p.panes.listW)
+        const before = p.list.width
+        drag(p.list, -32)
+        tryCompare(App.settings, "listWidth", before - 32)
+        tryCompare(p.list, "width", App.settings.listWidth)
+        const unread = App.unreadCountInView(3, 0)
+        drag(p.list, 80, 2)                        // within both the grab area and the story
+        tryCompare(p.list, "width", Math.min(p.panes.listMaxW, before + 48))
+        compare(App.unreadCountInView(3, 0), unread)
+        compare(win.currentArticleId, 0)
+        verify(p.view.width >= Style.articleMin)
+        if (win.mode === 3) {
+            keyClick(Qt.Key_Left)
+            keyClick(Qt.Key_Left)
+            tryCompare(p.accounts, "width", App.settings.accountsWidth)
+            drag(p.accounts, -32)
+            tryVerify(() => App.settings.accountsWidth < 180)
+            compare(win.focusedPane, 0)
+            keyClick(Qt.Key_Right)
+            tryCompare(p.sidebar, "x", 0)
+            compare(win.focusedPane, 1)
+            drag(p.sidebar, -99)
+            tryCompare(p.sidebar, "width", 0)
+            verify(win.sidebarCollapsed)
+            compare(win.focusedPane, 2)
+            verify(p.list.activeFocus)
+            keyClick(Qt.Key_J)
+            compare(win.currentArticleId, App.articles.articleIdAt(0))
+            keyClick(Qt.Key_Backslash, Qt.ControlModifier)
+            tryCompare(p.sidebar, "width", Style.sidebarMin)
+            compare(win.focusedPane, 1)
+        }
+        verify(focusVisible(win))
+    }
+
     // rill open (RILL-48): the window shows the article in its feed, selected, read and in focus, in every view
     // mode and inside a collapsed folder, and the next key moves on from it.
     SignalSpy { id: raiseSpy; target: App; signalName: "raiseRequested" }
@@ -540,7 +749,7 @@ TestCase {
         tryCompare(p.list, "x", 0)
         compare(p.panes.childAt(200, 300), p.list)
         const kind = App.viewKind
-        mouseClick(win.contentItem, 200, 40)                    // the first article row
+        mouseClick(win.contentItem, 200, Style.toolbarHeight + 40)                    // the first article row
         tryCompare(win, "currentArticleId", App.articles.articleIdAt(0))
         compare(App.viewKind, kind)                             // not a sidebar row underneath
         compare(win.stackDepth, 3)
@@ -639,7 +848,7 @@ TestCase {
         const win = makeWin(900, true)
         win.moveFocus(-1); verify(win.overlayOpen)
         tryCompare(win.parts.sidebar, "x", 0)
-        mouseClick(win.contentItem, 300, 40)                    // over the list's first row, outside the sidebar
+        mouseClick(win.contentItem, 300, Style.toolbarHeight + 40)  // over the list's first row, outside the sidebar
         verify(!win.overlayOpen)
         wait(50)
         compare(win.currentArticleId, 0)
@@ -1518,7 +1727,7 @@ TestCase {
         const p = win.parts
         keyClick(Qt.Key_Down); keyClick(Qt.Key_Right)
         tryCompare(p.list, "x", 0, 2000); tryCompare(p.view, "x", 321, 2000)
-        mouseClick(win.contentItem, 100, 40 + 2 * Style.rowHeight)   // the third row
+        mouseClick(win.contentItem, 100, Style.toolbarHeight + 40 + 2 * Style.rowHeight)   // the third row
         compare(win.currentArticleId, App.articles.articleIdAt(2))
         verify(win.browserOpen); compare(win.focusedPane, 3)
         compare(p.view.browserUrl, App.articleDetails(App.articles.articleIdAt(2)).url)

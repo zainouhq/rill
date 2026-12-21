@@ -5,7 +5,7 @@ import Rill
 // Sidebar selection across folder toggles and rebuilds, N/P from a hidden feed, the feed context menu.
 Item {
     id: root
-    width: 300; height: 300
+    width: 300; height: 400
 
     Component { id: windowComponent; Main { width: 480; height: 400 } }
     Sidebar { id: sb; anchors.fill: parent }
@@ -554,7 +554,7 @@ Item {
                 TestSeed.removeFeed(bulk)
                 const beta = role(rowOf("feed", "Beta"), 5)
                 if (App.feedDetails(beta).folderId) App.editFeed(beta, "Beta", App.feedDetails(beta).url, 0)
-                root.height = 300
+                root.height = 400
                 App.settings.reduceMotion = motion
             }
         }
@@ -638,7 +638,7 @@ Item {
             } finally {
                 TestSeed.removeFolder(child)
                 TestSeed.removeAccount(remote)
-                root.height = 300
+                root.height = 400
             }
         }
 
@@ -819,7 +819,7 @@ Item {
             const ids = [], lv = listView(), motion = Style.reduceMotion
             try {
                 Style.reduceMotion = true
-                root.height = data.drag ? 184 : 250
+                root.height = data.drag ? 312 : 370
                 for (let i = 0; i < 10; ++i) ids.push(App.saveFolder(0, "Item " + i, 0))
                 const row = rowOf("folder", "Item 4")
                 tryVerify(() => sb._savedY < 0)
@@ -857,9 +857,57 @@ Item {
                     compare(App.folderDetails(ids[6]).parentId, targetId)
             } finally {
                 sb.cancelMove()
-                root.height = 300
+                root.height = 400
                 while (ids.length) TestSeed.removeFolder(ids.pop())
                 Style.reduceMotion = motion
+            }
+        }
+
+        function test_folderDragAtBreakpoints_data() {
+            return [480, 699, 700, 1099, 1100].map(w => ({tag: String(w), w}))
+        }
+        function test_folderDragAtBreakpoints(data) {
+            const motion = App.settings.reduceMotion
+            const width = App.settings.sidebarWidth
+            const parent = App.saveFolder(0, "Library", 0)
+            const target = App.saveFolder(0, "A", parent)
+            const source = App.saveFolder(0, "B", parent)
+            try {
+                App.settings.reduceMotion = true
+                App.settings.sidebarWidth = Style.sidebarMin
+                verify(TestSeed.setTheme(false, 20))
+                const win = activeWindow({width: data.w})
+                const pane = win.parts.sidebar
+                tryVerify(() => pane.activeFocus)
+                App.selectView(4, source)
+                const lv = find(pane, c => c.model === App.sidebar)
+                const row = App.sidebar.rowForView(4, source)
+                tryCompare(pane, "currentRow", row)
+                lv.positionViewAtIndex(row, ListView.End)
+                const a = lv.itemAtIndex(row)
+                const b = lv.itemAtIndex(App.sidebar.rowForView(4, target))
+                const from = a.mapToItem(pane, 70, a.height / 2)
+                const to = b.mapToItem(pane, 70, b.height / 2)
+                verify(to.y >= lv.y && from.y < lv.y + lv.height)
+                mousePress(pane, from.x, from.y)
+                mouseMove(pane, from.x, from.y - 20)
+                mouseMove(pane, to.x, to.y)
+                tryCompare(pane, "validDrop", true)
+                mouseRelease(pane, to.x, to.y)
+                tryVerify(() => App.folderDetails(source).parentId === target)
+                tryCompare(pane, "currentRow", App.sidebar.rowForView(4, source))
+                compare(App.viewId, source)
+                verify(pane.activeFocus && win.visiblePanes().includes(win.focusedPane))
+                keyClick(Qt.Key_K)
+                compare(App.viewId, target)
+            } finally {
+                App.selectView(3, 0)
+                TestSeed.removeFolder(source)
+                TestSeed.removeFolder(target)
+                TestSeed.removeFolder(parent)
+                App.settings.sidebarWidth = width
+                App.settings.reduceMotion = motion
+                TestSeed.setTheme(true, 12)
             }
         }
 
@@ -933,14 +981,14 @@ Item {
                 tryVerify(() => rowOf("feed", "Bulk") === rowOf("folder", "Tech") - 1)
                 compare(App.viewId, selected)
 
-                root.height = 100
+                root.height = 198
                 lv.positionViewAtIndex(rowOf("feed", "Bulk"), ListView.Beginning)
                 tryVerify(() => lv.contentY > lv.originY)
                 const row = lv.itemAtIndex(rowOf("feed", "Bulk"))
                 const p = row.mapToItem(sb, 70, row.height / 2)
                 mousePress(sb, p.x, p.y)
                 mouseMove(sb, p.x, p.y + 24)
-                mouseMove(sb, p.x, sb.height - 2)
+                mouseMove(sb, p.x, lv.y + lv.height - 2)
                 tryCompare(sb, "reordering", true)
                 tryVerify(() => lv.atYEnd)
                 mouseMove(sb, p.x, lv.y + 2)
@@ -951,7 +999,7 @@ Item {
                 compare(App.viewId, selected)
             } finally {
                 sb.cancelMove()
-                root.height = 300
+                root.height = 400
                 App.selectView(3, 0)
                 TestSeed.removeFeed(feed)
             }
@@ -1063,7 +1111,7 @@ Item {
             }
         }
         function test_scrollSurvivesRebuild() {
-            root.height = 90; wait(50)                               // short enough for the seeded rows to scroll
+            root.height = 188; wait(50)                               // short enough for the seeded rows to scroll
             const lv = listView()
             verify(lv.contentHeight > lv.height + 60)
             lv.contentY = 60; wait(50)
@@ -1072,7 +1120,7 @@ Item {
             TestSeed.removeFeed(id)
             wait(50); fuzzyCompare(lv.contentY, 60, 1)
             compare(sb.currentRow, rowOf("smart", "All Articles"))
-            root.height = 300
+            root.height = 400
         }
         function test_localFeedMenu() {
             const lv = listView(), row = lv.itemAtIndex(rowOf("feed", "Beta"))
