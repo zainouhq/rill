@@ -16,12 +16,12 @@ Rectangle {
     property real columnInset: 20
     // Keep the command groups over the article where there is room. At the
     // smallest pane size the saved-story actions still need their full targets.
-    readonly property real inset: grouped ? (width < 460 ? 14 : 26)
+    readonly property real inset: grouped ? (width < 460 ? Style.desktop.groupInset : 26)
                                          : Math.max(0, Math.min(columnInset, (width - reading.width - gap - actions.width - links.width - 24) / 2))
     readonly property int gap: grouped ? 0 : width < 440 ? 4 : 10
-    // Reserve room for all nine saved-story commands and two gaps, even
-    // when the OS adds horizontal safe insets to the smallest window.
-    readonly property int buttonWidth: grouped ? Math.max(28, Math.min(39, Math.floor((width - 2 * inset - 40) / 9))) : 28
+    readonly property int buttonWidth: grouped
+        ? Math.max(Style.desktop.actionMin, Math.min(39, Math.floor((width - 2 * (inset + Style.desktop.groupGap)) / 9)))
+        : Style.desktop.actionMin
     readonly property Item firstControl: reader.enabled ? reader : bionicButton
     property Item nextControl
     signal readerToggled()
@@ -77,7 +77,7 @@ Rectangle {
     }
     Row {
         id: actions
-        x: bar.grouped ? links.x - width - 20 : reading.x + reading.width + bar.gap
+        x: bar.grouped ? links.x - width - Style.desktop.groupGap : reading.x + reading.width + bar.gap
         anchors.verticalCenter: parent.verticalCenter
         spacing: bar.gap
         StoryToggle {

@@ -60,7 +60,10 @@ Rectangle {
         Item {
             id: article
             visible: bar.readerShown
-            x: !visible ? parent.width : bar.listShown ? bar.readerLeft : navigation.width
+            // A collapsed sidebar puts the navigation buttons over the list.
+            // Let search share the available space with the nine article targets.
+            x: !visible ? parent.width : !bar.listShown ? navigation.width
+                : Math.max(bar.readerLeft, Math.min(navigation.width + Style.listMin, parent.width - Style.desktop.groupedToolbarMin))
             width: parent.width - x
             height: parent.height
             Rectangle { height: parent.height; width: 1; z: 1; color: Style.divider; visible: bar.listShown }

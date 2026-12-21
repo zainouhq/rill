@@ -22,6 +22,11 @@ QtObject {
     readonly property int selectionRadius: macOS ? 9 : platform === "windows" ? 5 : 0
     readonly property int focusWidth: nativeUi ? 2 : 1
     readonly property int rowEdge: macOS ? 0 : 3
+    // Reserve all nine actions, including Tags and Highlights on a saved story.
+    readonly property int actionMin: 28
+    readonly property int groupInset: 10
+    readonly property int groupGap: 20
+    readonly property int groupedToolbarMin: 9 * actionMin + 2 * (groupInset + groupGap)
 
     // Shrinking text keeps the original hit areas. Larger type grows the rows.
     function px(size) { return Math.round(size * Theme.textSize / 12) }

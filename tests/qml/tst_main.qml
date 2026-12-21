@@ -243,6 +243,45 @@ TestCase {
         }
     }
 
+    function test_macSearchAtMinimumListWidth() {
+        const motion = App.settings.reduceMotion
+        const original = Theme.dark
+        const listWidth = App.settings.listWidth
+        try {
+            macPreview = true
+            App.settings.reduceMotion = true
+            App.settings.listWidth = Style.listMin
+            verify(TestSeed.setTheme(false, 20))
+            const win = makeWin(700, true)
+            activate(win)
+            keyClick(Qt.Key_J)
+            keyClick(Qt.Key_F, Qt.ControlModifier)
+            verify(win.typing)
+            const input = win.activeFocusItem
+            win.parts.list.searchText = "Alpha"
+            for (const [width, inset] of [[700, 0], [700, 44], [1100, 0]]) {
+                win.width = width
+                win.header.SafeArea.additionalMargins.left = inset
+                win.header.SafeArea.additionalMargins.right = inset
+                if (width === 1100) win.sidebarCollapsed = true
+                tryCompare(win.header, "width", width)
+                verify(waitForRendering(input))
+                verify(input.activeFocus && input.width >= input.contentWidth, "Show the complete query at large type")
+                const close = findChild(win.header, "closeSearch")
+                verify(close.mapToItem(null, close.width, 0).x <= win.parts.view.toolbar.mapToItem(null, 0, 0).x)
+            }
+            keyClick(Qt.Key_Escape)
+            verify(win.parts.list.activeFocus)
+            keyClick(Qt.Key_J)
+            compare(win.currentArticleId, App.articles.articleIdAt(1))
+        } finally {
+            App.settings.listWidth = listWidth
+            App.settings.reduceMotion = motion
+            TestSeed.setTheme(original, 12)
+            macPreview = false
+        }
+    }
+
     function test_macSavedActions() {
         const motion = App.settings.reduceMotion
         const saved = TestSeed.saveLink("https://saved.example/toolbar", "Toolbar")
