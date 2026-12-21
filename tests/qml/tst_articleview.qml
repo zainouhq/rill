@@ -1563,13 +1563,17 @@ Item {
                     tryVerify(() => appJs("Math.abs(scrollY * devicePixelRatio) <= 1.001"))
                 }
                 let right = 0, count = 0
-                for (const group of bar.children) for (const button of group.children) {
-                    if (!button.visible || !button.label) continue
-                    const x = button.mapToItem(bar, 0, 0).x
-                    verify(x >= right && x + button.width <= bar.width, button.label)
-                    right = x + button.width
-                    ++count
+                function checkCommands(group) {
+                    for (const child of group.children) {
+                        if (!child.visible) continue
+                        if (!(child instanceof ToolButton)) { checkCommands(child); continue }
+                        const x = child.mapToItem(bar, 0, 0).x
+                        verify(child.label && x >= right && x + child.width <= bar.width, child.label)
+                        right = x + child.width
+                        ++count
+                    }
                 }
+                checkCommands(bar)
                 compare(count, 9)
                 view.browserLoads = false
                 verify(view.openBrowser())
