@@ -72,7 +72,7 @@ long titles and stories without summaries. The selected story is North Country's
 “A river in the high meadows” by Ada Ellis. Its embedded meadow illustration
 must finish decoding before the reader is captured.
 
-Expect 24 PNGs. Each name below ends in `-WIDTHxHEIGHT.png` in logical pixels.
+Expect 26 PNGs. Each name below ends in `-WIDTHxHEIGHT.png` in logical pixels.
 The `system-` set exercises the host profile with light and dark fallback colors.
 The unprefixed set loads the watched synthetic Omarchy theme. Both use the same
 story and artwork. On macOS and Windows compare the `system-` files. On
@@ -80,7 +80,7 @@ Omarchy compare the unprefixed files. Theme fixtures leave OS preferences alone.
 
 | Logical size | Names in each set | What to inspect |
 | --- | --- | --- |
-| 1280 × 800 | `empty` | First launch, named Subscribe, Import and Connect actions |
+| 1280 × 800 and 480 × 400 | `empty` | Centered welcome actions and Settings, with 20 px text at minimum size |
 | 1280 × 800 | `light`, `dark` | Standard rows, focused story, readable source, title and time |
 | 1280 × 800 | `compact-light`, `compact` | All 12 rows, keyboard hints, unchanged reading column |
 | 1280 × 800 | `stories`, `large` | End of list with mixed titles, then 20 px navigation text |

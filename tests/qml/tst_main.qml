@@ -314,7 +314,7 @@ TestCase {
                 compare(App.articles.searchQuery, "z/q")
                 compare(App.articles.count, 0)
                 compare(list.emptyKind, "noMatches")
-                verify(!findChild(list, "firstLaunch").visible)
+                verify(!findChild(win.contentItem, "firstLaunch").visible)
                 const clearSearch = findChild(list, "clearSearch")
                 verify(clearSearch.visible)
                 verify(!findChild(win.parts.view, "articlePrompt").visible)
@@ -348,14 +348,22 @@ TestCase {
         }, 1000, button.label)
     }
 
+    property string welcomeProfile: ""
+    Binding { target: Style.desktop; property: "platform"; value: tc.welcomeProfile; when: tc.welcomeProfile !== "" }
     function test_firstLaunchActions_data() {
-        return [{tag: "dark", width: 1280, size: 12, dark: true}, {tag: "large light", width: 480, size: 20, dark: false}]
+        const rows = []
+        for (const profile of ["linux", "macos", "windows"]) {
+            rows.push({tag: profile + " wide", profile, width: 1280, size: 12, dark: true})
+            rows.push({tag: profile + " large light", profile, width: 480, size: 20, dark: false})
+        }
+        return rows
     }
     function test_firstLaunchActions(data) {
         const motion = App.settings.reduceMotion
         App.settings.reduceMotion = true
         TestSeed.setSeedSubscriptions(false)
         try {
+            welcomeProfile = data.profile
             verify(TestSeed.setTheme(data.dark, data.size))
             App.viewMode = 1 // production default, unlike the usual test fixture
             const win = makeWin(data.width, true)
@@ -364,9 +372,22 @@ TestCase {
             const list = win.parts.list
             const settings = win.parts.settings
             compare(list.emptyKind, "firstLaunch")
-            verify(findChild(list, "firstLaunch").visible)
+            verify(findChild(win.contentItem, "firstLaunch").visible)
             verify(!findChild(win.parts.view, "articlePrompt").visible)
-            const add = findChild(list, "welcomeSubscribe")
+            const add = findChild(win.contentItem, "welcomeSubscribe")
+            compare(Style.desktop.platform, data.profile)
+            tryCompare(add, "activeFocus", true)
+            compare(win.header.height, 0)
+            verify(!win.parts.panes.enabled && !win.parts.panes.visible)
+            keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+            const preferences = findChild(win.contentItem, "welcomeSettings")
+            tryCompare(preferences, "activeFocus", true)
+            keyClick(Qt.Key_Space)
+            tryCompare(settings, "open", true)
+            keyClick(Qt.Key_Escape)
+            tryCompare(preferences, "activeFocus", true)
+            keyClick(Qt.Key_Tab)
+            verify(add.activeFocus)
             tabToAction(win, add)
             for (let i = 0; i < 2; ++i) {
                 keyClick(Qt.Key_Return)
@@ -377,7 +398,7 @@ TestCase {
                 tryVerify(() => add.activeFocus && !win.modal)
             }
 
-            const choose = findChild(list, "welcomeImport")
+            const choose = findChild(win.contentItem, "welcomeImport")
             tabToAction(win, choose)
             const picker = findChild(settings, "importPicker")
             picker.options = Native.FileDialog.DontUseNativeDialog
@@ -414,7 +435,7 @@ TestCase {
             tryVerify(() => choose.activeFocus && !win.modal)
             verify(!App.hasSubscriptions)
 
-            const connect = findChild(list, "welcomeConnect")
+            const connect = findChild(win.contentItem, "welcomeConnect")
             tabToAction(win, connect)
             for (let i = 0; i < 2; ++i) {
                 keyClick(Qt.Key_Return)
@@ -453,13 +474,14 @@ TestCase {
                 tryVerify(() => connect.activeFocus && !win.modal)
             }
         } finally {
+            welcomeProfile = ""
             TestSeed.setSeedSubscriptions(true)
             App.settings.reduceMotion = motion
             TestSeed.setTheme(true, 12)
         }
     }
 
-    function test_welcomeUsesFreeReaderSpaceUntilFirstSubscription() {
+    function test_welcomeOwnsWindowUntilFirstSubscription() {
         TestSeed.setSeedSubscriptions(false)
         const motion = App.settings.reduceMotion
         App.settings.reduceMotion = true
@@ -470,12 +492,19 @@ TestCase {
             const width = App.settings.listWidth
             for (const w of [1280, 700, 480, 1280]) {
                 win.width = w
-                tryVerify(() => list.x + list.width === win.width)
-                verify(!win.visiblePanes().includes(3))
-                keyClick(Qt.Key_Right)
-                verify(list.activeFocus)
+                verify(!win.parts.panes.visible && !win.parts.panes.enabled)
+                compare(win.visiblePanes().length, 0)
+                compare(win.header.height, 0)
+                verify(!win.header.enabled && !win.keysEnabled)
+                for (const key of [Qt.Key_Right, Qt.Key_Left, Qt.Key_U, Qt.Key_Slash, Qt.Key_Escape])
+                    keyClick(key)
+                for (const key of [Qt.Key_F, Qt.Key_1, Qt.Key_L, Qt.Key_Backslash])
+                    keyClick(key, Qt.ControlModifier)
+                verify(!list.searchOpen && !win.accountsVisible && !win.sidebarCollapsed && !win.modal)
+                compare(App.viewMode, 0)
+                verify(findChild(win.contentItem, "welcomeSubscribe").activeFocus)
             }
-            const add = findChild(list, "welcomeSubscribe")
+            const add = findChild(win.contentItem, "welcomeSubscribe")
             tabToAction(win, add)
             keyClick(Qt.Key_Return)
             const rss = TestSeed.servePage("<rss><channel><title>New subscription</title></channel></rss>")
@@ -504,7 +533,7 @@ TestCase {
             const list = win.parts.list
             const saved = TestSeed.saveLink("https://saved.example/only", "Saved story")
             compare(App.articles.articleIdAt(0), saved)
-            verify(!findChild(list, "firstLaunch").visible)
+            verify(!findChild(win.contentItem, "firstLaunch").visible)
             App.setRead(saved, true)
             App.selectView(3, 0)
             compare(list.emptyKind, "caughtUp")
@@ -515,6 +544,12 @@ TestCase {
             verify(list.activeFocus)
             TestSeed.clearReadLater()
             tryCompare(list, "emptyKind", "firstLaunch")
+            const primary = findChild(win.contentItem, "welcomeSubscribe")
+            tryCompare(primary, "activeFocus", true)
+            keyClick(Qt.Key_Comma, Qt.ControlModifier)
+            tryCompare(win.parts.settings, "open", true)
+            keyClick(Qt.Key_Escape)
+            tryCompare(primary, "activeFocus", true)
             bulkFeed = TestSeed.addFeedWithUnread(1)
             const id = App.articles.articleIdAt(0)
             App.setRead(id, true)
@@ -2611,7 +2646,7 @@ TestCase {
         const url = TestSeed.loginServer(data.fresh)
         try {
             verify(TestSeed.setTheme(true, 20))
-            if (data.welcome) tabToAction(win, findChild(win.parts.list, "welcomeConnect"))
+            if (data.welcome) tabToAction(win, findChild(win.contentItem, "welcomeConnect"))
             else settings.showAccounts()
             keyClick(Qt.Key_Return)
             tryVerify(() => win.activeFocusItem.label === "FreshRSS")
