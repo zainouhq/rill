@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls.Basic as Controls
 import Rill
@@ -6,6 +7,9 @@ Rectangle {
     id: pane
     color: Theme.background
     property bool paneFocused: false
+    property string viewTitle: ""
+    readonly property int rowHeight: Style.rowHeight
+    signal searchRequested()
     property bool paneExposed: true
     readonly property bool trackScroll: visible && paneExposed
     onTrackScrollChanged: {
@@ -23,6 +27,7 @@ Rectangle {
     property alias viewSwitch: viewSwitch
     readonly property int currentIndex: list.currentIndex
     signal articleActivated(var id)
+    signal focusRequested()
     readonly property bool menuOpen: articleMenu.opened       // the context menu keeps the keys
     property alias contextMenu: articleMenu
 
@@ -108,6 +113,12 @@ Rectangle {
         if (!Style.isMenuKey(event) || search.hasFocus) return   // the search field keeps its own keys
         event.accepted = openMenu(list.currentIndex >= 0 ? list.currentIndex : App.articles.rowForArticle(currentArticleId))
     }
+    // The pane itself is focused by navigation, outside Qt's button Tab chain.
+    Keys.onTabPressed: event => {
+        if (!pane.activeFocus) { event.accepted = false; return }
+        if (search.open) search.focusInput()
+        else openSearch.forceActiveFocus(Qt.TabFocusReason)
+    }
     function nextUnread() { const r = App.articles.nextUnreadRow(navigationRow()); if (r >= 0) activate(r) }
     function toggleRead() { if (currentArticleId > 0) App.setRead(currentArticleId, !App.articleDetails(currentArticleId).isRead) }
     function toggleStar() { if (currentArticleId > 0) App.setStarred(currentArticleId, !App.articleDetails(currentArticleId).isStarred) }
@@ -133,7 +144,7 @@ Rectangle {
         // Keep the viewport still so arrivals never pass through read-on-scroll.
         function onRowsAboutToBeInserted(parent, first, last) {
             const y = list.contentY - list.originY
-            if (first === 0 && !pane.scrollAnchor && y >= 0 && y < Style.rowHeight && (y > 0 || list.currentIndex >= 0)) {
+            if (first === 0 && !pane.scrollAnchor && y >= 0 && y < pane.rowHeight && (y > 0 || list.currentIndex >= 0)) {
                 pane.holdPosition(App.articles.articleIdAt(0), y)
             }
         }
@@ -142,8 +153,8 @@ Rectangle {
         }
         function onModelAboutToBeReset() {
             scrollMark.stop()
-            const y = list.contentY - list.originY, row = Math.floor(y / Style.rowHeight)
-            pane.scrollAnchor = y > 0 ? { id: App.articles.articleIdAt(row), offset: y - row * Style.rowHeight } : null
+            const y = list.contentY - list.originY, row = Math.floor(y / pane.rowHeight)
+            pane.scrollAnchor = y > 0 ? { id: App.articles.articleIdAt(row), offset: y - row * pane.rowHeight } : null
         }
         function onModelReset() {
             Qt.callLater(list.noteViewport)
@@ -154,7 +165,7 @@ Rectangle {
         }
     }
 
-    FocusInset { active: pane.paneFocused }
+    FocusInset { active: pane.paneFocused && pane.activeFocus && list.currentIndex < 0 }
     Item {
         anchors { left: parent.left; top: parent.top; bottom: parent.bottom }
         width: 24
@@ -171,12 +182,37 @@ Rectangle {
             onActiveChanged: if (!active) { const pop = pane.dragOffset > 80; pane.dragOffset = 0; if (pop) pane.popRequested() }
         }
     }
-    SearchField {
-        id: search
-        articles: list.model
+    Item {
+        id: listHeader
         anchors { left: parent.left; right: parent.right; top: parent.top }
-        onTextChanged: if (open) articles.searchQuery = text
-        onDismissed: pane.closeSearch()
+        height: Style.toolbarHeight
+        Text {
+            objectName: "viewTitle"
+            anchors { left: parent.left; leftMargin: 20; right: openSearch.left; rightMargin: 6; verticalCenter: parent.verticalCenter }
+            visible: !search.open
+            text: pane.viewTitle
+            textFormat: Text.PlainText
+            color: Theme.brightForeground
+            font: Style.desktop.title.font
+            elide: Text.ElideRight
+        }
+        ToolButton {
+            id: openSearch
+            objectName: "openSearch"
+            anchors { right: parent.right; rightMargin: 10; verticalCenter: parent.verticalCenter }
+            visible: !search.open
+            iconSource: Icons.search
+            label: "Search (/ or " + KeyMap.label("Ctrl+F") + ")"
+            onClicked: pane.searchRequested()
+        }
+        SearchField {
+            id: search
+            articles: list.model
+            anchors.fill: parent
+            onTextChanged: if (open) articles.searchQuery = text
+            onDismissed: pane.closeSearch()
+        }
+        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Style.divider }
     }
     // A pull that starts a sync keeps the list shifted down by the indicator's height until the
     // sync ends, so the spinner is not hidden under the (opaque) first row once the list springs
@@ -186,14 +222,14 @@ Rectangle {
     PullIndicator {
         id: pull
         z: 1
-        anchors { left: parent.left; right: parent.right; top: search.bottom }
+        anchors { left: parent.left; right: parent.right; top: listHeader.bottom }
         progress: list.contentY < list.originY ? Math.min(1, (list.originY - list.contentY) / 80) : 0
         spinning: App.syncing && pane.pullRefreshing
         visible: progress > 0 || spinning
     }
     ListView {
         id: list
-        anchors { left: parent.left; right: parent.right; top: search.bottom; bottom: refreshRetry.top; topMargin: pull.spinning ? pull.height : 0 }
+        anchors { left: parent.left; right: parent.right; top: listHeader.bottom; bottom: refreshRetry.top; topMargin: pull.spinning ? pull.height : 0 }
         Behavior on anchors.topMargin { NumberAnimation { duration: Style.d(Style.reflow); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeInOutCubic } }
         model: App.articles
         clip: true
@@ -205,15 +241,17 @@ Rectangle {
         // `removeTrans.ViewTransition`: unqualified, the attached property would attach to the
         // PauseAnimation (index always -1). The stagger counts from the first visible row.
         remove: Transition { id: removeTrans
-                             SequentialAnimation { PauseAnimation { duration: Style.d(Style.clearStagger) * Math.max(0, Math.min(20, removeTrans.ViewTransition.index - Math.floor((list.contentY - list.originY) / Style.rowHeight))) }
+                             SequentialAnimation { PauseAnimation { duration: Style.d(Style.clearStagger) * Math.max(0, Math.min(20, removeTrans.ViewTransition.index - Math.floor((list.contentY - list.originY) / pane.rowHeight))) }
                                                    ParallelAnimation { NumberAnimation { property: "opacity"; to: 0; duration: Style.d(Style.clearRow); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeInOutCubic }
                                                                        NumberAnimation { property: "height"; to: 0; duration: Style.d(Style.clearRow); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeInOutCubic } } } }
         displaced: Transition { NumberAnimation { properties: "y"; duration: Style.d(Style.clearRow); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeInOutCubic } }
         delegate: ArticleRow {
             id: articleRow
             width: ListView.view.width
-            selected: ListView.isCurrentItem
-            onActivated: pane.activate(index)
+            height: pane.rowHeight
+            paneFocused: pane.paneFocused && pane.activeFocus
+            selected: ListView.isCurrentItem && model.articleId === pane.currentArticleId
+            onActivated: { pane.focusRequested(); pane.activate(index) }
             onReadToggled: App.setRead(model.articleId, !model.isRead)
             onStarToggled: App.setStarred(model.articleId, !model.isStarred)
             onMenuRequested: (x, y) => pane.openMenu(index, articleRow, x, y)
@@ -234,24 +272,24 @@ Rectangle {
         function noteViewport() {
             if (pane.scrollAnchor || !pane.trackScroll || height <= 0) return
             const y = contentY - originY
-            App.articles.setScrollAnchor(y > 0 ? Math.floor(y / Style.rowHeight) : -1)
-            App.noteVisibleRows(Math.floor(y / Style.rowHeight), Math.ceil((y + height) / Style.rowHeight))
+            App.articles.setScrollAnchor(y > 0 ? Math.floor(y / pane.rowHeight) : -1)
+            App.noteVisibleRows(Math.floor(y / pane.rowHeight), Math.ceil((y + height) / pane.rowHeight))
         }
         function loadNewer() {
-            if (contentY - originY < 2 * Style.rowHeight) App.articles.fetchNewer()
+            if (contentY - originY < 2 * pane.rowHeight) App.articles.fetchNewer()
         }
         Component.onCompleted: Qt.callLater(noteViewport)
         onCountChanged: Qt.callLater(noteViewport)
         onContentYChanged: {
             Qt.callLater(noteViewport)
             if (pane.trackScroll) scrollMark.restart()
-            if (moving && contentY - originY < 2 * Style.rowHeight) Qt.callLater(loadNewer)
+            if (moving && contentY - originY < 2 * pane.rowHeight) Qt.callLater(loadNewer)
         }
         Timer {
             id: scrollMark
             interval: 500
             onTriggered: {
-                App.markScrolledRows(Math.floor((list.contentY - list.originY) / Style.rowHeight))
+                App.markScrolledRows(Math.floor((list.contentY - list.originY) / pane.rowHeight))
                 list.noteViewport()
             }
         }

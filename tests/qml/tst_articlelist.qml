@@ -32,6 +32,40 @@ TestCase {
         compare(App.articleDetails(App.articles.articleIdAt(0)).title, "Alpha one")
         compare(App.articleDetails(App.articles.articleIdAt(1)).title, "Beta one")
     }
+
+    function test_labeledModes_data() {
+        return [9, 12, 20].map(size => ({tag: String(size), size}))
+    }
+    function test_labeledModes(data) {
+        try {
+            verify(TestSeed.setTheme(true, data.size))
+            const pane = createTemporaryObject(comp, tc, {width: 260})
+            const bar = pane.viewSwitch
+            tryVerify(() => bar.all.x >= bar.unread.x + bar.unread.width)
+            let edge = 0
+            for (const [button, text, mode] of [[bar.starred, "Starred", 2], [bar.unread, "Unread", 1], [bar.all, "All", 0]]) {
+                const label = button.children.find(child => child.visible && child.text === text)
+                verify(!!label, text)
+                verify(!label.truncated && label.paintedWidth <= button.width && label.paintedHeight <= button.height)
+                const x = button.mapToItem(bar, 0, 0).x
+                verify(x >= edge)
+                edge = x + button.width
+                verify(edge <= bar.width)
+                button.forceActiveFocus()
+                keyClick(Qt.Key_Return)
+                compare(App.viewMode, mode)
+                verify(button.active && button.Accessible.checked)
+            }
+            bar.starred.Accessible.toggleAction()
+            compare(App.viewMode, 2)
+            bar.unread.Accessible.toggleAction()
+            compare(App.viewMode, 1)
+            bar.all.Accessible.toggleAction()
+            compare(App.viewMode, 0)
+        } finally {
+            TestSeed.setTheme(true, 12)
+        }
+    }
     function test_activateMarksReadAndEmits() {
         const l = createTemporaryObject(comp, tc); verify(l)
         const spy = createTemporaryQmlObject('import QtTest; SignalSpy { }', tc)

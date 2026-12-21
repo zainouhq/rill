@@ -8,6 +8,11 @@ Item {
     required property int index
     required property var model
     property bool selected: false
+    property bool paneFocused: false
+    readonly property bool focused: selected && paneFocused
+    readonly property color surface: Qt.tint(Theme.background, fill.color)
+    readonly property color secondary: Style.readable(Theme.lightForeground, surface)
+    readonly property color accent: Style.readable(Theme.accent, surface, 3)
     property real offset: 0                                  // current horizontal displacement of the content
     property bool wheelActive: false                         // true while a horizontal wheel/trackpad swipe is in flight
     readonly property real revealProgress: Math.min(1, Math.abs(offset) / Style.swipeThreshold())
@@ -52,7 +57,7 @@ Item {
         Icon {
             anchors.verticalCenter: parent.verticalCenter; anchors.right: parent.right; anchors.rightMargin: 20
             source: row.model.isStarred ? Icons.starOutline : Icons.star
-            color: Theme.yellow; size: 20
+            color: Style.readable(Theme.yellow, Theme.background, 3); size: 20
             opacity: row.offset < 0 ? row.revealProgress : 0
             scale: row.offset < 0 ? (row.overshoot ? 1.15 : 0.6 + 0.4 * row.revealProgress) : 0.6
             Behavior on scale { NumberAnimation { duration: Style.d(40) } }
@@ -67,48 +72,110 @@ Item {
         Behavior on x { enabled: !drag.active && !row.wheelActive && !Style.reduceMotion; SpringAnimation { spring: Style.spring; damping: Style.damping; epsilon: Style.epsilon } }
 
         Rectangle {
+            id: fill
             anchors.fill: parent
             radius: Style.desktop.selectionRadius
-            color: row.selected ? Style.desktop.selectionFill : Theme.withAlpha(Theme.foreground, hover.hovered ? Style.fillHover : 0)
+            color: Style.rowFill(row.selected, row.focused, hover.hovered)
             Behavior on color { ColorAnimation { duration: Style.d(Style.hover) } }
         }
         HoverHandler { id: hover }
+        FocusInset { objectName: "storyEdge"; rowEdge: true; active: row.focused; color: row.accent }
 
         Rectangle {
-            width: 8; height: 8; x: 12; y: 16
-            color: Theme.accent
+            objectName: "unreadDot"
+            width: 6; height: width; radius: width / 2; x: 13
+            y: details.y + Math.round((metadata.height - height) / 2)
+            color: row.accent
             opacity: row.model.isRead ? 0 : 1
             scale: row.model.isRead ? 0.4 : 1
             Behavior on opacity { NumberAnimation { duration: Style.d(Style.dot); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.almostLinear } }
             Behavior on scale { NumberAnimation { duration: Style.d(Style.dot); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.almostLinear } }
         }
         Column {
-            x: 28; y: 10; width: parent.width - 40 - star.width; spacing: 3
-            Row {
-                width: parent.width; spacing: 6
-                Text { text: row.model.feedTitle || ""; textFormat: Text.PlainText; color: Theme.darkForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(11); elide: Text.ElideRight
-                       width: Math.max(0, parent.width - stamp.width - 6 - (hiddenTag.visible ? hiddenTag.width + 6 : 0)) }
+            id: details
+            x: 29
+            y: Math.max(0, Math.floor((row.height - Style.desktop.rowTextHeight) / 2))
+            width: Math.max(0, parent.width - x - 16)
+            spacing: 4
+            Item {
+                id: metadata
+                width: parent.width
+                height: Style.desktop.metadataHeight
+                Text {
+                    objectName: "storySource"
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Math.max(0, (hiddenTag.visible ? hiddenTag.x : star.x) - 6)
+                    text: row.model.feedTitle || ""
+                    textFormat: Text.PlainText
+                    color: row.focused ? Style.readable(Theme.accent, row.surface) : row.secondary
+                    font: Style.desktop.metadata.font
+                    elide: Text.ElideRight
+                }
                 // Shown only while Settings lists hidden articles.
                 Text {
                     id: hiddenTag
                     objectName: "hiddenTag"
+                    anchors { right: star.left; rightMargin: 6; verticalCenter: parent.verticalCenter }
                     visible: row.model.hiddenByRule === true
-                    text: "Hidden"; leftPadding: eye.width + 4
-                    font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(11)
-                    color: Theme.darkForeground
+                    // Preserve a recognizable source beside a long date at large type.
+                    readonly property bool compact: visible && star.x < Style.px(36) + 12 + eye.width + 4 +
+                                                                     Style.desktop.metadata.advanceWidth("Hidden")
+                    text: compact ? "" : "Hidden"
+                    Accessible.name: "Hidden"
+                    leftPadding: eye.width + (compact ? 0 : 4)
+                    width: compact ? eye.width : implicitWidth
+                    font: Style.desktop.metadata.font
+                    color: row.secondary
                     Icon { id: eye; anchors.verticalCenter: parent.verticalCenter; source: Icons.eyeSlash; size: 14; color: hiddenTag.color }
                 }
-                Text { id: stamp; text: Style.relativeTime(row.model.publishedAt); color: Theme.darkForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(11) }
+                Icon {
+                    id: star
+                    objectName: "storyStar"
+                    anchors { right: stamp.left; rightMargin: 8; verticalCenter: parent.verticalCenter }
+                    source: Icons.star
+                    size: Math.min(20, Style.fit(14))
+                    color: Style.readable(Theme.yellow, row.surface, 3)
+                    opacity: row.model.isStarred ? 1 : 0
+                    Behavior on opacity { NumberAnimation { duration: Style.d(Style.dot) } }
+                }
+                Text {
+                    id: stamp
+                    objectName: "storyTime"
+                    anchors { right: parent.right; verticalCenter: parent.verticalCenter }
+                    text: Style.relativeTime(row.model.publishedAt)
+                    color: row.secondary
+                    font: Style.desktop.metadata.font
+                }
             }
-            // highlightedTitle is escaped HTML with <b> around search matches; anything else is plain text.
-            // `|| ""`: a removed row animating out (remove transition) has no role data left.
-            Text { width: parent.width; text: row.model.highlightedTitle || row.model.title || ""; textFormat: row.model.highlightedTitle ? Text.StyledText : Text.PlainText
-                   color: row.model.isRead ? Theme.foreground : Theme.brightForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13); wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight }
-            Text { width: parent.width; text: row.model.summary || ""; textFormat: Text.PlainText; color: Theme.lightForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(11); elide: Text.ElideRight }
+            // Only the escaped search result can carry markup. Keep matched words
+            // distinct even in fonts which map semibold and bold to the same face.
+            Text {
+                id: title
+                objectName: "storyTitle"
+                width: parent.width
+                text: row.model.highlightedTitle || row.model.title || ""
+                textFormat: row.model.highlightedTitle ? Text.StyledText : Text.PlainText
+                color: row.model.isRead ? Theme.foreground : Theme.brightForeground
+                font.family: Style.desktop.uiFamily
+                font.pixelSize: Style.px(13)
+                font.weight: row.model.highlightedTitle && text.includes("<b>") ? Font.Normal : Font.DemiBold
+                wrapMode: Text.Wrap
+                maximumLineCount: 2
+                elide: Text.ElideRight
+            }
+            Text {
+                objectName: "storySummary"
+                width: parent.width
+                visible: text.length > 0 && title.lineCount === 1
+                text: row.model.summary || ""
+                textFormat: Text.PlainText
+                color: row.secondary
+                font: Style.desktop.label.font
+                elide: Text.ElideRight
+                maximumLineCount: 1
+            }
         }
-        Icon { id: star; anchors.right: parent.right; anchors.rightMargin: 10; y: 10; source: Icons.star; size: 14; color: Theme.yellow
-               opacity: row.model.isStarred ? 1 : 0; Behavior on opacity { NumberAnimation { duration: Style.d(Style.dot) } } }
-        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.withAlpha(Theme.foreground, 0.08) }
+        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.withAlpha(Theme.foreground, 0.10) }
 
         TapHandler { acceptedButtons: Qt.LeftButton; onTapped: row.activated() }
         TapHandler { acceptedButtons: Qt.RightButton; onTapped: eventPoint => row.menuRequested(eventPoint.position.x, eventPoint.position.y) }

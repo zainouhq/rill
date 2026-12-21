@@ -106,9 +106,16 @@ TestCase {
         const focused = pane === 2 ? list : view
         tryCompare(win, "active", true)
         tryCompare(focused, "activeFocus", true)
-        const inset = Array.from(focused.children).find(child => child instanceof FocusInset)
-        verify(inset && inset.active)
-        compare(inset.height, Style.desktop.focusWidth)
+        if (pane === 2) {
+            const edge = findChild(rows.currentItem, "storyEdge")
+            verify(edge && edge.active)
+            compare(edge.width, Style.desktop.rowEdge)
+            compare(edge.height, rows.currentItem.height)
+        } else {
+            const inset = Array.from(focused.children).find(child => child instanceof FocusInset)
+            verify(inset && inset.active)
+            compare(inset.height, Style.desktop.focusWidth)
+        }
         compare(win.color, Theme.background)
         compare(win.font.family, Style.desktop.uiFamily)
         compare(win.font.pixelSize, Style.px(13))
@@ -125,7 +132,7 @@ TestCase {
     }
     function checkProfileText(win) {
         const list = win.parts.list
-        const search = Array.from(list.children).find(child => child instanceof SearchField)
+        const search = findChild(list, "exactSearch").parent
         const input = Array.from(search.children).find(child => child instanceof TextInput)
         const entry = findChild(list.contextMenu, "goToFeed")
         const toolbar = findChild(win.parts.view, "articleToolbar")
@@ -166,10 +173,13 @@ TestCase {
         appearance(false, 12)
         checkReader(win, lead, 2)
         compare(Style.desktop.platform, "omarchy")
-        compare(Style.rowHeight, 84)
+        compare(Style.rowHeight, 79)
         capture(win, "light")
         appearance(true, 12)
         const rows = checkReader(win, lead, 2)
+        tryVerify(() => rows.itemAtIndex(8) && rows.itemAtIndex(8).y + rows.itemAtIndex(8).height <= rows.contentY + rows.height)
+        compare(rows.y, 49)
+        compare(rows.height, 9 * 79)
         capture(win, "dark")
         // Keep the illustrated story open while showing the longest rows.
         rows.positionViewAtEnd()
@@ -189,7 +199,7 @@ TestCase {
         compare(Style.desktop.platform, "omarchy")
         appearance(true, 20)
         checkReader(win, lead, 2)
-        compare(Style.rowHeight, 140)
+        compare(Style.rowHeight, 132)
         capture(win, "large")
         appearance(true, 12)
         win.width = 900
@@ -207,7 +217,7 @@ TestCase {
 
         appearance(true, 9)
         checkReader(win, lead, 3)
-        compare(Style.rowHeight, 84)
+        compare(Style.rowHeight, 79)
         const toolbar = findChild(win.parts.view, "articleToolbar")
         for (const group of toolbar.children) {
             for (const button of group.children) {

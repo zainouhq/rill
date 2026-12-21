@@ -1,7 +1,7 @@
 import QtQuick
 import Rill
 
-// A 1 px divider with an 8 px grab area. `value` is the width of the pane to its LEFT.
+// A 1 px divider with extra grab space on both sides. `value` is the width of the pane to its LEFT.
 Item {
     id: splitter
     property int value: 0
@@ -16,11 +16,16 @@ Item {
     width: 1
     property int startValue: 0
 
+    // Drag from the displayed width, even if a narrow window capped the saved width.
+    function startDrag() {
+        startValue = Math.min(value, maximum)
+        dragValue = startValue
+    }
+
     // Runs the same start/translate/release sequence as the DragHandler, for tests that
     // cannot easily synthesize a real drag gesture against this thin grab area.
     function simulateDrag(dx) {
-        startValue = value
-        dragValue = value
+        startDrag()
         dragValue = Math.max(minimum, Math.min(maximum, startValue + Math.round(dx)))
         committed(dragValue)
     }
@@ -35,14 +40,14 @@ Item {
     }
     Item {
         anchors { top: parent.top; bottom: parent.bottom; horizontalCenter: parent.horizontalCenter }
-        width: 9
+        width: splitter.width + 2 * Style.splitterMargin
         HoverHandler { id: hover; cursorShape: Qt.SplitHCursor }
         DragHandler {
             id: handler
             target: null
             xAxis.enabled: true; yAxis.enabled: false
             onActiveChanged: {
-                if (active) { splitter.startValue = splitter.value; splitter.dragValue = splitter.value }
+                if (active) splitter.startDrag()
                 else splitter.committed(splitter.dragValue)
             }
             onTranslationChanged: if (active) splitter.dragValue = Math.max(splitter.minimum, Math.min(splitter.maximum, splitter.startValue + Math.round(translation.x)))

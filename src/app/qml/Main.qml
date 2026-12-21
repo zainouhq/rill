@@ -41,6 +41,16 @@ ApplicationWindow {
 
     onModeChanged: { overlayOpen = false; ensureFocusVisible() }
     onSidebarCollapsedChanged: App.settings.sidebarCollapsed = sidebarCollapsed
+    // Tab can cross panes without going through moveFocus. Keep the button's
+    // own Enter/Space handling, but send navigation keys to its pane.
+    onActiveFocusItemChanged: {
+        if (!(activeFocusItem instanceof ToolButton || activeFocusItem instanceof TextInput) || modal || browserOpen) return
+        for (let item = activeFocusItem; item; item = item.parent) {
+            if (item === sidebar) { focusedPane = 1; return }
+            if (item === articleList) { focusedPane = 2; return }
+            if (item === articleView) { focusedPane = 3; return }
+        }
+    }
 
     function visiblePanes() {
         if (mode === 1) return [stackDepth]
@@ -117,8 +127,12 @@ ApplicationWindow {
         sidebarCollapsed = !sidebarCollapsed
         ensureFocusVisible(!sidebarCollapsed ? 1 : focusedPane === 1 ? 2 : focusedPane)
     }
+    function openSearch() { ensureFocusVisible(2); articleList.focusSearch() }
+    function toggleSettings() { if (settingsPage.open) settingsPage.close(); else settingsPage.show() }
     // J/K: the next / previous account, sidebar row or article, by focused pane.
     function step(d) {
+        if ((focusedPane === 1 && !sidebar.activeFocus) || (focusedPane === 2 && !articleList.activeFocus))
+            focusPane(focusedPane)
         if (focusedPane === 0) { if (d > 0) accountsPane.next(); else accountsPane.previous() }
         else if (focusedPane === 1) browseSidebar(d)
         else if (d > 0) articleList.next(); else articleList.previous()
@@ -140,7 +154,8 @@ ApplicationWindow {
         // Tab and assistive Press actions can reach panes behind a dialog, overlay or stack.
         enabled: !win.modal
         readonly property var exposed: win.visiblePanes()
-        anchors { left: parent.left; right: parent.right; top: parent.top; bottom: footer.top }
+        anchors.fill: parent
+        anchors.bottomMargin: win.mode === 1 ? footer.height : 0
 
         // Persisted widths are capped so the article pane keeps Style.articleMin (spec §13) at any
         // window width: the list gives way first, then the sidebar, then the accounts pane. The
@@ -201,6 +216,9 @@ ApplicationWindow {
             // move the selection, so subscriptions can be browsed; Enter then opens the list.
             onViewSelected: function(kind, id) { if (!win.browsingSidebar && win.mode !== 3) win.ensureFocusVisible(2) }
             onReorderStarted: win.focusPane(1)
+            onSubscribeRequested: addFeed.show()
+            onRefreshRequested: App.refresh()
+            onSettingsRequested: win.toggleSettings()
             onManageRequested: function(kind, itemId, removing, parentId) { editor.begin(kind, itemId, removing, parentId) }
             onTagManageRequested: function(tagId, removing) { tagEditor.begin(tagId, removing) }
             Behavior on x { enabled: panes.animate; NumberAnimation { duration: Style.d(win.mode === 1 ? Style.stackPush : win.mode === 2 ? Style.overlaySlide : Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
@@ -211,11 +229,15 @@ ApplicationWindow {
         ArticleList {
             id: articleList
             enabled: panes.exposed.includes(2)
+            viewTitle: sidebar.viewTitle
+            onSearchRequested: win.openSearch()
             x: panes.paneX(2) + articleList.dragOffset; width: panes.paneW(2); height: parent.height
             opacity: panes.paneOpacity(2); clip: true
             paneFocused: win.focusedPane === 2
             paneExposed: enabled && !settingsPage.visible
             stackMode: win.mode === 1
+            // Clicking a story returns the keys to the list, except when following links in Website mode.
+            onFocusRequested: if (!win.browserOpen) win.ensureFocusVisible(2)
             onArticleActivated: function(id) { win.showArticle(id) }
             onPopRequested: win.popStack()
             Behavior on x { enabled: panes.animate; NumberAnimation { duration: Style.d(win.mode === 1 ? Style.stackPush : Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
@@ -225,7 +247,8 @@ ApplicationWindow {
         ArticleView {
             id: articleView
             enabled: panes.exposed.includes(3)
-            x: panes.paneX(3) + articleView.dragOffset; width: panes.paneW(3); height: parent.height
+            x: panes.paneX(3) + articleView.dragOffset; width: panes.paneW(3)
+            height: parent.height - (win.mode === 1 ? 0 : footer.height)
             opacity: panes.paneOpacity(3); clip: true
             paneFocused: win.focusedPane === 3
             stackMode: win.mode === 1
@@ -258,7 +281,11 @@ ApplicationWindow {
                        // an unreachably tiny width; the persisted width still clamps to the real
                        // minimum so expanding it again lands somewhere sane.
                        onCommitted: function(v) {
-                           if (v < Style.sidebarMin) { win.sidebarCollapsed = true; App.settings.sidebarWidth = Style.sidebarMin }
+                           if (v < Style.sidebarMin) {
+                               win.sidebarCollapsed = true
+                               App.settings.sidebarWidth = Style.sidebarMin
+                               win.ensureFocusVisible()
+                           }
                            else App.settings.sidebarWidth = v
                        } }
         PaneSplitter { id: listSplit; visible: win.mode !== 1; x: panes.paneX(3) - 1; height: parent.height; z: 3
@@ -269,18 +296,26 @@ ApplicationWindow {
     // ---- footer -----------------------------------------------------------------
     Rectangle {
         id: footer
-        anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
-        height: Style.footerHeight
+        // Keep sync status under the reader. A status update never changes list capacity.
+        anchors { left: parent.left; leftMargin: win.mode === 1 ? 0 : articleView.x; right: parent.right; bottom: parent.bottom }
+        visible: App.syncing || App.statusMessage !== "" || App.pendingCount > 0
+        height: visible ? Style.footerHeight : 0
         color: Theme.darkBackground
-        Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: Theme.withAlpha(Theme.foreground, Style.borderAlpha) }
+        Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: Style.divider }
         Text {
-            anchors.verticalCenter: parent.verticalCenter; x: 12
-            width: parent.width - 24; elide: Text.ElideRight
-            text: App.syncing ? "Refreshing…" : (App.statusMessage + (App.pendingCount > 0 ? "  ·  " + App.pendingCount + " pending" : ""))
-            leftPadding: App.syncing ? refreshIcon.width + 6 : 0
+            anchors { left: parent.left; right: pending.left; margins: 12; verticalCenter: parent.verticalCenter }
+            elide: Text.ElideRight
+            text: App.syncing ? "Refreshing…" : App.statusMessage
             textFormat: Text.PlainText
-            color: Theme.darkForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(11)
-            Icon { id: refreshIcon; visible: App.syncing; anchors.verticalCenter: parent.verticalCenter; source: Icons.refresh; size: 14; color: Theme.darkForeground }
+            leftPadding: App.syncing ? refreshIcon.width + 6 : 0
+            color: Theme.lightForeground; font: Style.desktop.metadata.font
+            Icon { id: refreshIcon; visible: App.syncing; anchors.verticalCenter: parent.verticalCenter; source: Icons.refresh; size: 14; color: Theme.lightForeground }
+        }
+        Text {
+            id: pending
+            anchors { right: parent.right; rightMargin: 12; verticalCenter: parent.verticalCenter }
+            text: App.pendingCount > 0 ? App.pendingCount + " pending" : ""
+            color: Theme.foreground; font: Style.desktop.metadata.font
         }
     }
 
@@ -438,17 +473,17 @@ ApplicationWindow {
     Shortcut { sequences: ["C"]; enabled: win.keysEnabled; onActivated: articleList.clearRead() }
     Shortcut { sequence: "Ctrl+Z"; autoRepeat: false; enabled: win.keysEnabled; onActivated: App.undoMarkRead() }
     Shortcut { sequences: ["A"]; autoRepeat: false; enabled: win.keysEnabled; onActivated: win.markAllRead() }
-    Shortcut { sequences: ["/"]; enabled: win.keysEnabled; onActivated: { win.ensureFocusVisible(2); articleList.focusSearch() } }
-    Shortcut { sequences: ["Ctrl+F"]; enabled: !win.modal; onActivated: { win.ensureFocusVisible(2); articleList.focusSearch() } }
+    Shortcut { sequences: ["/"]; enabled: win.keysEnabled; onActivated: win.openSearch() }
+    Shortcut { sequences: ["Ctrl+F"]; enabled: !win.modal; onActivated: win.openSearch() }
     Shortcut { sequence: "Ctrl+Shift+N"; enabled: win.keysEnabled; onActivated: editor.begin(4, 0, false, 0) }
     Shortcut { sequence: "Ctrl+M"; enabled: win.arrowsEnabled && win.focusedPane === 1; onActivated: sidebar.startMove(App.sidebar.rowForView(App.viewKind, App.viewId)) }
     Shortcut { sequence: "F2"; enabled: win.arrowsEnabled && win.focusedPane === 1; onActivated: sidebar.manageCurrent(false) }
     Shortcut { sequence: "Delete"; enabled: win.arrowsEnabled && win.focusedPane === 1; onActivated: sidebar.manageCurrent(true) }
     Shortcut { sequences: ["Ctrl+N", "Meta+N"]; enabled: !win.modal; onActivated: addFeed.show() }
     // The view-mode switch, left to right: Starred, Unread, All.
-    Shortcut { sequences: ["Ctrl+1"]; enabled: !win.modal; onActivated: App.viewMode = 2 }
-    Shortcut { sequences: ["Ctrl+2"]; enabled: !win.modal; onActivated: App.viewMode = 1 }
-    Shortcut { sequences: ["Ctrl+3"]; enabled: !win.modal; onActivated: App.viewMode = 0 }
+    Shortcut { sequences: ["Ctrl+1"]; enabled: !win.modal; onActivated: articleList.viewSwitch.selectMode(2) }
+    Shortcut { sequences: ["Ctrl+2"]; enabled: !win.modal; onActivated: articleList.viewSwitch.selectMode(1) }
+    Shortcut { sequences: ["Ctrl+3"]; enabled: !win.modal; onActivated: articleList.viewSwitch.selectMode(0) }
     Shortcut { sequences: ["Ctrl+L"]; enabled: !win.modal; onActivated: addUrl.show() }
     // Also above Settings; the popup itself is a dialog, so this is what closes it again. "?" is
     // Shift+/ on most layouts and platforms differ in whether the event keeps the Shift, so both
@@ -457,13 +492,13 @@ ApplicationWindow {
     Shortcut { sequences: ["?", "Shift+?"]; enabled: !win.typing && (!dialogs.dialogOpen || shortcutsDlg.open)
                onActivated: win.toggleShortcuts(); onActivatedAmbiguously: win.toggleShortcuts() }
     // Dialogs first: one opened from Settings sits above it and must close before Settings does.
-    Shortcut { sequences: ["Ctrl+,"]; enabled: !dialogs.dialogOpen; onActivated: settingsPage.open ? settingsPage.close() : settingsPage.show() }
+    Shortcut { sequences: ["Ctrl+,"]; enabled: !dialogs.dialogOpen; onActivated: win.toggleSettings() }
     // An open context menu closes on Escape itself, without also going back a pane.
     Shortcut { autoRepeat: false; sequences: ["Escape"]; enabled: !sidebar.pendingDrag && !win.menuOpen; onActivated: {
         if (shortcutsDlg.open) shortcutsDlg.close(); else if (addFeed.open) addFeed.close(); else if (addUrl.open) addUrl.close(); else if (confirm.open) confirm.close(); else if (editor.open) editor.close(); else if (freshRss.open) freshRss.close(); else if (miniflux.open) miniflux.close()
         else if (tagsDlg.open) tagsDlg.close(); else if (tagEditor.open) tagEditor.close(); else if (highlightsDlg.open) highlightsDlg.close()
         else if (settingsPage.open) settingsPage.close()
-        else if (articleList.searchOpen) { articleList.closeSearch(); win.focusPane(2) }
+        else if (articleList.searchOpen) { articleList.closeSearch(); win.ensureFocusVisible(2) }
         else if (win.typing) win.focusPane(win.focusedPane)
         else win.popStack() } }
 
