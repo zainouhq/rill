@@ -17,6 +17,9 @@
 #include <QWebEngineUrlScheme>
 #include <QWebEngineUrlSchemeHandler>
 #include <algorithm>
+#ifdef Q_OS_WIN
+#include "WindowsFile.h"
+#endif
 
 namespace rill {
 
@@ -106,11 +109,18 @@ void OfflineImageCache::registerScheme() {
 }
 
 QString OfflineImageCache::directoryFor(const QString& cacheRoot, const QString& libraryPath) {
-    // The same library by any of its paths (a symlink, a relative --db) shares its copies.
-    const QFileInfo info(libraryPath);
-    const QString canonical = info.canonicalFilePath();
-    const QString path = libraryPath == u":memory:" ? libraryPath : !canonical.isEmpty() ? canonical : info.absoluteFilePath();
-    const QByteArray id = QCryptographicHash::hash(path.toUtf8(), QCryptographicHash::Sha256).toHex().left(16);
+    // A hard link can become the name SQLite uses after a clean restart. Its
+    // images still belong to the same library, even when opened offline.
+    QString key;
+#ifdef Q_OS_WIN
+    if (libraryPath != u":memory:") key = windowsFileId(libraryPath);
+#endif
+    if (key.isEmpty()) {
+        const QFileInfo info(libraryPath);
+        const QString canonical = info.canonicalFilePath();
+        key = libraryPath == u":memory:" ? libraryPath : !canonical.isEmpty() ? canonical : info.absoluteFilePath();
+    }
+    const QByteArray id = QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha256).toHex().left(16);
     return cacheRoot + u"/offline-images/"_s + QString::fromLatin1(id);
 }
 
@@ -298,6 +308,9 @@ void OfflineImageCache::startNext() {
         finished(m_running.takeAt(ready - m_running.cbegin()));
     }
     while (m_running.size() < kParallel && !m_queue.isEmpty()) {
+        // A stalled fill can hold even its completed replies. Leave one slot
+        // for the next page the reader opens, within the same memory limit.
+        if (m_running.size() == kParallel - 1 && m_queue.first().mode == Mode::Fill) break;
         Job job = m_queue.takeFirst();
         QNetworkRequest request(job.url);
         request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);

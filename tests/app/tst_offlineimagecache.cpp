@@ -9,6 +9,9 @@
 #include "reader/OfflineImageCache.h"
 #include "store/Store.h"
 #include "theme/ThemeProvider.h"
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
 
 using namespace rill;
 using namespace Qt::StringLiterals;
@@ -41,8 +44,8 @@ class tst_offlineimagecache : public QObject {
         qint64 account = 0, feed = 0;
         std::unique_ptr<OfflineImageCache> cache;
 
-        Fixture() {
-            if (!store.open(":memory:")) qFatal("store");
+        explicit Fixture(const QString& database = ":memory:") {
+            if (!store.open(database)) qFatal("store");
             AccountRecord a; a.kind = "readlater"; a.name = "Read Later";
             account = store.addAccount(a);
             FeedRecord f; f.accountId = account; f.url = "rill:readlater"; f.title = "Read Later";
@@ -80,6 +83,50 @@ class tst_offlineimagecache : public QObject {
     };
 
 private slots:
+#ifdef Q_OS_WIN
+    void cleanHardLinkReopenKeepsOfflineImages() {
+        QTemporaryDir root;
+        const auto first = root.filePath("one.db"), alias = root.filePath("two.db"), other = root.filePath("other.db");
+        const auto directory = [&](const QString& name) { return OfflineImageCache::directoryFor(root.path(), name); };
+        qint64 id, account;
+        QUrl image;
+        {
+            Fixture f(first);
+            f.cache = std::make_unique<OfflineImageCache>(f.store, &f.nam, directory(first));
+            id = f.save("/page", "<img src='/img/a.gif'>", 100);
+            account = f.account;
+            image = QUrl(f.url("/img/a.gif"));
+            f.turnOn();
+            QVERIFY(f.settle());
+            QCOMPARE(f.cache->imageCount(), 1);
+        }
+        QVERIFY(!QFileInfo::exists(first + "-wal"));
+        QVERIFY(CreateHardLinkW(qUtf16Printable(alias), qUtf16Printable(first), nullptr));
+        QVERIFY(QFile(other).open(QIODevice::WriteOnly));
+        QVERIFY(directory(first) != directory(other));
+        Store store;
+        QVERIFY(store.open(alias));
+        OfflineImageCache offline(store, nullptr, directory(alias));
+        offline.restore(true, false, 10000);
+        const auto article = store.article(id);
+        QVERIFY(article);
+        const auto local = offline.localUrl(account, image);
+        QVERIFY(!local.isEmpty());
+        ArticleDocumentOptions opt;
+        opt.localImage = [&](const QUrl& url) { return offline.localUrl(account, url).toString(); };
+        ThemeProvider theme(root.path());
+        QVERIFY(articleDocument(article->contentHtml, QUrl(article->url), theme, opt).contains(local.toString()));
+        {
+            auto copy = offline.open(local);
+            QVERIFY(copy);
+            QCOMPARE(copy->file->readAll(), gif(1000, 'a'));
+        }
+        offline.clear();
+        QVERIFY(filesUnder(directory(first)).isEmpty());
+        QVERIFY(filesUnder(directory(alias)).isEmpty());
+    }
+#endif
+
     void normalizesAddresses() {
         const QUrl base("https://example.com/posts/one.html");
         QCOMPARE(normalizedImageUrl(QUrl("HTTPS://Example.COM:443/a/../img.png#frag")), QUrl("https://example.com/img.png"));
@@ -224,6 +271,32 @@ private slots:
         QTest::addColumn<QString>("order");
         for (const char* order : {"sab", "sba", "asb", "abs", "bsa", "bas"})
             QTest::newRow(order) << QString::fromLatin1(order);
+    }
+
+    void foregroundPageDoesNotWaitForStalledFill() {
+        Fixture f;
+        f.server.routeStatic("/img/wanted.gif", 200, gif(1000), {{"Content-Type", "image/gif"}});
+        const auto wanted = f.save("/wanted", "<img src='/img/wanted.gif'>", 100);
+        f.save("/newest", "<img src='/img/a.gif'><img src='/img/b.gif'><img src='/img/c.gif'><img src='/img/shared.gif'>", 200);
+        f.server.holdResponses = true;
+        QSignalSpy finished(&f.nam, &QNetworkAccessManager::finished);
+        f.turnOn();
+        const auto& requests = f.server.requests;
+        const auto first = [](const auto& r) { return r.path == "/img/a.gif"; };
+        QTRY_VERIFY(f.server.held.size() >= 3 && std::any_of(requests.cbegin(), requests.cend(), first));
+        f.server.holdResponses = false;
+        const auto stalled = std::find_if(requests.cbegin(), requests.cend(), first) - requests.cbegin();
+        for (qsizetype i = 0; i < f.server.held.size(); ++i)
+            if (i != stalled) f.server.held[i]();
+        QTRY_VERIFY(finished.size() >= 2);
+        QCOMPARE(f.cache->imageCount(), 0);
+        f.cache->cachePage(wanted);
+        QTRY_VERIFY(!f.cache->localUrl(f.account, QUrl(f.url("/img/wanted.gif"))).isEmpty());
+        QCOMPARE(f.cache->imageCount(), 1);
+        f.server.held[stalled]();
+        QVERIFY(f.settle());
+        QCOMPARE(f.imageRequests(), 5);
+        QCOMPARE(f.cache->imageCount(), 5);
     }
 
     void fillFollowsSaveOrder() {
