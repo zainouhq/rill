@@ -2613,6 +2613,34 @@ TestCase {
         compare(win.currentArticleId, read)
         compare(p.view.info.title, title)
     }
+    // The feed opens at its top even when it lists the open article far down.
+    function test_goToFeedOfAnotherArticleStartsAtTheTop() {
+        const win = makeWin(1400, true)
+        const p = win.parts
+        activate(win)
+        const feed = TestSeed.addFeedWithUnread(300)
+        verify(feed > 0)
+        try {
+            App.selectView(3, 0)
+            const rows = []
+            for (let i = 0; i < App.articles.count; ++i) if (App.articleDetails(App.articles.articleIdAt(i)).feedId == feed) rows.push(i)
+            verify(rows.length > 121)
+            p.list.activate(rows[120])
+            const read = win.currentArticleId
+            let view = null
+            for (let i = 0; i < p.list.children.length; ++i) if (p.list.children[i].model === App.articles) view = p.list.children[i]
+            verify(view)
+            tryVerify(() => view.contentY > view.originY)
+            p.list.goToFeed(App.articles.articleIdAt(rows[119]))
+            compare(App.viewKind, 5)
+            tryCompare(App.articles, "count", 200)
+            wait(50)
+            compare(view.contentY, view.originY)
+            compare(win.currentArticleId, read)
+        } finally {
+            TestSeed.removeFeed(feed)
+        }
+    }
     // In stack mode Escape goes back a pane; with the article menu open it only closes the menu.
     function test_escapeClosesOnlyTheArticleMenu() {
         const win = makeWin(600, true)
