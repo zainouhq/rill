@@ -6,6 +6,7 @@ Rectangle {
     id: pane
     color: Theme.background
     property bool paneFocused: false
+    property bool showPrompt: true
     property var articleId: 0
     property var info: ({})
     // Deleted or pruned while open: nothing to show or act on until the next selection.
@@ -841,8 +842,9 @@ Rectangle {
             HoverHandler { cursorShape: Qt.PointingHandCursor }
         }
         Text {
+            objectName: "articlePrompt"
             anchors.centerIn: parent
-            visible: pane.articleId <= 0
+            visible: pane.articleId <= 0 && pane.showPrompt
             text: "Select an article"
             color: Theme.darkForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13)
         }

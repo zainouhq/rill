@@ -233,6 +233,7 @@ public:
     // Writes `content` to a file in the test's temporary directory and returns its path.
     Q_INVOKABLE QString writeTempFile(const QString& name, const QString& content) {
         QFile file(QDir(m_themeDir).filePath(name));
+        if (!QDir().mkpath(QFileInfo(file).absolutePath())) return {};
         if (!file.open(QIODevice::WriteOnly)) return {};
         file.write(content.toUtf8());
         return file.fileName();
@@ -257,6 +258,17 @@ public:
         return id && m_store.upsertFeed(feed) ? id : 0;
     }
 
+    // Exercise a real first launch in the shared in-memory library. Re-create the
+    // seed's IDs for later tests even if an assertion stops a first-launch test.
+    Q_INVOKABLE void setSeedSubscriptions(bool present) {
+        if (present) {
+            m_seedIds = seed(m_store);
+            return;
+        }
+        for (const auto id : std::as_const(m_seedIds))
+            if (const auto article = m_store.article(id)) m_store.removeFeed(article->feedId);
+        m_seedIds.clear();
+    }
     Q_INVOKABLE void resetArticles() {
         for (int i = 0; i < m_seedIds.size(); ++i) {
             m_store.setStarred(m_seedIds[i], false);

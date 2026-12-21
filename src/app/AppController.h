@@ -7,6 +7,7 @@
 #include <QObject>
 #include <QSet>
 #include <QTimer>
+#include <QUrl>
 #include <optional>
 #include <QVariantMap>
 #include "Settings.h"
@@ -39,6 +40,8 @@ class AppController : public QObject {
     Q_PROPERTY(int viewKind READ viewKind NOTIFY viewChanged)
     Q_PROPERTY(QVariant viewId READ viewKey NOTIFY viewChanged)
     Q_PROPERTY(int viewMode READ viewMode WRITE setViewMode NOTIFY viewModeChanged)
+    Q_PROPERTY(bool hasSubscriptions READ hasSubscriptions NOTIFY articleDetailsChanged)
+    Q_PROPERTY(bool hasSavedItems READ hasSavedItems NOTIFY articleDetailsChanged)
     // Rules that hide articles: {id, pattern, regex, title, summary, enabled}, oldest first.
     Q_PROPERTY(QVariantList hideRules READ hideRules NOTIFY hideRulesChanged)
 public:
@@ -66,6 +69,8 @@ public:
     // The Starred / Unread / All switch (rill::ViewFilter), persisted in Settings.
     int viewMode() const { return int(m_view.filter); }
     void setViewMode(int mode);
+    bool hasSubscriptions() const { return m_sidebar.hasSubscriptions(); }
+    bool hasSavedItems() const;
 
     Q_INVOKABLE void selectView(int viewKind, const QVariant& idValue);
     Q_INVOKABLE void refresh();
@@ -128,6 +133,8 @@ public:
     Q_INVOKABLE int refreshFolder(const QVariant& folderId);
     // Whether refreshFolder() can fetch anything for the folder's account.
     Q_INVOKABLE bool canRefreshFolder(const QVariant& folderId);
+    // FileDialog returns a URL, including drive letters and escaped characters.
+    Q_INVOKABLE QString localFilePath(const QUrl& url) const { return url.toLocalFile(); }
     // Imports into Local at once, as the command line and desktop launch do.
     Q_INVOKABLE QString importOpml(const QString& path, bool refreshAfter = true);
     // One account's subscriptions as OPML, Local when accountId is null. Remote accounts leave out

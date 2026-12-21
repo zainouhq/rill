@@ -159,7 +159,7 @@ Dialog {
     }
     Row {
         spacing: 8; anchors.right: parent.right
-        ToolButton { iconSource: Icons.check; label: "Done (Esc)"; onClicked: dlg.close() }
-        ToolButton { iconSource: Icons.plus; label: "Add (Enter)"; active: true; enabled: field.text.trim() !== "" || dlg.picked >= 0; onClicked: dlg.add() }
+        Dialog.Action { glyph: "Done"; label: "Done (Esc)"; onClicked: dlg.close() }
+        Dialog.Action { glyph: "Add"; label: "Add (Enter)"; active: true; enabled: field.text.trim() !== "" || dlg.picked >= 0; onClicked: dlg.add() }
     }
 }

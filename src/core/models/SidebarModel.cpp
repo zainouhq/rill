@@ -286,6 +286,7 @@ void SidebarModel::rebuild() {
     m_folderOf.clear();
     m_parentOf.clear();
     m_feedIds.clear();
+    m_hasSubscriptions = false;
     m_folderIds.clear();
     m_localAccounts.clear();
     m_readLaterAccount = 0;
@@ -314,6 +315,7 @@ void SidebarModel::rebuild() {
         }
         for (auto [parent, feeds] : tree.feeds.asKeyValueRange()) {
             for (const auto& f : feeds) {
+                m_hasSubscriptions = true;
                 if (included) m_feedIds.insert(f.id);
                 if (!f.lastError.isEmpty()) m_failing.insert(f.id);
                 if (parent) m_folderOf.insert(f.id, parent);

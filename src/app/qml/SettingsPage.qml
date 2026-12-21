@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Dialogs
 import Rill
@@ -11,6 +12,8 @@ FocusScope {
     signal removeAccount(var accountId)
     signal editHideRule(var rule)          // null adds a rule
     signal importRequested(string path)    // the OPML file to preview before importing
+    signal fileCancelled()
+    readonly property bool choosingFile: importDialog.visible || exportDialog.visible
     signal closed()
     anchors.fill: parent
     visible: open || opacity > 0
@@ -18,7 +21,20 @@ FocusScope {
     z: 55
     Behavior on opacity { NumberAnimation { duration: Style.d(Style.fade) } }
     // forceActiveFocus() on the page later (e.g. after a dialog opened from here closes) returns to the last focused control.
-    function show() { fontField.text = App.settings.readingFont; hiddenCount = App.hideRuleSummary().hidden; refreshExports(); open = true; content.forceActiveFocus() }
+    function show() {
+        fontField.text = App.settings.readingFont
+        hiddenCount = App.hideRuleSummary().hidden
+        refreshExports()
+        open = true
+        Style.scrollToY(content, 0)
+        content.forceActiveFocus()
+    }
+    function showAccounts() {
+        show()
+        jumpTo(accountsSection, addFresh)
+        revealFocus()
+    }
+    function chooseImport() { importDialog.open() }
     property var exportChoices: []
     // Unread counts change the accounts model all the time. Rebuild the export rows, and lose
     // keyboard focus on them, only when an account is added, removed or renamed.
@@ -39,24 +55,72 @@ FocusScope {
     function choiceWidth(glyph) { return Math.max(Style.fit(36), Math.ceil(buttonFont.advanceWidth(glyph)) + 16) }
     function megabytes(bytes) { return bytes > 0 && bytes < 100 * 1024 ? "under 0.1 MB" : (bytes / (1024 * 1024)).toFixed(1) + " MB" }
 
-    // Tab order: every visible, enabled tab stop on the page, wrapping, so focus never reaches the panes behind.
-    function focusStep(step) {
-        const stops = []
-        ;(function walk(it) { for (let i = 0; i < it.children.length; ++i) { const c = it.children[i]; if (!c.visible || !c.enabled) continue; if (c.activeFocusOnTab) stops.push(c); walk(c) } })(page)
-        if (stops.length === 0) return true
-        const i = stops.findIndex(s => s.activeFocus)
-        const next = stops[i < 0 ? (step > 0 ? 0 : stops.length - 1) : (i + step + stops.length) % stops.length]
+    component Choice: ToolButton {
+        width: page.choiceWidth(glyph)
+        height: Math.max(28, Math.ceil(buttonFont.height) + 8)
+        accentText: active && Qt.colorEqual(Theme.accent, Style.activeButtonText(Theme.background))
+        Accessible.role: Accessible.RadioButton
+        Accessible.checked: active
+        Accessible.onToggleAction: Accessible.pressAction()
+    }
+    component Section: Column {
+        required property string title
+        width: parent.width
+    }
+    component Heading: Text {
+        width: parent.width
+        color: Theme.brightForeground
+        font.family: Style.desktop.uiFamily
+        font.pixelSize: Style.px(15)
+        font.bold: true
+        wrapMode: Text.Wrap
+        bottomPadding: 8
+    }
+    readonly property var sections: [general, reading, hidden, accountsSection, files, shortcuts]
+    // Keep keyboard navigation stable while a resize reflows the rows above
+    // the focused control. When focus is in the header, follow the viewport.
+    readonly property int currentSection: {
+        for (let p = page.activeFocus ? Window.activeFocusItem : null; p; p = p.parent) {
+            const index = sections.indexOf(p)
+            if (index >= 0) return index
+        }
+        for (let i = sections.length - 1; i > 0; --i)
+            if (content.contentY >= sections[i].y - 8) return i
+        return 0
+    }
+    function jumpTo(section, target) {
+        column.forceLayout()
+        Style.scrollToY(content, section.y)
+        content.forceActiveFocus()
+        // Help has no editable controls. Keep the section key focused for paging.
+        const next = target || Style.tabTarget(section, 1) || navigation.itemAt(sections.indexOf(section))
         next.forceActiveFocus(Qt.TabFocusReason)
-        if (next === closeButton) return true
-        const y = next.mapToItem(content.contentItem, 0, 0).y   // scroll the stop into view
-        let cy = content.contentY
-        if (y < cy) cy = y - 8; else if (y + next.height > cy + content.height) cy = y + next.height - content.height + 8
-        content.contentY = Math.max(0, Math.min(cy, content.contentHeight - content.height))
+        Style.reveal(content, next)
+    }
+    function moveSection(step) {
+        jumpTo(sections[(currentSection + step + sections.length) % sections.length])
+    }
+    Shortcut { sequence: "Ctrl+PgUp"; enabled: page.open && page.enabled; autoRepeat: false; onActivated: page.moveSection(-1) }
+    Shortcut { sequence: "Ctrl+PgDown"; enabled: page.open && page.enabled; autoRepeat: false; onActivated: page.moveSection(1) }
+    function focusStep(step) {
+        const next = Style.tabTarget(page, step)
+        if (!next) return true
+        next.forceActiveFocus(step > 0 ? Qt.TabFocusReason : Qt.BacktabFocusReason)
+        Style.reveal(content, next)
         return true
     }
+    function revealFocus() {
+        if (!open || !activeFocus) return
+        // Keep both providers in view after the account rows finish laying out.
+        const both = (addFresh.activeFocus || addMinifluxButton.activeFocus)
+                     && connectionOptions.height <= content.height
+        Style.reveal(content, both ? connectionOptions : Window.activeFocusItem)
+    }
+    onActiveFocusChanged: if (activeFocus) Qt.callLater(revealFocus)
+    Keys.onPressed: e => e.accepted = Style.pageKey(content, e)
     Keys.onTabPressed: e => e.accepted = focusStep(e.modifiers & Qt.ShiftModifier ? -1 : 1)
     Keys.onBacktabPressed: e => e.accepted = focusStep(-1)
-    Keys.onEscapePressed: page.close()
+    Keys.onEscapePressed: e => { if (!e.isAutoRepeat) page.close() }
 
     // A rule change rebuilds the rule rows. Keep keyboard focus on the same control.
     property int focusRule: -1
@@ -72,15 +136,26 @@ FocusScope {
     // Opaque to input: nothing in the header or margins may reach the panes behind.
     MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons; hoverEnabled: true; onWheel: w => w.accepted = true }
     Rectangle { anchors.fill: parent; color: Theme.background }
-    Rectangle {
+    Item {
+        id: frame
         anchors.fill: parent
-        anchors.margins: 0
-        color: "transparent"
-        Text { x: 32; y: 24; text: "Settings"; color: Theme.brightForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(18); font.bold: true }
+        anchors.margins: page.width < 700 ? 16 : 24
+        Text {
+            id: title
+            text: "Settings"
+            color: Theme.brightForeground
+            font.family: Style.desktop.uiFamily
+            font.pixelSize: Style.px(18)
+            font.bold: true
+        }
         Flickable {
             id: content
-            anchors { fill: parent; topMargin: 64; leftMargin: 32; rightMargin: 32; bottomMargin: 24 }
+            objectName: "settingsContent"
+            anchors { left: parent.left; right: parent.right; top: sectionsBar.bottom; topMargin: 16; bottom: parent.bottom }
+            onHeightChanged: Qt.callLater(page.revealFocus)
+            onContentHeightChanged: Qt.callLater(page.revealFocus)
             contentHeight: column.height
+            boundsBehavior: Flickable.StopAtBounds
             clip: true
             focus: true
             Column {
@@ -88,137 +163,151 @@ FocusScope {
                 width: Math.min(640, content.width)
                 spacing: 24
 
-                Column { width: parent.width; spacing: 0
-                    Text { text: "GENERAL"; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11); font.bold: true; bottomPadding: 8 }
+                Section {
+                    id: general
+                    title: "General"
+                    Heading { text: general.title }
                     SettingRow { label: "Refresh every"; hint: "0 = manual only (R)"
                         Row { spacing: 4
                             Repeater { model: [0, 5, 15, 30, 60]
-                                ToolButton { required property int modelData; width: Style.fit(36); glyph: modelData === 0 ? "off" : modelData + "m"; active: App.settings.refreshIntervalMinutes === modelData; onClicked: App.settings.refreshIntervalMinutes = modelData } } } }
+                                Choice { required property int modelData; glyph: modelData === 0 ? "off" : modelData + "m"; label: "Refresh " + (modelData === 0 ? "manually" : "every " + modelData + " minutes"); active: App.settings.refreshIntervalMinutes === modelData; onClicked: App.settings.refreshIntervalMinutes = modelData } } } }
                     SettingRow { label: "Keep read articles for"; hint: "days; starred articles are always kept"
                         Row { spacing: 4
                             Repeater { model: [7, 30, 90, 365]
-                                ToolButton { required property int modelData; width: Style.fit(40); glyph: modelData + "d"; active: App.settings.retentionDays === modelData; onClicked: App.settings.retentionDays = modelData } } } }
+                                Choice { required property int modelData; glyph: modelData + "d"; label: "Keep read articles for " + modelData + " days"; active: App.settings.retentionDays === modelData; onClicked: App.settings.retentionDays = modelData } } } }
                     SettingRow { label: "Reduce motion"; hint: "sets every animation to 0 ms"
-                        Toggle { checked: App.settings.reduceMotion; onToggled: function(c) { App.settings.reduceMotion = c } } }
+                        Toggle { label: "Reduce motion"; checked: App.settings.reduceMotion; onToggled: function(c) { App.settings.reduceMotion = c } } }
                 }
 
-                Column { width: parent.width; spacing: 0
-                    Text { text: "READING"; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11); font.bold: true; bottomPadding: 8 }
-                    SettingRow {
-                        id: styleRow
-                        label: "Reading style"
-                        hint: "Editorial uses the system serif. Classic uses the system sans-serif."
-                        Flow {
-                            spacing: 4
-                            width: Math.min(styleRow.width, page.choiceWidth("Editorial") + spacing + page.choiceWidth("Classic"))
-                            Repeater {
-                                model: ["Editorial", "Classic"]
-                                ToolButton {
-                                    required property string modelData
-                                    objectName: "readingStyle"
-                                    width: page.choiceWidth(modelData)
-                                    height: Math.max(28, Math.ceil(buttonFont.height) + 6)
-                                    glyph: modelData
-                                    label: modelData + " reading style"
-                                    active: App.settings.readingStyle === modelData.toLowerCase()
-                                    accentText: active && Qt.colorEqual(Theme.accent, Style.activeButtonText(Theme.background))
-                                    Accessible.role: Accessible.RadioButton
-                                    Accessible.checked: active
-                                    Accessible.onToggleAction: Accessible.pressAction()
-                                    onClicked: App.settings.readingStyle = modelData.toLowerCase()
+                Section {
+                    id: reading
+                    title: "Reading"
+                    Heading { text: reading.title }
+                    Grid {
+                        id: typography
+                        width: content.width
+                        columns: width >= column.width + columnSpacing + Style.fit(320) ? 2 : 1
+                        columnSpacing: 32
+                        rowSpacing: 12
+                        Column {
+                            width: column.width
+                            SettingRow {
+                                id: styleRow
+                                label: "Reading style"
+                                hint: "Editorial uses the system serif. Classic uses the system sans-serif."
+                                Flow {
+                                    spacing: 4
+                                    width: Math.min(styleRow.width, page.choiceWidth("Editorial") + spacing + page.choiceWidth("Classic"))
+                                    Repeater {
+                                        model: ["Editorial", "Classic"]
+                                        Choice {
+                                            required property string modelData
+                                            objectName: "readingStyle"
+                                            glyph: modelData
+                                            label: modelData + " reading style"
+                                            active: App.settings.readingStyle === modelData.toLowerCase()
+                                            onClicked: App.settings.readingStyle = modelData.toLowerCase()
+                                        }
+                                    }
+                                }
+                            }
+                            SettingRow { label: "Article font"; hint: "A custom family overrides the reading style. Clear it and press Enter to use the style."
+                                TextField { id: fontField; width: 220; text: App.settings.readingFont; placeholder: "Font family"; onAccepted: App.settings.readingFont = text } }
+                            SettingRow { label: "Article size"
+                                Row { spacing: 4
+                                    Repeater { model: [15, 17, 19, 21]
+                                        Choice { required property int modelData; glyph: modelData + ""; label: "Article size " + modelData + " px"; active: App.settings.readingFontSize === modelData; onClicked: App.settings.readingFontSize = modelData } } } }
+                            SettingRow { label: "Line spacing"
+                                Row { spacing: 4
+                                    Repeater { model: [140, 160, 180]
+                                        Choice { required property int modelData; objectName: "lineSpacing"; glyph: (modelData / 100).toFixed(1); label: "Line spacing " + glyph
+                                                     active: App.settings.readingLineHeight === modelData; onClicked: App.settings.readingLineHeight = modelData } } } }
+                            SettingRow { id: measureRow; label: "Column width"; hint: "characters per line; 680 px is the classic column, Fluid fills the pane"
+                                // Wraps under the label in a narrow window or with large text.
+                                Flow { spacing: 4
+                                    readonly property var choices: [{ value: 0, glyph: "680 px" }, { value: 60, glyph: "60" }, { value: 72, glyph: "72" }, { value: 84, glyph: "84" }, { value: -1, glyph: "Fluid" }]
+                                    width: Math.min(choices.reduce((sum, c) => sum + page.choiceWidth(c.glyph), 0) + spacing * (choices.length - 1), measureRow.width)
+                                    Repeater { model: parent.choices
+                                        Choice { required property var modelData; objectName: "columnWidth"; glyph: modelData.glyph
+                                                     label: modelData.value > 0 ? modelData.value + " characters per line" : modelData.value < 0 ? "As wide as the pane" : "The classic 680 px column"
+                                                     active: App.settings.readingMeasure === modelData.value; onClicked: App.settings.readingMeasure = modelData.value } } } }
+                            SettingRow { label: "Reset typography"; hint: "reading style, font, size, line spacing and column width"
+                                Dialog.Action {
+                                    objectName: "resetTypography"
+                                    glyph: "Reset"; label: "Reset article typography"
+                                    enabled: !App.settings.readingTypographyIsDefault
+                                    onClicked: {
+                                        if (!enabled) return
+                                        if (activeFocus) page.focusStep(-1)      // before this button disables itself
+                                        App.settings.resetReadingTypography()
+                                        fontField.text = App.settings.readingFont
+                                    }
                                 }
                             }
                         }
-                    }
-                    SettingRow { label: "Article font"; hint: "A custom family overrides the reading style. Clear it and press Enter to use the style."
-                        TextField { id: fontField; width: 220; text: App.settings.readingFont; placeholder: "Font family"; onAccepted: App.settings.readingFont = text } }
-                    SettingRow { label: "Article size"
-                        Row { spacing: 4
-                            Repeater { model: [15, 17, 19, 21]
-                                ToolButton { required property int modelData; width: Style.fit(36); glyph: modelData + ""; active: App.settings.readingFontSize === modelData; onClicked: App.settings.readingFontSize = modelData } } } }
-                    SettingRow { label: "Line spacing"
-                        Row { spacing: 4
-                            Repeater { model: [140, 160, 180]
-                                ToolButton { required property int modelData; objectName: "lineSpacing"; width: Style.fit(36); glyph: (modelData / 100).toFixed(1); label: "Line spacing " + glyph
-                                             active: App.settings.readingLineHeight === modelData; onClicked: App.settings.readingLineHeight = modelData } } } }
-                    SettingRow { id: measureRow; label: "Column width"; hint: "characters per line; 680 px is the classic column, Fluid fills the pane"
-                        // Wraps under the label in a narrow window or with large text.
-                        Flow { spacing: 4
-                            readonly property var choices: [{ value: 0, glyph: "680 px" }, { value: 60, glyph: "60" }, { value: 72, glyph: "72" }, { value: 84, glyph: "84" }, { value: -1, glyph: "Fluid" }]
-                            width: Math.min(choices.reduce((sum, c) => sum + page.choiceWidth(c.glyph), 0) + spacing * (choices.length - 1), measureRow.width)
-                            Repeater { model: parent.choices
-                                ToolButton { required property var modelData; objectName: "columnWidth"; width: page.choiceWidth(modelData.glyph); glyph: modelData.glyph
-                                             label: modelData.value > 0 ? modelData.value + " characters per line" : modelData.value < 0 ? "As wide as the pane" : "The classic 680 px column"
-                                             active: App.settings.readingMeasure === modelData.value; onClicked: App.settings.readingMeasure = modelData.value } } } }
-                    // What the next article looks like: font, size and line spacing as the article
-                    // renders them, wrapped at the column width where this page has room for it.
-                    Item {
-                        width: parent.width
-                        height: preview.height + columnCaption.height + 30
-                        Text {
-                            id: preview
-                            objectName: "typographyPreview"
-                            y: 12
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            readonly property int measure: App.settings.readingMeasure
-                            width: Math.min(parent.width, measure === 0 ? 680 : measure < 0 ? parent.width : Math.ceil(measure * previewFont.advanceWidth("0")))
-                            text: "Rill keeps your place in the article while the type changes. This sample uses the article font, size and line spacing, and wraps at the column width as far as this page allows."
-                            textFormat: Text.PlainText
-                            wrapMode: Text.Wrap
-                            color: Theme.foreground
-                            font.family: Style.desktop.readingFamily
-                            font.pixelSize: App.settings.readingFontSize
-                            lineHeightMode: Text.FixedHeight
-                            lineHeight: App.settings.readingFontSize * App.settings.readingLineHeight / 100
-                            FontMetrics { id: previewFont; font: preview.font }
-                        }
-                        // Wider columns do not fit this page, so their width is spelled out.
-                        Text {
-                            id: columnCaption
-                            objectName: "typographyColumn"
-                            anchors { top: preview.bottom; topMargin: 6; horizontalCenter: parent.horizontalCenter }
-                            width: parent.width
-                            horizontalAlignment: Text.AlignHCenter
-                            text: preview.measure === 0 ? "Column: 680 px"
-                                : preview.measure < 0 ? "Column: as wide as the article pane"
-                                : "Column: " + preview.measure + " characters, about " + Math.round(preview.measure * previewFont.advanceWidth("0")) + " px"
-                            textFormat: Text.PlainText
-                            wrapMode: Text.Wrap
-                            color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11)
-                        }
-                        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.withAlpha(Theme.foreground, 0.08) }
-                    }
-                    SettingRow { label: "Reset typography"; hint: "reading style, font, size, line spacing and column width"
-                        ToolButton {
-                            objectName: "resetTypography"
-                            width: page.choiceWidth(glyph)
-                            glyph: "Reset"; label: "Reset article typography"
-                            enabled: !App.settings.readingTypographyIsDefault
-                            onClicked: {
-                                if (!enabled) return
-                                if (activeFocus) page.focusStep(-1)      // before this button disables itself
-                                App.settings.resetReadingTypography()
-                                fontField.text = App.settings.readingFont
+                        Rectangle {
+                            id: sample
+                            width: typography.columns === 2 ? Math.min(720, typography.width - column.width - typography.columnSpacing) : column.width
+                            height: sampleContents.height + 32
+                            color: Theme.darkBackground
+                            border.color: Style.divider
+                            Column {
+                                id: sampleContents
+                                x: 16
+                                y: 16
+                                width: parent.width - 32
+                                spacing: 10
+                                Text { text: "Reading preview"; color: Theme.brightForeground; font: Style.desktop.title.font }
+                                Text {
+                                    id: preview
+                                    objectName: "typographyPreview"
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    readonly property int measure: App.settings.readingMeasure
+                                    width: Math.min(parent.width, measure === 0 ? 680 : measure < 0 ? parent.width : Math.ceil(measure * previewFont.advanceWidth("0")))
+                                    text: "Rill keeps your place in the article while the type changes. This sample uses the article font, size and line spacing, and wraps at the column width as far as this page allows."
+                                    textFormat: Text.PlainText
+                                    wrapMode: Text.Wrap
+                                    color: Theme.foreground
+                                    font.family: Style.desktop.readingFamily
+                                    font.pixelSize: App.settings.readingFontSize
+                                    lineHeightMode: Text.FixedHeight
+                                    lineHeight: App.settings.readingFontSize * App.settings.readingLineHeight / 100
+                                    FontMetrics { id: previewFont; font: preview.font }
+                                }
+                                // Wider columns do not fit this page, so their width is spelled out.
+                                Text {
+                                    id: columnCaption
+                                    objectName: "typographyColumn"
+                                    width: parent.width
+                                    horizontalAlignment: Text.AlignHCenter
+                                    text: preview.measure === 0 ? "Column: 680 px"
+                                        : preview.measure < 0 ? "Column: as wide as the article pane"
+                                        : "Column: " + preview.measure + " characters, about " + Math.round(preview.measure * previewFont.advanceWidth("0")) + " px"
+                                    textFormat: Text.PlainText
+                                    wrapMode: Text.Wrap
+                                    color: Style.readable(Theme.darkForeground, sample.color)
+                                    font: Style.desktop.metadata.font
+                                }
                             }
                         }
                     }
                     SettingRow {
                         label: "Load remote images"
                         hint: "Applies to Feed and Reader. When off, remote audio, video, embedded players and other external resources stay blocked, even after Load images once. The original website is separate and always connects to the site."
-                        Toggle { objectName: "remoteImages"; checked: App.settings.remoteImages; onToggled: function(c) { App.settings.remoteImages = c } }
+                        Toggle { label: "Load remote images"; objectName: "remoteImages"; checked: App.settings.remoteImages; onToggled: function(c) { App.settings.remoteImages = c } }
                     }
                     SettingRow {
                         label: "Keep saved images offline"
                         hint: "Read Later pages keep copies of their images, so they show without a connection. Rill downloads them when you save or open a page, "
                               + "and when you turn this on." + (App.settings.remoteImages ? "" : " Needs Load remote images: nothing is downloaded or shown while it is off.")
-                        Toggle { objectName: "offlineImages"; checked: App.settings.offlineImages; onToggled: function(c) { App.settings.offlineImages = c } }
+                        Toggle { label: "Keep saved images offline"; objectName: "offlineImages"; checked: App.settings.offlineImages; onToggled: function(c) { App.settings.offlineImages = c } }
                     }
                     SettingRow { id: offlineLimitRow; label: "Offline image storage"; hint: "the least recently viewed images go first when it is full"
                         Flow { spacing: 4
                             readonly property var choices: [{ value: 100, glyph: "100 MB" }, { value: 250, glyph: "250 MB" }, { value: 500, glyph: "500 MB" }, { value: 1000, glyph: "1 GB" }]
                             width: Math.min(choices.reduce((sum, c) => sum + page.choiceWidth(c.glyph), 0) + spacing * (choices.length - 1), offlineLimitRow.width)
                             Repeater { model: parent.choices
-                                ToolButton { required property var modelData; objectName: "offlineLimit"; width: page.choiceWidth(modelData.glyph); glyph: modelData.glyph
+                                Choice { required property var modelData; objectName: "offlineLimit"; glyph: modelData.glyph
                                              label: "Store up to " + modelData.glyph + " of images"
                                              active: App.settings.offlineImageLimitMB === modelData.value; onClicked: App.settings.offlineImageLimitMB = modelData.value } } } }
                     SettingRow {
@@ -229,9 +318,8 @@ FocusScope {
                              : (cache.imageCount === 1 ? "1 image" : cache.imageCount + " images") + ", " + page.megabytes(cache.sizeBytes)
                                + " of " + (App.settings.offlineImageLimitMB >= 1000 ? "1 GB" : App.settings.offlineImageLimitMB + " MB")
                         hint: "Clearing keeps the pages and their text"
-                        ToolButton {
+                        Dialog.Action {
                             objectName: "clearOfflineImages"
-                            width: page.choiceWidth(glyph)
                             glyph: "Clear"; label: "Delete the stored images"
                             enabled: !!App.offlineImages && App.offlineImages.imageCount > 0
                             onClicked: {
@@ -242,16 +330,18 @@ FocusScope {
                         }
                     }
                     SettingRow { label: "Bionic Reading"; hint: "Shift+B toggles this setting"
-                        Toggle { checked: App.settings.bionic; onToggled: function(c) { App.settings.bionic = c } } }
+                        Toggle { label: "Bionic Reading"; checked: App.settings.bionic; onToggled: function(c) { App.settings.bionic = c } } }
                 }
 
-                Column { width: parent.width; spacing: 0
-                    Text { text: "HIDDEN ARTICLES"; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11); font.bold: true; bottomPadding: 8 }
+                Section {
+                    id: hidden
+                    title: "Rules"
+                    Heading { text: "Hidden articles" }
                     SettingRow {
                         label: "Show hidden articles"
                         hint: (page.hiddenCount === 1 ? "1 article is hidden now" : page.hiddenCount + " articles are hidden now")
                               + ". Hidden articles stay unread and are left out of counts and Mark all read."
-                        Toggle { objectName: "showHidden"; checked: App.settings.showHidden; onToggled: function(c) { App.settings.showHidden = c } }
+                        Toggle { label: "Show hidden articles"; objectName: "showHidden"; checked: App.settings.showHidden; onToggled: function(c) { App.settings.showHidden = c } }
                     }
                     Repeater {
                         id: rules
@@ -276,6 +366,7 @@ FocusScope {
                             function part(name) { return name === "edit" ? edit : enabledToggle }
                             Toggle {
                                 id: enabledToggle
+                                label: "Enable rule " + ruleRow.modelData.pattern
                                 objectName: "hideRuleEnabled"
                                 checked: ruleRow.modelData.enabled
                                 onToggled: function(c) {
@@ -299,11 +390,14 @@ FocusScope {
                         }
                     }
                     SettingRow { label: "Hide articles"; hint: "by a word, phrase or regular expression in the title or summary"
-                        ToolButton { id: addRule; iconSource: Icons.plus; label: "Add rule…"; onClicked: { page.focusRule = -1; page.editHideRule(null) } } }
+                        Dialog.Action { id: addRule; glyph: "Add rule"; label: "Add rule…"; onClicked: { page.focusRule = -1; page.editHideRule(null) } } }
                 }
 
-                Column { width: parent.width; spacing: 0
-                    Text { text: "ACCOUNTS"; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11); font.bold: true; bottomPadding: 8 }
+                Section {
+                    id: accountsSection
+                    title: "Accounts"
+                    objectName: "accountsSection"
+                    Heading { text: accountsSection.title }
                     Repeater {
                         model: App.accounts
                         SettingRow {
@@ -327,8 +421,9 @@ FocusScope {
                                     if (accountId === accountRow.model.accountId) accountRow.on = on
                                 }
                             }
-                            Text { text: "mark read on scroll"; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11); anchors.verticalCenter: parent.verticalCenter }
+                            Text { text: "mark read on scroll"; color: Theme.darkForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(11); anchors.verticalCenter: parent.verticalCenter }
                             Toggle {
+                                label: "Mark read on scroll for " + accountRow.model.name
                                 enabled: checked || accountRow.details.canMarkRead === true
                                 opacity: enabled ? 1 : 0.4
                                 checked: accountRow.on
@@ -343,16 +438,22 @@ FocusScope {
                             ToolButton { visible: accountRow.model.kind === "miniflux" || accountRow.details.needsLogin === true; iconSource: Icons.user; label: "Sign in again"; onClicked: page.relogin(accountRow.model.accountId) }
                         }
                     }
-                    SettingRow { label: "FreshRSS"; hint: "Sync with a FreshRSS server (Google Reader API)"
-                        ToolButton { iconSource: Icons.plus; label: "Add account…"; onClicked: page.addFreshRss() } }
-                    SettingRow { label: "Miniflux"; hint: "Sync with a Miniflux server (API key)"
-                        ToolButton { iconSource: Icons.plus; label: "Add Miniflux account…"; onClicked: page.addMiniflux() } }
+                    Column {
+                        id: connectionOptions
+                        width: parent.width
+                        SettingRow { label: "FreshRSS"; hint: "Sync with a FreshRSS server (Google Reader API)"
+                            Dialog.Action { id: addFresh; glyph: "Connect"; label: "Add account…"; Accessible.name: "Connect FreshRSS account"; onClicked: page.addFreshRss() } }
+                        SettingRow { label: "Miniflux"; hint: "Sync with a Miniflux server (API key)"
+                            Dialog.Action { id: addMinifluxButton; glyph: "Connect"; label: "Add Miniflux account…"; Accessible.name: "Connect Miniflux account"; onClicked: page.addMiniflux() } }
+                    }
                 }
 
-                Column { width: parent.width; spacing: 0
-                    Text { text: "IMPORT / EXPORT"; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11); font.bold: true; bottomPadding: 8 }
+                Section {
+                    id: files
+                    title: "OPML"
+                    Heading { text: "Import and export" }
                     SettingRow { label: "Import OPML"; hint: "shows what will be added to Local or a FreshRSS or Miniflux account before anything is written"
-                        ToolButton { iconSource: Icons.plus; label: "Choose file"; onClicked: importDialog.open() } }
+                        Dialog.Action { glyph: "Choose file"; label: "Choose file"; onClicked: page.chooseImport() } }
                     // One row per account: an export holds only that account's subscriptions.
                     Repeater {
                         model: page.exportChoices
@@ -361,25 +462,55 @@ FocusScope {
                             labelName: "exportOpml"
                             label: "Export OPML"
                             hint: modelData.name + " subscriptions"
-                            ToolButton { iconSource: Icons.external; label: "Choose file"; onClicked: { exportDialog.accountId = modelData.id; exportDialog.open() } }
+                            Dialog.Action { glyph: "Choose file"; label: "Choose file"; onClicked: { exportDialog.accountId = modelData.id; exportDialog.open() } }
                         }
                     }
                 }
 
-                Column { width: parent.width; spacing: 0
-                    Text { text: "SHORTCUTS"; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11); font.bold: true; bottomPadding: 8 }
-                    Repeater {
-                        model: KeyMap.groups.reduce((all, g) => all.concat(g.keys), [])      // the same list as the ? popup
-                        SettingRow { required property var modelData; labelName: "shortcutKey"; label: KeyMap.label(modelData[0]); hint: modelData[1] }
-                    }
+                Section {
+                    id: shortcuts
+                    title: "Shortcuts"
+                    Heading { text: "Keyboard shortcuts" }
+                    ShortcutsDialog.Groups { width: parent.width }
                 }
             }
         }
-        ToolButton { id: closeButton; anchors { right: parent.right; top: parent.top; margins: 20 } iconSource: Icons.close; label: "Close (Esc)"; onClicked: page.close() }   // last in the Tab order
+        Flow {
+            id: sectionsBar
+            y: Math.max(title.height, closeButton.height) + 10
+            width: parent.width
+            spacing: 4
+            Repeater {
+                id: navigation
+                model: page.sections
+                ToolButton {
+                    required property int index
+                    required property var modelData
+                    glyph: modelData.title
+                    font: Style.desktop.label.font
+                    width: Math.ceil(Style.desktop.label.advanceWidth(glyph)) + 20
+                    height: Math.max(30, Math.ceil(Style.desktop.label.height) + 10)
+                    active: index === page.currentSection
+                    accentText: active && Qt.colorEqual(Theme.accent, Style.activeButtonText(Theme.background))
+                    Accessible.role: Accessible.PageTab
+                    Accessible.selected: active
+                    onClicked: page.jumpTo(modelData)
+                }
+            }
+        }
+        Dialog.Action {
+            id: closeButton
+            anchors.right: parent.right
+            glyph: "Close"
+            label: "Close (Esc)"
+            onClicked: page.close()
+        }
     }
-    FileDialog { id: importDialog; title: "Import OPML"; nameFilters: ["OPML files (*.opml *.xml)", "All files (*)"]
-                 onAccepted: page.importRequested(decodeURIComponent(selectedFile.toString().replace("file://", ""))) }
+    FileDialog { id: importDialog; objectName: "importPicker"; title: "Import OPML"; nameFilters: ["OPML files (*.opml *.xml)", "All files (*)"]
+                 onRejected: page.fileCancelled()
+                 onAccepted: page.importRequested(App.localFilePath(selectedFile)) }
     FileDialog { id: exportDialog; title: "Export OPML"; fileMode: FileDialog.SaveFile; defaultSuffix: "opml"; nameFilters: ["OPML files (*.opml)"]
                  property var accountId: null
-                 onAccepted: App.toast(App.exportOpml(decodeURIComponent(selectedFile.toString().replace("file://", "")), accountId)) }
+                 onRejected: page.fileCancelled()
+                 onAccepted: App.toast(App.exportOpml(App.localFilePath(selectedFile), accountId)) }
 }

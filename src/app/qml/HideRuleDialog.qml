@@ -78,19 +78,19 @@ Dialog {
     SettingRow {
         label: "Regular expression"
         hint: dlg.regex ? "Case is ignored unless the pattern starts with (?-i)" : "Off: matches whole words and phrases, ignoring case"
-        Toggle { objectName: "ruleRegex"; checked: dlg.regex; onToggled: function(c) { dlg.regex = c; dlg.changed() } }
+        Toggle { label: "Regular expression"; objectName: "ruleRegex"; checked: dlg.regex; onToggled: function(c) { dlg.regex = c; dlg.changed() } }
     }
     SettingRow {
         label: "Match titles"
-        Toggle { objectName: "ruleTitle"; checked: dlg.matchTitle; onToggled: function(c) { dlg.matchTitle = c; dlg.changed() } }
+        Toggle { label: "Match titles"; objectName: "ruleTitle"; checked: dlg.matchTitle; onToggled: function(c) { dlg.matchTitle = c; dlg.changed() } }
     }
     SettingRow {
         label: "Match summaries"
-        Toggle { objectName: "ruleSummary"; checked: dlg.matchSummary; onToggled: function(c) { dlg.matchSummary = c; dlg.changed() } }
+        Toggle { label: "Match summaries"; objectName: "ruleSummary"; checked: dlg.matchSummary; onToggled: function(c) { dlg.matchSummary = c; dlg.changed() } }
     }
     SettingRow {
         label: "Enabled"
-        Toggle { objectName: "ruleEnabled"; checked: dlg.ruleEnabled; onToggled: function(c) { dlg.ruleEnabled = c; dlg.changed() } }
+        Toggle { label: "Enabled"; objectName: "ruleEnabled"; checked: dlg.ruleEnabled; onToggled: function(c) { dlg.ruleEnabled = c; dlg.changed() } }
     }
     Caption {
         id: previewText
@@ -114,7 +114,7 @@ Dialog {
     Row {
         spacing: 8
         anchors.right: parent.right
-        ToolButton { iconSource: Icons.close; label: "Cancel (Esc)"; onClicked: dlg.close() }
-        ToolButton { objectName: "saveRule"; iconSource: Icons.check; label: "Save (Enter)"; active: true; onClicked: dlg.submit() }
+        Dialog.Action { glyph: "Cancel"; label: "Cancel (Esc)"; onClicked: dlg.close() }
+        Dialog.Action { objectName: "saveRule"; glyph: "Save"; label: "Save (Enter)"; active: true; onClicked: dlg.submit() }
     }
 }

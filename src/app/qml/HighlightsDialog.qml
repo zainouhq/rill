@@ -273,7 +273,7 @@ Dialog {
     }
     Row {
         spacing: 8; anchors.right: parent.right
-        ToolButton { iconSource: Icons.check; label: "Done (Esc)"; onClicked: dlg.close() }
-        ToolButton { visible: dlg.editingId !== null; iconSource: Icons.check; label: "Save note (Enter)"; active: true; onClicked: dlg.saveNote() }
+        Dialog.Action { glyph: "Done"; label: "Done (Esc)"; onClicked: dlg.close() }
+        Dialog.Action { visible: dlg.editingId !== null; glyph: "Save note"; label: "Save note (Enter)"; active: true; onClicked: dlg.saveNote() }
     }
 }

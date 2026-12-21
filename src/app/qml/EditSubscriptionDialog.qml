@@ -261,11 +261,11 @@ Dialog {
         id: actions
         spacing: 8
         anchors.right: parent.right
-        ToolButton { id: cancel; iconSource: Icons.close; label: "Cancel (Esc)"; onClicked: dlg.close() }
-        ToolButton {
+        Dialog.Action { id: cancel; glyph: "Cancel"; label: "Cancel (Esc)"; onClicked: dlg.close() }
+        Dialog.Action {
             id: confirm
             objectName: "removalConfirm"
-            iconSource: dlg.removing ? Icons.trash : Icons.check
+            glyph: dlg.removing ? "Remove" : "Save"
             label: dlg.removing ? "Remove (Enter)" : "Save (Enter)"
             active: true
             enabled: !dlg.busy && !dlg.blocked

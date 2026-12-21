@@ -210,6 +210,81 @@ Item {
             page.forceActiveFocus()                                    // what Main does when that dialog closes
             compare(root.Window.activeFocusItem, before)
         }
+        function test_sectionNavigationKeepsThePreviewInReach() {
+            try {
+                root.width = 1280
+                root.height = 800
+                const editorial = choice("readingStyle", "Editorial")
+                const preview = findChild(page, "typographyPreview")
+                const measure = choice("columnWidth", "Fluid")
+                keyClick(Qt.Key_PageDown, Qt.ControlModifier)
+                verify(editorial.activeFocus)
+                tryVerify(() => preview.mapToItem(page, 0, 0).x >= editorial.mapToItem(page, editorial.width, 0).x)
+                verify(preview.mapToItem(page, 0, preview.height).y <= root.height)
+                verify(TestSeed.setTheme(false, 20))
+                root.width = 480
+                root.height = 400
+                const area = findChild(page, "settingsContent")
+                tryVerify(() => preview.mapToItem(page, 0, 0).y >= measure.mapToItem(page, 0, measure.height).y)
+                tryVerify(() => editorial.mapToItem(area, 0, 0).y >= 0 && editorial.mapToItem(area, 0, editorial.height).y <= area.height)
+                verify(editorial.activeFocus)
+                keyClick(Qt.Key_PageDown, Qt.ControlModifier)
+                verify(findChild(page, "showHidden").activeFocus)
+                keyClick(Qt.Key_PageDown, Qt.ControlModifier)
+                verify(inside(root.Window.activeFocusItem, findChild(page, "accountsSection")))
+                keyClick(Qt.Key_PageDown, Qt.ControlModifier)
+                compare(root.Window.activeFocusItem.label, "Choose file")
+                keyClick(Qt.Key_PageDown, Qt.ControlModifier)
+                const y = area.contentY
+                keyClick(Qt.Key_PageDown)
+                verify(area.contentY > y)
+                keyClick(Qt.Key_PageUp, Qt.ControlModifier)
+                compare(root.Window.activeFocusItem.label, "Choose file")
+                const reading = tabTo(f => f && f.glyph === "Reading")
+                verify(reading)
+                keyClick(Qt.Key_Return)
+                verify(editorial.activeFocus)
+            } finally {
+                root.width = 1000
+                root.height = 700
+                TestSeed.setTheme(true, 12)
+            }
+        }
+        function test_largeTextTabStopsStayVisible() {
+            const remote = TestSeed.addRemoteAccount(false, true)
+            try {
+                verify(TestSeed.setTheme(true, 20))
+                root.width = 480
+                root.height = 400
+                const area = findChild(page, "settingsContent")
+                verify(area)
+                waitForRendering(page)
+                let first
+                const reached = []
+                for (let n = 0; n < 100; ++n) {
+                    keyClick(Qt.Key_Tab)
+                    const item = root.Window.activeFocusItem
+                    if (item === first) break
+                    if (!first) first = item
+                    verify(inside(item, page))
+                    const viewport = inside(item, area) ? area : page
+                    const p = item.mapToItem(viewport, 0, 0)
+                    const label = item.Accessible.name
+                    verify(label.length > 0, "Missing accessible label for " + item)
+                    verify(p.x >= -0.5 && p.x + item.width <= viewport.width + 0.5 && p.y >= -0.5
+                           && p.y + item.height <= viewport.height + 0.5, label + " at " + p)
+                    reached.push(item.label || item.glyph)
+                }
+                compare(root.Window.activeFocusItem, first)
+                for (const label of ["Add rule…", "Add account…", "Add Miniflux account…", "Choose file", "Close (Esc)"])
+                    verify(reached.includes(label), label)
+            } finally {
+                root.width = 1000
+                root.height = 700
+                TestSeed.setTheme(true, 12)
+                TestSeed.removeAccount(remote)
+            }
+        }
         function test_unsavedFontTextResetOnReopen() {
             const tf = find(page, c => c.placeholder === "Font family")
             const saved = App.settings.readingFont

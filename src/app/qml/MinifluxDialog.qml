@@ -56,7 +56,7 @@ Dialog {
         width: parent.width
         visible: text !== ""
         textFormat: Text.PlainText
-        font.family: Theme.fontFamily
+        font.family: Style.desktop.uiFamily
         font.pixelSize: Style.px(11)
         wrapMode: Text.Wrap
     }
@@ -64,15 +64,15 @@ Dialog {
         width: parent.width
         text: dlg.busy ? "Connecting…" : "Create an API key in Miniflux Settings. Rill saves it in your system keyring."
         color: Theme.darkForeground
-        font.family: Theme.fontFamily
+        font.family: Style.desktop.uiFamily
         font.pixelSize: Style.px(11)
         wrapMode: Text.Wrap
     }
     Row {
         spacing: 8
         anchors.right: parent.right
-        ToolButton { iconSource: Icons.close; label: "Cancel (Esc)"; onClicked: dlg.close() }
-        ToolButton { iconSource: Icons.link; label: "Test connection"; enabled: !dlg.busy && !!key.text; onClicked: dlg.submit(true) }
-        ToolButton { iconSource: Icons.check; label: "Save (Enter)"; active: true; enabled: !dlg.busy && !!key.text; onClicked: dlg.submit(false) }
+        Dialog.Action { glyph: "Cancel"; label: "Cancel (Esc)"; onClicked: dlg.close() }
+        Dialog.Action { glyph: "Test"; label: "Test connection"; enabled: !dlg.busy && !!key.text; onClicked: dlg.submit(true) }
+        Dialog.Action { glyph: "Save"; label: "Save (Enter)"; active: true; enabled: !dlg.busy && !!key.text; onClicked: dlg.submit(false) }
     }
 }

@@ -1,6 +1,8 @@
 import QtQuick
 import QtTest
 import QtWebEngine
+import QtQuick.Dialogs as Native
+import QtQuick.Controls.Basic as Controls
 import Rill
 
 TestCase {
@@ -37,6 +39,265 @@ TestCase {
         TestSeed.resetArticles()
         App.settings.accountsWidth = 180; App.settings.sidebarWidth = 240; App.settings.listWidth = 320
         App.viewMode = 0; App.selectView(3, 0); tryCompare(App.articles, "count", 5)
+    }
+
+    function test_emptySearchIsNotFirstLaunch() {
+        const remote = TestSeed.addRemoteAccount()
+        try {
+            TestSeed.addFeedWithUnread(1, remote)
+            App.viewMode = 1
+            const win = makeWin(1280, true)
+            activate(win)
+            const list = win.parts.list
+            for (const account of [0, remote]) {
+                App.accountFilter = account
+                const count = App.articles.count
+                verify(count > 0)
+                keyClick(Qt.Key_Slash)
+                keyClick(Qt.Key_Z)
+                keyClick(Qt.Key_Slash)
+                keyClick(Qt.Key_Q)
+                compare(App.articles.searchQuery, "z/q")
+                compare(App.articles.count, 0)
+                compare(list.emptyKind, "noMatches")
+                verify(!findChild(list, "firstLaunch").visible)
+                const clearSearch = findChild(list, "clearSearch")
+                verify(clearSearch.visible)
+                verify(!findChild(win.parts.view, "articlePrompt").visible)
+                keyClick(Qt.Key_Tab) // Close search
+                keyClick(Qt.Key_Tab)
+                verify(clearSearch.activeFocus)
+                keyClick(Qt.Key_Return)
+                compare(App.articles.searchQuery, "")
+                compare(App.articles.count, count)
+                compare(App.accountFilter, account)
+                compare(App.viewMode, 1)
+                verify(list.activeFocus && win.keysEnabled)
+                verify(findChild(win.parts.view, "articlePrompt").visible)
+            }
+            keyClick(Qt.Key_J)
+            compare(win.currentArticleId, App.articles.articleIdAt(0))
+        } finally {
+            App.accountFilter = 0
+            App.articles.searchQuery = ""
+            TestSeed.removeAccount(remote)
+        }
+    }
+
+    function tabToAction(win, button) {
+        verify(button && button.enabled && button.visible)
+        for (let n = 0; n < 16 && !button.activeFocus; ++n) keyClick(Qt.Key_Tab)
+        verify(button.activeFocus, button.label)
+        tryVerify(() => {
+            const pos = button.mapToItem(win.contentItem, 0, 0)
+            return pos.x >= 0 && pos.x + button.width <= win.width && pos.y >= 0 && pos.y + button.height <= win.height
+        }, 1000, button.label)
+    }
+
+    function test_firstLaunchActions_data() {
+        return [{tag: "dark", width: 1280, size: 12, dark: true}, {tag: "large light", width: 480, size: 20, dark: false}]
+    }
+    function test_firstLaunchActions(data) {
+        const motion = App.settings.reduceMotion
+        App.settings.reduceMotion = true
+        TestSeed.setSeedSubscriptions(false)
+        try {
+            verify(TestSeed.setTheme(data.dark, data.size))
+            App.viewMode = 1 // production default, unlike the usual test fixture
+            const win = makeWin(data.width, true)
+            win.height = data.width === 480 ? 400 : 800
+            activate(win)
+            const list = win.parts.list
+            const settings = win.parts.settings
+            compare(list.emptyKind, "firstLaunch")
+            verify(findChild(list, "firstLaunch").visible)
+            verify(!findChild(win.parts.view, "articlePrompt").visible)
+            const add = findChild(list, "welcomeSubscribe")
+            tabToAction(win, add)
+            for (let i = 0; i < 2; ++i) {
+                keyClick(Qt.Key_Return)
+                tryVerify(() => win.typing && win.activeFocusItem.parent.placeholder === "Website or feed URL")
+                keyClick(Qt.Key_Slash)
+                compare(win.activeFocusItem.text, "/")
+                keyClick(Qt.Key_Escape)
+                tryVerify(() => add.activeFocus && !win.modal)
+            }
+
+            const choose = findChild(list, "welcomeImport")
+            tabToAction(win, choose)
+            const picker = findChild(settings, "importPicker")
+            picker.options = Native.FileDialog.DontUseNativeDialog
+            if ("popupType" in picker) picker.popupType = Controls.Popup.Item
+            // A folder with just one file keeps the keyboard selection deterministic.
+            const path = TestSeed.writeTempFile("welcome/start here.opml", "<opml><body><outline text='News' xmlUrl='" + TestSeed.closedUrl() + "news'/></body></opml>")
+            verify(path !== "")
+            const file = "file://" + (path.startsWith("/") ? "" : "/") + encodeURI(path)
+            picker.currentFolder = file.slice(0, file.lastIndexOf("/"))
+            keyClick(Qt.Key_Return)
+            tryCompare(picker, "visible", true)
+            verify(win.modal)
+            keyClick(Qt.Key_Escape)
+            tryCompare(picker, "visible", false)
+            // On older Qt the offscreen plugin leaves the transient picker window active.
+            if (!("popupType" in picker)) win.requestActivate()
+            tryVerify(() => choose.activeFocus && !win.modal)
+            keyClick(Qt.Key_Return)
+            tryCompare(picker, "visible", true)
+            tryVerify(() => {
+                keyClick(Qt.Key_Down) // the file list loads asynchronously
+                return picker.selectedFile.toString().endsWith(".opml")
+            })
+            keyClick(Qt.Key_Return)
+            if (!("popupType" in picker)) win.requestActivate()
+            const preview = findChild(win.contentItem, "opmlImport")
+            tryVerify(() => preview.open && preview.preview.ok)
+            compare(preview.path, path)
+            tabToAction(win, findChild(preview, "opmlStart"))
+            keyClick(Qt.Key_Escape)
+            tryVerify(() => choose.activeFocus && !win.modal)
+            verify(!App.hasSubscriptions)
+
+            const connect = findChild(list, "welcomeConnect")
+            tabToAction(win, connect)
+            for (let i = 0; i < 2; ++i) {
+                keyClick(Qt.Key_Return)
+                tryVerify(() => settings.open && win.activeFocusItem.label === "Add account…")
+                const viewport = findChild(settings, "settingsContent")
+                const second = findItem(settings, item => item.label === "Add Miniflux account…")
+                tryVerify(() => second.mapToItem(viewport, 0, second.height).y <= viewport.height)
+                if (i) keyClick(Qt.Key_Tab)
+                const opener = win.activeFocusItem
+                compare(opener.label, i ? "Add Miniflux account…" : "Add account…")
+                keyClick(Qt.Key_Return)
+                tryVerify(() => win.typing && win.activeFocusItem.parent.placeholder.startsWith("Server URL"))
+                keyClick(Qt.Key_Tab)
+                if (!i) keyClick(Qt.Key_Tab)
+                compare(win.activeFocusItem.parent.placeholder, i ? "API key" : "API password")
+                keyClick(Qt.Key_X)
+                keyClick(Qt.Key_Tab)
+                if (i) keyClick(Qt.Key_Tab)
+                keyClick(Qt.Key_Tab)
+                const primary = win.activeFocusItem
+                compare(primary.glyph, i ? "Save" : "Sign in")
+                let card = primary.parent
+                while (card && card.objectName !== "dialogContent") card = card.parent
+                verify(card)
+                tryVerify(() => primary.mapToItem(card, 0, 0).y >= 0
+                          && primary.mapToItem(card, primary.width, primary.height).y <= card.height)
+                keyClick(Qt.Key_Escape)
+                tryVerify(() => opener.activeFocus && settings.open)
+                keyClick(Qt.Key_Escape)
+                tryVerify(() => connect.activeFocus && !win.modal)
+            }
+        } finally {
+            TestSeed.setSeedSubscriptions(true)
+            App.settings.reduceMotion = motion
+            TestSeed.setTheme(true, 12)
+        }
+    }
+
+    function test_welcomeUsesFreeReaderSpaceUntilFirstSubscription() {
+        TestSeed.setSeedSubscriptions(false)
+        const motion = App.settings.reduceMotion
+        App.settings.reduceMotion = true
+        try {
+            const win = makeWin(1280, true)
+            activate(win)
+            const list = win.parts.list
+            const width = App.settings.listWidth
+            for (const w of [1280, 700, 480, 1280]) {
+                win.width = w
+                tryVerify(() => list.x + list.width === win.width)
+                verify(!win.visiblePanes().includes(3))
+                keyClick(Qt.Key_Right)
+                verify(list.activeFocus)
+            }
+            const add = findChild(list, "welcomeSubscribe")
+            tabToAction(win, add)
+            keyClick(Qt.Key_Return)
+            const rss = TestSeed.servePage("<rss><channel><title>New subscription</title></channel></rss>")
+            win.activeFocusItem.text = rss
+            keyClick(Qt.Key_Return)
+            tryVerify(() => !win.modal)
+            bulkFeed = TestSeed.localFeedId(rss)
+            verify(bulkFeed > 0)
+            tryCompare(list, "width", width)
+            compare(App.settings.listWidth, width)
+            verify(win.visiblePanes().includes(3))
+            verify(!add.visible && list.activeFocus)
+            compare(list.emptyKind, "emptyView")
+        } finally {
+            App.settings.reduceMotion = motion
+            TestSeed.setSeedSubscriptions(true)
+        }
+    }
+
+    function test_savedOnlyLibraryAndCaughtUpFeed() {
+        TestSeed.setSeedSubscriptions(false)
+        try {
+            App.viewMode = 1
+            const win = makeWin(480, true)
+            activate(win)
+            const list = win.parts.list
+            const saved = TestSeed.saveLink("https://saved.example/only", "Saved story")
+            compare(App.articles.articleIdAt(0), saved)
+            verify(!findChild(list, "firstLaunch").visible)
+            App.setRead(saved, true)
+            App.selectView(3, 0)
+            compare(list.emptyKind, "caughtUp")
+            tabToAction(win, findChild(list, "viewAll"))
+            keyClick(Qt.Key_Return)
+            compare(App.viewMode, 0)
+            compare(App.articles.articleIdAt(0), saved)
+            verify(list.activeFocus)
+            TestSeed.clearReadLater()
+            tryCompare(list, "emptyKind", "firstLaunch")
+            bulkFeed = TestSeed.addFeedWithUnread(1)
+            const id = App.articles.articleIdAt(0)
+            App.setRead(id, true)
+            App.viewMode = 1
+            compare(App.sidebar.rowForView(5, bulkFeed), -1) // Unread hides the only subscription
+            compare(list.emptyKind, "caughtUp")
+            tabToAction(win, findChild(list, "viewAll"))
+            keyClick(Qt.Key_Return)
+            compare(App.viewMode, 0)
+            keyClick(Qt.Key_J)
+            compare(win.currentArticleId, id)
+        } finally {
+            TestSeed.clearReadLater()
+            TestSeed.setSeedSubscriptions(true)
+        }
+    }
+
+    function test_emptyAccountIsNotFirstLaunch() {
+        const account = TestSeed.addRemoteAccount()
+        try {
+            const win = makeWin(480, true)
+            activate(win)
+            const list = win.parts.list
+            App.accountFilter = account
+            compare(list.emptyKind, "emptyAccount")
+            keyClick(Qt.Key_Slash)
+            list.searchText = "empty/account"
+            compare(list.emptyKind, "noMatches")
+            App.accountFilter = 0
+            compare(App.articles.searchQuery, "")
+            verify(!win.typing && !list.searchOpen)
+            App.accountFilter = account
+            tabToAction(win, findChild(list, "allAccounts"))
+            keyClick(Qt.Key_Return)
+            compare(App.accountFilter, 0)
+            compare(App.articles.count, 5)
+            keyClick(Qt.Key_1, Qt.ControlModifier)
+            compare(list.emptyKind, "noStarred")
+            tabToAction(win, findChild(list, "viewAll"))
+            keyClick(Qt.Key_Return)
+            compare(App.articles.count, 5)
+            verify(list.activeFocus)
+        } finally {
+            App.accountFilter = 0
+            TestSeed.removeAccount(account)
+        }
     }
 
     function test_focusAndPagedRows() {
@@ -1295,6 +1556,48 @@ TestCase {
         verify(!p.settings.open)
         verify(p.list.activeFocus)
     }
+    function test_escapeAndResizeStayInTheTopDialog() {
+        const win = makeWin(1280, true)
+        const page = win.parts.settings
+        activate(win)
+        keyClick(Qt.Key_Slash)
+        keyClick(Qt.Key_A)
+        keyClick(Qt.Key_Slash)
+        const search = win.activeFocusItem
+        keyClick(Qt.Key_Comma, Qt.ControlModifier)
+        const add = findItem(page, c => c.label === "Add rule…")
+        add.forceActiveFocus()
+        keyClick(Qt.Key_Return)
+        const rule = findChild(win.contentItem, "ruleEditor")
+        tryVerify(() => rule.open && win.typing)
+        keyClick(Qt.Key_Slash)
+        win.width = 480
+        win.height = 400
+        tryCompare(win, "mode", 1)
+        compare(win.activeFocusItem.text, "/")
+        keyClick(Qt.Key_Tab)
+        verify(within(win.activeFocusItem, rule))
+        keyClick(Qt.Key_Escape)
+        verify(!rule.open && page.open && add.activeFocus)
+        TestSeed.repeatKey(Qt.Key_Escape)
+        verify(page.open)
+
+        const path = TestSeed.writeTempFile("nested.opml", "<opml><body><outline text='News' xmlUrl='" + TestSeed.closedUrl() + "news'/></body></opml>")
+        page.importRequested(path)
+        const opml = findChild(win.contentItem, "opmlImport")
+        tryVerify(() => opml.open)
+        keyClick(Qt.Key_Backtab)
+        verify(within(win.activeFocusItem, opml))
+        keyClick(Qt.Key_Escape)
+        verify(!opml.open && page.open && add.activeFocus)
+        keyClick(Qt.Key_Escape)
+        verify(search.activeFocus)
+        keyClick(Qt.Key_Slash)
+        compare(App.articles.searchQuery, "a//")
+        keyClick(Qt.Key_Escape)
+        verify(win.parts.list.activeFocus)
+    }
+
     function test_minifluxSetup_data() {
         return [ {tag: "dark", dark: true, size: 12}, {tag: "light", dark: false, size: 12},
                  {tag: "dark-large", dark: true, size: 20}, {tag: "light-large", dark: false, size: 20} ]
@@ -1897,6 +2200,44 @@ TestCase {
         keyClick(Qt.Key_Question); verify(dlg.open)                       // above Settings too
         keyClick(Qt.Key_Escape); verify(!dlg.open); verify(win.parts.settings.open)
         win.parts.settings.close()
+    }
+    function test_keyboardHelpScrollsAboveSettings() {
+        try {
+            verify(TestSeed.setTheme(true, 20))
+            const win = makeWin(480, true)
+            win.height = 400
+            activate(win)
+            const page = win.parts.settings
+            page.show()
+            keyClick(Qt.Key_Tab)
+            const opener = win.activeFocusItem
+            keyClick(Qt.Key_Question)
+            const help = win.shortcutsDialog
+            tryCompare(help, "opacity", 1)
+            const scroll = findChild(help, "dialogContent")
+            verify(scroll)
+            const headings = KeyMap.groups.map(group => group.title)
+            compare(texts(help, "shortcutGroup"), headings)
+            compare(texts(page, "shortcutGroup"), headings)
+            const settingsY = findChild(page, "settingsContent").contentY
+            keyClick(Qt.Key_PageDown)
+            verify(scroll.contentY > 0)
+            keyClick(Qt.Key_Home)
+            compare(scroll.contentY, 0)
+            keyClick(Qt.Key_Tab)
+            const close = win.activeFocusItem
+            compare(close.glyph, "Close")
+            verify(close.mapToItem(scroll, 0, 0).y >= 0 && close.mapToItem(scroll, 0, close.height).y <= scroll.height)
+            keyClick(Qt.Key_Backtab)
+            verify(close.activeFocus)
+            keyClick(Qt.Key_Return)
+            verify(!help.open && page.open && opener.activeFocus)
+            compare(findChild(page, "settingsContent").contentY, settingsY)
+            keyClick(Qt.Key_Escape)
+            verify(win.parts.list.activeFocus)
+        } finally {
+            TestSeed.setTheme(true, 12)
+        }
     }
     function test_shortcutsPopupAndSettingsListTheSameBindings() {
         const win = makeWin(1400)

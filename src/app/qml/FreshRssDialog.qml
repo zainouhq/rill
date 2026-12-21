@@ -41,11 +41,11 @@ Dialog {
     TextField { id: server; width: parent.width; placeholder: "Server URL, e.g. https://rss.example.com"; enabled: dlg.accountId === 0; onAccepted: dlg.submit() }
     TextField { id: email; width: parent.width; placeholder: "Username or email"; enabled: dlg.accountId === 0; onAccepted: dlg.submit() }
     TextField { id: password; width: parent.width; placeholder: "API password"; echoMode: TextInput.Password; onAccepted: dlg.submit() }
-    Text { id: error; width: parent.width; text: ""; textFormat: Text.PlainText; color: Theme.red; font.family: Theme.fontFamily; font.pixelSize: Style.px(11); wrapMode: Text.WordWrap; visible: text !== "" }
-    Text { width: parent.width; text: "Uses the Google Reader compatible API. Enable it in FreshRSS under Authentication and set an API password."; color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11); wrapMode: Text.WordWrap }
+    Text { id: error; width: parent.width; text: ""; textFormat: Text.PlainText; color: Theme.red; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(11); wrapMode: Text.WordWrap; visible: text !== "" }
+    Text { width: parent.width; text: "Uses the Google Reader compatible API. Enable it in FreshRSS under Authentication and set an API password."; color: Theme.darkForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(11); wrapMode: Text.WordWrap }
     Row {
         spacing: 8; anchors.right: parent.right
-        ToolButton { iconSource: Icons.close; label: "Cancel (Esc)"; onClicked: dlg.close() }
-        ToolButton { iconSource: dlg.busy ? Icons.refresh : Icons.check; label: dlg.busy ? "Signing in…" : "Sign in (Enter)"; active: true; enabled: !dlg.busy; onClicked: dlg.submit() }
+        Dialog.Action { glyph: "Cancel"; label: "Cancel (Esc)"; onClicked: dlg.close() }
+        Dialog.Action { glyph: dlg.busy ? "Signing in…" : "Sign in"; label: dlg.busy ? "Signing in…" : "Sign in (Enter)"; active: true; enabled: !dlg.busy; onClicked: dlg.submit() }
     }
 }

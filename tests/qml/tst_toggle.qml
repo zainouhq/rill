@@ -8,11 +8,27 @@ Item {
 
     property bool value: false
 
-    Toggle { id: toggle; checked: root.value; onToggled: function(c) { root.value = c } }
+    Toggle { id: toggle; label: "Reduce motion"; checked: root.value; onToggled: function(c) { root.value = c } }
 
     TestCase {
         name: "Toggle"
         when: windowShown
+
+        function test_accessibleToggleRespectsModalDisablement() {
+            root.value = false
+            compare(toggle.Accessible.name, "Reduce motion")
+            compare(toggle.Accessible.role, Accessible.CheckBox)
+            toggle.Accessible.toggleAction()
+            verify(root.value && toggle.Accessible.checked)
+            try {
+                toggle.enabled = false
+                toggle.Accessible.pressAction()
+                verify(root.value && toggle.Accessible.checked)
+            } finally {
+                toggle.enabled = true
+                root.value = false
+            }
+        }
 
         function test_tapEmitsToggledWithoutBreakingBinding() {
             root.value = false
@@ -25,7 +41,7 @@ Item {
         }
         function test_keyboard() {
             verify(toggle.activeFocusOnTab)
-            const ring = () => { for (let i = 0; i < toggle.children.length; ++i) { const c = toggle.children[i]; if (c.border.width === 1 && Qt.colorEqual(c.border.color, Theme.accent)) return c } return null }
+            const ring = () => { for (let i = 0; i < toggle.children.length; ++i) { const c = toggle.children[i]; if (c.border.width === Style.desktop.focusWidth && Qt.colorEqual(c.border.color, Theme.accent)) return c } return null }
             verify(ring()); verify(!ring().visible)
             root.value = false
             toggle.forceActiveFocus(); verify(ring().visible)

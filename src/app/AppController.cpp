@@ -191,6 +191,15 @@ void AppController::ensureDefaultAccounts() {
     if (rl && m_store.feeds(rl->id).isEmpty()) { FeedRecord f; f.accountId = rl->id; f.url = "rill:readlater"; f.title = "Read Later"; m_store.upsertFeed(f); }
 }
 
+bool AppController::hasSavedItems() const {
+    // The first-launch check also needs already-read and hidden links. Fetch
+    // only one row of metadata, independent of the current view and account.
+    ViewSelector saved;
+    saved.kind = ViewKind::ReadLater;
+    saved.includeHidden = true;
+    return !m_store.articles(saved, 1, 0, Store::Fields::List).isEmpty();
+}
+
 ViewSelector AppController::scoped(int viewKind, qint64 id) const {
     ViewSelector v; v.kind = ViewKind(viewKind); v.id = id; v.accountId = m_accountFilter; v.filter = m_view.filter;
     v.includeHidden = m_view.includeHidden;

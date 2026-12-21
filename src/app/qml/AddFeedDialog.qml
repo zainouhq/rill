@@ -80,7 +80,7 @@ Dialog {
         textRole: "name"
         valueRole: "id"
         displayText: "Add to " + currentText
-        font.family: Theme.fontFamily
+        font.family: Style.desktop.uiFamily
         font.pixelSize: Style.px(13)
         palette.button: Theme.lighterBackground
         palette.buttonText: Theme.foreground
@@ -111,7 +111,7 @@ Dialog {
         width: parent.width
         visible: !error.visible && (dlg.busy || feeds.visible)
         text: dlg.busy ? "Checking feed…" : "Feed " + (feeds.currentIndex + 1) + " of " + feeds.count + " · Enter to subscribe"
-        font.family: Theme.fontFamily; font.pixelSize: Style.px(12)
+        font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(12)
         color: Theme.foreground
         wrapMode: Text.WordWrap
     }
@@ -151,7 +151,7 @@ Dialog {
                     text: row.modelData.title || row.modelData.displayUrl
                     textFormat: Text.PlainText
                     color: Theme.brightForeground
-                    font.family: Theme.fontFamily; font.pixelSize: Style.px(13)
+                    font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13)
                     elide: row.modelData.title ? Text.ElideRight : Text.ElideMiddle
                 }
                 Text {
@@ -160,7 +160,7 @@ Dialog {
                     text: row.modelData.displayUrl
                     textFormat: Text.PlainText
                     color: Theme.foreground
-                    font.family: Theme.fontFamily; font.pixelSize: Style.px(11)
+                    font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(11)
                     elide: Text.ElideMiddle
                 }
             }
@@ -171,15 +171,15 @@ Dialog {
     Text {
         id: error
         width: parent.width; visible: text !== ""
-        color: Theme.red; font.family: Theme.fontFamily; font.pixelSize: Style.px(11)
+        color: Theme.red; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(11)
         textFormat: Text.PlainText; wrapMode: Text.WordWrap
     }
     Row {
         id: actions
         spacing: 8; anchors.right: parent.right
-        ToolButton { iconSource: Icons.close; label: "Cancel (Esc)"; onClicked: dlg.close() }
-        ToolButton {
-            iconSource: dlg.busy ? Icons.refresh : Icons.plus
+        Dialog.Action { glyph: "Cancel"; label: "Cancel (Esc)"; onClicked: dlg.close() }
+        Dialog.Action {
+            glyph: dlg.busy ? "Checking…" : "Subscribe"
             label: "Add (Enter)"; active: true
             enabled: !dlg.busy && url.text.trim() !== ""
             onClicked: dlg.submit()

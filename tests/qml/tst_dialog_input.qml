@@ -423,6 +423,53 @@ Item {
             compare(TestSeed.localFeedId(feed), 0)
             compare(addFeed.open, true)
         }
+        function test_labeledSubscriptionRetry() {
+            const feed = TestSeed.servePage("<rss><channel><title>Retry</title></channel></rss>")
+            const account = TestSeed.addRemoteAccount(false, true)
+            try {
+                verify(TestSeed.setTheme(false, 20))
+                root.width = 480
+                root.height = 400
+                addFeed.show()
+                tryCompare(addFeed, "opacity", 1)
+                const url = field(addFeed, "Website or feed URL")
+                const submit = button(addFeed, "Add (Enter)")
+                compare(submit.glyph, "Subscribe")
+                verify(!submit.enabled)
+                const combo = findChild(addFeed, "subscriptionAccount")
+                keyClick(Qt.Key_Backtab)
+                verify(combo.activeFocus)
+                keyClick(Qt.Key_Space)
+                tryCompare(combo.popup, "visible", true)
+                keyClick(Qt.Key_Escape)
+                tryCompare(combo.popup, "visible", false)
+                verify(addFeed.open && combo.activeFocus)
+                keyClick(Qt.Key_Tab)
+                verify(url.inputFocused)
+                url.text = "https://alpha.example/feed"
+                keyClick(Qt.Key_Return)
+                compare(errorText(addFeed), "Already subscribed or invalid URL")
+                verify(addFeed.open && url.inputFocused)
+                url.text = feed
+                compare(errorText(addFeed), "")
+                for (let i = 0; i < 6 && !submit.activeFocus; ++i) keyClick(Qt.Key_Tab)
+                verify(submit.activeFocus && submit.enabled)
+                const viewport = findChild(addFeed, "dialogContent")
+                tryVerify(() => submit.mapToItem(viewport, 0, 0).y >= 0
+                          && submit.mapToItem(viewport, submit.width, submit.height).y <= viewport.height)
+                keyClick(Qt.Key_Return)
+                tryCompare(addFeed, "open", false)
+                verify(TestSeed.localFeedId(feed) > 0)
+            } finally {
+                addFeed.close()
+                const id = TestSeed.localFeedId(feed)
+                if (id) TestSeed.removeFeed(id)
+                TestSeed.removeAccount(account)
+                root.width = 800
+                root.height = 600
+                TestSeed.setTheme(true, 12)
+            }
+        }
         function test_duplicateFeedKeepsDialogOpen() {
             addFeed.show()
             const u = field(addFeed, "Website or feed URL")

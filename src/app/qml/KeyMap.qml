@@ -51,7 +51,13 @@ QtObject {
             ["Ctrl+L", "save a URL to Read Later"],
             ["Ctrl+,", "settings"],
             ["?", "keyboard shortcuts"],
-            ["Escape", "close / back"] ] }
+            ["Escape", "close / back"] ] },
+        { title: "Settings and dialogs", keys: [
+            ["Tab / Shift+Tab", "next / previous control"],
+            ["Ctrl+PgUp / Ctrl+PgDown", "previous / next Settings section"],
+            ["PgUp / PgDown", "scroll a page up / down"],
+            ["Home / End", "scroll to the top / bottom"],
+            ["Escape", "dismiss the current dialog"] ] }
     ]
     // Qt maps Ctrl to Command on macOS, so show the key the user actually presses there.
     function label(keys) { return Qt.platform.os === "osx" ? keys.replace(/Ctrl\+/g, "⌘") : keys }
