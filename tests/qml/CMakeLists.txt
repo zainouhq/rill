@@ -10,4 +10,14 @@ if(APPLE)
 else()
     add_test(NAME tst_qml COMMAND tst_qml -platform offscreen)
 endif()
-set_tests_properties(tst_qml PROPERTIES LABELS "qml;webengine" ENVIRONMENT "QTWEBENGINE_CHROMIUM_FLAGS=--no-sandbox --disable-gpu")
+set(webengine_env "QTWEBENGINE_CHROMIUM_FLAGS=--no-sandbox --disable-gpu")
+set_tests_properties(tst_qml PROPERTIES LABELS "qml;webengine" ENVIRONMENT "${webengine_env}")
+
+# Run on the caller's isolated desktop, using the same two tests as CTest.
+# RILL_CAPTURE_DIR opts into screenshots and the host's actual font resolver.
+add_custom_target(check_desktop
+    COMMAND "${CMAKE_COMMAND}" -E env "${webengine_env}" "$<TARGET_FILE:tst_qml>"
+            DesktopCapture::test_desktopCapture Main::test_desktopReadingRoundTrip
+    DEPENDS tst_qml
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+    USES_TERMINAL VERBATIM)

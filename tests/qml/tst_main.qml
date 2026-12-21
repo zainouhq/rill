@@ -104,7 +104,9 @@ TestCase {
             verify(!win.parts.list.searchOpen)
             verify(view.readerView && view.displayedContent.body.includes("Wildflowers"))
 
-            const star = findItem(view, item => item.label === "Star (S)")
+            const toolbar = findChild(view, "articleToolbar")
+            const star = findItem(toolbar, item => item.label === "Star (S)")
+            verify(star && star.visible && star.enabled)
             compare(star.Accessible.name, "Star (S)")
             mouseClick(star)
             verify(star.Accessible.checked && App.articleDetails(selectedId).isStarred)

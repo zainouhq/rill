@@ -16,6 +16,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSaveFile>
+#include <QSysInfo>
 #include <QDesktopServices>
 #include <QUrl>
 #include <QTimeZone>
@@ -187,12 +188,19 @@ public:
     Q_INVOKABLE bool capture(QQuickWindow* window, const QString& name, const QString& profile) {
         const auto dir = qEnvironmentVariable("RILL_CAPTURE_DIR");
         if (dir.isEmpty()) return true;
+        const QDir output(dir);
+        if (m_captures.isEmpty() && output.exists("manifest.json")) {
+            qWarning() << "Use a fresh capture directory. Found a manifest in" << dir;
+            return false;
+        }
         // Qt Quick Test's grabImage(item) crops the device image to the logical
         // item bounds on high-DPI screens. Grab just this window, at native scale.
         const QImage image = window->grabWindow();
         const auto scale = window->effectiveDevicePixelRatio();
         const auto file = name + ".png";
-        if (image.size() != window->size() * scale || !QDir().mkpath(dir) || !image.save(QDir(dir).filePath(file))) return false;
+        QFile png(output.filePath(file));
+        if (image.size() != window->size() * scale || !QDir().mkpath(dir)
+            || !png.open(QIODevice::WriteOnly | QIODevice::NewOnly) || !image.save(&png, "PNG") || !png.flush()) return false;
         const QFontInfo font(window->property("font").value<QFont>());
         m_captures.append(QJsonObject{
             {"file", file}, {"profile", profile}, {"theme", m_theme.dark() ? "dark" : "light"},

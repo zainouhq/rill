@@ -142,10 +142,33 @@ TestCase {
     }
     function checkReachable(win, button) {
         verify(button.visible && button.enabled)
-        const bounds = button.mapToItem(win.contentItem, 0, 0, button.width, button.height)
+        // The Mac toolbar lives above ApplicationWindow.contentItem.
+        const bounds = button.mapToItem(null, 0, 0, button.width, button.height)
         verify(bounds.x >= 0 && bounds.y >= 0)
         verify(bounds.x + bounds.width <= win.width && bounds.y + bounds.height <= win.height)
         verify(bounds.width >= 24 && bounds.height >= 24)
+    }
+    function checkStoryButtons(win, lead) {
+        const buttons = []
+        function visit(item) {
+            for (const child of item.children) {
+                if (!child.visible) continue
+                if (child instanceof ToolButton) {
+                    checkReachable(win, child)
+                    verify(child.Accessible.name.length > 0)
+                    buttons.push(child)
+                } else visit(child)
+            }
+        }
+        visit(findChild(win.parts.view, "articleToolbar"))
+        // Windows places Mark in a slot inside the right-hand command group.
+        verify(buttons.some(button => button.label === "Mark unread (M)"))
+        const star = buttons.find(button => button.label === "Star (S)")
+        verify(star && !star.Accessible.checked)
+        mouseClick(star)
+        tryVerify(() => star.Accessible.checked && App.articleDetails(lead).isStarred)
+        keyClick(Qt.Key_S)
+        verify(!star.Accessible.checked && !App.articleDetails(lead).isStarred)
     }
     function checkProfileText(win) {
         const list = win.parts.list
@@ -164,6 +187,23 @@ TestCase {
         compare(preview, "")
         const file = (systemTheme ? "system-" : "") + name + "-" + width + "x" + height
         verify(TestSeed.capture(win, file, Style.desktop.platform), "Could not capture " + file)
+    }
+    function checkStandard(rows) {
+        // The Windows command bar and the taller Mac rows each leave room
+        // for eight complete stories. Count only rows inside the viewport.
+        const platform = Style.desktop.platform
+        const expected = platform === "macos" || platform === "windows" ? 8 : 9
+        if (platform === "omarchy") {
+            compare(Style.rowHeight, 79)
+            compare(rows.y, 49)
+            compare(rows.height, 9 * 79)
+        }
+        if (!preview) compare(Math.floor(rows.height / Style.rowHeight), expected)
+        tryVerify(() => rows.itemAtIndex(expected - 1) !== null)
+        for (let i = 0; i < expected; ++i) {
+            const row = rows.itemAtIndex(i)
+            verify(row && row.y >= rows.contentY && row.y + row.height <= rows.contentY + rows.height)
+        }
     }
     function checkCompact(win, lead, name) {
         try {
@@ -226,17 +266,12 @@ TestCase {
         compare(App.articleDetails(App.articles.articleIdAt(9)).summary, "")
         verify(App.articleDetails(App.articles.articleIdAt(10)).title.length > 100)
         keyClick(Qt.Key_J)
-        checkReader(win, lead, 2)
-        if (!systemTheme) compare(Style.rowHeight, 79)
+        checkStandard(checkReader(win, lead, 2))
         capture(win, "light")
         checkCompact(win, lead, "compact-light")
         appearance(true, 12)
         const rows = checkReader(win, lead, 2)
-        tryVerify(() => rows.itemAtIndex(8) && rows.itemAtIndex(8).y + rows.itemAtIndex(8).height <= rows.contentY + rows.height)
-        if (!systemTheme) {
-            compare(rows.y, 49)
-            compare(rows.height, 9 * 79)
-        }
+        checkStandard(rows)
         capture(win, "dark")
         keyClick(Qt.Key_Comma, Qt.ControlModifier)
         tryVerify(() => win.parts.settings.open && win.parts.settings.activeFocus)
@@ -261,9 +296,10 @@ TestCase {
         if (!systemTheme) {
             for (const platform of ["macos", "windows"]) {
                 preview = platform
-                checkReader(win, lead, 2)
+                checkStandard(checkReader(win, lead, 2))
                 checkProfileText(win)
                 checkCompact(win, lead)
+                checkStoryButtons(win, lead)
             }
             preview = ""
             compare(Style.desktop.platform, "omarchy")
@@ -289,17 +325,7 @@ TestCase {
         appearance(true, 9)
         checkReader(win, lead, 3)
         if (!systemTheme) compare(Style.rowHeight, 79)
-        const toolbar = findChild(win.parts.view, "articleToolbar")
-        for (const group of toolbar.children) {
-            for (const button of group.children) {
-                if (!button.label || !button.visible) continue
-                checkReachable(win, button)
-                if (button.label === "Star (S)") mouseClick(button)
-            }
-        }
-        tryVerify(() => App.articleDetails(lead).isStarred)
-        keyClick(Qt.Key_S)
-        verify(!App.articleDetails(lead).isStarred)
+        checkStoryButtons(win, lead)
         keyClick(Qt.Key_Escape)
         checkReader(win, lead, 2)
         keyClick(Qt.Key_J)

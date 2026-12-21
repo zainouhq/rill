@@ -10,5 +10,15 @@ fi
 xmllint --noout data/rill.svg
 cmake -S . -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Debug -DRILL_BUILD_TESTS=ON
 cmake --build "$build"
-QT_FORCE_STDERR_LOGGING=1 ctest --test-dir "$build" --output-on-failure --no-tests=error
+# Keep the full suite independent of the desktop's installed fonts.
+RILL_CAPTURE_DIR= QT_FORCE_STDERR_LOGGING=1 ctest --test-dir "$build" --output-on-failure --no-tests=error
+if [ -n "${RILL_CAPTURE_DIR:-}" ]; then
+    if [ -z "${RILL_CAPTURE_REVISION:-}" ]; then
+        RILL_CAPTURE_REVISION=$(git rev-parse --verify HEAD)
+        if ! git diff --quiet HEAD --; then RILL_CAPTURE_REVISION+=-dirty; fi
+        export RILL_CAPTURE_REVISION
+    fi
+    if [ "$(uname -s)" = Linux ]; then export QT_QPA_PLATFORM=${QT_QPA_PLATFORM:-offscreen}; fi
+    cmake --build "$build" --target check_desktop
+fi
 echo "check: ok"
