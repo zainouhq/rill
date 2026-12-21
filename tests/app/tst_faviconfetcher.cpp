@@ -71,6 +71,26 @@ private:
     static inline QtMessageHandler s_previous = nullptr;
 };
 
+// Sends requests for www.youtube.com to a local server.
+class YouTubeAt : public QNetworkAccessManager {
+public:
+    explicit YouTubeAt(const FakeHttpServer& server) : m_server(server.baseUrl()) {}
+
+protected:
+    QNetworkReply* createRequest(Operation op, const QNetworkRequest& request, QIODevice* data) override {
+        QNetworkRequest local(request);
+        QUrl url = request.url();
+        if (url.host() == "www.youtube.com") {
+            url.setScheme(m_server.scheme()); url.setHost(m_server.host()); url.setPort(m_server.port());
+            local.setUrl(url);
+        }
+        return QNetworkAccessManager::createRequest(op, local, data);
+    }
+
+private:
+    QUrl m_server;
+};
+
 class tst_faviconfetcher : public QObject {
     Q_OBJECT
     QNetworkAccessManager nam;
@@ -754,6 +774,91 @@ private slots:
         fetcher.fetchMissing(f.account);
         QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 1, 5000);
         QTRY_COMPARE(page.closed, 2);
+    }
+    void youTubeChannels_data() {
+        QTest::addColumn<QString>("url");
+        QTest::addColumn<bool>("channel");
+        QTest::newRow("id") << "https://www.youtube.com/channel/UC123" << true;
+        QTest::newRow("old http") << "http://youtube.com/channel/UC123/" << true;
+        QTest::newRow("handle") << "https://www.youtube.com/@name/videos" << true;
+        QTest::newRow("user") << "https://m.youtube.com/user/name" << true;
+        QTest::newRow("home") << "https://www.youtube.com/" << false;
+        QTest::newRow("no id") << "https://www.youtube.com/channel/" << false;
+        QTest::newRow("playlist") << "https://www.youtube.com/playlist?list=PL1" << false;
+        QTest::newRow("video") << "https://www.youtube.com/watch?v=1" << false;
+        QTest::newRow("other host") << "https://youtube.com.example.net/channel/UC123" << false;
+    }
+    void youTubeChannels() {
+        QFETCH(QString, url);
+        QTEST(FaviconFetcher::isYouTubeChannel(QUrl(url)), "channel");
+    }
+    // Channels from an earlier version have YouTube's logo. It stays until the picture is saved.
+    void channelPictureReplacesTheLogo_data() {
+        QTest::addColumn<bool>("logo");
+        QTest::newRow("existing feed") << true;
+        QTest::newRow("new feed") << false;
+    }
+    void channelPictureReplacesTheLogo() {
+        QFETCH(bool, logo);
+        FakeHttpServer srv;
+        const QByteArray picture("P3\n1 1\n255\n220 60 90\n");
+        srv.routeStatic("/favicon.ico", 200, kPng);
+        srv.routeStatic("/channel/UC1", 200, "<html><head><link rel='icon' href='/favicon.ico'></head><body><script>if (a<b) {</script>"
+            + QByteArray(900 * 1024, 'x') + "<link rel=\"image_src\" href=\"" + srv.baseUrl().toLatin1() + "/pic=s900-c-k\"><div>" + QByteArray(1024, 'y'));
+        srv.routeStatic("/pic=s176-c-k", 200, picture);
+        YouTubeAt net(srv);
+        QTemporaryDir cache;
+        const QString site = "https://www.youtube.com/channel/UC1";
+        Fixture f(site);
+        const QString logoPath = iconPath(cache.path(), site);
+        if (logo) {
+            QFile file(logoPath);
+            QVERIFY(file.open(QIODevice::WriteOnly) && file.write(kPng) == kPng.size());
+            file.close();
+            QVERIFY(f.store.setFeedIcon(*f.store.feed(f.feed), logoPath));
+        }
+        FaviconFetcher fetcher(f.store, &net, cache.path());
+        QSignalSpy saved(&fetcher, &FaviconFetcher::fetched);
+        srv.holdResponses = true;
+        fetcher.fetchMissing(f.account);
+        QTRY_COMPARE_WITH_TIMEOUT(srv.held.size(), 1, 5000);
+        QCOMPARE(f.store.feed(f.feed)->iconPath, logo ? logoPath : QString());
+        srv.holdResponses = false;
+        srv.held[0]();
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 1, 5000);
+        QFile file(f.store.feed(f.feed)->iconPath);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), picture);
+        FaviconFetcher restarted(f.store, &net, cache.path());
+        for (auto* each : {&fetcher, &restarted}) each->fetchMissing(f.account);
+        QTest::qWait(200);
+        QCOMPARE(srv.requests.size(), 2);                     // the page and the picture, never the logo
+    }
+    // Without a picture the logo is used or kept, and asked for once per start.
+    void channelWithoutAPictureKeepsTheLogo() {
+        FakeHttpServer srv;
+        srv.routeStatic("/favicon.ico", 200, kPng);
+        srv.routeStatic("/channel/UC1", 200, "<html><head></head><body>No picture</body></html>");
+        YouTubeAt net(srv);
+        QTemporaryDir cache;
+        const QString site = "https://www.youtube.com/channel/UC1";
+        Fixture f(site);
+        FaviconFetcher fetcher(f.store, &net, cache.path());
+        QSignalSpy saved(&fetcher, &FaviconFetcher::fetched);
+        fetcher.fetchMissing(f.account);
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 1, 5000);
+        QCOMPARE(f.store.feed(f.feed)->iconPath, iconPath(cache.path(), site));
+        fetcher.fetchMissing(f.account);
+        QTest::qWait(200);
+        QCOMPARE(srv.requests.size(), 2);
+        FaviconFetcher restarted(f.store, &net, cache.path());
+        restarted.fetchMissing(f.account);
+        restarted.fetchMissing(f.account);
+        QTRY_COMPARE_WITH_TIMEOUT(srv.requests.size(), 3, 5000);
+        QTest::qWait(200);
+        QCOMPARE(srv.requests.size(), 3);                     // the page only
+        QCOMPARE(f.store.feed(f.feed)->iconPath, iconPath(cache.path(), site));
+        QVERIFY(QFileInfo::exists(iconPath(cache.path(), site)));
     }
     void stopsAnEndlessIcon() {
         StreamServer endless(kStreamHead, QByteArray(64 * 1024, '\0'), 1);
