@@ -1099,6 +1099,30 @@ Item {
             open(App.articles.articleIdAt(0))
             verify(!view.loadFailed)
         }
+        function test_failedLoadCannotSettleNextArticle_data() {
+            return [{tag: "different URLs", url: "https://example.test/next"},
+                    {tag: "shared URL", url: "https://example.test/huge"}]
+        }
+        function test_failedLoadCannotSettleNextArticle(data) {
+            Style.reduceMotion = true
+            const huge = fixture("Huge", "<p>" + "x".repeat(2200000) + "</p>", "https://example.test/huge")
+            const next = fixture("Next article", paragraphs(), data.url)
+            verify(huge !== next)
+            view.articleId = huge
+            view.articleId = next
+            const doc = String(view.renderGeneration)
+            tryVerify(() => !web().loading && !view.loadFailed && !view.settling && view.shownDocument === doc)
+            compare(appJs("String(window.rillSettled)"), doc)
+            const title = findChild(view, "articleHeadline")
+            const left = appJs("document.querySelector('.rill-body').getBoundingClientRect().left")
+            verify(Math.abs(title.mapToItem(view, 0, 0).x - left) <= 1)
+            appJs("document.getElementById('p70').scrollIntoView(); scrollBy(0, 30); 1")
+            compare(topParagraph(), "p70")
+            App.settings.readingStyle = "classic"
+            tryVerify(() => view.shownDocument !== doc && view.shownDocument === String(view.renderGeneration) && !view.settling)
+            compare(view.articleId, next)
+            compare(topParagraph(), "p70")
+        }
         // L8 + L7: reading settings re-render the open article (unrelated settings do not), and the
         // cross-fade snapshot stays fully opaque until the new document is shown, then fades out.
         function test_readingSettingsRerender() {

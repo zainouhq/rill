@@ -274,9 +274,12 @@ Rectangle {
     function settled(s, bounds) {
         settling = null
         settle.stop()
-        shownDocument = String(s.document)
-        updateColumn(s.id, shownDocument, bounds)
-        placeHighlights()
+        if (bounds) loadFailed = false
+        if (!loadFailed) {
+            shownDocument = String(s.document)
+            updateColumn(s.id, shownDocument, bounds)
+            placeHighlights()
+        }
         if (s.shot === snapshotId) snapshotFade.restart()
         if (restyleQueued) { restyleQueued = false; Qt.callLater(rerender) }
     }
@@ -528,7 +531,7 @@ Rectangle {
             anchors { top: toolbar.bottom; topMargin: 10 }
             x: pane.column ? pane.column.left : 24
             width: Math.max(0, pane.column ? Math.min(pane.column.width, parent.width - x) : parent.width - 2 * x)
-            opacity: pane.column || !pane.settling ? 1 : 0
+            opacity: pane.column || pane.loadFailed || !pane.settling ? 1 : 0
             spacing: pane.height < 400 ? 4 : 7
             visible: pane.articleId > 0 && !pane.articleRemoved && !pane.browserOpen
             Item {
@@ -708,9 +711,11 @@ Rectangle {
             onLoadingChanged: function(change) {
                 if (change.status === WebEngineView.LoadStartedStatus) { pane.loadFailed = false; pane.rendererStopped = false; return }
                 if (change.status === WebEngineView.LoadStoppedStatus) return          // superseded by a newer load
-                pane.loadFailed = change.status === WebEngineView.LoadFailedStatus && pane.articleId > 0
-                // A failed document never settles: show what there is at once.
-                if (pane.loadFailed && pane.settling) pane.settled(pane.settling)
+                // A failed load can belong to a superseded story, even at the
+                // same URL. Show the error without consuming the next render's
+                // position, measurements or highlights. Only its marker can settle it.
+                pane.loadFailed = change.status === WebEngineView.LoadFailedStatus && !!pane.settling
+                if (pane.loadFailed) snapshotFade.restart()
             }
         }
         Image {
