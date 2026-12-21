@@ -507,7 +507,6 @@ Rectangle {
             anchors { left: parent.left; right: parent.right; top: pane.browserOpen ? parent.top : header.bottom; topMargin: pane.browserOpen ? 0 : 12 }
             visible: pane.articleId > 0 && !pane.articleRemoved
             info: pane.info
-            targetGeneration: pane.renderGeneration
             readerView: pane.readerView
             readerLoading: pane.readerLoading
             bionic: App.settings.bionic

@@ -437,6 +437,93 @@ TestCase {
         verify(!App.articleDetails(next).isStarred && !star.Accessible.checked)
     }
 
+    function test_heldSpaceCancelledByWebsiteFallback() {
+        const win = makeWin(1280, true)
+        activate(win)
+        const view = win.parts.view
+        const first = App.articles.articleIdAt(0), next = App.articles.articleIdAt(1)
+        const site = App.articleDetails(first).feedId
+        App.openFeedMenuAction(site, "reading:website")
+        try {
+            win.focusPane(2)
+            win.parts.list.activate(0)
+            verify(view.automaticWebsite && win.focusedPane === 3)
+            const star = findItem(view, c => c.label === "Star (S)")
+            star.forceActiveFocus()
+            tryVerify(() => star.activeFocus)
+            keyPress(Qt.Key_Space)
+            view.closeBrowser() // the first load failed, returning focus to the list
+            readers.waitForDocument(view)
+            verify(win.parts.list.activeFocus && !App.articleDetails(next).isRead)
+            const web = view.scrollTarget()
+            TestSeed.repeatSpace()
+            TestSeed.repeatSpace()
+            keyRelease(Qt.Key_Space)
+            web.runJavaScript("document.title = 'after repeat'", WebEngineScript.ApplicationWorld)
+            tryVerify(() => web.title === "after repeat" || win.currentArticleId !== first)
+            compare(web.scrollPosition.y, 0)
+            compare(win.currentArticleId, first)
+            verify(!App.articleDetails(first).isStarred && !App.articleDetails(next).isRead)
+            keyClick(Qt.Key_Space)
+            tryCompare(win, "currentArticleId", next)
+            verify(App.articleDetails(next).isRead)
+        } finally {
+            App.openFeedMenuAction(site, "reading:feed")
+        }
+    }
+
+    function test_heldSpaceCancelledBySearch() {
+        const win = makeWin(1280, true)
+        activate(win)
+        const id = App.articles.articleIdAt(0)
+        win.showArticle(id)
+        const star = findItem(win.parts.view, c => c.label === "Star (S)")
+        star.forceActiveFocus()
+        tryVerify(() => star.activeFocus)
+        keyPress(Qt.Key_Space)
+        keyClick(Qt.Key_F, Qt.ControlModifier)
+        tryVerify(() => win.typing)
+        TestSeed.repeatSpace()
+        keyRelease(Qt.Key_Space)
+        compare(win.parts.list.searchText, "")
+        verify(!App.articleDetails(id).isStarred)
+        keyPress(Qt.Key_Space)
+        TestSeed.repeatSpace()
+        keyRelease(Qt.Key_Space)
+        compare(win.parts.list.searchText, "  ")
+        keyClick(Qt.Key_Escape)
+    }
+
+    function test_heldSpaceSurvivesReaderCompletion() {
+        const win = makeWin(1280, true)
+        activate(win)
+        const view = win.parts.view
+        const id = TestSeed.addArticle("Delayed", "<p>Original</p>", "http://127.0.0.1/held/star")
+        bulkFeed = App.articleDetails(id).feedId
+        App.openFeedMenuAction(bulkFeed, "reading:reader")
+        try {
+            win.showArticle(id)
+            readers.waitForDocument(view)
+            verify(view.readerLoading)
+            const star = findItem(view, c => c.label === "Star (S)")
+            star.forceActiveFocus()
+            tryVerify(() => star.activeFocus)
+            keyPress(Qt.Key_Space)
+            verify(TestSeed.releaseReader(true, "<p>Extracted</p>"))
+            readers.waitForDocument(view)
+            verify(view.readerView && star.activeFocus)
+            keyRelease(Qt.Key_Space)
+            verify(App.articleDetails(id).isStarred)
+            keyPress(Qt.Key_Space)
+            win.showArticle(App.articles.articleIdAt(0))
+            win.showArticle(id)
+            keyRelease(Qt.Key_Space)
+            verify(App.articleDetails(id).isStarred)
+        } finally {
+            if (TestSeed.heldReaders()) TestSeed.releaseReader(false, "")
+        }
+    }
+
     function test_heldSpaceOpeningTagsLeavesInputEmpty() {
         const win = makeWin(1280, true)
         activate(win)
