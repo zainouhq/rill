@@ -19,6 +19,14 @@ TestCase {
         onStarToggled: stars++
     }
 
+    // Exercise tall localized dates even if the host uses Latin month names.
+    property string sampleDate: ""
+    Binding {
+        target: testCase.findChild(row, "storyTime")
+        property: "text"
+        value: testCase.sampleDate
+        when: testCase.sampleDate !== ""
+    }
     function init() { reads = 0; stars = 0 }
 
     function test_titleAndMetadata_data() {
@@ -70,12 +78,19 @@ TestCase {
             compare(source.width, reserved)
 
             // A fallback font can have taller line boxes than the UI font.
-            for (const sample of ["မြန်မာစာ", "བོད་ཡིག་"]) {
+            for (const [locale, sample] of [["my_MM", "မြန်မာစာ"], ["bo_CN", "བོད་ཡིག་"]]) {
+                if (data.compact)
+                    sampleDate = new Date(1700000000000).toLocaleDateString(Qt.locale(locale), "MMM d")
                 for (const text of [sample, sample.repeat(20)]) {
                     row.model = Object.assign({}, original, {feedTitle: sample, title: text, summary: sample})
                     verify(waitForRendering(row))
                     compare(row.height, shortHeight)
                     if (text !== sample) compare(title.lineCount, data.compact ? 1 : 2)
+                    if (data.compact) {
+                        compare(time.text, sampleDate)
+                        verify(title.mapToItem(time, 0, title.paintedHeight).y <= 0)
+                        verify(time.mapToItem(row, 0, time.paintedHeight).y <= row.height)
+                    }
                     let bottom = 0
                     for (const part of data.compact ? [title, source] : [source, title, summary]) {
                         if (!part.visible) continue
@@ -89,6 +104,7 @@ TestCase {
         } finally {
             row.width = 320
             row.model = original
+            sampleDate = ""
             App.settings.compactList = false
             TestSeed.setTheme(true, 12)
             testCase.visible = false

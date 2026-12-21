@@ -25,7 +25,9 @@ if(RILL_BUILD_TESTS)
 endif()
 qt_standard_project_setup(REQUIRES 6.9)
 
-if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+if(MSVC)
+    add_compile_options(/utf-8)
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     add_compile_options(-Wall -Wextra -Wpedantic)
 endif()
 

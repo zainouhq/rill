@@ -132,7 +132,19 @@ private slots:
         QVERIFY(css.contains(":root { color-scheme: light; }"));
         // height:auto would squash an iframe to its 150 px default; tst_readerextractor renders the result.
         QVERIFY(css.contains("img, video { max-width: 100%; height: auto; }"));
-        QVERIFY(css.contains("aspect-ratio: attr(width type(<number>)) / attr(height type(<number>))"));
+        QVERIFY(css.contains("iframe:not([width]):not([height]) { width: 100%; height: auto; aspect-ratio: 16 / 9; }"));
+    }
+    void embedRatiosWorkWithoutTypedCssAttributes() {
+        QTemporaryDir dir;
+        ThemeProvider theme(dir.path());
+        const auto html = articleDocument("<iframe height=315 WIDTH='560' style='display:block'></iframe>"
+                                          "<iframe width='100%' height='166'></iframe>"
+                                          "<iframe width='200' height='300; color:red'></iframe>"
+                                          "<iframe width='0' height='100'></iframe>", {}, theme, {});
+        const auto css = html.first(html.indexOf("</style>"));
+        QVERIFY(css.contains("iframe[width=\"560\"][height=\"315\"] { height: auto; aspect-ratio: 560 / 315; }"));
+        QVERIFY(!css.contains("[height=\"166\"]") && !css.contains("color:red") && !css.contains("0 / 100"));
+        QVERIFY(html.contains("style='display:block'"));
     }
     void imagePolicyPrecedesArticleMarkup() {
         QTemporaryDir dir;

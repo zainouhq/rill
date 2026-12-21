@@ -1,6 +1,6 @@
 #include "Settings.h"
+#include "FilePermissions.h"
 #include <QDir>
-#include <QFile>
 #include <QFileInfo>
 #include <QStandardPaths>
 #include <algorithm>
@@ -120,5 +120,5 @@ void Settings::set(const char* key, const QVariant& value) {
 }
 
 void Settings::restrictPermissions() {
-    QFile::setPermissions(m_settings.fileName(), QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    rill::restrictToOwner(m_settings.fileName());
 }

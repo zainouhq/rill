@@ -207,8 +207,10 @@ TestCase {
     }
     function checkCompact(win, lead, name) {
         try {
+            const document = win.parts.view.renderGeneration
             App.settings.compactList = true
             const rows = checkReader(win, lead, 2)
+            compare(win.parts.view.renderGeneration, document)
             if (Style.desktop.platform === "omarchy") compare(Style.rowHeight, 47)
             verify(Style.rowHeight >= 47 && Style.rowHeight < Style.desktop.standardRowHeight)
             verify(findChild(win.contentItem, "shortcutHints").visible)

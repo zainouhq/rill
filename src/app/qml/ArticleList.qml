@@ -331,6 +331,7 @@ Rectangle {
         }
         Timer {
             id: scrollMark
+            objectName: "scrollMark"
             interval: 500
             onTriggered: {
                 App.markScrolledRows(Math.floor((list.contentY - list.originY) / pane.rowHeight))

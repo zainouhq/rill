@@ -250,6 +250,46 @@ Item {
                 TestSeed.setTheme(true, 12)
             }
         }
+        function test_labelsFollowLiveTextSize() {
+            try {
+                root.width = 480
+                root.height = 400
+                verify(TestSeed.setTheme(true, 12))
+                const buttons = []
+                function collect(item) {
+                    if (item.glyph && item.visible) buttons.push(item)
+                    for (const child of item.children) collect(child)
+                }
+                collect(page)
+                const sections = buttons.filter(b => b.Accessible.role === Accessible.PageTab)
+                compare(sections.length, 6)
+                verify(buttons.filter(b => b.glyph === "Choose file").length >= 2)
+                for (const glyph of ["Connect", "Add rule", "Shortcuts", "Standard", "Ultra-compact", "Editorial", "500 MB"])
+                    verify(buttons.some(b => b.glyph === glyph), glyph)
+                const initial = buttons.map(b => b.width)
+                for (const size of [20, 9, 12]) {
+                    verify(TestSeed.setTheme(size !== 20, size))
+                    waitForRendering(page)
+                    for (let i = 1; i < sections.length; ++i) {
+                        const a = sections[i - 1], b = sections[i]
+                        verify(b.y >= a.y + a.height || b.x >= a.x + a.width, a.glyph + " and " + b.glyph)
+                    }
+                    for (const [i, button] of buttons.entries()) {
+                        const text = root.find(button, c => c.text === button.glyph && c.contentWidth !== undefined)
+                        verify(text.contentWidth <= button.width, button.glyph + " at " + size + " px needs "
+                               + text.contentWidth + " px, has " + button.width)
+                        const x = button.mapToItem(page, 0, 0).x
+                        verify(x >= -0.5 && x + button.width <= page.width + 0.5, button.glyph)
+                        if (button.glyph === "Choose file" && size === 9) verify(button.width < initial[i])
+                        if (size === 12) compare(button.width, initial[i], button.glyph)
+                    }
+                }
+            } finally {
+                root.width = 1000
+                root.height = 700
+                TestSeed.setTheme(true, 12)
+            }
+        }
         function test_largeTextTabStopsStayVisible() {
             const remote = TestSeed.addRemoteAccount(false, true)
             try {
@@ -375,6 +415,11 @@ Item {
                 compare(preview.width, Math.min(column, Math.ceil(60 * zero.advanceWidth("0"))))
                 verify(preview.width < column, "60 characters at 15 px are narrower than Settings")
                 compare(caption.text, "Column: 60 characters, about " + Math.round(60 * zero.advanceWidth("0")) + " px")
+                // Changing the font must also update a previously selected measure.
+                App.settings.readingFontSize = 21
+                zero.font = preview.font
+                compare(caption.text, "Column: 60 characters, about " + Math.round(60 * zero.advanceWidth("0")) + " px")
+                App.settings.readingFontSize = 15
                 zero.destroy()
                 compare(preview.lineHeight, 15 * 1.8)
                 // The keyboard reaches every choice.

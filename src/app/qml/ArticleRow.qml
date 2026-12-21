@@ -106,24 +106,26 @@ Item {
                 y: Style.compactList ? title.height + details.spacing : 0
                 width: parent.width
                 height: Math.max(Style.desktop.metadataHeight, sourceText.implicitHeight, stamp.implicitHeight)
-                Text {
-                    id: sourceText
-                    objectName: "storySource"
+                component MetadataText: Text {
                     anchors.verticalCenter: parent.verticalCenter
-                    width: Math.max(0, (hiddenTag.visible ? hiddenTag.x : star.x) - 6)
-                    text: row.model.feedTitle || ""
+                    font: Style.desktop.metadata.font
                     textFormat: Text.PlainText
                     maximumLineCount: 1
                     // Some fallback fonts reserve more than half the compact row
-                    // for one source line. Trim their leading evenly on both sides.
+                    // for one metadata line. Trim their leading evenly on both sides.
                     readonly property real extraLeading: Style.compactList
                         ? Math.max(0, Style.desktop.metadata.boundingRect(text.slice(0, 64)).height - Style.fit(18)) : 0
                     lineHeightMode: extraLeading > 0 ? Text.FixedHeight : Text.ProportionalHeight
                     lineHeight: extraLeading > 0 ? Style.fit(18) : 1
                     topPadding: -Math.round(extraLeading / 2)
                     bottomPadding: -topPadding
+                }
+                MetadataText {
+                    id: sourceText
+                    objectName: "storySource"
+                    width: Math.max(0, (hiddenTag.visible ? hiddenTag.x : star.x) - 6)
+                    text: row.model.feedTitle || ""
                     color: row.focused ? Style.readable(Theme.accent, row.surface) : row.secondary
-                    font: Style.desktop.metadata.font
                     elide: Text.ElideRight
                 }
                 // Shown only while Settings lists hidden articles.
@@ -153,13 +155,12 @@ Item {
                     opacity: row.model.isStarred ? 1 : 0
                     Behavior on opacity { NumberAnimation { duration: Style.d(Style.dot) } }
                 }
-                Text {
+                MetadataText {
                     id: stamp
                     objectName: "storyTime"
-                    anchors { right: parent.right; verticalCenter: parent.verticalCenter }
+                    anchors.right: parent.right
                     text: Style.relativeTime(row.model.publishedAt)
                     color: row.secondary
-                    font: Style.desktop.metadata.font
                 }
             }
             // Only the escaped search result can carry markup. Keep matched words

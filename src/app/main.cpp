@@ -18,9 +18,14 @@
 #include <QtQml/qqmlextensionplugin.h>
 #include <QtWebEngineQuick/qtwebenginequickglobal.h>
 #include <optional>
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#include <shellapi.h>
+#endif
 #include "AppController.h"
 #include "FaviconFetcher.h"
 #include "LaunchArgument.h"
+#include "LibraryPath.h"
 #include "cli/Commands.h"
 #include "cli/Service.h"
 #include "Settings.h"
@@ -67,7 +72,17 @@ static void capturePreview(QQuickWindow* window, const QString& path) {
 
 int main(int argc, char* argv[]) {
     QStringList arguments;
+#ifdef Q_OS_WIN
+    // Dispatch happens before Qt constructs the application. The CRT's narrow
+    // argv loses paths and search terms outside the system code page.
+    int count = 0;
+    auto** wide = CommandLineToArgvW(GetCommandLineW(), &count);
+    if (!wide) return fail("cannot read the command line");
+    for (int i = 0; i < count; ++i) arguments << QString::fromWCharArray(wide[i]);
+    LocalFree(wide);
+#else
     for (int i = 0; i < argc; ++i) arguments << QString::fromLocal8Bit(argv[i]);
+#endif
     if (isLibraryQuery(arguments)) return runCommand(argc, argv, arguments);
     if (const auto word = unknownCommand(arguments); !word.isEmpty()) {
         QCoreApplication app(argc, argv);
@@ -149,10 +164,14 @@ int main(int argc, char* argv[]) {
     }
     const QString defaultDb = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/rill.db";
     const QString dbPath = preview ? QStringLiteral(":memory:") : parser.isSet(dbOpt) ? parser.value(dbOpt) : defaultDb;
-    const QString socketPath = preview ? preview->filePath("rill.sock") : parser.isSet(socketOpt) ? parser.value(socketOpt)
-                              : SingleInstance::socketForDatabase(dbPath, defaultDb);
+    const auto selected = preview ? SingleInstance::LibraryTarget{preview->filePath("rill.sock"), {}}
+                                  : SingleInstance::targetForDatabase(dbPath, defaultDb, parser.value(socketOpt));
+#ifdef Q_OS_WIN
+    if (!selected.matchesWindowRequest()) return fail("The library changed while starting the window.");
+#endif
+    const auto& socketPath = selected.socket;
     if (dbPath == defaultDb) QDir().mkpath(QFileInfo(dbPath).absolutePath());   // for the library's lock too
-    SingleInstance instance(socketPath);   // holds the single-instance and library locks until exit
+    SingleInstance instance(selected);   // holds the single-instance and library locks until exit
     {
         // A running instance already owns the store: forward the request over its socket instead of
         // opening a second process against the same database file. That may be another socket than ours
@@ -164,6 +183,9 @@ int main(int argc, char* argv[]) {
         bool waiting = false;
         for (;;) {
             const auto role = instance.tryListen();
+#ifdef Q_OS_WIN
+            if (role == SingleInstance::Error) return fail(instance.errorString());
+#endif
             QString target = socketPath;
             if (role != SingleInstance::Forward) {
                 if (preview || instance.claimLibrary(dbPath, &target)) {
@@ -172,6 +194,10 @@ int main(int argc, char* argv[]) {
                     break;
                 }
             }
+            // A Unix listen error still allows a library-only lock. Only an
+            // error after listening succeeded can be a failed library claim.
+            if (role == SingleInstance::Primary && target.isEmpty() && !instance.errorString().isEmpty())
+                return fail(instance.errorString());
             // An owner still starting has not recorded its socket yet.
             const auto delivery = target.isEmpty() ? SingleInstance::Delivery::Failed
                                                    : SingleInstance::forward(target, message, 2000);
@@ -198,9 +224,11 @@ int main(int argc, char* argv[]) {
     if (headless && importPath.isEmpty() && !preview)
         return fail("a display or running Rill instance is required");
 #endif
+    const LibraryPath library(dbPath, &instance);
+    if (library.path().isEmpty()) return fail(library.errorString());
     rill::Store store;
     QString error;
-    if (!store.open(dbPath, &error)) {
+    if (!store.open(library.path(), &error)) {
         QTextStream(stderr) << "Cannot open database " << dbPath << ": " << error << '\n';
         return 2;
     }
@@ -220,7 +248,7 @@ int main(int argc, char* argv[]) {
                      [&theme](Qt::ColorScheme scheme) { theme.setFallbackDark(scheme != Qt::ColorScheme::Light); });
     rill::ReaderExtractor extractor(&nam);
     // Each library keeps its own copies of its saved pages' images.
-    rill::OfflineImageCache offlineImages(store, &nam, rill::OfflineImageCache::directoryFor(cache, dbPath));
+    rill::OfflineImageCache offlineImages(store, &nam, rill::OfflineImageCache::directoryFor(cache, library.path()));
     AppController controller(store, engine, settings, theme, &extractor, &nam);
     controller.ensureDefaultAccounts();
     controller.setOfflineImages(&offlineImages);
