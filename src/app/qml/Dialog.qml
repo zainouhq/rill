@@ -6,15 +6,17 @@ FocusScope {
     property string title: ""
     property bool open: false
     property bool closeOnOutsideClick: true   // false while closing would interrupt work the dialog shows
-    readonly property real maxBodyHeight: height - 24 - heading.height - 48
+    readonly property real maxBodyHeight: Math.max(0, height - 24 - heading.height - 48 - footerSpace)
+    readonly property real footerSpace: footer.height > 0 ? footer.height + bodySpacing : 0
     readonly property real bodySpacing: body.spacing
     default property alias content: body.data
+    property alias buttons: footer.data
     anchors.fill: parent
     visible: open || opacity > 0             // visible from the first frame, so Tab finds its stops at once
     opacity: open ? 1 : 0
     z: 60
     Behavior on opacity { NumberAnimation { duration: Style.d(Style.toast); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.almostLinear } }
-    function show() { scroll.contentY = 0; open = true; scroll.forceActiveFocus(); opened() }
+    function show() { scrollToTop(); open = true; scroll.forceActiveFocus(); opened() }
     function close() { if (!open) return; open = false; closed() }
     signal opened()
     signal closed()
@@ -40,6 +42,7 @@ FocusScope {
     function revealFocus() {
         if (open && activeFocus) Style.reveal(scroll, Window.activeFocusItem)
     }
+    function scrollToTop() { Style.scrollToY(scroll, 0) }
     function scrollBy(distance) { Style.scrollToY(scroll, scroll.contentY + distance) }
     Keys.onPressed: e => e.accepted = Style.pageKey(scroll, e)
     Keys.onTabPressed: e => e.accepted = focusStep(e.modifiers & Qt.ShiftModifier ? -1 : 1)
@@ -58,7 +61,7 @@ FocusScope {
         id: card
         anchors.centerIn: parent
         width: Math.min(Style.fit(460), parent.width - 48)
-        height: Math.min(dialog.maxBodyHeight, body.implicitHeight) + heading.height + 48
+        height: Math.min(dialog.maxBodyHeight, body.implicitHeight) + heading.height + 48 + dialog.footerSpace
         enabled: dialog.open                     // no second submit from a click during the fade-out
         color: Theme.darkBackground
         border.width: 1; border.color: Theme.withAlpha(Theme.foreground, Style.borderAlpha)
@@ -69,12 +72,17 @@ FocusScope {
             objectName: "dialogContent"
             onHeightChanged: Qt.callLater(dialog.revealFocus)
             onContentHeightChanged: Qt.callLater(dialog.revealFocus)
-            anchors { left: parent.left; right: parent.right; top: heading.bottom; bottom: parent.bottom; margins: 20; topMargin: 12 }
+            anchors { left: parent.left; right: parent.right; top: heading.bottom; bottom: parent.bottom; margins: 20; topMargin: 12; bottomMargin: 20 + dialog.footerSpace }
             clip: true
             contentHeight: body.implicitHeight
             interactive: contentHeight > height
             boundsBehavior: Flickable.StopAtBounds
             Column { id: body; width: scroll.width; spacing: 10 }
+        }
+        Row {
+            id: footer
+            anchors { right: parent.right; bottom: parent.bottom; margins: 20 }
+            spacing: 8
         }
     }
 }

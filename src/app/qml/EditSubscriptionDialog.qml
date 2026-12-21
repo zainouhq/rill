@@ -225,7 +225,7 @@ Dialog {
         width: parent.width
         readonly property int rowHeight: Style.fit(28)
         readonly property real room: dlg.maxBodyHeight - name.height - (url.visible ? url.height : 0)
-                                     - label.height - actions.height - 5 * dlg.bodySpacing
+                                     - label.height - 4 * dlg.bodySpacing
         height: rowHeight * Math.min(count, 4, Math.max(1, Math.floor(room / rowHeight)))
         clip: true
         boundsBehavior: Flickable.StopAtBounds
@@ -257,11 +257,8 @@ Dialog {
     }
     Caption { visible: dlg.busy; text: dlg.remote ? "Saving…" : "Checking feed…" }
     Caption { id: error; visible: text !== ""; color: Theme.red }
-    Row {
-        id: actions
-        spacing: 8
-        anchors.right: parent.right
-        Dialog.Action { id: cancel; glyph: "Cancel"; label: "Cancel (Esc)"; onClicked: dlg.close() }
+    buttons: [
+        Dialog.Action { id: cancel; glyph: "Cancel"; label: "Cancel (Esc)"; onClicked: dlg.close() },
         Dialog.Action {
             id: confirm
             objectName: "removalConfirm"
@@ -271,5 +268,5 @@ Dialog {
             enabled: !dlg.busy && !dlg.blocked
             onClicked: dlg.submit()
         }
-    }
+    ]
 }

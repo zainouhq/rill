@@ -68,9 +68,8 @@ Dialog {
         color: Theme.red; font.family: Theme.fontFamily; font.pixelSize: Style.px(11)
         textFormat: Text.PlainText; wrapMode: Text.WordWrap
     }
-    Row {
-        spacing: 8; anchors.right: parent.right
-        Dialog.Action { glyph: "Cancel"; label: "Cancel (Esc)"; onClicked: dlg.close() }
+    buttons: [
+        Dialog.Action { glyph: "Cancel"; label: "Cancel (Esc)"; onClicked: dlg.close() },
         Dialog.Action {
             id: confirm
             objectName: "tagConfirm"
@@ -79,5 +78,5 @@ Dialog {
             active: true
             onClicked: dlg.submit()
         }
-    }
+    ]
 }

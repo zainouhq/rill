@@ -9,7 +9,6 @@ Dialog {
 
     // The popup and Settings use the same groups, order and platform key names.
     component Groups: Column {
-        id: groups
         spacing: 20
         Repeater {
             model: KeyMap.groups
@@ -60,5 +59,5 @@ Dialog {
     }
 
     Groups { width: parent.width }
-    Dialog.Action { anchors.right: parent.right; glyph: "Close"; label: "Close (Esc)"; onClicked: dlg.close() }
+    buttons: Dialog.Action { glyph: "Close"; label: "Close (Esc)"; onClicked: dlg.close() }
 }
