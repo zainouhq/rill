@@ -183,6 +183,26 @@ FocusScope {
                         Row { spacing: 4
                             Repeater { model: [7, 30, 90, 365]
                                 Choice { required property int modelData; glyph: modelData + "d"; label: "Keep read articles for " + modelData + " days"; active: App.settings.retentionDays === modelData; onClicked: App.settings.retentionDays = modelData } } } }
+                    SettingRow {
+                        id: densityRow
+                        label: "List density"
+                        hint: "Ultra-compact keeps headlines to one line and hides summaries."
+                        ChoiceFlow {
+                            availableWidth: densityRow.width
+                            Repeater {
+                                model: ["Standard", "Ultra-compact"]
+                                Choice {
+                                    required property int index
+                                    required property string modelData
+                                    objectName: "listDensity"
+                                    glyph: modelData
+                                    label: modelData + " list density"
+                                    active: App.settings.compactList === (index === 1)
+                                    onClicked: App.settings.compactList = index === 1
+                                }
+                            }
+                        }
+                    }
                     SettingRow { label: "Reduce motion"; hint: "sets every animation to 0 ms"
                         Toggle { label: "Reduce motion"; checked: App.settings.reduceMotion; onToggled: function(c) { App.settings.reduceMotion = c } } }
                 }

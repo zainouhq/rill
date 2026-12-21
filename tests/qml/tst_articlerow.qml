@@ -19,16 +19,29 @@ TestCase {
         onStarToggled: stars++
     }
 
+    // Exercise tall localized dates even if the host uses Latin month names.
+    property string sampleDate: ""
+    Binding {
+        target: testCase.findChild(row, "storyTime")
+        property: "text"
+        value: testCase.sampleDate
+        when: testCase.sampleDate !== ""
+    }
     function init() { reads = 0; stars = 0 }
 
     function test_titleAndMetadata_data() {
-        return [9, 12, 16, 20].map(size => ({tag: String(size), size}))
+        const cases = []
+        for (const size of [9, 12, 16, 20])
+            for (const compact of [false, true])
+                cases.push({tag: (compact ? "compact-" : "standard-") + size, size, compact})
+        return cases
     }
     function test_titleAndMetadata(data) {
         const original = row.model
         try {
             testCase.visible = true
             verify(TestSeed.setTheme(data.size <= 12, data.size))
+            App.settings.compactList = data.compact
             row.width = 260
             const title = findChild(row, "storyTitle")
             const source = findChild(row, "storySource")
@@ -37,7 +50,7 @@ TestCase {
             const time = findChild(row, "storyTime")
             verify(title && source && summary && star && time)
             verify(title.font.weight >= Font.DemiBold)
-            verify(summary.visible)
+            compare(summary.visible, !data.compact)
             const shortHeight = row.height
             const sourceWidth = source.width
             row.model = Object.assign({}, original, {summary: ""})
@@ -47,13 +60,15 @@ TestCase {
                 title: "Long title ".repeat(15), isStarred: true, publishedAt: 1700000000})
             compare(row.height, shortHeight)
             compare(source.lineCount, 1)
-            compare(title.lineCount, 2)
+            compare(title.lineCount, data.compact ? 1 : 2)
             verify(!summary.visible)
             verify(title.mapToItem(row, 0, title.paintedHeight).y < row.height)
             verify(time.text.length > 0 && !time.truncated)
             verify(waitForRendering(row))
-            verify(time.mapToItem(title, 0, time.paintedHeight).y <= 0,
+            verify(data.compact ? title.mapToItem(time, 0, title.paintedHeight).y <= 0
+                                : time.mapToItem(title, 0, time.paintedHeight).y <= 0,
                    "The localized date overlaps the title")
+            verify(time.mapToItem(row, 0, time.paintedHeight).y <= row.height)
             verify(source.width > 0 && source.width <= sourceWidth)
             verify(source.mapToItem(star, source.width, 0).x <= 0)
             verify(star.mapToItem(time, star.width, 0).x <= 0)
@@ -63,14 +78,21 @@ TestCase {
             compare(source.width, reserved)
 
             // A fallback font can have taller line boxes than the UI font.
-            for (const sample of ["မြန်မာစာ", "བོད་ཡིག་"]) {
+            for (const [locale, sample] of [["my_MM", "မြန်မာစာ"], ["bo_CN", "བོད་ཡིག་"]]) {
+                if (data.compact)
+                    sampleDate = new Date(1700000000000).toLocaleDateString(Qt.locale(locale), "MMM d")
                 for (const text of [sample, sample.repeat(20)]) {
                     row.model = Object.assign({}, original, {feedTitle: sample, title: text, summary: sample})
                     verify(waitForRendering(row))
                     compare(row.height, shortHeight)
-                    if (text !== sample) compare(title.lineCount, 2)
+                    if (text !== sample) compare(title.lineCount, data.compact ? 1 : 2)
+                    if (data.compact) {
+                        compare(time.text, sampleDate)
+                        verify(title.mapToItem(time, 0, title.paintedHeight).y <= 0)
+                        verify(time.mapToItem(row, 0, time.paintedHeight).y <= row.height)
+                    }
                     let bottom = 0
-                    for (const part of [source, title, summary]) {
+                    for (const part of data.compact ? [title, source] : [source, title, summary]) {
                         if (!part.visible) continue
                         const top = part.mapToItem(row, 0, 0).y
                         verify(top >= bottom, part.objectName + " overlaps the previous line")
@@ -82,6 +104,8 @@ TestCase {
         } finally {
             row.width = 320
             row.model = original
+            sampleDate = ""
+            App.settings.compactList = false
             TestSeed.setTheme(true, 12)
             testCase.visible = false
         }

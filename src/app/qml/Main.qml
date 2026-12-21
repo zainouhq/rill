@@ -171,7 +171,7 @@ ApplicationWindow {
         enabled: !win.modal
         readonly property var exposed: win.visiblePanes()
         anchors.fill: parent
-        anchors.bottomMargin: win.mode === 1 ? footer.height : 0
+        anchors.bottomMargin: footer.fullWidth ? footer.height : 0
 
         // Persisted widths are capped so the article pane keeps Style.articleMin (spec §13) at any
         // window width: the list gives way first, then the sidebar, then the accounts pane. The
@@ -250,7 +250,7 @@ ApplicationWindow {
             onImportRequested: settingsPage.chooseImport()
             onConnectRequested: settingsPage.showAccounts()
             x: panes.paneX(2) + articleList.dragOffset; width: panes.paneW(2)
-            height: parent.height - (win.welcome && win.mode !== 1 ? footer.height : 0)
+            height: parent.height - (win.welcome && !footer.fullWidth ? footer.height : 0)
             opacity: panes.paneOpacity(2); clip: true
             paneFocused: win.focusedPane === 2
             paneExposed: enabled && !settingsPage.visible
@@ -268,7 +268,7 @@ ApplicationWindow {
             visible: !win.welcome
             enabled: panes.exposed.includes(3)
             x: panes.paneX(3) + articleView.dragOffset; width: panes.paneW(3)
-            height: parent.height - (win.mode === 1 ? 0 : footer.height)
+            height: parent.height - (footer.fullWidth ? 0 : footer.height)
             opacity: panes.paneOpacity(3); clip: true
             paneFocused: win.focusedPane === 3
             stackMode: win.mode === 1
@@ -317,29 +317,89 @@ ApplicationWindow {
     // ---- footer -----------------------------------------------------------------
     Rectangle {
         id: footer
+        // Keep a stable strip across compact panes. Standard density keeps
+        // status under the reader so a refresh doesn't resize the list.
+        readonly property bool fullWidth: win.mode === 1 || Style.compactList
+        anchors { left: parent.left; leftMargin: fullWidth ? 0 : win.welcome ? articleList.x : articleView.x; right: parent.right; bottom: parent.bottom }
         // The Accounts and sidebar overlay can extend past the list over the reader.
         z: -1
-        anchors { left: parent.left; leftMargin: win.mode === 1 ? 0 : win.welcome ? articleList.x : articleView.x; right: parent.right; bottom: parent.bottom }
-        visible: syncMessage.text !== "" || App.pendingCount > 0
+        visible: Style.compactList || syncMessage.text !== "" || pending.text !== ""
         height: visible ? Style.footerHeight : 0
         color: Theme.darkBackground
         Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: Style.divider }
         Text {
             id: syncMessage
             objectName: "syncMessage"
-            anchors { left: parent.left; right: pending.left; margins: 12; verticalCenter: parent.verticalCenter }
+            property bool refreshing: App.syncing
+            property bool failed: App.statusError
+            anchors { left: parent.left; leftMargin: 12; verticalCenter: parent.verticalCenter }
+            width: Math.min(implicitWidth, Math.max(0, pending.x - x - 12))
             elide: Text.ElideRight
-            text: App.syncing ? "Refreshing…" : App.statusMessage
+            text: refreshing ? "Refreshing…" : App.statusMessage
             textFormat: Text.PlainText
-            leftPadding: App.syncing ? refreshIcon.width + 6 : 0
+            leftPadding: refreshing ? refreshIcon.width + 6 : 0
             color: Style.readable(Theme.lightForeground, footer.color); font: Style.desktop.metadata.font
-            Icon { id: refreshIcon; visible: App.syncing; anchors.verticalCenter: parent.verticalCenter; source: Icons.refresh; size: 14; color: syncMessage.color }
+            Icon { id: refreshIcon; visible: syncMessage.refreshing; anchors.verticalCenter: parent.verticalCenter; source: Icons.refresh; size: 14; color: syncMessage.color }
         }
         Text {
             id: pending
+            objectName: "pendingChanges"
             anchors { right: parent.right; rightMargin: 12; verticalCenter: parent.verticalCenter }
             text: App.pendingCount > 0 ? App.pendingCount + " pending" : ""
             color: Style.readable(Theme.foreground, footer.color); font: Style.desktop.metadata.font
+        }
+        component Hint: Item {
+            id: hint
+            required property string key
+            required property string action
+            implicitWidth: pair.implicitWidth
+            implicitHeight: pair.implicitHeight
+            // Leave the slot in the Row so hiding a pair never changes its own x.
+            Row {
+                id: pair
+                visible: hint.x + width <= hint.parent.width
+                spacing: 6
+                Text { text: KeyMap.label(hint.key); color: Style.readable(Theme.accent, Theme.darkBackground); font: Style.desktop.metadata.font }
+                Text { text: hint.action; color: Style.readable(Theme.foreground, Theme.darkBackground); font: Style.desktop.metadata.font }
+            }
+        }
+        Item {
+            id: hints
+            objectName: "shortcutHints"
+            // Successful sync messages persist. Only use the space they leave free.
+            x: syncMessage.x + (syncMessage.text ? syncMessage.width + 24 : 0)
+            width: Math.max(0, parent.width - x - 12)
+            height: parent.height
+            clip: true
+            readonly property bool searching: win.typing && win.focusedPane === 2 && articleList.searchOpen
+            visible: Style.compactList && !syncMessage.refreshing && !syncMessage.failed && !pending.text
+                     && !banner.shown && !toast.shown && !App.articles.loadFailed && !win.modal && !win.menuOpen
+                     && (win.keysEnabled || searching)
+            Row {
+                anchors.verticalCenter: parent.verticalCenter
+                width: Math.max(0, help.visible ? help.x - spacing : parent.width)
+                spacing: 20
+                Hint { key: KeyMap.primary.navigate; action: "Navigate"; visible: win.keysEnabled && !win.welcome }
+                Hint { key: KeyMap.primary.read; action: "Read"; visible: articleList.activeFocus && articleView.articleId > 0 }
+                Hint {
+                    key: KeyMap.primary.star
+                    action: articleView.info.isStarred ? "Unstar" : "Star"
+                    visible: win.keysEnabled && articleView.info.canStar === true
+                }
+                Hint { key: KeyMap.primary.toggleRead; action: "Toggle read"; visible: win.keysEnabled && articleView.info.canMarkRead === true }
+                Hint { key: KeyMap.primary.save; action: "Save"; visible: win.keysEnabled && articleView.info.hasWebLink === true && !articleView.info.saved }
+                Hint { key: KeyMap.primary.search; action: "Search"; visible: win.keysEnabled }
+                Hint { key: KeyMap.primary.markAll; action: "Mark all read"; visible: win.keysEnabled && App.articles.count > 0 }
+                Hint { key: KeyMap.primary.exact; action: "Exact words"; visible: hints.searching }
+                Hint { key: KeyMap.primary.escape; action: "Close search"; visible: hints.searching }
+            }
+            Hint {
+                id: help
+                anchors { right: parent.right; verticalCenter: parent.verticalCenter }
+                visible: win.keysEnabled && width <= parent.width
+                key: KeyMap.primary.help
+                action: "Shortcuts"
+            }
         }
     }
 
