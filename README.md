@@ -271,6 +271,18 @@ ctest --test-dir build/verify --output-on-failure --no-tests=error
 cmake --install build/verify --prefix "$PWD\build\stage"
 ```
 
+When a test desktop lacks normal window composition, run the QML suite with
+software rendering for that process only. Leave the staged app on its defaults.
+
+```powershell
+cmake -E env QT_QUICK_BACKEND=software QSG_RENDER_LOOP=basic ctest --test-dir build/verify -R '^tst_qml$' --output-on-failure --no-tests=error
+```
+
+Some kits lack `translations/catalogs.json` or the `Qt6SerialPort.dll` dependency
+of `qtposition_nmea.dll`. The corresponding `windeployqt` warnings concern Qt
+translations and a serial GPS receiver plugin. Rill uses neither. WebEngine
+still needs its separate `qtwebengine_locales` directory.
+
 The install step runs Qt's deployment tools. Copy the **whole** stage directory
 to a clean Windows profile with the Visual C++ x64 runtime. Keep the Qt Quick and
 WebEngine QML imports, SQLite driver, SVG plugins, QtWebEngineProcess, resources
