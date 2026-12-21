@@ -344,6 +344,22 @@ private slots:
         QVERIFY(!f.cache->localUrl(f.account, QUrl(f.url("/img/c.gif"))).isEmpty());
     }
 
+    void readingAnOlderCopyUpdatesEvictionOrderAcrossRestart() {
+        Fixture f;
+        f.save("/x", "<img src='/img/a.gif'>", 100);
+        f.save("/y", "<img src='/img/b.gif'>", 200);
+        f.turnOn(2000);
+        QVERIFY(f.settle());
+        const QUrl older(f.url("/img/a.gif")), newer(f.url("/img/b.gif"));
+        QTest::qWait(20);
+        QVERIFY(f.cache->open(f.cache->localUrl(f.account, older)));
+        f.cache = std::make_unique<OfflineImageCache>(f.store, &f.nam, f.dir.filePath("images"));
+        f.cache->restore(true, false, 2000);
+        f.cache->setLimit(1000);
+        QVERIFY(!f.cache->localUrl(f.account, older).isEmpty());
+        QVERIFY(f.cache->localUrl(f.account, newer).isEmpty());
+    }
+
     // A re-save forgets the copies its new text dropped, unless another page still shows them.
     // When the library cannot be read, nothing is removed.
     void resavesForgetDroppedImages() {
