@@ -21,7 +21,11 @@ void AppController::cancelMinifluxSetup() {
 }
 
 void AppController::forgetMinifluxKey(const AccountRecord& account) {
-    QtConcurrent::run([keys = m_minifluxKeys, slot = MinifluxKeyring::slotFor(account)] {
+    const auto slot = MinifluxKeyring::slotFor(account);
+    // Legacy duplicate rows can still reference the same keyring entry.
+    for (const auto& other : m_store.accounts())
+        if (other.kind == "miniflux" && MinifluxKeyring::slotFor(other) == slot) return;
+    QtConcurrent::run([keys = m_minifluxKeys, slot] {
         return keys->remove(slot);
     }).then(this, [this](bool removed) {
         if (!removed) emit toast("Could not remove the old Miniflux key from the keyring. Revoke it on the server.");
@@ -44,13 +48,17 @@ void AppController::setupMiniflux(qint64 accountId, const QString& name, const Q
         if (!result.ok) return emit minifluxSetupFinished(result.error);
         if (previous && result.value != previous->username)
             return emit minifluxSetupFinished("This key belongs to a different Miniflux user.");
-        if (testOnly) return emit minifluxSetupFinished({});
 
         AccountRecord a;
         a.kind = "miniflux";
         a.name = name.trimmed().isEmpty() ? QStringLiteral("Miniflux") : name.trimmed();
-        a.endpoint = client->endpoint();
+        a.endpoint = previous ? previous->endpoint : client->endpoint(); // keyring slots bind the stored spelling
         a.username = result.value; // immutable server user ID
+        if (!previous) {
+            if (const auto existing = m_store.matchingAccount(a))
+                return emit accountAlreadyConnected(a.kind, existing);
+        }
+        if (testOnly) return emit minifluxSetupFinished({});
         // Stage a new slot so a failed rotation leaves the old credential usable.
         a.authToken = QUuid::createUuid().toString(QUuid::WithoutBraces);
         QtConcurrent::run([keys = m_minifluxKeys, slot = MinifluxKeyring::slotFor(a), secret] {
@@ -64,7 +72,8 @@ void AppController::setupMiniflux(qint64 accountId, const QString& name, const Q
             }
             if (!staged) return emit minifluxSetupFinished("Could not save the key. Check that the system keyring is available and unlocked.");
             qint64 id = 0;
-            if (!previous) id = m_store.addAccount(a);
+            qint64 duplicate = 0;
+            if (!previous) id = m_store.addAccount(a, &duplicate);
             else {
                 // Rotation synchronously cancels the outstanding network job.
                 // Its replacement is already scheduled by this continuation.
@@ -73,6 +82,7 @@ void AppController::setupMiniflux(qint64 accountId, const QString& name, const Q
             }
             if (!id) {
                 forgetMinifluxKey(a);
+                if (duplicate) return emit accountAlreadyConnected(a.kind, duplicate);
                 return emit minifluxSetupFinished("Could not save the Miniflux account.");
             }
             if (previous) forgetMinifluxKey(*previous);

@@ -34,6 +34,20 @@ QUrl canonicalFeedUrl(QUrl url) {
     return url;
 }
 
+QString accountEndpoint(const QString& input, bool freshRss) {
+    auto url = normalizeWebUrl(input);
+    if (url.isEmpty() || url.hasQuery() || url.hasFragment() || !url.userInfo().isEmpty()) return {};
+    url = canonicalFeedUrl(url).adjusted(QUrl::NormalizePathSegments);
+    QString base = url.toString(QUrl::FullyEncoded);
+    while (base.endsWith('/')) base.chop(1);
+    const QString suffix = QStringLiteral("/api/greader.php");
+    if (freshRss && base.endsWith(suffix, Qt::CaseInsensitive)) {
+        base.chop(suffix.size());
+        while (base.endsWith('/')) base.chop(1);
+    }
+    return base;
+}
+
 QUrl subscriptionUrl(const QString& input) {
     return canonicalFeedUrl(normalizeWebUrl(input));
 }

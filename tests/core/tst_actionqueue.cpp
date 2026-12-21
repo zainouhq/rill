@@ -1,3 +1,4 @@
+#include "../AccountFixture.h"
 #include <QtTest>
 #include <QSqlQuery>
 #include "store/Store.h"
@@ -115,7 +116,7 @@ private slots:
         QCOMPARE(s.pendingActionsFor(acc, art2).size(), 3);
         q.record(acc, art1, "unread", 6);
         AccountRecord other; other.kind = "local"; other.name = "Other";
-        FeedRecord f; f.accountId = s.addAccount(other); f.url = "https://other/feed";
+        FeedRecord f; f.accountId = rill::AccountFixture::insert(s, other); f.url = "https://other/feed";
         ArticleRecord a; a.feedId = s.upsertFeed(f); a.guid = "other"; a.title = "other";
         const auto foreign = s.insertRemoteArticle(a);
         QVERIFY(foreign > 0);
@@ -316,9 +317,9 @@ private slots:
         const auto path = dir.filePath("actions.db");
         Store s; QVERIFY(s.open(path));
         AccountRecord a; a.kind = "freshrss"; a.name = "One";
-        const auto owner = s.addAccount(a);
+        const auto owner = rill::AccountFixture::insert(s, a);
         a.name = "Two";
-        const auto other = s.addAccount(a);
+        const auto other = rill::AccountFixture::insert(s, a);
         const auto add = [&](qint64 account) {
             FeedRecord f; f.accountId = account; f.url = "https://example.test/items";
             ArticleRecord item; item.feedId = s.upsertFeed(f); item.title = "Article";

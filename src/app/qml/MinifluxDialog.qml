@@ -1,12 +1,12 @@
 import QtQuick
 import Rill
 
-Dialog {
+AccountDialog {
     id: dlg
-    property var accountId: 0
-    property bool busy: false
+    provider: "miniflux"
+    onClearSecret: key.text = ""
     property bool testing: false
-    title: accountId ? "Sign in to Miniflux again" : "Add Miniflux account"
+    title: duplicateId ? "This account is already connected" : accountId ? "Sign in to Miniflux again" : "Add Miniflux account"
     onOpened: {
         const account = accountId ? App.accountDetails(accountId) : null
         if (accountId && account.kind !== "miniflux") { dlg.close(); return }
@@ -23,7 +23,7 @@ Dialog {
         key.text = ""
     }
     function submit(testOnly) {
-        if (!open || busy || !key.text) return
+        if (!open || duplicateId || busy || !key.text) return
         busy = true
         testing = testOnly
         message.text = ""
@@ -41,9 +41,10 @@ Dialog {
             dlg.reveal(message)
         }
     }
-    TextField { id: name; width: parent.width; placeholder: "Account name"; enabled: !dlg.accountId && !dlg.busy; onAccepted: server.focusInput() }
-    TextField { id: server; width: parent.width; placeholder: "Server URL"; enabled: !dlg.accountId && !dlg.busy; onAccepted: key.focusInput(); onTextChanged: message.text = "" }
+    TextField { visible: !dlg.duplicateId; id: name; width: parent.width; placeholder: "Account name"; enabled: !dlg.accountId && !dlg.busy; onAccepted: server.focusInput() }
+    TextField { visible: !dlg.duplicateId; id: server; width: parent.width; placeholder: "Server URL"; enabled: !dlg.accountId && !dlg.busy; onAccepted: key.focusInput(); onTextChanged: message.text = "" }
     TextField {
+        visible: !dlg.duplicateId
         id: key
         width: parent.width
         placeholder: "API key"
@@ -54,6 +55,7 @@ Dialog {
     }
     Dialog.Feedback { id: message }
     Text {
+        visible: !dlg.duplicateId
         width: parent.width
         text: dlg.busy ? "Connecting…" : "Create an API key in Miniflux Settings. Rill saves it in your system keyring."
         color: dlg.hintColor
@@ -62,8 +64,7 @@ Dialog {
         wrapMode: Text.Wrap
     }
     buttons: [
-        Dialog.Action { glyph: "Cancel"; label: "Cancel (Esc)"; onClicked: dlg.close() },
-        Dialog.Action { glyph: "Test"; label: "Test connection"; enabled: !dlg.busy && !!key.text; onClicked: dlg.submit(true) },
-        Dialog.Action { glyph: "Save"; label: "Save (Enter)"; active: true; enabled: !dlg.busy && !!key.text; onClicked: dlg.submit(false) }
+        Dialog.Action { visible: !dlg.duplicateId; glyph: "Test"; label: "Test connection"; enabled: !dlg.busy && !!key.text; onClicked: dlg.submit(true) },
+        Dialog.Action { visible: !dlg.duplicateId; glyph: "Save"; label: "Save (Enter)"; active: true; enabled: !dlg.busy && !!key.text; onClicked: dlg.submit(false) }
     ]
 }

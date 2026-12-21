@@ -206,11 +206,9 @@ std::optional<qint64> Store::readLaterFeed() {
     if (account.next()) accountId = account.value(0).toLongLong();
     account.finish();
     if (!accountId) {
-        QSqlQuery add(m_db);
-        add.prepare("INSERT INTO accounts(kind, name) VALUES ('readlater', 'Read Later')");
-        if (!exec(add, "readLaterFeed/addAccount")) return std::nullopt;
-        accountId = add.lastInsertId().toLongLong();
-        m_pendingSyncResult = true;      // accountsChanged
+        AccountRecord a; a.kind = "readlater"; a.name = "Read Later";
+        accountId = addAccount(a);
+        if (!accountId) return std::nullopt;
     }
     QSqlQuery feed(m_db);
     feed.prepare("INSERT INTO feeds(account_id, url, title) VALUES (?, 'rill:readlater', 'Read Later')");

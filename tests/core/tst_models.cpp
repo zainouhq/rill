@@ -1,3 +1,4 @@
+#include "../AccountFixture.h"
 #include <QtTest>
 #include <QScopeGuard>
 #include <thread>
@@ -576,7 +577,7 @@ private slots:
         FolderRecord folder; folder.accountId = f.acc; folder.title = "Child"; folder.parentId = f.folder;
         s.upsertFolder(folder);
         AccountRecord other; other.kind = "freshrss"; other.name = "Server";
-        folder.accountId = s.addAccount(other); folder.parentId.reset(); folder.title = "Remote";
+        folder.accountId = rill::AccountFixture::insert(s, other); folder.parentId.reset(); folder.title = "Remote";
         s.upsertFolder(folder);
         SidebarModel m(s);
         const auto rows = titles(m);
@@ -853,7 +854,7 @@ private slots:
         const qint64 rlAcc = s.accountByKind("readlater")->id;
         ArticleRecord saved; saved.feedId = s.feeds(rlAcc)[0].id; saved.guid = saved.url = "https://saved"; saved.title = "Saved";
         s.insertRemoteArticle(saved);
-        AccountRecord b; b.kind = "freshrss"; b.name = "FR"; const qint64 accB = s.addAccount(b);
+        AccountRecord b; b.kind = "freshrss"; b.name = "FR"; const qint64 accB = rill::AccountFixture::insert(s, b);
         SidebarModel m(s);
         m.setMode(ViewFilter::Starred);
         QCOMPARE(role(m, 0, "unreadCount").toInt(), 1);              // All Starred
@@ -878,7 +879,7 @@ private slots:
         Store s; QVERIFY(s.open(":memory:"));
         const Fx f = seed(s);
         const auto day = [](int d) { return localDay(QDateTime({2025, 9, d}, {8, 0}, QTimeZone::UTC)); };
-        AccountRecord b; b.kind = "freshrss"; b.name = "FR"; const qint64 accB = s.addAccount(b);
+        AccountRecord b; b.kind = "freshrss"; b.name = "FR"; const qint64 accB = rill::AccountFixture::insert(s, b);
         SidebarModel m(s);
         QAbstractItemModelTester tester(&m);
         QCOMPARE(role(m, 1, "title").toString(), "Today");
@@ -1820,7 +1821,7 @@ private slots:
     void sidebarAccountFilterScopesRows() {
         Store s; QVERIFY(s.open(":memory:"));
         seed(s);
-        AccountRecord b; b.kind = "freshrss"; b.name = "FR"; const qint64 accB = s.addAccount(b);
+        AccountRecord b; b.kind = "freshrss"; b.name = "FR"; const qint64 accB = rill::AccountFixture::insert(s, b);
         FeedRecord fb; fb.accountId = accB; fb.url = "https://fr/feed"; fb.title = "FR feed"; s.upsertFeed(fb);
         SidebarModel m(s);
         QAbstractItemModelTester tester(&m);
@@ -1963,7 +1964,7 @@ private slots:
     void articleModelAccountScopeAndAccountRole() {
         Store s; QVERIFY(s.open(":memory:"));
         const Fx f = seed(s);
-        AccountRecord b; b.kind = "freshrss"; b.name = "FR"; const qint64 accB = s.addAccount(b);
+        AccountRecord b; b.kind = "freshrss"; b.name = "FR"; const qint64 accB = rill::AccountFixture::insert(s, b);
         FeedRecord fb; fb.accountId = accB; fb.url = "https://fr/feed"; fb.title = "FR feed"; const qint64 feedFr = s.upsertFeed(fb);
         ParsedItem i; i.guid = "r1"; i.title = "R1"; i.publishedAt = QDateTime({2025, 9, 9}, {0, 0}, QTimeZone::UTC);
         s.upsertArticles(feedFr, {i}, 1);
@@ -2106,7 +2107,7 @@ private slots:
         s.setRead(s.articles({ViewKind::All})[0].id, true);
         QVERIFY(changed.count() >= 1);
         QCOMPARE(role(m, 1, "unreadCount").toInt(), 2);
-        AccountRecord b; b.kind = "freshrss"; b.name = "FR"; s.addAccount(b);
+        AccountRecord b; b.kind = "freshrss"; b.name = "FR"; rill::AccountFixture::insert(s, b);
         QCOMPARE(m.rowCount(), 4);
     }
     void accountsModelUpdatesInPlace() {

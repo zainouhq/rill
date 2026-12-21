@@ -1,3 +1,4 @@
+#include "../AccountFixture.h"
 #include <QtTest>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -413,7 +414,7 @@ private slots:
         Store store;
         QVERIFY(store.open(dir.filePath("rollback.db")));
         AccountRecord a;
-        a.kind = "miniflux"; a.name = "Work"; a.id = store.addAccount(a);
+        a.kind = "miniflux"; a.name = "Work"; a.id = rill::AccountFixture::insert(store, a);
         QSignalSpy changed(&store, &Store::accountsChanged);
         auto* caller = QThread::currentThread();
         std::optional<QString> result;
@@ -440,7 +441,7 @@ private slots:
         // Same user ID on both servers. Neither the old endpoint's key nor
         // the other account's key is valid for this changed account.
         account.endpoint = other.endpoint();
-        e.store.updateAccount(account);
+        QVERIFY(AccountFixture::changeEndpoint(e.store, account));
         e.engine.refreshAccount(e.id);
         QTRY_COMPARE(e.finished.size(), 1);
         QVERIFY(e.server.requests.isEmpty());
@@ -451,7 +452,7 @@ private slots:
         QCOMPARE(failed->lastSyncAt, 0);
 
         account.endpoint = e.server.endpoint();
-        e.store.updateAccount(account);
+        QVERIFY(AccountFixture::changeEndpoint(e.store, account));
         QVERIFY(e.refresh());
         QVERIFY(e.article("21") && e.article("21", second));
         QVERIFY(e.store.account(e.id)->lastError.isEmpty());
@@ -623,7 +624,7 @@ private slots:
         a.username = "7"; a.authToken = "reference";
         a.id = store.addAccount(a);
         AccountRecord fresh;
-        fresh.kind = "freshrss"; fresh.name = "FreshRSS"; fresh.id = store.addAccount(fresh);
+        fresh.kind = "freshrss"; fresh.name = "FreshRSS"; fresh.id = rill::AccountFixture::insert(store, fresh);
         FeedRecord f;
         f.accountId = fresh.id; f.remoteId = "3"; f.url = "https://example.test/rss";
         ArticleRecord art;

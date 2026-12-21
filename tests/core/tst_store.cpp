@@ -1,3 +1,4 @@
+#include "../AccountFixture.h"
 #include <QtTest>
 #include <thread>
 #include <limits>
@@ -36,6 +37,90 @@ bool dropReadLaterSync(QSqlQuery& q) {
 class tst_store : public QObject {
     Q_OBJECT
 private slots:
+    void accountIdentitySurvivesRestart() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("accounts.db");
+        AccountRecord a; a.kind = "freshrss"; a.name = "Work"; a.username = "7";
+        a.endpoint = "https://Example.test:443/rss/api/greader.php/";
+        a.authToken = "old";
+        {
+            Store s; QVERIFY(s.open(path));
+            QVERIFY(s.addAccount(a));
+            a.name = "Home"; a.authToken = "new"; a.endpoint = "example.test/rss/";
+            QCOMPARE(s.addAccount(a), 0);
+        }
+        Store s; QVERIFY(s.open(path));
+        QCOMPARE(s.addAccount(a), 0);
+        QCOMPARE(s.accounts().first().authToken, "old");
+        a.endpoint = "https://example.test/rss";
+        a.kind = "miniflux";
+        QVERIFY(s.addAccount(a));
+        a.endpoint = "https://EXAMPLE.test:443/rss/";
+        QCOMPARE(s.addAccount(a), 0);
+        for (const auto kind : {"miniflux", "freshrss"}) {
+            a.kind = kind; a.username = "8"; a.endpoint = "https://example.test/rss";
+            QVERIFY(s.addAccount(a));
+            a.endpoint += "/other";
+            QVERIFY(s.addAccount(a));
+        }
+        for (const auto kind : {"local", "readlater"}) {
+            a.kind = kind;
+            QVERIFY(s.addAccount(a));
+            QCOMPARE(s.addAccount(a), 0);
+        }
+        a.kind = "future";
+        QCOMPARE(s.addAccount(a), 0);
+    }
+
+    void accountInsertWaitsForOtherLibraryWriter() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("race.db");
+        Store store; QVERIFY(store.open(path));
+        AccountRecord a; a.kind = "miniflux"; a.name = "Work"; a.username = "7";
+        a.endpoint = "https://example.test/reader";
+        QSemaphore ready;
+        qint64 winner = 0;
+        std::thread writer([&] {
+            Store other;
+            if (other.open(path) && other.beginBulk(true)) {
+                winner = other.addAccount(a);
+                ready.release();
+                QThread::msleep(100);
+                if (!other.endBulk()) winner = 0;
+            } else ready.release();
+        });
+        ready.acquire();
+        auto retry = a;
+        retry.endpoint += "/";
+        retry.authToken = "new";
+        qint64 duplicate = 0;
+        const auto id = store.addAccount(retry, &duplicate);
+        writer.join();
+        QVERIFY(winner > 0);
+        QCOMPARE(id, 0);
+        QCOMPARE(duplicate, winner);
+        QCOMPARE(store.accounts().size(), 1);
+    }
+
+    void legacyDuplicatesRemainIndependent() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("legacy.db");
+        AccountRecord a; a.kind = "freshrss"; a.name = "Work"; a.username = "user";
+        a.endpoint = "https://example.test/rss"; a.authToken = "first";
+        {
+            Store s; QVERIFY(s.open(path));
+            QVERIFY(s.addAccount(a));
+            a.authToken = "second";
+            QVERIFY(AccountFixture::insert(s, a));
+        }
+        Store s; QVERIFY(s.open(path));
+        QCOMPARE(s.addAccount(a), 0);
+        const auto rows = s.accounts();
+        QCOMPARE(rows.size(), 2);
+        QVERIFY(s.replaceCredential(rows.last(), "new"));
+        QCOMPARE(s.account(rows.first().id)->authToken, "first");
+        QCOMPARE(s.account(rows.last().id)->authToken, "new");
+    }
     void opposingMovesCannotHideBothRoots() {
         QTemporaryDir dir;
         const auto path = dir.filePath("moves.db");
@@ -365,7 +450,7 @@ private slots:
     void nestingIsLocalOnly() {
         Store s; QVERIFY(s.open(":memory:"));
         AccountRecord a; a.kind = "freshrss"; a.name = "Server";
-        FolderRecord folder; folder.accountId = s.addAccount(a); folder.title = "Root";
+        FolderRecord folder; folder.accountId = rill::AccountFixture::insert(s, a); folder.title = "Root";
         const auto root = s.upsertFolder(folder);
         QVERIFY(root > 0);
         folder.title = "Child"; folder.parentId = root;
@@ -444,7 +529,7 @@ private slots:
         Store s; QVERIFY(s.open(":memory:"));
         const auto f = makeFixture(&s);
         AccountRecord a; a.kind = "local"; a.name = "Other";
-        FolderRecord folder; folder.accountId = s.addAccount(a); folder.title = "Other";
+        FolderRecord folder; folder.accountId = rill::AccountFixture::insert(s, a); folder.title = "Other";
         const auto foreign = s.upsertFolder(folder);
         auto feed = *s.feed(f.feedA);
         feed.folderId = foreign;
@@ -468,7 +553,7 @@ private slots:
         Store s; QVERIFY(s.open(":memory:"));
         const auto f = makeFixture(&s);
         AccountRecord a; a.kind = "local"; a.name = "Other";
-        FolderRecord folder; folder.accountId = s.addAccount(a); folder.title = "Other";
+        FolderRecord folder; folder.accountId = rill::AccountFixture::insert(s, a); folder.title = "Other";
         const auto other = s.upsertFolder(folder);
         folder.accountId = f.acc; folder.parentId = other;
         QCOMPARE(s.upsertFolder(folder), 0);
@@ -647,7 +732,7 @@ private slots:
             s.removeAccount(2);
             QVERIFY(s.folders(2).isEmpty());
             AccountRecord a; a.kind = "freshrss"; a.name = "FR again";
-            QVERIFY(s.addAccount(a) > 2);
+            QVERIFY(rill::AccountFixture::insert(s, a) > 2);
         }
 
         QSqlDatabase db = QSqlDatabase::addDatabase("QSQLITE", "reopened");
@@ -681,9 +766,9 @@ private slots:
         // extraction) must find nothing, not write into whichever new row took that id.
         Store s; QVERIFY(s.open(":memory:"));
         AccountRecord a; a.kind = "freshrss"; a.name = "FR";
-        const qint64 acc = s.addAccount(a);
+        const qint64 acc = rill::AccountFixture::insert(s, a);
         s.removeAccount(acc);
-        const qint64 acc2 = s.addAccount(a);
+        const qint64 acc2 = rill::AccountFixture::insert(s, a);
         QVERIFY(acc2 > acc);
         FolderRecord fo; fo.accountId = acc2; fo.title = "T";
         const qint64 folder = s.upsertFolder(fo);
@@ -1018,7 +1103,7 @@ private slots:
         const auto day = localDay(QDateTime(date, {12, 0}, zone));   // the fixed clock
         Store s; QVERIFY(s.open(":memory:"));
         auto f = makeFixture(&s);
-        AccountRecord other; other.kind = "freshrss"; other.name = "FR"; const qint64 accB = s.addAccount(other);
+        AccountRecord other; other.kind = "freshrss"; other.name = "FR"; const qint64 accB = rill::AccountFixture::insert(s, other);
         FeedRecord fb; fb.accountId = accB; fb.url = "https://fr/feed"; fb.title = "FR"; const qint64 feedFr = s.upsertFeed(fb);
         const auto at = [](const QString& guid, qint64 secs) {
             auto it = item(guid, "Story " + guid, 1);
@@ -1075,7 +1160,7 @@ private slots:
         // The cut is arrival time (fetched_at), not published_at: it matches FreshRSS's crawl-time ts.
         Store s; QVERIFY(s.open(":memory:"));
         auto f = makeFixture(&s);
-        AccountRecord b; b.kind = "freshrss"; b.name = "FR"; const qint64 accB = s.addAccount(b);
+        AccountRecord b; b.kind = "freshrss"; b.name = "FR"; const qint64 accB = rill::AccountFixture::insert(s, b);
         FeedRecord fb; fb.accountId = accB; fb.url = "https://fr/feed"; fb.title = "FR"; const qint64 feedFr = s.upsertFeed(fb);
         s.upsertArticles(f.feedA, {item("a1", "A1", 3)}, 1000);                // newest by date, but arrived first
         s.upsertArticles(f.feedA, {item("a2", "A2", 1)}, 2000);
@@ -1628,11 +1713,11 @@ private slots:
         const auto restore = qScopeGuard([&] { if (window) Store::setOrderedWindow(previous); });
         Store s; QVERIFY(s.open(":memory:"));
         AccountRecord a; a.kind = "local"; a.name = "A"; const qint64 accA = s.addAccount(a);
-        AccountRecord b; b.kind = "freshrss"; b.name = "B"; const qint64 accB = s.addAccount(b);
+        AccountRecord b; b.kind = "freshrss"; b.name = "B"; const qint64 accB = rill::AccountFixture::insert(s, b);
         FolderRecord top; top.accountId = accA; top.title = "Top"; const qint64 topId = s.upsertFolder(top);
         FolderRecord sub; sub.accountId = accA; sub.title = "Sub"; sub.parentId = topId; const qint64 subId = s.upsertFolder(sub);
         // Account C stopped syncing: all of its articles are older than everyone else's.
-        AccountRecord c; c.kind = "freshrss"; c.name = "C"; const qint64 accC = s.addAccount(c);
+        AccountRecord c; c.kind = "freshrss"; c.name = "C"; const qint64 accC = rill::AccountFixture::insert(s, c);
         FolderRecord archive; archive.accountId = accC; archive.title = "Archive"; const qint64 archiveId = s.upsertFolder(archive);
         QList<qint64> feeds;
         for (int i = 0; i < 8; ++i) {
@@ -1917,7 +2002,7 @@ private slots:
     void scopedPageTimings() {
         Store s; QVERIFY(s.open(":memory:"));
         AccountRecord big; big.kind = "local"; big.name = "Big"; const qint64 bigAcc = s.addAccount(big);
-        AccountRecord small; small.kind = "freshrss"; small.name = "Small"; const qint64 smallAcc = s.addAccount(small);
+        AccountRecord small; small.kind = "freshrss"; small.name = "Small"; const qint64 smallAcc = rill::AccountFixture::insert(s, small);
         FolderRecord fo; fo.accountId = bigAcc; fo.title = "Most"; const qint64 most = s.upsertFolder(fo);
         fo.title = "Few"; const qint64 few = s.upsertFolder(fo);
         QList<qint64> feeds;
@@ -1958,7 +2043,7 @@ private slots:
         time("big folder unread", folder);
         // An account that stopped syncing, and its archive folder: 20 feeds, 30k articles, all older
         // than everything above.
-        AccountRecord stale; stale.kind = "freshrss"; stale.name = "Stale"; const qint64 staleAcc = s.addAccount(stale);
+        AccountRecord stale; stale.kind = "freshrss"; stale.name = "Stale"; const qint64 staleAcc = rill::AccountFixture::insert(s, stale);
         fo.accountId = staleAcc; fo.title = "Archive"; const qint64 archiveId = s.upsertFolder(fo);
         QHash<qint64, QList<ParsedItem>> old;
         QList<qint64> staleFeeds;
@@ -1978,7 +2063,7 @@ private slots:
         ViewSelector archived; archived.kind = ViewKind::Folder; archived.id = archiveId;
         time("archive folder", archived);
         // A stale account with one huge feed and many small ones.
-        AccountRecord lopsided; lopsided.kind = "freshrss"; lopsided.name = "Lopsided"; const qint64 lopsidedAcc = s.addAccount(lopsided);
+        AccountRecord lopsided; lopsided.kind = "freshrss"; lopsided.name = "Lopsided"; const qint64 lopsidedAcc = rill::AccountFixture::insert(s, lopsided);
         QHash<qint64, QList<ParsedItem>> skewed;
         for (int i = 0; i < 300; ++i) {
             FeedRecord f; f.accountId = lopsidedAcc; f.url = QString("https://lopsided/%1").arg(i); f.title = f.url;
@@ -2177,7 +2262,7 @@ private slots:
         p.attempts = 10;
         s.enqueueAction(p);
         s.enqueueAction(p);
-        AccountRecord other; other.kind = "freshrss"; other.name = "FR"; p.accountId = s.addAccount(other);
+        AccountRecord other; other.kind = "freshrss"; other.name = "FR"; p.accountId = rill::AccountFixture::insert(s, other);
         s.enqueueAction(p);
         QCOMPARE(s.pendingAction(live)->scope, "all|1");
         QVERIFY(!s.pendingAction(live + 100).has_value());
@@ -2269,7 +2354,7 @@ private slots:
     }
     void upsertFeedFollowsRemoteIdAcrossUrlChange() {
         Store s; QVERIFY(s.open(":memory:"));
-        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; const qint64 acc = s.addAccount(a);
+        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; const qint64 acc = rill::AccountFixture::insert(s, a);
         FeedRecord f; f.accountId = acc; f.remoteId = "feed/7"; f.url = "http://x/feed"; f.title = "X";
         const qint64 id = s.upsertFeed(f);
         f.url = "https://x/feed";                                         // moved on the server; same remote id
@@ -2365,7 +2450,7 @@ private slots:
     void unreadCountForViews() {
         Store s; QVERIFY(s.open(":memory:"));
         auto f = makeFixture(&s);
-        AccountRecord b; b.kind = "freshrss"; b.name = "FR"; const qint64 accB = s.addAccount(b);
+        AccountRecord b; b.kind = "freshrss"; b.name = "FR"; const qint64 accB = rill::AccountFixture::insert(s, b);
         FeedRecord fb; fb.accountId = accB; fb.url = "https://fr/feed"; fb.title = "FR feed"; const qint64 feedFr = s.upsertFeed(fb);
         s.upsertArticles(f.feedA, {item("a1", "A1", 1), item("a2", "A2", 2)}, 1000);
         s.upsertArticles(f.feedB, {item("b1", "B1", 3)}, 1000);
@@ -2384,7 +2469,7 @@ private slots:
     void unreadAccountIdsForView() {
         Store s; QVERIFY(s.open(":memory:"));
         auto f = makeFixture(&s);
-        AccountRecord b; b.kind = "freshrss"; b.name = "FR"; const qint64 accB = s.addAccount(b);
+        AccountRecord b; b.kind = "freshrss"; b.name = "FR"; const qint64 accB = rill::AccountFixture::insert(s, b);
         FeedRecord fb; fb.accountId = accB; fb.url = "https://fr/feed"; fb.title = "FR feed"; const qint64 feedFr = s.upsertFeed(fb);
         s.upsertArticles(f.feedA, {item("a1", "A1", 1)}, 1000);
         s.upsertArticles(feedFr, {item("r1", "R1", 2)}, 1000);
@@ -2402,7 +2487,7 @@ private slots:
     void perAccountCountsAndAccountScopedViews() {
         Store s; QVERIFY(s.open(":memory:"));
         auto f = makeFixture(&s);
-        AccountRecord b; b.kind = "freshrss"; b.name = "FR"; const qint64 accB = s.addAccount(b);
+        AccountRecord b; b.kind = "freshrss"; b.name = "FR"; const qint64 accB = rill::AccountFixture::insert(s, b);
         FeedRecord fb; fb.accountId = accB; fb.url = "https://fr/feed"; fb.title = "FR feed"; const qint64 feedFr = s.upsertFeed(fb);
         s.upsertArticles(f.feedA, {item("a1", "A1", 1), item("a2", "A2", 2)}, 1000);
         s.upsertArticles(feedFr, {item("r1", "R1", 3)}, 1000);
@@ -2434,7 +2519,7 @@ private slots:
 
     void accountColumnSetters() {
         Store s; QVERIFY(s.open(":memory:"));
-        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; a.username = "me"; const qint64 id = s.addAccount(a);
+        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; a.username = "me"; const qint64 id = rill::AccountFixture::insert(s, a);
         QSignalSpy spy(&s, &Store::accountsChanged);
         s.setAccountSyncResult(id, 1234, "oops");
         s.setAccountAuthToken(id, "tok");
@@ -2446,7 +2531,7 @@ private slots:
     }
     void applyRemoteStateFlipsFlags() {
         Store s; QVERIFY(s.open(":memory:"));
-        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; const qint64 acc = s.addAccount(a);
+        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; const qint64 acc = rill::AccountFixture::insert(s, a);
         FeedRecord f; f.accountId = acc; f.url = "https://fr/feed"; f.title = "FR"; f.remoteId = "feed/https://fr/feed"; const qint64 feed = s.upsertFeed(f);
         auto remote = [&](const QString& rid, bool read, bool star) {
             ArticleRecord r; r.feedId = feed; r.remoteId = rid; r.guid = rid; r.title = rid; r.publishedAt = 1; r.fetchedAt = 1; r.isRead = read; r.isStarred = star;
@@ -2468,7 +2553,7 @@ private slots:
     }
     void reusedRemoteIdNeedsTheOwningFeed() {
         Store store; QVERIFY(store.open(":memory:"));
-        AccountRecord a; a.kind = "fake"; a.name = "Server"; a.id = store.addAccount(a);
+        AccountRecord a; a.kind = "fake"; a.name = "Server"; a.id = rill::AccountFixture::insert(store, a);
         FeedRecord f; f.accountId = a.id;
         ArticleRecord article; article.guid = article.remoteId = article.title = "42";
         for (const auto& stream : {"one", "two"}) {
@@ -2484,7 +2569,7 @@ private slots:
     void pendingEditsOnlyHoldBackTheirOwnFlag() {
         Store s; QVERIFY(s.open(":memory:"));
         AccountRecord a; a.kind = "freshrss"; a.name = "FR";
-        FeedRecord f; f.accountId = s.addAccount(a); f.url = "https://example.test";
+        FeedRecord f; f.accountId = rill::AccountFixture::insert(s, a); f.url = "https://example.test";
         ArticleRecord article; article.feedId = s.upsertFeed(f); article.title = "Article";
         article.guid = article.remoteId = "tag:1";
         PendingAction p; p.accountId = f.accountId; p.action = "unread";
@@ -2502,7 +2587,7 @@ private slots:
     }
     void applyRemoteStateSkipsPendingArticles() {
         Store s; QVERIFY(s.open(":memory:"));
-        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; const qint64 acc = s.addAccount(a);
+        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; const qint64 acc = rill::AccountFixture::insert(s, a);
         FeedRecord f; f.accountId = acc; f.url = "https://fr/feed"; f.title = "FR"; f.remoteId = "feed/https://fr/feed"; const qint64 feed = s.upsertFeed(f);
         auto remote = [&](const QString& rid, bool read, bool star) {
             ArticleRecord r; r.feedId = feed; r.remoteId = rid; r.guid = rid; r.title = rid; r.publishedAt = 1; r.fetchedAt = 1; r.isRead = read; r.isStarred = star;
@@ -2517,7 +2602,7 @@ private slots:
         s.enqueueAction(p);
 
         // A second account's articles must be untouched by an applyRemoteState call for the first.
-        AccountRecord a2acc; a2acc.kind = "freshrss"; a2acc.name = "FR2"; const qint64 acc2 = s.addAccount(a2acc);
+        AccountRecord a2acc; a2acc.kind = "freshrss"; a2acc.name = "FR2"; const qint64 acc2 = rill::AccountFixture::insert(s, a2acc);
         FeedRecord f2; f2.accountId = acc2; f2.url = "https://fr2/feed"; f2.title = "FR2"; f2.remoteId = "feed/https://fr2/feed"; const qint64 feed2 = s.upsertFeed(f2);
         ArticleRecord other; other.feedId = feed2; other.remoteId = "tag:other"; other.guid = "tag:other"; other.title = "other";
         other.publishedAt = 1; other.fetchedAt = 1; other.isRead = false; other.isStarred = true;
@@ -2535,7 +2620,7 @@ private slots:
     }
     void applyRemoteStateSkipsReadPassWithPendingMarkAllRead() {
         Store s; QVERIFY(s.open(":memory:"));
-        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; const qint64 acc = s.addAccount(a);
+        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; const qint64 acc = rill::AccountFixture::insert(s, a);
         FeedRecord f; f.accountId = acc; f.url = "https://fr/feed"; f.title = "FR"; f.remoteId = "feed/https://fr/feed"; const qint64 feed = s.upsertFeed(f);
         ArticleRecord r1; r1.feedId = feed; r1.remoteId = "tag:1"; r1.guid = "tag:1"; r1.title = "t1"; r1.publishedAt = 1; r1.fetchedAt = 1; r1.isRead = false; r1.isStarred = false;
         const qint64 a1 = s.insertRemoteArticle(r1);
@@ -2549,7 +2634,7 @@ private slots:
     }
     void applyRemoteStateGatesOnlyTheMarkAllReadScope() {
         Store s; QVERIFY(s.open(":memory:"));
-        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; const qint64 acc = s.addAccount(a);
+        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; const qint64 acc = rill::AccountFixture::insert(s, a);
         FolderRecord fo; fo.accountId = acc; fo.remoteId = "user/-/label/News"; fo.title = "News"; const qint64 folder = s.upsertFolder(fo);
         const auto feed = [&](const QString& name, std::optional<qint64> folderId) {
             FeedRecord f; f.accountId = acc; f.url = "https://" + name + "/feed"; f.title = name; f.remoteId = "feed/" + name; f.folderId = folderId;
@@ -3051,7 +3136,7 @@ private slots:
     void remoteArticlesAreFilteredOnInsertAndUpdate() {
         Store s; QVERIFY(s.open(":memory:"));
         AccountRecord a; a.kind = "freshrss"; a.name = "R";
-        const auto acc = s.addAccount(a);
+        const auto acc = rill::AccountFixture::insert(s, a);
         FeedRecord feed; feed.accountId = acc; feed.url = "https://r/feed"; feed.title = "R"; feed.remoteId = "feed/r";
         const auto feedId = s.upsertFeed(feed);
         FilterRule rule; rule.pattern = "sponsored"; rule.title = false;

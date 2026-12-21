@@ -1,3 +1,4 @@
+#include "../AccountFixture.h"
 #include <QCryptographicHash>
 #include <QSqlQuery>
 #include <QtTest>
@@ -443,7 +444,7 @@ private slots:
         QTemporaryDir dir;
         Fixture f(first.baseUrl());
         AccountRecord a; a.kind = "local"; a.name = "M";
-        const qint64 account = f.store.addAccount(a);
+        const qint64 account = rill::AccountFixture::insert(f.store, a);
         FeedRecord g; g.accountId = account; g.url = second.baseUrl() + "/feed"; g.title = "G"; g.siteUrl = second.baseUrl();
         const qint64 other = f.store.upsertFeed(g);
         QFile blocked(dir.filePath("icons"));
