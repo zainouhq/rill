@@ -469,8 +469,12 @@ ctest --test-dir build --output-on-failure
 
 This runs the core, app, and QML test suites (QML tests are labelled `qml`; the WebEngine
 snapshot test is labelled `webengine`; the tests that drive real browsers are labelled `browser` and skip
-when the browser is missing). For manual verification of motion and interaction
-details that automated tests don't cover, see `docs/MOTION-CHECKLIST.md`.
+when the browser is missing).
+
+Use the [desktop verification guide](docs/desktop-ui-verification.md) to run
+`cmake --build build --target check_desktop` in an isolated session, capture the
+same synthetic library on each platform and check a restart. The
+[motion checklist](docs/MOTION-CHECKLIST.md) covers transitions and reduced motion.
 `docs/article-paging.md` describes how to benchmark article paging and records
 the results.
 
