@@ -38,6 +38,7 @@ Dialog {
             key.focusInput()
             message.text = error || "Connected. Press Enter to save."
             message.color = error ? Theme.red : Theme.foreground
+            dlg.reveal(message)
         }
     }
     TextField { id: name; width: parent.width; placeholder: "Account name"; enabled: !dlg.accountId && !dlg.busy; onAccepted: server.focusInput() }
@@ -68,11 +69,9 @@ Dialog {
         font.pixelSize: Style.px(11)
         wrapMode: Text.Wrap
     }
-    Row {
-        spacing: 8
-        anchors.right: parent.right
-        Dialog.Action { glyph: "Cancel"; label: "Cancel (Esc)"; onClicked: dlg.close() }
-        Dialog.Action { glyph: "Test"; label: "Test connection"; enabled: !dlg.busy && !!key.text; onClicked: dlg.submit(true) }
+    buttons: [
+        Dialog.Action { glyph: "Cancel"; label: "Cancel (Esc)"; onClicked: dlg.close() },
+        Dialog.Action { glyph: "Test"; label: "Test connection"; enabled: !dlg.busy && !!key.text; onClicked: dlg.submit(true) },
         Dialog.Action { glyph: "Save"; label: "Save (Enter)"; active: true; enabled: !dlg.busy && !!key.text; onClicked: dlg.submit(false) }
-    }
+    ]
 }

@@ -9,14 +9,13 @@ Dialog {
 
     // The popup and Settings use the same groups, order and platform key names.
     component Groups: Column {
-        id: groups
         spacing: 20
         Repeater {
             model: KeyMap.groups
             Column {
                 id: group
                 required property var modelData
-                width: groups.width
+                width: parent.width
                 spacing: 8
                 Text {
                     objectName: "shortcutGroup"
@@ -31,7 +30,7 @@ Dialog {
                     Grid {
                         id: binding
                         required property var modelData
-                        width: group.width
+                        width: parent.width
                         columns: width < Style.fit(360) ? 1 : 2
                         columnSpacing: 12
                         rowSpacing: 2
@@ -60,5 +59,5 @@ Dialog {
     }
 
     Groups { width: parent.width }
-    Dialog.Action { anchors.right: parent.right; glyph: "Close"; label: "Close (Esc)"; onClicked: dlg.close() }
+    buttons: Dialog.Action { glyph: "Close"; label: "Close (Esc)"; onClicked: dlg.close() }
 }

@@ -170,6 +170,13 @@ TestCase {
                 compare(opener.label, i ? "Add Miniflux account…" : "Add account…")
                 keyClick(Qt.Key_Return)
                 tryVerify(() => win.typing && win.activeFocusItem.parent.placeholder.startsWith("Server URL"))
+                let card = win.activeFocusItem.parent
+                while (card && !(card instanceof Dialog)) card = card.parent
+                verify(card)
+                const primary = findItem(card, button => button.glyph === (i ? "Save" : "Sign in"))
+                const area = findChild(card, "dialogContent")
+                tryVerify(() => primary.mapToItem(area, 0, 0).y >= area.height
+                          && primary.mapToItem(card, primary.width, primary.height).y <= card.height)
                 keyClick(Qt.Key_Tab)
                 if (!i) keyClick(Qt.Key_Tab)
                 compare(win.activeFocusItem.parent.placeholder, i ? "API key" : "API password")
@@ -177,13 +184,7 @@ TestCase {
                 keyClick(Qt.Key_Tab)
                 if (i) keyClick(Qt.Key_Tab)
                 keyClick(Qt.Key_Tab)
-                const primary = win.activeFocusItem
-                compare(primary.glyph, i ? "Save" : "Sign in")
-                let card = primary.parent
-                while (card && card.objectName !== "dialogContent") card = card.parent
-                verify(card)
-                tryVerify(() => primary.mapToItem(card, 0, 0).y >= 0
-                          && primary.mapToItem(card, primary.width, primary.height).y <= card.height)
+                verify(primary.activeFocus)
                 keyClick(Qt.Key_Escape)
                 tryVerify(() => opener.activeFocus && settings.open)
                 keyClick(Qt.Key_Escape)
@@ -1777,6 +1778,11 @@ TestCase {
         verify(!opml.open && page.open && add.activeFocus)
         keyClick(Qt.Key_Escape)
         verify(search.activeFocus)
+        // A held Escape belongs to the dismissal. The restored search keeps
+        // its query until a fresh press.
+        verify(TestSeed.repeatKey(Qt.Key_Escape))
+        compare(App.articles.searchQuery, "a/")
+        verify(search.activeFocus)
         keyClick(Qt.Key_Slash)
         compare(App.articles.searchQuery, "a//")
         keyClick(Qt.Key_Escape)
@@ -2430,7 +2436,11 @@ TestCase {
             keyClick(Qt.Key_Tab)
             const close = win.activeFocusItem
             compare(close.glyph, "Close")
-            verify(close.mapToItem(scroll, 0, 0).y >= 0 && close.mapToItem(scroll, 0, close.height).y <= scroll.height)
+            compare(scroll.contentY, 0) // reaching Close must not lose the place in the list
+            verify(close.mapToItem(help, 0, 0).y >= 0 && close.mapToItem(help, 0, close.height).y <= help.height)
+            keyClick(Qt.Key_End)
+            verify(scroll.contentY >= scroll.contentHeight - scroll.height - 1)
+            verify(close.activeFocus)
             keyClick(Qt.Key_Backtab)
             verify(close.activeFocus)
             keyClick(Qt.Key_Return)

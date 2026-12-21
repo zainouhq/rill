@@ -537,6 +537,33 @@ Item {
                 TestSeed.setTheme(true, 12)
             }
         }
+        function test_ruleErrorFollowsKeyboardSubmission() {
+            page.close()
+            try {
+                verify(TestSeed.setTheme(true, 20))
+                root.width = 480
+                root.height = 400
+                ruleDialog.begin(null)
+                const pattern = findChild(ruleDialog, "rulePattern")
+                const error = findChild(ruleDialog, "ruleError")
+                const area = findChild(ruleDialog, "dialogContent")
+                keyClick(Qt.Key_Backtab)
+                verify(findChild(ruleDialog, "saveRule").activeFocus)
+                keyClick(Qt.Key_End)
+                keyClick(Qt.Key_Return)
+                tryVerify(() => pattern.inputFocused && pattern.mapToItem(area, 0, 0).y >= 0
+                          && error.visible && error.mapToItem(area, 0, error.height).y <= area.height)
+                keyClick("b")
+                compare(error.text, "")
+                keyClick(Qt.Key_Escape)
+                compare(App.hideRules.length, 0)
+            } finally {
+                ruleDialog.close()
+                root.width = 1000
+                root.height = 700
+                TestSeed.setTheme(true, 12)
+            }
+        }
         function test_ruleDialogValidatesPreviewsAndSaves() {
             page.close()
             try {

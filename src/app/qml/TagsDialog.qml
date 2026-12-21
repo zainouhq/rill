@@ -157,9 +157,8 @@ Dialog {
         color: Theme.red; font.family: Theme.fontFamily; font.pixelSize: Style.px(11)
         textFormat: Text.PlainText; wrapMode: Text.WordWrap
     }
-    Row {
-        spacing: 8; anchors.right: parent.right
-        Dialog.Action { glyph: "Done"; label: "Done (Esc)"; onClicked: dlg.close() }
+    buttons: [
+        Dialog.Action { glyph: "Done"; label: "Done (Esc)"; onClicked: dlg.close() },
         Dialog.Action { glyph: "Add"; label: "Add (Enter)"; active: true; enabled: field.text.trim() !== "" || dlg.picked >= 0; onClicked: dlg.add() }
-    }
+    ]
 }

@@ -110,6 +110,11 @@ Item {
         }
         function test_returnDuringFadeOutAcceptsOnce() {
             confirm.show(); verify(confirm.activeFocus)
+            // The Enter used to request the confirmation may still be down.
+            verify(TestSeed.repeatKey(Qt.Key_Return))
+            verify(TestSeed.repeatKey(Qt.Key_Enter))
+            verify(confirm.open)
+            compare(acceptedSpy.count, 0)
             keyClick(Qt.Key_Return); keyClick(Qt.Key_Return)
             compare(acceptedSpy.count, 1)
             confirm.close(); compare(closedSpy.count, 1)        // close() on a closed dialog doesn't emit again
@@ -171,6 +176,40 @@ Item {
             verify(fresh.open); verify(errorText(fresh) !== "")
             fresh.close(); fresh.show()
             compare(errorText(fresh), ""); compare(password.text, "")  // no stale error or password on reopen
+        }
+        function test_signInErrorsStayWithPassword() {
+            try {
+                verify(TestSeed.setTheme(false, 20))
+                root.width = 480
+                root.height = 400
+                fresh.accountId = 0
+                fresh.show()
+                const password = root.field(fresh, "API password")
+                const area = findChild(fresh, "dialogContent")
+                const error = root.find(fresh, c => c.wrapMode !== undefined && Qt.colorEqual(c.color, Theme.red))
+                const inView = () => password.inputFocused && password.mapToItem(area, 0, 0).y >= 0
+                               && error.visible && error.mapToItem(area, 0, error.height).y <= area.height
+                root.field(fresh, "Server URL, e.g. https://rss.example.com").text = "http://127.0.0.1:9"
+                root.field(fresh, "Username or email").text = "test"
+                keyClick(Qt.Key_Backtab)
+                keyClick(Qt.Key_Backtab)
+                verify(root.button(fresh, "Sign in (Enter)").activeFocus)
+                keyClick(Qt.Key_Return)
+                tryVerify(inView)
+                compare(failedSpy.count, 0)
+                keyClick("p")
+                compare(error.text, "")
+                keyClick(Qt.Key_Return)
+                tryCompare(failedSpy, "count", 1)
+                tryVerify(inView)
+                keyClick(Qt.Key_Escape)
+                verify(!fresh.open)
+            } finally {
+                fresh.close()
+                root.width = 800
+                root.height = 600
+                TestSeed.setTheme(true, 12)
+            }
         }
         function test_invalidReadLaterUrlKeepsDialogOpen() {
             addUrl.show()
@@ -432,8 +471,8 @@ Item {
                 root.height = 400
                 addFeed.show()
                 tryCompare(addFeed, "opacity", 1)
-                const url = field(addFeed, "Website or feed URL")
-                const submit = button(addFeed, "Add (Enter)")
+                const url = root.field(addFeed, "Website or feed URL")
+                const submit = root.button(addFeed, "Add (Enter)")
                 compare(submit.glyph, "Subscribe")
                 verify(!submit.enabled)
                 const combo = findChild(addFeed, "subscriptionAccount")
@@ -448,15 +487,19 @@ Item {
                 verify(url.inputFocused)
                 url.text = "https://alpha.example/feed"
                 keyClick(Qt.Key_Return)
-                compare(errorText(addFeed), "Already subscribed or invalid URL")
+                compare(root.errorText(addFeed), "Already subscribed or invalid URL")
                 verify(addFeed.open && url.inputFocused)
+                const error = root.find(addFeed, c => c.text === "Already subscribed or invalid URL")
+                const area = findChild(addFeed, "dialogContent")
+                tryVerify(() => error.mapToItem(area, 0, error.height).y <= area.height)
                 url.text = feed
-                compare(errorText(addFeed), "")
+                compare(root.errorText(addFeed), "")
                 for (let i = 0; i < 6 && !submit.activeFocus; ++i) keyClick(Qt.Key_Tab)
                 verify(submit.activeFocus && submit.enabled)
-                const viewport = findChild(addFeed, "dialogContent")
+                const viewport = root.cardOf(addFeed)
                 tryVerify(() => submit.mapToItem(viewport, 0, 0).y >= 0
-                          && submit.mapToItem(viewport, submit.width, submit.height).y <= viewport.height)
+                          && submit.mapToItem(viewport, submit.width, submit.height).y <= viewport.height
+                          && submit.mapToItem(viewport, submit.width, submit.height).x <= viewport.width)
                 keyClick(Qt.Key_Return)
                 tryCompare(addFeed, "open", false)
                 verify(TestSeed.localFeedId(feed) > 0)

@@ -271,9 +271,8 @@ Dialog {
         color: Theme.red; font.family: Theme.fontFamily; font.pixelSize: Style.px(11)
         textFormat: Text.PlainText; wrapMode: Text.WordWrap
     }
-    Row {
-        spacing: 8; anchors.right: parent.right
-        Dialog.Action { glyph: "Done"; label: "Done (Esc)"; onClicked: dlg.close() }
+    buttons: [
+        Dialog.Action { glyph: "Done"; label: "Done (Esc)"; onClicked: dlg.close() },
         Dialog.Action { visible: dlg.editingId !== null; glyph: "Save note"; label: "Save note (Enter)"; active: true; onClicked: dlg.saveNote() }
-    }
+    ]
 }

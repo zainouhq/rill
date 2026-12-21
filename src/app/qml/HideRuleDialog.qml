@@ -38,7 +38,12 @@ Dialog {
         if (!open) return
         previewTimer.stop()
         const message = App.saveHideRule(current())
-        if (message) { error.text = message; return }
+        if (message) {
+            error.text = message
+            pattern.focusInput()
+            scrollToTop()
+            return
+        }
         committed = true
         close()
     }
@@ -75,6 +80,7 @@ Dialog {
         onTextChanged: dlg.changed()
         onAccepted: dlg.submit()
     }
+    Caption { id: error; objectName: "ruleError"; visible: text !== ""; color: Theme.red }
     SettingRow {
         label: "Regular expression"
         hint: dlg.regex ? "Case is ignored unless the pattern starts with (?-i)" : "Off: matches whole words and phrases, ignoring case"
@@ -110,11 +116,8 @@ Dialog {
         }
     }
     Caption { color: Theme.darkForeground; text: "Starred and Read Later articles are never hidden." }
-    Caption { id: error; objectName: "ruleError"; visible: text !== ""; color: Theme.red }
-    Row {
-        spacing: 8
-        anchors.right: parent.right
-        Dialog.Action { glyph: "Cancel"; label: "Cancel (Esc)"; onClicked: dlg.close() }
+    buttons: [
+        Dialog.Action { glyph: "Cancel"; label: "Cancel (Esc)"; onClicked: dlg.close() },
         Dialog.Action { objectName: "saveRule"; glyph: "Save"; label: "Save (Enter)"; active: true; onClicked: dlg.submit() }
-    }
+    ]
 }

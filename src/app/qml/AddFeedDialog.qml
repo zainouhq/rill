@@ -122,8 +122,8 @@ Dialog {
         // Fit whole rows between the inputs and actions. The list scrolls
         // independently so an arrow-key selection stays visible at large sizes.
         readonly property int rowHeight: Style.fit(42)
-        readonly property real room: dlg.maxBodyHeight - (destination.visible ? destination.height + dlg.bodySpacing : 0) - url.height - name.height - actions.height
-                                     - (error.visible ? error.height : hint.height) - 4 * dlg.bodySpacing
+        readonly property real room: dlg.maxBodyHeight - (destination.visible ? destination.height + dlg.bodySpacing : 0) - url.height - name.height
+                                     - (error.visible ? error.height : hint.height) - 3 * dlg.bodySpacing
         height: rowHeight * Math.min(count, 4, Math.max(1, Math.floor(room / rowHeight)))
         onCurrentIndexChanged: error.text = ""
         visible: count > 0
@@ -174,15 +174,13 @@ Dialog {
         color: Theme.red; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(11)
         textFormat: Text.PlainText; wrapMode: Text.WordWrap
     }
-    Row {
-        id: actions
-        spacing: 8; anchors.right: parent.right
-        Dialog.Action { glyph: "Cancel"; label: "Cancel (Esc)"; onClicked: dlg.close() }
+    buttons: [
+        Dialog.Action { glyph: "Cancel"; label: "Cancel (Esc)"; onClicked: dlg.close() },
         Dialog.Action {
             glyph: dlg.busy ? "Checking…" : "Subscribe"
             label: "Add (Enter)"; active: true
             enabled: !dlg.busy && url.text.trim() !== ""
             onClicked: dlg.submit()
         }
-    }
+    ]
 }

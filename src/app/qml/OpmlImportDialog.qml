@@ -54,7 +54,7 @@ Dialog {
             dlg.summary = result
             const target = result.retryable ? retryButton : closeButton
             target.forceActiveFocus()
-            dlg.reveal(target)
+            dlg.scrollToTop()
         }
     }
 
@@ -167,16 +167,15 @@ Dialog {
             color: Theme.darkForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(11)
         }
     }
-    Row {
-        spacing: 8; anchors.right: parent.right
-        Dialog.Action { id: closeButton; glyph: dlg.summary ? "Close" : "Cancel"; label: dlg.summary ? "Close (Esc)" : "Cancel (Esc)"; onClicked: dlg.close() }
+    buttons: [
+        Dialog.Action { id: closeButton; glyph: dlg.summary ? "Close" : "Cancel"; label: dlg.summary ? "Close (Esc)" : "Cancel (Esc)"; onClicked: dlg.close() },
         Dialog.Action {
             id: retryButton
             objectName: "opmlRetry"
             visible: !!dlg.summary && dlg.summary.retryable
             glyph: "Retry"; label: "Retry failed feeds"; active: true
             onClicked: dlg.retry()
-        }
+        },
         Dialog.Action {
             objectName: "opmlStart"
             visible: !dlg.summary
@@ -185,7 +184,7 @@ Dialog {
             enabled: !dlg.running && dlg.canStart
             onClicked: dlg.start()
         }
-    }
+    ]
     Keys.onReturnPressed: event => { if (!event.isAutoRepeat) dlg.summary ? dlg.close() : dlg.start() }
     Keys.onEnterPressed: event => { if (!event.isAutoRepeat) dlg.summary ? dlg.close() : dlg.start() }
 }

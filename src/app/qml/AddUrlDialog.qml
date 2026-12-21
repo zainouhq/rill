@@ -15,9 +15,8 @@ Dialog {
     }
     TextField { id: url; width: parent.width; placeholder: "https://…"; onAccepted: dlg.submit(); onTextChanged: error.text = "" }
     Text { id: error; width: parent.width; color: Theme.red; font.family: Theme.fontFamily; font.pixelSize: Style.px(11); wrapMode: Text.WordWrap; visible: text !== "" }
-    Row {
-        spacing: 8; anchors.right: parent.right
-        Dialog.Action { glyph: "Cancel"; label: "Cancel (Esc)"; onClicked: dlg.close() }
+    buttons: [
+        Dialog.Action { glyph: "Cancel"; label: "Cancel (Esc)"; onClicked: dlg.close() },
         Dialog.Action { glyph: "Save"; label: "Save (Enter)"; active: true; onClicked: dlg.submit() }
-    }
+    ]
 }
