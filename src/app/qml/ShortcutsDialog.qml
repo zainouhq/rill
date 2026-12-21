@@ -1,38 +1,63 @@
 import QtQuick
 import Rill
 
-// The "?" popup: every key binding, grouped, from KeyMap (Settings → Shortcuts lists the same).
 Dialog {
     id: dlg
     title: "Keyboard shortcuts"
-    Flickable {
-        width: parent.width
-        height: Math.min(contentHeight, dlg.height - 140)
-        contentHeight: groups.height
-        clip: true
-        boundsBehavior: Flickable.StopAtBounds
-        Column {
-            id: groups
-            width: parent.width
-            spacing: 14
-            Repeater {
-                model: KeyMap.groups
-                Column {
-                    required property var modelData
-                    width: groups.width
-                    spacing: 4
-                    Text { text: modelData.title.toUpperCase(); color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11); font.bold: true; bottomPadding: 2 }
-                    Repeater {
-                        model: modelData.keys
-                        Row {
-                            required property var modelData
-                            spacing: 12
-                            Text { objectName: "shortcutKey"; width: Math.round(groups.width * 0.45); wrapMode: Text.Wrap; text: KeyMap.label(modelData[0]); textFormat: Text.PlainText; color: Theme.brightForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(12) }
-                            Text { width: groups.width - Math.round(groups.width * 0.45) - 12; text: modelData[1]; textFormat: Text.PlainText; color: Theme.foreground; font.family: Theme.fontFamily; font.pixelSize: Style.px(12); wrapMode: Text.WordWrap }
+    Keys.onDownPressed: scrollBy(Math.ceil(Style.desktop.label.height) + 10)
+    Keys.onUpPressed: scrollBy(-Math.ceil(Style.desktop.label.height) - 10)
+
+    // The popup and Settings use the same groups, order and platform key names.
+    component Groups: Column {
+        spacing: 20
+        Repeater {
+            model: KeyMap.groups
+            Column {
+                id: group
+                required property var modelData
+                width: parent.width
+                spacing: 8
+                Text {
+                    objectName: "shortcutGroup"
+                    width: parent.width
+                    text: group.modelData.title
+                    font: Style.desktop.title.font
+                    color: Theme.brightForeground
+                    wrapMode: Text.Wrap
+                }
+                Repeater {
+                    model: group.modelData.keys
+                    Grid {
+                        id: binding
+                        required property var modelData
+                        width: parent.width
+                        columns: width < Style.fit(360) ? 1 : 2
+                        columnSpacing: 12
+                        rowSpacing: 2
+                        Text {
+                            id: key
+                            objectName: "shortcutKey"
+                            width: binding.columns === 1 ? binding.width : Math.round(binding.width * 0.41)
+                            text: KeyMap.label(binding.modelData[0])
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            color: Theme.brightForeground
+                            font: Style.desktop.label.font
+                        }
+                        Text {
+                            width: binding.columns === 1 ? binding.width : binding.width - key.width - binding.columnSpacing
+                            text: binding.modelData[1]
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            color: Style.readable(Theme.foreground, Theme.darkBackground)
+                            font: Style.desktop.label.font
                         }
                     }
                 }
             }
         }
     }
+
+    Groups { width: parent.width }
+    buttons: Dialog.Action { glyph: "Close"; label: "Close (Esc)"; onClicked: dlg.close() }
 }

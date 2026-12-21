@@ -31,6 +31,8 @@ public:
 
     qint64 accountFilter() const { return m_accountFilter; }
     void setAccountFilter(qint64 accountId);
+    // From the full subscription snapshot, before filtering or collapsing rows.
+    bool hasSubscriptions() const { return m_hasSubscriptions; }
 
     // The Starred / Unread / All switch: retitles the top row, picks the badge counts and, outside
     // All, leaves out feeds with nothing to show (no unread / no starred) unless they are failing or
@@ -92,6 +94,7 @@ private:
     void onFeedStateChanged(qint64 feedId);
 
     Store& m_store;
+    bool m_hasSubscriptions = false;
     bool m_includeHidden = false;
     DayInterval m_today;
     QList<Row> m_rows;

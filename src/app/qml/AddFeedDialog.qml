@@ -80,7 +80,7 @@ Dialog {
         textRole: "name"
         valueRole: "id"
         displayText: "Add to " + currentText
-        font.family: Theme.fontFamily
+        font.family: Style.desktop.uiFamily
         font.pixelSize: Style.px(13)
         palette.button: Theme.lighterBackground
         palette.buttonText: Theme.foreground
@@ -111,8 +111,8 @@ Dialog {
         width: parent.width
         visible: !error.visible && (dlg.busy || feeds.visible)
         text: dlg.busy ? "Checking feed…" : "Feed " + (feeds.currentIndex + 1) + " of " + feeds.count + " · Enter to subscribe"
-        font.family: Theme.fontFamily; font.pixelSize: Style.px(12)
-        color: Theme.foreground
+        font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(12)
+        color: dlg.bodyColor
         wrapMode: Text.WordWrap
     }
     ListView {
@@ -122,8 +122,8 @@ Dialog {
         // Fit whole rows between the inputs and actions. The list scrolls
         // independently so an arrow-key selection stays visible at large sizes.
         readonly property int rowHeight: Style.fit(42)
-        readonly property real room: dlg.maxBodyHeight - (destination.visible ? destination.height + dlg.bodySpacing : 0) - url.height - name.height - actions.height
-                                     - (error.visible ? error.height : hint.height) - 4 * dlg.bodySpacing
+        readonly property real room: dlg.maxBodyHeight - (destination.visible ? destination.height + dlg.bodySpacing : 0) - url.height - name.height
+                                     - (error.visible ? error.height : hint.height) - 3 * dlg.bodySpacing
         height: rowHeight * Math.min(count, 4, Math.max(1, Math.floor(room / rowHeight)))
         onCurrentIndexChanged: error.text = ""
         visible: count > 0
@@ -151,7 +151,7 @@ Dialog {
                     text: row.modelData.title || row.modelData.displayUrl
                     textFormat: Text.PlainText
                     color: Theme.brightForeground
-                    font.family: Theme.fontFamily; font.pixelSize: Style.px(13)
+                    font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13)
                     elide: row.modelData.title ? Text.ElideRight : Text.ElideMiddle
                 }
                 Text {
@@ -159,8 +159,8 @@ Dialog {
                     visible: row.modelData.title !== ""
                     text: row.modelData.displayUrl
                     textFormat: Text.PlainText
-                    color: Theme.foreground
-                    font.family: Theme.fontFamily; font.pixelSize: Style.px(11)
+                    color: Style.readable(Theme.foreground, row.color)
+                    font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(11)
                     elide: Text.ElideMiddle
                 }
             }
@@ -168,21 +168,14 @@ Dialog {
             TapHandler { onTapped: { feeds.currentIndex = row.index; feeds.forceActiveFocus() } }
         }
     }
-    Text {
-        id: error
-        width: parent.width; visible: text !== ""
-        color: Theme.red; font.family: Theme.fontFamily; font.pixelSize: Style.px(11)
-        textFormat: Text.PlainText; wrapMode: Text.WordWrap
-    }
-    Row {
-        id: actions
-        spacing: 8; anchors.right: parent.right
-        ToolButton { iconSource: Icons.close; label: "Cancel (Esc)"; onClicked: dlg.close() }
-        ToolButton {
-            iconSource: dlg.busy ? Icons.refresh : Icons.plus
+    Dialog.Feedback { id: error }
+    buttons: [
+        Dialog.Action { glyph: "Cancel"; label: "Cancel (Esc)"; onClicked: dlg.close() },
+        Dialog.Action {
+            glyph: dlg.busy ? "Checking…" : "Subscribe"
             label: "Add (Enter)"; active: true
             enabled: !dlg.busy && url.text.trim() !== ""
             onClicked: dlg.submit()
         }
-    }
+    ]
 }

@@ -166,7 +166,7 @@ Dialog {
         visible: dlg.ordered.length === 0
         text: "No highlights yet. Select text in the article and press H."
         wrapMode: Text.WordWrap
-        color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(12)
+        color: dlg.hintColor; font.family: Theme.fontFamily; font.pixelSize: Style.px(12)
     }
     Repeater {
         id: rowItems
@@ -253,7 +253,7 @@ Dialog {
         Text {
             width: parent.width
             text: "Note (Enter saves, Esc closes without saving)"
-            color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11)
+            color: dlg.hintColor; font.family: Theme.fontFamily; font.pixelSize: Style.px(11)
         }
         TextField {
             id: noteField
@@ -264,16 +264,9 @@ Dialog {
             onTextChanged: error.text = ""
         }
     }
-    Text {
-        id: error
-        objectName: "highlightError"
-        width: parent.width; visible: text !== ""
-        color: Theme.red; font.family: Theme.fontFamily; font.pixelSize: Style.px(11)
-        textFormat: Text.PlainText; wrapMode: Text.WordWrap
-    }
-    Row {
-        spacing: 8; anchors.right: parent.right
-        ToolButton { iconSource: Icons.check; label: "Done (Esc)"; onClicked: dlg.close() }
-        ToolButton { visible: dlg.editingId !== null; iconSource: Icons.check; label: "Save note (Enter)"; active: true; onClicked: dlg.saveNote() }
-    }
+    Dialog.Feedback { id: error; objectName: "highlightError" }
+    buttons: [
+        Dialog.Action { glyph: "Done"; label: "Done (Esc)"; onClicked: dlg.close() },
+        Dialog.Action { visible: dlg.editingId !== null; glyph: "Save note"; label: "Save note (Enter)"; active: true; onClicked: dlg.saveNote() }
+    ]
 }

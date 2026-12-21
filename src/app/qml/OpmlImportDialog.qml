@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls.Basic as Controls
 import Rill
@@ -54,7 +55,7 @@ Dialog {
             dlg.summary = result
             const target = result.retryable ? retryButton : closeButton
             target.forceActiveFocus()
-            dlg.reveal(target)
+            dlg.scrollToTop()
         }
     }
 
@@ -67,7 +68,7 @@ Dialog {
         textRole: "name"
         valueRole: "id"
         displayText: "Import into " + currentText
-        font.family: Theme.fontFamily
+        font.family: Style.desktop.uiFamily
         font.pixelSize: Style.px(13)
         palette.button: Theme.lighterBackground
         palette.buttonText: Theme.foreground
@@ -83,10 +84,10 @@ Dialog {
         Keys.onReturnPressed: event => { if (popup.visible) event.accepted = false; else if (!event.isAutoRepeat) dlg.start() }
         Keys.onEnterPressed: event => { if (popup.visible) event.accepted = false; else if (!event.isAutoRepeat) dlg.start() }
     }
-    Text {
+    Dialog.Feedback {
         objectName: "opmlPreview"
-        width: parent.width
         visible: !dlg.attempted
+        isError: dlg.preview.ok !== true
         text: {
             const p = dlg.preview
             if (p.ok !== true) return p.error || ""
@@ -101,9 +102,7 @@ Dialog {
             if (p.rootFeeds > 0) line += " " + dlg.plural(p.rootFeeds, "feed goes", "feeds go") + " to the account’s default category."
             return line
         }
-        textFormat: Text.PlainText; wrapMode: Text.WordWrap
-        color: dlg.preview.ok === true ? Theme.foreground : Theme.red
-        font.family: Theme.fontFamily; font.pixelSize: Style.px(12)
+        font.pixelSize: Style.px(12)
     }
     // Each nested folder path becomes one category on a server with flat categories.
     Column {
@@ -114,7 +113,7 @@ Dialog {
             width: parent.width
             text: "Folders become categories:"
             textFormat: Text.PlainText; wrapMode: Text.WordWrap
-            color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11)
+            color: dlg.hintColor; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(11)
         }
         Repeater {
             model: dlg.preview.categories || []
@@ -125,7 +124,7 @@ Dialog {
                 text: modelData.path.join(" / ") + "  →  “" + modelData.category + "”"
                       + (modelData.existing ? "" : " (new)") + " · " + dlg.plural(modelData.feeds, "feed", "feeds")
                 textFormat: Text.PlainText; wrapMode: Text.WordWrap
-                color: Theme.foreground; font.family: Theme.fontFamily; font.pixelSize: Style.px(12)
+                color: dlg.bodyColor; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(12)
             }
         }
     }
@@ -134,7 +133,7 @@ Dialog {
         visible: dlg.running
         text: dlg.total > 0 ? "Adding feeds… " + dlg.sent + " of " + dlg.total : "Importing…"
         textFormat: Text.PlainText; wrapMode: Text.WordWrap
-        color: Theme.foreground; font.family: Theme.fontFamily; font.pixelSize: Style.px(12)
+        color: dlg.bodyColor; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(12)
     }
     Text {
         objectName: "opmlSummary"
@@ -143,17 +142,14 @@ Dialog {
         text: !dlg.summary ? "" : dlg.summary.message + (dlg.summary.notSent > 0 ? " Retry sends the feeds that were not sent." : "")
               + (dlg.summary.notices.length > 0 ? "\n" + dlg.summary.notices.join("\n") : "")
         textFormat: Text.PlainText; wrapMode: Text.WordWrap
-        color: Theme.foreground; font.family: Theme.fontFamily; font.pixelSize: Style.px(12)
+        color: dlg.bodyColor; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(12)
     }
     Repeater {
         model: dlg.summary ? dlg.summary.failures : []
-        Text {
+        Dialog.Feedback {
             required property var modelData
             objectName: "opmlFailure"
-            width: parent.width
             text: (modelData.title || modelData.url) + (modelData.category ? " (" + modelData.category + ")" : "") + ": " + modelData.error
-            textFormat: Text.PlainText; wrapMode: Text.WordWrap
-            color: Theme.red; font.family: Theme.fontFamily; font.pixelSize: Style.px(11)
         }
     }
     Repeater {
@@ -164,28 +160,27 @@ Dialog {
             width: parent.width
             text: "Skipped " + (modelData.title || modelData.url) + ": " + modelData.error
             textFormat: Text.PlainText; wrapMode: Text.WordWrap
-            color: Theme.darkForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(11)
+            color: dlg.hintColor; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(11)
         }
     }
-    Row {
-        spacing: 8; anchors.right: parent.right
-        ToolButton { id: closeButton; iconSource: Icons.close; label: dlg.summary ? "Close (Esc)" : "Cancel (Esc)"; onClicked: dlg.close() }
-        ToolButton {
+    buttons: [
+        Dialog.Action { id: closeButton; glyph: dlg.summary ? "Close" : "Cancel"; label: dlg.summary ? "Close (Esc)" : "Cancel (Esc)"; onClicked: dlg.close() },
+        Dialog.Action {
             id: retryButton
             objectName: "opmlRetry"
             visible: !!dlg.summary && dlg.summary.retryable
-            iconSource: Icons.refresh; label: "Retry failed feeds"; active: true
+            glyph: "Retry"; label: "Retry failed feeds"; active: true
             onClicked: dlg.retry()
-        }
-        ToolButton {
+        },
+        Dialog.Action {
             objectName: "opmlStart"
             visible: !dlg.summary
-            iconSource: dlg.running ? Icons.refresh : Icons.plus
+            glyph: dlg.running ? "Importing…" : "Import"
             label: "Import (Enter)"; active: true
             enabled: !dlg.running && dlg.canStart
             onClicked: dlg.start()
         }
-    }
+    ]
     Keys.onReturnPressed: event => { if (!event.isAutoRepeat) dlg.summary ? dlg.close() : dlg.start() }
     Keys.onEnterPressed: event => { if (!event.isAutoRepeat) dlg.summary ? dlg.close() : dlg.start() }
 }

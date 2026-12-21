@@ -7,11 +7,14 @@ Item {
     property url iconSource
     property string glyph: ""
     property alias font: glyphText.font
+    property alias textColor: glyphText.color
     property string label: ""
     property bool active: false
     property bool accentText: active
     property bool wrapText: false
-    implicitHeight: wrapText ? glyphText.implicitHeight : 0
+    // Text metrics change with the resolved desktop font, even for an unchanged label.
+    implicitWidth: glyphText.implicitWidth
+    implicitHeight: glyphText.implicitHeight
     // A reused button can change targets while the pointer or Space is held.
     property int targetGeneration: 0
     property bool unmodifiedKeysOnly: false

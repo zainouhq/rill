@@ -9,6 +9,23 @@ Rectangle {
     property bool paneFocused: false
     readonly property int rowHeight: Style.rowHeight
     signal searchRequested()
+    signal subscribeRequested()
+    signal importRequested()
+    signal connectRequested()
+    // The sidebar can hide an entire library in Unread or Starred. A search
+    // within that view still has its own recovery action.
+    readonly property string emptyKind: {
+        if (list.count) return ""
+        if (App.articles.loadFailed) return "loadFailed"
+        if (App.articles.searchQuery.trim()) return "noMatches"
+        if (App.viewMode === 2) return "noStarred"
+        if (App.viewKind === 3 && !App.accountFilter && !App.hasSubscriptions && !App.hasSavedItems)
+            return "firstLaunch"
+        if (App.viewMode === 1) return "caughtUp"
+        if (App.accountFilter) return "emptyAccount"
+        if (App.viewKind === 2) return "noSaved"
+        return "emptyView"
+    }
     property bool paneExposed: true
     readonly property bool trackScroll: visible && paneExposed
     onTrackScrollChanged: {
@@ -360,17 +377,108 @@ Rectangle {
                     text: articleMenu.belowCount > 0 ? "Mark " + articleMenu.belowCount + " below as read" : "Mark below as read"
                     onTriggered: App.markReadAround(articleMenu.articleId, false) }
     }
-    ViewSwitch { id: viewSwitch; anchors { left: parent.left; right: parent.right; bottom: parent.bottom } }
-    Text {
-        anchors.centerIn: list
-        visible: list.count === 0
-        text: App.articles.loadFailed ? "Couldn’t load articles. Click to retry."
-                                      : search.open && search.text ? "No matches" : "Nothing here"
-        width: Math.min(implicitWidth, list.width)
-        wrapMode: Text.Wrap
-        horizontalAlignment: Text.AlignHCenter
-        TapHandler { enabled: App.articles.loadFailed; onTapped: App.articles.reload() }
-        color: Style.readable(Theme.lightForeground, pane.color)
-        font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13)
+    component EmptyAction: ToolButton {
+        width: parent.width
+        wrapText: true
+        height: Math.max(34, implicitHeight + 14)
+        textColor: active ? Style.activeButtonText(Theme.background) : Style.readable(Theme.foreground, Theme.background)
+        // A refresh or a view change can remove the focused action.
+        onVisibleChanged: if (!visible && activeFocus) pane.forceActiveFocus()
+        onActiveFocusChanged: if (activeFocus) Style.reveal(empty, this)
     }
+    Flickable {
+        id: empty
+        anchors.fill: list
+        visible: pane.emptyKind !== ""
+        clip: true
+        contentHeight: actions.height + 16
+        interactive: contentHeight > height
+        boundsBehavior: Flickable.StopAtBounds
+        onHeightChanged: Qt.callLater(revealFocus)
+        onContentHeightChanged: Qt.callLater(revealFocus)
+        function revealFocus() {
+            if (visible && enabled) Style.reveal(empty, Window.activeFocusItem)
+        }
+        Column {
+            id: actions
+            readonly property bool welcome: pane.emptyKind === "firstLaunch"
+            anchors.horizontalCenter: parent.horizontalCenter
+            y: Math.max(8, (empty.height - height) / 2)
+            width: Math.min(Style.fit(welcome ? 276 : 228), empty.width - 32)
+            spacing: 8
+            Icon {
+                anchors.horizontalCenter: parent.horizontalCenter
+                size: actions.welcome ? Math.min(42, Style.fit(32)) : Style.fit(20)
+                source: pane.emptyKind === "firstLaunch" ? Icons.rss : pane.emptyKind === "noMatches" ? Icons.search
+                      : pane.emptyKind === "loadFailed" ? Icons.warning : pane.emptyKind === "caughtUp" ? Icons.check
+                      : pane.emptyKind === "noStarred" ? Icons.starOutline : Icons.inbox
+                color: Style.readable(Theme.accent, pane.color, 3)
+            }
+            Text {
+                width: parent.width
+                text: {
+                    switch (pane.emptyKind) {
+                    case "firstLaunch": return "Welcome to Rill"
+                    case "noMatches": return "No matches"
+                    case "noStarred": return "No starred articles"
+                    case "caughtUp": return "You’re all caught up"
+                    case "emptyAccount": return "No articles in this account"
+                    case "noSaved": return "No saved articles"
+                    case "loadFailed": return "Couldn’t load articles"
+                    default: return "No articles in this view"
+                    }
+                }
+                font.family: Style.desktop.uiFamily
+                font.pixelSize: Style.px(actions.welcome ? 18 : 14)
+                font.weight: Font.DemiBold
+                color: Style.readable(Theme.brightForeground, pane.color)
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.Wrap
+                bottomPadding: 6
+            }
+            Column {
+                objectName: "firstLaunch"
+                visible: actions.welcome
+                width: parent.width
+                spacing: 6
+                EmptyAction {
+                    objectName: "welcomeSubscribe"
+                    glyph: "Add subscription"
+                    label: glyph + " (" + KeyMap.label("Ctrl+N") + ")"
+                    active: true
+                    onClicked: pane.subscribeRequested()
+                }
+                EmptyAction { objectName: "welcomeImport"; glyph: "Import OPML"; onClicked: pane.importRequested() }
+                EmptyAction { objectName: "welcomeConnect"; glyph: "Connect account"; onClicked: pane.connectRequested() }
+            }
+            EmptyAction {
+                objectName: "clearSearch"
+                visible: pane.emptyKind === "noMatches"
+                glyph: "Clear search"
+                active: true
+                onClicked: { pane.forceActiveFocus(); pane.closeSearch() }
+            }
+            EmptyAction {
+                objectName: "viewAll"
+                visible: pane.emptyKind === "caughtUp" || pane.emptyKind === "noStarred"
+                glyph: "View all"
+                label: glyph + " (" + KeyMap.label("Ctrl+3") + ")"
+                active: true
+                onClicked: { pane.forceActiveFocus(); viewSwitch.selectMode(0) }
+            }
+            EmptyAction {
+                objectName: "allAccounts"
+                visible: App.accountFilter !== 0 && (pane.emptyKind === "emptyAccount" || pane.emptyKind === "caughtUp" || pane.emptyKind === "noStarred")
+                glyph: "Show all accounts"
+                onClicked: { pane.forceActiveFocus(); App.accountFilter = 0 }
+            }
+            EmptyAction {
+                visible: pane.emptyKind === "loadFailed"
+                glyph: "Retry"
+                active: true
+                onClicked: App.articles.reload()
+            }
+        }
+    }
+    ViewSwitch { id: viewSwitch; anchors { left: parent.left; right: parent.right; bottom: parent.bottom } }
 }

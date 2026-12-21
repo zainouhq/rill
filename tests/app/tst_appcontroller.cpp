@@ -146,6 +146,34 @@ class tst_appcontroller : public QObject {
         }
     };
 private slots:
+    void unfilteredLibraryPresence() {
+        Env e;
+        QCOMPARE(e.c.viewMode(), int(ViewFilter::Unread));
+        QVERIFY(!e.c.hasSubscriptions());
+        QVERIFY(!e.c.hasSavedItems()); // the built-in Read Later feed is not a subscription
+        const auto readLater = e.store.accountByKind("readlater")->id;
+        const auto saved = e.store.saveReadLater(e.store.feeds(readLater).first().id, "https://saved.test/page", 100);
+        QVERIFY(saved > 0);
+        e.store.setRead(saved, true);
+        QVERIFY(e.c.hasSavedItems());
+        QVERIFY(!e.c.hasSubscriptions());
+        e.c.setAccountFilter(readLater);
+        e.c.setViewMode(int(ViewFilter::Starred));
+        const auto local = e.addFeedWithArticles("https://test.example/feed", 0);
+        QVERIFY(local > 0);
+        QCOMPARE(e.c.articles()->count(), 0);
+        QVERIFY(e.c.hasSubscriptions());
+        QVERIFY(e.store.removeFeed(local));
+        QVERIFY(!e.c.hasSubscriptions());
+        const auto remote = addRemoteAccounts(e.store);
+        QVERIFY(e.c.hasSubscriptions());
+        QVERIFY(e.store.removeAccount(remote.accA));
+        QVERIFY(e.c.hasSubscriptions());
+        QVERIFY(e.store.removeAccount(remote.accB));
+        QVERIFY(!e.c.hasSubscriptions());
+        QVERIFY(e.c.hasSavedItems());
+    }
+
     void remoteSubscriptionFollowsSelectedAccount() {
         Env e;
         FakeHttpServer site;
