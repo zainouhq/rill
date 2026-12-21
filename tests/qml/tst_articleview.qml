@@ -67,6 +67,8 @@ Item {
             App.settings.resetReadingTypography()
             App.settings.listWidth = 320
             root.width = 900
+            // The closing backdrop still consumes clicks until its fade ends.
+            tryCompare(highlightsDlg, "visible", false)
         }
 
         function images(prefix) {
