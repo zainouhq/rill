@@ -18,7 +18,13 @@ Rectangle {
     readonly property bool hasFocus: input.activeFocus || closeButton.activeFocus
     function focusInput() { input.forceActiveFocus(); input.selectAll() }
 
-    Icon { id: searchIcon; x: 12; anchors.verticalCenter: parent.verticalCenter; source: Icons.search; color: Style.readable(Theme.lightForeground, field.color, 3) }
+    Icon {
+        id: searchIcon
+        x: field.width < Style.listMin ? 6 : 12
+        anchors.verticalCenter: parent.verticalCenter
+        source: Icons.search
+        color: Style.readable(Theme.lightForeground, field.color, 3)
+    }
     TextInput {
         id: input
         anchors { left: searchIcon.right; right: exact.left; leftMargin: 6; rightMargin: 6; verticalCenter: parent.verticalCenter }
