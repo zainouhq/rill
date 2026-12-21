@@ -65,6 +65,7 @@ ApplicationWindow {
         if (!keep || p !== focusedPane) focusPane(p)
     }
     function focusPane(p) {
+        if (!visiblePanes().includes(p)) { ensureFocusVisible(p); return }
         focusedPane = p
         if (p >= 2) accountsVisible = false                    // done picking an account
         if (p === 0) accountsPane.forceActiveFocus()

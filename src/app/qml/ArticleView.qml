@@ -598,6 +598,7 @@ Rectangle {
             visible: pane.articleId > 0 && !pane.articleRemoved
             columnInset: pane.browserOpen ? 20 : header.x
             info: pane.info
+            targetGeneration: pane.renderGeneration
             readerView: pane.readerView
             readerLoading: pane.readerLoading
             bionic: App.settings.bionic
@@ -618,7 +619,6 @@ Rectangle {
             visible: !!pane.displayedContent && !pane.automaticImages && !pane.imagesOnce
                      && !pane.awayFromArticle && !pane.loadFailed && !pane.rendererStopped
             enabled: !pane.readerLoading && !pane.transitioning && !web.loading
-            activateSpaceOnRelease: true
             targetGeneration: pane.renderGeneration
             width: Math.min(parent.width, Style.fit(180))
             height: visible ? Style.fit(30) : 0
