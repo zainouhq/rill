@@ -39,12 +39,16 @@ TestCase {
         App.viewMode = 0; App.selectView(3, 0); tryCompare(App.articles, "count", 5)
     }
 
-    function test_focusAndPagedRows() {
+    function test_focusAndPagedRows_data() {
+        return [{tag: "reduced", first: 300, offset: 13, reduced: true},
+                {tag: "animated, partly obscured", first: 202, offset: 40, reduced: false}]
+    }
+    function test_focusAndPagedRows(data) {
         const motion = App.settings.reduceMotion
         const account = App.articles.accountIdAt(0)
         const marking = App.markReadOnScroll(account)
         try {
-            App.settings.reduceMotion = true
+            App.settings.reduceMotion = data.reduced
             App.setMarkReadOnScroll(account, false)
             const win = makeWin(1280, true)
             win.height = 800
@@ -56,14 +60,14 @@ TestCase {
             const rows = list.children.find(c => c.model === App.articles)
             rows.positionViewAtEnd()
             tryCompare(App.articles, "count", 400)
-            rows.positionViewAtIndex(300, ListView.Beginning)
-            rows.contentY += 13
-            const anchorId = App.articles.articleIdAt(300)
-            const selectedId = App.articles.articleIdAt(302)
-            const nextId = App.articles.articleIdAt(303)
+            rows.positionViewAtIndex(data.first, ListView.Beginning)
+            rows.contentY += data.offset
+            const anchorId = App.articles.articleIdAt(data.first)
+            const selectedId = App.articles.articleIdAt(data.first + 2)
+            const nextId = App.articles.articleIdAt(data.first + 3)
             keyClick(Qt.Key_Left)
             compare(win.focusedPane, 1)
-            mouseClick(rows.itemAtIndex(302))
+            mouseClick(rows.itemAtIndex(data.first + 2))
             compare(win.currentArticleId, selectedId)
             compare(win.focusedPane, 2)
 
@@ -75,13 +79,13 @@ TestCase {
                 rows.forceLayout()
                 const topRow = rows.indexAt(10, rows.contentY)
                 compare(App.articles.articleIdAt(topRow), anchorId)
-                compare(rows.contentY - rows.itemAtIndex(topRow).y, 13)
+                compare(rows.contentY - rows.itemAtIndex(topRow).y, data.offset)
                 compare(win.focusedPane, 2)
                 compare(win.currentArticleId, selectedId)
                 compare(rows.currentItem.model.articleId, selectedId)
                 verify(rows.currentItem.selected && list.activeFocus)
             }
-            tryCompare(rows, "currentIndex", 502)
+            tryCompare(rows, "currentIndex", data.first + 202)
             checkPosition()
             for (const size of [20, 9, 12]) {
                 verify(TestSeed.setTheme(size !== 20, size))
@@ -92,6 +96,11 @@ TestCase {
             }
             compare(Math.floor(rows.height / rows.currentItem.height), Style.desktop.windows ? 8 : 9)
             keyClick(Qt.Key_J)
+            compare(win.currentArticleId, nextId)
+            verify(!App.articleDetails(anchorId).isRead)
+            mouseWheel(rows, 80, 120, 0, -480)
+            tryVerify(() => App.articleDetails(anchorId).isRead)
+            verify(!App.articles.isReadAt(0))           // arrivals were never in view
             compare(win.currentArticleId, nextId)
         } finally {
             App.setMarkReadOnScroll(account, marking)
