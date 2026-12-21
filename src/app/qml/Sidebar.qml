@@ -455,7 +455,7 @@ Rectangle {
         visible: !pane.picking
         height: Style.navigationFooterHeight
         label: "Settings (" + shortcut.text + ")"
-        onClicked: pane.settingsRequested()
+        onClicked: { forceActiveFocus(); pane.settingsRequested() }
         Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: Style.divider }
         Icon {
             id: gear

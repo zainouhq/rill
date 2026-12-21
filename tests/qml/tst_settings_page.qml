@@ -29,7 +29,7 @@ Item {
     }
     // Scrolls Settings so `item` is in view, as Tab does, for a mouse click.
     function reveal(item) {
-        const flick = find(page, c => c.contentY !== undefined && c.contentItem !== undefined)
+        const flick = find(page, c => c.objectName === "settingsContent")
         const y = item.mapToItem(flick.contentItem, 0, 0).y
         flick.contentY = Math.max(0, Math.min(y - flick.height / 2, flick.contentHeight - flick.height))
     }
@@ -47,6 +47,56 @@ Item {
 
         function init() { Style.reduceMotion = false; closedSpy.clear(); root.underTaps = 0; root.underWheels = 0; page.show(); tryCompare(page, "opacity", 1) }
         function cleanup() { page.close(); tryVerify(() => !page.visible) }
+        function test_resizeWithNavigationFocus() {
+            try {
+                const reading = findChild(page, "settingsReading")
+                reading.forceActiveFocus()
+                root.width = 480
+                verify(reading.visible && reading.activeFocus)
+                keyClick(Qt.Key_Return)
+                verify(choice("readingStyle", "Editorial").activeFocus)
+                keyClick(Qt.Key_Backtab)
+                verify(findChild(page, "settingsBack").activeFocus)
+                root.width = 1280
+                verify(reading.visible && reading.activeFocus && reading.active)
+            } finally {
+                root.width = 1000
+            }
+        }
+        function test_categoryIsolationAndPersistence() {
+            const saved = App.settings.remoteImages
+            try {
+                page.showAccounts()
+                const accounts = findChild(page, "accountsSection")
+                verify(accounts.visible)
+                verify(!findChild(page, "exportOpml").visible)
+                verify(!findChild(page, "shortcutKey").visible)
+                root.width = 480
+                root.height = 400
+                const back = findChild(page, "settingsBack")
+                tryVerify(() => back.visible)
+                mouseClick(back)
+                verify(!accounts.visible)
+                compare(root.Window.activeFocusItem.glyph, "Accounts")
+                const images = find(page, c => c.glyph === "Images & storage")
+                mouseClick(images)
+                const toggle = findChild(page, "remoteImages")
+                verify(toggle.activeFocus)
+                keyClick(Qt.Key_Space)
+                compare(App.settings.remoteImages, !saved)
+                root.width = 1000
+                verify(toggle.activeFocus && !back.visible)
+                page.close()
+                page.show()
+                mouseClick(images)
+                verify(toggle.activeFocus)
+                compare(toggle.checked, !saved)
+            } finally {
+                App.settings.remoteImages = saved
+                root.width = 1000
+                root.height = 700
+            }
+        }
 
         function test_headerAndMarginsSwallowInput() {
             mouseClick(root, 60, 50); mouseClick(root, 60, 50, Qt.RightButton)
@@ -117,7 +167,14 @@ Item {
             tryVerify(() => !importDialog.visible)
             TestSeed.removeAccount(account)
         }
+        function selectCategory(title) {
+            const button = find(page, c => c.glyph === title)
+            verify(button.visible, title)
+            button.Accessible.pressAction()
+            waitForRendering(page)
+        }
         function test_exportRowPerAccount() {
+            selectCategory("Import & export")
             const rows = []
             ;(function walk(it) { for (let i = 0; i < it.children.length; ++i) { const c = it.children[i]; if (c.labelName === "exportOpml") rows.push(c); walk(c) } })(page)
             compare(rows.length, App.exportAccounts().length)
@@ -137,6 +194,7 @@ Item {
             verify(button.activeFocus)
         }
         function test_remoteImagesHint() {
+            selectCategory("Images & storage")
             const row = find(page, c => c.label === "Load remote images" && c.hint !== undefined)
             verify(row)
             for (const phrase of ["audio", "video", "embedded players", "external resources", "Load images once", "website is separate"])
@@ -154,6 +212,7 @@ Item {
             }
         }
         function test_remoteImagesToggle() {
+            selectCategory("Images & storage")
             const toggle = findChild(page, "remoteImages")
             verify(toggle.checked)
             for (let i = 0; i < 30 && !toggle.activeFocus; ++i) keyClick(Qt.Key_Tab)
@@ -229,6 +288,8 @@ Item {
                 tryVerify(() => editorial.mapToItem(area, 0, 0).y >= 0 && editorial.mapToItem(area, 0, editorial.height).y <= area.height)
                 verify(editorial.activeFocus)
                 keyClick(Qt.Key_PageDown, Qt.ControlModifier)
+                verify(findChild(page, "remoteImages").activeFocus)
+                keyClick(Qt.Key_PageDown, Qt.ControlModifier)
                 verify(findChild(page, "showHidden").activeFocus)
                 keyClick(Qt.Key_PageDown, Qt.ControlModifier)
                 verify(inside(root.Window.activeFocusItem, findChild(page, "accountsSection")))
@@ -240,6 +301,7 @@ Item {
                 verify(area.contentY > y)
                 keyClick(Qt.Key_PageUp, Qt.ControlModifier)
                 compare(root.Window.activeFocusItem.label, "Choose file")
+                mouseClick(findChild(page, "settingsBack"))
                 const reading = tabTo(f => f && f.glyph === "Reading")
                 verify(reading)
                 keyClick(Qt.Key_Return)
@@ -260,9 +322,18 @@ Item {
                     if (item.glyph && item.visible) buttons.push(item)
                     for (const child of item.children) collect(child)
                 }
+                page.close()
+                page.show()
+                waitForRendering(page)
                 collect(page)
-                const sections = buttons.filter(b => b.Accessible.role === Accessible.PageTab)
-                compare(sections.length, 6)
+                const sections = buttons.filter(b => b.parent === root.Window.activeFocusItem.parent)
+                for (const category of sections) {
+                    category.Accessible.pressAction()
+                    waitForRendering(page)
+                    collect(findChild(page, "settingsContent"))
+                    page.browse()
+                }
+                compare(sections.length, 7)
                 verify(buttons.filter(b => b.glyph === "Choose file").length >= 2)
                 for (const glyph of ["Connect", "Add rule", "Shortcuts", "Standard", "Ultra-compact", "Editorial", "500 MB"])
                     verify(buttons.some(b => b.glyph === glyph), glyph)
@@ -299,23 +370,26 @@ Item {
                 const area = findChild(page, "settingsContent")
                 verify(area)
                 waitForRendering(page)
-                let first
                 const reached = []
-                for (let n = 0; n < 100; ++n) {
-                    keyClick(Qt.Key_Tab)
-                    const item = root.Window.activeFocusItem
-                    if (item === first) break
-                    if (!first) first = item
-                    verify(inside(item, page))
-                    const viewport = inside(item, area) ? area : page
-                    const p = item.mapToItem(viewport, 0, 0)
-                    const label = item.Accessible.name
-                    verify(label.length > 0, "Missing accessible label for " + item)
-                    verify(p.x >= -0.5 && p.x + item.width <= viewport.width + 0.5 && p.y >= -0.5
-                           && p.y + item.height <= viewport.height + 0.5, label + " at " + p)
-                    reached.push(item.label || item.glyph)
+                for (const section of page.sections) {
+                    page.jumpTo(section)
+                    waitForRendering(page)
+                    const first = root.Window.activeFocusItem
+                    for (let n = 0; n < 100; ++n) {
+                        keyClick(Qt.Key_Tab)
+                        const item = root.Window.activeFocusItem
+                        if (item === first) break
+                        verify(inside(item, page))
+                        const viewport = inside(item, area) ? area : page
+                        const p = item.mapToItem(viewport, 0, 0)
+                        const label = item.Accessible.name
+                        verify(label.length > 0, "Missing accessible label for " + item)
+                        verify(p.x >= -0.5 && p.x + item.width <= viewport.width + 0.5 && p.y >= -0.5
+                               && p.y + item.height <= viewport.height + 0.5, label + " at " + p)
+                        reached.push(item.label || item.glyph)
+                    }
+                    compare(root.Window.activeFocusItem, first)
                 }
-                compare(root.Window.activeFocusItem, first)
                 for (const label of ["Add rule…", "Add account…", "Add Miniflux account…", "Choose file", "Close (Esc)"])
                     verify(reached.includes(label), label)
             } finally {
@@ -326,6 +400,7 @@ Item {
             }
         }
         function test_unsavedFontTextResetOnReopen() {
+            selectCategory("Reading")
             const tf = find(page, c => c.placeholder === "Font family")
             const saved = App.settings.readingFont
             tf.focusInput(); keyClick("X"); keyClick("y")
@@ -368,6 +443,8 @@ Item {
             const font = App.settings.readingFont, size = App.settings.readingFontSize
             App.settings.resetReadingTypography()
             page.close(); page.show()
+            selectCategory("Reading")
+            waitForRendering(page)
             try {
                 const reset = findChild(page, "resetTypography")
                 const preview = findChild(page, "typographyPreview")
@@ -468,6 +545,7 @@ Item {
                 for (const width of [1000, 360]) {
                     root.width = width
                     for (const label of ["List density", "Reading style", "Line spacing", "Column width", "Reset typography"]) {
+                        page.jumpTo(page.sections[label === "List density" ? 0 : 1])
                         const row = find(page, c => c.label === label && c.hint !== undefined)
                         verify(row, label)
                         const buttons = []
@@ -485,6 +563,7 @@ Item {
             }
         }
         function test_canTurnOffSavedScrollSettingAfterLosingReadSupport() {
+            selectCategory("Accounts")
             const account = TestSeed.addRemoteAccount(true)
             try {
                 const toggle = () => root.find(root.find(page, c => c.label === "Remote"), c => c.toggled !== undefined && c.checked !== undefined)
@@ -508,6 +587,7 @@ Item {
             return null
         }
         function test_showHiddenArticles() {
+            selectCategory("Filters")
             try {
                 compare(App.articles.count, 5)
                 compare(App.saveHideRule({pattern: "beta", regex: false, title: true, summary: true, enabled: true}), "")
@@ -538,6 +618,7 @@ Item {
         }
         function test_ruleRowsKeepKeyboardFocus_data() { return [{ tag: "dark-small", dark: true, size: 12 }, { tag: "light-large", dark: false, size: 20 }] }
         function test_ruleRowsKeepKeyboardFocus(data) {
+            selectCategory("Filters")
             try {
                 verify(TestSeed.setTheme(data.dark, data.size))
                 compare(App.saveHideRule({pattern: "alpha one", regex: false, title: true, summary: false, enabled: true}), "")
@@ -670,6 +751,7 @@ Item {
             }
         }
         function test_markReadToggle() {
+            selectCategory("Accounts")
             failOnWarning(/Invalid write/)
             const acc = localAccount(), before = App.markReadOnScroll(acc.id)
             reveal(accountToggle(acc.name))                             // the page is taller than the window
@@ -681,6 +763,7 @@ Item {
             tryCompare(accountToggle(acc.name), "checked", before)
         }
         function test_offlineImages() {
+            selectCategory("Images & storage")
             const id = TestSeed.savePage(TestSeed.servePage("Saved"), '<img alt="Lake" src="/images/settings/plain">')
             verify(id > 0)
             const usage = findChild(page, "offlineImageUsage")

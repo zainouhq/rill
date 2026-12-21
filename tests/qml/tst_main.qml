@@ -509,7 +509,7 @@ TestCase {
             mouseClick(settings)
             verify(p.settings.open)
             keyClick(Qt.Key_Escape)
-            tryVerify(() => !win.modal)
+            tryVerify(() => !win.modal && settings.activeFocus)
             let row = 0
             while (row < App.sidebar.rowCount() && !App.sidebar.canDrag(row)) ++row
             p.sidebar.startMove(row)
@@ -1009,7 +1009,7 @@ TestCase {
             click(p.sidebar, "openSettings")
             verify(p.settings.open)
             keyClick(Qt.Key_Escape)
-            tryVerify(() => !win.modal && p.sidebar.activeFocus)
+            tryVerify(() => !win.modal && findChild(p.sidebar, "openSettings").activeFocus)
             refreshSpy.clear()
             click(p.sidebar, "refreshAll")
             tryCompare(refreshSpy, "count", 2)         // start and finish a single refresh
@@ -1179,6 +1179,7 @@ TestCase {
             const win = makeWin(1400, true)
             activate(win)
             win.parts.settings.show()
+            findItem(win.parts.settings, c => c.glyph === "Filters").Accessible.pressAction()
             const add = findItem(win.parts.settings, c => c.label === "Add rule…", "children")
             add.forceActiveFocus()
             tryCompare(add, "activeFocus", true)                      // the window's focus arrives asynchronously
@@ -1447,6 +1448,7 @@ TestCase {
             const view = win.parts.view
             const initial = view.renderGeneration
             win.parts.settings.show()
+            findItem(win.parts.settings, c => c.glyph === "Images & storage").Accessible.pressAction()
             const toggle = findChild(win.parts.settings, "remoteImages")
             toggle.forceActiveFocus()
             tryCompare(toggle, "activeFocus", true)
@@ -2333,6 +2335,7 @@ TestCase {
         keyClick(Qt.Key_Slash)
         const search = win.activeFocusItem
         keyClick(Qt.Key_Comma, Qt.ControlModifier)
+        findItem(page, c => c.glyph === "Filters").Accessible.pressAction()
         const add = findItem(page, c => c.label === "Add rule…")
         add.forceActiveFocus()
         keyClick(Qt.Key_Return)
