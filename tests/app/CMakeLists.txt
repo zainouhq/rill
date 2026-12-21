@@ -12,6 +12,7 @@ foreach(t tst_settings tst_singleinstance tst_launchargument)
     target_link_libraries(${t} PRIVATE rillapp Qt6::Test)
     add_test(NAME ${t} COMMAND ${t})
 endforeach()
+target_sources(tst_settings PRIVATE ../OwnerOnlyFile.cpp)
 
 qt_add_executable(tst_articledocument tst_articledocument.cpp)
 target_link_libraries(tst_articledocument PRIVATE rillreader Qt6::Test)
