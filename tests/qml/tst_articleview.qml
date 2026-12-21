@@ -2150,6 +2150,28 @@ Item {
             compare(b.settings.unknownUrlSchemePolicy, WebEngineSettings.DisallowUnknownUrlSchemes)
             compare(String(b.url), "")                         // the seam: nothing loaded
         }
+        function test_websiteCanvasInDarkTheme() {
+            Style.reduceMotion = true
+            const dark = Theme.dark
+            try {
+                verify(TestSeed.setTheme(true, 12))
+                const url = TestSeed.servePage("<p>Plain page</p>")
+                openPage(url)
+                waitLoaded()
+                compare(browserJs("document.body.innerText.trim()"), "Plain page")
+                // A transparent page with default text relies on the browser's
+                // white canvas. Only the rendered story uses the app backdrop.
+                compare(view.browser.backgroundColor, Qt.rgba(1, 1, 1, 1))
+                verify(TestSeed.setTheme(false, 12))
+                compare(view.browser.backgroundColor, Qt.rgba(1, 1, 1, 1))
+                compare(browserJs("document.URL"), url)
+                view.closeBrowser()
+                tryVerify(() => web().visible)
+                compare(web().backgroundColor, Theme.background)
+            } finally {
+                TestSeed.setTheme(dark, 12)
+            }
+        }
         function test_browserLoadsTheArticlePageAndScrolls() {
             Style.reduceMotion = true
             const second = TestSeed.servePage("<title>two</title><p>two</p>")

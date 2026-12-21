@@ -227,6 +227,11 @@ def main():
 
         # The popup's messages for each reply, in the popup itself.
         popup = browser.click(article, wait=False)
+        if not popup:
+            raise TimeoutError('Chromium did not open the message test popup')
+        # A target is visible before popup.html has run save.js.
+        if not wait_for(lambda: browser.evaluate(popup['targetId'], 'typeof RillSave === "object"'), 10):
+            raise TimeoutError('Chromium popup did not load RillSave')
         cases = json.loads(browser.evaluate(popup['targetId'], '''JSON.stringify([
             RillSave.describeReply({version: 1, ok: true, extracted: false, detail: "Saved the link only: Network error 3"}),
             RillSave.describeReply({version: 1, ok: false, error: "no-rill", detail: "/opt/rill"}),

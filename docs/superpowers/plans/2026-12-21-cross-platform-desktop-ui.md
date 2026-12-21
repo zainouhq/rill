@@ -1,6 +1,6 @@
 # Rill cross-platform desktop UI implementation plan
 
-> **For agentic workers** — Use `superpowers:subagent-driven-development` or `superpowers:executing-plans` to implement this plan task by task. Check off each completed step.
+> **Verification on 2026-12-21** — The remaining unchecked steps need an interactive desktop or a disposable Windows user. RILL-77 tracks these gaps and screen-reader speech. See “Rill desktop verification and native captures” in the project for results and screenshots.
 
 **Goal** — Polish everyday reading on Omarchy first, then deliver the same workflow on macOS and Windows 11 from one source tree.
 
@@ -64,7 +64,7 @@ Give all panes the same source of fonts, colors, focus and spacing. Keep Omarchy
 
 **Interface** — Expose Style.desktop using a DesktopStyle QML object with a platform key, uiFamily, readingFamily, selectionFill, selectionRadius, focusWidth and standardRowHeight. Allow the test harness to instantiate each profile separately. Supply platform font defaults through ThemeProvider. Keep Style.rowHeight as the sole list metric.
 
-- [ ] Add `test_desktopProfiles` to the named test suite. Set up the scenario in the acceptance check below. Include these assertions.
+- [x] Add `test_desktopProfiles` to the named test suite. Set up the scenario in the acceptance check below. Include these assertions.
 
 ```qml
 compare(Style.modeFor(699), 1)
@@ -76,12 +76,12 @@ compare(mac.selectionRadius, 9)
 compare(windows.selectionRadius, 5)
 ```
 
-- [ ] Reproduce the gap with `ctest --test-dir build/verify -R "^(tst_themeprovider|tst_qml)$" --output-on-failure --no-tests=error`.
-- [ ] Add an isolated capture fixture with a fixed clock, 12 fictional stories, long titles, missing summaries and a local illustration. Record the 1280 × 800 baseline and narrow views. Keep real profiles and startup refresh out of the fixture.
-- [ ] Register DesktopStyle in the existing Rill module. Route Style through it and retain the current fallback for unrecognized desktops. Reuse the theme watcher and reduced-motion setting.
-- [ ] Rebuild and repeat the focused command. Confirm all expected tests pass.
-- [ ] Switch light to dark and change Omarchy text size from 12 to 20 px while an article is open. Colors and metrics update without losing focus, article ID or selection. At 9 px controls remain reachable. Repeat captures use the same content and show no private data.
-- [ ] Record the evidence on RILL-67 and commit the reviewed change separately.
+- [x] Reproduce the gap with `ctest --test-dir build/verify -R "^(tst_themeprovider|tst_qml)$" --output-on-failure --no-tests=error`.
+- [x] Add an isolated capture fixture with a fixed clock, 12 fictional stories, long titles, missing summaries and a local illustration. Record the 1280 × 800 baseline and narrow views. Keep real profiles and startup refresh out of the fixture.
+- [x] Register DesktopStyle in the existing Rill module. Route Style through it and retain the current fallback for unrecognized desktops. Reuse the theme watcher and reduced-motion setting.
+- [x] Rebuild and repeat the focused command. Confirm all expected tests pass.
+- [x] Switch light to dark and change Omarchy text size from 12 to 20 px while an article is open. Colors and metrics update without losing focus, article ID or selection. At 9 px controls remain reachable. Repeat captures use the same content and show no private data.
+- [x] Record the evidence on RILL-67 and commit the reviewed change separately.
 
 ### RILL-68 · Replace Nerd Font controls with bundled, accessible SVG icons
 
@@ -91,7 +91,7 @@ Make every Rill control legible on a clean desktop with no Nerd Font installed. 
 
 **Interface** — Map semantic icon names to local resources in Icons.qml. Give Icon.qml a source URL, color and logical size. Give ToolButton an iconSource URL while retaining glyph for text such as Reset and 17. Use the existing label as the accessible action name.
 
-- [ ] Add `test_iconsWithoutNerdFont` to the named test suite. Set up the scenario in the acceptance check below. Include these assertions.
+- [x] Add `test_iconsWithoutNerdFont` to the named test suite. Set up the scenario in the acceptance check below. Include these assertions.
 
 ```qml
 verify(icon.ready)
@@ -99,12 +99,12 @@ compare(button.Accessible.name, button.label)
 compare(clicks.count, 1)
 ```
 
-- [ ] Reproduce the gap with `ctest --test-dir build/verify -R "^(tst_themeprovider|tst_qml)$" --output-on-failure --no-tests=error`.
-- [ ] Bundle licensed SVGs and the required Qt SVG support in each build. Use a single tintable renderer that works with software rendering. Test every resource with a plain system font at 1× and 2×.
-- [ ] Inventory all Icons.* consumers, including inline error, hidden and swipe indicators. Replace glyph concatenation with icons beside text. Remove the icon-driven font preference only once every consumer has migrated.
-- [ ] Rebuild and repeat the focused command. Confirm all expected tests pass.
-- [ ] On a system without Nerd Fonts, toolbar, folder, menu, dialog and swipe icons all render. Tab, Enter, held Space, tooltips, disabled state and screen-reader labels still work. Check packaged resources outside the source tree.
-- [ ] Record the evidence on RILL-68 and commit the reviewed change separately.
+- [x] Reproduce the gap with `ctest --test-dir build/verify -R "^(tst_themeprovider|tst_qml)$" --output-on-failure --no-tests=error`.
+- [x] Bundle licensed SVGs and the required Qt SVG support in each build. Use a single tintable renderer that works with software rendering. Test every resource with a plain system font at 1× and 2×.
+- [x] Inventory all Icons.* consumers, including inline error, hidden and swipe indicators. Replace glyph concatenation with icons beside text. Remove the icon-driven font preference only once every consumer has migrated.
+- [x] Rebuild and repeat the focused command. Confirm all expected tests pass.
+- [x] On a system without Nerd Fonts, toolbar, folder, menu, dialog and swipe icons all render. Tab, Enter, held Space, tooltips, disabled state and screen-reader labels still work. Check packaged resources outside the source tree.
+- [x] Record the evidence on RILL-68 and commit the reviewed change separately.
 
 ### RILL-69 · Polish the shared sidebar, article list and keyboard focus on Omarchy
 
@@ -114,7 +114,7 @@ Implement Refined Omarchy in the shared panes. Separate the selected subscriptio
 
 **Interface** — Bind the focused selection to pane focus and current article ID. Derive row height once per list from Style.rowHeight. Keep App.viewMode values 2, 1, 0 for Starred, Unread and All. Share command handlers with existing shortcuts.
 
-- [ ] Add `test_focusAndPagedRows` to the named test suite. Set up the scenario in the acceptance check below. Include these assertions.
+- [x] Add `test_focusAndPagedRows` to the named test suite. Set up the scenario in the acceptance check below. Include these assertions.
 
 ```qml
 compare(win.focusedPane, 2)
@@ -122,12 +122,12 @@ compare(win.currentArticleId, selectedId)
 compare(App.articles.articleIdAt(topRow), anchorId)
 ```
 
-- [ ] Reproduce the gap with `ctest --test-dir build/verify -R "^(tst_qml|tst_models)$" --output-on-failure --no-tests=error`.
-- [ ] Add the visible subscription, refresh, settings and search actions and a labeled view switch. Route them through current handlers. Distinguish hover, inactive selection and keyboard focus with a 3 px accent edge in Omarchy.
-- [ ] Align folder names and counts. Use semibold titles and quieter metadata with reserved star and time space. Target 79 px uniform rows at 12 px UI size. Fit two title lines by dropping a summary before clipping text. Use measured font bounds to grow the common height.
-- [ ] Rebuild and repeat the focused command. Confirm all expected tests pass.
-- [ ] At 1280 × 800 target nine complete sample stories. At 480, 699, 700, 1099 and 1100 px, keyboard navigation, account reveal, folder drag, splitters, exact search and mode changes keep the focused pane visible. Prepending a page while scrolled preserves article ID and viewport offset.
-- [ ] Record the evidence on RILL-69 and commit the reviewed change separately.
+- [x] Reproduce the gap with `ctest --test-dir build/verify -R "^(tst_qml|tst_models)$" --output-on-failure --no-tests=error`.
+- [x] Add the visible subscription, refresh, settings and search actions and a labeled view switch. Route them through current handlers. Distinguish hover, inactive selection and keyboard focus with a 3 px accent edge in Omarchy.
+- [x] Align folder names and counts. Use semibold titles and quieter metadata with reserved star and time space. Target 79 px uniform rows at 12 px UI size. Fit two title lines by dropping a summary before clipping text. Use measured font bounds to grow the common height.
+- [x] Rebuild and repeat the focused command. Confirm all expected tests pass.
+- [x] At 1280 × 800 target nine complete sample stories. At 480, 699, 700, 1099 and 1100 px, keyboard navigation, account reveal, folder drag, splitters, exact search and mode changes keep the focused pane visible. Prepending a page while scrolled preserves article ID and viewport offset.
+- [x] Record the evidence on RILL-69 and commit the reviewed change separately.
 
 ### RILL-70 · Align the reading column and add editorial typography without losing reading position
 
@@ -137,7 +137,7 @@ Make headline, byline and article text share a left edge at every supported meas
 
 **Interface** — Keep articleCss(const ThemeProvider&, const ArticleDocumentOptions&) as the source of body geometry. Report the settled .rill-body bounds to the QML header in logical pixels, ignoring stale article and document IDs. Reuse readingFont, readingMeasure and readingLineHeight. Keep a custom family ahead of any preset.
 
-- [ ] Add `test_headerTracksReadingColumn` to the named test suite. Set up the scenario in the acceptance check below. Include these assertions.
+- [x] Add `test_headerTracksReadingColumn` to the named test suite. Set up the scenario in the acceptance check below. Include these assertions.
 
 ```qml
 verify(Math.abs(headerLeft - bodyLeft) <= 1)
@@ -145,12 +145,12 @@ compare(view.articleId, selectedId)
 compare(firstVisibleBlock, savedBlock)
 ```
 
-- [ ] Reproduce the gap with `ctest --test-dir build/verify -R "^(tst_articledocument|tst_settings|tst_qml)$" --output-on-failure --no-tests=error`.
-- [ ] Group Reader View, Bionic Reading, star, read, save and link actions above the column. Retain the conditional tag and highlight actions and the separate Website toolbar behavior. Give the primary title more emphasis than section headings.
-- [ ] Use the system serif fallback for Editorial and offer the existing sans reading style. Preserve saved preferences, the 680 px classic measure and 1.6 spacing. Keep the existing position and highlight restoration paths when fonts, width or palette change.
-- [ ] Rebuild and repeat the focused command. Confirm all expected tests pass.
-- [ ] Check 1280 and 1440 px widths with classic, 60/72/84-character and fluid measures. Switch typography mid-article during image load and then change stories. Long RTL titles, code, blocked images, highlights and Bionic Reading stay readable. Website CSS is untouched.
-- [ ] Record the evidence on RILL-70 and commit the reviewed change separately.
+- [x] Reproduce the gap with `ctest --test-dir build/verify -R "^(tst_articledocument|tst_settings|tst_qml)$" --output-on-failure --no-tests=error`.
+- [x] Group Reader View, Bionic Reading, star, read, save and link actions above the column. Retain the conditional tag and highlight actions and the separate Website toolbar behavior. Give the primary title more emphasis than section headings.
+- [x] Use the system serif fallback for Editorial and offer the existing sans reading style. Preserve saved preferences, the 680 px classic measure and 1.6 spacing. Keep the existing position and highlight restoration paths when fonts, width or palette change.
+- [x] Rebuild and repeat the focused command. Confirm all expected tests pass.
+- [x] Check 1280 and 1440 px widths with classic, 60/72/84-character and fluid measures. Switch typography mid-article during image load and then change stories. Long RTL titles, code, blocked images, highlights and Bionic Reading stay readable. Website CSS is untouched.
+- [x] Record the evidence on RILL-70 and commit the reviewed change separately.
 
 ### RILL-71 · Make first launch, settings and keyboard help easier to navigate
 
@@ -160,7 +160,7 @@ Give people a usable first screen, distinct empty results and settings they can 
 
 **Interface** — Expose App.hasSubscriptions from the unfiltered library if necessary. Select a single empty-state message from library presence, current account, search and view mode. Use KeyMap.label for platform shortcuts. Reuse import, account setup and subscription dialogs.
 
-- [ ] Add `test_emptySearchIsNotFirstLaunch` to the named test suite. Set up the scenario in the acceptance check below. Include these assertions.
+- [x] Add `test_emptySearchIsNotFirstLaunch` to the named test suite. Set up the scenario in the acceptance check below. Include these assertions.
 
 ```qml
 compare(emptyKind, 'noMatches')
@@ -168,12 +168,12 @@ verify(!firstLaunch.visible)
 verify(clearSearch.visible)
 ```
 
-- [ ] Reproduce the gap with `ctest --test-dir build/verify -R "^(tst_qml|tst_appcontroller)$" --output-on-failure --no-tests=error`.
-- [ ] Offer Add subscription, Import OPML and Connect account for a new library. Suppress the competing article prompt. Show Clear search for no matches and View all for an exhausted unread list. Keep saved items reachable.
-- [ ] Add section navigation and an adjacent live reading preview when space permits. Stack them at narrow widths. Label primary dialog actions, group shortcut descriptions and keep Tab and Escape scoped to the topmost dialog.
-- [ ] Rebuild and repeat the focused command. Confirm all expected tests pass.
-- [ ] Exercise a blank library, saved-only library, caught-up subscription, filtered account and empty search. Follow each action through cancel and retry. At 480 × 400 and 20 px text every primary action is reachable by keyboard, with focus restored after dismissal.
-- [ ] Record the evidence on RILL-71 and commit the reviewed change separately.
+- [x] Reproduce the gap with `ctest --test-dir build/verify -R "^(tst_qml|tst_appcontroller)$" --output-on-failure --no-tests=error`.
+- [x] Offer Add subscription, Import OPML and Connect account for a new library. Suppress the competing article prompt. Show Clear search for no matches and View all for an exhausted unread list. Keep saved items reachable.
+- [x] Add section navigation and an adjacent live reading preview when space permits. Stack them at narrow widths. Label primary dialog actions, group shortcut descriptions and keep Tab and Escape scoped to the topmost dialog.
+- [x] Rebuild and repeat the focused command. Confirm all expected tests pass.
+- [x] Exercise a blank library, saved-only library, caught-up subscription, filtered account and empty search. Follow each action through cancel and retry. At 480 × 400 and 20 px text every primary action is reachable by keyboard, with focus restored after dismissal.
+- [x] Record the evidence on RILL-71 and commit the reviewed change separately.
 
 ### RILL-72 · Offer compact list density and contextual keyboard hints
 
@@ -183,7 +183,7 @@ Offer Ultra-compact as an optional presentation on every desktop. Keep standard 
 
 **Interface** — Add Settings.compactList (bool, ui/compactList, default false). Compute Style.rowHeight for the chosen density. Anchor reflow by top article ID and offset before replacing row metrics. Use the existing key map for the footer.
 
-- [ ] Add `test_densityPreservesAnchorAndReadState` to the named test suite. Set up the scenario in the acceptance check below. Include these assertions.
+- [x] Add `test_densityPreservesAnchorAndReadState` to the named test suite. Set up the scenario in the acceptance check below. Include these assertions.
 
 ```qml
 compare(topArticleId(), beforeId)
@@ -192,12 +192,12 @@ compare(unreadIds(), beforeUnread)
 compare(App.settings.readingFont, fontBefore)
 ```
 
-- [ ] Reproduce the gap with `ctest --test-dir build/verify -R "^(tst_settings|tst_qml)$" --output-on-failure --no-tests=error`.
-- [ ] At normal text size target 47 px rows with headline, source and time, no summary, and a distinct active selection. Fit the shortcut strip into the idle footer. Give sync status, errors and Undo priority over hints.
-- [ ] Persist the choice, handle missing and invalid settings, and re-anchor without treating relayout as a user scroll. Recompute the page bounds for mark-read-on-scroll. Increase height as needed for large text.
-- [ ] Rebuild and repeat the focused command. Confirm all expected tests pass.
-- [ ] The 1280 × 800 sample shows all 12 stories at default size. Toggle while scrolled beyond 1,000 items with mark-read-on-scroll enabled. No stories are marked by reflow. Restart restores density. A real subsequent scroll still marks exactly the intended rows.
-- [ ] Record the evidence on RILL-72 and commit the reviewed change separately.
+- [x] Reproduce the gap with `ctest --test-dir build/verify -R "^(tst_settings|tst_qml)$" --output-on-failure --no-tests=error`.
+- [x] At normal text size target 47 px rows with headline, source and time, no summary, and a distinct active selection. Fit the shortcut strip into the idle footer. Give sync status, errors and Undo priority over hints.
+- [x] Persist the choice, handle missing and invalid settings, and re-anchor without treating relayout as a user scroll. Recompute the page bounds for mark-read-on-scroll. Increase height as needed for large text.
+- [x] Rebuild and repeat the focused command. Confirm all expected tests pass.
+- [x] The 1280 × 800 sample shows all 12 stories at default size. Toggle while scrolled beyond 1,000 items with mark-read-on-scroll enabled. No stories are marked by reflow. Restart restores density. A real subsequent scroll still marks exactly the intended rows.
+- [x] Record the evidence on RILL-72 and commit the reviewed change separately.
 
 ### RILL-73 · Integrate the shared reader with the macOS window and keyboard
 
@@ -207,7 +207,7 @@ Apply the macOS references in light and dark modes. Use native window controls, 
 
 **Interface** — Mount MacToolbar in the shared window header. Route refresh, sidebar, search and article actions to the existing handlers. Use KeyMap.label for shortcuts. Respect OS-provided control insets and fall back to a normal decorated window when required.
 
-- [ ] Add `test_macToolbarCommands` to the named test suite. Set up the scenario in the acceptance check below. Include these assertions.
+- [x] Add `test_macToolbarCommands` to the named test suite. Set up the scenario in the acceptance check below. Include these assertions.
 
 ```qml
 compare(KeyMap.label('Ctrl+F'), '⌘F')
@@ -215,12 +215,12 @@ verify(win.parts.list.searchOpen)
 compare(win.focusedPane, 2)
 ```
 
-- [ ] Reproduce the gap with `ctest --test-dir build/verify -R "^(tst_qml|tst_themeprovider)$" --output-on-failure --no-tests=error`. Run on macOS with the native window system.
-- [ ] Use a 9 px selected-row radius and target 87 px standard rows. Keep the system window buttons and drag regions free of QML controls. Use the existing macOS build branch for any Cocoa integration.
-- [ ] Check the segmented switch, toolbar, search and modal shortcuts on macOS. Match keyboard and pointer results, including the conditional saved-article actions.
-- [ ] Rebuild and repeat the focused command. Confirm all expected tests pass.
+- [x] Reproduce the gap with `ctest --test-dir build/verify -R "^(tst_qml|tst_themeprovider)$" --output-on-failure --no-tests=error`. Run on macOS with the native window system.
+- [x] Use a 9 px selected-row radius and target 87 px standard rows. Keep the system window buttons and drag regions free of QML controls. Use the existing macOS build branch for any Cocoa integration.
+- [x] Check the segmented switch, toolbar, search and modal shortcuts on macOS. Match keyboard and pointer results, including the conditional saved-article actions.
+- [x] Rebuild and repeat the focused command. Confirm all expected tests pass.
 - [ ] On macOS, resize, maximize, enter and exit full screen, and move between displays. Confirm click targets never overlap window buttons. Command+F and Escape restore list focus. Capture light and dark modes at standard and Retina scale. Leave signing to RILL-29.
-- [ ] Record the evidence on RILL-73 and commit the reviewed change separately.
+- [x] Record the evidence on RILL-73 and commit the reviewed change separately.
 
 ### RILL-74 · Add a Windows credential store and separate Linux build dependencies
 
@@ -230,7 +230,7 @@ Build the shared core on Windows 11 without a Linux Secret Service installation.
 
 **Interface** — Select the Windows Credential Manager backend in MinifluxKeyring::platform(). Keep slotFor(const AccountRecord&) and read, write and remove semantics. Retain the worker-thread boundary. Link the Windows backend only on WIN32 and keep Qt DBus on the existing Secret Service path.
 
-- [ ] Add `windowsKeyringRoundTrip` to the named test suite. Set up the scenario in the acceptance check below. Include these assertions.
+- [x] Add `windowsKeyringRoundTrip` to the named test suite. Set up the scenario in the acceptance check below. Include these assertions.
 
 ```cpp
 QVERIFY(store->write(slot, sample));
@@ -240,11 +240,11 @@ QVERIFY(store->read(slot).isEmpty());
 ```
 
 - [ ] Reproduce the gap with `ctest --test-dir build/verify -R "^(tst_minifluxkeyring_windows|tst_minifluxsource)$" --output-on-failure --no-tests=error`. Run on Windows with a disposable user profile.
-- [ ] Separate backend selection and toolchain dependencies. Register tst_minifluxkeyring_windows under WIN32. Use a disposable test slot and clean it up even on failure.
-- [ ] Check an unavailable credential store and changed account endpoint. Report failure without logging or saving a plaintext fallback. Verify account separation with the existing fake server.
-- [ ] Rebuild and repeat the focused command. Confirm all expected tests pass.
-- [ ] Configure on Windows without DBus. Build the core and named test targets. Verify write, reopen, read, removal, missing keys and isolated accounts. Linux Secret Service and macOS Keychain tests or native smoke checks still pass.
-- [ ] Record the evidence on RILL-74 and commit the reviewed change separately.
+- [x] Separate backend selection and toolchain dependencies. Register tst_minifluxkeyring_windows under WIN32. Use a disposable test slot and clean it up even on failure.
+- [x] Check an unavailable credential store and changed account endpoint. Report failure without logging or saving a plaintext fallback. Verify account separation with the existing fake server.
+- [x] Rebuild and repeat the focused command. Confirm all expected tests pass.
+- [x] Configure on Windows without DBus. Build the core and named test targets. Verify write, reopen, read, removal, missing keys and isolated accounts. Linux Secret Service and macOS Keychain tests or native smoke checks still pass.
+- [x] Record the evidence on RILL-74 and commit the reviewed change separately.
 
 ### RILL-75 · Run Rill on Windows with one writer per library and working WebEngine
 
@@ -254,7 +254,7 @@ Deliver a runnable Windows desktop build with the same single-instance, CLI and 
 
 **Interface** — Keep SingleInstance::tryListen(), claimLibrary(), request() and forward() stable. Separate Unix-only headers, owner checks and socket path logic from shared messages. Use a per-user Windows local server name and library locks based on stable file identity.
 
-- [ ] Add `concurrentWindowsLibraryLaunch` to the named test suite. Set up the scenario in the acceptance check below. Include these assertions.
+- [x] Add `concurrentWindowsLibraryLaunch` to the named test suite. Set up the scenario in the acceptance check below. Include these assertions.
 
 ```cpp
 QCOMPARE(primaryCount, 1);
@@ -262,12 +262,12 @@ QCOMPARE(forwardedRequestCount, 1);
 QVERIFY(otherLibraryOwnsLock);
 ```
 
-- [ ] Reproduce the gap with `ctest --test-dir build/verify -R "^(tst_singleinstance|tst_launchargument|tst_appcontroller|tst_qml)$" --output-on-failure --no-tests=error`. Run on Windows and rerun Unix single-instance and Linux CLI tests.
-- [ ] Register the Windows fixture as tst_singleinstance on Windows and keep existing Unix coverage. Race two real processes using equivalent paths, then different databases. Exercise owner exit and retry.
-- [ ] Build the app and tests with CMake and Ninja. Stage the executable with QML modules, SQLite, SVG and WebEngine helpers, resources and locales. Record repeatable build and staging commands for a clean Windows profile.
-- [ ] Rebuild and repeat the focused command. Confirm all expected tests pass.
-- [ ] Opening the same library twice forwards once, a second library stays independent and a stale owner recovers. Run a CLI query with and without the window. Import sample OPML, open a feed article and a web page from the staged build without development paths. Record Windows-specific test exclusions.
-- [ ] Record the evidence on RILL-75 and commit the reviewed change separately.
+- [x] Reproduce the gap with `ctest --test-dir build/verify -R "^(tst_singleinstance|tst_launchargument|tst_appcontroller|tst_qml)$" --output-on-failure --no-tests=error`. Run on Windows and rerun Unix single-instance and Linux CLI tests.
+- [x] Register the Windows fixture as tst_singleinstance on Windows and keep existing Unix coverage. Race two real processes using equivalent paths, then different databases. Exercise owner exit and retry.
+- [x] Build the app and tests with CMake and Ninja. Stage the executable with QML modules, SQLite, SVG and WebEngine helpers, resources and locales. Record repeatable build and staging commands for a clean Windows profile.
+- [x] Rebuild and repeat the focused command. Confirm all expected tests pass.
+- [x] Opening the same library twice forwards once, a second library stays independent and a stale owner recovers. Run a CLI query with and without the window. Import sample OPML, open a feed article and a web page from the staged build without development paths. Record Windows-specific test exclusions.
+- [x] Record the evidence on RILL-75 and commit the reviewed change separately.
 
 ### RILL-76 · Adapt search, selection and the command bar for Windows 11
 
@@ -277,7 +277,7 @@ Apply the Windows references in light and dark modes. Provide a title-bar search
 
 **Interface** — Host the existing SearchField through one active visual parent, retaining ArticleList.searchText and searchOpen. Ctrl+F and slash use the same search command. Ctrl+E toggles exact matching. Keep a normal system title bar and in-content search fallback when space is insufficient.
 
-- [ ] Add `test_windowsSearchAcrossResize` to the named test suite. Set up the scenario in the acceptance check below. Include these assertions.
+- [x] Add `test_windowsSearchAcrossResize` to the named test suite. Set up the scenario in the acceptance check below. Include these assertions.
 
 ```qml
 compare(win.parts.list.searchText, 'trail/atlas')
@@ -285,12 +285,12 @@ compare(App.articles.exactSearch, true)
 compare(activeSearchInputs(), 1)
 ```
 
-- [ ] Reproduce the gap with `ctest --test-dir build/verify -R "^(tst_qml|tst_themeprovider)$" --output-on-failure --no-tests=error`. Run on Windows 11.
-- [ ] Bind Reader view, Star, Save and overflow actions to the existing commands. Target 81 px standard rows, a 5 px selected-row radius and 3 px accent edge. Respect the system caption buttons and available drag area.
-- [ ] Move search back into the list at narrow widths without losing query, caret, exact mode or keyboard ownership. Verify Escape dismisses the field once and returns to list navigation.
-- [ ] Rebuild and repeat the focused command. Confirm all expected tests pass.
+- [x] Reproduce the gap with `ctest --test-dir build/verify -R "^(tst_qml|tst_themeprovider)$" --output-on-failure --no-tests=error`. Run on Windows 11.
+- [x] Bind Reader view, Star, Save and overflow actions to the existing commands. Target 81 px standard rows, a 5 px selected-row radius and 3 px accent edge. Respect the system caption buttons and available drag area.
+- [x] Move search back into the list at narrow widths without losing query, caret, exact mode or keyboard ownership. Verify Escape dismisses the field once and returns to list navigation.
+- [x] Rebuild and repeat the focused command. Confirm all expected tests pass.
 - [ ] On Windows 11, type a slash-containing query, resize through all pane modes and press Escape. Verify actions, caption buttons, drag, snap and maximize at 100%, 125%, 150% and 200% scaling. Capture both themes with the same sample story.
-- [ ] Record the evidence on RILL-76 and commit the reviewed change separately.
+- [x] Record the evidence on RILL-76 and commit the reviewed change separately.
 
 ### RILL-77 · Verify the redesigned reader on three native desktops
 
@@ -300,7 +300,7 @@ Compare actual Qt builds with the design references using a reproducible library
 
 **Interface** — Use the shared capture fixture and record revision, OS, Qt version, display scale, theme, density and screenshot for each run. Keep OS-specific font rasterization outside strict image comparisons.
 
-- [ ] Add `test_desktopReadingRoundTrip` to the named test suite. Set up the scenario in the acceptance check below. Include these assertions.
+- [x] Add `test_desktopReadingRoundTrip` to the named test suite. Set up the scenario in the acceptance check below. Include these assertions.
 
 ```qml
 compare(win.currentArticleId, selectedId)
@@ -308,12 +308,12 @@ compare(win.focusedPane, 2)
 verify(!win.parts.list.searchOpen)
 ```
 
-- [ ] Reproduce the gap with `ctest --test-dir build/verify -R "^(tst_qml|tst_themeprovider|tst_articledocument|tst_singleinstance)$" --output-on-failure --no-tests=error`. Run the full applicable suite per platform as well.
-- [ ] Exercise subscription, search, J/K, article open, Reader View, Website, return, star, save, settings and restart with the same local sample. Record isolated empty, mixed-title, narrow and large-text captures alongside 1280 × 800 light and dark images.
-- [ ] Compare keyboard paths with pointer actions, screen-reader names, visible focus, contrast and reduced motion. Check clean installs without a Nerd Font. Record deviations, add regression coverage for failures and rerun affected checks.
-- [ ] Rebuild and repeat the focused command. Confirm all expected tests pass.
-- [ ] Run the native matrix on Omarchy, macOS and Windows 11. Record actual pass, failure or unavailable status for every platform. Keep parity open for missing native evidence. Attach the captures to the initiative and document build limitations. Release media remains with RILL-25.
-- [ ] Record the evidence on RILL-77 and commit the reviewed change separately.
+- [x] Reproduce the gap with `ctest --test-dir build/verify -R "^(tst_qml|tst_themeprovider|tst_articledocument|tst_singleinstance)$" --output-on-failure --no-tests=error`. Run the full applicable suite per platform as well.
+- [x] Exercise subscription, search, J/K, article open, Reader View, Website, return, star, save, settings and restart with the same local sample. Record isolated empty, mixed-title, narrow and large-text captures alongside 1280 × 800 light and dark images.
+- [x] Compare keyboard paths with pointer actions, screen-reader names, visible focus, contrast and reduced motion. Check clean installs without a Nerd Font. Record deviations, add regression coverage for failures and rerun affected checks.
+- [x] Rebuild and repeat the focused command. Confirm all expected tests pass.
+- [x] Run the native matrix on Omarchy, macOS and Windows 11. Record actual pass, failure or unavailable status for every platform. Keep parity open for missing native evidence. Attach the captures to the initiative and document build limitations. Release media remains with RILL-25.
+- [x] Record the evidence on RILL-77 and commit the reviewed change separately.
 
 ## Design references
 

@@ -3,11 +3,8 @@ import QtTest
 import QtWebEngine
 import Rill
 
-// From the repo root, after building with tests (omit -platform offscreen on macOS):
-// RILL_CAPTURE_DIR="$PWD/build/desktop" QT_SCALE_FACTOR=1 \
-//   QTWEBENGINE_CHROMIUM_FLAGS="--no-sandbox --disable-gpu" build/verify/tests/qml/tst_qml \
-//   -platform offscreen -input tests/qml/tst_desktop_capture.qml
-// Normal test runs exercise the same window and assertions without writing images.
+// See docs/desktop-ui-verification.md for native captures. Without RILL_CAPTURE_DIR
+// the same windows and assertions run without writing images.
 TestCase {
     id: tc
     name: "DesktopCapture"
@@ -20,31 +17,43 @@ TestCase {
     property int account: 0
     property int interval
     property bool motion
+    property bool compact
     property bool fallbackDark
+    property bool systemTheme
     function initTestCase() {
         interval = App.settings.refreshIntervalMinutes
         motion = App.settings.reduceMotion
+        compact = App.settings.compactList
         fallbackDark = Theme.dark
         App.settings.refreshIntervalMinutes = 0
         App.settings.reduceMotion = true
-        account = TestSeed.addDesktopLibrary()
-        verify(account > 0)
-        App.accountFilter = account
+        App.settings.compactList = false
+        TestSeed.setSeedSubscriptions(false)
+    }
+    // Removing the open story or changing the theme can queue new WebEngine
+    // work. Wait for Quick Test to destroy the previous window first.
+    function resetLibrary() {
+        tryCompare(tc, "readerWindow", null)
+        App.accountFilter = 0
+        TestSeed.clearDesktopLibrary(account, fallbackDark)
+        account = 0
+    }
+    function init() {
+        resetLibrary()
         App.viewMode = 1
         App.selectView(3, 0)
-        tryCompare(App.articles, "count", 12)
-        App.setStarred(App.articles.articleIdAt(1), true)
-        App.setStarred(App.articles.articleIdAt(5), true)
+        tryCompare(App.articles, "count", 0)
+        verify(!App.hasSubscriptions && !App.hasSavedItems)
     }
     function cleanupTestCase() {
-        App.accountFilter = 0
+        resetLibrary()
+        TestSeed.setSeedSubscriptions(true)
         App.viewMode = 0
         App.selectView(3, 0)
-        TestSeed.clearDesktopLibrary(account, fallbackDark)
         App.settings.refreshIntervalMinutes = interval
         App.settings.reduceMotion = motion
+        App.settings.compactList = compact
         tryCompare(App.articles, "count", 5)
-        tryCompare(tc, "readerWindow", null)
         verify(!Theme.omarchy)
         compare(Theme.dark, fallbackDark)
         compare(Theme.textSize, 12)
@@ -55,8 +64,9 @@ TestCase {
     }
 
     function appearance(dark, size) {
-        verify(TestSeed.writeDesktopTheme(dark, size))
-        tryCompare(Theme, "omarchy", true)
+        if (systemTheme) verify(TestSeed.setTheme(dark, size))
+        else verify(TestSeed.writeDesktopTheme(dark, size))
+        tryCompare(Theme, "omarchy", !systemTheme)
         tryCompare(Theme, "dark", dark)
         tryCompare(Theme, "textSize", size)
     }
@@ -66,14 +76,22 @@ TestCase {
         web.runJavaScript(`(() => {
             const report = () => document.title = "${tag}" + JSON.stringify([
                 document.images[0]?.naturalWidth, getComputedStyle(document.documentElement).colorScheme,
-                innerWidth, innerHeight])
+                visualViewport.width, visualViewport.height])
             if (${exposed}) requestAnimationFrame(() => requestAnimationFrame(report))
             else report()
         })()`, WebEngineScript.ApplicationWorld)
         return tag
     }
     function checkPage(web, exposed) {
-        if (exposed) tryVerify(() => Math.abs(web.contentsSize.width - web.width) <= 1)
+        // Qt 6.9 can paint a 480 px item as 481.6 CSS px at 125%. Match
+        // device pixels before integer CSS rounding, allowing one per edge.
+        const dpr = web.Screen.devicePixelRatio
+        function viewportMatches(css, logical) {
+            const rendered = css * web.zoomFactor
+            if (Number.isInteger(dpr)) return Math.abs(rendered - logical) <= 1
+            return Math.abs(Math.round(rendered * dpr) - Math.ceil(logical * dpr)) <= 2
+        }
+        if (exposed) tryVerify(() => viewportMatches(web.contentsSize.width, web.width))
         // A font change can resize just the header. Chromium can paint the
         // previous viewport even after the document and its width have settled.
         let tag = samplePage(web, exposed)
@@ -81,7 +99,7 @@ TestCase {
         tryVerify(() => {
             if (!web.title.startsWith(tag)) return false
             page = JSON.parse(web.title.slice(tag.length))
-            if (!exposed || (Math.abs(page[2] - web.width) <= 1 && Math.abs(page[3] - web.height) <= 1))
+            if (!exposed || (viewportMatches(page[2], web.width) && viewportMatches(page[3], web.height)))
                 return true
             tag = samplePage(web, exposed)
             return false
@@ -107,12 +125,19 @@ TestCase {
         tryCompare(win, "active", true)
         tryCompare(focused, "activeFocus", true)
         if (pane === 2) {
-            const edge = findChild(rows.currentItem, "storyEdge")
+            const row = rows.currentItem
+            const edge = findChild(row, "storyEdge")
             verify(edge && edge.active)
             compare(edge.width, Style.desktop.rowEdge)
             if (Style.desktop.windows)
-                verify(edge.height > 0 && Math.abs(2 * edge.y + edge.height - rows.currentItem.height) <= 1)
-            else compare(edge.height, rows.currentItem.height)
+                verify(edge.height > 0 && Math.abs(2 * edge.y + edge.height - row.height) <= 1)
+            else compare(edge.height, row.height)
+            verify(row.focused && row.surface !== Theme.background)
+            for (const name of ["storySource", "storyTitle", "storyTime"]) {
+                const ink = Style.luminance(findChild(row, name).color)
+                const paper = Style.luminance(row.surface)
+                verify((Math.max(ink, paper) + 0.05) / (Math.min(ink, paper) + 0.05) >= 4.5, name)
+            }
         } else {
             const inset = Array.from(focused.children).find(child => child instanceof FocusInset)
             verify(inset && inset.active)
@@ -127,17 +152,40 @@ TestCase {
     }
     function checkReachable(win, button) {
         verify(button.visible && button.enabled)
-        const bounds = button.mapToItem(win.contentItem, 0, 0, button.width, button.height)
+        // The Mac toolbar lives above ApplicationWindow.contentItem.
+        const bounds = button.mapToItem(null, 0, 0, button.width, button.height)
         verify(bounds.x >= 0 && bounds.y >= 0)
         verify(bounds.x + bounds.width <= win.width && bounds.y + bounds.height <= win.height)
         verify(bounds.width >= 24 && bounds.height >= 24)
+    }
+    function checkStoryButtons(win, lead) {
+        const buttons = []
+        function visit(item) {
+            for (const child of item.children) {
+                if (!child.visible) continue
+                if (child instanceof ToolButton) {
+                    checkReachable(win, child)
+                    verify(child.Accessible.name.length > 0)
+                    buttons.push(child)
+                } else visit(child)
+            }
+        }
+        visit(win.parts.view.toolbar)
+        // Windows places Mark in a slot inside the right-hand command group.
+        verify(buttons.some(button => button.label === "Mark unread (M)"))
+        const star = buttons.find(button => button.label === "Star (S)")
+        verify(star && !star.Accessible.checked)
+        mouseClick(star)
+        tryVerify(() => star.Accessible.checked && App.articleDetails(lead).isStarred)
+        keyClick(Qt.Key_S)
+        verify(!star.Accessible.checked && !App.articleDetails(lead).isStarred)
     }
     function checkProfileText(win) {
         const list = win.parts.list
         const search = findChild(list, "exactSearch").parent
         const input = Array.from(search.children).find(child => child instanceof TextInput)
         const entry = findChild(list.contextMenu, "goToFeed")
-        const toolbar = findChild(win.parts.view, "articleToolbar")
+        const toolbar = win.parts.view.toolbar
         const status = Array.from(toolbar.children).find(child => child instanceof Text)
         for (const label of [input, findChild(search, "exactSearch"), entry.contentItem, status,
                              findChild(list, "retryRefresh"), findChild(win.parts.view, "loadImagesOnce")])
@@ -146,9 +194,28 @@ TestCase {
     function capture(win, name, width = 1280, height = 800) {
         compare(win.width, width)
         compare(win.height, height)
-        verify(TestSeed.capture(win, name + "-" + width + "x" + height), "Could not capture " + name)
+        compare(preview, "")
+        const file = (systemTheme ? "system-" : "") + name + "-" + width + "x" + height
+        verify(TestSeed.capture(win, file, Style.desktop.platform), "Could not capture " + file)
     }
-    function checkCompact(win, lead) {
+    function checkStandard(rows) {
+        // The Windows command bar and the taller Mac rows each leave room
+        // for eight complete stories. Count only rows inside the viewport.
+        const platform = Style.desktop.platform
+        const expected = platform === "macos" || platform === "windows" ? 8 : 9
+        if (platform === "omarchy") {
+            compare(Style.rowHeight, 79)
+            compare(rows.y, 49)
+            compare(rows.height, 9 * 79)
+        }
+        if (!preview) compare(Math.floor(rows.height / Style.rowHeight), expected)
+        tryVerify(() => rows.itemAtIndex(expected - 1) !== null)
+        for (let i = 0; i < expected; ++i) {
+            const row = rows.itemAtIndex(i)
+            verify(row && row.y >= rows.contentY && row.y + row.height <= rows.contentY + rows.height)
+        }
+    }
+    function checkCompact(win, lead, name) {
         try {
             const document = win.parts.view.renderGeneration
             App.settings.compactList = true
@@ -170,17 +237,39 @@ TestCase {
                 verify(title.mapToItem(source, 0, title.paintedHeight).y <= 0)
                 verify(source.mapToItem(row, 0, source.paintedHeight).y < row.height)
             }
-            if (Style.desktop.platform === "omarchy") capture(win, "compact")
+            if (name) capture(win, name)
         } finally {
             App.settings.compactList = false
         }
     }
-    function test_desktopCapture() {
+    function test_desktopCapture_data() {
+        return [{tag: "system", system: true}, {tag: "omarchy", system: false}]
+    }
+    function test_desktopCapture(data) {
         failOnWarning(/Sidebar.qml:.*Binding loop detected for property "width"/)
-        // Exercise the host profile before installing the synthetic Omarchy theme.
-        verify(TestSeed.setTheme(false, 12))
-        verify(!Theme.omarchy)
-        compare(Style.desktop.platform, Qt.platform.os === "osx" ? "macos" : Qt.platform.os)
+        systemTheme = data.system
+        appearance(false, 12)
+        const host = Qt.platform.os === "osx" ? "macos" : Qt.platform.os
+        compare(Style.desktop.platform, systemTheme ? host : "omarchy")
+        const win = readers.create(1280, 800, true)
+        readerWindow = win
+        readers.activate(win)
+        tryCompare(win.parts.list, "activeFocus", true)
+        verify(Style.reduceMotion && !App.syncing)
+        compare(win.parts.list.emptyKind, "firstLaunch")
+        for (const name of ["welcomeSubscribe", "welcomeImport", "welcomeConnect"]) {
+            const action = findChild(win.parts.list, name)
+            checkReachable(win, action)
+            verify(action.Accessible.name.length > 0)
+        }
+        capture(win, "empty")
+
+        account = TestSeed.addDesktopLibrary()
+        verify(account > 0)
+        App.accountFilter = account
+        tryCompare(App.articles, "count", 12)
+        App.setStarred(App.articles.articleIdAt(1), true)
+        App.setStarred(App.articles.articleIdAt(5), true)
         const lead = App.articles.articleIdAt(0)
         const next = App.articles.articleIdAt(1)
         const story = App.articleDetails(lead)
@@ -189,28 +278,24 @@ TestCase {
         compare(Style.relativeTime(story.publishedAt), "6m")
         compare(App.articleDetails(App.articles.articleIdAt(9)).summary, "")
         verify(App.articleDetails(App.articles.articleIdAt(10)).title.length > 100)
-        const win = readers.create(1280, 800, true)
-        readerWindow = win
-        readers.activate(win)
-        tryCompare(win.parts.list, "activeFocus", true)
-        verify(Style.reduceMotion)
         keyClick(Qt.Key_J)
-        checkReader(win, lead, 2)
-        capture(win, "system-light")
-        verify(TestSeed.setTheme(true, 12))
-        checkReader(win, lead, 2)
-        capture(win, "system-dark")
-        appearance(false, 12)
-        checkReader(win, lead, 2)
-        compare(Style.desktop.platform, "omarchy")
-        compare(Style.rowHeight, 79)
+        checkStandard(checkReader(win, lead, 2))
         capture(win, "light")
+        checkCompact(win, lead, "compact-light")
         appearance(true, 12)
         const rows = checkReader(win, lead, 2)
-        tryVerify(() => rows.itemAtIndex(8) && rows.itemAtIndex(8).y + rows.itemAtIndex(8).height <= rows.contentY + rows.height)
-        compare(rows.y, 49)
-        compare(rows.height, 9 * 79)
+        checkStandard(rows)
         capture(win, "dark")
+        keyClick(Qt.Key_Comma, Qt.ControlModifier)
+        tryVerify(() => win.parts.settings.open && win.parts.settings.activeFocus)
+        capture(win, "settings")
+        keyClick(Qt.Key_Escape)
+        tryVerify(() => !win.modal && win.parts.list.activeFocus)
+        keyClick(Qt.Key_Question)
+        tryVerify(() => win.shortcutsDialog.open && win.shortcutsDialog.opacity === 1)
+        capture(win, "shortcuts")
+        keyClick(Qt.Key_Escape)
+        tryVerify(() => !win.modal && win.parts.list.activeFocus)
         // Keep the illustrated story open while showing the longest rows.
         rows.positionViewAtEnd()
         tryVerify(() => rows.atYEnd && rows.itemAtIndex(11))
@@ -220,18 +305,21 @@ TestCase {
         capture(win, "stories")
         rows.positionViewAtBeginning()
         tryVerify(() => rows.atYBeginning)
-        checkCompact(win, lead)
-        for (const platform of ["macos", "windows"]) {
-            preview = platform
-            checkReader(win, lead, 2)
-            checkProfileText(win)
-            checkCompact(win, lead)
+        checkCompact(win, lead, "compact")
+        if (!systemTheme) {
+            for (const platform of ["macos", "windows"]) {
+                preview = platform
+                checkStandard(checkReader(win, lead, 2))
+                checkProfileText(win)
+                checkCompact(win, lead)
+                checkStoryButtons(win, lead)
+            }
+            preview = ""
+            compare(Style.desktop.platform, "omarchy")
         }
-        preview = ""
-        compare(Style.desktop.platform, "omarchy")
         appearance(true, 20)
         checkReader(win, lead, 2)
-        compare(Style.rowHeight, 132)
+        if (!systemTheme) compare(Style.rowHeight, 132)
         capture(win, "large")
         appearance(true, 12)
         win.width = 900
@@ -249,18 +337,8 @@ TestCase {
 
         appearance(true, 9)
         checkReader(win, lead, 3)
-        compare(Style.rowHeight, 79)
-        const toolbar = findChild(win.parts.view, "articleToolbar")
-        for (const group of toolbar.children) {
-            for (const button of group.children) {
-                if (!button.label || !button.visible) continue
-                checkReachable(win, button)
-                if (button.label === "Star (S)") mouseClick(button)
-            }
-        }
-        tryVerify(() => App.articleDetails(lead).isStarred)
-        keyClick(Qt.Key_S)
-        verify(!App.articleDetails(lead).isStarred)
+        if (!systemTheme) compare(Style.rowHeight, 79)
+        checkStoryButtons(win, lead)
         keyClick(Qt.Key_Escape)
         checkReader(win, lead, 2)
         keyClick(Qt.Key_J)
