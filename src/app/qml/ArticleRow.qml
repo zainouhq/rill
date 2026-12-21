@@ -94,14 +94,18 @@ Item {
         Column {
             id: details
             x: 29
-            y: Math.max(0, Math.floor((row.height - Style.desktop.rowTextHeight) / 2))
+            y: Math.max(0, Math.floor((row.height - Math.max(height, Style.desktop.rowTextHeight)) / 2))
             width: Math.max(0, parent.width - x - 16)
             spacing: 4
+            // Fallback fonts can exceed the measured UI font. Keep the common
+            // height and at least two pixels of padding above and below the text.
+            readonly property real bodyHeight: Math.max(1, Style.rowHeight - metadata.height - spacing - 4)
             Item {
                 id: metadata
                 width: parent.width
-                height: Style.desktop.metadataHeight
+                height: Math.max(Style.desktop.metadataHeight, sourceText.implicitHeight, stamp.implicitHeight)
                 Text {
+                    id: sourceText
                     objectName: "storySource"
                     anchors.verticalCenter: parent.verticalCenter
                     width: Math.max(0, (hiddenTag.visible ? hiddenTag.x : star.x) - 6)
@@ -161,12 +165,21 @@ Item {
                 font.weight: row.model.highlightedTitle && text.includes("<b>") ? Font.Normal : Font.DemiBold
                 wrapMode: Text.Wrap
                 maximumLineCount: 2
+                // Allow a tall fallback face to use the available leading, but
+                // keep room for both lines. Bound the sample even for huge titles.
+                readonly property real naturalLineHeight: Math.max(Style.desktop.title.height,
+                    Style.desktop.title.boundingRect((row.model.title || "").slice(0, 64)).height)
+                lineHeight: Math.min(1, details.bodyHeight / (maximumLineCount * naturalLineHeight))
+                height: Math.min(implicitHeight, details.bodyHeight)
+                fontSizeMode: Text.VerticalFit
+                minimumPixelSize: Style.px(10)
                 elide: Text.ElideRight
             }
             Text {
                 objectName: "storySummary"
                 width: parent.width
                 visible: text.length > 0 && title.lineCount === 1
+                         && title.height + details.spacing + implicitHeight <= details.bodyHeight
                 text: row.model.summary || ""
                 textFormat: Text.PlainText
                 color: row.secondary

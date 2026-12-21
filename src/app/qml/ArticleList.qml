@@ -7,7 +7,6 @@ Rectangle {
     id: pane
     color: Theme.background
     property bool paneFocused: false
-    property string viewTitle: ""
     readonly property int rowHeight: Style.rowHeight
     signal searchRequested()
     signal subscribeRequested()
@@ -207,7 +206,7 @@ Rectangle {
             objectName: "viewTitle"
             anchors { left: parent.left; leftMargin: 20; right: openSearch.left; rightMargin: 6; verticalCenter: parent.verticalCenter }
             visible: !search.open
-            text: pane.viewTitle
+            text: App.sidebar.heldTitle
             textFormat: Text.PlainText
             color: Theme.brightForeground
             font: Style.desktop.title.font
@@ -412,7 +411,7 @@ Rectangle {
                 font.family: Style.desktop.uiFamily
                 font.pixelSize: Style.px(actions.welcome ? 18 : 14)
                 font.weight: Font.DemiBold
-                color: Theme.brightForeground
+                color: Style.readable(Theme.brightForeground, pane.color)
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.Wrap
                 bottomPadding: 6

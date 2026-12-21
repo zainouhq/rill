@@ -245,7 +245,6 @@ ApplicationWindow {
         ArticleList {
             id: articleList
             enabled: panes.exposed.includes(2)
-            viewTitle: sidebar.viewTitle
             onSearchRequested: win.openSearch()
             onSubscribeRequested: addFeed.show()
             onImportRequested: settingsPage.chooseImport()

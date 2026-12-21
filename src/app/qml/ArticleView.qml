@@ -215,19 +215,23 @@ Rectangle {
     readonly property string columnScript: "(() => {const m=document.querySelector('head meta[name=\"rill-document\"]'),"
         + "body=document.querySelector('body > .rill-body');if(!m||!body)return null;"
         + "const r=body.getBoundingClientRect();return {document:m.content,left:r.left,width:r.width,viewport:innerWidth}})()"
+    readonly property real cssViewport: web.width / web.zoomFactor
+    readonly property real viewportTolerance: Math.max(1, 1 / web.zoomFactor)
+    function viewportReady(bounds) {
+        return bounds.viewport > 0 && bounds.width > 0 && Math.abs(bounds.viewport - cssViewport) <= viewportTolerance
+    }
     function updateColumn(id, doc, bounds, attempt = 0) {
-        if (id !== articleId || doc !== shownDocument || !bounds || bounds.document !== doc
-                || !(bounds.viewport > 0) || !(bounds.width > 0) || bounds.left < 0
-                || bounds.left + bounds.width > bounds.viewport + 1) return
+        if (id !== articleId || doc !== shownDocument || !bounds || bounds.document !== doc) return
         // Qt can resize before Chromium. An overflowing table may keep contentsSize
         // constant, so wait for the viewport itself, bounded as for a new document.
-        if (Math.abs(bounds.viewport * web.zoomFactor - web.width) > Math.max(1, web.zoomFactor)) {
-            if (web.readerVisible && attempt < 100) {
+        if (!viewportReady(bounds)) {
+            if (web.readerVisible && attempt < settle.limit) {
                 columnRetry.attempt = attempt + 1
                 columnRetry.restart()
             }
             return
         }
+        if (!(bounds.left >= 0 && bounds.left + bounds.width <= bounds.viewport + 1)) return
         columnRetry.stop()
         const scale = web.width / bounds.viewport
         column = { left: bounds.left * scale, width: bounds.width * scale }
@@ -254,14 +258,16 @@ Rectangle {
     property int snapshotId: 0
     Timer {
         id: settle
+        readonly property int limit: 100
         interval: 30; repeat: true
         onTriggered: {
             const s = pane.settling
             if (!s) { stop(); return }
-            if (++s.ticks > 100) { pane.settled(s); return }
+            if (++s.ticks > limit) { pane.settled(s); return }
             const script = pane.settleScript(s.position, s.document) + " && " + pane.columnScript
             web.runJavaScript(script, WebEngineScript.ApplicationWorld, function(bounds) {
-                if (pane.settling === s && pane.articleId === s.id && bounds && bounds.document === String(s.document))
+                if (pane.settling === s && pane.articleId === s.id && bounds && bounds.document === String(s.document)
+                        && (!web.readerVisible || pane.viewportReady(bounds)))
                     pane.settled(s, bounds)
             })
         }
@@ -269,9 +275,12 @@ Rectangle {
     function settled(s, bounds) {
         settling = null
         settle.stop()
-        shownDocument = String(s.document)
-        updateColumn(s.id, shownDocument, bounds)
-        placeHighlights()
+        if (bounds) loadFailed = false
+        if (!loadFailed) {
+            shownDocument = String(s.document)
+            updateColumn(s.id, shownDocument, bounds)
+            placeHighlights()
+        }
         if (s.shot === snapshotId) snapshotFade.restart()
         if (restyleQueued) { restyleQueued = false; Qt.callLater(rerender) }
     }
@@ -307,8 +316,12 @@ Rectangle {
     // by index when the blocks are the same, else by the text anchor (the innermost block starting
     // with its text, nearest the same relative place if several do), else by index all the same.
     function settleScript(position, document) {
+        // A newly parsed page can still have a zero-sized or previous viewport.
+        // Do not consume the saved position until the article can lay out there.
+        const viewport = web.readerVisible ? "if(!innerWidth||!innerHeight||Math.abs(innerWidth-" + cssViewport + ")>" + viewportTolerance + ")return false;" : ""
         return "(function(p,d){const m=document.querySelector('head meta[name=\"rill-document\"]');"
              + "if(!m||m.content!==String(d)||document.readyState==='loading')return false;"
+             + viewport
              + "if(window.rillSettled===d||!p)return (window.rillSettled=d,true);window.rillSettled=d;"
              + "const r=document.scrollingElement||document.documentElement;"
              + "if(p.fraction!==undefined){r.scrollTop=p.fraction*r.scrollHeight;return true}"
@@ -519,7 +532,7 @@ Rectangle {
             anchors { top: toolbar.bottom; topMargin: 10 }
             x: pane.column ? pane.column.left : 24
             width: Math.max(0, pane.column ? Math.min(pane.column.width, parent.width - x) : parent.width - 2 * x)
-            opacity: pane.column || !pane.settling ? 1 : 0
+            opacity: pane.column || pane.loadFailed || !pane.settling ? 1 : 0
             spacing: pane.height < 400 ? 4 : 7
             visible: pane.articleId > 0 && !pane.articleRemoved && !pane.browserOpen
             Item {
@@ -531,9 +544,11 @@ Rectangle {
                     id: headline
                     objectName: "articleHeadline"
                     width: parent.width
+                    // Reserve a full 40 px line at double spacing and its inset.
                     readonly property real available: pane.height - header.y - byline.height - header.spacing
-                        - (tags.visible ? tags.height + header.spacing : 0) - loadImages.height - 96
-                    height: Math.min(implicitHeight, Math.max(font.pixelSize, available))
+                        - (tags.visible ? tags.height + header.spacing : 0)
+                        - loadImages.height - loadImages.anchors.topMargin - 112
+                    height: Math.min(implicitHeight, Math.max(minimumPixelSize, available))
                     text: pane.info.title || ""
                     textFormat: Text.PlainText
                     color: Theme.brightForeground
@@ -541,7 +556,13 @@ Rectangle {
                     font.pixelSize: Math.max(Math.ceil(App.settings.readingFontSize * 1.6), Math.min(Style.px(38), Math.round(width / 12)))
                     font.weight: Font.Medium
                     wrapMode: Text.Wrap
-                    maximumLineCount: 3
+                    // Drop lines before scaling the headline. A fallback font
+                    // can be more than twice as tall as its nominal pixel size.
+                    FontMetrics { id: titleMetrics; font: headline.font }
+                    readonly property real naturalLine: Math.max(titleMetrics.height, titleMetrics.boundingRect(text.slice(0, 64)).height)
+                    maximumLineCount: Math.max(1, Math.min(3, Math.floor(available / naturalLine)))
+                    fontSizeMode: Text.VerticalFit
+                    minimumPixelSize: Math.min(font.pixelSize, Style.px(12))
                     elide: Text.ElideRight
                 }
                 TapHandler { onTapped: pane.openInBrowser(false) }
@@ -614,7 +635,6 @@ Rectangle {
             visible: pane.articleId > 0 && !pane.articleRemoved
             columnInset: pane.browserOpen ? 20 : header.x
             info: pane.info
-            targetGeneration: pane.renderGeneration
             readerView: pane.readerView
             readerLoading: pane.readerLoading
             bionic: App.settings.bionic
@@ -700,9 +720,11 @@ Rectangle {
             onLoadingChanged: function(change) {
                 if (change.status === WebEngineView.LoadStartedStatus) { pane.loadFailed = false; pane.rendererStopped = false; return }
                 if (change.status === WebEngineView.LoadStoppedStatus) return          // superseded by a newer load
-                pane.loadFailed = change.status === WebEngineView.LoadFailedStatus && pane.articleId > 0
-                // A failed document never settles: show what there is at once.
-                if (pane.loadFailed && pane.settling) pane.settled(pane.settling)
+                // A failed load can belong to a superseded story, even at the
+                // same URL. Show the error without consuming the next render's
+                // position, measurements or highlights. Only its marker can settle it.
+                pane.loadFailed = change.status === WebEngineView.LoadFailedStatus && !!pane.settling
+                if (pane.loadFailed) snapshotFade.restart()
             }
         }
         Image {
