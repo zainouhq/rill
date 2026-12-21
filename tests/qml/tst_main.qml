@@ -128,8 +128,10 @@ TestCase {
             const picker = findChild(settings, "importPicker")
             picker.options = Native.FileDialog.DontUseNativeDialog
             if ("popupType" in picker) picker.popupType = Controls.Popup.Item
-            // A folder with just one file keeps the keyboard selection deterministic.
-            const path = TestSeed.writeTempFile("welcome/start here.opml", "<opml><body><outline text='News' xmlUrl='" + TestSeed.closedUrl() + "news'/></body></opml>")
+            // After a slow directory scan Qt can reopen with the first row focused
+            // but no selected URL. Give the keyboard a second row to move to.
+            verify(TestSeed.writeTempFile("welcome/00-other.xml", "<opml/>") !== "")
+            const path = TestSeed.writeTempFile("welcome/01 start here.opml", "<opml><body><outline text='News' xmlUrl='" + TestSeed.closedUrl() + "news'/></body></opml>")
             verify(path !== "")
             const file = "file://" + (path.startsWith("/") ? "" : "/") + encodeURI(path)
             picker.currentFolder = file.slice(0, file.lastIndexOf("/"))
@@ -144,7 +146,8 @@ TestCase {
             keyClick(Qt.Key_Return)
             tryCompare(picker, "visible", true)
             tryVerify(() => {
-                keyClick(Qt.Key_Down) // the file list loads asynchronously
+                keyClick(Qt.Key_Up)
+                keyClick(Qt.Key_Down)
                 return picker.selectedFile.toString().endsWith(".opml")
             })
             keyClick(Qt.Key_Return)
