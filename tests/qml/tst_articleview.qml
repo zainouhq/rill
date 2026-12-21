@@ -1408,6 +1408,15 @@ Item {
             tryCompare(details, "x", 0)
             compare(details.text, author)
         }
+        function viewportMatches(css, logical) {
+            // At 125% a 400 px view can be 401.6 CSS px, which innerWidth
+            // rounds again to 402. Compare the visual viewport with the device
+            // pixels covering the Qt item, allowing one per edge for snapping.
+            const dpr = root.Screen.devicePixelRatio
+            const rendered = css * web().zoomFactor
+            if (Number.isInteger(dpr)) return Math.abs(rendered - logical) <= 1
+            return Math.abs(Math.round(rendered * dpr) - Math.ceil(logical * dpr)) <= 2
+        }
         function test_columnResizeKeepsReadingPosition() {
             Style.reduceMotion = true
             // A wide table can keep contentsSize.width fixed across viewport changes.
@@ -1417,22 +1426,33 @@ Item {
             tryVerify(() => view.shownDocument !== "" && !view.settling)
             const doc = view.shownDocument
             const title = findChild(view, "articleHeadline")
+            const byline = findChild(view, "articleByline")
             appJs("document.getElementById('p70').scrollIntoView(); scrollBy(0, 30); 1")
             compare(topParagraph(), "p70")
             verify(appJs("scrollBy(300, 0); scrollX > 24"))
             // A two-pixel step can also be the previous viewport, even though
             // some fractional desktop scales have that much rounding.
             for (const width of [400, 670, 780, 778, 776, 1100]) {
+                const previous = appJs("visualViewport.width")
+                const column = view.column
                 root.width = width
-                tryVerify(() => Math.abs(appJs("innerWidth") - width) <= 1)
+                tryCompare(web(), "width", width)
+                tryVerify(() => {
+                    const current = appJs("visualViewport.width")
+                    return current !== previous && viewportMatches(current, width)
+                })
                 if (width === 400) {
                     verify(appJs("scrollX > 24"))
                     appJs("scrollTo(0, scrollY); 1")
                 }
                 compare(topParagraph(), "p70")
-                const bounds = appJs("(() => {const r=document.querySelector('.rill-body').getBoundingClientRect();return [r.left,r.width]})()")
-                tryVerify(() => Math.abs(title.mapToItem(view, 0, 0).x - bounds[0]) <= 1
-                             && Math.abs(title.width - bounds[1]) <= 1)
+                const bounds = appJs("(() => {const r=document.querySelector('.rill-body').getBoundingClientRect();"
+                                     + "return [r.left,r.width,visualViewport.width]})()")
+                const scale = web().width / bounds[2]
+                const left = web().mapToItem(view, bounds[0] * scale, 0).x
+                tryVerify(() => view.column !== column && [title, byline].every(label =>
+                              Math.abs(label.mapToItem(view, 0, 0).x - left) <= 1
+                              && Math.abs(label.width - bounds[1] * scale) <= 1))
                 compare(view.shownDocument, doc)
                 compare(view.articleId, id)
             }
@@ -1577,10 +1597,15 @@ Item {
                 verify(tags.mapToItem(view, 0, tags.height).y <= once.y)
                 // Include body padding and the first paragraph's margin. A
                 // positive viewport alone can leave every word below the fold.
-                tryVerify(() => Math.abs(appJs("innerHeight") - web().height) <= 1)
-                const line = appJs("(() => {const r=document.createRange();r.selectNodeContents(document.querySelector('p'));"
-                                  + "const b=r.getClientRects()[0];return [b.top,b.bottom,innerHeight]})()")
-                verify(line[0] >= 0 && line[1] <= line[2], "first line and reader height " + line)
+                let line
+                tryVerify(() => {
+                    line = appJs("(() => {const r=document.createRange();r.selectNodeContents(document.querySelector('p'));"
+                                 + "const b=r.getClientRects()[0];return [b.top,b.bottom,visualViewport.height]})()")
+                    return viewportMatches(line[2], web().height)
+                })
+                // The complete line must fit in both the page and its Qt clip.
+                verify(line[0] >= 0 && line[1] <= line[2] && line[1] * web().zoomFactor <= web().height,
+                       "first line and reader height " + line + ", Qt " + web().height)
                 verify(web().height >= 64, "remaining reader height " + web().height)
                 if (data.sample) {
                     view.pageDown()
@@ -2050,7 +2075,7 @@ Item {
                            + " or <code>" + "unbroken_identifier_".repeat(15) + "</code>.</p>"
                 open(fixture("Layout", html, "https://example.test/layout"))
                 tryVerify(() => view.shownDocument === String(view.renderGeneration) && !view.settling
-                             && Math.abs(appJs("innerWidth") - data.width) <= 1, 5000)
+                             && viewportMatches(appJs("visualViewport.width"), data.width), 5000)
                 // Chromium snaps CSS borders to device pixels. Measure a plain
                 // 2px control in the same viewport, including fractional scales.
                 const m = appJs("(function(){const col=document.querySelector('.rill-body'),c=col.getBoundingClientRect(),r=e=>document.getElementById(e).getBoundingClientRect(),"

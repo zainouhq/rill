@@ -79,6 +79,9 @@ ApplicationWindow {
             if (item === sidebar) { paneControl = activeFocusItem; focusedPane = 1; return }
             if (item === articleList || item === macToolbar.listHost || item === windowsToolbar.searchHost) { paneControl = activeFocusItem; focusedPane = 2; return }
             if (item === articleView || item === macToolbar.articleHost) { paneControl = null; focusedPane = 3; return }
+            // Sidebar and Refresh live outside the panes. Restore the button
+            // after a dialog without switching the pane behind it.
+            if (item === macToolbar) { paneControl = activeFocusItem; return }
         }
     }
 
