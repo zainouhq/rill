@@ -543,9 +543,11 @@ Rectangle {
                     id: headline
                     objectName: "articleHeadline"
                     width: parent.width
+                    // Reserve a full 40 px line at double spacing and its inset.
                     readonly property real available: pane.height - header.y - byline.height - header.spacing
-                        - (tags.visible ? tags.height + header.spacing : 0) - loadImages.height - 96
-                    height: Math.min(implicitHeight, Math.max(font.pixelSize, available))
+                        - (tags.visible ? tags.height + header.spacing : 0)
+                        - loadImages.height - loadImages.anchors.topMargin - 96
+                    height: Math.min(implicitHeight, Math.max(minimumPixelSize, available))
                     text: pane.info.title || ""
                     textFormat: Text.PlainText
                     color: Theme.brightForeground
@@ -553,7 +555,13 @@ Rectangle {
                     font.pixelSize: Math.max(Math.ceil(App.settings.readingFontSize * 1.6), Math.min(Style.px(38), Math.round(width / 12)))
                     font.weight: Font.Medium
                     wrapMode: Text.Wrap
-                    maximumLineCount: 3
+                    // Drop lines before scaling the headline. A fallback font
+                    // can be more than twice as tall as its nominal pixel size.
+                    FontMetrics { id: titleMetrics; font: headline.font }
+                    readonly property real naturalLine: Math.max(titleMetrics.height, titleMetrics.boundingRect(text.slice(0, 64)).height)
+                    maximumLineCount: Math.max(1, Math.min(3, Math.floor(available / naturalLine)))
+                    fontSizeMode: Text.VerticalFit
+                    minimumPixelSize: Math.min(font.pixelSize, Style.px(12))
                     elide: Text.ElideRight
                 }
                 TapHandler { onTapped: pane.openInBrowser(false) }

@@ -1323,10 +1323,13 @@ Item {
         function test_readingCommandsAboveHeadline_data() {
             return [{tag: "dark", dark: true, size: 12, width: 900, height: 700},
                     {tag: "large light", dark: false, size: 20, width: 400, height: 360},
-                    {tag: "largest reading font", dark: true, size: 20, width: 400, height: 360, fontSize: 40}]
+                    {tag: "largest reading font", dark: true, size: 20, width: 400, height: 360, fontSize: 40},
+                    {tag: "Myanmar", dark: true, size: 20, width: 400, height: 360, fontSize: 40, sample: "မြန်မာစာ "},
+                    {tag: "Myanmar byline", dark: true, size: 20, width: 480, height: 400, fontSize: 40, sample: "မြန်မာစာ ", byline: true},
+                    {tag: "Tibetan", dark: false, size: 20, width: 480, height: 400, fontSize: 40, sample: "བོད་ཡིག་ "}]
         }
         function test_readingCommandsAboveHeadline(data) {
-            const title = "رحلة إلى قمم الجبال ".repeat(10).trim()
+            const title = (data.sample || "رحلة إلى قمم الجبال ").repeat(10).trim()
             const saved = TestSeed.saveLink("https://saved.example/commands", title)
             try {
                 Style.reduceMotion = true
@@ -1334,11 +1337,16 @@ Item {
                 root.width = data.width
                 root.height = data.height
                 App.settings.readingFontSize = data.fontSize || 17
+                if (data.byline) App.settings.readingLineHeight = 200
                 App.settings.remoteImages = false
                 compare(App.tagArticle(saved, "Travel").error, "")
                 const code = "<pre><code>" + "const sample = 1; ".repeat(100) + "</code></pre>"
-                verify(TestSeed.setSavedContent(saved, "<h2>Section</h2><p>Text</p>" + code))
+                const intro = "<p>Reading starts here.</p>"
+                verify(TestSeed.setSavedContent(saved, (data.byline ? "<div>" + intro + "</div>" : intro)
+                                               + "<h2>Section</h2><p>Text</p>" + code))
                 openSaved(saved)
+                if (data.byline)
+                    view.info = Object.assign({}, view.info, {author: data.sample})
                 const bar = findChild(view, "articleToolbar")
                 const headline = findChild(view, "articleHeadline")
                 const tags = findChild(view, "articleTags")
@@ -1351,7 +1359,7 @@ Item {
                 verify(bar.height >= 49)
                 verify(headline.mapToItem(view, 0, 0).y >= bar.height)
                 verify(headline.font.pixelSize > parseFloat(appJs("getComputedStyle(document.querySelector('h2')).fontSize")))
-                verify(headline.effectiveHorizontalAlignment === Text.AlignRight)
+                compare(headline.effectiveHorizontalAlignment, data.sample ? Text.AlignLeft : Text.AlignRight)
                 const byline = findChild(view, "articleByline")
                 const source = findChild(view, "articleSource")
                 compare(source.color, Style.readable(Theme.accent, Theme.background))
@@ -1359,7 +1367,20 @@ Item {
                 verify(appJs("document.querySelector('pre').scrollWidth > document.querySelector('pre').clientWidth"
                              + " && document.documentElement.scrollWidth <= innerWidth"))
                 verify(tags.mapToItem(view, 0, tags.height).y <= once.y)
+                // Include body padding and the first paragraph's margin. A
+                // positive viewport alone can leave every word below the fold.
+                tryVerify(() => Math.abs(appJs("innerHeight") - web().height) <= 1)
+                const line = appJs("(() => {const r=document.createRange();r.selectNodeContents(document.querySelector('p'));"
+                                  + "const b=r.getClientRects()[0];return [b.top,b.bottom,innerHeight]})()")
+                verify(line[0] >= 0 && line[1] <= line[2], "first line and reader height " + line)
                 verify(web().height >= 64, "remaining reader height " + web().height)
+                if (data.sample) {
+                    view.pageDown()
+                    tryVerify(() => appJs("scrollY") > 0)
+                    view.pageUp()
+                    // Opposite 90% steps can round apart by one device pixel.
+                    tryVerify(() => appJs("Math.abs(scrollY * devicePixelRatio) <= 1.001"))
+                }
                 let right = 0, count = 0
                 for (const group of bar.children) for (const button of group.children) {
                     if (!button.visible || !button.label) continue
