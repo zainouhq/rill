@@ -23,6 +23,12 @@ QtObject {
         // Request activation only once the native window has rendered its first frame.
         testCase.verify(testCase.waitForRendering(win.contentItem))
         win.requestActivate()
+        if (Qt.platform.os === "osx") {
+            // A locked desktop or another foreground app cannot deliver native
+            // keys to Quick Test. Keep that failure distinct from pane focus.
+            testCase.tryVerify(() => Application.state === Qt.ApplicationActive, 5000,
+                               "Cocoa test application is inactive. Keyboard tests need an active, unlocked desktop.")
+        }
         testCase.tryCompare(win, "active", true)
     }
 
