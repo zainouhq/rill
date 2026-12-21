@@ -20,7 +20,7 @@ void MinifluxClient::authenticate(const QString& endpoint, const QByteArray& key
         done(Result<QString>::failure("Enter a valid Miniflux API key."));
         return;
     }
-    m_endpoint = url.toString(QUrl::StripTrailingSlash | QUrl::FullyEncoded);
+    m_endpoint = accountEndpoint(endpoint, false);
     m_key = key;
     get("me", {}, [done](Result<QJsonDocument> response) {
         if (!response.ok) return done(Result<QString>::failure(response.error));

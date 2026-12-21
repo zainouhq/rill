@@ -193,20 +193,47 @@ Item {
             verify(!fresh.open); compare(toastSpy.count, 1)
             fresh.accountId = 0
         }
+        function test_duplicateActions() {
+            for (const dialog of [fresh, mini]) {
+                const id = TestSeed.addRemoteAccount(false, true, dialog.provider)
+                const secret = field(dialog, dialog === fresh ? "API password" : "API key")
+                try {
+                    for (const action of ["View account", "Sign in again"]) {
+                        dialog.accountId = 0
+                        dialog.show()
+                        secret.text = "private"
+                        dialog.busy = true
+                        App.accountAlreadyConnected(dialog.provider, id)
+                        compare(dialog.title, "This account is already connected")
+                        compare(secret.text, "")
+                        verify(button(dialog, action).visible)
+                        button(dialog, action).clicked()
+                        if (action === "View account") verify(!dialog.open)
+                        else {
+                            verify(dialog.open)
+                            compare(dialog.accountId, id)
+                            compare(dialog.duplicateId, 0)
+                            compare(secret.text, "")
+                        }
+                    }
+                } finally {
+                    dialog.close()
+                    dialog.accountId = 0
+                    TestSeed.removeAccount(id)
+                }
+            }
+        }
         function test_staleSignInResultIgnored() {
             fresh.accountId = 0; fresh.show()
             const server = field(fresh, "Server URL, e.g. https://rss.example.com"), email = field(fresh, "Username or email"), password = field(fresh, "API password")
             server.text = "http://127.0.0.1:9"; email.text = "u"; password.text = "p"
             fresh.submit(); verify(fresh.busy)
             fresh.close(); compare(password.text, "")
-            fresh.show(); verify(fresh.busy)                          // still in flight: no second request may start
+            fresh.show(); verify(!fresh.busy)
             server.text = "http://127.0.0.1:9"; email.text = "u"; password.text = "p"
-            fresh.submit()
-            tryVerify(() => !fresh.busy, 25000)
-            compare(failedSpy.count, 1)
-            verify(fresh.open); compare(errorText(fresh), "")         // the earlier open's failure doesn't land here
             fresh.submit(); verify(fresh.busy)
             tryVerify(() => !fresh.busy, 25000)
+            compare(failedSpy.count, 1)
             verify(fresh.open); verify(errorText(fresh) !== "")
             fresh.close(); fresh.show()
             compare(errorText(fresh), ""); compare(password.text, "")  // no stale error or password on reopen

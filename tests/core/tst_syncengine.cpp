@@ -1,3 +1,4 @@
+#include "../AccountFixture.h"
 #include <QtTest>
 #include <QFile>
 #include <QSqlError>
@@ -46,7 +47,7 @@ private slots:
         const auto path = dir.filePath("concurrent.db");
         Store store;
         QVERIFY(store.open(path));
-        AccountRecord a; a.kind = "fake"; a.name = "Server"; a.id = store.addAccount(a);
+        AccountRecord a; a.kind = "fake"; a.name = "Server"; a.id = rill::AccountFixture::insert(store, a);
         QVERIFY(store.setAccountSyncResult(a.id, kNow, {}));
         {
             auto writer = QSqlDatabase::addDatabase("QSQLITE", path);
@@ -86,7 +87,7 @@ private slots:
 
     void missingFeedIdentityDefersEditUntilSubscriptionRefresh() {
         Store store; QVERIFY(store.open(":memory:"));
-        AccountRecord a; a.kind = "fake"; a.name = "Server"; a.id = store.addAccount(a);
+        AccountRecord a; a.kind = "fake"; a.name = "Server"; a.id = rill::AccountFixture::insert(store, a);
         FeedRecord f; f.accountId = a.id; f.url = "https://example.test/rss"; f.id = store.upsertFeed(f);
         ArticleRecord item; item.feedId = f.id; item.title = item.guid = item.remoteId = "42"; item.isStarred = true;
         const auto id = store.insertRemoteArticle(item);
@@ -117,7 +118,7 @@ private slots:
         const auto path = tmp.filePath("retention.db");
         Store store, other; QVERIFY(store.open(path)); QVERIFY(other.open(path));
         AccountRecord a; a.kind = "freshrss"; a.name = "Server"; a.lastSyncAt = kNow - 60;
-        a.id = store.addAccount(a);
+        a.id = rill::AccountFixture::insert(store, a);
         FeedRecord f; f.accountId = a.id; f.url = "https://example.test/rss"; f.remoteId = "10";
         f.id = store.upsertFeed(f);
         const auto add = [&](const QString& key) {
@@ -156,7 +157,7 @@ private slots:
         Store store; QVERIFY(store.open(":memory:"));
         AccountRecord a; a.kind = "freshrss"; a.name = "Server";
         auto feed = [&] {
-            FeedRecord f; f.accountId = store.addAccount(a); f.url = "https://example.test/rss"; f.remoteId = "10";
+            FeedRecord f; f.accountId = rill::AccountFixture::insert(store, a); f.url = "https://example.test/rss"; f.remoteId = "10";
             return store.upsertFeed(f);
         };
         const auto first = feed(), second = feed();
@@ -204,7 +205,7 @@ private slots:
         {
             Store store; QVERIFY(store.open(path));
             AccountRecord a; a.kind = "fake"; a.name = "Server";
-            f.accountId = store.addAccount(a); f.id = store.upsertFeed(f);
+            f.accountId = rill::AccountFixture::insert(store, a); f.id = store.upsertFeed(f);
             ArticleRecord item; item.feedId = f.id; item.title = item.guid = item.remoteId = "42";
             id = store.insertRemoteArticle(item);
             SyncEngine e(store);
@@ -285,7 +286,7 @@ private slots:
         {
             Store store; QVERIFY(store.open(path));
             AccountRecord a; a.kind = "fake"; a.name = "Server";
-            FeedRecord f; f.accountId = store.addAccount(a); f.remoteId = "10"; f.url = "https://example.test/rss";
+            FeedRecord f; f.accountId = rill::AccountFixture::insert(store, a); f.remoteId = "10"; f.url = "https://example.test/rss";
             ArticleRecord item; item.feedId = store.upsertFeed(f); item.guid = item.remoteId = "42";
             item.title = "Article"; item.isStarred = true; item.publishedAt = kNow;
             id = store.insertRemoteArticle(item);
@@ -334,7 +335,7 @@ private slots:
         qint64 account = 0, first = 0, second = 0;
         {
             Store store; QVERIFY(store.open(path));
-            AccountRecord a; a.kind = "fake"; a.name = "Server"; account = store.addAccount(a);
+            AccountRecord a; a.kind = "fake"; a.name = "Server"; account = rill::AccountFixture::insert(store, a);
             auto add = [&](QString stream, bool starred) {
                 FeedRecord f; f.accountId = account; f.remoteId = stream; f.url = "https://example.test/" + stream;
                 ArticleRecord item; item.feedId = store.upsertFeed(f); item.guid = item.remoteId = stream == "first" ? QStringLiteral("42") : secondId;
@@ -392,10 +393,10 @@ private slots:
     }
     void waitingEditCannotFollowReassignedFeedOrForeignFolder() {
         Store store; QVERIFY(store.open(":memory:"));
-        AccountRecord a; a.kind = "fake"; a.name = "Server"; a.id = store.addAccount(a);
+        AccountRecord a; a.kind = "fake"; a.name = "Server"; a.id = rill::AccountFixture::insert(store, a);
         FeedRecord f; f.accountId = a.id; f.remoteId = "10"; f.url = "https://example.test/rss";
         f.id = store.upsertFeed(f);
-        FolderRecord folder; folder.accountId = store.addAccount(a); folder.remoteId = "33"; folder.title = "News";
+        FolderRecord folder; folder.accountId = rill::AccountFixture::insert(store, a); folder.remoteId = "33"; folder.title = "News";
         SubscriptionChange change{SubscriptionChange::Kind::MoveFeed};
         change.accountId = a.id; change.feedId = f.id; change.folderId = store.upsertFolder(folder);
         SyncEngine e(store);
@@ -423,7 +424,7 @@ private slots:
     }
     void subscriptionChangesShareTheSyncQueue() {
         Store store; QVERIFY(store.open(":memory:"));
-        AccountRecord a; a.kind = "fake"; a.name = "Server"; a.id = store.addAccount(a);
+        AccountRecord a; a.kind = "fake"; a.name = "Server"; a.id = rill::AccountFixture::insert(store, a);
         FeedRecord f; f.accountId = a.id; f.remoteId = "10"; f.url = "https://example.test/rss";
         f.id = store.upsertFeed(f);
         SyncEngine e(store);
@@ -466,7 +467,7 @@ private slots:
     void subscribeCarriesACategoryNameToTheChosenAccountOnly() {
         Store store; QVERIFY(store.open(":memory:"));
         AccountRecord a; a.kind = "fake"; a.name = "Server";
-        const auto first = store.addAccount(a), second = store.addAccount(a);
+        const auto first = rill::AccountFixture::insert(store, a), second = rill::AccountFixture::insert(store, a);
         SyncEngine e(store);
         QList<QPair<qint64, SubscriptionChange>> seen;
         e.setSourceFactory([&](const AccountRecord& account, QObject* parent) {
@@ -497,8 +498,8 @@ private slots:
     }
     void subscriptionChangesRejectUnsupportedForeignAndRemovedTargets() {
         Store store; QVERIFY(store.open(":memory:"));
-        AccountRecord a; a.kind = "fake"; a.name = "Server"; a.id = store.addAccount(a);
-        const auto other = store.addAccount(a);
+        AccountRecord a; a.kind = "fake"; a.name = "Server"; a.id = rill::AccountFixture::insert(store, a);
+        const auto other = rill::AccountFixture::insert(store, a);
         FeedRecord f; f.accountId = a.id; f.remoteId = "10"; f.url = "https://example.test/rss";
         f.id = store.upsertFeed(f);
         SyncEngine e(store);
@@ -537,7 +538,7 @@ private slots:
         Store store; QVERIFY(store.open(":memory:"));
         auto add = [&](QString kind, QString name) {
             AccountRecord a; a.kind = kind; a.name = name; a.endpoint = "https://" + name;
-            FeedRecord f; f.accountId = store.addAccount(a); f.url = "https://example.test/rss";
+            FeedRecord f; f.accountId = rill::AccountFixture::insert(store, a); f.url = "https://example.test/rss";
             if (kind != "local") f.remoteId = "10";
             f.id = store.upsertFeed(f);
             return f;
@@ -975,8 +976,8 @@ private slots:
     // own, and a request queued after it does not join the earlier job, so nothing runs ahead of its turn.
     void refreshFeedsJoinsQueuedRequests() {
         Store s; QVERIFY(s.open(":memory:"));
-        AccountRecord a; a.kind = "fake"; a.name = "F"; const qint64 acc = s.addAccount(a);
-        AccountRecord b; b.kind = "fake"; b.name = "G"; const qint64 other = s.addAccount(b);
+        AccountRecord a; a.kind = "fake"; a.name = "F"; const qint64 acc = rill::AccountFixture::insert(s, a);
+        AccountRecord b; b.kind = "fake"; b.name = "G"; const qint64 other = rill::AccountFixture::insert(s, b);
         const auto add = [&](qint64 account, const QString& url) {
             FeedRecord f; f.accountId = account; f.url = url; f.title = url; return s.upsertFeed(f);
         };
@@ -1050,7 +1051,7 @@ private slots:
         const auto path = dir.filePath("sync.db");
         Store s; QVERIFY(s.open(path));
         AccountRecord a; a.kind = phase == "local" ? "local" : "freshrss"; a.name = "Test";
-        const auto account = s.addAccount(a);
+        const auto account = rill::AccountFixture::insert(s, a);
         s.setAccountSyncResult(account, 123, {});
         FeedRecord f; f.accountId = account; f.url = "https://x/feed"; f.title = "Old"; f.remoteId = "feed/1";
         f.id = s.upsertFeed(f);
@@ -1134,7 +1135,7 @@ private slots:
     }
     void reconcilesAuthoritativeSubscriptionsAndInsertsRemoteArticles() {
         Store s; QVERIFY(s.open(":memory:"));
-        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; const qint64 acc = s.addAccount(a);
+        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; const qint64 acc = rill::AccountFixture::insert(s, a);
         FeedRecord stale; stale.accountId = acc; stale.url = "https://stale/feed"; stale.title = "Stale"; s.upsertFeed(stale);
         SyncEngine e(s);
         e.setClock([] { return kNow; });
@@ -1186,7 +1187,7 @@ private slots:
         // Matching only by url, the moved feed was re-inserted and the old row deleted, cascading away
         // starred and unread articles that incremental sync never brings back.
         Store s; QVERIFY(s.open(":memory:"));
-        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; const qint64 acc = s.addAccount(a);
+        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; const qint64 acc = rill::AccountFixture::insert(s, a);
         FeedRecord f; f.accountId = acc; f.remoteId = "feed/7"; f.url = "http://x/feed"; f.title = "X"; const qint64 feed = s.upsertFeed(f);
         FeedRecord gone; gone.accountId = acc; gone.remoteId = "feed/8"; gone.url = "https://gone/feed"; gone.title = "Gone"; gone.id = s.upsertFeed(gone);
         ArticleRecord starred; starred.feedId = feed; starred.remoteId = "tag:1"; starred.guid = "tag:1"; starred.title = "kept";
@@ -1230,7 +1231,7 @@ private slots:
         // Not bulked and not change-guarded, each sync emitted feedsChanged once per folder and feed:
         // N full sidebar, accounts and article-list resets (about 4 s of blocked GUI for 200 feeds).
         Store s; QVERIFY(s.open(":memory:"));
-        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; const qint64 acc = s.addAccount(a);
+        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; const qint64 acc = rill::AccountFixture::insert(s, a);
         SyncEngine e(s); e.setClock([] { return kNow; });
         e.setSourceFactory([&](const AccountRecord&, QObject* parent) -> Source* {
             auto* src = new FakeSource(parent);
@@ -1293,7 +1294,7 @@ private slots:
     }
     void appliesRemoteStateAfterItems() {
         Store s; QVERIFY(s.open(":memory:"));
-        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; const qint64 acc = s.addAccount(a);
+        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; const qint64 acc = rill::AccountFixture::insert(s, a);
         FeedRecord f; f.accountId = acc; f.url = "https://x/feed"; f.title = "X"; f.remoteId = "feed/https://x/feed"; const qint64 feed = s.upsertFeed(f);
         ArticleRecord old; old.feedId = feed; old.remoteId = "tag:old"; old.guid = "tag:old"; old.title = "old"; old.publishedAt = 1; old.fetchedAt = 1;
         const qint64 oldId = s.insertRemoteArticle(old);
@@ -1317,7 +1318,7 @@ private slots:
     }
     void finishAccountDoesNotClobberConcurrentWrites() {
         Store s; QVERIFY(s.open(":memory:"));
-        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; a.authToken = "old"; const qint64 acc = s.addAccount(a);
+        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; a.authToken = "old"; const qint64 acc = rill::AccountFixture::insert(s, a);
         SyncEngine e(s); e.setClock([] { return kNow; });
         e.setSourceFactory([&](const AccountRecord&, QObject* parent) -> Source* {
             auto* src = new FakeSource(parent);
@@ -1330,7 +1331,7 @@ private slots:
     }
     void authFailureInDrainFinishesAccountWithoutFetching() {
         Store s; QVERIFY(s.open(":memory:"));
-        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; const qint64 acc = s.addAccount(a);
+        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; const qint64 acc = rill::AccountFixture::insert(s, a);
         FeedRecord f; f.accountId = acc; f.url = "https://x/feed"; f.title = "X"; const qint64 feed = s.upsertFeed(f);
         ParsedItem it; it.guid = "g"; it.title = "g"; s.upsertArticles(feed, {it}, 1);
         ActionQueue q(s);
@@ -1356,7 +1357,7 @@ private slots:
     }
     void networkFailureInDrainKeepsTheQueueAndFinishesAccount() {
         Store s; QVERIFY(s.open(":memory:"));
-        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; const qint64 acc = s.addAccount(a);
+        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; const qint64 acc = rill::AccountFixture::insert(s, a);
         FeedRecord f; f.accountId = acc; f.url = "https://x/feed"; f.title = "X"; const qint64 feed = s.upsertFeed(f);
         ParsedItem it; it.guid = "g"; it.title = "g"; s.upsertArticles(feed, {it}, 1);
         SyncEngine e(s); e.setClock([] { return kNow; });
@@ -1382,7 +1383,7 @@ private slots:
     }
     void poisonedActionsAreDroppedAndReported() {
         Store s; QVERIFY(s.open(":memory:"));
-        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; const qint64 acc = s.addAccount(a);
+        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; const qint64 acc = rill::AccountFixture::insert(s, a);
         PendingAction p; p.accountId = acc; p.action = "mark_all_read"; p.scope = "all|1"; p.createdAt = 1; p.attempts = ActionQueue::kMaxAttempts;
         s.enqueueAction(p); s.enqueueAction(p);
         SyncEngine e(s); e.setClock([] { return kNow; });
@@ -1400,7 +1401,7 @@ private slots:
         // The next incremental window is lastSyncAt - 300: stamping the finish time skipped items
         // crawled while a slow fetch was under way.
         Store s; QVERIFY(s.open(":memory:"));
-        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; const qint64 acc = s.addAccount(a);
+        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; const qint64 acc = rill::AccountFixture::insert(s, a);
         qint64 clock = kNow;
         SyncEngine e(s); e.setClock([&clock] { return clock; });
         e.setSourceFactory([&](const AccountRecord&, QObject* parent) -> Source* {
@@ -1416,7 +1417,7 @@ private slots:
         // auth error would bring the banner back and park the account.
         Store s; QVERIFY(s.open(":memory:"));
         AccountRecord a; a.kind = "freshrss"; a.name = "FR"; a.authToken = "old"; a.lastError = "auth: expired"; a.lastSyncAt = 77;
-        const qint64 acc = s.addAccount(a);
+        const qint64 acc = rill::AccountFixture::insert(s, a);
         SyncEngine e(s); e.setClock([] { return kNow; });
         QStringList tokens;
         e.setSourceFactory([&](const AccountRecord& account, QObject* parent) -> Source* {
@@ -1445,8 +1446,8 @@ private slots:
         // Ctrl+R, pull-to-refresh, an import or a timer tick mid-run used to be dropped silently.
         Store s; QVERIFY(s.open(":memory:"));
         AccountRecord parked; parked.kind = "freshrss"; parked.name = "Parked"; parked.lastError = "auth: expired";
-        const qint64 parkedId = s.addAccount(parked);
-        AccountRecord live; live.kind = "freshrss"; live.name = "Live"; const qint64 liveId = s.addAccount(live);
+        const qint64 parkedId = rill::AccountFixture::insert(s, parked);
+        AccountRecord live; live.kind = "freshrss"; live.name = "Live"; const qint64 liveId = rill::AccountFixture::insert(s, live);
         SyncEngine e(s); e.setClock([] { return kNow; });
         QList<qint64> runs;
         e.setSourceFactory([&](const AccountRecord& account, QObject* parent) -> Source* {
@@ -1464,7 +1465,7 @@ private slots:
     }
     void failedStateFetchIsLogged() {
         Store s; QVERIFY(s.open(":memory:"));
-        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; const qint64 acc = s.addAccount(a);
+        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; const qint64 acc = rill::AccountFixture::insert(s, a);
         SyncEngine e(s); e.setClock([] { return kNow; });
         e.setSourceFactory([&](const AccountRecord&, QObject* parent) -> Source* {
             auto* src = new FakeSource(parent);
@@ -1478,7 +1479,7 @@ private slots:
     void refreshAllSkipsSignedOutAccountsUnlessForced() {
         Store s; QVERIFY(s.open(":memory:"));
         AccountRecord a; a.kind = "freshrss"; a.name = "FR"; a.lastError = "auth: token expired";
-        const qint64 acc = s.addAccount(a);
+        const qint64 acc = rill::AccountFixture::insert(s, a);
         SyncEngine e(s); e.setClock([] { return kNow; });
         int constructedFor = 0;
         e.setSourceFactory([&](const AccountRecord& acct, QObject* parent) -> Source* {
@@ -1495,7 +1496,7 @@ private slots:
     }
     void removingAccountMidSyncFinishesQuietly() {
         Store s; QVERIFY(s.open(":memory:"));
-        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; const qint64 acc = s.addAccount(a);
+        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; const qint64 acc = rill::AccountFixture::insert(s, a);
         FeedRecord f; f.accountId = acc; f.url = "https://x/feed"; f.title = "X"; f.remoteId = "feed/https://x/feed"; s.upsertFeed(f);
         SyncEngine e(s); e.setClock([] { return kNow; });
         e.setSourceFactory([&](const AccountRecord&, QObject* parent) -> Source* {

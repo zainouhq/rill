@@ -14,6 +14,7 @@ bool isWebUrl(const QUrl& url);
 // pseudo-schemes, and prepends https:// when no scheme is given. Returns an empty QUrl unless
 // the result is a web URL (see isWebUrl).
 QUrl normalizeWebUrl(const QString& input);
+QString accountEndpoint(const QString& input, bool freshRss);
 
 // Normalize root paths, fragments and default ports for old rows, discovery and OPML.
 QUrl canonicalFeedUrl(QUrl url);

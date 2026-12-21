@@ -187,7 +187,7 @@ void AppController::applyShowHidden() {
 void AppController::ensureDefaultAccounts() {
     if (!m_store.accountByKind("local")) { AccountRecord a; a.kind = "local"; a.name = "Local"; m_store.addAccount(a); }
     auto rl = m_store.accountByKind("readlater");
-    if (!rl) { AccountRecord a; a.kind = "readlater"; a.name = "Read Later"; rl = m_store.account(m_store.addAccount(a)); }
+    if (!rl) { AccountRecord a; a.kind = "readlater"; a.name = "Read Later"; m_store.addAccount(a); rl = m_store.accountByKind("readlater"); }
     if (rl && m_store.feeds(rl->id).isEmpty()) { FeedRecord f; f.accountId = rl->id; f.url = "rill:readlater"; f.title = "Read Later"; m_store.upsertFeed(f); }
 }
 
@@ -1856,15 +1856,24 @@ QNetworkAccessManager* AppController::networkManager() {
 }
 
 void AppController::addFreshRssAccount(const QString& name, const QString& endpoint, const QString& email, const QString& password) {
+    const auto session = ++m_freshRssSession;
     auto* client = new FreshRssClient(networkManager(), this);
     client->setEndpoint(endpoint.trimmed());
-    client->login(email.trimmed(), password, [this, client, name, email](Result<QString> r) {
+    AccountRecord a; a.kind = "freshrss"; a.name = name.trimmed().isEmpty() ? QStringLiteral("FreshRSS") : name.trimmed();
+    a.endpoint = client->endpoint();
+    a.username = email.trimmed();
+    if (const auto existing = m_store.matchingAccount(a)) {
         client->deleteLater();
+        return emit accountAlreadyConnected(a.kind, existing);
+    }
+    client->login(a.username, password, [this, client, session, a](Result<QString> r) mutable {
+        client->deleteLater();
+        if (session != m_freshRssSession) return;
         if (!r.ok) { emit accountSetupFailed(r.error); return; }
-        AccountRecord a; a.kind = "freshrss"; a.name = name.trimmed().isEmpty() ? QStringLiteral("FreshRSS") : name.trimmed();
-        a.endpoint = client->endpoint();   // normalised: scheme added, greader.php suffix and trailing slashes gone
-        a.username = email.trimmed(); a.authToken = r.value;
-        const qint64 id = m_store.addAccount(a);
+        a.authToken = r.value;
+        qint64 duplicate = 0;
+        const qint64 id = m_store.addAccount(a, &duplicate);
+        if (duplicate) return emit accountAlreadyConnected(a.kind, duplicate);
         if (!id) { emit accountSetupFailed("Could not save the account"); return; }
         emit accountSetupSucceeded(id);
         const bool plain = QUrl(a.endpoint).scheme().compare(QLatin1String("http"), Qt::CaseInsensitive) == 0;
@@ -1875,20 +1884,20 @@ void AppController::addFreshRssAccount(const QString& name, const QString& endpo
 }
 
 void AppController::reloginAccount(qint64 accountId, const QString& password) {
+    const auto session = ++m_freshRssSession;
     const auto acc = m_store.account(accountId);
     if (!acc || acc->kind != "freshrss") { emit accountSetupFailed("Not a FreshRSS account"); return; }
     auto* client = new FreshRssClient(networkManager(), this);
     client->setEndpoint(acc->endpoint);
-    client->login(acc->username, password, [this, client, accountId, name = acc->name](Result<QString> r) {
+    client->login(acc->username, password, [this, client, session, accountId, acc](Result<QString> r) {
         client->deleteLater();
+        if (session != m_freshRssSession) return;
         if (!r.ok) { emit accountSetupFailed(r.error); return; }
-        const auto current = m_store.account(accountId);
-        if (!current) { emit accountSetupFailed("Account no longer exists"); return; }
         if (m_store.publishingImport()) return emit accountSetupFailed("An import is finishing. Please sign in again shortly.");
-        m_store.setAccountAuthToken(accountId, r.value);
-        m_store.setAccountSyncResult(accountId, current->lastSyncAt, QString());
+        if (!m_store.replaceCredential(*acc, r.value))
+            return emit accountSetupFailed("Could not update the account. Please try again.");
         emit accountSetupSucceeded(accountId);
-        emit toast(QStringLiteral("Signed in to %1").arg(name));
+        emit toast(QStringLiteral("Signed in to %1").arg(acc->name));
         m_engine.refreshAccount(accountId);
     });
 }

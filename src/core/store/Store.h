@@ -153,7 +153,9 @@ public:
     int schemaVersion() const;
 
     // accounts
-    qint64 addAccount(const AccountRecord& a);
+    // Zero means no match. A failed insert reports the winning row on conflict.
+    qint64 matchingAccount(const AccountRecord& a) const;
+    qint64 addAccount(const AccountRecord& a, qint64* duplicate = nullptr);
     QList<AccountRecord> accounts() const;
     std::optional<AccountRecord> account(qint64 id) const;
     std::optional<AccountRecord> accountByKind(const QString& kind) const;
@@ -458,6 +460,8 @@ signals:
     void highlightsChanged(qint64 articleId);
 
 private:
+    friend struct AccountFixture;
+    qint64 insertAccount(const AccountRecord& a);
     bool exec(QSqlQuery& query, const char* what) const;
     bool connectDatabase(const QString& path, bool readOnly, QString* error);
     bool initializeSchema(QString* error);

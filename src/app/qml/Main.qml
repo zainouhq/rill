@@ -478,9 +478,9 @@ ApplicationWindow {
                 Qt.callLater(sidebar.revealSelection)
             }
         }
-        MinifluxDialog { id: miniflux; onClosed: win.restoreFocus() }
+        MinifluxDialog { id: miniflux; onViewAccount: id => win.viewAccount(id); onClosed: win.restoreFocus() }
         OpmlImportDialog { id: opmlImport; onClosed: win.restoreFocus() }
-        FreshRssDialog { id: freshRss; onClosed: win.restoreFocus() }
+        FreshRssDialog { id: freshRss; onViewAccount: id => win.viewAccount(id); onClosed: win.restoreFocus() }
         ShortcutsDialog { id: shortcutsDlg; onClosed: win.restoreFocus() }
         HideRuleDialog { id: ruleEditor; objectName: "ruleEditor"; onClosed: win.restoreFocus() }
         TagsDialog { id: tagsDlg; onClosed: win.restoreFocus() }
@@ -532,6 +532,12 @@ ApplicationWindow {
         function onViewChanged() { if (win.browserOpen) win.closeBrowser() }
         function onViewModeChanged() { if (win.browserOpen) win.closeBrowser() } }
     Connections { target: App; function onAuthRequired(accountId, name) { banner.accountId = accountId; banner.show("Sign-in expired for " + name, "Sign in again") } }
+    function viewAccount(id) {
+        if (!App.accountDetails(id).id) { App.toast("That account no longer exists"); return }
+        if (settingsPage.open) settingsPage.close()
+        App.accountFilter = id
+        App.selectView(3, 0)
+    }
     function relogin(id) {
         const kind = App.accountDetails(id).kind
         if (kind === "miniflux") { miniflux.accountId = id; miniflux.show() }

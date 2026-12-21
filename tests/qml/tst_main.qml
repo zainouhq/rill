@@ -2371,6 +2371,29 @@ TestCase {
         verify(win.parts.list.activeFocus)
     }
 
+    function test_viewConnectedAccount() {
+        const win = makeWin(380, true)
+        activate(win)
+        const id = TestSeed.addRemoteAccount(false, true)
+        try {
+            const settings = win.parts.settings
+            settings.show()
+            settings.addFreshRss()
+            const dialog = findItem(win.contentItem, item => item.provider === "freshrss" && item.open)
+            verify(dialog)
+            dialog.busy = true
+            App.accountAlreadyConnected("freshrss", id)
+            tryVerify(() => win.activeFocusItem && win.activeFocusItem.label === "View account")
+            keyClick(Qt.Key_Space)
+            verify(!settings.open && !dialog.open)
+            compare(App.accountFilter, id)
+            compare(App.viewKind, 3)
+        } finally {
+            App.accountFilter = 0
+            TestSeed.removeAccount(id)
+        }
+    }
+
     function test_minifluxSetup_data() {
         return [ {tag: "dark", dark: true, size: 12}, {tag: "light", dark: false, size: 12},
                  {tag: "dark-large", dark: true, size: 20}, {tag: "light-large", dark: false, size: 20} ]
