@@ -50,18 +50,26 @@ FocusScope {
         function onDataChanged() { page.refreshExports() }
     }
     function close() { if (!open) return; open = false; closed() }
-    // Text buttons in a row of choices: at least as wide as the number buttons.
-    FontMetrics { id: buttonFont; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13) }
-    function choiceWidth(glyph) { return Math.max(Style.fit(36), Math.ceil(buttonFont.advanceWidth(glyph)) + 16) }
     function megabytes(bytes) { return bytes > 0 && bytes < 100 * 1024 ? "under 0.1 MB" : (bytes / (1024 * 1024)).toFixed(1) + " MB" }
 
     component Choice: ToolButton {
-        width: page.choiceWidth(glyph)
-        height: Math.max(28, Math.ceil(buttonFont.height) + 8)
+        width: Math.max(Style.fit(36), Math.ceil(implicitWidth) + 16)
+        height: Math.max(28, Math.ceil(implicitHeight) + 8)
         textColor: active ? Style.activeButtonText(Theme.background) : Style.readable(Theme.foreground, Theme.background)
         Accessible.role: Accessible.RadioButton
         Accessible.checked: active
         Accessible.onToggleAction: Accessible.pressAction()
+    }
+    component ChoiceFlow: Flow {
+        required property real availableWidth
+        spacing: 4
+        // Fit beside the row label when possible, and wrap at the row edge otherwise.
+        width: {
+            let total = 0
+            for (const child of children)
+                if (child.width > 0) total += (total ? spacing : 0) + child.width
+            return Math.min(availableWidth, total)
+        }
     }
     component Section: Column {
         required property string title
@@ -195,9 +203,8 @@ FocusScope {
                                 id: styleRow
                                 label: "Reading style"
                                 hint: "Editorial uses the system serif. Classic uses the system sans-serif."
-                                Flow {
-                                    spacing: 4
-                                    width: Math.min(styleRow.width, page.choiceWidth("Editorial") + spacing + page.choiceWidth("Classic"))
+                                ChoiceFlow {
+                                    availableWidth: styleRow.width
                                     Repeater {
                                         model: ["Editorial", "Classic"]
                                         Choice {
@@ -224,9 +231,9 @@ FocusScope {
                                                      active: App.settings.readingLineHeight === modelData; onClicked: App.settings.readingLineHeight = modelData } } } }
                             SettingRow { id: measureRow; label: "Column width"; hint: "characters per line; 680 px is the classic column, Fluid fills the pane"
                                 // Wraps under the label in a narrow window or with large text.
-                                Flow { spacing: 4
+                                ChoiceFlow {
+                                    availableWidth: measureRow.width
                                     readonly property var choices: [{ value: 0, glyph: "680 px" }, { value: 60, glyph: "60" }, { value: 72, glyph: "72" }, { value: 84, glyph: "84" }, { value: -1, glyph: "Fluid" }]
-                                    width: Math.min(choices.reduce((sum, c) => sum + page.choiceWidth(c.glyph), 0) + spacing * (choices.length - 1), measureRow.width)
                                     Repeater { model: parent.choices
                                         Choice { required property var modelData; objectName: "columnWidth"; glyph: modelData.glyph
                                                      label: modelData.value > 0 ? modelData.value + " characters per line" : modelData.value < 0 ? "As wide as the pane" : "The classic 680 px column"
@@ -263,7 +270,7 @@ FocusScope {
                                     objectName: "typographyPreview"
                                     anchors.horizontalCenter: parent.horizontalCenter
                                     readonly property int measure: App.settings.readingMeasure
-                                    width: Math.min(parent.width, measure === 0 ? 680 : measure < 0 ? parent.width : Math.ceil(measure * previewFont.advanceWidth("0")))
+                                    width: Math.min(parent.width, measure === 0 ? 680 : measure < 0 ? parent.width : Math.ceil(measure * zero.advanceWidth))
                                     text: "Rill keeps your place in the article while the type changes. This sample uses the article font, size and line spacing, and wraps at the column width as far as this page allows."
                                     textFormat: Text.PlainText
                                     wrapMode: Text.Wrap
@@ -272,7 +279,7 @@ FocusScope {
                                     font.pixelSize: App.settings.readingFontSize
                                     lineHeightMode: Text.FixedHeight
                                     lineHeight: App.settings.readingFontSize * App.settings.readingLineHeight / 100
-                                    FontMetrics { id: previewFont; font: preview.font }
+                                    TextMetrics { id: zero; font: preview.font; text: "0" }
                                 }
                                 // Wider columns do not fit this page, so their width is spelled out.
                                 Text {
@@ -282,7 +289,7 @@ FocusScope {
                                     horizontalAlignment: Text.AlignHCenter
                                     text: preview.measure === 0 ? "Column: 680 px"
                                         : preview.measure < 0 ? "Column: as wide as the article pane"
-                                        : "Column: " + preview.measure + " characters, about " + Math.round(preview.measure * previewFont.advanceWidth("0")) + " px"
+                                        : "Column: " + preview.measure + " characters, about " + Math.round(preview.measure * zero.advanceWidth) + " px"
                                     textFormat: Text.PlainText
                                     wrapMode: Text.Wrap
                                     color: Style.readable(Theme.darkForeground, sample.color)
@@ -303,9 +310,9 @@ FocusScope {
                         Toggle { label: "Keep saved images offline"; objectName: "offlineImages"; checked: App.settings.offlineImages; onToggled: function(c) { App.settings.offlineImages = c } }
                     }
                     SettingRow { id: offlineLimitRow; label: "Offline image storage"; hint: "the least recently viewed images go first when it is full"
-                        Flow { spacing: 4
+                        ChoiceFlow {
+                            availableWidth: offlineLimitRow.width
                             readonly property var choices: [{ value: 100, glyph: "100 MB" }, { value: 250, glyph: "250 MB" }, { value: 500, glyph: "500 MB" }, { value: 1000, glyph: "1 GB" }]
-                            width: Math.min(choices.reduce((sum, c) => sum + page.choiceWidth(c.glyph), 0) + spacing * (choices.length - 1), offlineLimitRow.width)
                             Repeater { model: parent.choices
                                 Choice { required property var modelData; objectName: "offlineLimit"; glyph: modelData.glyph
                                              label: "Store up to " + modelData.glyph + " of images"
@@ -491,8 +498,8 @@ FocusScope {
                     required property var modelData
                     glyph: modelData.title
                     font: Style.desktop.label.font
-                    width: Math.ceil(Style.desktop.label.advanceWidth(glyph)) + 20
-                    height: Math.max(30, Math.ceil(Style.desktop.label.height) + 10)
+                    width: Math.ceil(implicitWidth) + 20
+                    height: Math.max(30, Math.ceil(implicitHeight) + 10)
                     active: index === page.currentSection
                     textColor: active ? Style.activeButtonText(Theme.background) : Style.readable(Theme.foreground, Theme.background)
                     Accessible.role: Accessible.PageTab

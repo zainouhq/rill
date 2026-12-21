@@ -25,8 +25,8 @@ FocusScope {
 
     component Action: ToolButton {
         font: Style.desktop.title.font
-        width: Math.ceil(Style.desktop.title.advanceWidth(glyph)) + 22
-        height: Math.max(32, Math.ceil(Style.desktop.title.height) + 10)
+        width: Math.ceil(implicitWidth) + 22
+        height: Math.max(32, Math.ceil(implicitHeight) + 10)
         textColor: active ? Style.activeButtonText(Theme.darkBackground) : Style.readable(Theme.foreground, Theme.darkBackground)
     }
     component Feedback: Text {
