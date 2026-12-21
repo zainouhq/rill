@@ -197,13 +197,20 @@ std::optional<OfflineImageCache::Copy> OfflineImageCache::open(const QUrl& url) 
     }
     // The file's time is the copy's last use, so the order survives a restart.
     it->lastUsed = now();
-    file->setFileTime(QDateTime::fromMSecsSinceEpoch(it->lastUsed), QFileDevice::FileModificationTime);
+    const auto used = QDateTime::fromMSecsSinceEpoch(it->lastUsed);
 #ifdef Q_OS_WIN
+    // SetFileTime needs write access to the attributes. Keep the WebEngine
+    // device read-only and never create or truncate a missing copy.
+    QFile stamp(it->path);
+    if (stamp.open(QIODevice::ReadWrite | QIODevice::ExistingOnly))
+        stamp.setFileTime(used, QFileDevice::FileModificationTime);
     // A clear, eviction or orphan sweep can retire a file while WebEngine has it
     // open. Retry removal after the handle closes, unless a new copy took its place.
     connect(file.get(), &QObject::destroyed, this, [this, key, path = it->path] {
         if (m_entries.value(key).path != path) QFile::remove(path);
     });
+#else
+    file->setFileTime(used, QFileDevice::FileModificationTime);
 #endif
     return Copy{std::move(file), mimeFor(QFileInfo(it->path).suffix())};
 }

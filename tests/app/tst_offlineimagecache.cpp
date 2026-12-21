@@ -352,12 +352,20 @@ private slots:
         QVERIFY(f.settle());
         const QUrl older(f.url("/img/a.gif")), newer(f.url("/img/b.gif"));
         QTest::qWait(20);
-        QVERIFY(f.cache->open(f.cache->localUrl(f.account, older)));
+        {
+            const auto copy = f.cache->open(f.cache->localUrl(f.account, older));
+            QVERIFY(copy);
+            QVERIFY(!copy->file->isWritable());
+            QCOMPARE(copy->file->readAll(), gif(1000, 'a'));
+        }
         f.cache = std::make_unique<OfflineImageCache>(f.store, &f.nam, f.dir.filePath("images"));
         f.cache->restore(true, false, 2000);
         f.cache->setLimit(1000);
         QVERIFY(!f.cache->localUrl(f.account, older).isEmpty());
         QVERIFY(f.cache->localUrl(f.account, newer).isEmpty());
+        const auto kept = f.cache->open(f.cache->localUrl(f.account, older));
+        QVERIFY(kept);
+        QCOMPARE(kept->file->readAll(), gif(1000, 'a'));
     }
 
     // A re-save forgets the copies its new text dropped, unless another page still shows them.
