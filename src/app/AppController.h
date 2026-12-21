@@ -283,9 +283,9 @@ signals:
     void feedEditFinished(const QString& error);
     void feedRemovalRequested(const QVariant& feedId);
     void scrollPreferenceRejected(qint64 accountId, bool on);
-    void minifluxSetupFinished(const QString& error);
+    void minifluxSetupFinished(const QString& error, bool serverField = false);
     void accountAlreadyConnected(const QString& kind, qint64 accountId);
-    void accountSetupFailed(const QString& message);
+    void accountSetupFailed(const QString& message, bool serverField = false);
     void accountSetupSucceeded(qint64 accountId);
     void authRequired(qint64 accountId, const QString& name);
     void hideRulesChanged();

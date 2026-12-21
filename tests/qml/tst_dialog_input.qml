@@ -27,6 +27,7 @@ Item {
     SignalSpy { id: subscriptionFailures; target: App; signalName: "feedSubscriptionFailed" }
     SignalSpy { id: toastSpy; target: App; signalName: "toast" }
     SignalSpy { id: failedSpy; target: App; signalName: "accountSetupFailed" }
+    SignalSpy { id: freshSaved; target: App; signalName: "accountSetupSucceeded" }
     SignalSpy { id: miniResult; target: App; signalName: "minifluxSetupFinished" }
 
     function find(it, pred) {
@@ -289,7 +290,94 @@ Item {
                 TestSeed.clearDesktopLibrary(0, dark)
             }
         }
-        function test_signInErrorsStayWithPassword() {
+        function test_rejectedRetry_data() {
+            return test_accountFeedbackContrast_data()
+        }
+        function test_rejectedRetry(data) {
+            const d = data.dialog
+            const isFresh = d === fresh
+            const count = App.accounts.rowCount()
+            const secret = field(d, isFresh ? "API password" : "API key")
+            const server = field(d, isFresh ? "Server URL, e.g. https://rss.example.com" : "Server URL")
+            const name = field(d, "Account name")
+            freshSaved.clear()
+            miniResult.clear()
+            const url = TestSeed.loginServer(isFresh)
+            const fill = () => {
+                server.text = url
+                name.text = "Work"
+                if (isFresh) field(d, "Username or email").text = "reader"
+                secret.text = "synthetic-secret"
+                secret.focusInput()
+            }
+            try {
+                Style.reduceMotion = true
+                verify(TestSeed.setTheme(true, 20))
+                root.width = 480
+                root.height = 400
+                d.show()
+                fill()
+                secret.text = "corrected"
+                keyClick(Qt.Key_Return)
+                verify(d.busy)
+                verify(!secret.enabled)
+                keyClick(Qt.Key_Return)
+                tryVerify(() => TestSeed.pendingLogins() === 1)
+                d.close()
+                d.show()
+                fill()
+                keyClick(Qt.Key_Return)
+                TestSeed.releaseLogins()
+                for (const again of [false, true]) {
+                    if (again) {
+                        d.accountId = TestSeed.loginId(d.provider)
+                        verify(d.accountId > 0)
+                        d.show()
+                        secret.text = "synthetic-secret"
+                        keyClick(Qt.Key_Return)
+                    }
+                    tryVerify(() => !d.busy)
+                    verify(d.open)
+                    compare(App.accounts.rowCount(), count + Number(again))
+                    compare(name.text, "Work")
+                    compare(server.text, url)
+                    verify(secret.inputFocused)
+                    const error = findChild(d, "dialogFeedback")
+                    verify(error.text.includes(secret.placeholder), error.text)
+                    compare(secret.feedback, error.text)
+                    verify(!error.text.includes("synthetic-secret"))
+                    const area = findChild(d, "dialogContent")
+                    tryVerify(() => secret.mapToItem(area, 0, 0).y >= 0
+                              && secret.mapToItem(area, 0, secret.height).y <= area.height)
+                    d.scrollToTop()
+                    keyClick(Qt.Key_Tab)
+                    wait(100)
+                    verify(error.mapToItem(area, 0, 0).y >= area.height)
+                    verify(error.mapToItem(d, 0, error.height).y <= d.height)
+                    secret.focusInput()
+                    secret.text = "corrected"
+                    if (again) keyClick(Qt.Key_Return)
+                    else mouseClick(button(d, isFresh ? "Sign in (Enter)" : "Save (Enter)"))
+                    tryVerify(() => !d.open)
+                    compare(App.accounts.rowCount(), count + 1)
+                    if (isFresh) compare(freshSaved.count, again ? 2 : 1)
+                    else {
+                        compare(miniResult.count, again ? 4 : 2)
+                        compare(miniResult.signalArguments[miniResult.count - 1][0], "")
+                    }
+                }
+            } finally {
+                d.close()
+                TestSeed.releaseLogins()
+                const id = TestSeed.loginId(d.provider)
+                if (id) TestSeed.removeAccount(id)
+                d.accountId = 0
+                root.width = 800
+                root.height = 600
+                TestSeed.setTheme(true, 12)
+            }
+        }
+        function test_signInFocusFollowsCorrection() {
             try {
                 verify(TestSeed.setTheme(false, 20))
                 root.width = 480
@@ -299,21 +387,24 @@ Item {
                 const password = root.field(fresh, "API password")
                 const area = findChild(fresh, "dialogContent")
                 const error = findChild(fresh, "dialogFeedback")
-                const inView = () => password.inputFocused && password.mapToItem(area, 0, 0).y >= 0
-                               && error.visible && error.mapToItem(area, 0, error.height).y <= area.height
-                root.field(fresh, "Server URL, e.g. https://rss.example.com").text = "http://127.0.0.1:9"
+                const inView = field => field.inputFocused && field.mapToItem(area, 0, 0).y >= 0
+                               && field.mapToItem(area, 0, field.height).y <= area.height
+                               && error.visible && field.feedback === error.text
+                const server = root.field(fresh, "Server URL, e.g. https://rss.example.com")
+                server.text = TestSeed.closedUrl()
                 root.field(fresh, "Username or email").text = "test"
                 keyClick(Qt.Key_Backtab)
                 keyClick(Qt.Key_Backtab)
                 verify(root.button(fresh, "Sign in (Enter)").activeFocus)
                 keyClick(Qt.Key_Return)
-                tryVerify(inView)
+                tryVerify(() => inView(password))
                 compare(failedSpy.count, 0)
                 keyClick("p")
                 compare(error.text, "")
                 keyClick(Qt.Key_Return)
                 tryCompare(failedSpy, "count", 1)
-                tryVerify(inView)
+                tryVerify(() => inView(server))
+                verify(error.text.includes("connect"))
                 keyClick(Qt.Key_Escape)
                 verify(!fresh.open)
             } finally {

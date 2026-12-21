@@ -5,6 +5,7 @@ Rectangle {
     id: field
     property alias text: input.text
     property alias echoMode: input.echoMode
+    property string feedback: ""
     property string placeholder: ""
     readonly property bool inputFocused: input.activeFocus
     signal accepted()
@@ -19,7 +20,9 @@ Rectangle {
         anchors { fill: parent; leftMargin: 8; rightMargin: 8 }
         verticalAlignment: TextInput.AlignVCenter
         activeFocusOnTab: true
+        Accessible.description: field.feedback
         Accessible.name: field.placeholder
+        passwordMaskDelay: 0
         readOnly: !field.enabled
         color: Style.readable(field.enabled ? Theme.brightForeground : Theme.darkForeground, field.color)
         font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13)

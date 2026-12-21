@@ -4246,6 +4246,31 @@ private slots:
         const auto rl = e.store.accountByKind("readlater");
         QVERIFY(e.store.articles({ViewKind::Feed, e.store.feeds(rl->id)[0].id}).isEmpty());
     }
+    void signInFailuresDoNotSave() {
+        Env e;
+        FakeHttpServer server;
+        QSignalSpy fresh(&e.c, &AppController::accountSetupFailed);
+        QSignalSpy mini(&e.c, &AppController::minifluxSetupFinished);
+        const auto count = e.store.accounts().size();
+        for (int status : {401, 403, 404, 503, 200}) {
+            server.routeStatic("/api/greader.php/accounts/ClientLogin", status, "Auth=\nprivate-value");
+            server.routeStatic("/v1/me", status, R"({"error_message":"private-value"})");
+            e.c.addFreshRssAccount("Work", server.baseUrl(), "reader", "private-value");
+            e.c.setupMiniflux(0, "Work", server.baseUrl(), "private-value", false);
+            QTRY_COMPARE(fresh.size(), 1);
+            QTRY_COMPARE(mini.size(), 1);
+            for (auto* spy : {&fresh, &mini}) {
+                const auto failure = spy->takeFirst();
+                const auto message = failure.first().toString();
+                QVERIFY(!message.isEmpty() && !message.contains("private-value"));
+                QCOMPARE(failure.at(1).toBool(), status != 401);
+                QCOMPARE(message.contains(spy == &fresh ? "API password" : "API key"), status == 401);
+                if (status == 200 && spy == &fresh) QVERIFY(message.contains("token"));
+                if (status == 503) QVERIFY(message.contains("unavailable"));
+            }
+            QCOMPARE(e.store.accounts().size(), count);
+        }
+    }
     void addFreshRssAccountStoresTokenNotPassword() {
         Env e;
         FakeGReaderServer srv;
@@ -4264,7 +4289,7 @@ private slots:
         QCOMPARE(srv.loginCalls, 1);
         e.c.reloginAccount(acc->id, "wrong");
         QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 1, 5000);
-        QVERIFY(failed[0][0].toString().contains("auth"));
+        QVERIFY(failed[0][0].toString().contains("API password"));
         QCOMPARE(e.store.accounts().size(), 3);                            // local, readlater, one freshrss
     }
     void addFreshRssAccountStoresNormalisedEndpointAndWarnsOnHttp() {

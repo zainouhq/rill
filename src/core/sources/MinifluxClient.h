@@ -20,7 +20,10 @@ public:
     // The server's own JSON error message for the last request, if it sent one.
     QString lastErrorMessage() const { return m_lastErrorMessage; }
     qint64 serverTime() const { return m_serverTime; }
+    enum class InvalidInput { None, Endpoint, Key };
+    InvalidInput invalidInput() const { return m_invalidInput; }
     void authenticate(const QString& endpoint, const QByteArray& key, Callback<QString> done);
+    bool timedOut() const { return m_timedOut; }
     QString endpoint() const { return m_endpoint; }
     void get(const QString& path, const QUrlQuery& query, Callback<QJsonDocument> done);
     // PUT, POST or DELETE. A 4xx answer is a definite rejection; anything else
@@ -37,6 +40,8 @@ private:
     int m_lastStatus = 0;
     QString m_lastErrorMessage;
     qint64 m_serverTime = 0;
+    InvalidInput m_invalidInput = InvalidInput::None;
+    bool m_timedOut = false;
     int m_deadlineMs = 30000;
     qint64 m_remaining; // total decoded JSON per job, including overlapping streams
     QString m_endpoint;

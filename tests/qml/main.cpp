@@ -1,3 +1,5 @@
+#include "../core/FakeHttpServer.h"
+#include "../core/FakeKeyring.h"
 #include "../AccountFixture.h"
 #include <QtQuickTest/quicktest.h>
 #include <QGuiApplication>
@@ -533,6 +535,29 @@ public:
     }
     Q_INVOKABLE QStringList openedUrls() const { return m_opened; }
     Q_INVOKABLE void clearOpenedUrls() { m_opened.clear(); }
+    Q_INVOKABLE QString loginServer(bool fresh) {
+        if (!m_login) m_login = std::make_unique<FakeHttpServer>();
+        m_login->holdResponses = true;
+        m_login->route(fresh ? "/api/greader.php/accounts/ClientLogin" : "/v1/me", [fresh](const FakeHttpServer::Request& request) {
+            const bool valid = fresh ? request.body.contains("Passwd=corrected")
+                                     : request.headers.value("x-auth-token") == "corrected";
+            FakeHttpServer::Response response;
+            response.status = valid ? 200 : 401;
+            response.body = valid ? (fresh ? "Auth=token" : R"({"id":7})") : "synthetic-secret";
+            return response;
+        });
+        return m_login->baseUrl();
+    }
+    Q_INVOKABLE int pendingLogins() const { return m_login->held.size(); }
+    Q_INVOKABLE void releaseLogins() {
+        m_login->holdResponses = false;
+        for (auto& answer : std::exchange(m_login->held, {})) answer();
+    }
+    Q_INVOKABLE qint64 loginId(const QString& kind) const {
+        for (const auto& account : m_store.accounts())
+            if (account.kind == kind && account.endpoint == m_login->baseUrl()) return account.id;
+        return 0;
+    }
     // Serves `html` at a new path on 127.0.0.1 and returns its URL.
     Q_INVOKABLE QString servePage(const QString& html) {
         if (!m_server.isListening()) {
@@ -663,6 +688,7 @@ private:
         s->disconnectFromHost();
     }
 
+    std::unique_ptr<FakeHttpServer> m_login;
     QTcpServer m_server, m_hints;
     QHash<QString, QByteArray> m_pages;
     QHash<QTcpSocket*, QByteArray> m_requests;
@@ -701,12 +727,14 @@ int main(int argc, char** argv) {
         theme.setFontResolver([](const QString& alias) { return alias; });
     QNetworkAccessManager nam;
     rill::SyncEngine engine(store);
-    auto providers = appProviders(store, nam);
+    auto keys = std::make_shared<FakeKeyring>();
+    auto providers = appProviders(store, nam, keys);
     providers.remove("local"); // Never fetch the fixture's local feeds.
     engine.setProviders(providers);
     LoopbackReader reader(&nam);
     rill::OfflineImageCache offlineImages(store, &nam, tmp.filePath("offline-images"));
     TestController controller(store, engine, settings, theme, &reader);
+    controller.setMinifluxKeyring(keys);
     controller.ensureDefaultAccounts();
     controller.setOfflineImages(&offlineImages);
     const QList<qint64> seedIds = seed(store);
