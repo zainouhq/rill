@@ -5,6 +5,7 @@
 #include <QCryptographicHash>
 #include <QDir>
 #include <QImage>
+#include <QImageReader>
 #include <QFileInfo>
 #include <QNetworkReply>
 #include <QSaveFile>
@@ -45,6 +46,14 @@ QString FaviconFetcher::iconPath(const QUrl& url) const {
     return m_cacheDir + "/" + QString::fromLatin1(key) + ".ico";
 }
 
+// The cache is outside the library and may hold a file that is damaged or not ours.
+static bool isIcon(const QString& path) {
+    if (!QFileInfo(path).isFile()) return false;
+    QImageReader reader(path);
+    reader.setDecideFormatFromContent(true);
+    return !reader.read().isNull();
+}
+
 void FaviconFetcher::fetchMissing(qint64 accountId) {
     const bool othersTrial = m_trial;
     bool checkedCache = false, blocked = false;
@@ -60,7 +69,7 @@ void FaviconFetcher::fetchMissing(qint64 accountId) {
         const QFileInfo icon(feed.iconPath);
         const bool ofThisSite = feed.iconPath.isEmpty() || icon.fileName() == QFileInfo(path).fileName();
         if (ofThisSite && (path.isEmpty() || icon.isFile())) continue;
-        const bool cached = QFileInfo(path).isFile();
+        const bool cached = isIcon(path);
         if (cached || !ofThisSite) {
             if (m_store.publishingImport()) m_importDeferred.insert(accountId);
             else if (m_store.setFeedIcon(feed, cached ? path : QString()) && cached) {

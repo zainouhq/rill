@@ -498,6 +498,24 @@ private slots:
         QCOMPARE(saved.size(), 2);
         QCOMPARE(log.count(QtWarningMsg, "favicon"), 1);
     }
+    // A damaged file in the cache is downloaded again, not shown forever.
+    void damagedCachedIconIsReplaced() {
+        FakeHttpServer srv;
+        srv.routeStatic("/favicon.ico", 200, kPng);
+        QTemporaryDir cache;
+        Fixture f(srv.baseUrl());
+        const QString path = iconPath(cache.path(), srv.baseUrl());
+        QFile damaged(path);
+        QVERIFY(damaged.open(QIODevice::WriteOnly));
+        damaged.close();
+        FaviconFetcher fetcher(f.store, &nam, cache.path());
+        QSignalSpy saved(&fetcher, &FaviconFetcher::fetched);
+        fetcher.fetchMissing(f.account);
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 1, 5000);
+        QCOMPARE(srv.requests.size(), 1);
+        QCOMPARE(f.store.feed(f.feed)->iconPath, path);
+        QVERIFY(!QImage(path).isNull());
+    }
     // One icon that cannot be saved takes its turn: the others still get theirs.
     void oneFailingIconDoesNotHoldBackTheOthers() {
         FakeHttpServer bad, late;
