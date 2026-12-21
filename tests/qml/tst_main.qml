@@ -1000,6 +1000,71 @@ TestCase {
         keyClick(Qt.Key_Tab, Qt.ShiftModifier); compare(field(), order[5])
         keyClick(Qt.Key_Escape); keyClick(Qt.Key_Escape)
     }
+    function test_actionsFollowVisiblePanes_data() {
+        return [{tag: "reduced", reduced: true}, {tag: "animated", reduced: false}]
+    }
+    function test_actionsFollowVisiblePanes(data) {
+        const motion = App.settings.reduceMotion
+        try {
+            App.settings.reduceMotion = data.reduced
+            const win = makeWin(480, true)
+            win.height = 400
+            compare(Style.reduceMotion, data.reduced)
+            activate(win)
+            const list = win.parts.list
+            const id = App.articles.articleIdAt(0)
+            win.showArticle(id)
+            const star = findItem(win.parts.view, c => c.label === "Star (S)")
+            verify(star && star.enabled)
+            list.viewSwitch.unread.Accessible.pressAction()
+            compare(App.viewMode, 0)
+            keyClick(Qt.Key_Tab)
+            verify(within(win.activeFocusItem, findChild(win.parts.view, "articleToolbar")))
+
+            verify(win.popStack())
+            const original = App.articleDetails(id).isStarred
+            star.Accessible.pressAction()
+            compare(App.articleDetails(id).isStarred, original)
+            keyClick(Qt.Key_S)
+            compare(App.articleDetails(id).isStarred, !original)
+            keyClick(Qt.Key_Tab)
+            verify(list.viewSwitch.starred.activeFocus)
+
+            win.width = 900
+            tryCompare(win, "mode", 2)
+            win.ensureFocusVisible(1)
+            verify(win.overlayOpen)
+            list.viewSwitch.unread.Accessible.pressAction()
+            compare(App.viewMode, 0)
+            verify(win.popStack())
+            list.viewSwitch.unread.Accessible.pressAction()
+            compare(App.viewMode, 1)
+        } finally {
+            App.settings.reduceMotion = motion
+        }
+    }
+
+    function test_searchFocusSurvivesResize() {
+        const win = makeWin(480, true)
+        activate(win)
+        win.showArticle(App.articles.articleIdAt(0))
+        win.width = 1280
+        tryCompare(win, "mode", 3)
+        keyClick(Qt.Key_Slash)
+        verify(win.typing)
+        keyClick(Qt.Key_A)
+        const input = win.activeFocusItem
+        for (const width of [900, 480, 1280]) {
+            win.width = width
+            tryCompare(win, "mode", Style.modeFor(width))
+            verify(input.activeFocus && win.visiblePanes().includes(2))
+            keyClick(Qt.Key_B)
+        }
+        compare(win.parts.list.searchText, "abbb")
+        keyClick(Qt.Key_Escape)
+        verify(!win.typing)
+    }
+
     function test_accessiblePressRespectsModalLayers() {
         const win = makeWin(1280, true)
         activate(win)
