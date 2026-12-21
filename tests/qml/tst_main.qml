@@ -269,10 +269,11 @@ TestCase {
             verify(win.sidebarCollapsed && App.settings.sidebarCollapsed)
             keyClick(Qt.Key_Backslash, Qt.ControlModifier)
             verify(!win.sidebarCollapsed && win.parts.sidebar.activeFocus)
-            refreshSpy.clear()
-            mouseClick(refresh)
-            tryCompare(refreshSpy, "count", 2)
             for (const keyboard of [false, true]) {
+                refreshSpy.clear()
+                if (keyboard) keyClick(Qt.Key_R)
+                else mouseClick(refresh)
+                tryCompare(refreshSpy, "count", 2)
                 win.focusPane(1)
                 if (keyboard) keyClick(Qt.Key_F, Qt.ControlModifier)
                 else mouseClick(search)
@@ -456,34 +457,40 @@ TestCase {
         }
     }
 
-    function test_macReadingSurfaces() {
+    function test_macReadingSurfaces_data() {
+        return [{tag: "reduced", reduced: true}, {tag: "animated", reduced: false}]
+    }
+    function test_macReadingSurfaces(data) {
         const motion = App.settings.reduceMotion
         const original = Theme.dark
         try {
             macPreview = true
-            App.settings.reduceMotion = true
+            App.settings.reduceMotion = data.reduced
             const win = makeWin(1280, true)
             win.height = 800
             activate(win)
-            keyClick(Qt.Key_J)
             const rows = win.parts.list.children.find(c => c.model === App.articles)
             const title = findChild(win.header, "viewTitle")
             for (const dark of [false, true]) {
                 verify(TestSeed.setTheme(dark, 12))
                 compare(win.font.family, Theme.systemFontFamily)
+                keyClick(Qt.Key_J)
                 const row = rows.currentItem
                 verify(row.focused && row.solid)
                 compare(row.height, 87)
                 compare(Math.floor(rows.height / row.height), 8)
-                compare(row.surface.a, 1)
+                // The selection and its white text need to change in the same frame.
+                compare(row.surface, Style.desktop.storySelection)
                 verify(1.05 / (Style.luminance(row.surface) + 0.05) >= 4.5)
                 for (const name of ["storySource", "storyTitle", "storySummary", "storyTime"])
                     verify(Qt.colorEqual(findChild(row, name).color, "white"))
                 verify(title.font.pixelSize > findChild(row, "storyTitle").font.pixelSize)
                 keyClick(Qt.Key_Left)
                 verify(row.selected && !row.solid)
+                verify(!Qt.colorEqual(row.surface, Style.desktop.storySelection))
                 keyClick(Qt.Key_Right)
                 verify(row.solid)
+                compare(row.surface, Style.desktop.storySelection)
             }
         } finally {
             TestSeed.setTheme(original, 12)

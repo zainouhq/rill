@@ -79,7 +79,11 @@ Item {
             anchors.rightMargin: anchors.leftMargin
             radius: Style.desktop.selectionRadius
             color: row.focused ? Style.desktop.storySelection : Style.rowFill(row.selected, false, hover.hovered)
-            Behavior on color { ColorAnimation { duration: Style.d(Style.hover) } }
+            // White type and its solid Mac selection must switch together.
+            Behavior on color {
+                enabled: !Style.desktop.macOS
+                ColorAnimation { duration: Style.d(Style.hover) }
+            }
         }
         HoverHandler { id: hover }
         FocusInset { objectName: "storyEdge"; rowEdge: true; active: row.focused; color: row.accent }
