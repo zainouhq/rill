@@ -1853,10 +1853,10 @@ TestCase {
             input.text = "x".repeat(64)
             keyClick(Qt.Key_Return)
             tryCompare(dialog.current, "length", 2)
-            const long = findItem(dialog, c => c.objectName === "tagChip" && c.label.length === 64, "children")
-            const flow = long.parent
-            verify(long.width <= flow.width)
-            const longRemove = findItem(long, c => c.objectName === "removeTag", "children")
+            const longChip = findItem(dialog, c => c.objectName === "tagChip" && c.label.length === 64, "children")
+            const flow = longChip.parent
+            verify(longChip.width <= flow.width)
+            const longRemove = findItem(longChip, c => c.objectName === "removeTag", "children")
             verify(longRemove.mapToItem(flow, 0, 0).x + longRemove.width <= flow.width + 0.5)
             longRemove.clicked()
             tryCompare(dialog.current, "length", 1)

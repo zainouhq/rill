@@ -119,7 +119,16 @@ inline DayInterval localDay(const QDateTime& now) {
     const auto date = now.date();
     auto end = date.addDays(1).startOfDay(zone);
     for (int skipped = 2; !end.isValid() && skipped <= 3; ++skipped) end = date.addDays(skipped).startOfDay(zone);
-    return {date.startOfDay(zone).toSecsSinceEpoch(), end.toSecsSinceEpoch()};
+    const auto boundary = [&](const QDateTime& first) {
+        const auto seconds = first.toSecsSinceEpoch();
+        // At a skipped midnight Qt's Windows backend can already display the
+        // preceding second as part of this date (Santiago, 2026-09-06). Keep
+        // Today and the article's displayed date consistent at both boundaries.
+        if (first.time() > QTime(0, 0) && QDateTime::fromSecsSinceEpoch(seconds - 1, zone).date() == first.date())
+            return seconds - 1;
+        return seconds;
+    };
+    return {boundary(date.startOfDay(zone)), boundary(end)};
 }
 
 // Which of a view's articles are listed: the Starred / Unread / All switch. Values match the

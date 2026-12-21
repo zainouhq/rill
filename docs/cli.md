@@ -113,7 +113,15 @@ the same library, the command runs there: the window updates but is never
 raised or focused, except by `open`. Otherwise the command opens the library itself, without a
 window or display, and answers other commands that arrive while it runs.
 Opening the window meanwhile waits for it, up to 30 seconds. Only one process
-ever writes a library: the one holding `<database>.rill.lock` records its
+writes a library. Windows uses a named mutex for the volume and file ID and
+a named pipe for the current user. Closing or terminating the writer releases
+its handles. Under `%LOCALAPPDATA%\rill\library-paths`, Rill records which
+name SQLite uses while a connection or a pending journal needs it. Queries
+and recovery through a hard link use that same journal. If the recorded
+name has been replaced, Rill refuses to open a different file through it.
+Keep the database and its journal together during recovery.
+
+On Linux and macOS the process holding `<database>.rill.lock` records its
 socket in `<database>.rill.socket`, or keeps both in `/tmp/rill-<uid>` when
 others can write to the library's folder. Commands reach it even if it was
 started with `--socket` or another `XDG_RUNTIME_DIR`. A lock left by

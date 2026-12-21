@@ -2,10 +2,13 @@
 #include <QByteArray>
 #include <QString>
 #include <functional>
+#include <optional>
 
 namespace rill::HtmlText {
 struct Link { QString rel, type, href, title; };
 using LinkVisitor = std::function<bool(const Link&)>;
+// Decode a named HTTP or XML charset, leaving unknown encodings to the caller.
+std::optional<QString> decodeCharset(const QByteArray& bytes, const QByteArray& charset);
 QString decode(const QByteArray& bytes, const QByteArray& charset);
 // Inspect link elements without loading a page or executing its scripts.
 QString baseHref(const QString& html);

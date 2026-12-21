@@ -1,6 +1,7 @@
 #include "Commands.h"
 #include "AppController.h"
 #include "LaunchArgument.h"
+#include "LibraryPath.h"
 #include "Providers.h"
 #include "Service.h"
 #include "Settings.h"
@@ -267,18 +268,26 @@ bool writeOut(const QByteArray& bytes) {
     return fwrite(bytes.constData(), 1, bytes.size(), stdout) == size_t(bytes.size()) && !fflush(stdout);
 }
 
+// Use the same journal name through the final cleanup and close the snapshot
+// before any output to a potentially slow pipe.
+template<typename Read>
+void withSnapshot(const QString& path, QString& error, Read read) {
+    const LibraryPath library(path);
+    if (library.path().isEmpty()) { error = library.errorString(); return; }
+    {
+        rill::Store store;
+        if (store.openSnapshot(library.path(), &error)) read(store);
+    }
+    rill::Store::removeIdleWal(library.path());
+}
+
 int runQuery(const Request& request) {
     QJsonObject result{{"version", 1}, {"command", request.command}};
     QString output;
     QTextStream text(&output);
     QString error;
-    bool ok;
-    {
-        rill::Store store;
-        ok = store.openSnapshot(request.path, &error) && query(store, request, result, text, error);
-    } // Release the snapshot before a slow output pipe can block.
-    // A read-only connection cannot remove the WAL files it uses.
-    rill::Store::removeIdleWal(request.path);
+    bool ok = false;
+    withSnapshot(request.path, error, [&](rill::Store& store) { ok = query(store, request, result, text, error); });
     if (!ok) {
         QTextStream(stderr) << error << '\n';
         return 1;
@@ -387,9 +396,9 @@ bool parseAction(const QStringList& arguments, Action& a) {
     return true;
 }
 
-QJsonObject requestFor(const Action& a) {
+QJsonObject requestFor(const Action& a, const SingleInstance::LibraryTarget& selected) {
     QJsonObject request{{"command", a.command == "article" ? QStringLiteral("extract") : a.command},
-                        {"library", SingleInstance::libraryIdentity(a.path)}};
+                        {"library", selected.identity}};
     const auto id = [](qint64 value) { return QString::number(value); };
     if (!a.ids.isEmpty()) request["ids"] = a.ids;
     if (a.account) request["account"] = id(a.account);
@@ -497,11 +506,7 @@ int exportSubscriptions(const Action& a) {
     std::optional<QByteArray> xml;
     int feeds = 0;
     QString error;
-    {
-        Store store;
-        if (store.openSnapshot(a.path, &error)) xml = AppController::subscriptionsOpml(store, &feeds);
-    }
-    Store::removeIdleWal(a.path);
+    withSnapshot(a.path, error, [&](Store& store) { xml = AppController::subscriptionsOpml(store, &feeds); });
     if (!xml) return fail(1, error.isEmpty() ? QStringLiteral("Cannot read the library.") : error);
     if (a.file.isEmpty()) return writeOut(*xml) ? 0 : fail(1, "Cannot write the result.");
     QSaveFile file(a.file);
@@ -522,9 +527,11 @@ int serve(SingleInstance& instance, const Action& a, const QJsonObject& request,
     std::optional<ScriptReply> own;
     bool timedOut = false;
     {
+        const LibraryPath library(a.path, &instance, request.value("library").toString());
+        if (library.path().isEmpty()) return fail(1, library.errorString());
         Store store;
         QString error;
-        if (!store.open(a.path, &error)) return fail(1, QStringLiteral("Cannot open database %1: %2").arg(a.path, error));
+        if (!store.open(library.path(), &error)) return fail(1, QStringLiteral("Cannot open database %1: %2").arg(a.path, error));
         SyncEngine engine(store);
         engine.setProviders(appProviders(store, nam));
         Settings settings(Settings::defaultPath());
@@ -595,33 +602,31 @@ int openInWindow(const Action& a, char* program) {
     QCoreApplication::setApplicationName("rill");
     if (!QFileInfo::exists(a.path))
         return fail(1, QStringLiteral("No library at %1. Start Rill once, or import with rill --import FILE.").arg(a.path));
+    const QString defaultDb = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/rill.db";
+    const auto selected = SingleInstance::targetForDatabase(a.path, defaultDb);
+    if (selected.identity.isEmpty()) return fail(1, "Cannot identify the library.");
     // An unknown article starts nothing. The window checks again: the article may go meanwhile.
     {
         QString error;
         bool found = false;
-        {
-            Store store;
-            if (store.openSnapshot(a.path, &error)) {
-                const auto article = store.article(a.article);
-                const auto feed = article ? store.feed(article->feedId) : std::nullopt;
-                found = feed && (!a.account || feed->accountId == a.account);
-            }
-        }
-        Store::removeIdleWal(a.path);
+        withSnapshot(a.path, error, [&](Store& store) {
+            const auto article = store.article(a.article);
+            const auto feed = article ? store.feed(article->feedId) : std::nullopt;
+            found = feed && (!a.account || feed->accountId == a.account);
+        });
         if (!error.isEmpty()) return fail(1, error);
         if (!found) return fail(1, QStringLiteral("No article with that ID in the selected accounts."));
     }
     const QDeadlineTimer deadline(a.timeoutMs);
-    const QString defaultDb = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/rill.db";
-    const QString socket = SingleInstance::socketForDatabase(a.path, defaultDb);
-    const QJsonObject request = requestFor(a);
+    const auto& socket = selected.socket;
+    const QJsonObject request = requestFor(a, selected);
     const auto timedOut = [&] { return fail(1, QStringLiteral("Timed out after %1 s.").arg(a.timeoutMs / 1000)); };
     QDeadlineTimer reach(std::min(5000, a.timeoutMs));
     QString target = socket;
     bool started = false;   // this command started the window: give it the whole timeout to start listening
     for (;;) {
         if (!started) {
-            SingleInstance instance(socket);
+            SingleInstance instance(selected);
             const auto role = instance.tryListen();
             target = socket;
             if (role == SingleInstance::Primary || (role == SingleInstance::Error && instance.ownsLock())) {
@@ -633,6 +638,8 @@ int openInWindow(const Action& a, char* program) {
                     reach = deadline;
                     continue;
                 }
+                if (role == SingleInstance::Primary && target.isEmpty() && !instance.errorString().isEmpty())
+                    return fail(1, instance.errorString());
             } else if (role == SingleInstance::Error) {
                 return fail(1, "Cannot take the single-instance lock: " + instance.errorString());
             }
@@ -715,8 +722,10 @@ int runWrite(const Action& a, char* program) {
     QCoreApplication::setApplicationVersion(rill::version());
     const QDeadlineTimer deadline(a.timeoutMs);
     const QString defaultDb = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/rill.db";
-    const QString socket = SingleInstance::socketForDatabase(a.path, defaultDb);
-    const QJsonObject request = requestFor(a);
+    const auto selected = SingleInstance::targetForDatabase(a.path, defaultDb);
+    if (selected.identity.isEmpty()) return fail(1, "Cannot identify the library.");
+    const auto& socket = selected.socket;
+    const QJsonObject request = requestFor(a, selected);
     // Leave room for the fields the instance protocol adds.
     if (QJsonDocument(request).toJson(QJsonDocument::Compact).size() > SingleInstance::MaxRequestSize - 256)
         return fail(2, "The request is too large.");
@@ -737,13 +746,15 @@ int runWrite(const Action& a, char* program) {
     };
     bool reached = true;   // the last attempt connected to a primary
     for (;;) {
-        SingleInstance instance(socket);
+        SingleInstance instance(selected);
         const auto role = instance.tryListen();
         target = socket;
         // Without a usable socket the lock still keeps other processes off the library. A window started
         // with --socket may hold the library through another socket: then the request goes there.
         if (role == SingleInstance::Primary || (role == SingleInstance::Error && instance.ownsLock())) {
             if (instance.claimLibrary(a.path, &target)) return serve(instance, a, request, deadline);
+            if (role == SingleInstance::Primary && target.isEmpty() && !instance.errorString().isEmpty())
+                return fail(1, instance.errorString());
         } else if (role == SingleInstance::Error) {
             return fail(1, "Cannot take the single-instance lock: " + instance.errorString());
         }

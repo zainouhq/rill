@@ -1,4 +1,5 @@
 #pragma once
+#include <QFile>
 #include <QHash>
 #include <QObject>
 #include <QSet>
@@ -81,7 +82,7 @@ public:
     void pageChanged(qint64 articleId, const QSet<QString>& before);
     Q_INVOKABLE void clear();
 
-    struct Copy { QString path; QByteArray mimeType; };
+    struct Copy { std::unique_ptr<QFile> file; QByteArray mimeType; };
     // The copy a local address names, marked as used. Empty for anything else.
     std::optional<Copy> open(const QUrl& localUrl);
     QWebEngineUrlSchemeHandler* schemeHandler() const;
@@ -108,6 +109,7 @@ private:
         Mode mode = Mode::Fill;
         std::shared_ptr<const QSet<QString>> page;   // the keys of the page it was queued for
         qint64 usedAt = 0;   // a fill's copy: older for older saves, so eviction takes those first
+        QNetworkReply* reply = nullptr;   // set when the download starts
     };
 
     static QString keyFor(qint64 accountId, const QUrl& url);
@@ -117,7 +119,7 @@ private:
     void removeUnshown(QSet<QString> candidates);
     void cancel(const QSet<QString>& keys);
     void startNext();
-    void finished(QNetworkReply* reply);
+    void finished(const Job& job);
     void store(const Job& job, const QByteArray& data, const QByteArray& mimeType);
     bool evict(const Job* keep = nullptr);
     void remove(const QString& key);
@@ -133,7 +135,7 @@ private:
     int m_generation = 0;
     QHash<QString, Entry> m_entries;            // "<account>/<hash>"
     QList<Job> m_queue;
-    QHash<QNetworkReply*, Job> m_running;
+    QList<Job> m_running;                     // in request order, including finished replies waiting for space
     QSet<QString> m_pending;                    // keys queued or running
     QHash<QString, qint64> m_failedAt;          // key -> when its download last failed
     qint64 m_retryDelayMs = 10 * 60 * 1000;
