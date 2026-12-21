@@ -246,6 +246,7 @@ TestCase {
         return [{tag: "system", system: true}, {tag: "omarchy", system: false}]
     }
     function test_desktopCapture(data) {
+        failOnWarning(/Sidebar.qml:.*Binding loop detected for property "width"/)
         systemTheme = data.system
         appearance(false, 12)
         const host = Qt.platform.os === "osx" ? "macos" : Qt.platform.os
