@@ -2,6 +2,8 @@
 #include "FeedTitle.h"
 #include <QScopedValueRollback>
 #include <algorithm>
+#include <limits>
+#include <utility>
 
 namespace rill {
 
@@ -106,6 +108,11 @@ void ArticleListModel::setView(int viewKind, qint64 id, qint64 accountId) {
 }
 
 void ArticleListModel::setView(const ViewSelector& view, qint64 keep) {
+    changeView(view, keep);
+    resetPages();
+}
+
+void ArticleListModel::changeView(const ViewSelector& view, qint64 keep) {
     m_view = view;
     m_current = keep;
     m_sticky.clear();
@@ -115,7 +122,35 @@ void ArticleListModel::setView(const ViewSelector& view, qint64 keep) {
     m_clearedPreviews.clear();
     if (!searchQuery().isEmpty()) { m_query = SearchQuery(QString(), m_query.mode()); emit searchQueryChanged(); }
     emit viewChanged();
-    resetPages();
+}
+
+bool ArticleListModel::atFeedEdge(bool forward) const {
+    // A failed page fetch leaves its cursor intact. Never skip that page.
+    return !m_changing && !m_loadFailed && m_query.isEmpty() && m_current && !m_rows.isEmpty()
+        && !(forward ? m_next : m_start) && m_current == (forward ? m_rows.last() : m_rows.first()).id;
+}
+
+ArticleListModel::EdgeResult ArticleListModel::openFeedEdge(const ViewSelector& view, bool forward) {
+    // Probe without publishing empty views. Pending edits apply across feeds,
+    // but rows held or cleared in the current feed do not.
+    const auto [hidden, sticky] = pageMembership({});
+    ArticlePage page;
+    const auto version = m_store.readConsistently([&](qint64) {
+        constexpr ArticleCursor oldest{std::numeric_limits<qint64>::min(), 0};
+        page = forward ? m_store.articlePage(view, {}, {}, hidden, sticky)
+                       : m_store.newerArticles(view, {}, oldest, hidden, sticky);
+        return page.ok;
+    });
+    if (!version) return EdgeResult::Failed;
+    if (page.rows.isEmpty()) return EdgeResult::Empty;
+
+    QScopedValueRollback guard(m_changing, true);
+    changeView(view, 0);
+    beginResetModel();
+    m_dataVersion = version;
+    m_start = forward ? std::nullopt : std::exchange(page.next, std::nullopt);
+    finishReset(std::move(page), false);
+    return EdgeResult::Opened;
 }
 
 void ArticleListModel::setFilter(ViewFilter filter) {
@@ -387,7 +422,10 @@ ArticlePage ArticleListModel::readWindow(Load load) {
 void ArticleListModel::resetPages(bool restore) {
     QScopedValueRollback guard(m_changing, true);
     beginResetModel();
-    auto page = readWindow(restore ? Load::Restore : Load::First);
+    finishReset(readWindow(restore ? Load::Restore : Load::First), restore);
+}
+
+void ArticleListModel::finishReset(ArticlePage page, bool restore) {
     m_loadFailed = !page.ok;
     if (m_loadFailed) {
         m_start.reset();

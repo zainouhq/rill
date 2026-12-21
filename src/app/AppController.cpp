@@ -292,6 +292,27 @@ void AppController::selectView(int viewKind, const QVariant& idValue) {
     openView(viewKind, id);
 }
 
+int AppController::adjacentFeedArticle(bool forward) {
+    if (m_view.kind != ViewKind::Feed || !m_articles.atFeedEdge(forward)) return -1;
+    const auto& rows = m_sidebar.rows();
+    const int from = m_sidebar.rowForView(int(m_view.kind), m_view.id);
+    if (from < 0) return -1;
+    const auto account = rows[from].accountId;
+    const int step = forward ? 1 : -1;
+    for (int i = from + step; i >= 0 && i < rows.size(); i += step) {
+        if (rows[i].viewKind != int(ViewKind::Feed) || rows[i].accountId != account) continue;
+        const auto view = scoped(int(ViewKind::Feed), rows[i].itemId);
+        const auto result = m_articles.openFeedEdge(view, forward);
+        if (result == ArticleListModel::EdgeResult::Failed) return -1;
+        if (result == ArticleListModel::EdgeResult::Empty) continue;
+        m_view = view;
+        m_sidebar.setHeld(view.kind, view.id);
+        emit viewChanged();
+        return forward ? 0 : m_articles.count() - 1;
+    }
+    return -1;
+}
+
 void AppController::openFeedView(qint64 feedId, qint64 keep) {
     // Held, so its row shows whatever the mode, and revealed in any collapsed folder.
     const int kind = int(ViewKind::Feed);

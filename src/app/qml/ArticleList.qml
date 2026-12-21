@@ -77,14 +77,28 @@ Rectangle {
         App.setRead(id, true)
         articleActivated(id)
     }
+    property bool steppingFeed: false
+    function stepFeed(forward) {
+        if (search.open) return
+        steppingFeed = true
+        const row = App.adjacentFeedArticle(forward)
+        steppingFeed = false
+        if (row < 0) return
+        // Jump directly to the tail before read-on-scroll records a viewport.
+        if (row > 0) holdPosition(App.articles.articleIdAt(row), 0)
+        activate(row)
+    }
     function next() {
         const row = navigationRow() + 1
         App.articles.ensureRow(row)
-        activate(row)
+        if (row === list.count) stepFeed(true)
+        else activate(row)
     }
     function previous() {
         const row = navigationRow(false)
-        activate(row === 0 ? App.articles.fetchNewer() - 1 : row - 1)
+        const target = row === 0 ? App.articles.fetchNewer() - 1 : row - 1
+        if (row === 0 && target < 0) stepFeed(false)
+        else activate(target)
     }
     // Select an article chosen outside the list (rill open), in the view that already shows it. An article on a
     // page the list has not loaded stays unselected until a reset finds it; the article pane shows it anyway.

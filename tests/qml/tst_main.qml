@@ -45,6 +45,156 @@ TestCase {
         App.viewMode = 0; App.selectView(3, 0); tryCompare(App.articles, "count", 5)
     }
 
+    function test_feedBoundary_data() {
+        return [{tag: "standard", compact: false}, {tag: "compact", compact: true}]
+    }
+    function test_feedBoundary(data) {
+        const compact = App.settings.compactList
+        App.settings.compactList = data.compact
+        const account = App.articles.accountIdAt(0)
+        const marking = App.markReadOnScroll(account)
+        const win = makeWin(1400, true)
+        activate(win)
+        const { list, sidebar, view } = win.parts
+        bulkFeed = TestSeed.addFeedWithUnread(450)
+        const single = TestSeed.addArticle("Only", "<p>Body</p>", "https://fixture.example/only")
+        const feed = App.articleDetails(single).feedId
+        try {
+            App.setMarkReadOnScroll(account, true)
+            App.selectView(5, feed)
+            win.focusPane(2)
+            list.next()
+            compare(win.currentArticleId, single)
+            keyClick(Qt.Key_Up)
+            compare(App.viewId, bulkFeed)
+            compare(sidebar.currentRow, App.sidebar.rowForView(5, bulkFeed))
+            compare(view.info.title, "Bulk 0")
+            compare(list.currentIndex, App.articles.count - 1)
+            verify(list.activeFocus)
+            verify(App.articles.isReadAt(list.currentIndex))
+            verify(!App.articles.isReadAt(list.currentIndex - 1))
+            wait(750)
+            compare(App.unreadCountInView(5, bulkFeed), 449)
+            App.setMarkReadOnScroll(account, false)
+            const rows = list.children.find(item => item.model === App.articles)
+            rows.positionViewAtBeginning()
+            rows.positionViewAtEnd()
+            wait(50)
+            compare(App.viewId, bulkFeed)
+            compare(view.info.title, "Bulk 0")
+            keyClick(Qt.Key_Down)
+            compare(win.currentArticleId, single)
+            list.next()
+            compare(win.currentArticleId, single)
+            verify(win.openBrowser())
+            keyClick(Qt.Key_Up)
+            compare(win.currentArticleId, single)
+            keyClick(Qt.Key_K)
+            verify(win.browserOpen)
+            compare(win.focusedPane, 3)
+            keyClick(Qt.Key_K)
+            compare(view.info.title, "Bulk 1")
+            win.closeBrowser()
+            keyClick(Qt.Key_J)
+            compare(view.info.title, "Bulk 0")
+            // Cross a real page in each direction without changing feeds.
+            list.activate(0)
+            list.previous()
+            compare(view.info.title, "Bulk 200")
+            App.selectView(5, bulkFeed)
+            list.activate(199)
+            list.next()
+            compare(view.info.title, "Bulk 249")
+            App.selectView(5, feed)
+            list.next()
+            list.previous()
+            App.selectView(5, feed)
+            list.next()
+            wait(550)
+            compare(win.currentArticleId, single)
+            compare(App.viewId, feed)
+        } finally {
+            App.setMarkReadOnScroll(account, marking)
+            App.settings.compactList = compact
+            App.selectView(3, 0)
+            TestSeed.removeFeed(feed)
+        }
+    }
+
+    function test_feedBoundaryAccount() {
+        const win = makeWin(1400, false)
+        const list = win.parts.list
+        const account = TestSeed.addRemoteAccount(false, true)
+        try {
+            const feed = TestSeed.addFeedWithUnread(1, account)
+            App.selectView(5, feed)
+            list.next()
+            compare(App.viewId, feed)
+            verify(win.currentArticleId)
+            list.previous()
+            compare(App.viewId, feed)
+            list.next()
+            compare(App.viewId, feed)
+        } finally {
+            App.selectView(3, 0)
+            TestSeed.removeAccount(account)
+        }
+    }
+
+    function test_feedBoundaryFilters() {
+        const win = makeWin(1400, true)
+        activate(win)
+        const { list, view } = win.parts
+        const alpha = TestSeed.localFeedId("https://alpha.example/feed")
+        const beta = TestSeed.localFeedId("https://beta.example/feed")
+        bulkFeed = TestSeed.addFeedWithUnread(0)
+        const single = TestSeed.addArticle("Only", "<p>Body</p>", "https://fixture.example/only")
+        const feed = App.articleDetails(single).feedId
+        try {
+            App.selectView(5, alpha)
+            list.activate(0)
+            list.previous()
+            compare(view.info.title, "Alpha one")
+            list.activate(2)
+            list.next()
+            compare(view.info.title, "Beta one")
+            list.next()
+            compare(view.info.title, "Beta two")
+            list.next()
+            compare(win.currentArticleId, single)
+            list.previous()
+            compare(App.viewId, beta)
+            list.focusSearch()
+            list.searchText = "Beta"
+            list.activate(1)
+            list.next()
+            compare(App.viewId, beta)
+            compare(list.searchText, "Beta")
+            list.closeSearch()
+            TestSeed.resetArticles()
+            App.viewMode = 1
+            App.selectView(5, beta)
+            list.activate(0)
+            list.previous()
+            compare(App.viewMode, 1)
+            compare(view.info.title, "Alpha two")
+            verify(!App.articles.isReadAt(0))
+            App.setStarred(win.currentArticleId, true)
+            App.setStarred(single, true)
+            App.viewMode = 2
+            App.selectView(5, feed)
+            list.next()
+            list.previous()
+            compare(App.viewMode, 2)
+            compare(view.info.title, "Alpha two")
+            list.next()
+            compare(win.currentArticleId, single)
+        } finally {
+            App.selectView(3, 0)
+            TestSeed.removeFeed(feed)
+        }
+    }
+
     function test_desktopReadingRoundTrip() {
         const motion = App.settings.reduceMotion
         const compact = App.settings.compactList

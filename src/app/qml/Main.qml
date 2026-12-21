@@ -526,10 +526,10 @@ ApplicationWindow {
         property var accountId: 0
         onActionTriggered: { win.relogin(banner.accountId); banner.hide() }
     }
-    // A new view or view mode closes the web page first (a mode change can keep the view, so no viewChanged).
+    // A manual view change closes the web page. J/K keep following the article across feeds.
     Connections { target: App
         function onFeedRemovalRequested(feedId) { editor.begin(5, feedId, true, 0) }
-        function onViewChanged() { if (win.browserOpen) win.closeBrowser() }
+        function onViewChanged() { if (win.browserOpen && !articleList.steppingFeed) win.closeBrowser() }
         function onViewModeChanged() { if (win.browserOpen) win.closeBrowser() } }
     Connections { target: App; function onAuthRequired(accountId, name) { banner.accountId = accountId; banner.show("Sign-in expired for " + name, "Sign in again") } }
     function relogin(id) {
