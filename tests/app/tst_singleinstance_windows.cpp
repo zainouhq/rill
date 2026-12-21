@@ -1,4 +1,6 @@
 #include "SingleInstance.h"
+#include "LibraryPath.h"
+#include "store/Store.h"
 #include <QProcess>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -7,6 +9,40 @@
 #include <cstdio>
 
 namespace {
+bool appendAccount(rill::Store& store, const QString& name) {
+    rill::AccountRecord account;
+    account.kind = "local";
+    account.name = name;
+    return store.addAccount(account) > 0;
+}
+
+int writeAccount(const QString& database, const QString& name, bool hold = false) {
+    SingleInstance instance(SingleInstance::socketForDatabase(database, database));
+    QString owner;
+    if (instance.tryListen() != SingleInstance::Primary || !instance.claimLibrary(database, &owner)) return 1;
+    const LibraryPath library(database);
+    rill::Store store;
+    if (library.path().isEmpty() || !store.open(library.path()) || !appendAccount(store, name)) return 2;
+    if (!hold) return 0;
+    std::puts("committed");
+    std::fflush(stdout);
+    QTimer::singleShot(30000, qApp, &QCoreApplication::quit);
+    return QCoreApplication::exec();
+}
+
+QStringList readAccounts(const QString& database) {
+    const LibraryPath library(database);
+    if (library.path().isEmpty()) return {};
+    QStringList names;
+    {
+        rill::Store store;
+        if (!store.openSnapshot(library.path())) return {};
+        for (const auto& account : store.accounts()) names.append(account.name);
+    }
+    rill::Store::removeIdleWal(library.path());
+    return names;
+}
+
 // Both contenders wait for the parent at the same barrier. Keep the writer serving
 // until it is killed, so the test observes delivery and can simulate a crash.
 int contend(const QString& database, const QString& socket) {
@@ -53,6 +89,100 @@ QByteArray nextLine(QProcess& child) {
 class tst_singleinstance : public QObject {
     Q_OBJECT
 private slots:
+    void hardLinkSharesCommittedJournal_data() {
+        QTest::addColumn<bool>("readBeforeRecovery");
+        QTest::newRow("query through the alias while writing and after a crash") << true;
+        QTest::newRow("write through the alias immediately after a crash") << false;
+    }
+
+    void hardLinkSharesCommittedJournal() {
+        QFETCH(bool, readBeforeRecovery);
+        QTemporaryDir dir;
+        LibraryPath::setRootForTesting(dir.path());
+        const auto a = dir.filePath("first.db"), b = dir.filePath("second.db");
+        QCOMPARE(writeAccount(a, "one"), 0);
+        QProcess child;
+        child.start(QCoreApplication::applicationFilePath(), {"--commit", a, dir.path()});
+        QVERIFY(child.waitForStarted(10000));
+        QCOMPARE(nextLine(child), "committed");
+        QVERIFY(QFileInfo(a + "-wal").size() > 0);
+        QVERIFY(CreateHardLinkW(qUtf16Printable(b), qUtf16Printable(a), nullptr));
+        const QStringList firstTwo{"one", "two"};
+        const auto live = readBeforeRecovery ? readAccounts(b) : QStringList();
+        child.kill();
+        QVERIFY(child.waitForFinished(10000));
+        if (readBeforeRecovery) {
+            QCOMPARE(live, firstTwo);
+            QCOMPARE(readAccounts(b), firstTwo);
+            QCOMPARE(readAccounts(a), firstTwo);
+        }
+        QCOMPARE(writeAccount(b, "three"), 0);
+        QCOMPARE(writeAccount(a, "four"), 0);
+        const QStringList expected{"one", "two", "three", "four"};
+        QCOMPARE(readAccounts(a), expected);
+        QCOMPARE(readAccounts(b), expected);
+        QVERIFY(QDir(dir.filePath("library-paths")).entryList(QDir::Files).isEmpty());
+    }
+
+    void firstReaderKeepsTheJournalNameThroughHandoff() {
+        QTemporaryDir dir;
+        LibraryPath::setRootForTesting(dir.path());
+        const auto a = dir.filePath("first.db"), b = dir.filePath("second.db");
+        {
+            rill::Store seed;
+            QVERIFY(seed.open(a));
+            QVERIFY(appendAccount(seed, "one"));
+        }
+        QVERIFY(CreateHardLinkW(qUtf16Printable(b), qUtf16Printable(a), nullptr));
+        QCOMPARE(readAccounts(b), QStringList{"one"});
+        const QDir records(dir.filePath("library-paths"));
+        QVERIFY(records.entryList(QDir::Files).isEmpty());
+        {
+            auto first = std::make_unique<LibraryPath>(b);
+            const LibraryPath next(a);
+            QCOMPARE(next.path(), QFileInfo(b).canonicalFilePath());
+            first.reset();   // no WAL yet, but another connection still has the name
+            QCOMPARE(LibraryPath(a).path(), next.path());
+            rill::Store snapshot;
+            QVERIFY(snapshot.openSnapshot(next.path()));
+            QCOMPARE(writeAccount(a, "two"), 0);
+            QCOMPARE(snapshot.accounts().size(), 1);
+            QCOMPARE(readAccounts(a), QStringList({"one", "two"}));
+            QVERIFY(!QFileInfo::exists(a + "-wal"));
+        }
+        QCOMPARE(writeAccount(a, "three"), 0);
+        QCOMPARE(readAccounts(b), QStringList({"one", "two", "three"}));
+        QVERIFY(records.entryList(QDir::Files).isEmpty());
+    }
+
+    void staleOrInterruptedRecordCannotRedirectTheLibrary() {
+        QTemporaryDir dir;
+        LibraryPath::setRootForTesting(dir.path());
+        const auto a = dir.filePath("first.db"), b = dir.filePath("second.db");
+        QCOMPARE(writeAccount(a, "original"), 0);
+        QVERIFY(CreateHardLinkW(qUtf16Printable(b), qUtf16Printable(a), nullptr));
+        const auto record = dir.filePath("library-paths/" + SingleInstance::libraryIdentity(a));
+        const auto path = QFileInfo(a).canonicalFilePath().toUtf8();
+        // An unsuccessful publication must not let SQLite start writing.
+        QVERIFY(QDir().mkdir(record));
+        QVERIFY(writeAccount(b, "unpublished") != 0);
+        QVERIFY(QDir().rmdir(record));
+        QCOMPARE(readAccounts(a), QStringList{"original"});
+        QFile stale(record);
+        QVERIFY(stale.open(QIODevice::WriteOnly));
+        QCOMPARE(stale.write(path), path.size());
+        stale.close();
+        QVERIFY(QFile::remove(a));
+        QCOMPARE(writeAccount(a, "replacement"), 0);
+        QVERIFY(LibraryPath(b).path().isEmpty());
+        QVERIFY(writeAccount(b, "wrong file") != 0);
+        QCOMPARE(readAccounts(a), QStringList{"replacement"});
+        QVERIFY(stale.remove());
+        QCOMPARE(readAccounts(b), QStringList{"original"});
+        QCOMPARE(writeAccount(b, "retry"), 0);
+        QCOMPARE(readAccounts(b), QStringList({"original", "retry"}));
+    }
+
     void concurrentWindowsLibraryLaunch_data() {
         QTest::addColumn<QString>("alias");
         QTest::newRow("same socket") << "same";
@@ -201,6 +331,10 @@ private slots:
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     const auto args = app.arguments();
+    if (args.size() == 4 && args[1] == "--commit") {
+        LibraryPath::setRootForTesting(args[3]);
+        return writeAccount(args[2], "two", true);
+    }
     if (args.size() == 4 && args[1] == "--contend") return contend(args[2], args[3]);
     tst_singleinstance test;
     return QTest::qExec(&test, argc, argv);

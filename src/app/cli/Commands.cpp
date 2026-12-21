@@ -1,6 +1,7 @@
 #include "Commands.h"
 #include "AppController.h"
 #include "LaunchArgument.h"
+#include "LibraryPath.h"
 #include "Providers.h"
 #include "Service.h"
 #include "Settings.h"
@@ -267,18 +268,26 @@ bool writeOut(const QByteArray& bytes) {
     return fwrite(bytes.constData(), 1, bytes.size(), stdout) == size_t(bytes.size()) && !fflush(stdout);
 }
 
+// Use the same journal name through the final cleanup and close the snapshot
+// before any output to a potentially slow pipe.
+template<typename Read>
+void withSnapshot(const QString& path, QString& error, Read read) {
+    const LibraryPath library(path);
+    if (library.path().isEmpty()) { error = library.errorString(); return; }
+    {
+        rill::Store store;
+        if (store.openSnapshot(library.path(), &error)) read(store);
+    }
+    rill::Store::removeIdleWal(library.path());
+}
+
 int runQuery(const Request& request) {
     QJsonObject result{{"version", 1}, {"command", request.command}};
     QString output;
     QTextStream text(&output);
     QString error;
-    bool ok;
-    {
-        rill::Store store;
-        ok = store.openSnapshot(request.path, &error) && query(store, request, result, text, error);
-    } // Release the snapshot before a slow output pipe can block.
-    // A read-only connection cannot remove the WAL files it uses.
-    rill::Store::removeIdleWal(request.path);
+    bool ok = false;
+    withSnapshot(request.path, error, [&](rill::Store& store) { ok = query(store, request, result, text, error); });
     if (!ok) {
         QTextStream(stderr) << error << '\n';
         return 1;
@@ -497,11 +506,7 @@ int exportSubscriptions(const Action& a) {
     std::optional<QByteArray> xml;
     int feeds = 0;
     QString error;
-    {
-        Store store;
-        if (store.openSnapshot(a.path, &error)) xml = AppController::subscriptionsOpml(store, &feeds);
-    }
-    Store::removeIdleWal(a.path);
+    withSnapshot(a.path, error, [&](Store& store) { xml = AppController::subscriptionsOpml(store, &feeds); });
     if (!xml) return fail(1, error.isEmpty() ? QStringLiteral("Cannot read the library.") : error);
     if (a.file.isEmpty()) return writeOut(*xml) ? 0 : fail(1, "Cannot write the result.");
     QSaveFile file(a.file);
@@ -522,9 +527,11 @@ int serve(SingleInstance& instance, const Action& a, const QJsonObject& request,
     std::optional<ScriptReply> own;
     bool timedOut = false;
     {
+        const LibraryPath library(a.path);
+        if (library.path().isEmpty()) return fail(1, library.errorString());
         Store store;
         QString error;
-        if (!store.open(a.path, &error)) return fail(1, QStringLiteral("Cannot open database %1: %2").arg(a.path, error));
+        if (!store.open(library.path(), &error)) return fail(1, QStringLiteral("Cannot open database %1: %2").arg(a.path, error));
         SyncEngine engine(store);
         engine.setProviders(appProviders(store, nam));
         Settings settings(Settings::defaultPath());
@@ -599,15 +606,11 @@ int openInWindow(const Action& a, char* program) {
     {
         QString error;
         bool found = false;
-        {
-            Store store;
-            if (store.openSnapshot(a.path, &error)) {
-                const auto article = store.article(a.article);
-                const auto feed = article ? store.feed(article->feedId) : std::nullopt;
-                found = feed && (!a.account || feed->accountId == a.account);
-            }
-        }
-        Store::removeIdleWal(a.path);
+        withSnapshot(a.path, error, [&](Store& store) {
+            const auto article = store.article(a.article);
+            const auto feed = article ? store.feed(article->feedId) : std::nullopt;
+            found = feed && (!a.account || feed->accountId == a.account);
+        });
         if (!error.isEmpty()) return fail(1, error);
         if (!found) return fail(1, QStringLiteral("No article with that ID in the selected accounts."));
     }

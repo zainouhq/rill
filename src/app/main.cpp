@@ -25,6 +25,7 @@
 #include "AppController.h"
 #include "FaviconFetcher.h"
 #include "LaunchArgument.h"
+#include "LibraryPath.h"
 #include "cli/Commands.h"
 #include "cli/Service.h"
 #include "Settings.h"
@@ -216,9 +217,11 @@ int main(int argc, char* argv[]) {
     if (headless && importPath.isEmpty() && !preview)
         return fail("a display or running Rill instance is required");
 #endif
+    const LibraryPath library(dbPath);
+    if (library.path().isEmpty()) return fail(library.errorString());
     rill::Store store;
     QString error;
-    if (!store.open(dbPath, &error)) {
+    if (!store.open(library.path(), &error)) {
         QTextStream(stderr) << "Cannot open database " << dbPath << ": " << error << '\n';
         return 2;
     }
@@ -238,7 +241,7 @@ int main(int argc, char* argv[]) {
                      [&theme](Qt::ColorScheme scheme) { theme.setFallbackDark(scheme != Qt::ColorScheme::Light); });
     rill::ReaderExtractor extractor(&nam);
     // Each library keeps its own copies of its saved pages' images.
-    rill::OfflineImageCache offlineImages(store, &nam, rill::OfflineImageCache::directoryFor(cache, dbPath));
+    rill::OfflineImageCache offlineImages(store, &nam, rill::OfflineImageCache::directoryFor(cache, library.path()));
     AppController controller(store, engine, settings, theme, &extractor, &nam);
     controller.ensureDefaultAccounts();
     controller.setOfflineImages(&offlineImages);

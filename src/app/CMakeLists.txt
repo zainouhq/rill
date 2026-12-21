@@ -7,7 +7,7 @@ qt_add_library(rillapp STATIC
     LaunchArgument.h LaunchArgument.cpp
     Providers.h
     Settings.h Settings.cpp
-    SingleInstance.h SingleInstance.cpp
+    LibraryPath.h SingleInstance.h SingleInstance.cpp
 )
 if(WIN32)
     target_sources(rillapp PRIVATE SingleInstanceWindows.cpp)

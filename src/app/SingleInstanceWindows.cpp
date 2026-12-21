@@ -1,9 +1,14 @@
 #include "SingleInstance.h"
+#include "FilePermissions.h"
+#include "LibraryPath.h"
 #include "WindowsUser.h"
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFileInfo>
 #include <QLocalSocket>
+#include <QLockFile>
+#include <QSaveFile>
+#include <QStandardPaths>
 
 namespace {
 QString digest(const QByteArray& bytes) {
@@ -15,6 +20,20 @@ QString fileId(HANDLE file) {
     if (!GetFileInformationByHandleEx(file, FileIdInfo, &info, sizeof info)) return {};
     const QByteArray id(reinterpret_cast<const char*>(info.FileId.Identifier), sizeof info.FileId.Identifier);
     return QString::number(info.VolumeSerialNumber, 16) + '-' + QString::fromLatin1(id.toHex());
+}
+
+QString pathId(const QString& path) {
+    const auto native = QDir::toNativeSeparators(path);
+    HANDLE file = CreateFileW(qUtf16Printable(native), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                              nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return {};
+    const auto close = qScopeGuard([&] { CloseHandle(file); });
+    return fileId(file);
+}
+
+QString& pathRoot() {
+    static QString root = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    return root;
 }
 
 // The name exists exactly while a process holds its handle. Named pipes alone allow
@@ -31,6 +50,55 @@ SingleInstance::Role takeLock(const QString& name, HANDLE& handle, QString& erro
     handle = nullptr;
     return SingleInstance::Forward;
 }
+}
+
+void LibraryPath::setRootForTesting(const QString& path) { pathRoot() = path; }
+
+LibraryPath::LibraryPath(const QString& path) {
+    if (path == ":memory:") { m_path = path; return; }
+    // Both read-only snapshots and writers can be first. Publish the exact
+    // pathname before SQLite can create a journal. Only this brief decision
+    // needs serialization; readers never wait for a refresh to finish.
+    m_error = QStringLiteral("Cannot identify the library.");
+    const auto id = pathId(path);
+    if (id.isEmpty()) return;
+    m_error = QStringLiteral("Cannot reserve the library's SQLite journal path.");
+    const auto root = pathRoot() + "/library-paths";
+    if (pathRoot().isEmpty() || !QDir().mkpath(root)) return;
+    const auto record = root + '/' + id;
+    QLockFile gate(record + ".lock");
+    if (!gate.tryLock(5000)) return;
+    if (!QFileInfo::exists(record)) {
+        const auto canonical = QFileInfo(path).canonicalFilePath();
+        if (canonical.isEmpty() || pathId(canonical) != id) return;
+        const auto bytes = canonical.toUtf8();
+        QSaveFile out(record);
+        if (!out.open(QIODevice::WriteOnly) || out.write(bytes) != bytes.size() || !out.commit()
+            || !rill::restrictToOwner(record)) return;
+    }
+    // Retain both handles without delete sharing. A stale record must never
+    // redirect a connection to a replacement file at the previous name.
+    m_record.setFileName(record);
+    if (!m_record.open(QIODevice::ReadOnly) || m_record.size() > 4 * 32768) return;
+    const auto selected = QString::fromUtf8(m_record.readAll());
+    m_error = QStringLiteral("The recorded library path no longer identifies this file. Restore the original library and journal.");
+    if (!QDir::isAbsolutePath(selected)) return;
+    m_database.setFileName(selected);
+    if (!m_database.open(QIODevice::ReadOnly) || pathId(selected) != id) return;
+    m_path = selected;
+    m_error.clear();
+}
+
+LibraryPath::~LibraryPath() {
+    if (m_path.isEmpty() || !m_record.isOpen()) return;
+    const auto record = m_record.fileName();
+    QLockFile gate(record + ".lock");
+    if (!gate.tryLock(5000)) return;
+    m_record.close();
+    // An open reader keeps its own handle. A crash or an uncheckpointed
+    // commit keeps the record so recovery through any link uses the same WAL.
+    if (QFileInfo(m_path + "-wal").size() == 0 && QFileInfo(m_path + "-journal").size() == 0)
+        DeleteFileW(qUtf16Printable(QDir::toNativeSeparators(record)));
 }
 
 void SingleInstance::CloseHandle::operator()(void* handle) const { ::CloseHandle(handle); }
@@ -89,12 +157,7 @@ SingleInstance::Role SingleInstance::tryListen() {
 
 QString SingleInstance::libraryIdentity(const QString& databasePath) {
     const QString path = QDir::toNativeSeparators(QFileInfo(databasePath).absoluteFilePath());
-    HANDLE file = CreateFileW(qUtf16Printable(path), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                              nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file != INVALID_HANDLE_VALUE) {
-        Handle opened(file);
-        if (const auto id = fileId(file); !id.isEmpty()) return id;
-    }
+    if (const auto id = pathId(path); !id.isEmpty()) return id;
     // Keep distinct spellings separate until the file exists. Windows allows
     // case-sensitive directories, and a launch line has no library ID.
     return path;
