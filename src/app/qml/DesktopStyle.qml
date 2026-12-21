@@ -48,6 +48,9 @@ QtObject {
         font.family: desktop.uiFamily
         font.pixelSize: desktop.px(desktop.nativeUi ? 13 : 12)
     }
+    // One box for a feed in the sidebar and beside its articles. Large type leaves the
+    // narrowest list little room for a title, so the box stops growing before the text does.
+    readonly property int feedIconSize: Math.min(24, fit(macOS ? 22 : 18))
     readonly property int metadataHeight: Math.max(fit(14), Math.ceil(metadata.height))
     readonly property int rowTextHeight: metadataHeight + Math.ceil(title.height) +
                                          Math.ceil(Math.max(title.height, label.height)) + 8

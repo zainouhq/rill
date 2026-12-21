@@ -23,7 +23,7 @@ Item {
     readonly property bool isFeed: model.kind === "feed"
     readonly property bool isTag: model.kind === "tag"
     // Leave space for the label and badge even at the deepest supported level.
-    readonly property real indent: Math.min(Math.max(0, model.depth - 1) * 20, Math.max(0, width - badge.width - 60 - Style.px(36)))
+    readonly property real indent: Math.min(Math.max(0, model.depth - 1) * 20, Math.max(0, width - badge.width - 44 - Style.desktop.feedIconSize - Style.px(36)))
     readonly property bool macHeader: isAccount && Style.desktop.macOS
     height: macHeader ? Style.fit(79) : isAccount ? Style.fit(50)
             : Style.desktop.macOS ? Style.fit(isFolder ? 39 : 33)
@@ -69,30 +69,14 @@ Item {
         border.color: Theme.accent
     }
 
-    // Keep a feed's own colors. A missing or unreadable image falls back to RSS.
-    Image {
-        id: favicon
-        anchors.centerIn: symbol
-        width: Style.desktop.macOS ? Style.fit(20) : 14; height: width
-        source: {
-            if (!row.isFeed || !row.model.iconPath) return ""
-            // The cache path is a filename, including any literal %, # or ? in the profile directory.
-            const path = encodeURI(row.model.iconPath).replace(/#/g, "%23").replace(/\?/g, "%3F")
-            return (path.startsWith("/") ? "file://" : "file:///") + path
-        }
-        visible: status === Image.Ready && !row.model.hasError
-        sourceSize: Qt.size(width * 2, height * 2)
-        Accessible.ignored: true
-    }
     Icon {
         id: symbol
         x: (row.isFolder ? 12 : 16) + row.indent
         anchors.verticalCenter: parent.verticalCenter
-        visible: ready && !favicon.visible
-        size: row.isFolder ? 14 : Style.desktop.macOS && row.isFeed ? Style.fit(20) : 16
+        visible: ready && !row.isFeed
+        size: row.isFolder ? 14 : row.isFeed ? Style.desktop.feedIconSize : 16
         source: {
             if (row.isFolder) return Icons.chevronRight
-            if (row.isFeed) return row.model.hasError ? Icons.warning : Icons.rss
             if (row.isTag) return Icons.tag
             if (row.model.kind === "smart")
                 return row.model.viewKind === 2 ? Icons.bookmark : row.model.viewKind === 6 ? Icons.clock : Icons.inbox
@@ -107,6 +91,15 @@ Item {
         Accessible.name: row.isFolder ? (row.model.expanded ? "Collapse " : "Expand ") + row.model.title : ""
         Accessible.onPressAction: if (row.isFolder && row.index >= 0 && enabled && visible) row.toggled()
         TapHandler { enabled: row.isFolder; gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: row.toggled() }
+    }
+    FeedIcon {
+        objectName: "feedIcon"
+        anchors.centerIn: symbol
+        visible: row.isFeed
+        path: row.isFeed ? row.model.iconPath || "" : ""
+        failing: row.model.hasError
+        surface: row.surface
+        symbolColor: symbol.color
     }
     Text {
         objectName: "sidebarLabel"
