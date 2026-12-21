@@ -90,7 +90,7 @@ TestCase {
                 checkPosition()
                 compare(App.unreadCountInView(5, bulkFeed), 800)
             }
-            compare(Math.floor(rows.height / rows.currentItem.height), 9)
+            compare(Math.floor(rows.height / rows.currentItem.height), Style.desktop.windows ? 8 : 9)
             keyClick(Qt.Key_J)
             compare(win.currentArticleId, nextId)
         } finally {
@@ -100,9 +100,13 @@ TestCase {
         }
     }
 
-    function test_tabThenNavigate() {
+    function test_tabThenNavigate_data() {
+        return [{tag: "host"}, {tag: "windows", windows: true}]
+    }
+    function test_tabThenNavigate(data) {
         const motion = App.settings.reduceMotion
         try {
+            if (data.windows) windowsPreview = true
             App.settings.reduceMotion = true
             const win = makeWin(1100, true)
             activate(win)
@@ -139,6 +143,7 @@ TestCase {
             verify(!list.searchOpen && list.activeFocus)
         } finally {
             App.settings.reduceMotion = motion
+            windowsPreview = false
         }
     }
 
@@ -174,7 +179,7 @@ TestCase {
             const click = (parent, name) => {
                 const button = findChild(parent, name)
                 verify(button && button.enabled && button.visible, name)
-                const rect = button.mapToItem(win.contentItem, 0, 0, button.width, button.height)
+                const rect = button.mapToItem(null, 0, 0, button.width, button.height)
                 verify(rect.x >= 0 && rect.x + rect.width <= win.width && rect.y >= 0 && rect.y + rect.height <= win.height)
                 verify(rect.width >= 24 && rect.height >= 24 && button.Accessible.name.length > 0)
                 mouseClick(button)
@@ -1483,6 +1488,106 @@ TestCase {
     property bool windowsPreview: false
     Binding { target: Style.desktop; property: "platform"; value: "windows"; when: tc.windowsPreview }
 
+    function test_windowsCommands() {
+        const motion = App.settings.reduceMotion
+        const bionic = App.settings.bionic
+        let win
+        try {
+            windowsPreview = true
+            App.settings.reduceMotion = true
+            const url = "https://example.test/commands"
+            const story = TestSeed.addArticle("Windows commands", "<p>Original text</p>", url)
+            bulkFeed = App.articleDetails(story).feedId
+            verify(TestSeed.cacheReader(story, url, "<p>Reader text</p>"))
+            win = makeWin(1280, true)
+            activate(win)
+            win.showArticle(story)
+            const view = win.parts.view
+            readers.waitForDocument(view)
+            const bar = findChild(view, "articleToolbar")
+            const command = caption => {
+                const text = findItem(bar, c => c instanceof Text && c.visible && c.text === caption)
+                verify(!!text && !text.truncated, caption)
+                const button = text.parent
+                verify(button.enabled && text.paintedWidth < button.width && text.paintedHeight <= button.height)
+                return button
+            }
+            const reader = command("Reader view"), star = command("Star"), save = command("Save")
+            mouseClick(reader)
+            tryVerify(() => view.readerView && reader.Accessible.checked)
+            readers.waitForDocument(view)
+            keyClick(Qt.Key_T)
+            tryVerify(() => !view.readerView && !reader.Accessible.checked)
+            readers.waitForDocument(view)
+            mouseClick(star)
+            tryVerify(() => App.articleDetails(story).isStarred && star.Accessible.checked)
+            keyClick(Qt.Key_S)
+            verify(!App.articleDetails(story).isStarred && !star.Accessible.checked)
+
+            const more = findChild(bar, "moreCommands")
+            const menu = findChild(bar, "commandMenu")
+            verify(!!menu && !!more && more.visible)
+            mouseClick(more)
+            tryVerify(() => win.menuOpen)
+            keyClick(Qt.Key_J)
+            keyClick(Qt.Key_S)
+            keyClick(Qt.Key_F, Qt.ControlModifier)
+            verify(!win.parts.list.searchOpen && !App.articleDetails(story).isStarred)
+            compare(win.currentArticleId, story)
+            keyClick(Qt.Key_Escape)
+            tryVerify(() => !win.menuOpen)
+            more.forceActiveFocus()
+            keyClick(Qt.Key_Return)
+            tryVerify(() => win.menuOpen)
+            const toggle = findChild(menu, "toggleBionic")
+            verify(!!toggle && toggle.visible && toggle.enabled)
+            tryVerify(() => menu.height >= toggle.height && toggle.height > 0)
+            mouseClick(toggle)
+            tryCompare(App.settings, "bionic", !bionic)
+            keyClick(Qt.Key_B, Qt.ShiftModifier)
+            compare(App.settings.bionic, bionic)
+
+            mouseClick(save)
+            App.selectView(2, 0)
+            tryCompare(App.articles, "count", 1)
+            const saved = App.articles.articleIdAt(0)
+            compare(App.articleDetails(saved).url, url)
+            keyClick(Qt.Key_L)
+            compare(App.articles.count, 1)
+            compare(App.articles.articleIdAt(0), saved)
+            mouseClick(more)
+            tryVerify(() => win.menuOpen)
+            win.showArticle(saved)
+            tryVerify(() => !win.menuOpen)
+            verify(findChild(bar, "tagsButton").visible && findChild(bar, "highlightButton").visible)
+            for (const w of [1280, 700, 480]) {
+                win.width = w
+                win.ensureFocusVisible(3)
+                tryCompare(win, "width", w)
+                verify(TestSeed.setTheme(w === 700, w === 1280 ? 12 : 20))
+                tryVerify(() => bar.width <= w && bar.width >= 400)
+                verify(waitForRendering(bar))
+                const bounds = []
+                for (const group of bar.children) for (const button of group.children) {
+                    if (!button.visible || !button.label) continue
+                    const rect = button.mapToItem(bar, 0, 0, button.width, button.height)
+                    verify(rect.width >= 28 && rect.height >= 28 && rect.x >= 0 && rect.x + rect.width <= bar.width)
+                    for (const other of bounds)
+                        verify(other.x + other.width <= rect.x || rect.x + rect.width <= other.x, button.label)
+                    bounds.push(rect)
+                }
+                verify(bounds.length >= 5 && more.visible)
+            }
+        } finally {
+            if (win) win.currentArticleId = 0
+            TestSeed.clearReadLater()
+            App.settings.reduceMotion = motion
+            App.settings.bionic = bionic
+            TestSeed.setTheme(true, 12)
+            windowsPreview = false
+        }
+    }
+
     function test_windowsCaptionHitTargets() {
         const motion = App.settings.reduceMotion
         try {
@@ -1491,13 +1596,18 @@ TestCase {
             const win = makeWin(844, true)
             activate(win)
             const list = win.parts.list
-            function checkFrame(maximized) {
-                const search = findChild(win.header, "titleSearch")
-                tryVerify(() => search && search.visible && search.enabled)
+            function checkFrame(maximized, fallbackInput = null) {
+                const search = fallbackInput || findChild(win.header, "titleSearch")
+                tryVerify(() => search && search.visible && search.enabled && search.width > 0)
+                verify(waitForRendering(search))
                 const center = search.mapToItem(null, search.width / 2, search.height / 2)
-                verify(Math.abs(center.x - win.width / 2) <= 1)
-                verify(search.width >= 260 && search.height >= 32)
-                verify(search.x >= 160 && win.width - search.x - search.width >= 160)
+                if (fallbackInput) {
+                    verify(!win.header.visible && within(search, list))
+                } else {
+                    verify(Math.abs(center.x - win.width / 2) <= 1)
+                    verify(search.width >= 260 && search.height >= 32)
+                    verify(search.x >= 160 && win.width - search.x - search.width >= 160)
+                }
                 verify(!(win.flags & Qt.FramelessWindowHint))
                 if (Qt.platform.os === "windows") {
                     const hits = TestSeed.captionHits(win, center)
@@ -1524,6 +1634,16 @@ TestCase {
                 compare(win.activeFocusItem, input)
             }
             keyClick(Qt.Key_F, Qt.ControlModifier)
+            compare(win.activeFocusItem, input)
+            compare(input.selectedText, "a/")
+            win.width = 480
+            tryCompare(win, "width", 480)
+            checkFrame(false, input)
+            compare(win.activeFocusItem, input)
+            compare(input.selectedText, "a/")
+            win.width = 844
+            tryCompare(win, "width", 844)
+            checkFrame(false)
             compare(win.activeFocusItem, input)
             compare(input.selectedText, "a/")
             mouseClick(findChild(search, "exactSearch"))
@@ -1694,7 +1814,7 @@ TestCase {
         unread.Accessible.pressAction()
         compare(App.viewMode, 0)
         for (const name of ["openSettings", "addSubscription", "refreshAll", "openSearch"]) {
-            const action = findChild(win.contentItem, name)
+            const action = findChild(win.contentItem, name) || findChild(win.header, name)
             verify(!action.enabled)
             action.Accessible.pressAction()
             verify(settings.open && !win.parts.list.searchOpen)

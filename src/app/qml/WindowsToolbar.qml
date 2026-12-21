@@ -5,7 +5,9 @@ Rectangle {
     id: bar
     required property bool searching
     readonly property int clearance: Math.max(176, caption.buttonWidth + 32)
-    readonly property bool fits: width >= Math.max(700, 2 * clearance + Style.fit(260))
+    // ApplicationWindow updates the header's width during layout, after it
+    // has read the header height. Use the actual window width for both modes.
+    readonly property bool fits: Window.window !== null && Window.window.width >= Math.max(700, 2 * clearance + Style.fit(260))
     readonly property bool requested: Style.desktop.windows && fits
     readonly property bool dark: Theme.dark
     readonly property real scaleFactor: Screen.devicePixelRatio

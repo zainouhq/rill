@@ -6,6 +6,8 @@ Item {
     id: button
     property url iconSource
     property string glyph: ""
+    property bool textBesideIcon: false
+    readonly property int labeledWidth: Math.ceil(glyphText.implicitWidth) + Math.min(Style.fit(18), 22) + 22
     property alias font: glyphText.font
     property string label: ""
     property bool active: false
@@ -68,6 +70,7 @@ Item {
     Icon {
         id: icon
         anchors.centerIn: parent
+        anchors.horizontalCenterOffset: button.textBesideIcon ? -(glyphText.implicitWidth + 6) / 2 : 0
         size: Math.min(Style.fit(18), 22, button.width, button.height)
         source: button.iconSource
         color: glyphText.color
@@ -75,9 +78,10 @@ Item {
     }
     Text {
         id: glyphText
-        visible: !icon.ready
+        visible: !icon.ready || button.textBesideIcon
         Accessible.ignored: true
         anchors.centerIn: parent
+        anchors.horizontalCenterOffset: button.textBesideIcon && icon.ready ? (icon.size + 6) / 2 : 0
         width: button.wrapText ? Math.max(0, button.width - 16) : implicitWidth
         wrapMode: button.wrapText ? Text.Wrap : Text.NoWrap
         horizontalAlignment: Text.AlignHCenter

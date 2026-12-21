@@ -74,12 +74,23 @@ Item {
         Rectangle {
             id: fill
             anchors.fill: parent
+            anchors.leftMargin: Style.desktop.windows ? 6 : 0
+            anchors.rightMargin: anchors.leftMargin
             radius: Style.desktop.selectionRadius
             color: Style.rowFill(row.selected, row.focused, hover.hovered)
             Behavior on color { ColorAnimation { duration: Style.d(Style.hover) } }
         }
         HoverHandler { id: hover }
-        FocusInset { objectName: "storyEdge"; rowEdge: true; active: row.focused; color: row.accent }
+        FocusInset {
+            objectName: "storyEdge"
+            rowEdge: true
+            active: row.focused
+            color: row.accent
+            anchors.leftMargin: Style.desktop.windows ? fill.x : 0
+            height: Style.desktop.windows ? Math.round(parent.height * 0.44) : parent.height
+            anchors.topMargin: Math.floor((parent.height - height) / 2)
+            radius: Style.desktop.windows ? width / 2 : 0
+        }
 
         Rectangle {
             objectName: "unreadDot"

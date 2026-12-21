@@ -6,6 +6,7 @@ Rectangle {
     id: pane
     color: Theme.background
     property bool paneFocused: false
+    readonly property bool menuOpen: toolbar.menuOpen
     property var articleId: 0
     property var info: ({})
     // Deleted or pruned while open: nothing to show or act on until the next selection.

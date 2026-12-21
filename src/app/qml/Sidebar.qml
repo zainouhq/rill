@@ -6,6 +6,7 @@ Rectangle {
     id: pane
     color: Theme.darkBackground
     property bool paneFocused: false
+    property Item nextControl
     property alias currentRow: list.currentIndex
     signal refreshRequested()
     signal subscribeRequested()
@@ -112,6 +113,12 @@ Rectangle {
     Keys.onShortcutOverride: event => { if (reordering || (pendingDrag && event.key === Qt.Key_Escape)) event.accepted = true }
     Keys.onPressed: event => {
         if (pendingDrag && event.key === Qt.Key_Escape) { cancelMove(); event.accepted = true; return }
+        // A window header comes before the sidebar in Qt's default tab chain.
+        if (pane.activeFocus && nextControl && !reordering && event.key === Qt.Key_Tab && !event.modifiers) {
+            refresh.forceActiveFocus(Qt.TabFocusReason)
+            event.accepted = true
+            return
+        }
         if (!reordering && !pendingDrag && Style.isMenuKey(event)) {
             event.accepted = openMenu(list.currentIndex, true)
             return
@@ -397,6 +404,7 @@ Rectangle {
     ToolButton {
         id: settings
         objectName: "openSettings"
+        KeyNavigation.tab: pane.nextControl
         anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
         visible: !pane.picking
         height: Style.navigationFooterHeight

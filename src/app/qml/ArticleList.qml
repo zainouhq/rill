@@ -24,6 +24,7 @@ Rectangle {
     property alias searchOpen: search.open
     property alias searchText: search.text
     property Item searchHost
+    property alias searchButton: openSearch
     property alias viewSwitch: viewSwitch
     readonly property int currentIndex: list.currentIndex
     signal articleActivated(var id)

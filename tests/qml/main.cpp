@@ -21,7 +21,6 @@
 #include <QPointer>
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
-#include <dwmapi.h>
 #endif
 #include "store/Store.h"
 #include "sync/SyncEngine.h"
@@ -196,27 +195,36 @@ public:
     // Explorer displayed its snap flyout or the desktop received a drag.
     Q_INVOKABLE QVariantMap captionHits(QQuickWindow* window, QPointF search) const {
         const auto hwnd = reinterpret_cast<HWND>(window->winId());
-        RECT outer{}, buttons{};
+        RECT outer{};
         POINT origin{};
-        if (!GetWindowRect(hwnd, &outer) || !ClientToScreen(hwnd, &origin)
-            || FAILED(DwmGetWindowAttribute(hwnd, DWMWA_CAPTION_BUTTON_BOUNDS, &buttons, sizeof(buttons)))
-            || buttons.right <= buttons.left || buttons.bottom <= buttons.top) return {};
+        if (!GetWindowRect(hwnd, &outer) || !ClientToScreen(hwnd, &origin)) return {};
         const auto hit = [hwnd](int x, int y) {
             return int(SendMessageW(hwnd, WM_NCHITTEST, 0, MAKELPARAM(x, y)));
         };
-        const int right = outer.left + buttons.right;
-        const int cy = outer.top + (buttons.top + buttons.bottom) / 2;
-        const int unit = (buttons.right - buttons.left) / 6;
+        // The three native targets are not equal thirds of the DWM bounds.
+        // Require a useful width across two rows inside the actual caption.
+        const UINT dpi = GetDpiForWindow(hwnd);
+        const int top = outer.top + GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi)
+                        + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+        const int height = GetSystemMetricsForDpi(SM_CYCAPTION, dpi);
+        const int step = MulDiv(2, dpi, 96);
+        QHash<int, int> widths;
+        for (int offset = 0; offset < MulDiv(180, dpi, 96); offset += step) {
+            const int cx = outer.right - offset;
+            const int code = hit(cx, top + height / 3);
+            if (code == hit(cx, top + 2 * height / 3)) widths[code] += step;
+        }
+        const int minimum = MulDiv(20, dpi, 96);
         const qreal scale = window->devicePixelRatio();
         const int x = origin.x + qRound(search.x() * scale);
         const int y = origin.y + qRound(search.y() * scale);
         const auto styles = GetWindowLongPtrW(hwnd, GWL_STYLE);
         return {{"systemFrame", (styles & WS_OVERLAPPEDWINDOW) == WS_OVERLAPPEDWINDOW},
-                {"minimize", hit(right - 5 * unit, cy) == HTMINBUTTON},
-                {"maximize", hit(right - 3 * unit, cy) == HTMAXBUTTON},
-                {"close", hit(right - unit, cy) == HTCLOSE},
+                {"minimize", widths[HTMINBUTTON] >= minimum},
+                {"maximize", widths[HTMAXBUTTON] >= minimum},
+                {"close", widths[HTCLOSE] >= minimum},
                 {"search", hit(x, y) == HTCLIENT},
-                {"drag", hit(origin.x + qRound(96 * scale), y) == HTCAPTION},
+                {"drag", hit(origin.x + qRound(96 * scale), top + height / 2) == HTCAPTION},
                 {"resize", hit(x, outer.top + 1) == HTTOP}};
     }
 #endif

@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Controls.Basic as Controls
 import Rill
 
 Rectangle {
@@ -13,10 +14,20 @@ Rectangle {
     property bool readerLoading: false
     property bool bionic: false
     property real columnInset: 20
+    readonly property bool windows: Style.desktop.windows
+    readonly property bool menuOpen: overflow.visible
+    onTargetGenerationChanged: overflow.close()
+    onEnabledChanged: if (!enabled) overflow.close()
+    onVisibleChanged: if (!visible) overflow.close()
     // Keep the command groups over the article where there is room. At the
     // smallest pane size the saved-story actions still need their full targets.
-    readonly property real inset: Math.max(0, Math.min(columnInset, (width - actions.width - links.width - 24) / 2))
-    readonly property int gap: width < 440 ? 4 : 10
+    readonly property real inset: windows ? 12 : Math.max(0, Math.min(columnInset, (width - actions.width - links.width - 24) / 2))
+    readonly property int gap: windows || width < 440 ? 4 : 10
+    // Measure the labels before showing them. Reserve the separator, the two
+    // command groups and all saved-story targets even at the smallest width.
+    readonly property int otherButtons: info.saved === true ? 6 : 4
+    readonly property bool showLabels: windows && width >= reader.labeledWidth + star.labeledWidth + save.labeledWidth
+                                     + otherButtons * (32 + gap) + 2 * inset + 2 * gap + 10 + 12
     signal readerToggled()
     signal bionicToggled()
     signal starToggled()
@@ -33,6 +44,9 @@ Rectangle {
 
     component StoryButton: ToolButton {
         targetGeneration: bar.targetGeneration
+        textBesideIcon: bar.showLabels && glyph !== "" && iconSource.toString() !== ""
+        width: textBesideIcon ? labeledWidth : bar.windows ? 32 : 28
+        height: bar.windows ? Math.max(32, Math.ceil(Style.desktop.title.height) + 4) : 28
     }
     component StoryToggle: StoryButton {
         Accessible.role: Accessible.CheckBox
@@ -44,28 +58,46 @@ Rectangle {
         id: actions
         anchors { left: parent.left; leftMargin: bar.inset; verticalCenter: parent.verticalCenter }
         spacing: bar.gap
-        StoryToggle { iconSource: Icons.reader; label: "Reader View (T)"; active: bar.readerView; enabled: !bar.readerLoading; onClicked: bar.readerToggled() }
-        StoryToggle { iconSource: Icons.bionic; label: "Bionic Reading (Shift+B)"; active: bar.bionic; onClicked: bar.bionicToggled() }
+        StoryToggle {
+            id: reader
+            iconSource: Icons.reader
+            glyph: bar.windows ? "Reader view" : ""
+            label: "Reader View (T)"
+            active: bar.readerView
+            enabled: !bar.readerLoading
+            onClicked: bar.readerToggled()
+        }
+        StoryToggle { id: bionicButton; visible: !bar.windows; iconSource: Icons.bionic; label: "Bionic Reading (Shift+B)"; active: bar.bionic; onClicked: bar.bionicToggled() }
         Item {
-            width: 10; height: 28
+            width: 10; height: bar.windows ? reader.height : 28
             Rectangle { anchors.centerIn: parent; width: 1; height: 18; color: Theme.withAlpha(Theme.foreground, Style.borderAlpha) }
         }
         StoryToggle {
+            id: star
             readonly property bool allowed: bar.info.canStar === true
             enabled: allowed
             iconSource: bar.info.isStarred ? Icons.star : Icons.starOutline
+            glyph: bar.windows ? "Star" : ""
             label: allowed ? "Star (S)" : "Starring unavailable for this account"
             active: bar.info.isStarred === true
             onClicked: bar.starToggled()
         }
         StoryButton {
+            id: mark
+            parent: bar.windows ? links : actions
             readonly property bool allowed: bar.info.canMarkRead === true
             enabled: allowed
             iconSource: bar.info.isRead ? Icons.circle : Icons.check
             label: !allowed ? "Read changes unavailable for this account" : bar.info.isRead ? "Mark unread (M)" : "Mark read (M)"
             onClicked: bar.readToggled()
         }
-        StoryButton { iconSource: Icons.bookmark; label: "Read Later (L)"; onClicked: bar.readLaterRequested() }
+        StoryButton {
+            id: save
+            iconSource: Icons.bookmark
+            glyph: bar.windows ? "Save" : ""
+            label: "Read Later (L)"
+            onClicked: bar.readLaterRequested()
+        }
         StoryButton { objectName: "tagsButton"; visible: bar.info.saved === true; iconSource: Icons.tag; label: "Tags (G)"; onClicked: bar.tagsRequested() }
         StoryButton { objectName: "highlightButton"; visible: bar.info.saved === true; iconSource: Icons.highlight; label: "Highlight the selection (H) · all highlights (Shift+H)"; onClicked: bar.highlightRequested() }
     }
@@ -73,8 +105,32 @@ Rectangle {
         id: links
         anchors { right: parent.right; rightMargin: bar.inset; verticalCenter: parent.verticalCenter }
         spacing: bar.gap
-        StoryButton { iconSource: Icons.link; label: "Copy link (Shift+C)"; onClicked: bar.copyRequested() }
+        StoryButton { id: copy; iconSource: Icons.link; label: "Copy link (Shift+C)"; onClicked: bar.copyRequested() }
         StoryButton { iconSource: Icons.external; label: "Open in browser (V) · background (B)"; onClicked: bar.openRequested(false) }
+        StoryButton {
+            id: more
+            objectName: "moreCommands"
+            visible: bar.windows
+            glyph: "…"
+            label: "More article commands"
+            onClicked: overflow.popup(more, more.LayoutMirroring.enabled ? 0 : width - overflow.width, height)
+        }
+    }
+    Controls.Menu {
+        id: overflow
+        objectName: "commandMenu"
+        modal: true
+        width: Style.fit(244)
+        background: Rectangle { radius: 5; color: Theme.lighterBackground; border.color: Style.divider }
+        MenuEntry {
+            objectName: "toggleBionic"
+            icon.source: bionicButton.iconSource
+            text: (bar.bionic ? "Disable " : "Enable ") + bionicButton.label
+            onTriggered: bionicButton.clicked()
+        }
+        MenuEntry { icon.source: mark.iconSource; text: mark.label; enabled: mark.enabled; onTriggered: mark.clicked() }
+        MenuEntry { icon.source: copy.iconSource; text: copy.label; onTriggered: copy.clicked() }
+        MenuEntry { icon.source: Icons.external; text: "Open in background (B)"; onTriggered: bar.openRequested(true) }
     }
     Text {
         anchors { left: actions.right; right: links.left; margins: 8; verticalCenter: parent.verticalCenter }

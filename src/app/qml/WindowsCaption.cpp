@@ -17,17 +17,17 @@ public:
 
     HWND hwnd = nullptr;
     QPointer<QQuickItem> search;
-    bool extended = false;
+    int topMargin = 0;
 
     bool nativeEventFilter(const QByteArray&, void* message, qintptr* result) override {
         const auto* msg = static_cast<MSG*>(message);
         if (msg->hwnd != hwnd || !hwnd) return false;
         if (msg->message == WM_NCDESTROY) {
             hwnd = nullptr;
-            extended = false;
+            topMargin = 0;
             return false;
         }
-        if (!extended || !search || !search->window()) return false;
+        if (!topMargin) return false;
         if (msg->message == WM_NCCALCSIZE && msg->wParam) {
             auto& client = reinterpret_cast<NCCALCSIZE_PARAMS*>(msg->lParam)->rgrc[0];
             const RECT outer = client;
@@ -44,7 +44,7 @@ public:
             *result = hit;
             return true;
         }
-        if (msg->message != WM_NCHITTEST) return false;
+        if (msg->message != WM_NCHITTEST || !search || !search->window()) return false;
         POINT point{GET_X_LPARAM(msg->lParam), GET_Y_LPARAM(msg->lParam)};
         RECT client{};
         if (!ScreenToClient(hwnd, &point) || !GetClientRect(hwnd, &client) || !PtInRect(&client, point))
@@ -75,24 +75,33 @@ bool WindowsCaption::configure(QQuickItem* search, bool requested, bool dark) {
     RECT buttons{};
     const bool measured = SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CAPTION_BUTTON_BOUNDS, &buttons, sizeof(buttons)))
                        && buttons.right > buttons.left;
-    const auto width = qCeil((measured ? buttons.right - buttons.left : 144.0 * GetDpiForWindow(hwnd) / 96)
+    const UINT dpi = GetDpiForWindow(hwnd);
+    const auto width = qCeil((measured ? buttons.right - buttons.left : 144.0 * dpi / 96)
                              / window->devicePixelRatio());
     if (m_buttonWidth != width) {
         m_buttonWidth = width;
         emit buttonWidthChanged();
     }
-    if (requested == m_frame->extended) return requested;
-
-    const MARGINS margins{0, 0, requested ? 1 : 0, 0};
-    if (FAILED(DwmExtendFrameIntoClientArea(hwnd, &margins)) && requested) return false;
+    // DWM clips the system buttons (including their hit targets) to this
+    // margin. Use the complete native caption, even at fractional DPI.
+    const int top = requested ? GetSystemMetricsForDpi(SM_CYCAPTION, dpi)
+                                + GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi)
+                                + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi) : 0;
+    const int previous = m_frame->topMargin;
+    if (top == previous) return top > 0;
+    const MARGINS margins{0, 0, top, 0};
+    if (FAILED(DwmExtendFrameIntoClientArea(hwnd, &margins)) && top) return previous > 0;
+    m_frame->topMargin = top;
+    if (previous && top) return true; // changed DPI, same client layout
     const QSize size = window->size();
-    m_frame->extended = requested;
     if (!SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
                       SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)) {
-        m_frame->extended = !requested;
-        return m_frame->extended;
+        const MARGINS restore{0, 0, previous, 0};
+        DwmExtendFrameIntoClientArea(hwnd, &restore);
+        m_frame->topMargin = previous;
+        return previous > 0;
     }
     if (!IsZoomed(hwnd) && !IsIconic(hwnd) && window->size() != size)
         window->resize(size);
-    return requested;
+    return top > 0;
 }

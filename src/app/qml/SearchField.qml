@@ -24,6 +24,8 @@ Rectangle {
         color: Theme.brightForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13)
         Accessible.name: "Search"
         selectionColor: Theme.selection; selectedTextColor: Theme.brightForeground
+        // Qt briefly clears activeFocus when the same field changes parent.
+        persistentSelection: Style.desktop.windows
         clip: true
         enabled: field.open      // a collapsed field must not keep focus or swallow keystrokes
         activeFocusOnTab: true
