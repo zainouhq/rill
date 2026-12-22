@@ -4704,6 +4704,25 @@ private slots:
             QCOMPARE(e.store.accounts().size(), count);
         }
     }
+    // Setup refuses credentials in the address, but an account saved with them keeps working.
+    void freshRssAddressWithCredentials() {
+        Env e;
+        FakeGReaderServer srv;
+        auto address = srv.baseUrl();
+        address.replace("://", "://proxy:p%40ss@");
+        QSignalSpy failed(&e.c, &AppController::accountSetupFailed);
+        QSignalSpy ok(&e.c, &AppController::accountSetupSucceeded);
+        e.c.addFreshRssAccount("New", address, "me@example.com", "secret");
+        QTRY_COMPARE(failed.size(), 1);
+        QVERIFY(failed.first().first().toString().contains("without credentials"));
+        QCOMPARE(srv.loginCalls, 0);
+
+        AccountRecord saved; saved.kind = "freshrss"; saved.name = "FR"; saved.endpoint = address; saved.username = "me@example.com";
+        const auto id = rill::AccountFixture::insert(e.store, saved);
+        e.c.reloginAccount(id, "secret");
+        QTRY_COMPARE(ok.size(), 1);
+        QCOMPARE(e.store.account(id)->authToken, "AUTHTOKEN");
+    }
     void addFreshRssAccountStoresTokenNotPassword() {
         Env e;
         FakeGReaderServer srv;
