@@ -63,8 +63,10 @@ AppController::AppController(Store& store, SyncEngine& engine, Settings& setting
         if (error.isEmpty()) m_fullTextOfflineUntil.remove(accountId);   // reachable again, including after a key rotation
         const auto acc = m_store.account(accountId);
         if (!acc || accountId == m_rotatingMiniflux) return;   // removed or replaced while its sync was in flight: nothing was updated
-        setStatus(error.isEmpty() ? QStringLiteral("Updated %1 at %2").arg(acc->name, QDateTime::currentDateTime().toString("HH:mm"))
-                                  : QStringLiteral("%1: %2").arg(acc->name, error), !error.isEmpty());
+        // One account's success says nothing about another that still fails or waits for a sign-in.
+        const QString failure = error.isEmpty() ? accountFailure(accountId) : QStringLiteral("%1: %2").arg(acc->name, error);
+        setStatus(failure.isEmpty() ? QStringLiteral("Updated %1 at %2").arg(acc->name, QDateTime::currentDateTime().toString("HH:mm")) : failure,
+                  !failure.isEmpty());
         // Offline is reported once (spec §17: the footer's pending count carries it after that), not
         // with a toast on every cycle until the network comes back.
         const bool offline = error.startsWith("network:") || error.startsWith("keyring:");
@@ -124,6 +126,10 @@ AppController::AppController(Store& store, SyncEngine& engine, Settings& setting
     connect(&m_articles, &ArticleListModel::countChanged, this, &AppController::updateWelcome);
     connect(&m_engine, &SyncEngine::syncingChanged, this, &AppController::updateWelcome);
     updateWelcome();
+    connect(&m_store, &Store::accountsChanged, this, &AppController::updateFirstSync);
+    connect(&m_store, &Store::feedsChanged, this, &AppController::updateFirstSync);
+    connect(this, &AppController::accountFilterChanged, this, &AppController::updateFirstSync);
+    updateFirstSync();
     applySettings();
     updatePendingCount();
 }
@@ -221,6 +227,22 @@ void AppController::updateWelcome() {
     if (show == m_showWelcome) return;
     m_showWelcome = show;
     emit showWelcomeChanged();
+}
+
+void AppController::updateFirstSync() {
+    const auto accounts = m_store.accounts();
+    const auto waits = [](const AccountRecord& a) { return (a.kind == "freshrss" || a.kind == "miniflux") && !a.lastSyncAt; };
+    bool awaiting = std::any_of(accounts.cbegin(), accounts.cend(), [&](const AccountRecord& a) {
+        return waits(a) && (!m_accountFilter || a.id == m_accountFilter);
+    });
+    // Across all accounts, one that waits doesn't speak for others that have subscriptions. The footer has its error.
+    if (awaiting && !m_accountFilter)
+        awaiting = std::none_of(accounts.cbegin(), accounts.cend(), [&](const AccountRecord& a) {
+            return a.kind != "readlater" && !waits(a) && m_store.subscriptionCount(a.id) > 0;   // Read Later keeps a feed of its own
+        });
+    if (awaiting == m_awaitingFirstSync) return;
+    m_awaitingFirstSync = awaiting;
+    emit awaitingFirstSyncChanged();
 }
 
 bool AppController::hasSavedItems() const {
@@ -323,7 +345,9 @@ void AppController::selectView(int viewKind, const QVariant& idValue) {
 int AppController::adjacentFeedArticle(bool forward) {
     if (m_view.kind != ViewKind::Feed || !m_articles.atFeedEdge(forward)) return -1;
     const auto& rows = m_sidebar.rows();
-    const int from = m_sidebar.rowForView(int(m_view.kind), m_view.id);
+    int from = m_sidebar.rowForView(int(m_view.kind), m_view.id);
+    // The open feed's folder can be collapsed. Its row stands in for the feed.
+    if (from < 0) from = m_sidebar.hiddenParentRow(int(m_view.kind), m_view.id);
     if (from < 0) return -1;
     const auto account = rows[from].accountId;
     const int step = forward ? 1 : -1;
@@ -2166,6 +2190,10 @@ bool AppController::removeAccount(qint64 accountId) {
         return false;
     }
     if (m_accountFilter == accountId) setAccountFilter(0);
+    if (m_statusError) {      // it can be this account's
+        const QString failure = accountFailure();
+        setStatus(failure, !failure.isEmpty());
+    }
     if (acc->kind == "miniflux") forgetMinifluxKey(*acc);
     return true;
 }
@@ -2231,6 +2259,12 @@ void AppController::updatePendingCount(const QList<qint64>& removedIds) {
     if (n == m_pendingCount) return;
     m_pendingCount = n;
     emit pendingCountChanged();
+}
+
+QString AppController::accountFailure(qint64 except) const {
+    for (const auto& a : m_store.accounts())
+        if (a.id != except && !a.lastError.isEmpty()) return QStringLiteral("%1: %2").arg(a.name, a.lastError);
+    return {};
 }
 
 void AppController::setStatus(const QString& s, bool error) {

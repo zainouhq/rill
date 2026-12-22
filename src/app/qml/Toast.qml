@@ -55,7 +55,7 @@ Item {
         y: toast.shown ? 0 : height
         Behavior on opacity { NumberAnimation { duration: Style.d(Style.toast); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.almostLinear } }
         Behavior on y { NumberAnimation { duration: Style.d(Style.toast); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
-        Text { id: label; x: 14; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 28 - card.actionWidth; wrapMode: Text.Wrap; maximumLineCount: 4; elide: Text.ElideRight; text: toast.text; textFormat: Text.PlainText; color: Theme.foreground; font.family: Theme.fontFamily; font.pixelSize: Style.px(12) }
+        Text { id: label; x: 14; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 28 - card.actionWidth; wrapMode: Text.Wrap; maximumLineCount: 4; elide: Text.ElideRight; text: toast.text; textFormat: Text.PlainText; color: Theme.foreground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(12) }
         ToolButton {
             id: undo
             objectName: "undoMarkRead"

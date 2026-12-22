@@ -29,6 +29,7 @@ ApplicationWindow {
             visible: Style.desktop.macOS && !win.welcome
             listLeft: win.mode === 3 ? panes.paneX(2) : 0
             readerLeft: panes.paneX(3)
+            sidebarRight: win.mode === 2 ? panes.paneX(1) + panes.paneW(1) : width
             sidebarShown: panes.exposed.includes(1)
             listShown: panes.exposed.includes(2)
             readerShown: panes.exposed.includes(3)

@@ -67,7 +67,7 @@ Dialog {
         text: dlg.articleTitle
         textFormat: Text.PlainText
         elide: Text.ElideRight
-        color: dlg.bodyColor; font.family: Theme.fontFamily; font.pixelSize: Style.px(12)
+        color: dlg.bodyColor; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(12)
     }
     Flow {
         width: parent.width
@@ -75,7 +75,7 @@ Dialog {
         Text {
             visible: dlg.current.length === 0
             text: "No tags yet."
-            color: dlg.hintColor; font.family: Theme.fontFamily; font.pixelSize: Style.px(12)
+            color: dlg.hintColor; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(12)
         }
         Repeater {
             model: dlg.current
@@ -95,7 +95,7 @@ Dialog {
                     elide: Text.ElideRight
                     text: chip.modelData.label
                     textFormat: Text.PlainText
-                    color: Theme.brightForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(12)
+                    color: Theme.brightForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(12)
                 }
                 ToolButton {
                     id: remove
@@ -137,13 +137,13 @@ Dialog {
                     text: suggestion.modelData.label
                     textFormat: Text.PlainText
                     elide: Text.ElideRight
-                    color: Theme.brightForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(12)
+                    color: Theme.brightForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(12)
                 }
                 Text {
                     id: count
                     anchors { right: parent.right; rightMargin: 8; verticalCenter: parent.verticalCenter }
                     text: suggestion.modelData.items
-                    color: Style.readable(Theme.darkForeground, Qt.tint(Theme.darkBackground, suggestion.color)); font.family: Theme.fontFamily; font.pixelSize: Style.px(11)
+                    color: Style.readable(Theme.darkForeground, Qt.tint(Theme.darkBackground, suggestion.color)); font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(11)
                 }
                 HoverHandler { id: hover }
                 TapHandler { onTapped: { dlg.picked = suggestion.index; dlg.add(); field.focusInput() } }

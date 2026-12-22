@@ -60,7 +60,7 @@ Dialog {
                               + dlg.items + " move to “" + dlg.mergeLabel + "”. No article is deleted."
             : ""
         textFormat: Text.PlainText
-        color: dlg.bodyColor; font.family: Theme.fontFamily; font.pixelSize: Style.px(13); wrapMode: Text.WordWrap
+        color: dlg.bodyColor; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13); wrapMode: Text.WordWrap
     }
     Dialog.Feedback { id: error }
     buttons: [

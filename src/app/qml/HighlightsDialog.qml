@@ -129,7 +129,7 @@ Dialog {
         text: dlg.articleTitle
         textFormat: Text.PlainText
         elide: Text.ElideRight
-        color: Theme.foreground; font.family: Theme.fontFamily; font.pixelSize: Style.px(12)
+        color: Theme.foreground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(12)
     }
     Item {
         id: keys
@@ -166,7 +166,7 @@ Dialog {
         visible: dlg.ordered.length === 0
         text: "No highlights yet. Select text in the article and press H."
         wrapMode: Text.WordWrap
-        color: dlg.hintColor; font.family: Theme.fontFamily; font.pixelSize: Style.px(12)
+        color: dlg.hintColor; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(12)
     }
     Repeater {
         id: rowItems
@@ -187,7 +187,7 @@ Dialog {
                 topPadding: row.index > 0 ? 6 : 0
                 text: "Not found in the article's current text"
                 wrapMode: Text.WordWrap
-                color: Theme.brightForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(12); font.bold: true
+                color: Theme.brightForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(12); font.bold: true
             }
             Rectangle {
                 width: parent.width
@@ -207,7 +207,7 @@ Dialog {
                         text: "“" + row.modelData.quote + "”"
                         textFormat: Text.PlainText
                         wrapMode: Text.Wrap; maximumLineCount: 3; elide: Text.ElideRight
-                        color: Theme.brightForeground; font.family: Theme.fontFamily; font.pixelSize: Style.px(12)
+                        color: Theme.brightForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(12)
                     }
                     Text {
                         objectName: "highlightNote"
@@ -216,7 +216,7 @@ Dialog {
                         text: row.modelData.note
                         textFormat: Text.PlainText
                         wrapMode: Text.Wrap; maximumLineCount: 6; elide: Text.ElideRight
-                        color: Theme.foreground; font.family: Theme.fontFamily; font.pixelSize: Style.px(12); font.italic: true
+                        color: Theme.foreground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(12); font.italic: true
                     }
                 }
                 Row {
@@ -253,7 +253,7 @@ Dialog {
         Text {
             width: parent.width
             text: "Note (Enter saves, Esc closes without saving)"
-            color: dlg.hintColor; font.family: Theme.fontFamily; font.pixelSize: Style.px(11)
+            color: dlg.hintColor; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(11)
         }
         TextField {
             id: noteField

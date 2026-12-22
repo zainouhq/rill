@@ -7,6 +7,7 @@ Rectangle {
     id: bar
     required property real listLeft
     required property real readerLeft
+    required property real sidebarRight      // where the sidebar ends while it covers the list
     required property bool sidebarShown
     required property bool listShown
     required property bool readerShown
@@ -28,7 +29,7 @@ Rectangle {
         }
         Rectangle {
             id: navigation
-            width: bar.listShown || bar.readerShown ? Math.max(80, bar.listLeft) : parent.width
+            width: bar.listShown || bar.readerShown ? Math.max(80, bar.listLeft) : Math.min(bar.sidebarRight, parent.width)
             height: parent.height
             color: bar.sidebarShown ? Style.desktop.sidebarSurface : bar.color
             ToolButton {

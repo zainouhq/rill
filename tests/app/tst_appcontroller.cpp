@@ -4029,6 +4029,71 @@ private slots:
         QCOMPARE(toast[0][0].toString(), "FR: 3 unsynced changes were dropped");
         QCOMPARE(toast[1][0].toString(), "FR: 1 unsynced change was dropped");
     }
+    void statusKeepsAnotherAccountsError() {
+        Env e;
+        AccountRecord fr; fr.kind = "freshrss"; fr.name = "FR"; const qint64 acc = rill::AccountFixture::insert(e.store, fr);
+        QVERIFY(e.store.setAccountSyncResult(acc, std::nullopt, "auth: signed out"));
+        emit e.engine.accountFinished(e.local(), QString());      // FR is skipped until it is signed in again
+        QCOMPARE(e.c.statusMessage(), "FR: auth: signed out");
+        QVERIFY(e.c.statusError());
+        QVERIFY(e.store.setAccountSyncResult(acc, 1, {}));
+        emit e.engine.accountFinished(acc, QString());
+        QVERIFY(e.c.statusMessage().startsWith("Updated FR"));
+        QVERIFY(!e.c.statusError());
+    }
+    void removingAnAccountTakesItsErrorAlong() {
+        Env e;
+        AccountRecord fr; fr.kind = "freshrss"; fr.name = "FR"; const qint64 first = rill::AccountFixture::insert(e.store, fr);
+        fr.name = "Two"; fr.username = "two"; const qint64 second = rill::AccountFixture::insert(e.store, fr);
+        for (const auto id : {first, second}) QVERIFY(e.store.setAccountSyncResult(id, std::nullopt, "auth: signed out"));
+        emit e.engine.accountFinished(e.local(), QString());
+        QCOMPARE(e.c.statusMessage(), "FR: auth: signed out");
+        QVERIFY(e.c.removeAccount(first));
+        QCOMPARE(e.c.statusMessage(), "Two: auth: signed out");
+        QVERIFY(e.c.statusError());
+        QVERIFY(e.c.removeAccount(second));
+        QCOMPARE(e.c.statusMessage(), QString());
+        QVERIFY(!e.c.statusError());
+    }
+    // A server that never synced speaks for the whole library only while nothing else is in it.
+    void firstSyncIsAwaitedOnlyWithoutOtherSubscriptions() {
+        Env e;
+        AccountRecord fr; fr.kind = "freshrss"; fr.name = "FR"; const qint64 acc = rill::AccountFixture::insert(e.store, fr);
+        QVERIFY(e.store.setAccountSyncResult(acc, std::nullopt, "network: timed out"));
+        QVERIFY(e.c.awaitingFirstSync());
+        const auto feed = e.addFeedWithArticles("https://a.example/feed", 1);
+        QVERIFY(!e.c.awaitingFirstSync());
+        e.c.setAccountFilter(acc);
+        QVERIFY(e.c.awaitingFirstSync());
+        e.c.setAccountFilter(0);
+        QVERIFY(!e.c.awaitingFirstSync());
+        QVERIFY(e.store.removeFeed(feed));
+        QVERIFY(e.c.awaitingFirstSync());
+    }
+    void feedBoundaryFromACollapsedFolder() {
+        for (const bool forward : {true, false}) {
+            Env e;
+            FolderRecord folder; folder.accountId = e.local();
+            folder.title = "A"; folder.sortOrder = 0; const auto first = e.store.upsertFolder(folder);
+            folder.title = "B"; folder.sortOrder = 1; const auto second = e.store.upsertFolder(folder);
+            folder.title = "C"; folder.sortOrder = 2; const auto third = e.store.upsertFolder(folder);
+            const auto add = [&](const QString& url, qint64 parent) {
+                const auto id = e.addFeedWithArticles(url, 1);
+                auto feed = *e.store.feed(id); feed.folderId = parent;
+                e.store.upsertFeed(feed);
+                return id;
+            };
+            const auto before = add("https://a.example/feed", first);
+            const auto open = add("https://b.example/feed", second);
+            const auto after = add("https://c.example/feed", third);
+            e.c.selectView(int(ViewKind::Feed), open);
+            e.c.articles()->setCurrentArticle(e.c.articles()->articleIdAt(0));
+            e.c.sidebar()->toggleFolder(second);
+            QCOMPARE(e.c.sidebar()->rowForView(int(ViewKind::Feed), open), -1);
+            QCOMPARE(e.c.adjacentFeedArticle(forward), 0);
+            QCOMPARE(e.c.viewId(), forward ? after : before);
+        }
+    }
     void offlineIsToastedOncePerSpell() {
         Env e;
         AccountRecord fr; fr.kind = "freshrss"; fr.name = "FR"; const qint64 acc = rill::AccountFixture::insert(e.store, fr);

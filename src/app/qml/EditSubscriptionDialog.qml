@@ -147,7 +147,7 @@ Dialog {
         width: parent.width
         textFormat: Text.PlainText
         color: dlg.bodyColor
-        font.family: Theme.fontFamily
+        font.family: Style.desktop.uiFamily
         font.pixelSize: Style.px(12)
         wrapMode: Text.Wrap
     }

@@ -36,6 +36,6 @@ Rectangle {
         HoverHandler { id: hover }
         TapHandler { gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: banner.actionTriggered() }
     }
-    Text { id: actionText; anchors.centerIn: action; text: banner.actionLabel; textFormat: Text.PlainText; color: Theme.accent; font.family: Theme.fontFamily; font.pixelSize: Style.px(12) }
+    Text { id: actionText; anchors.centerIn: action; text: banner.actionLabel; textFormat: Text.PlainText; color: Theme.accent; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(12) }
     ToolButton { anchors { right: parent.right; rightMargin: 8; verticalCenter: parent.verticalCenter } iconSource: Icons.close; label: "Dismiss"; onClicked: banner.hide() }
 }
