@@ -2686,6 +2686,35 @@ TestCase {
             TestSeed.clearReadLater()
         }
     }
+    // Opening an article reads it, so Unread no longer lists it after leaving the view and coming back.
+    function test_deleteSavedArticleGoneFromUnread_data() {
+        return [{ tag: "first", row: 0 }, { tag: "middle", row: 1 }, { tag: "last", row: 2 }]
+    }
+    function test_deleteSavedArticleGoneFromUnread(data) {
+        const win = makeWin(1400, true)
+        const p = win.parts
+        activate(win)
+        try {
+            for (const t of ["One", "Two", "Three"]) verify(TestSeed.saveLink("https://saved.example/" + t, t) > 0)
+            App.viewMode = 1
+            App.selectView(2, 0)
+            tryCompare(App.articles, "count", 3)
+            const order = [0, 1, 2].map(i => App.articles.articleIdAt(i))
+            p.list.activate(data.row)
+            const open = win.currentArticleId
+            App.selectView(3, 0)
+            App.selectView(2, 0)
+            compare(App.articles.count, 2)
+            compare(App.articles.rowForArticle(open), -1)
+            win.requestDeleteSaved(open)
+            win.confirmDialog.accept()
+            compare(win.currentArticleId, order[data.row < 2 ? data.row + 1 : 1])
+            verify(!App.articleDetails(win.currentArticleId).isRead)
+        } finally {
+            App.viewMode = 0
+            TestSeed.clearReadLater()
+        }
+    }
     // From the menu of another row: the open article stays open, selected and unread neighbors stay as they are.
     function test_deleteAnotherSavedArticleFromTheMenu() {
         const win = makeWin(1400, true)
