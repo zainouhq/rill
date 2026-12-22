@@ -6027,6 +6027,188 @@ private slots:
         QVERIFY(!local.readAll().contains("remote.example"));
         QVERIFY(e.c.exportOpml(out, e.store.accountByKind("readlater")->id).startsWith("Error:"));
     }
+    void opmlExportReportsAFailedRead_data() {
+        QTest::addColumn<QString>("table");
+        for (const auto* table : {"feeds", "folders", "accounts"}) QTest::newRow(table) << QString(table);
+    }
+    void opmlExportReportsAFailedRead() {
+        QFETCH(QString, table);
+        Env e;
+        AccountRecord a; a.kind = "freshrss"; a.name = "Work";
+        const auto work = AccountFixture::insert(e.store, a);
+        FeedRecord f; f.accountId = work; f.title = "Remote"; f.url = "https://remote.example/feed";
+        QVERIFY(e.store.upsertFeed(f));
+        const auto backup = e.dir.filePath("backup.opml"), fresh = e.dir.filePath("fresh.opml");
+        QCOMPARE(e.c.exportOpml(backup, work), "Exported 1 feeds");
+        const auto read = [&] { QFile file(backup); return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray(); };
+        const auto before = read();
+        QVERIFY(before.contains("remote.example"));
+        for (const auto& name : QSqlDatabase::connectionNames().filter("rill_")) {
+            QSqlQuery q(QSqlDatabase::database(name));
+            QVERIFY(q.exec("PRAGMA foreign_keys = OFF"));
+            QVERIFY(q.exec("DROP TABLE " + table));
+        }
+        for (const auto& account : {QVariant(work), QVariant()}) {
+            QCOMPARE(e.c.exportOpml(backup, account), "Error: Cannot read the library.");
+            QCOMPARE(read(), before);
+            QVERIFY(e.c.exportOpml(fresh, account).startsWith("Error:"));
+            QVERIFY(!QFile::exists(fresh));
+        }
+    }
+    void opmlExportRemovesLoginDetails_data() {
+        QTest::addColumn<QString>("title");
+        QTest::addColumn<QString>("url");
+        QTest::addColumn<QString>("siteUrl");
+        QTest::addColumn<QString>("exportedTitle");
+        QTest::addColumn<QString>("exportedUrl");   // empty: the feed is skipped
+        QTest::addColumn<QString>("exportedSiteUrl");
+        const QString raw = "https://user:SECRET@host.example/feed", clean = "https://host.example/feed";
+        const QString site = "https://host.example/";
+        // Titles.
+        QTest::newRow("title is the address") << raw << raw << site << clean << clean << site;
+        QTest::newRow("title is an address already clean in the feed") << raw << clean << site << clean << clean << site;
+        QTest::newRow("address inside a title") << "News (" + raw + ") daily" << clean << site << "News (" + clean + ") daily" << clean << site;
+        QTest::newRow("title without a scheme") << "user:SECRET@host.example/feed" << clean << site << "host.example/feed" << clean << site;
+        QTest::newRow("token without a password") << "SECRET@host.example/feed" << "https://SECRET@host.example/feed" << site
+            << "host.example/feed" << clean << site;
+        QTest::newRow("decoded title") << "https://user:SEC RET/1@host.example/feed" << "https://user:SEC%20RET%2F1@host.example/feed" << site
+            << clean << clean << site;
+        QTest::newRow("unparseable title") << "https://user:SEC/RET@host.example/feed" << clean << site << clean << clean << site;
+        QTest::newRow("another host's unparseable title") << "https://user:SEC/RET@other.example/feed" << clean << site << "host.example" << clean << site;
+        QTest::newRow("another host's login") << "Via (user:SECRET@other.example)" << clean << site << "Via (other.example)" << clean << site;
+        QTest::newRow("space in a title's password") << "https://user:SEC RET@host.example/feed" << clean << site << clean << clean << site;
+        QTest::newRow("no scheme, slash in the password") << "user:SEC/RET@host.example/feed" << clean << site
+            << "host.example/feed" << clean << site;
+        QTest::newRow("escaped title") << "https%3A%2F%2Fuser%3ASECRET%40host.example" << clean << site
+            << "https%3A%2F%2Fhost.example" << clean << site;
+        QTest::newRow("login in a query, no scheme") << "proxy.example/?url=user:SECRET@other.example/feed" << clean << site
+            << "proxy.example/?other.example/feed" << clean << site;
+        QTest::newRow("token, bad port") << "SECRET@host.example:99999/feed" << "https://SECRET@host.example:99999/feed" << site
+            << "host.example:99999/feed" << "https://host.example:99999/feed" << site;
+        QTest::newRow("token, encoded host") << "SECRET@xn--bcher-kva.example/feed" << "https://SECRET@xn--bcher-kva.example/feed" << site
+            << "xn--bcher-kva.example/feed" << "https://xn--bcher-kva.example/feed" << site;
+        // Titles that only look similar stay.
+        for (const auto* title : {"News: me@host.example", "https://host.example/@alice", "Twitter:@alice", "@alice:host.example", "50% off: a/b?c",
+                                  "Podcast:Live@Home", "Show 10:30pm@venue", "mailto:me@other.example",
+                                  "Re:Zero News (@rezero@host.example)", "Alice :verified::cat: (@alice@host.example)",
+                                  "Posts at 10:30 by me@host.example", "https://host.example:8080/ by me@host.example"})
+            QTest::newRow(title) << title << clean << site << title << clean << site;
+        // Addresses.
+        QTest::newRow("no title") << "" << raw << raw << "host.example" << clean << clean;
+        QTest::newRow("@ in the password") << "T" << "https://user:SEC@RET@host.example/feed" << site << "T" << clean << site;
+        QTest::newRow("feed scheme") << "T" << "feed:https://user:SECRET@host.example/feed" << site << "T" << "feed:https://host.example/feed" << site;
+        QTest::newRow("escapes") << "T" << "https://us%20er:SE%40CRET@host.example:8443/a%20b/r%C3%A9ss%2Fx?q=%7e%41&t=a+b#%20f" << site
+            << "T" << "https://host.example:8443/a%20b/r%C3%A9ss%2Fx?q=%7e%41&t=a+b#%20f" << site;
+        QTest::newRow("spelling") << "T" << "HTTPS://user:SECRET@Host.Example:443/../é b" << site << "T" << "HTTPS://Host.Example:443/../é b" << site;
+        QTest::newRow("@ in the path") << "T" << "https://host.example:8080/@alice/feed?u=a@b.example" << site
+            << "T" << "https://host.example:8080/@alice/feed?u=a@b.example" << site;
+        QTest::newRow("address in a query") << "T" << "https://proxy.example/?url=https://user:SECRET@host.example/feed&mail=a@b.example" << site
+            << "T" << "https://proxy.example/?url=https://host.example/feed&mail=a@b.example" << site;
+        QTest::newRow("space in a nested password") << "T" << "https://proxy.example/?url=https://user:SEC RET@host.example/feed" << site
+            << "T" << "https://proxy.example/?url=https://host.example/feed" << site;
+        QTest::newRow("long password") << "T" << "https://proxy.example/?url=https://user:" + QString("SECRET").repeated(1600) + "@host.example/feed" << site
+            << "T" << "https://proxy.example/?url=https://host.example/feed" << site;
+        QTest::newRow("empty login") << "@alice" << "https://@host.example/feed" << site << "@alice" << clean << site;
+        QTest::newRow("name that ends like the login") << "Data@Work" << "https://a@host.example/feed" << site << "Data@Work" << clean << site;
+        QTest::newRow("escaped address in a query") << "T" << "https://proxy.example/?url=https%3A%2F%2Fuser%3ASECRET%40host.example%2Ffeed" << site
+            << "T" << "https://proxy.example/?url=https%3A%2F%2Fhost.example%2Ffeed" << site;
+        QTest::newRow("twice escaped address in a query") << "T" << "https://proxy.example/?url=https%253A%252F%252Fuser%253ASECRET%2540host.example" << site
+            << "T" << "https://proxy.example/?url=https%253A%252F%252Fhost.example" << site;
+        // Addresses without a login stay whole.
+        for (const auto* address : {"https://proxy.example/https://medium.com/feed/@alice", "https://proxy.example/?url=https%3A%2F%2Fmedium.com%2F%40alice",
+                                    "https://proxy.example/?url=https://a.example:8080/feed&mail=a@b.example", "https://[::1]:8080/@alice",
+                                    "https://host.example/redirect?to=https://a.example;mail=a@b.example",
+                                    "https://host.example/redirect?to=https%3A%2F%2Fa.example%2Cmail%3Da%40b.example",
+                                    "https://host.example/feed?resource=acct:alice@b.example", "https://host.example/tag:a/@alice",
+                                    "https://host.example//@alice",
+                                    "http://rsshub:1200/mastodon/acct/a@b.example/statuses", "https://lore.example/lkml/?q=f:alice@b.example&x=A",
+                                    "https://bugs.example/list?quicksearch=assignee%3Aalice%40b.example&ctype=atom",
+                                    "https://news.example/search?q=when:7d+alice@b.example&ceid=US:en",
+                                    "https://lore.example/lkml/?q=f:alice@b.example+s:PATCH&x=A",
+                                    "https://bugs.example/list?quicksearch=assignee%3Aalice%40b.example+product%3AFirefox"})
+            QTest::newRow(address) << "T" << address << site << "T" << address << site;
+        // Logins in another address that cannot be told apart from the rest of it.
+        for (const auto* address : {"https://proxy.example/?url=https://user:SEC%2FRET@host.example/feed", "https://proxy.example/?url=https://user:SEC/RET@host.example/feed",
+                                    "https://proxy.example/?url=https://user:SEC&RET@host.example/feed",
+                                    "https://proxy.example/?url=https%3A%2F%2Fuser%3ASEC%2FRET%40host.example%2Ffeed",
+                                    "https://proxy.example/?url=https%3A%2F%2Fuser%3ASEC%26RET%40host.example%2Ffeed",
+                                    "https://proxy.example/https:/user:SECRET@host.example/feed", "https://proxy.example/?url=//user:SECRET@host.example/feed",
+                                    "https://proxy.example/?url=user:SECRET@host.example/feed", "https://proxy.example/user%3ASECRET%40host.example",
+                                    "https://proxy.example/?url=https://user:12%2FSECRET@host.example/feed",
+                                    "https://proxy.example/?url=https%3A%2F%2Fuser%3A1%2526SECRET%40host.example%2Ffeed",
+                                    "https://proxy.example/?url=https://user:%2FSECRET@host.example/feed"})
+            QTest::newRow(address) << "" << address << site << "" << "" << "";
+        QTest::newRow("too complex to search") << "" << "https://proxy.example/?a=//" + QString("a.").repeated(4000) + "/&url=https://user:SEC%2FRET@host.example/feed"
+            << site << "" << "" << "";
+        // Unparseable addresses.
+        QTest::newRow("bad port") << "" << "https://user:SECRET@host.example:99999/feed" << site
+            << "host.example" << "https://host.example:99999/feed" << site;
+        QTest::newRow("bad host") << "T" << "https://user:SECRET@ho st.example/feed" << site << "T" << "https://ho st.example/feed" << site;
+        QTest::newRow("slash in the password") << "" << "https://user:SEC/RET@host.example/feed" << site << "" << "" << "";
+        QTest::newRow("hash in the password") << "https://user:SEC#RET@host.example/feed" << "https://user:SEC#RET@host.example/feed" << site
+            << "" << "" << "";
+        QTest::newRow("no scheme") << "" << "user:SECRET@host.example/feed" << site << "" << "" << "";
+        QTest::newRow("unparseable site") << "T" << clean << "https://user:SEC/RET@host.example/" << "T" << clean << "";
+    }
+    void opmlExportRemovesLoginDetails() {
+        QFETCH(QString, title); QFETCH(QString, url); QFETCH(QString, siteUrl);
+        QFETCH(QString, exportedTitle); QFETCH(QString, exportedUrl); QFETCH(QString, exportedSiteUrl);
+        Env e;
+        AccountRecord a; a.kind = "miniflux"; a.name = "Work";
+        const auto work = AccountFixture::insert(e.store, a);
+        FolderRecord folder; folder.accountId = work; folder.title = "Via https://user:SECRET@folder.example/"; folder.remoteId = "1";
+        const auto folderId = e.store.upsertFolder(folder);
+        FeedRecord f; f.accountId = work; f.title = "Other"; f.url = "https://other.example/feed"; f.folderId = folderId;
+        QVERIFY(e.store.upsertFeed(f));
+        f.folderId.reset(); f.title = title; f.url = url; f.siteUrl = siteUrl;
+        QVERIFY(e.store.upsertFeed(f));
+        const auto out = e.dir.filePath("out.opml");
+        QCOMPARE(e.c.exportOpml(out, work), exportedUrl.isEmpty()
+            ? "Exported 1 feeds. Skipped 1 because the address may contain login details." : "Exported 2 feeds");
+        QFile file(out); QVERIFY(file.open(QIODevice::ReadOnly));
+        const auto xml = file.readAll();
+        for (const auto* secret : {"SEC", "RET", "user"}) QVERIFY2(!xml.contains(secret), xml);
+        OpmlDocument doc;
+        QVERIFY(Opml::parse(xml, doc));
+        QCOMPARE(doc.folders.size(), 1);
+        QCOMPARE(doc.folders.first().title, "Via https://folder.example/");
+        QCOMPARE(doc.folders.first().feeds.size(), 1);
+        QCOMPARE(doc.rootFeeds.size(), exportedUrl.isEmpty() ? 0 : 1);
+        for (const auto& feed : doc.rootFeeds) {
+            QCOMPARE(feed.title, exportedTitle);
+            QCOMPARE(feed.xmlUrl, exportedUrl);
+            QCOMPARE(feed.htmlUrl, exportedSiteUrl);
+        }
+    }
+    void opmlExportLeavesOutOverlongText() {
+        // A pattern gives up on very long text without a match, which must not let a login through.
+        Env e;
+        AccountRecord a; a.kind = "miniflux"; a.name = "Work";
+        const auto work = AccountFixture::insert(e.store, a);
+        const QString address = "https://proxy.example/?url=https://user:" + QString("SECRET").repeated(50000) + "@host.example/";
+        FeedRecord f; f.accountId = work; f.url = address; f.siteUrl = address;
+        QVERIFY(e.store.upsertFeed(f));
+        f.url = "https://host.example/feed"; f.title = address;
+        QVERIFY(e.store.upsertFeed(f));
+        const auto out = e.dir.filePath("out.opml");
+        QCOMPARE(e.c.exportOpml(out, work), "Exported 1 feeds. Skipped 1 because the address may contain login details.");
+        OpmlDocument doc;
+        QFile file(out); QVERIFY(file.open(QIODevice::ReadOnly) && Opml::parse(file.readAll(), doc));
+        QCOMPARE(doc.rootFeeds.first().title, "host.example");
+        QCOMPARE(doc.rootFeeds.first().htmlUrl, "");
+    }
+    void opmlExportOfLocalKeepsAddresses() {
+        // Local holds what the user typed: its export is their backup, so a feed behind a login stays usable.
+        Env e;
+        const QString url = "https://user:pw@host.example/a%20b";
+        FeedRecord f; f.accountId = e.local(); f.title = "Paid"; f.url = url;
+        QVERIFY(e.store.upsertFeed(f));
+        const auto out = e.dir.filePath("local.opml");
+        QVERIFY(e.c.exportOpml(out, "x").startsWith("Error:"));   // only no account at all means Local
+        QCOMPARE(e.c.exportOpml(out), "Exported 1 feeds");
+        QFile file(out); QVERIFY(file.open(QIODevice::ReadOnly));
+        QVERIFY(file.readAll().contains(url.toUtf8()));
+    }
     void minifluxBulkUndoAcrossReconnect_data() {
         QTest::addColumn<bool>("delivered");
         QTest::newRow("reads still queued") << false;

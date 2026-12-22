@@ -60,7 +60,7 @@ Accounts stays hidden until you press `Left` on the subscriptions pane; `Right` 
   kept an address Rill was never sent to, the feed is listed as failed instead, and nothing is added
   twice. A category made for the import on Miniflux stays if none of its feeds could be added. The
   result names it, so you can retry or remove it in Miniflux's web app.
-  Each account has its own export, which leaves out the server address,
+  Each account has its own export. For FreshRSS and Miniflux it leaves out the server address,
   your user name and credentials in feed addresses.
 - **Reorder Local.** Drag a feed or folder to a row’s top or bottom edge, the center of a
   folder, or the Local heading to move it to the top level. Hover over a closed folder to
@@ -372,8 +372,10 @@ Use `rill accounts` to find an account ID, then `rill export --account ID [FILE]
 subscriptions as OPML. Omit `--account ID` to export Local. Omit `FILE` to print the OPML to
 standard output, or add `--yes` to replace an existing file. As in Settings, FreshRSS and
 Miniflux exports leave out the server address, account username and token, and any
-`user:password@` in feed and site addresses. A key elsewhere in an address, such as
-`?token=…`, stays. Read Later has no subscriptions to export.
+`user:password@` in titles, feed addresses and site addresses. A key elsewhere in an address,
+such as `?token=…`, stays. If Rill can't tell where the login details in an address end, that
+feed is skipped with a notice. Local addresses are exported as you entered them. Read Later has no
+subscriptions to export.
 
 Useful flags:
 
