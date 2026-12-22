@@ -4041,6 +4041,30 @@ private slots:
         QVERIFY(e.c.statusMessage().startsWith("Updated FR"));
         QVERIFY(!e.c.statusError());
     }
+    void feedBoundaryFromACollapsedFolder() {
+        for (const bool forward : {true, false}) {
+            Env e;
+            FolderRecord folder; folder.accountId = e.local();
+            folder.title = "A"; folder.sortOrder = 0; const auto first = e.store.upsertFolder(folder);
+            folder.title = "B"; folder.sortOrder = 1; const auto second = e.store.upsertFolder(folder);
+            folder.title = "C"; folder.sortOrder = 2; const auto third = e.store.upsertFolder(folder);
+            const auto add = [&](const QString& url, qint64 parent) {
+                const auto id = e.addFeedWithArticles(url, 1);
+                auto feed = *e.store.feed(id); feed.folderId = parent;
+                e.store.upsertFeed(feed);
+                return id;
+            };
+            const auto before = add("https://a.example/feed", first);
+            const auto open = add("https://b.example/feed", second);
+            const auto after = add("https://c.example/feed", third);
+            e.c.selectView(int(ViewKind::Feed), open);
+            e.c.articles()->setCurrentArticle(e.c.articles()->articleIdAt(0));
+            e.c.sidebar()->toggleFolder(second);
+            QCOMPARE(e.c.sidebar()->rowForView(int(ViewKind::Feed), open), -1);
+            QCOMPARE(e.c.adjacentFeedArticle(forward), 0);
+            QCOMPARE(e.c.viewId(), forward ? after : before);
+        }
+    }
     void offlineIsToastedOncePerSpell() {
         Env e;
         AccountRecord fr; fr.kind = "freshrss"; fr.name = "FR"; const qint64 acc = rill::AccountFixture::insert(e.store, fr);

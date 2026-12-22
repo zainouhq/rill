@@ -341,7 +341,9 @@ void AppController::selectView(int viewKind, const QVariant& idValue) {
 int AppController::adjacentFeedArticle(bool forward) {
     if (m_view.kind != ViewKind::Feed || !m_articles.atFeedEdge(forward)) return -1;
     const auto& rows = m_sidebar.rows();
-    const int from = m_sidebar.rowForView(int(m_view.kind), m_view.id);
+    int from = m_sidebar.rowForView(int(m_view.kind), m_view.id);
+    // The open feed's folder can be collapsed. Its row stands in for the feed.
+    if (from < 0) from = m_sidebar.hiddenParentRow(int(m_view.kind), m_view.id);
     if (from < 0) return -1;
     const auto account = rows[from].accountId;
     const int step = forward ? 1 : -1;
