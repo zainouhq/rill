@@ -295,12 +295,16 @@ bool Store::open(const QString& path, QString* error) {
     if (ok && path != ":memory:") restrictPermissions(path);
     if (ok && path != ":memory:" && !q.exec("PRAGMA journal_mode = WAL"))
         qCWarning(rillStore) << "PRAGMA journal_mode failed:" << q.lastError().text();
-    // The pragma returns a row. An unfetched result keeps a statement "in progress" on this
+    // The first read in WAL mode creates its files. Have it now: on Windows they take over the folder's permissions
+    // instead of the library's.
+    if (ok && path != ":memory:" && !q.exec("SELECT 1 FROM sqlite_master LIMIT 1"))
+        qCWarning(rillStore) << "opening the WAL failed:" << q.lastError().text();
+    // Both return a row. An unfetched result keeps a statement "in progress" on this
     // connection, and Qt's QSQLITE driver then refuses to COMMIT any later transaction.
     q.finish();
     m_readLaterJournal = ok;
     if (!ok) closeUnchanged(m_db, path);
-    else if (path != ":memory:") restrictPermissions(path);   // WAL files that were there already
+    else if (path != ":memory:") restrictPermissions(path);   // the WAL files
     return ok;
 }
 

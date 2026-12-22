@@ -848,7 +848,11 @@ private slots:
         QTemporaryDir dir;
         QVERIFY(QDir(dir.path()).mkdir("real"));
         const auto real = dir.filePath("real/library.db"), link = dir.filePath("link.db");
-        { Store s; QVERIFY(s.open(real)); }
+        {
+            Store s; QVERIFY(s.open(real));
+            // The log exists as soon as a new library is open, so nothing creates it after its permissions are set.
+            for (const auto* suffix : {"-wal", "-shm"}) QVERIFY2(QFile::exists(real + suffix), suffix);
+        }
         constexpr auto shared = QFile::ReadOwner | QFile::WriteOwner | QFile::ReadGroup | QFile::ReadOther;
         QVERIFY(QFile::setPermissions(real, shared));
         QVERIFY(QFile::link(real, link));
