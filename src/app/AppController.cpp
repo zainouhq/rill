@@ -1865,7 +1865,7 @@ void AppController::requestReader(const QVariant& idValue, bool automatic) {
 // during the up-to-45 s extraction loses nothing. Content only ever replaces the link-only
 // placeholder on success, so a failed re-add never downgrades an article saved earlier.
 bool AppController::saveReadLater(const QString& url, Callback<SavedLink> done) {
-    const QUrl target = normalizeWebUrl(url);
+    const QUrl target = readLaterUrl(url);
     if (target.isEmpty()) { done(Result<SavedLink>::failure("Not a valid URL")); return false; }
     const auto rl = m_store.accountByKind("readlater");
     const auto feeds = rl ? m_store.feeds(rl->id) : QList<FeedRecord>();
@@ -1874,7 +1874,8 @@ bool AppController::saveReadLater(const QString& url, Callback<SavedLink> done) 
         m_importEdits.append([this, url, done] { saveReadLater(url, done); });
         return true;
     }
-    const qint64 id = m_store.saveReadLater(feeds[0].id, target.toString(), QDateTime::currentSecsSinceEpoch());
+    const qint64 id = m_store.saveReadLater(feeds[0].id, target.toString(), QDateTime::currentSecsSinceEpoch(),
+                                             normalizeWebUrl(url).toString());
     if (id <= 0) { done(Result<SavedLink>::failure("Could not save the link")); return false; }
     if (!m_extractor) { done(Result<SavedLink>::success({id, false, false, "reader unavailable"})); return true; }
     m_extractor->extract(target, [this, id, done](ExtractResult r) {

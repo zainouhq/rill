@@ -159,6 +159,15 @@ def main():
         saved = fixture.saved()
         t.check('still one article, the same one', [a['id'] for a in saved] == [first], saved)
 
+        # A tab on a section of that page is the same page. A hash route is a page of its own.
+        _, section = browser.open_tab(fixture.url('/article#part'))
+        result = browser.click(section)
+        t.check('a section of a saved page: saved', result and result['state'] == 'saved', result)
+        t.check('a section of a saved page: the same article', [a['id'] for a in fixture.saved()] == [first], fixture.saved_urls())
+        _, route = browser.open_tab(fixture.url('/article#/route'))
+        result = browser.click(route)
+        t.check('a hash route: saved', result and result['state'] == 'saved', result)
+
         # Unicode in the path and the query, and in the host: *.localhost resolves to this machine.
         _, unicode_tab = browser.open_tab(fixture.url('/čaj/日本?q=ü'))
         result = browser.click(unicode_tab)
@@ -168,7 +177,7 @@ def main():
         t.check('Unicode host: saved', result and result['state'] in ('saved', 'link'), result)
         urls = sorted(fixture.saved_urls().values())
         t.check('Unicode addresses stored once each, as Rill writes them',
-                urls == sorted([fixture.url('/article'), fixture.url('/čaj/日本?q=ü'),
+                urls == sorted([fixture.url('/article'), fixture.url('/article#/route'), fixture.url('/čaj/日本?q=ü'),
                                 fixture.url('/article', host='xn--bcher-kva.localhost')]), urls)
 
         launches = fixture.launch_count()
@@ -188,7 +197,7 @@ def main():
             browser.send('Target.activateTarget', {'targetId': page})
         time.sleep(2)
         t.check('browsing without a click runs nothing', fixture.launch_count() == launches)
-        t.check('each click ran the host once', launches == 4, launches)
+        t.check('each click ran the host once', launches == 6, launches)
 
         # A page Rill cannot extract: the link is saved, and the popup says so with Rill's reason.
         _, missing = browser.open_tab(fixture.url('/missing'))
@@ -216,6 +225,8 @@ def main():
             ids = [i for i, url in fixture.saved_urls().items() if url == fixture.url('/slow')]
             return ids and 'tidal patterns' in fixture.article(ids[0])['body'] and ids[0]
         t.check('closing the popup does not stop the save', wait_for(slow_saved, 90, 1))
+        listed = fixture.server.RequestHandlerClass.listed.get('/slow')
+        t.check('no process shows the address while it saves', listed and not any(listed), listed)
 
         # Offline: the saved text is still there, and saving again keeps it.
         fixture.stop_server()

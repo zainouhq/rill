@@ -136,6 +136,7 @@ after upgrading.
 rill star 42 43 --json
 rill read 42 --account 1
 rill save https://example.org/post
+rill save --stdin < address.txt
 rill article 42 --full
 rill discover https://example.org
 rill subscribe https://example.org/feed.xml --title Example
@@ -164,7 +165,17 @@ Write commands never create a library: open Rill once, or create one with
 - `save URL` stores the link in Read Later first, then extracts the page.
   `extracted` says whether the saved article has its page text. A failed
   extraction still exits 0, keeps the link and any copy extracted earlier,
-  and gives the reason on standard error.
+  and gives the reason on standard error. The link is stored without its
+  `#section`, so saving another section of a page finds the same article.
+  A part after `#` that starts with `!` or contains `/`, as in
+  `#/posts/1`, may load a page of its own and is kept. `#!`, `#/` or `#!/`
+  alone and a link's text highlight (`#:~:text=…`) are dropped. A link saved
+  with its section by an earlier version stays as it is: saving that same
+  address finds it, while the page's other addresses share an article of
+  their own.
+- `save --stdin` reads that one address, in UTF-8, from standard input up to
+  its end; `--timeout` counts from there. Other users can read a command's
+  arguments in the process list, but not its input.
 - `article ID --full` extracts the article's page if Rill has not stored it
   yet and prints the article as `article ID` does, with the page's text as
   `body`. If extraction fails, it exits 1 and the stored article is unchanged.
@@ -267,5 +278,5 @@ unsupported instead of guessing. See its README for installing and removing it.
 
 ## Browser extension
 
-`integrations/browser` saves the current browser tab to Read Later. Its host runs `save` with `--json`
-and passes the `extracted` acknowledgement to the extension's popup. See `docs/browser.md`.
+`integrations/browser` saves the current browser tab to Read Later. Its host runs `save --stdin`
+with `--json` and passes the `extracted` acknowledgement to the extension's popup. See `docs/browser.md`.

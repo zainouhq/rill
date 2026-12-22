@@ -2101,15 +2101,15 @@ std::optional<UndoReadResult> Store::undoMarkRead(qint64 accountId, const QList<
     return result;
 }
 
-qint64 Store::saveReadLater(qint64 feedId, const QString& url, qint64 now) {
+qint64 Store::saveReadLater(qint64 feedId, const QString& url, qint64 now, const QString& exact) {
     // The row and its saved item commit together, so a save never leaves an article without its uid.
     // Each of these writes reads first: take the writer up front, so another connection's commit in
     // between cannot fail the write. The same holds for the tag changes below.
     if (!beginBulk(true)) return 0;
     qint64 id = 0;
     QSqlQuery find(m_db);
-    find.prepare("SELECT id FROM articles WHERE feed_id = ? AND guid = ?");
-    find.addBindValue(feedId); find.addBindValue(url);
+    find.prepare("SELECT id FROM articles WHERE feed_id = ? AND guid IN (?, ?) ORDER BY guid = ? DESC LIMIT 1");
+    find.addBindValue(feedId); find.addBindValue(url); find.addBindValue(exact); find.addBindValue(exact);
     if (!exec(find, "saveReadLater/find")) return endBulk(false), 0;
     if (find.next()) {
         id = find.value(0).toLongLong();

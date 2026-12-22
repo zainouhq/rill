@@ -26,7 +26,7 @@ LaunchArgument classifyLaunchArgument(const QString& arg) {
 namespace {
 const QStringList kQueryValues{"--db", "--account", "--scope", "--since", "--after", "--limit", "--mode",
                                 "--timeout", "--feed", "--title"};
-const QStringList kQueryFlags{"--json", "--unread", "--starred", "--show-hidden", "--yes", "--full"};
+const QStringList kQueryFlags{"--json", "--unread", "--starred", "--show-hidden", "--yes", "--full", "--stdin"};
 const QStringList kLaunchValues{"--db", "--import", "--add", "--socket", "--width"};
 const QStringList kLaunchFlags{"-h", "--help", "--help-all", "-v", "--version"};
 // QGuiApplication consumes these before Rill parses its own options. Qt accepts one or two dashes.

@@ -87,7 +87,7 @@ QJsonObject replyFor(const RillResult& result) {
     if (result.timedOut) return failure(Error::Timeout);
     const QString reason = diagnostic(result.err);
     if (result.crashed) return failure(Error::Failed, reason);
-    // A Rill without `save` (before RILL-47) reports a usage error, or an unknown option before the command line.
+    // A Rill without `save --stdin` (before RILL-94) reports a usage error, or an unknown option before the command line.
     if (result.exitCode == 2 || (result.exitCode != 0 && result.err.contains("Unknown option")))
         return failure(Error::Unsupported, reason);
     // Rill gave up waiting for a window or command that took the request: the save may still finish. Without
