@@ -277,6 +277,10 @@ DecodedHead decodeHead(const QByteArray& data, const QString& device);
 
 // ---- a new device id
 
+// How many of `ops`, one device's in order, `library` provably holds: the last one it shows under the
+// same dot with the same content, and with it all before, as a device's ops are applied in order.
+qsizetype sharedOps(const QList<QJsonObject>& ops, const Library& library);
+
 // Ops from:after+1 and later become to:1, to:2...: this library's unpublished ops under a new device
 // id, after another installation was found using the old one. No other device has seen them, so
 // renaming them everywhere (dots, clocks, replaced values and what deletes had seen) loses nothing.

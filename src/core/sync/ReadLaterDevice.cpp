@@ -104,6 +104,12 @@ ReadLaterDevice::Report ReadLaterDevice::run(const std::function<void()>& steps,
         } catch (const OtherInstallation& other) {
             if (takeNewId && attempt < 2) {
                 qCWarning(rillSync) << "Read Later sync: taking a new device id:" << other.why;
+                try {
+                    confirmPublished();          // what both installations hold and the other has sent
+                } catch (const Stop& stop) {
+                    m_report.failure = stop.failure;            // decided with everything known, at the next sync
+                    return std::exchange(m_report, {});
+                } catch (const OtherInstallation&) {}
                 if (m_store.replaceReadLaterDevice(m_options.newDeviceId(), m_options.installation)) {
                     m_report.newDeviceId = true;
                     m_report.failure = {};
@@ -159,8 +165,6 @@ void ReadLaterDevice::checkIdentity() {
     const auto s = state();
     if (s.installation == m_options.installation) return;
     if (s.installation.isEmpty()) return saved(m_store.setReadLaterInstallation(m_options.installation));
-    // Ops that landed under the old id and were not recorded count as sent, so they are not sent twice.
-    confirmPublished();
     throw OtherInstallation{QStringLiteral("this library was made on another machine or at another path")};
 }
 
@@ -189,8 +193,10 @@ QSet<QString> ReadLaterDevice::listOwn(bool prepare) {
     return names;
 }
 
-// Counts as published the unsent ops whose segment already landed (a reply lost after the write):
-// otherwise a device that read that segment would look like a second installation.
+// Counts as published the unsent ops that already landed (a reply lost after the write): otherwise a
+// device that read them would look like a second installation. With a copy of this library about, the
+// two share the ops that waited when the copy was made; the ones the other has sent count as sent
+// too, so that they do not go out again under the new id this library then takes.
 void ReadLaterDevice::reconcile(const QSet<QString>& names) {
     for (;;) {
         const auto outbox = m_store.readLaterOutbox();
@@ -198,26 +204,40 @@ void ReadLaterDevice::reconcile(const QSet<QString>& names) {
         if (outbox->isEmpty()) return;
         const qint64 first = parseDot(outbox->first().value("dot").toString())->second;
         auto candidates = segmentsIn(names.values());
-        std::reverse(candidates.begin(), candidates.end());                 // the longest first
+        std::sort(candidates.begin(), candidates.end(), [](const auto& a, const auto& b) { return a.second > b.second; });   // the furthest first
         bool found = false;
         for (const auto& [from, to] : candidates) {
-            if (from != first) continue;
+            if (from > first || to < first) continue;
             const auto got = m_transport.get(path(segmentName(from, to)), kMaxFileBytes);
             check(got.failure);
             if (got.missing) continue;
             const auto segment = decodeSegment(got.data, m_device);
             if (segment.refusal == Refusal::Newer) throw OtherInstallation{segment.error};
             if (!segment.ok() || segment.segment.first != from || segment.segment.last != to) continue;
-            const qsizetype shared = std::min(segment.segment.ops.size(), outbox->size());
-            if (segment.segment.ops.mid(0, shared) != outbox->mid(0, shared)) continue;
+            const auto landed = segment.segment.ops.mid(first - from);
+            qsizetype shared = 0;
+            while (shared < std::min(landed.size(), outbox->size()) && landed.at(shared) == outbox->at(shared)) ++shared;
+            if (!shared) continue;
             saved(m_store.markReadLaterPublished(first + shared - 1));
-            // A library restored from a backup finds its unsent ops sent, and more after them.
-            if (shared < segment.segment.ops.size())
-                throw OtherInstallation{QStringLiteral("%1 goes on past this library's ops").arg(segmentName(from, to))};
+            if (shared < landed.size())
+                throw OtherInstallation{QStringLiteral("%1 goes on past the ops it shares with this library").arg(segmentName(from, to))};
             found = true;
             break;
         }
-        if (!found) return;
+        if (found) continue;
+        for (const QString& name : names) {
+            // A snapshot covers only ops that were sent, so one past them is not this library's.
+            if (parseSnapshotName(name).value_or(0) < first) continue;
+            const auto got = m_transport.get(path(name), kMaxFileBytes);
+            check(got.failure);
+            if (got.missing) continue;
+            const auto snapshot = decodeSnapshot(got.data, m_device);
+            if (!snapshot.ok() && snapshot.refusal != Refusal::Newer) continue;
+            if (const auto shared = snapshot.ok() ? sharedOps(*outbox, snapshot.snapshot.library) : 0)
+                saved(m_store.markReadLaterPublished(first + shared - 1));
+            throw OtherInstallation{QStringLiteral("%1 covers ops this library never sent").arg(name)};
+        }
+        return;
     }
 }
 
@@ -261,6 +281,7 @@ void ReadLaterDevice::checkOwnHead() {
     const auto s = state();
     const auto got = m_transport.get(path(kHead), kMaxHeadBytes, s.headEtag);
     check(got.failure);
+    if (got.missing && s.headWritten && !s.snapshotDue) saved(m_store.markReadLaterFilesLost());
     if (got.missing || got.notModified) return;
     const auto head = decodeHead(got.data, m_device);
     if (head.refusal == Refusal::Newer) throw OtherInstallation{head.error};
@@ -396,6 +417,9 @@ void ReadLaterDevice::pullAll() {
             qCWarning(rillSync) << "Read Later sync: this device's folder is missing at the location; a snapshot replaces it";
             saved(m_store.markReadLaterFilesLost());
         }
+        // Without edits of its own a copy of the library would never publish and so never find out:
+        // a restored backup would miss what this device sent since, without a word.
+        if (here) checkOwnHead();
     }
     QStringList devices;
     for (auto it = listing.entries.cbegin(); it != listing.entries.cend(); ++it)

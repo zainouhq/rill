@@ -241,20 +241,21 @@ QJsonObject interruptedWrites(World& w) {
         {op({}).replace("articles/plain", "articles/plaim"), readlater::Refusal::Unreadable},
         {op({{"type", "archive"}}), readlater::Refusal::Invalid}, {op({{"seen", "abc"}}), readlater::Refusal::Invalid},
         {op({{"seen", QJsonObject{{"dev-a", "5"}}}}), readlater::Refusal::Invalid},
-        {op({{"hlc", QJsonArray{"1", 0, "dev-x"}}}), readlater::Refusal::Invalid}, {op({{"type", QJsonArray{"x"}}}), readlater::Refusal::Invalid},
+        {op({{"hlc", QJsonArray{"1", 0, "dev-x"}}}), readlater::Refusal::Invalid}, {op({{"replaces", 5}}), readlater::Refusal::Invalid},
+        {op({{"type", QJsonArray{"x"}}}), readlater::Refusal::Invalid},
         {op({{"origin", QJsonArray{QStringLiteral("dev-x:²")}}}), readlater::Refusal::Invalid},
         {op({{"type", "note"}, {"hid", "h-new"}, {"text", "t"}, {"hdot", "abc"}}), readlater::Refusal::Invalid}};
     for (int i = 0; i < bad.size(); ++i) {
         w.dav.put(segment, bad[i].first);
-        const auto label = QStringLiteral("typed %1").arg(i);
+        const auto label = i < 3 ? QString("still flowing") : QStringLiteral("typed %1").arg(i - 3);
         a.tag(u[1], label);
         w.publish("a");
         r = w.run("b", "pull");
         check(!r.failure && r.waiting.size() == 1 && r.waiting[0].device == "dev-x" && r.waiting[0].refusal == bad[i].second,
               QStringLiteral("bad file %1: %2").arg(i).arg(describe(r)));
         check(b.tags(u[1]).contains(label), "other devices' changes still apply");
+        if (i < 2) a.untag(u[1], label);
         check(!b.context().contains("dev-x"), "nothing of it is kept");
-        a.untag(u[1], label);
     }
     // 11b. A snapshot without a highlight's anchor, and a head of the wrong shape.
     w.dav.nodes.remove(segment);
@@ -265,8 +266,6 @@ QJsonObject interruptedWrites(World& w) {
     w.publish("a");
     r = w.run("b", "pull");
     check(!r.failure && r.waiting.size() == 2 && b.tags(u[1]).contains("past a bad snapshot") && w.joined("b", "x").isEmpty(), describe(r));
-    a.untag(u[1], "past a bad snapshot");
-    w.publish("a"); w.pull("b");
     w.compact("b");                                              // reads that head without stopping
     check(!w.segments("b").isEmpty() || w.files("b").size() == 2, "b's files");
     w.dav.nodes.removeIf([](auto it) { return it.key().startsWith("devices/dev-x"); });
@@ -453,7 +452,8 @@ QJsonObject skewedBootstrap(World& w) {
     check(w.segments("a").isEmpty(), "the snapshot is all c reads");
     check(!(c.store.readLaterSyncState()->clock.ms < a.store.readLaterSyncState()->clock.ms), "joining a snapshot advances the clock");
     w.wall += kMinute;
-    for (const auto& t : *c.store.articleTags(c.article(u[0]))) if (t.label == "Sync") check(c.store.renameTag(t.id, "SYNC").ok(), "relabel");
+    const auto tags = c.store.articleTags(c.article(u[0])).value_or(QList<TagRecord>{});
+    for (const auto& t : tags) if (t.label == "Sync") check(c.store.renameTag(t.id, "SYNC").ok(), "relabel");
     c.store.setReadLaterContent(c.article(u[0]), "Retitled on c", {}, "<p>x</p>");
     w.converge({"a", "b", "c"});
     for (int i = 0; i < 50; ++i) c.star(u[1], i % 2 == 0);
@@ -690,6 +690,132 @@ private slots:
         }
         const auto differs = firstDifference(comparable(view), comparable(expected));
         QVERIFY2(differs.isEmpty(), qPrintable(differs));
+    }
+
+    // The prototype's device property through the real library: random edits on three devices with
+    // skewed clocks, publishing, pulling and compacting in any order while requests fail, before or
+    // after they take effect. With `cloned`, one library is copied half way and both go on under one
+    // device id. All end with the same library; no failure is taken for a second installation and no
+    // second installation goes unseen; every note a device kept is shown; and what each edit added to
+    // links nobody deletes is there.
+    void randomHistoriesConverge_data() {
+        QTest::addColumn<int>("trials");
+        QTest::addColumn<int>("failing");               // percent of requests
+        QTest::addColumn<bool>("cloned");
+        QTest::newRow("reliable") << 12 << 0 << false;
+        QTest::newRow("failing") << 24 << 15 << false;
+        QTest::newRow("cloned") << 12 << 0 << true;
+        QTest::newRow("cloned and failing") << 24 << 15 << true;
+    }
+    void randomHistoriesConverge() {
+        QFETCH(int, trials);
+        QFETCH(int, failing);
+        QFETCH(bool, cloned);
+        const int seed = qEnvironmentVariableIntValue("RILL_SYNC_SEED") ? qEnvironmentVariableIntValue("RILL_SYNC_SEED") : 5800;
+        trials *= std::max(1, qEnvironmentVariableIntValue("RILL_SYNC_TRIALS"));
+        int steps = 0, failures = 0, renamed = 0;
+        for (int trial = 0; trial < trials; ++trial) {
+            QRandomGenerator rng(quint32(seed * 1000 + trial));
+            const auto one = [&](const QStringList& of) { return of.at(rng.bounded(of.size())); };
+            const auto chance = [&](int percent) { return rng.bounded(100) < percent; };
+            const auto label = QStringLiteral("seed %1, trial %2: ").arg(seed).arg(trial);
+            World w;
+            bool failures_on = failing > 0;
+            bool failAfter = false;
+            w.dav.before = [&](const auto&, const QString&) -> std::optional<FakeWebDav::Response> {
+                failAfter = false;
+                if (!failures_on || !chance(failing)) return std::nullopt;
+                ++failures;
+                if (chance(50)) { failAfter = true; return std::nullopt; }
+                FakeWebDav::Response r; r.status = 503;
+                return r;
+            };
+            w.dav.after = [&](const auto&, const QString&, auto& response) { if (failAfter) { response = {}; response.status = 503; } };
+            QStringList names{"a", "b", "c"};
+            QMap<QString, QString> ids;
+            for (const auto& n : names) { w.device(n, rng.bounded(-3, 4) * kHour); ids[n] = "dev-" + n; }
+            QStringList urls;
+            for (int i = 0; i < 4; ++i) urls << QStringLiteral("https://example.org/p/%1").arg(i);
+            QSet<QString> kept;                          // "url tag" that no one removes
+            const QString safe = "https://example.org/never-deleted";
+            const auto run = [&](const QString& n, const QString& step) {
+                w.active = n;
+                auto& peer = w[n];
+                WebDavClient client(w.dav.endpoint(), w.dav.username, w.dav.password);
+                ReadLaterDevice::Options o;
+                o.now = [&] { return peer.now(); };
+                o.newDeviceId = [] { return "dev-" + QUuid::createUuid().toString(QUuid::Id128); };
+                o.compactAfter = 4;
+                ReadLaterDevice device(peer.store, client, o, &w.memory[n]);
+                ++steps;
+                return step == "publish" ? device.publish() : step == "pull" ? device.pull() : step == "compact" ? device.compact() : device.sync();
+            };
+            const int length = rng.bounded(20, 60), cloneAt = cloned ? rng.bounded(5, length - 5) : -1;
+            for (int i = 0; i < length; ++i) {
+                if (i == cloneAt) {
+                    const auto from = one(names);
+                    auto& twin = *(w.peers["twin"] = std::make_unique<Peer>(&w.wall, rng.bounded(-3, 4) * kHour));
+                    QVERIFY(w[from].copyTo(twin.path()) && twin.open());
+                    names << "twin";
+                }
+                const auto name = one(names);
+                auto& d = w[name];
+                w.wall += rng.bounded(1, 600) * 1000;
+                const QString url = one(urls);
+                const QStringList quotes{"one", "two"};
+                const int roll = rng.bounded(100);
+                if (roll < 14) chance(50) ? d.save(url, one({"A", "B"})) : d.save(url) > 0;
+                else if (roll < 22) d.read(url, chance(50));
+                else if (roll < 28) d.star(url, chance(50));
+                else if (roll < 36) chance(70) ? d.tag(url, one({"x", "Y", "z z"})) : d.untag(url, one({"x", "Y", "z z"}));
+                else if (roll < 43) d.highlight(url, one(quotes), rng.bounded(50));
+                else if (roll < 53) d.note(url, one(quotes), QStringLiteral("note %1").arg(rng.bounded(1000)));
+                else if (roll < 56) d.unhighlight(url, one(quotes));
+                else if (roll < 62) d.remove(url);
+                else if (roll < 70) {
+                    // Unique to this device and moment, so a lost or doubled op would show.
+                    const QString tag = QStringLiteral("%1 %2").arg(name).arg(i);
+                    if (!d.article(safe)) d.save(safe);
+                    QVERIFY(d.tag(safe, tag));
+                    kept << tag;
+                } else {
+                    // The scenarios cover the single steps; a clone needs sync(), which takes a new id.
+                    const QString step = cloned || roll < 85 ? QString("sync") : one({"publish", "pull", "compact"});
+                    if (chance(8)) w.wall += 200 * kDayMs;
+                    const auto r = run(name, step);
+                    QVERIFY2(!r.failure || r.failure.error == SyncError::Server, qPrintable(label + describe(r)));
+                    renamed += r.newDeviceId;
+                    if (!cloned) QVERIFY2(!r.newDeviceId, qPrintable(label + "a failure was taken for a second installation"));
+                }
+            }
+            failures_on = false;
+            // Two copies that never edited again may share the id; these have.
+            for (const auto& n : std::as_const(names)) {
+                if (!w[n].article(safe)) w[n].save(safe);
+                QVERIFY(w[n].tag(safe, n + " last"));
+                kept << n + " last";
+            }
+            for (int i = 0; i < 4; ++i)
+                for (const auto& n : std::as_const(names)) {
+                    const auto r = run(n, "sync");
+                    QVERIFY2(!r.failure, qPrintable(label + n + ": " + describe(r)));
+                    renamed += r.newDeviceId;
+                    if (i == 3) QVERIFY2(r.waiting.isEmpty() && !r.newDeviceId, qPrintable(label + n + ": " + describe(r)));
+                }
+            QSet<QString> devices;
+            for (const auto& n : std::as_const(names)) {
+                devices << w[n].store.readLaterSyncState()->device;
+                const auto differs = firstDifference(w["a"].view(), w[n].view());
+                QVERIFY2(differs.isEmpty(), qPrintable(label + n + ": " + differs));
+                const auto shown = firstDifference(w["a"].dump(), w[n].dump());
+                QVERIFY2(shown.isEmpty(), qPrintable(label + n + " shows: " + shown));
+            }
+            QCOMPARE(devices.size(), names.size());      // no two share an id at the end
+            const auto tags = w["a"].tags(safe);
+            QVERIFY2(QSet<QString>(tags.begin(), tags.end()) == kept, qPrintable(label + tags.join(',') + " / " + QStringList(kept.values()).join(',')));
+        }
+        qInfo("%d trials, %d steps, %d failed requests, %d new device ids", trials, steps, failures, renamed);
+        if (cloned) QVERIFY(renamed > 0);
     }
 };
 

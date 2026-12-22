@@ -1518,4 +1518,37 @@ QJsonObject renumbered(QJsonObject op, const Renumbering& change) {
     return op;
 }
 
+qsizetype sharedOps(const QList<QJsonObject>& ops, const Library& library) {
+    for (qsizetype n = ops.size(); n > 0; --n) {
+        const auto& op = ops.at(n - 1);
+        const auto text = [&](const char* key) { return op.value(QLatin1String(key)).toString(); };
+        const auto record = library.items.find(text("url"));
+        if (record == library.items.end()) continue;
+        const Record& r = record->second;
+        const QString dot = text("dot"), type = text("type");
+        const auto clock = op.value("hlc").toArray();
+        const auto same = [&](const Hlc& hlc) { return hlc.ms == clock.at(0).toInteger() && hlc.counter == clock.at(1).toInteger(); };
+        const auto holds = [&](const auto& byDot) { const auto it = byDot.find(dot); return it != byDot.end() && same(it->second.hlc); };
+        bool shared = false;
+        if (type == QLatin1String("save")) {
+            const auto it = r.saves.find(dot);
+            shared = it != r.saves.end() && it->second.uid == text("uid") && it->second.savedAt == op.value("saved_at").toInteger();
+        } else if (type == QLatin1String("set")) {
+            const QString field = text("field");
+            shared = holds(field == QLatin1String("title") ? r.title : field == QLatin1String("read") ? r.read : r.starred);
+        } else if (type == QLatin1String("tag")) {
+            const auto it = r.tags.find(text("key"));
+            shared = it != r.tags.end() && holds(it->second);
+        } else if (type == QLatin1String("delete")) {
+            shared = holds(r.deletes);
+        } else if (const auto h = r.highlights.find(text("hid")); h != r.highlights.end()) {
+            shared = type == QLatin1String("highlight") ? h->second.made && h->second.made->dot == dot
+                   : type == QLatin1String("note")      ? holds(h->second.notes)
+                                                        : h->second.removals.count(dot) > 0;
+        }
+        if (shared) return n;
+    }
+    return 0;
+}
+
 }
