@@ -145,6 +145,12 @@ the full-suite revision and the follow-up checks separately. The client
 captures use synthetic subscriptions. Document 14 contains the selected images,
 issue results and pull requests.
 
+These runs predate RILL-80, RILL-84, RILL-85, RILL-98 and RILL-100, which changed
+Settings, Mac typography, first launch, feed icons and shortcut help. They do not
+cover those screens. No native run has been recorded since. Window captures also
+leave out what Windows itself draws, so they do not show whether the caption
+buttons are visible.
+
 | Platform | Results | Limits of the run |
 | --- | --- | --- |
 | Omarchy, Qt 6.12.1 | All 35 targets passed on `92ae301`, including 592 QML results and both browser integrations. The 24 Wayland captures at each of 1× and 2× matched the corresponding files on `1a5a8d8` byte for byte. | Isolated Sway session with a watched Omarchy theme. The 1× run used JetBrainsMono Nerd Font and the 2× run used Liberation Mono without Nerd Fonts. |
