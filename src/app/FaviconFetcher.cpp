@@ -111,15 +111,16 @@ void FaviconFetcher::fetchMissing(qint64 accountId) {
     const bool othersTrial = m_trial;
     bool checkedCache = false;
     auto feeds = m_store.feeds(accountId);
+    // A website that comes back is searched again: its icon went when it changed.
+    for (const auto& feed : feeds)
+        if (const auto last = m_attempted.constFind(feed.id); last != m_attempted.cend() && last->site != feed.siteUrl)
+            m_attempted.erase(last);
     // One icon that cannot be saved must not take every trial.
     if (m_cacheFailing)
         std::stable_sort(feeds.begin(), feeds.end(), [this](const FeedRecord& a, const FeedRecord& b) {
             return m_failedAttempts.value(a.id) < m_failedAttempts.value(b.id);
         });
     for (const auto& feed : feeds) {
-        // A website that comes back is searched again: its icon went when it changed.
-        if (const auto last = m_attempted.constFind(feed.id); last != m_attempted.cend() && last->site != feed.siteUrl)
-            m_attempted.erase(last);
         if (feed.siteUrl.isEmpty()) continue;
         const QUrl url = faviconUrl(feed.siteUrl);
         const bool hasIcon = !feed.iconPath.isEmpty() && QFileInfo::exists(feed.iconPath);
