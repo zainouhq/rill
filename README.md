@@ -365,6 +365,12 @@ For read-only library queries without a display, see the [CLI reference](docs/cl
 stories in the Omarchy bar, see the [bar plugin](integrations/omarchy-bar/README.md). To save the current
 browser tab to Read Later from Chromium, Chrome, Brave or Firefox on Linux, see [browser tabs](docs/browser.md).
 
+Use `rill accounts` to find an account ID, then `rill export --account ID [FILE]` to write its
+subscriptions as OPML. Omit `--account ID` to export Local. Omit `FILE` to print the OPML to
+standard output, or add `--yes` to replace an existing file. As in Settings, FreshRSS and
+Miniflux exports leave out the server address, account username and token, and login details
+in feed and site addresses. Read Later has no subscriptions to export.
+
 Useful flags:
 
 - `--db <path>` — use a separate SQLite database and running instance. Settings and
