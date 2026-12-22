@@ -21,7 +21,7 @@ Use `RILL-NN <sentence>` for commit subjects and PR titles.
 
 ## Forge
 
-Push to origin and open a PR against `master` on git.baricic.com/peter/rill.
+Push to origin and open a PR against `master` on git.zainou.com/peter/rill.
 Name `peter.RILL-NN` in the description. Forgejo ignores the draft flag.
 Put `Status: draft` first in the body or prefix the title with `[WIP]` as
 in PR #32. Update the status or remove the prefix when ready.
