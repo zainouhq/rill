@@ -1,7 +1,8 @@
 # Accounts
 
 Rill always has two accounts on this computer: **Local** for the feeds it fetches itself, and
-**Read Later** for the pages you save. Both work without a server. Beside them you can connect FreshRSS and
+**Read Later** for the pages you save. Both work without a server. Read Later can
+[sync between your computers](read-later-sync.md) through a WebDAV folder. Beside them you can connect FreshRSS and
 Miniflux, with several accounts of either. Each has its own section in the sidebar and its own feeds and
 categories, and syncs read state and stars with its own server.
 

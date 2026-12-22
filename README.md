@@ -76,7 +76,7 @@ computer, so you can read it without a connection. If it cannot get the text, it
 tag saved articles, highlight passages and add notes. On Linux, a [browser extension](docs/browser.md) saves the tab
 you are looking at.
 
-Read Later stays on this computer. It does not sync to your other computers or to FreshRSS or Miniflux.
+Read Later stays on this computer unless you [sync it](docs/read-later-sync.md) through a WebDAV folder of your own.
 
 ## Several accounts
 
@@ -98,7 +98,7 @@ opens the selected article again.
 
 - [Using Rill](docs/using-rill.md): feeds and folders, OPML, hiding articles, web pages, tags, highlights, offline
   images, and fonts and text size
-- [Accounts](docs/accounts.md): FreshRSS and Miniflux
+- [Accounts](docs/accounts.md): FreshRSS and Miniflux, and [Read Later sync](docs/read-later-sync.md) between computers
 - [Options, settings and data](docs/settings-and-data.md): launch options, the settings file, backups and upgrades
 - [Command line](docs/cli.md): read and change the library from scripts
 - [Browser extension](docs/browser.md) and [Omarchy bar plugin](integrations/omarchy-bar/README.md)

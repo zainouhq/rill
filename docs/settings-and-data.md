@@ -15,7 +15,9 @@ Miniflux exports leave out the server address, account username and token, and a
 `user:password@` in titles, feed addresses and site addresses. A key elsewhere in an address,
 such as `?token=…`, stays. If Rill can't tell where the login details in an address end, that
 feed is skipped with a notice. Local addresses are exported as you entered them. Read Later has no
-subscriptions to export.
+subscriptions to export: `rill export --read-later [FILE]` writes its links, tags, highlights and notes
+[as JSON](cli.md#read-later-export-version-1) instead, as does Settings → Import & export → **Export Read
+Later**.
 
 ## Options
 
@@ -78,7 +80,7 @@ and keeps them in the file.
 
 ## Library and upgrades
 
-Rill upgrades compatible version 1, 2, 3, 4, 5, 6 and 7 databases to version 8 on first open.
+Rill upgrades compatible version 1, 2, 3, 4, 5, 6, 7 and 8 databases to version 9 on first open.
 Quit all running copies and back up your library first. Feeds set to always use
 Reader View keep Reader as their default, and all other feeds use Feed. The
 version 1 upgrade records which queued edits may already have reached the
@@ -91,12 +93,12 @@ changes no articles, flags or queued edits. Version 6 adds Read Later tags and
 gives every saved link a lasting ID; an upgraded library starts with no tags and
 changes no articles, flags or queued edits. Version 7 adds highlights and notes on
 saved articles; an upgraded library starts with none and changes nothing else.
-Version 8 prepares the library for Read Later sync between devices, which Rill does
-not offer yet; the upgrade changes no articles, tags, highlights or flags.
-The query commands also read version 4, 5, 6 and 7 libraries (version 4 more slowly),
+Versions 8 and 9 add what [Read Later sync](read-later-sync.md) needs; sync stays off,
+and the upgrade changes no articles, tags, highlights or flags.
+The query commands also read version 4, 5, 6, 7 and 8 libraries (version 4 more slowly),
 so they keep working while an older Rill
 window is still open after a package upgrade. Quit that window and open Rill once
-to upgrade. Failed upgrades roll back. Earlier builds cannot open a version 8
+to upgrade. Failed upgrades roll back. Earlier builds cannot open a version 9
 database: their window reports an incompatible development database, and their
 `rill` query commands report one created by a newer version. Use this build, or
 restore the backup you made before upgrading as described below.

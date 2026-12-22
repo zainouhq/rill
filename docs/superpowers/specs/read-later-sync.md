@@ -1,9 +1,9 @@
 # Read Later sync
 
-> **Status: decided and partly built.** Peter chose the WebDAV location on 22 December 2026. The
-> merge is in Rill since RILL-57. The sync engine is built (RILL-58, part 1) and reachable only from
-> tests: see "RILL-58, part 1" at the end, which also lists where it differs from the text before it.
-> Part 2 adds the Settings page, the rest of the interface and the export command.
+> **Status: decided and built.** Peter chose the WebDAV location on 22 December 2026. The
+> merge is in Rill since RILL-57, the sync engine and the interface since RILL-58. "RILL-57", "RILL-58,
+> part 1" and "RILL-58, part 2" at the end describe what was built and where it differs from the text
+> before them. For the people who use it there is [Read Later sync](../../read-later-sync.md).
 >
 > The sections up to "Assumptions made in this spike" are the transport spike (RILL-56) as it was
 > written, with its evidence and open points of that time.
@@ -12,7 +12,8 @@
 > transports against local stand-ins, the merge, compaction and retention, and the export format
 > (generated and compared, not imported).
 >
-> **Designed but not prototyped:**
+> **Designed but not prototyped** (RILL-57 and RILL-58 built all of it but the importer, with the
+> differences noted there):
 > - gzip snapshots, the polling and batching intervals, and the compaction trigger;
 > - disconnect, recovered-note dismissal, and refusing ops from the far future;
 > - tag rename and merge;
@@ -446,9 +447,8 @@ which removes the note versions on a collected record (RILL-57; not prototyped).
 
 ## Export path
 
-Proposed for RILL-58: `rill export --read-later FILE`, and Settings → Read Later → Export, write
-`rill-readlater-export` version 1 JSON. Today `rill export` writes subscriptions only, and
-the prototype generates the format but has no importer. It contains:
+Proposed for RILL-58, and built in part 2: `rill export --read-later FILE`, and Settings → Read Later →
+Export, write `rill-readlater-export` version 1 JSON. There is no importer yet. It contains:
 
 - every saved item with link, title, saved-at, read, starred, tags, highlights and notes,
   including conflicting copies;
@@ -610,7 +610,7 @@ Store hands out segments and snapshots as bytes with their names and takes other
 | State (schema version 9) | `src/core/store/ReadLaterJournal.cpp`, `Schema.h` |
 | Password | `src/core/sources/Keyring.{h,cpp}`, shared with Miniflux |
 
-Nothing in the app creates a `ReadLaterSync` yet, so no build of Rill syncs.
+`ReadLaterController` creates the `ReadLaterSync` (part 2).
 
 ### Behavior
 
@@ -745,8 +745,58 @@ Every step may be the last one before the process dies.
   refuses an edit after 5 s, so a first sync of a much larger library can refuse one. Later syncs held
   an edit for less than half a second.
 
-### Left for part 2
+## RILL-58, part 2: sync in the app
 
-The Settings page with preview, status and sign-in; recovered notes; `rill export --read-later`;
-extracting pages that arrive from another device; user documentation;
-creating the `ReadLaterSync` in `AppController`.
+| Part | Where |
+| --- | --- |
+| Status, advice, recovered notes, export for the interface | `src/app/ReadLaterController.{h,cpp}`, `App.readLater` in QML |
+| The text of pages that arrive | `src/app/ArrivedPages.{h,cpp}`, `AppController::fetchArrivedPage()` |
+| Settings → Read Later sync | `ReadLaterSyncSettings.qml`, `ReadLaterSyncDialog.qml` |
+| The notice at the bottom of the window | `syncNotice` in `Main.qml` |
+| `rill export --read-later` | `src/app/cli/Commands.cpp`, `Store::readLaterExport()` |
+
+### Behavior
+
+- **Only the window syncs.** `main.cpp` starts it after the window has loaded. Commands open the library for
+  a moment and leave their changes for it. Without a stored connection nothing runs: no request, no
+  keyring call, no file.
+- **Preview first.** The dialog connects only with the address a preview has answered for. Changing a field
+  takes the preview back. Closing the dialog cancels the request and undoes a connection being made.
+- **A failure in the background** changes the notice at the bottom of the window and nothing else: no
+  dialog, no toast, no focus change. It stays until the cause is gone. In order: sign in, no password in the
+  keyring, not syncing, a newer Rill needed, files that cannot be read, recovered notes not seen yet.
+- **A new device id** is worded as what it means for the person: Rill continues as a new device, after
+  connecting to another folder, after a copy or a restore, or because the files in the folder were gone,
+  and nothing was lost.
+- **Recovered notes** are read from a snapshot on another thread, again after every sync or edit that changed the
+  sync state. Listed are notes of deleted pages, and copies that would make a note longer than one can be,
+  which no page shows. The latter cannot be dismissed on their own: they go with their highlight. If
+  reading fails, the list keeps what it had and says so. Dismissing asks first.
+- **Pages that arrive** are found in the library, not in a queue: saved by another device, without a text.
+  One at a time, a second apart, the latest first, and only once a sync has gone through in this session.
+  An attempt is written down before it starts and then repeated after an hour, a day and a week. Quitting
+  takes the running one back, a crash does not. Three sites in a row that cannot be reached count as this
+  computer being offline: their attempts are taken back and the next look waits 15 minutes, doubling up to
+  a day. Opening a page gets its text at once. The synced title stays, because devices that each took the
+  website's title would send them back and forth.
+- **The export** merges in memory where sync has ever been on, and lays the Read Later tables over the result, so it
+  has the last edits even if they are not journaled yet. Sync data that cannot be read costs recovered
+  notes, never links, and the command says how many.
+
+### Differences from the design above
+
+- The export is under Settings → Import & export, beside the OPML export, not in a Read Later page.
+- The device has no name. A person sees "another device" and how many there are, never an id.
+
+### Known limits
+
+- A page whose text was tried four times stays a link until someone opens it.
+- The attempts and the notes already seen are kept in the cache directory. Without it Rill tries again and
+  announces the notes again.
+- A reply that is cut short is recognized by its `Content-Length`. One without that header, a chunked
+  one for example, may pass as complete; listings and Rill's own files are also checked by their content.
+
+### Not verified
+
+- macOS and Windows: only the shared code is tested there.
+- Hosted services over days, as in part 1.
