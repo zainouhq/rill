@@ -28,8 +28,22 @@ Item {
 
         function setTechExpanded(on) { const t = rowOf("folder", "Tech"); if (role(t, 11) !== on) App.sidebar.toggleFolder(role(t, 5)); wait(50) }
 
-        function init() { App.accountFilter = 0; App.viewMode = 0; setTechExpanded(true); App.selectView(3, 0) }
-        function cleanup() { readers.closeAll(); setTechExpanded(true); App.selectView(3, 0) }
+        // The store, the settings and `sb` outlive a test. Start each one, and leave the next
+        // file, from the seed even when a test stopped halfway through a move.
+        function init() { reset() }
+        function cleanup() { readers.closeAll() }
+        function cleanupTestCase() { reset() }
+        function reset() {
+            sb.cancelMove()
+            root.width = 300
+            root.height = 400
+            App.accountFilter = 0
+            App.viewMode = 0
+            TestSeed.clearReadLater()
+            TestSeed.resetSubscriptions()
+            setTechExpanded(true)
+            App.selectView(3, 0)
+        }
 
         function test_folderIconsAfterCollapse_data() {
             return [{tag: "reduced", reduced: true}, {tag: "reduce during collapse", reduced: false, change: true},
@@ -103,7 +117,14 @@ Item {
         function activeWindow(options) {
             const win = makeWindow(options)
             win.ensureFocusVisible(1)
+            waitForPanes(win)
             return win
+        }
+        // The pointer misses a pane that is still sliding into place.
+        function waitForPanes(win) {
+            const panes = win.parts.panes
+            tryVerify(() => [win.parts.accounts, win.parts.sidebar, win.parts.list, win.parts.view].every(
+                (pane, i) => pane.x === panes.paneX(i) && pane.width === panes.paneW(i)))
         }
         function test_createInFilteredMode_data() {
             return [{tag: "unread", mode: 1}, {tag: "starred", mode: 2},
@@ -584,12 +605,12 @@ Item {
             const beta = role(rowOf("feed", "Beta"), 5)
             App.selectView(5, alpha)
             tryCompare(sidebar, "currentRow", rowOf("feed", "Alpha"))
-            wait(250)
             compare(win.focusedPane, 1)
             if (data.picker) {
                 sidebar.startMove(rowOf("feed", "Beta"))
                 tryCompare(sidebar, "picking", true)
             }
+            tryVerify(() => !!lv.itemAtIndex(rowOf("feed", "Beta")))
             const item = lv.itemAtIndex(rowOf("feed", "Beta"))
             const pt = item.mapToItem(sidebar, 70, item.height / 2)
             mousePress(sidebar, pt.x, pt.y)
@@ -735,9 +756,9 @@ Item {
             tryCompare(sidebar, "currentRow", beta)
             tryVerify(() => !!lv.itemAtIndex(rowOf("folder", "Tech")))
             const tech = lv.itemAtIndex(rowOf("folder", "Tech"))
-            tryVerify(() => tech.mapToItem(win.contentItem, 0, 0).x >= 0)
+            const hover = Array.from(sidebar.data).find(c => c instanceof HoverHandler)
             mouseMove(tech, 70, tech.height / 2, 5, Qt.NoButton)
-            wait(100) // Deliver hover before the picker opens.
+            tryVerify(() => hover.hovered) // Deliver hover before the picker opens.
             keyClick(Qt.Key_M, Qt.ControlModifier)
             tryCompare(sidebar, "picking", true)
             wait(100) // Allow synthetic hover on enabling the mouse area.

@@ -47,10 +47,15 @@ Item {
             fixtureFeed = App.articleDetails(id).feedId
             return id
         }
+        // The page this one replaces, such as the blank one from the last cleanup, can still report
+        // its own finished load. Wait for this article's document, or a script goes to a page that is
+        // about to be replaced: it finds nothing there, or never answers.
         function open(id) {
             statuses = []
             view.articleId = id
-            tryVerify(() => statuses.indexOf(WebEngineView.LoadSucceededStatus) >= 0 || statuses.indexOf(WebEngineView.LoadFailedStatus) >= 0, 15000)
+            const finished = () => statuses.indexOf(WebEngineView.LoadSucceededStatus) >= 0 || statuses.indexOf(WebEngineView.LoadFailedStatus) >= 0
+            tryVerify(() => finished() && !web().loading
+                      && (view.loadFailed || !view.displayedContent || view.shownDocument === String(view.renderGeneration)), 15000)
         }
         // The snapshot's opacity each time a rendered document settles (is shown and back in place).
         property var settleOpacities: []
@@ -1649,7 +1654,10 @@ Item {
                 const once = findChild(view, "loadImagesOnce")
                 verify(headline)
                 verify(tags.visible && once.visible)
-                waitForItemPolished(tags.parent)
+                // The title, byline and tags settle over several frames. Until then each can
+                // still change the reader's height, and with it how far a page command goes.
+                const laidOut = () => !isPolishScheduled(root.Window.window)
+                tryVerify(laidOut)
                 compare(bar.y, 0)
                 compare(bar.height, Style.toolbarHeight)
                 verify(bar.height >= 49)
@@ -1674,7 +1682,7 @@ Item {
                 tryVerify(() => {
                     line = appJs("(() => {const r=document.createRange();r.selectNodeContents(document.querySelector('p'));"
                                  + "const b=r.getClientRects()[0];return [b.top,b.bottom,visualViewport.height]})()")
-                    return viewportMatches(line[2], web().height)
+                    return laidOut() && viewportMatches(line[2], web().height)
                 })
                 // The complete line must fit in both the page and its Qt clip.
                 verify(line[0] >= 0 && line[1] <= line[2] && line[1] * web().zoomFactor <= web().height,
