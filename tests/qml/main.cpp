@@ -468,6 +468,18 @@ public:
         m_store.upsertArticles(feedId, items, 1600001000);
         return feedId;
     }
+    // One unread article newer than `above` and `count` from `below` on, in one update.
+    Q_INVOKABLE qint64 addFeedAround(qint64 above, qint64 below, int count) {
+        rill::FeedRecord f;
+        f.accountId = m_accountId;
+        f.url = QStringLiteral("https://around.example/feed");
+        f.title = QStringLiteral("Around");
+        const qint64 feedId = m_store.upsertFeed(f);
+        QList<rill::ParsedItem> items{item(QStringLiteral("Around top"), above + 1)};
+        for (int i = 0; i < count; ++i) items << item(QStringLiteral("Around %1").arg(i), below + i);
+        m_store.upsertArticles(feedId, items, above + 100);
+        return feedId;
+    }
     Q_INVOKABLE bool seedLargeArticleId(qint64 feedId, const QString& id) {
         QSqlQuery q(QSqlDatabase::database(QSqlDatabase::connectionNames().first()));
         // Update the title with the key to reindex the FTS row without advancing AUTOINCREMENT.

@@ -50,7 +50,7 @@ TestCase {
 
     // RILL-108: no key that acts on the open article moves the list, in any frame.
     function test_articleKeysKeepListStill_data() {
-        return [{tag: "top", row: 0, y: 0}, {tag: "middle", row: 21, y: 20.3},
+        return [{tag: "top", row: 0, y: 0}, {tag: "middle", row: 21, y: 20.3}, {tag: "top-page-first", row: 0, y: 0, pageFirst: true},
                 {tag: "top-reduced", row: 0, y: 0, still: true}, {tag: "middle-reduced", row: 21, y: 20.3, still: true}]
     }
     function test_articleKeysKeepListStill(data) {
@@ -78,7 +78,8 @@ TestCase {
                 compare(App.articles.count, count + 1)
             }
             let count = 0
-            for (const act of [() => keyClick(Qt.Key_S), () => keyClick(Qt.Key_M), saveKey, savePage]) {
+            const saves = data.pageFirst ? [savePage, saveKey] : [saveKey, savePage]
+            for (const act of [() => keyClick(Qt.Key_S), () => keyClick(Qt.Key_M)].concat(saves)) {
                 count = App.articles.count
                 frames.start(rows)
                 const before = frames.shown()

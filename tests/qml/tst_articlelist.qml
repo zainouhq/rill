@@ -264,6 +264,7 @@ TestCase {
             {tag: "saved-before", selected: 0, y: 0, again: 3},
             {tag: "saved-before-nothing-selected", selected: -1, y: 0, again: 3},
             {tag: "saved-before-above-selection", selected: 2, y: 0.3, again: 1},
+            {tag: "saved-before-selected-out-of-view", selected: 3, y: 0, again: 3, view: 2},
             {tag: "saved-before-middle", selected: 21, y: 20.3, again: 3},
         ]
         const withMotion = still => cases.map(c => Object.assign({}, c, {tag: c.tag + (still ? "-reduced" : ""), still}))
@@ -298,6 +299,7 @@ TestCase {
             frames.start(rows)
             const before = frames.shown()
             verify(Object.keys(before.at).length > 2)
+            compare(before.selected === null, data.selected < 0 || data.tag.includes("out-of-view"))
             verify(App.addReadLater(link))
             compare(App.articles.count, count + (again ? 0 : 1))
             compare(App.articleDetails(App.articles.articleIdAt(place)).url, link)
@@ -344,6 +346,11 @@ TestCase {
             if (data.save) verify(App.addReadLater("https://example.test/new-page"))
             else verify(TestSeed.saveLink("https://example.test/arrival", "Arrival") > 0)    // no save of this window's
             compare(App.articles.rowForArticle(first), 1)
+            if (!data.still) {
+                // The slide starts from the old places. With Reduce motion the rows are at the new ones at once.
+                rows.forceLayout()
+                compare(frames.shown().at[first], before.at[first] + (data.reduced ? Style.rowHeight : 0))
+            }
             frames.waitForFrames(10)
             if (data.still) { frames.verifyStill(before); return }
             tryVerify(() => frames.shown().at[first] === before.at[first] + Style.rowHeight)
@@ -353,11 +360,83 @@ TestCase {
             for (const frame of frames.recorded)
                 for (const id in before.at)
                     if (frame.at[id] !== undefined) verify(frame.at[id] >= before.at[id], id + " went up to " + frame.at[id])
-            // Without Reduce motion the rows pass through the places in between.
-            compare(frames.recorded.some(f => f.at[first] > before.at[first] && f.at[first] < before.at[first] + Style.rowHeight), !data.reduced)
         } finally {
             Style.reduceMotion = motion
         }
+    }
+
+    // A refresh can add rows in several places at once. Together they overflow a list that had room for the first.
+    function test_arrivalsInShortListStayUnread() {
+        const account = App.articles.accountIdAt(0)
+        const marking = App.markReadOnScroll(account)
+        let fixture = 0
+        try {
+            App.setMarkReadOnScroll(account, true)
+            const pane = createTemporaryObject(comp, tc, {height: 600})
+            const rows = listView(pane)
+            const timer = findChild(rows, "scrollMark")
+            const [top, selected] = [App.articles.articleIdAt(0), App.articles.articleIdAt(1)]
+            pane.activate(1)
+            frames.start(rows)
+            const before = frames.shown()
+            fixture = TestSeed.addFeedAround(1700000300, 1700000251, 9)     // one above the top row, nine below it
+            compare(App.articles.rowForArticle(top), 1)
+            compare(App.articles.rowForArticle(selected), 11)
+            tryVerify(() => rows.contentY - rows.originY === Style.rowHeight)
+            frames.waitForFrames(10)
+            tryCompare(timer, "running", false)             // read-on-scroll has run
+            compare(rows.contentY - rows.originY, Style.rowHeight)
+            compare(frames.shown().at[top], before.at[top])
+            verify(!App.articleDetails(top).isRead)
+            compare(App.unreadCountInView(5, fixture), 10)
+        } finally {
+            App.setMarkReadOnScroll(account, marking)
+            if (fixture) TestSeed.removeFeed(fixture)
+        }
+    }
+
+    function test_savingBelowFutureArticleKeepsItUnread() {
+        const account = App.articles.accountIdAt(0)
+        const marking = App.markReadOnScroll(account)
+        bulkFeed = TestSeed.addFeedWithUnread(40)
+        const ahead = TestSeed.addArticle("Tomorrow", "<p>Text</p>", "https://example.test/ahead", Math.floor(Date.now() / 1000) + 86400)
+        const fixture = App.articleDetails(ahead).feedId
+        try {
+            App.setMarkReadOnScroll(account, true)
+            const pane = createTemporaryObject(shortComp, tc)
+            const rows = listView(pane)
+            const timer = findChild(rows, "scrollMark")
+            pane.activate(1)
+            frames.start(rows)
+            frames.waitForFrames(2)                         // the rows in view are noted
+            tryCompare(timer, "running", false)
+            verify(App.addReadLater("https://example.test/new-page"))
+            tryVerify(() => rows.contentY - rows.originY === Style.rowHeight)
+            tryCompare(timer, "running", false)             // read-on-scroll has run
+            verify(!App.articleDetails(ahead).isRead)
+        } finally {
+            App.setMarkReadOnScroll(account, marking)
+            TestSeed.removeFeed(fixture)
+        }
+    }
+
+    // The saved article itself moves to the top of Read Later. The list goes there with it.
+    function test_savingSelectedLinkAgainFollowsIt() {
+        for (let i = 19; i >= 0; --i) TestSeed.saveLink("https://example.test/saved/" + i, "Saved " + i)
+        App.selectView(2, 0)
+        const pane = createTemporaryObject(shortComp, tc)
+        const rows = listView(pane)
+        pane.activate(12)
+        const id = pane.currentArticleId
+        rows.forceLayout()
+        rows.contentY = rows.originY + 11 * Style.rowHeight
+        verify(App.addReadLater(App.articleDetails(id).url))
+        compare(App.articles.rowForArticle(id), 0)
+        frames.start(rows)
+        frames.waitForFrames(10)
+        compare(frames.shown().at[id], 0)
+        compare(String(frames.shown().selected), String(id))
+        compare(pane.currentArticleId, id)
     }
 
     // Saved again, a link moves from the rows on screen to above them. That is not scrolling past it.
