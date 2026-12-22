@@ -20,6 +20,8 @@
 using namespace rill;
 
 static const QByteArray kPng = QByteArray::fromHex("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000b49444154789c6360000200000500017a5eab3f0000000049454e44ae426082");
+// Another picture of one pixel, in another format.
+static const QByteArray kBmp = QByteArray::fromHex("424d3a0000000000000036000000280000000100000001000000010018000000000004000000130b0000130b000000000000000000005a3cdc00");
 
 // A raw HTTP peer for what FakeHttpServer cannot do: it sends `head`, then `chunk` every
 // `intervalMs` until the client hangs up.
@@ -918,7 +920,7 @@ private slots:
     }
     void feedsOnOneHostKeepTheirOwnIcons() {
         FakeHttpServer srv;
-        const QByteArray other = QByteArray("P3\n1 1\n255\n220 60 90\n");
+        const QByteArray other = kBmp;
         srv.routeStatic("/a/", 200, "<link rel='icon' href='i.png'>");
         srv.routeStatic("/b/", 200, "<link rel='icon' href='i.png'>");
         srv.routeStatic("/a/i.png", 200, kPng);
@@ -1009,7 +1011,7 @@ private slots:
     void channelPictureReplacesTheLogo() {
         QFETCH(bool, logo);
         FakeHttpServer srv;
-        const QByteArray picture("P3\n1 1\n255\n220 60 90\n");
+        const QByteArray picture = kBmp;
         srv.routeStatic("/favicon.ico", 200, kPng);
         srv.routeStatic("/channel/UC1", 200, "<html><head><link rel='icon' href='/favicon.ico'></head><body><script>if (a<b) {</script>"
             + QByteArray(900 * 1024, 'x') + "<link rel=\"image_src\" href=\"" + srv.baseUrl().toLatin1() + "/pic=s900-c-k\"><div>" + QByteArray(1024, 'y'));
