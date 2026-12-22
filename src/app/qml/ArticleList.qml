@@ -115,7 +115,7 @@ Rectangle {
             if (row < 0 || String(App.articles.articleIdAt(row)) !== String(id)) {
                 // Read, and gone from Unread since. Only these views list every saved article, so only here did it
                 // have a place. That can be past the loaded rows.
-                const had = !search.text && (App.viewKind === 2 || (App.viewKind === 3 && !App.accountFilter))
+                const had = App.viewMode === 1 && !search.text && (App.viewKind === 2 || (App.viewKind === 3 && !App.accountFilter))
                 for (let seen = -1; had && row < 0 && seen !== list.count; row = App.articles.navigationRow(-1, false)) {
                     seen = list.count
                     App.articles.ensureRow(seen)

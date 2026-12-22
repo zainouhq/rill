@@ -2719,7 +2719,8 @@ TestCase {
         }
     }
     // Deleting the open article from a view that never listed it opens nothing there.
-    function test_deleteSavedArticleInAnotherView() {
+    function test_deleteSavedArticleInAnotherView_data() { return [{ tag: "tag" }, { tag: "starred" }] }
+    function test_deleteSavedArticleInAnotherView(data) {
         const win = makeWin(1400, true)
         const p = win.parts
         activate(win)
@@ -2731,15 +2732,18 @@ TestCase {
             compare(App.tagArticle(tagged, "Other").error || "", "")
             p.list.activate(0)
             const open = win.currentArticleId
-            App.selectView(7, App.tags()[0].id)
-            compare(App.viewKind, 7)
-            compare(App.articles.count, 1)
+            if (data.tag === "tag") App.selectView(7, App.tags()[0].id)
+            else { App.setStarred(tagged, true); App.viewMode = 2; App.selectView(3, 0); App.selectView(2, 0) }
+            compare(App.viewKind, data.tag === "tag" ? 7 : 2)
+            tryCompare(App.articles, "count", 1)
+            compare(win.currentArticleId, open)
             win.requestDeleteSaved(open)
             win.confirmDialog.accept()
             verify(!App.savedArticle(open).id)
             compare(win.currentArticleId, 0)
             compare(p.list.currentArticleId, 0)
         } finally {
+            App.viewMode = 0
             TestSeed.clearReadLater()
         }
     }
