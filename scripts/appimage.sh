@@ -10,6 +10,11 @@ if [[ ! -x "$tools/squashfs-root/AppRun" || ! -s "$tools/runtime" ]]; then
     echo "Run this script in the AppImage builder as described in README.md" >&2
     exit 1
 fi
+# Nothing of an earlier build may pass for this one if it fails.
+rm -rf "$dist" "$build/commit"
+# For scripts/collect-downloads.sh, which puts only builds of one commit together. Uncommitted changes match none.
+commit=
+if changes=$(git status --porcelain 2>/dev/null) && [[ -z $changes ]]; then commit=$(git rev-parse HEAD); fi
 : "${CMAKE_BUILD_PARALLEL_LEVEL:=2}"
 export CMAKE_BUILD_PARALLEL_LEVEL
 
@@ -18,7 +23,7 @@ cmake -S . -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
 cmake --build "$build"
 ctest --test-dir "$build" --output-on-failure --no-tests=error
 
-rm -rf "$appdir" "$dist"
+rm -rf "$appdir"
 mkdir -p "$dist"
 cmake --install "$build" --prefix "$appdir/usr"
 
@@ -33,6 +38,9 @@ test -s "$appdir/usr/share/licenses/rill/LICENSE"
 for platform in wayland xcb offscreen; do
     test -s "$appdir/usr/plugins/platforms/libq$platform.so"
 done
+# Qt's X11 plugin needs this library, which the Ubuntu 24.04 desktop image lacks. Its own dependencies are there.
+install -m644 /usr/lib/x86_64-linux-gnu/libxcb-cursor.so.0 "$appdir/usr/lib/"
+install -Dm644 /usr/share/doc/libxcb-cursor0/copyright "$appdir/usr/share/licenses/xcb-util-cursor/LICENSE"
 # Starts Rill, or its browser host for install.sh --appimage.
 install -m755 data/appimage/AppRun "$appdir/AppRun"
 test -x "$appdir/usr/libexec/rill/rill-browser-host"
@@ -48,6 +56,13 @@ name=Rill-$version-x86_64.AppImage
 ARCH=x86_64 VERSION=$version "$tools/squashfs-root/AppRun" --no-appstream \
     --runtime-file "$tools/runtime" "$appdir" "$dist/$name"
 chmod +x "$dist/$name"
+# The licenses inside the image, as files to offer beside it.
+install -m644 "$appdir/usr/share/licenses/rill/LICENSE" "$dist/LICENSE-Rill.txt"
+install -m644 "$appdir/usr/share/licenses/rill/Readability-LICENSE.md" "$dist/LICENSE-Readability.txt"
+install -m644 "$appdir/usr/share/licenses/xcb-util-cursor/LICENSE" "$dist/LICENSE-xcb-util-cursor.txt"
+for license in LGPL-3 GPL-3; do
+    install -m644 "$appdir/usr/share/licenses/Qt/$license" "$dist/LICENSE-Qt-$license.txt"
+done
 
 # Exercise the final image without FUSE or a display. Only the container's
 # offscreen smoke test needs Chromium's root-user flags. The CLI script runs
@@ -86,4 +101,5 @@ QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
     QTWEBENGINE_CHROMIUM_FLAGS="--no-sandbox --disable-gpu" \
     OMARCHY_LOOK_SCREENSHOT="$build/preview.png" timeout 30 "$dist/$name"
 test -s "$build/preview.png"
-(cd "$dist" && sha256sum "$name" > SHA256SUMS && sha256sum -c SHA256SUMS)
+(cd "$dist" && sha256sum -- * > ../SHA256SUMS && mv ../SHA256SUMS . && sha256sum -c SHA256SUMS)
+[[ -z $commit ]] || echo "$commit" > "$build/commit"

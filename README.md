@@ -239,36 +239,62 @@ Run `scripts/check.sh [build-dir]` to validate packaging metadata, configure, bu
 the tests. On Arch the checks also need `desktop-file-utils`, `appstream` and `libxml2`.
 Rill bundles its interface icons as SVGs. No icon font is required.
 
-### Linux AppImage (x86_64)
+### Linux downloads (x86_64)
 
-Forgejo runs **Linux AppImage** on pushes to `master`, tags matching `v*`, and manual
-runs from Actions. Download and unpack the run’s `Rill-linux-x86_64` artifact, then run
+Forgejo runs **Linux downloads** on pushes to `master`, tags matching `v*`, and manual runs
+from Actions. Its `Rill-linux-x86_64` artifact holds one set of files, all built from the run's commit:
+
+- `rill-reader-<version>-1-x86_64.pkg.tar.zst`, the Arch package. Its version names the commit.
+- `Rill-<version>-x86_64.AppImage`, for other distributions.
+- `LICENSE-*.txt`, the licenses of Rill, Readability.js, and Qt and xcb-util-cursor inside the AppImage.
+- `SHA256SUMS`, which covers all of them.
+
+Unpack the artifact and run `sha256sum -c SHA256SUMS`. On Arch and Omarchy, install the package:
 
 ```bash
-sha256sum -c SHA256SUMS
+sudo pacman -U ./rill-reader-*.pkg.tar.zst
+```
+
+Elsewhere, run the AppImage:
+
+```bash
 chmod +x Rill-*.AppImage
 ./Rill-*.AppImage
 ```
 
-The AppImage bundles Qt Quick, Qt SVG, WebEngine and SQLite. It targets Linux desktops with
+The package uses Arch's own Qt, so install it on an up-to-date system. The AppImage bundles
+Qt Quick, Qt SVG, WebEngine and SQLite. It targets Linux desktops with
 glibc 2.39 or newer and Wayland or X11. Without FUSE, use
 `APPIMAGE_EXTRACT_AND_RUN=1 ./Rill-*.AppImage`.
 
-The two jobs use the same `linux-amd64` runner and container engine. The first job
-caches the Ubuntu 24.04 builder by the hash of `scripts/appimage-builder.Containerfile`.
-The second runs the test suite, packages Rill and checks OPML import, the command-line
-queries and write commands, and offscreen startup with the packaged app before uploading
-the files. A tag build also produces a workflow artifact.
-Publishing a release is a separate step.
+The jobs use the same `linux-amd64` runner and container engine. The first caches the
+Ubuntu 24.04 builder by the hash of `scripts/appimage-builder.Containerfile`. The next
+runs the test suite in it, packages Rill and checks OPML import, the command-line
+queries and write commands, and offscreen startup with the packaged app. Another builds
+`PKGBUILD` in a clean Arch container, where a dependency it does not declare fails the build,
+and runs the same command-line checks on the installed package. The last job puts both
+results together and uses them as a reader would: it installs the package in a fresh Arch
+container, runs the AppImage in an Ubuntu one without Qt, and in each opens an article,
+switches to Reader View, imports OPML and upgrades a library made by an older Rill, in a
+window on a virtual X11 display. The set is uploaded only if every check passes. The
+`unverified-*` artifacts are the job's inputs, not downloads. A tag build also produces a
+workflow artifact. Publishing a release is a separate step.
 
-To reproduce the build from the repository root with rootless Podman, run
+To reproduce the downloads with rootless Podman, run this in a full clone (not a linked worktree)
+without uncommitted changes:
 
 ```bash
 podman build -t localhost/rill-appimage-builder - < scripts/appimage-builder.Containerfile
 podman run --rm -v "$PWD:/work" localhost/rill-appimage-builder scripts/appimage.sh
+scripts/arch-package.sh
+scripts/collect-downloads.sh
+scripts/verify-downloads.sh
 ```
 
-The AppImage and `SHA256SUMS` are in `build/appimage/dist/`.
+The files are in `build/downloads/`. `scripts/verify-downloads.sh DIR SCREENSHOTS` checks an
+unpacked artifact in `DIR` instead and saves pictures of the window. Each build also works
+alone: the first two commands leave the AppImage in `build/appimage/dist/`, the third
+leaves the package of the checked-out commit in `build/arch/dist/`.
 
 ### Windows 11 (x64)
 

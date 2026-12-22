@@ -689,11 +689,14 @@ def library_owner():
 custom = os.path.join(os.environ['XDG_RUNTIME_DIR'], 'custom.sock')
 gui = subprocess.Popen([app, '--db', W, '--socket', custom], env=gui_env)
 try:
+    # It takes the library lock before it records its socket. Paused in between, it would leave the
+    # record of the window before it.
+    record = Path(os.path.realpath(W) + '.rill.socket')
     for _ in range(200):
         assert gui.poll() is None
-        if library_owner() == gui.pid: break
+        if library_owner() == gui.pid and record.exists() and record.read_text().strip() == custom: break
         time.sleep(0.05)
-    assert library_owner() == gui.pid
+    assert library_owner() == gui.pid and record.read_text().strip() == custom
     # A paused window cannot apply the star: a second writer would have.
     gui.send_signal(signal.SIGSTOP)
     try:

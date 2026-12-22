@@ -16,6 +16,14 @@ the workflow on `master` with that single tag name in `release_tag`. Leaving
 the input blank retries just the branch. Creating a tag alone publishes
 nothing to GitHub. Downloads and release notes are separate.
 
+The Forgejo workflow **Linux downloads** builds the files a release offers. A run on
+the tag refuses a tag that does not name the version in `CMakeLists.txt`. It uploads the
+`Rill-linux-x86_64` artifact only after every test and check passed, so a run without
+that artifact has nothing to publish. Before attaching the files anywhere, check that the
+run's commit is the tag's, unpack the artifact and run `sha256sum -c SHA256SUMS`.
+`scripts/verify-downloads.sh DIR` repeats the checks on the unpacked files. Offer the
+whole set, licenses and `SHA256SUMS` included.
+
 The only refspecs passed to an atomic push are
 
 - `refs/heads/master:refs/heads/master`
