@@ -5,9 +5,12 @@
 #include "parse/HtmlText.h"
 #include <QCryptographicHash>
 #include <QDir>
+#include <QBuffer>
 #include <QImage>
+#include <QImageReader>
 #include <QFileInfo>
 #include <QNetworkReply>
+#include <QPointer>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QTemporaryFile>
@@ -25,6 +28,8 @@ constexpr qint64 kMaxPageBytes = 1024 * 1024;
 constexpr qsizetype kMaxPageIcons = 3;
 // A channel's page names its picture after about 900 KB of scripts.
 constexpr qint64 kMaxChannelPageBytes = 2 * 1024 * 1024;
+constexpr int kMaxSearches = 6;
+constexpr int kMaxIconSide = 2048;
 
 // The channel's picture, in a size that suits the box.
 QList<QUrl> channelPicture(const QString& html, const QUrl& pageUrl) {
@@ -37,6 +42,17 @@ QList<QUrl> channelPicture(const QString& html, const QUrl& pageUrl) {
         return false;
     });
     return out;
+}
+
+// The file itself decides: a server can send SVG, which runs a renderer on whatever the page's author
+// wrote, under any name, and a small file can claim a picture that takes gigabytes to decode.
+bool isIcon(QByteArray data) {
+    QBuffer buffer(&data);
+    QImageReader reader(&buffer);
+    if (reader.format().startsWith("svg")) return false;
+    const QSize size = reader.size();
+    if (size.width() > kMaxIconSide || size.height() > kMaxIconSide) return false;
+    return !reader.read().isNull();
 }
 
 // The width of a declared icon. A page may leave it out.
@@ -148,7 +164,7 @@ void FaviconFetcher::fetchMissing(qint64 accountId) {
         search.channel = channel;
         search.hasIcon = hasIcon;
         if (!channel) search.icons.append(url);
-        tryNext(std::move(search));
+        start(std::move(search));
     }
 }
 
@@ -196,6 +212,19 @@ QNetworkReply* FaviconFetcher::get(const QUrl& url, const QByteArray& accept) {
     QNetworkReply* reply = m_nam->get(req);
     QTimer::singleShot(m_deadlineMs, reply, &QNetworkReply::abort);
     return reply;
+}
+
+// The slot is freed when the last reply handler holding the search is gone, however it ended.
+void FaviconFetcher::start(Search search) {
+    if (m_running >= kMaxSearches) { m_queued.append(std::move(search)); return; }
+    ++m_running;
+    search.slot = std::shared_ptr<void>(nullptr, [self = QPointer(this)](void*) {
+        if (self) QMetaObject::invokeMethod(self, [self] {
+            --self->m_running;
+            if (!self->m_queued.isEmpty()) self->start(self->m_queued.takeFirst());
+        }, Qt::QueuedConnection);
+    });
+    tryNext(std::move(search));
 }
 
 // The site's /favicon.ico first. Only without one is its page read for the icons it names.
@@ -272,7 +301,7 @@ void FaviconFetcher::fetchIcon(const Search& search, const QUrl& url) {
         }
         // A soft 404 page saved as the icon would never be fetched again.
         const QByteArray data = reply->readAll();
-        if (QImage image; !image.loadFromData(data)) {
+        if (!isIcon(data)) {
             qCInfo(rillSync) << "favicon is not an image";
             return tryNext(search);
         }

@@ -1,11 +1,15 @@
 #include "../AccountFixture.h"
+#include <QBuffer>
 #include <QCryptographicHash>
+#include <QImage>
 #include <QSqlQuery>
 #include <QtTest>
 #include <QTemporaryDir>
 #include <QNetworkAccessManager>
 #include <QTcpServer>
 #include <QTcpSocket>
+#include <memory>
+#include <vector>
 #include "FaviconFetcher.h"
 #include "store/Store.h"
 #include "../core/FakeHttpServer.h"
@@ -321,6 +325,35 @@ private slots:
         QTest::qWait(200);
         QCOMPARE(srv.requests.size(), 1);
     }
+    // A large import must not start every search at once: the ones waiting would time out.
+    void searchesAFewSitesAtATime() {
+        std::vector<std::unique_ptr<FakeHttpServer>> sites;
+        QTemporaryDir cache;
+        Store s; QVERIFY(s.open(":memory:"));
+        AccountRecord a; a.kind = "local"; a.name = "L"; const qint64 acc = s.addAccount(a);
+        for (int i = 0; i < 20; ++i) {
+            auto& site = *sites.emplace_back(std::make_unique<FakeHttpServer>());
+            site.holdResponses = true;
+            if (i % 2) site.routeStatic("/favicon.ico", 200, kPng);       // the others have no icon and still make room
+            FeedRecord f; f.accountId = acc; f.url = site.baseUrl() + "/feed"; f.title = "F"; f.siteUrl = site.baseUrl() + "/"; s.upsertFeed(f);
+        }
+        FaviconFetcher fetcher(s, &nam, cache.path());
+        QSignalSpy spy(&fetcher, &FaviconFetcher::fetched);
+        fetcher.fetchMissing(acc);
+        const auto started = [&] { return std::count_if(sites.cbegin(), sites.cend(), [](const auto& site) { return !site->requests.isEmpty(); }); };
+        QTRY_COMPARE(started(), 6);
+        QTest::qWait(200);
+        QCOMPARE(started(), 6);
+        fetcher.fetchMissing(acc);                                          // a second check does not add the waiting ones again
+        for (auto& site : sites) {
+            site->holdResponses = false;
+            for (const auto& answer : std::exchange(site->held, {})) answer();
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 10, 10000);
+        QTRY_COMPARE(started(), 20);
+        QTest::qWait(100);
+        for (const auto& site : sites) QVERIFY(site->requests.size() <= 2);
+    }
     void failureIsRememberedForTheProcess() {
         FakeHttpServer srv;
         QTemporaryDir cache;
@@ -344,6 +377,13 @@ private slots:
         QTest::newRow("soft 404") << "text/html" << page;
         QTest::newRow("mislabelled") << "image/png" << page;
         QTest::newRow("truncated png") << "image/png" << kPng.left(40);
+        QTest::newRow("svg") << "image/x-icon" << QByteArray("<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><rect width='16' height='16'/></svg>");
+        QImage huge(4096, 1, QImage::Format_Mono);
+        huge.fill(0);
+        QByteArray png;
+        QBuffer buffer(&png);
+        QVERIFY(buffer.open(QIODevice::WriteOnly) && huge.save(&buffer, "PNG"));
+        QTest::newRow("huge dimensions") << "image/png" << png;
     }
     void rejectsResponsesThatAreNotImages() {
         QFETCH(QString, type);
