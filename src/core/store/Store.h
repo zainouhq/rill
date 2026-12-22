@@ -257,8 +257,9 @@ public:
     // Read Later, store-first: saveReadLater() writes (or revives as unread, dated `now`) a
     // link-only row for `url` before any network fetch and returns its id; once extraction
     // succeeds, setReadLaterContent() fills in the page. A failed extraction never downgrades
-    // content that an earlier save already stored.
-    qint64 saveReadLater(qint64 feedId, const QString& url, qint64 now);
+    // content that an earlier save already stored. A row stored as `exact`, the address as given, is
+    // revived before one for `url`, and keeps its link: earlier versions stored a page's #section.
+    qint64 saveReadLater(qint64 feedId, const QString& url, qint64 now, const QString& exact = {});
     void setReadLaterContent(qint64 articleId, const QString& title, const QString& author, const QString& html);
     // Read Later pages with their stored copies, most recently saved first, one at a time: `visit`
     // returns false to stop. readerHtml is empty when it is the same text as contentHtml. False when

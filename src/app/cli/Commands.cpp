@@ -18,6 +18,7 @@
 #include <QCommandLineParser>
 #include <QDeadlineTimer>
 #include <QEventLoop>
+#include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QNetworkAccessManager>
@@ -245,7 +246,7 @@ void printUsage() {
            "                    [--since SECONDS] [--after CURSOR] [--limit 1-1000]\n"
            "  search: [--mode expanded|exact]\n"
            "       rill read|unread|star|unstar ID... [--account ID]\n"
-           "       rill save URL | discover URL | subscribe URL [--account ID] [--title TEXT]\n"
+           "       rill save URL|--stdin | discover URL | subscribe URL [--account ID] [--title TEXT]\n"
            "       rill unsubscribe FEED_ID --yes | import FILE\n"
            "       rill export [--account ID] [FILE] [--yes]\n"
            "  export: write one account's subscriptions as OPML (default: Local). Find IDs with rill accounts.\n"
@@ -326,7 +327,7 @@ struct Action {
     QJsonArray ids;
     qint64 account = 0, feed = 0, article = 0;
     int timeoutMs = 0;
-    bool json = false, yes = false;
+    bool json = false, yes = false, fromStdin = false;
 };
 
 const QStringList kNetworkCommands{"save", "discover", "subscribe", "unsubscribe", "refresh", "sync", "article"};
@@ -337,7 +338,7 @@ bool parseAction(const QStringList& arguments, Action& a) {
     QCommandLineParser parser;
     parser.addOptions({{"db", "Library", "path"}, {"json", "JSON"}, {"timeout", "Seconds", "seconds"},
                        {"account", "Account", "id"}, {"feed", "Feed", "id"}, {"title", "Title", "text"},
-                       {"yes", "Confirm"}, {"full", "Full article"}});
+                       {"yes", "Confirm"}, {"full", "Full article"}, {"stdin", "Read the address from standard input"}});
     if (!parser.parse(arguments)) return false;
     const auto args = parser.positionalArguments();
     a.command = args.value(0);
@@ -353,6 +354,10 @@ bool parseAction(const QStringList& arguments, Action& a) {
             a.ids << QString::number(id);
         }
         allowed << "account";
+    } else if (a.command == "save" && parser.isSet("stdin")) {
+        if (!rest.isEmpty()) return false;
+        a.fromStdin = true;
+        allowed << "stdin";
     } else if (a.command == "save" || a.command == "discover" || a.command == "subscribe") {
         if (rest.size() != 1 || rest[0].trimmed().isEmpty()) return false;
         a.url = rest[0];
@@ -709,6 +714,21 @@ int openInWindow(const Action& a, char* program) {
     }
 }
 
+// The address of save --stdin: unlike the arguments, other users cannot list it.
+bool readAddress(Action& a) {
+    QFile input;
+    if (!input.open(stdin, QIODevice::ReadOnly)) return false;
+    // A pipe gives what has arrived so far: read on to its end, or until runWrite() refuses it as too large.
+    QByteArray text;
+    while (text.size() <= SingleInstance::MaxRequestSize) {
+        const QByteArray more = input.read(SingleInstance::MaxRequestSize + 1 - text.size());
+        if (more.isEmpty()) break;
+        text += more;
+    }
+    a.url = QString::fromUtf8(text).trimmed();
+    return !a.url.isEmpty() && !a.url.contains('\n') && !a.url.contains('\r');
+}
+
 int runWrite(const Action& a, char* program) {
     if (a.command == "open") return openInWindow(a, program);
     if (a.command == "discover" || a.command == "export") {
@@ -833,5 +853,6 @@ int runCommand(int argc, char* argv[], const QStringList& arguments) {
     }
     if (action.command == "unsubscribe" && !action.yes)
         return fail(2, "Unsubscribing deletes the feed's articles, including starred ones. Add --yes to confirm.");
+    if (action.fromStdin && !readAddress(action)) return fail(2, "Give one web address on standard input.");
     return runWrite(action, argv[0]);
 }

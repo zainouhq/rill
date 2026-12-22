@@ -410,8 +410,8 @@ server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 base = f'http://127.0.0.1:{server.server_port}'
 
-def cli(*args, code=0, db=W, cwd=None):
-    p = subprocess.run([app, *args, '--db', db], capture_output=True, env=env, cwd=cwd, timeout=150)
+def cli(*args, code=0, db=W, cwd=None, given=None):
+    p = subprocess.run([app, *args, '--db', db], input=given, capture_output=True, env=env, cwd=cwd, timeout=150)
     assert p.returncode == code, (args, p)
     if code == 2:
         assert not p.stdout and p.stderr, (args, p)
@@ -434,8 +434,11 @@ assert subprocess.run([app, '--db', W, '--import', opml], env=env, capture_outpu
 for args in [('star',), ('star', 'x'), ('star', '0'), ('read', '1', '--timeout', '0'), ('read', '1', '--timeout', '601'),
              ('star', '1', '--yes'), ('unsubscribe', '3'), ('refresh', '--account', '1', '--feed', '1'),
              ('sync', '--feed', '1'), ('export', '--json'), ('article', '1', '--full', '--unread'), ('save',),
-             ('subscribe', 'https://example.org', '--feed', '1'), ('import',)]:
-    cli(*args, code=2)
+             ('subscribe', 'https://example.org', '--feed', '1'), ('import',),
+             ('save', '--stdin', 'https://example.org'), ('discover', '--stdin'), ('articles', '--stdin')]:
+    cli(*args, code=2, given=b'https://example.org')
+for given in [b'', b' \n', b'https://example.org/a\nhttps://example.org/b\n', b'x' * (2 << 20)]:
+    cli('save', '--stdin', code=2, given=given)
 
 # Without a window: discover, subscribe, flags, save and full articles.
 found = js('discover', f'{base}/page.html')['items']
@@ -474,6 +477,29 @@ link = json.loads(p.stdout)['item']
 assert link['extracted'] is False and 'Saved the link only' in p.stderr.decode(), p
 assert link['id'] in ids('--scope', 'read-later')
 assert cli('save', f'{base}/article.html').stdout.decode() == f'{saved["id"]}\textracted\n'
+
+# A section of a saved page is that page. An address on standard input stays out of the process list, where
+# other users could read it, in this process and in the ones that extract the page.
+assert js('save', f'{base}/article.html#part')['item']['id'] == saved['id']
+assert js('save', '--stdin', given=f'{base}/article.html#part'.encode())['item'] == saved
+secret = f'{base}/article.html?private=1'
+p = subprocess.Popen([app, '--stdin', 'save', '--db', W, '--json'], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+p.stdin.write(secret[:-9].encode()); p.stdin.flush()
+time.sleep(0.5)   # the address is whole only once the input ends
+p.stdin.write(f'{secret[-9:]}\n'.encode()); p.stdin.close()
+seen, own = [], 0
+while p.poll() is None:
+    for path in Path('/proc').glob('[0-9]*/cmdline'):   # none on macOS
+        try: arguments = path.read_bytes()
+        except OSError: continue
+        own += path.parent.name == str(p.pid) and b'--stdin' in arguments
+        if b'private=1' in arguments: seen.append(arguments)
+    time.sleep(0.02)
+item = json.loads(p.stdout.read())['item']
+assert p.returncode == 0 and item['extracted'] is True and item['id'] != saved['id'], item
+assert js('save', secret)['item'] == item   # stored whole
+assert not seen, seen
+assert own or not Path('/proc/self/cmdline').exists(), 'the save was not looked at'
 
 # Import resolves a relative path against the caller; export writes OPML, and replaces a file only with --yes.
 work = Path(home, 'work'); work.mkdir()

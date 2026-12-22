@@ -101,8 +101,9 @@ export FAKE_RILL_DIR=$work/fake
 mkdir -p "$FAKE_RILL_DIR"
 reply=$(browse "$launcher" extracted "https://example.org/čaj")
 [[ $reply == '{"extracted":true,"id":"7","ok":true,"version":1}' ]] || fail "reply $reply"
-printf -v expected 'save\n--json\n--db\n%s\n--\nhttps://example.org/čaj\n' "$db"
+printf -v expected 'save\n--json\n--stdin\n--db\n%s\n' "$db"
 [[ $(cat "$FAKE_RILL_DIR/args")$'\n' == "$expected" ]] || fail "args $(cat "$FAKE_RILL_DIR/args")"
+[[ $(cat "$FAKE_RILL_DIR/stdin") == https://example.org/čaj ]] || fail "input $(cat "$FAKE_RILL_DIR/stdin")"
 
 # Naming a browser registers it even without a profile, and installing again replaces the launcher.
 bash "$install" --host "$host" --rill "$fake" --browser brave >/dev/null
@@ -136,7 +137,8 @@ grep -q -- "'$image' '--browser-host'" "$launcher" || fail "AppImage launcher: $
 rm -f "$work/entries"
 reply=$(browse "$launcher" link "https://example.org/")
 [[ $reply == *'"id":"8"'* ]] || fail "AppImage reply $reply"
-[[ $(head -1 "$FAKE_RILL_DIR/args") == save ]] || fail "AppImage args $(cat "$FAKE_RILL_DIR/args")"
+[[ $(cat "$FAKE_RILL_DIR/args") == $'save\n--json\n--stdin' ]] || fail "AppImage args $(cat "$FAKE_RILL_DIR/args")"
+[[ $(cat "$FAKE_RILL_DIR/stdin") == https://example.org/ ]] || fail "AppImage input $(cat "$FAKE_RILL_DIR/stdin")"
 [[ $(wc -l <"$work/entries") == 2 ]] || fail "the save did not run the image again: $(cat "$work/entries")"
 # Without the runtime, as from an extracted AppDir, AppRun runs its own Rill. So does an image variable that
 # another AppImage left in the environment.

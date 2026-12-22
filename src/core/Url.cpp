@@ -26,6 +26,17 @@ QUrl normalizeWebUrl(const QString& input) {
     return isWebUrl(url) ? url : QUrl();
 }
 
+QUrl readLaterUrl(const QString& input) {
+    // ":~:" after the # starts the browser's own directives, such as the text to highlight. They never name a page.
+    const auto hash = input.indexOf('#');
+    const auto directives = hash < 0 ? -1 : input.indexOf(QLatin1String(":~:"), hash);
+    QUrl url = normalizeWebUrl(directives < 0 ? input : input.left(directives));
+    const QString name = url.fragment(QUrl::FullyDecoded);
+    const bool route = name.startsWith('!') || name.contains('/');
+    if (!route || name == u"!" || name == u"/" || name == u"!/") url.setFragment({});
+    return url;
+}
+
 QUrl canonicalFeedUrl(QUrl url) {
     url.setFragment({});
     if (url.path().isEmpty() && isWebUrl(url)) url.setPath(QStringLiteral("/"));
