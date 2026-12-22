@@ -7,21 +7,22 @@ cd "$(dirname "$0")/.."
 image=docker.io/library/archlinux:base-devel-20261220.0.641360
 
 if [[ ${1:-} != --in-container ]]; then
-    engine=${CONTAINER_ENGINE:-$(command -v podman || command -v docker)}
-    work=$(mktemp -d)
-    container=
-    trap '[[ -z $container ]] || "$engine" rm -f "$container" >/dev/null; rm -rf "$work"' EXIT
-    # Copied, not mounted: the Forgejo runner cannot mount its checkout, and the build rewrites PKGBUILD.
-    mkdir "$work/rill"
-    tar --exclude=./build --exclude='./build-*' -cf - . | tar -C "$work/rill" -xf -
-    # The timeout ends the container even if this script is killed.
-    container=$("$engine" create -e CMAKE_BUILD_PARALLEL_LEVEL="${CMAKE_BUILD_PARALLEL_LEVEL:-2}" "$image" \
-        timeout 3000 bash /rill/scripts/arch-package.sh --in-container)
-    "$engine" cp "$work/rill" "$container:/rill"
-    "$engine" start -a "$container"
+    engine=${CONTAINER_ENGINE:-$(command -v podman || command -v docker)} || { echo "Install Podman or Docker" >&2; exit 1; }
+    result=$(mktemp)
+    trap 'rm -f "$result"' EXIT
+    # The checkout goes in and the package comes out as tar streams: the Forgejo runner cannot mount its
+    # checkout, and the build rewrites PKGBUILD. With --rm and the timeout nothing of the container stays
+    # behind, even if a cancelled run kills this script.
+    tar --exclude=./build --exclude='./build-*' --owner=0 --group=0 -cf - . |
+        "$engine" run --rm -i -e CMAKE_BUILD_PARALLEL_LEVEL="${CMAKE_BUILD_PARALLEL_LEVEL:-2}" "$image" \
+            timeout 3000 bash -euc '
+                exec 3>&1 >&2
+                mkdir /rill && tar -C /rill -xf -
+                bash /rill/scripts/arch-package.sh --in-container </dev/null
+                tar -C /out -cf - . >&3' > "$result"
     rm -rf build/arch
     mkdir -p build/arch
-    "$engine" cp "$container:/out/." build/arch/
+    tar -C build/arch -xf "$result"
     exit
 fi
 

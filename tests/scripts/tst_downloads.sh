@@ -10,13 +10,13 @@ cp "$source"/scripts/{collect,verify}-downloads.sh "$work/scripts/"
 cp -r "$source/tests/packaging" "$source/tests/fixtures" "$work/tests/"
 cd "$work"
 
-# The engine names a container after its image and fails the one named in $broken.
+# The engine takes the files, fails the container named in $broken and returns no screenshots.
 cat > engine <<'E'
 #!/usr/bin/env bash
-case $1 in
-    create) [[ $* == *archlinux* ]] && echo arch || echo appimage ;;
-    start) echo "started $3"; [[ $3 != "${broken:-}" ]] ;;
-esac
+[[ $(tar -tf -) == *downloads/Rill-*.AppImage* ]] || exit 9
+[[ $* == *archlinux* ]] && name=arch || name=appimage
+echo "ran $name" >&2
+[[ $name != "${broken:-}" ]]
 E
 chmod +x engine
 export CONTAINER_ENGINE=$work/engine
@@ -49,6 +49,7 @@ expect 0 "Downloads of abc1234" scripts/collect-downloads.sh
 [[ $(find build/downloads -type f | wc -l) == 7 && $(wc -l < build/downloads/SHA256SUMS) == 6 ]]
 expect 0 "work in clean containers" scripts/verify-downloads.sh
 # Either container failing fails the set, and the other's result is still shown.
+expect 1 "ran appimage" env broken=arch scripts/verify-downloads.sh
 expect 1 "failed their checks: arch" env broken=arch scripts/verify-downloads.sh
 expect 1 "failed their checks: appimage" env broken=appimage scripts/verify-downloads.sh
 
