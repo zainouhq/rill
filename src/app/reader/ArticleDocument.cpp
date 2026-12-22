@@ -304,7 +304,10 @@ qsizetype rawTextEnd(const QString& html, const QString& name, qsizetype from) {
 // Where a scan is in the markup, for the main pass and the picture lookahead alike. SVG foreignObject
 // children use HTML rules again, until another SVG or MathML subtree starts.
 struct MarkupContext {
-    QStringList boundaries;  // open <svg>, <math> and SVG <foreignObject> elements, outermost first
+    // Open <svg>, <math> and SVG <foreignObject> elements, outermost first. Their end tags search the list and
+    // each <picture> copies it, so its depth is capped far above real pages to stay linear on hostile ones.
+    static constexpr qsizetype kMaxBoundaries = 64;
+    QStringList boundaries;
     QList<bool> templates;   // whether each open template is inert
 
     struct Tag {
@@ -325,7 +328,8 @@ struct MarkupContext {
             if (closing) {
                 // Also ends what is still open inside it.
                 if (const qsizetype at = boundaries.lastIndexOf(name); at >= 0) boundaries.resize(at);
-            } else if (!selfClosing && (name != u"foreignobject" || (!boundaries.isEmpty() && boundaries.last() == u"svg"))) {
+            } else if (!selfClosing && boundaries.size() < kMaxBoundaries
+                       && (name != u"foreignobject" || (!boundaries.isEmpty() && boundaries.last() == u"svg"))) {
                 boundaries.append(name);
             }
         }

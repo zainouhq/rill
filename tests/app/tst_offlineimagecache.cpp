@@ -216,6 +216,8 @@ private slots:
                              R"(<img src="/hidden.png"></template><?x <img src="/hidden.png">?></picture>)"
                              // A self-closing SVG title does not hide the picture's own image.
                              R"(<picture><svg><title/></svg><source srcset="/kept-svg.webp"><img src="/kept.png"></picture>)"
+                             // Also when the picture itself is inside the SVG.
+                             R"(<svg><picture><title/><source srcset="/in-svg.webp"><img src="/kept.png"></picture></svg>)"
                              R"(<picture><source srcset="/foreign.webp"><svg><foreignObject><textarea/>)"
                              R"(<img src="/hidden.png"></textarea></foreignObject></svg><img src="/other.png"></picture>)"
                              R"(<picture><source srcset="/literal.webp"><plaintext><img src="/hidden.png">)";
@@ -229,6 +231,7 @@ private slots:
         QVERIFY(doc.contains(R"(<source srcset="/hidden.webp">)"));
         QVERIFY(doc.contains(R"(<source srcset="/hidden2.webp">)"));
         QVERIFY(!doc.contains("kept-svg.webp"));
+        QVERIFY(!doc.contains("in-svg.webp"));
         QVERIFY(doc.contains(R"(<source srcset="/foreign.webp">)"));
         QVERIFY(doc.contains(R"(<source srcset="/literal.webp">)"));
         QVERIFY(!doc.contains("rill-image:/1/h"));
