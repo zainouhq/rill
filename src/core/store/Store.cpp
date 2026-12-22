@@ -1011,8 +1011,11 @@ qint64 Store::upsertFeed(const FeedRecord& f) {
     if (id != 0) {
         const QVariantList values{optId(f.folderId), nullIfEmpty(f.remoteId), f.url, nullIfEmpty(f.siteUrl), notNullText(f.title), f.sortOrder};
         QSqlQuery q(m_db);
-        q.prepare("UPDATE feeds SET folder_id = ?, remote_id = ?, url = ?, site_url = ?, title = ?, sort_order = ? WHERE id = ? AND "
+        // Another website has another icon. A page of the same host can have its own too.
+        q.prepare("UPDATE feeds SET icon_path = CASE WHEN site_url IS ? THEN icon_path END, "
+                  "folder_id = ?, remote_id = ?, url = ?, site_url = ?, title = ?, sort_order = ? WHERE id = ? AND "
                   "(folder_id IS NOT ? OR remote_id IS NOT ? OR url IS NOT ? OR site_url IS NOT ? OR title IS NOT ? OR sort_order IS NOT ?)");
+        q.addBindValue(nullIfEmpty(f.siteUrl));
         for (const auto& v : values) q.addBindValue(v);
         q.addBindValue(id);
         for (const auto& v : values) q.addBindValue(v);
@@ -1199,8 +1202,8 @@ bool Store::setFeedReadingMode(qint64 id, ReadingMode mode) {
 
 bool Store::setFeedIcon(const FeedRecord& f, const QString& path) {
     QSqlQuery q(m_db);
-    q.prepare("UPDATE feeds SET icon_path=? WHERE id=? AND address_revision=? AND COALESCE(site_url, '')=COALESCE(?, '')");
-    q.addBindValue(nullIfEmpty(path)); q.addBindValue(f.id); q.addBindValue(f.addressRevision); q.addBindValue(f.siteUrl);
+    q.prepare("UPDATE feeds SET icon_path=? WHERE id=? AND address_revision=? AND site_url=?");
+    q.addBindValue(path); q.addBindValue(f.id); q.addBindValue(f.addressRevision); q.addBindValue(f.siteUrl);
     if (!exec(q, "setFeedIcon") || q.numRowsAffected() != 1) return false;
     signalFeedStateChanged(f.id);
     return true;

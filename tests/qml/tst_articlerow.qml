@@ -162,6 +162,7 @@ TestCase {
         try {
             testCase.visible = true                 // effective visibility needs a visible ancestor
             verify(TestSeed.setTheme(data.dark, data.size))
+            row.width = 340                         // room for the word beside a date at 20 px
             const tag = findChild(row, "hiddenTag")
             verify(!tag.visible)
             row.model = Object.assign({}, original, {hiddenByRule: true, isStarred: true, publishedAt: 1700000000,

@@ -4009,6 +4009,73 @@ TestCase {
         win.shortcutsDialog.close()
         compare(texts(win.parts.settings, "shortcutKey"), expected)
     }
+    property string shortcutsProfile: ""
+    Binding { target: Style.desktop; property: "platform"; value: tc.shortcutsProfile; when: tc.shortcutsProfile !== "" }
+    function test_shortcutsFitTheWindow_data() {
+        const rows = []
+        for (const profile of ["omarchy", "macos", "windows"])
+            for (const [width, height, size, columns] of [[1280, 800, 12, 3], [900, 800, 12, 2], [480, 400, 12, 1], [480, 400, 20, 1]])
+                rows.push({tag: profile + " " + width + " at " + size, profile, width, height, size, columns})
+        return rows
+    }
+    function test_shortcutsFitTheWindow(data) {
+        try {
+            shortcutsProfile = data.profile
+            verify(TestSeed.setTheme(true, data.size))
+            const win = makeWin(data.width, true)
+            win.height = data.height
+            activate(win)
+            const help = win.shortcutsDialog
+            // The platform toolbars take some of the window's height.
+            tryVerify(() => win.height === data.height && help.width === data.width && help.height <= data.height)
+            help.show()
+            tryCompare(help, "opacity", 1)
+            waitForPolish(win)
+            const scroll = findChild(help, "dialogContent")
+            // A wide window shows every shortcut at once.
+            if (data.columns === 3) verify(scroll.contentHeight <= scroll.height, scroll.contentHeight + " > " + scroll.height)
+            const lefts = new Set()
+            let rows = 0
+            ;(function walk(item) {
+                if (item.objectName === "shortcutRow") {
+                    ++rows
+                    const keys = findChild(item, "shortcutKey")
+                    const action = findChild(item, "shortcutAction")
+                    lefts.add(Math.round(item.mapToItem(scroll, 0, 0).x))
+                    verify(keys.x >= 0 && keys.x + keys.width <= item.width + 1, keys.text + " is clipped")
+                    verify(item.mapToItem(scroll, item.width, 0).x <= scroll.width + 1)
+                    verify(action.width >= Style.fit(96) && !action.truncated && action.contentWidth <= action.width + 1, action.text)
+                    verify(action.x + action.width <= keys.x || action.y + action.height <= keys.y, keys.text + " overlaps")
+                    verify(Math.max(action.y + action.height, keys.y + keys.height) <= item.height)
+                    compare(item.Accessible.name, keys.text + ": " + action.text)
+                }
+                for (const child of item.children) walk(child)
+            })(help)
+            compare(rows, KeyMap.groups.reduce((n, group) => n + group.keys.length, 0))
+            compare(lefts.size, data.columns)
+            keyClick(Qt.Key_End)
+            verify(scroll.contentY >= scroll.contentHeight - scroll.height - 1)
+        } finally {
+            shortcutsProfile = ""
+            TestSeed.setTheme(true, 12)
+        }
+    }
+    // The separators stay outside the key caps, including beside the / key itself.
+    function test_shortcutKeyCaps() {
+        const win = makeWin(1280)
+        win.shortcutsDialog.show()
+        const caps = {}
+        ;(function walk(item) {
+            if (item.objectName === "shortcutKey")
+                caps[item.text] = Array.from(item.children).filter(c => c.isKey).map(c => c.modelData)
+            for (const child of item.children) walk(child)
+        })(win.shortcutsDialog)
+        const search = KeyMap.label("/ or Ctrl+F")
+        compare(caps[search], ["/", KeyMap.label("Ctrl+F")])
+        compare(caps["J / K or Down / Up"], ["J", "K", "Down", "Up"])
+        compare(caps["?"], ["?"])
+        win.shortcutsDialog.close()
+    }
     // The Starred / Unread / All switch under the list, by click and by Ctrl+1/2/3.
     function test_viewSwitchSetsTheMode() {
         App.selectView(5, App.articleDetails(App.articles.articleIdAt(0)).feedId)

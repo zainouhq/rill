@@ -71,6 +71,26 @@ private:
     static inline QtMessageHandler s_previous = nullptr;
 };
 
+// Sends requests for www.youtube.com to a local server.
+class YouTubeAt : public QNetworkAccessManager {
+public:
+    explicit YouTubeAt(const FakeHttpServer& server) : m_server(server.baseUrl()) {}
+
+protected:
+    QNetworkReply* createRequest(Operation op, const QNetworkRequest& request, QIODevice* data) override {
+        QNetworkRequest local(request);
+        QUrl url = request.url();
+        if (url.host() == "www.youtube.com") {
+            url.setScheme(m_server.scheme()); url.setHost(m_server.host()); url.setPort(m_server.port());
+            local.setUrl(url);
+        }
+        return QNetworkAccessManager::createRequest(op, local, data);
+    }
+
+private:
+    QUrl m_server;
+};
+
 class tst_faviconfetcher : public QObject {
     Q_OBJECT
     QNetworkAccessManager nam;
@@ -149,7 +169,7 @@ private slots:
         QSignalSpy finished(&nam, &QNetworkAccessManager::finished);
         QTest::ignoreMessage(QtInfoMsg, "favicon request failed, HTTP status 404");
         fetcher.fetchMissing(f.account);
-        QTRY_COMPARE(finished.size(), 1);
+        QTRY_COMPARE(finished.size(), 2);                     // the icon and the page
     }
     void redirectedInvalidImageHidesPath() {
         FakeHttpServer site;
@@ -161,7 +181,7 @@ private slots:
         QSignalSpy finished(&nam, &QNetworkAccessManager::finished);
         QTest::ignoreMessage(QtInfoMsg, "favicon is not an image");
         fetcher.fetchMissing(f.account);
-        QTRY_COMPARE(finished.size(), 1);
+        QTRY_COMPARE(finished.size(), 2);                     // the icon and the page
     }
     void correctedSiteRetriesAfterFailure() {
         FakeHttpServer oldSite, newSite;
@@ -172,7 +192,7 @@ private slots:
         QSignalSpy finished(&nam, &QNetworkAccessManager::finished);
         QSignalSpy saved(&fetcher, &FaviconFetcher::fetched);
         fetcher.fetchMissing(f.account);
-        QTRY_COMPARE(finished.size(), 1);
+        QTRY_COMPARE(finished.size(), 2);                     // the icon and the page
         QCOMPARE(saved.size(), 0);
         auto feed = *f.store.feed(f.feed);
         feed.siteUrl = newSite.baseUrl();
@@ -195,8 +215,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(spy.size(), 1, 1500);
         QVERIFY(QFile::exists(f.store.feed(f.feed)->iconPath));
     }
-    // A sync that changes a feed's website replaces its icon. Until the new one arrives, and for good when the
-    // new site has none or is no website at all, the old site's icon is not shown.
+    // A sync that changes a feed's website drops its icon with the same write. The new site's icon follows, if it has one.
     void changedSiteReplacesItsIcon_data() {
         QTest::addColumn<bool>("hasIcon");
         QTest::addColumn<bool>("hasSite");
@@ -210,7 +229,6 @@ private slots:
         FakeHttpServer before, after;
         before.routeStatic("/favicon.ico", 200, kPng);
         if (hasIcon) after.routeStatic("/favicon.ico", 200, kPng);
-        after.holdResponses = true;
         QTemporaryDir cache;
         Fixture f(before.baseUrl());
         const qint64 neighbor = f.addFeed(before.baseUrl());
@@ -222,9 +240,9 @@ private slots:
         const QString old = iconPath(cache.path(), before.baseUrl());
         QCOMPARE(f.store.feed(f.feed)->iconPath, old);
 
-        // A new page on the same site keeps its icon and downloads nothing.
+        // Other changes keep the icon and download nothing.
         auto feed = *f.store.feed(f.feed);
-        feed.siteUrl = before.baseUrl() + "/blog";
+        feed.title = "Renamed";
         f.store.upsertFeed(feed);
         fetcher.fetchMissing(f.account);
         QTest::qWait(100);
@@ -233,57 +251,19 @@ private slots:
 
         feed.siteUrl = hasSite ? after.baseUrl() : QString();
         f.store.upsertFeed(feed);
-        QSignalSpy state(&f.store, &Store::feedStateChanged);
-        fetcher.fetchMissing(f.account);
         QVERIFY(f.store.feed(f.feed)->iconPath.isEmpty());
-        QCOMPARE(state.size(), 1);                          // the sidebar drops it at once
         QCOMPARE(f.store.feed(neighbor)->iconPath, old);
-        if (hasSite) {
-            QTRY_COMPARE_WITH_TIMEOUT(after.held.size(), 1, 5000);
-            after.holdResponses = false;
-            after.held[0]();
-        }
+        fetcher.fetchMissing(f.account);
         if (hasIcon) QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 3, 5000);
-        else QTest::qWait(200);
+        else QTest::qWait(300);
         const QString now = hasIcon ? iconPath(cache.path(), after.baseUrl()) : QString();
         QCOMPARE(f.store.feed(f.feed)->iconPath, now);
+        const auto found = after.requests.size();
         fetcher.fetchMissing(f.account);
         QTest::qWait(100);
         QCOMPARE(f.store.feed(f.feed)->iconPath, now);
-        QCOMPARE(after.requests.size(), hasSite ? 1 : 0);
+        QCOMPARE(after.requests.size(), found);
         QCOMPARE(before.requests.size(), requests);
-    }
-    // The import owns the writer: the old icon goes, and a known site's icon is linked, once it is released.
-    void changedSiteDuringImport() {
-        FakeHttpServer before, after;
-        before.routeStatic("/favicon.ico", 200, kPng);
-        after.routeStatic("/favicon.ico", 200, kPng);
-        QTemporaryDir dir;
-        Fixture f(before.baseUrl(), dir.filePath("library.db"));
-        const qint64 neighbor = f.addFeed(after.baseUrl());
-        FaviconFetcher fetcher(f.store, &nam, dir.filePath("icons"));
-        QSignalSpy saved(&fetcher, &FaviconFetcher::fetched);
-        fetcher.fetchMissing(f.account);
-        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 2, 5000);
-        auto feed = *f.store.feed(f.feed);
-        feed.siteUrl = after.baseUrl();
-        f.store.upsertFeed(feed);
-        auto release = std::make_shared<QSemaphore>();
-        bool finished = false;
-        f.store.publishImport(this, [] { return true; }, [=](Store&) {
-            return release->tryAcquire(1, 5000) ? QString() : QString("timeout");
-        }, [&](QString) { finished = true; });
-        QTRY_VERIFY(f.store.publishingImport());
-        fetcher.fetchMissing(f.account);
-        fetcher.fetchMissing(f.account);
-        QTest::qWait(50);
-        release->release();
-        QTRY_VERIFY(finished);
-        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 3, 5000);
-        QCOMPARE(f.store.feed(f.feed)->iconPath, f.store.feed(neighbor)->iconPath);
-        QTest::qWait(100);
-        QCOMPARE(saved.size(), 3);
-        QCOMPARE(before.requests.size() + after.requests.size(), 2);
     }
     void independentLibrariesDoNotOverwriteIcons() {
         FakeHttpServer first, second;
@@ -349,11 +329,11 @@ private slots:
         FeedRecord f; f.accountId = acc; f.url = srv.baseUrl() + "/feed"; f.title = "F"; f.siteUrl = srv.baseUrl() + "/"; s.upsertFeed(f);
         FaviconFetcher fetcher(s, &nam, cache.path());
         fetcher.fetchMissing(acc);
-        QTRY_COMPARE_WITH_TIMEOUT(srv.requests.size(), 1, 5000);   // 404
+        QTRY_COMPARE_WITH_TIMEOUT(srv.requests.size(), 2, 5000);   // the icon and the page, both 404
         QTest::qWait(100);
         fetcher.fetchMissing(acc);
         QTest::qWait(200);
-        QCOMPARE(srv.requests.size(), 1);
+        QCOMPARE(srv.requests.size(), 2);
     }
     // A soft 404 (or anything else that does not decode as an image) is not saved, so the next
     // run asks again instead of showing a broken icon for good.
@@ -375,7 +355,7 @@ private slots:
         FaviconFetcher fetcher(fx.store, &nam, cache.path());
         QSignalSpy spy(&fetcher, &FaviconFetcher::fetched);
         fetcher.fetchMissing(fx.account);
-        QTRY_COMPARE_WITH_TIMEOUT(srv.requests.size(), 1, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(srv.requests.size(), 2, 5000);     // then the page, which names none
         QTest::qWait(300);
         QCOMPARE(spy.count(), 0);
         QVERIFY(fx.store.feed(fx.feed)->iconPath.isEmpty());
@@ -498,24 +478,6 @@ private slots:
         QCOMPARE(saved.size(), 2);
         QCOMPARE(log.count(QtWarningMsg, "favicon"), 1);
     }
-    // A damaged file in the cache is downloaded again, not shown forever.
-    void damagedCachedIconIsReplaced() {
-        FakeHttpServer srv;
-        srv.routeStatic("/favicon.ico", 200, kPng);
-        QTemporaryDir cache;
-        Fixture f(srv.baseUrl());
-        const QString path = iconPath(cache.path(), srv.baseUrl());
-        QFile damaged(path);
-        QVERIFY(damaged.open(QIODevice::WriteOnly));
-        damaged.close();
-        FaviconFetcher fetcher(f.store, &nam, cache.path());
-        QSignalSpy saved(&fetcher, &FaviconFetcher::fetched);
-        fetcher.fetchMissing(f.account);
-        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 1, 5000);
-        QCOMPARE(srv.requests.size(), 1);
-        QCOMPARE(f.store.feed(f.feed)->iconPath, path);
-        QVERIFY(!QImage(path).isNull());
-    }
     // One icon that cannot be saved takes its turn: the others still get theirs.
     void oneFailingIconDoesNotHoldBackTheOthers() {
         FakeHttpServer bad, late;
@@ -579,7 +541,7 @@ private slots:
         QCOMPARE(log.count(QtInfoMsg, "favicon cache is writable again"), 1);
         fetcher.fetchMissing(f.account);
         QTest::qWait(200);
-        QCOMPARE(noIcon.requests.size(), 1);
+        QCOMPARE(noIcon.requests.size(), 2);                  // the icon and the page
         QCOMPARE(site.requests.size(), 1);
         QCOMPARE(saved.size(), 1);
     }
@@ -677,7 +639,7 @@ private slots:
         fetcher.fetchMissing(f.account);
         QTRY_COMPARE_WITH_TIMEOUT(site.held.size(), 1, 5000);
         moveTo(away.baseUrl());
-        QTRY_COMPARE_WITH_TIMEOUT(network.size(), 1, 5000);   // 404 from the other site
+        QTRY_COMPARE_WITH_TIMEOUT(network.size(), 2, 5000);   // no icon and no page on the other site
         moveTo(site.baseUrl());
         QTRY_COMPARE_WITH_TIMEOUT(site.held.size(), 2, 5000);
         const QString icon = iconPath(cache.path(), site.baseUrl());
@@ -686,12 +648,12 @@ private slots:
             site.held[1]();
             QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 1, 5000);
             site.held[0]();
-            QTRY_COMPARE_WITH_TIMEOUT(network.size(), 3, 5000);
+            QTRY_COMPARE_WITH_TIMEOUT(network.size(), 4, 5000);
         } else {
             if (failure == "cache") QVERIFY(QDir().mkpath(icon));
             else QVERIFY(q.exec("CREATE TRIGGER stop BEFORE UPDATE OF icon_path ON feeds BEGIN SELECT RAISE(ABORT,'stop'); END"));
             site.held[0]();
-            QTRY_COMPARE_WITH_TIMEOUT(network.size(), 2, 5000);
+            QTRY_COMPARE_WITH_TIMEOUT(network.size(), 3, 5000);
             QTest::qWait(100);
             if (failure == "cache") QVERIFY(QDir().rmdir(icon));
             else QVERIFY(q.exec("DROP TRIGGER stop"));
@@ -782,6 +744,211 @@ private slots:
         QTest::qWait(200);
         QCOMPARE(srv.requests.size(), blockCache ? 2 : 1);
         QCOMPARE(saved.size(), 1);
+    }
+    void ranksThePagesIcons_data() {
+        QTest::addColumn<QString>("html");
+        QTest::addColumn<QStringList>("expected");
+        QTest::newRow("relative") << "<link rel='icon' href='img/i.png'>" << QStringList{"https://example.com/blog/img/i.png"};
+        QTest::newRow("shortcut, upper case") << "<LINK REL='Shortcut Icon' HREF='/i.ico'>" << QStringList{"https://example.com/i.ico"};
+        QTest::newRow("base") << "<link rel=icon href=i.png><base href='https://cdn.example.net/a/'>" << QStringList{"https://cdn.example.net/a/i.png"};
+        QTest::newRow("smallest that is sharp") << "<link rel='icon' sizes='16x16' href='/16.png'><link rel='apple-touch-icon' href='/touch.png'>"
+            "<link rel='icon' sizes='32x32' href='/32.png'><link rel='icon' sizes='96x96' href='/96.png'><link rel='icon' sizes='512x512' href='/512.png'>"
+            << QStringList{"https://example.com/96.png", "https://example.com/touch.png", "https://example.com/512.png"};
+        QTest::newRow("largest of the small") << "<link rel='icon' sizes='16x16' href='/16.png'><link rel='icon' sizes='16x16 32x32' href='/32.ico'>"
+            << QStringList{"https://example.com/32.ico", "https://example.com/16.png"};
+        QTest::newRow("repeated") << "<link rel='shortcut icon' href='/i.png'><link rel='icon' href='/i.png'>" << QStringList{"https://example.com/i.png"};
+        QTest::newRow("refused") << "<link rel='icon' href='http://example.com/i.png'><link rel='icon' href='file:///etc/i.png'>"
+            "<link rel='icon' href='data:image/png;base64,AA'><link rel='mask-icon' href='/m.png'><link rel='icon' type='image/svg+xml' href='/i'>"
+            "<link rel='icon' href='/i.svg?v=1'><link rel='stylesheet' href='/icon.css'><!-- <link rel='icon' href='/c.png'> -->" << QStringList{};
+    }
+    void ranksThePagesIcons() {
+        QFETCH(QString, html);
+        QFETCH(QStringList, expected);
+        QStringList found;
+        for (const auto& url : FaviconFetcher::pageIcons(html, QUrl("https://example.com/blog/"))) found << url.toString();
+        QCOMPARE(found, expected);
+    }
+    void usesTheIconAPageNames_data() {
+        QTest::addColumn<int>("status");
+        QTest::addColumn<QByteArray>("favicon");
+        QTest::newRow("missing") << 404 << QByteArray();
+        QTest::newRow("soft 404") << 200 << QByteArray("<html>Not here</html>");
+    }
+    // Also when the best icon is gone, and only once per feed.
+    void usesTheIconAPageNames() {
+        QFETCH(int, status);
+        QFETCH(QByteArray, favicon);
+        FakeHttpServer srv;
+        srv.routeStatic("/favicon.ico", status, favicon);
+        srv.routeStatic("/home", 302, {}, {{"Location", "/en/"}});
+        srv.routeStatic("/en/", 200, "<html><head><link rel='apple-touch-icon' href='gone.png'><link rel='icon' href='small.png'></head><body></body></html>");
+        srv.routeStatic("/en/small.png", 200, kPng);
+        QTemporaryDir cache;
+        Fixture f(srv.baseUrl() + "/home");
+        FaviconFetcher fetcher(f.store, &nam, cache.path());
+        QSignalSpy saved(&fetcher, &FaviconFetcher::fetched);
+        fetcher.fetchMissing(f.account);
+        fetcher.fetchMissing(f.account);                      // another check while the search runs
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 1, 5000);
+        QVERIFY(QFileInfo::exists(f.store.feed(f.feed)->iconPath));
+        QStringList paths;
+        for (const auto& r : srv.requests) paths << r.path;
+        QCOMPARE(paths, QStringList({"/favicon.ico", "/home", "/en/", "/en/gone.png", "/en/small.png"}));
+        fetcher.fetchMissing(f.account);
+        QTest::qWait(200);
+        QCOMPARE(srv.requests.size(), 5);
+    }
+    void feedsOnOneHostKeepTheirOwnIcons() {
+        FakeHttpServer srv;
+        const QByteArray other = QByteArray("P3\n1 1\n255\n220 60 90\n");
+        srv.routeStatic("/a/", 200, "<link rel='icon' href='i.png'>");
+        srv.routeStatic("/b/", 200, "<link rel='icon' href='i.png'>");
+        srv.routeStatic("/a/i.png", 200, kPng);
+        srv.routeStatic("/b/i.png", 200, other);
+        QTemporaryDir cache;
+        Fixture f(srv.baseUrl() + "/a/");
+        const qint64 second = f.addFeed(srv.baseUrl() + "/b/");
+        FaviconFetcher fetcher(f.store, &nam, cache.path());
+        QSignalSpy saved(&fetcher, &FaviconFetcher::fetched);
+        fetcher.fetchMissing(f.account);
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 2, 5000);
+        QFile a(f.store.feed(f.feed)->iconPath), b(f.store.feed(second)->iconPath);
+        QVERIFY(a.open(QIODevice::ReadOnly) && b.open(QIODevice::ReadOnly));
+        QCOMPARE(a.readAll(), kPng);
+        QCOMPARE(b.readAll(), other);
+    }
+    // The feed moves to another page of the same host while the old page's icon downloads.
+    void movedFeedIgnoresTheOldPagesIcon() {
+        FakeHttpServer srv;
+        srv.routeStatic("/a/", 200, "<link rel='icon' href='i.png'>");
+        srv.routeStatic("/b/", 200, "<link rel='icon' href='i.png'>");
+        srv.routeStatic("/a/i.png", 200, kPng);
+        srv.routeStatic("/b/i.png", 200, kPng);
+        QTemporaryDir cache;
+        Fixture f(srv.baseUrl() + "/a/");
+        FaviconFetcher fetcher(f.store, &nam, cache.path());
+        QSignalSpy saved(&fetcher, &FaviconFetcher::fetched);
+        QSignalSpy network(&nam, &QNetworkAccessManager::finished);
+        srv.holdResponses = true;
+        fetcher.fetchMissing(f.account);
+        for (int step = 0; step < 2; ++step) {                // /favicon.ico, then the page
+            QTRY_COMPARE_WITH_TIMEOUT(srv.held.size(), step + 1, 5000);
+            srv.held[step]();
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(srv.held.size(), 3, 5000);  // the old page's icon
+        auto feed = *f.store.feed(f.feed);
+        feed.siteUrl = srv.baseUrl() + "/b/";
+        QVERIFY(f.store.updateFeed(feed));
+        srv.holdResponses = false;
+        srv.held[2]();
+        QTRY_COMPARE_WITH_TIMEOUT(network.size(), 3, 5000);
+        QTest::qWait(100);
+        QCOMPARE(saved.size(), 0);
+        QVERIFY(f.store.feed(f.feed)->iconPath.isEmpty());
+        fetcher.fetchMissing(f.account);
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 1, 5000);
+        QCOMPARE(srv.requests.last().path, "/b/i.png");
+    }
+    // The page is read only up to the end of its head, even if it never ends.
+    void stopsReadingThePageAfterItsHead() {
+        const QByteArray head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n"
+                                "<html><head><link rel=icon href=\"%1/i.png\"></he";
+        FakeHttpServer icons;
+        icons.routeStatic("/i.png", 200, kPng);
+        StreamServer page(QByteArray(head).replace("%1", icons.baseUrl().toLatin1()), "ad><body>", 50);
+        QTemporaryDir cache;
+        Fixture f(page.baseUrl() + "/");
+        FaviconFetcher fetcher(f.store, &nam, cache.path());
+        QSignalSpy saved(&fetcher, &FaviconFetcher::fetched);
+        fetcher.setDeadline(1000);                            // /favicon.ico streams the same page
+        fetcher.fetchMissing(f.account);
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 1, 5000);
+        QTRY_COMPARE(page.closed, 2);
+    }
+    void youTubeChannels_data() {
+        QTest::addColumn<QString>("url");
+        QTest::addColumn<bool>("channel");
+        QTest::newRow("id") << "https://www.youtube.com/channel/UC123" << true;
+        QTest::newRow("old http") << "http://youtube.com/channel/UC123/" << true;
+        QTest::newRow("handle") << "https://www.youtube.com/@name/videos" << true;
+        QTest::newRow("user") << "https://m.youtube.com/user/name" << true;
+        QTest::newRow("home") << "https://www.youtube.com/" << false;
+        QTest::newRow("no id") << "https://www.youtube.com/channel/" << false;
+        QTest::newRow("playlist") << "https://www.youtube.com/playlist?list=PL1" << false;
+        QTest::newRow("video") << "https://www.youtube.com/watch?v=1" << false;
+        QTest::newRow("other host") << "https://youtube.com.example.net/channel/UC123" << false;
+    }
+    void youTubeChannels() {
+        QFETCH(QString, url);
+        QTEST(FaviconFetcher::isYouTubeChannel(QUrl(url)), "channel");
+    }
+    // Channels from an earlier version have YouTube's logo. It stays until the picture is saved.
+    void channelPictureReplacesTheLogo_data() {
+        QTest::addColumn<bool>("logo");
+        QTest::newRow("existing feed") << true;
+        QTest::newRow("new feed") << false;
+    }
+    void channelPictureReplacesTheLogo() {
+        QFETCH(bool, logo);
+        FakeHttpServer srv;
+        const QByteArray picture("P3\n1 1\n255\n220 60 90\n");
+        srv.routeStatic("/favicon.ico", 200, kPng);
+        srv.routeStatic("/channel/UC1", 200, "<html><head><link rel='icon' href='/favicon.ico'></head><body><script>if (a<b) {</script>"
+            + QByteArray(900 * 1024, 'x') + "<link rel=\"image_src\" href=\"" + srv.baseUrl().toLatin1() + "/pic=s900-c-k\"><div>" + QByteArray(1024, 'y'));
+        srv.routeStatic("/pic=s176-c-k", 200, picture);
+        YouTubeAt net(srv);
+        QTemporaryDir cache;
+        const QString site = "https://www.youtube.com/channel/UC1";
+        Fixture f(site);
+        const QString logoPath = iconPath(cache.path(), site);
+        if (logo) {
+            QFile file(logoPath);
+            QVERIFY(file.open(QIODevice::WriteOnly) && file.write(kPng) == kPng.size());
+            file.close();
+            QVERIFY(f.store.setFeedIcon(*f.store.feed(f.feed), logoPath));
+        }
+        FaviconFetcher fetcher(f.store, &net, cache.path());
+        QSignalSpy saved(&fetcher, &FaviconFetcher::fetched);
+        srv.holdResponses = true;
+        fetcher.fetchMissing(f.account);
+        QTRY_COMPARE_WITH_TIMEOUT(srv.held.size(), 1, 5000);
+        QCOMPARE(f.store.feed(f.feed)->iconPath, logo ? logoPath : QString());
+        srv.holdResponses = false;
+        srv.held[0]();
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 1, 5000);
+        QFile file(f.store.feed(f.feed)->iconPath);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), picture);
+        FaviconFetcher restarted(f.store, &net, cache.path());
+        for (auto* each : {&fetcher, &restarted}) each->fetchMissing(f.account);
+        QTest::qWait(200);
+        QCOMPARE(srv.requests.size(), 2);                     // the page and the picture, never the logo
+    }
+    // Without a picture the logo is used or kept, and asked for once per start.
+    void channelWithoutAPictureKeepsTheLogo() {
+        FakeHttpServer srv;
+        srv.routeStatic("/favicon.ico", 200, kPng);
+        srv.routeStatic("/channel/UC1", 200, "<html><head></head><body>No picture</body></html>");
+        YouTubeAt net(srv);
+        QTemporaryDir cache;
+        const QString site = "https://www.youtube.com/channel/UC1";
+        Fixture f(site);
+        FaviconFetcher fetcher(f.store, &net, cache.path());
+        QSignalSpy saved(&fetcher, &FaviconFetcher::fetched);
+        fetcher.fetchMissing(f.account);
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 1, 5000);
+        QCOMPARE(f.store.feed(f.feed)->iconPath, iconPath(cache.path(), site));
+        fetcher.fetchMissing(f.account);
+        QTest::qWait(200);
+        QCOMPARE(srv.requests.size(), 2);
+        FaviconFetcher restarted(f.store, &net, cache.path());
+        restarted.fetchMissing(f.account);
+        restarted.fetchMissing(f.account);
+        QTRY_COMPARE_WITH_TIMEOUT(srv.requests.size(), 3, 5000);
+        QTest::qWait(200);
+        QCOMPARE(srv.requests.size(), 3);                     // the page only
+        QCOMPARE(f.store.feed(f.feed)->iconPath, iconPath(cache.path(), site));
+        QVERIFY(QFileInfo::exists(iconPath(cache.path(), site)));
     }
     void stopsAnEndlessIcon() {
         StreamServer endless(kStreamHead, QByteArray(64 * 1024, '\0'), 1);

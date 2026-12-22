@@ -1528,6 +1528,42 @@ private slots:
         QCOMPARE(changed[0][0].toModelIndex().row(), 0);
         QVERIFY(changed[0][2].value<QList<int>>().contains(ArticleListModel::FeedTitleRole));
     }
+    // An icon downloads after its articles are listed. Rows, order and selection stay in place.
+    void savedFeedIconRepaintsArticleRows() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const Fx f = seed(s);
+        auto beta = *s.feed(f.feedB); beta.siteUrl = "https://b/"; s.updateFeed(beta);
+        ArticleListModel m(s);
+        m.setView(int(ViewKind::All), 0);
+        const int rows = m.rowCount();
+        QVERIFY(rows > 1);
+        QSignalSpy reset(&m, &QAbstractItemModel::modelReset);
+        QSignalSpy changed(&m, &QAbstractItemModel::dataChanged);
+        QVERIFY(s.setFeedIcon(*s.feed(f.feedB), "/icons/beta.ico"));
+        for (int i = 0; i < rows; ++i) {
+            const bool beta = role(m, i, "feedId").toLongLong() == f.feedB;
+            QCOMPARE(role(m, i, "iconPath").toString(), beta ? QString("/icons/beta.ico") : QString());
+        }
+        QCOMPARE(reset.count(), 0);
+        QVERIFY(!changed.isEmpty());
+        for (const auto& c : changed) {
+            QCOMPARE(role(m, c[0].toModelIndex().row(), "feedId").toLongLong(), f.feedB);
+            QCOMPARE(c[2].value<QList<int>>(), QList<int>{ArticleListModel::IconPathRole});
+        }
+        // A refresh that leaves the icon alone repaints nothing.
+        changed.clear();
+        beta = *s.feed(f.feedB); beta.etag = "next"; s.updateFeedState(beta);
+        QCOMPARE(changed.count(), 0);
+        // An address edit clears the icon with the rest of the feed.
+        beta.iconPath.clear(); s.updateFeed(beta);
+        QCOMPARE(role(m, 0, "iconPath").toString(), QString());
+        QCOMPARE(changed.count(), 1);
+        // A list opened later starts with the stored icon.
+        QVERIFY(s.setFeedIcon(*s.feed(f.feedB), "/icons/new.ico"));
+        ArticleListModel later(s);
+        later.setView(int(ViewKind::Feed), f.feedB);
+        QCOMPARE(role(later, 0, "iconPath").toString(), "/icons/new.ico");
+    }
     static QStringList titles(const SidebarModel& m) {
         QStringList out;
         for (int i = 0; i < m.rowCount(); ++i) out << role(m, i, "title").toString();

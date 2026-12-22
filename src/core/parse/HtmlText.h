@@ -5,7 +5,7 @@
 #include <optional>
 
 namespace rill::HtmlText {
-struct Link { QString rel, type, href, title; };
+struct Link { QString rel, type, href, title, sizes; };
 using LinkVisitor = std::function<bool(const Link&)>;
 // Decode a named HTTP or XML charset, leaving unknown encodings to the caller.
 std::optional<QString> decodeCharset(const QByteArray& bytes, const QByteArray& charset);
