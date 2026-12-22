@@ -65,9 +65,11 @@ public:
     // Follows the offline image settings from now on, removing copies no saved page shows.
     void setOfflineImages(rill::OfflineImageCache* cache);
     ReadLaterController* readLater() { return &m_readLater; }
-    // A page another device saved gets its text as one saved here does. It keeps the title it came with:
-    // devices that each took their own from the website would send titles back and forth.
-    void fetchArrivedPage(const rill::Store::ArrivedPage& page, std::function<void(const ArrivedPages::Outcome&)> done);
+    // A page another device saved gets its text as one saved here does. By itself only from a public
+    // address. It keeps the title it came with, even if that is only the link: devices that each took their
+    // own from the website would send titles back and forth, and a title is all that could tell someone
+    // with access to the location what this computer found behind a link they put there.
+    void fetchArrivedPage(const rill::Store::ArrivedPage& page, bool opened, std::function<void(const ArrivedPages::Outcome&)> done);
     bool syncing() const { return m_engine.isSyncing(); }
     int pendingCount() const { return m_pendingCount; }
     QString statusMessage() const { return m_status; }

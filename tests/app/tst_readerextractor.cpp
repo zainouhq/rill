@@ -100,6 +100,71 @@ private slots:
         QVERIFY(!result->ok);
         QCOMPARE(result->error, "HTTP 404");
     }
+    void publicAddresses_data() {
+        QTest::addColumn<QString>("address");
+        QTest::addColumn<bool>("isPublic");
+        for (const char* a : {"127.0.0.1", "0.0.0.0", "10.1.2.3", "172.16.0.1", "192.168.1.1", "169.254.169.254", "100.100.1.1", "224.0.0.1",
+                              "::1", "::", "fe80::1", "fd12::1", "ff02::1", "::ffff:192.168.1.1", "::ffff:127.0.0.1"})
+            QTest::newRow(a) << QString::fromLatin1(a) << false;
+        for (const char* a : {"9.9.9.9", "172.32.0.1", "100.128.0.1", "2620:fe::fe", "::ffff:9.9.9.9"}) QTest::newRow(a) << QString::fromLatin1(a) << true;
+    }
+    void publicAddresses() {
+        QFETCH(QString, address); QFETCH(bool, isPublic);
+        QCOMPARE(ReaderExtractor::isPublic(QHostAddress(address)), isPublic);
+    }
+    // A link that another device brought may name anything. The request is not even made, however the
+    // address is written and whether the link or a redirect leads there.
+    void aPageNobodyAskedForNeverReachesTheLocalNetwork() {
+        // "localhost" plays the public site here.
+        struct Extractor : ReaderExtractor {
+            using ReaderExtractor::ReaderExtractor;
+            QList<QHostAddress> answer{QHostAddress("9.9.9.9")};
+            void lookUp(const QString& host, std::function<void(const QList<QHostAddress>&)> done) override {
+                if (host != "localhost") return ReaderExtractor::lookUp(host, std::move(done));
+                QTimer::singleShot(0, this, [this, done] { done(answer); });
+            }
+        } ex(&nam);
+        FakeHttpServer srv;
+        const QString local = srv.baseUrl(), site = QString(local).replace("127.0.0.1", "localhost");
+        srv.routeStatic("/post", 200, articlePage(), {{"Content-Type", "text/html; charset=utf-8"}});
+        srv.routeStatic("/moved", 302, {}, {{"Location", site + "/post"}});
+        srv.routeStatic("/inside", 302, {}, {{"Location", local + "/post"}});
+        srv.routeStatic("/twice", 302, {}, {{"Location", site + "/inside"}});
+        const auto get = [&](const QString& url) {
+            std::optional<ExtractResult> result;
+            ex.extractPublic(QUrl(url), [&](ExtractResult r) { result = r; });
+            return QTest::qWaitFor([&] { return result.has_value(); }, 30000) ? *result : ExtractResult{};
+        };
+        const auto paths = [&] {
+            QStringList out;
+            for (const auto& r : std::exchange(srv.requests, {})) out << r.path;
+            return out;
+        };
+        for (const char* path : {"/post", "/moved"}) {
+            const auto result = get(site + path);
+            QVERIFY2(result.ok && result.contentHtml.contains("Paragraph 3"), qPrintable(result.error));
+        }
+        QCOMPARE(paths(), (QStringList{"/post", "/moved", "/post"}));
+        auto result = get(local + "/post");
+        QVERIFY(!result.ok && !result.unreachable);
+        QCOMPARE(result.error, QStringLiteral("the address is in a local network"));
+        QCOMPARE(paths(), QStringList());
+        QVERIFY(!get(site + "/inside").ok);
+        QCOMPARE(paths(), QStringList("/inside"));
+        QVERIFY(!get(site + "/twice").ok);
+        QCOMPARE(paths(), (QStringList{"/twice", "/inside"}));
+        ex.answer << QHostAddress("192.168.1.1");       // one of several is enough
+        QVERIFY(!get(site + "/post").ok);
+        ex.answer.clear();                              // no such name, or no network
+        QVERIFY(get(site + "/post").unreachable);
+        QCOMPARE(paths(), QStringList());
+        // Someone who asks for the page gets it, and does not share the refusal.
+        std::optional<ExtractResult> refused, asked;
+        ex.extractPublic(QUrl(local + "/post"), [&](ExtractResult r) { refused = r; });
+        ex.extract(QUrl(local + "/post"), [&](ExtractResult r) { asked = r; });
+        QTRY_VERIFY_WITH_TIMEOUT(refused && asked, 30000);
+        QVERIFY(!refused->ok && asked->ok);
+    }
     void reportsNoArticle() {
         ReaderExtractor ex(&nam);
         std::optional<ExtractResult> result;

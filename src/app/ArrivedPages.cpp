@@ -77,7 +77,7 @@ void ArrivedPages::look() {
     m_before = attempt(page->uid);
     const int count = m_before ? m_before->count : 0;
     setAttempt(page->uid, Attempt{count + 1, now + m_timing.retryS.value(count)});
-    m_fetch(*page, [self = QPointer(this), page = *page](const Outcome& outcome) { if (self) self->over(page, outcome); });
+    m_fetch(*page, false, [self = QPointer(this), page = *page](const Outcome& outcome) { if (self) self->over(page, outcome); });
 }
 
 void ArrivedPages::over(const Store::ArrivedPage& page, const Outcome& outcome) {
@@ -96,15 +96,16 @@ void ArrivedPages::over(const Store::ArrivedPage& page, const Outcome& outcome) 
         if (outcome.ok) setAttempt(page.uid, std::nullopt);
     }
     m_next.start(pause);
-    emit finished(page.id, outcome.ok ? QString() : outcome.error);
+    // Someone who opened it meanwhile waits for the request made for them.
+    if (!m_opened.contains(page.uid)) emit finished(page.id, outcome.ok ? QString() : outcome.error);
 }
 
 bool ArrivedPages::fetchNow(qint64 articleId) {
     std::optional<Store::ArrivedPage> page;
     if (!m_store.readLaterArrivedPage(page, [](const QString&) { return true; }, articleId) || !page) return false;
-    if (m_running == page->uid || m_opened.contains(page->uid)) return true;
+    if (m_opened.contains(page->uid)) return true;
     m_opened.insert(page->uid);
-    m_fetch(*page, [self = QPointer(this), page = *page](const Outcome& outcome) {
+    m_fetch(*page, true, [self = QPointer(this), page = *page](const Outcome& outcome) {
         if (!self) return;
         self->m_opened.remove(page.uid);
         if (outcome.ok) self->setAttempt(page.uid, std::nullopt);

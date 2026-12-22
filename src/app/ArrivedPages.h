@@ -33,7 +33,8 @@ public:
         QList<qint64> retryS{3600, 86'400, 7 * 86'400}; // after each failed attempt; then never again
     };
     struct Outcome { bool ok = false, unreachable = false; QString error; };
-    using Fetch = std::function<void(const rill::Store::ArrivedPage& page, std::function<void(const Outcome&)> done)>;
+    // opened: someone asked for this page, so its address may be any that a link here may have.
+    using Fetch = std::function<void(const rill::Store::ArrivedPage& page, bool opened, std::function<void(const Outcome&)> done)>;
     static constexpr int kOffline = 3;
 
     ArrivedPages(rill::Store& store, LocalNotes& notes, Fetch fetch, const Timing& timing, QObject* parent = nullptr);

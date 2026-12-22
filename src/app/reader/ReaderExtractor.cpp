@@ -4,6 +4,7 @@
 #include "Version.h"
 #include "parse/HtmlText.h"
 #include <QFile>
+#include <QHostInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -15,6 +16,7 @@
 #include <QWebEngineProfile>
 #include <QWebEngineScript>
 #include <QWebEngineSettings>
+#include <algorithm>
 
 namespace rill {
 
@@ -26,7 +28,7 @@ struct ReaderExtractor::Job {
     QNetworkReply* reply = nullptr;
     QWebEnginePage* page = nullptr;
     QTimer* deadline = nullptr;
-    bool started = false, done = false;
+    bool started = false, done = false, publicOnly = false;
 };
 
 namespace {
@@ -142,14 +144,45 @@ void ReaderExtractor::ensureProfile() {
     m_profile->settings()->setAttribute(QWebEngineSettings::LocalStorageEnabled, false);
 }
 
-void ReaderExtractor::extract(const QUrl& url, std::function<void(ExtractResult)> done) {
+void ReaderExtractor::extract(const QUrl& url, std::function<void(ExtractResult)> done) { enqueue(url, false, std::move(done)); }
+
+void ReaderExtractor::extractPublic(const QUrl& url, std::function<void(ExtractResult)> done) { enqueue(url, true, std::move(done)); }
+
+bool ReaderExtractor::isPublic(const QHostAddress& address) {
+    bool v4 = false;
+    const QHostAddress mapped(address.toIPv4Address(&v4));      // ::ffff:192.168.0.1 is 192.168.0.1
+    const auto& a = v4 ? mapped : address;
+    static const auto carrier = QHostAddress::parseSubnet(QStringLiteral("100.64.0.0/10"));     // also Tailscale's
+    return a.isGlobal() && !a.isPrivateUse() && !a.isUniqueLocalUnicast() && !a.isInSubnet(carrier);
+}
+
+void ReaderExtractor::lookUp(const QString& host, std::function<void(const QList<QHostAddress>&)> done) {
+    QHostInfo::lookupHost(host, this, [done = std::move(done)](const QHostInfo& info) { done(info.addresses()); });
+}
+
+// The request that follows looks the name up again and finds this answer in Qt's cache.
+void ReaderExtractor::ifPublic(const JobPtr& job, const QUrl& url, std::function<void()> then) {
+    lookUp(url.host(), [this, job, then = std::move(then)](const QList<QHostAddress>& addresses) {
+        if (job->done) return;
+        if (addresses.isEmpty()) {
+            auto failed = failure(QStringLiteral("the address was not found"));
+            failed.unreachable = true;
+            return finish(job, failed);
+        }
+        if (!std::all_of(addresses.begin(), addresses.end(), isPublic)) return finish(job, failure(QStringLiteral("the address is in a local network")));
+        then();
+    });
+}
+
+void ReaderExtractor::enqueue(const QUrl& url, bool publicOnly, std::function<void(ExtractResult)> done) {
     if (!isWebUrl(url)) return failLater(std::move(done), QStringLiteral("not an http(s) URL"));
     if (!m_nam) return failLater(std::move(done), QStringLiteral("no network access manager"));
     if (m_readabilityJs.isEmpty()) return failLater(std::move(done), QStringLiteral("Readability.js unavailable"));
     for (const auto& job : std::as_const(m_jobs))
-        if (job->url == url) { job->waiters << std::move(done); return; }
+        if (job->url == url && job->publicOnly == publicOnly) { job->waiters << std::move(done); return; }
     auto job = std::make_shared<Job>();
     job->url = url;
+    job->publicOnly = publicOnly;
     job->waiters << std::move(done);
     m_jobs << job;
     pump();
@@ -187,12 +220,23 @@ void ReaderExtractor::start(const JobPtr& job) {
     connect(job->deadline, &QTimer::timeout, this, [this, job] { finish(job, failure(QStringLiteral("timed out"))); });
     job->deadline->start(m_deadlineMs);
     if (job->url.isEmpty()) return parse(job);
+    if (job->publicOnly) ifPublic(job, job->url, [this, job] { fetch(job); });
+    else fetch(job);
+}
 
+void ReaderExtractor::fetch(const JobPtr& job) {
     QNetworkRequest req(job->url);
     req.setTransferTimeout(20000);
-    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, job->publicOnly ? QNetworkRequest::UserVerifiedRedirectPolicy
+                                                                               : QNetworkRequest::NoLessSafeRedirectPolicy);
     req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Rill/%1").arg(version()));
     job->reply = m_nam->get(req);
+    if (job->publicOnly)
+        connect(job->reply, &QNetworkReply::redirected, this, [this, job](const QUrl& target) {
+            if (!isWebUrl(target) || (job->reply->url().scheme() == "https" && target.scheme() != "https"))
+                return finish(job, failure(QStringLiteral("insecure redirect")));
+            ifPublic(job, target, [job] { emit job->reply->redirectAllowed(); });
+        });
     // Checked as data arrives, so a download or an endless page is cut off instead of buffered.
     connect(job->reply, &QNetworkReply::readyRead, this, [this, job] {
         if (const QString why = unsuitable(job->reply); !why.isEmpty()) finish(job, failure(why));

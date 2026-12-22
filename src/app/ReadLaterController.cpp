@@ -136,8 +136,8 @@ void ReadLaterController::start(const Options& options) {
     const QString path = m_store.databasePath();
     if (path.isEmpty() || path == u":memory:") m_unavailable = QStringLiteral("This library is not in a file, so it cannot sync.");
     m_local = std::make_unique<LocalNotes>(options.notesFile);
-    m_pages = std::make_unique<ArrivedPages>(m_store, *m_local, [app = &m_app](const auto& page, auto done) {
-        app->fetchArrivedPage(page, std::move(done));
+    m_pages = std::make_unique<ArrivedPages>(m_store, *m_local, [app = &m_app](const auto& page, bool opened, auto done) {
+        app->fetchArrivedPage(page, opened, std::move(done));
     }, options.pages);
     connect(m_pages.get(), &ArrivedPages::finished, this, [this](qint64 id, const QString& error) { emit pageFinished(itemKey(id), error); });
     m_sync = std::make_unique<ReadLaterSync>(m_store, options.keys);

@@ -34,7 +34,10 @@ public:
     struct Request { QString url; std::function<void(ExtractResult)> done; };
     QList<Request> held;
     QStringList asked;
+    int byThePerson = 0;
+    void extractPublic(const QUrl& url, std::function<void(ExtractResult)> done) override { extract(url, std::move(done)); --byThePerson; }
     void extract(const QUrl& url, std::function<void(ExtractResult)> done) override {
+        ++byThePerson;
         asked << url.toString();
         held.append({url.toString(), std::move(done)});
     }
@@ -559,11 +562,39 @@ private slots:
         QVERIFY(b.later().fetchPage(id));
         QVERIFY(b.later().fetchPage(id));               // twice is one request
         QCOMPARE(b.extractor.held.size(), 1);
+        QCOMPARE(b.extractor.byThePerson, 1);            // the others only from public addresses
         b.extractor.succeed();
         QCOMPARE(finished.count(), 1);
         QCOMPARE(finished.first().at(1).toString(), QString());
         QVERIFY(b.app->hasReaderHtml(id));
         QVERIFY(!b.later().fetchPage(id));              // it has its text
+    }
+
+    // By itself Rill asks only public addresses. Whoever opens the page gets it from anywhere, also while the
+    // other request is still going on, and hears only about their own.
+    void openingAPageDoesNotWaitForTheRefusalOfAnother() {
+        FakeWebDav server;
+        Device a, b;
+        QVERIFY(a.open() && b.open() && a.peer.save(kOne) > 0);
+        QCOMPARE(a.connectTo(server), QString());
+        QCOMPARE(b.connectTo(server), QString());
+        QTRY_COMPARE_WITH_TIMEOUT(b.extractor.held.size(), 1, 30'000);
+        QCOMPARE(b.extractor.byThePerson, 0);
+        QSignalSpy finished(&b.later(), &ReadLaterController::pageFinished);
+        const auto id = b.peer.article(kOne);
+        QVERIFY(b.later().fetchPage(id));
+        QCOMPARE(b.extractor.held.size(), 2);
+        QCOMPARE(b.extractor.byThePerson, 1);
+        b.extractor.fail(false);
+        QCOMPARE(finished.count(), 0);
+        b.extractor.succeed("Found behind the link");
+        QCOMPARE(finished.count(), 1);
+        QCOMPARE(finished.first().at(1).toString(), QString());
+        QVERIFY(b.app->hasReaderHtml(id));
+        // What the website calls itself stays here: the link had no title, and still has none.
+        QCOMPARE(b.peer.store.article(id)->title, a.peer.store.article(a.peer.article(kOne))->title);
+        QCOMPARE(b.status("unsent"), 0);
+        QVERIFY(converge(a, b) && !contains(server, "Found behind"));
     }
 
     // Three sites in a row that do not answer say more about this computer than about the sites.
