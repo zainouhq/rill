@@ -136,7 +136,10 @@ public:
     explicit Store(QObject* parent = nullptr);
     ~Store() override;
 
+    // Why the last open() failed. Unreadable covers damage, permissions and locks alike.
+    enum class OpenError { None, Unreadable, Incompatible, Newer };
     bool open(const QString& path, QString* error = nullptr);
+    OpenError openError() const { return m_openError; }
     // One read-only snapshot of an existing library at schema::kOldestReadable or later. No migrations.
     bool openSnapshot(const QString& path, QString* error = nullptr);
     // Remove an empty WAL log and shared memory left by read-only connections
@@ -555,6 +558,7 @@ private:
     QString applyFilterRules(bool enforceBudget);
     QString changeFilterRules(const std::function<QString()>& write, bool enforceBudget);
 
+    OpenError m_openError = OpenError::None;
     bool m_readLaterJournal = false;     // a writable library at the current schema
     std::function<qint64()> m_readLaterClock;
     QThread* m_importThread = nullptr;
