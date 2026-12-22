@@ -319,9 +319,10 @@ private:
     std::shared_ptr<OpmlImport> m_opml;   // the previewed plan, until another preview or a cancel
     void runOpmlImport(const std::shared_ptr<OpmlImport>& run);
     void sendNextOpmlRow(const std::shared_ptr<OpmlImport>& run);
-    void sendOpmlRow(const std::shared_ptr<OpmlImport>& run, int index, const QByteArray& resolved, const QByteArray& legacy);
+    void sendOpmlRow(const std::shared_ptr<OpmlImport>& run, int index, const rill::FeedFetchResult& checked);
     void nextOpmlRow(const std::shared_ptr<OpmlImport>& run);
     void finishOpmlImport(const std::shared_ptr<OpmlImport>& run);
+    void settleOpmlImport(const std::shared_ptr<OpmlImport>& run, const rill::Result<rill::SubscriptionSnapshot>& listed);
     static QVariantMap opmlSummary(const OpmlImport& run);
     void commitSubscription(qint64 accountId, const rill::FeedCandidate& candidate, const QString& title,
                             const QString& fallbackTitle, std::function<bool()> cancelled, rill::Callback<qint64> done);

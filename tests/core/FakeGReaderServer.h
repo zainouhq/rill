@@ -26,7 +26,11 @@ public:
     QList<QString> markAllCalls;                             // "<stream>|<ts>"
     int subscriptionWrites = 0, editStatus = 200;
     QString subscribeStoresUrl;                              // e.g. a permanent redirect target FreshRSS keeps
+    QHash<QString, QString> redirects;                       // requested address -> the permanent target FreshRSS keeps
     QSet<QString> rejectSubscribe;                           // feed URLs FreshRSS cannot fetch: subscribing answers 400
+    QStringList loseSubscribe;           // feed addresses a proxy answers for, without FreshRSS seeing the request
+    std::function<void(const QString& url)> beforeSubscribe;  // runs before a subscribe request is handled
+    int listStatus = 200;                                    // answer for subscription/list
     std::function<void()> onSubscriptionEdit;                // runs after an edit is applied, before the reply
     QPair<QString, QString> defaultCategory{"user/-/label/Uncategorized", "Uncategorized"};
     Qt::CaseSensitivity labelCase = Qt::CaseInsensitive;      // MySQL; SQLite and PostgreSQL compare names exactly

@@ -53,12 +53,15 @@ Accounts stays hidden until you press `Left` on the subscriptions pane; `Right` 
   and each nested folder path becomes one category, such as “Tech › Linux”. Failed feeds are listed
   with the reason the server or the connection gave, and **Retry failed feeds** sends them again,
   starting with any the import did not get to. Large imports take a while: like **Add subscription**,
-  Rill first loads each new feed's address itself to learn where it redirects, then confirms the feed
-  against the server's subscription list. The preview compares addresses as written in the file, so
-  a feed you already have under a redirected address counts as new there. The import usually skips
-  it; if the server stopped at another step of a chain of redirects, it is listed as failed instead,
-  and nothing is added twice. Each account has its own export. For FreshRSS and Miniflux it leaves out
-  the server address, your user name and credentials in feed addresses.
+  Rill first loads each new feed's address itself to learn where it redirects. It reads the server's
+  subscription list before the first feed and after the last one; only then do the new feeds appear in
+  the sidebar. The preview compares addresses as written in the file, so a feed you already have under
+  a redirected address counts as new there. The import counts it as already subscribed; if the server
+  kept an address Rill was never sent to, the feed is listed as failed instead, and nothing is added
+  twice. A category made for the import on Miniflux stays if none of its feeds could be added. The
+  result names it, so you can retry or remove it in Miniflux's web app.
+  Each account has its own export. For FreshRSS and Miniflux it leaves out the server address,
+  your user name and credentials in feed addresses.
 - **Reorder Local.** Drag a feed or folder to a row’s top or bottom edge, the center of a
   folder, or the Local heading to move it to the top level. Hover over a closed folder to
   expand it. You can also choose **Reorder…** from the context menu or press `Ctrl+M`

@@ -11,6 +11,7 @@ qt_add_library(rillcore STATIC
     store/SearchQuery.h store/SearchQuery.cpp
     store/Schema.h store/Store.h store/Store.cpp store/OpmlImport.cpp store/ReadLaterJournal.cpp
     sources/Source.h sources/LocalSource.h sources/LocalSource.cpp
+    sources/SubscriptionBatch.h sources/SubscriptionBatch.cpp
     sources/FeedRequest.h sources/FeedRequest.cpp
     sources/FeedDiscovery.h sources/FeedDiscovery.cpp
     sources/MinifluxClient.h sources/MinifluxClient.cpp

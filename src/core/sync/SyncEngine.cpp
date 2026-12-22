@@ -163,6 +163,32 @@ void SyncEngine::applySubscriptionChange(SubscriptionChange change, Callback<Uni
     if (!m_syncing) { setSyncing(true); runNext(); }
 }
 
+void SyncEngine::listSubscriptions(qint64 accountId, Callback<SubscriptionSnapshot> done) {
+    m_jobs.append([this, accountId, done = std::move(done)] {
+        using Response = Result<SubscriptionSnapshot>;
+        const auto account = m_store.account(accountId);
+        auto* source = account && m_factory ? m_factory(*account, this) : nullptr;
+        if (!source) {
+            done(Response::failure("Account no longer exists"));
+            runNext();
+            return;
+        }
+        source->fetchSubscriptions(m_store.feeds(accountId), [this, source, account = *account, done](Response listed) {
+            if (!m_store.account(account.id)) listed = Response::failure("Account no longer exists");
+            // A listing that cannot be stored yet is left to the refresh after it.
+            if (listed.ok && m_store.pendingActions(account.id).isEmpty())
+                commitChange(account, SubscriptionChange{SubscriptionChange::Kind::Subscribe}, listed.value,
+                             source->capabilities().accountWideArticleIds);
+            done(listed);
+            if (listed.error.startsWith("auth:")) { finishAccount(source, account, listed.error); return; }
+            source->deleteLater();
+            runNext();
+        });
+    });
+    queuedAfter(accountId);
+    if (!m_syncing) { setSyncing(true); runNext(); }
+}
+
 void SyncEngine::fetchFullText(qint64 articleId, Callback<QString> done, std::function<bool()> started) {
     m_fullText.append({articleId, std::move(done), std::move(started)});
     pumpFullText();
@@ -246,7 +272,8 @@ void SyncEngine::runChange(const SubscriptionChange& change, Callback<Unit> done
                     result = Result<Unit>::failure(conflict);
             if (result.ok && source->confirmedSubscriptions()) {
                 auto notice = std::move(result.notice);
-                result = commitChange(account, request, *source);
+                result = commitChange(account, request, *source->confirmedSubscriptions(),
+                                      source->capabilities().accountWideArticleIds);
                 if (result.ok) result.notice = std::move(notice);
             }
             done(result);
@@ -258,8 +285,8 @@ void SyncEngine::runChange(const SubscriptionChange& change, Callback<Unit> done
     });
 }
 
-Result<Unit> SyncEngine::commitChange(const AccountRecord& account, const SubscriptionChange& change, const Source& source) {
-    const auto& snapshot = *source.confirmedSubscriptions();
+Result<Unit> SyncEngine::commitChange(const AccountRecord& account, const SubscriptionChange& change,
+                                      const SubscriptionSnapshot& snapshot, bool accountWideIds) {
     const auto removing = change.kind == SubscriptionChange::Kind::Unsubscribe ? change.feedId : 0;
     // Another connection may have synced since the listing was requested.
     // Reconcile only if the listing still covers every feed except the one removed.
@@ -290,7 +317,7 @@ Result<Unit> SyncEngine::commitChange(const AccountRecord& account, const Subscr
     }
     if (error.isEmpty()) {
         error = QStringLiteral("Cannot save subscriptions. Refresh and retry.");
-        if (reconcile(account, snapshot, source.capabilities().accountWideArticleIds, error)) error.clear();
+        if (reconcile(account, snapshot, accountWideIds, error)) error.clear();
     }
     if (!m_store.endBulk(error.isEmpty()) && error.isEmpty()) error = QStringLiteral("Cannot save subscriptions. Refresh and retry.");
     return error.isEmpty() ? Result<Unit>::success({}) : Result<Unit>::failure(error);
