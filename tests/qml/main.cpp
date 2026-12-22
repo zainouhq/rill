@@ -31,6 +31,7 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QPointer>
+#include <algorithm>
 #include <utility>
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
@@ -413,6 +414,16 @@ public:
         }
         m_seedIds.clear();
     }
+    // Puts the seed's subscriptions back if a test left others: a moved, reordered or renamed
+    // row, a fixture feed or folder, a remote account. Every ID may change.
+    Q_INVOKABLE void resetSubscriptions() {
+        for (const auto& account : m_store.accounts())
+            if (account.id != m_accountId && account.kind != "readlater") m_store.removeAccount(account.id);
+        if (seedSubscriptionsOnly()) return;
+        for (const auto& feed : m_store.feeds(m_accountId)) m_store.removeFeed(feed.id);
+        for (const auto& folder : m_store.folders(m_accountId)) m_store.removeFolder(folder.id);
+        setSeedSubscriptions(true);
+    }
     Q_INVOKABLE void resetArticles() {
         for (int i = 0; i < m_seedIds.size(); ++i) {
             m_store.setStarred(m_seedIds[i], false);
@@ -535,8 +546,10 @@ public:
     }
     Q_INVOKABLE QStringList openedUrls() const { return m_opened; }
     Q_INVOKABLE void clearOpenedUrls() { m_opened.clear(); }
+    // A server of its own for every caller. An account the previous test saved can still send its
+    // first sync's requests, which this server would hold and count as pending logins.
     Q_INVOKABLE QString loginServer(bool fresh) {
-        if (!m_login) m_login = std::make_unique<FakeHttpServer>();
+        m_login = std::make_unique<FakeHttpServer>();
         m_login->holdResponses = true;
         m_login->route(fresh ? "/api/greader.php/accounts/ClientLogin" : "/v1/me", [fresh](const FakeHttpServer::Request& request) {
             const bool valid = fresh ? request.body.contains("Passwd=corrected")
@@ -642,6 +655,22 @@ public slots:
     void openUrl(const QUrl& url) { m_opened << url.toString(); }
 
 private:
+    // Tech with Alpha in it, then Beta, as seed() leaves them.
+    bool seedSubscriptionsOnly() const {
+        const auto folders = m_store.folders(m_accountId);
+        const auto feeds = m_store.feeds(m_accountId);
+        if (folders.size() != 1 || feeds.size() != 2) return false;
+        const auto& tech = folders.first();
+        const auto pristine = [&feeds](const QString& title, const QString& url, std::optional<qint64> folder) {
+            return std::any_of(feeds.begin(), feeds.end(), [&](const rill::FeedRecord& feed) {
+                return feed.title == title && feed.url == url && feed.folderId == folder && !feed.sortOrder
+                    && feed.readingMode == rill::ReadingMode::Feed;
+            });
+        };
+        return tech.title == "Tech" && !tech.parentId && !tech.sortOrder
+            && pristine("Alpha", "https://alpha.example/feed", tech.id)
+            && pristine("Beta", "https://beta.example/feed", std::nullopt);
+    }
     static void respondGif(QTcpSocket* s) {
         const auto gif = QByteArray::fromBase64("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==");
         s->write("HTTP/1.1 200 OK\r\nContent-Type: image/gif\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: "

@@ -20,7 +20,9 @@ QtObject {
     }
 
     function activate(win) {
-        // Request activation only once the native window has rendered its first frame.
+        // Request activation only once the native window has rendered a frame. An idle window
+        // that has already rendered its first one needs a request to render another.
+        win.update()
         testCase.verify(testCase.waitForRendering(win.contentItem))
         win.requestActivate()
         if (Qt.platform.os === "osx") {
