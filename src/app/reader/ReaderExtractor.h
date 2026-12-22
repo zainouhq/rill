@@ -13,6 +13,7 @@ namespace rill {
 struct ExtractResult {
     bool ok = false;
     QString title, byline, contentHtml, error;
+    bool unreachable = false;       // no answer at all: the site or this computer is offline
 };
 
 // Fetches an article page and runs Readability on it in a hidden WebEngine page. Requests queue

@@ -12,6 +12,7 @@
 #include <QSqlError>
 #include <QSqlQuery>
 #include "Log.h"
+#include "Schema.h"
 #include "Store.h"
 
 namespace rill {
@@ -1072,10 +1073,123 @@ std::optional<QSet<QString>> Store::readLaterLinks() const {
 }
 
 std::optional<LibraryView> Store::readLaterSyncView() const {
-    if (!m_readLaterJournal) return std::nullopt;
+    if (schemaVersion() != schema::kVersion) return std::nullopt;
     Library library;
     if (!loadReadLaterLibrary(library, nullptr)) return std::nullopt;
     return view(library);
+}
+
+std::optional<Store::ReadLaterExport> Store::readLaterExport() const {
+    if (schemaVersion() != schema::kVersion) return std::nullopt;
+    std::optional<ReadLaterSyncState> device;
+    const auto links = readLaterLinks();
+    const auto marks = readLaterMarks();
+    if (!links || !marks || !loadReadLaterDevice(device)) return std::nullopt;
+    ReadLaterExport out;
+    if (device) {
+        QSqlQuery q(m_db);
+        q.prepare("SELECT url FROM readlater_sync_records");
+        if (!exec(q, "readLaterExport")) return std::nullopt;
+        QSet<QString> urls, skipped;
+        while (q.next()) urls.insert(q.value(0).toString());
+        if (q.lastError().isValid()) return std::nullopt;
+        Library library;
+        if (!loadReadLaterLibrary(library, &urls, nullptr, &skipped)) return std::nullopt;
+        out.view = view(library);
+        out.unreadable = int(skipped.size());
+    }
+    std::map<QString, ItemView> items;
+    for (auto& item : out.view.items)
+        // Deleted here a moment ago, and not journaled yet.
+        if (links->contains(item.url) || !marks->contains(item.url)) items.emplace(item.url, std::move(item));
+    for (const QString& url : *links) {
+        std::optional<ReadLaterLocal> local;
+        if (!loadReadLaterLocal(url, local)) return std::nullopt;
+        if (!local) continue;
+        auto [at, onlyHere] = items.try_emplace(url);
+        ItemView& item = at->second;
+        if (onlyHere) {
+            item.uid = local->uid;
+            item.uids = {local->uid};
+            item.url = url;
+            item.savedAt = local->savedAt * 1000;
+            item.lastSavedAt = local->published * 1000;
+        }
+        item.title = local->title.isEmpty() ? url : local->title;
+        item.read = local->read;
+        item.starred = local->starred;
+        item.tags.clear();
+        item.tagKeys.clear();
+        for (const auto& [key, label] : local->tags) {
+            item.tags << label;
+            item.tagKeys.push_back({key, label});
+        }
+        item.tags.sort();
+        std::map<QString, HighlightView> merged;
+        for (auto& h : item.highlights) merged.emplace(h.id, std::move(h));
+        QList<std::pair<qint64, HighlightView>> highlights;
+        for (const auto& h : local->highlights) {
+            auto known = merged.extract(h.uid);
+            HighlightView shown = known ? std::move(known.mapped()) : HighlightView{};
+            const auto note = shownNote(shown);
+            if (!known || note.text != h.note) {
+                // Edited here since, or never synced. The copies the note never showed stay beside it.
+                QStringList unseen;
+                for (qsizetype i = 0; i < shown.conflicts.size(); ++i)
+                    if (!std::all_of(shown.conflictDots.at(i).begin(), shown.conflictDots.at(i).end(),
+                                     [&](const QString& dot) { return note.dots.contains(dot); }))
+                        unseen << shown.conflicts.at(i);
+                shown.id = h.uid;
+                shown.note = h.note.isEmpty() ? std::nullopt : std::optional<QString>(h.note);
+                shown.conflicts = unseen;
+            }
+            shown.quote = h.quote;
+            highlights << std::pair{h.start, std::move(shown)};
+        }
+        // Without a mark the tables show all the merge does, so nothing should be left; with one, it was
+        // removed here.
+        if (!marks->contains(url))
+            for (auto& [id, h] : merged) highlights << std::pair{h.anchor ? h.anchor->start : 0, std::move(h)};
+        std::sort(highlights.begin(), highlights.end(), [](const auto& a, const auto& b) {
+            return std::pair(a.first, a.second.id) < std::pair(b.first, b.second.id);
+        });
+        item.highlights.clear();
+        for (auto& [start, h] : highlights) item.highlights << std::move(h);
+    }
+    out.view.items.clear();
+    for (auto& [url, item] : items) out.view.items << std::move(item);
+    return out;
+}
+
+bool Store::readLaterArrivedPage(std::optional<ArrivedPage>& out, const std::function<bool(const QString&)>& eligible,
+                                 std::optional<qint64> articleId) const {
+    out.reset();
+    std::optional<ReadLaterSyncState> device;
+    if (!loadReadLaterDevice(device)) return false;
+    if (!device) return true;
+    QSqlQuery q(m_db);
+    q.setForwardOnly(true);
+    q.prepare(QStringLiteral("SELECT a.id, s.uid, a.url, a.title, r.url, r.record FROM articles a "
+                             "JOIN saved_items s ON s.article_id = a.id JOIN readlater_sync_records r ON r.url = a.guid "
+                             "WHERE COALESCE(a.reader_html, '') = ''%1 ORDER BY a.published_at DESC, a.id DESC")
+                  .arg(articleId ? QStringLiteral(" AND a.id = ?") : QString()));
+    if (articleId) q.addBindValue(*articleId);
+    if (!exec(q, "readLaterArrivedPage")) return false;
+    while (q.next()) {
+        const QString uid = q.value(1).toString();
+        if (!eligible(uid)) continue;
+        const auto record = recordFromJson(q.value(4).toString(), objectOf(q.value(5).toString()));
+        // A page saved here was fetched when it was saved, whether or not that gave a text.
+        if (!record || record->saves.empty()
+            || std::any_of(record->saves.begin(), record->saves.end(), [&](const auto& save) {
+                   const auto dot = parseDot(save.first);
+                   return !dot || dot->first == device->device;
+               }))
+            continue;
+        out = ArrivedPage{q.value(0).toLongLong(), uid, q.value(2).toString(), q.value(3).toString()};
+        return true;
+    }
+    return !q.lastError().isValid();
 }
 
 bool Store::dismissReadLaterNote(const QString& url, const QString& highlightId) {

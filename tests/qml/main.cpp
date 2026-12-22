@@ -1,5 +1,7 @@
 #include "../core/FakeHttpServer.h"
 #include "../core/FakeKeyring.h"
+#include "../core/FakeWebDav.h"
+#include "../core/ReadLaterPeer.h"
 #include "../AccountFixture.h"
 #include <QtQuickTest/quicktest.h>
 #include <QGuiApplication>
@@ -434,13 +436,13 @@ public:
     }
     Q_INVOKABLE bool setVocabularyUnavailable(bool unavailable) {
         // The next successful search recreates the connection-local FTS vocabulary.
-        QSqlQuery q(QSqlDatabase::database(QSqlDatabase::connectionNames().filter("rill_").first()));
+        QSqlQuery q(library());
         return q.exec("DROP TABLE IF EXISTS temp.search_terms")
             && (!unavailable || q.exec("CREATE TEMP TABLE search_terms(unavailable)"));
     }
 
     Q_INVOKABLE bool seedLargeFeedId() {
-        QSqlQuery q(QSqlDatabase::database(QSqlDatabase::connectionNames().first()));
+        QSqlQuery q(library());
         // Change the key after insertion so later fixtures keep their usual AUTOINCREMENT range.
         q.prepare("INSERT INTO feeds(account_id,url,title) VALUES(?,'https://large.test/feed','Large ID')");
         q.addBindValue(m_accountId);
@@ -481,7 +483,7 @@ public:
         return feedId;
     }
     Q_INVOKABLE bool seedLargeArticleId(qint64 feedId, const QString& id) {
-        QSqlQuery q(QSqlDatabase::database(QSqlDatabase::connectionNames().first()));
+        QSqlQuery q(library());
         // Update the title with the key to reindex the FTS row without advancing AUTOINCREMENT.
         q.prepare("UPDATE articles SET id=?, title='Agentic' WHERE feed_id=?");
         q.addBindValue(id.toLongLong());
@@ -553,7 +555,7 @@ public:
     }
     Q_INVOKABLE void clearReadLater() {
         for (const auto& tag : m_store.tags().value_or(QList<rill::TagRecord>())) m_store.removeTag(tag.id);
-        QSqlQuery q(QSqlDatabase::database(QSqlDatabase::connectionNames().filter("rill_").first()));
+        QSqlQuery q(library());
         q.exec("DELETE FROM articles WHERE feed_id IN (SELECT f.id FROM feeds f JOIN accounts a ON a.id = f.account_id "
                "WHERE a.kind = 'readlater')");
         emit m_store.articlesChanged({});
@@ -587,6 +589,34 @@ public:
         for (const auto& account : m_store.accounts())
             if (account.kind == kind && account.endpoint == m_login->baseUrl()) return account.id;
         return 0;
+    }
+    // A new, empty WebDAV folder for Read Later sync: {endpoint, username, password}.
+    Q_INVOKABLE QVariantMap davServer() {
+        m_dav = std::make_unique<FakeWebDav>();
+        m_dav->username = "reader";
+        m_dav->password = "made-up";
+        return {{"endpoint", m_dav->endpoint()}, {"username", m_dav->username}, {"password", QString::fromUtf8(m_dav->password)}};
+    }
+    Q_INVOKABLE int davRequests() const { return int(m_dav->http.requests.size()); }
+    Q_INVOKABLE int davFiles() const { return int(m_dav->nodes.size()) - 1; }
+    Q_INVOKABLE void setDavPassword(const QString& password) { m_dav->password = password.toUtf8(); }
+    Q_INVOKABLE void setDavOffline(bool offline) {
+        m_dav->before = {};
+        if (offline) m_dav->before = [](const auto&, const QString&) { FakeHttpServer::Response r; r.drop = true; return std::optional(r); };
+    }
+    // A page saved on another device, with its title and without its text; returns its id here.
+    Q_INVOKABLE qint64 arrivePage(const QString& url, const QString& title) {
+        if (!other().save(url, title) || !deliver()) return 0;
+        for (const auto& a : m_store.articles({rill::ViewKind::ReadLater})) if (a.guid == url) return a.id;
+        return 0;
+    }
+    // Notes another device wrote on a page before it heard that the page was deleted here.
+    Q_INVOKABLE bool addRecoveredNotes(const QString& url, const QStringList& notes) {
+        const auto id = arrivePage(url, QStringLiteral("Deleted here"));
+        if (!id || !m_store.removeSavedItem(id)) return false;
+        for (qsizetype i = 0; i < notes.size(); ++i)
+            if (!other().highlight(url, QStringLiteral("Passage %1").arg(i + 1), 100 * i, notes.at(i))) return false;
+        return deliver();
     }
     // Serves `html` at a new path on 127.0.0.1 and returns its URL.
     Q_INVOKABLE QString servePage(const QString& html) {
@@ -639,7 +669,7 @@ public:
         return id;
     }
     Q_INVOKABLE bool removeArticle(qint64 id) {
-        QSqlQuery q(QSqlDatabase::database(QSqlDatabase::connectionNames().filter("rill_").first()));
+        QSqlQuery q(library());
         q.prepare("DELETE FROM articles WHERE id = ?");
         q.addBindValue(id);
         if (!q.exec()) return false;
@@ -684,6 +714,28 @@ private:
         return tech.title == "Tech" && !tech.parentId && !tech.sortOrder
             && pristine("Alpha", "https://alpha.example/feed", tech.id)
             && pristine("Beta", "https://beta.example/feed", std::nullopt);
+    }
+    // The store's own connection: another device's library may be open too.
+    QSqlDatabase library() const {
+        for (const auto& name : QSqlDatabase::connectionNames().filter("rill_"))
+            if (auto db = QSqlDatabase::database(name, false); db.databaseName() == m_store.databasePath()) return db;
+        qFatal("The library has no connection");
+    }
+    rill::Peer& other() {
+        if (!m_other) {
+            m_wall = QDateTime::currentMSecsSinceEpoch();
+            m_other = std::make_unique<rill::Peer>(&m_wall);
+            if (!m_other->open() || !m_other->store.enableReadLaterSync("otherdevice")) qFatal("The other device has no library");
+        }
+        return *m_other;
+    }
+    // What the other device did since the last time, as its files would bring it.
+    bool deliver() {
+        if (!m_store.readLaterSyncState() && !m_store.enableReadLaterSync("thisdevice")) return false;
+        const auto segments = m_other->publish();
+        return std::all_of(segments.begin(), segments.end(), [this](const QByteArray& segment) {
+            return m_store.applyReadLaterSegment(QStringLiteral("otherdevice"), segment).ok;
+        });
     }
     static void respondGif(QTcpSocket* s) {
         const auto gif = QByteArray::fromBase64("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==");
@@ -735,6 +787,9 @@ private:
     }
 
     std::unique_ptr<FakeHttpServer> m_login;
+    std::unique_ptr<FakeWebDav> m_dav;
+    qint64 m_wall = 0;
+    std::unique_ptr<rill::Peer> m_other;
     QTcpServer m_server, m_hints;
     QHash<QString, QByteArray> m_pages;
     QHash<QTcpSocket*, QByteArray> m_requests;
@@ -783,6 +838,13 @@ int main(int argc, char** argv) {
     controller.setMinifluxKeyring(keys);
     controller.ensureDefaultAccounts();
     controller.setOfflineImages(&offlineImages);
+    // Read Later sync with nothing to connect to. A test that connects syncs only when it says so.
+    ReadLaterController::Options sync;
+    sync.keys = keys;
+    sync.notesFile = tmp.filePath("notes.json");
+    constexpr int kHour = 60 * 60'000;
+    sync.timing = {kHour, kHour, kHour, kHour, kHour, 0};
+    controller.readLater()->start(sync);
     const QList<qint64> seedIds = seed(store);
 
     const qint64 localAccountId = store.accountByKind("local")->id;

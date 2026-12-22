@@ -1,0 +1,617 @@
+#include <QtTest>
+#include <QSqlQuery>
+#include "../core/FakeKeyring.h"
+#include "../core/FakeWebDav.h"
+#include "../core/ReadLaterPeer.h"
+#include "AppController.h"
+#include "Settings.h"
+#include "reader/ReaderExtractor.h"
+#include "sync/SyncEngine.h"
+#include "theme/ThemeProvider.h"
+
+// Read Later sync as the window uses it (RILL-58): what the person is told, the recovered notes, the
+// export, and the text of pages that arrive from another device.
+
+using namespace rill;
+
+namespace {
+
+constexpr int kHour = 60 * 60'000;
+const QString kOne = QStringLiteral("https://example.org/one");
+const QString kTwo = QStringLiteral("https://example.org/two");
+
+QString page(int n) { return QStringLiteral("https://example.org/page%1").arg(n); }
+
+struct CountingKeyring : FakeKeyring {
+    std::atomic_int reads = 0;
+    QByteArray read(const QString& slot) override { ++reads; return FakeKeyring::read(slot); }
+};
+
+// Keeps every request until the test answers it.
+class HeldExtractor : public ReaderExtractor {
+public:
+    HeldExtractor() : ReaderExtractor(nullptr) {}
+    struct Request { QString url; std::function<void(ExtractResult)> done; };
+    QList<Request> held;
+    QStringList asked;
+    void extract(const QUrl& url, std::function<void(ExtractResult)> done) override {
+        asked << url.toString();
+        held.append({url.toString(), std::move(done)});
+    }
+    void succeed(const QString& title = QStringLiteral("The website's title")) {
+        auto request = held.takeFirst();
+        ExtractResult r;
+        r.ok = true;
+        r.title = title;
+        r.contentHtml = "<p>TEXT-OF " + request.url + "</p>";
+        request.done(r);
+    }
+    void fail(bool unreachable) {
+        auto request = held.takeFirst();
+        ExtractResult r;
+        r.error = unreachable ? QStringLiteral("no connection") : QStringLiteral("HTTP 404");
+        r.unreachable = unreachable;
+        request.done(r);
+    }
+};
+
+class CopyingApp : public AppController {
+public:
+    using AppController::AppController;
+    QStringList copies;
+private:
+    void copyText(const QString& text) override { copies << text; }
+};
+
+// One installation with its window's controller. The clocks are the real ones: what matters here is told
+// in states and counts.
+struct Device {
+    static inline qint64 wall = 0;
+    Peer peer{&wall};
+    std::shared_ptr<CountingKeyring> keys = std::make_shared<CountingKeyring>();
+    HeldExtractor extractor;
+    QStringList messages;
+    std::unique_ptr<SyncEngine> engine;
+    std::unique_ptr<Settings> settings;
+    std::unique_ptr<ThemeProvider> theme;
+    std::unique_ptr<CopyingApp> app;
+    ReadLaterController::Options options;
+
+    Device() {
+        // Behind the sync's own clock, so that a test can save one page after the other and none in the future.
+        wall = QDateTime::currentMSecsSinceEpoch() - 60'000;
+        options.keys = keys;
+        options.notesFile = peer.dir.filePath("cache/notes.json");
+        // Nothing by itself: the tests call syncNow().
+        options.timing = {kHour, kHour, kHour, kHour, kHour, 0};
+        options.pages.pauseMs = 0;
+    }
+    ~Device() { quit(); }
+    bool open() { return peer.open() && launch(); }
+    bool launch() {
+        engine = std::make_unique<SyncEngine>(peer.store);
+        settings = std::make_unique<Settings>(peer.dir.filePath("settings.ini"));
+        theme = std::make_unique<ThemeProvider>(peer.dir.path());
+        theme->setFontResolver([](const QString&) { return "T"; });
+        app = std::make_unique<CopyingApp>(peer.store, *engine, *settings, *theme, &extractor);
+        app->ensureDefaultAccounts();
+        QObject::connect(app.get(), &AppController::toast, app.get(), [this](const QString& text) { messages << text; });
+        later().start(options);
+        return true;
+    }
+    void quit() { app.reset(); theme.reset(); settings.reset(); engine.reset(); }
+    ReadLaterController& later() const { return *app->readLater(); }
+    QVariant status(const char* key) const { return later().status().value(key); }
+    QString state() const { return status("state").toString(); }
+
+    QVariantMap preview(const FakeWebDav& server, const QString& password) {
+        QSignalSpy found(&later(), &ReadLaterController::previewReady);
+        later().preview(server.endpoint(), server.username, password);
+        return found.count() || found.wait(30'000) ? found.first().first().toMap() : QVariantMap{};
+    }
+    // "" when it went well.
+    QString connectTo(const FakeWebDav& server) { return connectTo(server, QString::fromUtf8(server.password)).value(0).toString(); }
+    QVariantList connectTo(const FakeWebDav& server, const QString& password) {
+        QSignalSpy finished(&later(), &ReadLaterController::connectFinished);
+        later().connectTo(server.endpoint(), server.username, password);
+        if (!finished.count() && !finished.wait(30'000)) return {"no answer in the test"};
+        const QVariantList answer = finished.first();
+        return QTest::qWaitFor([&] { return state() != "syncing"; }, 30'000) ? answer : QVariantList{"the first sync goes on"};
+    }
+    // One whole sync, successful or not.
+    bool sync() {
+        if (!QTest::qWaitFor([&] { return state() != "syncing"; }, 30'000)) return false;
+        later().syncNow();
+        return QTest::qWaitFor([&] { return state() != "syncing"; }, 30'000);
+    }
+    QString text(const QString& url) const { return peer.store.article(peer.article(url)).value_or(ArticleRecord{}).readerHtml; }
+};
+
+bool converge(Device& a, Device& b) {
+    return a.sync() && b.sync() && a.sync() && b.sync() && firstDifference(a.peer.dump(), b.peer.dump()).isEmpty()
+        && firstDifference(a.peer.view(), b.peer.view()).isEmpty();
+}
+
+bool contains(const FakeWebDav& server, const QByteArray& needle) {
+    return std::any_of(server.nodes.cbegin(), server.nodes.cend(), [&](const auto& n) { return n.data.contains(needle); });
+}
+
+}
+
+class tst_readlatercontroller : public QObject {
+    Q_OBJECT
+
+private slots:
+    // ---- off ---------------------------------------------------------------------------------------
+
+    void nothingHappensWithoutAConnection() {
+        FakeWebDav server;
+        Device a;
+        a.options.timing = {0, 1, 0, 0, 0, 0};          // whatever would run runs at once
+        QVERIFY(a.open());
+        QVERIFY(a.peer.save(kOne, "One") && a.peer.star(kOne));
+        a.later().syncNow();
+        QTest::qWait(300);                              // no state to wait for: nothing is meant to happen
+        QCOMPARE(a.state(), QStringLiteral("off"));
+        QVERIFY(a.status("available").toBool() && !a.status("connected").toBool());
+        QVERIFY(a.later().notice().isEmpty() && a.later().notes().isEmpty() && a.later().notesError().isEmpty());
+        QVERIFY(!a.peer.store.readLaterSyncState());
+        QCOMPARE(a.keys->reads + a.keys->writes + a.keys->removals, 0);
+        QVERIFY(server.http.requests.isEmpty() && a.extractor.asked.isEmpty());
+        QVERIFY(!QFile::exists(a.options.notesFile));
+    }
+
+    void aLibraryInMemoryCannotSync() {
+        QTemporaryDir dir;
+        Store store;
+        QVERIFY(store.open(":memory:"));
+        SyncEngine engine(store);
+        Settings settings(dir.filePath("settings.ini"));
+        ThemeProvider theme(dir.path());
+        AppController app(store, engine, settings, theme, nullptr);
+        QVERIFY(!app.readLater()->status().value("available").toBool());
+        ReadLaterController::Options options;
+        options.keys = std::make_shared<FakeKeyring>();
+        app.readLater()->start(options);
+        QVERIFY(!app.readLater()->status().value("available").toBool());
+        QVERIFY(app.readLater()->status().value("reason").toString().contains("not in a file"));
+    }
+
+    // ---- the connection ----------------------------------------------------------------------------
+
+    void aPreviewWritesNothing() {
+        FakeWebDav server(false);
+        Device a, b;
+        QVERIFY(a.open() && b.open());
+        QVERIFY(a.peer.save(kOne, "One") && a.peer.save(kTwo, "Two") && b.peer.save(kTwo, "Two"));
+        auto found = a.preview(server, QString::fromUtf8(server.password));
+        QCOMPARE(found.value("error").toString(), QString());
+        QCOMPARE(found.value("folderExists"), false);
+        QCOMPARE(found.value("here"), 2);
+        QVERIFY(found.value("lines").toStringList().first().contains("does not exist yet"));
+        QVERIFY(server.nodes.isEmpty());
+        for (const auto& request : server.takeLog()) QVERIFY2(request.startsWith("PROPFIND ") || request.startsWith("GET "), qPrintable(request));
+        QVERIFY(!a.peer.store.readLaterSyncState() && !a.peer.store.readLaterLocation());
+        QCOMPARE(a.keys->writes, 0);
+        QCOMPARE(a.state(), QStringLiteral("off"));
+
+        QCOMPARE(a.connectTo(server), QString());
+        const auto nodes = server.nodes;
+        found = b.preview(server, QString::fromUtf8(server.password));
+        QCOMPARE(found.value("there"), 2);
+        QCOMPARE(found.value("both"), 1);
+        QCOMPARE(found.value("devices"), 1);
+        QVERIFY(found.value("lines").toStringList().join(' ').contains("1 link saved here, 2 at the location, 1 on both sides."));
+        QCOMPARE(server.nodes, nodes);
+        QVERIFY(!b.peer.store.readLaterSyncState());
+    }
+
+    void whatToCorrect_data() {
+        QTest::addColumn<QString>("username");
+        QTest::addColumn<QString>("password");
+        QTest::addColumn<QString>("field");
+        QTest::addColumn<bool>("asks");                 // whether the server hears of it
+        const QString user = FakeWebDav().username, password = QString::fromUtf8(FakeWebDav().password);
+        QTest::newRow("no user name") << "" << password << "username" << false;
+        QTest::newRow("a colon in the user name") << "a:b" << password << "username" << false;
+        QTest::newRow("no password") << user << "" << "password" << false;
+        QTest::newRow("a wrong password") << user << "wrong" << "password" << true;
+    }
+    void whatToCorrect() {
+        QFETCH(QString, username); QFETCH(QString, password); QFETCH(QString, field); QFETCH(bool, asks);
+        FakeWebDav server;
+        Device a;
+        QVERIFY(a.open());
+        server.username = username.isEmpty() || username.contains(':') ? server.username : username;
+        QSignalSpy previewed(&a.later(), &ReadLaterController::previewReady), finished(&a.later(), &ReadLaterController::connectFinished);
+        a.later().preview(server.endpoint(), username, password);
+        QTRY_COMPARE_WITH_TIMEOUT(previewed.count(), 1, 30'000);
+        const auto answer = previewed.first().first().toMap();
+        QVERIFY(!answer.value("error").toString().isEmpty());
+        QCOMPARE(answer.value("field").toString(), field);
+        QVERIFY(!answer.value("error").toString().contains(password) || password.isEmpty());
+        a.later().connectTo(server.endpoint(), username, password);
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 30'000);
+        QCOMPARE(finished.first().at(2).toString(), field);
+        QCOMPARE(!server.http.requests.isEmpty(), asks);
+        QVERIFY(server.nodes.value("").folder && server.nodes.size() == 1);
+        QCOMPARE(a.state(), QStringLiteral("off"));
+        QCOMPARE(a.keys->writes, 0);
+    }
+
+    void anAddressThatIsNoWebDavFolder() {
+        FakeHttpServer site;
+        site.fallback = [](const auto&) { return FakeHttpServer::Response{200, "<html>Welcome</html>", {{"Content-Type", "text/html"}}}; };
+        Device a;
+        QVERIFY(a.open());
+        QSignalSpy previewed(&a.later(), &ReadLaterController::previewReady);
+        a.later().preview(site.baseUrl() + "/files", "me", "secret");
+        QTRY_COMPARE_WITH_TIMEOUT(previewed.count(), 1, 30'000);
+        const auto answer = previewed.first().first().toMap();
+        QCOMPARE(answer.value("field").toString(), QStringLiteral("address"));
+        QVERIFY(answer.value("advice").toString().contains("WebDAV address"));
+    }
+
+    void twoLibrariesComeTogether() {
+        FakeWebDav server;
+        Device a, b;
+        QVERIFY(a.open() && b.open());
+        FeedRecord feed;
+        feed.accountId = a.peer.store.accountByKind("local")->id;
+        feed.url = "https://feeds.example/PRIVATE-FEED";
+        feed.title = "PRIVATE-FEED";
+        const auto privateFeed = a.peer.store.upsertFeed(feed);
+        ParsedItem unrelated;
+        unrelated.guid = "PRIVATE-ARTICLE"; unrelated.url = "https://feeds.example/PRIVATE-ARTICLE"; unrelated.title = "PRIVATE-ARTICLE";
+        QVERIFY(a.peer.store.upsertArticles(privateFeed, {unrelated}, 1).ok);
+        QVERIFY(a.peer.save(kOne, "One") && a.peer.tag(kOne, "Work") && b.peer.save(kTwo, "Two") && b.peer.star(kTwo));
+        QCOMPARE(a.connectTo(server), QString());
+        QCOMPARE(b.connectTo(server), QString());
+        QVERIFY(converge(a, b));
+        QCOMPARE(a.peer.dump().size(), 2);
+        // Offline on both, then together again.
+        server.before = [](const auto&, const QString&) { FakeHttpServer::Response r; r.drop = true; return std::optional(r); };
+        QVERIFY(a.peer.tag(kTwo, "Home") && a.peer.read(kOne) && b.peer.tag(kTwo, "Trip") && b.peer.star(kOne));
+        QVERIFY(a.sync() && b.sync());
+        QCOMPARE(a.state(), QStringLiteral("waiting"));
+        QVERIFY(a.status("unsent").toInt() == 2 && b.status("unsent").toInt() == 2);
+        QCOMPARE(a.later().notice(), QStringLiteral("Read Later is not syncing"));
+        QVERIFY(!a.status("problem").toString().isEmpty() && a.status("advice").toString().contains("tries again by itself"));
+        QVERIFY(a.status("nextAttempt").toLongLong() > QDateTime::currentMSecsSinceEpoch());
+        server.before = {};
+        QVERIFY(converge(a, b));
+        QCOMPARE(a.peer.tags(kTwo), (QStringList{"Home", "Trip"}));
+        QCOMPARE(a.state(), QStringLiteral("idle"));
+        QCOMPARE(a.status("unsent"), 0);
+        QVERIFY(a.status("lastSuccess").toLongLong() > 0 && a.status("problem").toString().isEmpty() && a.later().notice().isEmpty());
+        // Nothing but Read Later left, and no page text.
+        QVERIFY(contains(server, kOne.toUtf8()) && !contains(server, "PRIVATE-") && !contains(server, "BODY-MARKER"));
+        QVERIFY(!contains(server, server.password));
+    }
+
+    void aRefusedPasswordAsksForSignIn() {
+        FakeWebDav server;
+        Device a;
+        QVERIFY(a.open() && a.peer.save(kOne, "One"));
+        QCOMPARE(a.connectTo(server), QString());
+        server.password = "changed on the website";
+        QVERIFY(a.peer.star(kOne) && a.sync());
+        QCOMPARE(a.state(), QStringLiteral("signIn"));
+        QCOMPARE(a.later().notice(), QStringLiteral("Read Later sync: sign in again"));
+        QVERIFY(a.status("advice").toString().startsWith("Sign in again."));
+        QCOMPARE(a.status("nextAttempt"), 0);
+        QSignalSpy finished(&a.later(), &ReadLaterController::signInFinished);
+        a.later().signIn("still wrong");
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 30'000);
+        QVERIFY(!finished.takeFirst().at(0).toString().isEmpty());
+        QCOMPARE(a.state(), QStringLiteral("signIn"));
+        a.later().signIn(QString::fromUtf8(server.password));
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 30'000);
+        QCOMPARE(finished.takeFirst().at(0).toString(), QString());
+        QTRY_COMPARE_WITH_TIMEOUT(a.state(), QStringLiteral("idle"), 30'000);
+        QCOMPARE(a.status("unsent"), 0);
+        QVERIFY(a.later().notice().isEmpty());
+    }
+
+    void aConnectionGoesOnAfterARestartAndEndsWithDisconnect() {
+        FakeWebDav server;
+        Device a;
+        QVERIFY(a.open() && a.peer.save(kOne, "One"));
+        QCOMPARE(a.connectTo(server), QString());
+        const auto dump = a.peer.dump();
+        a.quit();
+        a.options.timing.startMs = 0;
+        const auto before = server.http.requests.size();
+        QVERIFY(a.launch());
+        QVERIFY(a.status("connected").toBool());
+        QTRY_VERIFY_WITH_TIMEOUT(a.state() == "idle" && server.http.requests.size() > before, 30'000);
+
+        const auto files = server.nodes;
+        QVERIFY(a.peer.star(kOne));
+        QCOMPARE(a.later().disconnectLocation(), QString());
+        QCOMPARE(a.state(), QStringLiteral("off"));
+        QVERIFY(!a.status("connected").toBool());
+        QTRY_VERIFY_WITH_TIMEOUT(a.keys->values().isEmpty(), 30'000);
+        QTRY_VERIFY(!a.messages.isEmpty());
+        QVERIFY(a.messages.last().contains("Everything saved stays here"));
+        const auto connections = server.http.requests.size();
+        a.quit();
+        a.options.timing = {0, 1, 0, 0, 0, 0};
+        QVERIFY(a.launch());
+        QVERIFY(a.peer.save(kTwo, "Two"));
+        a.later().syncNow();
+        QTest::qWait(300);                              // no state to wait for: nothing is meant to happen
+        QCOMPARE(server.http.requests.size(), connections);
+        QCOMPARE(server.nodes, files);
+        QCOMPARE(a.peer.dump().size(), dump.size() + 1);
+        // The star that was never sent is still waiting, and goes with the next connection.
+        QCOMPARE(a.connectTo(server), QString());
+        QCOMPARE(a.status("unsent"), 0);
+        Device b;
+        QVERIFY(b.open());
+        QCOMPARE(b.connectTo(server), QString());
+        QVERIFY(firstDifference(a.peer.dump(), b.peer.dump()).isEmpty());
+    }
+
+    void otherDevicesFilesThatCannotBeUsed() {
+        FakeWebDav server;
+        Device a, b;
+        QVERIFY(a.open() && b.open() && a.peer.save(kOne, "One") && b.peer.save(kTwo, "Two"));
+        QCOMPARE(a.connectTo(server), QString());
+        const auto own = server.nodes.keys();
+        QCOMPARE(b.connectTo(server), QString());
+        for (auto it = server.nodes.begin(); it != server.nodes.end(); ++it)
+            if (!it->folder && !own.contains(it.key()) && !it.key().endsWith("head.json")) server.put(it.key(), "not a segment");
+        QVERIFY(a.sync());
+        const auto waiting = a.status("waiting").toStringList();
+        QCOMPARE(waiting.size(), 1);
+        QVERIFY2(waiting.first().contains("cannot be read"), qPrintable(waiting.first()));
+        QCOMPARE(a.later().notice(), QStringLiteral("Read Later sync: some changes are missing"));
+    }
+
+    // ---- recovered notes ---------------------------------------------------------------------------
+
+    void aRecoveredNoteStaysUntilItIsDismissed() {
+        FakeWebDav server;
+        Device a, b;
+        QVERIFY(a.open() && b.open() && a.peer.save(kOne, "One") && a.peer.save(kTwo, "Two"));
+        QCOMPARE(a.connectTo(server), QString());
+        QCOMPARE(b.connectTo(server), QString());
+        QVERIFY(converge(a, b));
+        // B deletes the page while A, offline, writes a note on it.
+        QVERIFY(a.peer.highlight(kOne, "a passage", 3, "worth keeping") && b.peer.remove(kOne));
+        QVERIFY(converge(a, b));
+        QVERIFY(!a.peer.article(kOne) && !b.peer.article(kOne));
+        for (auto* device : {&a, &b}) {
+            QTRY_COMPARE_WITH_TIMEOUT(device->later().notes().size(), 1, 30'000);
+            const auto note = device->later().notes().first().toMap();
+            QCOMPARE(note.value("url").toString(), kOne);
+            QCOMPARE(note.value("quote").toString(), QStringLiteral("a passage"));
+            QCOMPARE(note.value("note").toString(), QStringLiteral("worth keeping"));
+            QVERIFY(note.value("dismissable").toBool());
+            QCOMPARE(device->later().notice(), QStringLiteral("1 recovered note"));
+        }
+        // Seen notes are not announced again, not even after a restart. They stay listed.
+        a.later().markNotesSeen();
+        QVERIFY(a.later().notice().isEmpty());
+        a.quit();
+        QVERIFY(a.launch());
+        QTRY_COMPARE_WITH_TIMEOUT(a.later().notes().size(), 1, 30'000);
+        QVERIFY(a.later().notice().isEmpty());
+
+        const auto id = a.later().notes().first().toMap().value("id").toString();
+        a.later().copyNote(kOne, id);
+        QCOMPARE(a.app->copies.size(), 1);
+        for (const auto& part : {QStringLiteral("a passage"), QStringLiteral("worth keeping"), kOne}) QVERIFY(a.app->copies.first().contains(part));
+        QCOMPARE(a.later().notes().size(), 1);
+
+        // The notes outlive the connection.
+        QCOMPARE(a.later().disconnectLocation(), QString());
+        QCOMPARE(a.later().notes().size(), 1);
+        QCOMPARE(a.connectTo(server), QString());
+
+        QSignalSpy changed(&a.later(), &ReadLaterController::notesChanged);
+        QCOMPARE(a.later().dismissNote(kOne, id), QString());
+        QVERIFY(a.later().notes().isEmpty());           // at once, not after the next reading
+        QVERIFY(!a.later().dismissNote(kOne, id).isEmpty());
+        QVERIFY(converge(a, b));
+        QTRY_VERIFY_WITH_TIMEOUT(b.later().notes().isEmpty(), 30'000);
+        QVERIFY(b.later().notice().isEmpty() && a.later().notes().isEmpty());
+        QCOMPARE(b.peer.dump().size(), 1);
+    }
+
+    void notesThatCannotBeReadAreNotCalledNone() {
+        FakeWebDav server;
+        Device a, b;
+        QVERIFY(a.open() && b.open() && a.peer.save(kOne, "One"));
+        QCOMPARE(a.connectTo(server), QString());
+        QCOMPARE(b.connectTo(server), QString());
+        QVERIFY(converge(a, b));
+        QVERIFY(a.peer.highlight(kOne, "a passage", 3, "worth keeping") && b.peer.remove(kOne) && converge(a, b));
+        QTRY_COMPARE_WITH_TIMEOUT(a.later().notes().size(), 1, 30'000);
+        {
+            auto db = QSqlDatabase::addDatabase("QSQLITE", "other");
+            db.setDatabaseName(a.peer.path());
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            QVERIFY(q.exec("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name LIKE 'readlater%record%'") && q.next());
+            const auto table = q.value(0).toString();
+            const auto column = q.value(1).toString().contains("data") ? QStringLiteral("data") : QStringLiteral("record");
+            QVERIFY2(QSqlQuery(db).exec(QStringLiteral("UPDATE %1 SET %2 = 'damaged'").arg(table, column)), qPrintable(q.value(1).toString()));
+        }
+        QSqlDatabase::removeDatabase("other");
+        a.later().refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(!a.later().notesError().isEmpty(), 30'000);
+        QCOMPARE(a.later().notes().size(), 1);          // what was read before
+    }
+
+    // ---- export ------------------------------------------------------------------------------------
+
+    void theExportHoldsEverything() {
+        FakeWebDav server;
+        Device a, b;
+        QVERIFY(a.open() && b.open() && a.peer.save(kOne, "One") && a.peer.save(kTwo, "Two") && a.peer.tag(kTwo, "Work"));
+        const QString path = a.peer.dir.filePath("later.json");
+        QCOMPARE(a.later().exportTo(path), QStringLiteral("Exported 2 saved links"));
+        QCOMPARE(a.connectTo(server), QString());
+        QCOMPARE(b.connectTo(server), QString());
+        QVERIFY(converge(a, b));
+        QVERIFY(a.peer.highlight(kOne, "a passage", 3, "worth keeping") && b.peer.remove(kOne) && converge(a, b));
+        QCOMPARE(a.later().exportTo(path), QStringLiteral("Exported 1 saved link and 1 recovered note"));
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const auto data = file.readAll();
+        const auto json = QJsonDocument::fromJson(data).object();
+        QCOMPARE(json["items"].toArray().first()["url"].toString(), kTwo);
+        QCOMPARE(json["recovered_notes"].toArray().size(), 1);
+        QVERIFY(data.contains("worth keeping") && !data.contains("BODY-MARKER"));
+        QVERIFY(a.later().exportTo(a.peer.dir.filePath("no/such/folder.json")).startsWith("Error: "));
+    }
+
+    // ---- pages that arrive ---------------------------------------------------------------------------
+
+    void arrivingPagesGetTheirTextOneAtATime() {
+        FakeWebDav server;
+        Device a, b;
+        QVERIFY(a.open() && b.open());
+        for (int i = 1; i <= 5; ++i) {
+            Device::wall += 1000;
+            QVERIFY(a.peer.save(page(i), QStringLiteral("Title %1").arg(i)));
+        }
+        QCOMPARE(a.connectTo(server), QString());
+        QCOMPARE(b.connectTo(server), QString());
+        QCOMPARE(b.peer.dump().size(), 5);
+        QVERIFY(a.extractor.asked.isEmpty());           // its own pages have their text
+        // The latest first, and the next one only when this one is over.
+        for (int i = 5; i >= 1; --i) {
+            QTRY_COMPARE_WITH_TIMEOUT(b.extractor.held.size(), 1, 30'000);
+            QCOMPARE(b.extractor.held.first().url, page(i));
+            QCOMPARE(b.extractor.asked.size(), 6 - i);
+            b.extractor.succeed();
+            QVERIFY(b.text(page(i)).contains("TEXT-OF " + page(i)));
+        }
+        // The titles stay the synced ones, and getting the text is no change to send.
+        QCOMPARE(b.status("unsent"), 0);
+        QVERIFY(converge(a, b));
+        QCOMPARE(b.peer.store.article(b.peer.article(page(3)))->title, QStringLiteral("Title 3"));
+        QCOMPARE(b.extractor.asked.size(), 5);
+        QVERIFY(QJsonDocument::fromJson([&] { QFile f(b.options.notesFile); return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray("{}"); }())
+                    .object().value("attempts").toObject().isEmpty());
+    }
+
+    // A crash or a quit while a page is fetched loses nothing and repeats nothing.
+    void aRestartGoesOnWithThePagesThatWait() {
+        FakeWebDav server;
+        Device a, b;
+        QVERIFY(a.open() && b.open());
+        for (int i = 1; i <= 3; ++i) { Device::wall += 1000; QVERIFY(a.peer.save(page(i), "T")); }
+        QCOMPARE(a.connectTo(server), QString());
+        QCOMPARE(b.connectTo(server), QString());
+        QTRY_COMPARE_WITH_TIMEOUT(b.extractor.held.size(), 1, 30'000);
+        b.extractor.succeed();
+        QTRY_COMPARE_WITH_TIMEOUT(b.extractor.held.size(), 1, 30'000);
+        QCOMPARE(b.extractor.held.first().url, page(2));
+        b.quit();
+        b.extractor.succeed();                          // too late: the window is gone
+        b.extractor.asked.clear();
+        QVERIFY(b.text(page(2)).isEmpty());
+        QVERIFY(b.launch());
+        QTest::qWait(100);                              // not before a sync has shown that there is a connection
+        QVERIFY(b.extractor.asked.isEmpty());
+        QVERIFY(b.sync());
+        for (const int i : {2, 1}) {
+            QTRY_COMPARE_WITH_TIMEOUT(b.extractor.held.size(), 1, 30'000);
+            QCOMPARE(b.extractor.held.first().url, page(i));
+            b.extractor.succeed();
+        }
+        QCOMPARE(b.extractor.asked.size(), 2);
+        QVERIFY(!b.text(page(1)).isEmpty() && !b.text(page(2)).isEmpty());
+    }
+
+    void aPageThatFailsIsTriedLaterAndThenLeft() {
+        FakeWebDav server;
+        Device a, b;
+        QVERIFY(a.open() && b.open() && a.peer.save(kOne, "One"));
+        QCOMPARE(a.connectTo(server), QString());
+        qint64 clock = 1'000'000;
+        b.later().pages()->setClock([&clock] { return clock; });
+        QCOMPARE(b.connectTo(server), QString());
+        QList<qint64> waits = b.options.pages.retryS;
+        for (int attempt = 1; attempt <= 1 + waits.size(); ++attempt) {
+            QTRY_COMPARE_WITH_TIMEOUT(b.extractor.held.size(), 1, 30'000);
+            b.extractor.fail(false);
+            QCOMPARE(b.extractor.asked.size(), attempt);
+            if (attempt > waits.size()) break;
+            clock += waits.at(attempt - 1) - 1;
+            QVERIFY(b.sync());
+            QTest::qWait(50);                           // too early: nothing is meant to happen
+            QCOMPARE(b.extractor.asked.size(), attempt);
+            clock += 1;
+            QVERIFY(b.sync());
+        }
+        clock += 365 * 86'400;
+        QVERIFY(b.sync());
+        QTest::qWait(50);
+        QCOMPARE(b.extractor.asked.size(), 1 + waits.size());
+        // Opening the page asks once more, whatever happened before.
+        QSignalSpy finished(&b.later(), &ReadLaterController::pageFinished);
+        const auto id = b.peer.article(kOne);
+        QVERIFY(b.later().fetchPage(id));
+        QVERIFY(b.later().fetchPage(id));               // twice is one request
+        QCOMPARE(b.extractor.held.size(), 1);
+        b.extractor.succeed();
+        QCOMPARE(finished.count(), 1);
+        QCOMPARE(finished.first().at(1).toString(), QString());
+        QVERIFY(b.app->hasReaderHtml(id));
+        QVERIFY(!b.later().fetchPage(id));              // it has its text
+    }
+
+    // Three sites in a row that do not answer say more about this computer than about the sites.
+    void withoutAConnectionNoPageLosesItsAttempts() {
+        FakeWebDav server;
+        Device a, b;
+        QVERIFY(a.open() && b.open());
+        for (int i = 1; i <= 4; ++i) { Device::wall += 1000; QVERIFY(a.peer.save(page(i), "T")); }
+        QCOMPARE(a.connectTo(server), QString());
+        b.options.pages.offlineMs = 200;
+        QCOMPARE(b.connectTo(server), QString());       // launched with the default pause; relaunch takes the short one
+        b.quit();
+        b.extractor.held.clear();
+        b.extractor.asked.clear();
+        QVERIFY(b.launch() && b.sync());
+        for (int i = 4; i >= 2; --i) {
+            QTRY_COMPARE_WITH_TIMEOUT(b.extractor.held.size(), 1, 30'000);
+            QCOMPARE(b.extractor.held.first().url, page(i));
+            b.extractor.fail(true);
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(b.extractor.held.size(), 1, 30'000);
+        QCOMPARE(b.extractor.held.first().url, page(4));    // from the start, as if it had never been tried
+        b.extractor.succeed();
+        QTRY_COMPARE_WITH_TIMEOUT(b.extractor.held.size(), 1, 30'000);
+        QCOMPARE(b.extractor.held.first().url, page(3));
+        b.extractor.held.clear();
+    }
+
+    void aDeletedPageOrOneSavedHereIsLeftAlone() {
+        FakeWebDav server;
+        Device a, b;
+        QVERIFY(a.open() && b.open() && a.peer.save(kOne, "One"));
+        QCOMPARE(a.connectTo(server), QString());
+        QCOMPARE(b.connectTo(server), QString());
+        QTRY_COMPARE_WITH_TIMEOUT(b.extractor.held.size(), 1, 30'000);
+        QVERIFY(b.peer.save(kOne, "Saved here"));       // with its own text
+        const auto text = b.text(kOne);
+        QVERIFY(!text.isEmpty());
+        b.extractor.succeed();
+        QCOMPARE(b.text(kOne), text);
+        QVERIFY(a.peer.save(kTwo, "Two") && a.sync() && b.sync());
+        QTRY_COMPARE_WITH_TIMEOUT(b.extractor.held.size(), 1, 30'000);
+        QVERIFY(b.peer.remove(kTwo));
+        b.extractor.succeed();
+        QCOMPARE(b.peer.dump().size(), 1);
+        QVERIFY(b.sync() && b.status("problem").toString().isEmpty());
+    }
+};
+
+QTEST_GUILESS_MAIN(tst_readlatercontroller)
+#include "tst_readlatercontroller.moc"

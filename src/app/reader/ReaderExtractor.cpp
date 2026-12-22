@@ -203,8 +203,10 @@ void ReaderExtractor::start(const JobPtr& job) {
         if (reply->error() != QNetworkReply::NoError) {
             // Qt's error text includes the requested URL, including private paths and queries.
             const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-            return finish(job, failure(status >= 300 ? QStringLiteral("HTTP %1").arg(status)
-                                                     : QStringLiteral("Network error %1").arg(int(reply->error()))));
+            auto failed = failure(status >= 300 ? QStringLiteral("HTTP %1").arg(status)
+                                                : QStringLiteral("Network error %1").arg(int(reply->error())));
+            failed.unreachable = status == 0;
+            return finish(job, failed);
         }
         if (const QString why = unsuitable(reply); !why.isEmpty()) return finish(job, failure(why));
         job->html = HtmlText::decode(reply->readAll(), contentType(reply).second);

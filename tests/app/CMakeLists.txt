@@ -3,6 +3,10 @@ target_link_libraries(tst_appcontroller PRIVATE rillapp Qt6::Test Qt6::Qml)
 target_compile_definitions(tst_appcontroller PRIVATE RILL_FIXTURES_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures")
 add_test(NAME tst_appcontroller COMMAND tst_appcontroller)
 
+qt_add_executable(tst_readlatercontroller tst_readlatercontroller.cpp ../core/ReadLaterPeer.h ../core/FakeKeyring.h ../core/FakeWebDav.h ../core/FakeWebDav.cpp ../core/FakeHttpServer.h ../core/FakeHttpServer.cpp)
+target_link_libraries(tst_readlatercontroller PRIVATE rillapp Qt6::Test Qt6::Sql)
+add_test(NAME tst_readlatercontroller COMMAND tst_readlatercontroller)
+
 foreach(t tst_settings tst_singleinstance tst_launchargument)
     if(WIN32 AND t STREQUAL "tst_singleinstance")
         qt_add_executable(${t} tst_singleinstance_windows.cpp ../OwnerOnlyFile.cpp)

@@ -403,7 +403,7 @@ PY
 
 # Write commands (RILL-47) run in the open window or, without one, in the command-line process itself.
 python3 - "$app" "$opml" "$home" <<'PY'
-import hashlib, json, os, shutil, signal, subprocess, sys, threading, time
+import hashlib, json, os, shutil, signal, sqlite3, subprocess, sys, threading, time
 import xml.etree.ElementTree as ET
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -482,7 +482,8 @@ assert subprocess.run([app, '--db', W, '--import', opml], env=env, capture_outpu
 # Usage errors exit 2 before touching the library.
 for args in [('star',), ('star', 'x'), ('star', '0'), ('read', '1', '--timeout', '0'), ('read', '1', '--timeout', '601'),
              ('star', '1', '--yes'), ('unsubscribe', '3'), ('refresh', '--account', '1', '--feed', '1'),
-             ('sync', '--feed', '1'), ('export', '--json'), ('article', '1', '--full', '--unread'), ('save',),
+             ('sync', '--feed', '1'), ('export', '--json'), ('export', '--read-later', '--json'),
+             ('export', '--read-later', '--account', '1'), ('save', 'https://example.org', '--read-later'), ('article', '1', '--full', '--unread'), ('save',),
              ('subscribe', 'https://example.org', '--feed', '1'), ('import',),
              ('save', '--stdin', 'https://example.org'), ('discover', '--stdin'), ('articles', '--stdin')]:
     cli(*args, code=2, given=b'https://example.org')
@@ -562,6 +563,29 @@ out = work / 'subs.opml'
 assert js('export', str(out))['exported'] == 5
 cli('export', str(out), code=2)
 assert cli('export', str(out), '--yes').stdout.decode() == 'Exported 5 feeds\n'
+
+# Read Later as JSON, with sync never set up. Page texts are not in it.
+kept = json.loads(cli('export', '--read-later').stdout)
+assert (kept['format'], kept['version'], kept['recovered_notes']) == ('rill-readlater-export', 1, []), kept
+with sqlite3.connect(W) as source:
+    saved_urls = {row[0] for row in source.execute("SELECT a.url FROM articles a JOIN feeds f ON f.id = a.feed_id "
+                                                   "JOIN accounts c ON c.id = f.account_id WHERE c.kind = 'readlater'")}
+assert saved_urls and {i['url'] for i in kept['items']} == saved_urls, (saved_urls, kept)
+assert set(kept['items'][0]) == {'uid', 'uids', 'url', 'title', 'saved_at', 'read', 'starred', 'tags', 'highlights'}, kept
+out = work / 'later.json'
+assert js('export', '--read-later', str(out)) == {'version': 1, 'command': 'export', 'exported': len(saved_urls),
+                                                  'recovered_notes': 0, 'unreadable': 0}
+assert json.loads(out.read_text(encoding='utf-8')) == kept
+out.write_text('mine')
+cli('export', '--read-later', str(out), code=2)
+assert out.read_text() == 'mine'
+assert cli('export', '--read-later', str(out), '--yes').stdout.decode() == f'Exported {len(saved_urls)} saved links and 0 recovered notes\n'
+# A library this version has not upgraded yet has no answer, rather than half of one.
+older = work / 'older.db'
+with sqlite3.connect(W) as source: source.execute('VACUUM INTO ?', (str(older),))
+with sqlite3.connect(older) as copy: copy.execute('UPDATE schema_version SET version = 8')
+assert b'Open it in Rill once' in cli('export', '--read-later', str(work / 'none.json'), code=1, db=str(older)).stderr
+assert not (work / 'none.json').exists()
 
 refreshed = js('refresh', '--feed', feed)
 assert refreshed['accounts'] == [{'id': '1', 'ok': True}], refreshed

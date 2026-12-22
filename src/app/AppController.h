@@ -17,6 +17,7 @@
 #include "reader/ArticleDocument.h"
 #include "reader/OfflineImageCache.h"
 #include "reader/ReaderExtractor.h"
+#include "ReadLaterController.h"
 #include "sources/FeedDiscovery.h"
 #include "sources/MinifluxKeyring.h"
 #include "store/Store.h"
@@ -33,6 +34,8 @@ class AppController : public QObject {
     Q_PROPERTY(Settings* settings READ settings CONSTANT)
     // Copies of Read Later pages' images, or null without one. Set before QML loads.
     Q_PROPERTY(rill::OfflineImageCache* offlineImages READ offlineImages CONSTANT)
+    // Read Later sync: its connection, status and recovered notes.
+    Q_PROPERTY(ReadLaterController* readLater READ readLater CONSTANT)
     Q_PROPERTY(bool syncing READ syncing NOTIFY syncingChanged)
     // A connected server in the current account filter has not finished its first sync, and
     // without a filter no other account has subscriptions either.
@@ -61,6 +64,10 @@ public:
     rill::OfflineImageCache* offlineImages() const { return m_offline; }
     // Follows the offline image settings from now on, removing copies no saved page shows.
     void setOfflineImages(rill::OfflineImageCache* cache);
+    ReadLaterController* readLater() { return &m_readLater; }
+    // A page another device saved gets its text as one saved here does. It keeps the title it came with:
+    // devices that each took their own from the website would send titles back and forth.
+    void fetchArrivedPage(const rill::Store::ArrivedPage& page, std::function<void(const ArrivedPages::Outcome&)> done);
     bool syncing() const { return m_engine.isSyncing(); }
     int pendingCount() const { return m_pendingCount; }
     QString statusMessage() const { return m_status; }
@@ -359,6 +366,7 @@ private:
     void openView(int viewKind, qint64 id, qint64 keep = 0);
     void leaveRemovedTag();
     void openFeedView(qint64 feedId, qint64 keep = 0);   // openView of a feed the sidebar has, revealed in collapsed folders
+    friend class ReadLaterController;
     virtual void copyText(const QString& text);
     QString searchKey() const;
     // The unread articles before (newer) and after (older) the article in the open view and search, by unread
@@ -396,6 +404,7 @@ private:
     QSet<qint64> m_seenArticles;
     bool m_savingLink = false;
     rill::AccountsModel m_accounts;
+    ReadLaterController m_readLater{m_store, *this};
     bool m_showWelcome = false;
     void updateWelcome();
     void updateFirstSync();
