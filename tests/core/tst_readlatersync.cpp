@@ -381,11 +381,12 @@ private slots:
 
     void restartInTheMiddleOfATransfer_data() {
         QTest::addColumn<int>("cut");
-        QTest::newRow("before the request reaches the server") << int(Cut::Before);
-        QTest::newRow("with half of the request sent") << int(Cut::Half);
-        QTest::newRow("before the answer arrives") << int(Cut::Answered);
+        QTest::newRow("unsent") << int(Cut::Before);
+        QTest::newRow("half") << int(Cut::Half);
+        QTest::newRow("unanswered") << int(Cut::Answered);
     }
-    // Rill is killed at every request of a sync that sends edits, compacts and reads another device's.
+    // Rill is killed at every request of a sync that sends edits, compacts and reads another device's:
+    // before the request reaches the server, with half of it sent, and before the answer arrives.
     void restartInTheMiddleOfATransfer() {
 #ifdef Q_OS_WIN
         QSKIP("Uses SIGKILL");
@@ -596,7 +597,7 @@ private slots:
         OK(a.connectTo(site)); OK(b.connectTo(site));
         CONVERGED(a, b);
         const auto before = a.peer.dump();
-        OK(site.client().remove("devices"));
+        OK(site.client().remove("devices/"));
         CONVERGED(a, b);
         SAME(a.peer.dump(), before);
         OK(c.connectTo(site));
@@ -630,6 +631,12 @@ private slots:
         qInfo().noquote() << QStringLiteral("If-None-Match: * %1; ETag of GET %2, of a PUT %3, in the listing %4; 304 %5; wrong If-Match %6, right If-Match %7")
             .arg(again.conflict ? "refused" : "IGNORED", file.etag, first.etag, listing.entries.value("head.json").etag, same.notModified ? "yes" : "no",
                  wrong.conflict ? "refused" : "IGNORED", right.conflict ? "REFUSED" : right.failure ? "FAILED" : "written");
+        if (real) {
+            QTest::qWait(2100);                      // Apache's ETags are weak while a file is this new
+            const auto later = c.get("devices/head.json", 100);
+            const auto match = c.put("devices/head.json", "five", {ReadLaterTransport::Condition::Match, later.etag});
+            qInfo().noquote() << QStringLiteral("If-None-Match: 2 s later the ETag is %1; If-Match %2").arg(later.etag, match.conflict ? "REFUSED" : match.failure ? "FAILED" : "written");
+        }
         OK(c.remove("devices/head.json"));
         OK(c.remove("devices/head.json"));
         QVERIFY(c.list("devices").entries.isEmpty());
@@ -744,6 +751,11 @@ private slots:
         wall += kHour;
         SYNCED(a);
         QCOMPARE(a.sync->status().lastSuccess, wall / 1000);
+        site.relay->offline = true;
+        a.sync->setTiming({0, int(kHour), int(kHour), int(kMinute), int(kHour)});
+        const auto s = a.syncNow();
+        QCOMPARE(s.state, State::Waiting);
+        QVERIFY(s.nextAttempt - QDateTime::currentMSecsSinceEpoch() <= kMinute);
     }
 
     void editsAreSentSoonAndOthersArriveByThemselves() {
@@ -921,6 +933,7 @@ private slots:
         QVERIFY(a.peer.store.publishingImport());
         a.sync->syncNow();
         a.sync->syncNow();
+        QCOMPARE(a.state(), State::Idle);            // not in a transaction that would wait and fail
         QTest::qWait(100);
         QVERIFY(site.relay->requests.isEmpty());
         release = true;

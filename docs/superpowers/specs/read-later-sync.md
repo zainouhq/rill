@@ -1,8 +1,12 @@
-# Read Later sync: transport spike (RILL-56)
+# Read Later sync
 
-> **Status: recommendation. Transport decision pending Peter.**
-> This document recommends a transport. It does not choose one. RILL-57 (merge) and RILL-58
-> (shipping sync) wait for Peter's decision.
+> **Status: decided and partly built.** Peter chose the WebDAV location on 22 December 2026. The
+> merge is in Rill since RILL-57. The sync engine is built (RILL-58, part 1) and reachable only from
+> tests: see "RILL-58, part 1" at the end, which also lists where it differs from the text before it.
+> Part 2 adds the Settings page, the rest of the interface and the export command.
+>
+> The sections up to "Assumptions made in this spike" are the transport spike (RILL-56) as it was
+> written, with its evidence and open points of that time.
 >
 > **Prototyped and tested** in `tests/fixtures/readlater-sync/`: the storage layout, both
 > transports against local stand-ins, the merge, compaction and retention, and the export format
@@ -493,7 +497,7 @@ other apps can follow. Bodies are not exported; the links are.
   the final name with `O_EXCL`, written through a temporary file first where possible).
 - **Lost storage:** a location that was wiped (a missing own head while the local library has
   published ops). The intended behavior is that each device writes a fresh snapshot on its next
-  sync. Not prototyped.
+  sync. Not prototyped (built in RILL-58).
 
 ## For RILL-57 and RILL-58
 
@@ -595,3 +599,121 @@ Store hands out segments and snapshots as bytes with their names and takes other
   far ahead. The pending snapshot name and the "head needs writing" flag will need schema version 9.
 - **Known limit:** a highlight id another link already uses here (only a damaged or hostile peer
   makes one) refuses that segment on this device until it is resolved.
+
+## RILL-58, part 1: the sync engine
+
+| Part | Where |
+| --- | --- |
+| HTTP: `PROPFIND`, `GET`, `PUT`, `DELETE`, `MKCOL` | `src/core/sync/WebDavClient.{h,cpp}`, behind `ReadLaterTransport.h` |
+| The device protocol around the files | `src/core/sync/ReadLaterDevice.{h,cpp}` |
+| Connect, preview, timing, sign-in, disconnect | `src/core/sync/ReadLaterSync.{h,cpp}` |
+| State (schema version 9) | `src/core/store/ReadLaterJournal.cpp`, `Schema.h` |
+| Password | `src/core/sources/Keyring.{h,cpp}`, shared with Miniflux |
+
+Nothing in the app creates a `ReadLaterSync` yet, so no build of Rill syncs.
+
+### Behavior
+
+- **Off by default.** Without a stored connection `start()` does nothing. The preview reads the
+  location and writes nothing on either side.
+- **Timing.** 5 s after the start, then every 5 minutes, and 10 s after a local change. After a
+  failure the wait starts at 30 s and doubles up to an hour; a longer `Retry-After` wins, up to a day.
+- **Lost authorization.** A 401 stops the timer, because repeating a refused password locks
+  accounts. Edits wait until the next `signIn()` or `syncNow()`. A keyring that is locked or has no
+  password is looked at again every 5 minutes, without a request.
+- **Disconnect** ends the running request, deletes the stored connection and then the password. No
+  request starts after the call returns. The library, its unsent edits, its device id and the files at
+  the location stay. Connecting again continues as the same device.
+- **The password** is only in the system keyring. Its slot is a hash of the address, the user name, a
+  random id of the connection, the machine and the path of the library. A copy of the library
+  therefore finds no password and sends nothing until someone signs in.
+- **Addresses.** HTTPS with a valid certificate, or HTTP to this machine. No redirect is followed.
+  Only the check while connecting accepts one, to a path on the same server, and stores the new path.
+- **Limits.** Listing 8 MB and 20,000 entries, head 1 MB, segment and snapshot 32 MB; 30 s of silence,
+  2 minutes per request, 10 minutes per transfer; 200 devices.
+- **Broken replies.** A listing that is incomplete, or not about the folder asked for, is a failure,
+  never an empty folder: "the files are gone" is a decision the protocol acts on.
+
+### After a crash
+
+Every step may be the last one before the process dies.
+
+| Stopped after | Next sync |
+| --- | --- |
+| A segment landed, not recorded | Finds its own ops in the segment and counts them as sent. |
+| The segment is recorded, the head is not written | The "head needs writing" flag is stored with it, and the head is written. |
+| A snapshot's name is recorded, nothing uploaded | Forgets the name. |
+| The snapshot landed, not adopted | Adopts it: joins it and announces it. |
+| The snapshot is adopted, the head is not written | Writes the head. Old segments are still there. |
+| The head names the snapshot, old segments remain | Removes them at the next compaction. |
+| Another device's ops are applied | They were committed together with the clock and the head marks. |
+| The connection is stored, the password is not | Asks to sign in. |
+| The connection is deleted, the password is not | Sync is off. An entry nothing points to stays in the keyring. |
+
+### Differences from the design above
+
+- **Snapshots are not gzipped.** Compressed bytes depend on the zlib version, and the name is a hash
+  of the bytes.
+- **Compaction reads the snapshot back** and compares it before it removes a segment, so a server that
+  answered 201 and kept nothing costs no data.
+- **Lost files.** At every sync a device checks that its folder still holds everything it published,
+  and its own head. When something is missing it writes a new snapshot of its whole library. If the
+  location's folder itself is gone, it reports that and creates nothing.
+- **An idle device checks its own head too.** Otherwise a restored backup without new edits would never
+  learn that it is behind.
+- **Another installation with the same id** is also recognized before any conflict: the library stores
+  a hash of the machine and its path, and takes a new device id when that changes. A home folder shared
+  by two systems takes a new id at each change.
+- **Shared unsent edits.** When a library is copied, both copies hold the same unsent edits. Those the
+  other copy has already sent count as sent, before this one takes a new id. Sending them again under
+  the new id gave one highlight two origins, and one of 576 random histories ended differently on two
+  devices.
+- **Segments are also cut at 2 MB**, not only by the number of ops.
+- **Saving again with a clock that runs behind** (a fault of RILL-57, found by the scenario replay):
+  the journal sent a save only when its time was later than the last one. A save made after the clock
+  was set back was undone, and a delete elsewhere took the link. It is now sent whenever the time differs.
+- **Notes are compared and set.** Editing or deleting a highlight passes the note the person saw. If
+  another device changed it meanwhile, Rill refuses, keeps the typed text and shows the message once; the
+  second save replaces it knowingly.
+
+### Evidence
+
+- `tst_readlaterscenarios` runs the prototype's scenarios through the engine's protocol over HTTP and
+  compares them with the same `expected/` files. It also runs random histories with lost requests, lost
+  replies and copied libraries.
+- `tst_readlaterdevice` kills a real process at every request of a sync, and covers full disks, wiped
+  locations, damaged and out-of-order files, hostile devices and every listed status.
+- `tst_readlatersync` has the acceptance cases of RILL-58 on two profiles. `tst_webdavclient` has
+  certificates, redirects, limits, timeouts and malformed listings.
+- `scripts/webdav-servers.sh` runs the acceptance cases against real servers in throwaway containers on
+  127.0.0.1. It is not part of the normal test run. On 22 December 2026, on Linux, all cases passed on
+  all three servers, including a kill at every request:
+
+| Server | `If-None-Match: *` | `If-Match` | ETags |
+| --- | --- | --- | --- |
+| Nextcloud 35.0.4 (SQLite) | refused with 412 | honored | strong, the same from `PUT`, `GET` and `PROPFIND` |
+| Apache 2.4.72 `mod_dav` | refused with 412 | honored | none on `PUT`; weak for the first second or two of a file, then strong |
+| rclone 1.76.1 `serve webdav` | **ignored** | **ignored** | strong, but `PUT` returns another one than `GET` |
+
+### Not verified
+
+- macOS: the Keychain, the machine id and TLS with the system's certificates. The code is shared; nothing
+  ran there.
+- Real servers over HTTPS. TLS is tested with a local server and made-up certificates.
+- Hosted services, proxies in front of a server, and Nextcloud's background jobs over days.
+
+### Known limits
+
+- Two installations with one device id that sync at the same moment can both pass the check once; the
+  next sync finds it.
+- A highlight made in the shared unsent edits of a copied library can end differently on two devices if
+  it was deleted and its deletion expired (180 days) before the copy syncs for the first time.
+- Edits made while the clock was more than a day ahead wait until the clock reaches that date. Other
+  devices' edits still arrive. Dating them again is open.
+- Folders of devices that never return stay at the location.
+
+### Left for part 2
+
+The Settings page with preview, status and sign-in; recovered notes; `rill export --read-later`;
+extracting pages that arrive from another device; a local delete in the interface; user documentation;
+creating the `ReadLaterSync` in `AppController`.
