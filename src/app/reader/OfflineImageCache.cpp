@@ -73,7 +73,8 @@ qint64 now() { return QDateTime::currentMSecsSinceEpoch(); }
 QList<QUrl> pageImages(const Store::SavedPage& page) {
     const QUrl base = isWebUrl(QUrl(page.url)) ? QUrl(page.url) : QUrl();
     QList<QUrl> urls = documentImages(page.contentHtml, base);
-    for (const QUrl& url : documentImages(page.readerHtml, base)) if (!urls.contains(url)) urls.append(url);
+    const QSet<QUrl> inContent(urls.cbegin(), urls.cend());   // each list alone has no duplicates
+    for (const QUrl& url : documentImages(page.readerHtml, base)) if (!inContent.contains(url)) urls.append(url);
     return urls;
 }
 

@@ -331,6 +331,73 @@ private slots:
         QVERIFY(doc.contains(R"(<img src="rill-image:/1/b">)"));
     }
 
+    // A page's images are those of its stored text, then those only its reader text has, each once and in
+    // document order. A fill claims space in that order, and a lower limit takes the last of them first.
+    void collectsBothStoredTextsInOrder() {
+        Fixture f;
+        const QStringList names{u"a"_s, u"b"_s, u"c"_s, u"d"_s, u"e"_s, u"f"_s};
+        for (const QString& name : names) f.server.routeStatic("/img/" + name + ".gif", 200, gif(1000), {{"Content-Type", "image/gif"}});
+        const QString text = R"(<img src="/img/a.gif"><img srcset="/img/small.gif 300w, /img/b.gif 1200w">
+            <img src="/img/a.gif#again"><picture><source srcset="/img/wide.gif"><img src="/img/c.gif"></picture>
+            <img srcset="/img/b.gif">)";
+        const QString readerText = R"(<img src="/img/d.gif"><img src="/posts/../img/c.gif">
+            <picture><source srcset="/img/a.gif"><img srcset="/img/small.gif 1x, /img/e.gif 2x"></picture>
+            <img src="/img/d.gif#again"><img srcset="/img/a.gif 2x"><img src="/img/f.gif"><img src="/img/b.gif">)";
+        const auto id = f.save("/page", text, 100);
+        QVERIFY(f.store.setReaderHtml(id, f.url("/page"), readerText));
+        const auto stored = [&] {
+            QStringList out;
+            for (const QString& name : names) if (!f.cache->localUrl(f.account, QUrl(f.url("/img/" + name + ".gif"))).isEmpty()) out << name;
+            return out;
+        };
+        QCOMPARE(f.cache->pageKeys(id).size(), names.size());
+        f.turnOn();
+        QVERIFY(f.settle());
+        QCOMPARE(stored(), names);
+        QCOMPARE(f.imageRequests(), names.size());   // each once, and neither a smaller candidate nor a <source>
+        for (qsizetype kept = names.size() - 1; kept >= 0; --kept) {
+            f.cache->setLimit(kept * 1000 + 999);
+            QCOMPARE(stored(), names.first(kept));
+        }
+
+        // A fill keeps the first images that fit, across both texts.
+        f.cache->setEnabled(false);
+        f.turnOn(4500);
+        QVERIFY(f.settle());
+        QCOMPARE(stored(), names.first(4));
+        // An image over the size limit is left out and takes no other image's place.
+        f.server.routeStatic("/img/b.gif", 200, gif(1001), {{"Content-Type", "image/gif"}});
+        f.cache->setEnabled(false);
+        f.cache->setMaxImageBytes(1000);
+        f.turnOn(4500);
+        QVERIFY(f.settle());
+        QCOMPARE(stored(), (QStringList{u"a"_s, u"c"_s, u"d"_s, u"e"_s}));
+        // Opening the page makes room for its missing image, within the limit.
+        f.cache->cachePage(id);
+        QVERIFY(f.settle());
+        QCOMPARE(f.cache->sizeBytes(), 4000);
+        QVERIFY(stored().contains(u"f"_s));
+    }
+
+    // Two stored texts with thousands of different images each took about 10 seconds here to compare. The
+    // limit leaves room for a busy machine.
+    void collectingManyImagesStaysFast() {
+        Fixture f;
+        const auto images = [](QChar list) {
+            QString html;
+            for (int i = 0; i < 20000; ++i) html += u"<img src='/"_s + list + QString::number(i) + u".png'>";
+            return html;
+        };
+        const auto id = f.save("/page", images(u'a'), 100);
+        QVERIFY(f.store.setReaderHtml(id, f.url("/page"), images(u'b')));
+        QElapsedTimer timer;
+        timer.start();
+        const auto count = f.cache->pageKeys(id).size();
+        const auto elapsed = timer.elapsed();
+        QCOMPARE(count, 40000);
+        QVERIFY2(elapsed < 3000, qPrintable(QString::number(elapsed)));
+    }
+
     void rendersStoredCopiesOnly() {
         const QUrl base("https://example.com/post");
         QTemporaryDir dir;
