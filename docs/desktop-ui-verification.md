@@ -7,12 +7,12 @@ clipboard contents and browser profiles out of the run.
 Compare against the seven concepts in Plan document 13. Keep the actual builds,
 captures, logs and exceptions together in **Rill desktop verification and native
 captures** (initiative 16, document 14). The behavior at `3a8de41` is the baseline.
-Release artwork belongs to RILL-25.
+The README's pictures are separate: [docs/media](media/README.md) describes them.
 
 ## Reproduce the checks
 
 Use a clean checkout, a Qt 6.9+ desktop kit with WebEngine and Quick Test, and
-the [platform build instructions](../README.md#build). From the repository
+the [platform build instructions](building.md#build). From the repository
 root, configure a build with `RILL_BUILD_TESTS=ON`. For example, on Linux or macOS
 
 ```sh
@@ -22,7 +22,7 @@ ctest --test-dir build/verify -R '^(tst_qml|tst_themeprovider|tst_articledocumen
 scripts/check.sh build/verify
 ```
 
-On Windows use the [MSVC build](../README.md#windows-11-x64) and run the same
+On Windows use the [MSVC build](building.md#windows-11-x64) and run the same
 focused command and `ctest --test-dir build/verify --output-on-failure --no-tests=error`.
 Check that all four targets ran. Record skips and exclusions, including absent
 Linux browsers. Set `RILL_TEST_FIREFOX` and `RILL_TEST_CHROMIUM` to stock browser

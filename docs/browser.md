@@ -55,7 +55,7 @@ the extension to `~/.local/share/rill-browser-host/extension`. Add `--browser NA
 
 ### From a checkout
 
-After building Rill (see the README), register the build:
+After [building Rill](building.md), register the build:
 
 ```sh
 integrations/browser/host/install.sh --host build/integrations/browser/rill-browser-host --rill build/src/app/rill
