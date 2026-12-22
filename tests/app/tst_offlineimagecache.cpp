@@ -193,6 +193,32 @@ private slots:
         QVERIFY(!f.cache->localUrl(f.account, QUrl(f.url("/img/b.gif"))).isEmpty());
     }
 
+    // Only the outer 64 levels are tracked: deeper nesting still ends in the right place, and end tags and
+    // pictures inside thousands of levels do not each walk all of them (that took over 10 seconds here).
+    void deepNestingStaysFast() {
+        const QUrl base("https://example.com/post");
+        const QList<QUrl> visible{QUrl("https://example.com/b.png")};
+        const QString hidden = u"<textarea/><img src='/a.png'></textarea>"_s, shown = u"<img src='/b.png'>"_s;
+        for (const int levels : {64, 65, 500})
+            QCOMPARE(documentImages(u"<svg>"_s.repeated(levels) + u"</svg>"_s.repeated(levels) + hidden + shown, base), visible);
+
+        QElapsedTimer timer;
+        timer.start();
+        const QString endTags = u"<math>"_s.repeated(100000) + u"</svg>"_s.repeated(100000) + u"</math>"_s.repeated(100000);
+        QCOMPARE(documentImages(endTags + hidden + shown, base), visible);
+        QVERIFY2(timer.elapsed() < 3000, qPrintable(QString::number(timer.elapsed())));
+
+        QTemporaryDir dir;
+        ThemeProvider theme(dir.path());
+        ArticleDocumentOptions opt;
+        opt.localImage = [&](const QUrl& url) { return url == visible.first() ? u"rill-image:/1/b"_s : QString(); };
+        const QString pictures = u"<svg>"_s.repeated(50000) + u"<picture><g>"_s.repeated(50000);
+        timer.restart();
+        const QString doc = articleDocument(pictures + shown, base, theme, opt);
+        QVERIFY2(timer.elapsed() < 3000, qPrintable(QString::number(timer.elapsed())));
+        QVERIFY(doc.contains(R"(<img src="rill-image:/1/b">)"));
+    }
+
     void rendersStoredCopiesOnly() {
         const QUrl base("https://example.com/post");
         QTemporaryDir dir;
