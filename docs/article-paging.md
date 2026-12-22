@@ -165,6 +165,6 @@ same migration path. The migration adds only the index, so article IDs, read
 and starred flags and queued edits stay as they were. `tst_store` covers the
 upgrade from a populated version 1 and version 4 library. It also covers a
 failed upgrade rolling back to version 4 without the index, the retry
-succeeding, and the library reopening. The README describes backing up the
+succeeding, and the library reopening. [Library and upgrades](settings-and-data.md#library-and-upgrades) describes backing up the
 library before an upgrade and restoring it. A restored version 4 library is
 upgraded again on its next open.

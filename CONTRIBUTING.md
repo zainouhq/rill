@@ -24,7 +24,7 @@ its author, and closes the pull request with a link to the commit once it reache
 
 ## Build and test
 
-Install the dependencies for your system from the [build instructions](README.md#build), including
+Install the dependencies for your system from the [build instructions](docs/building.md#build), including
 the extra packages listed there for the checks. On Linux, run this from the repository root:
 
 ```bash
@@ -33,7 +33,7 @@ scripts/check.sh
 
 It validates the desktop and AppStream metadata, makes a Debug build in `build/` and runs all the
 tests. No checks run on GitHub pull requests, so include the result in yours. On macOS use
-`make test`, and on Windows the [CMake commands in the README](README.md#windows-11-x64).
+`make test`, and on Windows the [CMake commands in the build instructions](docs/building.md#windows-11-x64).
 
 On Linux, rerun one test after a change with:
 

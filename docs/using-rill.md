@@ -1,0 +1,187 @@
+# Using Rill
+
+How to use Rill, in detail. The [README](../README.md) has the short version, and `?` in the app lists every
+key. Shortcuts written with `Ctrl` use `⌘` on macOS.
+
+The window has up to four panes: Accounts, subscriptions, the article list and the article.
+Accounts stays hidden until you press `Left` on the subscriptions pane; `Right` puts it away.
+
+## Keyboard
+
+`Left` / `Right` move between panes. `J` / `K` and `Down` / `Up` step through
+the focused pane; in the article pane, `Down` / `Up` scroll instead. `Space` pages down and moves
+on to the next unread article at the end. Press `A` to mark all read. Use
+the Undo button or `Ctrl+Z` to undo the last bulk read in this session.
+Later read changes are preserved. Press `?` for the full list, which is also in
+Settings (`Ctrl+,`) → Shortcuts.
+
+## Subscribe
+
+Press `Ctrl+N` (`⌘N` on macOS), paste a website or a direct feed URL,
+and press Enter. Choose the destination account before submitting. Local is the default. If a website
+advertises RSS, Atom or JSON feeds, choose one with the arrow keys and press Enter.
+The chooser lists up to 50 distinct feeds. If yours is missing, paste its URL into
+the same field. Esc cancels the request.
+
+## Organize Local
+
+Use `Ctrl+Shift+N` to create a folder. In the sidebar, press `F2`
+to rename or move a feed or folder. Tab to the destination list and use the arrow keys
+to choose a parent. You can also correct a direct feed URL here. Rill checks the new
+address and keeps your articles, stars and reading preference. Press `Delete` in
+the sidebar to review a removal or `Esc` to cancel. Removing a folder moves its
+contents up one level. Removing a feed deletes its articles, including starred ones.
+
+Local folders can be nested up to 64 levels. Existing names such as `Tech / Deep`
+remain single folder names. OPML import and export preserve folder nesting.
+
+Redirected feeds keep the address you chose for refresh and OPML export.
+Rill stores a fingerprint of the last successful destination to detect duplicates
+and sends conditional request headers only to the address that supplied them.
+
+## Reorder Local
+
+Drag a feed or folder to a row’s top or bottom edge, the center of a
+folder, or the Local heading to move it to the top level. Hover over a closed folder to
+expand it. You can also choose **Reorder…** from the context menu or press `Ctrl+M`
+in the sidebar. Use Up and Down to pick a row, Left and Right to choose before, inside
+or after, and Home for the top level. Press Enter to move or Esc to cancel.
+
+## Import and export OPML
+
+In Settings (`Ctrl+,`) → Import & export, choose a file to import.
+Rill shows how many feeds are new and how many you already have before it writes anything. Local is
+the default and keeps nested folders. A FreshRSS or Miniflux account gets one request per new feed,
+and each nested folder path becomes one category, such as “Tech › Linux”. Failed feeds are listed
+with the reason the server or the connection gave, and **Retry failed feeds** sends them again,
+starting with any the import did not get to. Large imports take a while: like **Add subscription**,
+Rill first loads each new feed's address itself to learn where it redirects. It reads the server's
+subscription list before the first feed and after the last one; only then do the new feeds appear in
+the sidebar. The preview compares addresses as written in the file, so a feed you already have under
+a redirected address counts as new there. The import counts it as already subscribed; if the server
+kept an address Rill was never sent to, the feed is listed as failed instead, and nothing is added
+twice. A category made for the import on Miniflux stays if none of its feeds could be added. The
+result names it, so you can retry or remove it in Miniflux's web app.
+Each account has its own export. For FreshRSS and Miniflux it leaves out the server address,
+your user name and credentials in feed addresses.
+
+## View modes
+
+The switch at the bottom of the article list (or `Ctrl+1` / `Ctrl+2` /
+`Ctrl+3`) shows Starred, Unread or All. In Unread and Starred, subscriptions with nothing to
+show are hidden. The one you have open stays until you move to another, and failing feeds
+always show. The mode is remembered and Rill opens in it.
+
+## Today
+
+The Today row lists articles published on the current local day, in the account and
+mode you have chosen. As in All Articles, that includes links saved to Read Later today. It
+moves to the new day at midnight, after the computer wakes and when the time zone changes.
+Mark all read there marks only those articles, on a server too.
+
+## Context menus
+
+Right-click an article, or press `Shift+F10` or the Menu key on the selected one, to
+go to its feed, copy the feed's address or home page, refresh the feed, or mark the unread articles above
+or below it as read. Marking covers the whole list as you see it, with its search, view mode and rules, past
+the rows loaded so far, and never the article itself. The menu shows how many it will mark; articles that
+arrive while it is open stay unread. Undo restores exactly those articles. The same keys open a sidebar
+row's menu, where **Refresh folder** fetches every feed in a folder and its subfolders once.
+
+## Hide articles
+
+In Settings (`Ctrl+,`) → Filters, choose **Add rule** and enter a
+word, phrase or regular expression to match in titles, summaries or both. Words and phrases
+match whole words, and case is ignored (a regular expression can start with `(?-i)` to match
+case). The editor previews what the rule hides before you save it, and rejects invalid
+patterns and patterns too slow to run on every article. Hidden articles stay unread, here and
+on a FreshRSS server, and are left out of lists, search, counts and Mark all read. Starred and
+Read Later articles are never hidden. Switch a rule off or edit it to bring its articles back,
+or turn on **Show hidden articles** to list them, marked “Hidden”. While shown, they count and
+are marked read like other articles. Because hidden articles stay unread, “Keep read articles
+for” never removes them; show them and mark them read to let them go.
+
+## Web page view
+
+Some feeds carry only a headline. `Right` on an article in the list opens its
+real web page inside Rill: the sidebar slides away, `Down` / `Up` and `Space` scroll it,
+`J` / `K` load the next article's page, and `Left` or `Escape` close it. It is for reading: the
+page keeps no cookies past the session, gets no camera, mic, location or notification access,
+and can't download files. Links and videos work with the mouse, and links that want a new
+window open in your browser. Typing into a page's forms isn't supported: Rill keeps the keys
+for its shortcuts.
+
+Choose Feed, Reader or Website in a feed’s context menu to set its default view.
+Website opens the live page automatically, including its remote resources,
+even when images in feed and Reader text are blocked. Press Left or Escape
+to close it. T and Right switch views without changing the default.
+
+## Browser
+
+`V` opens the article in your default browser. `B` opens it in the background:
+on macOS the browser stays behind. On Hyprland, which Omarchy uses, Rill takes the focus back 0.3 seconds
+later. That works while the browser is already running; a browser that still has to start keeps the focus.
+On other Linux desktops and on Windows `B` does the same as `V`.
+
+## Read Later
+
+Press `L` on an article to save it, or `Ctrl+L` to save a page by its address. Rill fetches the page's
+text and keeps it in the library on this computer, under Read Later in the sidebar. If it cannot get the text, it saves
+the link and says so; save it again to retry. You can also save from
+the [command line](settings-and-data.md#options) and, on Linux, from [the browser](browser.md). Read Later
+is local: it is not sent to FreshRSS or Miniflux and does not sync between your computers.
+
+## Tag saved articles
+
+Open a Read Later article and press `G` (or the tag button in its
+toolbar) to edit its tags. Type a name and press Enter, or pick an existing tag with Up / Down.
+A name you have used before, in any case or spacing, adds the same tag. Tags are listed under
+Read Later in the sidebar. Select one to see its articles; search and Starred, Unread or All
+narrow within it. In the sidebar, `F2` renames a tag. Renaming it to another tag's name offers
+to merge the two. `Delete` removes a tag. Removing or merging tags never deletes an article,
+and saving a link again keeps its tags.
+
+## Highlight saved articles
+
+In a Read Later article, select text and press `H` (or the
+highlight button in its toolbar). Press `H` with the cursor on a highlight to write or edit its
+note. `Shift+H` lists the article's highlights: Up / Down pick one, Enter shows it in the
+article, `E` edits its note and `Delete` removes it (a highlight with a note asks twice).
+Highlights stay in place when you change the reading typography or Bionic Reading, and when you
+reopen the article offline. If saving the link again brings changed text, Rill finds each
+highlight again by its words and the text around them. When it cannot tell exactly where one
+goes, it marks nothing and lists the highlight under “Not found in the article's current text”,
+note and all, until you remove it.
+
+## Delete saved articles
+
+Press `Delete` on an open Read Later article, or choose **Delete from
+Read Later…** in its menu in the list. Rill asks first, because the article's tags, highlights,
+notes and offline images go with it and there is no undo.
+
+## Saved pages offline
+
+Turn on Settings (`Ctrl+,`) → Images & storage → **Keep saved images offline** to
+store copies of the images on Read Later pages, so a saved page shows its pictures without a
+connection. Rill downloads them when you save or open a page and when you turn the setting on,
+only while **Load remote images** is on, and never for other articles. Choose how much space they
+may use, from 100 MB to 1 GB; when it is full, the images viewed least recently go first.
+**Clear** deletes the copies and keeps the pages and their text, and turning the setting off
+deletes them too. They are kept under Rill's cache directory (`~/.cache/rill/offline-images` on Linux).
+
+## Appearance and typography
+
+Rill follows Omarchy’s colors, fonts and desktop text size as they change. On macOS
+it uses the system’s light or dark appearance and fonts.
+
+The interface follows Omarchy’s desktop text size (9–20 px, default 12). The `base-size`
+setting under `[font]` in `~/.config/omarchy/shell.toml` overrides the active theme. In Settings
+(`Ctrl+,`) → Reading, choose **Editorial** for the system serif or **Classic** for sans-serif.
+A custom article font takes precedence over either style. Clear the field and press Enter to
+use the selected style again. You can also adjust the size, line spacing and column width.
+On macOS, the default is Classic at 17 px with 1.6 line spacing and a 60-character
+maximum. Smaller windows narrow the column automatically. Use Fluid to fill wider panes.
+On macOS you can enable Settings → Images & storage → **Story thumbnails** to request preview images from publishers
+as you browse the standard list, even before you open a story. They are off by default
+and require **Load remote images**. Compact and narrow lists omit them.
+Changes keep your place in the open article. **Reset** restores the reading defaults.

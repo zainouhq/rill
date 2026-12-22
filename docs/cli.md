@@ -52,7 +52,7 @@ account returns no rows. Search uses the GUI's expanded matching by default.
 Choose `--mode expanded` or `--mode exact` explicitly to override it.
 
 Like the GUI, `status`, `articles` and `search` leave out articles that a
-rule in Settings → Hidden articles hides. Starred and Read Later articles are
+rule in Settings → Filters hides. Starred and Read Later articles are
 never hidden. Add `--show-hidden` to those commands to include hidden articles,
 as the GUI's "Show hidden articles" setting does; the option does not follow
 that setting. `article ID` returns an article whether or not it is hidden.

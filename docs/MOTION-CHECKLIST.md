@@ -38,3 +38,4 @@ the next action after each transition, including when you interrupt one.
 | 26 | Open Settings and shortcut help at 480 × 400 | Tab reaches visible controls. Dismiss each overlay and check that focus returns to the list. | [ ] |
 | 27 | Reader View, Website, then Left | The site closes. The same article stays selected, search stays closed and S affects only that article. | [ ] |
 | 28 | Change theme or text size during navigation | Check contrast and focus after reflow. The visible headline and body still belong to the same article. | [ ] |
+| 29 | The [README recording](media/README.md#the-recording-step-by-step): J, J, K, T, Right, Left, L, B, J, with the browser open behind Rill | Each step finishes before the next key and matches the recording. After B, the last J moves the list without a click. On Windows and on Linux desktops other than Hyprland, the browser comes to the front instead. | [ ] |

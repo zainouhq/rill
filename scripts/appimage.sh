@@ -7,7 +7,7 @@ appdir=$build/Rill.AppDir
 dist=$build/dist
 tools=/opt/appimage
 if [[ ! -x "$tools/squashfs-root/AppRun" || ! -s "$tools/runtime" ]]; then
-    echo "Run this script in the AppImage builder as described in README.md" >&2
+    echo "Run this script in the AppImage builder as described in docs/building.md" >&2
     exit 1
 fi
 # Nothing of an earlier build may pass for this one if it fails.
