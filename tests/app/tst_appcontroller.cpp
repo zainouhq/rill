@@ -4682,7 +4682,7 @@ private slots:
         QSignalSpy fresh(&e.c, &AppController::accountSetupFailed);
         QSignalSpy mini(&e.c, &AppController::minifluxSetupFinished);
         const auto count = e.store.accounts().size();
-        for (int status : {401, 403, 404, 503, 200}) {
+        for (int status : {400, 401, 403, 404, 500, 503, 200}) {
             server.routeStatic("/api/greader.php/accounts/ClientLogin", status, "Auth=\nprivate-value");
             server.routeStatic("/v1/me", status, R"({"error_message":"private-value"})");
             e.c.addFreshRssAccount("Work", server.baseUrl(), "reader", "private-value");
@@ -4696,10 +4696,43 @@ private slots:
                 QCOMPARE(failure.at(1).toBool(), status != 401);
                 QCOMPARE(message.contains(spy == &fresh ? "API password" : "API key"), status == 401);
                 if (status == 200 && spy == &fresh) QVERIFY(message.contains("token"));
-                if (status == 503) QVERIFY(message.contains("unavailable"));
+                if (status >= 500) QVERIFY(message.contains("unavailable"));
+                // FreshRSS answers 503 while its API is off, and 400 to a username it does not allow.
+                QCOMPARE(message.contains("Enable API access"), status == 503 && spy == &fresh);
+                QCOMPARE(message.contains("username"), (status == 400 || status == 401) && spy == &fresh);
             }
             QCOMPARE(e.store.accounts().size(), count);
         }
+    }
+    // Setup refuses credentials in the address, but an account saved with them keeps working.
+    void freshRssAddressWithCredentials() {
+        Env e;
+        FakeGReaderServer srv;
+        auto address = srv.baseUrl();
+        address.replace("://", "://proxy:p%40ss@");
+        QSignalSpy failed(&e.c, &AppController::accountSetupFailed);
+        QSignalSpy ok(&e.c, &AppController::accountSetupSucceeded);
+        e.c.addFreshRssAccount("New", address, "me@example.com", "secret");
+        QTRY_COMPARE(failed.size(), 1);
+        QVERIFY(failed.first().first().toString().contains("without credentials"));
+        QCOMPARE(srv.loginCalls, 0);
+
+        AccountRecord saved; saved.kind = "freshrss"; saved.name = "FR"; saved.endpoint = address; saved.username = "me@example.com";
+        const auto id = rill::AccountFixture::insert(e.store, saved);
+        e.c.reloginAccount(id, "secret");
+        QTRY_COMPARE(ok.size(), 1);
+        QCOMPARE(e.store.account(id)->authToken, "AUTHTOKEN");
+
+        // Adding the server again without them finds the saved account. Another user is a new one.
+        QSignalSpy connected(&e.c, &AppController::accountAlreadyConnected);
+        const int logins = srv.loginCalls;
+        e.c.addFreshRssAccount("Again", srv.baseUrl(), "me@example.com", "secret");
+        QCOMPARE(connected.size(), 1);
+        QCOMPARE(connected.first().at(1).toLongLong(), id);
+        QCOMPARE(srv.loginCalls, logins);
+        e.c.addFreshRssAccount("Other", srv.baseUrl(), "other@example.com", "secret");
+        QTRY_COMPARE(srv.loginCalls, logins + 1);
+        QCOMPARE(connected.size(), 1);
     }
     void addFreshRssAccountStoresTokenNotPassword() {
         Env e;

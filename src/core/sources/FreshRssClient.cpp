@@ -42,7 +42,16 @@ QString itemId(const QJsonValue& value) {
 FreshRssClient::FreshRssClient(QNetworkAccessManager* nam, QObject* parent) : QObject(parent), m_nam(nam) {}
 
 void FreshRssClient::setEndpoint(const QString& endpoint) {
-    m_endpoint = accountEndpoint(endpoint, true);
+    // Setup refuses credentials in the address. Accounts saved before that can have them, for a
+    // server behind HTTP authentication, and must keep signing in.
+    QUrl url = normalizeWebUrl(endpoint);
+    const QString credentials = url.userInfo(QUrl::FullyEncoded);
+    url.setUserInfo({});
+    m_endpoint = accountEndpoint(url.toString(QUrl::FullyEncoded), true);
+    if (credentials.isEmpty() || m_endpoint.isEmpty()) return;
+    url = QUrl(m_endpoint);
+    url.setUserInfo(credentials);
+    m_endpoint = url.toString(QUrl::FullyEncoded);
 }
 
 QString FreshRssClient::longItemId(const QString& id) {

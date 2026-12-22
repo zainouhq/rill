@@ -2106,7 +2106,7 @@ static SignInError freshRssSignInError(const FreshRssClient& client) {
 void AppController::addFreshRssAccount(const QString& name, const QString& endpoint, const QString& email, const QString& password, bool testOnly) {
     const auto session = ++m_freshRssSession;
     auto* client = new FreshRssClient(networkManager(), this);
-    client->setEndpoint(endpoint.trimmed());
+    client->setEndpoint(accountEndpoint(endpoint.trimmed(), true));
     AccountRecord a; a.kind = "freshrss"; a.name = name.trimmed().isEmpty() ? QStringLiteral("FreshRSS") : name.trimmed();
     a.endpoint = client->endpoint();
     a.username = email.trimmed();
