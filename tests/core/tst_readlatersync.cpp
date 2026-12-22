@@ -959,6 +959,24 @@ private slots:
         QCOMPARE(a.state(), State::Off);
     }
 
+    // And the app quits before the connection has answered.
+    void quittingAfterACancelledConnectionLeavesNothing() {
+        qint64 wall = kStart;
+        Site site(false);
+        Device a(&wall);
+        QVERIFY(a.open());
+        a.keys->delayMs = 200;
+        a.sync->connectTo(site.endpoint, site.username, site.password, [](const SyncFailure&) {});
+        QVERIFY(waitFor([&] { return a.keys->writes > 0; }));
+        QVERIFY(a.peer.store.readLaterLocation());      // the library comes first
+        a.sync->disconnectLocation();
+        a.sync.reset();
+        QVERIFY(!a.peer.store.readLaterLocation());
+        QVERIFY(a.keys->values().isEmpty());
+        QVERIFY(a.begin());
+        QCOMPARE(a.state(), State::Off);
+    }
+
     void aDisconnectThatCannotBeStoredCanBeRepeated() {
         qint64 wall = kStart;
         Site site(false);

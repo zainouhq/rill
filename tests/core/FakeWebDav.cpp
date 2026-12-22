@@ -18,6 +18,7 @@ FakeWebDav::FakeWebDav(const QSslConfiguration& tls) : http(tls) {
 }
 
 void FakeWebDav::init() {
+    http.keepAlive = true;
     http.fallback = [this](const Request& request) { return answer(request); };
 }
 

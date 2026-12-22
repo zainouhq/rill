@@ -24,6 +24,9 @@ public:
     void route(const QString& path, Handler h);
     void routeStatic(const QString& path, int status, const QByteArray& body, const QHash<QString, QString>& headers = {});
 
+    // One connection takes many requests, one after the other. A test that makes thousands of requests
+    // needs it: a firewall that tracks connections remembers each for minutes and can run full.
+    bool keepAlive = false;
     QList<Request> requests;
     // Answers paths without an exact route, e.g. ones that carry an ID.
     Handler fallback;

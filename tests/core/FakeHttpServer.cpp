@@ -3,6 +3,7 @@
 #include <QSslServer>
 #include <QTcpSocket>
 #include <QTimer>
+#include <memory>
 
 FakeHttpServer::FakeHttpServer(QObject* parent) : QObject(parent), m_server(std::make_unique<QTcpServer>()) { listen(); }
 
@@ -40,7 +41,7 @@ static const char* reason(int status) {
 
 void FakeHttpServer::onNewConnection() {
     while (QTcpSocket* sock = m_server->nextPendingConnection()) {
-        auto* buffer = new QByteArray;
+        const auto buffer = std::make_shared<QByteArray>();
         connect(sock, &QTcpSocket::disconnected, sock, &QObject::deleteLater);
         connect(sock, &QTcpSocket::readyRead, this, [this, sock, buffer] {
             buffer->append(sock->readAll());
@@ -66,7 +67,7 @@ void FakeHttpServer::onNewConnection() {
             const int bodyStart = headerEnd + 4;
             if (buffer->size() < bodyStart + contentLength) return;
             req.body = buffer->mid(bodyStart, contentLength);
-            delete buffer;
+            buffer->remove(0, bodyStart + contentLength);
             requests.append(req);
 
             Response res;
@@ -77,7 +78,8 @@ void FakeHttpServer::onNewConnection() {
             if (res.drop) { sock->abort(); return; }
             QByteArray out = "HTTP/1.1 " + QByteArray::number(res.status) + ' ' + reason(res.status) + "\r\n";
             if (res.streamIntervalMs <= 0) out += "Content-Length: " + QByteArray::number(res.body.size()) + "\r\n";
-            out += "Connection: close\r\n";
+            const bool stays = keepAlive && res.streamIntervalMs <= 0 && res.cutAfter < 0;
+            if (!stays) out += "Connection: close\r\n";
             for (auto it = res.headers.cbegin(); it != res.headers.cend(); ++it)
                 out += it.key().toLatin1() + ": " + it.value().toLatin1() + "\r\n";
             out += "\r\n";
@@ -90,10 +92,10 @@ void FakeHttpServer::onNewConnection() {
                 timer->start(res.streamIntervalMs);
                 return;
             }
-            auto send = [alive = QPointer<QTcpSocket>(sock), data = out + (res.cutAfter < 0 ? res.body : res.body.left(res.cutAfter))] {
+            auto send = [stays, alive = QPointer<QTcpSocket>(sock), data = out + (res.cutAfter < 0 ? res.body : res.body.left(res.cutAfter))] {
                 if (!alive) return;
                 alive->write(data);
-                alive->disconnectFromHost();
+                if (!stays) alive->disconnectFromHost();
             };
             if (holdResponses) held.append(send);
             else send();

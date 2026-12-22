@@ -212,7 +212,13 @@ void ReadLaterSync::connectTo(const QString& endpoint, const QString& username, 
         // The library first: stopped in between, this is a connection that asks to sign in, not a
         // password left behind that nothing points to.
         if (!library || !library->connectReadLater(*location, randomId(), m_installation)) { *result = localFailure(); return; }
-        if (m_keys->write(slot(*location), password)) return;
+        if (m_keys->write(slot(*location), password)) {
+            // Turned off meanwhile: undone here, because the app may be gone before the answer arrives.
+            if (!*cancel || !library->disconnectReadLater()) return;
+            m_keys->remove(slot(*location));
+            *result = stopped();
+            return;
+        }
         library->disconnectReadLater();
         *result = failure(SyncError::NoCredential, "The system keyring did not store the password, so sync stays off.");
     }, [=, this](bool cancelled) {

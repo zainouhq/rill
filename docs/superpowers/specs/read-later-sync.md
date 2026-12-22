@@ -623,14 +623,20 @@ Nothing in the app creates a `ReadLaterSync` yet, so no build of Rill syncs.
   password is looked at again every 5 minutes, without a request.
 - **Disconnect** ends the running request, deletes the stored connection and then the password. No
   request starts after the call returns. The library, its unsent edits, its device id and the files at
-  the location stay. Connecting again continues as the same device.
+  the location stay. Connecting again continues as the same device. During a connection attempt it
+  cancels the attempt and undoes what was stored. If the library cannot be written, the connection stays
+  stored, nothing runs any more in this session, and the call can be repeated.
 - **The password** is only in the system keyring. Its slot is a hash of the address, the user name, a
   random id of the connection, the machine and the path of the library. A copy of the library
   therefore finds no password and sends nothing until someone signs in.
 - **Addresses.** HTTPS with a valid certificate, or HTTP to this machine. No redirect is followed.
   Only the check while connecting accepts one, to a path on the same server, and stores the new path.
 - **Limits.** Listing 8 MB and 20,000 entries, head 1 MB, segment and snapshot 32 MB; 30 s of silence,
-  2 minutes per request, 10 minutes per transfer; 200 devices.
+  2 minutes per request, 10 minutes per transfer. One sync reads 200 devices, the next one the
+  following 200, and it says so.
+- **Another device's files that cannot be read** (refused, locked, too large, damaged) wait and are
+  reported. They do not fail the sync or hold up the other devices, and nothing that device may still
+  need is removed.
 - **Broken replies.** A listing that is incomplete, or not about the folder asked for, is a failure,
   never an empty folder: "the files are gone" is a decision the protocol acts on.
 
@@ -648,7 +654,7 @@ Every step may be the last one before the process dies.
 | The head names the snapshot, old segments remain | Removes them at the next compaction. |
 | Another device's ops are applied | They were committed together with the clock and the head marks. |
 | The connection is stored, the password is not | Asks to sign in. |
-| The connection is deleted, the password is not | Sync is off. An entry nothing points to stays in the keyring. |
+| The connection is deleted, the password is not | Sync is off. An entry nothing points to stays in the keyring. Only a killed process leaves it: quitting normally still removes it. |
 
 ### Differences from the design above
 
@@ -657,8 +663,18 @@ Every step may be the last one before the process dies.
 - **Compaction reads the snapshot back** and compares it before it removes a segment, so a server that
   answered 201 and kept nothing costs no data.
 - **Lost files.** At every sync a device checks that its folder still holds everything it published,
-  and its own head. When something is missing it writes a new snapshot of its whole library. If the
-  location's folder itself is gone, it reports that and creates nothing.
+  and its own head. When segments or the snapshot are missing it writes a new snapshot of its whole
+  library. If the location's folder itself is gone, it reports that and creates nothing.
+- **A lost head means a new device id.** The design refilled a wiped location under the same id. That
+  loses edits when the library is a restored backup: the head was the only proof that its numbers had
+  been used already, so new edits would reuse them and the other devices would skip them as known.
+- **A new device id always starts with a snapshot** of the whole library. What was sent under the old id
+  may not be at this location: the library may have moved to another one, or its files were deleted.
+  The same holds for connecting a library that never wrote a head but has taken edits from others.
+- **A library too large for one snapshot file** (32 MB) keeps syncing by segments. If files are missing
+  then, sync reports a failure, because only a snapshot could replace them.
+- **Two heads of the same length are written at least 1.1 s apart.** Some servers build an ETag from the
+  size and the time in seconds, and a reader would never fetch the second one.
 - **An idle device checks its own head too.** Otherwise a restored backup without new edits would never
   learn that it is behind.
 - **Another installation with the same id** is also recognized before any conflict: the library stores
@@ -674,13 +690,15 @@ Every step may be the last one before the process dies.
   was set back was undone, and a delete elsewhere took the link. It is now sent whenever the time differs.
 - **Notes are compared and set.** Editing or deleting a highlight passes the note the person saw. If
   another device changed it meanwhile, Rill refuses, keeps the typed text and shows the message once; the
-  second save replaces it knowingly.
+  second save replaces it knowingly. Deleting a saved article does the same with all its highlights and
+  notes.
 
 ### Evidence
 
 - `tst_readlaterscenarios` runs the prototype's scenarios through the engine's protocol over HTTP and
   compares them with the same `expected/` files. It also runs random histories with lost requests, lost
-  replies and copied libraries.
+  replies, copied and moved libraries and wiped locations. `RILL_SYNC_SEED` and `RILL_SYNC_TRIALS` run
+  more of them.
 - `tst_readlaterdevice` kills a real process at every request of a sync, and covers full disks, wiped
   locations, damaged and out-of-order files, hostile devices and every listed status.
 - `tst_readlatersync` has the acceptance cases of RILL-58 on two profiles. `tst_webdavclient` has
@@ -710,7 +728,10 @@ Every step may be the last one before the process dies.
   it was deleted and its deletion expired (180 days) before the copy syncs for the first time.
 - Edits made while the clock was more than a day ahead wait until the clock reaches that date. Other
   devices' edits still arrive. Dating them again is open.
-- Folders of devices that never return stay at the location.
+- After a library was copied, a note that one copy had replaced can come back beside the new one as a
+  conflicting copy. No text is lost.
+- Folders of devices that never return stay at the location, also those of ids a device gave up.
+- Quitting waits for a running keyring call, at most half a minute.
 - Sync writes in a transaction of its own connection, and an edit in the app waits for it. With 5,000
   links on each side the first sync takes 3 to 7 s, and an edit made meanwhile waited up to 2 s. Rill
   refuses an edit after 5 s, so a first sync of a much larger library can refuse one. Later syncs held
@@ -719,5 +740,5 @@ Every step may be the last one before the process dies.
 ### Left for part 2
 
 The Settings page with preview, status and sign-in; recovered notes; `rill export --read-later`;
-extracting pages that arrive from another device; a local delete in the interface; user documentation;
+extracting pages that arrive from another device; user documentation;
 creating the `ReadLaterSync` in `AppController`.
