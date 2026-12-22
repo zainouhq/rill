@@ -81,7 +81,7 @@ FakeWebDav::Response FakeWebDav::serve(const Request& request, const QString& pa
     }
     if (request.method == "DELETE") {
         if (!exists) return status(404);
-        for (auto it = nodes.begin(); it != nodes.end();) it = it.key() == path || it.key().startsWith(path + '/') ? nodes.erase(it) : ++it;
+        for (auto it = nodes.begin(); it != nodes.end();) it = path.isEmpty() || it.key() == path || it.key().startsWith(path + '/') ? nodes.erase(it) : ++it;
         return status(204);
     }
     if (request.method == "MKCOL") {

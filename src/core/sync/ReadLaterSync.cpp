@@ -69,8 +69,9 @@ void ReadLaterSync::runNext() {
     connect(m_thread, &QThread::finished, this, [this] {
         m_thread->deleteLater();
         m_thread = nullptr;
-        m_jobs.takeFirst().done();
-        runNext();
+        const QPointer<ReadLaterSync> self(this);
+        m_jobs.takeFirst().done();              // which may delete this object
+        if (self) runNext();
     });
     m_thread->start();
 }
@@ -194,6 +195,8 @@ void ReadLaterSync::connectTo(const QString& endpoint, const QString& username, 
         location->connectedAt = m_clock() / 1000;
         const auto library = openLibrary();
         if (*cancel) { *result = failure(SyncError::Cancelled, "Sync was stopped."); return; }
+        // Two connections at once, or another process: the first one stays, with its password.
+        if (library && library->readLaterLocation()) { *result = failure(SyncError::Refused, "This library is connected already."); return; }
         // The library first: stopped in between, this is a connection that asks to sign in, not a
         // password left behind that nothing points to.
         if (!library || !library->connectReadLater(*location, randomId(), m_installation)) { *result = localFailure(); return; }
