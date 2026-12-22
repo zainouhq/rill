@@ -30,14 +30,18 @@ ArticleListModel::ArticleListModel(Store& store, QObject* parent) : QAbstractLis
         if (!updateFlags(flags)) reload();
     });
     connect(&m_store, &Store::feedsChanged, this, [this] {
-        const auto oldTitles = m_feedTitles;
-        rebuildFeedTitles();
+        const auto oldTitles = m_feedTitles, oldIcons = m_feedIcons;
+        rebuildFeeds();
         reload();
-        // reload() only compares article fields; a renamed feed still has to repaint its rows.
-        for (int i = 0; i < m_rows.size(); ++i)
-            if (oldTitles.value(m_rows[i].feedId) != m_feedTitles.value(m_rows[i].feedId)) emit dataChanged(index(i), index(i), {FeedTitleRole});
+        // reload() only compares article fields; a renamed feed or a new icon still has to repaint its rows.
+        for (int i = 0; i < m_rows.size(); ++i) {
+            const qint64 feed = m_rows[i].feedId;
+            if (oldTitles.value(feed) != m_feedTitles.value(feed) || oldIcons.value(feed) != m_feedIcons.value(feed))
+                emit dataChanged(index(i), index(i), {FeedTitleRole, IconPathRole});
+        }
     });
-    rebuildFeedTitles();
+    connect(&m_store, &Store::feedStateChanged, this, &ArticleListModel::onFeedStateChanged);
+    rebuildFeeds();
     reload();
 }
 
@@ -90,6 +94,7 @@ QVariant ArticleListModel::data(const QModelIndex& index, int role) const {
     case AccountIdRole: return m_feedAccounts.value(a.feedId);
     case HighlightedTitleRole: return highlightTitle(a);
     case HiddenByRuleRole: return a.filtered && !displayedStar(a);
+    case IconPathRole: return m_feedIcons.value(a.feedId);
     }
     return {};
 }
@@ -98,7 +103,8 @@ QHash<int, QByteArray> ArticleListModel::roleNames() const {
     return {{ArticleIdRole, "articleId"}, {TitleRole, "title"}, {FeedTitleRole, "feedTitle"}, {AuthorRole, "author"},
             {PublishedAtRole, "publishedAt"}, {SummaryRole, "summary"}, {IsReadRole, "isRead"},
             {IsStarredRole, "isStarred"}, {UrlRole, "url"}, {FeedIdRole, "feedId"}, {AccountIdRole, "accountId"},
-            {HighlightedTitleRole, "highlightedTitle"}, {HiddenByRuleRole, "hiddenByRule"}};
+            {HighlightedTitleRole, "highlightedTitle"}, {HiddenByRuleRole, "hiddenByRule"},
+            {IconPathRole, "iconPath"}};
 }
 
 void ArticleListModel::setView(int viewKind, qint64 id, qint64 accountId) {
@@ -359,10 +365,24 @@ int ArticleListModel::showPageAt(const ArticleRecord& target) {
     return rowForArticle(target.id);
 }
 
-void ArticleListModel::rebuildFeedTitles() {
+void ArticleListModel::rebuildFeeds() {
     m_feedTitles.clear();
+    m_feedIcons.clear();
     m_feedAccounts.clear();
-    for (const auto& f : m_store.feeds()) { m_feedTitles[f.id] = displayTitle(f); m_feedAccounts[f.id] = f.accountId; }
+    for (const auto& f : m_store.feeds()) {
+        m_feedTitles[f.id] = displayTitle(f);
+        m_feedIcons[f.id] = f.iconPath;
+        m_feedAccounts[f.id] = f.accountId;
+    }
+}
+
+// Every refresh reports its feed. Only a new icon shows in the list.
+void ArticleListModel::onFeedStateChanged(qint64 feedId) {
+    const auto feed = m_store.feed(feedId);
+    if (!feed || m_feedIcons.value(feedId) == feed->iconPath) return;
+    m_feedIcons[feedId] = feed->iconPath;
+    for (int i = 0; i < m_rows.size(); ++i)
+        if (m_rows[i].feedId == feedId) emit dataChanged(index(i), index(i), {IconPathRole});
 }
 
 bool ArticleListModel::pageAt(const ArticleRecord& target, Window& window) const {

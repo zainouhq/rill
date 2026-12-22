@@ -100,12 +100,21 @@ Item {
         Rectangle {
             objectName: "unreadDot"
             width: 6; height: width; radius: width / 2; x: 13
-            y: details.y + Math.round(((Style.compactList ? title.height : metadata.height) - height) / 2)
+            y: feedIcon.y + Math.round((feedIcon.height - height) / 2)
             color: row.accent
             opacity: row.model.isRead ? 0 : 1
             scale: row.model.isRead ? 0.4 : 1
             Behavior on opacity { NumberAnimation { duration: Style.d(Style.dot); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.almostLinear } }
             Behavior on scale { NumberAnimation { duration: Style.d(Style.dot); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.almostLinear } }
+        }
+        FeedIcon {
+            id: feedIcon
+            objectName: "storyFeedIcon"
+            x: 26
+            y: Style.compactList ? Math.round((row.height - height) / 2) : details.y + 2
+            path: row.model.iconPath || ""
+            surface: row.surface
+            symbolColor: row.secondary
         }
         StoryThumbnail {
             id: thumbnail
@@ -119,7 +128,7 @@ Item {
         }
         Item {
             id: details
-            x: 29
+            x: feedIcon.x + feedIcon.width + 10
             y: Math.max(0, Math.floor((row.height - (Style.compactList ? height : Math.max(height, Style.desktop.rowTextHeight + (Style.desktop.macOS ? 4 : 0)))) / 2))
             width: Math.max(0, parent.width - x - 16 - (thumbnail.visible ? thumbnail.width + 14 : 0))
             height: metadata.height + spacing + title.height + (summary.visible ? spacing + summary.height : 0)

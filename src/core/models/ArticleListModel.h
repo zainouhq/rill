@@ -17,7 +17,7 @@ class ArticleListModel : public QAbstractListModel {
 public:
     enum Roles { ArticleIdRole = Qt::UserRole + 1, TitleRole, FeedTitleRole, AuthorRole, PublishedAtRole,
                  SummaryRole, IsReadRole, IsStarredRole, UrlRole, FeedIdRole, AccountIdRole, HighlightedTitleRole,
-                 HiddenByRuleRole };
+                 HiddenByRuleRole, IconPathRole };
 
     explicit ArticleListModel(Store& store, QObject* parent = nullptr);
 
@@ -106,7 +106,8 @@ private:
     ArticlePage readWindow(Load load);
     bool refreshPage(Window& window) const;
     bool pageAt(const ArticleRecord& target, Window& window) const;
-    void rebuildFeedTitles();
+    void rebuildFeeds();
+    void onFeedStateChanged(qint64 feedId);
 
     Store& m_store;
     ViewSelector m_view;
@@ -123,7 +124,7 @@ private:
     QSet<qint64> m_clearedPreviews, m_heldPreviews;
     QSet<qint64> m_previewHidden;   // rows a pending unstar exposes to a rule
     QSet<qint64> m_sticky;
-    QHash<qint64, QString> m_feedTitles;
+    QHash<qint64, QString> m_feedTitles, m_feedIcons;
     QSet<qint64> m_hidden;
     QHash<qint64, qint64> m_feedAccounts;
 };
