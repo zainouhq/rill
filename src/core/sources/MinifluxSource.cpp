@@ -663,7 +663,13 @@ void MinifluxSource::writeChange(const std::shared_ptr<Edit>& edit, const QByteA
             }
             // Miniflux explains with a 500 that it cannot fetch the feed, or that it has the feed under its
             // redirect target. The run's last listing tells whether the feed is there after all.
-            if (edit->refused || (status == 500 && !m_client.lastErrorMessage().isEmpty())) return done(Response::failure(result.error));
+            if (status == 500 && !m_client.lastErrorMessage().isEmpty()) return done(Response::failure(result.error));
+            if (edit->refused) {
+                // The listing may be out of date: another client may have added the feed or deleted the category.
+                change.batch->dropListing();
+                return done(Response::failure(result.error));
+            }
+            change.batch->lost(change);
         } else if (change.batch && result.ok && result.value.object().value("title").toString() == change.title) {
             return done(Response::success({}));
         }
@@ -761,7 +767,8 @@ void MinifluxSource::confirmChange(const std::shared_ptr<Edit>& edit, const Subs
         notice = QStringLiteral("Subscribed. Miniflux kept the name “%1”%2.")
                      .arg(subscribed->title, edit->reason.isEmpty() ? QString() : ": " + edit->reason.chopped(edit->reason.endsWith('.')));
     }
-    m_confirmedSubscriptions = snapshot;
+    // A batch stores its last listing instead.
+    if (!change.batch) m_confirmedSubscriptions = snapshot;
     done(Result<Unit>::success({}, notice));
 }
 

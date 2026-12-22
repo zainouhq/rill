@@ -44,7 +44,11 @@ private slots:
         QVERIFY(!batch.lists(change("https://a.test/start", {}, {"https://a.test/end"})));
         // Once added, every address on the way leads to the feed.
         batch.add(change("https://b.test/one", {}, {"https://b.test/two", "https://b.test/three"}), {}, {});
-        QVERIFY(batch.lists(change("https://b.test/other", {}, {"https://b.test/two"})));
+        QVERIFY(batch.lists(change("https://b.test/two")));
+        QVERIFY(batch.lists(change("https://b.test/other", {}, {"https://b.test/one", "https://b.test/x"})));
+        QVERIFY(batch.lists(change("https://b.test/other", {}, {"https://b.test/three"})));
+        // Two feeds may pass the same page and still differ.
+        QVERIFY(!batch.lists(change("https://b.test/other", {}, {"https://b.test/two", "https://b.test/four"})));
         // A new run knows only what it lists.
         batch.start();
         QVERIFY(!batch.lists(change("https://b.test/two")));
@@ -81,6 +85,31 @@ private slots:
         QCOMPARE(out[5].state, State::Existing);   // another client's: this run's request was refused
         QCOMPARE(out[6].state, State::Missing);    // removed again by another client
     }
+    void countsALateFeedAsAdded() {
+        SubscriptionBatch batch;
+        batch.setListing(listing({{"https://known.test/", {}}}));
+        const auto late = change("https://late.test/", "Tech"), never = change("https://never.test/"), known = change("https://known.test/");
+        for (const auto& c : {late, never, known}) batch.lost(c);
+        QVERIFY(!batch.lists(late));
+        const auto out = batch.settle({late, never, known}, listing({{"https://known.test/", {}}, {"https://late.test/", "News"}}));
+        QCOMPARE(out[0].state, State::Added);
+        QCOMPARE(out[0].elsewhere.value_or("-"), "News");
+        QCOMPARE(out[1].state, State::Missing);
+        QCOMPARE(out[2].state, State::Existing);
+    }
+    void explainsAliasesOfAFeedKeptUnderAnUnknownAddress() {
+        SubscriptionBatch batch;
+        batch.setListing({});
+        const auto first = change("https://a.test/1", {}, {"https://a.test/end"}), alias = change("https://a.test/2", {}, {"https://a.test/end"});
+        batch.add(first, {}, {});
+        QVERIFY(batch.lists(alias));
+        auto out = batch.settle({alias, first}, listing({{"https://elsewhere.test/", {}}}));
+        QCOMPARE(out[0].state, State::Existing);
+        QCOMPARE(out[1].state, State::Added);
+        out = batch.settle({alias, first}, {});
+        QCOMPARE(out[0].state, State::Missing);
+        QCOMPARE(out[1].state, State::Missing);
+    }
     void explainsConfirmedFeedsKeptUnderAnotherAddress() {
         SubscriptionBatch batch;
         batch.setListing(listing({{"https://old.test/", {}}}));
@@ -116,6 +145,10 @@ private slots:
             now.folders << folder;
         }
         QCOMPARE(batch.emptyCategories(now), QStringList{"Lab"});
+        // Without a listing, only a confirmed feed shows that a category is in use.
+        QCOMPARE(batch.unfilledCategories(), (QStringList{"Lab", "Used"}));
+        batch.add(change("https://a.test/"), "7", "user/-/label/Used");
+        QCOMPARE(batch.unfilledCategories(), QStringList{"Lab"});
         // Remembered for a retry. Gone once someone removes it.
         batch.start();
         QCOMPARE(batch.emptyCategories(now), QStringList{"Lab"});

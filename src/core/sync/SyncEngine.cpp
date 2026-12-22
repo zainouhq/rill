@@ -175,7 +175,7 @@ void SyncEngine::listSubscriptions(qint64 accountId, Callback<SubscriptionSnapsh
         }
         source->fetchSubscriptions(m_store.feeds(accountId), [this, source, account = *account, done](Response listed) {
             if (!m_store.account(account.id)) listed = Response::failure("Account no longer exists");
-            // A refresh follows and reports a listing that cannot be stored yet.
+            // A listing that cannot be stored yet is left to the refresh after it.
             if (listed.ok && m_store.pendingActions(account.id).isEmpty())
                 commitChange(account, SubscriptionChange{SubscriptionChange::Kind::Subscribe}, listed.value,
                              source->capabilities().accountWideArticleIds);

@@ -138,7 +138,7 @@ class tst_appcontroller : public QObject {
         qint64 account = 0;
         QSignalSpy finished{&e.c, &AppController::opmlImportFinished};
         std::function<void(const QString& url)> beforeSubscribe;
-        QString loseReplyTo, failListingsAfter;   // address endings
+        QString loseReplyTo, loseRequestFor, failListingsAfter;   // address endings
         bool revived = false, listingsFail = false;
         struct { int requests = 0, lists = 0, checks = 0; } stats;   // of the last run, without the refresh after it
 
@@ -167,6 +167,7 @@ class tst_appcontroller : public QObject {
                     if (req.method != "POST" || !req.path.endsWith("/feeds")) return 0;
                     const auto url = QJsonDocument::fromJson(req.body).object().value("feed_url").toString();
                     if (beforeSubscribe) beforeSubscribe(url);
+                    if (!loseRequestFor.isEmpty() && url.endsWith(loseRequestFor)) return 504;
                     // Miniflux answers 500, not 4xx, for a feed it cannot fetch.
                     return url.contains("/dead/") && !revived ? 500 : 0;
                 };
@@ -182,6 +183,7 @@ class tst_appcontroller : public QObject {
                 fresh->beforeSubscribe = [this](const QString& url) {
                     if (beforeSubscribe) beforeSubscribe(url);
                     if (url.contains("/dead/") && !revived) fresh->rejectSubscribe << url;
+                    if (!loseRequestFor.isEmpty() && url.endsWith(loseRequestFor)) fresh->loseSubscribe << url;
                     fresh->editStatus = !loseReplyTo.isEmpty() && url.endsWith(loseReplyTo) ? 504 : 200;
                     listingsFail = listingsFail || (!failListingsAfter.isEmpty() && url.endsWith(failListingsAfter));
                     fresh->listStatus = listingsFail ? 503 : 200;
@@ -5618,6 +5620,8 @@ private slots:
         QVERIFY2(again.stats.lists <= 2, qPrintable(QString::number(again.stats.lists)));
         QTRY_VERIFY(!again.e.engine.isSyncing());
         QCOMPARE(again.localUrls().size(), kFeeds);
+        // Those feeds are new to this library: a refresh fetches their articles.
+        QVERIFY(again.accountRequests().size() > again.stats.requests);
     }
     void opmlImportListsOnceDespiteRejectedFeeds_data() { largeOpmlImportListsTheAccountOnce_data(); }
     void opmlImportListsOnceDespiteRejectedFeeds() {
@@ -5673,6 +5677,26 @@ private slots:
         QTRY_VERIFY(!r.e.engine.isSyncing());
         QCOMPARE(r.localUrls().size(), 3);
     }
+    // The server is still working on a feed when the connection gives up, so the listing right after misses it.
+    void opmlImportCountsAFeedThatArrivesLate_data() { largeOpmlImportListsTheAccountOnce_data(); }
+    void opmlImportCountsAFeedThatArrivesLate() {
+        QFETCH(QString, kind);
+        RemoteImport r(kind);
+        const auto base = r.site.baseUrl();
+        r.loseRequestFor = "/f/2";
+        r.beforeSubscribe = [&](const QString& url) { if (url.endsWith("/f/3")) r.addOnServer(base + "/f/2", "Site"); };
+        QByteArray body;
+        for (const char* path : {"/f/1", "/f/2", "/f/3"}) body += "<outline text='Mine' xmlUrl='" + base.toUtf8() + path + "'/>";
+        const auto summary = r.run(r.write(body));
+        QCOMPARE(summary["added"].toInt(), 3);
+        QCOMPARE(summary["duplicates"].toInt(), 0);
+        QCOMPARE(summary["failed"].toInt(), 0);
+        // Miniflux takes the name in a second request, which was never sent.
+        const auto notices = summary["notices"].toStringList();
+        QCOMPARE(notices.size(), kind == "miniflux" ? 1 : 0);
+        if (!notices.isEmpty()) QVERIFY2(notices.first().contains("kept the name “Site”"), qPrintable(notices.first()));
+        QTRY_VERIFY(!r.e.engine.isSyncing());
+    }
     // Rill refreshes between two feeds and learns of one another client added. The run goes on.
     void opmlImportContinuesAfterARefreshFindsMoreFeeds_data() { largeOpmlImportListsTheAccountOnce_data(); }
     void opmlImportContinuesAfterARefreshFindsMoreFeeds() {
@@ -5719,6 +5743,68 @@ private slots:
         QVERIFY2(summary["notices"].toStringList().isEmpty(), qPrintable(summary["notices"].toStringList().join('\n')));
         QCOMPARE(r.categoryOf("/dead/1"), "Lab");
         QCOMPARE(r.mini->categories.values().count("Lab"), 1);
+        QTRY_VERIFY(!r.e.engine.isSyncing());
+    }
+    void opmlImportNamesALeftoverCategoryItCouldNotCheck() {
+        RemoteImport r("miniflux");
+        const auto base = r.site.baseUrl().toUtf8();
+        r.beforeSubscribe = [&](const QString&) { r.listingsFail = true; };
+        const auto summary = r.run(r.write("<outline text='Lab'><outline text='Dead' xmlUrl='" + base + "/dead/1'/></outline>"));
+        QCOMPARE(summary["failed"].toInt(), 1);
+        const auto notices = summary["notices"].toStringList();
+        QVERIFY2(notices.size() == 1 && notices.first().contains("“Lab”"), qPrintable(notices.join('\n')));
+        QTRY_VERIFY(!r.e.engine.isSyncing());
+    }
+    void cancelledOpmlImportNamesALeftoverCategory_data() {
+        QTest::addColumn<bool>("early");
+        QTest::newRow("before its feed is sent") << true;
+        QTest::newRow("during a later feed") << false;
+    }
+    void cancelledOpmlImportNamesALeftoverCategory() {
+        QFETCH(bool, early);
+        RemoteImport r("miniflux");
+        const auto base = r.site.baseUrl().toUtf8();
+        if (early) r.mini->onWrite = [&](const auto& req) { if (req.path.endsWith("/categories")) r.e.c.cancelOpmlImport(); };
+        else r.beforeSubscribe = [&](const QString& url) { if (url.endsWith("/f/1")) r.e.c.cancelOpmlImport(); };
+        const auto path = r.write("<outline text='Lab'><outline text='Dead' xmlUrl='" + base + "/dead/1'/></outline>"
+                                  "<outline text='Kept'><outline text='Live' xmlUrl='" + base + "/f/1'/>"
+                                  "<outline text='Never' xmlUrl='" + base + "/f/2'/></outline>");
+        QSignalSpy toasts(&r.e.c, &AppController::toast);
+        QVERIFY(r.e.c.previewOpmlImport(path, r.account)["ok"].toBool());
+        QVERIFY(r.e.c.startOpmlImport());
+        QTRY_COMPARE(toasts.size(), 1);
+        QVERIFY2(toasts.first().first().toString().contains("“Lab”"), qPrintable(toasts.first().first().toString()));
+        QCOMPARE(r.finished.size(), 0);
+        QCOMPARE(r.urls().size(), early ? 0 : 1);
+        QTRY_VERIFY(!r.e.engine.isSyncing());
+    }
+    // Another client deletes the category between two of its feeds. Only the next one fails.
+    void opmlImportListsAgainAfterItsCategoryIsDeleted() {
+        RemoteImport r("miniflux");
+        const auto base = r.site.baseUrl().toUtf8();
+        r.beforeSubscribe = [&](const QString& url) { if (url.endsWith("/f/2")) r.mini->categories.remove(r.mini->categories.key("Lab")); };
+        QByteArray body;
+        for (const char* path : {"/f/1", "/f/2", "/f/3", "/f/4"})
+            body += path == QByteArray("/f/1") ? "<outline text='Mine' xmlUrl='" + base + path + "'/>"
+                                               : "<outline text='Lab'><outline text='Mine' xmlUrl='" + base + path + "'/></outline>";
+        const auto summary = r.run(r.write(body));
+        QCOMPARE(summary["added"].toInt(), 3);
+        QCOMPARE(summary["failed"].toInt(), 1);
+        QCOMPARE(r.categoryOf("/f/4"), "Lab");
+        QTRY_VERIFY(!r.e.engine.isSyncing());
+    }
+    void opmlImportSurvivesTheRemovalOfItsAccount_data() { largeOpmlImportListsTheAccountOnce_data(); }
+    void opmlImportSurvivesTheRemovalOfItsAccount() {
+        QFETCH(QString, kind);
+        RemoteImport r(kind);
+        const auto base = r.site.baseUrl().toUtf8();
+        r.beforeSubscribe = [&](const QString& url) { if (url.endsWith("/f/2")) r.e.store.removeAccount(r.account); };
+        QByteArray body;
+        for (const char* path : {"/f/1", "/f/2", "/f/3"}) body += "<outline text='Mine' xmlUrl='" + base + path + "'/>";
+        const auto summary = r.run(r.write(body));
+        QVERIFY(!summary.isEmpty());
+        QCOMPARE(summary["notSent"].toInt() + summary["failed"].toInt() + summary["added"].toInt(), 3);
+        for (const auto& notice : summary["notices"].toStringList()) QVERIFY2(!notice.contains("next refresh"), qPrintable(notice));
         QTRY_VERIFY(!r.e.engine.isSyncing());
     }
     // A permanent redirect to an address that redirects temporarily: FreshRSS keeps the first, Rill reads the last.

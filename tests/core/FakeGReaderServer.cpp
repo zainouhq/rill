@@ -134,6 +134,7 @@ FakeHttpServer::Response FakeGReaderServer::handle(const FakeHttpServer::Request
             const auto stream = form.value("s").value(0), action = form.value("ac").value(0);
             const auto title = form.value("t").value(0), label = form.value("a").value(0);
             if (action == "subscribe" && beforeSubscribe) beforeSubscribe(stream.mid(5));
+            if (action == "subscribe" && loseSubscribe.contains(stream.mid(5))) { res.status = 504; return res; }
             if (action == "subscribe" && rejectSubscribe.contains(stream.mid(5))) {
                 res.status = 400; res.body = "Bad Request!"; return res;
             }

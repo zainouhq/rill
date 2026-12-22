@@ -248,6 +248,7 @@ void FreshRssSource::subscribeInBatch(const SubscriptionChange& change, Callback
             // FreshRSS refuses a feed it cannot fetch and one it already has alike. The run's last listing tells.
             if (!result.error.startsWith("network:") && !result.error.startsWith("bad response:")) return done(result);
             // A lost or garbled reply may follow an applied write.
+            batch->lost(change);
             batch->dropListing();
             fetchSubscriptions({}, [change, batch, done](Result<SubscriptionSnapshot> after) {
                 if (!after.ok) return done(Response::failure(after.error));
