@@ -4279,8 +4279,10 @@ TestCase {
             tryCompare(help, "opacity", 1)
             waitForPolish(win)
             const scroll = findChild(help, "dialogContent")
-            // A wide window shows every shortcut at once.
-            if (data.columns === 3) verify(scroll.contentHeight <= scroll.height, scroll.contentHeight + " > " + scroll.height)
+            // A wide window shows every shortcut at once in the platform's own font. Here another platform's
+            // profile gets this machine's font, and its height decides whether the list fits.
+            const own = data.profile === (Qt.platform.os === "osx" ? "macos" : Qt.platform.os === "windows" ? "windows" : "omarchy")
+            if (data.columns === 3 && own) verify(scroll.contentHeight <= scroll.height, scroll.contentHeight + " > " + scroll.height)
             const lefts = new Set()
             let rows = 0
             ;(function walk(item) {

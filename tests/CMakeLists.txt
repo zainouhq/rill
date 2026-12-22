@@ -16,7 +16,8 @@ if(Python3_Interpreter_FOUND)
     endif()
     add_test(NAME tst_readlatersync_prototype
              COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/readlater-sync/run_scenarios.py" ${prototype_options})
-    set_tests_properties(tst_readlatersync_prototype PROPERTIES TIMEOUT 180)
+    # Pure computation: half a minute on a desktop, over three on the Forgejo runner.
+    set_tests_properties(tst_readlatersync_prototype PROPERTIES TIMEOUT 900)
 else()
     message(STATUS "Python 3.9 or later not found: tst_readlatersync_prototype (RILL-56 sync prototype) is not registered")
 endif()
