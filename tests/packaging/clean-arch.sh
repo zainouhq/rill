@@ -12,6 +12,7 @@ useradd --create-home reader
 
 # With nothing but the package's own dependencies, no library is missing and the window loads.
 for binary in /usr/bin/rill /usr/lib/rill/rill-browser-host; do
+    test -x "$binary"
     if ldd "$binary" | grep 'not found'; then echo "$binary misses a library" >&2; exit 1; fi
 done
 bash packaging/first-start.sh /usr/bin/rill

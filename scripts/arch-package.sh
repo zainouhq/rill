@@ -1,28 +1,36 @@
 #!/usr/bin/env bash
-# Builds the Arch package from this checkout in a clean Arch container and tests the installed result, locally
-# with rootless Podman or on Forgejo with Docker. Writes build/arch/dist. The container starts without Qt or
-# CMake, so a dependency that PKGBUILD does not declare fails the build.
+# Builds the Arch package from the checked-out commit in a clean Arch container and tests the installed result,
+# locally with rootless Podman or on Forgejo with Docker. Writes build/arch/dist. The container starts without
+# Qt or CMake, so a dependency that PKGBUILD does not declare fails the build.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 image=docker.io/library/archlinux:base-devel-20261220.0.641360
 
 if [[ ${1:-} != --in-container ]]; then
     engine=${CONTAINER_ENGINE:-$(command -v podman || command -v docker)} || { echo "Install Podman or Docker" >&2; exit 1; }
-    result=$(mktemp)
-    trap 'rm -f "$result"' EXIT
-    # The checkout goes in and the package comes out as tar streams: the Forgejo runner cannot mount its
-    # checkout, and the build rewrites PKGBUILD. With --rm and the timeout nothing of the container stays
-    # behind, even if a cancelled run kills this script.
-    tar --exclude=./build --exclude='./build-*' --owner=0 --group=0 -cf - . |
-        "$engine" run --rm -i -e CMAKE_BUILD_PARALLEL_LEVEL="${CMAKE_BUILD_PARALLEL_LEVEL:-2}" "$image" \
+    rm -rf build/arch
+    # Without the whole history the package version would miscount the commits.
+    if [[ $(git rev-parse --is-shallow-repository) != false ]]; then
+        echo "The package version needs a full clone of Rill, not a shallow one" >&2
+        exit 1
+    fi
+    [[ -z $(git status --porcelain) ]] || echo "Building $(git rev-parse --short HEAD) without your uncommitted changes" >&2
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    # A fresh clone goes in, so neither uncommitted changes nor the leftovers of an earlier makepkg reach the
+    # package. It goes in and the package comes out as tar streams, because the Forgejo runner cannot mount its
+    # checkout. If a cancelled run kills this script, the container stops at the timeout, or when the next run
+    # removes it by its label.
+    git clone --quiet . "$work/rill"
+    tar -C "$work/rill" --owner=0 --group=0 -cf - . |
+        "$engine" run --rm -i --label rill-downloads -e CMAKE_BUILD_PARALLEL_LEVEL="${CMAKE_BUILD_PARALLEL_LEVEL:-2}" "$image" \
             timeout 3000 bash -euc '
                 exec 3>&1 >&2
                 mkdir /rill && tar -C /rill -xf -
                 bash /rill/scripts/arch-package.sh --in-container </dev/null
-                tar -C /out -cf - . >&3' > "$result"
-    rm -rf build/arch
+                tar -C /out -cf - . >&3' > "$work/result.tar"
     mkdir -p build/arch
-    tar -C build/arch -xf "$result"
+    tar -C build/arch -xf "$work/result.tar"
     exit
 fi
 
@@ -37,11 +45,6 @@ useradd --create-home builder
 echo 'builder ALL=(ALL) NOPASSWD: /usr/bin/pacman' > /etc/sudoers.d/builder
 chown -R builder: /rill
 as_builder() { runuser -u builder -- "$@"; }
-# Without the whole history the package version would lack the commit or miscount it.
-if [[ $(as_builder git rev-parse --is-shallow-repository) != false ]]; then
-    echo "The package version needs a full clone of Rill, not a shallow one or a linked worktree" >&2
-    exit 1
-fi
 short=$(as_builder git rev-parse --short HEAD)
 as_builder makepkg --syncdeps --noconfirm --noprogressbar
 

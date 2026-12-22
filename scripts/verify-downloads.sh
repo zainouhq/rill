@@ -22,7 +22,7 @@ appimage=$(grep -xE 'Rill-[0-9.]+-x86_64\.AppImage' <<< "$listed") || fail "ther
 package=$(grep -xE 'rill-reader-[0-9.]+\.r[0-9]+\.g[0-9a-f]+-[0-9]+-x86_64\.pkg\.tar\.zst' <<< "$listed") || fail "there is no Arch package"
 version=${appimage#Rill-}
 [[ $package == "rill-reader-${version%-x86_64.AppImage}.r"* ]] || fail "$appimage and $package are different versions"
-expected=$(printf '%s\n' "$appimage" "$package" LICENSE-{Qt-GPL-3,Qt-LGPL-3,Readability,Rill}.txt | LC_ALL=C sort)
+expected=$(printf '%s\n' "$appimage" "$package" LICENSE-{Qt-GPL-3,Qt-LGPL-3,Readability,Rill,xcb-util-cursor}.txt | LC_ALL=C sort)
 [[ $listed == "$expected" ]] || fail "expected these files: $expected"
 
 work=$(mktemp -d)
@@ -31,11 +31,12 @@ mkdir "$work/downloads"
 cp -r tests/packaging tests/fixtures/opml/nested.opml tests/fixtures/library/v7.db "$work/"
 cp "$downloads/$appimage" "$downloads/$package" "$work/downloads/"
 
-# With --rm and the timeout nothing of a container stays behind, even if a cancelled run kills this script.
+# If a cancelled run kills this script, the containers stop at the timeout, or when the next run removes them by
+# their label.
 check() {     # check NAME IMAGE
     # shellcheck disable=SC2016 # expands in the container
     tar -C "$work" --owner=0 --group=0 --mode=a+rX -cf - packaging nested.opml v7.db downloads |
-        "$engine" run --rm -i "$2" timeout 1800 bash -euc '
+        "$engine" run --rm -i --label rill-downloads "$2" timeout 1800 bash -euc '
             exec 3>&1 >&2
             mkdir -p /check/screenshots && chmod 777 /check/screenshots && tar -C /check -xf -
             status=0

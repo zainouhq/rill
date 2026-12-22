@@ -9,7 +9,7 @@ out=build/downloads
 for part in appimage arch; do
     [[ -s build/$part/dist/SHA256SUMS ]] || fail "build/$part/dist has no finished build"
     (cd "build/$part/dist" && sha256sum --quiet --strict -c SHA256SUMS) || fail "build/$part/dist does not match its SHA256SUMS"
-    [[ -s build/$part/commit ]] || fail "build/$part was not built from a full clone, so its commit is unknown"
+    [[ -s build/$part/commit ]] || fail "build/$part was built from uncommitted changes or a linked worktree, so it matches no commit"
 done
 commit=$(<build/appimage/commit)
 [[ $commit == "$(<build/arch/commit)" ]] || fail "the AppImage is from $commit and the Arch package from $(<build/arch/commit)"

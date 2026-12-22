@@ -246,7 +246,7 @@ from Actions. Its `Rill-linux-x86_64` artifact holds one set of files, all built
 
 - `rill-reader-<version>-1-x86_64.pkg.tar.zst`, the Arch package. Its version names the commit.
 - `Rill-<version>-x86_64.AppImage`, for other distributions.
-- `LICENSE-*.txt`, the licenses of Rill, Readability.js and the Qt inside the AppImage.
+- `LICENSE-*.txt`, the licenses of Rill, Readability.js, and Qt and xcb-util-cursor inside the AppImage.
 - `SHA256SUMS`, which covers all of them.
 
 Unpack the artifact and run `sha256sum -c SHA256SUMS`. On Arch and Omarchy, install the package:
@@ -280,7 +280,8 @@ window on a virtual X11 display. The set is uploaded only if every check passes.
 `unverified-*` artifacts are the job's inputs, not downloads. A tag build also produces a
 workflow artifact. Publishing a release is a separate step.
 
-To reproduce the downloads from a full clone (not a linked worktree) with rootless Podman, run
+To reproduce the downloads with rootless Podman, run this in a full clone (not a linked worktree)
+without uncommitted changes:
 
 ```bash
 podman build -t localhost/rill-appimage-builder - < scripts/appimage-builder.Containerfile
@@ -293,7 +294,7 @@ scripts/verify-downloads.sh
 The files are in `build/downloads/`. `scripts/verify-downloads.sh DIR SCREENSHOTS` checks an
 unpacked artifact in `DIR` instead and saves pictures of the window. Each build also works
 alone: the first two commands leave the AppImage in `build/appimage/dist/`, the third
-leaves the package in `build/arch/dist/`.
+leaves the package of the checked-out commit in `build/arch/dist/`.
 
 ### Windows 11 (x64)
 

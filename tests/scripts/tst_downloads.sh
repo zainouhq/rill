@@ -26,7 +26,7 @@ sums() { (cd "$1" && rm -f SHA256SUMS && sha256sum -- * > ../sums && mv ../sums 
 builds() {
     rm -rf build
     mkdir -p build/{appimage,arch}/dist
-    for file in Rill-0.1.0-x86_64.AppImage LICENSE-{Rill,Readability,Qt-LGPL-3,Qt-GPL-3}.txt; do
+    for file in Rill-0.1.0-x86_64.AppImage LICENSE-{Rill,Readability,Qt-LGPL-3,Qt-GPL-3,xcb-util-cursor}.txt; do
         echo "$file" > "build/appimage/dist/$file"
     done
     echo package > "build/arch/dist/$package"
@@ -46,7 +46,7 @@ expect() {     # expect STATUS MESSAGE COMMAND...
 
 builds
 expect 0 "Downloads of abc1234" scripts/collect-downloads.sh
-[[ $(find build/downloads -type f | wc -l) == 7 && $(wc -l < build/downloads/SHA256SUMS) == 6 ]]
+[[ $(find build/downloads -type f | wc -l) == 8 && $(wc -l < build/downloads/SHA256SUMS) == 7 ]]
 expect 0 "work in clean containers" scripts/verify-downloads.sh
 # Either container failing fails the set, and the other's result is still shown.
 expect 1 "ran appimage" env broken=arch scripts/verify-downloads.sh
@@ -64,6 +64,9 @@ expect 1 "expected these files" scripts/verify-downloads.sh
 
 echo def5678 > build/arch/commit
 expect 1 "the Arch package from def5678" scripts/collect-downloads.sh
+builds
+rm build/appimage/commit
+expect 1 "matches no commit" scripts/collect-downloads.sh
 builds
 echo changed >> "build/arch/dist/$package"
 expect 1 "build/arch/dist does not match its SHA256SUMS" scripts/collect-downloads.sh
