@@ -27,14 +27,13 @@ QUrl normalizeWebUrl(const QString& input) {
 }
 
 QUrl readLaterUrl(const QString& input) {
-    QUrl url = normalizeWebUrl(input);
-    if (!url.hasFragment()) return url;
-    // ":~:" starts the browser's own directives, such as the text to highlight. They never name a page.
-    const QString whole = url.fragment(QUrl::FullyEncoded);
-    const QString kept = whole.section(QStringLiteral(":~:"), 0, 0);
-    if (kept.size() != whole.size()) url.setFragment(kept);
+    // ":~:" after the # starts the browser's own directives, such as the text to highlight. They never name a page.
+    const auto hash = input.indexOf('#');
+    const auto directives = hash < 0 ? -1 : input.indexOf(QLatin1String(":~:"), hash);
+    QUrl url = normalizeWebUrl(directives < 0 ? input : input.left(directives));
     const QString name = url.fragment(QUrl::FullyDecoded);
-    if (!name.startsWith('!') && !name.contains('/')) url.setFragment({});
+    const bool route = name.startsWith('!') || name.contains('/');
+    if (!route || name == u"!" || name == u"/" || name == u"!/") url.setFragment({});
     return url;
 }
 

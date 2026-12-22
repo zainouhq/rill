@@ -4364,6 +4364,10 @@ private slots:
         row("hash route", "https://example.test/app#/posts/1", "https://example.test/app#/posts/1");
         row("hash route with a query", "https://example.test/#/posts?id=1&b=%2F", "https://example.test/#/posts?id=1&b=%2F");
         row("hash route with quoted text", "https://example.test/#/posts/1:~:text=a", "https://example.test/#/posts/1");
+        row("route with a second # and quoted text", "https://example.test/#/posts#b:~:text=a", "https://example.test/#/posts#b");
+        row("a link to nowhere", "https://example.test/page#!", "https://example.test/page");
+        row("the first route", "https://example.test/app/#/", "https://example.test/app/");
+        row("the first hashbang route", "https://example.test/app/#!/", "https://example.test/app/");
         row("hashbang", "https://example.test/#!/posts/1", "https://example.test/#!/posts/1");
         row("hashbang without a slash", "https://example.test/#!posts", "https://example.test/#!posts");
         row("encoded hashbang", "https://example.test/#%21posts", "https://example.test/#%21posts");
