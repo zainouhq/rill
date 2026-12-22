@@ -198,6 +198,7 @@ Write commands never create a library: open Rill once, or create one with
   site addresses. A key elsewhere in an address, such as `?token=…`, stays.
   If Rill can't tell where the login details in an address end, that feed is
   skipped, the command still exits 0 and names the feed ID on standard error.
+  A site address or part of a title with that problem is left out instead.
   Local's addresses are exported as you entered them. An unknown account, Read
   Later, which has no subscriptions, or a library that cannot be read exits 1
   and writes nothing.

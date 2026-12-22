@@ -57,8 +57,8 @@ Accounts stays hidden until you press `Left` on the subscriptions pane; `Right` 
   against the server's subscription list. The preview compares addresses as written in the file, so
   a feed you already have under a redirected address counts as new there. The import usually skips
   it; if the server stopped at another step of a chain of redirects, it is listed as failed instead,
-  and nothing is added twice. Each account has its own export, which leaves out the server address,
-  your user name and credentials in feed addresses.
+  and nothing is added twice. Each account has its own export. For FreshRSS and Miniflux it leaves out
+  the server address, your user name and credentials in feed addresses.
 - **Reorder Local.** Drag a feed or folder to a row’s top or bottom edge, the center of a
   folder, or the Local heading to move it to the top level. Hover over a closed folder to
   expand it. You can also choose **Reorder…** from the context menu or press `Ctrl+M`

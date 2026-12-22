@@ -5666,9 +5666,17 @@ private slots:
             << "host.example/feed" << clean << site;
         QTest::newRow("escaped title") << "https%3A%2F%2Fuser%3ASECRET%40host.example" << clean << site
             << "https%3A%2F%2Fhost.example" << clean << site;
+        QTest::newRow("login in a query, no scheme") << "proxy.example/?url=user:SECRET@other.example/feed" << clean << site
+            << "proxy.example/?other.example/feed" << clean << site;
+        QTest::newRow("token, bad port") << "SECRET@host.example:99999/feed" << "https://SECRET@host.example:99999/feed" << site
+            << "host.example:99999/feed" << "https://host.example:99999/feed" << site;
+        QTest::newRow("token, encoded host") << "SECRET@xn--bcher-kva.example/feed" << "https://SECRET@xn--bcher-kva.example/feed" << site
+            << "xn--bcher-kva.example/feed" << "https://xn--bcher-kva.example/feed" << site;
         // Titles that only look similar stay.
         for (const auto* title : {"News: me@host.example", "https://host.example/@alice", "Twitter:@alice", "@alice:host.example", "50% off: a/b?c",
-                                  "Podcast:Live@Home", "Show 10:30pm@venue", "mailto:me@other.example"})
+                                  "Podcast:Live@Home", "Show 10:30pm@venue", "mailto:me@other.example",
+                                  "Re:Zero News (@rezero@host.example)", "Alice :verified::cat: (@alice@host.example)",
+                                  "Posts at 10:30 by me@host.example", "https://host.example:8080/ by me@host.example"})
             QTest::newRow(title) << title << clean << site << title << clean << site;
         // Addresses.
         QTest::newRow("no title") << "" << raw << raw << "host.example" << clean << clean;
@@ -5697,7 +5705,10 @@ private slots:
                                     "https://host.example/redirect?to=https://a.example;mail=a@b.example",
                                     "https://host.example/redirect?to=https%3A%2F%2Fa.example%2Cmail%3Da%40b.example",
                                     "https://host.example/feed?resource=acct:alice@b.example", "https://host.example/tag:a/@alice",
-                                    "https://host.example//@alice"})
+                                    "https://host.example//@alice",
+                                    "http://rsshub:1200/mastodon/acct/a@b.example/statuses", "https://lore.example/lkml/?q=f:alice@b.example&x=A",
+                                    "https://bugs.example/list?quicksearch=assignee%3Aalice%40b.example&ctype=atom",
+                                    "https://news.example/search?q=when:7d+alice@b.example&ceid=US:en"})
             QTest::newRow(address) << "T" << address << site << "T" << address << site;
         // Logins in another address that cannot be told apart from the rest of it.
         for (const auto* address : {"https://proxy.example/?url=https://user:SEC%2FRET@host.example/feed", "https://proxy.example/?url=https://user:SEC/RET@host.example/feed",
@@ -5705,7 +5716,10 @@ private slots:
                                     "https://proxy.example/?url=https%3A%2F%2Fuser%3ASEC%2FRET%40host.example%2Ffeed",
                                     "https://proxy.example/?url=https%3A%2F%2Fuser%3ASEC%26RET%40host.example%2Ffeed",
                                     "https://proxy.example/https:/user:SECRET@host.example/feed", "https://proxy.example/?url=//user:SECRET@host.example/feed",
-                                    "https://proxy.example/?url=user:SECRET@host.example/feed", "https://proxy.example/user%3ASECRET%40host.example"})
+                                    "https://proxy.example/?url=user:SECRET@host.example/feed", "https://proxy.example/user%3ASECRET%40host.example",
+                                    "https://proxy.example/?url=https://user:12%2FSECRET@host.example/feed",
+                                    "https://proxy.example/?url=https%3A%2F%2Fuser%3A1%2526SECRET%40host.example%2Ffeed",
+                                    "https://proxy.example/?url=https://user:%2FSECRET@host.example/feed"})
             QTest::newRow(address) << "" << address << site << "" << "" << "";
         // Unparseable addresses.
         QTest::newRow("bad port") << "" << "https://user:SECRET@host.example:99999/feed" << site
@@ -5723,9 +5737,11 @@ private slots:
         Env e;
         AccountRecord a; a.kind = "miniflux"; a.name = "Work";
         const auto work = AccountFixture::insert(e.store, a);
-        FeedRecord f; f.accountId = work; f.title = "Other"; f.url = "https://other.example/feed";
+        FolderRecord folder; folder.accountId = work; folder.title = "Via https://user:SECRET@folder.example/"; folder.remoteId = "1";
+        const auto folderId = e.store.upsertFolder(folder);
+        FeedRecord f; f.accountId = work; f.title = "Other"; f.url = "https://other.example/feed"; f.folderId = folderId;
         QVERIFY(e.store.upsertFeed(f));
-        f.title = title; f.url = url; f.siteUrl = siteUrl;
+        f.folderId.reset(); f.title = title; f.url = url; f.siteUrl = siteUrl;
         QVERIFY(e.store.upsertFeed(f));
         const auto out = e.dir.filePath("out.opml");
         QCOMPARE(e.c.exportOpml(out, work), exportedUrl.isEmpty()
@@ -5735,9 +5751,11 @@ private slots:
         for (const auto* secret : {"SEC", "RET", "user"}) QVERIFY2(!xml.contains(secret), xml);
         OpmlDocument doc;
         QVERIFY(Opml::parse(xml, doc));
-        QCOMPARE(doc.rootFeeds.size(), exportedUrl.isEmpty() ? 1 : 2);
+        QCOMPARE(doc.folders.size(), 1);
+        QCOMPARE(doc.folders.first().title, "Via https://folder.example/");
+        QCOMPARE(doc.folders.first().feeds.size(), 1);
+        QCOMPARE(doc.rootFeeds.size(), exportedUrl.isEmpty() ? 0 : 1);
         for (const auto& feed : doc.rootFeeds) {
-            if (feed.title == "Other") continue;
             QCOMPARE(feed.title, exportedTitle);
             QCOMPARE(feed.xmlUrl, exportedUrl);
             QCOMPARE(feed.htmlUrl, exportedSiteUrl);
