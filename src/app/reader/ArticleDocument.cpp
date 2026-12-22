@@ -97,8 +97,20 @@ bool isRawText(const QString& name) {
 // value does not end a tag, and a quote only opens a value right after '=', as in the HTML tokenizer.
 qsizetype tagEnd(const QString& s, qsizetype from) {
     if (QStringView(s).sliced(from).startsWith(u"<!--")) {
-        const qsizetype close = s.indexOf(u"-->"_s, from + 4);
-        return close < 0 ? s.size() : close + 3;
+        // HTML also ends comments abruptly at <!--> or <!--->, and accepts --!> in place of -->.
+        const QStringView body = QStringView(s).sliced(from + 4);
+        for (qsizetype i = body.indexOf(u'>'); i >= 0; i = body.indexOf(u'>', i + 1)) {
+            const QStringView before = body.first(i);
+            if (before.isEmpty() || before == u"-" || before.endsWith(u"--") || before.endsWith(u"--!"))
+                return from + 4 + i + 1;
+        }
+        return s.size();
+    }
+    // A declaration, <?...> or </ without a name is a comment too, up to the first '>' even in quotes.
+    const qsizetype name = from + (from + 1 < s.size() && s[from + 1] == u'/' ? 2 : 1);
+    if (name < s.size() && !s[name].isLetter()) {
+        const qsizetype close = s.indexOf(u'>', name);
+        return close < 0 ? s.size() : close + 1;
     }
     QChar quote;
     bool afterEquals = false;
@@ -272,11 +284,7 @@ struct ImageSources {
     bool collecting = false;        // documentImages(): `local` records, so only the main pass asks
 };
 
-qsizetype nameEnd(QStringView tag, qsizetype start) {
-    qsizetype k = start;
-    while (k < tag.size() && (tag[k].isLetterOrNumber() || tag[k] == u'-' || tag[k] == u':')) ++k;
-    return k;
-}
+bool endsTagName(QChar c) { return c == u'\t' || c == u'\n' || c == u'\f' || c == u'\r' || c == u' ' || c == u'/' || c == u'>'; }
 
 // Where raw text of `name` that started at `from` ends: at its end tag, "</name" followed by
 // whitespace, '/' or '>' as Chromium ends it, not at "</namex". The end of `html` without one.
@@ -285,11 +293,50 @@ qsizetype rawTextEnd(const QString& html, const QString& name, qsizetype from) {
     for (qsizetype at = html.indexOf(close, from, Qt::CaseInsensitive); at >= 0; at = html.indexOf(close, at + 2, Qt::CaseInsensitive)) {
         const qsizetype after = at + close.size();
         if (after >= html.size()) return at;
-        const QChar c = html[after];
-        if (c == u'\t' || c == u'\n' || c == u'\f' || c == u'\r' || c == u' ' || c == u'/' || c == u'>') return at;
+        if (endsTagName(html[after])) return at;
     }
     return html.size();
 }
+
+// Keep the picture lookahead and the main pass in the same parsing context. SVG foreignObject
+// children use HTML rules again, until another SVG or MathML subtree starts.
+struct ImageMarkup {
+    QStringList boundaries;
+    QList<bool> templates;   // whether each open template is inert
+
+    struct Tag {
+        QString name;
+        qsizetype attributesStart;
+        bool closing, selfClosing;
+        qsizetype textEnd;
+    };
+
+    Tag read(const QString& html, QStringView tag, qsizetype end) {
+        const bool closing = tag[1] == u'/', selfClosing = tag.endsWith(u"/>");
+        const qsizetype start = closing ? 2 : 1;
+        qsizetype k = start;
+        while (k < tag.size() && !endsTagName(tag[k])) ++k;
+        const QString name = tag.sliced(start, k - start).toString().toLower();
+        if (name == u"svg" || name == u"math" || name == u"foreignobject") {
+            if (closing) {
+                if (!boundaries.isEmpty() && boundaries.last() == name) boundaries.removeLast();
+            } else if (!selfClosing && (name != u"foreignobject" || (!boundaries.isEmpty() && boundaries.last() == u"svg"))) {
+                boundaries.append(name);
+            }
+        }
+        const bool foreign = !boundaries.isEmpty() && boundaries.last() != u"foreignobject";
+        const bool opens = !closing && !(selfClosing && foreign);
+        if (name == u"template" && (closing || opens)) {
+            if (!closing) templates.append(!hasAttribute(attributes(tag, k), u"shadowrootmode"));
+            else if (!templates.isEmpty()) templates.removeLast();
+        }
+        // Plaintext has no end tag. Even a literal </plaintext> is part of the text.
+        qsizetype textEnd = end;
+        if (opens && !foreign && name == u"plaintext") textEnd = html.size();
+        else if (opens && isRawText(name)) textEnd = rawTextEnd(html, name, end);
+        return {name, k, closing, selfClosing, textEnd};
+    }
+};
 
 // Whether the <img> of the <picture> whose content starts at `from` shows a stored copy. Its
 // <source> elements are then left out, so the copy is what the picture shows. An <img> in a
@@ -297,32 +344,18 @@ qsizetype rawTextEnd(const QString& html, const QString& name, qsizetype from) {
 bool pictureShowsCopy(const QString& html, qsizetype from, const ImageSources& images) {
     if (images.collecting) return false;
     const qsizetype n = html.size();
-    QList<bool> templates;   // open <template>s: whether each is inert, as in the main pass
-    int foreignDepth = 0;    // inside <svg> or <math>, where "/>" closes
+    ImageMarkup markup;
     for (qsizetype i = html.indexOf(u'<', from); i >= 0 && i + 1 < n; i = html.indexOf(u'<', i)) {
         if (html[i + 1] == u'!' || html[i + 1] == u'?') { i = tagEnd(html, i); continue; }
         if (!html[i + 1].isLetter() && html[i + 1] != u'/') { ++i; continue; }
         const qsizetype end = tagEnd(html, i);
         const QStringView tag = QStringView(html).sliced(i, end - i);
-        const bool closing = tag[1] == u'/', selfClosing = tag.endsWith(u"/>");
-        const qsizetype start = closing ? 2 : 1, k = nameEnd(tag, start);
-        const QString name = tag.sliced(start, k - start).toString().toLower();
-        i = end;
+        const auto token = markup.read(html, tag, end);
+        i = token.textEnd;
         // Its end, or another picture's start (which bounds the walk, so many pictures stay linear).
-        if (name == u"picture") return false;
-        if ((name == u"svg" || name == u"math") && !selfClosing) foreignDepth = std::max(0, foreignDepth + (closing ? -1 : 1));
-        const bool foreign = foreignDepth > 0;
-        // As in HTML, "/>" closes neither raw text nor a template, except inside SVG and MathML.
-        if (!closing && (!selfClosing || !foreign) && isRawText(name)) {
-            i = rawTextEnd(html, name, i);
-            continue;
-        }
-        if (name == u"template" && (!selfClosing || !foreign)) {
-            if (!closing) templates.append(!hasAttribute(attributes(tag, k), u"shadowrootmode"));
-            else if (!templates.isEmpty()) templates.removeLast();
-        }
-        if (!closing && !templates.contains(true) && name == u"img") {
-            const QUrl url = chosenImage(attributes(tag, k), images.base);
+        if (token.name == u"picture") return false;
+        if (!token.closing && token.name == u"img" && !markup.templates.contains(true)) {
+            const QUrl url = chosenImage(attributes(tag, token.attributesStart), images.base);
             return !url.isEmpty() && !images.local(url).isEmpty();
         }
     }
@@ -352,8 +385,7 @@ QString transformHtml(const QString& html, bool bionic, bool blockLinks, const I
     QString skipping;                       // element whose content passes through untouched
     int depth = 0;                          // and how deeply it is nested in itself
     bool dropSources = false;               // inside a <picture> whose image shows a stored copy
-    QList<bool> templates;                  // open <template>s: whether each is inert (no shadowrootmode)
-    int foreignDepth = 0;                   // inside <svg> or <math>, wherever they are
+    ImageMarkup markup;
     const qsizetype n = html.size();
     qsizetype i = 0;
     while (i < n) {
@@ -362,22 +394,11 @@ QString transformHtml(const QString& html, bool bionic, bool blockLinks, const I
             const qsizetype end = tagEnd(html, i);
             const QStringView tag = QStringView(html).sliced(i, end - i);
             i = end;
-            const bool closing = tag[1] == u'/', selfClosing = tag.endsWith(u"/>");
-            const qsizetype nameStart = closing ? 2 : 1;
-            qsizetype k = nameStart;
-            while (k < tag.size() && (tag[k].isLetterOrNumber() || tag[k] == u'-' || tag[k] == u':')) ++k;
-            const QString name = tag.sliced(nameStart, k - nameStart).toString().toLower();
+            if (tag[1] == u'!' || tag[1] == u'?') { out += tag; continue; }
+            const auto [name, k, closing, selfClosing, textEnd] = markup.read(html, tag, end);
             if (images && closing && name == u"picture") dropSources = false;
-            // HTML ignores "/>" on these, so <template/> and <textarea/> open as usual. Inside SVG
-            // and MathML, also within <pre> or <code>, a self-closing tag really closes.
-            if ((name == u"svg" || name == u"math") && !selfClosing) foreignDepth = std::max(0, foreignDepth + (closing ? -1 : 1));
-            const bool foreign = foreignDepth > 0;
             if (embedRules && !closing && name == u"iframe") addEmbedRatio(attributes(tag, k), *embedRules);
-            if (images && name == u"template" && (!selfClosing || !foreign)) {
-                if (!closing) templates.append(!hasAttribute(attributes(tag, k), u"shadowrootmode"));
-                else if (!templates.isEmpty()) templates.removeLast();
-            }
-            if (images && !closing && !templates.contains(true)) {
+            if (images && !closing && !markup.templates.contains(true)) {
                 if (name == u"img") {
                     const Attributes attrs = attributes(tag, k);
                     const QUrl url = chosenImage(attrs, images->base);
@@ -396,11 +417,10 @@ QString transformHtml(const QString& html, bool bionic, bool blockLinks, const I
             // Skip actual link elements, preserving literal examples in alt text and raw text.
             if (blockLinks && !closing && name == u"link") continue;
             out += tag;
-            if (!closing && (!selfClosing || !foreign) && isRawText(name)) {
+            if (textEnd > i) {
                 // Raw text can also occur inside a skipped block, e.g. a textarea in pre.
-                const qsizetype to = rawTextEnd(html, name, i);
-                out += QStringView(html).sliced(i, to - i);
-                i = to;
+                out += QStringView(html).sliced(i, textEnd - i);
+                i = textEnd;
             } else if (skipping.isEmpty()) {
                 if (closing || selfClosing || !kBionicSkip.contains(name)) continue;
                 skipping = name;
@@ -441,9 +461,7 @@ QString transformHtml(const QString& html, bool bionic, bool blockLinks, const I
     return out;
 }
 
-bool endsTagName(QChar c) { return c == u'\t' || c == u'\n' || c == u'\f' || c == u'\r' || c == u' ' || c == u'/' || c == u'>'; }
-
-// Fails closed where the tokenizer above and Chromium's may disagree, e.g. on `<!-->`, raw text or
+// Fails closed where the tokenizer above and Chromium's may disagree, e.g. on raw text or
 // an unterminated value: no link start tag and no srcdoc attribute name survives in any context.
 // The character references render the same text in prose, attribute values and RCDATA such as
 // textarea and title. Only raw text such as style or xmp would show them literally.

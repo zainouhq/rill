@@ -155,6 +155,41 @@ private slots:
         QVERIFY(documentImages("<img src=\"/a.png\">", QUrl()).isEmpty());   // nothing to resolve against
     }
 
+    void downloadsOnlyVisibleImages_data() {
+        QTest::addColumn<QString>("body");
+        QTest::addColumn<QString>("reader");
+        const QString visible = u"<img src='/img/b.gif'>"_s;
+        const QString textarea = u"<textarea>--><img src='/img/a.gif'></textarea>"_s;
+        QTest::newRow("abrupt comment") << u"<!-->" + textarea + visible << QString();
+        QTest::newRow("dash comment") << u"<!--->" + textarea + visible << QString();
+        QTest::newRow("bang comment") << u"<!-- text --!>" + textarea + visible << QString();
+        // A quote in <?...>, <!...> or </ ...> does not hide the '>' that ends it.
+        for (const QString& open : {u"<?x"_s, u"<!x"_s, u"</ x"_s})
+            QTest::newRow(qPrintable("quote after " + open))
+                << open + u" y=\"><textarea>\"><img src='/img/a.gif'></textarea>" + visible << QString();
+        // Plaintext runs to EOF, even past a literal end tag. The same page's reader HTML is parsed next.
+        QTest::newRow("plaintext") << u"<plaintext></plaintext><img src='/img/a.gif'>"_s << visible;
+        QTest::newRow("foreignObject") << u"<svg><foreignObject width='100' height='100'>"
+                                          u"<textarea/><img src='/img/a.gif'></textarea>"_s
+                                          + visible + u"</foreignObject></svg>" << QString();
+        QTest::newRow("nested SVG") << u"<svg><foreignObject><svg><title/></svg><template/>"
+                                       u"<img src='/img/a.gif'></template></foreignObject><title/></svg>"_s
+                                       + visible << QString();
+    }
+
+    void downloadsOnlyVisibleImages() {
+        QFETCH(QString, body);
+        QFETCH(QString, reader);
+        Fixture f;
+        const auto id = f.save("/page", body, 100);
+        if (!reader.isEmpty()) QVERIFY(f.store.setReaderHtml(id, f.url("/page"), reader));
+        f.turnOn();
+        QVERIFY(f.settle());
+        QCOMPARE(f.imageRequests(), 1);
+        QCOMPARE(f.server.requests.first().path, u"/img/b.gif"_s);
+        QVERIFY(!f.cache->localUrl(f.account, QUrl(f.url("/img/b.gif"))).isEmpty());
+    }
+
     void rendersStoredCopiesOnly() {
         const QUrl base("https://example.com/post");
         QTemporaryDir dir;
@@ -177,7 +212,10 @@ private slots:
                              R"(<picture><source srcset="/hidden2.webp"><template><template shadowrootmode="open"></template>)"
                              R"(<img src="/hidden.png"></template><?x <img src="/hidden.png">?></picture>)"
                              // A self-closing SVG title does not hide the picture's own image.
-                             R"(<picture><svg><title/></svg><source srcset="/kept-svg.webp"><img src="/kept.png"></picture>)";
+                             R"(<picture><svg><title/></svg><source srcset="/kept-svg.webp"><img src="/kept.png"></picture>)"
+                             R"(<picture><source srcset="/foreign.webp"><svg><foreignObject><textarea/>)"
+                             R"(<img src="/hidden.png"></textarea></foreignObject></svg><img src="/other.png"></picture>)"
+                             R"(<picture><source srcset="/literal.webp"><plaintext><img src="/hidden.png">)";
         const QString doc = articleDocument(html, base, theme, opt);
         QVERIFY2(doc.contains(R"(<img alt="A &quot;lake&quot;" width="10" src="rill-image:/1/k">)"), qPrintable(doc));
         QVERIFY(doc.contains(R"(<img src="/other.png" srcset="/other-2x.png 2x">)"));
@@ -188,6 +226,8 @@ private slots:
         QVERIFY(doc.contains(R"(<source srcset="/hidden.webp">)"));
         QVERIFY(doc.contains(R"(<source srcset="/hidden2.webp">)"));
         QVERIFY(!doc.contains("kept-svg.webp"));
+        QVERIFY(doc.contains(R"(<source srcset="/foreign.webp">)"));
+        QVERIFY(doc.contains(R"(<source srcset="/literal.webp">)"));
         QVERIFY(!doc.contains("rill-image:/1/h"));
         QCOMPARE(shown, QStringList{u"rill-image:/1/k"_s});            // once, though shown twice
         // With remote images blocked a stored copy is never shown either.
