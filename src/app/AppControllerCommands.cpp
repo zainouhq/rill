@@ -21,6 +21,8 @@ Result<Unit> AppController::openArticle(qint64 id, qint64 accountId) {
     const auto mode = ViewFilter(viewMode());
     if ((mode == ViewFilter::Starred && !starred) || (mode == ViewFilter::Unread && read))
         applyViewMode(int(read ? ViewFilter::All : ViewFilter::Unread), false);
+    // Another connection can add the feed without notifying this sidebar.
+    if (account->kind != "readlater" && !m_sidebar.contains(ViewKind::Feed, feed->id)) m_sidebar.rebuild();
     if (account->kind == "readlater") {
         openView(int(ViewKind::ReadLater), 0);
     } else if (m_sidebar.contains(ViewKind::Feed, feed->id)) {

@@ -90,6 +90,8 @@ AppController::AppController(Store& store, SyncEngine& engine, Settings& setting
     };
     connect(&m_store, &Store::feedsChanged, this, leaveRemovedView);
     connect(&m_store, &Store::articlesChanged, this, leaveRemovedView);
+    // Expanding a folder reads such a removal too and blanks the title. Queued, since the sidebar may be mid-update.
+    connect(&m_sidebar, &SidebarModel::heldTitleChanged, this, leaveRemovedView, Qt::QueuedConnection);
     // The sidebar connected first, so its rows already show the change.
     connect(&m_store, &Store::tagsChanged, this, &AppController::leaveRemovedTag);
     connect(&m_store, &Store::tagsChanged, this, &AppController::articleDetailsChanged);
@@ -337,12 +339,19 @@ int AppController::adjacentFeedArticle(bool forward) {
     return -1;
 }
 
+static void revealInSidebar(SidebarModel& sidebar, int kind, qint64 id) {
+    for (int row = sidebar.hiddenParentRow(kind, id); row >= 0; row = sidebar.hiddenParentRow(kind, id)) {
+        const auto parent = sidebar.rows().at(row).itemId;
+        sidebar.toggleFolder(parent);
+        if (sidebar.isCollapsed(parent)) break;   // the snapshot read failed
+    }
+}
+
 void AppController::openFeedView(qint64 feedId, qint64 keep) {
     // Held, so its row shows whatever the mode, and revealed in any collapsed folder.
     const int kind = int(ViewKind::Feed);
     openView(kind, feedId, keep);
-    for (int row = m_sidebar.hiddenParentRow(kind, feedId); row >= 0; row = m_sidebar.hiddenParentRow(kind, feedId))
-        m_sidebar.toggleFolder(m_sidebar.rows().at(row).itemId);
+    revealInSidebar(m_sidebar, kind, feedId);
 }
 
 void AppController::openView(int viewKind, qint64 id, qint64 keep) {
@@ -426,6 +435,7 @@ int AppController::unreadCountInView(int viewKind, const QVariant& idValue) {
 
 // A stream scope uses one server call per account. Explicit IDs remain individually
 // cancellable until their batch goes on the wire. Local and Read Later queue nothing.
+// Return -1 for a failed transaction, distinct from a successful save that changed no rows.
 int AppController::finishMarkRead(MarkAllReadResult result, const QString& scope, qint64 now) {
     QHash<qint64, qint64> streams;
     const auto& idsByAccount = result.idsByAccount;
@@ -445,9 +455,10 @@ int AppController::finishMarkRead(MarkAllReadResult result, const QString& scope
             if (stream) { streams.insert(it.key(), stream); continue; }
         }
         m_store.endBulk(false);
-        return 0;
+        return -1;
     }
-    if (!m_store.endBulk() || !result.changed) return 0;
+    if (!m_store.endBulk()) return -1;
+    if (!result.changed) return 0;
     m_lastMarkRead = std::move(result);
     m_readStreams = std::move(streams);
     emit markReadUndoChanged(m_lastMarkRead.changed);
@@ -513,24 +524,24 @@ int AppController::confirmMarkAllRead() {
 }
 
 int AppController::markReadByIds(const QList<qint64>& ids, const QHash<qint64, qint64>& revisions, bool includeHidden) {
-    if (m_store.publishingImport() && !ids.isEmpty()) {
-        // Keep the confirmed IDs and unread revisions even if the view changes.
-        m_importEdits.append([this, ids, revisions, includeHidden] {
-            // A zero count may simply mean every confirmed row changed.
-            // Report only a failed transaction, including a failed commit.
-            const auto failure = connect(&m_store, &Store::bulkWriteFailed, this,
-                                         [this] { emit toast("Could not save article changes"); });
-            markReadByIds(ids, revisions, includeHidden);
-            disconnect(failure);
+    if (ids.isEmpty()) return 0;
+    // Keep the confirmed IDs and unread revisions even if the view changes.
+    const auto save = [this, ids, revisions, includeHidden] {
+        if (!m_store.beginBulk(/*reserveWriter=*/true)) return -1;
+        // A server stream could now include arrivals outside the confirmed or searched set.
+        return finishMarkRead(m_store.markReadByIds(ids, revisions, readOnlyAccounts(), includeHidden), {},
+                              QDateTime::currentSecsSinceEpoch());
+    };
+    if (m_store.publishingImport()) {
+        m_importEdits.append([this, save] {
+            // Post-commit listeners such as the sidebar can fail their own transactions.
+            if (save() < 0) emit toast("Could not save article changes");
         });
         m_articles.previewReads(ids);
         emit articleDetailsChanged();
         return 0; // No rows have committed yet.
     }
-    if (ids.isEmpty() || !m_store.beginBulk(/*reserveWriter=*/true)) return 0;
-    // A server stream could now include arrivals outside the confirmed or searched set.
-    return finishMarkRead(m_store.markReadByIds(ids, revisions, readOnlyAccounts(), includeHidden), {},
-                          QDateTime::currentSecsSinceEpoch());
+    return std::max(0, save());
 }
 
 int AppController::markAllRead(int viewKind, const QVariant& idValue) {
@@ -560,7 +571,7 @@ int AppController::markAllRead(int viewKind, const QVariant& idValue) {
         }
     }
     if (!m_store.beginBulk()) return 0;
-    return finishMarkRead(m_store.markAllRead(v, now, readOnlyAccounts()), scope, now);
+    return std::max(0, finishMarkRead(m_store.markAllRead(v, now, readOnlyAccounts()), scope, now));
 }
 
 void AppController::openInBrowser(const QString& url, bool background) {
@@ -929,8 +940,7 @@ void AppController::revealCreatedFolder(const QVariant& folderId) {
     // Hold even an empty folder in Unread or Starred, then reveal any collapsed path.
     const int kind = int(ViewKind::Folder);
     openView(kind, id);
-    for (int row = m_sidebar.hiddenParentRow(kind, id); row >= 0; row = m_sidebar.hiddenParentRow(kind, id))
-        m_sidebar.toggleFolder(m_sidebar.rows().at(row).itemId);
+    revealInSidebar(m_sidebar, kind, id);
 }
 
 qint64 AppController::saveFolder(qint64 id, const QString& title, qint64 parentId) {
@@ -1188,6 +1198,8 @@ bool AppController::showArticleFeed(const QVariant& articleId, bool keep) {
         openView(int(ViewKind::ReadLater), 0, keep ? article->id : 0);
         return true;
     }
+    // Another connection can add the feed without notifying this sidebar.
+    if (!m_sidebar.contains(ViewKind::Feed, feed->id)) m_sidebar.rebuild();
     if (!m_sidebar.contains(ViewKind::Feed, feed->id)) {
         emit toast(QStringLiteral("This feed is not in the sidebar."));
         return false;
