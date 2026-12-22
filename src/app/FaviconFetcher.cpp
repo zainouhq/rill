@@ -44,15 +44,18 @@ QList<QUrl> channelPicture(const QString& html, const QUrl& pageUrl) {
     return out;
 }
 
-// The file itself decides: a server can send SVG, which runs a renderer on whatever the page's author
-// wrote, under any name, and a small file can claim a picture that takes gigabytes to decode.
+// The file itself decides: a server can send SVG or PDF, which run a renderer on whatever the page's
+// author wrote, under any name, and a small file can hold a picture that takes gigabytes to decode.
 bool isIcon(QByteArray data) {
     QBuffer buffer(&data);
     QImageReader reader(&buffer);
-    if (reader.format().startsWith("svg")) return false;
-    const QSize size = reader.size();
-    if (size.width() > kMaxIconSide || size.height() > kMaxIconSide) return false;
-    return !reader.read().isNull();
+    static const QSet<QByteArray> pictures{"png", "ico", "jpeg", "jpg", "gif", "webp", "bmp"};
+    if (!pictures.contains(reader.format())) return false;
+    const auto fits = [](const QSize& size) { return size.width() <= kMaxIconSide && size.height() <= kMaxIconSide; };
+    if (!fits(reader.size())) return false;
+    // An ICO's directory can call the PNG inside it smaller than it is.
+    const QImage image = reader.read();
+    return !image.isNull() && fits(image.size());
 }
 
 // The width of a declared icon. A page may leave it out.
@@ -221,7 +224,11 @@ void FaviconFetcher::start(Search search) {
     search.slot = std::shared_ptr<void>(nullptr, [self = QPointer(this)](void*) {
         if (self) QMetaObject::invokeMethod(self, [self] {
             --self->m_running;
-            if (!self->m_queued.isEmpty()) self->start(self->m_queued.takeFirst());
+            while (!self->m_queued.isEmpty()) {
+                Search next = self->m_queued.takeFirst();
+                if (self->m_store.feed(next.feedId)) return self->start(std::move(next));
+                self->endWithoutIcon(next);      // removed while it waited: its site is not asked
+            }
         }, Qt::QueuedConnection);
     });
     tryNext(std::move(search));

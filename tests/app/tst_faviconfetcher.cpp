@@ -1,7 +1,10 @@
 #include "../AccountFixture.h"
 #include <QBuffer>
 #include <QCryptographicHash>
+#include <QDataStream>
 #include <QImage>
+#include <QPainter>
+#include <QPdfWriter>
 #include <QSqlQuery>
 #include <QtTest>
 #include <QTemporaryDir>
@@ -354,6 +357,34 @@ private slots:
         QTest::qWait(100);
         for (const auto& site : sites) QVERIFY(site->requests.size() <= 2);
     }
+    // Removing an account ends the searches still waiting for it, and the next ones get their turn.
+    void removedFeedsAreNotSearched() {
+        std::vector<std::unique_ptr<FakeHttpServer>> sites;
+        QTemporaryDir cache;
+        Store s; QVERIFY(s.open(":memory:"));
+        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; const qint64 removed = rill::AccountFixture::insert(s, a);
+        a.kind = "local"; a.name = "L"; const qint64 kept = s.addAccount(a);
+        for (int i = 0; i < 12; ++i) {
+            auto& site = *sites.emplace_back(std::make_unique<FakeHttpServer>());
+            site.holdResponses = true;
+            site.routeStatic("/favicon.ico", 200, kPng);
+            FeedRecord f; f.accountId = i < 10 ? removed : kept; f.url = site.baseUrl() + "/feed"; f.title = "F"; f.siteUrl = site.baseUrl() + "/"; s.upsertFeed(f);
+        }
+        FaviconFetcher fetcher(s, &nam, cache.path());
+        QSignalSpy spy(&fetcher, &FaviconFetcher::fetched);
+        fetcher.fetchMissing(removed);
+        fetcher.fetchMissing(kept);
+        const auto asked = [&] { return std::count_if(sites.cbegin(), sites.cbegin() + 10, [](const auto& site) { return !site->requests.isEmpty(); }); };
+        QTRY_COMPARE(asked(), 6);
+        QVERIFY(s.removeAccount(removed));
+        for (auto& site : sites) {
+            site->holdResponses = false;
+            for (const auto& answer : std::exchange(site->held, {})) answer();
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 2, 10000);
+        QTest::qWait(100);
+        QCOMPARE(asked(), 6);
+    }
     void failureIsRememberedForTheProcess() {
         FakeHttpServer srv;
         QTemporaryDir cache;
@@ -384,6 +415,21 @@ private slots:
         QBuffer buffer(&png);
         QVERIFY(buffer.open(QIODevice::WriteOnly) && huge.save(&buffer, "PNG"));
         QTest::newRow("huge dimensions") << "image/png" << png;
+        // One directory entry that says 16 by 16, for the same picture.
+        QByteArray ico;
+        QDataStream out(&ico, QIODevice::WriteOnly);
+        out.setByteOrder(QDataStream::LittleEndian);
+        out << quint16(0) << quint16(1) << quint16(1) << quint8(16) << quint8(16) << quint8(0) << quint8(0)
+            << quint16(1) << quint16(32) << quint32(png.size()) << quint32(22);
+        QTest::newRow("huge picture in an ico") << "image/x-icon" << ico + png;
+        QByteArray pdf;
+        QBuffer document(&pdf);
+        QVERIFY(document.open(QIODevice::WriteOnly));
+        {
+            QPdfWriter writer(&document);
+            QPainter(&writer).drawRect(0, 0, 100, 100);
+        }
+        QTest::newRow("pdf") << "image/x-icon" << pdf;
     }
     void rejectsResponsesThatAreNotImages() {
         QFETCH(QString, type);
