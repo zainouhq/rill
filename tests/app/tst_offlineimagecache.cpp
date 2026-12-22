@@ -155,6 +155,70 @@ private slots:
         QVERIFY(documentImages("<img src=\"/a.png\">", QUrl()).isEmpty());   // nothing to resolve against
     }
 
+    void downloadsOnlyVisibleImages_data() {
+        QTest::addColumn<QString>("body");
+        QTest::addColumn<QString>("reader");
+        const QString visible = u"<img src='/img/b.gif'>"_s;
+        const QString textarea = u"<textarea>--><img src='/img/a.gif'></textarea>"_s;
+        QTest::newRow("abrupt comment") << u"<!-->" + textarea + visible << QString();
+        QTest::newRow("dash comment") << u"<!--->" + textarea + visible << QString();
+        QTest::newRow("bang comment") << u"<!-- text --!>" + textarea + visible << QString();
+        // A quote in <?...>, <!...> or </ ...> does not hide the '>' that ends it.
+        for (const QString& open : {u"<?x"_s, u"<!x"_s, u"</ x"_s, u"</é"_s})
+            QTest::newRow(qPrintable("quote after " + open))
+                << open + u" y=\"><textarea>\"><img src='/img/a.gif'></textarea>" + visible << QString();
+        // Plaintext runs to EOF, even past a literal end tag. The same page's reader HTML is parsed next.
+        QTest::newRow("plaintext") << u"<plaintext></plaintext><img src='/img/a.gif'>"_s << visible;
+        QTest::newRow("foreignObject") << u"<svg><foreignObject width='100' height='100'>"
+                                          u"<textarea/><img src='/img/a.gif'></textarea>"_s
+                                          + visible + u"</foreignObject></svg>" << QString();
+        QTest::newRow("nested SVG") << u"<svg><foreignObject><svg><title/></svg><template/>"
+                                       u"<img src='/img/a.gif'></template></foreignObject><title/></svg>"_s
+                                       + visible << QString();
+        QTest::newRow("unclosed foreignObject") << u"<svg><foreignObject></svg></foreignObject>"
+                                                   u"<textarea/><img src='/img/a.gif'></textarea>"_s
+                                                   + visible << QString();
+    }
+
+    void downloadsOnlyVisibleImages() {
+        QFETCH(QString, body);
+        QFETCH(QString, reader);
+        Fixture f;
+        const auto id = f.save("/page", body, 100);
+        if (!reader.isEmpty()) QVERIFY(f.store.setReaderHtml(id, f.url("/page"), reader));
+        f.turnOn();
+        QVERIFY(f.settle());
+        QCOMPARE(f.imageRequests(), 1);
+        QCOMPARE(f.server.requests.first().path, u"/img/b.gif"_s);
+        QVERIFY(!f.cache->localUrl(f.account, QUrl(f.url("/img/b.gif"))).isEmpty());
+    }
+
+    // Only the outer 64 levels are tracked: deeper nesting still ends in the right place, and end tags and
+    // pictures inside thousands of levels do not each walk all of them (that took over 10 seconds here).
+    void deepNestingStaysFast() {
+        const QUrl base("https://example.com/post");
+        const QList<QUrl> visible{QUrl("https://example.com/b.png")};
+        const QString hidden = u"<textarea/><img src='/a.png'></textarea>"_s, shown = u"<img src='/b.png'>"_s;
+        for (const int levels : {64, 65, 500})
+            QCOMPARE(documentImages(u"<svg>"_s.repeated(levels) + u"</svg>"_s.repeated(levels) + hidden + shown, base), visible);
+
+        QElapsedTimer timer;
+        timer.start();
+        const QString endTags = u"<math>"_s.repeated(100000) + u"</svg>"_s.repeated(100000) + u"</math>"_s.repeated(100000);
+        QCOMPARE(documentImages(endTags + hidden + shown, base), visible);
+        QVERIFY2(timer.elapsed() < 3000, qPrintable(QString::number(timer.elapsed())));
+
+        QTemporaryDir dir;
+        ThemeProvider theme(dir.path());
+        ArticleDocumentOptions opt;
+        opt.localImage = [&](const QUrl& url) { return url == visible.first() ? u"rill-image:/1/b"_s : QString(); };
+        const QString pictures = u"<svg>"_s.repeated(50000) + u"<picture><g>"_s.repeated(50000);
+        timer.restart();
+        const QString doc = articleDocument(pictures + shown, base, theme, opt);
+        QVERIFY2(timer.elapsed() < 3000, qPrintable(QString::number(timer.elapsed())));
+        QVERIFY(doc.contains(R"(<img src="rill-image:/1/b">)"));
+    }
+
     void rendersStoredCopiesOnly() {
         const QUrl base("https://example.com/post");
         QTemporaryDir dir;
@@ -177,7 +241,12 @@ private slots:
                              R"(<picture><source srcset="/hidden2.webp"><template><template shadowrootmode="open"></template>)"
                              R"(<img src="/hidden.png"></template><?x <img src="/hidden.png">?></picture>)"
                              // A self-closing SVG title does not hide the picture's own image.
-                             R"(<picture><svg><title/></svg><source srcset="/kept-svg.webp"><img src="/kept.png"></picture>)";
+                             R"(<picture><svg><title/></svg><source srcset="/kept-svg.webp"><img src="/kept.png"></picture>)"
+                             // Also when the picture itself is inside the SVG.
+                             R"(<svg><picture><title/><source srcset="/in-svg.webp"><img src="/kept.png"></picture></svg>)"
+                             R"(<picture><source srcset="/foreign.webp"><svg><foreignObject><textarea/>)"
+                             R"(<img src="/hidden.png"></textarea></foreignObject></svg><img src="/other.png"></picture>)"
+                             R"(<picture><source srcset="/literal.webp"><plaintext><img src="/hidden.png">)";
         const QString doc = articleDocument(html, base, theme, opt);
         QVERIFY2(doc.contains(R"(<img alt="A &quot;lake&quot;" width="10" src="rill-image:/1/k">)"), qPrintable(doc));
         QVERIFY(doc.contains(R"(<img src="/other.png" srcset="/other-2x.png 2x">)"));
@@ -188,6 +257,9 @@ private slots:
         QVERIFY(doc.contains(R"(<source srcset="/hidden.webp">)"));
         QVERIFY(doc.contains(R"(<source srcset="/hidden2.webp">)"));
         QVERIFY(!doc.contains("kept-svg.webp"));
+        QVERIFY(!doc.contains("in-svg.webp"));
+        QVERIFY(doc.contains(R"(<source srcset="/foreign.webp">)"));
+        QVERIFY(doc.contains(R"(<source srcset="/literal.webp">)"));
         QVERIFY(!doc.contains("rill-image:/1/h"));
         QCOMPARE(shown, QStringList{u"rill-image:/1/k"_s});            // once, though shown twice
         // With remote images blocked a stored copy is never shown either.
