@@ -84,6 +84,7 @@ echo "tst_cli: running the fixture queries with $app"
 
 python3 - "$app" "$home/feeds.db" <<'PY'
 import json, os, sqlite3, subprocess, sys, time
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 app, path = sys.argv[1:]
@@ -134,8 +135,10 @@ titles = [row['title'] for row in query('feeds')['items']]
 assert titles.count('[untitled]') == 4 and 'example.info' in titles, titles
 assert '\texample.info\n' in run('feeds')
 with db:
-    db.execute("INSERT INTO accounts(id,kind,name,auth_token,endpoint) VALUES(99,'miniflux','Work','SECRET','SECRET')")
-    db.execute("INSERT INTO feeds(id,account_id,title,url) VALUES(99,99,'日本語','https://SECRET')")
+    db.execute("""INSERT INTO accounts(id,kind,name,auth_token,endpoint,username)
+                  VALUES(99,'miniflux','Work','SECRET','https://SECRET.example','SECRET-user')""")
+    db.execute("""INSERT INTO feeds(id,account_id,title,url,site_url)
+                  VALUES(99,99,'日本語','https://user:SECRET@remote.example/rss','https://user:SECRET@remote.example/')""")
     feed = db.execute("SELECT id FROM feeds WHERE title='Nested feed'").fetchone()[0]
     folder = db.execute("SELECT id FROM folders WHERE title='Tech'").fetchone()[0]
     db.execute("UPDATE feeds SET folder_id=? WHERE id=99", (folder,))
@@ -156,6 +159,24 @@ assert json.loads(run('--account','99','--json','status'))['unread'] == 1
 run('--unread','status',code=2)
 run('--json=1','status',code=2)
 assert 'No account' in run('status','--account','12345',code=1)
+# Export selects one account and strips remote credentials on both output paths.
+remote = run('export','--account','99')
+assert [(o.get('xmlUrl'), o.get('htmlUrl')) for o in ET.fromstring(remote).iter('outline') if o.get('xmlUrl')] == [
+    ('https://remote.example/rss', 'https://remote.example/')]
+assert 'secret' not in remote.lower() and 'user' not in remote, remote
+out = Path(path).with_name('export.opml')
+assert query('export','--account','99',str(out))['exported'] == 1
+assert out.read_bytes() == remote.encode()
+assert 'No account' in run('export','--account','12345',str(out),'--yes',code=1)
+assert out.read_bytes() == remote.encode()
+assert 'Read Later' in run('export','--account','2',str(out),'--yes',code=1)
+assert out.read_bytes() == remote.encode()
+assert 'export [--account ID] [FILE]' in run('export','--account','0',code=2)
+run('export',str(out),'--yes')
+local = out.read_bytes()
+assert b'Nested feed' in local and b'remote.example' not in local
+run('export','--account','1',str(out),'--yes')
+assert out.read_bytes() == local
 # Mistyped or mixed commands are usage errors, never Read Later saves.
 assert 'Unknown command' in run('help',code=2)
 assert 'cannot be combined' in run('--width','800','status',code=2)

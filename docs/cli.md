@@ -144,6 +144,7 @@ rill unsubscribe 7 --yes
 rill import subscriptions.opml
 rill export > subscriptions.opml
 rill export subscriptions.opml --yes
+rill export --account 3 work.opml
 rill refresh --feed 7
 rill sync --account 3 --json
 rill open 42
@@ -179,9 +180,13 @@ Write commands never create a library: open Rill once, or create one with
   removed on the server.
 - `import FILE` adds an OPML file's feeds to Local without fetching them.
   Run `refresh` afterwards.
-- `export` writes Local's subscriptions as OPML to standard output, or to
-  `FILE`. Replacing an existing file needs `--yes`. Export reads one snapshot,
-  like the queries.
+- `export` writes Local's subscriptions, or those of `--account ID`, as OPML
+  to standard output, or to `FILE`. Replacing an existing file needs `--yes`.
+  As in Settings, a remote account's export leaves out the server address,
+  username and token, and any `user:password@` in feed and site addresses. A
+  key elsewhere in an address, such as `?token=…`, stays. An unknown account
+  or Read Later, which has no subscriptions, exits 1 and writes nothing.
+  Export reads one snapshot, like the queries.
 - `refresh` fetches every account now, or only `--account ID` or `--feed ID`,
   and waits until it finishes. `sync` sends queued changes to remote accounts
   and fetches from them, all or `--account ID`.
