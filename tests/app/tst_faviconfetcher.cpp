@@ -518,6 +518,38 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 1, 5000);
         QCOMPARE(saved.first().at(0).toLongLong(), other);
     }
+    // An older download that fails during another account's trial is not its account's turn.
+    void olderDownloadDoesNotTakeAnAccountsTurn() {
+        FakeHttpServer first, second, good;
+        for (auto* s : {&first, &second, &good}) s->routeStatic("/favicon.ico", 200, kPng);
+        QTemporaryDir cache;
+        Fixture f(first.baseUrl());
+        AccountRecord a; a.kind = "local"; a.name = "Second"; const qint64 account = rill::AccountFixture::insert(f.store, a);
+        const auto add = [&](const QString& site) {
+            FeedRecord feed; feed.accountId = account; feed.url = site + "/feed"; feed.title = "S"; feed.siteUrl = site;
+            return f.store.upsertFeed(feed);
+        };
+        add(second.baseUrl());
+        for (const auto* s : {&first, &second}) QVERIFY(QDir().mkpath(iconPath(cache.path(), s->baseUrl())));
+        FaviconFetcher fetcher(f.store, &nam, cache.path());
+        QSignalSpy saved(&fetcher, &FaviconFetcher::fetched);
+        QSignalSpy network(&nam, &QNetworkAccessManager::finished);
+        second.holdResponses = true;
+        fetcher.fetchMissing(account);                        // the older download
+        QTRY_COMPARE_WITH_TIMEOUT(second.held.size(), 1, 5000);
+        fetcher.fetchMissing(f.account);
+        QTRY_COMPARE_WITH_TIMEOUT(network.size(), 1, 5000);   // the cache fails
+        first.holdResponses = true;
+        fetcher.fetchMissing(f.account);                      // the trial
+        QTRY_COMPARE_WITH_TIMEOUT(first.held.size(), 1, 5000);
+        const qint64 other = add(good.baseUrl());
+        fetcher.fetchMissing(account);
+        second.held[0]();
+        QTRY_COMPARE_WITH_TIMEOUT(network.size(), 2, 5000);
+        first.held[0]();
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 1, 5000);
+        QCOMPARE(saved.first().at(0).toLongLong(), other);
+    }
     // After the cache recovers, a first feed whose site has no icon does not end the check.
     void recoveryGoesPastAFeedWithoutAnIcon() {
         FakeHttpServer noIcon, site;
@@ -941,12 +973,22 @@ private slots:
         fetcher.fetchMissing(f.account);
         QTest::qWait(200);
         QCOMPARE(srv.requests.size(), 2);
+        // The website goes and comes back: so does the logo.
+        auto feed = *f.store.feed(f.feed);
+        for (const auto& now : {QString(), site}) {
+            feed.siteUrl = now;
+            f.store.upsertFeed(feed);
+            QVERIFY(f.store.feed(f.feed)->iconPath.isEmpty());
+            fetcher.fetchMissing(f.account);
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 2, 5000);
+        QCOMPARE(srv.requests.size(), 4);
         FaviconFetcher restarted(f.store, &net, cache.path());
         restarted.fetchMissing(f.account);
         restarted.fetchMissing(f.account);
-        QTRY_COMPARE_WITH_TIMEOUT(srv.requests.size(), 3, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(srv.requests.size(), 5, 5000);
         QTest::qWait(200);
-        QCOMPARE(srv.requests.size(), 3);                     // the page only
+        QCOMPARE(srv.requests.size(), 5);                     // the page only
         QCOMPARE(f.store.feed(f.feed)->iconPath, iconPath(cache.path(), site));
         QVERIFY(QFileInfo::exists(iconPath(cache.path(), site)));
     }

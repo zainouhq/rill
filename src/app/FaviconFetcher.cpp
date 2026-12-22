@@ -117,6 +117,9 @@ void FaviconFetcher::fetchMissing(qint64 accountId) {
             return m_failedAttempts.value(a.id) < m_failedAttempts.value(b.id);
         });
     for (const auto& feed : feeds) {
+        // A website that comes back is searched again: its icon went when it changed.
+        if (const auto last = m_attempted.constFind(feed.id); last != m_attempted.cend() && last->site != feed.siteUrl)
+            m_attempted.erase(last);
         if (feed.siteUrl.isEmpty()) continue;
         const QUrl url = faviconUrl(feed.siteUrl);
         const bool hasIcon = !feed.iconPath.isEmpty() && QFileInfo::exists(feed.iconPath);
@@ -288,8 +291,9 @@ void FaviconFetcher::fetchIcon(const Search& search, const QUrl& url) {
             m_attempted.remove(search.feedId);
             m_failedAttempts.insert(search.feedId, attempt.id);
             cacheFailed(path, file.errorString());
+            if (!trial) return;
             m_waitingAccounts.remove(search.accountId);   // this was its turn
-            while (trial && !m_trial && !m_waitingAccounts.isEmpty()) {
+            while (!m_trial && !m_waitingAccounts.isEmpty()) {
                 const qint64 next = *m_waitingAccounts.cbegin();
                 m_waitingAccounts.remove(next);
                 fetchMissing(next);
