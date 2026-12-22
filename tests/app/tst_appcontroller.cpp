@@ -567,6 +567,7 @@ private slots:
         QCOMPARE(e.c.viewId(), kept);                                 // an ordinary expansion keeps the view
         sidebar->toggleFolder(work);
         e.c.selectView(int(ViewKind::Feed), removed);
+        QCoreApplication::processEvents();                            // only the expansion may report the removal
         Store other; QVERIFY(other.open(path));
         QVERIFY(other.removeFeed(removed));
         QVERIFY(sidebar->isCollapsed(work));
