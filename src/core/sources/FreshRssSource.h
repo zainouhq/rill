@@ -34,6 +34,7 @@ public:
     static ArticleRecord toArticle(const GReaderItem& item, qint64 now);
 
 private:
+    void subscribeInBatch(const SubscriptionChange& change, Callback<Unit> done);
     void fetchInitial(Callback<ItemBatch> done);
     void fetchIncremental(qint64 since, Callback<ItemBatch> done);
     void fetchPages(qint64 since, const QString& continuation, int page, std::shared_ptr<QList<GReaderItem>> acc, Callback<ItemBatch> done);

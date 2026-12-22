@@ -7,6 +7,7 @@
 #include "parse/Opml.h"
 #include "reader/ArticleDocument.h"
 #include "sources/FreshRssClient.h"
+#include "sources/SubscriptionBatch.h"
 #include "Url.h"
 #include <algorithm>
 #include <utility>
@@ -1350,7 +1351,11 @@ struct AppController::OpmlImport {
     bool resolving = false;  // waiting for the feed's address to be checked
     int networkFailures = 0; // in a row: one may be a feed the server cannot fetch, two say the server is gone
     bool refreshAfter = false;
-    int addedThisRun = 0;
+    bool signedOut = false;           // the server or the keyring refused the account: nothing more can be asked
+    std::shared_ptr<SubscriptionBatch> batch = std::make_shared<SubscriptionBatch>();
+    QList<int> asked;                 // rows this run sent to the server, with what it sent
+    QList<SubscriptionChange> changes;
+    QStringList notices;              // about the run rather than one feed
 };
 
 QVariantMap AppController::previewOpmlImport(const QString& path, const QVariant& accountId) {
@@ -1522,9 +1527,13 @@ void AppController::runOpmlImport(const std::shared_ptr<OpmlImport>& run) {
     run->running = true;
     run->sent = 0;
     run->total = int(run->queue.size());
-    run->addedThisRun = 0;
+    run->batch->start();
+    run->asked.clear();
+    run->changes.clear();
+    run->notices.clear();
     run->networkFailures = 0;
     run->refreshAfter = false;
+    run->signedOut = false;
     emit opmlImportProgress(0, run->total);
     // Never from within the caller: the result signals follow the call that started the run.
     QTimer::singleShot(0, this, [this, run] { sendNextOpmlRow(run); });
@@ -1564,16 +1573,14 @@ void AppController::sendNextOpmlRow(const std::shared_ptr<OpmlImport>& run) {
         run->resolving = false;
         const auto* checked = found.ok && !found.value.isEmpty() && found.value.first().validated
                                   ? &*found.value.first().validated : nullptr;
-        sendOpmlRow(run, index, checked ? checked->resolvedUrlHash : QByteArray(),
-                    checked ? checked->legacyRootHash : QByteArray());
+        sendOpmlRow(run, index, checked ? *checked : FeedFetchResult());
     });
 }
 
-void AppController::sendOpmlRow(const std::shared_ptr<OpmlImport>& run, int index, const QByteArray& resolved,
-                                const QByteArray& legacy) {
+void AppController::sendOpmlRow(const std::shared_ptr<OpmlImport>& run, int index, const FeedFetchResult& checked) {
     using State = OpmlImport::State;
     auto& row = run->rows[index];
-    const auto subscribed = [this, run, url = row.url, resolved, legacy] {
+    const auto subscribed = [this, run, url = row.url, resolved = checked.resolvedUrlHash, legacy = checked.legacyRootHash] {
         return m_store.subscribedFeed(run->accountId, QUrl(url), 0, resolved, legacy).has_value();
     };
     if (run->cancelled) {
@@ -1588,20 +1595,24 @@ void AppController::sendOpmlRow(const std::shared_ptr<OpmlImport>& run, int inde
     SubscriptionChange change{SubscriptionChange::Kind::Subscribe};
     change.accountId = run->accountId;
     change.url = row.url;
-    change.resolvedUrlHash = resolved;
+    change.resolvedUrlHash = checked.resolvedUrlHash;
+    change.redirectHashes = checked.redirectHashes;
+    change.batch = run->batch;
     change.title = row.entry.feed.title.trimmed();
     change.category = row.category;
+    run->asked << index;
+    run->changes << change;
+    const auto sent = run->changes.size() - 1;
     change.cancelled = [run, subscribed] { return run->cancelled || subscribed(); };
-    m_engine.applySubscriptionChange(change, [this, run, index, subscribed](Result<Unit> result) {
+    m_engine.applySubscriptionChange(change, [this, run, index, sent, subscribed](Result<Unit> result) {
         auto& row = run->rows[index];
         row.notice = result.notice;
         const auto& e = result.error;
         const bool network = !result.ok && e.startsWith("network:");
         run->networkFailures = network ? run->networkFailures + 1 : 0;
         if (result.ok) {
-            row.state = State::Added;
+            row.state = run->batch->added(run->changes[sent]) ? State::Added : State::Duplicate;
             row.error.clear();
-            ++run->addedThisRun;
         } else if (subscribed()) {
             row.state = State::Duplicate;
         } else if (run->cancelled) {
@@ -1613,7 +1624,8 @@ void AppController::sendOpmlRow(const std::shared_ptr<OpmlImport>& run, int inde
             // Rill's copy of the account is out of date: every row would be refused until a refresh.
             const bool stale = e.contains(QStringLiteral("subscriptions changed"), Qt::CaseInsensitive);
             run->refreshAfter = run->refreshAfter || stale;
-            if (stale || run->networkFailures >= 2 || e.startsWith("auth:") || e.startsWith("keyring:")
+            run->signedOut = e.startsWith("auth:") || e.startsWith("keyring:");
+            if (stale || run->networkFailures >= 2 || run->signedOut
                 || e == "Account no longer exists" || e == "Invalid subscription target" || e == "Subscription change unavailable") {
                 for (const int i : std::as_const(run->queue)) {
                     run->rows[i].state = State::NotSent;
@@ -1636,14 +1648,66 @@ void AppController::nextOpmlRow(const std::shared_ptr<OpmlImport>& run) {
 
 void AppController::finishOpmlImport(const std::shared_ptr<OpmlImport>& run) {
     if (!run->running) return;
+    if (run->asked.isEmpty() || run->signedOut) return settleOpmlImport(run, Result<SubscriptionSnapshot>::failure({}));
+    m_engine.listSubscriptions(run->accountId, [this, run](const Result<SubscriptionSnapshot>& listed) { settleOpmlImport(run, listed); });
+}
+
+// The feeds were sent without listing the account after each one. Correct every row by what the server holds now.
+void AppController::settleOpmlImport(const std::shared_ptr<OpmlImport>& run, const Result<SubscriptionSnapshot>& listed) {
+    using State = OpmlImport::State;
+    using Outcome = SubscriptionBatch::Outcome;
+    const auto account = m_store.account(run->accountId);
+    AccountRecord named;   // the account may be gone by now
+    named.kind = run->kind;
+    const auto provider = providerName(named);
+    const auto outcomes = listed.ok ? run->batch->settle(run->changes, listed.value) : QList<Outcome>();
+    int added = 0;
+    bool unseen = false;   // feeds on the server that Rill had not stored when the run began
+    for (qsizetype i = 0; i < run->asked.size(); ++i) {
+        auto& row = run->rows[run->asked[i]];
+        const auto became = listed.ok ? outcomes[i].state
+                            : run->batch->added(run->changes[i]) ? Outcome::State::Added : Outcome::State::Missing;
+        if (became == Outcome::State::Added) {
+            ++added;
+            row.state = State::Added;
+            row.error.clear();
+            // Miniflux takes the name in a second request, which may be lost or never sent.
+            if (const auto& title = run->changes[i].title; listed.ok && run->kind == "miniflux" && row.notice.isEmpty()
+                    && !title.isEmpty() && !outcomes[i].title.isEmpty() && outcomes[i].title != title)
+                row.notice = QStringLiteral("Subscribed. Miniflux kept the name “%1”.").arg(outcomes[i].title);
+            if (const auto place = listed.ok ? outcomes[i].elsewhere : std::nullopt)
+                row.notice += QStringLiteral("%1%2 keeps this feed in %3.")
+                                  .arg(row.notice.isEmpty() ? QString() : QStringLiteral(" "), provider,
+                                       place->isEmpty() ? QStringLiteral("its default category") : "“" + *place + "”");
+        } else if (became == Outcome::State::Existing) {
+            row.state = State::Duplicate;
+            row.error.clear();
+            row.notice.clear();
+        } else if (listed.ok && (row.state == State::Added || row.state == State::Duplicate)) {
+            row.state = State::Failed;
+            row.error = QStringLiteral("%1 did not confirm the change. Refresh and retry.").arg(provider);
+            row.notice.clear();
+        }
+        unseen = unseen || row.state == State::Added || row.state == State::Duplicate;
+    }
+    const auto leftover = listed.ok ? run->batch->emptyCategories(listed.value) : run->batch->unfilledCategories();
+    // Closing the dialog discarded the plan, so only another import can fill the category then.
+    const auto again = run->cancelled ? QStringLiteral("Import the file again") : QStringLiteral("Retry the feeds that failed");
+    for (const auto& name : leftover)
+        run->notices << (listed.ok ? QStringLiteral("The new category “%1” on %2 is empty. %3, or remove it in %2’s web app.")
+                                   : QStringLiteral("The new category “%1” on %2 may be empty. %3, or check it in %2’s web app."))
+                            .arg(name, provider, again);
+    if (!listed.ok && added && account)
+        run->notices << QStringLiteral("Rill could not check the added feeds and their names on %1. They appear after the next refresh.").arg(provider);
     run->running = false;
-    // Each confirmed subscription is listed already. One refresh brings their articles, or brings
-    // Rill's copy up to date after the server refused edits to an outdated one.
-    if ((run->addedThisRun > 0 || run->refreshAfter) && m_store.account(run->accountId)) m_engine.refreshAccount(run->accountId);
+    // One refresh brings the articles of the new feeds, or brings Rill's copy up to date after
+    // the server refused edits to an outdated one.
+    if ((unseen || run->refreshAfter) && account) m_engine.refreshAccount(run->accountId);
     const auto summary = opmlSummary(*run);
     // A closed dialog no longer listens: say what was done before it closed.
     if (run->cancelled) {
-        if (run->addedThisRun > 0 || summary["failed"].toInt() > 0) emit toast(summary["message"].toString());
+        if (added || summary["failed"].toInt() > 0 || !run->notices.isEmpty())
+            emit toast((QStringList{summary["message"].toString()} + run->notices).join(' '));
         return;
     }
     emit opmlImportFinished(summary);
@@ -1653,7 +1717,7 @@ QVariantMap AppController::opmlSummary(const OpmlImport& run) {
     using State = OpmlImport::State;
     int added = 0, duplicates = 0, skipped = 0, failed = 0, notSent = 0;
     QVariantList failures, skippedRows;
-    QStringList notices;
+    auto notices = run.notices;
     for (const auto& row : run.rows) {
         const auto item = [&row] {
             return QVariantMap{{"title", row.entry.feed.title}, {"url", QUrl(row.url).toDisplayString(QUrl::RemoveUserInfo)},

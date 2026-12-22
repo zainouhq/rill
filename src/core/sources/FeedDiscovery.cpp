@@ -69,7 +69,11 @@ void FeedDiscovery::discover(const QUrl& url, Callback<QList<FeedCandidate>> don
     const auto requested = canonicalFeedUrl(url);
     auto* reply = FeedRequest::get(m_nam, requested, m_timeoutMs);
     m_reply = reply;
-    connect(reply, &QNetworkReply::finished, this, [this, reply, requested, done = std::move(done)] {
+    auto redirects = std::make_shared<QList<QByteArray>>();
+    connect(reply, &QNetworkReply::redirected, this, [reply, redirects](const QUrl& target) {
+        redirects->append(subscriptionHash(canonicalFeedUrl(reply->url().resolved(target))));
+    });
+    connect(reply, &QNetworkReply::finished, this, [this, reply, requested, redirects, done = std::move(done)] {
         if (reply != m_reply) return;
         m_reply.clear();
         std::optional<QString> body;
@@ -77,6 +81,7 @@ void FeedDiscovery::discover(const QUrl& url, Callback<QList<FeedCandidate>> don
         const auto finalUrl = canonicalFeedUrl(reply->url());
         if (fetched.error.isEmpty() && !fetched.notModified) {
             fetched.requestedUrl = requested.toString();
+            fetched.redirectHashes = *redirects;
             done(Outcome::success({{finalUrl, fetched.feed.title, std::move(fetched)}}));
             return;
         }
