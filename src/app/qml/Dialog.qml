@@ -5,6 +5,7 @@ FocusScope {
     id: dialog
     property string title: ""
     property bool open: false
+    property real preferredWidth: 460        // at the base text size
     property bool closeOnOutsideClick: true   // false while closing would interrupt work the dialog shows
     readonly property real maxBodyHeight: Math.max(0, height - 24 - heading.height - 48 - footerSpace)
     readonly property real footerSpace: actions.height > 0 ? actions.height + bodySpacing : 0
@@ -76,10 +77,11 @@ FocusScope {
     Rectangle {
         id: card
         anchors.centerIn: parent
-        width: Math.min(Style.fit(460), parent.width - 48)
+        width: Math.min(Style.fit(dialog.preferredWidth), parent.width - 48)
         height: Math.min(dialog.maxBodyHeight, body.implicitHeight) + heading.height + 48 + dialog.footerSpace
         enabled: dialog.open                     // no second submit from a click during the fade-out
         color: Theme.darkBackground
+        radius: Style.desktop.selectionRadius
         border.width: 1; border.color: Theme.withAlpha(Theme.foreground, Style.borderAlpha)
         transform: Translate { y: dialog.open ? 0 : 12; Behavior on y { NumberAnimation { duration: Style.d(Style.toast); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } } }
         Text { id: heading; x: 20; y: 16; width: parent.width - 40; wrapMode: Text.Wrap; text: dialog.title; textFormat: Text.PlainText; color: Theme.brightForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(14); font.bold: true }

@@ -27,6 +27,7 @@ Item {
     ToolButton { id: choice; y: 120; width: 80; glyph: "17" }
     SignalSpy { id: choices; target: choice; signalName: "clicked" }
     Component { id: sidebarRow; SidebarRow { width: 220; y: 160; index: 0 } }
+    Component { id: articleRow; ArticleRow { width: 260; index: 0 } }
 
     TestCase {
         id: tc
@@ -34,8 +35,8 @@ Item {
         when: windowShown
 
         // Observe toolbar signals without launching a browser or touching the system clipboard.
-        property bool windowsPreview: false
-        Binding { target: Style.desktop; property: "platform"; value: "windows"; when: tc.windowsPreview }
+        property string preview: ""
+        Binding { target: Style.desktop; property: "platform"; value: tc.preview; when: tc.preview !== "" }
         SignalSpy { id: copies; target: bar; signalName: "copyRequested" }
         SignalSpy { id: opens; target: bar; signalName: "openRequested" }
         SignalSpy { id: reads; target: bar; signalName: "readToggled" }
@@ -46,7 +47,7 @@ Item {
         function test_windowsOverflow(data) {
             const original = bar.info
             try {
-                windowsPreview = true
+                preview = "windows"
                 verify(TestSeed.setTheme(data.dark, data.size))
                 bar.LayoutMirroring.childrenInherit = true
                 bar.LayoutMirroring.enabled = data.mirrored
@@ -99,7 +100,7 @@ Item {
                 bar.LayoutMirroring.enabled = false
                 bar.LayoutMirroring.childrenInherit = false
                 TestSeed.setTheme(true, 12)
-                windowsPreview = false
+                preview = ""
             }
         }
 
@@ -256,8 +257,8 @@ Item {
             const feed = {kind: "feed", depth: 0, title: "Test", unreadCount: 1, viewKind: 5,
                           hasError: false, errorText: "", expanded: false, iconPath: ""}
             const row = createTemporaryObject(sidebarRow, root, {model: feed})
-            const symbol = row.children.find(child => child instanceof Icon)
-            const favicon = row.children.find(child => child instanceof Image)
+            const symbol = findChild(row, "feedSymbol")
+            const favicon = findChild(row, "feedImage")
             verify(symbol.visible && symbol.ready)
             compare(symbol.source, Icons.rss)
             const path = TestSeed.writeTempFile("feed #1%23.ppm", "P3\n1 1\n255\n220 60 90\n")
@@ -274,6 +275,58 @@ Item {
             row.model = feed
             verify(symbol.visible && !favicon.visible)
             compare(symbol.source, Icons.rss)
+            // Folders and views keep their plain symbols.
+            row.model = Object.assign({}, feed, {kind: "folder", title: "News"})
+            verify(!findChild(row, "feedIcon").visible)
+        }
+        function test_articleShowsFeedIcon_data() {
+            const rows = []
+            for (const platform of ["omarchy", "macos", "windows"])
+                for (const compact of [false, true])
+                    for (const size of [12, 20])
+                        rows.push({tag: platform + (compact ? " compact " : " standard ") + size, platform, compact, size})
+            return rows
+        }
+        function test_articleShowsFeedIcon(data) {
+            const model = {articleId: 1, title: "Long title ".repeat(12), highlightedTitle: "", feedTitle: "Feed",
+                           publishedAt: 1700000000, summary: "", isRead: false, isStarred: true, feedId: 1, iconPath: ""}
+            const path = TestSeed.writeTempFile("dark.ppm", "P3\n1 1\n255\n10 10 10\n")
+            try {
+                preview = data.platform
+                App.settings.compactList = data.compact
+                for (const dark of [true, false]) {
+                    verify(TestSeed.setTheme(dark, data.size))
+                    const row = createTemporaryObject(articleRow, root, {model})
+                    const box = findChild(row, "storyFeedIcon")
+                    const symbol = findChild(box, "feedSymbol")
+                    verify(symbol.visible && symbol.ready)
+                    compare(symbol.source, Icons.rss)
+                    const x = findChild(row, "storyTitle").mapToItem(row, 0, 0).x
+                    for (const focused of [false, true]) {
+                        row.selected = row.paneFocused = focused
+                        tryVerify(() => {
+                            const ink = Style.luminance(symbol.color)
+                            const paper = Style.luminance(Qt.tint(row.surface, box.color))
+                            return (Math.max(ink, paper) + 0.05) / (Math.min(ink, paper) + 0.05) >= 3
+                        })
+                    }
+                    row.model = Object.assign({}, model, {iconPath: path})
+                    tryVerify(() => findChild(box, "feedImage").visible && !symbol.visible)
+                    // The title keeps its place when an icon arrives, clear of the box and the unread dot.
+                    compare(findChild(row, "storyTitle").mapToItem(row, 0, 0).x, x)
+                    const dot = findChild(row, "unreadDot")
+                    verify(dot.x + dot.width <= box.x && box.x + box.width < x)
+                    verify(box.y >= 0 && box.y + box.height <= row.height)
+                    verify(findChild(row, "storySource").width > 0)
+                    // A dark icon stays distinct from a dark row because of its light frame.
+                    verify(Style.luminance(box.color) > 0.7)
+                    row.destroy()
+                }
+            } finally {
+                App.settings.compactList = false
+                TestSeed.setTheme(true, 12)
+                preview = ""
+            }
         }
     }
 }

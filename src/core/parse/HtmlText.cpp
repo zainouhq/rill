@@ -152,6 +152,7 @@ Link linkAttributes(QStringView attributes) {
         else if (key == u"type") link.type = value;
         else if (key == u"href") link.href = value;
         else if (key == u"title") link.title = value;
+        else if (key == u"sizes") link.sizes = value;
     }
     return link;
 }
