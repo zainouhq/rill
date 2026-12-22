@@ -11,8 +11,8 @@ no_qt() {      # apart from the AppImage's own, while it runs extracted
 }
 
 # What a desktop provides and the AppImage therefore leaves out: the C++ runtime, the X11 and Wayland client
-# libraries, the graphics and sound interfaces, fonts, NSS, D-Bus and Kerberos. Every package here is part of a
-# stock Ubuntu 24.04 desktop. libxcb-cursor0 is not, so the AppImage has to bring that library.
+# libraries, the graphics and sound interfaces, fonts, NSS, D-Bus and Kerberos. Every package here is on the
+# Ubuntu 24.04 desktop image. libxcb-cursor0 is not, so the AppImage has to bring that library.
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends \
@@ -34,7 +34,8 @@ unpacked=$(mktemp -d)
 (cd "$unpacked" && "$app" --appimage-extract >/dev/null)
 for binary in bin/rill libexec/QtWebEngineProcess libexec/rill/rill-browser-host plugins/platforms/libq{xcb,wayland,offscreen}.so; do
     test -e "$unpacked/squashfs-root/usr/$binary"
-    if ldd "$unpacked/squashfs-root/usr/$binary" | grep 'not found'; then echo "$binary misses a library" >&2; exit 1; fi
+    libraries=$(ldd "$unpacked/squashfs-root/usr/$binary")
+    if grep 'not found' <<< "$libraries"; then echo "$binary misses a library" >&2; exit 1; fi
 done
 rm -rf "$unpacked"
 bash packaging/first-start.sh "$app"

@@ -38,7 +38,7 @@ test -s "$appdir/usr/share/licenses/rill/LICENSE"
 for platform in wayland xcb offscreen; do
     test -s "$appdir/usr/plugins/platforms/libq$platform.so"
 done
-# Qt's X11 plugin needs this library, which a stock Ubuntu desktop lacks. Its own dependencies are there.
+# Qt's X11 plugin needs this library, which the Ubuntu 24.04 desktop image lacks. Its own dependencies are there.
 install -m644 /usr/lib/x86_64-linux-gnu/libxcb-cursor.so.0 "$appdir/usr/lib/"
 install -Dm644 /usr/share/doc/libxcb-cursor0/copyright "$appdir/usr/share/licenses/xcb-util-cursor/LICENSE"
 # Starts Rill, or its browser host for install.sh --appimage.

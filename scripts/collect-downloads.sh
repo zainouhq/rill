@@ -5,6 +5,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 fail() { echo "collect-downloads: $1" >&2; exit 1; }
 out=build/downloads
+# An older set must not pass for this one if it is refused.
+rm -rf "$out"
 
 for part in appimage arch; do
     [[ -s build/$part/dist/SHA256SUMS ]] || fail "build/$part/dist has no finished build"
@@ -14,7 +16,6 @@ done
 commit=$(<build/appimage/commit)
 [[ $commit == "$(<build/arch/commit)" ]] || fail "the AppImage is from $commit and the Arch package from $(<build/arch/commit)"
 
-rm -rf "$out"
 mkdir -p "$out"
 for part in appimage arch; do
     find "build/$part/dist" -type f ! -name SHA256SUMS -exec cp -t "$out" {} +

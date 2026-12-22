@@ -5,9 +5,10 @@
 # outside those containers with rootless Podman or Docker. Files go in and screenshots come out as tar streams,
 # because the Forgejo runner cannot mount its checkout.
 set -euo pipefail
-cd "$(dirname "$0")/.."
-downloads=$(realpath "${1:-build/downloads}")
-screenshots=${2:-}
+root=$(cd "$(dirname "$0")/.." && pwd)
+downloads=$(realpath "${1:-$root/build/downloads}")
+screenshots=${2:+$(realpath -m "$2")}
+cd "$root"
 engine=${CONTAINER_ENGINE:-$(command -v podman || command -v docker)} || { echo "Install Podman or Docker" >&2; exit 1; }
 arch_image=docker.io/library/archlinux:base-20261220.0.641360
 ubuntu_image=docker.io/library/ubuntu:24.04
