@@ -367,6 +367,21 @@ void SidebarModel::rebuild() {
     const auto sameSlot = [](const Row& a, const Row& b) {
         return a.kind == b.kind && a.itemId == b.itemId && a.accountId == b.accountId && a.viewKind == b.viewKind && a.depth == b.depth;
     };
+    // Keep an ordinary expansion incremental if the rows outside the folder still line up.
+    // A feed moved in from elsewhere must disappear from its old slot in the same update.
+    const int added = rows.size() - m_rows.size();
+    if (added > 0) {
+        for (int i = 0; i < m_rows.size() && sameSlot(rows[i], m_rows[i]); ++i) {
+            if (m_rows[i].expanded || !rows[i].expanded) continue;
+            const int first = i + 1;
+            if (!std::equal(m_rows.cbegin() + first, m_rows.cend(), rows.cbegin() + first + added, sameSlot)) break;
+            beginInsertRows({}, first, first + added - 1);
+            m_rows.insert(first, added, Row{});
+            std::copy_n(rows.cbegin() + first, added, m_rows.begin() + first);
+            endInsertRows();
+            break;
+        }
+    }
     if (rows.size() != m_rows.size() || !std::equal(rows.cbegin(), rows.cend(), m_rows.cbegin(), sameSlot)) {
         beginResetModel();
         m_rows = std::move(rows);
@@ -420,17 +435,12 @@ void SidebarModel::toggleFolder(const QVariant& folderIdValue) {
         m_collapsed.insert(folderId);
         m_rows[folderRow].expanded = false;
     } else {
-        QList<Row> children;
-        appendChildren(children, m_store.subscriptions(folder.accountId), folderId, folder.depth + 1);
-        const auto counts = m_store.unreadCounts(m_includeHidden);   // feeds and folders only
-        for (auto& r : children) r.unread = countFor(r, counts);
-        if (!children.isEmpty()) {
-            beginInsertRows({}, folderRow + 1, folderRow + children.size());
-            for (int i = 0; i < children.size(); ++i) m_rows.insert(folderRow + 1 + i, children[i]);
-            endInsertRows();
-        }
+        // Read the whole tree and its counts together, including any external moves.
         m_collapsed.remove(folderId);
-        m_rows[folderRow].expanded = true;
+        rebuild();
+        const int row = rowForView(int(ViewKind::Folder), folderId);
+        if (row >= 0 && !m_rows[row].expanded) m_collapsed.insert(folderId); // read failed
+        return;
     }
     emit dataChanged(index(folderRow), index(folderRow), {ExpandedRole});
 }
