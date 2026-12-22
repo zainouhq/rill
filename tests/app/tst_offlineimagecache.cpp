@@ -164,7 +164,7 @@ private slots:
         QTest::newRow("dash comment") << u"<!--->" + textarea + visible << QString();
         QTest::newRow("bang comment") << u"<!-- text --!>" + textarea + visible << QString();
         // A quote in <?...>, <!...> or </ ...> does not hide the '>' that ends it.
-        for (const QString& open : {u"<?x"_s, u"<!x"_s, u"</ x"_s})
+        for (const QString& open : {u"<?x"_s, u"<!x"_s, u"</ x"_s, u"</é"_s})
             QTest::newRow(qPrintable("quote after " + open))
                 << open + u" y=\"><textarea>\"><img src='/img/a.gif'></textarea>" + visible << QString();
         // Plaintext runs to EOF, even past a literal end tag. The same page's reader HTML is parsed next.
@@ -175,6 +175,9 @@ private slots:
         QTest::newRow("nested SVG") << u"<svg><foreignObject><svg><title/></svg><template/>"
                                        u"<img src='/img/a.gif'></template></foreignObject><title/></svg>"_s
                                        + visible << QString();
+        QTest::newRow("unclosed foreignObject") << u"<svg><foreignObject></svg></foreignObject>"
+                                                   u"<textarea/><img src='/img/a.gif'></textarea>"_s
+                                                   + visible << QString();
     }
 
     void downloadsOnlyVisibleImages() {
