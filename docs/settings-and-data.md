@@ -66,7 +66,7 @@ back to the default.
 | `reading/bionic` | `false` | Bionic Reading |
 | `ui/reduceMotion` | `false` | turn off animations |
 | `filters/showHidden` | `false` | list articles that hide rules match |
-| `ui/compactList` | `false` | compact article list |
+| `ui/compactList` | `false` | the Ultra-compact article list (Settings → General → List density) |
 | `ui/viewMode` | `1` | `0` All, `1` Unread, `2` Starred |
 | `ui/accountsWidth` | `180` | 140–260 px |
 | `ui/sidebarWidth` | `240` | 180–360 px |
@@ -116,4 +116,3 @@ If you need to restore the previous version, quit Rill, move the current databas
 and its companion files aside, and copy the complete backup set back to its
 original location. Start the previous Rill version with that database. Changes
 made after the backup will remain in the files you set aside.
-

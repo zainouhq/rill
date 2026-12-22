@@ -35,10 +35,11 @@ scripts/readme-media.sh
 ```
 
 The first command builds the Arch package of the checked-out commit. The second runs the packaged program in a
-container without a network and writes the four files into this folder. The first run downloads the packages for the
-container's image. Its desktop, Hyprland on a screen that exists
-only in memory, has nothing of yours on it. To take only some of them, or to put them elsewhere, name the folder and
-then `light`, `dark`, `narrow` or `recording` (which makes `workflow.webp`). If one fails, its log is left beside them:
+container without a network and writes the four files into this folder. Its desktop, Hyprland on a screen that exists
+only in memory, has nothing of yours on it. The first run downloads the packages for the container's image.
+
+To take only some of them, or to put them elsewhere, name the folder and then `light`, `dark`, `narrow` or `recording`
+(which makes `workflow.webp`). If one of them fails, its log is left in the folder:
 
 ```bash
 scripts/readme-media.sh build/media dark recording

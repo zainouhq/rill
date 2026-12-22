@@ -15,8 +15,16 @@ git clone https://github.com/zainouhq/rill && cd rill
 makepkg -si
 ```
 
-Open Rill from the Omarchy menu (`Super+Space`, then type Rill), or run `rill` in a terminal. To update it, run
-`git pull` and `makepkg -si` in the same folder. `sudo pacman -R rill-reader` removes it.
+Open Rill from the Omarchy menu (`Super+Space`, then type Rill), or run `rill` in a terminal.
+
+To update it, run this in the same folder. The first command undoes the version number that `makepkg` writes into
+`PKGBUILD`.
+
+```bash
+git restore PKGBUILD && git pull && makepkg -si
+```
+
+`sudo pacman -R rill-reader` removes Rill and keeps your library.
 
 There is no published release yet, so on every system you build Rill from source:
 
@@ -64,8 +72,9 @@ The recording takes half a minute and repeats. [The same steps in words](docs/me
 ## Read Later
 
 `L` saves the article you are reading, and `Ctrl+L` saves any page by its address. Rill keeps the page's text on your
-computer, so you can read it without a connection. If it cannot get the text, it saves the link and says so. You can tag saved articles, highlight passages and add notes.
-On Linux, a [browser extension](docs/browser.md) saves the tab you are looking at.
+computer, so you can read it without a connection. If it cannot get the text, it saves the link and says so. You can
+tag saved articles, highlight passages and add notes. On Linux, a [browser extension](docs/browser.md) saves the tab
+you are looking at.
 
 Read Later stays on this computer. It does not sync to your other computers or to FreshRSS or Miniflux.
 
