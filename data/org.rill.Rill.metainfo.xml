@@ -10,7 +10,7 @@
   </description>
   <launchable type="desktop-id">rill.desktop</launchable>
   <provides><binary>rill</binary></provides>
-  <url type="homepage">https://github.com/zainou/rill</url>
+  <url type="homepage">https://github.com/zainouhq/rill</url>
   <developer id="com.zainou">
     <name>Peter Baricic</name>
   </developer>

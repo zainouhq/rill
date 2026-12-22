@@ -10,7 +10,7 @@ pkgver=0.1.0
 pkgrel=1
 pkgdesc="Keyboard-first RSS reader for Omarchy with FreshRSS sync"
 arch=('x86_64')
-url="https://github.com/zainou/rill"
+url="https://github.com/zainouhq/rill"
 license=('MIT' 'Apache-2.0')    # Rill, and the bundled Readability.js
 depends=('qt6-base>=6.9' 'qt6-declarative>=6.9' 'qt6-webengine>=6.9' 'qt6-svg>=6.9'
          'qt6-wayland' 'fontconfig' 'hicolor-icon-theme')
