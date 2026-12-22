@@ -11,7 +11,7 @@ namespace {
 // The result may be destroyed without running the UI continuation at shutdown.
 // Keep ownership of the new slot until the database or explicit cleanup takes it.
 struct StagedKey {
-    std::shared_ptr<MinifluxKeyring> keys;
+    std::shared_ptr<Keyring> keys;
     QString slot;
     ~StagedKey() { if (keys) keys->remove(slot); }
 };

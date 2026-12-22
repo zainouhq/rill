@@ -4,7 +4,7 @@
 #include <QMutex>
 #include <atomic>
 
-struct FakeKeyring : rill::MinifluxKeyring {
+struct FakeKeyring : rill::Keyring {
     QMutex mutex;
     QHash<QString, QByteArray> data;
     QHash<QString, QByteArray> values() { QMutexLocker lock(&mutex); return data; }

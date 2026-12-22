@@ -31,7 +31,7 @@ bool completeList(const QJsonDocument& document) {
 }
 }
 
-MinifluxSource::MinifluxSource(const Store& store, AccountRecord account, std::shared_ptr<MinifluxKeyring> keys, QObject* parent)
+MinifluxSource::MinifluxSource(const Store& store, AccountRecord account, std::shared_ptr<Keyring> keys, QObject* parent)
     : Source(parent), m_store(store), m_version(store.dataVersion()), m_account(std::move(account)), m_keys(std::move(keys)) {
     m_client.setRequestGuard([this] { return isCurrent(); });
     connect(&store, &Store::accountsChanged, this, [this] {

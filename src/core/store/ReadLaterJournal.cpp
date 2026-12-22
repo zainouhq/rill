@@ -41,7 +41,8 @@ std::function<qint64()> Store::setReadLaterClock(std::function<qint64()> clock) 
 bool Store::loadReadLaterDevice(std::optional<ReadLaterSyncState>& out) const {
     out.reset();
     QSqlQuery q(m_db);
-    q.prepare("SELECT device, seq, published, hlc_ms, hlc_counter FROM readlater_sync_device WHERE id = 1");
+    q.prepare("SELECT device, seq, published, hlc_ms, hlc_counter, installation, snapshot, pending_snapshot, head_dirty, "
+              "head_written, head_etag, snapshot_due FROM readlater_sync_device WHERE id = 1");
     if (!exec(q, "readLaterDevice")) return false;
     if (!q.next()) return !q.lastError().isValid();
     ReadLaterSyncState s;
@@ -50,14 +51,27 @@ bool Store::loadReadLaterDevice(std::optional<ReadLaterSyncState>& out) const {
     s.published = q.value(2).toLongLong();
     s.clock.ms = q.value(3).toLongLong();
     s.clock.counter = q.value(4).toLongLong();
+    s.installation = q.value(5).toString();
+    s.snapshot = q.value(6).toString();
+    s.pendingSnapshot = q.value(7).toString();
+    s.headDirty = q.value(8).toBool();
+    s.headWritten = q.value(9).toBool();
+    s.headEtag = q.value(10).toString();
+    s.snapshotDue = q.value(11).toBool();
     out = std::move(s);
     return true;
 }
 
 bool Store::saveReadLaterDevice(const ReadLaterSyncState& d) {
     QSqlQuery q(m_db);
-    q.prepare("UPDATE readlater_sync_device SET seq = ?, published = ?, hlc_ms = ?, hlc_counter = ? WHERE id = 1");
-    q.addBindValue(d.seq); q.addBindValue(d.published); q.addBindValue(d.clock.ms); q.addBindValue(d.clock.counter);
+    q.prepare("UPDATE readlater_sync_device SET device = ?, seq = ?, published = ?, hlc_ms = ?, hlc_counter = ?, "
+              "installation = ?, snapshot = ?, pending_snapshot = ?, head_dirty = ?, head_written = ?, head_etag = ?, "
+              "snapshot_due = ? WHERE id = 1");
+    q.addBindValue(d.device); q.addBindValue(d.seq); q.addBindValue(d.published);
+    q.addBindValue(d.clock.ms); q.addBindValue(d.clock.counter);
+    q.addBindValue(notNull(d.installation)); q.addBindValue(notNull(d.snapshot)); q.addBindValue(notNull(d.pendingSnapshot));
+    q.addBindValue(d.headDirty ? 1 : 0); q.addBindValue(d.headWritten ? 1 : 0); q.addBindValue(notNull(d.headEtag));
+    q.addBindValue(d.snapshotDue ? 1 : 0);
     return exec(q, "saveReadLaterDevice") && q.numRowsAffected() == 1;
 }
 
@@ -281,8 +295,10 @@ bool Store::journalReadLaterLink(ReadLaterSyncState& device, Library& library, c
         if (refused) { journaled = false; return true; }
         item = alive();
     }
-    // Saved again since: the list order follows the last save, and a save marks it unread.
-    if (item && last > item->lastSavedAt) {
+    // Saved again since: the list order follows the last save, and a save marks it unread. The row shows
+    // the last save's time, so any other time is a new save, also one by a clock that runs behind: a
+    // delete elsewhere that never saw it must not take the link.
+    if (item && local->published != item->lastSavedAt / 1000) {
         if (!send(saveOp(library, url, local->uid, std::nullopt, last))) return false;
         if (refused) { journaled = false; return true; }
         item = alive();
@@ -606,6 +622,14 @@ std::optional<ReadLaterSyncState> Store::readLaterSyncState() const {
     if (!exec(q, "readLaterSyncState/context")) return std::nullopt;
     while (q.next()) device->context[q.value(0).toString()] = q.value(1).toLongLong();
     if (q.lastError().isValid()) return std::nullopt;
+    for (auto [sql, into] : {std::pair{"SELECT device, name FROM readlater_sync_snapshots", &device->joined},
+                             std::pair{"SELECT device, etag FROM readlater_sync_heads", &device->heads}}) {
+        QSqlQuery names(m_db);
+        names.prepare(QLatin1String(sql));
+        if (!exec(names, "readLaterSyncState/devices")) return std::nullopt;
+        while (names.next()) into->insert(names.value(0).toString(), names.value(1).toString());
+        if (names.lastError().isValid()) return std::nullopt;
+    }
     return device;
 }
 
@@ -625,7 +649,13 @@ std::optional<ReadLaterOutgoing> Store::readLaterOutgoing(int maxOps) {
         q.prepare("SELECT seq, op FROM readlater_sync_outbox ORDER BY seq LIMIT ?");
         q.addBindValue(std::min(maxOps, kSegmentMaxOps));
         ok = exec(q, "readLaterOutgoing");
-        while (ok && q.next()) ops << objectOf(q.value(1).toString());
+        qint64 text = 0;
+        while (ok && q.next()) {
+            const QString op = q.value(1).toString();
+            text += op.size();
+            if (!ops.isEmpty() && text > kSegmentMaxText) break;
+            ops << objectOf(op);
+        }
         ok = ok && !q.lastError().isValid();
     }
     if (!endBulk(ok) || !ok || !device) return std::nullopt;
@@ -646,7 +676,7 @@ bool Store::markReadLaterPublished(qint64 last) {
         QSqlQuery drop(m_db), mark(m_db);
         drop.prepare("DELETE FROM readlater_sync_outbox WHERE seq <= ?");
         drop.addBindValue(last);
-        mark.prepare("UPDATE readlater_sync_device SET published = MAX(published, ?) WHERE id = 1");
+        mark.prepare("UPDATE readlater_sync_device SET published = MAX(published, ?), head_dirty = 1 WHERE id = 1");
         mark.addBindValue(last);
         ok = exec(drop, "markReadLaterPublished") && exec(mark, "markReadLaterPublished/device");
     }
@@ -685,14 +715,14 @@ ReadLaterApply Store::applyReadLaterSegment(const QString& device, const QByteAr
         if (!ok) result.error = QStringLiteral("Could not read the library.");
         return result;
     }
-    // Another device cannot have seen ops this library never made: such a file comes from a second
+    // Another device cannot have seen ops this library never published: such a file comes from a second
     // installation using this device id (a copied profile, a restored backup), and applying its
-    // deletes or replacements would discard this library's later edits.
+    // deletes or replacements would discard this library's unsent edits.
     for (const auto& op : segment.ops) {
-        if (highestSeqOf(op, self->device) > self->seq) {
+        if (highestSeqOf(op, self->device) > self->published) {
             endBulk(true);
-            return refused(Refusal::Invalid, QStringLiteral("%1 has seen ops of this library that it never made: another "
-                                                            "installation uses the device id %2.")
+            return refused(Refusal::Duplicate, QStringLiteral("%1 has seen ops of this library that it never published: "
+                                                              "another installation uses the device id %2.")
                                                  .arg(segmentName(segment.first, segment.last), self->device));
         }
     }
@@ -725,6 +755,7 @@ ReadLaterApply Store::applyReadLaterSegment(const QString& device, const QByteAr
         changed.insert(op.value("url").toString());
         ++result.applied;
     }
+    if (result.applied > 0) self->headDirty = true;       // the others learn what this device has applied
     ok = ok && writeReadLaterRecords(library, changed) && writeReadLaterLabelsAndContext(library, before)
          && saveReadLaterDevice(*self);
     for (const QString& url : changed)
@@ -748,27 +779,40 @@ static QSet<QString> changedLinks(const Library& before, const Library& after) {
 }
 
 ReadLaterApply Store::joinReadLaterSnapshot(const QString& device, const QString& name, const QByteArray& data) {
+    return joinReadLater(device, name, data, false);
+}
+
+ReadLaterApply Store::adoptReadLaterSnapshot(const QString& name, const QByteArray& data) {
+    std::optional<ReadLaterSyncState> self;
+    if (!m_readLaterJournal || !loadReadLaterDevice(self) || !self)
+        return refused(Refusal::Invalid, QStringLiteral("Read Later sync is off."));
+    return joinReadLater(self->device, name, data, true);
+}
+
+ReadLaterApply Store::joinReadLater(const QString& device, const QString& name, const QByteArray& data, bool adopt) {
     if (!m_readLaterJournal) return refused(Refusal::Invalid, QStringLiteral("This library cannot sync."));
     if (!validDeviceId(device)) return refused(Refusal::Invalid, QStringLiteral("Invalid device id."));
     // The name carries a hash of the bytes: other bytes under it are a damaged or unfinished upload.
+    // Decoded first all the same, to tell a newer Rill's file from a damaged one.
+    const auto decoded = decodeSnapshot(data, device, adopt ? std::nullopt : std::optional<qint64>(readLaterNow()));
+    if (decoded.refusal == Refusal::Newer) return refused(decoded.refusal, decoded.error);
     if (!snapshotNameMatches(name, data))
         return refused(Refusal::Unreadable, QStringLiteral("%1 does not match its name.").arg(name));
-    const auto decoded = decodeSnapshot(data, device, readLaterNow());
     if (!decoded.ok()) return refused(decoded.refusal, decoded.error);
     if (!beginBulk(true)) return refused(Refusal::None, QStringLiteral("Could not write the library."));
     std::optional<ReadLaterSyncState> self;
     bool ok = journalReadLaterChanges() && loadReadLaterDevice(self);
     const auto waiting = ok ? readLaterMarks() : std::nullopt;
     ok = ok && waiting.has_value();
-    if (ok && (!self || self->device == device)) {
+    if (ok && (!self || (self->device == device) != adopt)) {
         endBulk(true);
         return refused(Refusal::Invalid, self ? QStringLiteral("A snapshot under this library's own device id is never joined.")
                                               : QStringLiteral("Read Later sync is off."));
     }
-    if (ok && highestSeqOf(decoded.snapshot.library, self->device) > self->seq) {
+    if (ok && highestSeqOf(decoded.snapshot.library, self->device) > self->published) {
         endBulk(true);
-        return refused(Refusal::Invalid, QStringLiteral("%1 has seen ops of this library that it never made: another "
-                                                        "installation uses the device id %2.").arg(name, self->device));
+        return refused(Refusal::Duplicate, QStringLiteral("%1 has seen ops of this library that it never published: another "
+                                                          "installation uses the device id %2.").arg(name, self->device));
     }
     Library library;
     bool unreadable = false;
@@ -785,12 +829,21 @@ ReadLaterApply Store::joinReadLaterSnapshot(const QString& device, const QString
         // Joining also brings this device's clock up to the snapshot writer's: otherwise a device
         // whose clock runs behind would order its next edits before what it has just seen.
         self->clock.observe(decoded.snapshot.hlcMs, decoded.snapshot.hlcCounter);
-        QSqlQuery joinedName(m_db);
-        joinedName.prepare("INSERT OR REPLACE INTO readlater_sync_snapshots(device, name) VALUES (?, ?)");
-        joinedName.addBindValue(device);
-        joinedName.addBindValue(name);
+        self->headDirty = true;
+        if (adopt) {
+            self->snapshot = name;
+            self->pendingSnapshot.clear();
+            self->snapshotDue = false;
+        }
         ok = writeReadLaterRecords(joined, changed) && writeReadLaterLabelsAndContext(joined, library)
-             && saveReadLaterDevice(*self) && exec(joinedName, "joinReadLaterSnapshot/name");
+             && saveReadLaterDevice(*self);
+        if (ok && !adopt) {
+            QSqlQuery joinedName(m_db);
+            joinedName.prepare("INSERT OR REPLACE INTO readlater_sync_snapshots(device, name) VALUES (?, ?)");
+            joinedName.addBindValue(device);
+            joinedName.addBindValue(name);
+            ok = exec(joinedName, "joinReadLaterSnapshot/name");
+        }
         for (const QString& url : changed)
             if (ok && !waiting->contains(url)) ok = materializeReadLater(joined, url, &library);
         ok = ok && clearReadLaterMarks(*waiting);
@@ -800,18 +853,15 @@ ReadLaterApply Store::joinReadLaterSnapshot(const QString& device, const QString
     return result;
 }
 
-std::optional<ReadLaterOutgoing> Store::compactReadLater(qint64 retentionMs) {
+std::optional<ReadLaterOutgoing> Store::prepareReadLaterSnapshot(qint64 maxBytes, qint64 retentionMs) {
     if (!m_readLaterJournal || !beginBulk(true)) return std::nullopt;
     std::optional<ReadLaterSyncState> self;
     bool ok = journalReadLaterChanges() && loadReadLaterDevice(self) && self.has_value();
-    const auto waiting = ok ? readLaterMarks() : std::nullopt;
-    ok = ok && waiting.has_value();
     if (ok) {
         // A snapshot covering unpublished ops would show other devices dots they cannot have.
-        QSqlQuery pending(m_db);
-        pending.prepare("SELECT 1 FROM readlater_sync_outbox LIMIT 1");
-        if (!exec(pending, "compactReadLater/outbox")) ok = false;
-        else if (pending.next()) {
+        const auto unsent = readLaterUnsent();
+        if (!unsent) ok = false;
+        else if (*unsent) {
             endBulk(true);          // refused, not failed
             return std::nullopt;
         }
@@ -820,17 +870,200 @@ std::optional<ReadLaterOutgoing> Store::compactReadLater(qint64 retentionMs) {
     ok = ok && loadReadLaterLibrary(library, nullptr);
     ReadLaterOutgoing out;
     if (ok) {
-        const Library compacted = compact(library, readLaterNow(), retentionMs);
-        const QSet<QString> changed = changedLinks(library, compacted);
-        ok = writeReadLaterRecords(compacted, changed) && writeReadLaterLabelsAndContext(compacted, library);
-        for (const QString& url : changed)
-            if (ok && !waiting->contains(url)) ok = materializeReadLater(compacted, url, &library);
-        ok = ok && clearReadLaterMarks(*waiting);
         out.last = self->seq;
-        out.data = encodeSnapshot(self->device, compacted, self->clock.ms, self->clock.counter);
-        out.name = snapshotName(self->seq, out.data);
+        out.data = encodeSnapshot(self->device, compact(library, readLaterNow(), retentionMs), self->clock.ms, self->clock.counter);
+        if (out.data.size() > maxBytes) {
+            out.data.clear();
+        } else {
+            out.name = snapshotName(self->seq, out.data);
+            self->pendingSnapshot = out.name;
+            ok = saveReadLaterDevice(*self);
+        }
     }
     if (!endBulk(ok) || !ok) return std::nullopt;
+    return out;
+}
+
+// One change to the device's own row, in its own transaction.
+bool Store::updateReadLaterDevice(const std::function<void(ReadLaterSyncState&)>& change) {
+    if (!m_readLaterJournal || !beginBulk(true)) return false;
+    std::optional<ReadLaterSyncState> self;
+    bool ok = loadReadLaterDevice(self) && self.has_value();
+    if (ok) {
+        change(*self);
+        ok = saveReadLaterDevice(*self);
+    }
+    return endBulk(ok) && ok;
+}
+
+bool Store::forgetReadLaterSnapshot() {
+    return updateReadLaterDevice([](ReadLaterSyncState& self) { self.pendingSnapshot.clear(); });
+}
+
+bool Store::setReadLaterHeadWritten(const QString& etag) {
+    return updateReadLaterDevice([&](ReadLaterSyncState& self) {
+        self.headEtag = etag;
+        self.headWritten = true;
+        self.headDirty = false;
+    });
+}
+
+bool Store::markReadLaterFilesLost() {
+    return updateReadLaterDevice([](ReadLaterSyncState& self) {
+        self.snapshot.clear();          // announcing a file that is gone would keep readers waiting for it
+        self.headEtag.clear();
+        self.headDirty = true;
+        self.snapshotDue = true;
+    });
+}
+
+bool Store::setReadLaterInstallation(const QString& installation) {
+    return updateReadLaterDevice([&](ReadLaterSyncState& self) { self.installation = installation; });
+}
+
+std::optional<QList<QJsonObject>> Store::readLaterOutbox() const {
+    QSqlQuery q(m_db);
+    q.prepare("SELECT op FROM readlater_sync_outbox ORDER BY seq");
+    if (!exec(q, "readLaterOutbox")) return std::nullopt;
+    QList<QJsonObject> out;
+    while (q.next()) out << objectOf(q.value(0).toString());
+    if (q.lastError().isValid()) return std::nullopt;
+    return out;
+}
+
+std::optional<qint64> Store::readLaterUnsent() const {
+    QSqlQuery q(m_db);
+    q.prepare("SELECT COUNT(*) FROM readlater_sync_outbox");
+    if (!exec(q, "readLaterUnsent") || !q.next()) return std::nullopt;
+    return q.value(0).toLongLong();
+}
+
+bool Store::setReadLaterHeadSeen(const QString& device, const QString& etag) {
+    if (!m_readLaterJournal || !beginBulk(true)) return false;
+    QSqlQuery q(m_db);
+    if (etag.isEmpty()) {
+        q.prepare("DELETE FROM readlater_sync_heads WHERE device = ?");
+        q.addBindValue(device);
+    } else {
+        q.prepare("INSERT OR REPLACE INTO readlater_sync_heads(device, etag) VALUES (?, ?)");
+        q.addBindValue(device); q.addBindValue(etag);
+    }
+    const bool ok = exec(q, "setReadLaterHeadSeen");
+    return endBulk(ok) && ok;
+}
+
+bool Store::replaceReadLaterDevice(const QString& deviceId, const QString& installation) {
+    if (!m_readLaterJournal || !validDeviceId(deviceId) || !beginBulk(true)) return false;
+    std::optional<ReadLaterSyncState> self;
+    Library library;
+    bool ok = journalReadLaterChanges() && loadReadLaterDevice(self) && self && loadReadLaterLibrary(library, nullptr)
+              && !library.ctx.count(deviceId);
+    const auto outbox = ok ? readLaterOutbox() : std::nullopt;
+    ok = ok && outbox.has_value();
+    if (ok) {
+        const Renumbering change{self->device, self->published, deviceId};
+        const Library after = renumbered(library, change);
+        QSqlQuery clear(m_db), put(m_db), context(m_db);
+        clear.prepare("DELETE FROM readlater_sync_outbox");
+        put.prepare("INSERT INTO readlater_sync_outbox(seq, op) VALUES (?, ?)");
+        // The old id's entry can only shrink to what it published, which writing the context leaves alone.
+        context.prepare("DELETE FROM readlater_sync_context WHERE device = ?");
+        context.addBindValue(self->device);
+        Library before = library;
+        before.ctx.erase(self->device);
+        ok = exec(clear, "replaceReadLaterDevice/outbox") && exec(context, "replaceReadLaterDevice/context")
+             && writeReadLaterRecords(after, changedLinks(library, after)) && writeReadLaterLabelsAndContext(after, before);
+        qint64 seq = 0;
+        for (const auto& op : *outbox) {
+            put.addBindValue(++seq);
+            put.addBindValue(textOf(renumbered(op, change)));
+            if (ok) ok = exec(put, "replaceReadLaterDevice/op");
+        }
+        self->device = deviceId;
+        self->installation = installation;
+        self->seq = seq;
+        self->published = 0;
+        self->snapshot.clear();
+        self->pendingSnapshot.clear();
+        self->headEtag.clear();
+        self->headWritten = false;
+        self->headDirty = true;          // snapshotDue stays: files still missing there are still missing
+        ok = ok && saveReadLaterDevice(*self);
+    }
+    return endBulk(ok) && ok;
+}
+
+// ---- the location ---------------------------------------------------------------------------------
+
+std::optional<ReadLaterLocation> Store::readLaterLocation() const {
+    if (!m_readLaterJournal) return std::nullopt;
+    QSqlQuery q(m_db);
+    q.prepare("SELECT endpoint, username, secret_ref, connected_at, last_success FROM readlater_sync_location WHERE id = 1");
+    if (!exec(q, "readLaterLocation") || !q.next()) return std::nullopt;
+    return ReadLaterLocation{q.value(0).toString(), q.value(1).toString(), q.value(2).toString(),
+                             q.value(3).toLongLong(), q.value(4).toLongLong()};
+}
+
+bool Store::connectReadLater(const ReadLaterLocation& location, const QString& deviceId, const QString& installation) {
+    if (!m_readLaterJournal || !beginBulk(true)) return false;
+    std::optional<ReadLaterSyncState> self;
+    bool ok = loadReadLaterDevice(self);
+    if (ok && !self) {
+        ok = enableReadLaterSync(deviceId) && loadReadLaterDevice(self) && self;
+        if (ok) self->installation = installation;
+    }
+    if (ok) {
+        // ETags belong to the files of one location. The rest stays: what this library has applied and
+        // published is true wherever it goes, and files missing at this location are written again.
+        self->headEtag.clear();
+        self->headDirty = true;
+        ok = saveReadLaterDevice(*self);
+    }
+    if (ok) {
+        QSqlQuery heads(m_db), put(m_db);
+        heads.prepare("DELETE FROM readlater_sync_heads");
+        put.prepare("INSERT OR REPLACE INTO readlater_sync_location(id, endpoint, username, secret_ref, connected_at, last_success) "
+                    "VALUES (1, ?, ?, ?, ?, ?)");
+        put.addBindValue(location.endpoint); put.addBindValue(location.username); put.addBindValue(location.secretRef);
+        put.addBindValue(location.connectedAt); put.addBindValue(location.lastSuccess);
+        ok = exec(heads, "connectReadLater/heads") && exec(put, "connectReadLater");
+    }
+    return endBulk(ok) && ok;
+}
+
+bool Store::disconnectReadLater() {
+    if (!m_readLaterJournal || !beginBulk(true)) return false;
+    QSqlQuery q(m_db);
+    q.prepare("DELETE FROM readlater_sync_location");
+    const bool ok = exec(q, "disconnectReadLater");
+    return endBulk(ok) && ok;
+}
+
+bool Store::setReadLaterSecret(const QString& secretRef) {
+    if (!m_readLaterJournal || !beginBulk(true)) return false;
+    QSqlQuery q(m_db);
+    q.prepare("UPDATE readlater_sync_location SET secret_ref = ? WHERE id = 1");
+    q.addBindValue(secretRef);
+    const bool ok = exec(q, "setReadLaterSecret") && q.numRowsAffected() == 1;
+    return endBulk(ok) && ok;
+}
+
+bool Store::setReadLaterSynced(qint64 at) {
+    if (!m_readLaterJournal || !beginBulk(true)) return false;
+    QSqlQuery q(m_db);
+    q.prepare("UPDATE readlater_sync_location SET last_success = ? WHERE id = 1");
+    q.addBindValue(at);
+    const bool ok = exec(q, "setReadLaterSynced");
+    return endBulk(ok) && ok;
+}
+
+std::optional<QSet<QString>> Store::readLaterLinks() const {
+    QSqlQuery q(m_db);
+    q.prepare("SELECT a.guid FROM articles a JOIN saved_items s ON s.article_id = a.id");
+    if (!exec(q, "readLaterLinks")) return std::nullopt;
+    QSet<QString> out;
+    while (q.next()) out.insert(q.value(0).toString());
+    if (q.lastError().isValid()) return std::nullopt;
     return out;
 }
 

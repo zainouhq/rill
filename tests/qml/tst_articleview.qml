@@ -181,7 +181,7 @@ Item {
                 compare(markedText(h.id), "The same sentence repeats here.")
                 compare(markedParagraphs(h.id), [3])                       // the second occurrence, not the first
                 verify(appJs("getSelection().isCollapsed"))                 // the selection is done with
-                compare(App.setHighlightNote(h.id, "The second one"), "")
+                compare(App.setHighlightNote(h.id, "The second one", ""), "")
                 tryVerify(() => marks().length > 0 && marks().every(m => m.note))
 
                 // Typography and Bionic Reading re-render the same text: the same place, exactly.
@@ -302,11 +302,11 @@ Item {
                 verify(appJs("(() => {const mark=document.querySelectorAll('mark[data-rill-hl]')[1];"
                              + "getSelection().collapse(mark.firstChild, 1); return true})()"))
                 compare(appJs(view.highlightCall("selection()")).marks, [String(second.id)])
-                compare(App.removeHighlight(first.id), "")
+                compare(App.removeHighlight(first.id, ""), "")
                 tryVerify(() => view.highlights.length === 1 && view.highlights[0].id === second.id)
                 compare(marks().length, 1)
                 compare(appJs(view.highlightCall("selection()")).marks, [String(second.id)])
-                compare(App.setHighlightNote(second.id, "Still here"), "")
+                compare(App.setHighlightNote(second.id, "Still here", ""), "")
                 tryVerify(() => view.highlights[0].note === "Still here")
                 verify(marks()[0].note)
                 highlightsSpy.clear()
@@ -327,7 +327,7 @@ Item {
                 const second = App.addHighlight(id, text, text.lastIndexOf("The same"), text.lastIndexOf("The same") + 8)
                 verify(intro.error === "" && second.error === "")
                 tryVerify(() => view.highlights !== null && view.highlights.length === 2, 5000)
-                compare(App.setHighlightNote(second.id, "Note on the second"), "")
+                compare(App.setHighlightNote(second.id, "Note on the second", ""), "")
                 // A highlight the current text cannot hold any more: from an older version.
                 verify(TestSeed.setSavedContent(id, repeated.replace("Intro paragraph text here.", "Different opening text.")))
                 openSaved(id)
@@ -444,6 +444,47 @@ Item {
                 TestSeed.clearReadLater()
             }
         }
+        // Another window, or sync, changes a note while it is being edited or removed here.
+        function test_highlightsDialogKeepsNoteChangedMeanwhile() {
+            const id = savedWith("<p>First passage words.</p>")
+            try {
+                openSaved(id)
+                const text = appJs(App.highlightScript() + ";window.rillHighlights.text().text")
+                const added = App.addHighlight(id, text, 0, 5)
+                compare(added.error, "")
+                compare(App.setHighlightNote(added.id, "Shown", ""), "")
+                tryVerify(() => view.highlights !== null && view.highlights.length === 1, 5000)
+                const note = () => App.highlights(id)[0].note
+                const error = findChild(highlightsDlg, "highlightError")
+                const input = findChild(highlightsDlg, "highlightNoteInput")
+                highlightsDlg.begin(view, added.id)
+                verify(highlightsDlg.editingId !== null)
+                input.text = "Mine"
+                compare(App.setHighlightNote(added.id, "From elsewhere", "Shown"), "")
+                highlightsDlg.saveNote()
+                compare(note(), "From elsewhere")                            // not written over unseen
+                compare(input.text, "Mine")                                  // and nothing typed is lost
+                verify(highlightsDlg.editingId !== null)
+                verify(error.text.indexOf("Save again") > 0)
+                compare(highlightsDlg.currentRow.note, "From elsewhere")
+                highlightsDlg.saveNote()                                     // now seen: replaces it
+                compare(note(), "Mine")
+                compare(highlightsDlg.editingId, null)
+                highlightsDlg.remove()                                       // asks first
+                compare(App.setHighlightNote(added.id, "Later", "Mine"), "")
+                highlightsDlg.remove()
+                compare(App.highlights(id).length, 1)
+                verify(error.text.indexOf("changed meanwhile") > 0)
+                highlightsDlg.remove()                                       // asks again
+                compare(App.highlights(id).length, 1)
+                highlightsDlg.remove()
+                compare(App.highlights(id).length, 0)
+            } finally {
+                highlightsDlg.close()
+                view.articleId = 0
+                TestSeed.clearReadLater()
+            }
+        }
         function test_highlightsDialogKeys() {
             const id = savedWith("<p>First passage words.</p><p>Second passage words.</p><p>Third passage words.</p>")
             try {
@@ -454,7 +495,7 @@ Item {
                 for (const quote of ["First passage", "Second passage", "Third passage"]) {
                     const added = App.addHighlight(id, text, text.indexOf(quote), text.indexOf(quote) + quote.length)
                     compare(added.error, "")
-                    compare(App.setHighlightNote(added.id, "Note on " + quote), "")
+                    compare(App.setHighlightNote(added.id, "Note on " + quote, ""), "")
                 }
                 tryVerify(() => view.highlights !== null && view.highlights.length === 3, 5000)
                 highlightsDlg.begin(view, 0)

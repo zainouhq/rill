@@ -208,14 +208,16 @@ public:
     Q_INVOKABLE QVariant highlights(const QVariant& articleId);
     // {id, error}: highlights text[start, end) of a saved article.
     Q_INVOKABLE QVariantMap addHighlight(const QVariant& articleId, const QString& text, int start, int end);
-    Q_INVOKABLE QString setHighlightNote(const QVariant& highlightId, const QString& note);
-    Q_INVOKABLE QString removeHighlight(const QVariant& highlightId);
+    // `shown`: the note the user saw when they began editing or deleting. When another window or sync
+    // has changed it since, nothing is written and the message says so.
+    Q_INVOKABLE QString setHighlightNote(const QVariant& highlightId, const QString& note, const QString& shown);
+    Q_INVOKABLE QString removeHighlight(const QVariant& highlightId, const QString& shown);
     // What deleting a saved article would take with it: {id, title, tags, highlights, notes}. Empty for any other article.
     Q_INVOKABLE QVariantMap savedArticle(const QVariant& articleId) const;
     // Deletes the article with its tags, highlights and stored images. Answers an error, empty on success.
     Q_INVOKABLE QString removeSavedArticle(const QVariant& articleId);
     Q_INVOKABLE void handleInstanceMessage(const QString& line);
-    void setMinifluxKeyring(std::shared_ptr<rill::MinifluxKeyring> keys) { m_minifluxKeys = std::move(keys); }
+    void setMinifluxKeyring(std::shared_ptr<rill::Keyring> keys) { m_minifluxKeys = std::move(keys); }
     // Today follows this clock's calendar day, in the time zone of the times it returns. The day is
     // checked at its end, every interval in between (a resumed machine or a new time zone) and
     // before each Today count or bulk action.
@@ -371,7 +373,7 @@ private:
     QList<std::function<void()>> m_importEdits;
     QHash<qint64, bool> m_pendingScroll;
     void forgetMinifluxKey(const rill::AccountRecord& account);
-    std::shared_ptr<rill::MinifluxKeyring> m_minifluxKeys = rill::MinifluxKeyring::platform();
+    std::shared_ptr<rill::Keyring> m_minifluxKeys = rill::MinifluxKeyring::platform();
     int m_readerHeadStartMs = 4000;
     int m_readerQueueLimitMs = 10000;
     QHash<qint64, qint64> m_fullTextOfflineUntil;   // account -> when to ask its server for full text again

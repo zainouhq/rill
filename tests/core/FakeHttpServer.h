@@ -1,8 +1,10 @@
 #pragma once
 #include <QHash>
 #include <QObject>
+#include <QSslConfiguration>
 #include <QTcpServer>
 #include <functional>
+#include <memory>
 
 class FakeHttpServer : public QObject {
     Q_OBJECT
@@ -10,10 +12,14 @@ public:
     struct Request { QString method, path, query; QHash<QString, QString> headers; QByteArray body; };
     // streamIntervalMs > 0 sends no Content-Length and then repeats `body` every interval until the
     // client hangs up: an endless stream, like internet radio behind a feed URL.
-    struct Response { int status = 200; QByteArray body; QHash<QString, QString> headers; int streamIntervalMs = 0; };
+    struct Response { int status = 200; QByteArray body; QHash<QString, QString> headers; int streamIntervalMs = 0;
+                      // The connection closes after this many bytes of the body, which the headers
+                      // announce in full; before any answer at all when drop is set.
+                      int cutAfter = -1; bool drop = false; };
     using Handler = std::function<Response(const Request&)>;
 
     explicit FakeHttpServer(QObject* parent = nullptr);
+    explicit FakeHttpServer(const QSslConfiguration& tls, QObject* parent = nullptr);
     QString baseUrl() const;
     void route(const QString& path, Handler h);
     void routeStatic(const QString& path, int status, const QByteArray& body, const QHash<QString, QString>& headers = {});
@@ -28,6 +34,8 @@ public:
 
 private:
     void onNewConnection();
-    QTcpServer m_server;
+    void listen();
+    std::unique_ptr<QTcpServer> m_server;
+    bool m_tls = false;
     QHash<QString, Handler> m_routes;
 };

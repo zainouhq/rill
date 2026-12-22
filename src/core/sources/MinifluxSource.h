@@ -10,7 +10,7 @@ class Store;
 
 class MinifluxSource final : public Source {
 public:
-    MinifluxSource(const Store& store, AccountRecord account, std::shared_ptr<MinifluxKeyring> keys, QObject* parent);
+    MinifluxSource(const Store& store, AccountRecord account, std::shared_ptr<Keyring> keys, QObject* parent);
     // Miniflux marks whole streams read without a cutoff, so mark-all-read
     // queues the explicit entry IDs the user saw instead.
     static SourceCapabilities providerCapabilities() {
@@ -62,7 +62,7 @@ private:
     const Store& m_store;
     std::optional<qint64> m_version;
     AccountRecord m_account;
-    std::shared_ptr<MinifluxKeyring> m_keys;
+    std::shared_ptr<Keyring> m_keys;
     MinifluxClient m_client;
     QSet<QString> m_feeds;
     struct Identity {

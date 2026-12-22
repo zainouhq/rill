@@ -38,6 +38,8 @@ inline constexpr qint64 kDayMs = 24LL * 60 * 60 * 1000;
 inline constexpr qint64 kRetentionMs = 180 * kDayMs;   // tombstones
 inline constexpr qint64 kMaxClockAheadMs = kDayMs;    // an op dated further ahead waits ("not yet")
 inline constexpr int kSegmentMaxOps = 500;
+// A segment is cut once its ops hold this much text, long before a reader's limit on a file.
+inline constexpr qint64 kSegmentMaxText = 2 * 1024 * 1024;
 
 // What one op may carry, in UTF-16 code units. A refused op stops its device's journal, so a local
 // op is always made within these (titles are cut, longer links are not journaled).
@@ -223,8 +225,9 @@ QByteArray canonical(const QJsonObject& object);
 QByteArray canonical(const QJsonValue& value);
 
 // Why a file applied nothing. Unreadable, Ahead and Gap may resolve on a later try ("not yet");
-// Newer needs a newer Rill; Invalid needs the writer to publish again.
-enum class Refusal { None, Unreadable, Newer, Invalid, Ahead, Gap };
+// Newer needs a newer Rill; Invalid needs the writer to publish again. Duplicate: the file has seen
+// ops of this library it never published, so another installation may be using its device id.
+enum class Refusal { None, Unreadable, Newer, Invalid, Ahead, Gap, Duplicate };
 struct Decoded {
     QJsonObject body;
     Refusal refusal = Refusal::None;
@@ -257,5 +260,28 @@ DecodedSnapshot decodeSnapshot(const QByteArray& data, const QString& device, st
 QString snapshotName(qint64 seq, const QByteArray& data);
 // Whether `name` is the name a snapshot of exactly these bytes is published under.
 bool snapshotNameMatches(const QString& name, const QByteArray& data);
+// The writer's last op in a snapshot's name, or nullopt for a name no snapshot has.
+std::optional<qint64> parseSnapshotName(const QString& name);
+
+// A device's progress: its last published op, what it has applied, the snapshot it announces (empty
+// for none) and when it wrote this.
+struct Head {
+    qint64 seq = 0;
+    Context ctx;
+    qint64 hlcMs = 0, hlcCounter = 0, updatedMs = 0;
+    QString snapshot;
+};
+QByteArray encodeHead(const QString& device, const Head& head);
+struct DecodedHead : Decoded { Head head; };
+DecodedHead decodeHead(const QByteArray& data, const QString& device);
+
+// ---- a new device id
+
+// Ops from:after+1 and later become to:1, to:2...: this library's unpublished ops under a new device
+// id, after another installation was found using the old one. No other device has seen them, so
+// renaming them everywhere (dots, clocks, replaced values and what deletes had seen) loses nothing.
+struct Renumbering { QString from; qint64 after = 0; QString to; };
+Library renumbered(const Library& library, const Renumbering& change);
+QJsonObject renumbered(QJsonObject op, const Renumbering& change);
 
 }

@@ -1,4 +1,4 @@
-#include "MinifluxKeyring.h"
+#include "Keyring.h"
 #include <QScopeGuard>
 #include <qt_windows.h>
 #include <string>
@@ -6,9 +6,15 @@
 
 namespace rill {
 namespace {
-class WindowsKeyring final : public MinifluxKeyring {
-    static std::wstring targetName(const QString& slot) {
-        return (QStringLiteral("org.rill.Rill.Miniflux/") + slot).toStdWString();
+class WindowsKeyring final : public Keyring {
+    const QString m_service;
+
+public:
+    explicit WindowsKeyring(const QString& service) : m_service(service) {}
+
+private:
+    std::wstring targetName(const QString& slot) const {
+        return (m_service + u'/' + slot).toStdWString();
     }
 
     QByteArray read(const QString& slot) override {
@@ -43,8 +49,8 @@ class WindowsKeyring final : public MinifluxKeyring {
 };
 }
 
-std::shared_ptr<MinifluxKeyring> MinifluxKeyring::platform() {
-    return std::make_shared<WindowsKeyring>();
+std::shared_ptr<Keyring> Keyring::platform(const QString& service, const QString&) {
+    return std::make_shared<WindowsKeyring>(service);
 }
 
 }

@@ -1335,7 +1335,7 @@ QString segmentName(qint64 first, qint64 last) {
 }
 
 std::optional<std::pair<qint64, qint64>> parseSegmentName(const QString& name) {
-    static const QRegularExpression pattern(QStringLiteral("^seg-(\\d{1,18})-(\\d{1,18})\\.json$"));
+    static const QRegularExpression pattern(QStringLiteral("^seg-(\\d{1,18})-(\\d{1,18})\\.json\\z"));
     const auto m = pattern.match(name);
     if (!m.hasMatch()) return std::nullopt;
     return std::make_pair(m.captured(1).toLongLong(), m.captured(2).toLongLong());
@@ -1379,15 +1379,143 @@ DecodedSnapshot decodeSnapshot(const QByteArray& data, const QString& device, st
     return out;
 }
 
-bool snapshotNameMatches(const QString& name, const QByteArray& data) {
-    static const QRegularExpression pattern(QStringLiteral("^snap-(\\d{1,18})-[0-9a-f]{16}\\.json$"));
+std::optional<qint64> parseSnapshotName(const QString& name) {
+    static const QRegularExpression pattern(QStringLiteral("^snap-(\\d{1,18})-[0-9a-f]{16}\\.json\\z"));
     const auto m = pattern.match(name);
-    return m.hasMatch() && name == snapshotName(m.captured(1).toLongLong(), data);
+    if (!m.hasMatch()) return std::nullopt;
+    return m.captured(1).toLongLong();
+}
+
+bool snapshotNameMatches(const QString& name, const QByteArray& data) {
+    const auto seq = parseSnapshotName(name);
+    return seq && name == snapshotName(*seq, data);
 }
 
 QString snapshotName(qint64 seq, const QByteArray& data) {
     return QStringLiteral("snap-%1-%2.json").arg(seq, 12, 10, QLatin1Char('0'))
         .arg(sha256Hex(data).left(16));
+}
+
+QByteArray encodeHead(const QString& device, const Head& head) {
+    return encode(QStringLiteral("head"), device,
+                  {{"seq", head.seq}, {"ctx", ctxToJson(head.ctx)}, {"hlc", QJsonArray{head.hlcMs, head.hlcCounter}},
+                   {"updated_ms", head.updatedMs},
+                   {"snapshot", head.snapshot.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(head.snapshot)}});
+}
+
+DecodedHead decodeHead(const QByteArray& data, const QString& device) {
+    DecodedHead out;
+    static_cast<Decoded&>(out) = decode(data, QStringLiteral("head"), device);
+    if (!out.ok()) return out;
+    const auto snapshot = out.body.value("snapshot");
+    // The name becomes part of a request path, so it is checked like one.
+    if (!isNonNegInt(out.body.value("seq")) || !isCtx(out.body.value("ctx")) || !isNonNegInt(out.body.value("updated_ms"))
+        || !(snapshot.isNull() || (snapshot.isString() && parseSnapshotName(snapshot.toString())))) {
+        out.refusal = Refusal::Invalid;
+        out.error = QStringLiteral("head is malformed");
+        return out;
+    }
+    const auto clock = out.body.value("hlc").toArray();
+    out.head = {out.body.value("seq").toInteger(), ctxFrom(out.body.value("ctx")), clock.at(0).toInteger(),
+                clock.at(1).toInteger(), out.body.value("updated_ms").toInteger(), snapshot.toString()};
+    return out;
+}
+
+// ---- a new device id -----------------------------------------------------------------------------
+
+namespace {
+struct Renamer {
+    const Renumbering& change;
+    std::optional<qint64> moved(const QString& dot) const {
+        const auto parts = parseDot(dot);
+        if (!parts || parts->first != change.from || parts->second <= change.after) return std::nullopt;
+        return parts->second - change.after;
+    }
+    QString dot(const QString& d) const {
+        const auto seq = moved(d);
+        return seq ? makeDot(change.to, *seq) : d;
+    }
+    // "<register>|<dot>": a tag's register can itself contain the separator.
+    QString entry(const QString& e) const {
+        const auto bar = e.lastIndexOf(QLatin1Char('|'));
+        return e.left(bar + 1) + dot(e.mid(bar + 1));
+    }
+    Hlc hlc(const QString& ofDot, Hlc h) const {
+        if (moved(ofDot)) h.device = change.to;
+        return h;
+    }
+    Context ctx(Context c) const {
+        const auto it = c.find(change.from);
+        if (it == c.end() || it->second <= change.after) return c;
+        const qint64 beyond = it->second - change.after;
+        if (change.after > 0) it->second = change.after; else c.erase(it);
+        c[change.to] = beyond;
+        return c;
+    }
+    std::set<QString> dots(const std::set<QString>& in) const {
+        std::set<QString> out;
+        for (const auto& d : in) out.insert(dot(d));
+        return out;
+    }
+    Registers registers(const Registers& in) const {
+        Registers out;
+        for (const auto& [d, r] : in) out[dot(d)] = {r.value, hlc(d, r.hlc)};
+        return out;
+    }
+    QJsonArray list(const QJsonArray& in, bool entries) const {
+        QJsonArray out;
+        for (const auto& v : in) out.append(entries ? entry(v.toString()) : dot(v.toString()));
+        return out;
+    }
+};
+}
+
+Library renumbered(const Library& library, const Renumbering& change) {
+    const Renamer to{change};
+    Library out;
+    out.ctx = to.ctx(library.ctx);
+    for (const auto& [key, l] : library.labels) out.labels[key] = {l.label, to.hlc(l.dot, l.hlc), to.dot(l.dot)};
+    for (const auto& [url, r] : library.items) {
+        Record n;
+        n.url = r.url;
+        n.origin = to.dots(r.origin);
+        for (const auto& [d, save] : r.saves) n.saves[to.dot(d)] = save;
+        n.title = to.registers(r.title);
+        n.read = to.registers(r.read);
+        n.starred = to.registers(r.starred);
+        for (const auto& [key, tag] : r.tags) n.tags[key] = to.registers(tag);
+        for (const auto& e : r.replaced) n.replaced.insert(to.entry(e));
+        for (const auto& [d, gone] : r.deletes) n.deletes[to.dot(d)] = {to.hlc(d, gone.hlc), to.ctx(gone.seen)};
+        for (const auto& [id, h] : r.highlights) {
+            Highlight& m = n.highlights[id];
+            m.made = h.made;
+            if (m.made) m.made->dot = to.dot(h.made->dot);
+            m.hdot = h.hdot ? std::optional<QString>(to.dot(*h.hdot)) : std::nullopt;
+            m.noteQuote = h.noteQuote;
+            for (const auto& [d, note] : h.notes) m.notes[to.dot(d)] = {note.text, to.hlc(d, note.hlc)};
+            m.superseded = to.dots(h.superseded);
+            for (const auto& [d, seen] : h.removals) m.removals[to.dot(d)] = to.ctx(seen);
+        }
+        out.items[url] = std::move(n);
+    }
+    return out;
+}
+
+QJsonObject renumbered(QJsonObject op, const Renumbering& change) {
+    const Renamer to{change};
+    const QString dot = op.value("dot").toString();
+    if (to.moved(dot)) {
+        auto clock = op.value("hlc").toArray();
+        clock[2] = change.to;
+        op.insert("hlc", clock);
+    }
+    op.insert("dot", to.dot(dot));
+    for (const char* key : {"origin", "bases"})
+        if (op.contains(QLatin1String(key))) op.insert(QLatin1String(key), to.list(op.value(QLatin1String(key)).toArray(), false));
+    if (op.contains("replaces")) op.insert("replaces", to.list(op.value("replaces").toArray(), true));
+    if (op.value("hdot").isString()) op.insert("hdot", to.dot(op.value("hdot").toString()));
+    if (op.contains("seen")) op.insert("seen", ctxToJson(to.ctx(ctxFrom(op.value("seen")))));
+    return op;
 }
 
 }
