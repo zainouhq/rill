@@ -1691,10 +1691,12 @@ void AppController::settleOpmlImport(const std::shared_ptr<OpmlImport>& run, con
         unseen = unseen || row.state == State::Added || row.state == State::Duplicate;
     }
     const auto leftover = listed.ok ? run->batch->emptyCategories(listed.value) : run->batch->unfilledCategories();
+    // Closing the dialog discarded the plan, so only another import can fill the category then.
+    const auto again = run->cancelled ? QStringLiteral("Import the file again") : QStringLiteral("Retry the feeds that failed");
     for (const auto& name : leftover)
-        run->notices << (listed.ok ? QStringLiteral("The new category “%1” on %2 is empty. Retry the feeds that failed, or remove it in %2’s web app.")
-                                   : QStringLiteral("The new category “%1” on %2 may be empty. Retry the feeds that failed, or check it in %2’s web app."))
-                            .arg(name, provider);
+        run->notices << (listed.ok ? QStringLiteral("The new category “%1” on %2 is empty. %3, or remove it in %2’s web app.")
+                                   : QStringLiteral("The new category “%1” on %2 may be empty. %3, or check it in %2’s web app."))
+                            .arg(name, provider, again);
     if (!listed.ok && added && account)
         run->notices << QStringLiteral("Rill could not check the added feeds and their names on %1. They appear after the next refresh.").arg(provider);
     run->running = false;

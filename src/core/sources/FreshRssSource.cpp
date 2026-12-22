@@ -83,7 +83,7 @@ void FreshRssSource::applySubscriptionChange(const SubscriptionChange& request, 
         return;
     }
 
-    if (change.batch) return subscribeInBatch(change, std::move(done));
+    if (change.batch && change.kind == Kind::Subscribe) return subscribeInBatch(change, std::move(done));
 
     // FreshRSS may store the permanent redirect target instead of the requested address.
     const auto sameFeed = [change](const FeedRecord& feed) {

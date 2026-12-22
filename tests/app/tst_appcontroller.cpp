@@ -5773,7 +5773,8 @@ private slots:
         QVERIFY(r.e.c.previewOpmlImport(path, r.account)["ok"].toBool());
         QVERIFY(r.e.c.startOpmlImport());
         QTRY_COMPARE(toasts.size(), 1);
-        QVERIFY2(toasts.first().first().toString().contains("“Lab”"), qPrintable(toasts.first().first().toString()));
+        const auto said = toasts.first().first().toString();
+        QVERIFY2(said.contains("“Lab”") && said.contains("Import the file again") && !said.contains("Retry"), qPrintable(said));
         QCOMPARE(r.finished.size(), 0);
         QCOMPARE(r.urls().size(), early ? 0 : 1);
         QTRY_VERIFY(!r.e.engine.isSyncing());
