@@ -4429,6 +4429,39 @@ private slots:
         QCOMPARE(kept->fetchedAt, 100);
         QCOMPARE(e.store.articles({ViewKind::ReadLater}).size(), 2);
     }
+    // Saving that very address again finds it, as it always did, and leaves its link alone.
+    void savingAnEarlierLinkAgainFindsIt() {
+        FakeEnv e;
+        const qint64 feed = e.store.feeds(e.store.accountByKind("readlater")->id).first().id;
+        const auto earlier = e.store.saveReadLater(feed, "https://example.test/page#section", 100);
+        const auto uid = e.store.savedItemUid(earlier);
+        e.c.setRead(earlier, true);
+        e.extractor.result = ExtractResult{true, "Page", QString(), "<p>Text</p>", QString()};
+        ScriptService service(e.c, e.store, e.engine, nullptr);
+        QSignalSpy toast(&e.c, &AppController::toast);
+        QVERIFY(e.c.addReadLater("https://example.test/page#section"));
+        QTRY_COMPARE(toast.count(), 1);
+        QCOMPARE(e.store.articles({ViewKind::ReadLater}).size(), 1);
+        const auto again = e.store.article(earlier);
+        QVERIFY(again && !again->isRead && again->fetchedAt > 100);
+        QCOMPARE(again->title, "Page");
+        QCOMPARE(again->url, "https://example.test/page#section");
+        QCOMPARE(again->guid, again->url);
+        QCOMPARE(e.store.savedItemUid(earlier), uid);
+
+        // Another section is not that address: the page itself is saved, once.
+        const auto save = [&](const char* url) {
+            return script(service, {{"command", "save"}, {"url", url}}).result.value("item").toObject().value("id").toString().toLongLong();
+        };
+        const auto page = save("https://example.test/page#other");
+        QVERIFY(page > 0 && page != earlier);
+        QCOMPARE(e.store.article(page)->url, "https://example.test/page");
+        // With both stored, each address finds its own.
+        QCOMPARE(save("https://example.test/page#section"), earlier);
+        QCOMPARE(save("https://example.test/page"), page);
+        QCOMPARE(save("https://example.test/page#third"), page);
+        QCOMPARE(e.store.articles({ViewKind::ReadLater}).size(), 2);
+    }
     void addReadLaterRejectsHostlessUrls() {
         FakeEnv e;
         QSignalSpy toast(&e.c, &AppController::toast);

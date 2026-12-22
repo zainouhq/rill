@@ -11,8 +11,8 @@ press Alt+Shift+R, and a small popup says what happened:
 You can close the popup while it says "Saving": Rill finishes the save. Saving a page that is already in
 Read Later marks it unread again and moves it to the top, without making a second copy. A `#section` part
 does not count: Rill saves the page's address without it, unless the part after `#` looks like a page of its
-own (see `save` in [cli.md](cli.md)). A page that an earlier version saved with its section stays as it is, so
-saving it again adds a second article. Rill saves http and https pages only, so the button refuses browser
+own (see `save` in [cli.md](cli.md)). A page that an earlier version saved with its section keeps that
+address: saving the page without it, or at another section, adds one more article. Rill saves http and https pages only, so the button refuses browser
 pages, local files and other addresses.
 
 It works in Chromium, Google Chrome and Brave, and in Firefox, on Linux. macOS, Windows, Safari and

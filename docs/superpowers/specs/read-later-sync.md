@@ -521,7 +521,8 @@ other apps can follow. Bodies are not exported; the links are.
 
 - Read Later items are identified by `saved_items.uid` and grouped by their exact link, which is
   how Store deduplicates saves (`guid = url`). A save drops a link's `#section` before storing it
-  (`readLaterUrl()`, RILL-94). Links stored earlier or received from another device keep theirs.
+  (`readLaterUrl()`, RILL-94). Links stored earlier or received from another device keep theirs,
+  and saving exactly such a link revives it.
 - RILL-55's highlight schema (`uid`, quote, prefix, suffix, offsets, `text_hash`, note) is what
   syncs. It merged (schema version 7) while this spike was in review; `Store::moveHighlights`
   rewrites a highlight's anchor in place, so RILL-57 must keep the synced anchor beside it.

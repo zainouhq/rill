@@ -168,12 +168,14 @@ Write commands never create a library: open Rill once, or create one with
   and gives the reason on standard error. The link is stored without its
   `#section`, so saving another section of a page finds the same article.
   A part after `#` that starts with `!` or contains `/`, as in
-  `#/posts/1`, may load a page of its own and is kept; `#!` or `#/` alone is
-  not. Links saved with a section by an earlier version stay as they are:
-  saving such a page again adds an article without the section.
+  `#/posts/1`, may load a page of its own and is kept. `#!`, `#/` or `#!/`
+  alone and a link's text highlight (`#:~:text=…`) are dropped. A link saved
+  with its section by an earlier version stays as it is: saving that same
+  address finds it, while the page's other addresses share an article of
+  their own.
 - `save --stdin` reads that one address, in UTF-8, from standard input up to
-  its end; `--timeout` counts from there. Other users can read a command's arguments in the process list, but
-  not its input.
+  its end; `--timeout` counts from there. Other users can read a command's
+  arguments in the process list, but not its input.
 - `article ID --full` extracts the article's page if Rill has not stored it
   yet and prints the article as `article ID` does, with the page's text as
   `body`. If extraction fails, it exits 1 and the stored article is unchanged.

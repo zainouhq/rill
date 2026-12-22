@@ -1862,7 +1862,8 @@ bool AppController::saveReadLater(const QString& url, Callback<SavedLink> done) 
         m_importEdits.append([this, url, done] { saveReadLater(url, done); });
         return true;
     }
-    const qint64 id = m_store.saveReadLater(feeds[0].id, target.toString(), QDateTime::currentSecsSinceEpoch());
+    const qint64 id = m_store.saveReadLater(feeds[0].id, target.toString(), QDateTime::currentSecsSinceEpoch(),
+                                             normalizeWebUrl(url).toString());
     if (id <= 0) { done(Result<SavedLink>::failure("Could not save the link")); return false; }
     if (!m_extractor) { done(Result<SavedLink>::success({id, false, false, "reader unavailable"})); return true; }
     m_extractor->extract(target, [this, id, done](ExtractResult r) {
