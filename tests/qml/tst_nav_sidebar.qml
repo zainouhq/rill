@@ -35,7 +35,7 @@ Item {
         function cleanupTestCase() { reset() }
         function reset() {
             sb.cancelMove()
-            mouseRelease(sb, 0, 0)
+            mouseRelease(sb, 0, 0)    // always: the press may have been in a window that is gone
             root.width = 300
             root.height = 400
             App.accountFilter = 0
