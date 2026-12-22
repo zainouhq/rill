@@ -91,6 +91,10 @@ bool isRawText(const QString& name) {
     return raw.contains(name);
 }
 
+// The whitespace of HTML markup. QChar::isSpace() also accepts others, such as a no-break space, which can be
+// part of an attribute's name or value.
+bool isHtmlSpace(QChar c) { return c == u' ' || c == u'\t' || c == u'\n' || c == u'\f' || c == u'\r'; }
+
 // Only an ASCII letter starts a tag name.
 bool startsTagName(QChar c) { return c.unicode() < 128 && c.isLetter(); }
 
@@ -128,7 +132,7 @@ TagEnd tagEnd(const QString& s, qsizetype from) {
             return {i + 1, state != Value && s[i - 1] == u'/'};
         } else if (state == BeforeValue && (c == u'"' || c == u'\'')) {
             quote = c;
-        } else if (c.isSpace()) {
+        } else if (isHtmlSpace(c)) {
             if (state == Attribute) state = AfterAttribute;
             else if (state == Name || state == Value) state = Between;
         } else if (state == BeforeValue || state == Value) {
@@ -197,16 +201,16 @@ Attributes attributes(QStringView tag, qsizetype from) {
     QSet<QString> seen;
     const qsizetype n = tag.endsWith(u'>') ? tag.size() - 1 : tag.size();
     for (qsizetype i = from; i < n;) {
-        while (i < n && (tag[i].isSpace() || tag[i] == u'/')) ++i;
+        while (i < n && (isHtmlSpace(tag[i]) || tag[i] == u'/')) ++i;
         qsizetype s = i;
-        while (i < n && !tag[i].isSpace() && tag[i] != u'/' && tag[i] != u'=') ++i;
+        while (i < n && !isHtmlSpace(tag[i]) && tag[i] != u'/' && tag[i] != u'=') ++i;
         if (i == s) { if (i < n) ++i; continue; }
         const QString name = tag.sliced(s, i - s).toString().toLower();
-        while (i < n && tag[i].isSpace()) ++i;
+        while (i < n && isHtmlSpace(tag[i])) ++i;
         QStringView value;
         if (i < n && tag[i] == u'=') {
             ++i;
-            while (i < n && tag[i].isSpace()) ++i;
+            while (i < n && isHtmlSpace(tag[i])) ++i;
             if (i < n && (tag[i] == u'"' || tag[i] == u'\'')) {
                 const QChar quote = tag[i++];
                 s = i;
@@ -215,7 +219,7 @@ Attributes attributes(QStringView tag, qsizetype from) {
                 if (i < n) ++i;
             } else {
                 s = i;
-                while (i < n && !tag[i].isSpace()) ++i;
+                while (i < n && !isHtmlSpace(tag[i])) ++i;
                 value = tag.sliced(s, i - s);
             }
         }
@@ -304,7 +308,7 @@ struct ImageSources {
     QStringList* shown = nullptr;   // the local addresses written into the document
 };
 
-bool endsTagName(QChar c) { return c == u'\t' || c == u'\n' || c == u'\f' || c == u'\r' || c == u' ' || c == u'/' || c == u'>'; }
+bool endsTagName(QChar c) { return isHtmlSpace(c) || c == u'/' || c == u'>'; }
 
 // Where raw text of `name` that started at `from` ends: at its end tag, "</name" followed by
 // whitespace, '/' or '>' as Chromium ends it, not at "</namex". The end of `html` without one.
@@ -322,7 +326,7 @@ using Names = QSet<QString>;
 
 // Which elements are open where a scan is in the markup, as far as it takes to tell HTML from SVG and
 // MathML like Chromium's tree builder: there "/>" closes an element, nothing is raw text, and CDATA exists.
-// It leaves out rarer repairs of misnested HTML, such as reopening <b> after </p>, so after those the two can
+// It leaves out some repairs of misnested HTML, such as reopening <b> after </p>, so after those the two can
 // still differ.
 class MarkupContext {
 public:
@@ -330,17 +334,18 @@ public:
         QString name;
         qsizetype attributesStart;
         bool closing;
-        bool opens;          // starts an element that stays open
+        bool opens;          // a start tag whose "/>", if any, does not close it
         bool opensText;      // raw text or plaintext follows, possibly empty
         qsizetype textEnd;   // where it ends, or the end of the tag without any
     };
 
-    MarkupContext() { push(u"div"_s, Html); }   // articleDocument()'s .rill-body
+    // articleDocument()'s <body>, which nothing closes, and its .rill-body, which a stray </div> does.
+    MarkupContext() { push(u"body"_s, Html); push(u"div"_s, Html); }
 
-    bool inForeignSubtree() const { return !open.isEmpty() && open.last().foreign; }
-    bool inInertTemplate() const { return !open.isEmpty() && open.last().inert; }
+    bool inForeignSubtree() const { return open.last().foreign; }
+    bool inInertTemplate() const { return open.last().inert; }
     // Whether <![CDATA[ opens text rather than a comment.
-    bool allowsCdata() const { return !open.isEmpty() && open.last().space != Html; }
+    bool allowsCdata() const { return open.last().space != Html; }
 
     Tag read(const QString& html, qsizetype from, const TagEnd& ends) {
         const QStringView tag = QStringView(html).sliced(from, ends.end - from);
@@ -381,6 +386,7 @@ private:
         Space space;
         bool htmlChildren;       // an integration point: start tags inside it follow HTML rules
         bool foreign, inert;     // inside SVG or MathML, or an inert template
+        bool ended;              // by its end tag, while a block inside it stays open
         qsizetype outer;         // the next element out with the same name, among HTML or among other ones
         qsizetype html;          // an HTML element
         qsizetype scope;         // one that hides those around it from end tags such as </p> and </div>
@@ -404,10 +410,10 @@ private:
         const Element* parent = at ? &open.last() : nullptr;
         const auto nearest = [&](qsizetype Element::*field, bool here) { return here ? at : parent ? parent->*field : -1; };
         const bool foreign = space != Html;
-        const bool hides = foreign ? htmlChildren || name == u"annotation-xml" : scope.contains(name);
+        const bool hides = foreign ? htmlChildren || (space == Math && name == u"annotation-xml") : scope.contains(name);
         const bool isSpecial = hides || (!foreign && special.contains(name));
         qsizetype& last = innermost[foreign].tryEmplace(name, -1).iterator.value();
-        open.append({name, space, htmlChildren, foreign || inForeignSubtree(), inert || inInertTemplate(), last,
+        open.append({name, space, htmlChildren, foreign || (parent && parent->foreign), inert || (parent && parent->inert), false, last,
                      nearest(&Element::html, !foreign), nearest(&Element::scope, hides), nearest(&Element::special, isSpecial),
                      nearest(&Element::item, isSpecial && name != u"address" && name != u"div" && name != u"p"),
                      nearest(&Element::table, !foreign && (name == u"table" || name == u"template"))});
@@ -416,8 +422,9 @@ private:
     // Ends the element at `at`, if any, and all inside it.
     void closeFrom(qsizetype at) {
         if (at < 0) return;
-        while (open.size() > at) {
-            innermost[open.last().space != Html][open.last().name] = open.last().outer;
+        while (open.size() > at || open.last().ended) {
+            const Element& in = open.last();
+            if (!in.ended) innermost[in.space != Html][in.name] = in.outer;
             open.removeLast();
         }
     }
@@ -459,12 +466,18 @@ private:
         return hasAttribute(attrs, u"color") || hasAttribute(attrs, u"face") || hasAttribute(attrs, u"size");
     }
     void leaveForeign() {
-        while (!open.isEmpty() && open.last().space != Html && !open.last().htmlChildren) closeFrom(open.size() - 1);
+        while (open.last().space != Html && !open.last().htmlChildren) closeFrom(open.size() - 1);
     }
 
-    static const QStringList& tableParts() {   // cells, rows, then what holds rows
-        static const QStringList parts = {u"td"_s, u"th"_s, u"tr"_s, u"tbody"_s, u"thead"_s, u"tfoot"_s, u"caption"_s, u"colgroup"_s};
-        return parts;
+    static bool isTablePart(const QString& name) {
+        static const Names names = {u"caption"_s, u"colgroup"_s, u"tbody"_s, u"td"_s, u"tfoot"_s, u"th"_s, u"thead"_s, u"tr"_s};
+        return names.contains(name);
+    }
+    static bool isHeading(const QString& name) { return name.size() == 2 && name[0] == u'h' && name[1] >= u'1' && name[1] <= u'6'; }
+    // The innermost of `names`, or `from` when that is further in.
+    qsizetype innermostOf(std::initializer_list<QStringView> names, qsizetype from = -1) const {
+        for (const QStringView name : names) from = std::max(from, find(name.toString()));
+        return from;
     }
 
     void openHtml(const QString& name, bool inert) {
@@ -482,29 +495,45 @@ private:
         if (name == u"li") endItem(name);
         if (name == u"dd" || name == u"dt") { endItem(u"dd"_s); endItem(u"dt"_s); }
         if (endParagraph.contains(name) && find(u"p"_s) > find(u"button"_s)) closeInScope(u"p"_s);
-        if (tableParts().contains(name)) {
-            // Ignored outside a table. In one it ends the cell, row or part before it.
-            const qsizetype table = open.isEmpty() ? -1 : open.last().table;
-            if (table < 0) return;
-            const qsizetype count = name == u"td" || name == u"th" ? 2 : name == u"tr" ? 3 : tableParts().size();
-            for (const QString& part : tableParts().first(count))
-                if (const qsizetype at = find(part); at > table) closeFrom(at);
+        // These do not nest in themselves.
+        if (isHeading(name) && isHeading(open.last().name)) closeFrom(open.size() - 1);
+        if (name == u"option" && open.last().name == name) closeFrom(open.size() - 1);
+        if (name == u"a" || name == u"nobr" || name == u"button") closeHtml(name);
+        if (name == u"select" && find(name) > open.last().scope) return closeHtml(name);
+        if (name == u"form" && find(name) > find(u"template"_s)) return;
+        if (name == u"table" && open.last().table > innermostOf({u"td", u"th", u"caption", u"template"})) closeFrom(open.last().table);
+        if (isTablePart(name)) {
+            // Ignored outside a table. In one it ends all but the row and row group it belongs in.
+            qsizetype around = open.last().table;
+            if (around < 0) return;
+            const bool cell = name == u"td" || name == u"th";
+            if (cell || name == u"tr") around = innermostOf({u"tbody", u"thead", u"tfoot"}, around);
+            if (cell) around = innermostOf({u"tr"}, around);
+            closeFrom(around + 1);
         }
         if (!empty.contains(name)) push(name, Html, false, inert);
     }
 
     void close(const QString& name) {
-        if (open.isEmpty()) return;
+        if (name == u"body") return;
         if (allowsCdata()) {
             if (name == u"p" || name == u"br") leaveForeign();
             else if (const qsizetype at = find(foreignName(name, open.last().space), true); at > open.last().html) return closeFrom(at);
         }
-        const qsizetype at = find(name);
+        closeHtml(name);
+    }
+    void closeHtml(const QString& name) {
+        static const Names formatting = {u"a"_s, u"b"_s, u"big"_s, u"code"_s, u"em"_s, u"font"_s, u"i"_s, u"nobr"_s, u"s"_s, u"small"_s,
+            u"strike"_s, u"strong"_s, u"tt"_s, u"u"_s};
+        const qsizetype at = isHeading(name) ? innermostOf({u"h1", u"h2", u"h3", u"h4", u"h5", u"h6"}) : find(name);
         if (at < 0) return;
         const Element& in = open.last();
-        const qsizetype limit = name == u"template" ? 0 : name == u"table" || tableParts().contains(name) ? in.table
+        const qsizetype limit = name == u"template" ? 0 : name == u"table" || isTablePart(name) ? in.table
                               : open[at].special == at ? in.scope : in.special;
-        if (at >= limit) closeFrom(at);
+        if (at >= limit) return closeFrom(at);
+        if (at < in.scope || !formatting.contains(name)) return;
+        open[at].ended = true;
+        innermost[false][name] = open[at].outer;
     }
 };
 

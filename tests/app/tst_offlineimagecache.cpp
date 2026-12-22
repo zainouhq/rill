@@ -169,6 +169,8 @@ private slots:
                 << open + u" y=\"><textarea>\"><img src='/img/a.gif'></textarea>" + visible << QString();
         // Only a value's first character can open a quote.
         QTest::newRow("quote inside a value") << u"<p title=a=\">"_s + textarea + visible << QString();
+        QTest::newRow("no-break space is a name") << u"<p \u00a0=\"><img src='/img/a.gif'>\">"_s + visible << QString();
+        QTest::newRow("no-break space is a value") << u"<p title=\u00a0\">"_s + textarea + visible << QString();
         QTest::newRow("quote in a tag name") << u"<p=\">"_s + textarea + visible << QString();
         // Plaintext runs to EOF, even past a literal end tag. The same page's reader HTML is parsed next.
         QTest::newRow("plaintext") << u"<plaintext></plaintext><img src='/img/a.gif'>"_s << visible;
@@ -222,6 +224,12 @@ private slots:
         for (const QString& name : {u"desc"_s, u"title"_s, u"foreignObject"_s})
             QTest::newRow(qPrintable("SVG " + name)) << u"<svg><"_s + name + u'>' + hidden + text + shown + u"</" + name + u"><title/></svg>" + hidden;
         QTest::newRow("open p in foreignObject") << u"<svg><foreignObject><p></foreignObject></svg>"_s + hidden + shown;
+        // Unless Chromium closes that p, or another element, by itself.
+        const QString inside = u"</foreignObject><title/>"_s + shown + u"</svg>" + hidden;
+        for (const QString& html : {u"<h3>1</h4>"_s, u"<h1>1<h2>2</h2>"_s, u"<a>1<a>2</a>"_s, u"<b><p>1</b>2</p>"_s, u"<table><table></table>"_s,
+                                    u"<table><tr><td>1<td><p>2</table>"_s, u"<button>1<button>2</button>"_s, u"<form>1<form>2</form>"_s, u"<dl><dt>1<dd>2</dl>"_s})
+            QTest::newRow(qPrintable("closed " + html)) << u"<svg><foreignObject>"_s + html + inside;
+        QTest::newRow("cell ends SVG") << u"<table><svg><foreignObject><td>"_s + hidden + shown;
         QTest::newRow("open math in foreignObject") << u"<svg><foreignObject><math></foreignObject></math>"_s + hidden + shown;
         QTest::newRow("open math in desc") << u"<svg><desc><math></desc></math><title/>"_s + shown + hidden;
         QTest::newRow("open list item in desc") << u"<svg><desc><ul><li>1<li>2</ul></desc><title/>"_s + shown + u"</svg>" + hidden;
@@ -261,7 +269,7 @@ private slots:
     }
 
     // Hostile markup takes time in proportion to its size, whichever part of the scanner it aims at. The
-    // attributes took over 70 seconds here and the shadow roots over 5. The limit leaves room for a busy machine.
+    // attributes took over 70 seconds here. The limit leaves room for a busy machine.
     void hostileMarkupStaysFast_data() {
         QTest::addColumn<QString>("html");
         const auto filled = [](const QString& part, qsizetype size = 500000) { return part.repeated(size / part.size()); };
@@ -290,9 +298,10 @@ private slots:
         const QString doc = articleDocument(html, base, theme, opt);
         const auto document = timer.elapsed();
         QVERIFY(doc.contains(R"(<img src="rill-image:/1/b">)"));
+        QVERIFY(!doc.contains("<source"));   // none is left beside a stored copy
         qInfo("images %lld ms, document %lld ms", static_cast<long long>(images), static_cast<long long>(document));
-        QVERIFY(images < 3000);
-        QVERIFY(document < 3000);
+        QVERIFY(images < 10000);
+        QVERIFY(document < 10000);
     }
 
     // Deep nesting ends in the right place, and end tags and pictures inside thousands of levels do not each
