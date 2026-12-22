@@ -37,6 +37,12 @@ private slots:
         QCOMPARE(bionicHtml("<style></style/> after"), "<style></style/> <b class=\"rb\">af</b>ter");
         QCOMPARE(bionicHtml("<plaintext></plaintext> after"), "<plaintext></plaintext> after");
         QCOMPARE(bionicHtml("<!--> after"), "<!--> <b class=\"rb\">af</b>ter");
+        // Prose continues where Chromium ends SVG or MathML: at an HTML element or the end of the element around it.
+        QCOMPARE(bionicHtml("<svg><p>after</p>"), "<svg><p><b class=\"rb\">af</b>ter</p>");
+        QCOMPARE(bionicHtml("<p><math><mrow>sin</p>after"), "<p><math><mrow>sin</p><b class=\"rb\">af</b>ter");
+        // CDATA is text only inside them, up to its own end.
+        QCOMPARE(bionicHtml("<svg><![CDATA[</svg>text]]>text</svg>after"), "<svg><![CDATA[</svg>text]]>text</svg><b class=\"rb\">af</b>ter");
+        QCOMPARE(bionicHtml("<![CDATA[>after"), "<![CDATA[><b class=\"rb\">af</b>ter");
         QCOMPARE(bionicHtml("a < b and more"), "a < b <b class=\"rb\">an</b>d <b class=\"rb\">mo</b>re");   // a lone '<' is text
         // Lengths are counted in code points, so a word outside the BMP is never split inside a surrogate pair.
         QCOMPARE(bionicHtml(u"\U00010330\U00010331\U00010332"_s), u"<b class=\"rb\">\U00010330\U00010331</b>\U00010332"_s);

@@ -2,6 +2,7 @@
 #include "Url.h"
 #include "parse/HtmlText.h"
 #include <QCryptographicHash>
+#include <QHash>
 #include <QSet>
 #include <QStringList>
 #include <QVarLengthArray>
@@ -82,9 +83,6 @@ mark.rill-hl.rill-hl-focus { background: color-mix(in srgb, %6 60%, transparent)
 
 namespace {
 
-// Elements whose text is not prose, or where inserted markup would break them: SVG <text> and
-// MathML tokens do not render a <b>, and raw-text elements would show it literally.
-const QStringList kBionicSkip = {u"svg"_s, u"math"_s, u"script"_s, u"style"_s, u"textarea"_s, u"title"_s, u"code"_s, u"pre"_s};
 // Text up to the element's end tag, as Chromium parses it with scripting on: noscript, xmp, iframe,
 // noembed and noframes too, so an <img> written there is never collected or rewritten.
 bool isRawText(const QString& name) {
@@ -93,39 +91,61 @@ bool isRawText(const QString& name) {
     return raw.contains(name);
 }
 
+// The whitespace of HTML markup. QChar::isSpace() also accepts others, such as a no-break space, which can be
+// part of an attribute's name or value.
+bool isHtmlSpace(QChar c) { return c == u' ' || c == u'\t' || c == u'\n' || c == u'\f' || c == u'\r'; }
+
 // Only an ASCII letter starts a tag name.
 bool startsTagName(QChar c) { return c.unicode() < 128 && c.isLetter(); }
 
-// Index just past the end of the comment or tag opening at `from`. A '>' inside a quoted attribute
-// value does not end a tag, and a quote only opens a value right after '=', as in the HTML tokenizer.
-qsizetype tagEnd(const QString& s, qsizetype from) {
+struct TagEnd {
+    qsizetype end;              // just past the comment or tag
+    bool selfClosing = false;   // it ends in "/>", whose slash is not part of a value
+};
+
+// Where the comment or tag opening at `from` ends, by the states of the HTML tokenizer: only an attribute
+// value can hold a '>', and only between the quotes it starts with.
+TagEnd tagEnd(const QString& s, qsizetype from) {
     if (QStringView(s).sliced(from).startsWith(u"<!--")) {
         // HTML also ends comments abruptly at <!--> or <!--->, and accepts --!> in place of -->.
         const QStringView body = QStringView(s).sliced(from + 4);
         for (qsizetype i = body.indexOf(u'>'); i >= 0; i = body.indexOf(u'>', i + 1)) {
             const QStringView before = body.first(i);
             if (before.isEmpty() || before == u"-" || before.endsWith(u"--") || before.endsWith(u"--!"))
-                return from + 4 + i + 1;
+                return {from + 4 + i + 1};
         }
-        return s.size();
+        return {s.size()};
     }
     // A declaration, <?...> or </ without a name is a comment too, up to the first '>' even in quotes.
     const qsizetype name = from + (from + 1 < s.size() && s[from + 1] == u'/' ? 2 : 1);
     if (name < s.size() && !startsTagName(s[name])) {
         const qsizetype close = s.indexOf(u'>', name);
-        return close < 0 ? s.size() : close + 1;
+        return {close < 0 ? s.size() : close + 1};
     }
+    enum { Name, Between, Attribute, AfterAttribute, BeforeValue, Value } state = Name;
     QChar quote;
-    bool afterEquals = false;
-    for (qsizetype i = from + 1; i < s.size(); ++i) {
+    for (qsizetype i = name; i < s.size(); ++i) {
         const QChar c = s[i];
-        if (!quote.isNull()) { if (c == quote) quote = QChar(); }
-        else if (c == u'>') return i + 1;
-        else if (c == u'=') afterEquals = true;
-        else if (afterEquals && (c == u'"' || c == u'\'')) { quote = c; afterEquals = false; }
-        else if (!c.isSpace()) afterEquals = false;
+        if (!quote.isNull()) {
+            if (c == quote) { quote = QChar(); state = Between; }
+        } else if (c == u'>') {
+            return {i + 1, state != Value && s[i - 1] == u'/'};
+        } else if (state == BeforeValue && (c == u'"' || c == u'\'')) {
+            quote = c;
+        } else if (isHtmlSpace(c)) {
+            if (state == Attribute) state = AfterAttribute;
+            else if (state == Name || state == Value) state = Between;
+        } else if (state == BeforeValue || state == Value) {
+            state = Value;
+        } else if (c == u'/') {
+            state = Between;
+        } else if (c == u'=' && (state == Attribute || state == AfterAttribute)) {
+            state = BeforeValue;
+        } else if (state != Name) {
+            state = Attribute;
+        }
     }
-    return s.size();
+    return {s.size()};
 }
 
 char32_t codePointAt(const QString& s, qsizetype i) {
@@ -178,18 +198,19 @@ using Attributes = QList<std::pair<QString, QString>>;
 // The first of a repeated name wins, as in HTML.
 Attributes attributes(QStringView tag, qsizetype from) {
     Attributes out;
+    QSet<QString> seen;
     const qsizetype n = tag.endsWith(u'>') ? tag.size() - 1 : tag.size();
     for (qsizetype i = from; i < n;) {
-        while (i < n && (tag[i].isSpace() || tag[i] == u'/')) ++i;
+        while (i < n && (isHtmlSpace(tag[i]) || tag[i] == u'/')) ++i;
         qsizetype s = i;
-        while (i < n && !tag[i].isSpace() && tag[i] != u'/' && tag[i] != u'=') ++i;
+        while (i < n && !isHtmlSpace(tag[i]) && tag[i] != u'/' && tag[i] != u'=') ++i;
         if (i == s) { if (i < n) ++i; continue; }
         const QString name = tag.sliced(s, i - s).toString().toLower();
-        while (i < n && tag[i].isSpace()) ++i;
+        while (i < n && isHtmlSpace(tag[i])) ++i;
         QStringView value;
         if (i < n && tag[i] == u'=') {
             ++i;
-            while (i < n && tag[i].isSpace()) ++i;
+            while (i < n && isHtmlSpace(tag[i])) ++i;
             if (i < n && (tag[i] == u'"' || tag[i] == u'\'')) {
                 const QChar quote = tag[i++];
                 s = i;
@@ -198,12 +219,13 @@ Attributes attributes(QStringView tag, qsizetype from) {
                 if (i < n) ++i;
             } else {
                 s = i;
-                while (i < n && !tag[i].isSpace()) ++i;
+                while (i < n && !isHtmlSpace(tag[i])) ++i;
                 value = tag.sliced(s, i - s);
             }
         }
-        if (std::none_of(out.cbegin(), out.cend(), [&](const auto& a) { return a.first == name; }))
-            out.append({name, decodeReferences(value)});
+        const qsizetype known = seen.size();
+        seen.insert(name);
+        if (seen.size() > known) out.append({name, decodeReferences(value)});
     }
     return out;
 }
@@ -284,10 +306,9 @@ struct ImageSources {
     QUrl base;
     std::function<QString(const QUrl&)> local;
     QStringList* shown = nullptr;   // the local addresses written into the document
-    bool collecting = false;        // documentImages(): `local` records, so only the main pass asks
 };
 
-bool endsTagName(QChar c) { return c == u'\t' || c == u'\n' || c == u'\f' || c == u'\r' || c == u' ' || c == u'/' || c == u'>'; }
+bool endsTagName(QChar c) { return isHtmlSpace(c) || c == u'/' || c == u'>'; }
 
 // Where raw text of `name` that started at `from` ends: at its end tag, "</name" followed by
 // whitespace, '/' or '>' as Chromium ends it, not at "</namex". The end of `html` without one.
@@ -301,75 +322,220 @@ qsizetype rawTextEnd(const QString& html, const QString& name, qsizetype from) {
     return html.size();
 }
 
-// Where a scan is in the markup, for the main pass and the picture lookahead alike. SVG foreignObject
-// children use HTML rules again, until another SVG or MathML subtree starts.
-struct MarkupContext {
-    // Open <svg>, <math> and SVG <foreignObject> elements, outermost first. Their end tags search the list and
-    // each <picture> copies it, so its depth is capped far above real pages to stay linear on hostile ones.
-    static constexpr qsizetype kMaxBoundaries = 64;
-    QStringList boundaries;
-    QList<bool> templates;   // whether each open template is inert
+using Names = QSet<QString>;
 
+// Which elements are open where a scan is in the markup, as far as it takes to tell HTML from SVG and
+// MathML like Chromium's tree builder: there "/>" closes an element, nothing is raw text, and CDATA exists.
+// It leaves out some repairs of misnested HTML, such as reopening <b> after </p>, so after those the two can
+// still differ.
+class MarkupContext {
+public:
     struct Tag {
         QString name;
         qsizetype attributesStart;
-        bool closing, selfClosing;
+        bool closing;
+        bool opens;          // a start tag whose "/>", if any, does not close it
         bool opensText;      // raw text or plaintext follows, possibly empty
         qsizetype textEnd;   // where it ends, or the end of the tag without any
     };
 
-    Tag read(const QString& html, QStringView tag, qsizetype end) {
-        const bool closing = tag[1] == u'/', selfClosing = tag.endsWith(u"/>");
+    // articleDocument()'s <body>, which nothing closes, and its .rill-body, which a stray </div> does.
+    MarkupContext() { push(u"body"_s, Html); push(u"div"_s, Html); }
+
+    bool inForeignSubtree() const { return open.last().foreign; }
+    bool inInertTemplate() const { return open.last().inert; }
+    // Whether <![CDATA[ opens text rather than a comment.
+    bool allowsCdata() const { return open.last().space != Html; }
+
+    Tag read(const QString& html, qsizetype from, const TagEnd& ends) {
+        const QStringView tag = QStringView(html).sliced(from, ends.end - from);
+        const bool closing = tag[1] == u'/';
         const qsizetype start = closing ? 2 : 1;
         qsizetype k = start;
         while (k < tag.size() && !endsTagName(tag[k])) ++k;
         const QString name = tag.sliced(start, k - start).toString().toLower();
-        if (name == u"svg" || name == u"math" || name == u"foreignobject") {
-            if (closing) {
-                // Also ends what is still open inside it.
-                if (const qsizetype at = boundaries.lastIndexOf(name); at >= 0) boundaries.resize(at);
-            } else if (!selfClosing && boundaries.size() < kMaxBoundaries
-                       && (name != u"foreignobject" || (!boundaries.isEmpty() && boundaries.last() == u"svg"))) {
-                boundaries.append(name);
-            }
+        if (closing) {
+            close(name);
+            return {name, k, true, false, false, ends.end};
         }
-        const bool foreign = !boundaries.isEmpty() && boundaries.last() != u"foreignobject";
-        const bool opens = !closing && !(selfClosing && foreign);
-        if (name == u"template" && (closing || opens)) {
-            if (!closing) templates.append(!hasAttribute(attributes(tag, k), u"shadowrootmode"));
-            else if (!templates.isEmpty()) templates.removeLast();
+        if (!followsHtmlRules(name)) {
+            if (!endsForeign(name, tag, k)) {
+                if (!ends.selfClosing) pushForeign(name, open.last().space, tag, k);
+                return {name, k, false, !ends.selfClosing, false, ends.end};
+            }
+            leaveForeign();
+        }
+        if (name == u"svg" || name == u"math") {
+            if (!ends.selfClosing) push(name, name == u"svg" ? Svg : Math);
+            return {name, k, false, !ends.selfClosing, false, ends.end};
         }
         // Plaintext has no end tag. Even a literal </plaintext> is part of the text.
-        const bool plaintext = opens && !foreign && name == u"plaintext";
-        const bool opensText = plaintext || (opens && isRawText(name));
-        const qsizetype textEnd = plaintext ? html.size() : opensText ? rawTextEnd(html, name, end) : end;
-        return {name, k, closing, selfClosing, opensText, textEnd};
+        const bool plaintext = name == u"plaintext", text = plaintext || isRawText(name);
+        openHtml(name, name == u"template" && !hasAttribute(attributes(tag, k), u"shadowrootmode"));
+        return {name, k, false, true, text, plaintext ? html.size() : text ? rawTextEnd(html, name, ends.end) : ends.end};
     }
-};
 
-// Whether the <img> of the <picture> whose content starts at `from` shows a stored copy. Its
-// <source> elements are then left out, so the copy is what the picture shows. An <img> in a
-// comment, raw text or an inert <template> is not the picture's, as in the main pass, whose context
-// at `from` is `markup`.
-bool pictureShowsCopy(const QString& html, qsizetype from, const ImageSources& images, MarkupContext markup) {
-    if (images.collecting) return false;
-    const qsizetype n = html.size();
-    for (qsizetype i = html.indexOf(u'<', from); i >= 0 && i + 1 < n; i = html.indexOf(u'<', i)) {
-        if (html[i + 1] == u'!' || html[i + 1] == u'?') { i = tagEnd(html, i); continue; }
-        if (!startsTagName(html[i + 1]) && html[i + 1] != u'/') { ++i; continue; }
-        const qsizetype end = tagEnd(html, i);
-        const QStringView tag = QStringView(html).sliced(i, end - i);
-        const auto token = markup.read(html, tag, end);
-        i = token.textEnd;
-        // Its end, or another picture's start (which bounds the walk, so many pictures stay linear).
-        if (token.name == u"picture") return false;
-        if (!token.closing && token.name == u"img" && !markup.templates.contains(true)) {
-            const QUrl url = chosenImage(attributes(tag, token.attributesStart), images.base);
-            return !url.isEmpty() && !images.local(url).isEmpty();
+private:
+    enum Space { Html, Svg, Math };
+
+    // Every field that would take a walk through the open elements is kept with the element instead, so
+    // reading a tag takes the same time at any depth. Each index is of the innermost such element, counting
+    // this one, or -1.
+    struct Element {
+        QString name;
+        Space space;
+        bool htmlChildren;       // an integration point: start tags inside it follow HTML rules
+        bool foreign, inert;     // inside SVG or MathML, or an inert template
+        bool ended;              // by its end tag, while a block inside it stays open
+        qsizetype outer;         // the next element out with the same name, among HTML or among other ones
+        qsizetype html;          // an HTML element
+        qsizetype scope;         // one that hides those around it from end tags such as </p> and </div>
+        qsizetype special;       // one that hides them from the other end tags
+        qsizetype item;          // one that hides them from a new list item
+        qsizetype table;         // a table or template, which table parts belong to
+    };
+    QList<Element> open;
+    QHash<QString, qsizetype> innermost[2];   // by name, among HTML elements and among the others
+
+    qsizetype find(const QString& name, bool foreign = false) const { return innermost[foreign].value(name, -1); }
+
+    void push(const QString& name, Space space, bool htmlChildren = false, bool inert = false) {
+        static const Names scope = {u"applet"_s, u"caption"_s, u"marquee"_s, u"object"_s, u"table"_s, u"td"_s, u"template"_s, u"th"_s};
+        static const Names special = {u"address"_s, u"article"_s, u"aside"_s, u"blockquote"_s, u"button"_s, u"center"_s, u"colgroup"_s,
+            u"dd"_s, u"details"_s, u"dir"_s, u"div"_s, u"dl"_s, u"dt"_s, u"fieldset"_s, u"figcaption"_s, u"figure"_s, u"footer"_s,
+            u"form"_s, u"h1"_s, u"h2"_s, u"h3"_s, u"h4"_s, u"h5"_s, u"h6"_s, u"header"_s, u"hgroup"_s, u"li"_s, u"listing"_s,
+            u"main"_s, u"menu"_s, u"nav"_s, u"ol"_s, u"p"_s, u"pre"_s, u"search"_s, u"section"_s, u"select"_s, u"summary"_s,
+            u"tbody"_s, u"tfoot"_s, u"thead"_s, u"tr"_s, u"ul"_s};
+        const qsizetype at = open.size();
+        const Element* parent = at ? &open.last() : nullptr;
+        const auto nearest = [&](qsizetype Element::*field, bool here) { return here ? at : parent ? parent->*field : -1; };
+        const bool foreign = space != Html;
+        const bool hides = foreign ? htmlChildren || (space == Math && name == u"annotation-xml") : scope.contains(name);
+        const bool isSpecial = hides || (!foreign && special.contains(name));
+        qsizetype& last = innermost[foreign].tryEmplace(name, -1).iterator.value();
+        open.append({name, space, htmlChildren, foreign || (parent && parent->foreign), inert || (parent && parent->inert), false, last,
+                     nearest(&Element::html, !foreign), nearest(&Element::scope, hides), nearest(&Element::special, isSpecial),
+                     nearest(&Element::item, isSpecial && name != u"address" && name != u"div" && name != u"p"),
+                     nearest(&Element::table, !foreign && (name == u"table" || name == u"template"))});
+        last = at;
+    }
+    // Ends the element at `at`, if any, and all inside it.
+    void closeFrom(qsizetype at) {
+        if (at < 0) return;
+        while (open.size() > at || open.last().ended) {
+            const Element& in = open.last();
+            if (!in.ended) innermost[in.space != Html][in.name] = in.outer;
+            open.removeLast();
         }
     }
-    return false;
-}
+    void closeInScope(const QString& name) {
+        if (const qsizetype at = find(name); at >= 0 && at >= open.last().scope) closeFrom(at);
+    }
+
+    // Chromium gives foreignObject its capital only where the innermost element is SVG, and compares that way:
+    // an end tag inside MathML does not end the SVG one around it.
+    static QString foreignName(const QString& name, Space space) {
+        return space == Svg && name == u"foreignobject" ? u"foreignObject"_s : name;
+    }
+    void pushForeign(const QString& name, Space space, QStringView tag, qsizetype k) {
+        static const Names svg = {u"foreignobject"_s, u"desc"_s, u"title"_s}, math = {u"mi"_s, u"mo"_s, u"mn"_s, u"ms"_s, u"mtext"_s};
+        bool htmlChildren = (space == Svg ? svg : math).contains(name);
+        if (space == Math && name == u"annotation-xml") {
+            const QString encoding = attribute(attributes(tag, k), u"encoding").toLower();
+            htmlChildren = encoding == u"text/html" || encoding == u"application/xhtml+xml";
+        }
+        push(foreignName(name, space), space, htmlChildren);
+    }
+    // Whether the start tag `name` is read as HTML here, where it can also start an <svg> or <math>.
+    bool followsHtmlRules(const QString& name) const {
+        if (!allowsCdata()) return true;
+        const Element& in = open.last();
+        if (in.name == u"annotation-xml" && in.space == Math && name == u"svg") return true;
+        if (!in.htmlChildren) return false;
+        return in.space == Svg || in.name == u"annotation-xml" || (name != u"mglyph" && name != u"malignmark");
+    }
+    // The start tags that end SVG and MathML instead of adding an element to them.
+    static bool endsForeign(const QString& name, QStringView tag, qsizetype k) {
+        static const Names names = {u"b"_s, u"big"_s, u"blockquote"_s, u"body"_s, u"br"_s, u"center"_s, u"code"_s, u"dd"_s, u"div"_s,
+            u"dl"_s, u"dt"_s, u"em"_s, u"embed"_s, u"h1"_s, u"h2"_s, u"h3"_s, u"h4"_s, u"h5"_s, u"h6"_s, u"head"_s, u"hr"_s,
+            u"i"_s, u"img"_s, u"li"_s, u"listing"_s, u"menu"_s, u"meta"_s, u"nobr"_s, u"ol"_s, u"p"_s, u"pre"_s, u"ruby"_s,
+            u"s"_s, u"small"_s, u"span"_s, u"strong"_s, u"strike"_s, u"sub"_s, u"sup"_s, u"table"_s, u"tt"_s, u"u"_s,
+            u"ul"_s, u"var"_s};
+        if (name != u"font") return names.contains(name);
+        const Attributes attrs = attributes(tag, k);
+        return hasAttribute(attrs, u"color") || hasAttribute(attrs, u"face") || hasAttribute(attrs, u"size");
+    }
+    void leaveForeign() {
+        while (open.last().space != Html && !open.last().htmlChildren) closeFrom(open.size() - 1);
+    }
+
+    static bool isTablePart(const QString& name) {
+        static const Names names = {u"caption"_s, u"colgroup"_s, u"tbody"_s, u"td"_s, u"tfoot"_s, u"th"_s, u"thead"_s, u"tr"_s};
+        return names.contains(name);
+    }
+    static bool isHeading(const QString& name) { return name.size() == 2 && name[0] == u'h' && name[1] >= u'1' && name[1] <= u'6'; }
+    // The innermost of `names`, or `from` when that is further in.
+    qsizetype innermostOf(std::initializer_list<QStringView> names, qsizetype from = -1) const {
+        for (const QStringView name : names) from = std::max(from, find(name.toString()));
+        return from;
+    }
+
+    void openHtml(const QString& name, bool inert) {
+        static const Names empty = {u"area"_s, u"base"_s, u"basefont"_s, u"bgsound"_s, u"br"_s, u"col"_s, u"embed"_s, u"frame"_s,
+            u"hr"_s, u"image"_s, u"img"_s, u"input"_s, u"keygen"_s, u"link"_s, u"meta"_s, u"param"_s, u"source"_s, u"track"_s,
+            u"wbr"_s, u"html"_s, u"head"_s, u"body"_s, u"frameset"_s};   // the last four are ignored in a body
+        static const Names endParagraph = {u"address"_s, u"article"_s, u"aside"_s, u"blockquote"_s, u"center"_s, u"dd"_s, u"details"_s,
+            u"dialog"_s, u"dir"_s, u"div"_s, u"dl"_s, u"dt"_s, u"fieldset"_s, u"figcaption"_s, u"figure"_s, u"footer"_s, u"form"_s,
+            u"h1"_s, u"h2"_s, u"h3"_s, u"h4"_s, u"h5"_s, u"h6"_s, u"header"_s, u"hgroup"_s, u"hr"_s, u"li"_s, u"listing"_s,
+            u"main"_s, u"menu"_s, u"nav"_s, u"ol"_s, u"p"_s, u"plaintext"_s, u"pre"_s, u"search"_s, u"section"_s, u"summary"_s,
+            u"table"_s, u"ul"_s, u"xmp"_s};
+        const auto endItem = [this](const QString& item) {
+            if (const qsizetype at = find(item); at >= 0 && at >= open.last().item) closeFrom(at);
+        };
+        if (name == u"li") endItem(name);
+        if (name == u"dd" || name == u"dt") { endItem(u"dd"_s); endItem(u"dt"_s); }
+        if (endParagraph.contains(name) && find(u"p"_s) > find(u"button"_s)) closeInScope(u"p"_s);
+        // These do not nest in themselves.
+        if (isHeading(name) && isHeading(open.last().name)) closeFrom(open.size() - 1);
+        if (name == u"option" && open.last().name == name) closeFrom(open.size() - 1);
+        if (name == u"a" || name == u"nobr" || name == u"button") closeHtml(name);
+        if (name == u"select" && find(name) > open.last().scope) return closeHtml(name);
+        if (name == u"form" && find(name) > find(u"template"_s)) return;
+        if (name == u"table" && open.last().table > innermostOf({u"td", u"th", u"caption", u"template"})) closeFrom(open.last().table);
+        if (isTablePart(name)) {
+            // Ignored outside a table. In one it ends all but the row and row group it belongs in.
+            qsizetype around = open.last().table;
+            if (around < 0) return;
+            const bool cell = name == u"td" || name == u"th";
+            if (cell || name == u"tr") around = innermostOf({u"tbody", u"thead", u"tfoot"}, around);
+            if (cell) around = innermostOf({u"tr"}, around);
+            closeFrom(around + 1);
+        }
+        if (!empty.contains(name)) push(name, Html, false, inert);
+    }
+
+    void close(const QString& name) {
+        if (name == u"body") return;
+        if (allowsCdata()) {
+            if (name == u"p" || name == u"br") leaveForeign();
+            else if (const qsizetype at = find(foreignName(name, open.last().space), true); at > open.last().html) return closeFrom(at);
+        }
+        closeHtml(name);
+    }
+    void closeHtml(const QString& name) {
+        static const Names formatting = {u"a"_s, u"b"_s, u"big"_s, u"code"_s, u"em"_s, u"font"_s, u"i"_s, u"nobr"_s, u"s"_s, u"small"_s,
+            u"strike"_s, u"strong"_s, u"tt"_s, u"u"_s};
+        const qsizetype at = isHeading(name) ? innermostOf({u"h1", u"h2", u"h3", u"h4", u"h5", u"h6"}) : find(name);
+        if (at < 0) return;
+        const Element& in = open.last();
+        const qsizetype limit = name == u"template" ? 0 : name == u"table" || isTablePart(name) ? in.table
+                              : open[at].special == at ? in.scope : in.special;
+        if (at >= limit) return closeFrom(at);
+        if (at < in.scope || !formatting.contains(name)) return;
+        open[at].ended = true;
+        innermost[false][name] = open[at].outer;
+    }
+};
 
 // Qt 6.9 WebEngine cannot use typed CSS attr() values in aspect-ratio. Keep
 // author styles and percentage heights intact. Only digits can enter the CSS.
@@ -384,6 +550,20 @@ void addEmbedRatio(const Attributes& attrs, QSet<QString>& rules) {
         rules.insert(u"iframe[width=\"%1\"][height=\"%2\"] { height: auto; aspect-ratio: %1 / %2; }\n"_s.arg(width, height));
 }
 
+// Takes the ranges, in order, out of `text` in one move of what follows the first.
+void removeRanges(QString& text, const QList<std::pair<qsizetype, qsizetype>>& ranges) {
+    if (ranges.isEmpty()) return;
+    QChar* const data = text.data();
+    qsizetype to = ranges.first().first;
+    for (qsizetype i = 0; i < ranges.size(); ++i) {
+        const qsizetype from = ranges[i].first + ranges[i].second;
+        const qsizetype end = i + 1 < ranges.size() ? ranges[i + 1].first : text.size();
+        std::copy(data + from, data + end, data + to);
+        to += end - from;
+    }
+    text.truncate(to);
+}
+
 QString transformHtml(const QString& html, bool bionic, bool blockLinks, const ImageSources* images = nullptr,
                       QSet<QString>* embedRules = nullptr) {
     if (images && !html.contains(u"<img"_s, Qt::CaseInsensitive)) images = nullptr;
@@ -391,35 +571,56 @@ QString transformHtml(const QString& html, bool bionic, bool blockLinks, const I
     if (!bionic && !images && !embedRules && !(blockLinks && html.contains(u"<link"_s, Qt::CaseInsensitive))) return html;
     QString out;
     out.reserve(html.size() + html.size() / 4);
-    QString skipping;                       // element whose content passes through untouched
-    int depth = 0;                          // and how deeply it is nested in itself
-    bool dropSources = false;               // inside a <picture> whose image shows a stored copy
+    // Bionic leaves alone text that is not prose, or whose element would break with markup inside: SVG
+    // <text> and MathML tokens do not render a <b>, and raw text would show it literally.
+    QString skipping;                       // the <code> or <pre> it is in
+    int depth = 0;                          // and how deeply that is nested in itself
+    // A <picture> whose own <img> shows a stored copy loses its <source> elements, so the copy is what it
+    // shows. Those before the <img> are already written then, and are taken out again.
+    enum { NoPicture, BeforeImage, ShowsCopy } picture = NoPicture;
+    QList<std::pair<qsizetype, qsizetype>> sources;   // where in `out` each of those is, and its length
+    QSet<QString> shown;
+    if (images && images->shown) shown = QSet<QString>(images->shown->cbegin(), images->shown->cend());
     MarkupContext markup;
     const qsizetype n = html.size();
     qsizetype i = 0;
     while (i < n) {
         const QChar c = html[i];
         if (c == u'<' && i + 1 < n && (startsTagName(html[i + 1]) || html[i + 1] == u'/' || html[i + 1] == u'!' || html[i + 1] == u'?')) {
-            const qsizetype end = tagEnd(html, i);
-            const QStringView tag = QStringView(html).sliced(i, end - i);
-            i = end;
+            const qsizetype from = i;
+            if (markup.allowsCdata() && QStringView(html).sliced(i).startsWith(u"<![CDATA[")) {
+                const qsizetype close = html.indexOf(u"]]>"_s, i + 9);
+                i = close < 0 ? n : close + 3;
+                out += QStringView(html).sliced(from, i - from);
+                continue;
+            }
+            const TagEnd ends = tagEnd(html, i);
+            const QStringView tag = QStringView(html).sliced(i, ends.end - i);
+            i = ends.end;
             if (tag[1] == u'!' || tag[1] == u'?') { out += tag; continue; }
-            const auto [name, k, closing, selfClosing, opensText, textEnd] = markup.read(html, tag, end);
-            if (images && closing && name == u"picture") dropSources = false;
+            const auto [name, k, closing, opens, opensText, textEnd] = markup.read(html, from, ends);
+            if (closing && name == u"picture") picture = NoPicture;
             if (embedRules && !closing && name == u"iframe") addEmbedRatio(attributes(tag, k), *embedRules);
-            if (images && !closing && !markup.templates.contains(true)) {
+            if (images && !closing && !markup.inInertTemplate()) {
                 if (name == u"img") {
                     const Attributes attrs = attributes(tag, k);
                     const QUrl url = chosenImage(attrs, images->base);
-                    if (const QString local = url.isEmpty() ? QString() : images->local(url); !local.isEmpty()) {
-                        if (images->shown && !images->shown->contains(local)) images->shown->append(local);
+                    const QString local = url.isEmpty() ? QString() : images->local(url);
+                    if (picture == BeforeImage) {
+                        picture = local.isEmpty() ? NoPicture : ShowsCopy;
+                        if (!local.isEmpty()) removeRanges(out, sources);
+                    }
+                    if (!local.isEmpty()) {
+                        if (images->shown && !shown.contains(local)) { shown.insert(local); images->shown->append(local); }
                         out += localImageTag(attrs, local);
                         continue;
                     }
-                } else if (name == u"picture" && !selfClosing) {
-                    dropSources = pictureShowsCopy(html, i, *images, markup);
-                } else if (name == u"source" && dropSources && hasAttribute(attributes(tag, k), u"srcset")) {
-                    continue;
+                } else if (name == u"picture" && opens) {
+                    picture = BeforeImage;
+                    sources.clear();
+                } else if (name == u"source" && picture != NoPicture && hasAttribute(attributes(tag, k), u"srcset")) {
+                    if (picture == ShowsCopy) continue;
+                    sources.append({out.size(), tag.size()});
                 }
             }
             // Preconnect hints may open a socket before the interceptor sees a request.
@@ -431,15 +632,15 @@ QString transformHtml(const QString& html, bool bionic, bool blockLinks, const I
                 out += QStringView(html).sliced(i, textEnd - i);
                 i = textEnd;
             } else if (skipping.isEmpty()) {
-                if (closing || selfClosing || !kBionicSkip.contains(name)) continue;
+                if (closing || ends.selfClosing || (name != u"code" && name != u"pre")) continue;
                 skipping = name;
                 depth = 1;
-            } else if (name == skipping && !selfClosing && (depth += closing ? -1 : 1) == 0) {
+            } else if (name == skipping && !ends.selfClosing && (depth += closing ? -1 : 1) == 0) {
                 skipping.clear();
             }
             continue;
         }
-        if (!bionic || !skipping.isEmpty()) { out += c; ++i; continue; }
+        if (!bionic || !skipping.isEmpty() || markup.inForeignSubtree()) { out += c; ++i; continue; }
         if (c == u'&') {                            // an entity is copied whole and ends a word
             qsizetype j = i + 1;
             while (j < n && isEntityChar(html[j])) ++j;
@@ -516,7 +717,7 @@ QList<QUrl> documentImages(const QString& bodyHtml, const QUrl& baseUrl) {
     const ImageSources collect{baseUrl, [&](const QUrl& url) {
         if (!seen.contains(url)) { seen.insert(url); out.append(url); }
         return QString();
-    }, nullptr, true};
+    }};
     transformHtml(bodyHtml, false, false, &collect);
     return out;
 }
