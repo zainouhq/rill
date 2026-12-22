@@ -1,3 +1,6 @@
+#ifdef __linux__
+#include <sched.h>
+#endif
 #include <QtTest>
 #include <QSslCertificate>
 #include <QSslKey>
@@ -30,6 +33,22 @@ QByteArray entry(const QByteArray& href, bool folder = false, const QByteArray& 
 QByteArray multistatus(const QByteArray& entries) {
     return "<?xml version=\"1.0\"?><d:multistatus xmlns:d=\"DAV:\">" + entries + "</d:multistatus>";
 }
+
+// Keeps this thread, and those it starts, on one processor while it exists. Linux only.
+struct OneProcessor {
+#ifdef Q_OS_LINUX
+    OneProcessor() {
+        known = sched_getaffinity(0, sizeof before, &before) == 0;
+        cpu_set_t one;
+        CPU_ZERO(&one);
+        CPU_SET(sched_getcpu(), &one);
+        if (known) sched_setaffinity(0, sizeof one, &one);
+    }
+    ~OneProcessor() { if (known) sched_setaffinity(0, sizeof before, &before); }
+    cpu_set_t before;
+    bool known = false;
+#endif
+};
 
 #define ERROR(failure, expected) do { const SyncFailure f_ = (failure); \
     QVERIFY2(f_.error == expected, qPrintable(QStringLiteral("%1 (%2) %3").arg(int(f_.error)).arg(f_.status).arg(f_.message))); } while (false)
@@ -306,12 +325,68 @@ private slots:
         auto c = client(dav);
         ERROR(c.get("a.json", 1000).failure, SyncError::Offline);      // half a file is no file
         ERROR(c.list({}).failure, SyncError::Offline);
+        // The end comes later than the last byte.
+        dav.after = [](const Request&, const QString&, Response& r) { r.cutAfter = 5; r.cutDelayMs = 100; };
+        const auto half = c.get("a.json", 1000);
+        ERROR(half.failure, SyncError::Offline);
+        QVERIFY(half.data.isEmpty());
+        ERROR(c.list({}).failure, SyncError::Offline);
+        // Cut before the body began, too: an empty file is not what the server announced.
+        dav.after = [](const Request&, const QString&, Response& r) { r.cutAfter = 0; r.cutDelayMs = 100; };
+        ERROR(c.get("a.json", 1000).failure, SyncError::Offline);
+        // Bytes and end arrive together, before the client reads: Qt then calls the reply complete. On one
+        // processor the server here is always done before Qt's network thread, which inherits the choice.
+        {
+            [[maybe_unused]] OneProcessor pinned;
+            dav.after = [](const Request&, const QString&, Response& r) { r.cutAfter = 5; };
+            auto fresh = client(dav);
+            for (int i = 0; i < 3; ++i) {
+                ERROR(fresh.list({}).failure, SyncError::Offline);
+                const auto file = fresh.get("a.json", 1000);
+                ERROR(file.failure, SyncError::Offline);
+                QVERIFY(file.data.isEmpty());
+            }
+        }
         dav.after = [](const Request&, const QString&, Response& r) { r.drop = true; };
         ERROR(c.get("a.json", 1000).failure, SyncError::Offline);
         ERROR(c.put("b.json", "x", {}).failure, SyncError::Offline);    // though it arrived
         QVERIFY(dav.nodes.contains("b.json"));
         WebDavClient nobody("http://127.0.0.1:9/dav", "me", "pw");
         ERROR(nobody.probe().failure, SyncError::Offline);
+    }
+
+    // The length counts only where it describes the body that was sent.
+    void lengthsThatSayNothing() {
+        FakeWebDav dav;
+        dav.put("a.json", "0123456789");
+        dav.put("empty.json", "");
+        auto c = client(dav);
+        QCOMPARE(c.get("a.json", 1000).data, QByteArray("0123456789"));
+        const auto empty = c.get("empty.json", 1000);
+        QVERIFY(!empty.failure);
+        QVERIFY(!empty.missing && empty.data.isEmpty());
+        const auto etag = c.get("a.json", 1000).etag;
+        dav.before = [](const Request& q, const QString&) -> std::optional<Response> {
+            Response r;
+            r.status = q.method == "DELETE" ? 204 : 304;
+            r.noLength = true;
+            r.headers["Content-Length"] = "10";
+            return r;
+        };
+        QVERIFY(c.get("a.json", 1000, etag).notModified);
+        QVERIFY(!c.remove("a.json"));
+        // Chunked: the chunks say where the body ends.
+        dav.before = [](const Request&, const QString&) -> std::optional<Response> {
+            Response r;
+            r.noLength = true;
+            r.headers["Transfer-Encoding"] = "chunked";
+            r.headers["Content-Length"] = "10";
+            r.body = "4\r\n0123\r\n0\r\n\r\n";
+            return r;
+        };
+        const auto chunked = c.get("a.json", 1000);
+        QVERIFY(!chunked.failure);
+        QCOMPARE(chunked.data, QByteArray("0123"));
     }
 
     void cancelling() {

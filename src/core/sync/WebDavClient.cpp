@@ -65,6 +65,19 @@ int retryAfterSeconds(const QByteArray& header) {
     return int(std::clamp<qint64>(QDateTime::currentDateTimeUtc().secsTo(date), 0, 86400));
 }
 
+// Whether less arrived than the server announced. Qt reports a connection that ends in the middle of a
+// body as an error, except when the bytes and the end are both there before its network thread first
+// looks: then it takes the end of the connection for the end of the body, and half a file would pass
+// for a file.
+bool cutShort(const QNetworkReply& reply, int status, qint64 received) {
+    // An error status is judged by itself, and these have no body whatever the header says. A
+    // length beside a transfer encoding means nothing.
+    if (status < 200 || status >= 300 || status == 204 || status == 205 || reply.hasRawHeader("Transfer-Encoding")) return false;
+    bool announced = false;
+    const qint64 length = reply.rawHeader("Content-Length").trimmed().toLongLong(&announced);
+    return announced && received < length;
+}
+
 }
 
 SyncFailure failureForStatus(int status, int retryAfter) {
@@ -200,6 +213,8 @@ WebDavClient::Reply WebDavClient::send(const QByteArray& verb, const QString& pa
         out.failure = failure(SyncError::Timeout, QStringLiteral("The server took too long to answer."));
     else if (!out.status || (out.status < 300 && error != QNetworkReply::NoError))
         out.failure = failure(SyncError::Offline, QStringLiteral("The server could not be reached."));
+    else if (cutShort(*reply, out.status, received.size()))
+        out.failure = failure(SyncError::Offline, QStringLiteral("The connection ended before the server's answer was complete."));
     if (out.failure) return out;
     out.body = std::move(received);
     out.etag = cleanEtag(QString::fromLatin1(reply->rawHeader("ETag")));
