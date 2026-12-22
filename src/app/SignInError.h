@@ -21,6 +21,11 @@ inline SignInError signInError(const QString& provider, int status, bool timedOu
     }
     if (status == 403)
         return {"Access denied. Check API access and server permissions.", true};
+    if (provider == "FreshRSS" && status == 400)
+        return {"FreshRSS rejected the request. Check the username and server URL.", true};
+    // FreshRSS also answers 503 while its API is switched off, which is its default.
+    if (provider == "FreshRSS" && status == 503)
+        return {"The FreshRSS API is unavailable. Enable API access in FreshRSS Settings → Authentication, or try again later.", true};
     if (status == 429)
         return {"Too many sign-in attempts. Wait a moment and try again."};
     if (status >= 500)
