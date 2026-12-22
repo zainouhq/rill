@@ -1,0 +1,11 @@
+# The desktop scripts/readme-media.sh takes its pictures in: Rill's own dependencies, Hyprland without a monitor,
+# a browser to open links in, the fonts Omarchy uses and the tools that record and pack the pictures.
+FROM docker.io/library/archlinux:base-20261220.0.641360
+RUN pacman -Sy --noconfirm --noprogressbar --needed archlinux-keyring && pacman -Su --noconfirm --noprogressbar \
+ && pacman -S --noconfirm --noprogressbar --needed \
+        qt6-base qt6-declarative qt6-webengine qt6-svg qt6-wayland fontconfig hicolor-icon-theme \
+        hyprland mutter dbus mesa chromium xdg-utils wtype grim \
+        ttf-jetbrains-mono-nerd ttf-liberation \
+        python python-pillow libwebp-utils \
+ && pacman -Scc --noconfirm \
+ && useradd --create-home reader
