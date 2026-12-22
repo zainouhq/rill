@@ -4197,6 +4197,74 @@ private slots:
         const qint64 article = e.store.articles({ViewKind::Feed, feed}).first().id;
         QCOMPARE(e.c.articleContent(article, false).value("savedAccount").toLongLong(), 0);
     }
+    void removesASavedArticle() {
+        FakeEnv e;
+        FakeHttpServer site;
+        const QByteArray gif = QByteArray::fromBase64("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==");
+        for (const auto* name : {"/a.gif", "/b.gif"}) site.routeStatic(name, 200, gif + name, {{"Content-Type", "image/gif"}});
+        QNetworkAccessManager nam;
+        OfflineImageCache cache(e.store, &nam, e.dir.filePath("images"));
+        e.settings.setOfflineImages(true);
+        e.c.setOfflineImages(&cache);
+        QSignalSpy toast(&e.c, &AppController::toast);
+        const auto save = [&](const QString& page, const QString& html) {
+            e.extractor.result = ExtractResult{true, page, QString(), html, QString()};
+            const auto before = toast.count();
+            return e.c.addReadLater(site.baseUrl() + "/" + page) && QTest::qWaitFor([&] { return toast.count() > before; });
+        };
+        QVERIFY(save("kept", "<p>Kept</p><img src=\"/a.gif\">"));
+        QVERIFY(save("gone", "<p>Quoted words</p><img src=\"/a.gif\"><img src=\"/b.gif\">"));
+        QTRY_COMPARE(cache.imageCount(), 2);
+        qint64 gone = 0;
+        for (const auto& a : e.store.articles({ViewKind::ReadLater})) if (a.title == "gone") gone = a.id;
+        QVERIFY(e.c.tagArticle(gone, "Later").value("error").toString().isEmpty());
+        QVERIFY(e.c.addHighlight(gone, "Quoted words", 0, 6).value("error").toString().isEmpty());
+        const auto second = e.c.addHighlight(gone, "Quoted words", 7, 12);
+        QVERIFY(e.c.setHighlightNote(second.value("id"), "Why").isEmpty());
+        const auto details = e.c.savedArticle(gone);
+        QCOMPARE(details.value("title").toString(), "gone");
+        QCOMPARE(details.value("tags").toInt(), 1);
+        QCOMPARE(details.value("highlights").toInt(), 2);
+        QCOMPARE(details.value("notes").toInt(), 1);
+
+        QCOMPARE(e.c.removeSavedArticle(gone), QString());
+        QCOMPARE(e.store.articles({ViewKind::ReadLater}).size(), 1);
+        QCOMPARE(e.c.tags().first().toMap().value("items").toInt(), 0);
+        QCOMPARE(cache.imageCount(), 1);                 // the image the other page shows stays
+        QVERIFY(!e.c.removeSavedArticle(gone).isEmpty());
+        QVERIFY(e.c.savedArticle(gone).isEmpty());
+
+        // The same link is a new article: nothing of the deleted one comes back.
+        QVERIFY(save("gone", "<p>Quoted words</p>"));
+        const auto rows = e.store.articles({ViewKind::ReadLater});
+        QCOMPARE(rows.size(), 2);
+        QVERIFY(rows.first().id != gone);
+        QVERIFY(e.store.highlights(rows.first().id)->isEmpty());
+        QVERIFY(e.c.articleTags(rows.first().id).isEmpty());
+
+        // Only saved articles can go this way.
+        const qint64 feed = e.addFeedWithArticles("https://feed.test/feed", 1);
+        const qint64 article = e.store.articles({ViewKind::Feed, feed}).first().id;
+        QVERIFY(e.c.savedArticle(article).isEmpty());
+        QVERIFY(!e.c.removeSavedArticle(article).isEmpty());
+        QVERIFY(e.store.article(article));
+        QCOMPARE(e.c.articleMenu(article).value("canDelete").toBool(), false);
+        QCOMPARE(e.c.articleMenu(rows.first().id).value("canDelete").toBool(), true);
+    }
+    // A page still being fetched when its link is deleted must not bring anything back.
+    void lateExtractionLeavesADeletedArticleGone() {
+        FakeEnv e;
+        QSignalSpy toast(&e.c, &AppController::toast);
+        e.extractor.result = ExtractResult{true, "Late", QString(), "<p>Late</p>", QString()};
+        e.c.addReadLater("https://example.com/late");
+        const auto rows = e.store.articles({ViewKind::ReadLater});
+        QCOMPARE(rows.size(), 1);
+        QCOMPARE(rows.first().title, "https://example.com/late");      // not extracted yet
+        QCOMPARE(e.c.removeSavedArticle(rows.first().id), QString());
+        QTRY_COMPARE(toast.count(), 1);
+        QVERIFY(toast.first().first().toString().contains("deleted"));
+        QVERIFY(e.store.articles({ViewKind::ReadLater}).isEmpty());
+    }
     // A link saved without its page gets its images once Reader View extracts it later.
     void readerTextOfASavedPageIsCached() {
         FakeEnv e;

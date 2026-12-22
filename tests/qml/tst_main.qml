@@ -2587,6 +2587,199 @@ TestCase {
         keyClick(Qt.Key_Z, Qt.ControlModifier)
         compare(App.unreadCountInView(3, 0), 3)
     }
+    // RILL-88: Delete asks, then removes the open saved article and selects the one below it, still unread; at the
+    // end of the list the one above. Cancel keeps everything, and a feed article ignores the key.
+    function test_deleteSavedArticle_data() {
+        return [{ tag: "three panes", width: 1400 }, { tag: "stack", width: 600 }]
+    }
+    function test_deleteSavedArticle(data) {
+        const win = makeWin(data.width, true)
+        const p = win.parts
+        activate(win)
+        try {
+            p.list.activate(0)
+            win.focusPane(3)
+            keyClick(Qt.Key_Delete)
+            verify(!win.confirmDialog.open)                     // a feed article
+            for (const t of ["One", "Two", "Three"]) verify(TestSeed.saveLink("https://saved.example/" + t, t) > 0)
+            App.selectView(2, 0)
+            tryCompare(App.articles, "count", 3)
+            win.focusPane(2)
+            const order = [0, 1, 2].map(i => App.articles.articleIdAt(i))
+            p.list.activate(1)
+            win.focusPane(3)
+            const unread = App.unreadCountInView(2, 0)
+            const message = () => win.confirmDialog.message
+            win.requestDeleteSaved(order[1])
+            verify(!message().includes("too"))                  // nothing else to lose
+            win.confirmDialog.close()
+            compare(App.tagArticle(order[1], "Later").error || "", "")
+            compare(App.tagArticle(order[1], "Sooner").error || "", "")
+            tryVerify(() => win.keysEnabled)
+            keyClick(Qt.Key_Delete)
+            tryCompare(win.confirmDialog, "open", true)
+            verify(message().includes(App.articleDetails(order[1]).title))
+            verify(message().includes("Its 2 tags will be deleted too."), message())
+            verify(TestSeed.setSavedContent(order[1], "<p>Quoted words</p>"))
+            verify(App.addHighlight(order[1], "Quoted", 0, 6).id)
+            win.requestDeleteSaved(order[1])
+            verify(message().includes("Its 2 tags and 1 highlight will be deleted too."), message())
+            keyClick(Qt.Key_Escape)
+            tryCompare(win.confirmDialog, "open", false)
+            compare(App.articles.count, 3)
+            compare(win.currentArticleId, order[1])
+
+            tryVerify(() => win.keysEnabled)
+            keyClick(Qt.Key_Delete)
+            tryCompare(win.confirmDialog, "open", true)
+            keyClick(Qt.Key_Return)
+            compare(App.articles.count, 2)
+            compare(win.currentArticleId, order[2])             // below it
+            compare(p.list.currentArticleId, order[2])
+            wait(50)                                            // the list applies a removed row at its next layout
+            compare(p.list.currentIndex, 1)
+            compare(p.view.info.title, App.articleDetails(order[2]).title)
+            verify(!App.articleDetails(order[2]).isRead)
+            compare(App.unreadCountInView(2, 0), unread)        // the deleted one was read already
+            tryVerify(() => win.keysEnabled)
+            compare(win.focusedPane, 3)
+
+            keyClick(Qt.Key_Delete)
+            tryCompare(win.confirmDialog, "open", true)
+            win.confirmDialog.accept()
+            compare(win.currentArticleId, order[0])             // the last row: above it
+            tryVerify(() => win.keysEnabled)
+            keyClick(Qt.Key_Delete)
+            tryCompare(win.confirmDialog, "open", true)
+            win.confirmDialog.accept()
+            compare(App.articles.count, 0)
+            compare(win.currentArticleId, 0)
+            compare(p.list.currentArticleId, 0)
+            compare(win.focusedPane, 2)                         // nothing to read: back to the list
+        } finally {
+            TestSeed.clearReadLater()
+        }
+    }
+    // The open article can lie past the rows the list has loaded, after leaving its view and coming back.
+    function test_deleteSavedArticlePastTheLoadedPage_data() { return [{ tag: "all", mode: 0 }, { tag: "unread", mode: 1 }] }
+    function test_deleteSavedArticlePastTheLoadedPage(data) {
+        const win = makeWin(1400, true)
+        const p = win.parts
+        activate(win)
+        try {
+            for (let i = 0; i < 210; ++i) verify(TestSeed.saveLink("https://saved.example/" + i, "Saved " + i) > 0)
+            App.viewMode = data.mode
+            App.selectView(2, 0)
+            App.articles.ensureRow(App.articles.count)
+            compare(App.articles.count, 210)
+            const open = App.articles.articleIdAt(204), below = App.articles.articleIdAt(205)
+            p.list.activate(204)
+            compare(win.currentArticleId, open)
+            App.selectView(3, 0)
+            App.selectView(2, 0)
+            compare(App.articles.rowForArticle(open), -1)
+            win.focusPane(3)
+            win.requestDeleteSaved(open)
+            tryCompare(win.confirmDialog, "open", true)
+            win.confirmDialog.accept()
+            compare(win.currentArticleId, below)
+            compare(p.list.currentArticleId, below)
+        } finally {
+            App.viewMode = 0
+            TestSeed.clearReadLater()
+        }
+    }
+    // Opening an article reads it, so Unread no longer lists it after leaving the view and coming back.
+    function test_deleteSavedArticleGoneFromUnread_data() {
+        return [{ tag: "first", row: 0 }, { tag: "middle", row: 1 }, { tag: "last", row: 2 }]
+    }
+    function test_deleteSavedArticleGoneFromUnread(data) {
+        const win = makeWin(1400, true)
+        const p = win.parts
+        activate(win)
+        try {
+            for (const t of ["One", "Two", "Three"]) verify(TestSeed.saveLink("https://saved.example/" + t, t) > 0)
+            App.viewMode = 1
+            App.selectView(2, 0)
+            tryCompare(App.articles, "count", 3)
+            const order = [0, 1, 2].map(i => App.articles.articleIdAt(i))
+            p.list.activate(data.row)
+            const open = win.currentArticleId
+            App.selectView(3, 0)
+            App.selectView(2, 0)
+            compare(App.articles.count, 2)
+            compare(App.articles.rowForArticle(open), -1)
+            win.requestDeleteSaved(open)
+            win.confirmDialog.accept()
+            compare(win.currentArticleId, order[data.row < 2 ? data.row + 1 : 1])
+            verify(!App.articleDetails(win.currentArticleId).isRead)
+        } finally {
+            App.viewMode = 0
+            TestSeed.clearReadLater()
+        }
+    }
+    // Deleting the open article from a view that never listed it opens nothing there.
+    function test_deleteSavedArticleInAnotherView_data() { return [{ tag: "tag" }, { tag: "starred" }] }
+    function test_deleteSavedArticleInAnotherView(data) {
+        const win = makeWin(1400, true)
+        const p = win.parts
+        activate(win)
+        try {
+            for (const t of ["One", "Two"]) verify(TestSeed.saveLink("https://saved.example/" + t, t) > 0)
+            App.selectView(2, 0)
+            tryCompare(App.articles, "count", 2)
+            const tagged = App.articles.articleIdAt(1)
+            compare(App.tagArticle(tagged, "Other").error || "", "")
+            p.list.activate(0)
+            const open = win.currentArticleId
+            if (data.tag === "tag") App.selectView(7, App.tags()[0].id)
+            else { App.setStarred(tagged, true); App.viewMode = 2; App.selectView(3, 0); App.selectView(2, 0) }
+            compare(App.viewKind, data.tag === "tag" ? 7 : 2)
+            tryCompare(App.articles, "count", 1)
+            compare(win.currentArticleId, open)
+            win.requestDeleteSaved(open)
+            win.confirmDialog.accept()
+            verify(!App.savedArticle(open).id)
+            compare(win.currentArticleId, 0)
+            compare(p.list.currentArticleId, 0)
+        } finally {
+            App.viewMode = 0
+            TestSeed.clearReadLater()
+        }
+    }
+    // From the menu of another row: the open article stays open, selected and unread neighbors stay as they are.
+    function test_deleteAnotherSavedArticleFromTheMenu() {
+        const win = makeWin(1400, true)
+        const p = win.parts
+        activate(win)
+        try {
+            p.list.openMenu(0)
+            const entry = () => { const m = p.list.contextMenu; for (let i = 0; i < m.count; ++i) if (m.itemAt(i).objectName === "deleteSaved") return m.itemAt(i) }
+            tryCompare(p.list.contextMenu, "opened", true)
+            verify(!entry().visible)                            // a feed article
+            p.list.contextMenu.close()
+            tryCompare(p.list.contextMenu, "opened", false)
+
+            for (const t of ["One", "Two", "Three"]) verify(TestSeed.saveLink("https://saved.example/" + t, t) > 0)
+            App.selectView(2, 0)
+            tryCompare(App.articles, "count", 3)
+            p.list.activate(2)
+            const open = win.currentArticleId, gone = App.articles.articleIdAt(0)
+            p.list.openMenu(0)
+            tryCompare(p.list.contextMenu, "opened", true)
+            verify(entry().visible)
+            entry().triggered()
+            p.list.contextMenu.close()
+            tryCompare(win.confirmDialog, "open", true)
+            win.confirmDialog.accept()
+            compare(App.articles.rowForArticle(gone), -1)
+            compare(win.currentArticleId, open)
+            compare(p.list.currentArticleId, open)
+            tryCompare(p.list, "currentIndex", App.articles.rowForArticle(open))
+        } finally {
+            TestSeed.clearReadLater()
+        }
+    }
     // RILL-89: a view change clears the list's selection while the article stays in the reading pane. Go to feed
     // on that article keeps it open and selected; on another one it opens the feed at its top.
     function test_goToFeedKeepsTheArticleBeingRead_data() {

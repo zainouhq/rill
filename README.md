@@ -79,6 +79,9 @@ Accounts stays hidden until you press `Left` on the subscriptions pane; `Right` 
   narrow within it. In the sidebar, `F2` renames a tag. Renaming it to another tag's name offers
   to merge the two. `Delete` removes a tag. Removing or merging tags never deletes an article,
   and saving a link again keeps its tags.
+- **Delete saved articles.** Press `Delete` on an open Read Later article, or choose **Delete from
+  Read Later…** in its menu in the list. Rill asks first, because the article's tags, highlights,
+  notes and offline images go with it and there is no undo.
 - **Highlight saved articles.** In a Read Later article, select text and press `H` (or the
   highlight button in its toolbar). Press `H` with the cursor on a highlight to write or edit its
   note. `Shift+H` lists the article's highlights: Up / Down pick one, Enter shows it in the

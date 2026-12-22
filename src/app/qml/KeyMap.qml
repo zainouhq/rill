@@ -39,7 +39,8 @@ QtObject {
             [primary.save, "Save to Read Later"],
             ["G", "Edit a saved article's tags"],
             ["H", "Highlight the selected text of a saved article, or edit a highlight's note"],
-            ["Shift+H", "List a saved article's highlights. Enter shows one, E edits its note, Delete removes it"] ] },
+            ["Shift+H", "List a saved article's highlights. Enter shows one, E edits its note, Delete removes it"],
+            ["Delete", "Delete the open saved article"] ] },
         { title: "Web page", keys: [
             ["Right", "Open the selected article's web page from the list"],
             ["Down / Up", "Scroll the web page"],
