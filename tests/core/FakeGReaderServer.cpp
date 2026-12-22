@@ -75,6 +75,7 @@ FakeHttpServer::Response FakeGReaderServer::handle(const FakeHttpServer::Request
     }
     if (path == "/reader/api/0/token") { ++tokenCalls; res.body = writeToken.toUtf8(); return res; }
     if (path == "/reader/api/0/subscription/list") {
+        if (listStatus != 200) { res.status = listStatus; return res; }
         QJsonArray subs;
         for (const auto& s : subscriptions) {
             QJsonArray cats; for (const auto& c : s.categories) cats << QJsonObject{{"id", c.first}, {"label", c.second}};
@@ -132,11 +133,15 @@ FakeHttpServer::Response FakeGReaderServer::handle(const FakeHttpServer::Request
             ++subscriptionWrites;
             const auto stream = form.value("s").value(0), action = form.value("ac").value(0);
             const auto title = form.value("t").value(0), label = form.value("a").value(0);
+            if (action == "subscribe" && beforeSubscribe) beforeSubscribe(stream.mid(5));
             if (action == "subscribe" && rejectSubscribe.contains(stream.mid(5))) {
                 res.status = 400; res.body = "Bad Request!"; return res;
             }
             if (action == "subscribe" && stream.startsWith("feed/")) {
-                const auto url = subscribeStoresUrl.isEmpty() ? stream.mid(5) : subscribeStoresUrl;
+                const auto url = !subscribeStoresUrl.isEmpty() ? subscribeStoresUrl : redirects.value(stream.mid(5), stream.mid(5));
+                // FreshRSS refuses an address it already has, before and after following redirects.
+                for (const auto& known : std::as_const(subscriptions))
+                    if (known.url == url || known.url == stream.mid(5)) { res.status = 400; res.body = "Bad Request!"; return res; }
                 Subscription added{"feed/" + url, title, url, {}, {}};
                 // Like FreshRSS: the label names an existing category regardless of case, or a new one.
                 if (label.startsWith("user/-/label/")) {

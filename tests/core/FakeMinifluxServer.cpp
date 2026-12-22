@@ -131,8 +131,12 @@ FakeHttpServer::Response FakeMinifluxServer::write(const Request& req) {
         if (std::any_of(feeds.cbegin(), feeds.cend(), [&](const Feed& f) { return f.url == url; }))
             return error(400, "This feed already exists.");
         if (!categories.contains(category)) return error(400, "This category does not exist or does not belong to this user.");
+        // A duplicate found only after following redirects is a server error, like a feed that cannot be fetched.
+        const auto stored = redirects.value(url, url);
+        if (stored != url && std::any_of(feeds.cbegin(), feeds.cend(), [&](const Feed& f) { return f.url == stored; }))
+            return error(500, "This feed already exists.");
         const auto created = nextId++;
-        feeds.append({created, "New feed", url, category});
+        feeds.append({created, "New feed", stored, category});
         applied = json(201, QJsonObject{{"feed_id", created}});
     } else if (parts.size() == 2 && parts[0] == "feeds" && (req.method == "PUT" || req.method == "DELETE")) {
         if (feed == feeds.end()) return error(404, "resource not found");

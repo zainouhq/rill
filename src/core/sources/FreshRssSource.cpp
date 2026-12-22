@@ -1,4 +1,5 @@
 #include "FreshRssSource.h"
+#include "SubscriptionBatch.h"
 #include "Log.h"
 #include "Url.h"
 #include "parse/HtmlText.h"
@@ -81,6 +82,8 @@ void FreshRssSource::applySubscriptionChange(const SubscriptionChange& request, 
         done(Result<Unit>::failure("Invalid FreshRSS subscription change"));
         return;
     }
+
+    if (change.batch) return subscribeInBatch(change, std::move(done));
 
     // FreshRSS may store the permanent redirect target instead of the requested address.
     const auto sameFeed = [change](const FeedRecord& feed) {
@@ -226,6 +229,41 @@ void FreshRssSource::applySubscriptionChange(const SubscriptionChange& request, 
                 confirm(std::move(after.value), acknowledged);
             });
         });
+    });
+}
+
+void FreshRssSource::subscribeInBatch(const SubscriptionChange& change, Callback<Unit> done) {
+    using Response = Result<Unit>;
+    const auto batch = change.batch;
+    QSet<QString> stored(m_feedStreams.cbegin(), m_feedStreams.cend());
+    stored.remove(QString());
+    const auto send = [this, change, batch, done] {
+        if (batch->lists(change)) return done(Response::success({}));
+        if (change.cancelled && change.cancelled()) return done(Response::failure("Subscription change cancelled"));
+        m_client.editSubscription(change, {}, [this, change, batch, done](Result<Unit> result) {
+            if (result.ok) {
+                batch->add(change, {}, {});
+                return done(Response::success({}));
+            }
+            // FreshRSS refuses a feed it cannot fetch and one it already has alike. The run's last listing tells.
+            if (!result.error.startsWith("network:") && !result.error.startsWith("bad response:")) return done(result);
+            // A lost or garbled reply may follow an applied write.
+            batch->dropListing();
+            fetchSubscriptions({}, [change, batch, done](Result<SubscriptionSnapshot> after) {
+                if (!after.ok) return done(Response::failure(after.error));
+                batch->setListing(std::move(after.value));
+                if (!batch->lists(change)) return done(Response::failure("FreshRSS did not confirm the change. Refresh and retry."));
+                batch->add(change, {}, {});
+                done(Response::success({}));
+            });
+        });
+    };
+    if (batch->covers(stored)) return send();
+    fetchSubscriptions({}, [stored, batch, send, done](Result<SubscriptionSnapshot> before) {
+        if (!before.ok) return done(Response::failure(before.error));
+        batch->setListing(std::move(before.value));
+        if (!batch->covers(stored)) return done(Response::failure("FreshRSS subscriptions changed. Refresh before editing."));
+        send();
     });
 }
 

@@ -24,6 +24,9 @@ public:
     // Whether a refresh can fetch anything for the account: some provider handles its kind.
     bool refreshes(const AccountRecord& account) const;
     void applySubscriptionChange(SubscriptionChange change, Callback<Unit> done);
+    // Fetches a remote account's subscriptions after a batch of changes and stores them, unless edits still
+    // wait for the server. The next refresh stores them in that case.
+    void listSubscriptions(qint64 accountId, Callback<SubscriptionSnapshot> done);
     // Server-side extraction for a remote article. It runs beside sync jobs, not in their queue,
     // two at a time. `started` runs when the request leaves that queue; returning false
     // withdraws it, and `done` then fails as if the server were unreachable.
@@ -68,7 +71,8 @@ private:
     void runNext();
     bool resolveTargets(SubscriptionChange& change) const;
     void runChange(const SubscriptionChange& change, Callback<Unit> done);
-    Result<Unit> commitChange(const AccountRecord& account, const SubscriptionChange& change, const Source& source);
+    Result<Unit> commitChange(const AccountRecord& account, const SubscriptionChange& change,
+                              const SubscriptionSnapshot& snapshot, bool accountWideIds);
     QString pendingConflict(qint64 accountId, const SubscriptionChange& change) const;
     void runAccount(const Job& job);
     void fetchImport(Source* source, const AccountRecord& account, const SubscriptionSnapshot& subs, SyncCursor cursor);
