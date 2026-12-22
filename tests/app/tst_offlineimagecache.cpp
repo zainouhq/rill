@@ -167,6 +167,9 @@ private slots:
         for (const QString& open : {u"<?x"_s, u"<!x"_s, u"</ x"_s, u"</é"_s})
             QTest::newRow(qPrintable("quote after " + open))
                 << open + u" y=\"><textarea>\"><img src='/img/a.gif'></textarea>" + visible << QString();
+        // Only a value's first character can open a quote.
+        QTest::newRow("quote inside a value") << u"<p title=a=\">"_s + textarea + visible << QString();
+        QTest::newRow("quote in a tag name") << u"<p=\">"_s + textarea + visible << QString();
         // Plaintext runs to EOF, even past a literal end tag. The same page's reader HTML is parsed next.
         QTest::newRow("plaintext") << u"<plaintext></plaintext><img src='/img/a.gif'>"_s << visible;
         QTest::newRow("foreignObject") << u"<svg><foreignObject width='100' height='100'>"
@@ -193,8 +196,107 @@ private slots:
         QVERIFY(!f.cache->localUrl(f.account, QUrl(f.url("/img/b.gif"))).isEmpty());
     }
 
-    // Only the outer 64 levels are tracked: deeper nesting still ends in the right place, and end tags and
-    // pictures inside thousands of levels do not each walk all of them (that took over 10 seconds here).
+    // What Chromium shows of an image at each place inside SVG and MathML: the b images, never the a ones.
+    // Each row was checked against Chrome's own parse.
+    void svgAndMathMatchChromium_data() {
+        QTest::addColumn<QString>("html");
+        const QString hidden = u"<title/><img src='/a.png'></title>"_s, shown = u"<img src='/b.png'>"_s;
+        const QString text = u"<textarea><img src='/a.png'></textarea>"_s;
+        // An HTML element directly inside SVG or MathML ends it, so "/>" no longer closes what follows.
+        QTest::newRow("img in SVG") << u"<svg><g>"_s + shown + hidden;
+        QTest::newRow("p in SVG") << u"<svg><p>text</p>"_s + hidden + shown + u"</svg>";
+        QTest::newRow("div in MathML") << u"<math><mrow><div>"_s + hidden + shown;
+        QTest::newRow("font with color") << u"<svg><font COLOR=red>"_s + hidden + shown;
+        QTest::newRow("plain font stays SVG") << u"<svg><font size2=1><title/>"_s + shown + u"</svg>" + hidden;
+        QTest::newRow("end of p in SVG") << u"<svg></p>"_s + hidden + shown;
+        QTest::newRow("end of the element around it") << u"<p><span><svg><g></span>"_s + hidden + shown;
+        // Their own elements only look like HTML's: no raw text, and no inert template.
+        QTest::newRow("SVG style, script and template") << u"<svg><style/><script/><textarea/><template><title/></template>"_s + shown;
+        QTest::newRow("image in SVG style") << u"<svg><style>"_s + shown + u"</style></svg>";
+        QTest::newRow("slash in a value") << u"<svg a=/><title/>"_s + shown + hidden;
+        // CDATA is text up to ]]> there, and a comment up to the first > in HTML.
+        QTest::newRow("CDATA in SVG") << u"<svg><![CDATA[ > <img src='/a.png'> <title> ]]></svg>"_s + hidden + shown;
+        QTest::newRow("CDATA in MathML") << u"<math><mi><![CDATA[><img src='/a.png'>]]></mi></math>"_s + hidden + shown;
+        QTest::newRow("CDATA in HTML") << u"<svg><desc><p><![CDATA[>"_s + shown + u"]]></p></desc></svg>" + hidden;
+        // Inside desc, title and foreignObject children follow HTML rules again.
+        for (const QString& name : {u"desc"_s, u"title"_s, u"foreignObject"_s})
+            QTest::newRow(qPrintable("SVG " + name)) << u"<svg><"_s + name + u'>' + hidden + text + shown + u"</" + name + u"><title/></svg>" + hidden;
+        QTest::newRow("open p in foreignObject") << u"<svg><foreignObject><p></foreignObject></svg>"_s + hidden + shown;
+        QTest::newRow("open math in foreignObject") << u"<svg><foreignObject><math></foreignObject></math>"_s + hidden + shown;
+        QTest::newRow("open math in desc") << u"<svg><desc><math></desc></math><title/>"_s + shown + hidden;
+        QTest::newRow("open list item in desc") << u"<svg><desc><ul><li>1<li>2</ul></desc><title/>"_s + shown + u"</svg>" + hidden;
+        // So do MathML's token elements, except for mglyph and malignmark.
+        for (const QString& name : {u"mi"_s, u"mo"_s, u"mn"_s, u"ms"_s, u"mtext"_s})
+            QTest::newRow(qPrintable("MathML " + name)) << u"<math><"_s + name + u'>' + hidden + shown + u"</" + name + u"><title/></math>" + hidden;
+        QTest::newRow("mglyph in mtext") << u"<math><mtext><mglyph><title/></mglyph>"_s + shown + u"</mtext></math>" + hidden;
+        QTest::newRow("desc in MathML") << u"<math><desc><title/>"_s + shown + u"</desc></math>" + hidden;
+        // An svg directly inside MathML is a MathML element, so its foreignObject does not switch to HTML.
+        QTest::newRow("svg in math") << u"<math><svg><foreignObject><title/>"_s + shown + u"</foreignObject></svg></math>" + hidden;
+        QTest::newRow("svg in mtext") << u"<math><mtext><svg><foreignObject>"_s + hidden + shown + u"</foreignObject><title/></svg></mtext></math>" + hidden;
+        // annotation-xml follows HTML rules with an HTML encoding. Otherwise only its svg is SVG.
+        QTest::newRow("HTML annotation") << u"<math><annotation-xml encoding='Text/HTML'>"_s + hidden + shown + u"</annotation-xml></math>" + hidden;
+        QTest::newRow("XHTML annotation") << u"<math><annotation-xml encoding=application/xhtml+xml>"_s + hidden + shown;
+        QTest::newRow("other annotation") << u"<math><annotation-xml encoding=MathML><title/>"_s + shown + u"</annotation-xml></math>" + hidden;
+        QTest::newRow("svg in annotation") << u"<math><annotation-xml><svg><desc>"_s + hidden + shown + u"</desc><title/></svg></annotation-xml></math>" + hidden;
+        for (const int levels : {64, 65, 500}) {
+            const QString open = u"<svg><foreignObject>"_s.repeated(levels), close = u"</foreignObject></svg>"_s.repeated(levels);
+            QTest::newRow(qPrintable(u"nested %1 deep"_s.arg(levels))) << open + hidden + u"<svg><title/></svg>" + shown + close + hidden;
+        }
+    }
+
+    void svgAndMathMatchChromium() {
+        QFETCH(QString, html);
+        const QUrl base("https://example.com/post");
+        QCOMPARE(documentImages(html, base), QList<QUrl>{QUrl("https://example.com/b.png")});
+        QTemporaryDir dir;
+        ThemeProvider theme(dir.path());
+        ArticleDocumentOptions opt;
+        opt.localImage = [](const QUrl& url) { return u"rill-image:"_s + url.path(); };
+        QStringList shown;
+        opt.shownCopies = &shown;
+        const QString doc = articleDocument(html, base, theme, opt);
+        QCOMPARE(shown, QStringList{u"rill-image:/b.png"_s});
+        QCOMPARE(doc.count("<img src=\"rill-image:/b.png\">"), 1);
+        QCOMPARE(doc.count("<img src='/a.png'>"), html.count("<img src='/a.png'>"));
+    }
+
+    // Hostile markup takes time in proportion to its size, whichever part of the scanner it aims at. The
+    // attributes took over 70 seconds here and the shadow roots over 5. The limit leaves room for a busy machine.
+    void hostileMarkupStaysFast_data() {
+        QTest::addColumn<QString>("html");
+        const auto filled = [](const QString& part, qsizetype size = 500000) { return part.repeated(size / part.size()); };
+        QString attributes;
+        for (int i = 0; attributes.size() < 500000; ++i) attributes += u" a"_s + QString::number(i);
+        QTest::newRow("attributes") << u"<img"_s + attributes + u'>';
+        QTest::newRow("unmatched end tags") << filled(u"<math>"_s) + filled(u"</svg>"_s) + filled(u"</math>"_s);
+        QTest::newRow("pictures in deep SVG") << filled(u"<svg>"_s) + filled(u"<picture><g>"_s);
+        QTest::newRow("open shadow roots") << filled(u"<template shadowrootmode=open>"_s) + filled(u"<picture><br>"_s) + filled(u"</template>"_s);
+        QTest::newRow("open lists") << u"<svg><desc>"_s + filled(u"<b>"_s) + filled(u"<li></b>"_s) + filled(u"<p></i></svg>"_s);
+        QTest::newRow("sources") << filled(u"<picture>"_s + u"<source srcset=/s>"_s.repeated(50) + u"<img src=/b.png></picture>"_s);
+    }
+
+    void hostileMarkupStaysFast() {
+        QFETCH(QString, html);
+        html += u"</template><img src='/b.png'>"_s;
+        const QUrl base("https://example.com/post"), visible("https://example.com/b.png");
+        QTemporaryDir dir;
+        ThemeProvider theme(dir.path());
+        ArticleDocumentOptions opt;
+        opt.localImage = [&](const QUrl& url) { return url == visible ? u"rill-image:/1/b"_s : QString(); };
+        QElapsedTimer timer;
+        timer.start();
+        QCOMPARE(documentImages(html, base), QList<QUrl>{visible});
+        const auto images = timer.restart();
+        const QString doc = articleDocument(html, base, theme, opt);
+        const auto document = timer.elapsed();
+        QVERIFY(doc.contains(R"(<img src="rill-image:/1/b">)"));
+        qInfo("images %lld ms, document %lld ms", static_cast<long long>(images), static_cast<long long>(document));
+        QVERIFY(images < 3000);
+        QVERIFY(document < 3000);
+    }
+
+    // Deep nesting ends in the right place, and end tags and pictures inside thousands of levels do not each
+    // walk all of them (that took over 10 seconds here).
     void deepNestingStaysFast() {
         const QUrl base("https://example.com/post");
         const QList<QUrl> visible{QUrl("https://example.com/b.png")};
