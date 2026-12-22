@@ -4029,6 +4029,18 @@ private slots:
         QCOMPARE(toast[0][0].toString(), "FR: 3 unsynced changes were dropped");
         QCOMPARE(toast[1][0].toString(), "FR: 1 unsynced change was dropped");
     }
+    void statusKeepsAnotherAccountsError() {
+        Env e;
+        AccountRecord fr; fr.kind = "freshrss"; fr.name = "FR"; const qint64 acc = rill::AccountFixture::insert(e.store, fr);
+        QVERIFY(e.store.setAccountSyncResult(acc, std::nullopt, "auth: signed out"));
+        emit e.engine.accountFinished(e.local(), QString());      // FR is skipped until it is signed in again
+        QCOMPARE(e.c.statusMessage(), "FR: auth: signed out");
+        QVERIFY(e.c.statusError());
+        QVERIFY(e.store.setAccountSyncResult(acc, 1, {}));
+        emit e.engine.accountFinished(acc, QString());
+        QVERIFY(e.c.statusMessage().startsWith("Updated FR"));
+        QVERIFY(!e.c.statusError());
+    }
     void offlineIsToastedOncePerSpell() {
         Env e;
         AccountRecord fr; fr.kind = "freshrss"; fr.name = "FR"; const qint64 acc = rill::AccountFixture::insert(e.store, fr);
