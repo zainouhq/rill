@@ -58,7 +58,7 @@ jobs:
             build/appimage/dist/
             build/appimage/commit
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 2 # Forgejo keeps artifacts a day less than this, and expired ones go at midnight
 
   arch:
     needs: builder
@@ -80,7 +80,7 @@ jobs:
           name: unverified-arch
           path: build/arch/
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 2 # Forgejo keeps artifacts a day less than this, and expired ones go at midnight
 
   downloads:
     needs: [appimage, arch]
