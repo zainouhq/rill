@@ -5708,7 +5708,9 @@ private slots:
                                     "https://host.example//@alice",
                                     "http://rsshub:1200/mastodon/acct/a@b.example/statuses", "https://lore.example/lkml/?q=f:alice@b.example&x=A",
                                     "https://bugs.example/list?quicksearch=assignee%3Aalice%40b.example&ctype=atom",
-                                    "https://news.example/search?q=when:7d+alice@b.example&ceid=US:en"})
+                                    "https://news.example/search?q=when:7d+alice@b.example&ceid=US:en",
+                                    "https://lore.example/lkml/?q=f:alice@b.example+s:PATCH&x=A",
+                                    "https://bugs.example/list?quicksearch=assignee%3Aalice%40b.example+product%3AFirefox"})
             QTest::newRow(address) << "T" << address << site << "T" << address << site;
         // Logins in another address that cannot be told apart from the rest of it.
         for (const auto* address : {"https://proxy.example/?url=https://user:SEC%2FRET@host.example/feed", "https://proxy.example/?url=https://user:SEC/RET@host.example/feed",
@@ -5721,6 +5723,8 @@ private slots:
                                     "https://proxy.example/?url=https%3A%2F%2Fuser%3A1%2526SECRET%40host.example%2Ffeed",
                                     "https://proxy.example/?url=https://user:%2FSECRET@host.example/feed"})
             QTest::newRow(address) << "" << address << site << "" << "" << "";
+        QTest::newRow("too complex to search") << "" << "https://proxy.example/?a=//" + QString("a.").repeated(4000) + "/&url=https://user:SEC%2FRET@host.example/feed"
+            << site << "" << "" << "";
         // Unparseable addresses.
         QTest::newRow("bad port") << "" << "https://user:SECRET@host.example:99999/feed" << site
             << "host.example" << "https://host.example:99999/feed" << site;

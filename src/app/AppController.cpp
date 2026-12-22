@@ -1322,9 +1322,10 @@ std::optional<QString> addressWithoutLogin(QString address) {
     // Without a scheme: name:word@ as a path segment, or as a value if a path or port follows its host. A search
     // such as ?q=from:me@host.example has neither.
     static const auto bare = pattern(
-        "(?:<slash><login>|(?:<end>|<equals>)<login>(?:(?!<end>|<colon>).)+(?:<slash>|<colon>))");
+        "(?:<slash><login>|(?:<end>|<equals>)<login>[\\w.-]+(?:<slash>|<colon>))");
     const auto rest = QStringView(address).mid(addressStart().match(address).capturedLength());
-    if (atHost.matchView(rest).hasMatch() || bare.matchView(rest).hasMatch()) return {};
+    for (const auto* re : {&atHost, &bare})
+        if (const auto match = re->matchView(rest); match.hasMatch() || !match.isValid()) return {};   // invalid: it gave up
     return address;
 }
 
