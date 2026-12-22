@@ -711,6 +711,10 @@ Every step may be the last one before the process dies.
 - Edits made while the clock was more than a day ahead wait until the clock reaches that date. Other
   devices' edits still arrive. Dating them again is open.
 - Folders of devices that never return stay at the location.
+- Sync writes in a transaction of its own connection, and an edit in the app waits for it. With 5,000
+  links on each side the first sync takes 3 to 7 s, and an edit made meanwhile waited up to 2 s. Rill
+  refuses an edit after 5 s, so a first sync of a much larger library can refuse one. Later syncs held
+  an edit for less than half a second.
 
 ### Left for part 2
 

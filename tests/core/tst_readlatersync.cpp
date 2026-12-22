@@ -1,6 +1,7 @@
 #include <QtTest>
 #include <QCoreApplication>
 #include <QProcess>
+#include <QRandomGenerator>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QUuid>
@@ -34,15 +35,16 @@ bool againstRealServer() { return qEnvironmentVariableIsSet("RILL_WEBDAV_ENDPOIN
 // Runs the event loop without a pause. QTest::qWaitFor sleeps between its rounds, and a request that
 // passes the relay takes several rounds each way.
 template <typename Condition> bool waitFor(Condition condition, int ms = kPatience) {
-    if (condition()) return true;
+    bool met = condition();
+    if (met) return true;
     QEventLoop loop;
     QTimer poll, limit;
-    QObject::connect(&poll, &QTimer::timeout, &loop, [&] { if (condition()) loop.quit(); });
+    QObject::connect(&poll, &QTimer::timeout, &loop, [&] { if ((met = condition())) loop.quit(); });
     QObject::connect(&limit, &QTimer::timeout, &loop, &QEventLoop::quit);
     poll.start(1);
     limit.start(ms);
     loop.exec();
-    return condition();
+    return met;
 }
 
 // What a request meets on its way when the relay breaks it.
@@ -785,6 +787,50 @@ private slots:
         b.timing.startMs = 0;
         QVERIFY(b.begin());
         QTRY_VERIFY_WITH_TIMEOUT(b.peer.article(kThree), kPatience);
+    }
+
+    // The person goes on reading while the worker writes to the same library through its own connection.
+    void editsDuringASyncAreNeitherRefusedNorLost() {
+        qint64 wall = kStart;
+        Site site(false);
+        Device a(&wall), b(&wall);
+        a.timing.pollMs = b.timing.pollMs = 1;       // one sync after the other
+        QVERIFY(a.open() && b.open());
+        for (int i = 0; i < 30; ++i) a.peer.save(QStringLiteral("https://example.org/%1").arg(i), "Page");
+        a.peer.highlight("https://example.org/0", "quote", 3, "first");
+        OK(a.connectTo(site)); OK(b.connectTo(site));
+        QTRY_VERIFY_WITH_TIMEOUT(b.peer.highlightId("https://example.org/0", "quote"), kPatience);
+        QRandomGenerator random(58);
+        int during = 0, notes = 0;
+        QElapsedTimer slowest;
+        qint64 longest = 0;
+        for (int round = 0; round < 400; ++round) {
+            QTest::qWait(1);
+            wall += 1000;
+            for (auto* d : {&a, &b}) {
+                const auto url = QStringLiteral("https://example.org/%1").arg(random.bounded(30));
+                const bool running = d->state() == State::Syncing;
+                slowest.start();
+                switch (random.bounded(5)) {
+                case 0: QVERIFY(d->peer.star(url, random.bounded(2))); break;
+                case 1: QVERIFY(d->peer.tag(url, QStringLiteral("Tag %1").arg(random.bounded(5)))); break;
+                case 2: QVERIFY(d->peer.save(QStringLiteral("https://example.org/%1/%2").arg(d == &a ? "a" : "b").arg(round)) > 0); break;
+                case 3: QVERIFY(d->peer.highlight(url, QStringLiteral("quote %1 %2").arg(round).arg(d == &a), round)); break;
+                case 4: QVERIFY(d->peer.note("https://example.org/0", "quote", QStringLiteral("note %1 %2").arg(round).arg(d == &a))); ++notes; break;
+                }
+                longest = std::max(longest, slowest.elapsed());
+                during += running;
+                QCOMPARE(d->sync->status().failure.error, SyncError::None);
+            }
+        }
+        qInfo("%d of 800 edits during a sync, the slowest took %lld ms, %lld requests", during, longest, qint64(site.relay->requests.size()));
+        QVERIFY(during > 100 && notes > 50);
+        for (auto* d : {&a, &b}) d->sync->setTiming({int(kHour), int(kHour), int(kHour), int(kHour), int(kHour)});
+        CONVERGED(a, b);
+        SAME(a.peer.dump(), b.peer.dump());
+        // Every link that was saved is on both sides, whatever ran at that moment.
+        QCOMPARE(a.peer.dump().size(), b.peer.dump().size());
+        QVERIFY(a.peer.dump().size() > 100);
     }
 
     void aLockedKeyringSendsNothingAndIsAskedAgain() {
