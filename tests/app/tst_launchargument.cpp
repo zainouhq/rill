@@ -27,6 +27,7 @@ private slots:
         QVERIFY(!isWriteCommand({"rill", "article", "3"}) && !isWriteCommand({"rill", "status"}));
         QVERIFY(!isWriteCommand({"rill", "search", "--", "--full"}));
         QVERIFY(isWriteCommand({"rill", "--timeout", "5", "open", "42"}) && isWriteCommand({"rill", "open", "42", "--json"}));
+        QVERIFY(isWriteCommand({"rill", "save", "--stdin"}) && isWriteCommand({"rill", "--stdin", "save"}));
         QVERIFY(!isLibraryQuery({"rill", "--", "open"}));   // still saves https://open
         // Launches keep their meaning: a URL, an OPML file, or a word after "--".
         QVERIFY(!isLibraryQuery({"rill", "https://example.org/save"}) && !isLibraryQuery({"rill", "--", "save"}));

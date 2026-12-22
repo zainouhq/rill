@@ -188,6 +188,8 @@ def main():
             ids = [i for i, url in fixture.saved_urls().items() if url == fixture.url('/slow')]
             return ids and 'tidal patterns' in fixture.article(ids[0])['body'] and ids[0]
         t.check('closing the popup does not stop the save', wait_for(slow_saved, 90, 1))
+        listed = fixture.server.RequestHandlerClass.listed.get('/slow')
+        t.check('no process shows the address while it saves', listed and not any(listed), listed)
 
         # A page Rill cannot extract: the link is saved, and the popup says so.
         browser.open(fixture.url('/missing'))

@@ -104,14 +104,15 @@ private slots:
         QCOMPARE(reply.value("detail").toString(), detail);
     }
 
-    void passesOnlyTheAddressAndTheHostOptions() {
+    // Other users can read a process's arguments (ps): the address goes to Rill's standard input instead.
+    void keepsTheAddressOutOfTheArguments() {
         const QString url = QString::fromUtf8("https://bücher.example/čaj?q=ü&x='a'#frag");
         const auto reply = run(framed(request(url)), "extracted", {"--db", "/tmp/a library's.db", "--timeout", "45"});
         QVERIFY2(reply.value("ok").toBool(), qPrintable(QJsonDocument(reply).toJson()));
         QCOMPARE(QString::fromUtf8(read("args")),
-                 QStringLiteral("save\n--json\n--db\n/tmp/a library's.db\n--timeout\n45\n--\n") + url + '\n');
-        // Rill never reads the browser's pipe, and runs in a session of its own.
-        QCOMPARE(read("stdin"), QByteArray());
+                 QStringLiteral("save\n--json\n--stdin\n--db\n/tmp/a library's.db\n--timeout\n45\n"));
+        // The address and nothing else from the browser's pipe, in a session of its own.
+        QCOMPARE(QString::fromUtf8(read("stdin")), url);
         QVERIFY(read("session").trimmed().toLongLong() > 0);
         QVERIFY(read("session").trimmed().toLongLong() != qint64(getsid(0)));
     }
@@ -131,7 +132,7 @@ private slots:
         QFETCH(QString, given);
         QFETCH(QByteArray, passed);
         QVERIFY(run(framed(request("https://example.org/")), "extracted", {"--timeout", given}).value("ok").toBool());
-        QCOMPARE(read("args"), "save\n--json\n" + passed + "--\nhttps://example.org/\n");
+        QCOMPARE(read("args"), "save\n--json\n--stdin\n" + passed);
     }
 
     void rejectsWhatIsNotAWebAddressWithoutRunningRill_data() {
@@ -170,10 +171,11 @@ private slots:
         QVERIFY(!QFile::exists(path("args")));
     }
 
-    // Longer than one command-line argument may be: say so instead of failing to start Rill.
+    // Longer than a pipe or one command-line argument holds, the address still arrives whole.
     void refusesAnAddressTooLongToPass() {
         const QString longest = "https://example.org/" + QString(MaxUrlLength - 20, 'a');
         QVERIFY(run(framed(request(longest)), "extracted").value("ok").toBool());
+        QCOMPARE(QString::fromUtf8(read("stdin")), longest);
         const auto reply = run(framed(request(longest + 'a')), "extracted");
         QCOMPARE(reply.value("error").toString(), Error::Failed);
         QCOMPARE(reply.value("detail").toString(), "The address is too long to save.");
@@ -257,6 +259,7 @@ private slots:
         QCOMPARE(host.exitStatus(), QProcess::CrashExit);
         // Its reply goes nowhere, but the fake writes after it.
         QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(path("finished")), 10000);
+        QCOMPARE(read("stdin"), QByteArray("https://example.org/"));
     }
 
     // A save that outlasts the wait still gets a reply, and is left to finish.

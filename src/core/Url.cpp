@@ -26,6 +26,18 @@ QUrl normalizeWebUrl(const QString& input) {
     return isWebUrl(url) ? url : QUrl();
 }
 
+QUrl readLaterUrl(const QString& input) {
+    QUrl url = normalizeWebUrl(input);
+    if (!url.hasFragment()) return url;
+    // ":~:" starts the browser's own directives, such as the text to highlight. They never name a page.
+    const QString whole = url.fragment(QUrl::FullyEncoded);
+    const QString kept = whole.section(QStringLiteral(":~:"), 0, 0);
+    if (kept.size() != whole.size()) url.setFragment(kept);
+    const QString name = url.fragment(QUrl::FullyDecoded);
+    if (!name.startsWith('!') && !name.contains('/')) url.setFragment({});
+    return url;
+}
+
 QUrl canonicalFeedUrl(QUrl url) {
     url.setFragment({});
     if (url.path().isEmpty() && isWebUrl(url)) url.setPath(QStringLiteral("/"));

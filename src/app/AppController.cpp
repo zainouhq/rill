@@ -1853,7 +1853,7 @@ void AppController::requestReader(const QVariant& idValue, bool automatic) {
 // during the up-to-45 s extraction loses nothing. Content only ever replaces the link-only
 // placeholder on success, so a failed re-add never downgrades an article saved earlier.
 bool AppController::saveReadLater(const QString& url, Callback<SavedLink> done) {
-    const QUrl target = normalizeWebUrl(url);
+    const QUrl target = readLaterUrl(url);
     if (target.isEmpty()) { done(Result<SavedLink>::failure("Not a valid URL")); return false; }
     const auto rl = m_store.accountByKind("readlater");
     const auto feeds = rl ? m_store.feeds(rl->id) : QList<FeedRecord>();

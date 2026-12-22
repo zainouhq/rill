@@ -4345,6 +4345,86 @@ private slots:
         QVERIFY(after.readerHtml.contains("full content"));
         QVERIFY(!after.isRead);                                      // re-adding brings it back as unread
     }
+    // The link a save stores: without a section, unless the part after # may load a page of its own.
+    void savesTheLinkWithoutItsSection_data() {
+        QTest::addColumn<QString>("url");
+        QTest::addColumn<QString>("stored");
+        const auto row = [](const char* name, const char* url, const char* stored) {
+            QTest::newRow(name) << QString::fromUtf8(url) << QString::fromUtf8(stored);
+        };
+        row("no section", "https://example.test/page?a=1", "https://example.test/page?a=1");
+        row("section", "https://example.test/page?a=1#section", "https://example.test/page?a=1");
+        row("empty section", "https://example.test/page#", "https://example.test/page");
+        row("Unicode section", "https://example.test/čaj?q=ü#úvod", "https://example.test/čaj?q=ü");
+        row("section with a query-like value", "https://example.test/page#t=30", "https://example.test/page");
+        row("section with an exclamation mark", "https://example.test/page#wow!", "https://example.test/page");
+        row("no scheme", "example.test/page#section", "https://example.test/page");
+        row("quoted text", "https://example.test/page#:~:text=either/or", "https://example.test/page");
+        row("section and quoted text", "https://example.test/page#part:~:text=a", "https://example.test/page");
+        row("hash route", "https://example.test/app#/posts/1", "https://example.test/app#/posts/1");
+        row("hash route with a query", "https://example.test/#/posts?id=1&b=%2F", "https://example.test/#/posts?id=1&b=%2F");
+        row("hash route with quoted text", "https://example.test/#/posts/1:~:text=a", "https://example.test/#/posts/1");
+        row("hashbang", "https://example.test/#!/posts/1", "https://example.test/#!/posts/1");
+        row("hashbang without a slash", "https://example.test/#!posts", "https://example.test/#!posts");
+        row("encoded hashbang", "https://example.test/#%21posts", "https://example.test/#%21posts");
+        row("route without a marker", "https://example.test/mail#inbox/42", "https://example.test/mail#inbox/42");
+    }
+    void savesTheLinkWithoutItsSection() {
+        QFETCH(QString, url);
+        QFETCH(QString, stored);
+        FakeEnv e;
+        QSignalSpy toast(&e.c, &AppController::toast);
+        QVERIFY(e.c.addReadLater(url));
+        QTRY_COMPARE(toast.count(), 1);
+        const auto rows = e.store.articles({ViewKind::ReadLater});
+        QCOMPARE(rows.size(), 1);
+        QCOMPARE(rows.first().url, stored);
+        QCOMPARE(rows.first().guid, stored);
+        QVERIFY(e.c.addReadLater(stored));      // what is stored stays as it is, and finds the same article
+        QTRY_COMPARE(toast.count(), 2);
+        const auto again = e.store.articles({ViewKind::ReadLater});
+        QCOMPARE(again.size(), 1);
+        QCOMPARE(again.first().id, rows.first().id);
+        QCOMPARE(again.first().url, stored);
+    }
+    // Every way to save a page leads to one article for it, however the link names a section.
+    void everySavePathFindsTheSamePage() {
+        FakeEnv e;
+        ScriptService service(e.c, e.store, e.engine, nullptr);
+        QSignalSpy toast(&e.c, &AppController::toast);
+        QVERIFY(e.c.addReadLater("https://example.test/page#one"));                       // Save link, in the app
+        QTRY_COMPARE(toast.count(), 1);
+        const auto rows = e.store.articles({ViewKind::ReadLater});
+        QCOMPARE(rows.size(), 1);
+        const auto id = rows.first().id;
+        e.c.setRead(id, true);
+        const auto reply = script(service, {{"command", "save"}, {"url", "https://example.test/page#two"}});   // CLI, browser
+        QCOMPARE(reply.exit, 0);
+        QCOMPARE(reply.result.value("item").toObject().value("id").toString(), QString::number(id));
+        QVERIFY(!e.store.article(id)->isRead);
+        e.c.handleInstanceMessage("add https://example.test/page#three");                 // a launch with a link
+        QTRY_COMPARE(toast.count(), 2);
+        QCOMPARE(e.store.articles({ViewKind::ReadLater}).size(), 1);
+        // Pages that differ only after the # stay apart.
+        for (const auto* page : {"https://example.test/page#/one", "https://example.test/page#/two"}) QVERIFY(e.c.addReadLater(page));
+        QTRY_COMPARE(toast.count(), 4);
+        QCOMPARE(e.store.articles({ViewKind::ReadLater}).size(), 3);
+    }
+    // A link saved with its section by an earlier version keeps it: it may be tagged, or synced by that link.
+    void savingLeavesEarlierLinksAlone() {
+        FakeEnv e;
+        const qint64 feed = e.store.feeds(e.store.accountByKind("readlater")->id).first().id;
+        const auto earlier = e.store.saveReadLater(feed, "https://example.test/page#section", 100);
+        QSignalSpy toast(&e.c, &AppController::toast);
+        QVERIFY(e.c.addReadLater("https://example.test/page"));
+        QTRY_COMPARE(toast.count(), 1);
+        const auto kept = e.store.article(earlier);
+        QVERIFY(kept);
+        QCOMPARE(kept->url, "https://example.test/page#section");
+        QCOMPARE(kept->guid, kept->url);
+        QCOMPARE(kept->fetchedAt, 100);
+        QCOMPARE(e.store.articles({ViewKind::ReadLater}).size(), 2);
+    }
     void addReadLaterRejectsHostlessUrls() {
         FakeEnv e;
         QSignalSpy toast(&e.c, &AppController::toast);

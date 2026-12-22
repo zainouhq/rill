@@ -22,14 +22,30 @@ ARTICLE = ('<html><head><title>{title}</title></head><body><article><h1>{title}<
            + '</article></body></html>')
 
 
+def processes_naming(text):
+    """The command lines on this computer that contain `text`, as any user can list them with ps."""
+    found = []
+    for path in Path('/proc').glob('[0-9]*/cmdline'):
+        try:
+            arguments = path.read_bytes().replace(b'\0', b' ').decode(errors='replace').strip()
+        except OSError:   # it ended meanwhile
+            continue
+        if text in arguments:
+            found.append(arguments)
+    return found
+
+
 class Handler(BaseHTTPRequestHandler):
     delays = {}
+    listed = {}   # path: the command lines that named it while the page was being fetched
 
     def log_message(self, *args):
         pass
 
     def do_GET(self):
         path = unquote(urlsplit(self.path).path)
+        if path in self.delays:   # a page only this test asks for, and Rill's fetch of it
+            self.listed.setdefault(path, []).append(processes_naming(f':{self.server.server_port}{path}'))
         time.sleep(self.delays.get(path, 0))
         missing = path == '/missing'   # a page without text to extract
         body = b'' if missing else ARTICLE.format(title=path.strip('/') or 'Home').encode()

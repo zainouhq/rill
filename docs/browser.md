@@ -9,9 +9,10 @@ press Alt+Shift+R, and a small popup says what happened:
 - An error, saying what to do about it.
 
 You can close the popup while it says "Saving": Rill finishes the save. Saving a page that is already in
-Read Later marks it unread again and moves it to the top, without making a second copy. Rill compares the
-whole address, so the same page with another `#section` part is saved separately. Rill saves http and
-https pages only, so the button refuses browser pages, local files and other addresses.
+Read Later marks it unread again and moves it to the top, without making a second copy. A `#section` part
+does not count: Rill saves the page's address without it, unless the part after `#` looks like a page of its
+own (see `save` in [cli.md](cli.md)). Rill saves http and https pages only, so the button refuses browser
+pages, local files and other addresses.
 
 It works in Chromium, Google Chrome and Brave, and in Firefox, on Linux. macOS, Windows, Safari and
 browsers installed as Flatpak or Snap are not supported yet.
@@ -20,8 +21,9 @@ browsers installed as Flatpak or Snap are not supported yet.
 
 The extension does nothing until you click its button or press its shortcut. Only then does the browser
 give it the address of that one tab (the `activeTab` permission). It sends that address, and nothing
-else, to Rill's browser host on your computer, which runs `rill save URL`, the documented command line
-(`docs/cli.md`). The extension has no other permission besides starting that host (`nativeMessaging`). It
+else, to Rill's browser host on your computer, which runs `rill save --stdin`, the documented command
+line (`docs/cli.md`). The address goes to its standard input, so other users of the computer cannot read it
+in the process list. The extension has no other permission besides starting that host (`nativeMessaging`). It
 has no background script and cannot see your browsing, other tabs, page contents or history. Nothing is
 sent anywhere else. Rill then downloads the page itself to extract its text, as a save from Rill does.
 
@@ -104,7 +106,7 @@ host isn't installed".
 | Rill's browser host stopped | The host could not run at all, with the browser's own message. Register it again as for "Rill wasn't found". |
 | This extension is older than Rill | Load the extension again from Rill's folder (above). |
 | Rill's browser host is out of date | Update Rill, so that its host matches the extension. |
-| This Rill is too old to save tabs | Update Rill: the host needs `rill save`. |
+| This Rill is too old to save tabs | Update Rill: the host needs `rill save --stdin`. |
 | Rill couldn't save this page | Rill's reason follows. "No library" means Rill has not been opened yet: open it once. "Timed out" means Rill ran out of time, for example behind a long refresh: the link may be saved without its text. Check Read Later, or save again (it makes no second copy). |
 | Rill took too long | The open Rill window, or another Rill command holding the library, took the save but did not answer within two minutes. It can still finish: check Read Later. |
 | Rill can't save this page | The tab is not an http or https page. |
@@ -130,13 +132,13 @@ The browser starts the host for each save and exchanges one message with it, as 
 prescribes: a 32-bit length in native byte order, then UTF-8 JSON.
 
 - The extension sends `{"version": 1, "url": "https://…"}`.
-- The host checks it is an http or https address, then runs `rill save --json [--db PATH] -- URL` in its
-  own session, so that closing the popup does not stop it. The host waits for Rill's timeout (120 seconds)
-  plus 15 seconds.
+- The host checks it is an http or https address, then runs `rill save --json --stdin [--db PATH]` in
+  its own session, so that closing the popup does not stop it. The address is Rill's whole standard input,
+  complete before Rill starts. The host waits for Rill's timeout (120 seconds) plus 15 seconds.
 - It replies `{"version": 1, "ok": true, "id": "42", "extracted": true}`, where `extracted` is the save
   command's acknowledgement, with an optional `detail` giving Rill's warning, or
   `{"version": 1, "ok": false, "error": CODE, "detail": "…"}`. `error` is `bad-request`, `not-web`, `no-rill`
-  (detail: the path it tried), `unsupported` (a Rill without `save`), `failed` (detail: Rill's reason) or
+  (detail: the path it tried), `unsupported` (a Rill without `save --stdin`), `failed` (detail: Rill's reason) or
   `timeout`.
 
 The host finds Rill installed beside it (`/usr/lib/rill/../../bin/rill`), or the one its launcher names
