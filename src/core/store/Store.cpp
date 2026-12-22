@@ -606,7 +606,10 @@ qint64 Store::matchingAccount(const AccountRecord& a) const {
     AccountRecord existing;
     existing.kind = a.kind;
     while (q.next()) {
-        existing.endpoint = q.value(1).toString();
+        // An address saved with credentials names the same server as the one setup asks for now.
+        QUrl endpoint(q.value(1).toString());
+        endpoint.setUserInfo({});
+        existing.endpoint = endpoint.toString(QUrl::FullyEncoded);
         existing.username = q.value(2).toString();
         if (accountIdentity(existing) == identity) return q.value(0).toLongLong();
     }

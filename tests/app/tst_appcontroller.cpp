@@ -4722,6 +4722,17 @@ private slots:
         e.c.reloginAccount(id, "secret");
         QTRY_COMPARE(ok.size(), 1);
         QCOMPARE(e.store.account(id)->authToken, "AUTHTOKEN");
+
+        // Adding the server again without them finds the saved account. Another user is a new one.
+        QSignalSpy connected(&e.c, &AppController::accountAlreadyConnected);
+        const int logins = srv.loginCalls;
+        e.c.addFreshRssAccount("Again", srv.baseUrl(), "me@example.com", "secret");
+        QCOMPARE(connected.size(), 1);
+        QCOMPARE(connected.first().at(1).toLongLong(), id);
+        QCOMPARE(srv.loginCalls, logins);
+        e.c.addFreshRssAccount("Other", srv.baseUrl(), "other@example.com", "secret");
+        QTRY_COMPARE(srv.loginCalls, logins + 1);
+        QCOMPARE(connected.size(), 1);
     }
     void addFreshRssAccountStoresTokenNotPassword() {
         Env e;
