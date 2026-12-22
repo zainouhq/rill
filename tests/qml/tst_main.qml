@@ -12,6 +12,7 @@ TestCase {
     width: 200; height: 200
 
     ReaderWindows { id: readers; testCase: tc }
+    ListFrames { id: frames; testCase: tc }
 
     function makeWin(w, shown) {
         const win = readers.create(w, 700, shown)
@@ -37,12 +38,63 @@ TestCase {
     function cleanup() {
         if (bulkFeed > 0) { App.selectView(3, 0); TestSeed.removeFeed(bulkFeed); bulkFeed = 0 }
         App.settings.sidebarCollapsed = false
+        frames.stop()
+        TestSeed.clearReadLater()
         readers.closeAll()
     }
     function init() {
         TestSeed.resetArticles()
         App.settings.accountsWidth = 180; App.settings.sidebarWidth = 240; App.settings.listWidth = 320
         App.viewMode = 0; App.selectView(3, 0); tryCompare(App.articles, "count", 5)
+    }
+
+    // RILL-108: no key that acts on the open article moves the list, in any frame.
+    function test_articleKeysKeepListStill_data() {
+        return [{tag: "top", row: 0, y: 0}, {tag: "middle", row: 21, y: 20.3}, {tag: "top-page-first", row: 0, y: 0, pageFirst: true},
+                {tag: "top-reduced", row: 0, y: 0, still: true}, {tag: "middle-reduced", row: 21, y: 20.3, still: true}]
+    }
+    function test_articleKeysKeepListStill(data) {
+        const motion = App.settings.reduceMotion
+        try {
+            App.settings.reduceMotion = !!data.still
+            bulkFeed = TestSeed.addFeedWithUnread(40)
+            const win = makeWin(1400, true)
+            activate(win)
+            compare(Style.reduceMotion, !!data.still)
+            const list = win.parts.list
+            const rows = list.children.find(c => c.model === App.articles)
+            list.activate(data.row)
+            const id = win.currentArticleId
+            rows.forceLayout()
+            rows.contentY = rows.originY + Math.round(data.y * Style.rowHeight)
+            verify(list.activeFocus)
+            const saveKey = () => { keyClick(Qt.Key_L); compare(App.articles.count, count + 1) }
+            const savePage = () => {
+                keyClick(Qt.Key_L, Qt.ControlModifier)
+                tryVerify(() => win.typing)
+                for (const c of "example.test/p") keyClick(c)
+                keyClick(Qt.Key_Return)
+                tryVerify(() => !win.modal)
+                compare(App.articles.count, count + 1)
+            }
+            let count = 0
+            const saves = data.pageFirst ? [savePage, saveKey] : [saveKey, savePage]
+            for (const act of [() => keyClick(Qt.Key_S), () => keyClick(Qt.Key_M)].concat(saves)) {
+                count = App.articles.count
+                frames.start(rows)
+                const before = frames.shown()
+                act()
+                frames.waitForFrames(10)
+                frames.verifyStill(before)
+                frames.stop()
+                compare(win.currentArticleId, id)
+                compare(win.focusedPane, 2)
+                tryVerify(() => list.activeFocus)
+            }
+            verify(App.articleDetails(id).isStarred && !App.articleDetails(id).isRead)
+        } finally {
+            App.settings.reduceMotion = motion
+        }
     }
 
     function test_feedBoundary_data() {

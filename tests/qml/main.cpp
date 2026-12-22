@@ -468,6 +468,18 @@ public:
         m_store.upsertArticles(feedId, items, 1600001000);
         return feedId;
     }
+    // One unread article newer than `above` and `count` from `below` on, in one update.
+    Q_INVOKABLE qint64 addFeedAround(qint64 above, qint64 below, int count) {
+        rill::FeedRecord f;
+        f.accountId = m_accountId;
+        f.url = QStringLiteral("https://around.example/feed");
+        f.title = QStringLiteral("Around");
+        const qint64 feedId = m_store.upsertFeed(f);
+        QList<rill::ParsedItem> items{item(QStringLiteral("Around top"), above + 1)};
+        for (int i = 0; i < count; ++i) items << item(QStringLiteral("Around %1").arg(i), below + i);
+        m_store.upsertArticles(feedId, items, above + 100);
+        return feedId;
+    }
     Q_INVOKABLE bool seedLargeArticleId(qint64 feedId, const QString& id) {
         QSqlQuery q(QSqlDatabase::database(QSqlDatabase::connectionNames().first()));
         // Update the title with the key to reindex the FTS row without advancing AUTOINCREMENT.
@@ -509,13 +521,13 @@ public:
     Q_INVOKABLE void removeFeed(qint64 feedId) { m_store.removeFeed(feedId); }
     // One article with the given body and link in a "Fixture" feed; returns the article id
     // (App.articleDetails(id).feedId is what to pass to removeFeed() afterwards).
-    Q_INVOKABLE qint64 addArticle(const QString& title, const QString& html, const QString& url) {
+    Q_INVOKABLE qint64 addArticle(const QString& title, const QString& html, const QString& url, qint64 published = 1500000000) {
         rill::FeedRecord f;
         f.accountId = m_accountId;
         f.url = QStringLiteral("https://fixture.example/feed");
         f.title = QStringLiteral("Fixture");
         const qint64 feedId = m_store.upsertFeed(f);
-        rill::ParsedItem i = item(title, 1500000000);
+        rill::ParsedItem i = item(title, published);
         i.contentHtml = html; i.url = url;
         m_store.upsertArticles(feedId, {i}, 1500000100);
         const QList<rill::ArticleRecord> rows = m_store.articles({rill::ViewKind::Feed, feedId});
