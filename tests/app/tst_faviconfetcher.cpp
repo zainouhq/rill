@@ -1,11 +1,18 @@
 #include "../AccountFixture.h"
+#include <QBuffer>
 #include <QCryptographicHash>
+#include <QDataStream>
+#include <QImage>
+#include <QPainter>
+#include <QPdfWriter>
 #include <QSqlQuery>
 #include <QtTest>
 #include <QTemporaryDir>
 #include <QNetworkAccessManager>
 #include <QTcpServer>
 #include <QTcpSocket>
+#include <memory>
+#include <vector>
 #include "FaviconFetcher.h"
 #include "store/Store.h"
 #include "../core/FakeHttpServer.h"
@@ -13,6 +20,8 @@
 using namespace rill;
 
 static const QByteArray kPng = QByteArray::fromHex("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000b49444154789c6360000200000500017a5eab3f0000000049454e44ae426082");
+// Another picture of one pixel, in another format.
+static const QByteArray kBmp = QByteArray::fromHex("424d3a0000000000000036000000280000000100000001000000010018000000000004000000130b0000130b000000000000000000005a3cdc00");
 
 // A raw HTTP peer for what FakeHttpServer cannot do: it sends `head`, then `chunk` every
 // `intervalMs` until the client hangs up.
@@ -321,6 +330,63 @@ private slots:
         QTest::qWait(200);
         QCOMPARE(srv.requests.size(), 1);
     }
+    // A large import must not start every search at once: the ones waiting would time out.
+    void searchesAFewSitesAtATime() {
+        std::vector<std::unique_ptr<FakeHttpServer>> sites;
+        QTemporaryDir cache;
+        Store s; QVERIFY(s.open(":memory:"));
+        AccountRecord a; a.kind = "local"; a.name = "L"; const qint64 acc = s.addAccount(a);
+        for (int i = 0; i < 20; ++i) {
+            auto& site = *sites.emplace_back(std::make_unique<FakeHttpServer>());
+            site.holdResponses = true;
+            if (i % 2) site.routeStatic("/favicon.ico", 200, kPng);       // the others have no icon and still make room
+            FeedRecord f; f.accountId = acc; f.url = site.baseUrl() + "/feed"; f.title = "F"; f.siteUrl = site.baseUrl() + "/"; s.upsertFeed(f);
+        }
+        FaviconFetcher fetcher(s, &nam, cache.path());
+        QSignalSpy spy(&fetcher, &FaviconFetcher::fetched);
+        fetcher.fetchMissing(acc);
+        const auto started = [&] { return std::count_if(sites.cbegin(), sites.cend(), [](const auto& site) { return !site->requests.isEmpty(); }); };
+        QTRY_COMPARE(started(), 6);
+        QTest::qWait(200);
+        QCOMPARE(started(), 6);
+        fetcher.fetchMissing(acc);                                          // a second check does not add the waiting ones again
+        for (auto& site : sites) {
+            site->holdResponses = false;
+            for (const auto& answer : std::exchange(site->held, {})) answer();
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 10, 10000);
+        QTRY_COMPARE(started(), 20);
+        QTest::qWait(100);
+        for (const auto& site : sites) QVERIFY(site->requests.size() <= 2);
+    }
+    // Removing an account ends the searches still waiting for it, and the next ones get their turn.
+    void removedFeedsAreNotSearched() {
+        std::vector<std::unique_ptr<FakeHttpServer>> sites;
+        QTemporaryDir cache;
+        Store s; QVERIFY(s.open(":memory:"));
+        AccountRecord a; a.kind = "freshrss"; a.name = "FR"; const qint64 removed = rill::AccountFixture::insert(s, a);
+        a.kind = "local"; a.name = "L"; const qint64 kept = s.addAccount(a);
+        for (int i = 0; i < 12; ++i) {
+            auto& site = *sites.emplace_back(std::make_unique<FakeHttpServer>());
+            site.holdResponses = true;
+            site.routeStatic("/favicon.ico", 200, kPng);
+            FeedRecord f; f.accountId = i < 10 ? removed : kept; f.url = site.baseUrl() + "/feed"; f.title = "F"; f.siteUrl = site.baseUrl() + "/"; s.upsertFeed(f);
+        }
+        FaviconFetcher fetcher(s, &nam, cache.path());
+        QSignalSpy spy(&fetcher, &FaviconFetcher::fetched);
+        fetcher.fetchMissing(removed);
+        fetcher.fetchMissing(kept);
+        const auto asked = [&] { return std::count_if(sites.cbegin(), sites.cbegin() + 10, [](const auto& site) { return !site->requests.isEmpty(); }); };
+        QTRY_COMPARE(asked(), 6);
+        QVERIFY(s.removeAccount(removed));
+        for (auto& site : sites) {
+            site->holdResponses = false;
+            for (const auto& answer : std::exchange(site->held, {})) answer();
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 2, 10000);
+        QTest::qWait(100);
+        QCOMPARE(asked(), 6);
+    }
     void failureIsRememberedForTheProcess() {
         FakeHttpServer srv;
         QTemporaryDir cache;
@@ -344,6 +410,28 @@ private slots:
         QTest::newRow("soft 404") << "text/html" << page;
         QTest::newRow("mislabelled") << "image/png" << page;
         QTest::newRow("truncated png") << "image/png" << kPng.left(40);
+        QTest::newRow("svg") << "image/x-icon" << QByteArray("<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><rect width='16' height='16'/></svg>");
+        QImage huge(4096, 1, QImage::Format_Mono);
+        huge.fill(0);
+        QByteArray png;
+        QBuffer buffer(&png);
+        QVERIFY(buffer.open(QIODevice::WriteOnly) && huge.save(&buffer, "PNG"));
+        QTest::newRow("huge dimensions") << "image/png" << png;
+        // One directory entry that says 16 by 16, for the same picture.
+        QByteArray ico;
+        QDataStream out(&ico, QIODevice::WriteOnly);
+        out.setByteOrder(QDataStream::LittleEndian);
+        out << quint16(0) << quint16(1) << quint16(1) << quint8(16) << quint8(16) << quint8(0) << quint8(0)
+            << quint16(1) << quint16(32) << quint32(png.size()) << quint32(22);
+        QTest::newRow("huge picture in an ico") << "image/x-icon" << ico + png;
+        QByteArray pdf;
+        QBuffer document(&pdf);
+        QVERIFY(document.open(QIODevice::WriteOnly));
+        {
+            QPdfWriter writer(&document);
+            QPainter(&writer).drawRect(0, 0, 100, 100);
+        }
+        QTest::newRow("pdf") << "image/x-icon" << pdf;
     }
     void rejectsResponsesThatAreNotImages() {
         QFETCH(QString, type);
@@ -832,7 +920,7 @@ private slots:
     }
     void feedsOnOneHostKeepTheirOwnIcons() {
         FakeHttpServer srv;
-        const QByteArray other = QByteArray("P3\n1 1\n255\n220 60 90\n");
+        const QByteArray other = kBmp;
         srv.routeStatic("/a/", 200, "<link rel='icon' href='i.png'>");
         srv.routeStatic("/b/", 200, "<link rel='icon' href='i.png'>");
         srv.routeStatic("/a/i.png", 200, kPng);
@@ -923,7 +1011,7 @@ private slots:
     void channelPictureReplacesTheLogo() {
         QFETCH(bool, logo);
         FakeHttpServer srv;
-        const QByteArray picture("P3\n1 1\n255\n220 60 90\n");
+        const QByteArray picture = kBmp;
         srv.routeStatic("/favicon.ico", 200, kPng);
         srv.routeStatic("/channel/UC1", 200, "<html><head><link rel='icon' href='/favicon.ico'></head><body><script>if (a<b) {</script>"
             + QByteArray(900 * 1024, 'x') + "<link rel=\"image_src\" href=\"" + srv.baseUrl().toLatin1() + "/pic=s900-c-k\"><div>" + QByteArray(1024, 'y'));

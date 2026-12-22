@@ -4,6 +4,7 @@
 #include <QHash>
 #include <QSet>
 #include <QUrl>
+#include <memory>
 #include "store/Store.h"
 
 class FaviconFetcher : public QObject {
@@ -33,12 +34,14 @@ private:
         bool pageRead = false;
         bool channel = false;    // the page comes first and /favicon.ico is the fallback
         bool hasIcon = false;    // the fallback is already in place
+        std::shared_ptr<void> slot{};   // held while the search runs, released with its last copy
     };
     // A downloaded icon for one search's feed.
     struct Icon { Attempt attempt; QString path; bool fallback = false; };
     QString cachePath(const QUrl& icon) const;
     QNetworkReply* get(const QUrl& url, const QByteArray& accept);
     bool current(const Search& search) const { return m_attempted.value(search.feedId).id == search.attempt.id; }
+    void start(Search search);
     void tryNext(Search search);
     void fetchIcon(const Search& search, const QUrl& url);
     void readPage(const Search& search);
@@ -62,5 +65,9 @@ private:
     QSet<qint64> m_waitingAccounts;
     QHash<qint64, quint64> m_failedAttempts;   // each feed's last attempt whose file could not be saved
     QHash<qint64, Icon> m_unsaved;             // on disk, but the library did not take the path
+    // A large import would otherwise ask one host for hundreds of pages at once, and the requests
+    // that had to wait for the connection would run into their deadlines.
+    int m_running = 0;
+    QList<Search> m_queued;
     int m_deadlineMs = 30000;
 };
