@@ -196,7 +196,7 @@ Write commands never create a library: open Rill once, or create one with
   As in Settings, a remote account's export leaves out the server address,
   username and token, and any `user:password@` in titles, feed addresses and
   site addresses. A key elsewhere in an address, such as `?token=…`, stays.
-  If an address is too malformed to remove its login details, that feed is
+  If Rill can't tell where the login details in an address end, that feed is
   skipped, the command still exits 0 and names the feed ID on standard error.
   Local's addresses are exported as you entered them. An unknown account, Read
   Later, which has no subscriptions, or a library that cannot be read exits 1

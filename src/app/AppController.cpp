@@ -1275,45 +1275,76 @@ namespace {
 // A remote feed's address or title may carry the login its server uses to fetch the feed. The export leaves that
 // out by cutting text: QUrl would also rewrite the escapes, and returns nothing for an address it can't parse.
 
+// A pattern that also matches punctuation escaped once or more, as in an address inside another one's ?url=.
+// <end> ends a host, and is what a login that can be cut out safely doesn't contain.
+QRegularExpression pattern(QString text) {
+    static const QList<std::pair<QString, QString>> names{
+        {"<port>", R"(\d{1,5}(?:<end>|$))"},
+        {"<end>", "(?:[/?#&;,]|%(?:25)*(?:2F|3F|23|26|3B|2C))"},
+        {"<colon>", "(?::|%(?:25)*3A)"},
+        {"<slash>", "(?:/|%(?:25)*2F)"},
+        {"<equals>", "(?:=|%(?:25)*3D)"},
+        {"<at>", "(?:@|%(?:25)*40)"}};
+    for (const auto& [name, value] : names) text.replace(name, value);
+    return QRegularExpression(text, QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption
+                                        | QRegularExpression::UseUnicodePropertiesOption);
+}
+
+// QRegularExpression reports no match on text too long for it, which here would let a login through. Longer
+// addresses and titles are left out.
+constexpr qsizetype kLongestText = 10'000;
+
 // The scheme and login that start an address. As in QUrl, a login ends at the last @ before the path. "feed:" may
 // precede another scheme.
 const QRegularExpression& leadingLogin() {
-    static const QRegularExpression re(QStringLiteral(R"(^(\s*(?:[a-z][a-z0-9+.-]*:)*//)([^/?#]*@))"),
-                                       QRegularExpression::CaseInsensitiveOption);
+    static const auto re = pattern(R"(^(\s*(?:[a-z][a-z0-9+.-]*:)*//)([^/?#]*@))");
     return re;
 }
 
-// The address without user:password@, also in an address it contains, such as a proxy's ?url=, escaped or not.
-// Nothing if what remains can't be read as a web address but has an @: part of a password may precede it.
+// The address without user:password@, nor one in an address it contains. Nothing if something that may be a login
+// remains, such as one whose password has a separator in it: where it ends is then a guess.
 std::optional<QString> addressWithoutLogin(QString address) {
-    static const QRegularExpression inner(
-        QStringLiteral(R"((:|%3A)(//|%2F%2F)(?:(?!%2F|%3F|%23|%26)[^/?#&])*(?:@|%40))"),
-        QRegularExpression::CaseInsensitiveOption);
-    address.replace(leadingLogin(), QStringLiteral("\\1")).replace(inner, QStringLiteral("\\1\\2"));
-    const bool at = address.contains('@') || address.contains(QLatin1String("%40"));
+    if (address.size() > kLongestText) return {};
+    static const auto inner = pattern("(<colon><slash>{2})(?:(?!<end>).)+<at>");
+    address.replace(leadingLogin(), "\\1").replace(inner, "\\1");
+    // Where a host belongs, name:anything@ unless a port follows the name. Elsewhere, only a plain name:word@.
+    static const auto atHost = pattern(
+        R"((?:<colon><slash>{1,2}|<slash>{2})(?!\[)(?:(?!<end>|<colon>).)+<colon>(?!<port>|<slash>).*<at>)");
+    static const auto elsewhere = pattern(
+        "(?:<end>|<equals>)(?!(?:acct|mailto)<colon>)(?:(?!<end>|<equals>|<colon>).)+<colon>(?:(?!<end>).)+<at>");
+    static const auto at = pattern("<at>");
     const auto url = normalizeWebUrl(address);
-    if (at && (url.isEmpty() || !url.userInfo().isEmpty())) return {};
+    const bool readable = !url.isEmpty() && url.userInfo().isEmpty();
+    if (address.contains(atHost) || address.contains(elsewhere) || (!readable && address.contains(at))) return {};
     return address;
 }
 
 // A title may be the feed's address, contain one, or have it without the scheme.
 QString titleWithoutLogin(QString title, const QStringList& addresses = {}) {
+    if (title.size() > kLongestText) return {};
+    // The feed's own login, or any other before its host, whatever the password contains.
     for (const auto& address : addresses) {
         const auto login = leadingLogin().match(address).captured(2);
-        if (login.size() > 1) title.remove(login).remove(QUrl::fromPercentEncoding(login.toUtf8()));
+        const auto host = QUrl(QString(address).replace(leadingLogin(), "\\1")).host();
+        if (host.isEmpty()) continue;
+        if (!login.isEmpty())
+            for (const auto& text : {login, QUrl::fromPercentEncoding(login.toUtf8())})
+                title.replace(text + host, host, Qt::CaseInsensitive);
+        title.remove(pattern(R"([^\s:/()<>"']+:(?!\s|//).*@(?=)" + QRegularExpression::escape(host) + ")"));
     }
-    static const QRegularExpression address(QStringLiteral(R"([a-z][a-z0-9+.-]*://\S*)"),
-                                            QRegularExpression::CaseInsensitiveOption);
+    static const auto address = pattern(R"([a-z][a-z0-9+.-]*<colon><slash>{2}\S*)");
     qsizetype from = 0;
     for (auto m = address.match(title); m.hasMatch(); m = address.match(title, from)) {
         const auto clean = addressWithoutLogin(m.captured()).value_or(QString());
         title.replace(m.capturedStart(), m.capturedLength(), clean);
         from = m.capturedStart() + clean.size();
     }
-    static const QRegularExpression bare(QStringLiteral(R"([^\s/?#:()<>"']+:[^\s/?#]+@)"));
+    // user:password@ before something like a host. "Podcast:Live@Home" is a name.
+    static const auto bare = pattern(R"((?<![^\s()<>"'])(?!(?:acct|mailto):)[^\s/?#:()<>"']+:[^\s/?#]+@(?=\[|localhost|[\w-]+(?:\.\w|:\d|/)))");
     title.remove(bare);
     return title.trimmed().isEmpty() ? QString() : title;
 }
+
 }
 
 Result<AppController::OpmlExport> AppController::subscriptionsOpml(const Store& store, qint64 accountId) {
@@ -1359,7 +1390,9 @@ Result<AppController::OpmlExport> AppController::subscriptionsOpml(const Store& 
 }
 
 QString AppController::exportOpml(const QString& path, const QVariant& accountId) {
-    const auto result = subscriptionsOpml(m_store, accountId.toLongLong());
+    const auto id = accountId.toLongLong();
+    if (!accountId.isNull() && id <= 0) return QStringLiteral("Error: No account with that ID.");
+    const auto result = subscriptionsOpml(m_store, id);
     if (!result.ok) return QStringLiteral("Error: %1").arg(result.error);
     const auto& xml = result.value.xml;
     QSaveFile file(path);
@@ -1367,7 +1400,7 @@ QString AppController::exportOpml(const QString& path, const QVariant& accountId
     if (file.write(xml) != xml.size() || !file.commit()) return QStringLiteral("Error: cannot write %1: %2").arg(path, file.errorString());
     const auto exported = QStringLiteral("Exported %1 feeds").arg(result.value.feeds);
     const auto skipped = result.value.skipped.size();
-    return skipped ? exported + QStringLiteral(". Skipped %1 with login details in an unreadable address.").arg(skipped) : exported;
+    return skipped ? exported + QStringLiteral(". Skipped %1 because the address may contain login details.").arg(skipped) : exported;
 }
 
 QVariantList AppController::exportAccounts() {

@@ -528,7 +528,7 @@ int exportSubscriptions(const Action& a) {
     if (!skipped.isEmpty()) {
         QStringList ids;
         for (const auto id : skipped) ids << QString::number(id);
-        err() << "Skipped feeds with login details in an unreadable address. Feed IDs: " << ids.join(", ") << Qt::endl;
+        err() << "Skipped feeds whose address may contain login details that cannot be removed. Feed IDs: " << ids.join(", ") << Qt::endl;
     }
     return 0;
 }

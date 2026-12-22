@@ -190,16 +190,17 @@ with db:
         (981, 'https://user:SECRET@a.example/rss', 'https://user:SECRET@a.example/rss', 'https://user:SECRET@a.example/x%20y'),
         (982, '', 'https://user:SECRET@b.example:99999/rss', ''),
         (983, 'Escapes', 'https://user:SECRET@c.example/a%20b/%7ec?q=%41+b', ''),
-        (984, '', 'https://user:SEC/RET@d.example/rss', '')])
+        (984, '', 'https://user:SEC/RET@d.example/rss', ''),
+        (985, 'https://user:SEC/RET@e.example/rss', 'https://proxy.example/?url=https://user:SEC%2FRET@e.example/rss', '')])
 p = export('--account', '98')
 rows = [(o.get('title'), o.get('xmlUrl'), o.get('htmlUrl')) for o in ET.fromstring(p.stdout).iter('outline')]
 assert sorted(rows) == [('Escapes', 'https://c.example/a%20b/%7ec?q=%41+b', None),
                         ('b.example', 'https://b.example:99999/rss', None),
                         ('https://a.example/rss', 'https://a.example/rss', 'https://a.example/x%20y')], rows
-assert '984' in p.stderr and 'login details' in p.stderr, p
+assert '984, 985' in p.stderr and 'login details' in p.stderr, p
 q = export('--account', '98', str(out), '--yes', '--json')
-assert json.loads(q.stdout) == {'version': 1, 'command': 'export', 'exported': 3, 'skipped': 1}, q
-assert out.read_text(encoding='utf-8') == p.stdout and '984' in q.stderr
+assert json.loads(q.stdout) == {'version': 1, 'command': 'export', 'exported': 3, 'skipped': 2}, q
+assert out.read_text(encoding='utf-8') == p.stdout and '984, 985' in q.stderr
 for text in [p.stdout, p.stderr, q.stdout, q.stderr]:
     assert not any(secret in text for secret in ['SEC', 'RET', 'user']), text
 assert export('--account', '99', str(out), '--yes').stderr == ''

@@ -370,8 +370,8 @@ subscriptions as OPML. Omit `--account ID` to export Local. Omit `FILE` to print
 standard output, or add `--yes` to replace an existing file. As in Settings, FreshRSS and
 Miniflux exports leave out the server address, account username and token, and any
 `user:password@` in titles, feed addresses and site addresses. A key elsewhere in an address,
-such as `?token=…`, stays. If an address is too malformed to remove its login details, that feed
-is skipped with a notice. Local addresses are exported as you entered them. Read Later has no
+such as `?token=…`, stays. If Rill can't tell where the login details in an address end, that
+feed is skipped with a notice. Local addresses are exported as you entered them. Read Later has no
 subscriptions to export.
 
 Useful flags:
