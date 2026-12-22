@@ -52,7 +52,10 @@ bool hasReadLaterSyncTables(const QSqlDatabase& db) {
     return q.exec("SELECT d.device, d.seq, d.published, d.hlc_ms, d.hlc_counter, r.url, r.record, l.key, l.label, "
                   "c.device, c.seq, o.seq, o.op, s.device, s.name, x.url FROM readlater_sync_device d, readlater_sync_records r, "
                   "readlater_sync_labels l, readlater_sync_context c, readlater_sync_outbox o, readlater_sync_snapshots s, "
-                  "readlater_sync_dirty x LIMIT 0");
+                  "readlater_sync_dirty x LIMIT 0")
+           && q.exec("SELECT d.installation, d.snapshot, d.pending_snapshot, d.head_dirty, d.head_written, d.head_etag, "
+                     "d.snapshot_due, h.device, h.etag, l.endpoint, l.username, l.secret_ref, l.connected_at, l.last_success "
+                     "FROM readlater_sync_device d, readlater_sync_heads h, readlater_sync_location l LIMIT 0");
 }
 
 bool hasFilterColumns(const QSqlDatabase& db) {
@@ -554,6 +557,10 @@ bool Store::initializeSchema(QString* error) {
     }
     if (version < 8) {
         for (const auto& stmt : splitStatements(QString::fromUtf8(schema::kUpgradeToV8)))
+            if (!q.exec(stmt)) return fail(q.lastError().text());
+    }
+    if (version < 9) {
+        for (const auto& stmt : splitStatements(QString::fromUtf8(schema::kUpgradeToV9)))
             if (!q.exec(stmt)) return fail(q.lastError().text());
     }
     if (!hasFeedPreferences(m_db))
@@ -2520,11 +2527,18 @@ qint64 Store::addHighlight(const HighlightRecord& h, qint64 now) {
     return endBulk(ok) ? id : 0;
 }
 
-bool Store::setHighlightNote(qint64 id, const QString& note, qint64 now) {
+bool Store::noteStillShown(const HighlightRecord& existing, const std::optional<QString>& shown, bool* changed) {
+    if (!shown || *shown == existing.note) return true;
+    if (changed) *changed = true;
+    return false;
+}
+
+bool Store::setHighlightNote(qint64 id, const QString& note, qint64 now, const std::optional<QString>& shown, bool* changed) {
+    if (changed) *changed = false;
     if (note.size() > kMaxNoteLength) return false;
     if (!beginBulk(true)) return false;
     const auto existing = highlight(id);
-    if (!existing) return endBulk(!m_bulkFailed), false;
+    if (!existing || !noteStillShown(*existing, shown, changed)) return endBulk(!m_bulkFailed), false;
     QSqlQuery q(m_db);
     q.prepare("UPDATE highlights SET note = ?, updated_at = ? WHERE id = ?");
     q.addBindValue(notNull(note)); q.addBindValue(now); q.addBindValue(id);
@@ -2533,10 +2547,11 @@ bool Store::setHighlightNote(qint64 id, const QString& note, qint64 now) {
     return endBulk(ok);
 }
 
-bool Store::removeHighlight(qint64 id) {
+bool Store::removeHighlight(qint64 id, const std::optional<QString>& shown, bool* changed) {
+    if (changed) *changed = false;
     if (!beginBulk(true)) return false;
     const auto existing = highlight(id);
-    if (!existing) return endBulk(!m_bulkFailed), false;
+    if (!existing || !noteStillShown(*existing, shown, changed)) return endBulk(!m_bulkFailed), false;
     QSqlQuery q(m_db);
     q.prepare("DELETE FROM highlights WHERE id = ?");
     q.addBindValue(id);

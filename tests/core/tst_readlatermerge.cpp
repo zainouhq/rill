@@ -10,6 +10,7 @@
 #include <QSqlDatabase>
 #include <QSqlQuery>
 #include <QTemporaryDir>
+#include "ReadLaterPeer.h"
 #include "store/Store.h"
 #include "sync/ReadLaterMerge.h"
 
@@ -30,26 +31,6 @@ QJsonObject readTrace(const QString& path) {
 
 qint64 dotSeq(const QString& dot) { return parseDot(dot)->second; }
 
-// What differs first between two JSON values, for a readable failure.
-QString firstDifference(const QJsonValue& a, const QJsonValue& b, const QString& at = QStringLiteral("$")) {
-    if (a.type() != b.type()) return at + QStringLiteral(": type");
-    if (a.isObject()) {
-        const auto x = a.toObject(), y = b.toObject();
-        if (x.keys() != y.keys()) return at + QStringLiteral(": keys ") + x.keys().join(',') + " vs " + y.keys().join(',');
-        for (const auto& k : x.keys())
-            if (x.value(k) != y.value(k)) return firstDifference(x.value(k), y.value(k), at + '.' + k);
-        return {};
-    }
-    if (a.isArray()) {
-        const auto x = a.toArray(), y = b.toArray();
-        if (x.size() != y.size()) return at + QStringLiteral(": length %1 vs %2").arg(x.size()).arg(y.size());
-        for (qsizetype i = 0; i < x.size(); ++i)
-            if (x.at(i) != y.at(i)) return firstDifference(x.at(i), y.at(i), at + QStringLiteral("[%1]").arg(i));
-        return {};
-    }
-    return a == b ? QString() : at + QStringLiteral(": ") + QString::fromUtf8(canonical(a)) + " vs " + QString::fromUtf8(canonical(b));
-}
-
 constexpr qint64 kStart = 1'797'724'800'000;        // 2026-12-20T00:00:00Z
 constexpr qint64 kMinute = 60'000, kHour = 60 * kMinute;
 const QString kOne = QStringLiteral("https://example.org/one");
@@ -62,79 +43,6 @@ HighlightRecord anchorOn(qint64 articleId, const QString& quote, qint64 start) {
     h.prefix = "before "; h.suffix = " after"; h.textHash = "hash";
     return h;
 }
-
-// One Rill library with a Read Later account, on a clock that may run behind or ahead.
-struct Peer {
-    qint64* wall;
-    qint64 skew = 0;
-    QTemporaryDir dir;
-    Store store;
-    qint64 feed = 0;
-    QList<QByteArray> sent;           // every segment it published, in order
-
-    Peer(qint64* wall, qint64 skew = 0) : wall(wall), skew(skew) {}
-    QString path() const { return dir.filePath("library.db"); }
-    bool open() {
-        if (!store.open(path())) return false;
-        store.setReadLaterClock([this] { return *wall + skew; });
-        AccountRecord a; a.kind = "readlater"; a.name = "Read Later";
-        FeedRecord f; f.accountId = store.addAccount(a); f.url = "rill:readlater"; f.title = "Read Later";
-        feed = store.upsertFeed(f);
-        return feed > 0;
-    }
-    qint64 nowS() const { return (*wall + skew) / 1000; }
-    qint64 save(const QString& url) { return store.saveReadLater(feed, url, nowS()); }
-    qint64 article(const QString& url) const {
-        for (const auto& a : store.articles({ViewKind::ReadLater}, 100000)) if (a.guid == url) return a.id;
-        return 0;
-    }
-    qint64 highlightId(const QString& url, const QString& quote) const {
-        for (const auto& h : store.highlights(article(url)).value_or(QList<HighlightRecord>{})) if (h.quote == quote) return h.id;
-        return 0;
-    }
-    // Every unpublished op, as segments, marked published.
-    QList<QByteArray> publish() {
-        QList<QByteArray> out;
-        for (;;) {
-            const auto next = store.readLaterOutgoing();
-            if (!next || next->data.isEmpty()) break;
-            out << next->data;
-            sent << next->data;
-            if (!store.markReadLaterPublished(next->last)) break;
-        }
-        return out;
-    }
-    QJsonObject view() const {
-        const auto v = store.readLaterSyncView();
-        return v ? toJson(*v) : QJsonObject{};
-    }
-    // The Read Later library as the app shows it: links, titles, flags, list order, tags, highlights.
-    QJsonArray dump() const {
-        QJsonArray out;
-        auto list = store.articles({ViewKind::ReadLater}, 100000);
-        std::sort(list.begin(), list.end(), [](const auto& x, const auto& y) { return x.guid < y.guid; });
-        for (const auto& a : list) {
-            QStringList tags;
-            for (const auto& t : store.articleTags(a.id).value_or(QList<TagRecord>{})) tags << t.label;
-            tags.sort();
-            auto hs = store.highlights(a.id).value_or(QList<HighlightRecord>{});
-            std::sort(hs.begin(), hs.end(), [](const auto& x, const auto& y) { return x.uid < y.uid; });
-            QJsonArray highlights;
-            for (const auto& h : hs) highlights.append(QJsonObject{{"uid", h.uid}, {"quote", h.quote}, {"note", h.note}});
-            out.append(QJsonObject{{"url", a.guid}, {"title", a.title}, {"read", a.isRead}, {"starred", a.isStarred},
-                                   {"published", a.publishedAt}, {"tags", QJsonArray::fromStringList(tags)},
-                                   {"highlights", highlights}});
-        }
-        return out;
-    }
-    QJsonObject everything() const { return {{"view", view()}, {"dump", dump()}, {"context", context()}}; }
-    QJsonObject context() const {
-        QJsonObject out;
-        if (const auto s = store.readLaterSyncState())
-            for (const auto& [k, v] : s->context) out.insert(k, v);
-        return out;
-    }
-};
 
 int applyAll(Peer& to, const QString& device, const QList<QByteArray>& segments) {
     int applied = 0;
@@ -374,9 +282,9 @@ private slots:
         // A cleared note with a conflicting copy starts with the copy's heading.
         HighlightView cleared;
         cleared.note = QString();
-        cleared.noteDot = QStringLiteral("dev-a:1");
+        cleared.noteDots = {"dev-a:1"};
         cleared.conflicts = QStringList{"kept"};
-        cleared.conflictDots = QStringList{"dev-b:1"};
+        cleared.conflictDots = {{"dev-b:1"}};
         QVERIFY(shownNote(cleared).text.startsWith(QString::fromUtf8(kConflictHeading)));
         // Joiners belong in a link's words, never in its host.
         QVERIFY(syncableLink(QStringLiteral("https://fa.example.org/\u0645\u06CC\u200C\u062E\u0648")));
@@ -548,13 +456,14 @@ private slots:
         for (const auto& [field, value] : std::vector<std::pair<QString, QJsonValue>>{
                  {"type", "explode"}, {"url", "file:///etc/passwd"}, {"saved_at", "soon"}, {"uid", QJsonValue()},
                  {"replaces", QJsonArray{"read"}},
-                 // Seen ops of a that a never made: another installation publishing as b's peer.
+                 // Seen ops of a that a never made: another installation publishing as a.
                  {"seen", QJsonObject{{"dev-a", 999}}}, {"origin", QJsonArray{"dev-a:999"}},
                  // A lone surrogate: SQLite would store it altered and the record would not read back.
                  {"uid", QString(QChar(0xD800)) + "x"}}) {
             auto ops = decoded.segment.ops;
             ops[1].insert(field, value);
-            QVERIFY2(refused("dev-b", readlater::encodeSegment("dev-b", ops), readlater::Refusal::Invalid), qPrintable(field));
+            const auto verdict = field == "seen" || field == "origin" ? readlater::Refusal::Duplicate : readlater::Refusal::Invalid;
+            QVERIFY2(refused("dev-b", readlater::encodeSegment("dev-b", ops), verdict), qPrintable(field));
         }
         QVERIFY(refused("dev-b", second.at(0), readlater::Refusal::Gap));
         // A snapshot that has seen more of a than a made.
@@ -563,7 +472,7 @@ private slots:
             claimed.ctx["dev-a"] = 999;
             const auto data = readlater::encodeSnapshot("dev-b", claimed, kStart, 0);
             const auto r = a.store.joinReadLaterSnapshot("dev-b", readlater::snapshotName(1, data), data);
-            QVERIFY(!r.ok && r.refusal == readlater::Refusal::Invalid);
+            QVERIFY(!r.ok && r.refusal == readlater::Refusal::Duplicate);
             QCOMPARE(a.everything(), before);
             // Bytes that are not the ones its name was made from: a damaged or unfinished upload.
             const auto valid = readlater::encodeSnapshot("dev-b", Library{}, kStart, 0);
@@ -657,14 +566,14 @@ private slots:
         QVERIFY(a.store.removeSavedItem(aOne));
         a.store.setStarred(a.article(kTwo), true);
         a.publish();
-        const auto early = a.store.compactReadLater();             // within the retention: kept
+        const auto early = a.compact();             // within the retention: kept
         QVERIFY(early && !early->data.isEmpty());
         QCOMPARE(a.view().value("deleted").toArray().size(), 1);
         wall += 200 * readlater::kDayMs;
         a.store.setRead(a.article(kTwo), true);
-        QVERIFY(!a.store.compactReadLater());                      // an unpublished op refuses it
+        QVERIFY(!a.compact());                      // an unpublished op refuses it
         a.publish();
-        const auto snapshot = a.store.compactReadLater();
+        const auto snapshot = a.compact();
         QVERIFY(snapshot && !snapshot->data.isEmpty());
         QVERIFY(snapshot->name.startsWith("snap-"));
         QVERIFY(!a.view().value("deleted").toArray().size());      // the tombstone is gone
@@ -1124,10 +1033,10 @@ private slots:
         QVERIFY(b.store.removeSavedItem(b.article(kOne)));
         b.publish();
         wall += 200 * readlater::kDayMs;
-        QVERIFY(b.store.compactReadLater());
+        QVERIFY(b.compact());
         b.save(kOne);
         b.publish();
-        const auto snapshot = b.store.compactReadLater();
+        const auto snapshot = b.compact();
         QVERIFY(snapshot && !snapshot->data.isEmpty());
         // a never got the delete: it joins the snapshot.
         const auto joined = a.store.joinReadLaterSnapshot("dev-b", snapshot->name, snapshot->data);

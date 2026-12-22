@@ -1,4 +1,5 @@
 #include "../AccountFixture.h"
+#include <QJsonObject>
 #include <QtTest>
 #include <thread>
 #include <limits>
@@ -30,7 +31,14 @@ bool dropReadLaterSync(QSqlQuery& q) {
     q.finish();
     for (const auto& drop : drops)
         if (!q.exec(drop)) return false;
-    return drops.size() == 17;
+    return drops.size() == 19;
+}
+// Takes a library back to version 8: the tables RILL-57 made, with their rows.
+bool dropReadLaterLocation(QSqlQuery& q) {
+    for (const auto* column : {"installation", "snapshot", "pending_snapshot", "head_dirty", "head_written", "head_etag", "snapshot_due"})
+        if (!q.exec(QStringLiteral("ALTER TABLE readlater_sync_device DROP COLUMN %1").arg(column))) return false;
+    return q.exec("DROP TABLE readlater_sync_heads") && q.exec("DROP TABLE readlater_sync_location")
+        && q.exec("UPDATE schema_version SET version=8");
 }
 }
 
@@ -3508,6 +3516,71 @@ private slots:
         QCOMPARE(s.highlights(saved)->size(), 0);
         QVERIFY(s.addHighlight(anchorOf(saved, "Quote", 7), 500) > 0);
         QCOMPARE(s.highlights(saved)->size(), 1);
+    }
+    // Version 8 kept the journal; version 9 adds what exchanging its files needs, and starts nothing.
+    void readLaterLocationUpgradeRollsBackAndRetries() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("library.db");
+        std::optional<QList<QJsonObject>> unsent;
+        readlater::Context context;
+        QJsonObject view;
+        {
+            Store s; QVERIFY(s.open(path));
+            const auto f = makeFixture(&s);
+            const auto saved = s.saveReadLater(f.readLaterFeed, "https://saved.example/one", 100);
+            QVERIFY(s.tagArticle(saved, "Kept").ok());
+            QVERIFY(s.enableReadLaterSync("dev-old"));
+            const auto out = s.readLaterOutgoing(1);
+            QVERIFY(out && out->last == 1);
+            QVERIFY(s.markReadLaterPublished(1));
+            unsent = s.readLaterOutbox();
+            QVERIFY(unsent && !unsent->isEmpty());
+            context = s.readLaterSyncState()->context;
+            view = readlater::toJson(*s.readLaterSyncView());
+        }
+        const auto cleanup = qScopeGuard([] { QSqlDatabase::removeDatabase("v8"); });
+        {
+            auto db = QSqlDatabase::addDatabase("QSQLITE", "v8");
+            db.setDatabaseName(path);
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            QVERIFY(dropReadLaterLocation(q));
+            QVERIFY(q.exec("CREATE TRIGGER reject_v9 BEFORE UPDATE ON schema_version BEGIN SELECT RAISE(ABORT,'stop'); END"));
+            {
+                Store failed; QString error;
+                QVERIFY(!failed.open(path, &error));
+                QVERIFY(!error.isEmpty());
+            }
+            QVERIFY(q.exec("SELECT version FROM schema_version"));
+            QVERIFY(q.next()); QCOMPARE(q.value(0).toInt(), 8);
+            q.finish();
+            QVERIFY(!q.exec("SELECT installation FROM readlater_sync_device"));   // nothing half-applied
+            QVERIFY(!q.exec("SELECT etag FROM readlater_sync_heads"));
+            {
+                // The read-only commands still read a version 8 library.
+                Store snapshot; QString error;
+                QVERIFY2(snapshot.openSnapshot(path, &error), qPrintable(error));
+                QCOMPARE(snapshot.articles({ViewKind::ReadLater}).size(), 1);
+            }
+            QVERIFY(q.exec("DROP TRIGGER reject_v9"));
+            db.close();
+        }
+        Store s; QVERIFY(s.open(path));
+        QCOMPARE(s.schemaVersion(), schema::kVersion);
+        const auto state = s.readLaterSyncState();
+        QVERIFY(state);
+        QCOMPARE(state->device, QStringLiteral("dev-old"));
+        QCOMPARE(state->published, 1);
+        QCOMPARE(state->context, context);
+        QVERIFY(state->installation.isEmpty() && state->snapshot.isEmpty() && state->pendingSnapshot.isEmpty() && state->headEtag.isEmpty());
+        QVERIFY(!state->headWritten && !state->snapshotDue && state->heads.isEmpty());
+        QCOMPARE(*s.readLaterOutbox(), *unsent);
+        QCOMPARE(readlater::toJson(*s.readLaterSyncView()), view);
+        QVERIFY(!s.readLaterLocation());                              // not connected until the user connects
+        const ReadLaterLocation location{"https://dav.example/rill", "me", "ref", 1000, 0};
+        QVERIFY(s.connectReadLater(location, "ignored: there is an id", "here"));
+        QCOMPARE(s.readLaterSyncState()->device, QStringLiteral("dev-old"));
+        QCOMPARE(*s.readLaterLocation(), location);
     }
     void readLaterSyncUpgradeRollsBackAndRetries() {
         QTemporaryDir dir;

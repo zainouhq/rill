@@ -4330,7 +4330,13 @@ private slots:
         QCOMPARE(changed.count(), 1);
         QCOMPARE(e.store.highlight(id.toLongLong())->quote, sentence);
         QVERIFY(e.c.addHighlight(saved, text, second + 2, second + 6).value("error").toString().contains("overlaps"));
-        QCOMPARE(e.c.setHighlightNote(id, "  A note  "), QString());
+        QCOMPARE(e.c.setHighlightNote(id, "  A note  ", ""), QString());
+        QCOMPARE(e.store.highlight(id.toLongLong())->note, "A note");
+        // Another window or sync changed the note after it was shown: nothing is written over it.
+        for (const QString& stale : {QString(), QString("An older note")}) {
+            QVERIFY(e.c.setHighlightNote(id, "Mine", stale).contains("changed meanwhile"));
+            QVERIFY(e.c.removeHighlight(id, stale).contains("changed meanwhile"));
+        }
         QCOMPARE(e.store.highlight(id.toLongLong())->note, "A note");
 
         auto rows = e.c.placeHighlights(saved, text).toList();
@@ -4367,13 +4373,13 @@ private slots:
             return QString();
         }, [&](QString) { finished = true; });
         QVERIFY(!e.c.addHighlight(saved, longer, 6, 9).value("error").toString().isEmpty());
-        QVERIFY(!e.c.setHighlightNote(id, "Other").isEmpty());
-        QVERIFY(!e.c.removeHighlight(id).isEmpty());
+        QVERIFY(!e.c.setHighlightNote(id, "Other", "A note").isEmpty());
+        QVERIFY(!e.c.removeHighlight(id, "A note").isEmpty());
         QCOMPARE(e.c.placeHighlights(saved, longer).toList().size(), 2);
         release->release();
         QTRY_VERIFY(finished);
-        QCOMPARE(e.c.removeHighlight(id), QString());
-        QVERIFY(!e.c.removeHighlight(id).isEmpty());
+        QCOMPARE(e.c.removeHighlight(id, "A note"), QString());
+        QVERIFY(!e.c.removeHighlight(id, "A note").isEmpty());
         Store reopened; QVERIFY(reopened.open(dir.filePath("library.db")));
         QCOMPARE(reopened.highlights(saved)->size(), 1);
     }
@@ -4480,14 +4486,20 @@ private slots:
         QVERIFY(e.c.tagArticle(gone, "Later").value("error").toString().isEmpty());
         QVERIFY(e.c.addHighlight(gone, "Quoted words", 0, 6).value("error").toString().isEmpty());
         const auto second = e.c.addHighlight(gone, "Quoted words", 7, 12);
-        QVERIFY(e.c.setHighlightNote(second.value("id"), "Why").isEmpty());
+        QVERIFY(e.c.setHighlightNote(second.value("id"), "Why", "").isEmpty());
         const auto details = e.c.savedArticle(gone);
         QCOMPARE(details.value("title").toString(), "gone");
         QCOMPARE(details.value("tags").toInt(), 1);
         QCOMPARE(details.value("highlights").toInt(), 2);
         QCOMPARE(details.value("notes").toInt(), 1);
 
-        QCOMPARE(e.c.removeSavedArticle(gone), QString());
+        // Confirmed for what was shown: a note that arrived meanwhile keeps the article.
+        const auto shown = details.value("shown").toString();
+        QVERIFY(!shown.isEmpty());
+        QVERIFY(e.store.setHighlightNote(second.value("id").toLongLong(), "From elsewhere", 2));
+        QVERIFY(e.c.removeSavedArticle(gone, shown).contains("changed meanwhile"));
+        QCOMPARE(e.store.articles({ViewKind::ReadLater}).size(), 2);
+        QCOMPARE(e.c.removeSavedArticle(gone, e.c.savedArticle(gone).value("shown").toString()), QString());
         QCOMPARE(e.store.articles({ViewKind::ReadLater}).size(), 1);
         QCOMPARE(e.c.tags().first().toMap().value("items").toInt(), 0);
         QCOMPARE(cache.imageCount(), 1);                 // the image the other page shows stays

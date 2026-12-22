@@ -123,6 +123,18 @@ struct ReadLaterSyncState {
     qint64 seq = 0, published = 0;
     readlater::Clock clock;
     readlater::Context context;
+    // Its files on the storage (RILL-58; the columns are described with schema version 9).
+    QString installation, snapshot, pendingSnapshot, headEtag;
+    bool headDirty = false, headWritten = false, snapshotDue = false;
+    // From the other devices: the snapshot joined last and the ETag of the head applied in full.
+    QHash<QString, QString> joined, heads;
+};
+// The WebDAV location Read Later syncs with. The password is in the system keyring; secretRef is part
+// of its slot there.
+struct ReadLaterLocation {
+    QString endpoint, username, secretRef;
+    qint64 connectedAt = 0, lastSuccess = 0;        // seconds; 0 for never
+    bool operator==(const ReadLaterLocation&) const = default;
 };
 
 struct UndoReadResult {
@@ -309,14 +321,21 @@ public:
     // Stores a new highlight (its id, uid and dates are assigned) on a saved article. 0 when the
     // article is not a saved one or the write failed.
     qint64 addHighlight(const HighlightRecord& highlight, qint64 now);
-    bool setHighlightNote(qint64 id, const QString& note, qint64 now);
-    bool removeHighlight(qint64 id);
+    // With `shown`, the note the person was looking at: refused, with `changed` set, when the stored
+    // note is another by now (sync applied one meanwhile), so no text is replaced or removed unseen.
+    bool setHighlightNote(qint64 id, const QString& note, qint64 now, const std::optional<QString>& shown = {},
+                          bool* changed = nullptr);
+    bool removeHighlight(qint64 id, const std::optional<QString>& shown = {}, bool* changed = nullptr);
     // Writes where each highlight was placed again (offsets, context and text hash), for the rows
     // whose quote is still the one given. One transaction.
     bool moveHighlights(const QList<HighlightRecord>& moved);
     // Removes a saved article with its tags and highlights. With sync on, the deletion travels as a
     // tombstone; saving the link again revives it. False when the article is not a saved one.
-    bool removeSavedItem(qint64 articleId);
+    // With `shown` (what savedItemNotes() gave) nothing is removed once its highlights or notes are
+    // others by now; `changed` then says so.
+    bool removeSavedItem(qint64 articleId, const std::optional<QString>& shown = {}, bool* changed = nullptr);
+    // A digest of the article's highlights and notes; nullopt when they cannot be read.
+    std::optional<QString> savedItemNotes(qint64 articleId) const;
 
     // Read Later sync, transport-independent (RILL-57; docs/superpowers/specs/read-later-sync.md).
     // Off until enableReadLaterSync(). While on, every change to a saved article, its tags or its
@@ -346,15 +365,44 @@ public:
     ReadLaterApply applyReadLaterSegment(const QString& device, const QByteArray& data);
     // Another device's compacted library, joined into this one. Joining it again changes nothing.
     ReadLaterApply joinReadLaterSnapshot(const QString& device, const QString& name, const QByteArray& data);
-    // Drops tombstones past the retention, with what their deletes saw, and returns this library as
-    // a snapshot. Refused (nullopt) while the outbox holds unpublished ops.
-    std::optional<ReadLaterOutgoing> compactReadLater(qint64 retentionMs = readlater::kRetentionMs);
+    // Compaction, in the order the design gives: prepare records the snapshot's name before its upload
+    // and changes nothing else; adopt joins the uploaded snapshot into this library, which drops
+    // what it dropped (tombstones past the retention, with what their deletes saw), and announces it.
+    // One whose upload never landed is forgotten. Refused (nullopt) while the outbox holds
+    // unpublished ops. A snapshot over maxBytes comes back without data and is not recorded: readers
+    // refuse files that large.
+    std::optional<ReadLaterOutgoing> prepareReadLaterSnapshot(qint64 maxBytes, qint64 retentionMs = readlater::kRetentionMs);
+    ReadLaterApply adoptReadLaterSnapshot(const QString& name, const QByteArray& data);
+    bool forgetReadLaterSnapshot();
     // The merged library: saved items with every uid, deleted items with the notes their delete never
     // saw, recovered notes and conflicting note copies.
     std::optional<readlater::LibraryView> readLaterSyncView() const;
     // Dismisses a note readLaterSyncView() lists apart from any saved item (with a deleted item, or
     // recovered) on every device. False when no such note is listed.
     bool dismissReadLaterNote(const QString& url, const QString& highlightId);
+
+    // What the device protocol keeps between requests (sync/ReadLaterDevice). Every apply, join, adopt
+    // and publish above marks the head as needing a write in the same transaction.
+    std::optional<QList<QJsonObject>> readLaterOutbox() const;      // every unpublished op, in order
+    std::optional<qint64> readLaterUnsent() const;                  // how many there are
+    bool setReadLaterHeadWritten(const QString& etag);
+    bool setReadLaterHeadSeen(const QString& device, const QString& etag);       // an empty ETag forgets it
+    // The location no longer holds this device's files: they are replaced by a snapshot at the next chance.
+    bool markReadLaterFilesLost();
+    // Another installation uses this library's device id, or this library is a copy of one that does:
+    // from here on it is `deviceId`, and its unpublished ops go out again under that id. Nothing it
+    // shows changes; the old id becomes another device whose files are read like any other's.
+    bool replaceReadLaterDevice(const QString& deviceId, const QString& installation);
+    bool setReadLaterInstallation(const QString& installation);
+
+    // The connection. Connecting turns the journal on (under `deviceId`, unless the library already has
+    // an id) and forgets what was known of an earlier location's files; disconnecting removes only the
+    // location, so everything saved, every unsent op and every recovered note stays.
+    std::optional<ReadLaterLocation> readLaterLocation() const;     // nullopt when not connected or on failure
+    bool connectReadLater(const ReadLaterLocation& location, const QString& deviceId, const QString& installation);
+    bool disconnectReadLater();
+    bool setReadLaterSynced(qint64 at);
+    std::optional<QSet<QString>> readLaterLinks() const;            // every saved link
     // For tests: the clock the journal stamps ops with, in milliseconds. Returns the previous one.
     std::function<qint64()> setReadLaterClock(std::function<qint64()> clock);
 
@@ -526,6 +574,10 @@ private:
     // False on failure; `out` stays empty while sync is off.
     bool loadReadLaterDevice(std::optional<ReadLaterSyncState>& out) const;
     bool saveReadLaterDevice(const ReadLaterSyncState& device);
+    bool updateReadLaterDevice(const std::function<void(ReadLaterSyncState&)>& change);
+    // Joins a snapshot of another device, or this library's own when adopting.
+    ReadLaterApply joinReadLater(const QString& device, const QString& name, const QByteArray& data, bool adopt);
+    static bool noteStillShown(const HighlightRecord& existing, const std::optional<QString>& shown, bool* changed);
     // The context, every label and the records of `urls` (all records when urls is null).
     // `unreadable` tells stored state this version cannot read from a failed query.
     // With `skipped`, a record this version cannot read is left out and its link listed there.

@@ -17,6 +17,10 @@ Dialog {
     property var currentId: null
     property var editingId: null
     property var removingId: null
+    // The note as it was when the edit or the removal began. Sync or another window may change it
+    // meanwhile: then nothing is written until the user has seen the new one.
+    property string noteShown: ""
+    property string removalShown: ""
     // The store is the truth for which highlights there are and their notes (it is read again after
     // every change); the view only says where the shown text holds them, and catches up a moment later.
     readonly property var rows: {
@@ -84,14 +88,21 @@ Dialog {
         removingId = null
         error.text = ""
         editingId = row.id
+        noteShown = row.note
         noteField.text = row.note
         noteField.focusInput()
         Qt.callLater(() => { if (dlg.editingId !== null) dlg.reveal(noteEditor) })
     }
     function saveNote() {
         if (!open || editingId === null) return
-        const failure = App.setHighlightNote(editingId, noteField.text)
-        if (failure) { error.text = failure; return }
+        const failure = App.setHighlightNote(editingId, noteField.text, noteShown)
+        if (failure) {
+            const now = noteNow(editingId, noteShown)
+            error.text = now === noteShown ? failure
+                : "The note changed meanwhile and is listed above. Save again to replace it with yours."
+            noteShown = now
+            return
+        }
         editingId = null
         refresh()
         keys.forceActiveFocus()
@@ -101,18 +112,30 @@ Dialog {
         if (!open || !row) return
         if (row.note !== "" && !same(removingId, row.id)) {
             removingId = row.id
+            removalShown = row.note
             error.text = "Press Delete again to remove this highlight and its note."
             return
         }
         const next = ordered[current + 1] || ordered[current - 1] || null   // the pick moves on to a neighbour
-        const failure = App.removeHighlight(row.id)
+        const shown = same(removingId, row.id) ? removalShown : row.note
+        const failure = App.removeHighlight(row.id, shown)
         removingId = null
-        if (failure) { error.text = failure; return }
+        if (failure) {
+            error.text = noteNow(row.id, shown) === shown ? failure
+                : "The note changed meanwhile and is listed above. Press Delete to remove this highlight."
+            return
+        }
         currentId = next ? next.id : null
         error.text = ""
         if (same(editingId, row.id)) editingId = null
         refresh()
         keys.forceActiveFocus()
+    }
+    // The stored note after a refused change, read again; the one already shown if it cannot be read.
+    function noteNow(id, shown) {
+        refresh()
+        const row = (stored || []).find(r => same(r.id, id))
+        return row ? row.note : shown
     }
     // A failed read keeps what was listed (stored null only before anything was read).
     function refresh() {

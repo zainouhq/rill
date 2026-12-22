@@ -2092,15 +2092,17 @@ QVariantMap AppController::savedArticle(const QVariant& articleId) const {
     const auto notes = highlights ? std::count_if(highlights->cbegin(), highlights->cend(),
                                                   [](const HighlightRecord& h) { return !h.note.isEmpty(); }) : -1;
     return {{"id", itemKey(article->id)}, {"title", article->title}, {"tags", tags ? int(tags->size()) : -1},
-            {"highlights", highlights ? int(highlights->size()) : -1}, {"notes", int(notes)}};
+            {"highlights", highlights ? int(highlights->size()) : -1}, {"notes", int(notes)},
+            {"shown", m_store.savedItemNotes(article->id).value_or(QString())}};
 }
 
-QString AppController::removeSavedArticle(const QVariant& articleId) {
+QString AppController::removeSavedArticle(const QVariant& articleId, const QString& shown) {
     if (m_store.publishingImport()) return QStringLiteral("Wait for the import to finish, then try again.");
     const auto id = articleId.toLongLong();
     const auto images = savedPageImages(id);
-    if (!m_store.removeSavedItem(id))
-        return m_store.article(id) ? QStringLiteral("Could not delete the article.")
+    bool changed = false;
+    if (!m_store.removeSavedItem(id, shown.isEmpty() ? std::nullopt : std::optional(shown), &changed))
+        return changed ? QStringLiteral("Its highlights or notes changed meanwhile. Look at them again first.") : m_store.article(id) ? QStringLiteral("Could not delete the article.")
                                    : QStringLiteral("This article is no longer in the library.");
     savedPageChanged(id, images);
     return {};

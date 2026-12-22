@@ -114,7 +114,9 @@ static std::optional<Highlight> joinHighlight(const Highlight* pa, const Context
     const Highlight& a = pa ? *pa : empty;
     const Highlight& b = pb ? *pb : empty;
     Highlight out;
-    if (a.made && b.made) out.made = a.made;
+    // Two origins for one highlight: a library was copied and both copies sent it. Every device keeps the
+    // same one, whichever arrived first.
+    if (a.made && b.made) out.made = b.made->dot < a.made->dot ? b.made : a.made;
     else if (a.made && !covered(a.made->dot, bCtx)) out.made = a.made;
     else if (b.made && !covered(b.made->dot, aCtx)) out.made = b.made;
     out.noteQuote = truthy(a.noteQuote) ? a.noteQuote : b.noteQuote;
@@ -334,8 +336,9 @@ void applyOp(Library& state, const QJsonObject& op) {
 namespace {
 
 struct NoteState {
-    std::optional<QString> dot, note;
-    QStringList conflicts, conflictDots;
+    std::optional<QString> note;
+    QStringList dots, conflicts;            // dots: of every version with the shown text
+    QList<QStringList> conflictDots;
     std::optional<Hlc> hlc;
 };
 
@@ -345,14 +348,21 @@ NoteState noteView(const Highlight& h) {
         if (!h.superseded.count(d)) live.push_back({v.hlc, d, &v});
     if (live.empty()) return {};
     std::sort(live.begin(), live.end(), [](const auto& x, const auto& y) { return std::get<0>(y) < std::get<0>(x); });
-    NoteState out{std::get<1>(live[0]), std::get<2>(live[0])->text, {}, {}, std::get<0>(live[0])};
+    NoteState out{std::get<2>(live[0])->text, {std::get<1>(live[0])}, {}, {}, std::get<0>(live[0])};
     // Conflicting copies by text (then dot), the order the prototype lists them in.
     std::vector<std::pair<QString, QString>> copies;
     for (size_t i = 1; i < live.size(); ++i) copies.push_back({std::get<2>(live[i])->text, std::get<1>(live[i])});
     std::sort(copies.begin(), copies.end());
+    // The same text written twice, or sent by two copies of one library, is no conflict.
     for (const auto& [text, dot] : copies) {
-        out.conflicts << text;
-        out.conflictDots << dot;
+        if (text == *out.note) {
+            out.dots << dot;
+        } else if (!out.conflicts.isEmpty() && out.conflicts.last() == text) {
+            out.conflictDots.last() << dot;
+        } else {
+            out.conflicts << text;
+            out.conflictDots << QStringList{dot};
+        }
     }
     return out;
 }
@@ -426,7 +436,7 @@ HighlightView describeHighlight(const QString& hid, const Highlight& h) {
     out.conflicts = note.conflicts;
     out.anchor = h.made;
     out.noteHlc = note.hlc;
-    out.noteDot = note.dot;
+    out.noteDots = note.dots;
     out.conflictDots = note.conflictDots;
     return out;
 }
@@ -527,8 +537,7 @@ LinkView linkView(const Library& state, const QString& url) {
 }
 
 ShownNote shownNote(const HighlightView& h) {
-    ShownNote out{h.note.value_or(QString()), {}};
-    if (h.noteDot) out.dots << *h.noteDot;
+    ShownNote out{h.note.value_or(QString()), h.noteDots};
     for (qsizetype i = 0; i < h.conflicts.size(); ++i) {
         const QString copy = (out.text.isEmpty() ? QString() : QStringLiteral("\n\n")) + QString::fromUtf8(kConflictHeading)
                              + QLatin1Char('\n') + h.conflicts.at(i);
@@ -1335,7 +1344,7 @@ QString segmentName(qint64 first, qint64 last) {
 }
 
 std::optional<std::pair<qint64, qint64>> parseSegmentName(const QString& name) {
-    static const QRegularExpression pattern(QStringLiteral("^seg-(\\d{1,18})-(\\d{1,18})\\.json$"));
+    static const QRegularExpression pattern(QStringLiteral("^seg-(\\d{1,18})-(\\d{1,18})\\.json\\z"));
     const auto m = pattern.match(name);
     if (!m.hasMatch()) return std::nullopt;
     return std::make_pair(m.captured(1).toLongLong(), m.captured(2).toLongLong());
@@ -1379,15 +1388,184 @@ DecodedSnapshot decodeSnapshot(const QByteArray& data, const QString& device, st
     return out;
 }
 
-bool snapshotNameMatches(const QString& name, const QByteArray& data) {
-    static const QRegularExpression pattern(QStringLiteral("^snap-(\\d{1,18})-[0-9a-f]{16}\\.json$"));
+std::optional<qint64> parseSnapshotName(const QString& name) {
+    static const QRegularExpression pattern(QStringLiteral("^snap-(\\d{1,18})-[0-9a-f]{16}\\.json\\z"));
     const auto m = pattern.match(name);
-    return m.hasMatch() && name == snapshotName(m.captured(1).toLongLong(), data);
+    if (!m.hasMatch()) return std::nullopt;
+    return m.captured(1).toLongLong();
+}
+
+bool snapshotNameMatches(const QString& name, const QByteArray& data) {
+    const auto seq = parseSnapshotName(name);
+    return seq && name == snapshotName(*seq, data);
 }
 
 QString snapshotName(qint64 seq, const QByteArray& data) {
     return QStringLiteral("snap-%1-%2.json").arg(seq, 12, 10, QLatin1Char('0'))
         .arg(sha256Hex(data).left(16));
+}
+
+QByteArray encodeHead(const QString& device, const Head& head) {
+    return encode(QStringLiteral("head"), device,
+                  {{"seq", head.seq}, {"ctx", ctxToJson(head.ctx)}, {"hlc", QJsonArray{head.hlcMs, head.hlcCounter}},
+                   {"updated_ms", head.updatedMs},
+                   {"snapshot", head.snapshot.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(head.snapshot)}});
+}
+
+DecodedHead decodeHead(const QByteArray& data, const QString& device) {
+    DecodedHead out;
+    static_cast<Decoded&>(out) = decode(data, QStringLiteral("head"), device);
+    if (!out.ok()) return out;
+    const auto snapshot = out.body.value("snapshot");
+    // The name becomes part of a request path, so it is checked like one.
+    if (!isNonNegInt(out.body.value("seq")) || !isCtx(out.body.value("ctx")) || !isNonNegInt(out.body.value("updated_ms"))
+        || !(snapshot.isNull() || (snapshot.isString() && parseSnapshotName(snapshot.toString())))) {
+        out.refusal = Refusal::Invalid;
+        out.error = QStringLiteral("head is malformed");
+        return out;
+    }
+    const auto clock = out.body.value("hlc").toArray();
+    out.head = {out.body.value("seq").toInteger(), ctxFrom(out.body.value("ctx")), clock.at(0).toInteger(),
+                clock.at(1).toInteger(), out.body.value("updated_ms").toInteger(), snapshot.toString()};
+    return out;
+}
+
+// ---- a new device id -----------------------------------------------------------------------------
+
+namespace {
+struct Renamer {
+    const Renumbering& change;
+    std::optional<qint64> moved(const QString& dot) const {
+        const auto parts = parseDot(dot);
+        if (!parts || parts->first != change.from || parts->second <= change.after) return std::nullopt;
+        return parts->second - change.after;
+    }
+    QString dot(const QString& d) const {
+        const auto seq = moved(d);
+        return seq ? makeDot(change.to, *seq) : d;
+    }
+    // "<register>|<dot>": a tag's register can itself contain the separator.
+    QString entry(const QString& e) const {
+        const auto bar = e.lastIndexOf(QLatin1Char('|'));
+        return e.left(bar + 1) + dot(e.mid(bar + 1));
+    }
+    Hlc hlc(const QString& ofDot, Hlc h) const {
+        if (moved(ofDot)) h.device = change.to;
+        return h;
+    }
+    Context ctx(Context c) const {
+        const auto it = c.find(change.from);
+        if (it == c.end() || it->second <= change.after) return c;
+        const qint64 beyond = it->second - change.after;
+        if (change.after > 0) it->second = change.after; else c.erase(it);
+        c[change.to] = beyond;
+        return c;
+    }
+    std::set<QString> dots(const std::set<QString>& in) const {
+        std::set<QString> out;
+        for (const auto& d : in) out.insert(dot(d));
+        return out;
+    }
+    Registers registers(const Registers& in) const {
+        Registers out;
+        for (const auto& [d, r] : in) out[dot(d)] = {r.value, hlc(d, r.hlc)};
+        return out;
+    }
+    QJsonArray list(const QJsonArray& in, bool entries) const {
+        QJsonArray out;
+        for (const auto& v : in) out.append(entries ? entry(v.toString()) : dot(v.toString()));
+        return out;
+    }
+};
+}
+
+Library renumbered(const Library& library, const Renumbering& change) {
+    const Renamer to{change};
+    Library out;
+    out.ctx = to.ctx(library.ctx);
+    for (const auto& [key, l] : library.labels) out.labels[key] = {l.label, to.hlc(l.dot, l.hlc), to.dot(l.dot)};
+    for (const auto& [url, r] : library.items) {
+        Record n;
+        n.url = r.url;
+        n.origin = to.dots(r.origin);
+        for (const auto& [d, save] : r.saves) n.saves[to.dot(d)] = save;
+        n.title = to.registers(r.title);
+        n.read = to.registers(r.read);
+        n.starred = to.registers(r.starred);
+        for (const auto& [key, tag] : r.tags) n.tags[key] = to.registers(tag);
+        for (const auto& e : r.replaced) n.replaced.insert(to.entry(e));
+        for (const auto& [d, gone] : r.deletes) n.deletes[to.dot(d)] = {to.hlc(d, gone.hlc), to.ctx(gone.seen)};
+        for (const auto& [id, h] : r.highlights) {
+            Highlight& m = n.highlights[id];
+            m.made = h.made;
+            if (m.made) m.made->dot = to.dot(h.made->dot);
+            m.hdot = h.hdot ? std::optional<QString>(to.dot(*h.hdot)) : std::nullopt;
+            m.noteQuote = h.noteQuote;
+            for (const auto& [d, note] : h.notes) m.notes[to.dot(d)] = {note.text, to.hlc(d, note.hlc)};
+            m.superseded = to.dots(h.superseded);
+            for (const auto& [d, seen] : h.removals) m.removals[to.dot(d)] = to.ctx(seen);
+        }
+        out.items[url] = std::move(n);
+    }
+    return out;
+}
+
+QJsonObject renumbered(QJsonObject op, const Renumbering& change) {
+    const Renamer to{change};
+    const QString dot = op.value("dot").toString();
+    if (to.moved(dot)) {
+        auto clock = op.value("hlc").toArray();
+        clock[2] = change.to;
+        op.insert("hlc", clock);
+    }
+    op.insert("dot", to.dot(dot));
+    for (const char* key : {"origin", "bases"})
+        if (op.contains(QLatin1String(key))) op.insert(QLatin1String(key), to.list(op.value(QLatin1String(key)).toArray(), false));
+    if (op.contains("replaces")) op.insert("replaces", to.list(op.value("replaces").toArray(), true));
+    if (op.value("hdot").isString()) op.insert("hdot", to.dot(op.value("hdot").toString()));
+    if (op.contains("seen")) op.insert("seen", ctxToJson(to.ctx(ctxFrom(op.value("seen")))));
+    return op;
+}
+
+qsizetype sharedOps(const QList<QJsonObject>& ops, const Library& library) {
+    for (qsizetype n = ops.size(); n > 0; --n) {
+        const auto& op = ops.at(n - 1);
+        const auto text = [&](const char* key) { return op.value(QLatin1String(key)).toString(); };
+        const auto record = library.items.find(text("url"));
+        if (record == library.items.end()) continue;
+        const Record& r = record->second;
+        const QString dot = text("dot"), type = text("type");
+        const auto clock = op.value("hlc").toArray();
+        const auto same = [&](const Hlc& hlc) { return hlc.ms == clock.at(0).toInteger() && hlc.counter == clock.at(1).toInteger(); };
+        // The content too: two forks of a library can give different edits one dot and even one clock.
+        const auto set = [&](const Registers& reg, const QJsonValue& value) {
+            const auto it = reg.find(dot);
+            return it != reg.end() && same(it->second.hlc) && it->second.value == value;
+        };
+        bool shared = false;
+        if (type == QLatin1String("save")) {
+            const auto it = r.saves.find(dot);
+            shared = it != r.saves.end() && it->second.uid == text("uid") && it->second.savedAt == op.value("saved_at").toInteger();
+        } else if (type == QLatin1String("set")) {
+            const QString field = text("field");
+            shared = set(field == QLatin1String("title") ? r.title : field == QLatin1String("read") ? r.read : r.starred, op.value("value"));
+        } else if (type == QLatin1String("tag")) {
+            const auto it = r.tags.find(text("key"));
+            shared = it != r.tags.end() && set(it->second, op.value("on"));
+        } else if (type == QLatin1String("delete")) {
+            const auto it = r.deletes.find(dot);
+            shared = it != r.deletes.end() && same(it->second.hlc) && it->second.seen == ctxFrom(op.value("seen"));
+        } else if (const auto h = r.highlights.find(text("hid")); h != r.highlights.end()) {
+            const auto note = h->second.notes.find(dot);
+            const auto removal = h->second.removals.find(dot);
+            shared = type == QLatin1String("highlight") ? h->second.made && h->second.made->dot == dot
+                   : type == QLatin1String("note")
+                       ? note != h->second.notes.end() && same(note->second.hlc) && note->second.text == text("text")
+                       : removal != h->second.removals.end() && removal->second == ctxFrom(op.value("seen"));
+        }
+        if (shared) return n;
+    }
+    return 0;
 }
 
 }

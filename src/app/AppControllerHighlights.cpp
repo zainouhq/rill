@@ -13,6 +13,7 @@ using namespace rill;
 
 namespace {
 const QString kImporting = QStringLiteral("Wait for the import to finish, then try again.");
+const QString kNoteChanged = QStringLiteral("The note changed meanwhile. Look at it again first.");
 const QString kSavedOnly = QStringLiteral("Highlights are for Read Later. Save this article with L, then highlight the saved copy there.");
 
 QVariantMap rowFor(const HighlightRecord& h, const QVariant& placed, qint64 start, qint64 end) {
@@ -105,15 +106,18 @@ QVariantMap AppController::addHighlight(const QVariant& articleIdValue, const QS
     return {{"id", itemKey(id)}, {"error", QString()}};
 }
 
-QString AppController::setHighlightNote(const QVariant& highlightId, const QString& note) {
+QString AppController::setHighlightNote(const QVariant& highlightId, const QString& note, const QString& shown) {
     if (m_store.publishingImport()) return kImporting;
     const QString text = note.trimmed();
     if (text.size() > Store::kMaxNoteLength) return QStringLiteral("Notes can be at most %1 characters long.").arg(Store::kMaxNoteLength);
-    return m_store.setHighlightNote(highlightId.toLongLong(), text, QDateTime::currentSecsSinceEpoch())
-        ? QString() : QStringLiteral("Could not save the note.");
+    bool changed = false;
+    if (m_store.setHighlightNote(highlightId.toLongLong(), text, QDateTime::currentSecsSinceEpoch(), shown, &changed)) return {};
+    return changed ? kNoteChanged : QStringLiteral("Could not save the note.");
 }
 
-QString AppController::removeHighlight(const QVariant& highlightId) {
+QString AppController::removeHighlight(const QVariant& highlightId, const QString& shown) {
     if (m_store.publishingImport()) return kImporting;
-    return m_store.removeHighlight(highlightId.toLongLong()) ? QString() : QStringLiteral("Could not remove the highlight.");
+    bool changed = false;
+    if (m_store.removeHighlight(highlightId.toLongLong(), shown, &changed)) return {};
+    return changed ? kNoteChanged : QStringLiteral("Could not remove the highlight.");
 }

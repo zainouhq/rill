@@ -5,7 +5,7 @@
 #include "sync/SyncEngine.h"
 
 inline QHash<QString, rill::SyncEngine::Provider> appProviders(rill::Store& store, QNetworkAccessManager& nam,
-        std::shared_ptr<rill::MinifluxKeyring> keys = rill::MinifluxKeyring::platform()) {
+        std::shared_ptr<rill::Keyring> keys = rill::MinifluxKeyring::platform()) {
     return {
         {"miniflux", {rill::MinifluxSource::providerCapabilities(), [keys, &store](const rill::AccountRecord& a, QObject* parent) {
             return new rill::MinifluxSource(store, a, keys, parent);

@@ -2,7 +2,7 @@
 
 namespace rill::schema {
 
-inline constexpr int kVersion = 8;
+inline constexpr int kVersion = 9;
 // The oldest version the read-only query commands read. Version 5 only adds an
 // index and version 6 only Read Later's items and tags, which no query command
 // reads, version 7 only highlights and version 8 only Read Later sync's journal, which no query
@@ -272,6 +272,40 @@ CREATE TRIGGER readlater_sync_unhighlighted AFTER DELETE ON highlights WHEN EXIS
   INSERT OR IGNORE INTO readlater_sync_dirty(url) SELECT guid FROM articles WHERE id = old.article_id;
 END;
 UPDATE schema_version SET version = 8;
+)SQL";
+
+// What exchanging Read Later's files with a WebDAV location needs (RILL-58). Sync runs only while
+// readlater_sync_location has its row; without it the journal above still records local changes, so
+// connecting again goes on where it stopped.
+// On readlater_sync_device:
+// - installation: a hash of the machine and the library's path when the device id was made. A copy of
+//   the library elsewhere does not match it and takes a new id.
+// - snapshot: the snapshot this device announces. pending_snapshot: one recorded before its upload,
+//   adopted or forgotten when the next sync finds out whether it landed.
+// - head_dirty: the head on the storage lacks something recorded here. head_written: a head was
+//   written at some time, so its absence means the location lost files. head_etag: the head's ETag.
+// - snapshot_due: the location lost files of this device; a fresh snapshot replaces them.
+// readlater_sync_heads: per other device, the ETag of the head whose whole content is applied.
+// readlater_sync_location: the address, the user name and a random reference into the system keyring.
+// The password is never here.
+inline constexpr char kUpgradeToV9[] = R"SQL(
+ALTER TABLE readlater_sync_device ADD COLUMN installation TEXT NOT NULL DEFAULT '';
+ALTER TABLE readlater_sync_device ADD COLUMN snapshot TEXT NOT NULL DEFAULT '';
+ALTER TABLE readlater_sync_device ADD COLUMN pending_snapshot TEXT NOT NULL DEFAULT '';
+ALTER TABLE readlater_sync_device ADD COLUMN head_dirty INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE readlater_sync_device ADD COLUMN head_written INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE readlater_sync_device ADD COLUMN head_etag TEXT NOT NULL DEFAULT '';
+ALTER TABLE readlater_sync_device ADD COLUMN snapshot_due INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE readlater_sync_heads (device TEXT PRIMARY KEY, etag TEXT NOT NULL) WITHOUT ROWID;
+CREATE TABLE readlater_sync_location (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  endpoint TEXT NOT NULL,
+  username TEXT NOT NULL,
+  secret_ref TEXT NOT NULL,
+  connected_at INTEGER NOT NULL,
+  last_success INTEGER NOT NULL DEFAULT 0
+);
+UPDATE schema_version SET version = 9;
 )SQL";
 
 }
