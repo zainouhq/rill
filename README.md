@@ -8,7 +8,7 @@ it uses the system’s light or dark appearance and fonts.
 ## Install (Arch / Omarchy)
 
 ```bash
-git clone https://github.com/zainou/rill && cd rill
+git clone https://github.com/zainouhq/rill && cd rill
 makepkg -si
 ```
 
@@ -509,6 +509,11 @@ and icon cache. For example, to inspect Settings with a light theme, run
 ```bash
 omarchy agent look app --theme catppuccin-latte --keys 'Ctrl+,' -- ./build/src/app/rill
 ```
+
+## Contributing
+
+Report problems and send patches through [GitHub](https://github.com/zainouhq/rill). See
+[CONTRIBUTING.md](CONTRIBUTING.md) for how a change gets in and how to build and test one.
 
 ## License
 
