@@ -15,14 +15,32 @@ public:
     void setDeadline(int ms) { m_deadlineMs = ms; }
     // `siteUrl`'s /favicon.ico, or an empty URL unless the site is http(s).
     static QUrl faviconUrl(const QString& siteUrl);
+    // The icons a page names, the most suitable first.
+    static QList<QUrl> pageIcons(const QString& html, const QUrl& pageUrl);
+    // Channels share YouTube's /favicon.ico. Their own picture is on the channel's page.
+    static bool isYouTubeChannel(const QUrl& site);
 
 signals:
     void fetched(qint64 feedId, const QString& path);
 
 private:
-    // One download of a feed's icon. A newer download for the feed replaces it, even for the same URL.
-    struct Attempt { QUrl url; quint64 id = 0; };
-    void fetchOne(const rill::FeedRecord& feed, const Attempt& attempt);
+    // One search for a feed's icon. A newer one for the feed replaces it, even for the same site.
+    struct Attempt { QString site; quint64 id = 0; };
+    struct Search {
+        qint64 feedId = 0, accountId = 0;
+        Attempt attempt;
+        QList<QUrl> icons{};     // still to try
+        bool pageRead = false;
+        bool channel = false;    // the page comes first and /favicon.ico is the fallback
+        bool hasIcon = false;    // the fallback is already in place
+    };
+    QString cachePath(const QUrl& icon) const;
+    QNetworkReply* get(const QUrl& url, const QByteArray& accept);
+    bool current(const Search& search) const { return m_attempted.value(search.feedId).id == search.attempt.id; }
+    void tryNext(Search search);
+    void fetchIcon(const Search& search, const QUrl& url);
+    void readPage(const Search& search);
+    void endWithoutIcon(const Search& search);
     bool cacheWritable();
     void resumeChecks(qint64 accountId);
     void cacheFailed(const QString& path, const QString& error);
