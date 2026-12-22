@@ -180,6 +180,8 @@ public:
     // that one; an automatic one is adopted only while the feed's default is still Reader.
     Q_INVOKABLE bool manualReaderPending(const QVariant& id) const { return m_readerPending.value(id.toLongLong()); }
     Q_INVOKABLE bool addReadLater(const QString& url);
+    // True while the models take in a link the user just saved, as opposed to articles a refresh brought.
+    Q_INVOKABLE bool savingLink() const { return m_savingLink; }
     // Read Later tags (AppControllerTags.cpp). Writes answer an error, empty on success ({id, error}
     // where they make or find a tag), and are refused while an import holds the library.
     Q_INVOKABLE QVariantList tags();                                    // [{id, label, items}] by name
@@ -389,6 +391,7 @@ private:
     rill::SidebarModel m_sidebar;
     rill::ArticleListModel m_articles;
     QSet<qint64> m_seenArticles;
+    bool m_savingLink = false;
     rill::AccountsModel m_accounts;
     bool m_showWelcome = false;
     void updateWelcome();
