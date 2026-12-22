@@ -443,7 +443,7 @@ which removes the note versions on a collected record (RILL-57; not prototyped).
 ## Export path
 
 Proposed for RILL-58: `rill export --read-later FILE`, and Settings → Read Later → Export, write
-`rill-readlater-export` version 1 JSON. Today `rill export` writes Local's subscriptions only, and
+`rill-readlater-export` version 1 JSON. Today `rill export` writes subscriptions only, and
 the prototype generates the format but has no importer. It contains:
 
 - every saved item with link, title, saved-at, read, starred, tags, highlights and notes,

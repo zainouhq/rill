@@ -247,7 +247,9 @@ void printUsage() {
            "  search: [--mode expanded|exact]\n"
            "       rill read|unread|star|unstar ID... [--account ID]\n"
            "       rill save URL|--stdin | discover URL | subscribe URL [--account ID] [--title TEXT]\n"
-           "       rill unsubscribe FEED_ID --yes | import FILE | export [FILE] [--yes]\n"
+           "       rill unsubscribe FEED_ID --yes | import FILE\n"
+           "       rill export [--account ID] [FILE] [--yes]\n"
+           "  export: write one account's subscriptions as OPML (default: Local). Find IDs with rill accounts.\n"
            "       rill refresh [--account ID|--feed ID] | sync [--account ID] | article ID --full\n"
            "       rill open ID [--account ID]\n"
            "  write commands: [--json] [--db PATH] [--timeout 1-600]\n";
@@ -369,7 +371,7 @@ bool parseAction(const QStringList& arguments, Action& a) {
     } else if (a.command == "export") {
         if (rest.size() > 1 || (rest.size() == 1 && rest[0].isEmpty())) return false;
         a.file = rest.value(0);
-        allowed << "yes";   // reads one snapshot: --timeout has nothing to bound
+        allowed << "account" << "yes";   // reads one snapshot: --timeout has nothing to bound
         if (parser.isSet("json") && a.file.isEmpty()) return false;   // without FILE, standard output is the OPML
     } else if (a.command == "refresh" || a.command == "sync") {
         if (!rest.isEmpty()) return false;
@@ -511,7 +513,12 @@ int exportSubscriptions(const Action& a) {
     std::optional<QByteArray> xml;
     int feeds = 0;
     QString error;
-    withSnapshot(a.path, error, [&](Store& store) { xml = AppController::subscriptionsOpml(store, &feeds); });
+    withSnapshot(a.path, error, [&](Store& store) {
+        xml = a.account ? AppController::subscriptionsOpml(store, a.account, &feeds)
+                        : AppController::subscriptionsOpml(store, &feeds);
+        if (a.account && !xml)
+            error = store.account(a.account) ? "Read Later has no subscriptions to export." : "No account with that ID.";
+    });
     if (!xml) return fail(1, error.isEmpty() ? QStringLiteral("Cannot read the library.") : error);
     if (a.file.isEmpty()) return writeOut(*xml) ? 0 : fail(1, "Cannot write the result.");
     QSaveFile file(a.file);
