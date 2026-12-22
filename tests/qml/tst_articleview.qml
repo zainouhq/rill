@@ -49,11 +49,13 @@ Item {
         }
         // The page this one replaces, such as the blank one from the last cleanup, can still report
         // its own finished load. Wait for this article's document, or a script goes to a page that is
-        // about to be replaced: it finds nothing there, or never answers.
+        // about to be replaced: it finds nothing there, or never answers. The last report must be a
+        // finished one: `loading` turns false before the report arrives, and one left over would end
+        // the next expectLoad() early.
         function open(id) {
             statuses = []
             view.articleId = id
-            const finished = () => statuses.indexOf(WebEngineView.LoadSucceededStatus) >= 0 || statuses.indexOf(WebEngineView.LoadFailedStatus) >= 0
+            const finished = () => [WebEngineView.LoadSucceededStatus, WebEngineView.LoadFailedStatus].includes(statuses[statuses.length - 1])
             tryVerify(() => finished() && !web().loading
                       && (view.loadFailed || !view.displayedContent || view.shownDocument === String(view.renderGeneration)), 15000)
         }

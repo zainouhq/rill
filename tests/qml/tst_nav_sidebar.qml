@@ -28,13 +28,14 @@ Item {
 
         function setTechExpanded(on) { const t = rowOf("folder", "Tech"); if (role(t, 11) !== on) App.sidebar.toggleFolder(role(t, 5)); wait(50) }
 
-        // The store, the settings and `sb` outlive a test. Start each one, and leave the next
-        // file, from the seed even when a test stopped halfway through a move.
+        // The store and `sb` outlive a test. Start each one, and leave the next file, with the
+        // seed's subscriptions and no move or press, even when a test stopped halfway through one.
         function init() { reset() }
         function cleanup() { readers.closeAll() }
         function cleanupTestCase() { reset() }
         function reset() {
             sb.cancelMove()
+            mouseRelease(sb, 0, 0)
             root.width = 300
             root.height = 400
             App.accountFilter = 0

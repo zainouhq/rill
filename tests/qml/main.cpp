@@ -414,8 +414,8 @@ public:
         }
         m_seedIds.clear();
     }
-    // Puts the seed's subscriptions back if a test that stopped halfway left others: a moved
-    // or renamed row, a fixture feed or folder, a remote account. Every ID may change.
+    // Puts the seed's subscriptions back if a test left others: a moved, reordered or renamed
+    // row, a fixture feed or folder, a remote account. Every ID may change.
     Q_INVOKABLE void resetSubscriptions() {
         for (const auto& account : m_store.accounts())
             if (account.id != m_accountId && account.kind != "readlater") m_store.removeAccount(account.id);
