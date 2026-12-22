@@ -17,14 +17,15 @@ For a larger change, open an issue first so we can agree on the approach.
 3. Run the checks below, then open a pull request against `master` that explains the change and
    how you tested it.
 
-The GitHub repository is a mirror, so your pull request won't be merged there. A maintainer brings
-an accepted change into Forgejo with you as its author, and closes the pull request with a link to
-the commit once it reaches the mirror. [Publishing Rill](docs/releasing.md) describes the process.
+The GitHub repository mirrors the main one, which the maintainers host on Forgejo, so your pull
+request won't be merged on GitHub. A maintainer brings an accepted change into Forgejo with you as
+its author, and closes the pull request with a link to the commit once it reaches the mirror.
+[Publishing Rill](docs/releasing.md) describes the process.
 
 ## Build and test
 
-Install the dependencies for your system from the [build instructions](README.md#build). On Linux,
-run this from the repository root:
+Install the dependencies for your system from the [build instructions](README.md#build), including
+the extra packages listed there for the checks. On Linux, run this from the repository root:
 
 ```bash
 scripts/check.sh
@@ -34,7 +35,7 @@ It validates the desktop and AppStream metadata, makes a Debug build in `build/`
 tests. No checks run on GitHub pull requests, so include the result in yours. On macOS use
 `make test`, and on Windows the [CMake commands in the README](README.md#windows-11-x64).
 
-To rerun one test after a change:
+On Linux, rerun one test after a change with:
 
 ```bash
 cmake --build build
@@ -47,6 +48,7 @@ Try your build with a separate database, so it leaves your own library alone:
 ./build/src/app/rill --db /tmp/rill-dev.db
 ```
 
-Settings and the icon cache are still shared with an installed Rill.
+Settings and the icon cache are still shared with an installed Rill. `make test` on macOS builds in
+`build-tests/` instead, and the program there is `src/app/Rill.app/Contents/MacOS/Rill`.
 
 `makepkg` writes the current version into `PKGBUILD`. Leave that line out of your patch.
