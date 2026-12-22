@@ -777,8 +777,12 @@ Every step may be the last one before the process dies.
   An attempt is written down before it starts and then repeated after an hour, a day and a week. Quitting
   takes the running one back, a crash does not. Three sites in a row that cannot be reached count as this
   computer being offline: their attempts are taken back and the next look waits 15 minutes, doubling up to
-  a day. Opening a page gets its text at once. The synced title stays, because devices that each took the
-  website's title would send them back and forth.
+  a day. Opening a page gets its text at once. The synced title stays, even when it is only the link, because
+  devices that each took the website's title would send them back and forth.
+- **Links are not trusted.** Whoever can write to the location can put any link there. By itself Rill therefore
+  asks only public addresses, looked up before the request and before every redirect. An address in the local
+  network is asked only when a person opens the page. Nothing a website answers goes to the location, not even
+  its title.
 - **The export** merges in memory where sync has ever been on, and lays the Read Later tables over the result, so it
   has the last edits even if they are not journaled yet. Sync data that cannot be read costs recovered
   notes, never links, and the command says how many.
@@ -790,7 +794,10 @@ Every step may be the last one before the process dies.
 
 ### Known limits
 
-- A page whose text was tried four times stays a link until someone opens it.
+- A page whose text was tried four times stays a link until someone opens it. So does one in the local network,
+  and every page where only a proxy can look names up.
+- Images in the text of an arrived page load like those of any other article, or are kept if saved images are
+  kept offline. Their addresses are not checked.
 - The attempts and the notes already seen are kept in the cache directory. Without it Rill tries again and
   announces the notes again.
 - A reply that is cut short is recognized by its `Content-Length`. One without that header, a chunked

@@ -12,7 +12,8 @@ notes. A highlight includes the passage you marked and a few words around it.
 Not sent are the texts and images of pages, your feeds and their articles, and your FreshRSS and
 Miniflux accounts. A page saved on one computer appears on the others with its title, and each of them
 gets the text from the page's website itself, one page at a time. It tries a page that fails again after an
-hour, a day and a week, and whenever you open the page.
+hour, a day and a week, and whenever you open the page. A page whose address is in your own network stays a
+link until you open it, so that nobody with access to the folder can make your computers send requests there.
 
 **Rill does not encrypt the files in the folder.** Whoever can read the folder, such as the server's
 administrator, can read them.
