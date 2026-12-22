@@ -980,6 +980,52 @@ TestCase {
     property bool macPreview: false
     Binding { target: Style.desktop; property: "platform"; value: "macos"; when: tc.macPreview }
 
+    function test_macOverlayKeepsItsButtonsBesideTheSidebar() {
+        const motion = App.settings.reduceMotion
+        try {
+            macPreview = true
+            App.settings.reduceMotion = true
+            const win = makeWin(1000, true)
+            activate(win)
+            compare(win.mode, 2)
+            const toggle = findChild(win.header, "toggleSidebar")
+            mouseClick(toggle)
+            verify(win.overlayOpen)
+            verify(waitForPolish(win))
+            const right = toggle.mapToItem(null, toggle.width, 0).x
+            verify(right <= App.settings.sidebarWidth, "The button must stay above the sidebar, not at " + right)
+            mouseClick(toggle)
+            verify(!win.overlayOpen)
+        } finally {
+            App.settings.reduceMotion = motion
+            macPreview = false
+        }
+    }
+
+    function test_macTextUsesTheSystemFont() {
+        // Dialogs, toasts and banners included: they are created with the window.
+        verify(Theme.fontFamily !== Theme.systemFontFamily, "The two fonts must differ for this test")
+        try {
+            macPreview = true
+            const win = makeWin(1000, true)
+            activate(win)
+            const wrong = []
+            let count = 0
+            const visit = item => {
+                if (item instanceof Text || item instanceof TextInput || item instanceof TextEdit) {
+                    ++count
+                    if (item.font.family === Theme.fontFamily) wrong.push(item.text || String(item.parent))
+                }
+                for (const child of item.children) visit(child)
+            }
+            visit(win.contentItem.parent || win.contentItem)
+            verify(count > 100)
+            compare(wrong, [])
+        } finally {
+            macPreview = false
+        }
+    }
+
     function test_macToolbarCommands() {
         const motion = App.settings.reduceMotion
         const retention = App.settings.retentionDays
