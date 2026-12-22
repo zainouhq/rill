@@ -21,6 +21,7 @@
 #include <QGuiApplication>
 #include <QNetworkAccessManager>
 #include <QProcess>
+#include <QRegularExpression>
 #include <QSet>
 #include <QStandardPaths>
 #include <QTimer>
@@ -1270,54 +1271,103 @@ QString AppController::importOpml(const QString& path, bool refreshAfter) {
         .arg(result->imported).arg(result->folders).arg(result->skipped);
 }
 
-std::optional<QByteArray> AppController::subscriptionsOpml(const Store& store, int* feeds) {
-    const auto local = store.accountByKind("local");
-    if (!local) return {};
-    return subscriptionsOpml(store, local->id, feeds);
-}
-
 namespace {
-// A remote account's feed addresses may carry the server's stored credentials. Keep any other text as it is.
-QString withoutUserInfo(const QString& address) {
-    const QUrl url(address);
-    return url.userInfo().isEmpty() ? address : url.adjusted(QUrl::RemoveUserInfo).toString();
+// A remote feed's address or title may carry the login its server uses to fetch the feed. The export leaves that
+// out by cutting text: QUrl would also rewrite the escapes, and returns nothing for an address it can't parse.
+
+// The scheme and login that start an address. As in QUrl, a login ends at the last @ before the path. "feed:" may
+// precede another scheme.
+const QRegularExpression& leadingLogin() {
+    static const QRegularExpression re(QStringLiteral(R"(^(\s*(?:[a-z][a-z0-9+.-]*:)*//)([^/?#]*@))"),
+                                       QRegularExpression::CaseInsensitiveOption);
+    return re;
+}
+
+// The address without user:password@, also in an address it contains, such as a proxy's ?url=, escaped or not.
+// Nothing if what remains can't be read as a web address but has an @: part of a password may precede it.
+std::optional<QString> addressWithoutLogin(QString address) {
+    static const QRegularExpression inner(
+        QStringLiteral(R"((:|%3A)(//|%2F%2F)(?:(?!%2F|%3F|%23|%26)[^/?#&])*(?:@|%40))"),
+        QRegularExpression::CaseInsensitiveOption);
+    address.replace(leadingLogin(), QStringLiteral("\\1")).replace(inner, QStringLiteral("\\1\\2"));
+    const bool at = address.contains('@') || address.contains(QLatin1String("%40"));
+    const auto url = normalizeWebUrl(address);
+    if (at && (url.isEmpty() || !url.userInfo().isEmpty())) return {};
+    return address;
+}
+
+// A title may be the feed's address, contain one, or have it without the scheme.
+QString titleWithoutLogin(QString title, const QStringList& addresses = {}) {
+    for (const auto& address : addresses) {
+        const auto login = leadingLogin().match(address).captured(2);
+        if (login.size() > 1) title.remove(login).remove(QUrl::fromPercentEncoding(login.toUtf8()));
+    }
+    static const QRegularExpression address(QStringLiteral(R"([a-z][a-z0-9+.-]*://\S*)"),
+                                            QRegularExpression::CaseInsensitiveOption);
+    qsizetype from = 0;
+    for (auto m = address.match(title); m.hasMatch(); m = address.match(title, from)) {
+        const auto clean = addressWithoutLogin(m.captured()).value_or(QString());
+        title.replace(m.capturedStart(), m.capturedLength(), clean);
+        from = m.capturedStart() + clean.size();
+    }
+    static const QRegularExpression bare(QStringLiteral(R"([^\s/?#:()<>"']+:[^\s/?#]+@)"));
+    title.remove(bare);
+    return title.trimmed().isEmpty() ? QString() : title;
 }
 }
 
-std::optional<QByteArray> AppController::subscriptionsOpml(const Store& store, qint64 accountId, int* feeds) {
-    const auto account = store.account(accountId);
-    if (!account || account->kind == "readlater") return {};
+Result<AppController::OpmlExport> AppController::subscriptionsOpml(const Store& store, qint64 accountId) {
+    using R = Result<OpmlExport>;
+    const auto unreadable = QStringLiteral("Cannot read the library.");
+    const auto accounts = store.accountSummaries(accountId);
+    if (!accounts) return R::failure(unreadable);
+    const auto account = std::find_if(accounts->begin(), accounts->end(),
+                                      [&](const AccountRecord& a) { return accountId || a.kind == "local"; });
+    if (account == accounts->end())
+        return R::failure(accountId ? QStringLiteral("No account with that ID.") : QStringLiteral("No Local account."));
+    if (account->kind == "readlater") return R::failure(QStringLiteral("Read Later has no subscriptions to export."));
+    bool read = false;
+    const auto tree = store.subscriptions(account->id, &read);
+    if (!read) return R::failure(unreadable);
+
+    // Local's addresses are the user's own and stay whole, so that the export can restore them.
     const bool local = account->kind == "local";
     OpmlDocument doc;
     doc.title = "Rill subscriptions";
-    const auto tree = store.subscriptions(account->id);
-    int count = 0;
+    OpmlExport result;
     const auto exportChildren = [&](auto& self, qint64 parent, QList<OpmlFeed>& feeds, QList<OpmlFolder>& folders) -> void {
-        for (const auto& f : tree.feeds.value(parent)) {
-            feeds.append({displayTitle(f), local ? f.url : withoutUserInfo(f.url), local ? f.siteUrl : withoutUserInfo(f.siteUrl)});
-            ++count;
+        for (auto f : tree.feeds.value(parent)) {
+            if (!local) {
+                const auto url = addressWithoutLogin(f.url);
+                if (!url) { result.skipped.append(f.id); continue; }
+                f.title = titleWithoutLogin(f.title, {f.url, f.siteUrl});
+                f.url = *url;
+                f.siteUrl = addressWithoutLogin(f.siteUrl).value_or(QString());
+            }
+            feeds.append({displayTitle(f), f.url, f.siteUrl});
+            ++result.feeds;
         }
         for (const auto& folder : tree.folders.value(parent)) {
-            OpmlFolder child; child.title = folder.title;
+            OpmlFolder child; child.title = local ? folder.title : titleWithoutLogin(folder.title);
             self(self, folder.id, child.feeds, child.children);
             folders.append(std::move(child));
         }
     };
     exportChildren(exportChildren, 0, doc.rootFeeds, doc.folders);
-    if (feeds) *feeds = count;
-    return Opml::write(doc);
+    result.xml = Opml::write(doc);
+    return R::success(std::move(result));
 }
 
 QString AppController::exportOpml(const QString& path, const QVariant& accountId) {
-    int count = 0;
-    const auto local = m_store.accountByKind("local");
-    if (accountId.isNull() && !local) return QStringLiteral("Error: no local account");
-    const auto xml = subscriptionsOpml(m_store, accountId.isNull() ? local->id : accountId.toLongLong(), &count);
-    if (!xml) return QStringLiteral("Error: this account has no subscriptions to export");
+    const auto result = subscriptionsOpml(m_store, accountId.toLongLong());
+    if (!result.ok) return QStringLiteral("Error: %1").arg(result.error);
+    const auto& xml = result.value.xml;
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly)) return QStringLiteral("Error: cannot write %1").arg(path);
-    if (file.write(*xml) != xml->size() || !file.commit()) return QStringLiteral("Error: cannot write %1: %2").arg(path, file.errorString());
-    return QStringLiteral("Exported %1 feeds").arg(count);
+    if (file.write(xml) != xml.size() || !file.commit()) return QStringLiteral("Error: cannot write %1: %2").arg(path, file.errorString());
+    const auto exported = QStringLiteral("Exported %1 feeds").arg(result.value.feeds);
+    const auto skipped = result.value.skipped.size();
+    return skipped ? exported + QStringLiteral(". Skipped %1 with login details in an unreadable address.").arg(skipped) : exported;
 }
 
 QVariantList AppController::exportAccounts() {

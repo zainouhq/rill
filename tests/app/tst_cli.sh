@@ -177,6 +177,54 @@ local = out.read_bytes()
 assert b'Nested feed' in local and b'remote.example' not in local
 run('export','--account','1',str(out),'--yes')
 assert out.read_bytes() == local
+# Login details leave titles and unparseable addresses too, and nothing else in an address changes. A feed whose
+# address cannot be cleaned is skipped with a notice.
+def export(*args):
+    p = subprocess.run([app, 'export', *args, '--db', path], capture_output=True, text=True, encoding='utf-8')
+    assert p.returncode == 0, p
+    return p
+with db:
+    db.execute("""INSERT INTO accounts(id,kind,name,auth_token,endpoint,username)
+                  VALUES(98,'freshrss','Logins','T','https://rss.example','u')""")
+    db.executemany('INSERT INTO feeds(id,account_id,title,url,site_url) VALUES(?,98,?,?,?)', [
+        (981, 'https://user:SECRET@a.example/rss', 'https://user:SECRET@a.example/rss', 'https://user:SECRET@a.example/x%20y'),
+        (982, '', 'https://user:SECRET@b.example:99999/rss', ''),
+        (983, 'Escapes', 'https://user:SECRET@c.example/a%20b/%7ec?q=%41+b', ''),
+        (984, '', 'https://user:SEC/RET@d.example/rss', '')])
+p = export('--account', '98')
+rows = [(o.get('title'), o.get('xmlUrl'), o.get('htmlUrl')) for o in ET.fromstring(p.stdout).iter('outline')]
+assert sorted(rows) == [('Escapes', 'https://c.example/a%20b/%7ec?q=%41+b', None),
+                        ('b.example', 'https://b.example:99999/rss', None),
+                        ('https://a.example/rss', 'https://a.example/rss', 'https://a.example/x%20y')], rows
+assert '984' in p.stderr and 'login details' in p.stderr, p
+q = export('--account', '98', str(out), '--yes', '--json')
+assert json.loads(q.stdout) == {'version': 1, 'command': 'export', 'exported': 3, 'skipped': 1}, q
+assert out.read_text(encoding='utf-8') == p.stdout and '984' in q.stderr
+for text in [p.stdout, p.stderr, q.stdout, q.stderr]:
+    assert not any(secret in text for secret in ['SEC', 'RET', 'user']), text
+assert export('--account', '99', str(out), '--yes').stderr == ''
+with db:
+    db.execute('DELETE FROM accounts WHERE id=98')
+    db.execute('DELETE FROM feeds WHERE account_id=98')
+# A table that cannot be read is an error. The previous backup stays, and no new file appears.
+for table in ['feeds', 'folders', 'accounts']:
+    damaged = Path(path).with_name(f'damaged-{table}.db')
+    db.execute('VACUUM INTO ?', (str(damaged),))
+    broken = sqlite3.connect(damaged)
+    page = broken.execute('SELECT rootpage FROM sqlite_master WHERE name=?', (table,)).fetchone()[0]
+    size = broken.execute('PRAGMA page_size').fetchone()[0]
+    broken.close()
+    with damaged.open('r+b') as file:
+        file.seek((page - 1) * size)
+        file.write(b'\xff' * size)
+    before, fresh = out.read_bytes(), Path(path).with_name('fresh.opml')
+    # Account 99 has no folders of its own, so its export never reads that table.
+    for account in [()] if table == 'folders' else [(), ('--account', '99')]:
+        for target in [(), (str(out), '--yes'), (str(fresh),)]:
+            p = subprocess.run([app, 'export', *account, *target, '--db', str(damaged)], capture_output=True, text=True)
+            assert p.returncode == 1 and not p.stdout and 'Cannot read the library' in p.stderr, (table, account, target, p)
+    assert out.read_bytes() == before and not fresh.exists()
+    damaged.unlink()
 # Mistyped or mixed commands are usage errors, never Read Later saves.
 assert 'Unknown command' in run('help',code=2)
 assert 'cannot be combined' in run('--width','800','status',code=2)

@@ -194,9 +194,13 @@ Write commands never create a library: open Rill once, or create one with
 - `export` writes Local's subscriptions, or those of `--account ID`, as OPML
   to standard output, or to `FILE`. Replacing an existing file needs `--yes`.
   As in Settings, a remote account's export leaves out the server address,
-  username and token, and any `user:password@` in feed and site addresses. A
-  key elsewhere in an address, such as `?token=…`, stays. An unknown account
-  or Read Later, which has no subscriptions, exits 1 and writes nothing.
+  username and token, and any `user:password@` in titles, feed addresses and
+  site addresses. A key elsewhere in an address, such as `?token=…`, stays.
+  If an address is too malformed to remove its login details, that feed is
+  skipped, the command still exits 0 and names the feed ID on standard error.
+  Local's addresses are exported as you entered them. An unknown account, Read
+  Later, which has no subscriptions, or a library that cannot be read exits 1
+  and writes nothing.
   Export reads one snapshot, like the queries.
 - `refresh` fetches every account now, or only `--account ID` or `--feed ID`,
   and waits until it finishes. `sync` sends queued changes to remote accounts
@@ -240,7 +244,8 @@ queries.
   `starred` articles removed. Text columns are ID, articles and starred.
 - `import` returns numeric `imported`, `folders` and `skipped`. Text prints
   `Imported N feeds in N folders (N skipped)`.
-- `export FILE` returns numeric `exported`. Text prints `Exported N feeds`.
+- `export FILE` returns numeric `exported` and `skipped`. Text prints
+  `Exported N feeds`.
   Without `FILE`, standard output is the OPML document and `--json` is a
   usage error.
 - `open` returns `item` with the article's `id`, and `window` with the `pid`

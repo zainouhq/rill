@@ -961,27 +961,31 @@ bool Store::writeSiblingOrder(const SubscriptionMove& move) {
     return true;
 }
 
-QList<FolderRecord> Store::folders(qint64 accountId) const {
+QList<FolderRecord> Store::folders(qint64 accountId, bool* ok) const {
+    if (ok) *ok = false;
     QList<FolderRecord> out;
     QSqlQuery q(m_db);
     q.prepare("SELECT * FROM folders WHERE account_id = ? ORDER BY sort_order, id");
     q.addBindValue(accountId);
-    exec(q, "folders");
+    if (!exec(q, "folders")) return {};
     while (q.next()) out.append(folderFrom(q));
+    if (ok) *ok = !q.lastError().isValid();
     return out;
 }
 
-SubscriptionTree Store::subscriptions(qint64 accountId) const {
+SubscriptionTree Store::subscriptions(qint64 accountId, bool* ok) const {
     SubscriptionTree tree;
     QSet<qint64> ids;
-    for (const auto& folder : folders(accountId)) {
+    bool foldersRead = false, feedsRead = false;
+    for (const auto& folder : folders(accountId, &foldersRead)) {
         tree.folders[folder.parentId.value_or(0)].append(folder);
         ids.insert(folder.id);
     }
-    for (const auto& feed : feeds(accountId)) {
+    for (const auto& feed : feeds(accountId, &feedsRead)) {
         const auto parent = feed.folderId.value_or(0);
         tree.feeds[ids.contains(parent) ? parent : 0].append(feed);
     }
+    if (ok) *ok = foldersRead && feedsRead;
     return tree;
 }
 
@@ -1078,7 +1082,8 @@ int Store::subscriptionCount(qint64 accountId) const {
     return exec(q, "subscriptionCount") && q.next() ? q.value(0).toInt() : -1;
 }
 
-QList<FeedRecord> Store::feeds(std::optional<qint64> accountId) const {
+QList<FeedRecord> Store::feeds(std::optional<qint64> accountId, bool* ok) const {
+    if (ok) *ok = false;
     QList<FeedRecord> out;
     QSqlQuery q(m_db);
     if (accountId) {
@@ -1087,8 +1092,9 @@ QList<FeedRecord> Store::feeds(std::optional<qint64> accountId) const {
     } else {
         q.prepare("SELECT * FROM feeds ORDER BY account_id, sort_order, title COLLATE NOCASE, id");
     }
-    exec(q, "feeds");
+    if (!exec(q, "feeds")) return {};
     while (q.next()) out.append(feedFrom(q));
+    if (ok) *ok = !q.lastError().isValid();
     return out;
 }
 
