@@ -99,8 +99,9 @@ does not touch the new index.
 `articles_unread`, `articles_starred` and `articles_feed_pub` order by
 `published_at DESC` without `id`, so SQLite still sorts the articles that share
 a timestamp in these views. RILL-96 measured indexes that avoid the sort and
-did not ship them: on a realistic library no page gets even 0.1 ms faster,
-which nobody can notice, and every library would need a schema migration.
+did not ship them: on a realistic library no Unread, Starred or feed page gets
+even 0.1 ms faster, which nobody can notice, and every library would need a
+schema migration.
 
 Two replacements were measured against the current indexes, each changing all
 three:
@@ -141,6 +142,13 @@ more insert time and 3% more file. The ascending indexes cost no measurable
 file size, and their insert time is within the noise. With 1,000 articles per
 timestamp, like a large first sync of undated articles, the largest gain on a
 page was 0.29 ms.
+
+A folder or account that is thin among the newest articles merges its feeds
+through `articles_feed_pub`, one sorted read per feed, so it gains more. In the
+realistic library, with 75 of the feeds in an archive folder whose articles are
+all older than the rest, the folder's first page went from 17.1 to 14.4 ms with
+either replacement (the same in two runs). Its other pages, its Unread and
+Starred pages and a folder of 5 feeds gained at most 0.2 ms.
 
 Even the extreme case takes about 20 ms, slightly more than one frame at 60 Hz.
 If another migration rebuilds these indexes anyway, use the ascending form.
