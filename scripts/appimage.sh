@@ -48,6 +48,12 @@ name=Rill-$version-x86_64.AppImage
 ARCH=x86_64 VERSION=$version "$tools/squashfs-root/AppRun" --no-appstream \
     --runtime-file "$tools/runtime" "$appdir" "$dist/$name"
 chmod +x "$dist/$name"
+# The licenses inside the image, as files to offer beside it.
+install -m644 "$appdir/usr/share/licenses/rill/LICENSE" "$dist/LICENSE-Rill.txt"
+install -m644 "$appdir/usr/share/licenses/rill/Readability-LICENSE.md" "$dist/LICENSE-Readability.txt"
+for license in LGPL-3 GPL-3; do
+    install -m644 "$appdir/usr/share/licenses/Qt/$license" "$dist/LICENSE-Qt-$license.txt"
+done
 
 # Exercise the final image without FUSE or a display. Only the container's
 # offscreen smoke test needs Chromium's root-user flags. The CLI script runs
@@ -86,4 +92,6 @@ QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
     QTWEBENGINE_CHROMIUM_FLAGS="--no-sandbox --disable-gpu" \
     OMARCHY_LOOK_SCREENSHOT="$build/preview.png" timeout 30 "$dist/$name"
 test -s "$build/preview.png"
-(cd "$dist" && sha256sum "$name" > SHA256SUMS && sha256sum -c SHA256SUMS)
+(cd "$dist" && sha256sum -- * > ../SHA256SUMS && mv ../SHA256SUMS . && sha256sum -c SHA256SUMS)
+# For scripts/collect-downloads.sh, which puts only builds of one commit together.
+git rev-parse HEAD > "$build/commit" 2>/dev/null || rm -f "$build/commit"

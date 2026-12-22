@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# Checks that an incomplete, mixed or broken set of downloads is refused. Stands in for the container engine, so
+# it needs no builds: the real checks run in scripts/verify-downloads.sh.
+set -euo pipefail
+source=$(cd "$(dirname "$0")/../.." && pwd)
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+mkdir -p "$work/scripts" "$work/tests"
+cp "$source"/scripts/{collect,verify}-downloads.sh "$work/scripts/"
+cp -r "$source/tests/packaging" "$source/tests/fixtures" "$work/tests/"
+cd "$work"
+
+# The engine names a container after its image and fails the one named in $broken.
+cat > engine <<'E'
+#!/usr/bin/env bash
+case $1 in
+    create) [[ $* == *archlinux* ]] && echo arch || echo appimage ;;
+    start) echo "started $3"; [[ $3 != "${broken:-}" ]] ;;
+esac
+E
+chmod +x engine
+export CONTAINER_ENGINE=$work/engine
+
+package=rill-reader-0.1.0.r7.gabc1234-1-x86_64.pkg.tar.zst
+sums() { (cd "$1" && rm -f SHA256SUMS && sha256sum -- * > ../sums && mv ../sums SHA256SUMS); }
+builds() {
+    rm -rf build
+    mkdir -p build/{appimage,arch}/dist
+    for file in Rill-0.1.0-x86_64.AppImage LICENSE-{Rill,Readability,Qt-LGPL-3,Qt-GPL-3}.txt; do
+        echo "$file" > "build/appimage/dist/$file"
+    done
+    echo package > "build/arch/dist/$package"
+    echo abc1234 | tee build/appimage/commit > build/arch/commit
+    sums build/appimage/dist
+    sums build/arch/dist
+}
+expect() {     # expect STATUS MESSAGE COMMAND...
+    local expected=$1 message=$2 status=0 output
+    shift 2
+    output=$("$@" 2>&1) || status=$?
+    if [[ $status != "$expected" || $output != *"$message"* ]]; then
+        printf 'tst_downloads: expected %s and "%s", got %s:\n%s\n' "$expected" "$message" "$status" "$output" >&2
+        exit 1
+    fi
+}
+
+builds
+expect 0 "Downloads of abc1234" scripts/collect-downloads.sh
+[[ $(find build/downloads -type f | wc -l) == 7 && $(wc -l < build/downloads/SHA256SUMS) == 6 ]]
+expect 0 "work in clean containers" scripts/verify-downloads.sh
+# Either container failing fails the set, and the other's result is still shown.
+expect 1 "failed their checks: arch" env broken=arch scripts/verify-downloads.sh
+expect 1 "failed their checks: appimage" env broken=appimage scripts/verify-downloads.sh
+
+echo changed >> build/downloads/Rill-0.1.0-x86_64.AppImage
+expect 1 "the checksums do not match" scripts/verify-downloads.sh
+scripts/collect-downloads.sh >/dev/null
+touch build/downloads/extra
+expect 1 "does not list exactly the files" scripts/verify-downloads.sh
+rm build/downloads/extra build/downloads/LICENSE-Rill.txt
+sums build/downloads
+expect 1 "expected these files" scripts/verify-downloads.sh
+
+echo def5678 > build/arch/commit
+expect 1 "the Arch package from def5678" scripts/collect-downloads.sh
+builds
+echo changed >> "build/arch/dist/$package"
+expect 1 "build/arch/dist does not match its SHA256SUMS" scripts/collect-downloads.sh
+builds
+rm -r build/appimage/dist
+expect 1 "build/appimage/dist has no finished build" scripts/collect-downloads.sh
+builds
+mv "build/arch/dist/$package" "build/arch/dist/${package/0.1.0/0.2.0}"
+sums build/arch/dist
+scripts/collect-downloads.sh >/dev/null
+expect 1 "are different versions" scripts/verify-downloads.sh
+echo "tst_downloads: all checks passed"

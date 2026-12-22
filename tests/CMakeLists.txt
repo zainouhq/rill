@@ -4,6 +4,7 @@ add_subdirectory(qml)
 add_subdirectory(integrations/bar)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_subdirectory(integrations/browser)
+    add_test(NAME tst_downloads COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/scripts/tst_downloads.sh")
 endif()
 
 # The RILL-56 Read Later sync prototype: two simulated devices over a synchronized folder and a
