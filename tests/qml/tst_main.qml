@@ -4297,6 +4297,9 @@ TestCase {
             const headings = KeyMap.groups.map(group => group.title)
             compare(texts(help, "shortcutGroup"), headings)
             compare(texts(page, "shortcutGroup"), headings)
+            // Each copy is readable on its own background.
+            for (const [host, surface] of [[help, Theme.darkBackground], [page, Theme.background]])
+                verify(Qt.colorEqual(findChild(host, "shortcutAction").surface, surface))
             const settingsY = findChild(page, "settingsContent").contentY
             keyClick(Qt.Key_PageDown)
             verify(scroll.contentY > 0)

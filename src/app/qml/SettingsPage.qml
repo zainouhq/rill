@@ -588,7 +588,7 @@ FocusScope {
                     id: shortcuts
                     title: "Shortcuts"
                     Heading { text: "Keyboard shortcuts" }
-                    ShortcutsDialog.Groups { width: parent.width }
+                    ShortcutsDialog.Groups { width: parent.width; surface: Theme.background }
                 }
             }
         }
