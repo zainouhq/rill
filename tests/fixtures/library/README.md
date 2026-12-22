@@ -1,7 +1,7 @@
 # A library made by an older Rill
 
 `v7.db` is the library that `tests/packaging/tst_desktop.py` upgrades with a packaged Rill. The Rill of
-`4143e9bf` (20 December 2026, the last merge before library version 8) wrote it: `tests/packaging/make_library.py`
+`f6525b38` (20 December 2026, the last merge before library version 8) wrote it: `tests/packaging/make_library.py`
 used its commands and its window. Nothing in it comes from a real library.
 
 It holds two feeds, one of them in a folder, with three articles in different read and starred states, and two

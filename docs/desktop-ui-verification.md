@@ -6,7 +6,7 @@ clipboard contents and browser profiles out of the run.
 
 Compare against the seven concepts in Plan document 13. Keep the actual builds,
 captures, logs and exceptions together in **Rill desktop verification and native
-captures** (initiative 16, document 14). The behavior at `3a8de41` is the baseline.
+captures** (initiative 16, document 14). The behavior at `de5be18` is the baseline.
 The README's pictures are separate: [docs/media](media/README.md) describes them.
 
 ## Reproduce the checks
@@ -153,16 +153,16 @@ buttons are visible.
 
 | Platform | Results | Limits of the run |
 | --- | --- | --- |
-| Omarchy, Qt 6.12.1 | All 35 targets passed on `92ae301`, including 592 QML results and both browser integrations. The 24 Wayland captures at each of 1× and 2× matched the corresponding files on `1a5a8d8` byte for byte. | Isolated Sway session with a watched Omarchy theme. The 1× run used JetBrainsMono Nerd Font and the 2× run used Liberation Mono without Nerd Fonts. |
-| macOS 27.4, Apple silicon, Qt 6.12.1 | On `e09d7cd`, 26 of 27 targets passed. Both failures were stale Copy actions in the Windows overflow menu under Cocoa. After the fix on `d242f12`, all 11 focused results passed at each scale. A fresh Copy still worked. | Retina 2× and simulated 1× each produced 24 verified images after isolated retries for window activation. AppKit move, resize, minimize, restore and zoom passed. |
-| Windows 11 Pro x64, MSVC 19.44, Qt 6.9.3 | All 28 targets passed on `e09d7cd`, including 591 QML results. The final menu and layout checks passed 11/11 on `d242f12`. Caption hit regions, modal stacking and search passed at effective 100%, 125%, 150% and 200% on a 150% desktop. | The private desktop produced 24 verified images at 1×. One Apia timezone case was skipped and two RILL-65 assertions remain expected failures. |
+| Omarchy, Qt 6.12.1 | All 35 targets passed on `182057a`, including 592 QML results and both browser integrations. The 24 Wayland captures at each of 1× and 2× matched the corresponding files on `b25ae92` byte for byte. | Isolated Sway session with a watched Omarchy theme. The 1× run used JetBrainsMono Nerd Font and the 2× run used Liberation Mono without Nerd Fonts. |
+| macOS 27.4, Apple silicon, Qt 6.12.1 | On `3a3a883`, 26 of 27 targets passed. Both failures were stale Copy actions in the Windows overflow menu under Cocoa. After the fix on `cb984b8`, all 11 focused results passed at each scale. A fresh Copy still worked. | Retina 2× and simulated 1× each produced 24 verified images after isolated retries for window activation. AppKit move, resize, minimize, restore and zoom passed. |
+| Windows 11 Pro x64, MSVC 19.44, Qt 6.9.3 | All 28 targets passed on `3a3a883`, including 591 QML results. The final menu and layout checks passed 11/11 on `cb984b8`. Caption hit regions, modal stacking and search passed at effective 100%, 125%, 150% and 200% on a 150% desktop. | The private desktop produced 24 verified images at 1×. One Apia timezone case was skipped and two RILL-65 assertions remain expected failures. |
 
 The Windows capture target stalled waiting for the window to appear on the
 private desktop. Running `tst_qml.exe DesktopCapture::test_desktopCapture Main::test_desktopReadingRoundTrip`
 directly with the same capture variables and a fresh output directory passed
 all seven results. The staged application also imported the sample OPML.
 
-The Ubuntu AppImage build on `1a5a8d8` passed all 30 applicable targets, the
+The Ubuntu AppImage build on `b25ae92` passed all 30 applicable targets, the
 package smoke checks and checksum verification. The isolated builder skipped
 Secret Service, two bar tests and two browser tests. Native Linux covered all
 five. In the extracted package, two stories retained their read state, the
@@ -172,7 +172,7 @@ density survived a process restart. The next Star action cleared only that star.
 An unstyled site showed dark text on a dark background during the reading
 test. Website now uses the browser's default background while Reader View
 keeps the active theme. The website regressions passed on Cocoa and Windows
-on `cc57ed1` and in the integrated Linux runs. The packaged Wayland run
+on `0880291` and in the integrated Linux runs. The packaged Wayland run
 also showed black text on white in Website with the desktop in dark mode.
 
 ### Remaining manual checks and limitations

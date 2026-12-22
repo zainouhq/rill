@@ -74,7 +74,7 @@ Run the registered fixture from the repository root after building the tests.
 build/verify/tests/core/tst_store searchTimings
 ```
 
-The focused run on revision `998bc47` used Linux Debug, Qt 6.12.1 and an
+The focused run on revision `3abdfbb` used Linux Debug, Qt 6.12.1 and an
 in-memory SQLite database. One in ten articles has an `Agentic story` title.
 The rest have `Daily news` titles. Publication dates repeat every 28 rows.
 Each measurement includes resolving the query and fetching a 200-row page with highlighted

@@ -10,7 +10,7 @@
 
 **Spec** — Combine Refined Omarchy navigation with Editorial reading typography. Use Ultra-compact as an optional density setting. Preserve the illustration, source, story and selection across reference captures. These mockups are visual targets produced on Linux with substitute fonts and simulated system controls. Validate actual fonts and window behavior on each operating system.
 
-The design brief below and the seven 1280 × 800 references in the linked It’s a Plan document “Rill cross-platform desktop UI implementation plan” define the targets. The current build at `3a8de41` is the behavioral baseline. See the [original Rill design](../specs/2026-09-04-rill-design.md), [view modes](../specs/2026-10-15-view-modes-design.md) and [browser view](../specs/2026-10-16-browser-view-design.md) for existing behavior.
+The design brief below and the seven 1280 × 800 references in the linked It’s a Plan document “Rill cross-platform desktop UI implementation plan” define the targets. The current build at `de5be18` is the behavioral baseline. See the [original Rill design](../specs/2026-09-04-rill-design.md), [view modes](../specs/2026-10-15-view-modes-design.md) and [browser view](../specs/2026-10-16-browser-view-design.md) for existing behavior.
 
 ## Global constraints
 
