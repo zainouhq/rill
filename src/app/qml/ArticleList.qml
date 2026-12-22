@@ -18,6 +18,8 @@ Rectangle {
         if (App.articles.loadFailed) return "loadFailed"
         if (App.articles.searchQuery.trim()) return "noMatches"
         if (App.viewMode === 2) return "noStarred"
+        // All and Today cannot be finished or empty before the server has sent anything.
+        if (App.awaitingFirstSync && (App.viewKind === 3 || App.viewKind === 6)) return App.syncing ? "firstSync" : "notSynced"
         if (App.viewMode === 1) return "caughtUp"
         if (App.accountFilter) return "emptyAccount"
         if (App.viewKind === 2) return "noSaved"
@@ -490,7 +492,8 @@ Rectangle {
                 anchors.horizontalCenter: parent.horizontalCenter
                 size: Style.fit(20)
                 source: pane.emptyKind === "noMatches" ? Icons.search
-                      : pane.emptyKind === "loadFailed" ? Icons.warning : pane.emptyKind === "caughtUp" ? Icons.check
+                      : pane.emptyKind === "firstSync" ? Icons.refresh
+                      : pane.emptyKind === "loadFailed" || pane.emptyKind === "notSynced" ? Icons.warning : pane.emptyKind === "caughtUp" ? Icons.check
                       : pane.emptyKind === "noStarred" ? Icons.starOutline : Icons.inbox
                 color: Style.readable(Theme.accent, pane.color, 3)
             }
@@ -500,6 +503,8 @@ Rectangle {
                     switch (pane.emptyKind) {
                     case "noMatches": return "No matches"
                     case "noStarred": return "No starred articles"
+                    case "firstSync": return "Getting your articles…"
+                    case "notSynced": return "Your articles haven’t been downloaded yet"
                     case "caughtUp": return "You’re all caught up"
                     case "emptyAccount": return "No articles in this account"
                     case "noSaved": return "No saved articles"
@@ -545,10 +550,11 @@ Rectangle {
             EmptyAction {
                 id: retryLoad
                 nextControl: viewSwitch.starred
-                visible: pane.emptyKind === "loadFailed"
+                objectName: "retryLoad"
+                visible: pane.emptyKind === "loadFailed" || pane.emptyKind === "notSynced"
                 glyph: "Retry"
                 active: true
-                onClicked: App.articles.reload()
+                onClicked: pane.emptyKind === "notSynced" ? App.refresh() : App.articles.reload()
             }
         }
     }

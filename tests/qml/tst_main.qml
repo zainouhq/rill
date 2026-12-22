@@ -263,7 +263,7 @@ TestCase {
             verify(!star.Accessible.checked && !App.articleDetails(selectedId).isStarred)
             keyClick(Qt.Key_S)
             keyClick(Qt.Key_L)
-            tryVerify(() => App.hasSavedItems)
+            tryVerify(() => TestSeed.hasSavedItems())
             keyClick(Qt.Key_Comma, Qt.ControlModifier)
             tryVerify(() => settings.open && settings.activeFocus)
             const density = findItem(settings, item => item.label === "Ultra-compact list density")
@@ -433,7 +433,7 @@ TestCase {
             tabToAction(win, findChild(preview, "opmlStart"))
             keyClick(Qt.Key_Escape)
             tryVerify(() => choose.activeFocus && !win.modal)
-            verify(!App.hasSubscriptions)
+            verify(App.showWelcome)
 
             const connect = findChild(win.contentItem, "welcomeConnect")
             tabToAction(win, connect)
@@ -493,7 +493,7 @@ TestCase {
             tryVerify(() => win.modal && win.typing)
             keyClick(Qt.Key_Escape)
             tryCompare(primary, "activeFocus", true)
-            verify(!App.hasSavedItems)
+            verify(!TestSeed.hasSavedItems())
             keyClick(Qt.Key_L, Qt.ControlModifier)
             tryVerify(() => win.modal && win.typing)
             win.activeFocusItem.text = TestSeed.closedUrl() + "saved"
@@ -544,7 +544,7 @@ TestCase {
             keyClick(Qt.Key_Delete)
             tryVerify(() => win.modal)
             keyClick(Qt.Key_Return)
-            tryVerify(() => !win.modal && !App.hasSubscriptions)
+            tryVerify(() => !win.modal && App.showWelcome)
             bulkFeed = 0
             tryCompare(findChild(win.contentItem, "welcomeSubscribe"), "activeFocus", true)
         } finally {
@@ -610,6 +610,8 @@ TestCase {
             compare(App.accountFilter, 0)
             compare(App.viewKind, 3)
             tryCompare(win.parts.list, "activeFocus", true)
+            compare(win.parts.list.emptyKind, "notSynced")
+            TestSeed.finishFirstSync(account)
             compare(win.parts.list.emptyKind, "emptyView")
             TestSeed.removeAccount(account)
             account = 0
@@ -703,6 +705,35 @@ TestCase {
         } finally {
             TestSeed.clearReadLater()
             TestSeed.setSeedSubscriptions(true)
+        }
+    }
+
+    function test_accountBeforeItsFirstSyncIsNotCaughtUp() {
+        const account = TestSeed.addRemoteAccount(false, true)
+        const retention = App.settings.retentionDays
+        try {
+            App.settings.retentionDays = 0                 // the refresh below would prune the seed
+            const win = makeWin(480, true)
+            activate(win)
+            const list = win.parts.list
+            App.accountFilter = account
+            for (const mode of [0, 1]) {
+                App.viewMode = mode
+                compare(list.emptyKind, "notSynced")
+            }
+            verify(!findChild(list, "viewAll").visible)
+            refreshSpy.clear()
+            tabToAction(win, findChild(list, "retryLoad"))
+            keyClick(Qt.Key_Return)
+            verify(refreshSpy.count > 0 && list.emptyKind !== "caughtUp")
+            tryCompare(App, "syncing", false)
+            TestSeed.finishFirstSync(account)
+            compare(list.emptyKind, "caughtUp")
+        } finally {
+            App.accountFilter = 0
+            App.viewMode = 0
+            App.settings.retentionDays = retention
+            TestSeed.removeAccount(account)
         }
     }
 

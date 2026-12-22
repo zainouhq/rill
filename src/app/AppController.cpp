@@ -124,6 +124,9 @@ AppController::AppController(Store& store, SyncEngine& engine, Settings& setting
     connect(&m_articles, &ArticleListModel::countChanged, this, &AppController::updateWelcome);
     connect(&m_engine, &SyncEngine::syncingChanged, this, &AppController::updateWelcome);
     updateWelcome();
+    connect(&m_store, &Store::accountsChanged, this, &AppController::updateFirstSync);
+    connect(this, &AppController::accountFilterChanged, this, &AppController::updateFirstSync);
+    updateFirstSync();
     applySettings();
     updatePendingCount();
 }
@@ -221,6 +224,16 @@ void AppController::updateWelcome() {
     if (show == m_showWelcome) return;
     m_showWelcome = show;
     emit showWelcomeChanged();
+}
+
+void AppController::updateFirstSync() {
+    const auto accounts = m_store.accounts();
+    const bool awaiting = std::any_of(accounts.cbegin(), accounts.cend(), [this](const AccountRecord& a) {
+        return (a.kind == "freshrss" || a.kind == "miniflux") && !a.lastSyncAt && (!m_accountFilter || a.id == m_accountFilter);
+    });
+    if (awaiting == m_awaitingFirstSync) return;
+    m_awaitingFirstSync = awaiting;
+    emit awaitingFirstSyncChanged();
 }
 
 bool AppController::hasSavedItems() const {

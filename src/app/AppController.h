@@ -34,6 +34,8 @@ class AppController : public QObject {
     // Copies of Read Later pages' images, or null without one. Set before QML loads.
     Q_PROPERTY(rill::OfflineImageCache* offlineImages READ offlineImages CONSTANT)
     Q_PROPERTY(bool syncing READ syncing NOTIFY syncingChanged)
+    // A connected server in the current account filter has not finished its first sync.
+    Q_PROPERTY(bool awaitingFirstSync READ awaitingFirstSync NOTIFY awaitingFirstSyncChanged)
     Q_PROPERTY(int pendingCount READ pendingCount NOTIFY pendingCountChanged)
     Q_PROPERTY(QString statusMessage READ statusMessage NOTIFY statusMessageChanged)
     Q_PROPERTY(bool statusError READ statusError NOTIFY statusMessageChanged)
@@ -42,8 +44,6 @@ class AppController : public QObject {
     Q_PROPERTY(QVariant viewId READ viewKey NOTIFY viewChanged)
     Q_PROPERTY(int viewMode READ viewMode WRITE setViewMode NOTIFY viewModeChanged)
     Q_PROPERTY(bool showWelcome READ showWelcome NOTIFY showWelcomeChanged)
-    Q_PROPERTY(bool hasSubscriptions READ hasSubscriptions NOTIFY articleDetailsChanged)
-    Q_PROPERTY(bool hasSavedItems READ hasSavedItems NOTIFY articleDetailsChanged)
     // Rules that hide articles: {id, pattern, regex, title, summary, enabled}, oldest first.
     Q_PROPERTY(QVariantList hideRules READ hideRules NOTIFY hideRulesChanged)
 public:
@@ -64,6 +64,7 @@ public:
     int pendingCount() const { return m_pendingCount; }
     QString statusMessage() const { return m_status; }
     bool statusError() const { return m_statusError; }
+    bool awaitingFirstSync() const { return m_awaitingFirstSync; }
     qint64 accountFilter() const { return m_accountFilter; }
     void setAccountFilter(qint64 accountId);
     int viewKind() const { return int(m_view.kind); }
@@ -279,6 +280,7 @@ signals:
     void viewChanged();
     void viewModeChanged();
     void showWelcomeChanged();
+    void awaitingFirstSyncChanged();
     void articleDetailsChanged();
     void highlightsChanged(const QVariant& articleId);
     void readerReady(const QVariant& articleId);
@@ -388,6 +390,7 @@ private:
     rill::AccountsModel m_accounts;
     bool m_showWelcome = false;
     void updateWelcome();
+    void updateFirstSync();
     rill::ViewSelector m_view;
     QHash<qint64, qint64> m_confirmReadIds;
     bool m_confirmIncludesHidden = false;
@@ -404,6 +407,7 @@ private:
     QHash<qint64, QSet<qint64>> m_survivors;        // account -> pending ids its last finished job left behind
     QString m_status;
     bool m_statusError = false;
+    bool m_awaitingFirstSync = false;
     QHash<qint64, bool> m_readerPending;  // true if explicitly requested with T
     QSet<qint64> m_offlineAccounts;                 // accounts whose last sync failed with a "network:" error
     int m_appliedInterval = -1;

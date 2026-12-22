@@ -43,7 +43,7 @@ TestCase {
         App.viewMode = 1
         App.selectView(3, 0)
         tryCompare(App.articles, "count", 0)
-        verify(!App.hasSubscriptions && !App.hasSavedItems)
+        verify(App.showWelcome)
     }
     function cleanupTestCase() {
         resetLibrary()

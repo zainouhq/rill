@@ -387,6 +387,8 @@ public:
         account.markReadOnScroll = markOnScroll;
         return rill::AccountFixture::insert(m_store, account);
     }
+    Q_INVOKABLE bool hasSavedItems() const { return m_store.hasSavedItems().value_or(true); }
+    Q_INVOKABLE void finishFirstSync(qint64 id) { m_store.setAccountSyncResult(id, 1, {}); }
     Q_INVOKABLE void removeAccount(qint64 id) { m_store.removeAccount(id); }
     // A synced category holding one feed, as a FreshRSS listing would create it.
     Q_INVOKABLE qint64 addRemoteCategory(qint64 accountId, const QString& title, bool withFeed = true) {
