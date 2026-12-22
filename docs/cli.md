@@ -183,9 +183,10 @@ Write commands never create a library: open Rill once, or create one with
 - `export` writes Local's subscriptions, or those of `--account ID`, as OPML
   to standard output, or to `FILE`. Replacing an existing file needs `--yes`.
   As in Settings, a remote account's export leaves out the server address,
-  username and token, and any login details in feed and site addresses. An
-  unknown account or Read Later, which has no subscriptions, exits 1 and
-  writes nothing. Export reads one snapshot, like the queries.
+  username and token, and any `user:password@` in feed and site addresses. A
+  key elsewhere in an address, such as `?token=…`, stays. An unknown account
+  or Read Later, which has no subscriptions, exits 1 and writes nothing.
+  Export reads one snapshot, like the queries.
 - `refresh` fetches every account now, or only `--account ID` or `--feed ID`,
   and waits until it finishes. `sync` sends queued changes to remote accounts
   and fetches from them, all or `--account ID`.
