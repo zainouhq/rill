@@ -679,7 +679,13 @@ private slots:
         m.rebuild();
         QCOMPARE(titles(m), before);
         QVERIFY(m.contains(ViewKind::Folder, f.folder));
+        m.toggleFolder(f.folder);
+        m.toggleFolder(f.folder);   // failed expansion keeps both the row and its lookup state collapsed
+        QVERIFY(m.isCollapsed(f.folder));
+        QVERIFY(!m.rows()[m.rowForView(int(ViewKind::Folder), f.folder)].expanded);
         QVERIFY(q.exec("DROP TABLE temp.folders"));
+        m.toggleFolder(f.folder);
+        QCOMPARE(titles(m), before);
         m.rebuild();
         QVERIFY(m.reorder(before.indexOf("Beta"), before.indexOf("Tech"), "inside"));
         QCOMPARE(s.feed(f.feedB)->folderId.value_or(0), f.folder);
@@ -1896,6 +1902,27 @@ private slots:
         QVERIFY(reset.count() >= 1);                                 // structural change still rebuilds
         m.toggleFolder(f.folder);
         QCOMPARE(m.rowCount(), 7);                                   // Alpha hidden again after rebuild keeps collapsed state
+    }
+    void sidebarExpansionFollowsExternalMove() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("expand.db");
+        Store s; QVERIFY(s.open(path));
+        const Fx f = seed(s);
+        SidebarModel m(s, ViewFilter::Unread);
+        QAbstractItemModelTester tester(&m);
+        m.toggleFolder(f.folder);
+        Store other; QVERIFY(other.open(path));
+        auto beta = *other.feed(f.feedB);
+        beta.folderId = f.folder;
+        QVERIFY(other.editFeedDetails(beta, /*move=*/true));
+
+        m.toggleFolder(f.folder);
+        QCOMPARE(titles(m), QStringList({"All Unread", "Today", "Read Later", "Local", "Tech", "Alpha", "Beta"}));
+        QCOMPARE(m.rows()[4].unread, 3);
+        QCOMPARE(m.rows()[6].folderId, f.folder);
+        m.toggleFolder(f.folder);
+        QCOMPARE(m.rowForView(int(ViewKind::Feed), f.feedB), -1);
+        QCOMPARE(m.hiddenParentRow(int(ViewKind::Feed), f.feedB), 4);
     }
     void sidebarFeedStateUpdatesInPlace() {
         Store s; QVERIFY(s.open(":memory:"));
