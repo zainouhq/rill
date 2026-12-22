@@ -1039,15 +1039,6 @@ bool Store::disconnectReadLater() {
     return endBulk(ok) && ok;
 }
 
-bool Store::setReadLaterSecret(const QString& secretRef) {
-    if (!m_readLaterJournal || !beginBulk(true)) return false;
-    QSqlQuery q(m_db);
-    q.prepare("UPDATE readlater_sync_location SET secret_ref = ? WHERE id = 1");
-    q.addBindValue(secretRef);
-    const bool ok = exec(q, "setReadLaterSecret") && q.numRowsAffected() == 1;
-    return endBulk(ok) && ok;
-}
-
 bool Store::setReadLaterSynced(qint64 at) {
     if (!m_readLaterJournal || !beginBulk(true)) return false;
     QSqlQuery q(m_db);

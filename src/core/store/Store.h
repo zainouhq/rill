@@ -397,7 +397,6 @@ public:
     std::optional<ReadLaterLocation> readLaterLocation() const;     // nullopt when not connected or on failure
     bool connectReadLater(const ReadLaterLocation& location, const QString& deviceId, const QString& installation);
     bool disconnectReadLater();
-    bool setReadLaterSecret(const QString& secretRef);
     bool setReadLaterSynced(qint64 at);
     std::optional<QSet<QString>> readLaterLinks() const;            // every saved link
     // For tests: the clock the journal stamps ops with, in milliseconds. Returns the previous one.

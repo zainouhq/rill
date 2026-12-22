@@ -419,7 +419,10 @@ void ReadLaterDevice::pullAll() {
         }
         // Without edits of its own a copy of the library would never publish and so never find out:
         // a restored backup would miss what this device sent since, without a word.
-        if (here) checkOwnHead();
+        if (here) {
+            if (!m_ownNames) listOwn(false);            // and files of its own that are gone
+            checkOwnHead();
+        }
     }
     QStringList devices;
     for (auto it = listing.entries.cbegin(); it != listing.entries.cend(); ++it)

@@ -24,6 +24,7 @@ qt_add_library(rillcore STATIC
     sync/ReadLaterMerge.h sync/ReadLaterMerge.cpp
     sync/ReadLaterTransport.h sync/WebDavClient.h sync/WebDavClient.cpp
     sync/ReadLaterDevice.h sync/ReadLaterDevice.cpp
+    sync/ReadLaterSync.h sync/ReadLaterSync.cpp
     models/FeedTitle.h models/ItemKey.h
     models/SidebarModel.h models/SidebarModel.cpp models/ArticleListModel.h models/ArticleListModel.cpp
     models/AccountsModel.h models/AccountsModel.cpp
