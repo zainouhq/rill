@@ -681,9 +681,16 @@ Every step may be the last one before the process dies.
   a hash of the machine and its path, and takes a new device id when that changes. A home folder shared
   by two systems takes a new id at each change.
 - **Shared unsent edits.** When a library is copied, both copies hold the same unsent edits. Those the
-  other copy has already sent count as sent, before this one takes a new id. Sending them again under
-  the new id gave one highlight two origins, and one of 576 random histories ended differently on two
-  devices.
+  other copy has already sent, with the same content, count as sent before this one takes a new id.
+- **The same edit under two ids.** It still happens when a copy syncs before its original, and when two
+  computers with copies of one library both turn sync on. Two merge rules, not in the prototype, make it
+  harmless: the same note text twice is one note, not a conflict, and of a highlight's two origins every
+  device keeps the same one (the first by dot). Before, each device kept the one that arrived first, and
+  a removal could count on one device and not on another.
+
+  An alternative was built and taken out again: letting the copy keep the original's numbers for the
+  shared edits. Nothing in the original's own folder would then show that those numbers are used, and an
+  original restored from an older backup would use them again and lose the new edits everywhere.
 - **Segments are also cut at 2 MB**, not only by the number of ops.
 - **Saving again with a clock that runs behind** (a fault of RILL-57, found by the scenario replay):
   the journal sent a save only when its time was later than the last one. A save made after the clock
@@ -728,8 +735,9 @@ Every step may be the last one before the process dies.
   it was deleted and its deletion expired (180 days) before the copy syncs for the first time.
 - Edits made while the clock was more than a day ahead wait until the clock reaches that date. Other
   devices' edits still arrive. Dating them again is open.
-- After a library was copied, a note that one copy had replaced can come back beside the new one as a
-  conflicting copy. No text is lost.
+- After a library was copied, an edit that both copies send can undo what happened to it in between: a
+  link or highlight that a third device deleted can come back, and a note that one copy had replaced can
+  return beside the new one as a conflicting copy. Nothing is lost.
 - Folders of devices that never return stay at the location, also those of ids a device gave up.
 - Quitting waits for a running keyring call, at most half a minute.
 - Sync writes in a transaction of its own connection, and an edit in the app waits for it. With 5,000

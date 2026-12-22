@@ -39,10 +39,11 @@ ReadLaterDevice::Options optionsAt(std::function<qint64()> now) {
 using Report = ReadLaterDevice::Report;
 
 Report syncPeer(Peer& peer, const FakeWebDav& dav, const QString& step = "sync", int compactAfter = 1,
-                ReadLaterDevice::Memory* memory = nullptr) {
+                ReadLaterDevice::Memory* memory = nullptr, const QString& installation = {}) {
     WebDavClient client(dav.endpoint(), dav.username, dav.password);
     auto options = optionsAt([&peer] { return peer.now(); });
     options.compactAfter = compactAfter;
+    options.installation = installation;
     ReadLaterDevice device(peer.store, client, options, memory);
     return step == "publish" ? device.publish() : step == "pull" ? device.pull() : step == "compact" ? device.compact() : device.sync();
 }
@@ -429,6 +430,177 @@ private slots:
         SYNCED(as(moved, "there"));
         SAME(a.dump(), moved.dump());
         QCOMPARE(a.tags(kOne), QStringList{"Unsent"});
+    }
+
+    // A copy syncs before its original has sent what both hold, so the same edits arrive under two ids.
+    // Every device ends alike, no text is lost and none is shown twice.
+    void sharedUnsentEditsSentTwiceConverge_data() {
+        QTest::addColumn<bool>("editsFirst");               // the copy, before its first sync
+        QTest::addColumn<int>("failing");                   // the original's first uploads answered so
+        QTest::newRow("a plain copy") << false << 0;
+        QTest::newRow("both go on editing") << true << 0;
+        QTest::newRow("the original's first upload fails") << true << 503;
+    }
+    void sharedUnsentEditsSentTwiceConverge() {
+        QFETCH(bool, editsFirst);
+        QFETCH(int, failing);
+        for (const int compactAfter : {1, 1000}) {
+            qint64 wall = kStart;
+            FakeWebDav dav;
+            Peer a(&wall), b(&wall), copy(&wall);
+            QVERIFY(a.open() && b.open() && a.store.enableReadLaterSync("dev-a") && b.store.enableReadLaterSync("dev-b"));
+            const auto sync = [&](Peer& p) { wall += kMinute; return syncPeer(p, dav, "sync", compactAfter, nullptr, &p == &copy ? "copy" : &p == &a ? "a" : "b"); };
+            a.save(kOne, "One");
+            SYNCED(sync(a)); SYNCED(sync(b));
+            a.highlight(kOne, "quote", 3); a.highlight(kOne, "noted", 9, "the note"); a.save(kTwo, "Two"); a.save(kFour, "Four");
+            QVERIFY(a.copyTo(copy.path()) && copy.open());
+            if (editsFirst) {
+                copy.save(kThree, "Three"); copy.tag(kOne, "copy"); copy.note(kOne, "noted", "changed by the copy");
+                a.tag(kOne, "original"); a.save(kFive, "Five");
+            }
+            auto r = sync(copy);
+            QVERIFY2(!r.failure && r.newDeviceId && r.waiting.isEmpty(), qPrintable(describe(r)));
+            SYNCED(sync(b));
+            QVERIFY(b.unhighlight(kOne, "quote"));
+            SYNCED(sync(b));
+            if (failing) {
+                dav.before = [&](const auto& request, const QString&) -> std::optional<FakeWebDav::Response> {
+                    if (request.method != "PUT") return std::nullopt;
+                    FakeWebDav::Response out; out.status = failing;
+                    return out;
+                };
+                QVERIFY(sync(a).failure);
+                dav.before = {};
+            }
+            for (int i = 0; i < 4; ++i)
+                for (auto* p : {&a, &b, &copy}) { r = sync(*p); QVERIFY2(!r.failure && r.waiting.isEmpty(), qPrintable(describe(r))); }
+            SAME(a.view(), b.view()); SAME(copy.view(), b.view());
+            SAME(a.dump(), b.dump()); SAME(copy.dump(), b.dump());
+            QCOMPARE(a.dump().size(), editsFirst ? 5 : 3);
+            const auto noted = a.store.highlights(a.article(kOne));
+            QVERIFY(noted && noted->size() >= 1);
+            const auto note = std::find_if(noted->begin(), noted->end(), [](const HighlightRecord& h) { return h.quote == "noted"; });
+            QVERIFY(note != noted->end());
+            QCOMPARE(note->note.count("the note"), editsFirst ? note->note.count("the note") : 1);
+            QVERIFY(note->note.contains(editsFirst ? "changed by the copy" : "the note"));
+            QVERIFY(note->note.count("the note") <= 1 && note->note.count("changed by the copy") <= 1);
+            QCOMPARE(a.tags(kOne), editsFirst ? (QStringList{"copy", "original"}) : QStringList());
+        }
+    }
+
+    // Someone has copied the data folder to a second computer long before sync existed. Both connect, and
+    // both send the same highlights and notes: each is one, and an edit or a removal of it counts everywhere.
+    void copiesFromBeforeSyncConnectAsOneLibrary() {
+        for (const bool removeEarly : {false, true}) {
+            qint64 wall = kStart;
+            FakeWebDav dav;
+            Peer a(&wall), b(&wall), c(&wall);
+            QVERIFY(a.open() && c.open());
+            a.save(kOne, "One"); a.highlight(kOne, "plain", 3); a.highlight(kOne, "noted", 9, "my note"); a.tag(kOne, "tag");
+            QVERIFY(a.copyTo(b.path()) && b.open());
+            wall += 30 * kDayMs;
+            QVERIFY(a.store.enableReadLaterSync("dev-a") && b.store.enableReadLaterSync("dev-b") && c.store.enableReadLaterSync("dev-c"));
+            const auto sync = [&](Peer& p) { wall += kMinute; return syncPeer(p, dav, "sync", 8); };
+            SYNCED(sync(a)); SYNCED(sync(b));
+            if (removeEarly) QVERIFY(a.unhighlight(kOne, "plain"));       // before it has read b's files
+            for (int i = 0; i < 3; ++i) for (auto* p : {&a, &b, &c}) SYNCED(sync(*p));
+            SAME(a.view(), b.view()); SAME(c.view(), b.view());
+            SAME(a.dump(), b.dump()); SAME(c.dump(), b.dump());
+            const auto noteOf = [](Peer& p) { return p.store.highlight(p.highlightId(kOne, "noted"))->note; };
+            for (auto* p : {&a, &b, &c}) QCOMPARE(noteOf(*p), QStringLiteral("my note"));
+            // One edit replaces both, one removal removes both.
+            QVERIFY(c.note(kOne, "noted", "edited"));
+            for (int i = 0; i < 2; ++i) for (auto* p : {&c, &a, &b}) SYNCED(sync(*p));
+            for (auto* p : {&a, &b, &c}) QCOMPARE(noteOf(*p), QStringLiteral("edited"));
+            QVERIFY(b.unhighlight(kOne, "noted"));
+            for (int i = 0; i < 2; ++i) for (auto* p : {&b, &c, &a}) SYNCED(sync(*p));
+            for (auto* p : {&a, &b, &c}) QVERIFY(!p->highlightId(kOne, "noted"));
+            SAME(a.view(), b.view()); SAME(c.view(), b.view());
+        }
+    }
+
+    // A backup is restored, edited offline and then moved on. Its edits have numbers the library before the
+    // restore used for others, so they are not the original's, and none of them may be lost.
+    void editsOfARestoredAndMovedBackupAreItsOwn_data() {
+        QTest::addColumn<bool>("wiped");
+        QTest::newRow("the files are there") << false;
+        QTest::newRow("the files are gone") << true;
+    }
+    void editsOfARestoredAndMovedBackupAreItsOwn() {
+        QFETCH(bool, wiped);
+        qint64 wall = kStart;
+        FakeWebDav dav;
+        Peer a(&wall), b(&wall), restored(&wall), moved(&wall);
+        QVERIFY(a.open() && b.open() && a.store.enableReadLaterSync("dev-a") && b.store.enableReadLaterSync("dev-b"));
+        const auto as = [&](Peer& p) { return syncPeer(p, dav, "sync", 8, nullptr, &p == &b ? "b" : &p == &moved ? "moved" : "a"); };
+        a.save(kOne, "One");
+        SYNCED(as(a));
+        QVERIFY(a.copyTo(restored.path()));
+        for (int i = 0; i < 3; ++i) a.tag(kOne, QStringLiteral("before %1").arg(i));
+        SYNCED(as(a)); SYNCED(as(b));
+        QVERIFY(restored.open());
+        for (int i = 0; i < 2; ++i) restored.tag(kOne, QStringLiteral("after %1").arg(i));
+        QVERIFY(restored.copyTo(moved.path()) && moved.open());
+        moved.tag(kOne, "moved");
+        if (wiped) dav.nodes = {{"", {true, {}, 0}}};
+        for (int round = 0; round < 3; ++round)
+            for (auto* p : {&moved, &b}) {
+                const auto r = as(*p);
+                QVERIFY2(!r.failure && r.waiting.isEmpty(), qPrintable(describe(r)));
+            }
+        SAME(moved.dump(), b.dump());
+        QCOMPARE(b.tags(kOne), (QStringList{"after 0", "after 1", "before 0", "before 1", "before 2", "moved"}));
+    }
+
+    // The original goes back to a backup after its copy has sent what both held. The numbers of its next
+    // edits must still be free: a copy never uses the original's.
+    void theOriginalIsRestoredAfterItsCopySynced() {
+        for (const int edits : {1, 6}) {
+            qint64 wall = kStart;
+            FakeWebDav dav;
+            Peer a(&wall), b(&wall), copy(&wall), restored(&wall);
+            QVERIFY(a.open() && b.open() && a.store.enableReadLaterSync("dev-a") && b.store.enableReadLaterSync("dev-b"));
+            const auto sync = [&](Peer& p) { wall += kMinute; return syncPeer(p, dav, "sync", 8, nullptr, &p == &b ? "b" : &p == &copy ? "copy" : "a"); };
+            a.save(kOne, "One");
+            SYNCED(sync(a)); SYNCED(sync(b));
+            QVERIFY(a.copyTo(restored.path()) && restored.open());
+            a.save(kTwo, "Two"); a.tag(kTwo, "x"); a.tag(kOne, "y");
+            QVERIFY(a.copyTo(copy.path()) && copy.open());
+            QVERIFY(sync(copy).newDeviceId);
+            SYNCED(sync(b));
+            restored.save(kThree, "Three");
+            for (int i = 1; i < edits; ++i) restored.tag(kThree, QStringLiteral("t%1").arg(i));
+            for (int i = 0; i < 3; ++i) for (auto* p : {&restored, &b, &copy}) SYNCED(sync(*p));
+            SAME(restored.dump(), b.dump()); SAME(copy.dump(), b.dump());
+            QCOMPARE(b.dump().size(), 3);
+            QCOMPARE(b.tags(kThree).size(), edits - 1);
+            QCOMPARE(b.tags(kTwo), QStringList{"x"});
+        }
+    }
+
+    // One clock runs ahead, so the next edit of a library and of its restored backup get the same dot and
+    // the same clock. Different texts are still different edits.
+    void anotherTextUnderTheSameClockIsNotTheSameEdit() {
+        qint64 wall = kStart;
+        FakeWebDav dav;
+        Peer a(&wall), b(&wall, 3 * kHour), restored(&wall);
+        QVERIFY(a.open() && b.open() && a.store.enableReadLaterSync("dev-a") && b.store.enableReadLaterSync("dev-b"));
+        a.save(kOne, "One"); a.highlight(kOne, "quote", 3, "first");
+        SYNCED(syncPeer(a, dav)); SYNCED(syncPeer(b, dav));
+        b.tag(kOne, "ahead");
+        SYNCED(syncPeer(b, dav)); SYNCED(syncPeer(a, dav));
+        QVERIFY(a.copyTo(restored.path()) && restored.open());
+        wall += kMinute;
+        a.note(kOne, "quote", "the original's");
+        SYNCED(syncPeer(a, dav)); SYNCED(syncPeer(b, dav));
+        wall += kMinute;
+        restored.note(kOne, "quote", "the backup's");
+        const auto r = syncPeer(restored, dav);
+        QVERIFY2(!r.failure && r.newDeviceId, qPrintable(describe(r)));
+        for (int i = 0; i < 2; ++i) for (auto* p : {&b, &restored, &a}) SYNCED(syncPeer(*p, dav));
+        SAME(restored.dump(), b.dump()); SAME(a.dump(), b.dump());
+        const auto text = QJsonDocument(b.view()).toJson();
+        QVERIFY2(text.contains("the original's") && text.contains("the backup's"), text.constData());
     }
 
     // The files are deleted at the location, all or some: nobody takes that for deleted articles, and

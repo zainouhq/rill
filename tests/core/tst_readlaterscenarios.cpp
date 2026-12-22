@@ -702,19 +702,22 @@ private slots:
         QTest::addColumn<int>("trials");
         QTest::addColumn<int>("failing");               // percent of requests
         QTest::addColumn<bool>("cloned");
+        QTest::addColumn<bool>("copied");               // like cloned, to another path: Rill notices at the next sync
         QTest::addColumn<bool>("moved");                // libraries go to another place, the old ones are never opened again
         QTest::addColumn<bool>("wiped");                // the files at the location are deleted now and then
-        QTest::newRow("reliable") << 12 << 0 << false << false << false;
-        QTest::newRow("failing") << 24 << 15 << false << false << false;
-        QTest::newRow("cloned") << 12 << 0 << true << false << false;
-        QTest::newRow("cloned and failing") << 24 << 15 << true << false << false;
-        QTest::newRow("moved and failing") << 24 << 15 << false << true << false;
-        QTest::newRow("moved, wiped and failing") << 24 << 15 << false << true << true;
+        QTest::newRow("reliable") << 12 << 0 << false << false << false << false;
+        QTest::newRow("failing") << 24 << 15 << false << false << false << false;
+        QTest::newRow("cloned") << 12 << 0 << true << false << false << false;
+        QTest::newRow("cloned and failing") << 24 << 15 << true << false << false << false;
+        QTest::newRow("copied and failing") << 24 << 15 << false << true << false << false;
+        QTest::newRow("moved and failing") << 24 << 15 << false << false << true << false;
+        QTest::newRow("moved, wiped and failing") << 24 << 15 << false << false << true << true;
     }
     void randomHistoriesConverge() {
         QFETCH(int, trials);
         QFETCH(int, failing);
         QFETCH(bool, cloned);
+        QFETCH(bool, copied);
         QFETCH(bool, moved);
         QFETCH(bool, wiped);
         const int seed = qEnvironmentVariableIntValue("RILL_SYNC_SEED") ? qEnvironmentVariableIntValue("RILL_SYNC_SEED") : 5800;
@@ -738,7 +741,7 @@ private slots:
             };
             w.dav.after = [&](const auto&, const QString&, auto& response) { if (failAfter) { response = {}; response.status = 503; } };
             QStringList names{"a", "b", "c"};
-            QMap<QString, QString> homes{{"a", "a"}, {"b", "b"}, {"c", "c"}};
+            QMap<QString, QString> homes{{"a", "a"}, {"b", "b"}, {"c", "c"}, {"twin", "twin"}};
             QMap<QString, QString> ids;
             for (const auto& n : names) { w.device(n, rng.bounded(-3, 4) * kHour); ids[n] = "dev-" + n; }
             QStringList urls;
@@ -753,12 +756,12 @@ private slots:
                 o.now = [&] { return peer.now(); };
                 o.newDeviceId = [] { return "dev-" + QUuid::createUuid().toString(QUuid::Id128); };
                 o.compactAfter = QList{1, 4, 8}.at(trial % 3);
-                if (moved) o.installation = homes[n];
+                if (moved || copied) o.installation = homes[n];
                 ReadLaterDevice device(peer.store, client, o, &w.memory[n]);
                 ++steps;
                 return step == "publish" ? device.publish() : step == "pull" ? device.pull() : step == "compact" ? device.compact() : device.sync();
             };
-            const int length = rng.bounded(20, 60), cloneAt = cloned ? rng.bounded(5, length - 5) : -1;
+            const int length = rng.bounded(20, 60), cloneAt = cloned || copied ? rng.bounded(5, length - 5) : -1;
             for (int i = 0; i < length; ++i) {
                 if (i == cloneAt) {
                     const auto from = one(names);
@@ -796,12 +799,12 @@ private slots:
                     kept << tag;
                 } else {
                     // The scenarios cover the single steps; a clone needs sync(), which takes a new id.
-                    const QString step = cloned || moved || roll < 85 ? QString("sync") : one({"publish", "pull", "compact"});
+                    const QString step = cloned || copied || moved || roll < 85 ? QString("sync") : one({"publish", "pull", "compact"});
                     if (chance(8)) w.wall += 200 * kDayMs;
                     const auto r = run(name, step);
                     QVERIFY2(!r.failure || r.failure.error == SyncError::Server, qPrintable(label + describe(r)));
                     renamed += r.newDeviceId;
-                    if (!cloned && !moved) QVERIFY2(!r.newDeviceId, qPrintable(label + "a failure was taken for a second installation"));
+                    if (!cloned && !copied && !moved) QVERIFY2(!r.newDeviceId, qPrintable(label + "a failure was taken for a second installation"));
                 }
             }
             failures_on = false;
@@ -831,7 +834,7 @@ private slots:
             QVERIFY2(QSet<QString>(tags.begin(), tags.end()) == kept, qPrintable(label + tags.join(',') + " / " + QStringList(kept.values()).join(',')));
         }
         qInfo("%d trials, %d steps, %d failed requests, %d new device ids", trials, steps, failures, renamed);
-        if (cloned || moved) QVERIFY(renamed > 0);
+        if (cloned || copied || moved) QVERIFY(renamed > 0);
     }
 };
 

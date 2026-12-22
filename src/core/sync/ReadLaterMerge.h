@@ -132,8 +132,8 @@ struct HighlightView {
     QStringList conflicts;                       // other texts of the note, sorted
     std::optional<Anchor> anchor;                // as made (not in toJson)
     std::optional<Hlc> noteHlc;                  // the shown note's clock (not in toJson)
-    std::optional<QString> noteDot;              // the shown note's dot (not in toJson)
-    QStringList conflictDots;                    // the conflicting copies' dots, as conflicts (not in toJson)
+    QStringList noteDots;                        // of the versions with the shown note's text (not in toJson)
+    QList<QStringList> conflictDots;             // the same for each of the conflicts (not in toJson)
 };
 // The note as the app's tables hold it: the latest text, then each conflicting copy under a heading.
 // The app shows one note per highlight, so every text in it is one the person has seen: an edit, a

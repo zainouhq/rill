@@ -114,7 +114,9 @@ static std::optional<Highlight> joinHighlight(const Highlight* pa, const Context
     const Highlight& a = pa ? *pa : empty;
     const Highlight& b = pb ? *pb : empty;
     Highlight out;
-    if (a.made && b.made) out.made = a.made;
+    // Two origins for one highlight: a library was copied and both copies sent it. Every device keeps the
+    // same one, whichever arrived first.
+    if (a.made && b.made) out.made = b.made->dot < a.made->dot ? b.made : a.made;
     else if (a.made && !covered(a.made->dot, bCtx)) out.made = a.made;
     else if (b.made && !covered(b.made->dot, aCtx)) out.made = b.made;
     out.noteQuote = truthy(a.noteQuote) ? a.noteQuote : b.noteQuote;
@@ -334,8 +336,9 @@ void applyOp(Library& state, const QJsonObject& op) {
 namespace {
 
 struct NoteState {
-    std::optional<QString> dot, note;
-    QStringList conflicts, conflictDots;
+    std::optional<QString> note;
+    QStringList dots, conflicts;            // dots: of every version with the shown text
+    QList<QStringList> conflictDots;
     std::optional<Hlc> hlc;
 };
 
@@ -345,14 +348,21 @@ NoteState noteView(const Highlight& h) {
         if (!h.superseded.count(d)) live.push_back({v.hlc, d, &v});
     if (live.empty()) return {};
     std::sort(live.begin(), live.end(), [](const auto& x, const auto& y) { return std::get<0>(y) < std::get<0>(x); });
-    NoteState out{std::get<1>(live[0]), std::get<2>(live[0])->text, {}, {}, std::get<0>(live[0])};
+    NoteState out{std::get<2>(live[0])->text, {std::get<1>(live[0])}, {}, {}, std::get<0>(live[0])};
     // Conflicting copies by text (then dot), the order the prototype lists them in.
     std::vector<std::pair<QString, QString>> copies;
     for (size_t i = 1; i < live.size(); ++i) copies.push_back({std::get<2>(live[i])->text, std::get<1>(live[i])});
     std::sort(copies.begin(), copies.end());
+    // The same text written twice, or sent by two copies of one library, is no conflict.
     for (const auto& [text, dot] : copies) {
-        out.conflicts << text;
-        out.conflictDots << dot;
+        if (text == *out.note) {
+            out.dots << dot;
+        } else if (!out.conflicts.isEmpty() && out.conflicts.last() == text) {
+            out.conflictDots.last() << dot;
+        } else {
+            out.conflicts << text;
+            out.conflictDots << QStringList{dot};
+        }
     }
     return out;
 }
@@ -426,7 +436,7 @@ HighlightView describeHighlight(const QString& hid, const Highlight& h) {
     out.conflicts = note.conflicts;
     out.anchor = h.made;
     out.noteHlc = note.hlc;
-    out.noteDot = note.dot;
+    out.noteDots = note.dots;
     out.conflictDots = note.conflictDots;
     return out;
 }
@@ -527,8 +537,7 @@ LinkView linkView(const Library& state, const QString& url) {
 }
 
 ShownNote shownNote(const HighlightView& h) {
-    ShownNote out{h.note.value_or(QString()), {}};
-    if (h.noteDot) out.dots << *h.noteDot;
+    ShownNote out{h.note.value_or(QString()), h.noteDots};
     for (qsizetype i = 0; i < h.conflicts.size(); ++i) {
         const QString copy = (out.text.isEmpty() ? QString() : QStringLiteral("\n\n")) + QString::fromUtf8(kConflictHeading)
                              + QLatin1Char('\n') + h.conflicts.at(i);
@@ -1528,23 +1537,31 @@ qsizetype sharedOps(const QList<QJsonObject>& ops, const Library& library) {
         const QString dot = text("dot"), type = text("type");
         const auto clock = op.value("hlc").toArray();
         const auto same = [&](const Hlc& hlc) { return hlc.ms == clock.at(0).toInteger() && hlc.counter == clock.at(1).toInteger(); };
-        const auto holds = [&](const auto& byDot) { const auto it = byDot.find(dot); return it != byDot.end() && same(it->second.hlc); };
+        // The content too: two forks of a library can give different edits one dot and even one clock.
+        const auto set = [&](const Registers& reg, const QJsonValue& value) {
+            const auto it = reg.find(dot);
+            return it != reg.end() && same(it->second.hlc) && it->second.value == value;
+        };
         bool shared = false;
         if (type == QLatin1String("save")) {
             const auto it = r.saves.find(dot);
             shared = it != r.saves.end() && it->second.uid == text("uid") && it->second.savedAt == op.value("saved_at").toInteger();
         } else if (type == QLatin1String("set")) {
             const QString field = text("field");
-            shared = holds(field == QLatin1String("title") ? r.title : field == QLatin1String("read") ? r.read : r.starred);
+            shared = set(field == QLatin1String("title") ? r.title : field == QLatin1String("read") ? r.read : r.starred, op.value("value"));
         } else if (type == QLatin1String("tag")) {
             const auto it = r.tags.find(text("key"));
-            shared = it != r.tags.end() && holds(it->second);
+            shared = it != r.tags.end() && set(it->second, op.value("on"));
         } else if (type == QLatin1String("delete")) {
-            shared = holds(r.deletes);
+            const auto it = r.deletes.find(dot);
+            shared = it != r.deletes.end() && same(it->second.hlc) && it->second.seen == ctxFrom(op.value("seen"));
         } else if (const auto h = r.highlights.find(text("hid")); h != r.highlights.end()) {
+            const auto note = h->second.notes.find(dot);
+            const auto removal = h->second.removals.find(dot);
             shared = type == QLatin1String("highlight") ? h->second.made && h->second.made->dot == dot
-                   : type == QLatin1String("note")      ? holds(h->second.notes)
-                                                        : h->second.removals.count(dot) > 0;
+                   : type == QLatin1String("note")
+                       ? note != h->second.notes.end() && same(note->second.hlc) && note->second.text == text("text")
+                       : removal != h->second.removals.end() && removal->second == ctxFrom(op.value("seen"));
         }
         if (shared) return n;
     }

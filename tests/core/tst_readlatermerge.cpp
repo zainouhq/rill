@@ -282,9 +282,9 @@ private slots:
         // A cleared note with a conflicting copy starts with the copy's heading.
         HighlightView cleared;
         cleared.note = QString();
-        cleared.noteDot = QStringLiteral("dev-a:1");
+        cleared.noteDots = {"dev-a:1"};
         cleared.conflicts = QStringList{"kept"};
-        cleared.conflictDots = QStringList{"dev-b:1"};
+        cleared.conflictDots = {{"dev-b:1"}};
         QVERIFY(shownNote(cleared).text.startsWith(QString::fromUtf8(kConflictHeading)));
         // Joiners belong in a link's words, never in its host.
         QVERIFY(syncableLink(QStringLiteral("https://fa.example.org/\u0645\u06CC\u200C\u062E\u0648")));
