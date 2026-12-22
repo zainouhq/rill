@@ -796,6 +796,104 @@ private slots:
         QVERIFY(!s.open(dir.filePath("file/rill.db"), &err));
         QVERIFY(!err.isEmpty());
     }
+    void refusedLibraryStaysUntouched_data() {
+        QTest::addColumn<QString>("change");
+        QTest::addColumn<int>("kind");
+        QTest::newRow("development build") << "ALTER TABLE feeds DROP COLUMN address_revision" << int(Store::OpenError::Incompatible);
+        QTest::newRow("later table missing") << "DROP TABLE highlights" << int(Store::OpenError::Incompatible);
+        QTest::newRow("newer Rill") << "UPDATE schema_version SET version = 999" << int(Store::OpenError::Newer);
+        QTest::newRow("not a database") << QString() << int(Store::OpenError::Unreadable);
+    }
+    void refusedLibraryStaysUntouched() {
+        QFETCH(QString, change);
+        QFETCH(int, kind);
+        QTemporaryDir dir;
+        const auto path = dir.filePath("refused.db");
+        const auto bytes = [&] {
+            QFile file(path);
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        };
+        if (change.isEmpty()) {
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write(QByteArray(8192, 'x'));
+        } else {
+            { Store s; QVERIFY(s.open(path)); QCOMPARE(s.openError(), Store::OpenError::None); }
+            const auto cleanup = qScopeGuard([] { QSqlDatabase::removeDatabase("refused"); });
+            auto db = QSqlDatabase::addDatabase("QSQLITE", "refused");
+            db.setDatabaseName(path);
+            QVERIFY(db.open());
+            // A copy that left WAL mode must not be switched back before the check.
+            QVERIFY(QSqlQuery(db).exec("PRAGMA journal_mode = DELETE"));
+            QVERIFY(QSqlQuery(db).exec(change));
+            db.close();
+        }
+        QVERIFY(QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner | QFile::ReadGroup));
+        const auto permissions = QFile::permissions(path);
+        const auto before = bytes();
+        QVERIFY(!before.isEmpty());
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            Store s; QString error;
+            QVERIFY(!s.open(path, &error));
+            QVERIFY(!error.isEmpty());
+            QCOMPARE(int(s.openError()), kind);
+            QVERIFY(!s.isOpen());
+        }
+        QVERIFY(bytes() == before);
+        QCOMPARE(QFile::permissions(path), permissions);
+    }
+#ifdef Q_OS_UNIX
+    // The database can hold account tokens, and so can its log, wherever a link to it lives.
+    void openedLibraryIsPrivateBehindALink() {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkdir("real"));
+        const auto real = dir.filePath("real/library.db"), link = dir.filePath("link.db");
+        {
+            Store s; QVERIFY(s.open(real));
+            // The log exists as soon as a new library is open, so nothing creates it after its permissions are set.
+            for (const auto* suffix : {"-wal", "-shm"}) QVERIFY2(QFile::exists(real + suffix), suffix);
+        }
+        constexpr auto shared = QFile::ReadOwner | QFile::WriteOwner | QFile::ReadGroup | QFile::ReadOther;
+        QVERIFY(QFile::setPermissions(real, shared));
+        QVERIFY(QFile::link(real, link));
+        Store s;
+        QVERIFY(s.open(link));
+        AccountRecord a; a.kind = "local"; a.name = "L";
+        QVERIFY(s.addAccount(a) > 0);
+        for (const auto* suffix : {"", "-wal", "-shm"}) {
+            QVERIFY2(QFile::exists(real + suffix), suffix);
+            QVERIFY2(!(QFile::permissions(real + suffix) & (QFile::ReadGroup | QFile::ReadOther)), suffix);
+        }
+    }
+#endif
+    // A writer that crashed leaves its last commits in the log. Refusing the library must not write them back.
+    void refusedLibraryKeepsACrashedWritersLog() {
+        QTemporaryDir dir;
+        const auto live = dir.filePath("live.db"), path = dir.filePath("refused.db");
+        const auto bytes = [&](const QString& suffix) {
+            QFile file(path + suffix);
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        };
+        {
+            Store s; QVERIFY(s.open(live));
+            const auto cleanup = qScopeGuard([] { QSqlDatabase::removeDatabase("crashed"); });
+            auto db = QSqlDatabase::addDatabase("QSQLITE", "crashed");
+            db.setDatabaseName(live);
+            QVERIFY(db.open());
+            QVERIFY(QSqlQuery(db).exec("UPDATE schema_version SET version = 999"));
+            QVERIFY(QFile::copy(live, path) && QFile::copy(live + "-wal", path + "-wal"));
+            db.close();
+        }
+        const auto library = bytes(""), log = bytes("-wal");
+        QVERIFY(!log.isEmpty());
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            Store s;
+            QVERIFY(!s.open(path));
+            QCOMPARE(int(s.openError()), int(Store::OpenError::Newer));   // read from the log
+        }
+        QVERIFY(bytes("") == library);
+        QVERIFY(bytes("-wal") == log);
+    }
     void persistsToFileAcrossReopen() {
         // Regression: schema creation's db.commit() used to fail silently for file-backed databases
         // because the PRAGMA journal_mode=WAL query's unfetched result kept a statement "in

@@ -315,6 +315,7 @@ ApplicationWindow {
             searchHost: windowsToolbar.searchHost
             onDeleteRequested: id => win.requestDeleteSaved(id)
             headerHost: Style.desktop.macOS ? macToolbar.listHost : null
+            openArticleId: win.currentArticleId
             // Reparenting into the header moves the buttons ahead of the list in Qt's Tab chain.
             viewSwitch.nextControl: headerHost && articleView.toolbar.visible ? articleView.toolbar.firstControl : null
             enabled: panes.exposed.includes(2)

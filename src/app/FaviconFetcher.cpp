@@ -14,6 +14,7 @@
 #include <QTimer>
 #include <algorithm>
 #include <memory>
+#include <utility>
 
 using namespace rill;
 
@@ -107,8 +108,19 @@ QList<QUrl> FaviconFetcher::pageIcons(const QString& html, const QUrl& pageUrl) 
 }
 
 void FaviconFetcher::fetchMissing(qint64 accountId) {
+    const bool othersTrial = m_trial;
     bool checkedCache = false;
-    for (const auto& feed : m_store.feeds(accountId)) {
+    auto feeds = m_store.feeds(accountId);
+    // A website that comes back is searched again: its icon went when it changed.
+    for (const auto& feed : feeds)
+        if (const auto last = m_attempted.constFind(feed.id); last != m_attempted.cend() && last->site != feed.siteUrl)
+            m_attempted.erase(last);
+    // One icon that cannot be saved must not take every trial.
+    if (m_cacheFailing)
+        std::stable_sort(feeds.begin(), feeds.end(), [this](const FeedRecord& a, const FeedRecord& b) {
+            return m_failedAttempts.value(a.id) < m_failedAttempts.value(b.id);
+        });
+    for (const auto& feed : feeds) {
         if (feed.siteUrl.isEmpty()) continue;
         const QUrl url = faviconUrl(feed.siteUrl);
         const bool hasIcon = !feed.iconPath.isEmpty() && QFileInfo::exists(feed.iconPath);
@@ -116,11 +128,16 @@ void FaviconFetcher::fetchMissing(qint64 accountId) {
         // A channel that still shows YouTube's logo is looked up again. The logo stays until then.
         if (hasIcon && !(channel && QFileInfo(feed.iconPath).fileName() == QFileInfo(cachePath(url)).fileName())) continue;
         if (!url.isValid() || m_attempted.value(feed.id).site == feed.siteUrl) continue;
+        if (const Icon icon = m_unsaved.value(feed.id); icon.attempt.site == feed.siteUrl && QFileInfo(icon.path).isFile()) {
+            if (!m_store.publishingImport()) saveIcon(feed, icon);
+            continue;
+        }
         // While saves keep failing, one download at a time tests the cache. Unless its save fails
         // too, it resumes its own check and the ones skipped meanwhile when it ends.
         // Download nothing that could not be saved. The skipped icons stay missing until then.
         if (m_trial || (!checkedCache && !cacheWritable())) {
             m_skippedAccounts.insert(accountId);
+            if (othersTrial) m_waitingAccounts.insert(accountId);
             return;
         }
         checkedCache = true;
@@ -135,6 +152,15 @@ void FaviconFetcher::fetchMissing(qint64 accountId) {
     }
 }
 
+void FaviconFetcher::saveIcon(const FeedRecord& feed, const Icon& icon) {
+    if (!QFileInfo::exists(icon.path)) return;
+    if (!m_store.setFeedIcon(feed, icon.path)) { m_unsaved.insert(feed.id, icon); return; }
+    m_unsaved.remove(feed.id);
+    // A channel left with YouTube's logo is not looked up again until the next start.
+    if (icon.fallback) m_attempted.insert(feed.id, icon.attempt);
+    emit fetched(feed.id, icon.path);
+}
+
 // Writes a scratch file, so a cache that cannot be created or written is found before any download.
 bool FaviconFetcher::cacheWritable() {
     QDir().mkpath(m_cacheDir);
@@ -146,6 +172,7 @@ bool FaviconFetcher::cacheWritable() {
 
 void FaviconFetcher::resumeChecks(qint64 accountId) {
     const QSet<qint64> skipped = std::exchange(m_skippedAccounts, {});
+    m_waitingAccounts.clear();
     fetchMissing(accountId);
     for (const qint64 id : skipped)
         if (id != accountId) fetchMissing(id);
@@ -263,9 +290,18 @@ void FaviconFetcher::fetchIcon(const Search& search, const QUrl& url) {
         QSaveFile file(path);
         if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit()) {
             m_attempted.remove(search.feedId);
+            m_failedAttempts.insert(search.feedId, attempt.id);
             cacheFailed(path, file.errorString());
+            if (!trial) return;
+            m_waitingAccounts.remove(search.accountId);   // this was its turn
+            while (!m_trial && !m_waitingAccounts.isEmpty()) {
+                const qint64 next = *m_waitingAccounts.cbegin();
+                m_waitingAccounts.remove(next);
+                fetchMissing(next);
+            }
             return;
         }
+        m_failedAttempts.remove(search.feedId);
         if (m_cacheFailing) {
             m_cacheFailing = false;
             qCInfo(rillSync) << "favicon cache is writable again";
@@ -274,14 +310,10 @@ void FaviconFetcher::fetchIcon(const Search& search, const QUrl& url) {
         if (trial) resumeChecks(search.accountId);
         // The import owns SQLite's writer. Keep the downloaded file and let
         // setFeedIcon check the original address revision and site on release.
-        // A channel left with YouTube's logo is not looked up again until the next start.
-        const bool fallback = search.channel && url == faviconUrl(attempt.site);
-        auto save = [this, feed = *record, attempt, path, fallback] {
-            if (m_attempted.value(feed.id).id != attempt.id) return;
+        auto save = [this, feed = *record, icon = Icon{attempt, path, search.channel && url == faviconUrl(attempt.site)}] {
+            if (m_attempted.value(feed.id).id != icon.attempt.id) return;
             m_attempted.remove(feed.id);
-            if (!QFileInfo::exists(path) || !m_store.setFeedIcon(feed, path)) return;
-            if (fallback) m_attempted.insert(feed.id, attempt);
-            emit fetched(feed.id, path);
+            saveIcon(feed, icon);
         };
         if (m_store.publishingImport())
             connect(&m_store, &Store::importReleased, this, save, Qt::SingleShotConnection);

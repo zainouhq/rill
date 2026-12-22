@@ -35,6 +35,8 @@ Rectangle {
     }
     property var currentArticleId: 0
     onCurrentArticleIdChanged: App.articles.setCurrentArticle(currentArticleId)
+    // The article the reading pane shows. A view change clears the selection above and leaves this one open.
+    property var openArticleId: currentArticleId
     property alias searchOpen: search.open
     property alias searchText: search.text
     property Item searchHost
@@ -157,8 +159,10 @@ Rectangle {
     // The open article stays open and selected in its feed, on whichever page holds it. Another row's feed opens
     // at its top, as choosing it in the sidebar would.
     function goToFeed(id) {
-        const open = String(id) === String(currentArticleId)
-        if (!App.showArticleFeed(id, open) || !open) return
+        const open = String(id) === String(openArticleId)
+        if (!App.showArticleFeed(id, open)) return
+        // The reset can select the article open before, when this feed lists it too, and scroll there.
+        if (!open) return list.positionViewAtBeginning()
         currentArticleId = id
         const row = App.articles.navigationRow(-1)      // loads the article's page when it lies past the first one
         if (row < 0 || String(App.articles.articleIdAt(row)) !== String(id)) return

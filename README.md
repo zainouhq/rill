@@ -458,7 +458,8 @@ database: their window reports an incompatible development database, and their
 `rill` query commands report one created by a newer version. Use this build, or
 restore the backup you made before upgrading as described below.
 
-Incompatible development databases are left intact. Use a fresh path with
+When this build can't open a library, a window says why and names the file. It
+leaves incompatible and newer libraries intact. Use a fresh path with
 `--db` to try this build. You can export
 subscriptions as OPML from the original build and import them into the new
 database. OPML does not include articles, read status or stars.

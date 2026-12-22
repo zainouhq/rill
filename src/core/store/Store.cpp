@@ -77,7 +77,10 @@ bool hasQueueColumns(const QSqlDatabase& db) {
 // The auth token lives in this database (accounts.auth_token); keep the file and its WAL/SHM
 // siblings readable/writable only by the owner, regardless of the process umask.
 void restrictPermissions(const QString& path) {
-    for (const QString& p : {path, path + QStringLiteral("-wal"), path + QStringLiteral("-shm")}) {
+    // SQLite keeps its files beside the target of a symbolic link.
+    const QString library = QFileInfo(path).canonicalFilePath();
+    if (library.isEmpty()) return;
+    for (const QString& p : {library, library + QStringLiteral("-wal"), library + QStringLiteral("-shm")}) {
         if (QFile::exists(p) && !restrictToOwner(p))
             qCWarning(rillStore) << "failed to restrict permissions on" << p;
     }
@@ -199,6 +202,22 @@ static bool inspectWal(const QString& library) {
     return q.exec("SELECT 1 FROM sqlite_master LIMIT 1") && q.next();
 }
 
+// The last connection to close writes a log left by a crashed writer into the library and deletes it. A refused
+// library keeps both, so let that last connection be a read-only one, which can do neither.
+static void closeUnchanged(QSqlDatabase& writable, const QString& path) {
+    const QString library = QFileInfo(path).canonicalFilePath();
+    if (library.isEmpty() || QFileInfo(library + "-wal").size() == 0) return writable.close();
+    static std::atomic<int> counter = 0;
+    const QString name = QStringLiteral("rill_keep_wal_%1").arg(++counter);
+    const auto cleanup = qScopeGuard([&] { QSqlDatabase::removeDatabase(name); });
+    auto reader = QSqlDatabase::addDatabase("QSQLITE", name);
+    reader.setConnectOptions("QSQLITE_OPEN_READONLY");
+    reader.setDatabaseName(path);
+    // Reading makes it join the log's shared locks.
+    if (reader.open()) QSqlQuery(reader).exec("SELECT 1 FROM sqlite_master LIMIT 1");
+    writable.close();
+}
+
 bool Store::openSnapshot(const QString& path, QString* error) {
     const auto fail = [&](const QString& message) {
         if (error) *error = message;
@@ -264,24 +283,28 @@ std::optional<qint64> Store::unreadTotal(qint64 accountId, bool includeHidden) c
 }
 
 bool Store::open(const QString& path, QString* error) {
+    m_openError = OpenError::Unreadable;   // until the schema check says otherwise
     if (!connectDatabase(path, false, error)) return false;
-    if (path != ":memory:") restrictPermissions(path);
     QSqlQuery q(m_db);
     if (!q.exec("PRAGMA foreign_keys = ON"))
         qCWarning(rillStore) << "PRAGMA foreign_keys failed:" << q.lastError().text();
-    if (path != ":memory:" && !q.exec("PRAGMA journal_mode = WAL"))
-        qCWarning(rillStore) << "PRAGMA journal_mode failed:" << q.lastError().text();
-    // PRAGMA journal_mode returns a row; leaving q's result set unfetched keeps a statement
-    // "in progress" on this connection, which makes schema creation's db.commit() fail silently
-    // (Qt's QSQLITE driver refuses to COMMIT while any statement on the connection is still
-    // active). Only file-backed databases hit this, since :memory: never runs the WAL pragma,
-    // which is why the existing :memory:-only test suite never caught it.
-    q.finish();
-    if (path != ":memory:") restrictPermissions(path);   // journal_mode = WAL may have just created -wal/-shm
+    // Check the schema before switching to WAL, which rewrites the file header: a library this
+    // build refuses must keep every byte.
     const bool ok = initializeSchema(error);
-    if (!ok) m_db.close();
+    // Not before the check: a refused file keeps its permissions. The WAL files take over the library's.
+    if (ok && path != ":memory:") restrictPermissions(path);
+    if (ok && path != ":memory:" && !q.exec("PRAGMA journal_mode = WAL"))
+        qCWarning(rillStore) << "PRAGMA journal_mode failed:" << q.lastError().text();
+    // The first read in WAL mode creates its files. Have it now: on Windows they take over the folder's permissions
+    // instead of the library's.
+    if (ok && path != ":memory:" && !q.exec("SELECT 1 FROM sqlite_master LIMIT 1"))
+        qCWarning(rillStore) << "opening the WAL failed:" << q.lastError().text();
+    // Both return a row. An unfetched result keeps a statement "in progress" on this
+    // connection, and Qt's QSQLITE driver then refuses to COMMIT any later transaction.
+    q.finish();
     m_readLaterJournal = ok;
-    if (path != ":memory:") restrictPermissions(path);   // schema writes may have (re)created them
+    if (!ok) closeUnchanged(m_db, path);
+    else if (path != ":memory:") restrictPermissions(path);   // the WAL files
     return ok;
 }
 
@@ -482,6 +505,10 @@ bool Store::initializeSchema(QString* error) {
         if (error) *error = message;
         return false;
     };
+    const auto refuse = [&](OpenError kind, const QString& message) {
+        m_openError = kind;
+        return fail(message);
+    };
     if (!q.exec("BEGIN IMMEDIATE")) return fail(q.lastError().text());
     auto rollback = qScopeGuard([&] { m_db.rollback(); });
     if (!q.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_version'"))
@@ -492,8 +519,10 @@ bool Store::initializeSchema(QString* error) {
     if (exists) {
         // Old development builds also used version 1. Check both feature sets
         // before any writes, including when opening a sibling branch's database.
-        if ((version < 1 || version > schema::kVersion) || !hasLibraryColumns(m_db))
-            return fail(QStringLiteral("Incompatible development database. Keep it as a backup and use a new --db path."));
+        if (version > schema::kVersion)
+            return refuse(OpenError::Newer, QStringLiteral("The library was created by a newer version of Rill."));
+        if (version < 1 || !hasLibraryColumns(m_db))
+            return refuse(OpenError::Incompatible, QStringLiteral("Incompatible development database. Keep it as a backup and use a new --db path."));
     } else {
         for (const QString& stmt : splitStatements(QString::fromUtf8(schema::kSchema))) {
             if (!q.exec(stmt)) return fail(q.lastError().text());
@@ -528,20 +557,21 @@ bool Store::initializeSchema(QString* error) {
             if (!q.exec(stmt)) return fail(q.lastError().text());
     }
     if (!hasFeedPreferences(m_db))
-        return fail(QStringLiteral("Incompatible feed preferences. Keep the original database as a backup."));
+        return refuse(OpenError::Incompatible, QStringLiteral("Incompatible feed preferences. Keep the original database as a backup."));
     if (!hasFilterColumns(m_db))
-        return fail(QStringLiteral("Incompatible article rules. Keep the original database as a backup."));
+        return refuse(OpenError::Incompatible, QStringLiteral("Incompatible article rules. Keep the original database as a backup."));
     if (!hasTagTables(m_db))
-        return fail(QStringLiteral("Incompatible Read Later tags. Keep the original database as a backup."));
+        return refuse(OpenError::Incompatible, QStringLiteral("Incompatible Read Later tags. Keep the original database as a backup."));
     if (!hasHighlightTable(m_db))
-        return fail(QStringLiteral("Incompatible highlights. Keep the original database as a backup."));
+        return refuse(OpenError::Incompatible, QStringLiteral("Incompatible highlights. Keep the original database as a backup."));
     if (!hasReadLaterSyncTables(m_db))
-        return fail(QStringLiteral("Incompatible Read Later sync. Keep the original database as a backup."));
+        return refuse(OpenError::Incompatible, QStringLiteral("Incompatible Read Later sync. Keep the original database as a backup."));
     if (schemaVersion() != schema::kVersion || !hasQueueColumns(m_db))
-        return fail(QStringLiteral("Incompatible action queue. Keep the original database as a backup."));
+        return refuse(OpenError::Incompatible, QStringLiteral("Incompatible action queue. Keep the original database as a backup."));
     q.finish();
     if (!m_db.commit()) return fail(m_db.lastError().text());
     rollback.dismiss();
+    m_openError = OpenError::None;
     return true;
 }
 
@@ -1011,8 +1041,11 @@ qint64 Store::upsertFeed(const FeedRecord& f) {
     if (id != 0) {
         const QVariantList values{optId(f.folderId), nullIfEmpty(f.remoteId), f.url, nullIfEmpty(f.siteUrl), notNullText(f.title), f.sortOrder};
         QSqlQuery q(m_db);
-        q.prepare("UPDATE feeds SET folder_id = ?, remote_id = ?, url = ?, site_url = ?, title = ?, sort_order = ? WHERE id = ? AND "
+        // Another website has another icon. A page of the same host can have its own too.
+        q.prepare("UPDATE feeds SET icon_path = CASE WHEN site_url IS ? THEN icon_path END, "
+                  "folder_id = ?, remote_id = ?, url = ?, site_url = ?, title = ?, sort_order = ? WHERE id = ? AND "
                   "(folder_id IS NOT ? OR remote_id IS NOT ? OR url IS NOT ? OR site_url IS NOT ? OR title IS NOT ? OR sort_order IS NOT ?)");
+        q.addBindValue(nullIfEmpty(f.siteUrl));
         for (const auto& v : values) q.addBindValue(v);
         q.addBindValue(id);
         for (const auto& v : values) q.addBindValue(v);
