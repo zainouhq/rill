@@ -509,13 +509,13 @@ public:
     Q_INVOKABLE void removeFeed(qint64 feedId) { m_store.removeFeed(feedId); }
     // One article with the given body and link in a "Fixture" feed; returns the article id
     // (App.articleDetails(id).feedId is what to pass to removeFeed() afterwards).
-    Q_INVOKABLE qint64 addArticle(const QString& title, const QString& html, const QString& url) {
+    Q_INVOKABLE qint64 addArticle(const QString& title, const QString& html, const QString& url, qint64 published = 1500000000) {
         rill::FeedRecord f;
         f.accountId = m_accountId;
         f.url = QStringLiteral("https://fixture.example/feed");
         f.title = QStringLiteral("Fixture");
         const qint64 feedId = m_store.upsertFeed(f);
-        rill::ParsedItem i = item(title, 1500000000);
+        rill::ParsedItem i = item(title, published);
         i.contentHtml = html; i.url = url;
         m_store.upsertArticles(feedId, {i}, 1500000100);
         const QList<rill::ArticleRecord> rows = m_store.articles({rill::ViewKind::Feed, feedId});

@@ -12,6 +12,7 @@ TestCase {
     Component { id: comp; ArticleList { width: 360; height: 600 } }
     Component { id: shortComp; ArticleList { width: 360; height: 300 } }
     ReaderWindows { id: readers; testCase: tc }
+    ListFrames { id: frames; testCase: tc }
 
     function listView(l) {
         for (let i = 0; i < l.children.length; ++i) if (l.children[i].model === App.articles) return l.children[i]
@@ -26,6 +27,8 @@ TestCase {
     function init() { TestSeed.resetArticles(); App.viewMode = 0; App.selectView(3, 0); tryCompare(App.articles, "count", 5) }   // All
     property int bulkFeed: 0
     function cleanup() {
+        frames.stop()
+        TestSeed.clearReadLater()
         // Removing the current article can enqueue one last reader update.
         if (bulkFeed > 0) { App.selectView(3, 0); TestSeed.removeFeed(bulkFeed); bulkFeed = 0 }
         if (readers.windows.length) {
@@ -241,6 +244,145 @@ TestCase {
             compare(App.articles.articleIdAt(lv.currentIndex), selected)
         } finally {
             App.setMarkReadOnScroll(account, before)
+        }
+    }
+
+    // RILL-108: the viewport moved by the new row at once while the rows slid there, so they left and came back.
+    function test_savingKeepsRowsStill_data() {
+        const cases = [
+            {tag: "top", selected: 0, y: 0},
+            {tag: "second", selected: 1, y: 0},
+            {tag: "part-row", selected: 1, y: 0.4},
+            {tag: "one-row-down", selected: 2, y: 1},
+            {tag: "middle", selected: 21, y: 20.3},
+            {tag: "end", selected: 44, y: 99},
+            {tag: "nothing-selected", selected: -1, y: 0},
+            {tag: "selection-out-of-view", selected: 21, y: 0},
+            {tag: "below-future-article", selected: 1, y: 0, future: true},
+            {tag: "unread", selected: 0, y: 0, mode: 1},
+            {tag: "read-later", selected: 0, y: 0, view: 2},
+            {tag: "saved-before", selected: 0, y: 0, again: 3},
+            {tag: "saved-before-nothing-selected", selected: -1, y: 0, again: 3},
+            {tag: "saved-before-above-selection", selected: 2, y: 0.3, again: 1},
+            {tag: "saved-before-middle", selected: 21, y: 20.3, again: 3},
+        ]
+        const withMotion = still => cases.map(c => Object.assign({}, c, {tag: c.tag + (still ? "-reduced" : ""), still}))
+        return withMotion(false).concat(withMotion(true))
+    }
+    function test_savingKeepsRowsStill(data) {
+        const motion = Style.reduceMotion
+        const url = i => "https://example.test/saved/" + i
+        let fixture = 0
+        try {
+            Style.reduceMotion = data.still
+            bulkFeed = TestSeed.addFeedWithUnread(40)
+            if (data.again !== undefined || data.view) for (let i = 9; i >= 0; --i) TestSeed.saveLink(url(i), "Saved " + i)
+            if (data.future) {
+                const tomorrow = Math.floor(Date.now() / 1000) + 86400
+                fixture = App.articleDetails(TestSeed.addArticle("Tomorrow", "<p>Text</p>", "https://example.test/ahead", tomorrow)).feedId
+            }
+            if (data.mode) App.viewMode = data.mode
+            if (data.view) App.selectView(data.view, 0)
+            const pane = createTemporaryObject(shortComp, tc)
+            const rows = listView(pane)
+            pane.forceActiveFocus()
+            if (data.selected >= 0) pane.activate(data.selected)
+            rows.forceLayout()
+            const count = App.articles.count
+            const ahead = App.articles.articleIdAt(0)
+            rows.contentY = rows.originY + Math.min(Math.round(data.y * Style.rowHeight), count * Style.rowHeight - rows.height)
+            const again = data.again === undefined ? 0 : App.articles.articleIdAt(data.again)
+            const place = data.future ? 1 : 0
+            const above = Array.from({length: again ? data.again + 1 : 0}, (_, row) => App.articles.articleIdAt(row))
+            const link = again ? App.articleDetails(again).url : "https://example.test/new-page"
+            frames.start(rows)
+            const before = frames.shown()
+            verify(Object.keys(before.at).length > 2)
+            verify(App.addReadLater(link))
+            compare(App.articles.count, count + (again ? 0 : 1))
+            compare(App.articleDetails(App.articles.articleIdAt(place)).url, link)
+            frames.waitForFrames(10)
+            // A copy that leaves the rows in view lets the ones above it close the gap.
+            const gap = before.at[again] === undefined ? [] : above
+            // The article above the saved copy makes way for it.
+            frames.verifyStill(before, data.future ? [ahead] : gap)
+            compare(pane.currentArticleId, data.selected < 0 ? 0 : App.articles.articleIdAt(rows.currentIndex))
+            verify(pane.activeFocus)
+        } finally {
+            Style.reduceMotion = motion
+            if (fixture) TestSeed.removeFeed(fixture)
+        }
+    }
+
+    // The rows make room for an arrival only while nothing is selected or the list cannot scroll.
+    // They slide there from their places and never pass the other way.
+    function test_arrivalsKeepOrShiftRows_data() {
+        const cases = [
+            {tag: "selected", selected: 0, y: 0, still: true},
+            {tag: "part-row", selected: -1, y: 0.4, still: true},
+            {tag: "middle", selected: 21, y: 20.3, still: true},
+            {tag: "nothing-selected", selected: -1, y: 0, still: false},
+            {tag: "short-list", selected: 1, y: 0, still: false, few: true},
+            {tag: "short-list-save", selected: 1, y: 0, still: false, few: true, save: true},
+        ]
+        const withMotion = reduced => cases.map(c => Object.assign({}, c, {tag: c.tag + (reduced ? "-reduced" : ""), reduced}))
+        return withMotion(false).concat(withMotion(true))
+    }
+    function test_arrivalsKeepOrShiftRows(data) {
+        const motion = Style.reduceMotion
+        try {
+            Style.reduceMotion = data.reduced
+            if (!data.few) bulkFeed = TestSeed.addFeedWithUnread(40)
+            const pane = createTemporaryObject(comp, tc, {height: data.few ? 700 : 300})
+            const rows = listView(pane)
+            if (data.selected >= 0) pane.activate(data.selected)
+            rows.forceLayout()
+            rows.contentY = rows.originY + Math.round(data.y * Style.rowHeight)
+            frames.start(rows)
+            const before = frames.shown()
+            const first = App.articles.articleIdAt(0)
+            if (data.save) verify(App.addReadLater("https://example.test/new-page"))
+            else verify(TestSeed.saveLink("https://example.test/arrival", "Arrival") > 0)    // no save of this window's
+            compare(App.articles.rowForArticle(first), 1)
+            frames.waitForFrames(10)
+            if (data.still) { frames.verifyStill(before); return }
+            tryVerify(() => frames.shown().at[first] === before.at[first] + Style.rowHeight)
+            compare(rows.contentY, rows.originY)
+            verify(frames.shown().at[App.articles.articleIdAt(0)] === 0)
+            compare(String(frames.shown().selected), String(before.selected))
+            for (const frame of frames.recorded)
+                for (const id in before.at)
+                    if (frame.at[id] !== undefined) verify(frame.at[id] >= before.at[id], id + " went up to " + frame.at[id])
+            // Without Reduce motion the rows pass through the places in between.
+            compare(frames.recorded.some(f => f.at[first] > before.at[first] && f.at[first] < before.at[first] + Style.rowHeight), !data.reduced)
+        } finally {
+            Style.reduceMotion = motion
+        }
+    }
+
+    // Saved again, a link moves from the rows on screen to above them. That is not scrolling past it.
+    function test_savingAgainKeepsItUnread() {
+        bulkFeed = TestSeed.addFeedWithUnread(40)
+        for (let i = 9; i >= 0; --i) TestSeed.saveLink("https://example.test/saved/" + i, "Saved " + i)
+        const account = App.articles.accountIdAt(0)
+        const marking = App.markReadOnScroll(account)
+        try {
+            App.setMarkReadOnScroll(account, true)
+            const pane = createTemporaryObject(shortComp, tc)
+            const rows = listView(pane)
+            const timer = findChild(rows, "scrollMark")
+            pane.activate(0)
+            frames.start(rows)
+            frames.waitForFrames(2)                         // the rows in view are noted
+            tryCompare(timer, "running", false)
+            const copy = App.articles.articleIdAt(1)
+            verify(App.addReadLater(App.articleDetails(copy).url))
+            compare(App.articles.rowForArticle(copy), 0)
+            tryVerify(() => rows.contentY - rows.originY === Style.rowHeight)
+            tryCompare(timer, "running", false)             // read-on-scroll has run
+            verify(!App.articleDetails(copy).isRead)
+        } finally {
+            App.setMarkReadOnScroll(account, marking)
         }
     }
 

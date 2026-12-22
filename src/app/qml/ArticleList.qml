@@ -214,6 +214,16 @@ Rectangle {
         const row = Math.floor(y / extent)
         return { id: App.articles.articleIdAt(row), offset: y - row * extent }
     }
+    // Saving a link moves no row on screen. Hold the selected one, or without one in view the first,
+    // at the place it has now.
+    property var saveAnchor: null
+    function anchorForSave() {
+        const y = list.contentY - list.originY
+        if (y < 0) return null
+        const selected = list.currentIndex * rowHeight - y
+        const row = list.currentIndex >= 0 && selected > -rowHeight && selected < list.height ? list.currentIndex : Math.floor(y / rowHeight)
+        return { id: App.articles.articleIdAt(row), offset: y - row * rowHeight, selectedRow: list.currentIndex }
+    }
     Connections {
         target: App.articles
         function onViewChanged() { pane.keepScroll = false }
@@ -221,8 +231,14 @@ Rectangle {
         // At the first row Qt follows the highlight through the entire insertion.
         // Keep the viewport still so arrivals never pass through read-on-scroll.
         function onRowsAboutToBeInserted(parent, first, last) {
+            // A list that still fits its pane cannot scroll. Its rows make room.
+            if (pane.scrollAnchor || list.contentHeight + (last - first + 1) * pane.rowHeight <= list.height) return
             const y = list.contentY - list.originY
-            if (first === 0 && !pane.scrollAnchor && y >= 0 && y < pane.rowHeight && (y > 0 || list.currentIndex >= 0)) {
+            // Further down the ListView keeps its place by itself, also while it scrolls. Articles dated in the
+            // future stay above a saved link, which can then land among the rows on screen.
+            const saved = App.savingLink() && (first > 0 || y < pane.rowHeight) ? pane.anchorForSave() : null
+            if (saved) pane.holdPosition(saved.id, saved.offset)
+            else if (first === 0 && y >= 0 && y < pane.rowHeight && (y > 0 || list.currentIndex >= 0)) {
                 pane.holdPosition(App.articles.articleIdAt(0), y)
             }
         }
@@ -231,6 +247,7 @@ Rectangle {
         }
         function onModelAboutToBeReset() {
             scrollMark.stop()
+            pane.saveAnchor = App.savingLink() && !pane.scrollAnchor ? pane.anchorForSave() : null
             if (!pane.scrollAnchor) pane.scrollAnchor = pane.viewportAnchor(pane.rowHeight)
         }
         function onModelReset() {
@@ -238,7 +255,12 @@ Rectangle {
             if (!pane.keepScroll) pane.scrollAnchor = null
             pane.keepScroll = true
             list.currentIndex = App.articles.rowForArticle(pane.currentArticleId)
-            list.restoreAnchor()
+            const saved = pane.saveAnchor
+            pane.saveAnchor = null
+            // Only a link saved again resets the list, by moving to the top. When it is the selected row, the list
+            // follows it there. Otherwise hold on until the ListView has scrolled for the reset itself.
+            if (saved && list.currentIndex >= saved.selectedRow) pane.holdPosition(saved.id, saved.offset)
+            else list.restoreAnchor()
         }
     }
 
@@ -342,7 +364,9 @@ Rectangle {
                              SequentialAnimation { PauseAnimation { duration: Style.d(Style.clearStagger) * Math.max(0, Math.min(20, removeTrans.ViewTransition.index - Math.floor((list.contentY - list.originY) / pane.rowHeight))) }
                                                    ParallelAnimation { NumberAnimation { property: "opacity"; to: 0; duration: Style.d(Style.clearRow); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeInOutCubic }
                                                                        NumberAnimation { property: "height"; to: 0; duration: Style.d(Style.clearRow); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeInOutCubic } } } }
-        displaced: Transition { NumberAnimation { properties: "y"; duration: Style.d(Style.clearRow); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeInOutCubic } }
+        // A held viewport moves with its rows. Animating them too would show them shifted, then sliding back.
+        displaced: Transition { enabled: !pane.scrollAnchor
+                                NumberAnimation { properties: "y"; duration: Style.d(Style.clearRow); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeInOutCubic } }
         delegate: ArticleRow {
             id: articleRow
             width: ListView.view.width
@@ -358,14 +382,16 @@ Rectangle {
 
         function restoreAnchor() {
             const anchor = pane.scrollAnchor
-            pane.scrollAnchor = null
             const row = anchor ? App.articles.rowForArticle(anchor.id) : -1
-            if (row < 0) return
             // positionViewAtIndex can otherwise use stale delegate positions during a resize.
-            forceLayout()
+            // Lay out before releasing the anchor, which keeps the displaced rows from animating.
+            if (row >= 0) forceLayout()
+            pane.scrollAnchor = null
+            if (row < 0) return
             positionViewAtIndex(row, ListView.Beginning)
+            // Near the end it stops short of the row. Go by the row's own place, which can be above the viewport's.
             const offset = Math.min(anchor.offset, pane.rowHeight - 1)
-            contentY = Math.min(contentY + offset, originY + Math.max(0, contentHeight - height))
+            contentY = originY + Math.max(0, Math.min(row * pane.rowHeight + offset, contentHeight - height))
         }
 
         function finishReflow() {
