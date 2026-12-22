@@ -549,6 +549,51 @@ private slots:
         QVERIFY(sidebar->rowForView(int(ViewKind::Feed), added) >= 0);
         QCOMPARE(sidebar->heldTitle(), "New");
     }
+    // The expansion reads the removal although no store signal reports it here.
+    void expandingFolderLeavesExternallyRemovedView() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("expand.db");
+        Env e(path);
+        e.c.setViewMode(int(ViewFilter::All));                        // lists the empty folder
+        FolderRecord folder; folder.accountId = e.local(); folder.title = "Work";
+        const auto work = e.store.upsertFolder(folder);
+        const auto kept = e.addFeedWithArticles("https://x/kept", 1);
+        const auto removed = e.addFeedWithArticles("https://x/removed", 1);
+        auto* sidebar = e.c.sidebar();
+        sidebar->toggleFolder(work);
+        e.c.selectView(int(ViewKind::Feed), kept);
+        sidebar->toggleFolder(work);
+        QCoreApplication::processEvents();
+        QCOMPARE(e.c.viewId(), kept);                                 // an ordinary expansion keeps the view
+        sidebar->toggleFolder(work);
+        e.c.selectView(int(ViewKind::Feed), removed);
+        Store other; QVERIFY(other.open(path));
+        QVERIFY(other.removeFeed(removed));
+        QVERIFY(sidebar->isCollapsed(work));
+        sidebar->toggleFolder(work);
+        QTRY_COMPARE(e.c.viewKind(), int(ViewKind::All));
+        QVERIFY(!sidebar->heldTitle().isEmpty());
+    }
+    void revealingFeedStopsWhenTheSidebarReadFails() {
+        QTemporaryDir dir;
+        Env e(dir.filePath("reveal.db"));
+        FolderRecord folder; folder.accountId = e.local(); folder.title = "Work";
+        const auto work = e.store.upsertFolder(folder);
+        const auto feed = e.addFeedWithArticles("https://x/feed", 1);
+        auto record = *e.store.feed(feed);
+        record.folderId = work;
+        QVERIFY(e.store.editFeedDetails(record, /*move=*/true));
+        auto* sidebar = e.c.sidebar();
+        sidebar->toggleFolder(work);
+        QSqlQuery q(QSqlDatabase::database(QSqlDatabase::connectionNames().filter("rill_").first()));
+        QVERIFY(q.exec("CREATE TEMP TABLE tags (id INTEGER)"));       // only the sidebar's snapshot fails
+        QVERIFY(e.c.showArticleFeed(article(e.store, feed, 0)));
+        QCOMPARE(e.c.viewId(), feed);
+        QVERIFY(sidebar->isCollapsed(work));
+        QVERIFY(q.exec("DROP TABLE temp.tags"));
+        QVERIFY(e.c.showArticleFeed(article(e.store, feed, 0)));
+        QVERIFY(sidebar->rowForView(int(ViewKind::Feed), feed) >= 0);
+    }
     // Another connection moves the open feed, then removes the open folder, feed and tag. None of
     // that emits feedsChanged or tagsChanged here.
     void openViewFollowsExternalMoveAndRemovals() {

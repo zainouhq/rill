@@ -90,6 +90,8 @@ AppController::AppController(Store& store, SyncEngine& engine, Settings& setting
     };
     connect(&m_store, &Store::feedsChanged, this, leaveRemovedView);
     connect(&m_store, &Store::articlesChanged, this, leaveRemovedView);
+    // Expanding a folder reads such a removal too and blanks the title. Queued, since the sidebar may be mid-update.
+    connect(&m_sidebar, &SidebarModel::heldTitleChanged, this, leaveRemovedView, Qt::QueuedConnection);
     // The sidebar connected first, so its rows already show the change.
     connect(&m_store, &Store::tagsChanged, this, &AppController::leaveRemovedTag);
     connect(&m_store, &Store::tagsChanged, this, &AppController::articleDetailsChanged);
