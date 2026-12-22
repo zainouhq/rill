@@ -229,7 +229,7 @@ private slots:
         for (const QString& html : {u"<h3>1</h4>"_s, u"<h1>1<h2>2</h2>"_s, u"<a>1<a>2</a>"_s, u"<b><p>1</b>2</p>"_s, u"<table><table></table>"_s,
                                     u"<table><tr><td>1<td><p>2</table>"_s, u"<button>1<button>2</button>"_s, u"<form>1<form>2</form>"_s, u"<dl><dt>1<dd>2</dl>"_s})
             QTest::newRow(qPrintable("closed " + html)) << u"<svg><foreignObject>"_s + html + inside;
-        QTest::newRow("cell ends SVG") << u"<table><svg><foreignObject><td>"_s + hidden + shown;
+        QTest::newRow("cell ends SVG") << u"<table><svg><foreignObject><td></td></foreignObject>"_s + hidden + shown;
         QTest::newRow("open math in foreignObject") << u"<svg><foreignObject><math></foreignObject></math>"_s + hidden + shown;
         QTest::newRow("open math in desc") << u"<svg><desc><math></desc></math><title/>"_s + shown + hidden;
         QTest::newRow("open list item in desc") << u"<svg><desc><ul><li>1<li>2</ul></desc><title/>"_s + shown + u"</svg>" + hidden;
@@ -246,6 +246,7 @@ private slots:
         QTest::newRow("XHTML annotation") << u"<math><annotation-xml encoding=application/xhtml+xml>"_s + hidden + shown;
         QTest::newRow("other annotation") << u"<math><annotation-xml encoding=MathML><title/>"_s + shown + u"</annotation-xml></math>" + hidden;
         QTest::newRow("svg in annotation") << u"<math><annotation-xml><svg><desc>"_s + hidden + shown + u"</desc><title/></svg></annotation-xml></math>" + hidden;
+        QTest::newRow("annotation-xml in SVG") << u"<div><svg><annotation-xml></div>"_s + hidden + shown;
         for (const int levels : {64, 65, 500}) {
             const QString open = u"<svg><foreignObject>"_s.repeated(levels), close = u"</foreignObject></svg>"_s.repeated(levels);
             QTest::newRow(qPrintable(u"nested %1 deep"_s.arg(levels))) << open + hidden + u"<svg><title/></svg>" + shown + close + hidden;
