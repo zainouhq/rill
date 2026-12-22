@@ -2661,12 +2661,14 @@ TestCase {
         }
     }
     // The open article can lie past the rows the list has loaded, after leaving its view and coming back.
-    function test_deleteSavedArticlePastTheLoadedPage() {
+    function test_deleteSavedArticlePastTheLoadedPage_data() { return [{ tag: "all", mode: 0 }, { tag: "unread", mode: 1 }] }
+    function test_deleteSavedArticlePastTheLoadedPage(data) {
         const win = makeWin(1400, true)
         const p = win.parts
         activate(win)
         try {
             for (let i = 0; i < 210; ++i) verify(TestSeed.saveLink("https://saved.example/" + i, "Saved " + i) > 0)
+            App.viewMode = data.mode
             App.selectView(2, 0)
             App.articles.ensureRow(App.articles.count)
             compare(App.articles.count, 210)
@@ -2683,6 +2685,7 @@ TestCase {
             compare(win.currentArticleId, below)
             compare(p.list.currentArticleId, below)
         } finally {
+            App.viewMode = 0
             TestSeed.clearReadLater()
         }
     }
@@ -2712,6 +2715,31 @@ TestCase {
             verify(!App.articleDetails(win.currentArticleId).isRead)
         } finally {
             App.viewMode = 0
+            TestSeed.clearReadLater()
+        }
+    }
+    // Deleting the open article from a view that never listed it opens nothing there.
+    function test_deleteSavedArticleInAnotherView() {
+        const win = makeWin(1400, true)
+        const p = win.parts
+        activate(win)
+        try {
+            for (const t of ["One", "Two"]) verify(TestSeed.saveLink("https://saved.example/" + t, t) > 0)
+            App.selectView(2, 0)
+            tryCompare(App.articles, "count", 2)
+            const tagged = App.articles.articleIdAt(1)
+            compare(App.tagArticle(tagged, "Other").error || "", "")
+            p.list.activate(0)
+            const open = win.currentArticleId
+            App.selectView(7, App.tags()[0].id)
+            compare(App.viewKind, 7)
+            compare(App.articles.count, 1)
+            win.requestDeleteSaved(open)
+            win.confirmDialog.accept()
+            verify(!App.savedArticle(open).id)
+            compare(win.currentArticleId, 0)
+            compare(p.list.currentArticleId, 0)
+        } finally {
             TestSeed.clearReadLater()
         }
     }

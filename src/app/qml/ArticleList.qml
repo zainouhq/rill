@@ -107,14 +107,22 @@ Rectangle {
     function neighborOf(id) {
         let row = App.articles.rowForArticle(id), below = row + 1
         if (row < 0) {
-            // The open article, on a page the list has not loaded or read and gone from Unread. In a feed or folder
-            // of another account it never had a place.
-            if (App.viewKind === 4 || App.viewKind === 5) return 0
+            // The open article, on a page the list has not loaded.
             const selected = currentArticleId
             currentArticleId = id
             row = App.articles.navigationRow(-1, false)
-            if (row < 0) { currentArticleId = selected; return 0 }
-            below = String(App.articles.articleIdAt(row)) === String(id) ? row + 1 : row
+            below = row + 1
+            if (row < 0 || String(App.articles.articleIdAt(row)) !== String(id)) {
+                // Read, and gone from Unread since. Only these views list every saved article, so only here did it
+                // have a place. That can be past the loaded rows.
+                const had = !search.text && (App.viewKind === 2 || (App.viewKind === 3 && !App.accountFilter))
+                for (let seen = -1; had && row < 0 && seen !== list.count; row = App.articles.navigationRow(-1, false)) {
+                    seen = list.count
+                    App.articles.ensureRow(seen)
+                }
+                if (!had || row < 0) { currentArticleId = selected; return 0 }
+                below = row
+            }
         }
         App.articles.ensureRow(below)
         if (below < list.count) return App.articles.articleIdAt(below)
