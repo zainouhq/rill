@@ -34,7 +34,8 @@ class AppController : public QObject {
     // Copies of Read Later pages' images, or null without one. Set before QML loads.
     Q_PROPERTY(rill::OfflineImageCache* offlineImages READ offlineImages CONSTANT)
     Q_PROPERTY(bool syncing READ syncing NOTIFY syncingChanged)
-    // A connected server in the current account filter has not finished its first sync.
+    // A connected server in the current account filter has not finished its first sync, and
+    // without a filter no other account has subscriptions either.
     Q_PROPERTY(bool awaitingFirstSync READ awaitingFirstSync NOTIFY awaitingFirstSyncChanged)
     Q_PROPERTY(int pendingCount READ pendingCount NOTIFY pendingCountChanged)
     Q_PROPERTY(QString statusMessage READ statusMessage NOTIFY statusMessageChanged)
@@ -339,6 +340,7 @@ private:
     rill::SearchQuery searchFor(const rill::ViewSelector& view) const;
     void updatePendingCount(const QList<qint64>& removedIds = {});
     void setStatus(const QString& s, bool error);
+    QString accountFailure(qint64 except = 0) const;   // the first stored sync error, for the footer
     void applySettings();
     void applyOfflineImages();
     QSet<QString> savedPageImages(qint64 articleId) const;

@@ -4041,6 +4041,35 @@ private slots:
         QVERIFY(e.c.statusMessage().startsWith("Updated FR"));
         QVERIFY(!e.c.statusError());
     }
+    void removingAnAccountTakesItsErrorAlong() {
+        Env e;
+        AccountRecord fr; fr.kind = "freshrss"; fr.name = "FR"; const qint64 first = rill::AccountFixture::insert(e.store, fr);
+        fr.name = "Two"; fr.username = "two"; const qint64 second = rill::AccountFixture::insert(e.store, fr);
+        for (const auto id : {first, second}) QVERIFY(e.store.setAccountSyncResult(id, std::nullopt, "auth: signed out"));
+        emit e.engine.accountFinished(e.local(), QString());
+        QCOMPARE(e.c.statusMessage(), "FR: auth: signed out");
+        QVERIFY(e.c.removeAccount(first));
+        QCOMPARE(e.c.statusMessage(), "Two: auth: signed out");
+        QVERIFY(e.c.statusError());
+        QVERIFY(e.c.removeAccount(second));
+        QCOMPARE(e.c.statusMessage(), QString());
+        QVERIFY(!e.c.statusError());
+    }
+    // A server that never synced speaks for the whole library only while nothing else is in it.
+    void firstSyncIsAwaitedOnlyWithoutOtherSubscriptions() {
+        Env e;
+        AccountRecord fr; fr.kind = "freshrss"; fr.name = "FR"; const qint64 acc = rill::AccountFixture::insert(e.store, fr);
+        QVERIFY(e.store.setAccountSyncResult(acc, std::nullopt, "network: timed out"));
+        QVERIFY(e.c.awaitingFirstSync());
+        const auto feed = e.addFeedWithArticles("https://a.example/feed", 1);
+        QVERIFY(!e.c.awaitingFirstSync());
+        e.c.setAccountFilter(acc);
+        QVERIFY(e.c.awaitingFirstSync());
+        e.c.setAccountFilter(0);
+        QVERIFY(!e.c.awaitingFirstSync());
+        QVERIFY(e.store.removeFeed(feed));
+        QVERIFY(e.c.awaitingFirstSync());
+    }
     void feedBoundaryFromACollapsedFolder() {
         for (const bool forward : {true, false}) {
             Env e;
