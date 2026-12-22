@@ -14,9 +14,10 @@ public:
         bool folder = false;
         QByteArray data;
         qint64 version = 0;
+        qint64 seconds = 0;
         bool operator==(const Node&) const = default;
     };
-    enum class Etags { Strong, Weak, Missing };
+    enum class Etags { Strong, Weak, Missing, Seconds };      // Seconds: of time and size, as nginx does
     enum class Hrefs { Path, FullUrl, OtherHost, LowerCaseEscapes, EscapeEverything };
 
     explicit FakeWebDav(bool withLocation = true);

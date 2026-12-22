@@ -435,11 +435,12 @@ private slots:
     // what is missing is written again, for a device that starts from nothing too.
     void aWipedLocationIsFilledAgain_data() {
         QTest::addColumn<QString>("lost");
-        QTest::newRow("everything") << "devices";
-        QTest::newRow("one device's folder") << "devices/dev-a";
-        QTest::newRow("a head") << "devices/dev-a/head.json";
-        QTest::newRow("a snapshot") << "devices/dev-a/snap-";
-        QTest::newRow("a segment") << "devices/dev-b/seg-";
+        QTest::addColumn<bool>("headLost");
+        QTest::newRow("everything") << "devices" << true;
+        QTest::newRow("one device's folder") << "devices/dev-a" << true;
+        QTest::newRow("a head") << "devices/dev-a/head.json" << true;
+        QTest::newRow("a snapshot") << "devices/dev-a/snap-" << false;
+        QTest::newRow("a segment") << "devices/dev-b/seg-" << false;
     }
     void aWipedLocationIsFilledAgain() {
         QFETCH(QString, lost);
@@ -453,19 +454,24 @@ private slots:
         const auto before = a.dump();
         QCOMPARE(before.size(), 2);
         QVERIFY(dav.nodes.removeIf([&](auto it) { return it.key().startsWith(lost); }) > 0);
-        for (auto* p : {&a, &b}) SYNCED(syncPeer(*p, dav));
+        // Without its head a device cannot tell how far its id got, and goes on under another.
+        QFETCH(bool, headLost);
+        for (auto* p : {&a, &b}) {
+            const auto r = syncPeer(*p, dav);
+            QVERIFY2(!r.failure && r.waiting.isEmpty(), qPrintable(describe(r)));
+            QCOMPARE(r.newDeviceId, headLost && (p == &a || lost == "devices"));
+        }
         SAME(a.dump(), before);
         SAME(b.dump(), before);
-        QCOMPARE(storageProblem(dav, "dev-a"), QString());
-        QCOMPARE(storageProblem(dav, "dev-b"), QString());
+        for (auto* p : {&a, &b}) QCOMPARE(storageProblem(dav, p->store.readLaterSyncState()->device), QString());
         SYNCED(syncPeer(c, dav));
         SAME(c.dump(), before);
-        QCOMPARE(a.store.readLaterSyncState()->device, QStringLiteral("dev-a"));
+        for (auto* p : {&a, &b, &a}) SYNCED(syncPeer(*p, dav));
         // The location itself is gone: reported, not made anew behind the user's back.
         dav.nodes.clear();
         a.tag(kOne, "Meanwhile");
         const auto r = syncPeer(a, dav);
-        QVERIFY2(r.failure.error == SyncError::MissingFolder, qPrintable(describe(r)));
+        QVERIFY2(r.failure.error == SyncError::MissingFolder && !r.newDeviceId, qPrintable(describe(r)));
         QVERIFY(dav.nodes.isEmpty());
         SAME(b.dump(), before);
     }
@@ -515,8 +521,188 @@ private slots:
             SAME(c.dump(), a.dump());
             dav.nodes = complete;
         }
-        SYNCED(syncPeer(b, dav, "sync", 1000, &memory));
+        QVERIFY(!syncPeer(b, dav, "sync", 1000, &memory).failure);     // its own files went with the reset
         SAME(b.dump(), a.dump());
+    }
+
+    // The same library in a new place, connected to a location that has none of its files: everything it
+    // sent before must get there too, and to a device that had read all it could see of the old id.
+    void aMovedLibraryBringsEverythingAlong_data() {
+        QTest::addColumn<bool>("emptyLocation");
+        QTest::newRow("to an empty location") << true;
+        QTest::newRow("a head was never written") << false;
+    }
+    void aMovedLibraryBringsEverythingAlong() {
+        QFETCH(bool, emptyLocation);
+        qint64 wall = kStart;
+        FakeWebDav dav;
+        Peer a(&wall), b(&wall), moved(&wall);
+        QVERIFY(a.open() && b.open());
+        const auto as = [&](Peer& p, const QString& installation, ReadLaterDevice::Memory* memory = nullptr) {
+            WebDavClient client(dav.endpoint(), dav.username, dav.password);
+            auto o = optionsAt([&] { return wall; });
+            o.installation = installation;
+            o.compactAfter = 8;                                            // as Rill does it
+            return ReadLaterDevice(p.store, client, o, memory).sync();
+        };
+        const ReadLaterLocation location{"https://one.example/dav", "me", "ref", 1, 0};
+        QVERIFY(a.store.connectReadLater(location, "dev-a", "old home") && b.store.connectReadLater(location, "dev-b", "b"));
+        a.save(kOne, "One");
+        ReadLaterDevice::Memory memory;
+        for (auto* p : {&a, &b, &a, &b}) SYNCED(as(*p, p == &a ? "old home" : "b", p == &b ? &memory : nullptr));
+        a.save(kTwo, "Two"); a.highlight(kTwo, "quote", 3, "note");
+        // The segment lands, the head does not.
+        dav.before = [](const auto& request, const QString& path) -> std::optional<FakeWebDav::Response> {
+            if (request.method != "PUT" || !path.endsWith("head.json")) return std::nullopt;
+            FakeWebDav::Response r; r.status = 503;
+            return r;
+        };
+        QCOMPARE(as(a, "old home").failure.error, SyncError::Server);
+        dav.before = {};
+        QCOMPARE(a.store.readLaterUnsent(), 0);
+        QVERIFY(a.copyTo(moved.path()) && moved.open());
+        if (emptyLocation) {
+            QVERIFY(moved.store.disconnectReadLater() && b.store.disconnectReadLater());
+            dav.nodes = {{"", {true, {}, 0}}};
+            QVERIFY(moved.store.connectReadLater(location, "unused", "new home") && b.store.connectReadLater(location, "unused", "b"));
+        }
+        auto r = as(moved, "new home");
+        QVERIFY2(!r.failure && r.newDeviceId && r.waiting.isEmpty(), qPrintable(describe(r)));
+        r = as(b, "b", &memory);
+        QVERIFY2(!r.failure, qPrintable(describe(r)));
+        SAME(b.dump(), moved.dump());
+        QCOMPARE(b.dump().size(), 2);
+        QVERIFY(b.highlightId(kTwo, "quote"));
+        Peer c(&wall);
+        QVERIFY(c.open() && c.store.connectReadLater(location, "dev-c", "c"));
+        SYNCED(as(c, "c"));
+        SAME(c.dump(), moved.dump());
+    }
+
+    // A backup is restored at the same place while its files at the location are gone too. Its next edits
+    // must not go out under numbers that other devices have already seen.
+    void aRestoredBackupAtAnEmptiedLocationLosesNoNewEdit() {
+        qint64 wall = kStart;
+        FakeWebDav dav;
+        Peer a(&wall), b(&wall), restored(&wall);
+        QVERIFY(a.open() && b.open() && a.store.enableReadLaterSync("dev-a") && b.store.enableReadLaterSync("dev-b"));
+        a.save(kOne, "One");
+        SYNCED(syncPeer(a, dav, "sync", 8));
+        QVERIFY(a.copyTo(restored.path()));
+        for (int i = 0; i < 3; ++i) a.tag(kOne, QStringLiteral("before %1").arg(i));
+        SYNCED(syncPeer(a, dav, "sync", 8)); SYNCED(syncPeer(b, dav, "sync", 8));
+        dav.nodes = {{"", {true, {}, 0}}};
+        QVERIFY(restored.open());
+        for (int i = 0; i < 4; ++i) restored.tag(kOne, QStringLiteral("after %1").arg(i));
+        for (int round = 0; round < 2; ++round)
+            for (auto* p : {&restored, &b}) {
+                const auto r = syncPeer(*p, dav, "sync", 8);
+                QVERIFY2(!r.failure && r.waiting.isEmpty() && r.newDeviceId == !round, qPrintable(describe(r)));
+            }
+        SAME(restored.dump(), b.dump());
+        QCOMPARE(b.tags(kOne), (QStringList{"after 0", "after 1", "after 2", "after 3", "before 0", "before 1", "before 2"}));
+    }
+
+    // What a device took from others but never announced goes along to another location.
+    void readChangesFollowToANewLocation() {
+        qint64 wall = kStart;
+        FakeWebDav dav, next;
+        Peer a(&wall), b(&wall), c(&wall);
+        QVERIFY(a.open() && b.open() && c.open());
+        const ReadLaterLocation location{"https://one.example/dav", "me", "ref", 1, 0};
+        QVERIFY(a.store.connectReadLater(location, "dev-a", "a") && b.store.connectReadLater(location, "dev-b", "b") && c.store.connectReadLater(location, "dev-c", "c"));
+        a.save(kOne, "One");
+        SYNCED(syncPeer(a, dav, "sync", 8));
+        dav.before = [](const auto& request, const QString&) -> std::optional<FakeWebDav::Response> {
+            if (request.method != "PUT") return std::nullopt;
+            FakeWebDav::Response r; r.status = 507;
+            return r;
+        };
+        QCOMPARE(syncPeer(b, dav, "sync", 8).failure.error, SyncError::StorageFull);
+        QVERIFY(b.article(kOne));
+        QVERIFY(b.store.disconnectReadLater() && b.store.connectReadLater(location, "unused", "b"));
+        SYNCED(syncPeer(b, next, "sync", 8));
+        SYNCED(syncPeer(c, next, "sync", 8));
+        SAME(c.dump(), b.dump());
+        QCOMPARE(c.dump().size(), 1);
+    }
+
+    // One folder nobody can read: reported, and the rest goes on, the missing files included.
+    void aRefusedFolderHoldsUpNothingElse() {
+        qint64 wall = kStart;
+        FakeWebDav dav;
+        Peer a(&wall), b(&wall);
+        QVERIFY(a.open() && b.open() && a.store.enableReadLaterSync("dev-a") && b.store.enableReadLaterSync("dev-b"));
+        a.save(kOne, "One");
+        SYNCED(syncPeer(a, dav));
+        dav.put("devices/dev-x/head.json", "x");
+        QVERIFY(dav.nodes.removeIf([](auto it) { return it.key().startsWith("devices/dev-a/snap-") || it.key().startsWith("devices/dev-a/seg-"); }) > 0);
+        dav.before = [](const auto&, const QString& path) -> std::optional<FakeWebDav::Response> {
+            if (!path.startsWith("devices/dev-x")) return std::nullopt;
+            FakeWebDav::Response r; r.status = 403;
+            return r;
+        };
+        for (auto* p : {&a, &b}) {
+            const auto r = syncPeer(*p, dav);
+            QVERIFY2(!r.failure && r.waiting.size() == 1 && r.waiting[0].device == "dev-x", qPrintable(describe(r)));
+        }
+        SAME(b.dump(), a.dump());
+        QCOMPARE(storageProblem(dav, "dev-a"), QString());
+        // Its progress is unknown, so nothing it may still need is removed.
+        a.tag(kOne, "More");
+        QVERIFY(!syncPeer(a, dav).failure);
+        QVERIFY(!dav.names("devices/dev-a").filter("seg-").isEmpty());
+    }
+
+    // A library that no snapshot can hold says so as long as files are missing, and is not packed again
+    // at every sync.
+    void aLibraryTooLargeForASnapshotSaysSo() {
+        qint64 wall = kStart;
+        FakeWebDav dav;
+        Peer a(&wall);
+        QVERIFY(a.open() && a.store.enableReadLaterSync("dev-a"));
+        ReadLaterDevice::Memory memory;
+        const auto run = [&] {
+            WebDavClient client(dav.endpoint(), dav.username, dav.password);
+            auto o = optionsAt([&] { return wall; });
+            o.maxSnapshotBytes = 200;
+            return ReadLaterDevice(a.store, client, o, &memory).sync();
+        };
+        a.save(kOne, "One");
+        SYNCED(run());                                                     // its segments hold everything
+        QVERIFY(memory.snapshotTooLarge);
+        QVERIFY(dav.nodes.removeIf([](auto it) { return it.key().contains("/seg-"); }) > 0);
+        a.tag(kOne, "Still sent");
+        for (int i = 0; i < 2; ++i) QCOMPARE(run().failure.error, SyncError::TooLarge);
+        QCOMPARE(a.store.readLaterUnsent(), 0);
+    }
+
+    // nginx makes its ETags of the time in seconds and the size: two heads of one second look the same.
+    void headsOfTheSameSecondAreToldApart() {
+        qint64 wall = kStart;
+        FakeWebDav dav;
+        dav.etags = FakeWebDav::Etags::Seconds;
+        Peer a(&wall), b(&wall);
+        QVERIFY(a.open() && b.open() && a.store.enableReadLaterSync("dev-a") && b.store.enableReadLaterSync("dev-b"));
+        ReadLaterDevice::Memory memory;
+        int paused = 0;
+        const auto run = [&](Peer& p, ReadLaterDevice::Memory* m) {
+            WebDavClient client(dav.endpoint(), dav.username, dav.password);
+            auto o = optionsAt([&] { return wall; });
+            o.compactAfter = 1000;
+            o.pause = [&](int ms) { ++paused; QThread::msleep(ulong(ms)); };
+            return ReadLaterDevice(p.store, client, o, m).sync();
+        };
+        a.save(kOne, "One"); a.tag(kOne, "x0");
+        SYNCED(run(a, &memory));
+        for (int i = 1; i <= 3; ++i) {
+            SYNCED(run(b, nullptr));
+            a.tag(kOne, QStringLiteral("x%1").arg(i));
+            SYNCED(run(a, &memory));
+        }
+        SYNCED(run(b, nullptr));
+        QCOMPARE(b.tags(kOne), (QStringList{"x0", "x1", "x2", "x3"}));
+        QVERIFY(paused >= 3);
     }
 
     // What a hostile or broken device puts at the location stops that device only.
@@ -542,7 +728,7 @@ private slots:
         // It announces a path as its snapshot.
         dav.put("devices/dev-path/head.json",
                 readlater::encode("head", "dev-path", QJsonObject{{"seq", 1}, {"ctx", QJsonObject{}}, {"hlc", QJsonArray{0, 0}},
-                                                                  {"updated", kStart}, {"snapshot", "../dev-a/head.json"}}));
+                                                                  {"updated_ms", kStart}, {"snapshot", "../dev-a/head.json"}}));
         dav.takeLog();
         const auto r = syncPeer(b, dav);
         QVERIFY2(!r.failure && !r.newDeviceId, qPrintable(describe(r)));
@@ -552,11 +738,25 @@ private slots:
         SAME(b.dump(), a.dump());
         QVERIFY(b.everything() != before);
         QVERIFY(dav.takeLog().filter("..").isEmpty());
-        // Far too many devices: the first ones are read, and it says so.
-        for (int i = 0; i < ReadLaterDevice::kMaxDevices + 20; ++i) dav.nodes.insert(QStringLiteral("devices/x%1").arg(i, 4, 10, QChar('0')), {true, {}, 0});
-        const auto crowded = syncPeer(b, dav);
-        QVERIFY(!crowded.failure);
-        QVERIFY2(describe(crowded).contains("more than 200 devices"), qPrintable(describe(crowded)));
+        // Far too many devices: each sync reads some and says so, and in the end all were read.
+        for (int i = 0; i < 2 * ReadLaterDevice::kMaxDevices + 20; ++i) dav.nodes.insert(QStringLiteral("devices/x%1").arg(i, 4, 10, QChar('0')), {true, {}, 0});
+        Peer z(&wall);
+        QVERIFY(z.open() && z.store.enableReadLaterSync("z-last"));
+        z.save(kTwo, "Two");
+        QVERIFY(!syncPeer(z, dav, "publish").failure);
+        ReadLaterDevice::Memory memory;
+        for (int i = 0; i < 3; ++i) {
+            dav.takeLog();
+            const auto crowded = syncPeer(b, dav, "sync", 1, &memory);
+            QVERIFY(!crowded.failure);
+            QVERIFY2(describe(crowded).contains("one sync reads 200"), qPrintable(describe(crowded)));
+            QVERIFY(dav.takeLog().size() < 3 * ReadLaterDevice::kMaxDevices);
+        }
+        QVERIFY(b.article(kTwo));
+        // The text of another device's file is not passed on at any length.
+        dav.nodes.removeIf([](auto it) { return it.key().startsWith("devices/x"); });
+        dav.put("devices/dev-long/head.json", readlater::encode("head", QString(100'000, 'x'), QJsonObject{}));
+        for (const auto& w : syncPeer(b, dav).waiting) QVERIFY(w.message.size() <= 300);
     }
 
     // The server hands back something else than it was given: the files a snapshot replaces stay.

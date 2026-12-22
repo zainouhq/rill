@@ -1,4 +1,5 @@
 #pragma once
+#include <QElapsedTimer>
 #include <QHash>
 #include <QList>
 #include <QString>
@@ -22,6 +23,7 @@ class ReadLaterDevice {
 public:
     static constexpr qint64 kMaxHeadBytes = 1024 * 1024;
     static constexpr qint64 kMaxFileBytes = 32 * 1024 * 1024;        // a segment or a snapshot
+    static constexpr int kHeadIntervalMs = 1100;                     // see Options::pause
     static constexpr int kMaxDevices = 200;
 
     struct Options {
@@ -31,6 +33,10 @@ public:
         int compactAfter = 8;                           // own segments since the last snapshot
         qint64 retentionMs = readlater::kRetentionMs;
         qint64 maxSnapshotBytes = kMaxFileBytes;        // lower only in tests
+        // Waits on this thread, less when sync is cancelled, so that two heads of one length are at least
+        // headIntervalMs apart. Without it nothing waits.
+        std::function<void(int ms)> pause;
+        int headIntervalMs = kHeadIntervalMs;
     };
     // Files of another device that apply nothing for now, and why.
     struct Waiting {
@@ -39,13 +45,22 @@ public:
         QString message;
         bool operator==(const Waiting&) const = default;
     };
-    // Files already refused, by path and ETag: they are not fetched again until they change.
-    struct Memory { QHash<QString, std::pair<QString, Waiting>> refused; };
+    // What one run leaves for the next in the same process.
+    struct Memory {
+        // Files already refused, by path and ETag: they are not fetched again until they change.
+        QHash<QString, std::pair<QString, Waiting>> refused;
+        QElapsedTimer headWritten;       // since the last write of the own head, and how long that was
+        qsizetype headSize = 0;
+        qsizetype firstDevice = 0;       // where to go on when there are too many devices for one sync
+        bool snapshotTooLarge = false;
+    };
     struct Report {
         SyncFailure failure;             // what kept this run from finishing; other steps may still have run
         QList<Waiting> waiting;
         int applied = 0;                 // changes taken from other devices
-        bool newDeviceId = false;        // another installation used the old one
+        // This library goes on under a new device id: another installation uses the old one, or the
+        // files under it are gone and a restored backup could not tell what they held.
+        bool newDeviceId = false;
         bool compacted = false;
     };
 
@@ -76,6 +91,7 @@ private:
     void settlePendingSnapshot();
     void writeHead();
     void checkOwnHead();
+    [[noreturn]] void ownHeadGone();
     void checkOwnSegments(qint64 first, const QString& next, const QSet<QString>& names);
     QSet<QString> listOwn(bool prepare);
     void reconcile(const QSet<QString>& names);

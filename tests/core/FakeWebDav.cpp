@@ -1,4 +1,5 @@
 #include "FakeWebDav.h"
+#include <QDateTime>
 #include <QUrl>
 
 namespace {
@@ -21,6 +22,7 @@ void FakeWebDav::init() {
 }
 
 QString FakeWebDav::etag(const Node& node) const {
+    if (etags == Etags::Seconds) return QStringLiteral("\"%1-%2\"").arg(node.seconds, 0, 16).arg(node.data.size(), 0, 16);
     const auto value = QStringLiteral("\"v%1\"").arg(node.version);
     return etags == Etags::Missing ? QString() : etags == Etags::Weak ? "W/" + value : value;
 }
@@ -74,7 +76,7 @@ FakeWebDav::Response FakeWebDav::serve(const Request& request, const QString& pa
         if (!nodes.value(parentOf(path)).folder) return status(409);
         if (honorsIfNoneMatch && noneMatch == "*" && exists) return status(412);
         if (honorsIfMatch && !condition.isEmpty() && (!exists || condition != etag(*node) || condition.startsWith("W/"))) return status(412);
-        nodes.insert(path, {false, request.body, ++m_version});
+        nodes.insert(path, {false, request.body, ++m_version, QDateTime::currentSecsSinceEpoch()});
         auto r = status(exists ? 204 : 201);
         if (etagOnPut && etags != Etags::Missing) r.headers.insert("ETag", etag(nodes.value(path)));
         return r;

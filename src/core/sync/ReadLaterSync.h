@@ -48,6 +48,7 @@ public:
         int pollMs = 5 * 60'000;
         int changeMs = 10'000;                          // from a change here to sending it
         int retryMs = 30'000, retryMaxMs = 60 * 60'000; // doubles with every failure in a row
+        int headMs = ReadLaterDevice::kHeadIntervalMs;  // between two heads of one length
     };
     using Done = std::function<void(const SyncFailure&)>;
 
@@ -55,7 +56,9 @@ public:
     static QString installationOf(const QString& databasePath);
 
     explicit ReadLaterSync(Store& store, std::shared_ptr<Keyring> keys = platformKeyring(), QObject* parent = nullptr);
-    // Ends a running job and waits for it: no request outlives this object.
+    // Ends a running job and waits for it: no request outlives this object. A call to the keyring
+    // cannot be ended, only waited for (at most half a minute). A password still to be removed after
+    // disconnectLocation() is removed here.
     ~ReadLaterSync() override;
 
     // Goes on with a connection made earlier. Call once the library is open.
@@ -71,14 +74,16 @@ public:
     void connectTo(const QString& endpoint, const QString& username, const QByteArray& password, Done done);
     // A new password for the same location and user, checked before it is stored.
     void signIn(const QByteArray& password, Done done);
-    // Ends a running or queued preview, connectTo or signIn: its callback answers Cancelled, or the
-    // result when it was over already.
+    // Ends a running or queued preview, connectTo or signIn: its callback answers Cancelled, and a
+    // connection just made is undone.
     void cancelRequest();
     // Now, whatever the timing says; also tries a refused password again.
     void syncNow();
     // Ends a running request, forgets the location and removes the password. When it returns, nothing
     // is sent any more. The library, its unsent changes and the files at the location stay; connecting
-    // again goes on where this stopped. `done` tells whether the password is gone.
+    // again goes on where this stopped. A connection being made is ended too. `done` tells whether the
+    // password is gone. If the library cannot be written the connection stays, without a next sync, and
+    // this can be called again.
     void disconnectLocation(Done done = {});
 
     void setTiming(const Timing& timing) { m_timing = timing; }
@@ -94,11 +99,11 @@ private:
     using CancelFlag = WebDavClient::CancelFlag;
     struct Job {
         std::function<void(const CancelFlag&)> work;    // on the worker
-        std::function<void()> done;                     // back here, always, unless this object is gone
-        bool request = false;                           // a preview, connectTo or signIn
+        std::function<void(bool cancelled)> done;       // back here, always, unless this object is gone
+        enum Kind { Request, Sync, Cleanup } kind;      // Request: a preview, connectTo or signIn
         CancelFlag cancel = std::make_shared<std::atomic_bool>(false);
     };
-    void enqueue(bool request, std::function<void(const CancelFlag&)> work, std::function<void()> done);
+    void enqueue(Job::Kind kind, std::function<void(const CancelFlag&)> work, std::function<void(bool cancelled)> done);
     void runNext();
     void cancelJobs();
     std::shared_ptr<Store> openLibrary() const;
@@ -122,6 +127,8 @@ private:
     SyncFailure m_failure;
     QList<ReadLaterDevice::Waiting> m_waiting;
     bool m_newDeviceId = false, m_syncQueued = false, m_again = false;
+    int m_connecting = 0;                               // calls of connectTo() without an answer yet
+    QList<Done> m_undone;                               // told once the cancelled ones have been undone
     int m_failures = 0;                                 // in a row
     QTimer m_timer, m_changed;
     qint64 m_nextAttempt = 0;

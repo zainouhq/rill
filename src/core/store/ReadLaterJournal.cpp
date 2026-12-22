@@ -6,6 +6,7 @@
 //   tables, also in one transaction.
 // The two directions agree by construction: after either one, the tables show exactly the merged
 // view, so the journal finds no difference to send back.
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QJsonDocument>
 #include <QSqlError>
@@ -987,7 +988,10 @@ bool Store::replaceReadLaterDevice(const QString& deviceId, const QString& insta
         self->pendingSnapshot.clear();
         self->headEtag.clear();
         self->headWritten = false;
-        self->headDirty = true;          // snapshotDue stays: files still missing there are still missing
+        self->headDirty = true;
+        // What was published under the old id may not be at this location, or not announced: a head
+        // that was never written is never written now. A snapshot under the new id has all of it.
+        self->snapshotDue = true;
         ok = ok && saveReadLaterDevice(*self);
     }
     return endBulk(ok) && ok;
@@ -1017,7 +1021,16 @@ bool Store::connectReadLater(const ReadLaterLocation& location, const QString& d
         // published is true wherever it goes, and files missing at this location are written again.
         self->headEtag.clear();
         self->headDirty = true;
-        ok = saveReadLaterDevice(*self);
+        if (!self->headWritten) {
+            // It never got as far as announcing anything. What it took from other devices may have come
+            // from another location than this one, where nothing else would bring it.
+            QSqlQuery others(m_db);
+            others.prepare("SELECT EXISTS(SELECT 1 FROM readlater_sync_context WHERE device != ?)");
+            others.addBindValue(self->device);
+            ok = exec(others, "connectReadLater/context") && others.next();
+            self->snapshotDue |= ok && others.value(0).toBool();
+        }
+        ok = ok && saveReadLaterDevice(*self);
     }
     if (ok) {
         QSqlQuery heads(m_db), put(m_db);
@@ -1099,8 +1112,23 @@ bool Store::dismissReadLaterNote(const QString& url, const QString& highlightId)
     return endBulk(ok) && dismissed;
 }
 
-bool Store::removeSavedItem(qint64 articleId) {
+std::optional<QString> Store::savedItemNotes(qint64 articleId) const {
+    const auto rows = highlights(articleId);
+    if (!rows) return std::nullopt;
+    QStringList parts;
+    for (const auto& h : *rows) parts << h.uid + u' ' + QString::number(h.note.size()) + u' ' + h.note;
+    parts.sort();
+    return QString::fromLatin1(QCryptographicHash::hash(parts.join(u'\n').toUtf8(), QCryptographicHash::Sha256).toHex());
+}
+
+bool Store::removeSavedItem(qint64 articleId, const std::optional<QString>& shown, bool* changed) {
+    if (changed) *changed = false;
     if (!beginBulk(true)) return false;
+    if (shown && savedItemNotes(articleId) != shown) {
+        if (changed) *changed = true;
+        endBulk(true);
+        return false;
+    }
     QSqlQuery drop(m_db);
     drop.prepare("DELETE FROM articles WHERE id = ? AND id IN (SELECT article_id FROM saved_items)");
     drop.addBindValue(articleId);

@@ -264,7 +264,16 @@ private slots:
             return std::optional(answer(200, qCompress(QByteArray(10'000'000, 'x')).mid(4), {{"Content-Encoding", "deflate"}}));
         };
         const auto packed = c.get("a.json", 100'000);
-        QVERIFY(packed.failure || packed.data.size() <= 100'000);
+        QVERIFY(!packed.failure);
+        QCOMPARE(packed.data, qCompress(QByteArray(10'000'000, 'x')).mid(4));
+        // An error page of any length is still the error it comes with.
+        for (int status : {401, 429, 507}) {
+            dav.before = [status](const Request&, const QString&) { return std::optional(answer(status, QByteArray(300 * 1024, 'x'), {{"Retry-After", "9"}})); };
+            for (const auto& f : {c.put("a.json", "x", {}).failure, c.get("a.json", 1000).failure, c.remove("a.json")}) {
+                ERROR(f, failureForStatus(status).error);
+                QCOMPARE(f.retryAfter, 9);
+            }
+        }
     }
 
     void silenceAndDrip() {

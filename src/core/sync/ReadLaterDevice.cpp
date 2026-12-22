@@ -51,6 +51,17 @@ bool endsRun(SyncError e) {
     }
 }
 
+// Failures that concern the files asked for and will most likely be the same next time.
+bool concernsFiles(SyncError e) {
+    switch (e) {
+    case SyncError::Forbidden: case SyncError::MissingFolder: case SyncError::Locked: case SyncError::NotWebDav:
+    case SyncError::TooLarge: case SyncError::Malformed: case SyncError::Refused:
+        return true;
+    default:
+        return false;
+    }
+}
+
 }
 
 ReadLaterDevice::ReadLaterDevice(Store& store, ReadLaterTransport& transport, Options options, Memory* memory)
@@ -70,7 +81,7 @@ QString ReadLaterDevice::path(const QString& name, const QString& device) const 
 }
 
 void ReadLaterDevice::wait(const QString& device, Refusal refusal, const QString& message) {
-    const Waiting w{device, refusal, message};
+    const Waiting w{device, refusal, message.left(300)};     // some of it is the other device's text
     if (!m_report.waiting.contains(w)) m_report.waiting << w;
 }
 
@@ -85,7 +96,7 @@ void ReadLaterDevice::refuse(const QString& device, const QString& path, const Q
     wait(device, refusal, message);
     // Time or another file settles these two; the same bytes settle nothing else.
     if (!etag.isEmpty() && refusal != Refusal::Ahead && refusal != Refusal::Gap)
-        m_memory.refused.insert(path, {etag, {device, refusal, message}});
+        m_memory.refused.insert(path, {etag, {device, refusal, message.left(300)}});
 }
 
 // ---- runs -----------------------------------------------------------------------------------------
@@ -134,6 +145,7 @@ ReadLaterDevice::Report ReadLaterDevice::sync() {
         // Other devices refuse ops dated over a day ahead, and everything this device writes after
         // them. Unsent they can wait here; once published they would hold back later edits too.
         const auto clock = state().clock;
+        bool unsent = false;
         const bool ahead = clock.ms > m_options.now() + kMaxClockAheadMs;
         if (ahead) {
             m_report.failure = failure(SyncError::ClockAhead, QStringLiteral("This device's clock was ahead when it made its latest changes. "
@@ -145,17 +157,19 @@ ReadLaterDevice::Report ReadLaterDevice::sync() {
             } catch (const Stop& stop) {
                 if (endsRun(stop.failure.error)) throw;
                 m_report.failure = stop.failure;
+                unsent = true;
             }
         }
         pullAll();
-        if (ahead || m_report.failure) return;
+        // Another device's unreadable folder is no reason to leave this one's files incomplete.
+        if (ahead || unsent) return;
         const auto s = state();
         qint64 since = 0;
         if (m_ownNames) {
             const qint64 covered = parseSnapshotName(s.snapshot).value_or(0);
             for (const auto& [first, last] : segmentsIn(m_ownNames->values())) since += last > covered;
         }
-        if (s.snapshotDue || since >= m_options.compactAfter) compactAll();
+        if (s.snapshotDue || (since >= m_options.compactAfter && !m_memory.snapshotTooLarge)) compactAll();
     }, true);
 }
 
@@ -178,9 +192,10 @@ QSet<QString> ReadLaterDevice::listOwn(bool prepare) {
     QSet<QString> names;
     for (auto it = listing.entries.cbegin(); it != listing.entries.cend(); ++it)
         if (!it->folder) names.insert(it.key());
+    if (listing.missing && state().headWritten) ownHeadGone();
     if (!listing.missing) reconcile(names);
     const auto s = state();
-    if (!s.snapshotDue && (s.headWritten || s.published > 0) && (listing.missing || !holdsPublished(names, s))) {
+    if (!s.snapshotDue && (listing.missing ? s.published > 0 : !holdsPublished(names, s))) {
         qCWarning(rillSync) << "Read Later sync: files of this device are missing at the location; a snapshot replaces them";
         saved(m_store.markReadLaterFilesLost());
     }
@@ -281,12 +296,22 @@ void ReadLaterDevice::checkOwnHead() {
     const auto s = state();
     const auto got = m_transport.get(path(kHead), kMaxHeadBytes, s.headEtag);
     check(got.failure);
-    if (got.missing && s.headWritten && !s.snapshotDue) saved(m_store.markReadLaterFilesLost());
+    if (got.missing && s.headWritten) ownHeadGone();
     if (got.missing || got.notModified) return;
     const auto head = decodeHead(got.data, m_device);
     if (head.refusal == Refusal::Newer) throw OtherInstallation{head.error};
     if (head.ok() && head.head.seq > s.published)
         throw OtherInstallation{QStringLiteral("the head on the storage is at %1, this library at %2").arg(head.head.seq).arg(s.published)};
+}
+
+// The own head says how far this device id has got. Without it a restored backup cannot be told from
+// the library that wrote it: it would publish new edits under numbers other devices have already seen
+// and lose them everywhere. So the id ends here, and a snapshot under a new one brings everything back.
+void ReadLaterDevice::ownHeadGone() {
+    const auto location = m_transport.list({});
+    check(location.failure);
+    if (location.missing) throw Stop{failure(SyncError::MissingFolder, QStringLiteral("The sync folder is not on the server."))};
+    throw OtherInstallation{QStringLiteral("the files of this device are gone from the location")};
 }
 
 void ReadLaterDevice::checkOwnSegments(qint64 first, const QString& next, const QSet<QString>& names) {
@@ -329,6 +354,10 @@ void ReadLaterDevice::writeHead() {
     using Condition = ReadLaterTransport::Condition;
     ReadLaterTransport::Written put;
     put.conflict = true;
+    // Some servers make an ETag of the time in seconds and the size. Two heads of one length within a
+    // second would then share theirs, and a reader that got the first would never fetch the second.
+    if (m_options.pause && m_memory.headWritten.isValid() && m_memory.headSize == data.size())
+        if (const qint64 left = m_options.headIntervalMs - m_memory.headWritten.elapsed(); left > 0) m_options.pause(int(left));
     if (strong(s.headEtag)) put = m_transport.put(path(kHead), data, {Condition::Match, s.headEtag});
     else if (!s.headWritten) put = m_transport.put(path(kHead), data, {Condition::OnlyNew, {}});
     check(put.failure);
@@ -353,6 +382,8 @@ void ReadLaterDevice::writeHead() {
         check(put.failure);
         if (put.conflict) throw Stop{failure(SyncError::Refused, QStringLiteral("A sync file changed while it was being replaced."))};
     }
+    m_memory.headWritten.start();
+    m_memory.headSize = data.size();
     saved(m_store.setReadLaterHeadWritten(put.etag));
 }
 
@@ -413,7 +444,8 @@ void ReadLaterDevice::pullAll() {
         const auto s = state();
         const bool here = listing.entries.contains(m_device);
         m_folder = here;
-        if (!here && !s.snapshotDue && (s.headWritten || s.published > 0)) {
+        if (!here && s.headWritten) ownHeadGone();
+        if (!here && !s.snapshotDue && s.published > 0) {
             qCWarning(rillSync) << "Read Later sync: this device's folder is missing at the location; a snapshot replaces it";
             saved(m_store.markReadLaterFilesLost());
         }
@@ -429,7 +461,10 @@ void ReadLaterDevice::pullAll() {
         if (it->folder && it.key() != m_device && validDeviceId(it.key())) devices << it.key();
     devices.sort();
     if (devices.size() > kMaxDevices) {
-        wait(devices.at(kMaxDevices), Refusal::Invalid, QStringLiteral("There are more than %1 devices; the rest are not read.").arg(kMaxDevices));
+        wait({}, Refusal::Invalid, QStringLiteral("There are %1 devices; one sync reads %2 of them.").arg(devices.size()).arg(kMaxDevices));
+        // Others each time: the ones left out may be those in use.
+        const auto from = std::exchange(m_memory.firstDevice, (m_memory.firstDevice + kMaxDevices) % devices.size()) % devices.size();
+        std::rotate(devices.begin(), devices.begin() + from, devices.end());
         devices.resize(kMaxDevices);
     }
     for (const QString& device : devices) {
@@ -438,7 +473,8 @@ void ReadLaterDevice::pullAll() {
         } catch (const Stop& stop) {
             // This device's files wait for the next sync, the others still apply.
             if (endsRun(stop.failure.error) || (stop.failure.error == SyncError::Timeout && ++m_timeouts > 1)) throw;
-            if (!m_report.failure) m_report.failure = stop.failure;
+            if (concernsFiles(stop.failure.error)) wait(device, Refusal::Invalid, stop.failure.message);
+            else if (!m_report.failure) m_report.failure = stop.failure;
         }
     }
     if (state().headDirty) writeHead();
@@ -570,6 +606,10 @@ void ReadLaterDevice::settlePendingSnapshot() {
 
 void ReadLaterDevice::compactAll() {
     settlePendingSnapshot();
+    const auto tooLarge = [] {
+        return Stop{failure(SyncError::TooLarge, QStringLiteral("This library is too large to be written to the sync folder as a whole, so other devices may miss part of it."))};
+    };
+    if (m_memory.snapshotTooLarge) throw tooLarge();          // not made again before the next start
     std::optional<ReadLaterOutgoing> snapshot;
     for (int attempt = 0; attempt < 3 && !snapshot; ++attempt) {
         publishAll();                                     // a snapshot covers only published ops
@@ -579,6 +619,8 @@ void ReadLaterDevice::compactAll() {
     if (!snapshot) return;                                // edits keep coming: the next sync tries again
     if (snapshot->data.isEmpty()) {
         qCWarning(rillSync) << "Read Later sync: the library is too large for a snapshot; its segments stay";
+        m_memory.snapshotTooLarge = true;                 // making it again costs as much as making it
+        if (state().snapshotDue) throw tooLarge();
         return;
     }
     if (!m_folder) listOwn(true);
@@ -617,7 +659,7 @@ void ReadLaterDevice::removeCovered(const QString& snapshot, const QByteArray& d
     for (auto it = listing.entries.cbegin(); it != listing.entries.cend(); ++it) {
         if (!it->folder || it.key() == m_device || !validDeviceId(it.key())) continue;
         const auto got = m_transport.get(path(kHead, it.key()), kMaxHeadBytes);
-        if (got.failure.error != SyncError::TooLarge) check(got.failure);
+        if (!concernsFiles(got.failure.error)) check(got.failure);
         if (got.missing) continue;
         const auto head = got.failure ? DecodedHead{} : decodeHead(got.data, it.key());
         if (got.failure || !head.ok()) { lowest = 0; continue; }          // no telling what it has applied
@@ -660,10 +702,13 @@ void readLaterPreview(const Store& store, ReadLaterTransport& transport, qint64 
     for (auto it = listing.entries.cbegin(); it != listing.entries.cend(); ++it)
         if (it->folder && validDeviceId(it.key())) devices << it.key();
     devices.sort();
-    devices.resize(std::min<qsizetype>(devices.size(), ReadLaterDevice::kMaxDevices));
+    if (devices.size() > ReadLaterDevice::kMaxDevices) {
+        out.waiting << ReadLaterDevice::Waiting{{}, Refusal::Invalid, QStringLiteral("There are %1 devices; only %2 were counted.").arg(devices.size()).arg(ReadLaterDevice::kMaxDevices)};
+        devices.resize(ReadLaterDevice::kMaxDevices);
+    }
     for (const QString& device : devices) {
         const QString folder = kDevices + u'/' + device;
-        const auto wait = [&](Refusal refusal, const QString& message) { out.waiting << ReadLaterDevice::Waiting{device, refusal, message}; };
+        const auto wait = [&](Refusal refusal, const QString& message) { out.waiting << ReadLaterDevice::Waiting{device, refusal, message.left(300)}; };
         const auto files = transport.list(folder);
         if (files.failure) { out.failure = files.failure; return; }
         if (!self || self->device != device) ++out.devices;

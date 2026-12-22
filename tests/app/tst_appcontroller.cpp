@@ -4493,7 +4493,13 @@ private slots:
         QCOMPARE(details.value("highlights").toInt(), 2);
         QCOMPARE(details.value("notes").toInt(), 1);
 
-        QCOMPARE(e.c.removeSavedArticle(gone), QString());
+        // Confirmed for what was shown: a note that arrived meanwhile keeps the article.
+        const auto shown = details.value("shown").toString();
+        QVERIFY(!shown.isEmpty());
+        QVERIFY(e.store.setHighlightNote(second.value("id").toLongLong(), "From elsewhere", 2));
+        QVERIFY(e.c.removeSavedArticle(gone, shown).contains("changed meanwhile"));
+        QCOMPARE(e.store.articles({ViewKind::ReadLater}).size(), 2);
+        QCOMPARE(e.c.removeSavedArticle(gone, e.c.savedArticle(gone).value("shown").toString()), QString());
         QCOMPARE(e.store.articles({ViewKind::ReadLater}).size(), 1);
         QCOMPARE(e.c.tags().first().toMap().value("items").toInt(), 0);
         QCOMPARE(cache.imageCount(), 1);                 // the image the other page shows stays

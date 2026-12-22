@@ -13,6 +13,7 @@ namespace rill {
 namespace {
 
 SyncFailure failure(SyncError error, const char* message) { return {error, 0, 0, QString::fromUtf8(message)}; }
+SyncFailure stopped() { return failure(SyncError::Cancelled, "Sync was stopped."); }
 SyncFailure localFailure() {
     return failure(SyncError::LocalWrite, "The library could not be read or written. Check that the disk is not full.");
 }
@@ -52,12 +53,14 @@ ReadLaterSync::ReadLaterSync(Store& store, std::shared_ptr<Keyring> keys, QObjec
 ReadLaterSync::~ReadLaterSync() {
     for (const auto& job : std::as_const(m_jobs)) *job.cancel = true;
     if (m_thread) m_thread->wait();
+    for (const auto& job : std::as_const(m_jobs).sliced(m_thread ? 1 : 0))
+        if (job.kind == Job::Cleanup) job.work(job.cancel);
 }
 
 // ---- jobs -----------------------------------------------------------------------------------------
 
-void ReadLaterSync::enqueue(bool request, std::function<void(const CancelFlag&)> work, std::function<void()> done) {
-    m_jobs << Job{std::move(work), std::move(done), request};
+void ReadLaterSync::enqueue(Job::Kind kind, std::function<void(const CancelFlag&)> work, std::function<void(bool cancelled)> done) {
+    m_jobs << Job{std::move(work), std::move(done), kind};
     runNext();
 }
 
@@ -70,7 +73,8 @@ void ReadLaterSync::runNext() {
         m_thread->deleteLater();
         m_thread = nullptr;
         const QPointer<ReadLaterSync> self(this);
-        m_jobs.takeFirst().done();              // which may delete this object
+        const Job over = m_jobs.takeFirst();
+        over.done(*over.cancel);                // which may delete this object
         if (self) runNext();
     });
     m_thread->start();
@@ -80,12 +84,16 @@ void ReadLaterSync::runNext() {
 // looks at the flag before each one, and one under way is over within its poll interval. The wait is
 // bounded only because a keyring may be waiting for its owner, which comes before any request.
 void ReadLaterSync::cancelJobs() {
-    for (const auto& job : std::as_const(m_jobs)) *job.cancel = true;
-    if (m_thread) m_thread->wait(2000);
+    bool running = m_thread;
+    for (const auto& job : std::as_const(m_jobs)) {
+        if (job.kind != Job::Cleanup) *job.cancel = true;
+        else if (&job == &m_jobs.constFirst()) running = false;      // nothing to wait for
+    }
+    if (running) m_thread->wait(2000);
 }
 
 void ReadLaterSync::cancelRequest() {
-    for (const auto& job : std::as_const(m_jobs)) if (job.request) *job.cancel = true;
+    for (const auto& job : std::as_const(m_jobs)) if (job.kind == Job::Request) *job.cancel = true;
 }
 
 // A connection for the worker, whose changes reach everything that listens to the library here.
@@ -165,7 +173,7 @@ void ReadLaterSync::preview(const QString& endpoint, const QString& username, co
                             std::function<void(const ReadLaterPreview&)> done) {
     auto out = std::make_shared<ReadLaterPreview>();
     if ((out->failure = usable())) return done(*out);
-    enqueue(true, [=, this](const CancelFlag& cancel) {
+    enqueue(Job::Request, [=, this](const CancelFlag& cancel) {
         WebDavClient client(endpoint, username, password, cancel);
         client.setLimits(m_limits);
         const auto probe = client.probe();
@@ -175,7 +183,10 @@ void ReadLaterSync::preview(const QString& endpoint, const QString& username, co
         const auto library = openLibrary();
         if (!library) { out->failure = localFailure(); return; }
         readLaterPreview(*library, client, m_clock(), *out);
-    }, [=] { done(*out); });
+    }, [=](bool cancelled) {
+        if (cancelled && !out->failure) out->failure = stopped();
+        done(*out);
+    });
 }
 
 void ReadLaterSync::connectTo(const QString& endpoint, const QString& username, const QByteArray& password, Done done) {
@@ -185,7 +196,8 @@ void ReadLaterSync::connectTo(const QString& endpoint, const QString& username, 
     auto location = std::make_shared<ReadLaterLocation>();
     location->username = username;
     location->secretRef = randomId();
-    enqueue(true, [=, this](const CancelFlag& cancel) {
+    ++m_connecting;
+    enqueue(Job::Request, [=, this](const CancelFlag& cancel) {
         WebDavClient client(endpoint, username, password, cancel);
         client.setLimits(m_limits);
         const auto probe = client.probe();
@@ -194,7 +206,7 @@ void ReadLaterSync::connectTo(const QString& endpoint, const QString& username, 
         location->endpoint = probe.endpoint;
         location->connectedAt = m_clock() / 1000;
         const auto library = openLibrary();
-        if (*cancel) { *result = failure(SyncError::Cancelled, "Sync was stopped."); return; }
+        if (*cancel) { *result = stopped(); return; }
         // Two connections at once, or another process: the first one stays, with its password.
         if (library && library->readLaterLocation()) { *result = failure(SyncError::Refused, "This library is connected already."); return; }
         // The library first: stopped in between, this is a connection that asks to sign in, not a
@@ -203,7 +215,13 @@ void ReadLaterSync::connectTo(const QString& endpoint, const QString& username, 
         if (m_keys->write(slot(*location), password)) return;
         library->disconnectReadLater();
         *result = failure(SyncError::NoCredential, "The system keyring did not store the password, so sync stays off.");
-    }, [=, this] {
+    }, [=, this](bool cancelled) {
+        --m_connecting;
+        if (!*result && cancelled) {
+            // It was made in the moment before: undone the same way as any other.
+            m_location = *location;
+            return disconnectLocation([=](const SyncFailure& f) { done(f ? f : stopped()); });
+        }
         if (!*result) {
             m_location = *location;
             m_memory = std::make_shared<ReadLaterDevice::Memory>();
@@ -214,23 +232,26 @@ void ReadLaterSync::connectTo(const QString& endpoint, const QString& username, 
             setState(State::Idle);
             sync();
         }
+        const auto undone = m_connecting ? QList<Done>{} : std::exchange(m_undone, {});
         done(*result);
+        for (const auto& tell : undone) tell({});
     });
 }
 
 void ReadLaterSync::signIn(const QByteArray& password, Done done) {
     if (!m_location) return done(failure(SyncError::Refused, "Sync is off."));
     auto result = std::make_shared<SyncFailure>();
-    enqueue(true, [=, this, location = *m_location](const CancelFlag& cancel) {
+    enqueue(Job::Request, [=, this, location = *m_location](const CancelFlag& cancel) {
         WebDavClient client(location.endpoint, location.username, password, cancel);
         client.setLimits(m_limits);
         if ((*result = client.probe().failure)) return;
-        if (*cancel) { *result = failure(SyncError::Cancelled, "Sync was stopped."); return; }
+        if (*cancel) { *result = stopped(); return; }
         // Not every keyring replaces an entry in place.
         m_keys->remove(slot(location));
         if (!m_keys->write(slot(location), password))
             *result = failure(SyncError::NoCredential, "The system keyring did not store the password.");
-    }, [=, this, ref = m_location->secretRef] {
+    }, [=, this, ref = m_location->secretRef](bool cancelled) {
+        if (cancelled && !*result) *result = stopped();
         if (!*result && m_location && m_location->secretRef == ref) {
             m_failure = {};
             m_failures = 0;
@@ -243,18 +264,32 @@ void ReadLaterSync::signIn(const QByteArray& password, Done done) {
 
 void ReadLaterSync::disconnectLocation(Done done) {
     if (!done) done = [](const SyncFailure&) {};
-    if (!m_location) return done({});
     cancelJobs();
+    if (!m_location) {
+        if (!m_connecting) return done({});
+        m_undone << done;                       // connectTo() is on its way back, and undoes itself
+        return;
+    }
+    if (!m_store.disconnectReadLater()) {
+        m_failure = localFailure();
+        m_timer.stop();
+        m_nextAttempt = 0;
+        setState(State::Waiting);
+        const auto undone = std::exchange(m_undone, {});
+        done(m_failure);
+        for (const auto& tell : undone) tell(localFailure());
+        return;
+    }
     const auto location = *std::exchange(m_location, std::nullopt);
-    const bool forgotten = m_store.disconnectReadLater();
-    m_failure = forgotten ? SyncFailure{} : localFailure();
+    m_failure = {};
     m_waiting.clear();
     setState(State::Off);
     auto removed = std::make_shared<bool>(false);
-    enqueue(false, [=, this](const CancelFlag&) { *removed = m_keys->remove(slot(location)); }, [=] {
-        done(!forgotten ? localFailure()
-             : *removed ? SyncFailure{}
-                        : failure(SyncError::NoCredential, "Sync is off, but the system keyring did not remove the password."));
+    enqueue(Job::Cleanup, [=, this](const CancelFlag&) { *removed = m_keys->remove(slot(location)); }, [=, this](bool) {
+        const auto f = *removed ? SyncFailure{} : failure(SyncError::NoCredential, "Sync is off, but the system keyring did not remove the password.");
+        const auto undone = std::exchange(m_undone, {});
+        done(f);
+        for (const auto& tell : undone) tell(f);
     });
 }
 
@@ -276,7 +311,7 @@ void ReadLaterSync::sync() {
     setState(State::Syncing);
     auto report = std::make_shared<ReadLaterDevice::Report>();
     auto gone = std::make_shared<bool>(false);
-    enqueue(false, [=, this, location = *m_location, memory = m_memory](const CancelFlag& cancel) {
+    enqueue(Job::Sync, [=, this, location = *m_location, memory = m_memory, headMs = m_timing.headMs](const CancelFlag& cancel) {
         const auto library = openLibrary();
         if (!library) { report->failure = localFailure(); return; }
         // Another process may have turned sync off.
@@ -293,10 +328,15 @@ void ReadLaterSync::sync() {
         options.installation = m_installation;
         options.now = m_clock;
         options.newDeviceId = randomId;
+        options.headIntervalMs = headMs;
+        options.pause = [cancel](int ms) {
+            for (; ms > 0 && !*cancel; ms -= WebDavClient::kCancelPollMs) QThread::msleep(WebDavClient::kCancelPollMs);
+        };
         *report = ReadLaterDevice(*library, client, std::move(options), memory.get()).sync();
         if (!report->failure) library->setReadLaterSynced(m_clock() / 1000);
-    }, [=, this, ref = m_location->secretRef] {
+    }, [=, this, ref = m_location->secretRef](bool cancelled) {
         m_syncQueued = false;
+        if (cancelled) { m_again = false; return; }         // by disconnectLocation(), which said what is next
         if (!m_location || m_location->secretRef != ref) return;        // turned off meanwhile
         if (*gone) {
             m_location.reset();

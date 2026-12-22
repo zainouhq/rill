@@ -58,6 +58,7 @@ ApplicationWindow {
     property string confirmAction: ""                         // what the open confirm dialog does: "markAllRead" | "removeAccount" | "deleteSaved"
     property var confirmAccountId: 0
     property var confirmArticleId: 0
+    property string confirmShown: ""         // the highlights and notes the delete prompt counted
 
     // The article's web page in the article pane (Right from the list). In three-pane mode it hides
     // the accounts pane and sidebar for as long as it is open, without touching accountsVisible or
@@ -587,6 +588,7 @@ ApplicationWindow {
             .map(l => l[0] + " " + l[1] + (l[0] === 1 ? "" : "s"))
         confirmAction = "deleteSaved"
         confirmArticleId = d.id
+        confirmShown = d.shown
         confirm.message = "Delete “" + title + "” from Read Later?"
             + (d.tags < 0 || d.highlights < 0 ? " Any tags, highlights and notes on it will be deleted too."
                : lost.length ? " Its " + lost.join(", ").replace(/, ([^,]*)$/, " and $1") + " will be deleted too." : "")
@@ -596,7 +598,7 @@ ApplicationWindow {
     function deleteSaved(id) {
         const open = String(id) === String(currentArticleId)
         const next = open ? articleList.neighborOf(id) : 0
-        const error = App.removeSavedArticle(id)
+        const error = App.removeSavedArticle(id, confirmShown)
         if (error) { App.toast(error); return }
         if (!open) return
         // Shown as a selection, without marking it read: deleting one article says nothing about the next.

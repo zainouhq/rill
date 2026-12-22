@@ -80,7 +80,7 @@ private:
             return false;
         }
         if (tool.exitStatus() != QProcess::NormalExit || tool.exitCode() != 0) return false;
-        if (command == "lookup") *key = tool.readAllStandardOutput().trimmed();
+        if (command == "lookup") *key = tool.readAllStandardOutput();     // exactly as stored
         return true;
     }
     enum class Match { Unknown, Missing, Locked, Unlocked };

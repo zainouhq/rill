@@ -186,7 +186,7 @@ WebDavClient::Reply WebDavClient::send(const QByteArray& verb, const QString& pa
     deadline.start(transfer ? m_limits.transferMs : m_limits.deadlineMs);
     if (m_cancel) poll.start(kCancelPollMs);
     if (!reply->isFinished()) loop.exec();
-    if (!tooLarge) collect();
+    if (!tooLarge && reply->isOpen()) collect();        // an ended one is closed
 
     out.status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     const auto error = reply->error();
@@ -194,7 +194,7 @@ WebDavClient::Reply WebDavClient::send(const QByteArray& verb, const QString& pa
     if (stopped) out.failure = failure(SyncError::Cancelled, QStringLiteral("Sync was stopped."));
     else if (tls || error == QNetworkReply::SslHandshakeFailedError)
         out.failure = failure(SyncError::Tls, QStringLiteral("The server's certificate could not be verified, so nothing was sent."));
-    else if (tooLarge) out.failure = failure(SyncError::TooLarge, QStringLiteral("A file on the server is larger than sync allows."), out.status);
+    else if (tooLarge && out.status < 300) out.failure = failure(SyncError::TooLarge, QStringLiteral("A file on the server is larger than sync allows."), out.status);
     // An error status is an answer, not a broken connection: the caller judges it.
     else if (out.status < 300 && (expired || error == QNetworkReply::TimeoutError || error == QNetworkReply::OperationCanceledError))
         out.failure = failure(SyncError::Timeout, QStringLiteral("The server took too long to answer."));

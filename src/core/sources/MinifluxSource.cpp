@@ -66,7 +66,7 @@ void MinifluxSource::connectAccount(Callback<Unit> done) {
     });
     timer->start(m_lookupDeadline);
     QtConcurrent::run([keys = m_keys, slot = MinifluxKeyring::slotFor(m_account)] {
-        return keys->read(slot);
+        return keys->read(slot).trimmed();
     }).then(this, [this, done, timer](const QByteArray& key) {
         if (!timer->isActive()) return;
         timer->stop();

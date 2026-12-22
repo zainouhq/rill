@@ -2758,6 +2758,14 @@ TestCase {
             compare(App.articles.count, 3)
             compare(win.currentArticleId, order[1])
 
+            // A highlight that comes in while it asks is not deleted unseen.
+            tryVerify(() => win.keysEnabled)
+            keyClick(Qt.Key_Delete)
+            tryCompare(win.confirmDialog, "open", true)
+            verify(App.addHighlight(order[1], "Quoted words", 7, 12).id)
+            keyClick(Qt.Key_Return)
+            compare(App.articles.count, 3)
+
             tryVerify(() => win.keysEnabled)
             keyClick(Qt.Key_Delete)
             tryCompare(win.confirmDialog, "open", true)

@@ -15,6 +15,9 @@ int main(int argc, char** argv) {
     const auto password = QByteArray("p\xC3\xA4ss word\"'$");
     if (!sync->read(slot).isEmpty()) return 5;
     if (!sync->write(slot, password) || sync->read(slot) != password || keys->read(slot) != value) return 6;
+    // A password is what was typed, spaces around it included.
+    for (const QByteArray& typed : {QByteArray(" a "), QByteArray("a\t"), QByteArray("\xC2\xA0" "a")})
+        if (!sync->write(slot, typed) || sync->read(slot) != typed) return 8;
     if (!sync->remove(slot) || !sync->read(slot).isEmpty() || keys->read(slot) != value) return 7;
     if (!keys->remove(slot) || !keys->read(slot).isEmpty()) return 3;
     // Disconnect can race with the user clearing the same item.

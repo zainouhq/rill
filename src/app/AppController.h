@@ -215,7 +215,8 @@ public:
     // What deleting a saved article would take with it: {id, title, tags, highlights, notes}. Empty for any other article.
     Q_INVOKABLE QVariantMap savedArticle(const QVariant& articleId) const;
     // Deletes the article with its tags, highlights and stored images. Answers an error, empty on success.
-    Q_INVOKABLE QString removeSavedArticle(const QVariant& articleId);
+    // With `shown` (savedArticle().shown) it is refused when highlights or notes changed since.
+    Q_INVOKABLE QString removeSavedArticle(const QVariant& articleId, const QString& shown = {});
     Q_INVOKABLE void handleInstanceMessage(const QString& line);
     void setMinifluxKeyring(std::shared_ptr<rill::Keyring> keys) { m_minifluxKeys = std::move(keys); }
     // Today follows this clock's calendar day, in the time zone of the times it returns. The day is

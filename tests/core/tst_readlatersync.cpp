@@ -185,7 +185,7 @@ struct Device {
     std::shared_ptr<FakeKeyring> keys = std::make_shared<FakeKeyring>();
     std::unique_ptr<ReadLaterSync> sync;
     // Nothing by itself unless a test asks for it.
-    ReadLaterSync::Timing timing{int(kHour), int(kHour), int(kHour), int(kHour), int(kHour)};
+    ReadLaterSync::Timing timing{int(kHour), int(kHour), int(kHour), int(kHour), int(kHour), 0};
 
     explicit Device(qint64* wall, qint64 skew = 0) : peer(wall, skew) {}
     bool open() { return peer.open() && begin(); }
@@ -486,7 +486,7 @@ private slots:
         QCOMPARE(a.keys->values().size(), 1);
         QCOMPARE(a.keys->values().values().first(), site.password);
         OK(b.signIn(site.password));
-        a.sync->setTiming({int(kHour), int(kHour), int(kHour), int(kHour), int(kHour)});
+        a.sync->setTiming({int(kHour), int(kHour), int(kHour), int(kHour), int(kHour), 0});
         CONVERGED(a, b);
         QCOMPARE(b.peer.tags(kOne), QStringList{"Later"});
         QCOMPARE(b.peer.dump().size(), 2);
@@ -498,11 +498,11 @@ private slots:
         qint64 wall = kStart;
         Site site(real);
         Device a(&wall), b(&wall);
-        a.timing = {20, 50, 20, 20, 50};
+        a.timing = {20, 50, 20, 20, 50, 0};
         QVERIFY(a.open() && b.open());
         a.peer.save(kOne, "One"); b.peer.save(kTwo, "Two");
         OK(a.connectTo(site)); OK(b.connectTo(site));
-        a.sync->setTiming({int(kHour), int(kHour), int(kHour), int(kHour), int(kHour)});
+        a.sync->setTiming({int(kHour), int(kHour), int(kHour), int(kHour), int(kHour), 0});
         CONVERGED(a, b);
         a.sync->setTiming(a.timing);
         SYNCED(a);
@@ -518,12 +518,14 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!site.relay->requests.isEmpty(), kPatience);
         std::optional<SyncFailure> gone;
         a.sync->disconnectLocation([&](const SyncFailure& f) { gone = f; });
+        const auto sent = site.relay->requests.size();
         QCOMPARE(a.state(), State::Off);
         QVERIFY(!a.peer.store.readLaterLocation());
         QTRY_VERIFY_WITH_TIMEOUT(gone, kPatience);
         OK(*gone);
         QVERIFY(a.keys->values().isEmpty());
         QTest::qWait(100);                           // what was on its way through the relay
+        QVERIFY2(site.relay->requests.size() <= sent + 1, qPrintable(site.relay->requests.join(", ")));
         site.relay->requests.clear();
         a.peer.star(kOne, false);
         SAME(a.peer.dump(), before);
@@ -543,7 +545,7 @@ private slots:
         SAME(b.peer.dump().size(), 2);
 
         // Connected again it goes on as the same device.
-        a.timing = {int(kHour), int(kHour), int(kHour), int(kHour), int(kHour)};
+        a.timing = {int(kHour), int(kHour), int(kHour), int(kHour), int(kHour), 0};
         QVERIFY(a.begin());
         const auto p = a.preview(site);
         OK(p.failure);
@@ -650,7 +652,7 @@ private slots:
         qint64 wall = kStart;
         Site site(false);
         Device a(&wall);
-        a.timing = {0, 10, 10, 10, 10};
+        a.timing = {0, 10, 10, 10, 10, 0};
         QVERIFY(a.open());
         a.peer.save(kOne, "One");
         a.sync->syncNow();
@@ -719,7 +721,7 @@ private slots:
         qint64 wall = kStart;
         Site site(false);
         Device a(&wall);
-        a.timing = {0, int(kHour), int(kHour), 40, 200};
+        a.timing = {0, int(kHour), int(kHour), 40, 200, 0};
         QVERIFY(a.open());
         OK(a.connectTo(site));
         QVERIFY(good(a.sync->status()));
@@ -754,7 +756,7 @@ private slots:
         SYNCED(a);
         QCOMPARE(a.sync->status().lastSuccess, wall / 1000);
         site.relay->offline = true;
-        a.sync->setTiming({0, int(kHour), int(kHour), int(kMinute), int(kHour)});
+        a.sync->setTiming({0, int(kHour), int(kHour), int(kMinute), int(kHour), 0});
         const auto s = a.syncNow();
         QCOMPARE(s.state, State::Waiting);
         QVERIFY(s.nextAttempt - QDateTime::currentMSecsSinceEpoch() <= kMinute);
@@ -825,7 +827,7 @@ private slots:
         }
         qInfo("%d of 800 edits during a sync, the slowest took %lld ms, %lld requests", during, longest, qint64(site.relay->requests.size()));
         QVERIFY(during > 100 && notes > 50);
-        for (auto* d : {&a, &b}) d->sync->setTiming({int(kHour), int(kHour), int(kHour), int(kHour), int(kHour)});
+        for (auto* d : {&a, &b}) d->sync->setTiming({int(kHour), int(kHour), int(kHour), int(kHour), int(kHour), 0});
         CONVERGED(a, b);
         SAME(a.peer.dump(), b.peer.dump());
         // Every link that was saved is on both sides, whatever ran at that moment.
@@ -896,6 +898,105 @@ private slots:
         FAILS(*answer, SyncError::Cancelled);
         QCOMPARE(a.state(), State::Off);
         QVERIFY(!a.peer.store.readLaterLocation() && a.keys->values().isEmpty());
+    }
+
+    // Turned off while a connection is being made, at every moment of it: nothing is left, nothing runs.
+    void disconnectingWhileConnectingLeavesNothing() {
+        qint64 wall = kStart;
+        int undone = 0;
+        for (int at = 1; at <= 6; ++at) {
+            Site site(false);
+            Device a(&wall);
+            QVERIFY(a.open());
+            a.peer.save(kOne, "One");
+            std::optional<SyncFailure> connected, off;
+            bool left = false;
+            const auto leave = [&] {
+                if (std::exchange(left, true)) return;
+                a.sync->disconnectLocation([&](const SyncFailure& f) { off = f; });
+            };
+            int seen = 0;
+            site.fake->before = [&](const FakeWebDav::Request&, const QString&) -> std::optional<FakeWebDav::Response> {
+                if (++seen == at) QTimer::singleShot(0, a.sync.get(), leave);
+                return std::nullopt;
+            };
+            a.sync->connectTo(site.endpoint, site.username, site.password, [&](const SyncFailure& f) {
+                connected = f;
+                if (at == 6) leave();                    // in the answer itself
+            });
+            QVERIFY(waitFor([&] { return connected && off; }));
+            undone += connected->error == SyncError::Cancelled;
+            OK(*off);
+            QCOMPARE(a.state(), State::Off);
+            QVERIFY(!a.peer.store.readLaterLocation());
+            QVERIFY(a.keys->values().isEmpty());
+            const auto requests = site.fake->http.requests.size();
+            QTest::qWait(50);
+            QCOMPARE(site.fake->http.requests.size(), requests);
+            // And connecting again works.
+            site.fake->before = {};
+            OK(a.connectTo(site));
+            QVERIFY(good(a.sync->status()));
+        }
+        QVERIFY(undone >= 2);
+        // The worst moment: the worker is done, its answer is on the way.
+        Site site(false);
+        Device a(&wall);
+        QVERIFY(a.open());
+        a.keys->delayMs = 100;
+        std::optional<SyncFailure> connected, off;
+        a.sync->connectTo(site.endpoint, site.username, site.password, [&](const SyncFailure& f) { connected = f; });
+        QVERIFY(waitFor([&] {
+            if (a.keys->writes == 0) return false;
+            QThread::msleep(300);                       // this thread hears nothing until it has left
+            a.sync->disconnectLocation([&](const SyncFailure& f) { off = f; });
+            return true;
+        }));
+        QVERIFY(waitFor([&] { return connected && off; }));
+        FAILS(*connected, SyncError::Cancelled);
+        OK(*off);
+        QVERIFY(!a.peer.store.readLaterLocation() && a.keys->values().isEmpty());
+        QCOMPARE(a.state(), State::Off);
+    }
+
+    void aDisconnectThatCannotBeStoredCanBeRepeated() {
+        qint64 wall = kStart;
+        Site site(false);
+        Device a(&wall);
+        QVERIFY(a.open());
+        OK(a.connectTo(site));
+        a.sync->setTiming({0, 10, 10, 10, 10, 0});
+        Store holder;
+        QVERIFY(holder.open(a.peer.path()) && holder.beginBulk(true));       // another program writes, for long
+        FAILS(a.disconnectLocation(), SyncError::LocalWrite);
+        QVERIFY(holder.endBulk(true));
+        site.relay->requests.clear();
+        a.peer.save(kOne, "One");
+        QTest::qWait(100);
+        QCOMPARE(site.relay->requests, QStringList());                       // still, nothing goes out
+        QVERIFY(a.peer.store.readLaterLocation() && !a.keys->values().isEmpty());
+        QCOMPARE(a.sync->status().nextAttempt, 0);
+        OK(a.disconnectLocation());
+        QCOMPARE(a.state(), State::Off);
+        QVERIFY(!a.peer.store.readLaterLocation() && a.keys->values().isEmpty());
+    }
+
+    // Quitting right after a disconnect, with the keyring slow to answer the sync that was running.
+    void quittingAfterADisconnectRemovesThePassword() {
+        qint64 wall = kStart;
+        Site site(false);
+        Device a(&wall);
+        QVERIFY(a.open());
+        OK(a.connectTo(site));
+        site.relay->requests.clear();
+        a.keys->delayMs = 2500;
+        a.sync->syncNow();
+        QTest::qWait(20);
+        a.sync->disconnectLocation();
+        a.sync.reset();
+        QVERIFY(a.keys->values().isEmpty());
+        QVERIFY(!a.peer.store.readLaterLocation());
+        QCOMPARE(site.relay->requests, QStringList());
     }
 
     void onlyOneConnectionWins() {
@@ -1000,7 +1101,7 @@ static int syncChild(const QStringList& args) {
     keys->password = args.at(2).toUtf8();
     ReadLaterSync sync(store, keys);
     sync.setClock([&] { return wall; });
-    sync.setTiming({0, int(kHour), int(kHour), int(kHour), int(kHour)});
+    sync.setTiming({0, int(kHour), int(kHour), int(kHour), int(kHour), 0});
     sync.start();
     if (!waitFor([&] { return sync.status().state == State::Syncing; })) return 5;
     if (!waitFor([&] { return sync.status().state != State::Syncing; })) return 5;

@@ -479,6 +479,18 @@ Item {
                 compare(App.highlights(id).length, 1)
                 highlightsDlg.remove()
                 compare(App.highlights(id).length, 0)
+                // Asking to remove one highlight does not change what the note being edited is compared with.
+                const one = App.addHighlight(id, text, 0, 5), two = App.addHighlight(id, text, 6, 13)
+                compare(App.setHighlightNote(one.id, "Note one", ""), "")
+                compare(App.setHighlightNote(two.id, "Note two", ""), "")
+                highlightsDlg.begin(view, one.id)
+                tryCompare(highlightsDlg, "editingId", one.id)
+                highlightsDlg.pick(highlightsDlg.ordered.findIndex(r => String(r.id) === String(two.id)))
+                highlightsDlg.remove()
+                input.text = "Note one, longer"
+                highlightsDlg.saveNote()
+                compare(error.text.indexOf("changed meanwhile"), -1)
+                compare(App.highlights(id).find(r => String(r.id) === String(one.id)).note, "Note one, longer")
             } finally {
                 highlightsDlg.close()
                 view.articleId = 0

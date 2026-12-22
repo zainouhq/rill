@@ -331,7 +331,11 @@ public:
     bool moveHighlights(const QList<HighlightRecord>& moved);
     // Removes a saved article with its tags and highlights. With sync on, the deletion travels as a
     // tombstone; saving the link again revives it. False when the article is not a saved one.
-    bool removeSavedItem(qint64 articleId);
+    // With `shown` (what savedItemNotes() gave) nothing is removed once its highlights or notes are
+    // others by now; `changed` then says so.
+    bool removeSavedItem(qint64 articleId, const std::optional<QString>& shown = {}, bool* changed = nullptr);
+    // A digest of the article's highlights and notes; nullopt when they cannot be read.
+    std::optional<QString> savedItemNotes(qint64 articleId) const;
 
     // Read Later sync, transport-independent (RILL-57; docs/superpowers/specs/read-later-sync.md).
     // Off until enableReadLaterSync(). While on, every change to a saved article, its tags or its
