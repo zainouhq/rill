@@ -177,8 +177,9 @@ public:
     // A server renamed the folder's stream. Keep the row, and with it selection and collapse state.
     bool setFolderRemoteId(qint64 id, const QString& remoteId);
     QSet<qint64> folderFeedIds(qint64 folderId, bool* ok = nullptr) const;  // includes subfolders
-    QList<FolderRecord> folders(qint64 accountId) const;
-    SubscriptionTree subscriptions(qint64 accountId) const;
+    // `ok` tells a failed or incomplete read from an account with no rows.
+    QList<FolderRecord> folders(qint64 accountId, bool* ok = nullptr) const;
+    SubscriptionTree subscriptions(qint64 accountId, bool* ok = nullptr) const;
     bool canReparent(const SubscriptionMove& move) const;
     bool reorderSubscription(const SubscriptionMove& move);
     bool removeFolder(qint64 id);
@@ -186,7 +187,7 @@ public:
     // feeds
     qint64 upsertFeed(const FeedRecord& f);
     int subscriptionCount(qint64 accountId) const;
-    QList<FeedRecord> feeds(std::optional<qint64> accountId = std::nullopt) const;
+    QList<FeedRecord> feeds(std::optional<qint64> accountId = std::nullopt, bool* ok = nullptr) const;
     std::optional<QList<FeedRecord>> feedSummaries(qint64 accountId) const;
     std::optional<QList<FolderRecord>> folderSummaries(qint64 accountId) const;
     std::optional<QList<AccountRecord>> accountSummaries(qint64 accountId) const;

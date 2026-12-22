@@ -510,24 +510,27 @@ int discover(const Action& a) {
 int exportSubscriptions(const Action& a) {
     if (!a.file.isEmpty() && QFileInfo::exists(a.file) && !a.yes)
         return fail(2, QStringLiteral("%1 exists. Add --yes to replace it.").arg(a.file));
-    std::optional<QByteArray> xml;
-    int feeds = 0;
-    QString error;
-    withSnapshot(a.path, error, [&](Store& store) {
-        xml = a.account ? AppController::subscriptionsOpml(store, a.account, &feeds)
-                        : AppController::subscriptionsOpml(store, &feeds);
-        if (a.account && !xml)
-            error = store.account(a.account) ? "Read Later has no subscriptions to export." : "No account with that ID.";
-    });
-    if (!xml) return fail(1, error.isEmpty() ? QStringLiteral("Cannot read the library.") : error);
-    if (a.file.isEmpty()) return writeOut(*xml) ? 0 : fail(1, "Cannot write the result.");
-    QSaveFile file(a.file);
-    if (!file.open(QIODevice::WriteOnly) || file.write(*xml) != xml->size() || !file.commit())
-        return fail(1, QStringLiteral("Cannot write %1: %2").arg(a.file, file.errorString()));
-    const QJsonObject json{{"version", 1}, {"command", "export"}, {"exported", feeds}};
-    const QByteArray text = QStringLiteral("Exported %1 feeds\n").arg(feeds).toUtf8();
-    return writeOut(a.json ? QJsonDocument(json).toJson(QJsonDocument::Compact) + '\n' : text) ? 0
-                                                                                                : fail(1, "Cannot write the result.");
+    Result<AppController::OpmlExport> result;
+    withSnapshot(a.path, result.error, [&](Store& store) { result = AppController::subscriptionsOpml(store, a.account); });
+    if (!result.ok) return fail(1, result.error);
+    const auto& [xml, feeds, skipped] = result.value;
+    if (a.file.isEmpty()) {
+        if (!writeOut(xml)) return fail(1, "Cannot write the result.");
+    } else {
+        QSaveFile file(a.file);
+        if (!file.open(QIODevice::WriteOnly) || file.write(xml) != xml.size() || !file.commit())
+            return fail(1, QStringLiteral("Cannot write %1: %2").arg(a.file, file.errorString()));
+        const QJsonObject json{{"version", 1}, {"command", "export"}, {"exported", feeds}, {"skipped", skipped.size()}};
+        const QByteArray text = QStringLiteral("Exported %1 feeds\n").arg(feeds).toUtf8();
+        if (!writeOut(a.json ? QJsonDocument(json).toJson(QJsonDocument::Compact) + '\n' : text))
+            return fail(1, "Cannot write the result.");
+    }
+    if (!skipped.isEmpty()) {
+        QStringList ids;
+        for (const auto id : skipped) ids << QString::number(id);
+        err() << "Skipped feeds whose address may contain login details that cannot be removed. Feed IDs: " << ids.join(", ") << Qt::endl;
+    }
+    return 0;
 }
 
 // No window shares the library: open it here, run the request, and answer other command-line requests that

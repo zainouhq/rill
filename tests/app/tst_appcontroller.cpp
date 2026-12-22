@@ -1,4 +1,5 @@
 #include "../AccountFixture.h"
+#include <QElapsedTimer>
 #include <QtTest>
 #include "reader/ArticleDocument.h"
 #include <QAbstractItemModelTester>
@@ -122,6 +123,120 @@ class tst_appcontroller : public QObject {
                 it.contentHtml = "<p>content " + QString::number(i) + "</p>"; it.publishedAt = QDateTime({2025, 9, 1 + i}, {0, 0}, QTimeZone::UTC); items << it; }
             store.upsertArticles(feedId, items, 1);
             return feedId;
+        }
+    };
+    // One remote account whose fake server and feed site count what an import costs.
+    struct RemoteImport {
+        QString kind;
+        Env e;
+        std::shared_ptr<FakeGReaderServer> fresh;
+        std::shared_ptr<FakeMinifluxServer> mini;
+        FakeHttpServer ownSite;
+        FakeHttpServer& site;
+        QNetworkAccessManager nam;
+        std::shared_ptr<FakeKeyring> keys = std::make_shared<FakeKeyring>();
+        qint64 account = 0;
+        QSignalSpy finished{&e.c, &AppController::opmlImportFinished};
+        std::function<void(const QString& url)> beforeSubscribe;
+        QString loseReplyTo, loseRequestFor, failListingsAfter;   // address endings
+        bool revived = false, listingsFail = false;
+        struct { int requests = 0, lists = 0, checks = 0; } stats;   // of the last run, without the refresh after it
+
+        // With `from`, a second library connected to the same server.
+        explicit RemoteImport(const QString& provider, RemoteImport* from = nullptr) : kind(provider), site(from ? from->site : ownSite) {
+            QObject::connect(&e.c, &AppController::opmlImportFinished, &e.c, [this] { measure(); });
+            if (from) fresh = from->fresh, mini = from->mini;
+            else if (kind == "miniflux") mini = std::make_shared<FakeMinifluxServer>();
+            else fresh = std::make_shared<FakeGReaderServer>();
+            e.c.setMinifluxKeyring(keys);
+            e.engine.setProviders(appProviders(e.store, nam, keys));
+            AccountRecord a; a.kind = kind; a.name = "Work";
+            if (mini) { a.endpoint = mini->endpoint(); a.username = "7"; a.authToken = "slot"; }
+            else { a.endpoint = fresh->baseUrl(); a.authToken = fresh->validToken; }
+            a.id = account = mini ? e.store.addAccount(a) : rill::AccountFixture::insert(e.store, a);
+            if (mini) keys->write(MinifluxKeyring::slotFor(a), mini->key.toUtf8());
+            if (from) return;
+            site.fallback = [](const FakeHttpServer::Request& req) -> FakeHttpServer::Response {
+                if (!req.path.startsWith("/f/")) return {404, {}, {}};
+                return {200, "<rss><channel><title>Site</title><item><guid>1</guid><title>One</title></item></channel></rss>", {}};
+            };
+            if (mini) {
+                mini->feeds.clear();
+                mini->categories = {{2, "All"}};
+                mini->refuse = [this](const auto& req) {
+                    if (req.method != "POST" || !req.path.endsWith("/feeds")) return 0;
+                    const auto url = QJsonDocument::fromJson(req.body).object().value("feed_url").toString();
+                    if (beforeSubscribe) beforeSubscribe(url);
+                    if (!loseRequestFor.isEmpty() && url.endsWith(loseRequestFor)) return 504;
+                    // Miniflux answers 500, not 4xx, for a feed it cannot fetch.
+                    return url.contains("/dead/") && !revived ? 500 : 0;
+                };
+                mini->onWrite = [this](const auto& req) {
+                    const auto url = QJsonDocument::fromJson(req.body).object().value("feed_url").toString();
+                    mini->statusAfterApply = !loseReplyTo.isEmpty() && url.endsWith(loseReplyTo) ? 504 : 0;
+                    listingsFail = listingsFail || (!failListingsAfter.isEmpty() && url.endsWith(failListingsAfter));
+                };
+                mini->route("/reader/v1/feeds", [this](const auto& req) {
+                    return listingsFail && req.method == "GET" ? FakeHttpServer::Response{503, {}, {}} : mini->fallback(req);
+                });
+            } else {
+                fresh->beforeSubscribe = [this](const QString& url) {
+                    if (beforeSubscribe) beforeSubscribe(url);
+                    if (url.contains("/dead/") && !revived) fresh->rejectSubscribe << url;
+                    if (!loseRequestFor.isEmpty() && url.endsWith(loseRequestFor)) fresh->loseSubscribe << url;
+                    fresh->editStatus = !loseReplyTo.isEmpty() && url.endsWith(loseReplyTo) ? 504 : 200;
+                    listingsFail = listingsFail || (!failListingsAfter.isEmpty() && url.endsWith(failListingsAfter));
+                    fresh->listStatus = listingsFail ? 503 : 200;
+                };
+            }
+        }
+        QString write(const QByteArray& body) {
+            const auto path = e.dir.filePath("import.opml");
+            QFile file(path);
+            if (!file.open(QIODevice::WriteOnly)) return {};
+            file.write("<opml><body>" + body + "</body></opml>");
+            return path;
+        }
+        QVariantMap run(const QString& path) {
+            if (fresh) fresh->listStatus = listingsFail ? 503 : 200;
+            accountRequests().clear();
+            site.requests.clear();
+            const auto n = finished.size();
+            if (!e.c.previewOpmlImport(path, account)["ok"].toBool() || !e.c.startOpmlImport()) return {};
+            if (!QTest::qWaitFor([&] { return finished.size() > n; }, 300000)) return {};
+            return finished.last().first().toMap();
+        }
+        QList<FakeHttpServer::Request>& accountRequests() { return mini ? mini->requests : fresh->requests(); }
+        void measure() {
+            stats = {int(accountRequests().size()), 0, int(site.requests.size())};
+            for (const auto& req : std::as_const(accountRequests()))
+                stats.lists += mini ? req.method == "GET" && req.path.endsWith("/feeds") : req.path.endsWith("/subscription/list");
+        }
+        void addOnServer(const QString& url, const QString& title) {
+            if (mini) mini->feeds.append({mini->nextId++, title, url, mini->categories.firstKey()});
+            else fresh->subscriptions << FakeGReaderServer::Subscription{"feed/" + url, title, url, {}, {}};
+        }
+        int writes() const { return mini ? int(mini->writes.size()) : fresh->subscriptionWrites; }
+        QStringList urls() const {
+            QStringList out;
+            if (mini) for (const auto& f : mini->feeds) out << f.url;
+            else for (const auto& s : fresh->subscriptions) out << s.url;
+            return out;
+        }
+        QStringList localUrls() const {
+            QStringList out;
+            for (const auto& f : e.store.feeds(account)) out << f.url;
+            return out;
+        }
+        QString titleOf(const QString& ending) const {
+            if (mini) { for (const auto& f : mini->feeds) if (f.url.endsWith(ending)) return f.title; }
+            else for (const auto& s : fresh->subscriptions) if (s.url.endsWith(ending)) return s.title;
+            return "<missing>";
+        }
+        QString categoryOf(const QString& ending) const {
+            if (mini) { for (const auto& f : mini->feeds) if (f.url.endsWith(ending)) return mini->categories.value(f.category); }
+            else for (const auto& s : fresh->subscriptions) if (s.url.endsWith(ending)) return s.categories.value(0).second;
+            return "<missing>";
         }
     };
     // Same shape as Env but wired to a FakeExtractor, for the live-extractor-path tests.
@@ -5574,6 +5689,306 @@ private slots:
         QCOMPARE(server.subscriptionWrites, 3);
         QTRY_VERIFY(!e.engine.isSyncing());
     }
+    // RILL-92: one listing before the first feed and one after the last, however many feeds there are.
+    void largeOpmlImportListsTheAccountOnce_data() {
+        QTest::addColumn<QString>("kind");
+        QTest::newRow("freshrss") << "freshrss";
+        QTest::newRow("miniflux") << "miniflux";
+    }
+    void largeOpmlImportListsTheAccountOnce() {
+        QFETCH(QString, kind);
+        // RILL_BENCH_FEEDS=300 measures a large import. The fake servers take about 45 ms per request.
+        const int kFeeds = qEnvironmentVariableIsSet("RILL_BENCH_FEEDS") ? qEnvironmentVariableIntValue("RILL_BENCH_FEEDS") : 30;
+        QVERIFY(kFeeds >= 30 && kFeeds % 30 == 0);
+        RemoteImport r(kind);
+        QByteArray body;
+        for (int i = 0; i < kFeeds; ++i) {
+            if (i % 10 == 0) body += QByteArray(i ? "</outline>" : "") + "<outline text='Group " + QByteArray::number(i / 10) + "'>";
+            body += "<outline text='Feed " + QByteArray::number(i) + "' xmlUrl='" + r.site.baseUrl().toUtf8() + "/f/" + QByteArray::number(i) + "'/>";
+        }
+        const auto path = r.write(body + "</outline>");
+        QElapsedTimer clock; clock.start();
+        auto summary = r.run(path);
+        QVERIFY2(!summary.isEmpty(), "the import did not finish");
+        const auto stats = r.stats;
+        qInfo("%s: %d feeds, %d account requests (%d subscription lists), %d feed checks, %lld ms", qPrintable(kind), kFeeds,
+              stats.requests, stats.lists, stats.checks, static_cast<long long>(clock.elapsed()));
+        QCOMPARE(summary["added"].toInt(), kFeeds);
+        QCOMPARE(summary["failed"].toInt(), 0);
+        QVERIFY2(summary["notices"].toStringList().isEmpty(), qPrintable(summary["notices"].toStringList().join('\n')));
+        QCOMPARE(r.urls().size(), kFeeds);
+        QCOMPARE(r.titleOf("/f/29"), "Feed 29");
+        QCOMPARE(r.categoryOf("/f/29"), "Group 2");
+        QCOMPARE(r.categoryOf("/f/0"), "Group 0");
+        QVERIFY2(stats.lists <= 2, qPrintable(QString::number(stats.lists)));
+        QTRY_VERIFY(!r.e.engine.isSyncing());
+        QCOMPARE(r.localUrls().size(), kFeeds);
+
+        // A library that has not seen those feeds yet repeats the import: nothing is added twice.
+        RemoteImport again(kind, &r);
+        const int writes = r.writes();
+        summary = again.run(path);
+        QVERIFY(!summary.isEmpty());
+        QCOMPARE(summary["added"].toInt(), 0);
+        QCOMPARE(summary["duplicates"].toInt(), kFeeds);
+        QVERIFY2(summary["notices"].toStringList().isEmpty(), qPrintable(summary["notices"].toStringList().join('\n')));
+        QCOMPARE(r.writes(), writes);
+        QCOMPARE(r.urls().size(), kFeeds);
+        QVERIFY2(again.stats.lists <= 2, qPrintable(QString::number(again.stats.lists)));
+        QTRY_VERIFY(!again.e.engine.isSyncing());
+        QCOMPARE(again.localUrls().size(), kFeeds);
+        // Those feeds are new to this library: a refresh fetches their articles.
+        QVERIFY(again.accountRequests().size() > again.stats.requests);
+    }
+    void opmlImportListsOnceDespiteRejectedFeeds_data() { largeOpmlImportListsTheAccountOnce_data(); }
+    void opmlImportListsOnceDespiteRejectedFeeds() {
+        QFETCH(QString, kind);
+        RemoteImport r(kind);
+        QByteArray body;
+        for (int i = 0; i < 20; ++i) {
+            const bool dead = i % 2;
+            body += "<outline text='Feed' xmlUrl='" + r.site.baseUrl().toUtf8() + (dead ? "/dead/" : "/f/") + QByteArray::number(i) + "'/>";
+        }
+        const auto summary = r.run(r.write(body));
+        QCOMPARE(summary["added"].toInt(), 10);
+        QCOMPARE(summary["failed"].toInt(), 10);
+        QCOMPARE(r.urls().size(), 10);
+        QVERIFY2(r.stats.lists <= 2, qPrintable(QString::number(r.stats.lists)));
+        QTRY_VERIFY(!r.e.engine.isSyncing());
+    }
+    void opmlImportReportsWhatTheServerAlreadyHas_data() { largeOpmlImportListsTheAccountOnce_data(); }
+    void opmlImportReportsWhatTheServerAlreadyHas() {
+        QFETCH(QString, kind);
+        RemoteImport r(kind);
+        const auto base = r.site.baseUrl();
+        r.addOnServer(base + "/f/known", "Theirs");
+        // Another client adds this one after Rill's listing. The server refuses Rill's request for it.
+        r.beforeSubscribe = [&](const QString& url) { if (url.endsWith("/f/race")) r.addOnServer(url, "Racer"); };
+        const auto outline = [&](const char* path) { return "<outline text='Mine' xmlUrl='" + base.toUtf8() + path + "'/>"; };
+        const auto summary = r.run(r.write(outline("/f/known") + outline("/f/new") + outline("/f/race")));
+        QCOMPARE(summary["added"].toInt(), 1);
+        QCOMPARE(summary["duplicates"].toInt(), 2);
+        QCOMPARE(summary["failed"].toInt(), 0);
+        QVERIFY2(summary["notices"].toStringList().isEmpty(), qPrintable(summary["notices"].toStringList().join('\n')));
+        QCOMPARE(r.titleOf("/f/known"), "Theirs");
+        QCOMPARE(r.titleOf("/f/race"), "Racer");
+        QCOMPARE(r.titleOf("/f/new"), "Mine");
+        QCOMPARE(r.urls().size(), 3);
+        QTRY_VERIFY(!r.e.engine.isSyncing());
+        QCOMPARE(r.localUrls().size(), 3);
+    }
+    void opmlImportSurvivesALostReply_data() { largeOpmlImportListsTheAccountOnce_data(); }
+    void opmlImportSurvivesALostReply() {
+        QFETCH(QString, kind);
+        RemoteImport r(kind);
+        const auto base = r.site.baseUrl().toUtf8();
+        // The server subscribes to the second feed, but a proxy answers for it.
+        r.loseReplyTo = "/f/2";
+        const auto path = r.write("<outline text='One' xmlUrl='" + base + "/f/1'/><outline text='Two' xmlUrl='" + base + "/f/2'/>"
+                                  "<outline text='Three' xmlUrl='" + base + "/f/3'/>");
+        auto summary = r.run(path);
+        QCOMPARE(summary["added"].toInt(), 3);
+        QCOMPARE(summary["failed"].toInt(), 0);
+        QCOMPARE(r.urls().size(), 3);
+        QCOMPARE(r.titleOf("/f/2"), "Two");
+        QTRY_VERIFY(!r.e.engine.isSyncing());
+        QCOMPARE(r.localUrls().size(), 3);
+    }
+    // The server is still working on a feed when the connection gives up, so the listing right after misses it.
+    void opmlImportCountsAFeedThatArrivesLate_data() { largeOpmlImportListsTheAccountOnce_data(); }
+    void opmlImportCountsAFeedThatArrivesLate() {
+        QFETCH(QString, kind);
+        RemoteImport r(kind);
+        const auto base = r.site.baseUrl();
+        r.loseRequestFor = "/f/2";
+        r.beforeSubscribe = [&](const QString& url) { if (url.endsWith("/f/3")) r.addOnServer(base + "/f/2", "Site"); };
+        QByteArray body;
+        for (const char* path : {"/f/1", "/f/2", "/f/3"}) body += "<outline text='Mine' xmlUrl='" + base.toUtf8() + path + "'/>";
+        const auto summary = r.run(r.write(body));
+        QCOMPARE(summary["added"].toInt(), 3);
+        QCOMPARE(summary["duplicates"].toInt(), 0);
+        QCOMPARE(summary["failed"].toInt(), 0);
+        // Miniflux takes the name in a second request, which was never sent.
+        const auto notices = summary["notices"].toStringList();
+        QCOMPARE(notices.size(), kind == "miniflux" ? 1 : 0);
+        if (!notices.isEmpty()) QVERIFY2(notices.first().contains("kept the name “Site”"), qPrintable(notices.first()));
+        QTRY_VERIFY(!r.e.engine.isSyncing());
+    }
+    // Rill refreshes between two feeds and learns of one another client added. The run goes on.
+    void opmlImportContinuesAfterARefreshFindsMoreFeeds_data() { largeOpmlImportListsTheAccountOnce_data(); }
+    void opmlImportContinuesAfterARefreshFindsMoreFeeds() {
+        QFETCH(QString, kind);
+        RemoteImport r(kind);
+        const auto base = r.site.baseUrl();
+        r.beforeSubscribe = [&](const QString& url) {
+            if (!url.endsWith("/f/1")) return;
+            r.addOnServer(base + "/f/theirs", "Theirs");
+            r.e.engine.refreshAccount(r.account);
+        };
+        QByteArray body;
+        for (const char* path : {"/f/1", "/f/2", "/f/3"}) body += "<outline text='Mine' xmlUrl='" + base.toUtf8() + path + "'/>";
+        const auto summary = r.run(r.write(body));
+        QCOMPARE(summary["added"].toInt(), 3);
+        QCOMPARE(summary["failed"].toInt(), 0);
+        QCOMPARE(summary["notSent"].toInt(), 0);
+        QCOMPARE(r.urls().size(), 4);
+        QTRY_VERIFY(!r.e.engine.isSyncing());
+        QCOMPARE(r.localUrls().size(), 4);
+    }
+    void opmlImportSaysWhichNewCategoryStayedEmpty() {
+        RemoteImport r("miniflux");
+        const auto base = r.site.baseUrl().toUtf8();
+        const auto path = r.write("<outline text='Lab'><outline text='Dead' xmlUrl='" + base + "/dead/1'/></outline>"
+                                  "<outline text='Kept'><outline text='Live' xmlUrl='" + base + "/f/1'/></outline>");
+        auto summary = r.run(path);
+        QCOMPARE(summary["added"].toInt(), 1);
+        QCOMPARE(summary["failed"].toInt(), 1);
+        const auto notices = summary["notices"].toStringList();
+        QCOMPARE(notices.size(), 1);
+        QVERIFY2(notices.first().contains("“Lab”") && !notices.first().contains("Kept"), qPrintable(notices.first()));
+        // Deleting it could take a feed another client adds meanwhile (RILL-65).
+        for (const auto& w : r.mini->writes) QVERIFY(w.method != "DELETE");
+        QVERIFY(r.mini->categories.values().contains("Lab"));
+        QTRY_VERIFY(!r.e.engine.isSyncing());
+        // The feed comes back. Retry fills the same category, and nothing is left to report.
+        r.revived = true;
+        const int before = r.finished.size();
+        QVERIFY(r.e.c.retryOpmlImport());
+        QTRY_VERIFY(r.finished.size() > before);
+        summary = r.finished.last().first().toMap();
+        QCOMPARE(summary["added"].toInt(), 2);
+        QVERIFY2(summary["notices"].toStringList().isEmpty(), qPrintable(summary["notices"].toStringList().join('\n')));
+        QCOMPARE(r.categoryOf("/dead/1"), "Lab");
+        QCOMPARE(r.mini->categories.values().count("Lab"), 1);
+        QTRY_VERIFY(!r.e.engine.isSyncing());
+    }
+    void opmlImportNamesALeftoverCategoryItCouldNotCheck() {
+        RemoteImport r("miniflux");
+        const auto base = r.site.baseUrl().toUtf8();
+        r.beforeSubscribe = [&](const QString&) { r.listingsFail = true; };
+        const auto summary = r.run(r.write("<outline text='Lab'><outline text='Dead' xmlUrl='" + base + "/dead/1'/></outline>"));
+        QCOMPARE(summary["failed"].toInt(), 1);
+        const auto notices = summary["notices"].toStringList();
+        QVERIFY2(notices.size() == 1 && notices.first().contains("“Lab”"), qPrintable(notices.join('\n')));
+        QTRY_VERIFY(!r.e.engine.isSyncing());
+    }
+    void cancelledOpmlImportNamesALeftoverCategory_data() {
+        QTest::addColumn<bool>("early");
+        QTest::newRow("before its feed is sent") << true;
+        QTest::newRow("during a later feed") << false;
+    }
+    void cancelledOpmlImportNamesALeftoverCategory() {
+        QFETCH(bool, early);
+        RemoteImport r("miniflux");
+        const auto base = r.site.baseUrl().toUtf8();
+        if (early) r.mini->onWrite = [&](const auto& req) { if (req.path.endsWith("/categories")) r.e.c.cancelOpmlImport(); };
+        else r.beforeSubscribe = [&](const QString& url) { if (url.endsWith("/f/1")) r.e.c.cancelOpmlImport(); };
+        const auto path = r.write("<outline text='Lab'><outline text='Dead' xmlUrl='" + base + "/dead/1'/></outline>"
+                                  "<outline text='Kept'><outline text='Live' xmlUrl='" + base + "/f/1'/>"
+                                  "<outline text='Never' xmlUrl='" + base + "/f/2'/></outline>");
+        QSignalSpy toasts(&r.e.c, &AppController::toast);
+        QVERIFY(r.e.c.previewOpmlImport(path, r.account)["ok"].toBool());
+        QVERIFY(r.e.c.startOpmlImport());
+        QTRY_COMPARE(toasts.size(), 1);
+        const auto said = toasts.first().first().toString();
+        QVERIFY2(said.contains("“Lab”") && said.contains("Import the file again") && !said.contains("Retry"), qPrintable(said));
+        QCOMPARE(r.finished.size(), 0);
+        QCOMPARE(r.urls().size(), early ? 0 : 1);
+        QTRY_VERIFY(!r.e.engine.isSyncing());
+    }
+    // Another client deletes the category between two of its feeds. Only the next one fails.
+    void opmlImportListsAgainAfterItsCategoryIsDeleted() {
+        RemoteImport r("miniflux");
+        const auto base = r.site.baseUrl().toUtf8();
+        r.beforeSubscribe = [&](const QString& url) { if (url.endsWith("/f/2")) r.mini->categories.remove(r.mini->categories.key("Lab")); };
+        QByteArray body;
+        for (const char* path : {"/f/1", "/f/2", "/f/3", "/f/4"})
+            body += path == QByteArray("/f/1") ? "<outline text='Mine' xmlUrl='" + base + path + "'/>"
+                                               : "<outline text='Lab'><outline text='Mine' xmlUrl='" + base + path + "'/></outline>";
+        const auto summary = r.run(r.write(body));
+        QCOMPARE(summary["added"].toInt(), 3);
+        QCOMPARE(summary["failed"].toInt(), 1);
+        QCOMPARE(r.categoryOf("/f/4"), "Lab");
+        QTRY_VERIFY(!r.e.engine.isSyncing());
+    }
+    void opmlImportSurvivesTheRemovalOfItsAccount_data() { largeOpmlImportListsTheAccountOnce_data(); }
+    void opmlImportSurvivesTheRemovalOfItsAccount() {
+        QFETCH(QString, kind);
+        RemoteImport r(kind);
+        const auto base = r.site.baseUrl().toUtf8();
+        r.beforeSubscribe = [&](const QString& url) { if (url.endsWith("/f/2")) r.e.store.removeAccount(r.account); };
+        QByteArray body;
+        for (const char* path : {"/f/1", "/f/2", "/f/3"}) body += "<outline text='Mine' xmlUrl='" + base + path + "'/>";
+        const auto summary = r.run(r.write(body));
+        QVERIFY(!summary.isEmpty());
+        QCOMPARE(summary["notSent"].toInt() + summary["failed"].toInt() + summary["added"].toInt(), 3);
+        for (const auto& notice : summary["notices"].toStringList()) QVERIFY2(!notice.contains("next refresh"), qPrintable(notice));
+        QTRY_VERIFY(!r.e.engine.isSyncing());
+    }
+    // A permanent redirect to an address that redirects temporarily: FreshRSS keeps the first, Rill reads the last.
+    void repeatedOpmlImportRecognizesAFeedKeptMidwayThroughItsRedirects() {
+        RemoteImport r("freshrss");
+        const auto base = r.site.baseUrl();
+        r.site.routeStatic("/start", 301, {}, {{"Location", base + "/middle"}});
+        r.site.routeStatic("/middle", 302, {}, {{"Location", base + "/f/end"}});
+        r.fresh->subscribeStoresUrl = base + "/middle";
+        const auto path = r.write("<outline text='Chain' xmlUrl='" + base.toUtf8() + "/start'/>");
+        auto summary = r.run(path);
+        QCOMPARE(summary["added"].toInt(), 1);
+        QTRY_VERIFY(!r.e.engine.isSyncing());
+        QCOMPARE(r.urls(), QStringList{base + "/middle"});
+        summary = r.run(path);
+        QCOMPARE(summary["added"].toInt(), 0);
+        QCOMPARE(summary["failed"].toInt(), 0);
+        QCOMPARE(summary["duplicates"].toInt(), 1);
+        QCOMPARE(r.urls().size(), 1);
+        QTRY_VERIFY(!r.e.engine.isSyncing());
+    }
+    // Two addresses in one file that lead to the same feed.
+    void opmlImportCountsAnAliasOfAnImportedFeedAsSubscribed_data() { largeOpmlImportListsTheAccountOnce_data(); }
+    void opmlImportCountsAnAliasOfAnImportedFeedAsSubscribed() {
+        QFETCH(QString, kind);
+        RemoteImport r(kind);
+        const auto base = r.site.baseUrl();
+        QByteArray body;
+        for (const char* path : {"/alias/a", "/alias/b", "/alias/c", "/f/last"}) {
+            if (QByteArray(path).startsWith("/alias")) {
+                r.site.routeStatic(path, 301, {}, {{"Location", base + "/f/same"}});
+                (r.mini ? r.mini->redirects : r.fresh->redirects).insert(base + path, base + "/f/same");
+            }
+            body += "<outline text='Alias' xmlUrl='" + base.toUtf8() + path + "'/>";
+        }
+        const auto summary = r.run(r.write(body));
+        QCOMPARE(summary["added"].toInt(), 2);
+        QCOMPARE(summary["duplicates"].toInt(), 2);
+        QCOMPARE(summary["failed"].toInt(), 0);
+        QCOMPARE(summary["notSent"].toInt(), 0);
+        QCOMPARE(r.urls().size(), 2);
+        QTRY_VERIFY(!r.e.engine.isSyncing());
+    }
+    void opmlImportKeepsItsResultWhenTheLastListingFails_data() { largeOpmlImportListsTheAccountOnce_data(); }
+    void opmlImportKeepsItsResultWhenTheLastListingFails() {
+        QFETCH(QString, kind);
+        RemoteImport r(kind);
+        r.failListingsAfter = "/f/2";
+        const auto base = r.site.baseUrl().toUtf8();
+        const auto path = r.write("<outline text='One' xmlUrl='" + base + "/f/1'/><outline text='Two' xmlUrl='" + base + "/f/2'/>");
+        auto summary = r.run(path);
+        QCOMPARE(summary["added"].toInt(), 2);
+        const auto notices = summary["notices"].toStringList();
+        QVERIFY2(notices.size() == 1 && notices.first().contains("could not check"), qPrintable(notices.join('\n')));
+        QTRY_VERIFY(!r.e.engine.isSyncing());
+        // Back online, a repeated import finds both.
+        r.failListingsAfter.clear();
+        r.listingsFail = false;
+        const int writes = r.writes();
+        summary = r.run(path);
+        QCOMPARE(summary["duplicates"].toInt(), 2);
+        QCOMPARE(summary["added"].toInt(), 0);
+        QCOMPARE(r.writes(), writes);
+        QTRY_VERIFY(!r.e.engine.isSyncing());
+        QCOMPARE(r.localUrls().size(), 2);
+    }
     void opmlExportCoversOnlyTheChosenAccount() {
         Env e;
         e.c.importOpml(QStringLiteral(RILL_FIXTURES_DIR "/opml/nested.opml"), false);
@@ -5611,6 +6026,188 @@ private slots:
         QFile local(out); QVERIFY(local.open(QIODevice::ReadOnly));
         QVERIFY(!local.readAll().contains("remote.example"));
         QVERIFY(e.c.exportOpml(out, e.store.accountByKind("readlater")->id).startsWith("Error:"));
+    }
+    void opmlExportReportsAFailedRead_data() {
+        QTest::addColumn<QString>("table");
+        for (const auto* table : {"feeds", "folders", "accounts"}) QTest::newRow(table) << QString(table);
+    }
+    void opmlExportReportsAFailedRead() {
+        QFETCH(QString, table);
+        Env e;
+        AccountRecord a; a.kind = "freshrss"; a.name = "Work";
+        const auto work = AccountFixture::insert(e.store, a);
+        FeedRecord f; f.accountId = work; f.title = "Remote"; f.url = "https://remote.example/feed";
+        QVERIFY(e.store.upsertFeed(f));
+        const auto backup = e.dir.filePath("backup.opml"), fresh = e.dir.filePath("fresh.opml");
+        QCOMPARE(e.c.exportOpml(backup, work), "Exported 1 feeds");
+        const auto read = [&] { QFile file(backup); return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray(); };
+        const auto before = read();
+        QVERIFY(before.contains("remote.example"));
+        for (const auto& name : QSqlDatabase::connectionNames().filter("rill_")) {
+            QSqlQuery q(QSqlDatabase::database(name));
+            QVERIFY(q.exec("PRAGMA foreign_keys = OFF"));
+            QVERIFY(q.exec("DROP TABLE " + table));
+        }
+        for (const auto& account : {QVariant(work), QVariant()}) {
+            QCOMPARE(e.c.exportOpml(backup, account), "Error: Cannot read the library.");
+            QCOMPARE(read(), before);
+            QVERIFY(e.c.exportOpml(fresh, account).startsWith("Error:"));
+            QVERIFY(!QFile::exists(fresh));
+        }
+    }
+    void opmlExportRemovesLoginDetails_data() {
+        QTest::addColumn<QString>("title");
+        QTest::addColumn<QString>("url");
+        QTest::addColumn<QString>("siteUrl");
+        QTest::addColumn<QString>("exportedTitle");
+        QTest::addColumn<QString>("exportedUrl");   // empty: the feed is skipped
+        QTest::addColumn<QString>("exportedSiteUrl");
+        const QString raw = "https://user:SECRET@host.example/feed", clean = "https://host.example/feed";
+        const QString site = "https://host.example/";
+        // Titles.
+        QTest::newRow("title is the address") << raw << raw << site << clean << clean << site;
+        QTest::newRow("title is an address already clean in the feed") << raw << clean << site << clean << clean << site;
+        QTest::newRow("address inside a title") << "News (" + raw + ") daily" << clean << site << "News (" + clean + ") daily" << clean << site;
+        QTest::newRow("title without a scheme") << "user:SECRET@host.example/feed" << clean << site << "host.example/feed" << clean << site;
+        QTest::newRow("token without a password") << "SECRET@host.example/feed" << "https://SECRET@host.example/feed" << site
+            << "host.example/feed" << clean << site;
+        QTest::newRow("decoded title") << "https://user:SEC RET/1@host.example/feed" << "https://user:SEC%20RET%2F1@host.example/feed" << site
+            << clean << clean << site;
+        QTest::newRow("unparseable title") << "https://user:SEC/RET@host.example/feed" << clean << site << clean << clean << site;
+        QTest::newRow("another host's unparseable title") << "https://user:SEC/RET@other.example/feed" << clean << site << "host.example" << clean << site;
+        QTest::newRow("another host's login") << "Via (user:SECRET@other.example)" << clean << site << "Via (other.example)" << clean << site;
+        QTest::newRow("space in a title's password") << "https://user:SEC RET@host.example/feed" << clean << site << clean << clean << site;
+        QTest::newRow("no scheme, slash in the password") << "user:SEC/RET@host.example/feed" << clean << site
+            << "host.example/feed" << clean << site;
+        QTest::newRow("escaped title") << "https%3A%2F%2Fuser%3ASECRET%40host.example" << clean << site
+            << "https%3A%2F%2Fhost.example" << clean << site;
+        QTest::newRow("login in a query, no scheme") << "proxy.example/?url=user:SECRET@other.example/feed" << clean << site
+            << "proxy.example/?other.example/feed" << clean << site;
+        QTest::newRow("token, bad port") << "SECRET@host.example:99999/feed" << "https://SECRET@host.example:99999/feed" << site
+            << "host.example:99999/feed" << "https://host.example:99999/feed" << site;
+        QTest::newRow("token, encoded host") << "SECRET@xn--bcher-kva.example/feed" << "https://SECRET@xn--bcher-kva.example/feed" << site
+            << "xn--bcher-kva.example/feed" << "https://xn--bcher-kva.example/feed" << site;
+        // Titles that only look similar stay.
+        for (const auto* title : {"News: me@host.example", "https://host.example/@alice", "Twitter:@alice", "@alice:host.example", "50% off: a/b?c",
+                                  "Podcast:Live@Home", "Show 10:30pm@venue", "mailto:me@other.example",
+                                  "Re:Zero News (@rezero@host.example)", "Alice :verified::cat: (@alice@host.example)",
+                                  "Posts at 10:30 by me@host.example", "https://host.example:8080/ by me@host.example"})
+            QTest::newRow(title) << title << clean << site << title << clean << site;
+        // Addresses.
+        QTest::newRow("no title") << "" << raw << raw << "host.example" << clean << clean;
+        QTest::newRow("@ in the password") << "T" << "https://user:SEC@RET@host.example/feed" << site << "T" << clean << site;
+        QTest::newRow("feed scheme") << "T" << "feed:https://user:SECRET@host.example/feed" << site << "T" << "feed:https://host.example/feed" << site;
+        QTest::newRow("escapes") << "T" << "https://us%20er:SE%40CRET@host.example:8443/a%20b/r%C3%A9ss%2Fx?q=%7e%41&t=a+b#%20f" << site
+            << "T" << "https://host.example:8443/a%20b/r%C3%A9ss%2Fx?q=%7e%41&t=a+b#%20f" << site;
+        QTest::newRow("spelling") << "T" << "HTTPS://user:SECRET@Host.Example:443/../é b" << site << "T" << "HTTPS://Host.Example:443/../é b" << site;
+        QTest::newRow("@ in the path") << "T" << "https://host.example:8080/@alice/feed?u=a@b.example" << site
+            << "T" << "https://host.example:8080/@alice/feed?u=a@b.example" << site;
+        QTest::newRow("address in a query") << "T" << "https://proxy.example/?url=https://user:SECRET@host.example/feed&mail=a@b.example" << site
+            << "T" << "https://proxy.example/?url=https://host.example/feed&mail=a@b.example" << site;
+        QTest::newRow("space in a nested password") << "T" << "https://proxy.example/?url=https://user:SEC RET@host.example/feed" << site
+            << "T" << "https://proxy.example/?url=https://host.example/feed" << site;
+        QTest::newRow("long password") << "T" << "https://proxy.example/?url=https://user:" + QString("SECRET").repeated(1600) + "@host.example/feed" << site
+            << "T" << "https://proxy.example/?url=https://host.example/feed" << site;
+        QTest::newRow("empty login") << "@alice" << "https://@host.example/feed" << site << "@alice" << clean << site;
+        QTest::newRow("name that ends like the login") << "Data@Work" << "https://a@host.example/feed" << site << "Data@Work" << clean << site;
+        QTest::newRow("escaped address in a query") << "T" << "https://proxy.example/?url=https%3A%2F%2Fuser%3ASECRET%40host.example%2Ffeed" << site
+            << "T" << "https://proxy.example/?url=https%3A%2F%2Fhost.example%2Ffeed" << site;
+        QTest::newRow("twice escaped address in a query") << "T" << "https://proxy.example/?url=https%253A%252F%252Fuser%253ASECRET%2540host.example" << site
+            << "T" << "https://proxy.example/?url=https%253A%252F%252Fhost.example" << site;
+        // Addresses without a login stay whole.
+        for (const auto* address : {"https://proxy.example/https://medium.com/feed/@alice", "https://proxy.example/?url=https%3A%2F%2Fmedium.com%2F%40alice",
+                                    "https://proxy.example/?url=https://a.example:8080/feed&mail=a@b.example", "https://[::1]:8080/@alice",
+                                    "https://host.example/redirect?to=https://a.example;mail=a@b.example",
+                                    "https://host.example/redirect?to=https%3A%2F%2Fa.example%2Cmail%3Da%40b.example",
+                                    "https://host.example/feed?resource=acct:alice@b.example", "https://host.example/tag:a/@alice",
+                                    "https://host.example//@alice",
+                                    "http://rsshub:1200/mastodon/acct/a@b.example/statuses", "https://lore.example/lkml/?q=f:alice@b.example&x=A",
+                                    "https://bugs.example/list?quicksearch=assignee%3Aalice%40b.example&ctype=atom",
+                                    "https://news.example/search?q=when:7d+alice@b.example&ceid=US:en",
+                                    "https://lore.example/lkml/?q=f:alice@b.example+s:PATCH&x=A",
+                                    "https://bugs.example/list?quicksearch=assignee%3Aalice%40b.example+product%3AFirefox"})
+            QTest::newRow(address) << "T" << address << site << "T" << address << site;
+        // Logins in another address that cannot be told apart from the rest of it.
+        for (const auto* address : {"https://proxy.example/?url=https://user:SEC%2FRET@host.example/feed", "https://proxy.example/?url=https://user:SEC/RET@host.example/feed",
+                                    "https://proxy.example/?url=https://user:SEC&RET@host.example/feed",
+                                    "https://proxy.example/?url=https%3A%2F%2Fuser%3ASEC%2FRET%40host.example%2Ffeed",
+                                    "https://proxy.example/?url=https%3A%2F%2Fuser%3ASEC%26RET%40host.example%2Ffeed",
+                                    "https://proxy.example/https:/user:SECRET@host.example/feed", "https://proxy.example/?url=//user:SECRET@host.example/feed",
+                                    "https://proxy.example/?url=user:SECRET@host.example/feed", "https://proxy.example/user%3ASECRET%40host.example",
+                                    "https://proxy.example/?url=https://user:12%2FSECRET@host.example/feed",
+                                    "https://proxy.example/?url=https%3A%2F%2Fuser%3A1%2526SECRET%40host.example%2Ffeed",
+                                    "https://proxy.example/?url=https://user:%2FSECRET@host.example/feed"})
+            QTest::newRow(address) << "" << address << site << "" << "" << "";
+        QTest::newRow("too complex to search") << "" << "https://proxy.example/?a=//" + QString("a.").repeated(4000) + "/&url=https://user:SEC%2FRET@host.example/feed"
+            << site << "" << "" << "";
+        // Unparseable addresses.
+        QTest::newRow("bad port") << "" << "https://user:SECRET@host.example:99999/feed" << site
+            << "host.example" << "https://host.example:99999/feed" << site;
+        QTest::newRow("bad host") << "T" << "https://user:SECRET@ho st.example/feed" << site << "T" << "https://ho st.example/feed" << site;
+        QTest::newRow("slash in the password") << "" << "https://user:SEC/RET@host.example/feed" << site << "" << "" << "";
+        QTest::newRow("hash in the password") << "https://user:SEC#RET@host.example/feed" << "https://user:SEC#RET@host.example/feed" << site
+            << "" << "" << "";
+        QTest::newRow("no scheme") << "" << "user:SECRET@host.example/feed" << site << "" << "" << "";
+        QTest::newRow("unparseable site") << "T" << clean << "https://user:SEC/RET@host.example/" << "T" << clean << "";
+    }
+    void opmlExportRemovesLoginDetails() {
+        QFETCH(QString, title); QFETCH(QString, url); QFETCH(QString, siteUrl);
+        QFETCH(QString, exportedTitle); QFETCH(QString, exportedUrl); QFETCH(QString, exportedSiteUrl);
+        Env e;
+        AccountRecord a; a.kind = "miniflux"; a.name = "Work";
+        const auto work = AccountFixture::insert(e.store, a);
+        FolderRecord folder; folder.accountId = work; folder.title = "Via https://user:SECRET@folder.example/"; folder.remoteId = "1";
+        const auto folderId = e.store.upsertFolder(folder);
+        FeedRecord f; f.accountId = work; f.title = "Other"; f.url = "https://other.example/feed"; f.folderId = folderId;
+        QVERIFY(e.store.upsertFeed(f));
+        f.folderId.reset(); f.title = title; f.url = url; f.siteUrl = siteUrl;
+        QVERIFY(e.store.upsertFeed(f));
+        const auto out = e.dir.filePath("out.opml");
+        QCOMPARE(e.c.exportOpml(out, work), exportedUrl.isEmpty()
+            ? "Exported 1 feeds. Skipped 1 because the address may contain login details." : "Exported 2 feeds");
+        QFile file(out); QVERIFY(file.open(QIODevice::ReadOnly));
+        const auto xml = file.readAll();
+        for (const auto* secret : {"SEC", "RET", "user"}) QVERIFY2(!xml.contains(secret), xml);
+        OpmlDocument doc;
+        QVERIFY(Opml::parse(xml, doc));
+        QCOMPARE(doc.folders.size(), 1);
+        QCOMPARE(doc.folders.first().title, "Via https://folder.example/");
+        QCOMPARE(doc.folders.first().feeds.size(), 1);
+        QCOMPARE(doc.rootFeeds.size(), exportedUrl.isEmpty() ? 0 : 1);
+        for (const auto& feed : doc.rootFeeds) {
+            QCOMPARE(feed.title, exportedTitle);
+            QCOMPARE(feed.xmlUrl, exportedUrl);
+            QCOMPARE(feed.htmlUrl, exportedSiteUrl);
+        }
+    }
+    void opmlExportLeavesOutOverlongText() {
+        // A pattern gives up on very long text without a match, which must not let a login through.
+        Env e;
+        AccountRecord a; a.kind = "miniflux"; a.name = "Work";
+        const auto work = AccountFixture::insert(e.store, a);
+        const QString address = "https://proxy.example/?url=https://user:" + QString("SECRET").repeated(50000) + "@host.example/";
+        FeedRecord f; f.accountId = work; f.url = address; f.siteUrl = address;
+        QVERIFY(e.store.upsertFeed(f));
+        f.url = "https://host.example/feed"; f.title = address;
+        QVERIFY(e.store.upsertFeed(f));
+        const auto out = e.dir.filePath("out.opml");
+        QCOMPARE(e.c.exportOpml(out, work), "Exported 1 feeds. Skipped 1 because the address may contain login details.");
+        OpmlDocument doc;
+        QFile file(out); QVERIFY(file.open(QIODevice::ReadOnly) && Opml::parse(file.readAll(), doc));
+        QCOMPARE(doc.rootFeeds.first().title, "host.example");
+        QCOMPARE(doc.rootFeeds.first().htmlUrl, "");
+    }
+    void opmlExportOfLocalKeepsAddresses() {
+        // Local holds what the user typed: its export is their backup, so a feed behind a login stays usable.
+        Env e;
+        const QString url = "https://user:pw@host.example/a%20b";
+        FeedRecord f; f.accountId = e.local(); f.title = "Paid"; f.url = url;
+        QVERIFY(e.store.upsertFeed(f));
+        const auto out = e.dir.filePath("local.opml");
+        QVERIFY(e.c.exportOpml(out, "x").startsWith("Error:"));   // only no account at all means Local
+        QCOMPARE(e.c.exportOpml(out), "Exported 1 feeds");
+        QFile file(out); QVERIFY(file.open(QIODevice::ReadOnly));
+        QVERIFY(file.readAll().contains(url.toUtf8()));
     }
     void minifluxBulkUndoAcrossReconnect_data() {
         QTest::addColumn<bool>("delivered");

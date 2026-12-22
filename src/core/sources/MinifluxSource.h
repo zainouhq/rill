@@ -44,6 +44,8 @@ private:
     void pushStatus(const QStringList& remoteIds, const QString& status, Callback<Unit> done);
     void setStarred(qint64 entry, bool starred, Callback<Unit> done);
     struct Edit;
+    // Lists the subscriptions, also for the edit's batch.
+    void listForEdit(const std::shared_ptr<Edit>& edit, Callback<SubscriptionSnapshot> done);
     void planChange(const std::shared_ptr<Edit>& edit, const SubscriptionSnapshot& before, Callback<Unit> done);
     void moveFeed(const std::shared_ptr<Edit>& edit, const SubscriptionSnapshot& before, Callback<Unit> done);
     // Creates the category the change names, then continues with a listing that shows it.

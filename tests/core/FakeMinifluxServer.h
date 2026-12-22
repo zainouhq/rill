@@ -23,6 +23,7 @@ public:
     QList<Feed> feeds{{3, "Daily", "https://example.test/rss", 2}};
     QMap<qint64, QString> categories{{2, "News"}};
     qint64 nextId = 100;
+    QHash<QString, QString> redirects;   // requested feed address -> the one Miniflux ends up at and stores
     int toggles = 0;                 // applied bookmark toggles
     QList<Request> writes;           // every PUT, POST and DELETE, applied or rejected
     QString stored = "<p>Article</p>";   // the server's current copy of each entry's content

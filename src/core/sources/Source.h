@@ -3,6 +3,7 @@
 #include <QObject>
 #include <QSet>
 #include <functional>
+#include <memory>
 #include <optional>
 #include "Types.h"
 
@@ -25,6 +26,8 @@ struct Unit {};
 template <class T>
 using Callback = std::function<void(Result<T>)>;
 
+class SubscriptionBatch;
+
 struct SubscriptionChange {
     enum class Kind { Subscribe, RenameFeed, MoveFeed, Unsubscribe, CreateFolder, RenameFolder, RemoveFolder };
     explicit SubscriptionChange(Kind operation) : kind(operation) {}
@@ -32,6 +35,8 @@ struct SubscriptionChange {
     qint64 accountId = 0, feedId = 0, folderId = 0; // local selection, 0 folder means unfiled
     QString title, url, category;
     QByteArray resolvedUrlHash; // validated destination of url after redirects, if known
+    QList<QByteArray> redirectHashes; // each address on the way there. A server may keep any of them.
+    std::shared_ptr<SubscriptionBatch> batch; // set when a Subscribe is one of many in a run
     QString feedRemoteId, folderRemoteId; // resolved by SyncEngine for the selected account
     // Checked before a write is sent. Once sent, the change is always confirmed.
     std::function<bool()> cancelled;
@@ -75,6 +80,7 @@ struct FeedFetchResult {
     QString requestedUrl;   // initial subscription URL, before redirects
     qint64 addressRevision = 0;
     QByteArray resolvedUrlHash;
+    QList<QByteArray> redirectHashes;  // Addresses discovery was redirected to, in order.
     QByteArray legacyRootHash;  // Transient alternate digest of the same destination.
     bool resetValidators = false;  // Retry unconditionally after an unsolicited 304.
 };

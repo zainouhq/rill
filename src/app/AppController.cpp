@@ -7,6 +7,7 @@
 #include "parse/Opml.h"
 #include "reader/ArticleDocument.h"
 #include "sources/FreshRssClient.h"
+#include "sources/SubscriptionBatch.h"
 #include "Url.h"
 #include <algorithm>
 #include <utility>
@@ -21,6 +22,7 @@
 #include <QGuiApplication>
 #include <QNetworkAccessManager>
 #include <QProcess>
+#include <QRegularExpression>
 #include <QSet>
 #include <QStandardPaths>
 #include <QTimer>
@@ -1270,54 +1272,146 @@ QString AppController::importOpml(const QString& path, bool refreshAfter) {
         .arg(result->imported).arg(result->folders).arg(result->skipped);
 }
 
-std::optional<QByteArray> AppController::subscriptionsOpml(const Store& store, int* feeds) {
-    const auto local = store.accountByKind("local");
-    if (!local) return {};
-    return subscriptionsOpml(store, local->id, feeds);
-}
-
 namespace {
-// A remote account's feed addresses may carry the server's stored credentials. Keep any other text as it is.
-QString withoutUserInfo(const QString& address) {
-    const QUrl url(address);
-    return url.userInfo().isEmpty() ? address : url.adjusted(QUrl::RemoveUserInfo).toString();
+// A remote feed's address or title may carry the login its server uses to fetch the feed. The export leaves that
+// out by cutting text: QUrl would also rewrite the escapes, and returns nothing for an address it can't parse.
+
+// A pattern that also matches punctuation escaped once or more, as in an address inside another one's ?url=.
+// <end> ends a host, and is what a login that can be cut out safely doesn't contain.
+QRegularExpression pattern(QString text) {
+    static const QList<std::pair<QString, QString>> names{
+        // Parts of an address, then of a title.
+        {"<login>", "(?!(?:acct|mailto)<colon>)(?:(?!<end>|<equals>|<colon>).)+<colon>(?:(?!<end>).)+<at>"},
+        {"<start>", R"((?<![^\s()<>"'/?&=;,]))"},
+        {"<user>", R"((?!(?:acct|mailto)<colon>)(?:(?!<colon>)[^\s/?#()<>"'])+)"},
+        {"<port>", R"(\d{1,5}(?:<end>|$))"},
+        {"<end>", "(?:[/?#&;,]|%(?:25)*(?:2F|3F|23|26|3B|2C))"},
+        {"<colon>", "(?::|%(?:25)*3A)"},
+        {"<slash>", "(?:/|%(?:25)*2F)"},
+        {"<equals>", "(?:=|%(?:25)*3D)"},
+        {"<at>", "(?:@|%(?:25)*40)"}};
+    for (const auto& [name, value] : names) text.replace(name, value);
+    return QRegularExpression(text, QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption
+                                        | QRegularExpression::UseUnicodePropertiesOption);
+}
+
+// QRegularExpression reports no match on text too long for it, which here would let a login through. Longer
+// addresses and titles are left out.
+constexpr qsizetype kLongestText = 10'000;
+
+// The start of an address: scheme, login and host. As in QUrl, a login ends at the last @ before the path. "feed:"
+// may precede another scheme.
+const QRegularExpression& addressStart() {
+    static const auto re = pattern(R"(^(\s*(?:[a-z][a-z0-9+.-]*:)*//)([^/?#]*@)?(\[[^\]]*\]|[^/?#:]*))");
+    return re;
+}
+
+// The address without user:password@, nor one in an address it contains. Nothing if something that may be a login
+// remains, such as one whose password has a separator in it: where it ends is then a guess.
+std::optional<QString> addressWithoutLogin(QString address) {
+    if (address.size() > kLongestText) return {};
+    static const auto inner = pattern("(<colon><slash>{2})(?:(?!<end>).)+<at>");
+    address.replace(addressStart(), "\\1\\3").replace(inner, "\\1");
+    static const auto at = pattern("<at>");
+    const auto url = normalizeWebUrl(address);
+    if ((url.isEmpty() || !url.userInfo().isEmpty()) && address.contains(at)) return {};
+
+    // The rest may hold another address. Where its host belongs, name:anything@ unless it is host.name:port.
+    static const auto atHost = pattern(
+        R"((?:<colon><slash>{1,2}|<slash>{2})(?!\[)(?!(?:localhost|(?:(?!<end>|<colon>).)+\.(?:(?!<end>|<colon>).)+)<colon><port>))"
+        "(?:(?!<end>|<colon>).)+<colon>(?!<slash>{2}).*<at>");
+    // Without a scheme: name:word@ as a path segment, or as a value if a path or port follows its host. A search
+    // such as ?q=from:me@host.example has neither.
+    static const auto bare = pattern(
+        "(?:<slash><login>|(?:<end>|<equals>)<login>[\\w.-]+(?:<slash>|<colon>))");
+    const auto rest = QStringView(address).mid(addressStart().match(address).capturedLength());
+    for (const auto* re : {&atHost, &bare})
+        if (const auto match = re->matchView(rest); match.hasMatch() || !match.isValid()) return {};   // invalid: it gave up
+    return address;
+}
+
+// A title may be the feed's address, contain one, or have it without the scheme.
+QString titleWithoutLogin(QString title, const QStringList& addresses = {}) {
+    if (title.size() > kLongestText) return {};
+    // Before the feed's own host: its own login, or any other whatever the password contains.
+    for (const auto& address : addresses) {
+        const auto start = addressStart().match(address);
+        const auto login = start.captured(2), host = start.captured(3);
+        if (host.isEmpty()) continue;
+        if (!login.isEmpty())
+            for (const auto& text : {login, QUrl::fromPercentEncoding(login.toUtf8())})
+                title.replace(text + host, host, Qt::CaseInsensitive);
+        title.remove(pattern(R"((?:(?<=//)[^\s:/]+:(?!\d{1,5}(?:[\s/?#]|$)).*|<start><user>:(?!\s|//)\S*)@(?=)"
+                             + QRegularExpression::escape(host) + ")"));
+    }
+    static const auto address = pattern(R"([a-z][a-z0-9+.-]*<colon><slash>{2}\S*)");
+    qsizetype from = 0;
+    for (auto m = address.match(title); m.hasMatch(); m = address.match(title, from)) {
+        const auto clean = addressWithoutLogin(m.captured()).value_or(QString());
+        title.replace(m.capturedStart(), m.capturedLength(), clean);
+        from = m.capturedStart() + clean.size();
+    }
+    // user:password@ before something like a host. "Podcast:Live@Home" is a name.
+    static const auto bare = pattern(R"(<start><user><colon>[^\s/?#]+<at>(?=\[|localhost|[\w-]+(?:\.\w|:\d|/)))");
+    title.remove(bare);
+    return title.trimmed().isEmpty() ? QString() : title;
 }
 }
 
-std::optional<QByteArray> AppController::subscriptionsOpml(const Store& store, qint64 accountId, int* feeds) {
-    const auto account = store.account(accountId);
-    if (!account || account->kind == "readlater") return {};
+Result<AppController::OpmlExport> AppController::subscriptionsOpml(const Store& store, qint64 accountId) {
+    using R = Result<OpmlExport>;
+    const auto unreadable = QStringLiteral("Cannot read the library.");
+    const auto accounts = store.accountSummaries(accountId);
+    if (!accounts) return R::failure(unreadable);
+    const auto account = std::find_if(accounts->begin(), accounts->end(),
+                                      [&](const AccountRecord& a) { return accountId || a.kind == "local"; });
+    if (account == accounts->end())
+        return R::failure(accountId ? QStringLiteral("No account with that ID.") : QStringLiteral("No Local account."));
+    if (account->kind == "readlater") return R::failure(QStringLiteral("Read Later has no subscriptions to export."));
+    bool read = false;
+    const auto tree = store.subscriptions(account->id, &read);
+    if (!read) return R::failure(unreadable);
+
+    // Local's addresses are the user's own and stay whole, so that the export can restore them.
     const bool local = account->kind == "local";
     OpmlDocument doc;
     doc.title = "Rill subscriptions";
-    const auto tree = store.subscriptions(account->id);
-    int count = 0;
+    OpmlExport result;
     const auto exportChildren = [&](auto& self, qint64 parent, QList<OpmlFeed>& feeds, QList<OpmlFolder>& folders) -> void {
-        for (const auto& f : tree.feeds.value(parent)) {
-            feeds.append({displayTitle(f), local ? f.url : withoutUserInfo(f.url), local ? f.siteUrl : withoutUserInfo(f.siteUrl)});
-            ++count;
+        for (auto f : tree.feeds.value(parent)) {
+            if (!local) {
+                const auto url = addressWithoutLogin(f.url);
+                if (!url) { result.skipped.append(f.id); continue; }
+                f.title = titleWithoutLogin(f.title, {f.url, f.siteUrl});
+                f.url = *url;
+                f.siteUrl = addressWithoutLogin(f.siteUrl).value_or(QString());
+            }
+            feeds.append({displayTitle(f), f.url, f.siteUrl});
+            ++result.feeds;
         }
         for (const auto& folder : tree.folders.value(parent)) {
-            OpmlFolder child; child.title = folder.title;
+            OpmlFolder child; child.title = local ? folder.title : titleWithoutLogin(folder.title);
             self(self, folder.id, child.feeds, child.children);
             folders.append(std::move(child));
         }
     };
     exportChildren(exportChildren, 0, doc.rootFeeds, doc.folders);
-    if (feeds) *feeds = count;
-    return Opml::write(doc);
+    result.xml = Opml::write(doc);
+    return R::success(std::move(result));
 }
 
 QString AppController::exportOpml(const QString& path, const QVariant& accountId) {
-    int count = 0;
-    const auto local = m_store.accountByKind("local");
-    if (accountId.isNull() && !local) return QStringLiteral("Error: no local account");
-    const auto xml = subscriptionsOpml(m_store, accountId.isNull() ? local->id : accountId.toLongLong(), &count);
-    if (!xml) return QStringLiteral("Error: this account has no subscriptions to export");
+    const auto id = accountId.toLongLong();
+    if (!accountId.isNull() && id <= 0) return QStringLiteral("Error: No account with that ID.");
+    const auto result = subscriptionsOpml(m_store, id);
+    if (!result.ok) return QStringLiteral("Error: %1").arg(result.error);
+    const auto& xml = result.value.xml;
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly)) return QStringLiteral("Error: cannot write %1").arg(path);
-    if (file.write(*xml) != xml->size() || !file.commit()) return QStringLiteral("Error: cannot write %1: %2").arg(path, file.errorString());
-    return QStringLiteral("Exported %1 feeds").arg(count);
+    if (file.write(xml) != xml.size() || !file.commit()) return QStringLiteral("Error: cannot write %1: %2").arg(path, file.errorString());
+    const auto exported = QStringLiteral("Exported %1 feeds").arg(result.value.feeds);
+    const auto skipped = result.value.skipped.size();
+    return skipped ? exported + QStringLiteral(". Skipped %1 because the address may contain login details.").arg(skipped) : exported;
 }
 
 QVariantList AppController::exportAccounts() {
@@ -1350,7 +1444,11 @@ struct AppController::OpmlImport {
     bool resolving = false;  // waiting for the feed's address to be checked
     int networkFailures = 0; // in a row: one may be a feed the server cannot fetch, two say the server is gone
     bool refreshAfter = false;
-    int addedThisRun = 0;
+    bool signedOut = false;           // the server or the keyring refused the account: nothing more can be asked
+    std::shared_ptr<SubscriptionBatch> batch = std::make_shared<SubscriptionBatch>();
+    QList<int> asked;                 // rows this run sent to the server, with what it sent
+    QList<SubscriptionChange> changes;
+    QStringList notices;              // about the run rather than one feed
 };
 
 QVariantMap AppController::previewOpmlImport(const QString& path, const QVariant& accountId) {
@@ -1522,9 +1620,13 @@ void AppController::runOpmlImport(const std::shared_ptr<OpmlImport>& run) {
     run->running = true;
     run->sent = 0;
     run->total = int(run->queue.size());
-    run->addedThisRun = 0;
+    run->batch->start();
+    run->asked.clear();
+    run->changes.clear();
+    run->notices.clear();
     run->networkFailures = 0;
     run->refreshAfter = false;
+    run->signedOut = false;
     emit opmlImportProgress(0, run->total);
     // Never from within the caller: the result signals follow the call that started the run.
     QTimer::singleShot(0, this, [this, run] { sendNextOpmlRow(run); });
@@ -1564,16 +1666,14 @@ void AppController::sendNextOpmlRow(const std::shared_ptr<OpmlImport>& run) {
         run->resolving = false;
         const auto* checked = found.ok && !found.value.isEmpty() && found.value.first().validated
                                   ? &*found.value.first().validated : nullptr;
-        sendOpmlRow(run, index, checked ? checked->resolvedUrlHash : QByteArray(),
-                    checked ? checked->legacyRootHash : QByteArray());
+        sendOpmlRow(run, index, checked ? *checked : FeedFetchResult());
     });
 }
 
-void AppController::sendOpmlRow(const std::shared_ptr<OpmlImport>& run, int index, const QByteArray& resolved,
-                                const QByteArray& legacy) {
+void AppController::sendOpmlRow(const std::shared_ptr<OpmlImport>& run, int index, const FeedFetchResult& checked) {
     using State = OpmlImport::State;
     auto& row = run->rows[index];
-    const auto subscribed = [this, run, url = row.url, resolved, legacy] {
+    const auto subscribed = [this, run, url = row.url, resolved = checked.resolvedUrlHash, legacy = checked.legacyRootHash] {
         return m_store.subscribedFeed(run->accountId, QUrl(url), 0, resolved, legacy).has_value();
     };
     if (run->cancelled) {
@@ -1588,20 +1688,24 @@ void AppController::sendOpmlRow(const std::shared_ptr<OpmlImport>& run, int inde
     SubscriptionChange change{SubscriptionChange::Kind::Subscribe};
     change.accountId = run->accountId;
     change.url = row.url;
-    change.resolvedUrlHash = resolved;
+    change.resolvedUrlHash = checked.resolvedUrlHash;
+    change.redirectHashes = checked.redirectHashes;
+    change.batch = run->batch;
     change.title = row.entry.feed.title.trimmed();
     change.category = row.category;
+    run->asked << index;
+    run->changes << change;
+    const auto sent = run->changes.size() - 1;
     change.cancelled = [run, subscribed] { return run->cancelled || subscribed(); };
-    m_engine.applySubscriptionChange(change, [this, run, index, subscribed](Result<Unit> result) {
+    m_engine.applySubscriptionChange(change, [this, run, index, sent, subscribed](Result<Unit> result) {
         auto& row = run->rows[index];
         row.notice = result.notice;
         const auto& e = result.error;
         const bool network = !result.ok && e.startsWith("network:");
         run->networkFailures = network ? run->networkFailures + 1 : 0;
         if (result.ok) {
-            row.state = State::Added;
+            row.state = run->batch->added(run->changes[sent]) ? State::Added : State::Duplicate;
             row.error.clear();
-            ++run->addedThisRun;
         } else if (subscribed()) {
             row.state = State::Duplicate;
         } else if (run->cancelled) {
@@ -1613,7 +1717,8 @@ void AppController::sendOpmlRow(const std::shared_ptr<OpmlImport>& run, int inde
             // Rill's copy of the account is out of date: every row would be refused until a refresh.
             const bool stale = e.contains(QStringLiteral("subscriptions changed"), Qt::CaseInsensitive);
             run->refreshAfter = run->refreshAfter || stale;
-            if (stale || run->networkFailures >= 2 || e.startsWith("auth:") || e.startsWith("keyring:")
+            run->signedOut = e.startsWith("auth:") || e.startsWith("keyring:");
+            if (stale || run->networkFailures >= 2 || run->signedOut
                 || e == "Account no longer exists" || e == "Invalid subscription target" || e == "Subscription change unavailable") {
                 for (const int i : std::as_const(run->queue)) {
                     run->rows[i].state = State::NotSent;
@@ -1636,14 +1741,66 @@ void AppController::nextOpmlRow(const std::shared_ptr<OpmlImport>& run) {
 
 void AppController::finishOpmlImport(const std::shared_ptr<OpmlImport>& run) {
     if (!run->running) return;
+    if (run->asked.isEmpty() || run->signedOut) return settleOpmlImport(run, Result<SubscriptionSnapshot>::failure({}));
+    m_engine.listSubscriptions(run->accountId, [this, run](const Result<SubscriptionSnapshot>& listed) { settleOpmlImport(run, listed); });
+}
+
+// The feeds were sent without listing the account after each one. Correct every row by what the server holds now.
+void AppController::settleOpmlImport(const std::shared_ptr<OpmlImport>& run, const Result<SubscriptionSnapshot>& listed) {
+    using State = OpmlImport::State;
+    using Outcome = SubscriptionBatch::Outcome;
+    const auto account = m_store.account(run->accountId);
+    AccountRecord named;   // the account may be gone by now
+    named.kind = run->kind;
+    const auto provider = providerName(named);
+    const auto outcomes = listed.ok ? run->batch->settle(run->changes, listed.value) : QList<Outcome>();
+    int added = 0;
+    bool unseen = false;   // feeds on the server that Rill had not stored when the run began
+    for (qsizetype i = 0; i < run->asked.size(); ++i) {
+        auto& row = run->rows[run->asked[i]];
+        const auto became = listed.ok ? outcomes[i].state
+                            : run->batch->added(run->changes[i]) ? Outcome::State::Added : Outcome::State::Missing;
+        if (became == Outcome::State::Added) {
+            ++added;
+            row.state = State::Added;
+            row.error.clear();
+            // Miniflux takes the name in a second request, which may be lost or never sent.
+            if (const auto& title = run->changes[i].title; listed.ok && run->kind == "miniflux" && row.notice.isEmpty()
+                    && !title.isEmpty() && !outcomes[i].title.isEmpty() && outcomes[i].title != title)
+                row.notice = QStringLiteral("Subscribed. Miniflux kept the name “%1”.").arg(outcomes[i].title);
+            if (const auto place = listed.ok ? outcomes[i].elsewhere : std::nullopt)
+                row.notice += QStringLiteral("%1%2 keeps this feed in %3.")
+                                  .arg(row.notice.isEmpty() ? QString() : QStringLiteral(" "), provider,
+                                       place->isEmpty() ? QStringLiteral("its default category") : "“" + *place + "”");
+        } else if (became == Outcome::State::Existing) {
+            row.state = State::Duplicate;
+            row.error.clear();
+            row.notice.clear();
+        } else if (listed.ok && (row.state == State::Added || row.state == State::Duplicate)) {
+            row.state = State::Failed;
+            row.error = QStringLiteral("%1 did not confirm the change. Refresh and retry.").arg(provider);
+            row.notice.clear();
+        }
+        unseen = unseen || row.state == State::Added || row.state == State::Duplicate;
+    }
+    const auto leftover = listed.ok ? run->batch->emptyCategories(listed.value) : run->batch->unfilledCategories();
+    // Closing the dialog discarded the plan, so only another import can fill the category then.
+    const auto again = run->cancelled ? QStringLiteral("Import the file again") : QStringLiteral("Retry the feeds that failed");
+    for (const auto& name : leftover)
+        run->notices << (listed.ok ? QStringLiteral("The new category “%1” on %2 is empty. %3, or remove it in %2’s web app.")
+                                   : QStringLiteral("The new category “%1” on %2 may be empty. %3, or check it in %2’s web app."))
+                            .arg(name, provider, again);
+    if (!listed.ok && added && account)
+        run->notices << QStringLiteral("Rill could not check the added feeds and their names on %1. They appear after the next refresh.").arg(provider);
     run->running = false;
-    // Each confirmed subscription is listed already. One refresh brings their articles, or brings
-    // Rill's copy up to date after the server refused edits to an outdated one.
-    if ((run->addedThisRun > 0 || run->refreshAfter) && m_store.account(run->accountId)) m_engine.refreshAccount(run->accountId);
+    // One refresh brings the articles of the new feeds, or brings Rill's copy up to date after
+    // the server refused edits to an outdated one.
+    if ((unseen || run->refreshAfter) && account) m_engine.refreshAccount(run->accountId);
     const auto summary = opmlSummary(*run);
     // A closed dialog no longer listens: say what was done before it closed.
     if (run->cancelled) {
-        if (run->addedThisRun > 0 || summary["failed"].toInt() > 0) emit toast(summary["message"].toString());
+        if (added || summary["failed"].toInt() > 0 || !run->notices.isEmpty())
+            emit toast((QStringList{summary["message"].toString()} + run->notices).join(' '));
         return;
     }
     emit opmlImportFinished(summary);
@@ -1653,7 +1810,7 @@ QVariantMap AppController::opmlSummary(const OpmlImport& run) {
     using State = OpmlImport::State;
     int added = 0, duplicates = 0, skipped = 0, failed = 0, notSent = 0;
     QVariantList failures, skippedRows;
-    QStringList notices;
+    auto notices = run.notices;
     for (const auto& row : run.rows) {
         const auto item = [&row] {
             return QVariantMap{{"title", row.entry.feed.title}, {"url", QUrl(row.url).toDisplayString(QUrl::RemoveUserInfo)},

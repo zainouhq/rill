@@ -262,10 +262,14 @@ public:
                        std::function<bool()> cancelled, rill::Callback<qint64> done);
     void unsubscribeFeed(qint64 feedId, std::function<bool()> cancelled, rill::Callback<rill::Store::FeedCounts> done);
     std::optional<rill::OpmlImportResult> importOpmlFile(const QString& path, QString* error);
-    // Local's subscriptions as OPML. Reads only, so a read-only snapshot will do.
-    static std::optional<QByteArray> subscriptionsOpml(const rill::Store& store, int* feeds = nullptr);
-    // The same for one account other than Read Later.
-    static std::optional<QByteArray> subscriptionsOpml(const rill::Store& store, qint64 accountId, int* feeds);
+    struct OpmlExport {
+        QByteArray xml;
+        int feeds = 0;           // in xml
+        QList<qint64> skipped;   // feeds left out because login details cannot be removed from their address
+    };
+    // One account's subscriptions as OPML, by default Local's. Reads only, so a read-only snapshot will do.
+    // Fails if any part of the library cannot be read. A remote account's export has no login details.
+    static rill::Result<OpmlExport> subscriptionsOpml(const rill::Store& store, qint64 accountId = 0);
 
 signals:
     void syncingChanged();
@@ -315,9 +319,10 @@ private:
     std::shared_ptr<OpmlImport> m_opml;   // the previewed plan, until another preview or a cancel
     void runOpmlImport(const std::shared_ptr<OpmlImport>& run);
     void sendNextOpmlRow(const std::shared_ptr<OpmlImport>& run);
-    void sendOpmlRow(const std::shared_ptr<OpmlImport>& run, int index, const QByteArray& resolved, const QByteArray& legacy);
+    void sendOpmlRow(const std::shared_ptr<OpmlImport>& run, int index, const rill::FeedFetchResult& checked);
     void nextOpmlRow(const std::shared_ptr<OpmlImport>& run);
     void finishOpmlImport(const std::shared_ptr<OpmlImport>& run);
+    void settleOpmlImport(const std::shared_ptr<OpmlImport>& run, const rill::Result<rill::SubscriptionSnapshot>& listed);
     static QVariantMap opmlSummary(const OpmlImport& run);
     void commitSubscription(qint64 accountId, const rill::FeedCandidate& candidate, const QString& title,
                             const QString& fallbackTitle, std::function<bool()> cancelled, rill::Callback<qint64> done);

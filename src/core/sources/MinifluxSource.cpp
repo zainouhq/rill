@@ -1,4 +1,5 @@
 #include "MinifluxSource.h"
+#include "SubscriptionBatch.h"
 #include "Url.h"
 #include "store/Store.h"
 #include "parse/HtmlText.h"
@@ -422,7 +423,7 @@ struct MinifluxSource::Edit {
     explicit Edit(SubscriptionChange request) : change(std::move(request)) {}
     SubscriptionChange change;
     QSet<QString> required;   // feeds that must still be listed after the write
-    QString category;         // MoveFeed destination
+    QString category;         // where the feed goes
     QString created;          // feed ID returned by a subscription
     bool posted = false;      // this attempt sent the subscription
     bool titled = false;      // a subscription's chosen title has been sent
@@ -479,13 +480,32 @@ void MinifluxSource::applySubscriptionChange(const SubscriptionChange& request, 
         return done(Response::failure("Invalid Miniflux subscription change"));
     if (change.kind == Kind::MoveFeed && change.folderRemoteId.isEmpty() && change.category.isEmpty())
         return done(Response::failure("Miniflux keeps every feed in a category. Enter a category name."));
+    if (change.batch && change.batch->lists(change)) return done(Response::success({}));
     connectAccount([this, edit, done](Result<Unit> connected) {
         if (!connected.ok) return done(connected);
+        if (const auto& batch = edit->change.batch) {
+            QSet<QString> stored;
+            for (const auto& feed : m_store.feeds(m_account.id))
+                if (!feed.remoteId.isEmpty()) stored.insert(feed.remoteId);
+            if (batch->covers(stored)) {
+                const auto before = *batch->listing();
+                return planChange(edit, before, done);
+            }
+        }
         // A previous attempt may have committed even if its reply never arrived.
-        listSubscriptions([this, edit, done](Result<SubscriptionSnapshot> before) {
+        listForEdit(edit, [this, edit, done](Result<SubscriptionSnapshot> before) {
             if (!before.ok) return done(Response::failure(before.error));
             planChange(edit, before.value, done);
         });
+    });
+}
+
+void MinifluxSource::listForEdit(const std::shared_ptr<Edit>& edit, Callback<SubscriptionSnapshot> done) {
+    const auto batch = edit->change.batch;
+    if (batch) batch->dropListing();
+    listSubscriptions([batch, done](Result<SubscriptionSnapshot> listed) {
+        if (batch && listed.ok) batch->setListing(listed.value);
+        done(std::move(listed));
     });
 }
 
@@ -507,6 +527,7 @@ void MinifluxSource::planChange(const std::shared_ptr<Edit>& edit, const Subscri
     const auto name = category ? category->title : QString();
     switch (change.kind) {
     case Kind::Subscribe: {
+        if (change.batch && change.batch->lists(change)) return done(Response::success({}));
         const auto url = subscriptionUrl(change.url);
         for (const auto& listed : before.feeds) {
             const auto existing = subscriptionUrl(listed.url);
@@ -519,7 +540,10 @@ void MinifluxSource::planChange(const std::shared_ptr<Edit>& edit, const Subscri
         if (!destination && !change.category.isEmpty())
             return createCategory(edit, [this, edit, done](const SubscriptionSnapshot& after) { planChange(edit, after, done); }, done);
         QJsonObject body{{"feed_url", change.url}};
-        if (destination) body.insert("category_id", destination->remoteId.toLongLong());
+        if (destination) {
+            edit->category = destination->remoteId;
+            body.insert("category_id", destination->remoteId.toLongLong());
+        }
         edit->posted = true;
         return writeChange(edit, "POST", "feeds", body, done);
     }
@@ -595,11 +619,23 @@ void MinifluxSource::createCategory(const std::shared_ptr<Edit>& edit, std::func
     if (edit->change.cancelled && edit->change.cancelled()) return done(Response::failure("Subscription change cancelled"));
     m_client.send("POST", "categories", {{"title", edit->change.category}}, [this, edit, next, done](Result<QJsonDocument> created) {
         if (!created.ok && created.error.startsWith("auth:")) return done(Response::failure(created.error));
-        listSubscriptions([edit, next, done, created](Result<SubscriptionSnapshot> after) {
+        const auto batch = edit->change.batch;
+        const auto row = created.value.object();
+        if (const auto id = remoteId(row.value("id")); batch && batch->listing() && !id.isEmpty()
+                && row.value("title").toString().compare(edit->change.category, Qt::CaseInsensitive) == 0) {
+            batch->addCategory(id, row.value("title").toString());
+            const auto after = *batch->listing();
+            return next(after);
+        }
+        // Another client may have made the category that Miniflux refuses to make twice.
+        const bool ours = created.ok || m_client.lastStatus() < 400 || m_client.lastStatus() >= 500;
+        listForEdit(edit, [edit, next, done, created, batch, ours](Result<SubscriptionSnapshot> after) {
             if (!after.ok) return done(Response::failure(created.ok ? after.error : created.error));
-            if (!categoryNamed(after.value, edit->change.category))
+            const auto* category = categoryNamed(after.value, edit->change.category);
+            if (!category)
                 return done(Response::failure(created.ok ? QStringLiteral("Miniflux did not confirm the new category. Refresh and retry.")
                                                          : created.error));
+            if (batch && ours) batch->addCategory(category->remoteId, category->title);
             next(after.value);
         });
     });
@@ -618,9 +654,28 @@ void MinifluxSource::writeChange(const std::shared_ptr<Edit>& edit, const QByteA
         edit->reason = edit->refused ? m_client.lastErrorMessage() : QString();
         if (edit->refused && !edit->titled) edit->posted = false;
         if (const auto id = remoteId(result.value.object().value("feed_id")); result.ok && !id.isEmpty()) edit->created = id;
+        if (const auto& change = edit->change; change.batch && !edit->titled) {
+            if (result.ok && !edit->created.isEmpty()) {
+                change.batch->add(change, edit->created, edit->category);
+                if (change.title.isEmpty() || (change.cancelled && change.cancelled())) return done(Response::success({}));
+                edit->titled = true;
+                return writeChange(edit, "PUT", "feeds/" + edit->created, {{"title", change.title}}, done);
+            }
+            // Miniflux explains with a 500 that it cannot fetch the feed, or that it has the feed under its
+            // redirect target. The run's last listing tells whether the feed is there after all.
+            if (status == 500 && !m_client.lastErrorMessage().isEmpty()) return done(Response::failure(result.error));
+            if (edit->refused) {
+                // The listing may be out of date: another client may have added the feed or deleted the category.
+                change.batch->dropListing();
+                return done(Response::failure(result.error));
+            }
+            change.batch->lost(change);
+        } else if (change.batch && result.ok && result.value.object().value("title").toString() == change.title) {
+            return done(Response::success({}));
+        }
         // A lost or garbled reply may follow an applied write, and Miniflux may already
         // hold the requested state. Let a fresh listing decide.
-        listSubscriptions([this, edit, done, error = result.ok ? QString() : result.error](Result<SubscriptionSnapshot> after) {
+        listForEdit(edit, [this, edit, done, error = result.ok ? QString() : result.error](Result<SubscriptionSnapshot> after) {
             if (!after.ok) return done(Response::failure(error.isEmpty() ? after.error : error));
             confirmChange(edit, after.value, error, done);
         });
@@ -647,6 +702,8 @@ void MinifluxSource::confirmChange(const std::shared_ptr<Edit>& edit, const Subs
                 subscribed = &listed;
         }
         matched = subscribed;
+        if (change.batch && subscribed && edit->posted)
+            change.batch->add(change, subscribed->remoteId, snapshot.feedFolderRemoteIds.value(subscribed->remoteId));
         break;
     }
     case Kind::RenameFeed: matched = feed && feed->title == change.title; break;
@@ -710,7 +767,8 @@ void MinifluxSource::confirmChange(const std::shared_ptr<Edit>& edit, const Subs
         notice = QStringLiteral("Subscribed. Miniflux kept the name “%1”%2.")
                      .arg(subscribed->title, edit->reason.isEmpty() ? QString() : ": " + edit->reason.chopped(edit->reason.endsWith('.')));
     }
-    m_confirmedSubscriptions = snapshot;
+    // A batch stores its last listing instead.
+    if (!change.batch) m_confirmedSubscriptions = snapshot;
     done(Result<Unit>::success({}, notice));
 }
 
