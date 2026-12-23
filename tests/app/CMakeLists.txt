@@ -3,7 +3,7 @@ target_link_libraries(tst_appcontroller PRIVATE rillapp Qt6::Test Qt6::Qml)
 target_compile_definitions(tst_appcontroller PRIVATE RILL_FIXTURES_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures")
 add_test(NAME tst_appcontroller COMMAND tst_appcontroller)
 
-foreach(t tst_settings tst_singleinstance tst_launchargument)
+foreach(t tst_settings tst_singleinstance tst_launchargument tst_browserfocus)
     if(WIN32 AND t STREQUAL "tst_singleinstance")
         qt_add_executable(${t} tst_singleinstance_windows.cpp ../OwnerOnlyFile.cpp)
     else()
