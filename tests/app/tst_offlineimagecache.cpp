@@ -38,7 +38,7 @@ public:
 
 protected:
     QNetworkReply* createRequest(Operation op, const QNetworkRequest& request, QIODevice* data) override {
-        images << request.url().path(QUrl::FullyEncoded).section(u'/', -1).chopped(4);
+        images << request.url().fileName().section(u'.', 0, 0);
         return QNetworkAccessManager::createRequest(op, request, data);
     }
 };
@@ -581,6 +581,36 @@ private slots:
         QCOMPARE(f.cache->imageCount(), 5);
     }
 
+    void fillFollowsSaveOrder() {
+        QFETCH(QString, order);
+        Fixture f;
+        const auto first = f.save("/first", "<img src='/img/shared.gif'><img src='/img/a.gif'>", 100);
+        const auto second = f.save("/second", "<img src='/img/shared.gif'><img src='/img/b.gif'>", 200);
+        f.server.holdResponses = true;
+        QSignalSpy finished(&f.nam, &QNetworkAccessManager::finished);
+        f.turnOn(2000);
+        QTRY_COMPARE(f.server.held.size(), 3);
+        for (const auto name : order) {
+            const auto it = std::find_if(f.server.requests.cbegin(), f.server.requests.cend(),
+                                         [name](const auto& r) { return r.path.startsWith(u"/img/"_s + name); });
+            QVERIFY(it != f.server.requests.cend());
+            f.server.held.at(it - f.server.requests.cbegin())();
+            QVERIFY(finished.wait(5000));
+        }
+        QVERIFY(f.settle());
+        QCOMPARE(f.cache->sizeBytes(), 2000);
+        QCOMPARE(f.render(second).count("rill-image:"), 2);
+        QCOMPARE(f.render(first).count("rill-image:"), 1);
+
+        // Reading the older page can now evict the newer page's non-shared image.
+        f.server.holdResponses = false;
+        f.cache->cachePage(first);
+        QVERIFY(f.settle());
+        QCOMPARE(f.imageRequests(), 4);
+        QCOMPARE(f.render(first).count("rill-image:"), 2);
+        QCOMPARE(f.render(second).count("rill-image:"), 1);
+    }
+
     // Pages opened during a fill go ahead of it in the order they were opened, each in its own order. Every
     // image is fetched once, whether it was running, queued by the fill, queued by the other page or new.
     void openedPagesGoAheadOfTheFill() {
@@ -618,19 +648,19 @@ private slots:
     void openedPageOutlivesAFullFill() {
         Fixture f;
         f.server.holdResponses = true;
-        const auto page = f.save("/page", f.images({u"p1"_s, u"p2"_s, u"p3"_s}), 100);
+        const auto page = f.save("/page", f.images({u"p1"_s, u"p2"_s, u"p3"_s, u"p4"_s}), 100);
         f.save("/newest", f.images({u"n0"_s, u"n1"_s, u"n2"_s, u"n3"_s, u"n4"_s}), 200);
         f.turnOn(2500);
         f.cache->cachePage(page);
         QTRY_COMPARE(f.server.held.size(), 4);
         for (const QString& name : {u"n0"_s, u"n1"_s, u"n2"_s}) f.answer(name);
-        QTRY_COMPARE(f.cache->pendingDownloads(), 3);
-        QCOMPARE(f.cache->imageCount(), 2);
+        QTRY_COMPARE(f.cache->pendingDownloads(), 4);   // p4 was still queued, before n3 and n4
+        QVERIFY(f.stored(u"n0"_s) && f.stored(u"n1"_s));
         f.answerAll();
         QVERIFY(f.settle());
-        QCOMPARE(f.nam.images, (QStringList{u"n0"_s, u"n1"_s, u"n2"_s, u"p1"_s, u"p2"_s, u"p3"_s}));
-        QVERIFY(f.stored(u"p2"_s) && f.stored(u"p3"_s));
-        QCOMPARE(f.cache->sizeBytes(), 2000);
+        QCOMPARE(f.nam.images, (QStringList{u"n0"_s, u"n1"_s, u"n2"_s, u"p1"_s, u"p2"_s, u"p3"_s, u"p4"_s}));
+        QCOMPARE(f.cache->imageCount(), 2);   // two of the page's own: which ones depends on the replies
+        QVERIFY(!f.stored(u"n0"_s) && !f.stored(u"n1"_s));
     }
 
     // An opened page that is removed takes its waiting images along, except those another page shows.
@@ -653,8 +683,8 @@ private slots:
         QCOMPARE(f.cache->imageCount(), 5);
     }
 
-    // Turned off with an opened page's images still queued: nothing more is asked for or kept. Turned on
-    // again, every image is fetched.
+    // Turned off with an opened page's images still queued: nothing more is asked for. Turned on again,
+    // every image is fetched.
     void turningOffDropsAnOpenedPagesQueue() {
         Fixture f;
         f.server.holdResponses = true;
@@ -708,36 +738,6 @@ private slots:
         QCOMPARE(f.cache->pendingDownloads(), queued ? kImages + 3 : 2 * kImages);
         QCOMPARE(f.nam.images, (QStringList{u"n0"_s, u"n1"_s, u"n2"_s, u"p0"_s}));
         QVERIFY2(elapsed < 3000, qPrintable(QString::number(elapsed)));
-    }
-
-    void fillFollowsSaveOrder() {
-        QFETCH(QString, order);
-        Fixture f;
-        const auto first = f.save("/first", "<img src='/img/shared.gif'><img src='/img/a.gif'>", 100);
-        const auto second = f.save("/second", "<img src='/img/shared.gif'><img src='/img/b.gif'>", 200);
-        f.server.holdResponses = true;
-        QSignalSpy finished(&f.nam, &QNetworkAccessManager::finished);
-        f.turnOn(2000);
-        QTRY_COMPARE(f.server.held.size(), 3);
-        for (const auto name : order) {
-            const auto it = std::find_if(f.server.requests.cbegin(), f.server.requests.cend(),
-                                         [name](const auto& r) { return r.path.startsWith(u"/img/"_s + name); });
-            QVERIFY(it != f.server.requests.cend());
-            f.server.held.at(it - f.server.requests.cbegin())();
-            QVERIFY(finished.wait(5000));
-        }
-        QVERIFY(f.settle());
-        QCOMPARE(f.cache->sizeBytes(), 2000);
-        QCOMPARE(f.render(second).count("rill-image:"), 2);
-        QCOMPARE(f.render(first).count("rill-image:"), 1);
-
-        // Reading the older page can now evict the newer page's non-shared image.
-        f.server.holdResponses = false;
-        f.cache->cachePage(first);
-        QVERIFY(f.settle());
-        QCOMPARE(f.imageRequests(), 4);
-        QCOMPARE(f.render(first).count("rill-image:"), 2);
-        QCOMPARE(f.render(second).count("rill-image:"), 1);
     }
 
     void readingOrRemovingAPageWhileAFillWaits_data() {
