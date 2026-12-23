@@ -379,6 +379,7 @@ private:
     qint64 m_tagSuccessor = 0;                  // during mergeTags: where an open view of the merged tag goes
     void applyViewMode(int mode, bool remember);   // remember: save it as the mode Rill opens in
     QNetworkAccessManager* networkManager();
+    std::unique_ptr<class BrowserFocus> m_browserFocus;   // after B on Hyprland, while the browser may still take the keyboard
 
     void flushImportEdits();
     QList<std::function<void()>> m_importEdits;

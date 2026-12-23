@@ -7,7 +7,7 @@ qt_add_executable(tst_readlatercontroller tst_readlatercontroller.cpp ../core/Re
 target_link_libraries(tst_readlatercontroller PRIVATE rillapp Qt6::Test Qt6::Sql)
 add_test(NAME tst_readlatercontroller COMMAND tst_readlatercontroller)
 
-foreach(t tst_settings tst_singleinstance tst_launchargument)
+foreach(t tst_settings tst_singleinstance tst_launchargument tst_browserfocus)
     if(WIN32 AND t STREQUAL "tst_singleinstance")
         qt_add_executable(${t} tst_singleinstance_windows.cpp ../OwnerOnlyFile.cpp)
     else()
