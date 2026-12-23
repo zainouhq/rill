@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Puts Qt's own macOS kit for the release build in DIR: scripts/macos-qt.sh DIR
+# Puts Qt's own macOS kit for the release build, and OpenSSL for it, in DIR: scripts/macos-qt.sh DIR
 # It runs on Apple silicon and Intel from macOS 14.4 on. Homebrew's Qt runs only on the processor and about
 # the macOS version of the Mac it was installed on. Keep the version in step with
 # scripts/appimage-builder.Containerfile. Written for macOS's stock bash 3.2.
@@ -40,6 +40,28 @@ fetch "extensions/qtwebengine/6121/61401/clang_64/extensions.qtwebengine.6121.61
 find "$work/kit/plugins/sqldrivers" -type f ! -name libqsqlite.dylib -delete
 find "$work/kit/lib/cmake/Qt6Sql" -name 'Qt6Q*DriverPlugin*' ! -name 'Qt6QSQLiteDriverPlugin*' -delete
 rm "$work/kit/plugins/position/libqtposition_nmea.dylib" "$work/kit/lib/cmake/Qt6Positioning/"*NmeaPlugin*
+
+# Without OpenSSL this Qt falls back on Apple's Secure Transport, which knows no TLS 1.3. Qt looks for these two names
+# in the app and beside its own libraries. 3.5 gets security fixes until April 2030.
+version=3.5.10
+curl -fsSL --retry 3 -o "$work/openssl.tar.gz" \
+    "https://github.com/openssl/openssl/releases/download/openssl-$version/openssl-$version.tar.gz"
+echo "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03  $work/openssl.tar.gz" | shasum -a 256 -c -
+for processor in arm64 x86_64; do
+    mkdir "$work/$processor"
+    tar -xf "$work/openssl.tar.gz" -C "$work/$processor" --strip-components 1
+    # It reads its configuration from the prefix, where nothing exists.
+    (cd "$work/$processor" && ./Configure "darwin64-$processor-cc" shared no-module no-apps no-docs no-tests \
+        --prefix=/var/empty --openssldir=/var/empty -mmacosx-version-min=14.4 &&
+        make -j "$(sysctl -n hw.ncpu)" build_libs) > "$work/openssl.log" 2>&1 ||
+        { tail -30 "$work/openssl.log" >&2; exit 1; }
+done
+for name in libcrypto.3.dylib libssl.3.dylib; do
+    library=$work/kit/lib/$name
+    lipo -create "$work/arm64/$name" "$work/x86_64/$name" -output "$library"
+    install_name_tool -id "@rpath/$name" -change /var/empty/lib/libcrypto.3.dylib @rpath/libcrypto.3.dylib "$library"
+    codesign --force --sign - "$library"
+done
 echo "$stamp" > "$work/kit/.rill-kit"
 rm -rf "$dir"
 mv "$work/kit" "$dir"

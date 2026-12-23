@@ -21,6 +21,7 @@ flags="-DCMAKE_OSX_DEPLOYMENT_TARGET=$minimum '-DCMAKE_IGNORE_PREFIX_PATH=/opt/h
 make test TEST_DIR="$build/tests" QT_PREFIX="$qt" CMAKE_FLAGS="$flags" CTEST_FLAGS="--label-exclude qml"
 make dmg BUILD_DIR="$build" ARCH=macos-universal QT_PREFIX="$qt" MACDEPLOYQT="$qt/bin/macdeployqt" \
     CMAKE_FLAGS="$flags '-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64'" \
+    EXTRA_LIBRARIES="'$qt/lib/libcrypto.3.dylib' '$qt/lib/libssl.3.dylib'" \
     SIGN_IDENTITY="$SIGN_IDENTITY" NOTARY_PROFILE="$NOTARY_PROFILE"
 dmg=$(echo "$build"/Rill-*-macos-universal.dmg)
 
@@ -53,7 +54,7 @@ codesign --verify --deep --strict --all-architectures "$app"
 notarized "Rill.app" --type execute "$app"
 [ "$(plutil -extract LSMinimumSystemVersion raw "$app/Contents/Info.plist")" = "$minimum" ] ||
     fail "Rill.app does not say that it needs macOS $minimum"
-for license in LICENSE Readability/LICENSE.md Qt/NOTICE.txt Qt/LICENSE-LGPL-3.txt Qt/LICENSE-GPL-3.txt; do
+for license in LICENSE OpenSSL/LICENSE.txt Readability/LICENSE.md Qt/NOTICE.txt Qt/LICENSE-LGPL-3.txt Qt/LICENSE-GPL-3.txt; do
     [ -s "$app/Contents/Resources/licenses/$license" ] || fail "Rill.app lacks the license $license"
 done
 [ -e "$app/Contents/PlugIns/imageformats/libqwebp.dylib" ] || fail "Rill.app cannot show WebP images"

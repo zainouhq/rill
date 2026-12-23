@@ -9,7 +9,8 @@
 #
 # Overrides: QT_PREFIX (default `brew --prefix` on macOS), SIGN_IDENTITY (default "-", ad hoc),
 # NOTARY_PROFILE (notarytool credentials; needs a Developer ID in SIGN_IDENTITY), GENERATOR (default Ninja),
-# CMAKE_FLAGS, CTEST_FLAGS, BUILD_DIR, TEST_DIR, MACDEPLOYQT. scripts/macos-release.sh sets them for a release.
+# CMAKE_FLAGS, CTEST_FLAGS, BUILD_DIR, TEST_DIR, MACDEPLOYQT, EXTRA_LIBRARIES (to put in the bundle, because
+# macdeployqt does not find them). scripts/macos-release.sh sets them for a release.
 
 SHELL := /bin/bash
 .SHELLFLAGS := -eu -o pipefail -c
@@ -25,6 +26,7 @@ SIGN_IDENTITY ?= -
 NOTARY_PROFILE ?=
 CMAKE_FLAGS ?=
 CTEST_FLAGS ?=
+EXTRA_LIBRARIES ?=
 
 ifeq ($(UNAME),Darwin)
 QT_PREFIX   ?= $(shell brew --prefix 2>/dev/null)
@@ -59,6 +61,7 @@ dmg: app
 	mkdir -p "$(STAGE)"
 	ditto "$(APP)" "$(STAGE)/Rill.app"
 	"$(MACDEPLOYQT)" "$(STAGE)/Rill.app" -qmldir="$(CURDIR)/src/app/qml" -always-overwrite
+	for library in $(EXTRA_LIBRARIES); do ditto "$$library" "$(STAGE)/Rill.app/Contents/Frameworks/$$(basename "$$library")"; done
 	minimum=$$(xcrun vtool -show-build "$(STAGE)/Rill.app/Contents/MacOS/Rill" | awk '$$1 == "minos" { v = $$2 } END { print v }'); \
 		plutil -replace LSMinimumSystemVersion -string "$$minimum" "$(STAGE)/Rill.app/Contents/Info.plist"
 	scripts/macos-sign.sh "$(STAGE)/Rill.app" "$(SIGN_IDENTITY)"
