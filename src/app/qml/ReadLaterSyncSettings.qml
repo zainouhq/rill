@@ -31,6 +31,7 @@ Column {
         target: root.view
         function onContentYChanged() { Qt.callLater(root.see) }
         function onHeightChanged() { Qt.callLater(root.see) }
+        function onContentHeightChanged() { Qt.callLater(root.see) }
     }
     // New notes rebuild the rows, and with them the button that has the focus: it stays where it was,
     // or goes to the next note after a dismissal.

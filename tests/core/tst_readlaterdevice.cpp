@@ -603,6 +603,31 @@ private slots:
         QVERIFY2(text.contains("the original's") && text.contains("the backup's"), text.constData());
     }
 
+    // A note waited to be sent when the library was copied, and the original has rewritten it since. Its
+    // snapshot no longer shows that text, so the copy sends it again: beside the newer one, not over it.
+    void anEditReplacedSinceTheCopyComesBackBesideTheNewerOne() {
+        qint64 wall = kStart;
+        FakeWebDav dav;
+        Peer a(&wall), b(&wall), copy(&wall);
+        QVERIFY(a.open() && b.open() && a.store.enableReadLaterSync("dev-a") && b.store.enableReadLaterSync("dev-b"));
+        a.save(kOne, "One"); a.highlight(kOne, "quote", 3);
+        SYNCED(syncPeer(a, dav));
+        QVERIFY(a.note(kOne, "quote", "the draft") && a.tag(kOne, "waited too"));
+        QVERIFY(a.copyTo(copy.path()) && copy.open());
+        wall += kMinute;
+        QVERIFY(a.note(kOne, "quote", "the final text"));
+        SYNCED(syncPeer(a, dav, "sync", 1)); SYNCED(syncPeer(b, dav));
+        wall += kMinute;
+        const auto r = syncPeer(copy, dav);
+        QVERIFY2(!r.failure && r.newDeviceId, qPrintable(describe(r)));
+        for (int i = 0; i < 2; ++i) for (auto* p : {&copy, &b, &a}) SYNCED(syncPeer(*p, dav, "sync", 1));
+        SAME(copy.dump(), b.dump()); SAME(a.dump(), b.dump());
+        SAME(copy.view(), b.view()); SAME(a.view(), b.view());
+        const QString note = b.store.highlight(b.highlightId(kOne, "quote"))->note;
+        QVERIFY2(note.startsWith("the final text") && note.count("the draft") == 1, qPrintable(note));
+        QCOMPARE(b.tags(kOne), QStringList{"waited too"});
+    }
+
     // A library and its copy go on differently and then make the same removal at the same number. That one
     // edit in common says nothing about those before it: each side's own must survive.
     void anEditInCommonDoesNotVouchForTheOnesBefore() {

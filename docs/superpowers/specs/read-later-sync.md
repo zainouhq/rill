@@ -685,7 +685,9 @@ Every step may be the last one before the process dies.
   only a snapshot is left to compare with, they count up to the first one that it does not show. (Up to the
   last one it shows was wrong, fixed in part 2: two copies that made different edits and then the same
   removal lost the different ones on every device.) An edit that a later one replaced is no longer shown, so
-  it and those after it are sent once more under the new id, which the next point makes harmless.
+  it and those after it are sent once more under the new id. That loses nothing and all devices agree, but
+  something changed since the first sending can come back once: an older text of a note as a conflicting copy,
+  a removed highlight, a deleted page.
 - **The same edit under two ids.** It still happens when a copy syncs before its original, and when two
   computers with copies of one library both turn sync on. Two merge rules, not in the prototype, make it
   harmless: the same note text twice is one note, not a conflict, and of a highlight's two origins every

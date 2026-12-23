@@ -529,7 +529,7 @@ int exportReadLater(const Action& a) {
                                                {"unreadable", unreadable}}, text))
         return code;
     if (unreadable)
-        err() << "The sync data of " << unreadable << " links could not be read. The links are exported; recovered notes and "
+        err() << "The sync data of " << unreadable << (unreadable == 1 ? " link" : " links") << " could not be read. The links are exported; recovered notes and "
                  "conflicting copies of notes on them may be missing." << Qt::endl;
     return 0;
 }

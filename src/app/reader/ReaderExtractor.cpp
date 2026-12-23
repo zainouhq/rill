@@ -151,7 +151,8 @@ void ReaderExtractor::extractPublic(const QUrl& url, std::function<void(ExtractR
 
 bool ReaderExtractor::isPublic(const QHostAddress& address, const QList<QNetworkAddressEntry>& own) {
     static const auto subnet = [](const char* text) { return QHostAddress::parseSubnet(QString::fromLatin1(text)); };
-    static const auto carrier = subnet("100.64.0.0/10");        // also Tailscale's
+    // Not on the internet either: carriers (and Tailscale), protocol assignments, test networks some VPNs use.
+    static const QList inner{subnet("100.64.0.0/10"), subnet("192.0.0.0/24"), subnet("198.18.0.0/15")};
     static const auto translated = subnet("64:ff9b::/96"), global = subnet("2000::/3"), sixToFour = subnet("2002::/16"), teredo = subnet("2001::/32");
     bool v4 = false;
     QHostAddress a(address.toIPv4Address(&v4));                 // ::ffff:192.168.0.1 is 192.168.0.1
@@ -161,7 +162,8 @@ bool ReaderExtractor::isPublic(const QHostAddress& address, const QList<QNetwork
         v4 = true;
     }
     if (!v4) a = address;
-    if (!a.isGlobal() || a.isPrivateUse() || a.isUniqueLocalUnicast() || a.isInSubnet(carrier)) return false;
+    if (!a.isGlobal() || a.isPrivateUse() || a.isUniqueLocalUnicast()
+        || std::any_of(inner.begin(), inner.end(), [&](const auto& net) { return a.isInSubnet(net); })) return false;
     // The two older ways to put an IPv4 address into an IPv6 one; no website needs them.
     if (!v4 && (!a.isInSubnet(global) || a.isInSubnet(sixToFour) || a.isInSubnet(teredo))) return false;
     // At home every device has a global IPv6 address, and its network is a /64 even where the entry says /128.
