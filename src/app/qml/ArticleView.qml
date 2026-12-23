@@ -231,6 +231,19 @@ Rectangle {
     readonly property string fitColumn: macColumn
         ? "document.body.style.maxWidth='" + Math.max(1, width / web.zoomFactor - 48) + "px';document.body.style.marginInline='auto';" : ""
     onFitColumnChanged: Qt.callLater(measureColumn)
+    // The CSS width limit the web view was last sized for (see fitSurface). Until a document
+    // needs a surface of its own, the web view is as wide as the pane.
+    property real surfaceLimit: 0
+    readonly property bool ownSurface: macColumn && surfaceLimit > 0
+    function surfaceX(width) { return Math.round((body.width - width) / 2) }
+    // Gives the web view the width the measured document needs. Answers whether it was sized for it
+    // already: if not, the document has yet to be laid out again and brought back to the reader's place.
+    function fitSurface(bounds) {
+        const limit = macColumn ? bounds.limit : 0
+        const fits = !macColumn || limit === surfaceLimit
+        surfaceLimit = limit
+        return fits
+    }
     readonly property string columnScript: "(() => {const m=document.querySelector('head meta[name=\"rill-document\"]'),"
         + "body=document.querySelector('body > .rill-body');if(!m||!body)return null;"
         + fitColumn
@@ -257,7 +270,9 @@ Rectangle {
         if (!(bounds.left >= 0 && bounds.left + bounds.width <= bounds.viewport + 1)) return
         columnRetry.stop()
         const scale = web.width / bounds.viewport
-        column = { left: bounds.left * scale, width: bounds.width * scale, limit: bounds.limit || 0 }
+        // `left` counts from the edge of the surface it was measured on. Keep that surface's width:
+        // the web view can get another one before the next measurement.
+        column = { left: bounds.left * scale, width: bounds.width * scale, surface: ownSurface ? web.width : 0 }
     }
     Timer {
         id: columnRetry
@@ -300,12 +315,18 @@ Rectangle {
                 pane.endPolling(s)
                 if (pane.settling !== s) return
             }
-            const fit = pane.fitColumn
-            const script = pane.settleScript(s.position, s.document) + " && " + pane.columnScript
+            const fit = pane.fitColumn, sized = pane.surfaceLimit
+            // Only a document on a surface sized for it goes back to the place. Any other is just measured,
+            // so a reply counts only while the surface is the one its probe was made for.
+            const settled = pane.settleScript(s.position, s.document) + " && " + pane.columnScript
+            const script = pane.macColumn
+                ? "(b=>b&&b.limit!==" + sized + "?b:" + settled + ")(" + pane.columnScript + ")" : settled
             web.runJavaScript(script, WebEngineScript.ApplicationWorld, function(bounds) {
-                if (pane.fitColumn === fit && pane.settling === s && pane.articleId === s.id && bounds && bounds.document === String(s.document)
-                        && ((!s.position && !web.readerVisible) || pane.viewportReady(bounds)))
-                    pane.endPolling(s, bounds)
+                if (pane.fitColumn === fit && pane.surfaceLimit === sized && pane.settling === s && pane.articleId === s.id && bounds && bounds.document === String(s.document)
+                        && ((!s.position && !web.readerVisible) || pane.viewportReady(bounds))) {
+                    if (pane.fitSurface(bounds)) pane.endPolling(s, bounds)
+                    else pane.resumeSettlement()         // this may have been the last probe
+                }
             })
         }
     }
@@ -399,11 +420,13 @@ Rectangle {
         if (plain || Style.reduceMotion || articleId <= 0) { render(once, position); return }
         const id = articleId
         const generation = ++renderGeneration
+        const surface = ownSurface ? web.width : 0
         const grabbing = web.grabToImage(function(result) {
             if (id !== pane.articleId || generation !== pane.renderGeneration) return
             snapshotFade.stop()                  // an older document's fade must not reveal this one
             ++pane.snapshotId
             snapshot.source = result.url
+            snapshot.surface = surface
             snapshot.opacity = 1
             render(once, position)
         })
@@ -581,7 +604,7 @@ Rectangle {
         Column {
             id: header
             anchors { top: toolbarSpace.bottom; topMargin: 10 }
-            x: pane.column ? web.x + pane.column.left : 24
+            x: pane.column ? pane.surfaceX(pane.column.surface || parent.width) + pane.column.left : 24
             width: Math.max(0, pane.column ? Math.min(pane.column.width, parent.width - x) : parent.width - 2 * x)
             opacity: pane.column || pane.loadFailed || !settle.running ? 1 : 0
             spacing: pane.height < 400 ? 4 : 7
@@ -740,11 +763,10 @@ Rectangle {
             // for every extra pixel of empty margin can expose stale image tiles.
             // Use Chromium's own computed ch width plus the CSS body padding
             // and scrollbar space. Narrow panes and Fluid still reflow normally.
-            width: pane.macColumn && pane.column && pane.column.limit > 0
-                   ? Math.ceil((pane.column.limit + 48 + 20) * zoomFactor)
-                   : parent.width
+            width: pane.ownSurface ? Math.ceil((pane.surfaceLimit + 48 + 20) * zoomFactor) : parent.width
+            x: pane.surfaceX(width)
             clip: Style.desktop.macOS
-            anchors { horizontalCenter: parent.horizontalCenter; top: pane.articleId > 0 && !pane.articleRemoved ? loadImages.bottom : parent.top; bottom: parent.bottom }
+            anchors { top: pane.articleId > 0 && !pane.articleRemoved ? loadImages.bottom : parent.top; bottom: parent.bottom }
             // A rejected loadHtml can leave the previous article in Chromium.
             visible: !pane.browserOpen && !pane.loadFailed
             // A click gives the view focus, or Chromium drops clicks in cross-site iframes (embedded
@@ -802,14 +824,18 @@ Rectangle {
         }
         Image {
             id: snapshot
-            anchors.fill: web
+            // As wide as the web view was when it was taken (0: as the pane), whatever its width is by now.
+            property real surface: 0
+            width: surface || parent.width
+            x: pane.surfaceX(width)
+            anchors { top: web.top; bottom: web.bottom }
             opacity: 0
             visible: opacity > 0 && !pane.browserOpen && !pane.loadFailed
             NumberAnimation { id: snapshotFade; target: snapshot; property: "opacity"; to: 0; duration: Style.d(200); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.almostLinear }
         }
         Text {
             anchors.centerIn: web
-            width: Math.min(420, web.width - 48)
+            width: Math.min(420, parent.width - 48)
             visible: pane.loadFailed && !pane.browserOpen
             horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
             text: "This article is too large to display — press V to open it in the browser"
@@ -818,7 +844,7 @@ Rectangle {
         Text {
             objectName: "articleRemoved"
             anchors.centerIn: web
-            width: Math.min(420, web.width - 48)
+            width: Math.min(420, parent.width - 48)
             visible: pane.articleRemoved && !pane.browserOpen
             horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
             text: "This article was removed from your library"
@@ -827,7 +853,7 @@ Rectangle {
         Text {
             objectName: "rendererStopped"
             anchors.centerIn: web
-            width: Math.min(420, web.width - 48)
+            width: Math.min(420, parent.width - 48)
             visible: pane.rendererStopped && !pane.browserOpen
             horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
             text: "This article stopped displaying — click to reload"

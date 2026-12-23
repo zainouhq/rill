@@ -81,6 +81,7 @@ Item {
             App.settings.resetReadingTypography()
             App.settings.listWidth = 320
             root.width = 900
+            root.macReader = false
             // The closing backdrop still consumes clicks until its fade ends.
             tryCompare(highlightsDlg, "visible", false)
         }
@@ -1239,9 +1240,9 @@ Item {
 
         // RILL-51: line spacing, column width, font size and Bionic restyle the article in place.
         // The paragraph at the top of the viewport stays there, with and without the cross-fade.
-        function paragraphs() {
+        function paragraphs(count = 120) {
             let html = ""
-            for (let i = 0; i < 120; ++i)
+            for (let i = 0; i < count; ++i)
                 html += '<p id="p' + i + '">Paragraph ' + i + " " + "reading position words flow across several lines ".repeat(6) + "</p>"
             return html
         }
@@ -1320,10 +1321,13 @@ Item {
             } finally { root.macReader = false }
         }
         function test_headerTracksReadingColumn_data() {
-            return [{ tag: "1280", width: 1280 }, { tag: "1440", width: 1440 }]
+            return [{ tag: "1280", width: 1280 }, { tag: "1440", width: 1440 },
+                    { tag: "1280 on macOS", width: 1280, mac: true }, { tag: "480 on macOS", width: 480, mac: true },
+                    { tag: "1280 on macOS, animated", width: 1280, mac: true, animated: true }]
         }
         function test_headerTracksReadingColumn(data) {
-            Style.reduceMotion = true
+            Style.reduceMotion = !data.animated
+            root.macReader = !!data.mac
             root.width = data.width
             const selectedId = fixture("A river in the high meadows", paragraphs(), "https://example.test/column")
             open(selectedId)
@@ -1335,21 +1339,89 @@ Item {
             appJs("document.getElementById('p70').scrollIntoView(); scrollBy(0, 30); 1")
             const savedBlock = topParagraph()
             compare(savedBlock, "p70")
-            for (const measure of [0, 60, 72, 84, -1]) {
-                App.settings.readingMeasure = measure
-                tryVerify(() => view.renderedKey === view.renderKey && !view.transitioning && !view.settling && view.shownDocument !== "")
-                const bounds = appJs("(() => {const r = document.querySelector('.rill-body').getBoundingClientRect();"
-                                     + "return {left:r.left,width:r.width,viewport:innerWidth}})()")
-                const scale = web().width / bounds.viewport
-                const bodyLeft = web().mapToItem(view, bounds.left * scale, 0).x
-                for (const label of [title, byline]) {
-                    const headerLeft = label.mapToItem(view, 0, 0).x
-                    verify(Math.abs(headerLeft - bodyLeft) <= 1, "measure " + measure + ", header " + headerLeft + ", article " + bodyLeft)
-                    verify(Math.abs(label.width - bounds.width * scale) <= 1)
+            // Where the headline is on every frame: it goes from one column's place straight to the next one's.
+            const place = () => ({x: title.mapToItem(view, 0, 0).x, width: title.width})
+            const same = (a, b) => Math.abs(a.x - b.x) <= 1 && Math.abs(a.width - b.width) <= 1
+            let frames = [], previous = place()
+            const places = {}
+            // The old page's picture, while it fades, keeps the size it was taken at.
+            let squeezed = 0
+            const sample = () => {
+                frames.push(place())
+                const picture = snapshot(), dpr = picture.Screen.devicePixelRatio
+                if (picture.visible && Math.abs(picture.width * dpr - picture.implicitWidth) > 2) ++squeezed
+            }
+            // How far into the paragraph at the top the reader is.
+            const into = () => appJs(view.readingPosition).into
+            const savedInto = into()
+            const win = root.Window.window
+            const settled = () => view.renderedKey === view.renderKey && !view.transitioning && !view.settling && view.shownDocument !== ""
+            win.afterAnimating.connect(sample)
+            try {
+                for (const measure of [0, 60, 72, 84, -1, 60, 0]) {
+                    frames = []
+                    App.settings.readingMeasure = measure
+                    tryVerify(settled)
+                    const bounds = appJs("(() => {const r = document.querySelector('.rill-body').getBoundingClientRect();"
+                                         + "return {left:r.left,width:r.width,viewport:innerWidth}})()")
+                    const scale = web().width / bounds.viewport
+                    const bodyLeft = web().mapToItem(view, bounds.left * scale, 0).x
+                    for (const label of [title, byline]) {
+                        const headerLeft = label.mapToItem(view, 0, 0).x
+                        verify(Math.abs(headerLeft - bodyLeft) <= 1, "measure " + measure + ", header " + headerLeft + ", article " + bodyLeft)
+                        verify(Math.abs(label.width - bounds.width * scale) <= 1)
+                    }
+                    compare(view.articleId, selectedId)
+                    const firstVisibleBlock = topParagraph()
+                    compare(firstVisibleBlock, savedBlock)
+                    verify(Math.abs(into() - savedInto) < 0.04, "measure " + measure + ": " + into() + " into the paragraph, was " + savedInto)
+                    wait(100)                                    // a late second move would show here
+                    places[measure] = place()
+                    verify(frames.length > 0 || same(previous, places[measure]))
+                    verify(frames.every(f => same(f, previous) || same(f, places[measure])),
+                           "measure " + measure + ", from " + JSON.stringify(previous) + " to " + JSON.stringify(places[measure])
+                           + " through " + JSON.stringify(frames))
+                    previous = places[measure]
                 }
-                compare(view.articleId, selectedId)
-                const firstVisibleBlock = topParagraph()
-                compare(firstVisibleBlock, savedBlock)
+                // Several changes in a row: only places of a chosen column, and the last one's in the end.
+                frames = []
+                for (const measure of [60, -1, 84, 72]) { App.settings.readingMeasure = measure; wait(25) }
+                tryVerify(settled)
+                wait(100)
+                verify(same(place(), places[72]))
+                verify(frames.every(f => Object.values(places).some(p => same(f, p))), JSON.stringify(frames))
+                compare(topParagraph(), savedBlock)
+                verify(Math.abs(into() - savedInto) < 0.04, into() + " into the paragraph, was " + savedInto)
+                compare(squeezed, 0)
+            } finally {
+                win.afterAnimating.disconnect(sample)
+            }
+        }
+        // A pane that happens to be as wide as the new column's web view: only the document's limit changes, not
+        // the width. A long article keeps the page busy, so several probes are under way at once.
+        function test_macColumnInPaneOfItsWidthKeepsPosition() {
+            Style.reduceMotion = true
+            root.macReader = true
+            root.width = 1280
+            App.settings.readingMeasure = 60
+            const settled = () => view.renderedKey === view.renderKey && !view.transitioning && !view.settling && view.shownDocument !== ""
+            open(fixture("Long story", paragraphs(2500), "https://example.test/long"))
+            tryVerify(settled, 15000)
+            const width = web().width
+            verify(width < 900)
+            for (let round = 0; round < 3; ++round) {
+                root.width = 1280
+                App.settings.readingMeasure = -1
+                tryVerify(settled, 15000)
+                root.width = width
+                tryVerify(() => viewportMatches(appJs("innerWidth"), width))
+                appJs("document.getElementById('p70').scrollIntoView(); scrollBy(0, 30); 1")
+                wait(200)                                    // the column is measured again before the change
+                compare(topParagraph(), "p70")
+                App.settings.readingMeasure = 60
+                tryVerify(settled, 15000)
+                compare(web().width, width)
+                compare(topParagraph(), "p70")
             }
         }
         function test_positionWaitsForCurrentViewport_data() {
@@ -1646,7 +1718,8 @@ Item {
                 compare(markedText(mark.id), mark.quote)
                 verify(appJs("!!document.querySelector('b.rb') && !document.images[0].complete"))
                 const title = findChild(view, "articleHeadline")
-                const left = appJs("document.querySelector('.rill-body').getBoundingClientRect().left")
+                // On macOS the web view is only as wide as the column, centered in the pane.
+                const left = web().x + appJs("document.querySelector('.rill-body').getBoundingClientRect().left")
                 view.updateColumn(saved, old.document, old)  // late reply for the previous render of this story
                 verify(Math.abs(title.mapToItem(view, 0, 0).x - left) <= 1)
 
@@ -2210,8 +2283,13 @@ Item {
                            + '<p id="long">See https://example.test/' + "a-very-long-path-segment".repeat(12) + " and " + "Donaudampfschifffahrtsgesellschaft".repeat(6)
                            + " or <code>" + "unbroken_identifier_".repeat(15) + "</code>.</p>"
                 open(fixture("Layout", html, "https://example.test/layout"))
+                // With a chosen column the web view on macOS is as wide as that column with its margins and
+                // room for a scrollbar, not as wide as the pane. In a narrower pane the column still fits the pane.
+                const macColumn = Style.desktop.macOS && data.measure > 0
+                const surface = () => macColumn ? Math.ceil(parseFloat(appJs("getComputedStyle(document.querySelector('.rill-body')).maxWidth")) + 48 + 20)
+                                                : data.width
                 tryVerify(() => view.shownDocument === String(view.renderGeneration) && !view.settling
-                             && viewportMatches(appJs("visualViewport.width"), data.width), 5000)
+                             && web().width === surface() && viewportMatches(appJs("visualViewport.width"), web().width), 5000)
                 // Chromium snaps CSS borders to device pixels. Measure a plain
                 // 2px control in the same viewport, including fractional scales.
                 const m = appJs("(function(){const col=document.querySelector('.rill-body'),c=col.getBoundingClientRect(),r=e=>document.getElementById(e).getBoundingClientRect(),"
@@ -2224,7 +2302,7 @@ Item {
                               + "lineHeight:getComputedStyle(document.getElementById('ltr')).lineHeight,bionic:document.querySelectorAll('b.rb').length}})()")
                 verify(m.page <= m.inner, "page scrolls sideways: " + JSON.stringify(m))
                 verify(appJs("(function(){const e=document.getElementById('long');return e.scrollWidth<=e.clientWidth})()"), "long words stay in the column")
-                const available = m.inner - 48
+                const available = (macColumn ? Math.min(m.inner, data.width) : m.inner) - 48
                 const expected = data.measure === 0 ? Math.min(680, available) : data.measure < 0 ? available : Math.min(data.measure * m.ch, available)
                 verify(Math.abs(m.colWidth - expected) < 1.5, "column " + m.colWidth + " expected " + expected)
                 verify(Math.abs((m.colLeft + m.colRight) / 2 - m.inner / 2) < 1.5, "column is centered")

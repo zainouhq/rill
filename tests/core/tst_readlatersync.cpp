@@ -419,7 +419,7 @@ private slots:
             site.relay->cutAt = at;
             site.relay->cut = Cut(cut);
             site.relay->onCut = [&] { child.kill(); child.waitForFinished(5000); };
-            child.start(QCoreApplication::applicationFilePath(), {"--sync-child", a.peer.path(), QString::fromUtf8(site.password), QString::number(wall)});
+            child.start(QCoreApplication::applicationFilePath(), {"--sync-child", a.peer.path(), toArgument(site.password), QString::number(wall)});
             QVERIFY(waitFor([&] { return child.state() == QProcess::NotRunning; }));
             const auto where = QStringLiteral("killed at request %1 (%2)").arg(at).arg(site.relay->requests.value(at - 1));
             site.relay->cut = Cut::None;
@@ -1116,7 +1116,7 @@ static int syncChild(const QStringList& args) {
     if (!store.open(args.at(1))) return 3;
     store.setReadLaterClock([&] { return wall; });
     auto keys = std::make_shared<AnyKeyring>();
-    keys->password = args.at(2).toUtf8();
+    keys->password = fromArgument(args.at(2));
     ReadLaterSync sync(store, keys);
     sync.setClock([&] { return wall; });
     sync.setTiming({0, int(kHour), int(kHour), int(kHour), int(kHour), 0});

@@ -74,9 +74,15 @@ TestCase {
         const win = readers.create(1280, 800, true)
         readers.activate(win)
         const page = win.parts.settings
+        const largest = [1810, 2000]
+        // macOS keeps a window on its screen. Leave room for the menu bar, the title bar and the Dock.
+        if (Qt.platform.pluginName === "cocoa") {
+            largest[0] = Math.min(largest[0], win.Screen.width)
+            largest[1] = Math.min(largest[1], win.Screen.height - 200)
+        }
         for (const dark of [false, true]) {
             verify(TestSeed.setTheme(dark, 20))
-            for (const [w, h] of [[1810, 2000], [1280, 800], [480, 400]]) {
+            for (const [w, h] of [largest, [1280, 800], [480, 400]]) {
                 win.width = w
                 win.height = h
                 tryCompare(page, "width", w)

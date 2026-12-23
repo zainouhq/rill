@@ -178,7 +178,7 @@ private slots:
             };
             dav.after = [&](const auto&, const QString&, auto&) { if (seen == at && done) kill(); };
             child.start(QCoreApplication::applicationFilePath(),
-                        {"--sync-child", a.path(), dav.endpoint(), dav.username, QString::fromUtf8(dav.password), QString::number(wall)});
+                        {"--sync-child", a.path(), dav.endpoint(), toArgument(dav.username.toUtf8()), toArgument(dav.password), QString::number(wall)});
             QTRY_COMPARE_WITH_TIMEOUT(child.state(), QProcess::NotRunning, 20000);
             dav.before = {};
             dav.after = {};
@@ -1095,7 +1095,7 @@ private slots:
             QVERIFY(QFile::copy(base.dir.filePath("a.db"), a.path()) && QFile::copy(base.dir.filePath("b.db"), b.path()));
             QProcess child;
             child.setProgram(QCoreApplication::applicationFilePath());
-            child.setArguments({"--sync-child", a.path(), dav.endpoint(), dav.username, QString::fromUtf8(dav.password), QString::number(wall)});
+            child.setArguments({"--sync-child", a.path(), dav.endpoint(), toArgument(dav.username.toUtf8()), toArgument(dav.password), QString::number(wall)});
             child.setChildProcessModifier([kilobytes] {
                 const rlimit limit{rlim_t(kilobytes) * 1024, rlim_t(kilobytes) * 1024};
                 ::signal(SIGXFSZ, SIG_IGN);
@@ -1178,7 +1178,7 @@ static int syncChild(const QStringList& args) {
     Store store;
     if (!store.open(args.at(1))) return 4;
     store.setReadLaterClock([wall] { return wall; });
-    WebDavClient client(args.at(2), args.at(3), args.at(4).toUtf8());
+    WebDavClient client(args.at(2), QString::fromUtf8(fromArgument(args.at(3))), fromArgument(args.at(4)));
     ReadLaterDevice device(store, client, optionsAt([wall] { return wall; }));
     const auto report = device.sync();
     if (clean(report)) return 0;
