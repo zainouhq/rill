@@ -88,6 +88,11 @@ done < <(find "$app" -type f -print0)
 echo "macos-release: $binaries binaries support both processors and macOS $minimum"
 
 # The packaged app answers queries, imports feeds and extracts an article with its own WebEngine.
+# Part of the test runs it without a window. The app has no plugin for that and loads only what the same team signed.
+mkdir "$work/platforms"
+cp "$qt/plugins/platforms/libqoffscreen.dylib" "$work/platforms/"
+codesign --force --sign "$SIGN_IDENTITY" "$work/platforms/libqoffscreen.dylib"
+export QT_QPA_PLATFORM_PLUGIN_PATH=$work/platforms
 bash tests/app/tst_cli.sh "$app/Contents/MacOS/Rill" tests/fixtures/opml/nested.opml
 printf '#!/bin/sh\nexec arch -x86_64 "%s" "$@"\n' "$app/Contents/MacOS/Rill" > "$work/intel"
 chmod +x "$work/intel"
