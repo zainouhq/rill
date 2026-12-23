@@ -35,7 +35,9 @@ notarized() {     # notarized WHAT SPCTL_ARGUMENTS...
     grep -Fxq 'source=Notarized Developer ID' <<< "$answer" || fail "$what is not notarized: $answer"
 }
 notarized "the DMG" --type open --context context:primary-signature "$dmg"
-work=$(mktemp -d)
+# Not a temporary folder: apps that start from one print a sandbox message, which the command-line test would find.
+work=$build/check
+mkdir "$work"
 mounted=false
 cleanup() {
     if $mounted; then hdiutil detach -quiet "$work/image" || return 1; fi
@@ -52,6 +54,7 @@ mounted=false
 app=$work/Rill.app
 codesign --verify --deep --strict --all-architectures "$app"
 notarized "Rill.app" --type execute "$app"
+xcrun stapler validate "$app"
 [ "$(plutil -extract LSMinimumSystemVersion raw "$app/Contents/Info.plist")" = "$minimum" ] ||
     fail "Rill.app does not say that it needs macOS $minimum"
 for license in LICENSE OpenSSL/LICENSE.txt Readability/LICENSE.md Qt/NOTICE.txt Qt/LICENSE-LGPL-3.txt Qt/LICENSE-GPL-3.txt; do

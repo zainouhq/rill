@@ -196,9 +196,9 @@ with Homebrew's Qt it runs only on the same processor and about the same macOS v
 `scripts/macos-release.sh` builds the DMG for other people. It uses Qt's own macOS kit and OpenSSL,
 which `scripts/macos-qt.sh` puts in `~/Library/Caches/rill-macos-qt`, so the app runs on Apple
 silicon and Intel from macOS 14.4 on. It signs the app with a Developer ID and the hardened runtime,
-has Apple notarize the DMG, and then checks the finished app on both processors. Before that it runs
-the tests with the same Qt, except the QML tests, which open windows on the Mac's screen. Apart from
-Xcode, CMake and Ninja it needs Rosetta and two items in your keychain:
+has Apple notarize the app and the DMG, and then checks the finished app on both processors. Before
+that it runs the tests with the same Qt, except the QML tests, which open windows on the Mac's
+screen. Apart from Xcode, CMake and Ninja it needs Rosetta and two items in your keychain:
 
 - a **Developer ID Application** certificate with its private key
 - App Store Connect credentials, saved with `xcrun notarytool store-credentials PROFILE`

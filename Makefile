@@ -65,6 +65,8 @@ dmg: app
 	minimum=$$(xcrun vtool -show-build "$(STAGE)/Rill.app/Contents/MacOS/Rill" | awk '$$1 == "minos" { v = $$2 } END { print v }'); \
 		plutil -replace LSMinimumSystemVersion -string "$$minimum" "$(STAGE)/Rill.app/Contents/Info.plist"
 	scripts/macos-sign.sh "$(STAGE)/Rill.app" "$(SIGN_IDENTITY)"
+	# The app needs its own ticket to start on a Mac that is offline, because it leaves the DMG behind.
+	[ -z "$(NOTARY_PROFILE)" ] || scripts/macos-notarize.sh "$(STAGE)/Rill.app" "$(NOTARY_PROFILE)"
 	ln -s /Applications "$(STAGE)/Applications"
 	hdiutil create -volname "Rill $(VERSION)" -srcfolder "$(STAGE)" -ov -format UDZO "$(DMG)"
 	[ "$(SIGN_IDENTITY)" = - ] || codesign --sign "$(SIGN_IDENTITY)" --timestamp "$(DMG)"
