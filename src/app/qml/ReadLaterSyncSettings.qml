@@ -126,7 +126,7 @@ Column {
 
     Paragraph {
         text: "Keeps Read Later the same on your computers through a WebDAV folder that you choose, for example on Nextcloud or a server of your own. "
-              + "Sent are the links with their titles, tags, read and star state, highlights and notes. Page texts, images, feeds and your other accounts are not: "
+              + "Rill sends the links with their titles, tags, read and star state, highlights and notes. It doesn't send page texts, images, feeds or your other accounts: "
               + "each computer gets the text of a page from its website."
     }
     Paragraph {

@@ -6,10 +6,10 @@ Rill service in between.
 
 ## What is sent
 
-Sent are the saved links with their titles, saved times, tags, read and star state, highlights and
+Rill sends the saved links with their titles, saved times, tags, read and star state, highlights and
 notes. A highlight includes the passage you marked and a few words around it.
 
-Not sent are the texts and images of pages, your feeds and their articles, and your FreshRSS and
+It doesn't send the texts and images of pages, your feeds and their articles, or your FreshRSS and
 Miniflux accounts. A page saved on one computer appears on the others with its title, and each of them
 gets the text from the page's website itself, one page at a time. It tries a page that fails again after an
 hour, a day and a week, and whenever you open the page. A page whose address is in your own network stays a
