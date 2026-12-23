@@ -15,7 +15,7 @@ using namespace rill;
 namespace {
 const char* const kFakeHyprctl = R"(#!/bin/bash
 here=${0%/*}
-printf '%s\n' "$*" >>"$here/log"
+log() { printf '%s\n' "$*" >>"$here/log"; }
 mode=
 case "$*" in
     "-j clients") reply=clients ;;
@@ -24,6 +24,9 @@ case "$*" in
     "dispatch focuswindow class:rill") reply=classic ;;
     *) exit 3 ;;
 esac
+text=$(<"$here/active")
+[[ $reply == clients ]] && text=$(<"$here/clients")
+log "$@"   # after reading, so a test that sees the call can change what the next one gets
 [[ -e $here/$reply.mode ]] && mode=$(<"$here/$reply.mode")
 case $mode in
     fail) echo "HYPRLAND_INSTANCE_SIGNATURE not set!"; exit 1 ;;
@@ -31,7 +34,7 @@ case $mode in
     hang) echo $$ >"$here/hung.new"; mv "$here/hung.new" "$here/hung"; exec sleep 60 ;;
 esac
 case $reply in
-    clients | active) cat "$here/$reply" ;;
+    clients | active) printf '%s\n' "$text" ;;
     *)  # Rill is active now, or what the test says comes right after this dispatch
         next=$here/after.$(grep -c ^dispatch "$here/log")
         [[ -e $next ]] || next=$here/reader
