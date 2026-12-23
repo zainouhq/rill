@@ -27,6 +27,7 @@ Rectangle {
     onAwayFromArticleChanged: if (awayFromArticle && imagesOnce) { revokeImagesNow(); keepPlace(function(p) { pane.render(false, p) }) }
     onAutomaticImagesChanged: if (displayedContent) { revokeImagesNow(); keepPlace(function(p) { pane.render(false, p) }) }
     property bool readerLoading: false
+    property bool textLoading: false         // a saved page that came through sync is getting its text
     property bool readerAutomatic: false     // readerLoading waits only on the feed's Reader default, not on T
     property bool loadFailed: false          // the article document itself failed to load (e.g. over Chromium's ~2 MB data: URL cap)
     signal articleFocusRequested()
@@ -374,7 +375,7 @@ Rectangle {
     function toggleReader() {
         // From the web page, T closes it and shows the Reader View (already shown: just close).
         if (browserOpen) { closeBrowser(true); if (readerView) return }
-        if (articleId <= 0 || articleRemoved || readerLoading) return
+        if (articleId <= 0 || articleRemoved || readerLoading || textLoading) return
         if (readerView) { selectContent(false); crossFade(); return }
         if (App.hasReaderHtml(articleId)) { selectContent(true); crossFade(); return }
         readerLoading = true
@@ -468,6 +469,7 @@ Rectangle {
         snapshot.source = ""
         selectContent(reader && App.hasReaderHtml(articleId))
         if (info.id) App.cacheSavedPage(articleId)
+        textLoading = info.saved === true && App.readLater.fetchPage(articleId)
         if (reader && !readerView && !readerLoading) { readerLoading = readerAutomatic = true; App.requestReader(articleId, true) }
         render()
         if (website && !browserOpen && info.hasWebLink) {
@@ -497,6 +499,17 @@ Rectangle {
         function onReaderReady(id) { if (id !== pane.articleId || pane.articleRemoved || !pane.readerLoading) return; pane.readerLoading = false; pane.selectContent(true); pane.crossFade() }
         function onHighlightsChanged(id) { if (String(id) === String(pane.articleId) && pane.shownDocument !== "") pane.placeHighlights() }
         function onReaderFailed(id, error) { if (id !== pane.articleId || pane.articleRemoved || !pane.readerLoading) return; pane.readerLoading = false; App.toast("Reader View: " + error) }
+    }
+
+    Connections {
+        target: App.readLater
+        function onPageFinished(id, error) {
+            if (id !== pane.articleId || pane.articleRemoved || !pane.textLoading) return
+            pane.textLoading = false
+            if (error) { App.toast("Could not get this page's text: " + error); return }
+            pane.selectContent(pane.readerView)
+            pane.crossFade()
+        }
     }
 
     // The browser view's own profile, never the rendered article's: off the record (cookies and
@@ -684,7 +697,7 @@ Rectangle {
             columnInset: pane.browserOpen ? 20 : header.x
             info: pane.info
             readerView: pane.readerView
-            readerLoading: pane.readerLoading
+            readerLoading: pane.readerLoading || pane.textLoading
             bionic: App.settings.bionic
             onReaderToggled: pane.toggleReader()
             onBionicToggled: pane.toggleBionic()

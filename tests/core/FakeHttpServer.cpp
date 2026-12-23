@@ -77,7 +77,7 @@ void FakeHttpServer::onNewConnection() {
 
             if (res.drop) { sock->abort(); return; }
             QByteArray out = "HTTP/1.1 " + QByteArray::number(res.status) + ' ' + reason(res.status) + "\r\n";
-            if (res.streamIntervalMs <= 0) out += "Content-Length: " + QByteArray::number(res.body.size()) + "\r\n";
+            if (res.streamIntervalMs <= 0 && !res.noLength) out += "Content-Length: " + QByteArray::number(res.body.size()) + "\r\n";
             const bool stays = keepAlive && res.streamIntervalMs <= 0 && res.cutAfter < 0;
             if (!stays) out += "Connection: close\r\n";
             for (auto it = res.headers.cbegin(); it != res.headers.cend(); ++it)
@@ -92,10 +92,11 @@ void FakeHttpServer::onNewConnection() {
                 timer->start(res.streamIntervalMs);
                 return;
             }
-            auto send = [stays, alive = QPointer<QTcpSocket>(sock), data = out + (res.cutAfter < 0 ? res.body : res.body.left(res.cutAfter))] {
+            auto send = [stays, delay = res.cutAfter < 0 ? 0 : res.cutDelayMs, alive = QPointer<QTcpSocket>(sock), data = out + (res.cutAfter < 0 ? res.body : res.body.left(res.cutAfter))] {
                 if (!alive) return;
                 alive->write(data);
-                if (!stays) alive->disconnectFromHost();
+                if (delay > 0) QTimer::singleShot(delay, alive, [alive] { alive->disconnectFromHost(); });
+                else if (!stays) alive->disconnectFromHost();
             };
             if (holdResponses) held.append(send);
             else send();

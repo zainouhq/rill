@@ -250,6 +250,8 @@ void printUsage() {
            "       rill unsubscribe FEED_ID --yes | import FILE\n"
            "       rill export [--account ID] [FILE] [--yes]\n"
            "  export: write one account's subscriptions as OPML (default: Local). Find IDs with rill accounts.\n"
+           "       rill export --read-later [FILE] [--yes]\n"
+           "  export --read-later: write saved links, tags, highlights and notes as JSON.\n"
            "       rill refresh [--account ID|--feed ID] | sync [--account ID] | article ID --full\n"
            "       rill open ID [--account ID]\n"
            "  write commands: [--json] [--db PATH] [--timeout 1-600]\n";
@@ -327,7 +329,7 @@ struct Action {
     QJsonArray ids;
     qint64 account = 0, feed = 0, article = 0;
     int timeoutMs = 0;
-    bool json = false, yes = false, fromStdin = false;
+    bool json = false, yes = false, fromStdin = false, readLater = false;
 };
 
 const QStringList kNetworkCommands{"save", "discover", "subscribe", "unsubscribe", "refresh", "sync", "article"};
@@ -338,7 +340,7 @@ bool parseAction(const QStringList& arguments, Action& a) {
     QCommandLineParser parser;
     parser.addOptions({{"db", "Library", "path"}, {"json", "JSON"}, {"timeout", "Seconds", "seconds"},
                        {"account", "Account", "id"}, {"feed", "Feed", "id"}, {"title", "Title", "text"},
-                       {"yes", "Confirm"}, {"full", "Full article"}, {"stdin", "Read the address from standard input"}});
+                       {"yes", "Confirm"}, {"read-later", "Read Later"}, {"full", "Full article"}, {"stdin", "Read the address from standard input"}});
     if (!parser.parse(arguments)) return false;
     const auto args = parser.positionalArguments();
     a.command = args.value(0);
@@ -371,8 +373,9 @@ bool parseAction(const QStringList& arguments, Action& a) {
     } else if (a.command == "export") {
         if (rest.size() > 1 || (rest.size() == 1 && rest[0].isEmpty())) return false;
         a.file = rest.value(0);
-        allowed << "account" << "yes";   // reads one snapshot: --timeout has nothing to bound
-        if (parser.isSet("json") && a.file.isEmpty()) return false;   // without FILE, standard output is the OPML
+        a.readLater = parser.isSet("read-later");
+        allowed << (a.readLater ? "read-later" : "account") << "yes";   // reads one snapshot: --timeout has nothing to bound
+        if (parser.isSet("json") && a.file.isEmpty()) return false;   // without FILE, standard output is the export
     } else if (a.command == "refresh" || a.command == "sync") {
         if (!rest.isEmpty()) return false;
         allowed << "account";
@@ -507,24 +510,41 @@ int discover(const Action& a) {
 }
 
 // Export reads one snapshot, like the queries, so it needs neither the window nor the lock.
+// Standard output, or the file with a line about it.
+int writeExport(const Action& a, const QByteArray& bytes, const QJsonObject& result, const QString& text) {
+    if (a.file.isEmpty()) return writeOut(bytes) ? 0 : fail(1, "Cannot write the result.");
+    QSaveFile file(a.file);
+    if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit())
+        return fail(1, QStringLiteral("Cannot write %1: %2").arg(a.file, file.errorString()));
+    return writeOut(a.json ? QJsonDocument(result).toJson(QJsonDocument::Compact) + '\n' : text.toUtf8()) ? 0 : fail(1, "Cannot write the result.");
+}
+
+int exportReadLater(const Action& a) {
+    Result<ReadLaterController::Export> result;
+    withSnapshot(a.path, result.error, [&](Store& store) { result = ReadLaterController::exportJson(store); });
+    if (!result.ok) return fail(1, result.error);
+    const auto& [json, items, notes, unreadable] = result.value;
+    const auto text = QStringLiteral("Exported %1 saved link%2 and %3 recovered note%4\n").arg(items).arg(items == 1 ? "" : "s").arg(notes).arg(notes == 1 ? "" : "s");
+    if (const int code = writeExport(a, json, {{"version", 1}, {"command", "export"}, {"exported", items}, {"recovered_notes", notes},
+                                               {"unreadable", unreadable}}, text))
+        return code;
+    if (unreadable)
+        err() << "The sync data of " << unreadable << (unreadable == 1 ? " link" : " links") << " could not be read. The links are exported; recovered notes and "
+                 "conflicting copies of notes on them may be missing." << Qt::endl;
+    return 0;
+}
+
 int exportSubscriptions(const Action& a) {
     if (!a.file.isEmpty() && QFileInfo::exists(a.file) && !a.yes)
         return fail(2, QStringLiteral("%1 exists. Add --yes to replace it.").arg(a.file));
+    if (a.readLater) return exportReadLater(a);
     Result<AppController::OpmlExport> result;
     withSnapshot(a.path, result.error, [&](Store& store) { result = AppController::subscriptionsOpml(store, a.account); });
     if (!result.ok) return fail(1, result.error);
     const auto& [xml, feeds, skipped] = result.value;
-    if (a.file.isEmpty()) {
-        if (!writeOut(xml)) return fail(1, "Cannot write the result.");
-    } else {
-        QSaveFile file(a.file);
-        if (!file.open(QIODevice::WriteOnly) || file.write(xml) != xml.size() || !file.commit())
-            return fail(1, QStringLiteral("Cannot write %1: %2").arg(a.file, file.errorString()));
-        const QJsonObject json{{"version", 1}, {"command", "export"}, {"exported", feeds}, {"skipped", skipped.size()}};
-        const QByteArray text = QStringLiteral("Exported %1 feeds\n").arg(feeds).toUtf8();
-        if (!writeOut(a.json ? QJsonDocument(json).toJson(QJsonDocument::Compact) + '\n' : text))
-            return fail(1, "Cannot write the result.");
-    }
+    if (const int code = writeExport(a, xml, {{"version", 1}, {"command", "export"}, {"exported", feeds}, {"skipped", skipped.size()}},
+                                     QStringLiteral("Exported %1 feeds\n").arg(feeds)))
+        return code;
     if (!skipped.isEmpty()) {
         QStringList ids;
         for (const auto id : skipped) ids << QString::number(id);

@@ -166,6 +166,7 @@ public:
     std::optional<qint64> readConsistently(const std::function<bool(qint64)>& read) const;
     bool retainRead(QSet<qint64>& ids) const;
     int schemaVersion() const;
+    bool outdated() const;      // an openSnapshot() library that this version would upgrade on opening it
 
     // accounts
     // Zero means no match. A failed insert reports the winning row on conflict.
@@ -377,9 +378,25 @@ public:
     // The merged library: saved items with every uid, deleted items with the notes their delete never
     // saw, recovered notes and conflicting note copies.
     std::optional<readlater::LibraryView> readLaterSyncView() const;
+    // Everything a person has in Read Later, for an export: readLaterSyncView() where sync has ever been
+    // on, with what the tables hold over it (a link sync cannot carry, a change not journaled yet), and
+    // the tables alone where it has not. Reads only, so an openSnapshot() library will do.
+    struct ReadLaterExport {
+        readlater::LibraryView view;
+        int unreadable = 0;     // links whose stored sync state cannot be read: their recovered notes and
+                                // conflicting copies are missing from the view
+    };
+    std::optional<ReadLaterExport> readLaterExport() const;
+    // The most recently saved page that came from another device and has no text yet, among those whose
+    // uid `eligible` accepts. With an article ID, that page alone. False when the library cannot be read.
+    struct ArrivedPage { qint64 id = 0; QString uid, url, title; };
+    bool readLaterArrivedPage(std::optional<ArrivedPage>& out, const std::function<bool(const QString& uid)>& eligible,
+                              std::optional<qint64> articleId = {}) const;
     // Dismisses a note readLaterSyncView() lists apart from any saved item (with a deleted item, or
-    // recovered) on every device. False when no such note is listed.
-    bool dismissReadLaterNote(const QString& url, const QString& highlightId);
+    // recovered) on every device. False when no such note is listed, or when `shown` says that it is not
+    // what the person has seen: another device may have changed it meanwhile.
+    bool dismissReadLaterNote(const QString& url, const QString& highlightId,
+                              const std::function<bool(const readlater::HighlightView&)>& shown = {});
 
     // What the device protocol keeps between requests (sync/ReadLaterDevice). Every apply, join, adopt
     // and publish above marks the head as needing a write in the same transaction.
@@ -580,7 +597,8 @@ private:
     static bool noteStillShown(const HighlightRecord& existing, const std::optional<QString>& shown, bool* changed);
     // The context, every label and the records of `urls` (all records when urls is null).
     // `unreadable` tells stored state this version cannot read from a failed query.
-    // With `skipped`, a record this version cannot read is left out and its link listed there.
+    // With `skipped`, a record this version cannot read is left out and its link listed there. Without
+    // `unreadable` beside it, for a caller that writes nothing back, so is a label.
     bool loadReadLaterLibrary(readlater::Library& library, const QSet<QString>* urls, bool* unreadable = nullptr,
                               QSet<QString>* skipped = nullptr) const;
     // Links marked as changed locally and not yet in the merged state.

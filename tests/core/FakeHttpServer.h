@@ -15,7 +15,9 @@ public:
     struct Response { int status = 200; QByteArray body; QHash<QString, QString> headers; int streamIntervalMs = 0;
                       // The connection closes after this many bytes of the body, which the headers
                       // announce in full; before any answer at all when drop is set.
-                      int cutAfter = -1; bool drop = false; };
+                      int cutAfter = -1; bool drop = false;
+                      int cutDelayMs = 0;         // with cutAfter: stays open this long after the last byte
+                      bool noLength = false; };   // no Content-Length but one in `headers`
     using Handler = std::function<Response(const Request&)>;
 
     explicit FakeHttpServer(QObject* parent = nullptr);

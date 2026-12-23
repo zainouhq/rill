@@ -1,6 +1,8 @@
 #pragma once
+#include <QHostAddress>
 #include <QList>
 #include <QNetworkAccessManager>
+#include <QNetworkInterface>
 #include <QObject>
 #include <QUrl>
 #include <functional>
@@ -28,16 +30,28 @@ public:
     ~ReaderExtractor() override;
     // Only http(s) URLs are fetched. A request for a URL already queued or in flight shares its result.
     virtual void extract(const QUrl& url, std::function<void(ExtractResult)> done);
+    // For a page nobody here asked for: nothing is requested from this computer or its network, whatever
+    // the link, its name or a redirect points to. Otherwise whoever can write such links would make this
+    // computer send requests that only it can send.
+    virtual void extractPublic(const QUrl& url, std::function<void(ExtractResult)> done);
     virtual void extractFromHtml(const QString& html, const QUrl& baseUrl, std::function<void(ExtractResult)> done);
     // Bounds each phase (fetch, then parse); the transfer timeout alone misses a server that trickles.
     void setDeadline(int ms) { m_deadlineMs = ms; }
+    // `own` are this computer's addresses: what shares a network with one of them is local, public or not.
+    static bool isPublic(const QHostAddress& address, const QList<QNetworkAddressEntry>& own = {});
+
+protected:
+    // Every address of a name; none when it has none. Later, from the event loop. A test answers itself.
+    virtual void lookUp(const QString& host, std::function<void(const QList<QHostAddress>&)> done);
 
 private:
     struct Job;
     using JobPtr = std::shared_ptr<Job>;
 
     void ensureProfile();
-    void enqueue(JobPtr job);
+    void enqueue(const QUrl& url, bool publicOnly, std::function<void(ExtractResult)> done);
+    void fetch(const JobPtr& job);
+    void ifPublic(const JobPtr& job, const QUrl& url, std::function<void()> then);
     void pump();
     void start(const JobPtr& job);
     void parse(const JobPtr& job);

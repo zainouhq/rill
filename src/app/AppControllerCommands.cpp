@@ -1,6 +1,7 @@
 #include "AppController.h"
 #include "Url.h"
 #include <QDateTime>
+#include <QPointer>
 #include <QTimer>
 
 // The window's services for command-line requests. They report to their caller only: the window
@@ -101,6 +102,31 @@ void AppController::extractArticle(qint64 id, Callback<Unit> done) {
         if (m_store.publishingImport()) m_importEdits.append(std::move(save));
         else save();
     });
+}
+
+void AppController::fetchArrivedPage(const Store::ArrivedPage& page, bool opened, std::function<void(const ArrivedPages::Outcome&)> done) {
+    if (!m_extractor || !isWebUrl(QUrl(page.url))) return done({false, QStringLiteral("reader unavailable")});
+    auto extracted = [self = QPointer(this), page, opened, done = std::move(done)](ExtractResult r) {
+        if (!self) return;
+        if (!r.ok) return done({false, r.error});
+        auto save = [self, page, opened, done, r = std::move(r)] {
+            if (!self) return;
+            const auto article = self->m_store.article(page.id);
+            if (!article || !article->readerHtml.isEmpty()) {       // deleted, or it has its text by now
+                if (article && opened) self->cacheSavedPage(page.id);
+                return done({true, {}});
+            }
+            const auto images = opened ? self->savedPageImages(page.id) : QSet<QString>();
+            self->m_store.setReadLaterContent(page.id, {}, r.byline, r.contentHtml);
+            // The addresses of its images are the website's choice, so they wait until the page is opened.
+            if (opened) self->savedPageChanged(page.id, images);
+            done({self->hasReaderHtml(page.id), QStringLiteral("could not write the library")});
+        };
+        if (self->m_store.publishingImport()) self->m_importEdits.append(std::move(save));
+        else save();
+    };
+    if (opened) m_extractor->extract(QUrl(page.url), std::move(extracted));
+    else m_extractor->extractPublic(QUrl(page.url), std::move(extracted));
 }
 
 void AppController::subscribeFeed(const QString& input, qint64 accountId, const QString& title, FeedDiscovery& discovery,

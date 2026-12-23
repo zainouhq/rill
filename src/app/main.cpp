@@ -290,7 +290,8 @@ int main(int argc, char* argv[]) {
                      [&theme](Qt::ColorScheme scheme) { theme.setFallbackDark(scheme != Qt::ColorScheme::Light); });
     rill::ReaderExtractor extractor(&nam);
     // Each library keeps its own copies of its saved pages' images.
-    rill::OfflineImageCache offlineImages(store, &nam, rill::OfflineImageCache::directoryFor(cache, library.path()));
+    const QString ownImages = rill::OfflineImageCache::directoryFor(cache, library.path());
+    rill::OfflineImageCache offlineImages(store, &nam, ownImages);
     AppController controller(store, engine, settings, theme, &extractor, &nam);
     controller.ensureDefaultAccounts();
     controller.setOfflineImages(&offlineImages);
@@ -317,6 +318,10 @@ int main(int argc, char* argv[]) {
     qml.loadFromModule("Rill", "Main");
     auto* window = qobject_cast<QQuickWindow*>(qml.rootObjects().value(0));
     if (!window) return fail("cannot load the main window");
+    // Only the window syncs Read Later. Commands leave their changes for it.
+    ReadLaterController::Options sync;
+    sync.notesFile = cache + "/read-later-sync/" + QFileInfo(ownImages).fileName() + ".json";
+    controller.readLater()->start(sync);
     if (parser.isSet(widthOpt)) window->setWidth(parser.value(widthOpt).toInt());
 
     // An add or subscribe request is handled exactly as if it had been forwarded.

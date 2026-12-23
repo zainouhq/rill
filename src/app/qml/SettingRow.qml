@@ -16,7 +16,7 @@ Item {
         id: labels
         y: row.stacked ? 4 : (parent.height - height) / 2
         width: row.stacked ? parent.width : parent.width - slot.width - 16
-        Text { objectName: row.labelName; width: parent.width; wrapMode: Text.Wrap; text: row.label; textFormat: Text.PlainText; color: Style.readable(Theme.foreground, row.surface); font: Style.desktop.title.font }
+        Text { objectName: row.labelName; visible: text !== ""; width: parent.width; wrapMode: Text.Wrap; text: row.label; textFormat: Text.PlainText; color: Style.readable(Theme.foreground, row.surface); font: Style.desktop.title.font }
         Text { visible: row.hint !== ""; text: row.hint; textFormat: Text.PlainText; color: Style.readable(Theme.darkForeground, row.surface); font: Style.desktop.metadata.font; width: parent.width; wrapMode: Text.Wrap }
     }
     Row {

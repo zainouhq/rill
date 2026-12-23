@@ -277,8 +277,10 @@ DecodedHead decodeHead(const QByteArray& data, const QString& device);
 
 // ---- a new device id
 
-// How many of `ops`, one device's in order, `library` provably holds: the last one it shows under the
-// same dot with the same content, and with it all before, as a device's ops are applied in order.
+// How many of `ops`, one device's in order, `library` provably holds: those from the start that it shows
+// under the same dot with the same content. A later one it shows proves nothing about one before it: two
+// forks of a library can make the same edit after different ones. Too few loses nothing, as the rest is sent
+// again under a new id; one too many would lose an edit on every device.
 qsizetype sharedOps(const QList<QJsonObject>& ops, const Library& library);
 
 // Ops from:after+1 and later become to:1, to:2...: this library's unpublished ops under a new device

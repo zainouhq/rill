@@ -496,6 +496,8 @@ void Store::signalPendingActionsChanged() {
     emit pendingActionsChanged({});
 }
 
+bool Store::outdated() const { return schemaVersion() < schema::kVersion; }
+
 int Store::schemaVersion() const {
     QSqlQuery q(m_db);
     if (!q.exec("SELECT version FROM schema_version") || !q.next()) return 0;

@@ -55,6 +55,7 @@ ApplicationWindow {
                                    && ("cursorPosition" in activeFocusItem)
     readonly property bool modal: dialogs.open
     property bool browsingSidebar: false                      // J/K moving through the sidebar: select, don't navigate
+    property var confirmNote: ({})
     property string confirmAction: ""                         // what the open confirm dialog does: "markAllRead" | "removeAccount" | "deleteSaved"
     property var confirmAccountId: 0
     property var confirmArticleId: 0
@@ -396,7 +397,7 @@ ApplicationWindow {
         anchors { left: parent.left; leftMargin: fullWidth ? 0 : articleView.x; right: parent.right; bottom: parent.bottom }
         // The Accounts and sidebar overlay can extend past the list over the reader.
         z: -1
-        visible: !win.welcome && (Style.compactList || syncMessage.text !== "" || pending.text !== "")
+        visible: !win.welcome && (Style.compactList || syncMessage.text !== "" || pending.text !== "" || syncNotice.text !== "")
         height: visible ? Style.footerHeight : 0
         color: Theme.darkBackground
         Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: Style.divider }
@@ -406,7 +407,7 @@ ApplicationWindow {
             property bool refreshing: App.syncing
             property bool failed: App.statusError
             anchors { left: parent.left; leftMargin: 12; verticalCenter: parent.verticalCenter }
-            width: Math.min(implicitWidth, Math.max(0, pending.x - x - 12))
+            width: Math.min(implicitWidth, Math.max(0, (syncNotice.visible ? syncNotice.x : pending.x) - x - 12))
             elide: Text.ElideRight
             text: refreshing ? "Refreshing…" : App.statusMessage
             textFormat: Text.PlainText
@@ -420,6 +421,48 @@ ApplicationWindow {
             anchors { right: parent.right; rightMargin: 12; verticalCenter: parent.verticalCenter }
             text: App.pendingCount > 0 ? App.pendingCount + " pending" : ""
             color: Style.readable(Theme.foreground, footer.color); font: Style.desktop.metadata.font
+        }
+        // Read Later sync needs the person, or has something for them. It stays until that is over and
+        // never takes the focus; the click and Tab lead to Settings.
+        Rectangle {
+            id: syncNotice
+            objectName: "syncNotice"
+            readonly property string text: App.readLater.notice
+            visible: text !== ""
+            enabled: visible && !win.modal
+            anchors { right: pending.text ? pending.left : parent.right; rightMargin: pending.text ? 16 : 12; verticalCenter: parent.verticalCenter }
+            width: Math.min(noticeRow.implicitWidth + 12, footer.width - 24)
+            height: parent.height - 4
+            color: Theme.withAlpha(Theme.foreground, noticeHover.hovered ? Style.fillHover : 0)
+            border { width: activeFocus ? 1 : 0; color: Theme.accent }
+            activeFocusOnTab: true
+            Accessible.role: Accessible.Button
+            Accessible.name: text
+            Accessible.description: "Opens Read Later sync in Settings"
+            Accessible.onPressAction: open()
+            function open() { if (enabled) settingsPage.showSync(App.readLater.noticeIsNotes) }
+            Keys.onShortcutOverride: event => { if ([Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space].includes(event.key)) event.accepted = true }
+            Keys.onReturnPressed: event => { if (!event.isAutoRepeat) open() }
+            Keys.onEnterPressed: event => { if (!event.isAutoRepeat) open() }
+            Keys.onSpacePressed: event => { if (!event.isAutoRepeat) open() }
+            HoverHandler { id: noticeHover; cursorShape: Qt.PointingHandCursor }
+            TapHandler { onTapped: syncNotice.open() }
+            Row {
+                id: noticeRow
+                anchors { left: parent.left; leftMargin: 6; verticalCenter: parent.verticalCenter }
+                spacing: 6
+                Icon { id: noticeIcon; anchors.verticalCenter: parent.verticalCenter; source: Icons.warning; size: 14; color: noticeText.color }
+                Text {
+                    id: noticeText
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Math.min(implicitWidth, footer.width - 24 - 12 - noticeIcon.width - 6)
+                    elide: Text.ElideRight
+                    text: syncNotice.text
+                    textFormat: Text.PlainText
+                    color: Style.readable(Theme.foreground, footer.color)
+                    font: Style.desktop.metadata.font
+                }
+            }
         }
         component Hint: Item {
             id: hint
@@ -441,7 +484,7 @@ ApplicationWindow {
             objectName: "shortcutHints"
             // Successful sync messages persist. Only use the space they leave free.
             x: syncMessage.x + (syncMessage.text ? syncMessage.width + 24 : 0)
-            width: Math.max(0, parent.width - x - 12)
+            width: Math.max(0, (syncNotice.visible ? syncNotice.x : parent.width) - x - 12)
             height: parent.height
             clip: true
             readonly property bool searching: win.typing && win.focusedPane === 2 && articleList.searchOpen
@@ -480,12 +523,12 @@ ApplicationWindow {
         id: dialogs
         anchors.fill: parent
         z: 50                                                  // above the Banner (40): the z values inside only order the modals
-        readonly property bool dialogOpen: addFeed.open || addUrl.open || confirm.open || editor.open || chooser.open || accountDialog.open || shortcutsDlg.open
+        readonly property bool dialogOpen: addFeed.open || addUrl.open || confirm.open || editor.open || chooser.open || accountDialog.open || syncDialog.open || shortcutsDlg.open
                                            || ruleEditor.open || tagsDlg.open || tagEditor.open || highlightsDlg.open || opmlImport.open || settingsPage.choosingFile
         readonly property bool open: dialogOpen || settingsPage.open
         AddFeedDialog {
             id: addFeed
-            otherModalVisible: addUrl.visible || confirm.visible || editor.visible || chooser.visible || accountDialog.visible
+            otherModalVisible: addUrl.visible || confirm.visible || editor.visible || chooser.visible || accountDialog.visible || syncDialog.visible
                                || shortcutsDlg.visible || settingsPage.visible || win.menuOpen || ruleEditor.visible
                                || tagsDlg.visible || tagEditor.visible || highlightsDlg.visible || opmlImport.visible || settingsPage.choosingFile
             onClosed: win.restoreFocus()
@@ -548,6 +591,7 @@ ApplicationWindow {
                 chooser.reveal(option)
             }
         }
+        ReadLaterSyncDialog { id: syncDialog; objectName: "syncDialog"; onClosed: win.restoreFocus(); onSaved: settingsPage.showSync() }
         OpmlImportDialog { id: opmlImport; onClosed: win.restoreFocus() }
         ShortcutsDialog { id: shortcutsDlg; onClosed: win.restoreFocus() }
         HideRuleDialog { id: ruleEditor; objectName: "ruleEditor"; onClosed: win.restoreFocus() }
@@ -617,6 +661,14 @@ ApplicationWindow {
             if (action === "removeAccount") App.removeAccount(win.confirmAccountId)
             else if (action === "markAllRead") App.confirmMarkAllRead()
             else if (action === "deleteSaved") win.deleteSaved(win.confirmArticleId)
+            else if (action === "disconnectSync") {
+                const error = App.readLater.disconnectLocation()
+                if (error) App.toast(error)
+                settingsPage.showSync()
+            } else if (action === "dismissNote") {
+                const error = App.readLater.dismissNote(win.confirmNote.url, win.confirmNote.id, win.confirmNote.key)
+                if (error) App.toast(error)
+            }
         } }
     Banner {
         id: banner
@@ -651,6 +703,22 @@ ApplicationWindow {
         function onRelogin(id) { win.relogin(id) }
         function onEditHideRule(rule) { ruleEditor.begin(rule) }
         function onImportRequested(path) { opmlImport.begin(path) }
+        function onSyncSetUpRequested() { syncDialog.begin(false) }
+        function onSyncSignInRequested() { syncDialog.begin(true) }
+        function onSyncDisconnectRequested() {
+            const unsent = App.readLater.status.unsent
+            win.confirmAction = "disconnectSync"
+            confirm.message = "Turn Read Later sync off? Everything saved stays on this computer, and the files in the folder stay there."
+                              + (unsent > 0 ? (unsent === 1 ? " 1 change has not been sent yet. It is sent" : " " + unsent + " changes have not been sent yet. They are sent")
+                                              + " when you connect to the folder again." : "")
+            confirm.show()
+        }
+        function onDismissNoteRequested(note) {
+            win.confirmAction = "dismissNote"
+            win.confirmNote = { url: note.url, id: note.id, key: note.key }
+            confirm.message = "Dismiss this note? It is deleted on all your synced devices, and this can't be undone. To keep the text, copy it first."
+            confirm.show()
+        }
         function onRemoveAccount(id) { win.confirmAction = "removeAccount"; win.confirmAccountId = id; confirm.message = "Remove this account and its articles from Rill?"; confirm.show() } }
     Toast {
         id: toast

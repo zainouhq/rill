@@ -294,6 +294,8 @@ Item {
                 keyClick(Qt.Key_PageDown, Qt.ControlModifier)
                 verify(inside(root.Window.activeFocusItem, findChild(page, "accountsSection")))
                 keyClick(Qt.Key_PageDown, Qt.ControlModifier)
+                compare(root.Window.activeFocusItem.objectName, "syncSetUp")
+                keyClick(Qt.Key_PageDown, Qt.ControlModifier)
                 compare(root.Window.activeFocusItem.label, "Choose file")
                 keyClick(Qt.Key_PageDown, Qt.ControlModifier)
                 const y = area.contentY
@@ -333,9 +335,9 @@ Item {
                     collect(findChild(page, "settingsContent"))
                     page.browse()
                 }
-                compare(sections.length, 7)
+                compare(sections.length, 8)
                 verify(buttons.filter(b => b.glyph === "Choose file").length >= 2)
-                for (const glyph of ["Connect", "Add rule", "Shortcuts", "Standard", "Ultra-compact", "Editorial", "500 MB"])
+                for (const glyph of ["Connect", "Set up", "Add rule", "Shortcuts", "Standard", "Ultra-compact", "Editorial", "500 MB"])
                     verify(buttons.some(b => b.glyph === glyph), glyph)
                 const initial = buttons.map(b => b.width)
                 for (const size of [20, 9, 12]) {

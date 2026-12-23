@@ -12,7 +12,11 @@ FocusScope {
     signal editHideRule(var rule)          // null adds a rule
     signal importRequested(string path)    // the OPML file to preview before importing
     signal fileCancelled()
-    readonly property bool choosingFile: importDialog.visible || exportDialog.visible
+    signal syncSetUpRequested()
+    signal syncSignInRequested()
+    signal syncDisconnectRequested()
+    signal dismissNoteRequested(var note)
+    readonly property bool choosingFile: importDialog.visible || exportDialog.visible || exportReadLater.visible
     signal closed()
     anchors.fill: parent
     visible: open || opacity > 0
@@ -35,6 +39,10 @@ FocusScope {
     function showAccounts() {
         show()
         jumpTo(accountsSection, connectButton)
+    }
+    function showSync(notes = false) {
+        if (!open) show()
+        jumpTo(syncSection, (notes ? syncSettings.firstNoteControl() : null) ?? syncSettings.firstControl)
     }
     function revealAccount(id) {
         if (!open || !enabled) return
@@ -167,7 +175,7 @@ FocusScope {
         wrapMode: Text.Wrap
         bottomPadding: 8
     }
-    readonly property var sections: [general, reading, images, hidden, accountsSection, files, shortcuts]
+    readonly property var sections: [general, reading, images, hidden, accountsSection, syncSection, files, shortcuts]
     property int currentSection: 0
     readonly property bool narrow: width < Math.max(760, Style.fit(600))
     property bool browsing: false
@@ -560,6 +568,23 @@ FocusScope {
                 }
 
                 Section {
+                    id: syncSection
+                    title: "Read Later sync"
+                    Heading { text: syncSection.title }
+                    ReadLaterSyncSettings {
+                        id: syncSettings
+                        objectName: "syncSettings"
+                        shown: page.open && syncSection.visible && !(page.narrow && page.browsing)
+                        view: content
+                        onSetUpRequested: page.syncSetUpRequested()
+                        onSignInRequested: page.syncSignInRequested()
+                        onDisconnectRequested: page.syncDisconnectRequested()
+                        onDismissRequested: note => page.dismissNoteRequested(note)
+                        onFocusMoved: Qt.callLater(page.revealFocus)
+                    }
+                }
+
+                Section {
                     id: files
                     title: "Import & export"
                     Heading { text: files.title }
@@ -582,6 +607,8 @@ FocusScope {
                             }
                         }
                     }
+                    SettingRow { label: "Export Read Later"; hint: "saved links with their tags, highlights and notes, and recovered notes, as JSON; page texts are not included"
+                        Dialog.Action { objectName: "exportReadLater"; glyph: "Choose file"; label: glyph; Accessible.name: "Export Read Later as JSON"; onClicked: { forceActiveFocus(); exportReadLater.open() } } }
                 }
 
                 Section {
@@ -642,4 +669,7 @@ FocusScope {
                  property var accountId: null
                  onRejected: page.fileCancelled()
                  onAccepted: App.toast(App.exportOpml(App.localFilePath(selectedFile), accountId)) }
+    FileDialog { id: exportReadLater; title: "Export Read Later"; fileMode: FileDialog.SaveFile; defaultSuffix: "json"; nameFilters: ["JSON files (*.json)"]
+                 onRejected: page.fileCancelled()
+                 onAccepted: App.toast(App.readLater.exportTo(App.localFilePath(selectedFile))) }
 }

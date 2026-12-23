@@ -146,6 +146,7 @@ rill import subscriptions.opml
 rill export > subscriptions.opml
 rill export subscriptions.opml --yes
 rill export --account 3 work.opml
+rill export --read-later read-later.json
 rill refresh --feed 7
 rill sync --account 3 --json
 rill open 42
@@ -203,6 +204,14 @@ Write commands never create a library: open Rill once, or create one with
   Later, which has no subscriptions, or a library that cannot be read exits 1
   and writes nothing.
   Export reads one snapshot, like the queries.
+- `export --read-later` writes Read Later as JSON instead, to standard output
+  or to `FILE`: every saved link with its title, saved time, tags, read and
+  star state, highlights and notes, and the notes that sync recovered. It
+  works whether or not [sync](read-later-sync.md) is on. Page texts and images
+  are not in it. `--account` cannot be combined with it. If part of the stored
+  sync data cannot be read, the command still exits 0, exports the links and
+  says on standard error that recovered notes may be missing. A library that
+  an older Rill used last exits 1: open it in Rill once.
 - `refresh` fetches every account now, or only `--account ID` or `--feed ID`,
   and waits until it finishes. `sync` sends queued changes to remote accounts
   and fetches from them, all or `--account ID`.
@@ -225,6 +234,21 @@ Write commands never create a library: open Rill once, or create one with
   queries. A window from before `open` makes it exit 1 until restarted.
   An AppImage run with `APPIMAGE_EXTRACT_AND_RUN` removes its files when the
   command exits: open the window first.
+
+## Read Later export version 1
+
+`export --read-later` writes one JSON object: `format` is
+`rill-readlater-export`, `version` is 1, and
+
+- `items` lists the saved links by address. Each has `url`, `title` (the
+  address when there is no title), `saved_at` in milliseconds since 1970,
+  boolean `read` and `starred`, `tags`, `highlights`, and `uid`, an ID that
+  is the same on every synced device. `uids` has every ID the link was given
+  when it was saved on several devices.
+- a highlight has an `id`, the `quote`, the `note` or null, and `conflicts`:
+  other texts of the note, written at the same time on another device.
+- `recovered_notes` lists `url` and `notes`, in the form of highlights, for
+  notes whose saved page or highlight is gone.
 
 ## Write output version 1
 
@@ -249,6 +273,11 @@ queries.
   `Exported N feeds`.
   Without `FILE`, standard output is the OPML document and `--json` is a
   usage error.
+- `export --read-later FILE` returns numeric `exported`, `recovered_notes` and
+  `unreadable`, the number of links whose sync data could not be read. Text
+  prints `Exported 2 saved links and 1 recovered note`. Without `FILE`,
+  standard output is the document described above and `--json` is a usage
+  error.
 - `open` returns `item` with the article's `id`, and `window` with the `pid`
   (a number) of the Rill process that shows it. Text prints the ID.
 - `refresh` and `sync` return `accounts` with `id` and boolean `ok` for each

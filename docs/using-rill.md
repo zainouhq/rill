@@ -119,8 +119,9 @@ to close it. T and Right switch views without changing the default.
 ## Browser
 
 `V` opens the article in your default browser. `B` opens it in the background:
-on macOS the browser stays behind. On Hyprland, which Omarchy uses, Rill takes the focus back 0.3 seconds
-later. That works while the browser is already running; a browser that still has to start keeps the focus.
+on macOS the browser stays behind. On Hyprland, which Omarchy uses, Rill takes the focus back, also
+from a browser that first has to start, for up to six seconds. If you go to another window meanwhile, it leaves
+the focus there.
 On other Linux desktops and on Windows `B` does the same as `V`.
 
 ## Read Later
@@ -129,7 +130,8 @@ Press `L` on an article to save it, or `Ctrl+L` to save a page by its address. R
 text and keeps it in the library on this computer, under Read Later in the sidebar. If it cannot get the text, it saves
 the link and says so; save it again to retry. You can also save from
 the [command line](settings-and-data.md#options) and, on Linux, from [the browser](browser.md). Read Later
-is local: it is not sent to FreshRSS or Miniflux and does not sync between your computers.
+is never sent to FreshRSS or Miniflux. It stays on this computer unless you
+[sync it with your other computers](read-later-sync.md) through a WebDAV folder.
 
 ## Tag saved articles
 
