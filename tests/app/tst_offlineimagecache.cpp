@@ -1374,19 +1374,29 @@ private slots:
         QCOMPARE(f.cache->imageCount(), 6);
     }
 
-    // The request times out while its redirect is looked up. That is no failed download either.
+    // A request that ends while its redirect is looked up is no failed download either, first in the fill or not.
+    void aRequestEndingDuringALookupIsTriedOnOpening_data() {
+        QTest::addColumn<bool>("first");
+        QTest::newRow("first") << true;
+        QTest::newRow("behind another") << false;
+    }
+
     void aRequestEndingDuringALookupIsTriedOnOpening() {
+        QFETCH(bool, first);
         LocalFixture f;
         f.redirect("/moved", f.site + "/img/a.gif");
         const auto page = f.savePublic({f.site + "/moved"});
         f.cache->holdLookups = true;
+        if (!first) f.savePublic({f.site + "/img/b.gif"}, 200);
         f.turnOn();
-        f.cache->held.takeFirst()();
-        QTRY_COMPARE(f.cache->held.size(), 1);
+        f.cache->held.takeLast()();
+        QTRY_COMPARE(f.cache->held.size(), first ? 1 : 2);
         f.nam.last->abort();
-        QCOMPARE(f.cache->pendingDownloads(), 0);
-        f.cache->held.takeFirst()();
-        QCOMPARE(f.takePaths(), QStringList("/moved"));
+        QCOMPARE(f.cache->pendingDownloads(), first ? 0 : 2);
+        f.cache->held.takeLast()();
+        if (!first) f.cache->held.takeFirst()();
+        QVERIFY(f.settle());
+        QCOMPARE(f.takePaths(), first ? QStringList("/moved") : (QStringList{"/img/b.gif", "/moved"}));
         f.cache->holdLookups = false;
         f.cache->cachePage(page);
         QVERIFY(f.settle());

@@ -353,7 +353,8 @@ void OfflineImageCache::ask(Job& job, const QUrl& url) {
         const auto job = std::find_if(m_running.begin(), m_running.end(), [&](const Job& j) { return j.lookup == lookup; });
         if (job == m_running.end()) return;     // stopped, or answered before
         job->lookup = 0;
-        if (reach == Reach::Public || ownServer(*job)) send(*job);
+        const bool ended = job->reply && job->reply->isFinished();   // while it waited before a redirect
+        if (!ended && (reach == Reach::Public || ownServer(*job))) send(*job);
         else cancel({job->key});                // not a failed download: opening the page tries again at once
     };
     QTimer::singleShot(m_lookupTimeoutMs, this, [decide] { decide(Reach::Unknown); });
@@ -361,10 +362,7 @@ void OfflineImageCache::ask(Job& job, const QUrl& url) {
 }
 
 void OfflineImageCache::send(Job& job) {
-    if (job.reply) {                            // waits before a redirect, unless it timed out meanwhile
-        if (!job.reply->isFinished()) emit job.reply->redirectAllowed();
-        return;
-    }
+    if (job.reply) return emit job.reply->redirectAllowed();
     QNetworkRequest request(job.url);
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::UserVerifiedRedirectPolicy);
     request.setMaximumRedirectsAllowed(5);
@@ -405,7 +403,7 @@ void OfflineImageCache::finished(const Job& job) {
         if (!data.isEmpty() && data.size() <= m_maxImageBytes) type = imageType(data);
     }
     if (type.isEmpty()) {
-        if (!job.lookup) m_failedAt.insert(job.key, now());     // or it ended waiting for a redirect's lookup
+        if (!job.lookup) m_failedAt.insert(job.key, now());     // or it ended during a redirect's lookup
     }
     else store(job, data, type.toLatin1());
 }

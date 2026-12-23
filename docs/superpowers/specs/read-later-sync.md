@@ -807,7 +807,7 @@ Every step may be the last one before the process dies.
 - Images in the text of an arrived page load like those of any other article once the page is open. Turning
   **Keep saved images offline** on fetches those of every saved page, opened or not, but only from public addresses,
   checked like those of the pages (RILL-110). A page someone saves or opens may also store images from its own scheme,
-  host and port, wherever that is. The rest are skipped, and so is every image where only a proxy can look names up.
+  host and port, wherever that is. The rest are skipped, and so is every other image where only a proxy can look names up.
 - The address check asks for the name, and Qt asks again for the request. Both get one answer from Qt's cache unless it
   expires in between, so someone who controls the name's DNS and hits that moment could cause one request to a local
   address. Its answer would only be seen here. Qt cannot be told which address to use.
