@@ -32,7 +32,7 @@ There is no published release yet, so on every system you build Rill from source
 | --- | --- | --- |
 | Omarchy, Arch Linux | `makepkg -si`, as above | Rill is made for these |
 | Other Linux, x86_64 | [Build the AppImage](docs/building.md#appimage-for-other-linux-systems), a single file to run | Building needs Podman. Running needs glibc 2.39 or newer, as in Ubuntu 24.04, and Wayland or X11 |
-| macOS 14.4 or newer | [Build the app or a DMG](docs/building.md#macos) | Not yet fully checked by hand |
+| macOS | [Build the app or a DMG](docs/building.md#macos) | Not yet fully checked by hand |
 | Windows 11, x64 | [Build with Visual Studio](docs/building.md#windows-11-x64) | Not yet fully checked by hand |
 
 ## First steps

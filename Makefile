@@ -9,7 +9,7 @@
 #
 # Overrides: QT_PREFIX (default `brew --prefix` on macOS), SIGN_IDENTITY (default "-", ad hoc),
 # NOTARY_PROFILE (notarytool credentials; needs a Developer ID in SIGN_IDENTITY), GENERATOR (default Ninja),
-# CMAKE_FLAGS, BUILD_DIR, TEST_DIR, MACDEPLOYQT. scripts/macos-release.sh sets them for a release.
+# CMAKE_FLAGS, CTEST_FLAGS, BUILD_DIR, TEST_DIR, MACDEPLOYQT. scripts/macos-release.sh sets them for a release.
 
 SHELL := /bin/bash
 .SHELLFLAGS := -eu -o pipefail -c
@@ -24,6 +24,7 @@ GENERATOR ?= Ninja
 SIGN_IDENTITY ?= -
 NOTARY_PROFILE ?=
 CMAKE_FLAGS ?=
+CTEST_FLAGS ?=
 
 ifeq ($(UNAME),Darwin)
 QT_PREFIX   ?= $(shell brew --prefix 2>/dev/null)
@@ -75,7 +76,7 @@ endif
 test:
 	$(CMAKE_CONFIGURE) -B "$(TEST_DIR)" -DCMAKE_BUILD_TYPE=Debug -DRILL_BUILD_TESTS=ON
 	cmake --build "$(TEST_DIR)"
-	ctest --test-dir "$(TEST_DIR)" --output-on-failure --no-tests=error
+	ctest --test-dir "$(TEST_DIR)" --output-on-failure --no-tests=error $(CTEST_FLAGS)
 
 clean:
 	rm -rf "$(BUILD_DIR)" "$(TEST_DIR)"

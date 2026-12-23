@@ -12,6 +12,37 @@ private slots:
         QCOMPARE(HtmlText::decode("\xcf\xf0\xe8\xe2\xe5\xf2", "cp1251"), QStringLiteral("Привет"));
         QCOMPARE(HtmlText::decode("\xef\xbb\xbf" "caf\xc3\xa9", "windows-1251"), QStringLiteral("café"));
     }
+#ifndef Q_OS_WIN
+    void legacyEncodings_data() {
+        QTest::addColumn<QByteArray>("bytes");
+        QTest::addColumn<QString>("text");
+        QTest::newRow("ISO-8859-2") << QByteArray("\xb9koda \xbelu\xbb") << QStringLiteral("škoda žluť");
+        QTest::newRow("windows-1250") << QByteArray("\x9akoda") << QStringLiteral("škoda");
+        QTest::newRow("KOI8-R") << QByteArray("\xf0\xd2\xc9\xd7\xc5\xd4") << QStringLiteral("Привет");
+        QTest::newRow("Shift_JIS") << QByteArray("\x93\xfa\x96{") << QStringLiteral("日本");
+        QTest::newRow("EUC-JP") << QByteArray("\xc6\xfc\xcb\xdc") << QStringLiteral("日本");
+        QTest::newRow("GBK") << QByteArray("\xd6\xd0\xce\xc4") << QStringLiteral("中文");
+        QTest::newRow("Big5") << QByteArray("\xa4\xa4\xa4\xe5") << QStringLiteral("中文");
+        QTest::newRow("EUC-KR") << QByteArray("\xc7\xd1\xb1\xdb") << QStringLiteral("한글");
+    }
+    void legacyEncodings() {
+        QFETCH(QByteArray, bytes);
+        QFETCH(QString, text);
+        const QByteArray charset = QTest::currentDataTag();
+        QCOMPARE(HtmlText::decodeCharset(bytes, charset), text);
+        // Longer than any buffer the decoder may use.
+        QCOMPARE(HtmlText::decodeCharset(bytes.repeated(5000), charset), text.repeated(5000));
+    }
+    void damagedLegacyTextKeepsTheRest() {
+        const auto text = HtmlText::decodeCharset("\xd6\xd0\xff\xce\xc4 ok \xd6", "GBK");
+        QVERIFY(text);
+        QVERIFY2(text->startsWith(u'中') && text->contains(QStringLiteral("文 ok ")), qPrintable(*text));
+    }
+#endif
+    void unknownCharsetIsNoText() {
+        QVERIFY(!HtmlText::decodeCharset("text", "no-such-charset"));
+        QVERIFY(!HtmlText::decodeCharset("text", ""));
+    }
     void stripsTags() {
         QCOMPARE(HtmlText::toPlainText("<p>Hello <b>world</b></p>"), "Hello world");
     }

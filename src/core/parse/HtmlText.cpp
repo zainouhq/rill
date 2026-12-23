@@ -5,6 +5,10 @@
 #include <QStringDecoder>
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
+#elif defined(Q_OS_MACOS)
+#include <QScopeGuard>
+#include <cerrno>
+#include <iconv.h>
 #endif
 
 namespace rill::HtmlText {
@@ -218,6 +222,33 @@ QString stripMarkup(const QString& html, bool titleTagsOnly) {
     return out;
 }
 
+#ifdef Q_OS_MACOS
+// Qt's own macOS builds, unlike Homebrew's, come without ICU and know few encodings. macOS knows the rest.
+std::optional<QString> decodeWithSystem(const QByteArray& bytes, const QByteArray& charset) {
+    if (charset.isEmpty()) return std::nullopt;            // iconv would take the locale's
+    const iconv_t converter = iconv_open("UTF-16LE", charset.constData());
+    if (converter == iconv_t(-1)) return std::nullopt;
+    const auto close = qScopeGuard([&] { iconv_close(converter); });
+    QString text;
+    char16_t buffer[4096];
+    char* in = const_cast<char*>(bytes.constData());
+    size_t left = size_t(bytes.size());
+    while (left > 0) {
+        char* out = reinterpret_cast<char*>(buffer);
+        size_t room = sizeof buffer;
+        const bool stopped = iconv(converter, &in, &left, &out, &room) == size_t(-1);
+        const int error = errno;
+        text += QStringView(buffer, qsizetype((sizeof buffer - room) / sizeof *buffer));
+        if (!stopped || error == E2BIG) continue;
+        text += QChar(QChar::ReplacementCharacter);        // one bad byte must not cost the whole text
+        if (error != EILSEQ) break;                        // the text ends inside a character
+        ++in;
+        --left;
+    }
+    return text;
+}
+#endif
+
 } // namespace
 
 std::optional<QString> decodeCharset(const QByteArray& bytes, const QByteArray& charset) {
@@ -239,7 +270,11 @@ std::optional<QString> decodeCharset(const QByteArray& bytes, const QByteArray& 
     }
 #endif
     if (QStringDecoder decoder(charset); decoder.isValid()) return QString(decoder(bytes));
+#ifdef Q_OS_MACOS
+    return decodeWithSystem(bytes, charset);
+#else
     return std::nullopt;
+#endif
 }
 
 // Browsers' order: a byte order mark, then the Content-Type charset, then a <meta> declaration.

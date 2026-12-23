@@ -36,7 +36,8 @@ if(APPLE)
     # A Rill.app bundle: identity, Retina rendering, the icon, and the licences in Resources (there is no
     # /usr/share/licenses to put them in).
     set(_macos ${CMAKE_SOURCE_DIR}/data/macos)
-    set(_qt_licenses ${CMAKE_SOURCE_DIR}/third_party/qt/LICENSE-LGPL-3.txt ${CMAKE_SOURCE_DIR}/third_party/qt/LICENSE-GPL-3.txt)
+    set(_qt_licenses ${CMAKE_SOURCE_DIR}/third_party/qt/NOTICE.txt
+        ${CMAKE_SOURCE_DIR}/third_party/qt/LICENSE-LGPL-3.txt ${CMAKE_SOURCE_DIR}/third_party/qt/LICENSE-GPL-3.txt)
     set(_bundled ${_macos}/rill.icns ${CMAKE_SOURCE_DIR}/LICENSE ${CMAKE_SOURCE_DIR}/third_party/readability/LICENSE.md
         ${_qt_licenses})
     target_sources(rill PRIVATE ${_bundled})

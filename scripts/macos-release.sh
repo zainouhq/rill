@@ -15,8 +15,12 @@ minimum=14.4
 
 rm -rf "$build"
 scripts/macos-qt.sh "$qt"
+flags="-DCMAKE_OSX_DEPLOYMENT_TARGET=$minimum '-DCMAKE_IGNORE_PREFIX_PATH=/opt/homebrew;/usr/local'"
+# This Qt lacks parts that Homebrew's has, so test with it. The QML tests open windows and take the keyboard, which
+# someone may be using on this Mac.
+make test TEST_DIR="$build/tests" QT_PREFIX="$qt" CMAKE_FLAGS="$flags" CTEST_FLAGS="--label-exclude qml"
 make dmg BUILD_DIR="$build" ARCH=macos-universal QT_PREFIX="$qt" MACDEPLOYQT="$qt/bin/macdeployqt" \
-    CMAKE_FLAGS="-DCMAKE_OSX_DEPLOYMENT_TARGET=$minimum '-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64' '-DCMAKE_IGNORE_PREFIX_PATH=/opt/homebrew;/usr/local'" \
+    CMAKE_FLAGS="$flags '-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64'" \
     SIGN_IDENTITY="$SIGN_IDENTITY" NOTARY_PROFILE="$NOTARY_PROFILE"
 dmg=$(echo "$build"/Rill-*-macos-universal.dmg)
 
@@ -49,26 +53,35 @@ codesign --verify --deep --strict --all-architectures "$app"
 notarized "Rill.app" --type execute "$app"
 [ "$(plutil -extract LSMinimumSystemVersion raw "$app/Contents/Info.plist")" = "$minimum" ] ||
     fail "Rill.app does not say that it needs macOS $minimum"
-for license in LICENSE Readability/LICENSE.md Qt/LICENSE-LGPL-3.txt Qt/LICENSE-GPL-3.txt; do
+for license in LICENSE Readability/LICENSE.md Qt/NOTICE.txt Qt/LICENSE-LGPL-3.txt Qt/LICENSE-GPL-3.txt; do
     [ -s "$app/Contents/Resources/licenses/$license" ] || fail "Rill.app lacks the license $license"
 done
+[ -e "$app/Contents/PlugIns/imageformats/libqwebp.dylib" ] || fail "Rill.app cannot show WebP images"
 
-# Every binary runs on both processors and the oldest macOS, and loads nothing from this Mac's own folders.
+# Every binary runs on both processors and the oldest macOS, finds its libraries in the app, and loads nothing from
+# this Mac's own folders.
 binaries=0
 while IFS= read -r -d '' file; do
     case $(file -b "$file") in *Mach-O*) ;; *) continue ;; esac
     binaries=$((binaries + 1))
-    lipo "$file" -verify_arch arm64 x86_64 || fail "$file does not support both processors"
-    commands=$(otool -l "$file")
+    processors=" $(lipo -archs "$file") "
+    case $processors in *" arm64 "*) ;; *) fail "$file does not support Apple silicon" ;; esac
+    case $processors in *" x86_64 "*) ;; *) fail "$file does not support Intel" ;; esac
+    commands=$(otool -arch all -l "$file")
     newest=$(awk '$1 == "minos" { split($2, v, "."); n = v[1] * 100 + v[2]; if (n > max) { max = n; name = $2 } }
         END { print max + 0, name }' <<< "$commands")
     [ "${newest%% *}" -gt 0 ] && [ "${newest%% *}" -le $((${minimum%.*} * 100 + ${minimum#*.})) ] ||
         fail "$file needs macOS ${newest#* }"
-    outside=$(awk '$1 == "cmd" { load = $2 }
-        load ~ /DYLIB$/ && load != "LC_ID_DYLIB" && $1 == "name" { print $2 }
-        load == "LC_RPATH" && $1 == "path" { print $2 }' <<< "$commands" |
-        grep -vE '^(@|/usr/lib/|/System/Library/)' || true)
+    libraries=$(awk '$1 == "cmd" { load = $2 }
+        load ~ /DYLIB$/ && load != "LC_ID_DYLIB" && $1 == "name" { print $2 }' <<< "$commands")
+    folders=$(awk '$1 == "cmd" { load = $2 } load == "LC_RPATH" && $1 == "path" { print $2 }' <<< "$commands")
+    outside=$(grep -vE '^(@|/usr/lib/|/System/Library/|$)' <<< "$libraries"$'\n'"$folders" || true)
     [ -z "$outside" ] || fail "$file looks for libraries in $outside"
+    while IFS= read -r library; do
+        case $library in
+            @rpath/*) [ -e "$app/Contents/Frameworks/${library#@rpath/}" ] || fail "$file needs $library, which is not in Rill.app" ;;
+        esac
+    done <<< "$libraries"
 done < <(find "$app" -type f -print0)
 [ "$binaries" -gt 50 ] || fail "found only $binaries binaries in Rill.app"
 echo "macos-release: $binaries binaries support both processors and macOS $minimum"

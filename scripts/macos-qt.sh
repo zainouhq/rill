@@ -30,13 +30,16 @@ fetch "$base.${kit}qtbase$suffix" e62976c77ce878b1aa04eac204a5e77eafe08cba7aae7f
 fetch "$base.${kit}qtdeclarative$suffix" 08f53c1a370e2f86f9bc5f7c6b4987b385069f1573fc20555208b54040415106
 fetch "$base.${kit}qtsvg$suffix" ea786535052c13deea2a54124572df363a5c29d4de0908995f13ce2130df3860
 fetch "$base.${kit}qttranslations$suffix" 9a7ad0eafc1d81580d1bf13cbc722560a850f3fb266bee04dcafb4dea9219bd9
+fetch "$base.addons.qtimageformats.${kit}qtimageformats$suffix" 3fb74cea5f8105f023082ddc0e4b62e6be5225cc431eab5a0c224f5a061cabd4
 fetch "$base.addons.qtpositioning.${kit}qtpositioning$suffix" 9ffe81bf5a0d31a3f39f87a2421a3fa32c33a2b5f464b6f4c6769094412f96c2
 fetch "$base.addons.qtwebchannel.${kit}qtwebchannel$suffix" 3aeb0d60f800081a493fdeaaa5bc556a13ad305c744d6815e2e1089b643e0485
 fetch "$base.addons.qtshadertools.${kit}qtshadertools$suffix" d60e2e4791fdbaba2a0484c946e4ac8645caec71182252739f93b064ad1ede54
 fetch "extensions/qtwebengine/6121/61401/clang_64/extensions.qtwebengine.6121.61401.clang_64/6.12.1-0-202612090532qtwebengine$suffix" 87f4f6d6b2bd9bba7e991ab6bd28bc7c44c7fd81168fbb684098f91739dff407
-# macdeployqt bundles every SQL driver it finds. The others need client libraries that Rill does not use.
+# macdeployqt bundles every SQL driver and position source it finds. Rill uses none of these, and they need libraries
+# that are not in the kit.
 find "$work/kit/plugins/sqldrivers" -type f ! -name libqsqlite.dylib -delete
 find "$work/kit/lib/cmake/Qt6Sql" -name 'Qt6Q*DriverPlugin*' ! -name 'Qt6QSQLiteDriverPlugin*' -delete
+rm "$work/kit/plugins/position/libqtposition_nmea.dylib" "$work/kit/lib/cmake/Qt6Positioning/"*NmeaPlugin*
 echo "$stamp" > "$work/kit/.rill-kit"
 rm -rf "$dir"
 mv "$work/kit" "$dir"
