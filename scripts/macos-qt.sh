@@ -36,6 +36,7 @@ fetch "$base.addons.qtshadertools.${kit}qtshadertools$suffix" d60e2e4791fdbaba2a
 fetch "extensions/qtwebengine/6121/61401/clang_64/extensions.qtwebengine.6121.61401.clang_64/6.12.1-0-202612090532qtwebengine$suffix" 87f4f6d6b2bd9bba7e991ab6bd28bc7c44c7fd81168fbb684098f91739dff407
 # macdeployqt bundles every SQL driver it finds. The others need client libraries that Rill does not use.
 find "$work/kit/plugins/sqldrivers" -type f ! -name libqsqlite.dylib -delete
+find "$work/kit/lib/cmake/Qt6Sql" -name 'Qt6Q*DriverPlugin*' ! -name 'Qt6QSQLiteDriverPlugin*' -delete
 echo "$stamp" > "$work/kit/.rill-kit"
 rm -rf "$dir"
 mv "$work/kit" "$dir"
