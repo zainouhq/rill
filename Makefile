@@ -8,7 +8,8 @@
 #   make clean      remove build-release/ and build-tests/
 #
 # Overrides: QT_PREFIX (default `brew --prefix` on macOS), SIGN_IDENTITY (default "-", ad hoc),
-# GENERATOR (default Ninja), BUILD_DIR, TEST_DIR, MACDEPLOYQT.
+# NOTARY_PROFILE (notarytool credentials; needs a Developer ID in SIGN_IDENTITY), GENERATOR (default Ninja),
+# CMAKE_FLAGS, BUILD_DIR, TEST_DIR, MACDEPLOYQT. scripts/macos-release.sh sets them for a release.
 
 SHELL := /bin/bash
 .SHELLFLAGS := -eu -o pipefail -c
@@ -21,6 +22,8 @@ BUILD_DIR ?= build-release
 TEST_DIR  ?= build-tests
 GENERATOR ?= Ninja
 SIGN_IDENTITY ?= -
+NOTARY_PROFILE ?=
+CMAKE_FLAGS ?=
 
 ifeq ($(UNAME),Darwin)
 QT_PREFIX   ?= $(shell brew --prefix 2>/dev/null)
@@ -33,7 +36,7 @@ APP         := $(BUILD_DIR)/src/app/rill
 endif
 STAGE := $(BUILD_DIR)/dmg
 DMG   := $(BUILD_DIR)/Rill-$(VERSION)-$(ARCH).dmg
-CMAKE_CONFIGURE := cmake -S . -G "$(GENERATOR)" $(if $(QT_PREFIX),-DCMAKE_PREFIX_PATH="$(QT_PREFIX)")
+CMAKE_CONFIGURE := cmake -S . -G "$(GENERATOR)" $(if $(QT_PREFIX),-DCMAKE_PREFIX_PATH="$(QT_PREFIX)") $(CMAKE_FLAGS)
 
 .PHONY: app run dmg test clean help
 
@@ -55,9 +58,13 @@ dmg: app
 	mkdir -p "$(STAGE)"
 	ditto "$(APP)" "$(STAGE)/Rill.app"
 	"$(MACDEPLOYQT)" "$(STAGE)/Rill.app" -qmldir="$(CURDIR)/src/app/qml" -always-overwrite
+	minimum=$$(xcrun vtool -show-build "$(STAGE)/Rill.app/Contents/MacOS/Rill" | awk '$$1 == "minos" { v = $$2 } END { print v }'); \
+		plutil -replace LSMinimumSystemVersion -string "$$minimum" "$(STAGE)/Rill.app/Contents/Info.plist"
 	scripts/macos-sign.sh "$(STAGE)/Rill.app" "$(SIGN_IDENTITY)"
 	ln -s /Applications "$(STAGE)/Applications"
 	hdiutil create -volname "Rill $(VERSION)" -srcfolder "$(STAGE)" -ov -format UDZO "$(DMG)"
+	[ "$(SIGN_IDENTITY)" = - ] || codesign --sign "$(SIGN_IDENTITY)" --timestamp "$(DMG)"
+	[ -z "$(NOTARY_PROFILE)" ] || scripts/macos-notarize.sh "$(DMG)" "$(NOTARY_PROFILE)"
 	hdiutil verify "$(DMG)"
 	@echo "Built $(DMG)"
 else

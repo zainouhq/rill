@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# Builds the macOS download that a release offers, in build/macos/dist: a signed and notarized DMG for Apple
+# silicon and Intel, with its checksum. SIGN_IDENTITY names the Developer ID certificate and NOTARY_PROFILE the
+# notarytool credentials, both in this user's keychain. Written for macOS's stock bash 3.2.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+: "${SIGN_IDENTITY:?a release needs a Developer ID Application identity}"
+: "${NOTARY_PROFILE:?a release needs a notarytool profile}"
+fail() { echo "macos-release: $1" >&2; exit 1; }
+arch -x86_64 /usr/bin/true 2>/dev/null ||
+    fail "install Rosetta to check the Intel half (softwareupdate --install-rosetta)"
+build=$PWD/build/macos
+qt=${RILL_MACOS_QT:-$HOME/Library/Caches/rill-macos-qt}
+minimum=14.4
+
+rm -rf "$build"
+scripts/macos-qt.sh "$qt"
+make dmg BUILD_DIR="$build" ARCH=macos-universal QT_PREFIX="$qt" MACDEPLOYQT="$qt/bin/macdeployqt" \
+    CMAKE_FLAGS="-DCMAKE_OSX_DEPLOYMENT_TARGET=$minimum '-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64' '-DCMAKE_IGNORE_PREFIX_PATH=/opt/homebrew;/usr/local'" \
+    SIGN_IDENTITY="$SIGN_IDENTITY" NOTARY_PROFILE="$NOTARY_PROFILE"
+dmg=$(echo "$build"/Rill-*-macos-universal.dmg)
+
+# From here on, use the finished image as someone who downloads it would.
+codesign --verify --strict "$dmg"
+xcrun stapler validate "$dmg"
+notarized() {     # notarized WHAT SPCTL_ARGUMENTS...
+    local what=$1 answer
+    shift
+    answer=$(spctl --assess --verbose=2 "$@" 2>&1) || fail "Gatekeeper refuses $what: $answer"
+    grep -Fxq 'source=Notarized Developer ID' <<< "$answer" || fail "$what is not notarized: $answer"
+}
+notarized "the DMG" --type open --context context:primary-signature "$dmg"
+work=$(mktemp -d)
+mounted=false
+cleanup() {
+    if $mounted; then hdiutil detach -quiet "$work/image" || return 1; fi
+    rm -rf "$work"
+}
+trap cleanup EXIT
+mkdir "$work/image"
+hdiutil attach -quiet -readonly -nobrowse -mountpoint "$work/image" "$dmg"
+mounted=true
+[ "$(readlink "$work/image/Applications")" = /Applications ] || fail "the DMG has no Applications shortcut"
+ditto "$work/image/Rill.app" "$work/Rill.app"
+hdiutil detach -quiet "$work/image"
+mounted=false
+app=$work/Rill.app
+codesign --verify --deep --strict --all-architectures "$app"
+notarized "Rill.app" --type execute "$app"
+[ "$(plutil -extract LSMinimumSystemVersion raw "$app/Contents/Info.plist")" = "$minimum" ] ||
+    fail "Rill.app does not say that it needs macOS $minimum"
+for license in LICENSE Readability/LICENSE.md Qt/LICENSE-LGPL-3.txt Qt/LICENSE-GPL-3.txt; do
+    [ -s "$app/Contents/Resources/licenses/$license" ] || fail "Rill.app lacks the license $license"
+done
+
+# Every binary runs on both processors and the oldest macOS, and loads nothing from this Mac's own folders.
+binaries=0
+while IFS= read -r -d '' file; do
+    case $(file -b "$file") in *Mach-O*) ;; *) continue ;; esac
+    binaries=$((binaries + 1))
+    lipo "$file" -verify_arch arm64 x86_64 || fail "$file does not support both processors"
+    commands=$(otool -l "$file")
+    newest=$(awk '$1 == "minos" { split($2, v, "."); n = v[1] * 100 + v[2]; if (n > max) { max = n; name = $2 } }
+        END { print max + 0, name }' <<< "$commands")
+    [ "${newest%% *}" -gt 0 ] && [ "${newest%% *}" -le $((${minimum%.*} * 100 + ${minimum#*.})) ] ||
+        fail "$file needs macOS ${newest#* }"
+    outside=$(awk '$1 == "cmd" { load = $2 }
+        load ~ /DYLIB$/ && load != "LC_ID_DYLIB" && $1 == "name" { print $2 }
+        load == "LC_RPATH" && $1 == "path" { print $2 }' <<< "$commands" |
+        grep -vE '^(@|/usr/lib/|/System/Library/)' || true)
+    [ -z "$outside" ] || fail "$file looks for libraries in $outside"
+done < <(find "$app" -type f -print0)
+[ "$binaries" -gt 50 ] || fail "found only $binaries binaries in Rill.app"
+echo "macos-release: $binaries binaries support both processors and macOS $minimum"
+
+# The packaged app answers queries, imports feeds and extracts an article with its own WebEngine.
+bash tests/app/tst_cli.sh "$app/Contents/MacOS/Rill" tests/fixtures/opml/nested.opml
+printf '#!/bin/sh\nexec arch -x86_64 "%s" "$@"\n' "$app/Contents/MacOS/Rill" > "$work/intel"
+chmod +x "$work/intel"
+bash tests/app/tst_cli.sh "$work/intel" tests/fixtures/opml/nested.opml
+
+mkdir "$build/dist"
+mv "$dmg" "$build/dist/"
+(cd "$build/dist" && shasum -a 256 -- *.dmg > SHA256SUMS-macos && cat SHA256SUMS-macos)
