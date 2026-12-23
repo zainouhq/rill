@@ -328,7 +328,9 @@ TestCase {
             {tag: "middle", selected: 21, y: 20.3, still: true},
             {tag: "nothing-selected", selected: -1, y: 0, still: false},
             {tag: "short-list", selected: 1, y: 0, still: false, few: true},
+            {tag: "short-list-early-frame", selected: 1, y: 0, still: false, few: true, early: true},
             {tag: "short-list-save", selected: 1, y: 0, still: false, few: true, save: true},
+            {tag: "short-list-save-early-frame", selected: 1, y: 0, still: false, few: true, save: true, early: true},
         ]
         const withMotion = reduced => cases.map(c => Object.assign({}, c, {tag: c.tag + (reduced ? "-reduced" : ""), reduced}))
         return withMotion(false).concat(withMotion(true))
