@@ -31,11 +31,20 @@ QtObject {
         }
         return { at, selected }
     }
+    // Returns the frame to compare later ones with. Asking the list itself between two frames can find a row it has
+    // just created and not placed yet, which no frame shows.
     function start(list) {
         recorded = []
         rows = list
         rows.Window.window.update()
         waitForFrames(1)
+        const frame = recorded[recorded.length - 1]
+        // It has to show every row in view at its place, or a later frame could miss one unnoticed.
+        const y = rows.contentY - rows.originY
+        const end = Math.min(rows.count, Math.ceil((y + rows.height) / Style.rowHeight))
+        for (let row = Math.floor(y / Style.rowHeight); row < end; ++row)
+            testCase.compare(frame.at[App.articles.articleIdAt(row)], Math.round(row * Style.rowHeight - y), "row " + row + " in the first frame")
+        return frame
     }
     // What the GUI thread does for a frame. On macOS the window's update can come before Qt.callLater runs.
     // Called right after a change, this gives every platform that order, every time.

@@ -297,8 +297,7 @@ TestCase {
             const place = data.future ? 1 : 0
             const above = Array.from({length: again ? data.again + 1 : 0}, (_, row) => App.articles.articleIdAt(row))
             const link = again ? App.articleDetails(again).url : "https://example.test/new-page"
-            frames.start(rows)
-            const before = frames.shown()
+            const before = frames.start(rows)
             verify(Object.keys(before.at).length > 2)
             compare(before.selected === null, data.selected < 0 || data.tag.includes("out-of-view"))
             verify(App.addReadLater(link))
@@ -345,8 +344,7 @@ TestCase {
             if (data.selected >= 0) pane.activate(data.selected)
             rows.forceLayout()
             rows.contentY = rows.originY + Math.round(data.y * Style.rowHeight)
-            frames.start(rows)
-            const before = frames.shown()
+            const before = frames.start(rows)
             const first = App.articles.articleIdAt(0)
             if (data.save) verify(App.addReadLater("https://example.test/new-page"))
             else verify(TestSeed.saveLink("https://example.test/arrival", "Arrival") > 0)    // no save of this window's
@@ -383,8 +381,7 @@ TestCase {
             const timer = findChild(rows, "scrollMark")
             const [top, selected] = [App.articles.articleIdAt(0), App.articles.articleIdAt(1)]
             pane.activate(1)
-            frames.start(rows)
-            const before = frames.shown()
+            const before = frames.start(rows)
             fixture = TestSeed.addFeedAround(1700000300, 1700000251, 9)     // one above the top row, nine below it
             compare(App.articles.rowForArticle(top), 1)
             compare(App.articles.rowForArticle(selected), 11)

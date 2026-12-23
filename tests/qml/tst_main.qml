@@ -85,8 +85,7 @@ TestCase {
             const saves = data.pageFirst ? [savePage, saveKey] : [saveKey, savePage]
             for (const act of [() => keyClick(Qt.Key_S), () => keyClick(Qt.Key_M)].concat(saves)) {
                 count = App.articles.count
-                frames.start(rows)
-                const before = frames.shown()
+                const before = frames.start(rows)
                 act()
                 frames.waitForFrames(10)
                 frames.verifyStill(before)
