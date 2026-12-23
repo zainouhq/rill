@@ -188,13 +188,25 @@ make dmg        # build-release/Rill-<version>-<arch>.dmg, ready to drag into Ap
 too). The Makefile drives CMake with `-DCMAKE_PREFIX_PATH="$(brew --prefix)"`; set `QT_PREFIX` for
 another Qt. `make dmg` copies the app, bundles Qt into the copy with `macdeployqt`, signs it
 (`scripts/macos-sign.sh`, which re-signs the WebEngine helper with the entitlements Chromium needs)
-and wraps it with an Applications shortcut. The DMG holds a build for this Mac's architecture.
+and wraps it with an Applications shortcut. This DMG is for your own Mac. It's signed ad hoc, and
+with Homebrew's Qt it runs only on the same processor and about the same macOS version.
 
-By default the app is signed ad hoc, which runs on this Mac. On another Mac, Gatekeeper blocks a
-downloaded ad-hoc app until you allow it (System Settings → Privacy & Security → Open Anyway, or
-`xattr -dr com.apple.quarantine /Applications/Rill.app`). To distribute it, sign with your
-Developer ID (`make dmg SIGN_IDENTITY="Developer ID Application: …"`, which adds the hardened
-runtime), then notarise the DMG with `xcrun notarytool submit … --wait` and `xcrun stapler staple`.
+### macOS download
+
+`scripts/macos-release.sh` builds the DMG for other people. It uses Qt's own macOS kit, which the
+script downloads to `~/Library/Caches/rill-macos-qt`, so the app runs on Apple silicon and Intel
+from macOS 14.4 on. It signs the app with a Developer ID and the hardened runtime, has Apple
+notarize the DMG, and then checks the finished app on both processors. Apart from Xcode, CMake and
+Ninja it needs Rosetta and two items in your keychain:
+
+- a **Developer ID Application** certificate with its private key
+- App Store Connect credentials, saved with `xcrun notarytool store-credentials PROFILE`
+
+```bash
+SIGN_IDENTITY="Developer ID Application: …" NOTARY_PROFILE=PROFILE scripts/macos-release.sh
+```
+
+The DMG is then in `build/macos/dist/`. Apple usually answers within minutes, but can take longer.
 
 The [command-line options](settings-and-data.md#options) work on the bundle's executable, e.g.
 `build-release/src/app/Rill.app/Contents/MacOS/Rill --add <url>`. Data lives in
