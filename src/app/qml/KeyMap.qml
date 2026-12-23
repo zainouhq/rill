@@ -10,6 +10,8 @@ QtObject {
         navigate: "J / K", read: "Enter", star: "S", toggleRead: "M", save: "L",
         search: "/", markAll: "A", help: "?", exact: "Ctrl+E", escape: "Escape"
     })
+    // In a wide window two groups in a row share a column (see ShortcutsDialog), so a long one sits with a
+    // short one: everything has to fit at 1280 × 800.
     readonly property var groups: [
         { title: "Navigation", keys: [
             ["Left / Right", "Previous / next pane. Left from the subscriptions shows Accounts"],
@@ -41,6 +43,12 @@ QtObject {
             ["H", "Highlight the selected text of a saved article, or edit a highlight's note"],
             ["Shift+H", "List a saved article's highlights. Enter shows one, E edits its note, Delete removes it"],
             ["Delete", "Delete the open saved article"] ] },
+        { title: "Settings and dialogs", keys: [
+            ["Tab / Shift+Tab", "Next / previous control"],
+            ["Ctrl+PgUp / Ctrl+PgDown", "Previous / next Settings section"],
+            ["PgUp / PgDown", "Scroll a page up / down"],
+            ["Home / End", "Scroll to the top / bottom"],
+            ["Escape", "Dismiss the current dialog"] ] },
         { title: "Web page", keys: [
             ["Right", "Open the selected article's web page from the list"],
             ["Down / Up", "Scroll the web page"],
@@ -58,13 +66,7 @@ QtObject {
             ["Ctrl+L", "Save a URL to Read Later"],
             ["Ctrl+,", "Settings"],
             [primary.help, "Keyboard shortcuts"],
-            [primary.escape, "Close / back"] ] },
-        { title: "Settings and dialogs", keys: [
-            ["Tab / Shift+Tab", "Next / previous control"],
-            ["Ctrl+PgUp / Ctrl+PgDown", "Previous / next Settings section"],
-            ["PgUp / PgDown", "Scroll a page up / down"],
-            ["Home / End", "Scroll to the top / bottom"],
-            ["Escape", "Dismiss the current dialog"] ] }
+            [primary.escape, "Close / back"] ] }
     ]
     // Qt maps Ctrl to Command on macOS, so show the key the user actually presses there.
     function label(keys) {
