@@ -1,4 +1,5 @@
 qt_add_library(rillreader STATIC
+    AddressGuard.h AddressGuard.cpp
     ArticleDocument.h ArticleDocument.cpp
     OfflineImageCache.h OfflineImageCache.cpp
     ReaderExtractor.h ReaderExtractor.cpp

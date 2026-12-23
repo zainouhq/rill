@@ -1,7 +1,7 @@
 #pragma once
+#include "AddressGuard.h"
 #include <QFile>
 #include <QHash>
-#include <QObject>
 #include <QSet>
 #include <QUrl>
 #include <functional>
@@ -28,7 +28,9 @@ class Store;
 // page's images are fetched when it is saved or opened, making room by evicting the least
 // recently used copies. Turning the cache on fetches every saved page's images until the limit,
 // newest save first, without evicting. Copies that no saved page shows any more are removed.
-class OfflineImageCache : public QObject {
+// Only public addresses are asked (AddressGuard), except that a page being saved or opened may ask
+// its own server. An image skipped for its address is tried again when its page is opened.
+class OfflineImageCache : public AddressGuard {
     Q_OBJECT
     Q_PROPERTY(qint64 sizeBytes READ sizeBytes NOTIFY changed)
     Q_PROPERTY(int imageCount READ imageCount NOTIFY changed)
@@ -94,6 +96,8 @@ public:
     // How long a failed address waits before it is tried again, and the largest image kept.
     void setRetryDelay(qint64 ms) { m_retryDelayMs = ms; }
     void setMaxImageBytes(qint64 bytes) { m_maxImageBytes = bytes; }
+    // How long a name lookup may take before its image is skipped.
+    void setLookupTimeout(int ms) { m_lookupTimeoutMs = ms; }
 
 signals:
     void changed();
@@ -107,9 +111,12 @@ private:
         QUrl url, referrer;
         QString key;
         Mode mode = Mode::Fill;
+        QList<QUrl> openedFrom;   // the origins of the opened pages that show it; none for a fill
         std::shared_ptr<const QSet<QString>> page;   // the keys of the page it was queued for
         qint64 usedAt = 0;   // a fill's copy: older for older saves, so eviction takes those first
-        QNetworkReply* reply = nullptr;   // set when the download starts
+        QUrl target = {};         // running: the address asked last, or the one being looked up
+        quint64 lookup = 0;       // the lookup it waits for, before its request or a redirect
+        QNetworkReply* reply = nullptr;   // set when the download starts, after the first lookup
     };
 
     static QString keyFor(qint64 accountId, const QUrl& url);
@@ -119,6 +126,8 @@ private:
     void removeUnshown(QSet<QString> candidates);
     void cancel(const QSet<QString>& keys);
     void startNext();
+    void ask(Job& job, const QUrl& url);
+    void send(Job& job);
     void finished(const Job& job);
     void store(const Job& job, const QByteArray& data, const QByteArray& mimeType);
     bool evict(const Job* keep = nullptr);
@@ -140,6 +149,8 @@ private:
     QHash<QString, qint64> m_failedAt;          // key -> when its download last failed
     qint64 m_retryDelayMs = 10 * 60 * 1000;
     qint64 m_maxImageBytes = kMaxImageBytes;
+    int m_lookupTimeoutMs = 30000;
+    quint64 m_lastLookup = 0;
     QWebEngineUrlSchemeHandler* m_handler = nullptr;
     int m_served = 0;
 };

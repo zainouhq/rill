@@ -66,6 +66,11 @@ const QRegularExpression& localPath() {
     return re;
 }
 
+bool sameOrigin(const QUrl& a, const QUrl& b) {
+    const auto port = [](const QUrl& url) { return url.port(url.scheme() == u"https" ? 443 : 80); };
+    return a.scheme() == b.scheme() && a.host() == b.host() && port(a) == port(b);
+}
+
 qint64 now() { return QDateTime::currentMSecsSinceEpoch(); }
 
 // The images a saved page shows from either of its stored copies (readerHtml is empty when it is
@@ -126,7 +131,7 @@ QString OfflineImageCache::directoryFor(const QString& cacheRoot, const QString&
 }
 
 OfflineImageCache::OfflineImageCache(Store& store, QNetworkAccessManager* nam, const QString& directory, QObject* parent)
-    : QObject(parent), m_store(store), m_nam(nam), m_dir(directory) {
+    : AddressGuard(parent), m_store(store), m_nam(nam), m_dir(directory) {
     m_handler = new Handler(this);
     scan();
 }
@@ -237,11 +242,11 @@ void OfflineImageCache::enqueue(std::optional<qint64> articleId, Mode mode) {
     // A page being read goes before a fill, in its own order. Its jobs are collected here and enter
     // the queue together: moving them one by one takes quadratic time.
     QList<Job> opened;
-    QHash<QString, qsizetype> fills;   // key -> place in the queue, of the fills not collected yet
+    QHash<QString, qsizetype> queued;  // key -> place in the queue, of the jobs not collected yet
     qsizetype front = 0;               // the queue is all Evict jobs, then all Fill jobs
     if (mode == Mode::Evict) {
         while (front < m_queue.size() && m_queue[front].mode == Mode::Evict) ++front;
-        for (qsizetype i = front; i < m_queue.size(); ++i) fills.insert(m_queue[i].key, i);
+        for (qsizetype i = 0; i < m_queue.size(); ++i) queued.insert(m_queue[i].key, i);
     }
     qint64 rank = 0;
     m_store.savedPages([&](const Store::SavedPage& page) {
@@ -260,21 +265,26 @@ void OfflineImageCache::enqueue(std::optional<qint64> articleId, Mode mode) {
             if (m_entries.contains(key)) continue;
             if (m_pending.contains(key)) {
                 if (mode != Mode::Evict) continue;
-                // Already on its way for a fill: it is now wanted by the page being read.
-                for (auto& job : m_running) if (job.key == key) { job.mode = mode; job.page = keys; }
-                if (const auto fill = fills.constFind(key); fill != fills.cend()) {
-                    Job job = m_queue[*fill];
+                // Already on its way for a fill or another page: it is now wanted by the page being read.
+                const auto want = [&](Job& job) {
                     job.mode = mode;
-                    job.page = keys;
-                    opened.append(job);
-                    fills.erase(fill);
+                    if (!job.openedFrom.contains(origin)) job.openedFrom.append(origin);
+                };
+                for (auto& job : m_running) if (job.key == key) { want(job); job.page = keys; }
+                if (const auto at = queued.constFind(key); at != queued.cend()) {
+                    want(m_queue[*at]);
+                    if (*at < front) continue;   // keeps its place, for the page opened before
+                    m_queue[*at].page = keys;
+                    opened.append(m_queue[*at]);
+                    queued.erase(at);
                 }
                 continue;
             }
             const auto failed = m_failedAt.constFind(key);
             if (failed != m_failedAt.cend() && time - *failed < m_retryDelayMs) continue;
             m_pending.insert(key);
-            const Job job{page.accountId, url, referrer, key, mode, keys, mode == Mode::Fill ? time - ++rank : 0};
+            const Job job{page.accountId, url, referrer, key, mode, mode == Mode::Fill ? QList<QUrl>() : QList{origin}, keys,
+                          mode == Mode::Fill ? time - ++rank : 0};
             if (mode == Mode::Evict) opened.append(job);
             else m_queue.append(job);
         }
@@ -283,7 +293,7 @@ void OfflineImageCache::enqueue(std::optional<qint64> articleId, Mode mode) {
     if (!opened.isEmpty()) {
         QList<Job> queue = m_queue.first(front) + opened;
         for (qsizetype i = front; i < m_queue.size(); ++i)
-            if (fills.contains(m_queue[i].key)) queue.append(m_queue[i]);
+            if (queued.contains(m_queue[i].key)) queue.append(m_queue[i]);
         m_queue = queue;
     }
     startNext();
@@ -312,41 +322,73 @@ void OfflineImageCache::startNext() {
     const bool busy = !m_running.isEmpty();
     for (;;) {
         auto ready = std::find_if(m_running.cbegin(), m_running.cend(), [](const Job& job) {
-            return job.mode == Mode::Evict && job.reply->isFinished();
+            return job.mode == Mode::Evict && job.reply && job.reply->isFinished();
         });
         if (ready == m_running.cend())
             ready = std::find_if(m_running.cbegin(), m_running.cend(), [](const Job& job) { return job.mode == Mode::Fill; });
-        if (ready == m_running.cend() || !ready->reply->isFinished()) break;
+        if (ready == m_running.cend() || !ready->reply || !ready->reply->isFinished()) break;
         finished(m_running.takeAt(ready - m_running.cbegin()));
     }
     while (m_running.size() < kParallel && !m_queue.isEmpty()) {
         // A stalled fill can hold even its completed replies. Leave one slot
         // for the next page the reader opens, within the same memory limit.
         if (m_running.size() == kParallel - 1 && m_queue.first().mode == Mode::Fill) break;
-        Job job = m_queue.takeFirst();
-        QNetworkRequest request(job.url);
-        request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-        request.setMaximumRedirectsAllowed(5);
-        request.setTransferTimeout(30000);
-        // Like the article view: its user agent, the page as referrer and no cookies.
-        request.setHeader(QNetworkRequest::UserAgentHeader, u"Rill"_s);
-        request.setRawHeader("Accept", "image/avif,image/webp,image/png,image/svg+xml,image/*;q=0.8");
-        if (job.referrer.isValid()) request.setRawHeader("Referer", job.referrer.toEncoded());
-        request.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
-        request.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
-        request.setAttribute(QNetworkRequest::AutoDeleteReplyOnFinishAttribute, false);
-        QNetworkReply* reply = m_nam->get(request);
-        job.reply = reply;
-        m_running.append(job);
-        const auto tooLarge = [this, reply] {
-            if (reply->bytesAvailable() > m_maxImageBytes || reply->header(QNetworkRequest::ContentLengthHeader).toLongLong() > m_maxImageBytes)
-                reply->abort();
-        };
-        connect(reply, &QNetworkReply::metaDataChanged, this, tooLarge);
-        connect(reply, &QNetworkReply::readyRead, this, tooLarge);
-        connect(reply, &QNetworkReply::finished, this, &OfflineImageCache::startNext);
+        m_running.append(m_queue.takeFirst());
+        ask(m_running.last(), m_running.last().url);
     }
     if (busy && m_running.isEmpty()) emit downloadsFinished();
+}
+
+// `url` is the image's address or one it redirects to. A page can name any address, and a fill asks for
+// images nobody has looked at, so it goes to public ones only. A page the reader opened may also ask its
+// own server, wherever that is. The rule is the one that holds when the lookup answers.
+void OfflineImageCache::ask(Job& job, const QUrl& url) {
+    job.target = url;
+    const auto ownServer = [](const Job& job) {
+        return std::any_of(job.openedFrom.cbegin(), job.openedFrom.cend(), [&](const QUrl& page) { return sameOrigin(page, job.target); });
+    };
+    if (ownServer(job)) return send(job);
+    job.lookup = ++m_lastLookup;
+    const auto decide = [this, ownServer, lookup = job.lookup](Reach reach) {
+        const auto job = std::find_if(m_running.begin(), m_running.end(), [&](const Job& j) { return j.lookup == lookup; });
+        if (job == m_running.end()) return;     // stopped, or answered before
+        job->lookup = 0;
+        const bool ended = job->reply && job->reply->isFinished();   // while it waited before a redirect
+        if (!ended && (reach == Reach::Public || ownServer(*job))) send(*job);
+        else cancel({job->key});                // not a failed download: opening the page tries again at once
+    };
+    QTimer::singleShot(m_lookupTimeoutMs, this, [decide] { decide(Reach::Unknown); });
+    findReach(url, decide);
+}
+
+void OfflineImageCache::send(Job& job) {
+    if (job.reply) return emit job.reply->redirectAllowed();
+    QNetworkRequest request(job.url);
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::UserVerifiedRedirectPolicy);
+    request.setMaximumRedirectsAllowed(5);
+    request.setTransferTimeout(30000);
+    // Like the article view: its user agent, the page as referrer and no cookies.
+    request.setHeader(QNetworkRequest::UserAgentHeader, u"Rill"_s);
+    request.setRawHeader("Accept", "image/avif,image/webp,image/png,image/svg+xml,image/*;q=0.8");
+    if (job.referrer.isValid()) request.setRawHeader("Referer", job.referrer.toEncoded());
+    request.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
+    request.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
+    request.setAttribute(QNetworkRequest::AutoDeleteReplyOnFinishAttribute, false);
+    QNetworkReply* reply = m_nam->get(request);
+    job.reply = reply;
+    const auto tooLarge = [this, reply] {
+        if (reply->bytesAvailable() > m_maxImageBytes || reply->header(QNetworkRequest::ContentLengthHeader).toLongLong() > m_maxImageBytes)
+            reply->abort();
+    };
+    connect(reply, &QNetworkReply::metaDataChanged, this, tooLarge);
+    connect(reply, &QNetworkReply::readyRead, this, tooLarge);
+    connect(reply, &QNetworkReply::redirected, this, [this, reply](const QUrl& target) {
+        const auto job = std::find_if(m_running.begin(), m_running.end(), [&](const Job& j) { return j.reply == reply; });
+        if (job == m_running.end()) return;
+        if (isSafeRedirect(job->target, target)) ask(*job, target);
+        else reply->abort();
+    });
+    connect(reply, &QNetworkReply::finished, this, &OfflineImageCache::startNext);
 }
 
 void OfflineImageCache::finished(const Job& job) {
@@ -360,7 +402,9 @@ void OfflineImageCache::finished(const Job& job) {
         data = reply->readAll();
         if (!data.isEmpty() && data.size() <= m_maxImageBytes) type = imageType(data);
     }
-    if (type.isEmpty()) m_failedAt.insert(job.key, now());
+    if (type.isEmpty()) {
+        if (!job.lookup) m_failedAt.insert(job.key, now());     // or it ended during a redirect's lookup
+    }
     else store(job, data, type.toLatin1());
 }
 
@@ -478,7 +522,7 @@ void OfflineImageCache::cancel(const QSet<QString>& keys) {
     QList<QNetworkReply*> stopped;
     m_running.removeIf([&](const Job& job) {
         if (!keys.contains(job.key)) return false;
-        stopped.append(job.reply);
+        if (job.reply) stopped.append(job.reply);   // none while its address is looked up
         return true;
     });
     m_pending.subtract(keys);

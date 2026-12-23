@@ -20,6 +20,7 @@
 #include "Providers.h"
 #include "Settings.h"
 #include "reader/ReaderExtractor.h"
+#include "FakeLookupImageCache.h"
 #include "sources/FreshRssSource.h"
 #include "sources/LocalSource.h"
 #include "sources/Source.h"
@@ -4574,7 +4575,7 @@ private slots:
         e.store.setReadLaterContent(gone, "Gone", {}, "<img src=\"/b.gif\">");
         const QString dir = e.dir.filePath("images");
         {
-            OfflineImageCache first(e.store, &nam, dir);
+            FakeLookupImageCache first(e.store, &nam, dir);
             first.restore(true, true, 250ll * 1024 * 1024);
             first.fillSavedPages();
             QTRY_COMPARE(first.imageCount(), 2);
