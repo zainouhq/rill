@@ -291,7 +291,23 @@ QString decode(const QByteArray& bytes, const QByteArray& charset) {
     if (!charset.isEmpty() && !QStringConverter::encodingForData(bytes))
         if (auto text = decodeCharset(bytes, charset)) return *text;
     QStringDecoder decoder = QStringDecoder::decoderForHtml(bytes);
-    return decoder.isValid() ? QString(decoder.decode(bytes)) : QString::fromUtf8(bytes);
+    if (decoder.isValid()) return decoder.decode(bytes);
+    // The page names an encoding that Qt doesn't know.
+    static const QRegularExpression declared(R"(<meta\s[^>]*?charset\s*=\s*["']?\s*([^\s"'/>;]+))",
+                                             QRegularExpression::CaseInsensitiveOption);
+    const auto name = declared.match(QString::fromLatin1(bytes.left(1024))).captured(1).toLatin1();
+    return decodeCharset(bytes, name).value_or(QString::fromUtf8(bytes));
+}
+
+QByteArray xmlEncoding(const QByteArray& xml) {
+    static const QRegularExpression declaration(R"(^<\?xml[^>]*\sencoding\s*=\s*["']([^"']+)["'])",
+                                                QRegularExpression::CaseInsensitiveOption);
+    return declaration.match(QString::fromLatin1(xml.left(256))).captured(1).toLatin1();
+}
+
+std::optional<QString> decodeXml(const QByteArray& xml, const QByteArray& encoding) {
+    if (QStringDecoder(encoding).isValid()) return std::nullopt;
+    return decodeCharset(xml, encoding);
 }
 
 QString baseHref(const QString& html) {

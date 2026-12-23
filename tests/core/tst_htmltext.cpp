@@ -36,6 +36,13 @@ private slots:
         // Longer than any buffer the decoder may use.
         QCOMPARE(HtmlText::decodeCharset(bytes.repeated(5000), charset), text.repeated(5000));
     }
+    void pageNamesItsEncoding() {
+        const QByteArray word = "\xf0\xd2\xc9\xd7\xc5\xd4";
+        const auto text = QStringLiteral("Привет");
+        QVERIFY(HtmlText::decode("<head><meta charset=\"koi8-r\"></head>" + word, "").endsWith(text));
+        QVERIFY(HtmlText::decode("<meta http-equiv=\"Content-Type\" content=\"text/html; charset=koi8-r\">" + word, "").endsWith(text));
+        QVERIFY(HtmlText::decode("<meta charset=\"no-such\">caf\xc3\xa9", "").endsWith(QStringLiteral("café")));
+    }
     void damagedLegacyTextKeepsTheRest() {
         const auto text = HtmlText::decodeCharset("\xd6\xd0\xff\xce\xc4 ok \xd6", "GBK");
         QVERIFY(text);
