@@ -275,7 +275,7 @@ queries.
   usage error.
 - `export --read-later FILE` returns numeric `exported`, `recovered_notes` and
   `unreadable`, the number of links whose sync data could not be read. Text
-  prints `Exported N saved links and N recovered notes`. Without `FILE`,
+  prints `Exported 2 saved links and 1 recovered note`. Without `FILE`,
   standard output is the document described above and `--json` is a usage
   error.
 - `open` returns `item` with the article's `id`, and `window` with the `pid`

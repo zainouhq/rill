@@ -775,18 +775,20 @@ Every step may be the last one before the process dies.
 - **Recovered notes** are read from a snapshot on another thread, again after every sync or edit that changed the
   sync state. Listed are notes of deleted pages, and copies that would make a note longer than one can be,
   which no page shows. The latter cannot be dismissed on their own: they go with their highlight. If
-  reading fails, the list keeps what it had and says so. Dismissing asks first.
+  reading fails, the list keeps what it had and says so. Dismissing asks first, and is refused when the note is
+  no longer what the list showed: a text another device added meanwhile would go unread. Notes count as
+  seen once the person has scrolled to them.
 - **Pages that arrive** are found in the library, not in a queue: saved by another device, without a text.
   One at a time, a second apart, the latest first, and only once a sync has gone through in this session.
   An attempt is written down before it starts and then repeated after an hour, a day and a week. Quitting
-  takes the running one back, a crash does not. Three sites in a row that cannot be reached count as this
-  computer being offline: their attempts are taken back and the next look waits 15 minutes, doubling up to
-  a day. Opening a page gets its text at once. The synced title stays, even when it is only the link, because
+  takes the running one back, a crash does not. A computer that is offline does not sync, so it asks for no
+  pages either, and what fails until the next sync notices is tried again like any other. Dead links
+  must not hold up the pages after them. Opening a page gets its text at once. The synced title stays, even when it is only the link, because
   devices that each took the website's title would send them back and forth.
 - **Links are not trusted.** Whoever can write to the location can put any link there. By itself Rill therefore
   asks only public addresses, looked up before the request and before every redirect. An address in the local
-  network is asked only when a person opens the page. Nothing a website answers goes to the location, not even
-  its title.
+  network, or in one this computer has a public address in, is asked only when a person opens the page. The
+  images of a page are fetched only then too. Nothing a website answers goes to the location, not even its title.
 - **The export** merges in memory where sync has ever been on, and lays the Read Later tables over the result, so it
   has the last edits even if they are not journaled yet. Sync data that cannot be read costs recovered
   notes, never links, and the command says how many.
@@ -800,8 +802,11 @@ Every step may be the last one before the process dies.
 
 - A page whose text was tried four times stays a link until someone opens it. So does one in the local network,
   and every page where only a proxy can look names up.
-- Images in the text of an arrived page load like those of any other article, or are kept if saved images are
-  kept offline. Their addresses are not checked.
+- Images in the text of an arrived page load like those of any other article once the page is open. Turning
+  **Keep saved images offline** on fetches those of every saved page, opened or not. Their addresses are not checked.
+- The address check asks for the name, and Qt asks again for the request. Both get one answer from Qt's cache unless it
+  expires in between, so someone who controls the name's DNS and hits that moment could cause one request to a local
+  address. Its answer would only be seen here. Qt cannot be told which address to use.
 - The attempts and the notes already seen are kept in the cache directory. Without it Rill tries again and
   announces the notes again.
 - A reply that is cut short is recognized by its `Content-Length`. One without that header, a chunked

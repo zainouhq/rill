@@ -15,7 +15,7 @@ FocusScope {
     signal syncSetUpRequested()
     signal syncSignInRequested()
     signal syncDisconnectRequested()
-    signal dismissNoteRequested(string url, string noteId)
+    signal dismissNoteRequested(var note)
     readonly property bool choosingFile: importDialog.visible || exportDialog.visible || exportReadLater.visible
     signal closed()
     anchors.fill: parent
@@ -40,9 +40,9 @@ FocusScope {
         show()
         jumpTo(accountsSection, connectButton)
     }
-    function showSync() {
+    function showSync(notes = false) {
         if (!open) show()
-        jumpTo(syncSection, syncSettings.firstControl)
+        jumpTo(syncSection, (notes ? syncSettings.firstNoteControl() : null) ?? syncSettings.firstControl)
     }
     function revealAccount(id) {
         if (!open || !enabled) return
@@ -575,10 +575,11 @@ FocusScope {
                         id: syncSettings
                         objectName: "syncSettings"
                         shown: page.open && syncSection.visible && !(page.narrow && page.browsing)
+                        view: content
                         onSetUpRequested: page.syncSetUpRequested()
                         onSignInRequested: page.syncSignInRequested()
                         onDisconnectRequested: page.syncDisconnectRequested()
-                        onDismissRequested: (url, noteId) => page.dismissNoteRequested(url, noteId)
+                        onDismissRequested: note => page.dismissNoteRequested(note)
                         onFocusMoved: Qt.callLater(page.revealFocus)
                     }
                 }

@@ -80,27 +80,29 @@ std::pair<QString, QString> missingCredential(const QString& username, const QSt
 
 QStringList waitingLines(const QList<ReadLaterDevice::Waiting>& waiting) {
     using readlater::Refusal;
-    int newer = 0, ahead = 0, gap = 0, damaged = 0;
+    // One device can have several files that wait. What to do about it counts most, a gap least: it is
+    // often only what the other files leave.
+    enum Kind { Newer, Ahead, Damaged, Gap };
+    QHash<QString, Kind> devices;
     QStringList out;
     for (const auto& w : waiting) {
-        if (w.device.isEmpty()) out << w.message;       // about the location as a whole
-        else if (w.refusal == Refusal::Newer) ++newer;
-        else if (w.refusal == Refusal::Ahead) ++ahead;
-        else if (w.refusal == Refusal::Gap) ++gap;
-        else ++damaged;
+        if (w.device.isEmpty()) { out << w.message; continue; }         // about the location as a whole
+        const Kind kind = w.refusal == Refusal::Newer ? Newer : w.refusal == Refusal::Ahead ? Ahead : w.refusal == Refusal::Gap ? Gap : Damaged;
+        devices[w.device] = std::min(kind, devices.value(w.device, Gap));
     }
+    const auto count = [&](Kind kind) { return int(std::count(devices.cbegin(), devices.cend(), kind)); };
     const auto add = [&](int n, const char* one, const char* many) {
         if (n == 1) out << QString::fromUtf8(one);
         else if (n > 1) out << QString::fromUtf8(many).arg(n);
     };
-    add(newer, "Another device writes files that need a newer Rill. Update Rill on this computer to get its changes.",
+    add(count(Newer), "Another device writes files that need a newer Rill. Update Rill on this computer to get its changes.",
         "%1 other devices write files that need a newer Rill. Update Rill on this computer to get their changes.");
-    add(ahead, "Another device has changes dated more than a day ahead. Check the date there. They arrive here once that date has come.",
+    add(count(Ahead), "Another device has changes dated more than a day ahead. Check the date there. They arrive here once that date has come.",
         "%1 other devices have changes dated more than a day ahead. Check the date there. They arrive here once that date has come.");
-    add(gap, "Some files of another device are not at the location yet. Rill looks for them at every sync.",
+    add(count(Gap), "Some files of another device are not at the location yet. Rill looks for them at every sync.",
         "Some files of %1 other devices are not at the location yet. Rill looks for them at every sync.");
-    add(damaged, "Some files of another device cannot be read, so changes from it may be missing here. Rill looks again when they change.",
-        "Some files of %1 other devices cannot be read, so changes from them may be missing here. Rill looks again when they change.");
+    add(count(Damaged), "Some files of another device cannot be used, so changes from it may be missing here. Rill looks again when they change.",
+        "Some files of %1 other devices cannot be used, so changes from them may be missing here. Rill looks again when they change.");
     return out;
 }
 
@@ -111,8 +113,10 @@ QString noteKey(const QVariantMap& note) {
 }
 
 QVariantMap row(const QString& url, const readlater::HighlightView& h) {
-    return {{"url", url}, {"id", h.id}, {"quote", h.quote.value_or(QString())}, {"note", h.note.value_or(QString())},
-            {"conflicts", h.conflicts}, {"dismissable", true}};
+    QVariantMap note{{"url", url}, {"id", h.id}, {"quote", h.quote.value_or(QString())}, {"note", h.note.value_or(QString())},
+                     {"conflicts", h.conflicts}, {"dismissable", true}};
+    note["key"] = noteKey(note);
+    return note;
 }
 
 }
@@ -191,7 +195,7 @@ void ReadLaterController::updateNotice() {
     qsizetype unseen = 0;
     if (m_local) {
         const auto seen = m_local->value(kSeenNotes);
-        unseen = std::count_if(m_notes.begin(), m_notes.end(), [&](const QVariant& n) { return !seen.contains(noteKey(n.toMap())); });
+        unseen = std::count_if(m_notes.begin(), m_notes.end(), [&](const QVariant& n) { return !seen.contains(n.toMap().value("key").toString()); });
     }
     QString notice;
     if (s.failure.error == SyncError::Unauthorized) notice = QStringLiteral("Read Later sync: sign in again");
@@ -199,9 +203,11 @@ void ReadLaterController::updateNotice() {
     else if (s.failure && s.failure.error != SyncError::Cancelled) notice = QStringLiteral("Read Later is not syncing");
     else if (waits(Refusal::Newer)) notice = QStringLiteral("Read Later sync: update Rill");
     else if (waits(Refusal::Invalid, Refusal::Unreadable)) notice = QStringLiteral("Read Later sync: some changes are missing");
-    else if (unseen) notice = counted(unseen, "recovered note", "recovered notes");
+    const bool aboutNotes = notice.isEmpty() && unseen;
+    if (aboutNotes) notice = counted(unseen, "recovered note", "recovered notes");
     if (notice == m_notice) return;
     m_notice = notice;
+    m_noticeIsNotes = aboutNotes;
     emit noticeChanged();
 }
 
@@ -323,6 +329,7 @@ ReadLaterController::Found ReadLaterController::find(const Store& store) {
             note["note"] = unseen.takeFirst();
             note["conflicts"] = unseen;
             note["dismissable"] = false;
+            note["key"] = noteKey(note);
             out.notes << note;
         }
     return out;
@@ -373,7 +380,7 @@ void ReadLaterController::take(const Found& found) {
 void ReadLaterController::markNotesSeen() {
     if (!m_local) return;
     QJsonObject seen;                                   // only what is listed: a dismissed note is forgotten
-    for (const auto& note : std::as_const(m_notes)) seen[noteKey(note.toMap())] = true;
+    for (const auto& note : std::as_const(m_notes)) seen[note.toMap().value("key").toString()] = true;
     m_local->set(kSeenNotes, seen);
     updateNotice();
 }
@@ -392,9 +399,9 @@ void ReadLaterController::copyNote(const QString& url, const QString& id) {
     }
 }
 
-QString ReadLaterController::dismissNote(const QString& url, const QString& id) {
+QString ReadLaterController::dismissNote(const QString& url, const QString& id, const QString& key) {
     if (importing()) return kImporting;
-    const bool done = m_store.dismissReadLaterNote(url, id);
+    const bool done = m_store.dismissReadLaterNote(url, id, [&](const auto& h) { return row(url, h).value("key") == key; });
     const auto gone = [&](const QVariant& n) {
         const auto note = n.toMap();
         return note.value("url") == url && note.value("id") == id && note.value("dismissable").toBool();

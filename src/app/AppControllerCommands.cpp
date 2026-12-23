@@ -105,18 +105,22 @@ void AppController::extractArticle(qint64 id, Callback<Unit> done) {
 }
 
 void AppController::fetchArrivedPage(const Store::ArrivedPage& page, bool opened, std::function<void(const ArrivedPages::Outcome&)> done) {
-    if (!m_extractor || !isWebUrl(QUrl(page.url))) return done({false, false, QStringLiteral("reader unavailable")});
-    auto extracted = [self = QPointer(this), page, done = std::move(done)](ExtractResult r) {
+    if (!m_extractor || !isWebUrl(QUrl(page.url))) return done({false, QStringLiteral("reader unavailable")});
+    auto extracted = [self = QPointer(this), page, opened, done = std::move(done)](ExtractResult r) {
         if (!self) return;
-        if (!r.ok) return done({false, r.unreachable, r.error});
-        auto save = [self, page, done, r = std::move(r)] {
+        if (!r.ok) return done({false, r.error});
+        auto save = [self, page, opened, done, r = std::move(r)] {
             if (!self) return;
             const auto article = self->m_store.article(page.id);
-            if (!article || !article->readerHtml.isEmpty()) return done({true, false, {}});      // deleted, or saved here meanwhile
-            const auto images = self->savedPageImages(page.id);
+            if (!article || !article->readerHtml.isEmpty()) {       // deleted, or it has its text by now
+                if (article && opened) self->cacheSavedPage(page.id);
+                return done({true, {}});
+            }
+            const auto images = opened ? self->savedPageImages(page.id) : QSet<QString>();
             self->m_store.setReadLaterContent(page.id, {}, r.byline, r.contentHtml);
-            self->savedPageChanged(page.id, images);
-            done({self->hasReaderHtml(page.id), false, QStringLiteral("could not write the library")});
+            // The addresses of its images are the website's choice, so they wait until the page is opened.
+            if (opened) self->savedPageChanged(page.id, images);
+            done({self->hasReaderHtml(page.id), QStringLiteral("could not write the library")});
         };
         if (self->m_store.publishingImport()) self->m_importEdits.append(std::move(save));
         else save();

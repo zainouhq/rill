@@ -16,6 +16,7 @@
 #include <QWebEngineProfile>
 #include <QWebEngineScript>
 #include <QWebEngineSettings>
+#include <QtEndian>
 #include <algorithm>
 
 namespace rill {
@@ -148,28 +149,41 @@ void ReaderExtractor::extract(const QUrl& url, std::function<void(ExtractResult)
 
 void ReaderExtractor::extractPublic(const QUrl& url, std::function<void(ExtractResult)> done) { enqueue(url, true, std::move(done)); }
 
-bool ReaderExtractor::isPublic(const QHostAddress& address) {
+bool ReaderExtractor::isPublic(const QHostAddress& address, const QList<QNetworkAddressEntry>& own) {
+    static const auto subnet = [](const char* text) { return QHostAddress::parseSubnet(QString::fromLatin1(text)); };
+    static const auto carrier = subnet("100.64.0.0/10");        // also Tailscale's
+    static const auto translated = subnet("64:ff9b::/96"), global = subnet("2000::/3"), sixToFour = subnet("2002::/16"), teredo = subnet("2001::/32");
     bool v4 = false;
-    const QHostAddress mapped(address.toIPv4Address(&v4));      // ::ffff:192.168.0.1 is 192.168.0.1
-    const auto& a = v4 ? mapped : address;
-    static const auto carrier = QHostAddress::parseSubnet(QStringLiteral("100.64.0.0/10"));     // also Tailscale's
-    return a.isGlobal() && !a.isPrivateUse() && !a.isUniqueLocalUnicast() && !a.isInSubnet(carrier);
+    QHostAddress a(address.toIPv4Address(&v4));                 // ::ffff:192.168.0.1 is 192.168.0.1
+    if (!v4 && address.isInSubnet(translated)) {                // and so is 64:ff9b::192.168.0.1, behind a NAT64
+        const auto bytes = address.toIPv6Address();
+        a = QHostAddress(qFromBigEndian<quint32>(bytes.c + 12));
+        v4 = true;
+    }
+    if (!v4) a = address;
+    if (!a.isGlobal() || a.isPrivateUse() || a.isUniqueLocalUnicast() || a.isInSubnet(carrier)) return false;
+    // The two older ways to put an IPv4 address into an IPv6 one; no website needs them.
+    if (!v4 && (!a.isInSubnet(global) || a.isInSubnet(sixToFour) || a.isInSubnet(teredo))) return false;
+    // At home every device has a global IPv6 address, and its network is a /64 even where the entry says /128.
+    return std::none_of(own.begin(), own.end(), [&](const QNetworkAddressEntry& entry) {
+        if (entry.ip().protocol() != a.protocol() || entry.prefixLength() <= 0) return a == entry.ip();
+        return a.isInSubnet(entry.ip(), v4 ? entry.prefixLength() : std::min(entry.prefixLength(), 64));
+    });
 }
 
 void ReaderExtractor::lookUp(const QString& host, std::function<void(const QList<QHostAddress>&)> done) {
     QHostInfo::lookupHost(host, this, [done = std::move(done)](const QHostInfo& info) { done(info.addresses()); });
 }
 
-// The request that follows looks the name up again and finds this answer in Qt's cache.
+// The request that follows looks the name up again and finds this answer in Qt's cache, except when it
+// expires in between: Qt cannot be told which address to ask.
 void ReaderExtractor::ifPublic(const JobPtr& job, const QUrl& url, std::function<void()> then) {
     lookUp(url.host(), [this, job, then = std::move(then)](const QList<QHostAddress>& addresses) {
         if (job->done) return;
-        if (addresses.isEmpty()) {
-            auto failed = failure(QStringLiteral("the address was not found"));
-            failed.unreachable = true;
-            return finish(job, failed);
-        }
-        if (!std::all_of(addresses.begin(), addresses.end(), isPublic)) return finish(job, failure(QStringLiteral("the address is in a local network")));
+        if (addresses.isEmpty()) return finish(job, failure(QStringLiteral("the address was not found")));
+        QList<QNetworkAddressEntry> own;
+        for (const auto& interface : QNetworkInterface::allInterfaces()) own << interface.addressEntries();
+        if (!std::all_of(addresses.begin(), addresses.end(), [&](const QHostAddress& a) { return isPublic(a, own); })) return finish(job, failure(QStringLiteral("the address is in a local network")));
         then();
     });
 }
@@ -232,8 +246,9 @@ void ReaderExtractor::fetch(const JobPtr& job) {
     req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Rill/%1").arg(version()));
     job->reply = m_nam->get(req);
     if (job->publicOnly)
-        connect(job->reply, &QNetworkReply::redirected, this, [this, job](const QUrl& target) {
-            if (!isWebUrl(target) || (job->reply->url().scheme() == "https" && target.scheme() != "https"))
+        // reply->url() already names the target by the time redirected() fires, so each hop's source is kept.
+        connect(job->reply, &QNetworkReply::redirected, this, [this, job, from = std::make_shared<QUrl>(job->url)](const QUrl& target) {
+            if (!isWebUrl(target) || (std::exchange(*from, target).scheme() == "https" && target.scheme() != "https"))
                 return finish(job, failure(QStringLiteral("insecure redirect")));
             ifPublic(job, target, [job] { emit job->reply->redirectAllowed(); });
         });
@@ -247,10 +262,8 @@ void ReaderExtractor::fetch(const JobPtr& job) {
         if (reply->error() != QNetworkReply::NoError) {
             // Qt's error text includes the requested URL, including private paths and queries.
             const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-            auto failed = failure(status >= 300 ? QStringLiteral("HTTP %1").arg(status)
-                                                : QStringLiteral("Network error %1").arg(int(reply->error())));
-            failed.unreachable = status == 0;
-            return finish(job, failed);
+            return finish(job, failure(status >= 300 ? QStringLiteral("HTTP %1").arg(status)
+                                                     : QStringLiteral("Network error %1").arg(int(reply->error()))));
         }
         if (const QString why = unsuitable(reply); !why.isEmpty()) return finish(job, failure(why));
         job->html = HtmlText::decode(reply->readAll(), contentType(reply).second);

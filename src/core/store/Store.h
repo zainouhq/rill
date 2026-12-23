@@ -393,8 +393,10 @@ public:
     bool readLaterArrivedPage(std::optional<ArrivedPage>& out, const std::function<bool(const QString& uid)>& eligible,
                               std::optional<qint64> articleId = {}) const;
     // Dismisses a note readLaterSyncView() lists apart from any saved item (with a deleted item, or
-    // recovered) on every device. False when no such note is listed.
-    bool dismissReadLaterNote(const QString& url, const QString& highlightId);
+    // recovered) on every device. False when no such note is listed, or when `shown` says that it is not
+    // what the person has seen: another device may have changed it meanwhile.
+    bool dismissReadLaterNote(const QString& url, const QString& highlightId,
+                              const std::function<bool(const readlater::HighlightView&)>& shown = {});
 
     // What the device protocol keeps between requests (sync/ReadLaterDevice). Every apply, join, adopt
     // and publish above marks the head as needing a write in the same transaction.
@@ -595,7 +597,8 @@ private:
     static bool noteStillShown(const HighlightRecord& existing, const std::optional<QString>& shown, bool* changed);
     // The context, every label and the records of `urls` (all records when urls is null).
     // `unreadable` tells stored state this version cannot read from a failed query.
-    // With `skipped`, a record this version cannot read is left out and its link listed there.
+    // With `skipped`, a record this version cannot read is left out and its link listed there. Without
+    // `unreadable` beside it, for a caller that writes nothing back, so is a label.
     bool loadReadLaterLibrary(readlater::Library& library, const QSet<QString>* urls, bool* unreadable = nullptr,
                               QSet<QString>* skipped = nullptr) const;
     // Links marked as changed locally and not yet in the merged state.

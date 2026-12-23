@@ -1,6 +1,7 @@
 #include <QtTest>
 #include <QGuiApplication>
 #include <QNetworkAccessManager>
+#include <QSslKey>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -104,13 +105,27 @@ private slots:
         QTest::addColumn<QString>("address");
         QTest::addColumn<bool>("isPublic");
         for (const char* a : {"127.0.0.1", "0.0.0.0", "10.1.2.3", "172.16.0.1", "192.168.1.1", "169.254.169.254", "100.100.1.1", "224.0.0.1",
-                              "::1", "::", "fe80::1", "fd12::1", "ff02::1", "::ffff:192.168.1.1", "::ffff:127.0.0.1"})
+                              "::1", "::", "fe80::1", "fd12::1", "ff02::1", "::ffff:192.168.1.1", "::ffff:127.0.0.1",
+                              "64:ff9b::192.168.1.1", "64:ff9b::7f00:1", "64:ff9b:1::1", "2002:c0a8:101::1", "2001:0:1:2::3", "::192.168.1.1"})
             QTest::newRow(a) << QString::fromLatin1(a) << false;
-        for (const char* a : {"9.9.9.9", "172.32.0.1", "100.128.0.1", "2620:fe::fe", "::ffff:9.9.9.9"}) QTest::newRow(a) << QString::fromLatin1(a) << true;
+        for (const char* a : {"9.9.9.9", "172.32.0.1", "100.128.0.1", "2620:fe::fe", "::ffff:9.9.9.9", "64:ff9b::9.9.9.9"}) QTest::newRow(a) << QString::fromLatin1(a) << true;
     }
     void publicAddresses() {
         QFETCH(QString, address); QFETCH(bool, isPublic);
         QCOMPARE(ReaderExtractor::isPublic(QHostAddress(address)), isPublic);
+    }
+    // At home every device can have a global IPv6 address, and an office a public IPv4 network.
+    void whatSharesANetworkWithThisComputerIsLocal() {
+        const auto entry = [](const char* ip, int prefix) {
+            QNetworkAddressEntry e;
+            e.setIp(QHostAddress(QString::fromLatin1(ip)));
+            e.setPrefixLength(prefix);
+            return e;
+        };
+        const QList<QNetworkAddressEntry> own{entry("127.0.0.1", 8), entry("198.51.100.7", 24), entry("2a01:db8:1:2::7", 128), entry("fe80::1", 64)};
+        for (const char* a : {"198.51.100.7", "198.51.100.200", "::ffff:198.51.100.200", "2a01:db8:1:2::7", "2a01:db8:1:2:3:4:5:6"})
+            QVERIFY2(!ReaderExtractor::isPublic(QHostAddress(QString::fromLatin1(a)), own), a);
+        for (const char* a : {"9.9.9.9", "2a01:db8:1:3::1"}) QVERIFY2(ReaderExtractor::isPublic(QHostAddress(QString::fromLatin1(a)), own), a);
     }
     // A link that another device brought may name anything. The request is not even made, however the
     // address is written and whether the link or a redirect leads there.
@@ -146,7 +161,7 @@ private slots:
         }
         QCOMPARE(paths(), (QStringList{"/post", "/moved", "/post"}));
         auto result = get(local + "/post");
-        QVERIFY(!result.ok && !result.unreachable);
+        QVERIFY(!result.ok);
         QCOMPARE(result.error, QStringLiteral("the address is in a local network"));
         QCOMPARE(paths(), QStringList());
         QVERIFY(!get(site + "/inside").ok);
@@ -156,7 +171,7 @@ private slots:
         ex.answer << QHostAddress("192.168.1.1");       // one of several is enough
         QVERIFY(!get(site + "/post").ok);
         ex.answer.clear();                              // no such name, or no network
-        QVERIFY(get(site + "/post").unreachable);
+        QCOMPARE(get(site + "/post").error, QStringLiteral("the address was not found"));
         QCOMPARE(paths(), QStringList());
         // Someone who asks for the page gets it, and does not share the refusal.
         std::optional<ExtractResult> refused, asked;
@@ -164,6 +179,43 @@ private slots:
         ex.extract(QUrl(local + "/post"), [&](ExtractResult r) { asked = r; });
         QTRY_VERIFY_WITH_TIMEOUT(refused && asked, 30000);
         QVERIFY(!refused->ok && asked->ok);
+    }
+    // Nor does it go from https to http, as with a page saved here.
+    void aPageNobodyAskedForStaysEncrypted() {
+        QTemporaryDir dir;
+        QProcess openssl;
+        openssl.setWorkingDirectory(dir.path());
+        openssl.start("openssl", {"req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", "key", "-out", "crt",
+                                  "-days", "2", "-subj", "/CN=localhost"});
+        if (!openssl.waitForFinished(20000) || openssl.exitCode() != 0) QSKIP("needs openssl");
+        QFile key(dir.filePath("key"));
+        QVERIFY(key.open(QIODevice::ReadOnly));
+        auto tls = QSslConfiguration::defaultConfiguration();
+        tls.setLocalCertificateChain(QSslCertificate::fromPath(dir.filePath("crt")));
+        tls.setPrivateKey(QSslKey(&key, QSsl::Ec));
+        FakeHttpServer secure(tls), plain;
+        struct Extractor : ReaderExtractor {
+            using ReaderExtractor::ReaderExtractor;
+            void lookUp(const QString&, std::function<void(const QList<QHostAddress>&)> done) override {
+                QTimer::singleShot(0, this, [done] { done({QHostAddress("9.9.9.9")}); });
+            }
+        };
+        QNetworkAccessManager trusting;
+        connect(&trusting, &QNetworkAccessManager::sslErrors, this, [](QNetworkReply* reply) { reply->ignoreSslErrors(); });
+        Extractor ex(&trusting);
+        for (auto* server : {&secure, &plain}) server->routeStatic("/post", 200, articlePage(), {{"Content-Type", "text/html; charset=utf-8"}});
+        secure.routeStatic("/moved", 302, {}, {{"Location", secure.baseUrl() + "/post"}});
+        secure.routeStatic("/down", 302, {}, {{"Location", plain.baseUrl() + "/post"}});
+        plain.routeStatic("/up", 302, {}, {{"Location", secure.baseUrl() + "/down"}});
+        const auto get = [&](const QString& url) {
+            std::optional<ExtractResult> result;
+            ex.extractPublic(QUrl(url), [&](ExtractResult r) { result = r; });
+            return QTest::qWaitFor([&] { return result.has_value(); }, 30000) ? *result : ExtractResult{};
+        };
+        const auto moved = get(secure.baseUrl() + "/moved");
+        QVERIFY2(moved.ok, qPrintable(moved.error));
+        for (const QString& url : {secure.baseUrl() + "/down", plain.baseUrl() + "/up"}) QCOMPARE(get(url).error, QStringLiteral("insecure redirect"));
+        QCOMPARE(plain.requests.size(), 1);             // only /up
     }
     void reportsNoArticle() {
         ReaderExtractor ex(&nam);

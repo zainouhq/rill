@@ -82,20 +82,8 @@ void ArrivedPages::look() {
 
 void ArrivedPages::over(const Store::ArrivedPage& page, const Outcome& outcome) {
     m_running.reset();
-    int pause = m_timing.pauseMs;
-    if (outcome.unreachable) {
-        m_unreachable << std::pair{page.uid, m_before};
-        if (m_unreachable.size() >= kOffline) {
-            // More likely this computer's connection than each of these sites, so it is not held against them.
-            for (const auto& [uid, before] : std::exchange(m_unreachable, {})) setAttempt(uid, before);
-            pause = int(std::min<qint64>(qint64(m_timing.offlineMs) << std::min(m_offline++, 6), 86'400'000));
-        }
-    } else {
-        m_unreachable.clear();                          // its site answered, whatever it said
-        m_offline = 0;
-        if (outcome.ok) setAttempt(page.uid, std::nullopt);
-    }
-    m_next.start(pause);
+    if (outcome.ok) setAttempt(page.uid, std::nullopt);
+    m_next.start(m_timing.pauseMs);
     // Someone who opened it meanwhile waits for the request made for them.
     if (!m_opened.contains(page.uid)) emit finished(page.id, outcome.ok ? QString() : outcome.error);
 }

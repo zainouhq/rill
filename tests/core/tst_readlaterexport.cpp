@@ -171,6 +171,22 @@ private slots:
         QVERIFY(!a.store.readLaterSyncView());
     }
 
+    // Nor does a tag whose stored label cannot be read. An edit still leaves such a library alone.
+    void anUnreadableLabel() {
+        Peer a(&wall);
+        QVERIFY(a.open() && a.store.enableReadLaterSync("aaa"));
+        QVERIFY(a.save(kOne, "One") && a.tag(kOne, "Home") && a.tag(kOne, "Trip"));
+        QVERIFY(behindItsBack(a, "UPDATE readlater_sync_labels SET label = 'broken' WHERE key = 'home'"));
+        const auto out = a.store.readLaterExport();
+        QVERIFY(out);
+        QCOMPARE(item(exportLibrary(out->view), kOne)["tags"].toArray(), (QJsonArray{"Home", "Trip"}));
+        const auto unsent = a.store.readLaterUnsent();
+        QVERIFY(a.star(kOne));
+        a.store.journalReadLater();
+        QCOMPARE(a.store.readLaterUnsent(), unsent);
+        QCOMPARE(a.store.readLaterExport()->view.items.size(), 1);
+    }
+
     void pagesFromOtherDevicesWaitForTheirText() {
         Peer a(&wall), b(&wall);
         QVERIFY(a.open() && b.open());

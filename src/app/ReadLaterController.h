@@ -23,8 +23,11 @@ class ReadLaterController final : public QObject {
     Q_PROPERTY(QVariantMap status READ status NOTIFY statusChanged)
     // What needs the person, in a few words for the footer; empty when nothing does.
     Q_PROPERTY(QString notice READ notice NOTIFY noticeChanged)
-    // {url, id, quote, note, conflicts, dismissable}: notes that no saved page shows. A note that is
+    // Whether that is about recovered notes.
+    Q_PROPERTY(bool noticeIsNotes READ noticeIsNotes NOTIFY noticeChanged)
+    // {url, id, quote, note, conflicts, dismissable, key}: notes that no saved page shows. A note that is
     // not dismissable is a copy too long for the note on its highlight, and goes with that highlight.
+    // key stands for all of it as it was shown.
     Q_PROPERTY(QVariantList notes READ notes NOTIFY notesChanged)
     // Why `notes` may be incomplete; empty when it is not.
     Q_PROPERTY(QString notesError READ notesError NOTIFY notesChanged)
@@ -46,6 +49,7 @@ public:
 
     QVariantMap status() const { return m_status; }
     QString notice() const { return m_notice; }
+    bool noticeIsNotes() const { return m_noticeIsNotes; }
     QVariantList notes() const { return m_notes; }
     QString notesError() const { return m_notesError; }
 
@@ -64,8 +68,9 @@ public:
     // The notes listed now have been shown: they no longer make a notice.
     Q_INVOKABLE void markNotesSeen();
     Q_INVOKABLE void copyNote(const QString& url, const QString& id);
-    // An error, empty on success. Dismisses the note on every device.
-    Q_INVOKABLE QString dismissNote(const QString& url, const QString& id);
+    // An error, empty on success. Dismisses the note on every device, unless it is no longer the one
+    // that `key` stands for: what another device wrote meanwhile has not been read.
+    Q_INVOKABLE QString dismissNote(const QString& url, const QString& id, const QString& key);
     // A page another device saved was opened before its text was here: fetches it. pageFinished() follows.
     Q_INVOKABLE bool fetchPage(const QVariant& articleId);
 
@@ -103,6 +108,7 @@ private:
     QString m_unavailable;
     QVariantMap m_status;
     QString m_notice, m_notesError;
+    bool m_noticeIsNotes = false;
     QVariantList m_notes;
     int m_localOnly = 0;
     std::unique_ptr<LocalNotes> m_local;

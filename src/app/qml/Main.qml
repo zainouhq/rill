@@ -440,7 +440,7 @@ ApplicationWindow {
             Accessible.name: text
             Accessible.description: "Opens Read Later sync in Settings"
             Accessible.onPressAction: open()
-            function open() { if (enabled) settingsPage.showSync() }
+            function open() { if (enabled) settingsPage.showSync(App.readLater.noticeIsNotes) }
             Keys.onShortcutOverride: event => { if ([Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space].includes(event.key)) event.accepted = true }
             Keys.onReturnPressed: event => { if (!event.isAutoRepeat) open() }
             Keys.onEnterPressed: event => { if (!event.isAutoRepeat) open() }
@@ -666,7 +666,7 @@ ApplicationWindow {
                 if (error) App.toast(error)
                 settingsPage.showSync()
             } else if (action === "dismissNote") {
-                const error = App.readLater.dismissNote(win.confirmNote.url, win.confirmNote.id)
+                const error = App.readLater.dismissNote(win.confirmNote.url, win.confirmNote.id, win.confirmNote.key)
                 if (error) App.toast(error)
             }
         } }
@@ -713,9 +713,9 @@ ApplicationWindow {
                                               + " when you connect to the folder again." : "")
             confirm.show()
         }
-        function onDismissNoteRequested(url, noteId) {
+        function onDismissNoteRequested(note) {
             win.confirmAction = "dismissNote"
-            win.confirmNote = { url: url, id: noteId }
+            win.confirmNote = { url: note.url, id: note.id, key: note.key }
             confirm.message = "Dismiss this note? It is deleted on all your synced devices, and this can't be undone. To keep the text, copy it first."
             confirm.show()
         }

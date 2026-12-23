@@ -92,6 +92,7 @@ bool Store::loadReadLaterLibrary(Library& library, const QSet<QString>* urls, bo
         auto label = labelFromJson(QJsonDocument::fromJson(labels.value(1).toString().toUtf8()).array());
         if (!label) {
             qCWarning(rillStore) << "Read Later sync: an unreadable tag label";
+            if (skipped && !unreadable) continue;       // read only: its links show the tag's key instead
             if (unreadable) *unreadable = true;
             return false;
         }
@@ -1192,7 +1193,7 @@ bool Store::readLaterArrivedPage(std::optional<ArrivedPage>& out, const std::fun
     return !q.lastError().isValid();
 }
 
-bool Store::dismissReadLaterNote(const QString& url, const QString& highlightId) {
+bool Store::dismissReadLaterNote(const QString& url, const QString& highlightId, const std::function<bool(const HighlightView&)>& shown) {
     if (!m_readLaterJournal || !beginBulk(true)) return false;
     std::optional<ReadLaterSyncState> self;
     bool ok = journalReadLaterChanges() && loadReadLaterDevice(self) && self.has_value();
@@ -1206,7 +1207,7 @@ bool Store::dismissReadLaterNote(const QString& url, const QString& highlightId)
         // Only a note shown apart from any saved item: recoverable with a deleted item, or recovered.
         const auto link = linkView(library, url);
         const auto lists = [&](const QList<HighlightView>& notes) {
-            return std::any_of(notes.begin(), notes.end(), [&](const HighlightView& h) { return h.id == highlightId; });
+            return std::any_of(notes.begin(), notes.end(), [&](const HighlightView& h) { return h.id == highlightId && (!shown || shown(h)); });
         };
         const bool listed = (link.deleted && lists(link.deleted->recoverable)) || (link.recovered && lists(link.recovered->notes));
         if (listed) {

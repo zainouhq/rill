@@ -7,19 +7,31 @@ import Rill
 Column {
     id: root
     property bool shown: false               // whether the person is looking at it
+    required property Flickable view         // what it scrolls in
     readonly property var status: App.readLater.status
     readonly property bool connected: status.connected === true
     signal setUpRequested()
     signal signInRequested()
     signal disconnectRequested()
-    signal dismissRequested(string url, string noteId)
+    signal dismissRequested(var note)
     signal focusMoved()
     width: parent ? parent.width : 0
     spacing: 6
 
     readonly property Item firstControl: !connected ? (status.available ? setUp : null) : status.state === "signIn" ? signIn : syncNow
-    function see() { if (shown) App.readLater.markNotesSeen() }
-    onShownChanged: if (shown) { App.readLater.refresh(); see() }
+    function firstNoteControl() { return notes.count ? notes.itemAt(0).buttons[1] : null }
+    // The notes are below everything else here: they count as seen once the first has been scrolled to.
+    function see() {
+        if (!shown || !notes.count) return
+        const first = notes.itemAt(0)
+        if (first.mapToItem(view, 0, 0).y + Math.min(first.height, 40) <= view.height) App.readLater.markNotesSeen()
+    }
+    onShownChanged: if (shown) { App.readLater.refresh(); Qt.callLater(see) }
+    Connections {
+        target: root.view
+        function onContentYChanged() { Qt.callLater(root.see) }
+        function onHeightChanged() { Qt.callLater(root.see) }
+    }
     // New notes rebuild the rows, and with them the button that has the focus: it stays where it was,
     // or goes to the next note after a dismissal.
     property var rows: []
@@ -33,7 +45,7 @@ Column {
                 if (part >= 0) row = i
             }
             root.rows = App.readLater.notes
-            root.see()
+            Qt.callLater(root.see)
             if (row < 0) return
             const buttons = notes.count ? notes.itemAt(Math.min(row, notes.count - 1)).buttons : []
             const target = buttons[part]?.visible ? buttons[part] : buttons[1] ?? root.firstControl
@@ -152,7 +164,8 @@ Column {
                            s.lastSuccess > 0 ? "Last synced " + root.when(s.lastSuccess) : "Not synced yet"]
             if (s.state !== "syncing" && s.nextAttempt > 0)
                 lines.push((s.problem ? "Next attempt " : "Next sync ") + root.nextTime(s.nextAttempt))
-            lines.push(s.unsent > 0 ? root.unsent(s.unsent) : "All changes are sent")
+            if (s.unsent > 0) lines.push(root.unsent(s.unsent))
+            else if (s.lastSuccess > 0) lines.push("All changes are sent")
             return lines.join("\n")
         }
         Dialog.Action {
@@ -304,7 +317,7 @@ Column {
                     glyph: "Dismiss"
                     label: "Dismiss this note…"
                     Accessible.description: note.text || quote.text
-                    onClicked: { forceActiveFocus(); root.dismissRequested(note.modelData.url, note.modelData.id) }
+                    onClicked: { forceActiveFocus(); root.dismissRequested(note.modelData) }
                 }
             }
         }

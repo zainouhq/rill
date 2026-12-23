@@ -26,7 +26,7 @@ TestCase {
     function cleanup() {
         while (App.readLater.notes.length) {
             const note = App.readLater.notes[0]
-            compare(App.readLater.dismissNote(note.url, note.id), "")
+            compare(App.readLater.dismissNote(note.url, note.id, note.key), "")
         }
         App.readLater.disconnectLocation()
         tryCompare(App.readLater.status, "state", "off")
@@ -312,6 +312,26 @@ TestCase {
         tryVerify(() => rows().length === 3, 20000)
         tryVerify(() => win.activeFocusItem === rows()[1].buttons[1])
         compare(App.readLater.notice, "")               // looked at while it arrived
+    }
+
+    // The footer named something more urgent, or the notes are below the window's edge: they are announced
+    // until the person has been where they are.
+    function test_notesBelowTheEdgeAreNotSeenYet() {
+        verify(TestSeed.addRecoveredNotes("https://example.test/deleted/below", ["Not read yet"]))
+        tryVerify(() => App.readLater.notes.length === 1, 20000)
+        connectNow()
+        const win = open(480, 480), notice = findChild(win.contentItem, "syncNotice")
+        win.parts.settings.showSync()
+        const content = findChild(win.parts.settings, "settingsContent")
+        const row = Array.from(section(win).children).find(c => c.objectName === "recoveredNote")
+        tryVerify(() => row.mapToItem(content, 0, 0).y > content.height)
+        wait(100)                                       // nothing is meant to happen
+        compare(notice.text, "1 recovered note")
+        win.parts.settings.close()
+        tryVerify(() => notice.visible && notice.enabled)
+        notice.open()                                   // leads to the note itself
+        tryVerify(() => win.activeFocusItem === row.buttons[1])
+        tryCompare(App.readLater, "notice", "")
     }
 
     // ---- a page from another device --------------------------------------------------------------

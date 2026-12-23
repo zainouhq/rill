@@ -524,7 +524,7 @@ int exportReadLater(const Action& a) {
     withSnapshot(a.path, result.error, [&](Store& store) { result = ReadLaterController::exportJson(store); });
     if (!result.ok) return fail(1, result.error);
     const auto& [json, items, notes, unreadable] = result.value;
-    const auto text = QStringLiteral("Exported %1 saved links and %2 recovered notes\n").arg(items).arg(notes);
+    const auto text = QStringLiteral("Exported %1 saved link%2 and %3 recovered note%4\n").arg(items).arg(items == 1 ? "" : "s").arg(notes).arg(notes == 1 ? "" : "s");
     if (const int code = writeExport(a, json, {{"version", 1}, {"command", "export"}, {"exported", items}, {"recovered_notes", notes},
                                                {"unreadable", unreadable}}, text))
         return code;

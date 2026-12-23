@@ -2,6 +2,7 @@
 #include <QHostAddress>
 #include <QList>
 #include <QNetworkAccessManager>
+#include <QNetworkInterface>
 #include <QObject>
 #include <QUrl>
 #include <functional>
@@ -14,7 +15,6 @@ namespace rill {
 struct ExtractResult {
     bool ok = false;
     QString title, byline, contentHtml, error;
-    bool unreachable = false;       // no answer at all: the site or this computer is offline
 };
 
 // Fetches an article page and runs Readability on it in a hidden WebEngine page. Requests queue
@@ -37,7 +37,8 @@ public:
     virtual void extractFromHtml(const QString& html, const QUrl& baseUrl, std::function<void(ExtractResult)> done);
     // Bounds each phase (fetch, then parse); the transfer timeout alone misses a server that trickles.
     void setDeadline(int ms) { m_deadlineMs = ms; }
-    static bool isPublic(const QHostAddress& address);
+    // `own` are this computer's addresses: what shares a network with one of them is local, public or not.
+    static bool isPublic(const QHostAddress& address, const QList<QNetworkAddressEntry>& own = {});
 
 protected:
     // Every address of a name; none when it has none. Later, from the event loop. A test answers itself.

@@ -5,6 +5,7 @@
 #include "../core/ReadLaterPeer.h"
 #include "AppController.h"
 #include "Settings.h"
+#include "reader/OfflineImageCache.h"
 #include "reader/ReaderExtractor.h"
 #include "sync/SyncEngine.h"
 #include "theme/ThemeProvider.h"
@@ -34,6 +35,7 @@ public:
     struct Request { QString url; std::function<void(ExtractResult)> done; };
     QList<Request> held;
     QStringList asked;
+    QString more;                                       // at the end of every text
     int byThePerson = 0;
     void extractPublic(const QUrl& url, std::function<void(ExtractResult)> done) override { extract(url, std::move(done)); --byThePerson; }
     void extract(const QUrl& url, std::function<void(ExtractResult)> done) override {
@@ -46,14 +48,13 @@ public:
         ExtractResult r;
         r.ok = true;
         r.title = title;
-        r.contentHtml = "<p>TEXT-OF " + request.url + "</p>";
+        r.contentHtml = "<p>TEXT-OF " + request.url + "</p>" + more;
         request.done(r);
     }
-    void fail(bool unreachable) {
+    void fail() {
         auto request = held.takeFirst();
         ExtractResult r;
-        r.error = unreachable ? QStringLiteral("no connection") : QStringLiteral("HTTP 404");
-        r.unreachable = unreachable;
+        r.error = QStringLiteral("HTTP 404");
         request.done(r);
     }
 };
@@ -368,8 +369,20 @@ private slots:
         QVERIFY(a.sync());
         const auto waiting = a.status("waiting").toStringList();
         QCOMPARE(waiting.size(), 1);
-        QVERIFY2(waiting.first().contains("cannot be read"), qPrintable(waiting.first()));
+        QVERIFY2(waiting.first().contains("cannot be used"), qPrintable(waiting.first()));
         QCOMPARE(a.later().notice(), QStringLiteral("Read Later sync: some changes are missing"));
+        // However many of its files a device has written with a newer Rill, it is one device.
+        for (auto it = server.nodes.begin(); it != server.nodes.end(); ++it) {
+            if (it->folder || own.contains(it.key())) continue;
+            const auto device = it.key().section('/', 1, 1), name = it.key().section('/', 2);
+            const QString kind = name == "head.json" ? "head" : name.startsWith("snap-") ? "snapshot" : "segment";
+            server.put(it.key(), readlater::encode(kind, device, {}, readlater::kFormatVersion + 1));
+        }
+        QVERIFY(a.sync());
+        QVERIFY(a.later().sync()->status().waiting.size() > 1);
+        QCOMPARE(a.status("waiting").toStringList(),
+                 QStringList{"Another device writes files that need a newer Rill. Update Rill on this computer to get its changes."});
+        QCOMPARE(a.later().notice(), QStringLiteral("Read Later sync: update Rill"));
     }
 
     // ---- recovered notes ---------------------------------------------------------------------------
@@ -402,7 +415,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(a.later().notes().size(), 1, 30'000);
         QVERIFY(a.later().notice().isEmpty());
 
-        const auto id = a.later().notes().first().toMap().value("id").toString();
+        const auto id = a.later().notes().first().toMap().value("id").toString(), key = a.later().notes().first().toMap().value("key").toString();
         a.later().copyNote(kOne, id);
         QCOMPARE(a.app->copies.size(), 1);
         for (const auto& part : {QStringLiteral("a passage"), QStringLiteral("worth keeping"), kOne}) QVERIFY(a.app->copies.first().contains(part));
@@ -414,9 +427,9 @@ private slots:
         QCOMPARE(a.connectTo(server), QString());
 
         QSignalSpy changed(&a.later(), &ReadLaterController::notesChanged);
-        QCOMPARE(a.later().dismissNote(kOne, id), QString());
+        QCOMPARE(a.later().dismissNote(kOne, id, key), QString());
         QVERIFY(a.later().notes().isEmpty());           // at once, not after the next reading
-        QVERIFY(!a.later().dismissNote(kOne, id).isEmpty());
+        QVERIFY(!a.later().dismissNote(kOne, id, key).isEmpty());
         QVERIFY(converge(a, b));
         QTRY_VERIFY_WITH_TIMEOUT(b.later().notes().isEmpty(), 30'000);
         QVERIFY(b.later().notice().isEmpty() && a.later().notes().isEmpty());
@@ -446,6 +459,33 @@ private slots:
         a.later().refresh();
         QTRY_VERIFY_WITH_TIMEOUT(!a.later().notesError().isEmpty(), 30'000);
         QCOMPARE(a.later().notes().size(), 1);          // what was read before
+    }
+
+    // While the person looks at a recovered note, or at the question whether to dismiss it, another device
+    // adds a text to it. Nobody here has read that one, so it is not dismissed with the other.
+    void aNoteThatChangedMeanwhileIsNotDismissed() {
+        FakeWebDav server;
+        Device a, b, c;
+        QVERIFY(a.open() && b.open() && c.open() && a.peer.save(kOne, "One") && a.peer.highlight(kOne, "a passage", 3, "first"));
+        for (auto* device : {&a, &b, &c}) QCOMPARE(device->connectTo(server), QString());
+        QVERIFY(b.peer.remove(kOne) && a.peer.note(kOne, "a passage", "written here") && c.peer.note(kOne, "a passage", "written elsewhere"));
+        QVERIFY(converge(a, b));
+        QTRY_COMPARE_WITH_TIMEOUT(a.later().notes().size(), 1, 30'000);
+        const auto note = a.later().notes().first().toMap();
+        QCOMPARE(note.value("note").toString(), QStringLiteral("written here"));
+        const auto dismiss = [&](const QVariantMap& n) { return a.later().dismissNote(n["url"].toString(), n["id"].toString(), n["key"].toString()); };
+        QVERIFY(c.sync() && a.sync());
+        QVERIFY(dismiss(note).contains("changed meanwhile"));
+        const auto texts = [&] {
+            const auto n = a.later().notes().value(0).toMap();
+            QStringList out = n["conflicts"].toStringList() << n["note"].toString();
+            out.sort();
+            return out;
+        };
+        QTRY_COMPARE_WITH_TIMEOUT(texts(), (QStringList{"written elsewhere", "written here"}), 30'000);
+        QCOMPARE(dismiss(a.later().notes().first().toMap()), QString());
+        QVERIFY(a.sync() && converge(b, c));
+        for (auto* device : {&a, &b, &c}) QTRY_VERIFY_WITH_TIMEOUT(device->later().notes().isEmpty(), 30'000);
     }
 
     // ---- export ------------------------------------------------------------------------------------
@@ -542,7 +582,7 @@ private slots:
         QList<qint64> waits = b.options.pages.retryS;
         for (int attempt = 1; attempt <= 1 + waits.size(); ++attempt) {
             QTRY_COMPARE_WITH_TIMEOUT(b.extractor.held.size(), 1, 30'000);
-            b.extractor.fail(false);
+            b.extractor.fail();
             QCOMPARE(b.extractor.asked.size(), attempt);
             if (attempt > waits.size()) break;
             clock += waits.at(attempt - 1) - 1;
@@ -585,7 +625,7 @@ private slots:
         QVERIFY(b.later().fetchPage(id));
         QCOMPARE(b.extractor.held.size(), 2);
         QCOMPARE(b.extractor.byThePerson, 1);
-        b.extractor.fail(false);
+        b.extractor.fail();
         QCOMPARE(finished.count(), 0);
         b.extractor.succeed("Found behind the link");
         QCOMPARE(finished.count(), 1);
@@ -597,30 +637,52 @@ private slots:
         QVERIFY(converge(a, b) && !contains(server, "Found behind"));
     }
 
-    // Three sites in a row that do not answer say more about this computer than about the sites.
-    void withoutAConnectionNoPageLosesItsAttempts() {
+    // An old list has many dead links. However many come first, the pages after them get their turn.
+    void deadLinksHoldUpNoOtherPage() {
         FakeWebDav server;
         Device a, b;
         QVERIFY(a.open() && b.open());
-        for (int i = 1; i <= 4; ++i) { Device::wall += 1000; QVERIFY(a.peer.save(page(i), "T")); }
+        for (int i = 1; i <= 8; ++i) { Device::wall += 1000; QVERIFY(a.peer.save(page(i), "T")); }
         QCOMPARE(a.connectTo(server), QString());
-        b.options.pages.offlineMs = 200;
-        QCOMPARE(b.connectTo(server), QString());       // launched with the default pause; relaunch takes the short one
-        b.quit();
-        b.extractor.held.clear();
-        b.extractor.asked.clear();
-        QVERIFY(b.launch() && b.sync());
-        for (int i = 4; i >= 2; --i) {
+        QCOMPARE(b.connectTo(server), QString());
+        for (int i = 8; i >= 1; --i) {
             QTRY_COMPARE_WITH_TIMEOUT(b.extractor.held.size(), 1, 30'000);
             QCOMPARE(b.extractor.held.first().url, page(i));
-            b.extractor.fail(true);
+            if (i > 1) b.extractor.fail(); else b.extractor.succeed();
         }
+        QVERIFY(b.sync());
+        QCOMPARE(b.extractor.asked.size(), 8);
+        QVERIFY(!b.text(page(1)).isEmpty());
+    }
+
+    // Which images a page names is the website's choice, so a page nobody has opened asks for none.
+    void imagesWaitUntilThePageIsOpened() {
+        FakeWebDav server;
+        FakeHttpServer site;
+        site.routeStatic("/a.gif", 200, QByteArray::fromBase64("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="), {{"Content-Type", "image/gif"}});
+        Device a, b;
+        QVERIFY(a.open() && b.open() && a.peer.save(kOne) && a.peer.save(kTwo));
+        QNetworkAccessManager nam;
+        OfflineImageCache cache(b.peer.store, &nam, b.peer.dir.filePath("images"));
+        b.settings->setOfflineImages(true);
+        b.app->setOfflineImages(&cache);
+        QVERIFY(cache.enabled() && cache.downloadsAllowed());
+        b.extractor.more = "<img src=\"" + site.baseUrl() + "/a.gif\">";
+        QCOMPARE(a.connectTo(server), QString());
+        QCOMPARE(b.connectTo(server), QString());
         QTRY_COMPARE_WITH_TIMEOUT(b.extractor.held.size(), 1, 30'000);
-        QCOMPARE(b.extractor.held.first().url, page(4));    // from the start, as if it had never been tried
+        const QString first = b.extractor.held.first().url, second = first == kOne ? kTwo : kOne;
         b.extractor.succeed();
-        QTRY_COMPARE_WITH_TIMEOUT(b.extractor.held.size(), 1, 30'000);
-        QCOMPARE(b.extractor.held.first().url, page(3));
-        b.extractor.held.clear();
+        QVERIFY(b.text(first).contains("a.gif"));
+        QCOMPARE(cache.pendingDownloads(), 0);
+        QVERIFY(site.requests.isEmpty());
+        b.app->cacheSavedPage(b.peer.article(first));   // what the article view does on opening
+        QTRY_COMPARE(cache.imageCount(), 1);
+        // One that is opened before its text is here has them at once.
+        cache.clear();
+        QVERIFY(b.later().fetchPage(b.peer.article(second)));
+        while (!b.extractor.held.isEmpty()) b.extractor.succeed();
+        QTRY_COMPARE(cache.imageCount(), 1);
     }
 
     void aDeletedPageOrOneSavedHereIsLeftAlone() {

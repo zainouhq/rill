@@ -29,18 +29,16 @@ class ArrivedPages final : public QObject {
 public:
     struct Timing {
         int pauseMs = 1000;                             // between two pages
-        int offlineMs = 15 * 60'000;                    // after kOffline sites in a row did not answer; doubles
         QList<qint64> retryS{3600, 86'400, 7 * 86'400}; // after each failed attempt; then never again
     };
-    struct Outcome { bool ok = false, unreachable = false; QString error; };
+    struct Outcome { bool ok = false; QString error; };
     // opened: someone asked for this page, so its address may be any that a link here may have.
     using Fetch = std::function<void(const rill::Store::ArrivedPage& page, bool opened, std::function<void(const Outcome&)> done)>;
-    static constexpr int kOffline = 3;
 
     ArrivedPages(rill::Store& store, LocalNotes& notes, Fetch fetch, const Timing& timing, QObject* parent = nullptr);
     ~ArrivedPages() override;                           // a page under way does not count as tried
 
-    // Whether pages are fetched by themselves: while the location answers. Turning it on starts a look.
+    // Whether pages are fetched by themselves: while the location answers, so not when this computer is offline. Turning it on starts a look.
     void setActive(bool active);
     // A page someone opened is fetched at once, whatever happened before. False when it has its text, was
     // saved here or is not a saved page; otherwise finished() follows.
@@ -68,6 +66,4 @@ private:
     std::optional<QString> m_running;                   // the uid fetched by itself
     std::optional<Attempt> m_before;                    // its entry before this attempt
     QSet<QString> m_opened;                             // uids fetched because they were opened
-    QList<std::pair<QString, std::optional<Attempt>>> m_unreachable;   // in a row, with their earlier entries
-    int m_offline = 0;                                  // pauses in a row
 };
