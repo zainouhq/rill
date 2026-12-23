@@ -7,6 +7,7 @@
 #include "Settings.h"
 #include "reader/OfflineImageCache.h"
 #include "reader/ReaderExtractor.h"
+#include "FakeLookupImageCache.h"
 #include "sync/SyncEngine.h"
 #include "theme/ThemeProvider.h"
 
@@ -663,7 +664,7 @@ private slots:
         Device a, b;
         QVERIFY(a.open() && b.open() && a.peer.save(kOne) && a.peer.save(kTwo));
         QNetworkAccessManager nam;
-        OfflineImageCache cache(b.peer.store, &nam, b.peer.dir.filePath("images"));
+        FakeLookupImageCache cache(b.peer.store, &nam, b.peer.dir.filePath("images"));
         b.settings->setOfflineImages(true);
         b.app->setOfflineImages(&cache);
         QVERIFY(cache.enabled() && cache.downloadsAllowed());

@@ -1,10 +1,13 @@
 #include <QtTest>
 #include <QDirIterator>
 #include <QNetworkAccessManager>
+#include <QProcess>
 #include <QSqlQuery>
+#include <QSslKey>
 #include <QTcpServer>
 #include <QTemporaryDir>
 #include "../core/FakeHttpServer.h"
+#include "FakeLookupImageCache.h"
 #include "reader/ArticleDocument.h"
 #include "reader/OfflineImageCache.h"
 #include "store/Store.h"
@@ -35,11 +38,12 @@ QStringList filesUnder(const QString& dir) {
 class RecordingNetwork : public QNetworkAccessManager {
 public:
     QStringList images;   // "a" for /img/a.gif
+    QNetworkReply* last = nullptr;
 
 protected:
     QNetworkReply* createRequest(Operation op, const QNetworkRequest& request, QIODevice* data) override {
         images << request.url().fileName().section(u'.', 0, 0);
-        return QNetworkAccessManager::createRequest(op, request, data);
+        return last = QNetworkAccessManager::createRequest(op, request, data);
     }
 };
 }
@@ -54,7 +58,7 @@ class tst_offlineimagecache : public QObject {
         RecordingNetwork nam;
         QTemporaryDir dir;
         qint64 account = 0, feed = 0;
-        std::unique_ptr<OfflineImageCache> cache;
+        std::unique_ptr<FakeLookupImageCache> cache;
 
         explicit Fixture(const QString& database = ":memory:") {
             if (!store.open(database)) qFatal("store");
@@ -64,7 +68,7 @@ class tst_offlineimagecache : public QObject {
             feed = store.upsertFeed(f);
             for (const QString& name : {u"shared"_s, u"a"_s, u"b"_s, u"c"_s})
                 server.routeStatic("/img/" + name + ".gif", 200, gif(1000, name[0].toLatin1()), {{"Content-Type", "image/gif"}});
-            cache = std::make_unique<OfflineImageCache>(store, &nam, dir.filePath("images"));
+            cache = std::make_unique<FakeLookupImageCache>(store, &nam, dir.filePath("images"));
         }
         QString url(const QString& path) const { return server.baseUrl() + path; }
         qint64 save(const QString& page, const QString& html, qint64 when) {
@@ -113,6 +117,32 @@ class tst_offlineimagecache : public QObject {
         }
     };
 
+    // For addresses in the local network. "localhost" plays the public site here, and the server's own
+    // 127.0.0.1 goes to the real lookup and check.
+    struct LocalFixture : Fixture {
+        const QString local = server.baseUrl(), site = QString(local).replace("127.0.0.1", "localhost");
+        LocalFixture() { cache->names = {{"localhost", {QHostAddress("9.9.9.9")}}}; }
+        // A saved page on a website, with one image for each address.
+        qint64 savePublic(const QStringList& addresses, qint64 when = 100) {
+            const qint64 id = store.saveReadLater(feed, u"https://news.example/%1"_s.arg(when), when);
+            store.setReadLaterContent(id, "Story", {}, markup(addresses));
+            return id;
+        }
+        static QString markup(const QStringList& addresses) {
+            QString html = "<p>Text</p>";
+            for (const QString& a : addresses) html += "<img src='" + a + "'>";
+            return html;
+        }
+        void redirect(const QString& from, const QString& to) { server.routeStatic(from, 302, {}, {{"Location", to}}); }
+        bool has(const QString& address) const { return !cache->localUrl(account, normalizedImageUrl(QUrl(address))).isEmpty(); }
+        QStringList takePaths() {
+            QStringList out;
+            for (const auto& r : std::exchange(server.requests, {})) out << r.path;
+            out.sort();
+            return out;
+        }
+    };
+
 private slots:
 #ifdef Q_OS_WIN
     void cleanHardLinkReopenKeepsOfflineImages() {
@@ -123,7 +153,7 @@ private slots:
         QUrl image;
         {
             Fixture f(first);
-            f.cache = std::make_unique<OfflineImageCache>(f.store, &f.nam, directory(first));
+            f.cache = std::make_unique<FakeLookupImageCache>(f.store, &f.nam, directory(first));
             id = f.save("/page", "<img src='/img/a.gif'>", 100);
             account = f.account;
             image = QUrl(f.url("/img/a.gif"));
@@ -621,7 +651,7 @@ private slots:
                                             + "<img src='/img/p2.gif#again'>", 200);
         f.save("/newest", f.images({u"n0"_s, u"n1"_s, u"n2"_s, u"n3"_s, u"n4"_s, u"n5"_s}), 300);
         f.turnOn();
-        QCOMPARE(f.nam.images, (QStringList{u"n0"_s, u"n1"_s, u"n2"_s}));
+        QTRY_COMPARE(f.nam.images, (QStringList{u"n0"_s, u"n1"_s, u"n2"_s}));
         QCOMPARE(f.cache->pendingDownloads(), 11);
 
         f.cache->cachePage(first);
@@ -651,6 +681,7 @@ private slots:
         const auto page = f.save("/page", f.images({u"p1"_s, u"p2"_s, u"p3"_s, u"p4"_s}), 100);
         f.save("/newest", f.images({u"n0"_s, u"n1"_s, u"n2"_s, u"n3"_s, u"n4"_s}), 200);
         f.turnOn(2500);
+        QTRY_COMPARE(f.nam.images.size(), 3);
         f.cache->cachePage(page);
         QTRY_COMPARE(f.server.held.size(), 4);
         for (const QString& name : {u"n0"_s, u"n1"_s, u"n2"_s}) f.answer(name);
@@ -670,6 +701,7 @@ private slots:
         const auto page = f.save("/page", f.images({u"p1"_s, u"n4"_s, u"p2"_s}), 100);
         f.save("/newest", f.images({u"n0"_s, u"n1"_s, u"n2"_s, u"n3"_s, u"n4"_s}), 200);
         f.turnOn();
+        QTRY_COMPARE(f.nam.images.size(), 3);
         f.cache->cachePage(page);
         QCOMPARE(f.cache->pendingDownloads(), 7);
         const auto before = f.cache->pageKeys(page);
@@ -728,6 +760,7 @@ private slots:
         const auto page = f.save("/page", queued ? html(u'p') : QString(), 100);
         f.save("/newest", queued ? u"<img src='/img/n0.gif'><img src='/img/n1.gif'><img src='/img/n2.gif'>"_s : html(u'n'), 200);
         f.turnOn();
+        QTRY_COMPARE(f.nam.images.size(), 3);
         QCOMPARE(f.cache->pendingDownloads(), queued ? kImages + 3 : kImages);
         if (!queued) f.store.setReadLaterContent(page, "Page", {}, html(u'p'));
         QElapsedTimer timer;
@@ -821,7 +854,7 @@ private slots:
         QVERIFY(!f.cache->localUrl(f.account, QUrl(f.url("/img/c.gif"))).isEmpty());
         // The order survives a restart: it is the files' modification time.
         f.cache.reset();
-        f.cache = std::make_unique<OfflineImageCache>(f.store, &f.nam, f.dir.filePath("images"));
+        f.cache = std::make_unique<FakeLookupImageCache>(f.store, &f.nam, f.dir.filePath("images"));
         f.cache->setEnabled(true);
         f.cache->setLimit(1000);
         QVERIFY(f.cache->localUrl(f.account, QUrl(f.url("/img/b.gif"))).isEmpty());
@@ -842,7 +875,7 @@ private slots:
             QVERIFY(!copy->file->isWritable());
             QCOMPARE(copy->file->readAll(), gif(1000, 'a'));
         }
-        f.cache = std::make_unique<OfflineImageCache>(f.store, &f.nam, f.dir.filePath("images"));
+        f.cache = std::make_unique<FakeLookupImageCache>(f.store, &f.nam, f.dir.filePath("images"));
         f.cache->restore(true, false, 2000);
         f.cache->setLimit(1000);
         QVERIFY(!f.cache->localUrl(f.account, older).isEmpty());
@@ -1080,7 +1113,7 @@ private slots:
         stale.write(gif(100));
         stale.close();
         f.cache.reset();
-        f.cache = std::make_unique<OfflineImageCache>(f.store, &f.nam, dir);
+        f.cache = std::make_unique<FakeLookupImageCache>(f.store, &f.nam, dir);
         QCOMPARE(f.cache->imageCount(), 2);
         QVERIFY(!junk.exists());
         f.cache->setEnabled(true);
@@ -1096,6 +1129,324 @@ private slots:
         QVERIFY(!QFile::exists(path));
         QCOMPARE(f.cache->imageCount(), 0);
         QCOMPARE(f.cache->sizeBytes(), 0);
+    }
+
+    void neverAsksALocalAddressForAWebsitesImage_data() {
+        QTest::addColumn<QString>("image");       // %1 is the server's port
+        QTest::addColumn<QStringList>("answer");  // for localhost, which plays the public site unless it is given
+        QTest::addColumn<QStringList>("asked");   // what may reach the server
+        const QStringList real{"real"}, none;
+        QTest::newRow("IPv4") << "http://127.0.0.1:%1/img/a.gif" << none << none;
+        QTest::newRow("IPv4 as a number") << "http://2130706433:%1/img/a.gif" << none << none;
+        QTest::newRow("mapped") << "http://[::ffff:127.0.0.1]:%1/img/a.gif" << none << none;
+        QTest::newRow("name of this computer") << "http://localhost:%1/img/a.gif" << real << none;
+        QTest::newRow("name of a device") << "http://localhost:%1/img/a.gif" << QStringList{"192.168.1.1"} << none;
+        QTest::newRow("one of several addresses") << "http://localhost:%1/img/a.gif" << QStringList{"9.9.9.9", "fd12::1"} << none;
+        QTest::newRow("name without an address") << "http://localhost:%1/img/a.gif" << QStringList{""} << none;
+        QTest::newRow("redirect") << "http://localhost:%1/inside" << none << QStringList{"/inside"};
+        QTest::newRow("second redirect") << "http://localhost:%1/twice" << none << QStringList{"/inside", "/twice"};
+    }
+
+    void neverAsksALocalAddressForAWebsitesImage() {
+        QFETCH(QString, image); QFETCH(QStringList, answer); QFETCH(QStringList, asked);
+        LocalFixture f;
+        f.redirect("/inside", f.local + "/img/a.gif");
+        f.redirect("/twice", f.site + "/inside");
+        const QString port = QString::number(QUrl(f.local).port());
+        image = image.arg(port);
+        if (answer == QStringList{"real"}) f.cache->names.clear();
+        else if (!answer.isEmpty()) {
+            auto& addresses = f.cache->names["localhost"] = {};
+            for (const QString& a : answer) if (!a.isEmpty()) addresses << QHostAddress(a);
+        }
+        const auto page = f.savePublic({image});
+        f.turnOn();
+        QVERIFY(f.settle());
+        QCOMPARE(f.takePaths(), asked);
+        // Opening the page does not help: the image is not from the page's own server.
+        f.cache->cachePage(page);
+        QVERIFY(f.settle());
+        QCOMPARE(f.takePaths(), asked);
+        QCOMPARE(f.cache->imageCount(), 0);
+        QVERIFY(filesUnder(f.cache->directory()).isEmpty());
+        // The refusal holds nothing up, and is not remembered.
+        f.cache->names = {{"localhost", {QHostAddress("9.9.9.9")}}};
+        f.savePublic({f.site + "/img/b.gif"}, 200);
+        f.cache->fillSavedPages();
+        QVERIFY(f.settle());
+        QVERIFY(f.has(f.site + "/img/b.gif"));
+    }
+
+    void neverAsksThisComputersIPv6Address() {
+        QTcpServer v6;
+        if (!v6.listen(QHostAddress::LocalHostIPv6)) QSKIP("no IPv6 here");
+        LocalFixture f;
+        const auto page = f.savePublic({u"http://[::1]:%1/img/a.gif"_s.arg(v6.serverPort())});
+        f.turnOn();
+        QVERIFY(f.settle());
+        f.cache->cachePage(page);
+        QVERIFY(f.settle());
+        QVERIFY(!v6.waitForNewConnection(100));
+        QVERIFY(f.nam.images.isEmpty());
+    }
+
+    // A page from the reader's own server keeps its images, once the reader opens it: those with the same
+    // scheme, host and port. The fill before that asks for none, and does not delay them either.
+    void anOpenedPageMayAskItsOwnServer() {
+        LocalFixture f;
+        FakeHttpServer other;                     // the same device, another port
+        other.routeStatic("/img/other.gif", 200, gif(1000), {{"Content-Type", "image/gif"}});
+        f.redirect("/moved", "/img/b.gif");
+        f.redirect("/away", other.baseUrl() + "/img/other.gif");
+        const auto page = f.save("/page", f.markup({"/img/a.gif", "/moved", "/away", other.baseUrl() + "/img/other.gif",
+                                                    QString(f.local).replace("http:", "https:") + "/img/c.gif", f.site + "/img/shared.gif"}), 100);
+        f.turnOn();
+        QVERIFY(f.settle());
+        QCOMPARE(f.takePaths(), QStringList("/img/shared.gif"));
+        QCOMPARE(f.cache->imageCount(), 1);
+        f.cache->cachePage(page);
+        QVERIFY(f.settle());
+        QCOMPARE(f.takePaths(), (QStringList{"/away", "/img/a.gif", "/img/b.gif", "/moved"}));
+        QVERIFY(other.requests.isEmpty());
+        QVERIFY(f.has(f.local + "/img/a.gif") && f.has(f.local + "/moved"));
+        QCOMPARE(f.cache->imageCount(), 3);
+    }
+
+    // The page is opened while the fill still looks the name up: the page's rule holds, and the image is
+    // fetched once. The same for a redirect that waits for its lookup.
+    void openingAPageWhileItsImageIsLookedUp_data() {
+        QTest::addColumn<bool>("redirect");
+        QTest::newRow("first request") << false;
+        QTest::newRow("redirect") << true;
+    }
+
+    void openingAPageWhileItsImageIsLookedUp() {
+        QFETCH(bool, redirect);
+        for (const bool own : {true, false}) {
+            LocalFixture f;
+            f.redirect("/inside", f.local + "/img/a.gif");
+            f.cache->names.insert("127.0.0.1", {QHostAddress::LocalHost});
+            const QString address = redirect ? f.site + "/inside" : f.local + "/img/a.gif";
+            const auto page = own ? f.save("/page", f.markup({address}), 100) : f.savePublic({address});
+            f.cache->holdLookups = true;
+            QSignalSpy done(f.cache.get(), &OfflineImageCache::downloadsFinished);
+            f.turnOn();
+            if (redirect) {
+                f.cache->held.takeFirst()();
+                QTRY_COMPARE(f.cache->lookedUp, (QStringList{"localhost", "127.0.0.1"}));
+            }
+            QCOMPARE(f.cache->held.size(), 1);
+            QCOMPARE(f.cache->pendingDownloads(), 1);
+            f.cache->cachePage(page);
+            f.cache->cachePage(page);
+            QCOMPARE(f.cache->pendingDownloads(), 1);
+            QCOMPARE(f.cache->held.size(), 1);
+            f.cache->held.first()();
+            f.cache->held.first()();              // an answer counts once
+            QTRY_COMPARE(f.cache->pendingDownloads(), 0);
+            QCOMPARE(done.size(), 1);
+            QCOMPARE(f.cache->imageCount(), own ? 1 : 0);
+            QCOMPARE(f.server.requests.size(), int(redirect) + int(own));
+        }
+    }
+
+    // Two pages want an image, and only the second comes from the image's server. Wherever the image is on
+    // its way when that page is opened, it is fetched.
+    void theSecondPageMayOwnTheImage_data() {
+        QTest::addColumn<bool>("queued");
+        QTest::newRow("being looked up") << false;
+        QTest::newRow("queued") << true;
+    }
+
+    void theSecondPageMayOwnTheImage() {
+        QFETCH(bool, queued);
+        LocalFixture f;
+        QStringList images;
+        for (int i = 0; queued && i < 4; ++i) images << f.site + u"/img/x%1.gif"_s.arg(i);   // these take every slot
+        f.cache->restore(true, true, 100000);
+        f.cache->names.insert("127.0.0.1", {QHostAddress::LocalHost});
+        f.cache->holdLookups = true;
+        const auto first = f.savePublic(images + QStringList{f.local + "/img/a.gif"});
+        const auto second = f.save("/page", f.markup({"/img/a.gif"}), 200);
+        f.cache->cachePage(first);
+        f.cache->cachePage(second);
+        QCOMPARE(f.cache->pendingDownloads(), images.size() + 1);
+        f.cache->holdLookups = false;
+        for (const auto& answer : std::exchange(f.cache->held, {})) answer();
+        QVERIFY(f.settle());
+        QVERIFY(f.has(f.local + "/img/a.gif"));
+        QCOMPARE(f.takePaths().count("/img/a.gif"), 1);
+    }
+
+    // Whatever ends the downloads during a lookup: its answer starts nothing, also when the same image is
+    // being looked up again by then.
+    void stoppingDuringALookup_data() {
+        QTest::addColumn<QString>("how");
+        for (const char* how : {"clear", "turn off", "block images", "delete the page"}) QTest::newRow(how) << QString::fromLatin1(how);
+    }
+
+    void stoppingDuringALookup() {
+        QFETCH(QString, how);
+        LocalFixture f;
+        f.redirect("/moved", f.site + "/img/b.gif");
+        const QStringList images{f.site + "/moved", f.site + "/img/a.gif"};
+        const auto page = f.savePublic(images);
+        f.cache->holdLookups = true;
+        f.turnOn();
+        QCOMPARE(f.cache->held.size(), 2);
+        f.cache->held.takeFirst()();                                        // one waits before its redirect
+        QTRY_COMPARE(f.cache->held.size(), 2);
+        QCOMPARE(f.takePaths(), QStringList("/moved"));
+        const auto old = std::exchange(f.cache->held, {});
+        QSignalSpy done(f.cache.get(), &OfflineImageCache::downloadsFinished);
+        if (how == "clear") f.cache->clear();
+        else if (how == "turn off") f.cache->setEnabled(false);
+        else if (how == "block images") f.cache->setDownloadsAllowed(false);
+        else {
+            const auto before = f.cache->pageKeys(page);
+            f.store.setReadLaterContent(page, "Story", {}, "<p>No images</p>");
+            f.cache->pageChanged(page, before);
+            f.store.setReadLaterContent(page, "Story", {}, f.markup(images));
+        }
+        QCOMPARE(f.cache->pendingDownloads(), 0);
+        QCOMPARE(done.size(), 1);
+        for (const auto& answer : old) answer();
+        // The same images again. The old answers are not theirs.
+        f.cache->setDownloadsAllowed(true);
+        f.cache->setEnabled(true);
+        f.cache->fillSavedPages();
+        QCOMPARE(f.cache->pendingDownloads(), 2);
+        for (const auto& answer : old) answer();
+        QTest::qWait(100);
+        QCOMPARE(f.takePaths(), QStringList());
+        QCOMPARE(f.cache->imageCount(), 0);
+        f.cache->holdLookups = false;
+        for (const auto& answer : std::exchange(f.cache->held, {})) answer();
+        QVERIFY(f.settle());
+        QCOMPARE(f.takePaths(), (QStringList{"/img/a.gif", "/img/b.gif", "/moved"}));
+        QCOMPARE(f.cache->imageCount(), 2);
+    }
+
+    void destroyedDuringALookup() {
+        for (const bool real : {true, false}) {
+            LocalFixture f;
+            f.savePublic({f.site + "/img/a.gif"});
+            if (real) f.cache->names.clear();
+            f.turnOn();
+            QCOMPARE(f.cache->pendingDownloads(), 1);
+            f.cache.reset();
+            QTest::qWait(100);
+            QVERIFY(f.server.requests.isEmpty());
+        }
+    }
+
+    // Lookups that never end give their places back, and the images get their turn when the page is opened.
+    // Meanwhile a page the reader opens has a place of its own.
+    void lookupsWithoutAnAnswerAreGivenUp() {
+        LocalFixture f;
+        QStringList images;
+        for (int i = 0; i < 6; ++i) {
+            images << f.site + u"/img/x%1.gif"_s.arg(i);
+            f.server.routeStatic(QUrl(images.last()).path(), 200, gif(1000), {{"Content-Type", "image/gif"}});
+        }
+        const auto page = f.savePublic(images, 200);
+        const auto own = f.save("/page", f.markup({"/img/a.gif"}), 100);
+        f.cache->holdLookups = true;
+        f.turnOn();
+        QCOMPARE(f.cache->held.size(), 3);
+        f.cache->cachePage(own);
+        QTRY_VERIFY(f.has(f.local + "/img/a.gif"));
+        QCOMPARE(f.cache->pendingDownloads(), 6);
+        f.cache->clear();
+        f.cache->held.clear();
+        QCOMPARE(f.takePaths(), QStringList("/img/a.gif"));
+        f.cache->setLookupTimeout(20);
+        f.cache->fillSavedPages();
+        QVERIFY(f.settle());
+        QCOMPARE(f.cache->held.size(), 6);
+        for (const auto& answer : f.cache->held) answer();                  // too late
+        QCOMPARE(f.cache->pendingDownloads(), 0);
+        QVERIFY(f.server.requests.isEmpty());
+        f.cache->setLookupTimeout(30000);
+        f.cache->holdLookups = false;
+        f.cache->cachePage(page);
+        QVERIFY(f.settle());
+        QCOMPARE(f.cache->imageCount(), 6);
+    }
+
+    // The request times out while its redirect is looked up. That is no failed download either.
+    void aRequestEndingDuringALookupIsTriedOnOpening() {
+        LocalFixture f;
+        f.redirect("/moved", f.site + "/img/a.gif");
+        const auto page = f.savePublic({f.site + "/moved"});
+        f.cache->holdLookups = true;
+        f.turnOn();
+        f.cache->held.takeFirst()();
+        QTRY_COMPARE(f.cache->held.size(), 1);
+        f.nam.last->abort();
+        QCOMPARE(f.cache->pendingDownloads(), 0);
+        f.cache->held.takeFirst()();
+        QCOMPARE(f.takePaths(), QStringList("/moved"));
+        f.cache->holdLookups = false;
+        f.cache->cachePage(page);
+        QVERIFY(f.settle());
+        QVERIFY(f.has(f.site + "/moved"));
+    }
+
+    // Names answer in any order, but the newest save still has the first claim on the space.
+    void lookupsInAnotherOrderKeepTheFillsOrder() {
+        LocalFixture f;
+        f.savePublic({f.site + "/img/a.gif"}, 100);
+        f.savePublic({f.site + "/img/b.gif"}, 200);
+        f.cache->holdLookups = true;
+        f.turnOn(1000);
+        QCOMPARE(f.cache->held.size(), 2);
+        QSignalSpy finished(&f.nam, &QNetworkAccessManager::finished);
+        f.cache->held[1]();
+        QVERIFY(finished.wait(5000));
+        QCOMPARE(f.cache->imageCount(), 0);
+        f.cache->held[0]();
+        QVERIFY(f.settle());
+        QVERIFY(f.has(f.site + "/img/b.gif"));
+        QCOMPARE(f.cache->imageCount(), 1);
+    }
+
+    // Five redirects are followed and no sixth, and none from https to http.
+    void redirectsKeepTheirLimits() {
+        LocalFixture f;
+        for (int i = 6; i > 0; --i) f.redirect(u"/hop%1"_s.arg(i), i == 1 ? u"/img/a.gif"_s : u"/hop%1"_s.arg(i - 1));
+        f.savePublic({f.site + "/hop5", f.site + "/hop6"});
+        f.turnOn();
+        QVERIFY(f.settle());
+        QVERIFY(f.has(f.site + "/hop5"));
+        QCOMPARE(f.cache->imageCount(), 1);
+        for (const auto& r : f.server.requests) QCOMPARE(r.headers.value("user-agent"), u"Rill"_s);
+        QCOMPARE(f.takePaths().count("/img/a.gif"), 1);
+
+        QProcess openssl;
+        openssl.setWorkingDirectory(f.dir.path());
+        openssl.start("openssl", {"req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", "key", "-out", "crt",
+                                  "-days", "2", "-subj", "/CN=localhost"});
+        if (!openssl.waitForFinished(20000) || openssl.exitCode() != 0) QSKIP("needs openssl");
+        QFile key(f.dir.filePath("key"));
+        QVERIFY(key.open(QIODevice::ReadOnly));
+        auto tls = QSslConfiguration::defaultConfiguration();
+        tls.setLocalCertificateChain(QSslCertificate::fromPath(f.dir.filePath("crt")));
+        tls.setPrivateKey(QSslKey(&key, QSsl::Ec));
+        FakeHttpServer secure(tls);
+        connect(&f.nam, &QNetworkAccessManager::sslErrors, this, [](QNetworkReply* reply) { reply->ignoreSslErrors(); });
+        const QString https = QString(secure.baseUrl()).replace("127.0.0.1", "localhost");
+        secure.routeStatic("/img/s.gif", 200, gif(1000), {{"Content-Type", "image/gif"}});
+        secure.routeStatic("/down", 302, {}, {{"Location", f.site + "/img/b.gif"}});
+        f.redirect("/up", https + "/img/s.gif");
+        f.redirect("/updown", https + "/down");
+        f.savePublic({https + "/down", f.site + "/up", f.site + "/updown"}, 200);
+        f.cache->fillSavedPages();
+        QVERIFY(f.settle());
+        QVERIFY(f.has(f.site + "/up"));
+        QCOMPARE(f.cache->imageCount(), 2);
+        QVERIFY(!f.takePaths().contains("/img/b.gif"));
+        QCOMPARE(secure.requests.size(), 3);
     }
 };
 

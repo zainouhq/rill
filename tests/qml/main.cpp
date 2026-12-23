@@ -2,6 +2,7 @@
 #include "../core/FakeKeyring.h"
 #include "../core/FakeWebDav.h"
 #include "../core/ReadLaterPeer.h"
+#include "../app/FakeLookupImageCache.h"
 #include "../AccountFixture.h"
 #include <QtQuickTest/quicktest.h>
 #include <QGuiApplication>
@@ -833,7 +834,7 @@ int main(int argc, char** argv) {
     providers.remove("local"); // Never fetch the fixture's local feeds.
     engine.setProviders(providers);
     LoopbackReader reader(&nam);
-    rill::OfflineImageCache offlineImages(store, &nam, tmp.filePath("offline-images"));
+    FakeLookupImageCache offlineImages(store, &nam, tmp.filePath("offline-images"));
     TestController controller(store, engine, settings, theme, &reader);
     controller.setMinifluxKeyring(keys);
     controller.ensureDefaultAccounts();

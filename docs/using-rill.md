@@ -168,6 +168,9 @@ store copies of the images on Read Later pages, so a saved page shows its pictur
 connection. Rill downloads them when you save or open a page and when you turn the setting on,
 only while **Load remote images** is on, and never for other articles. Choose how much space they
 may use, from 100 MB to 1 GB; when it is full, the images viewed least recently go first.
+Images at an address in your local network are skipped. A page from your own server keeps the images
+that server holds under the same address and port, once you save or open the page. Where only a proxy
+can look names up, no other images are stored.
 **Clear** deletes the copies and keeps the pages and their text, and turning the setting off
 deletes them too. They are kept under Rill's cache directory (`~/.cache/rill/offline-images` on Linux).
 
