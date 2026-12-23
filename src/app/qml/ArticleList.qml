@@ -57,8 +57,15 @@ Rectangle {
     signal popRequested()
 
     function holdPosition(id, offset) {
-        pane.scrollAnchor = { id: id, offset: offset }
+        pane.scrollAnchor = { id: id, offset: offset, held: true }
         Qt.callLater(list.restoreAnchor)
+    }
+    // A frame can come before callLater, often on macOS, and would show the rows shifted. Its rows are laid out
+    // here but not drawn yet. A reflow restores its own anchor.
+    Connections {
+        target: pane.Window.window
+        enabled: !!pane.scrollAnchor && !!pane.scrollAnchor.held
+        function onAfterAnimating() { list.restoreAnchor() }
     }
     function navigationRow(forward) {
         const previousIndex = list.currentIndex
