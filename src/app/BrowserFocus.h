@@ -40,7 +40,7 @@ public:
 private:
     static constexpr int kCheckEveryMs = 100, kGiveUpMs = 6000;
     static constexpr int kTakeBackMs = 300;       // not before the browser is done asking for the focus
-    static constexpr int kRunningChecks = 6;      // a running Chromium asks after 0.1 to 0.35 s
+    static constexpr int kRunningChecks = 5;      // about 0.45 s: a running Chromium asks after 0.1 to 0.35 s
     static constexpr int kMoreWindowsMs = 1000;   // a restored session can bring several windows, one after the other
     static constexpr int kHangMs = 1000;
 

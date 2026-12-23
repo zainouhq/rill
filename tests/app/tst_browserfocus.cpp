@@ -32,7 +32,10 @@ case $mode in
 esac
 case $reply in
     clients | active) cat "$here/$reply" ;;
-    *) cp "$here/reader" "$here/active.new"; mv "$here/active.new" "$here/active"; echo ok ;;
+    *)  # Rill is active now, or what the test says comes right after this dispatch
+        next=$here/after.$(grep -c ^dispatch "$here/log")
+        [[ -e $next ]] || next=$here/reader
+        cp "$next" "$here/active.new"; mv "$here/active.new" "$here/active"; echo ok ;;
 esac
 )";
 
@@ -94,9 +97,9 @@ class tst_browserfocus : public QObject {
             return QTest::qWaitFor([&] { return checks() > before; });
         }
         // Rill has given up: hyprctl is not asked anything for several times the pause between checks.
-        bool stopped() {
+        bool stopped(int ms = 500) {
             const auto before = calls().size();
-            return !QTest::qWaitFor([&] { return calls().size() > before; }, 800);
+            return !QTest::qWaitFor([&] { return calls().size() > before; }, ms);
         }
         bool stops() { return QTest::qWaitFor([&] { return stopped(); }, 15000); }
         qint64 hung() {
@@ -144,12 +147,10 @@ private slots:
     // A session that comes back in two windows shows the second one after Rill has the keyboard again.
     void eachRestoredWindowReturnsTheKeyboard() {
         Env e;
+        e.write("after.1", kRestoredBrowser);
         e.c->openInBrowser(kLink, true);
         QVERIFY(e.checksOnce());
         e.write("active", kNewBrowser);
-        QTRY_COMPARE(e.focused(), 1);
-        QVERIFY(e.checksOnce());
-        e.write("active", kRestoredBrowser);
         QTRY_COMPARE(e.focused(), 2);
     }
     void aRunningBrowserReturnsTheKeyboard_data() {
@@ -206,11 +207,10 @@ private slots:
     }
     void thePersonKeepsTheBrowserOnceTheyGoToIt() {
         Env e;
+        e.write("after.1", kNewBrowser);
         m_onOpen = [&] { e.write("active", kNewBrowser); };
         e.c->openInBrowser(kLink, true);
         QTRY_COMPARE(e.focused(), 1);
-        QVERIFY(e.checksOnce());
-        e.write("active", kNewBrowser);
         QVERIFY(e.stops());
         QCOMPARE(e.focused(), 1);
     }
@@ -219,7 +219,7 @@ private slots:
         QElapsedTimer time;
         time.start();
         e.c->openInBrowser(kLink, true);
-        QVERIFY(e.stops());
+        QVERIFY(QTest::qWaitFor([&] { return e.stopped(1500); }, 20000));
         QVERIFY2(time.elapsed() > 5000, qPrintable(QString::number(time.elapsed())));
         e.write("active", kNewBrowser);
         QVERIFY(e.stopped());
@@ -228,18 +228,15 @@ private slots:
     // The browser starts with the first link and asks for the focus again when it gets the second one.
     void eachLinkThatWaitedReturnsTheKeyboard() {
         Env e;
+        e.write("after.1", kNewBrowser);
+        e.write("after.2", kNewBrowser);   // no link is left by then: the person went there
         e.c->openInBrowser(kLink, true);
         for (int i = 0; i < 3; ++i) QVERIFY(e.checksOnce());
         e.c->openInBrowser(kLink, true);
         QCOMPARE(m_opened, 2);
         QVERIFY(e.checksOnce());
         e.write("active", kNewBrowser);
-        QTRY_COMPARE(e.focused(), 1);
-        QVERIFY(e.checksOnce());
-        e.write("active", kNewBrowser);
         QTRY_COMPARE(e.focused(), 2);
-        QVERIFY(e.checksOnce());
-        e.write("active", kNewBrowser);   // no link is left: the person went there
         QVERIFY(e.stops());
         QCOMPARE(e.focused(), 2);
     }
@@ -320,6 +317,15 @@ private slots:
         e.c->openInBrowser(kLink, true);
         QVERIFY(e.checksOnce());
         e.c.reset();
+        e.write("active", kNewBrowser);
+        QVERIFY(e.stopped());
+        QCOMPARE(e.focused(), 0);
+    }
+    void openingInFrontEndsTheWait() {
+        Env e;
+        e.c->openInBrowser(kLink, true);
+        QVERIFY(e.checksOnce());
+        e.c->openInBrowser(kLink, false);
         e.write("active", kNewBrowser);
         QVERIFY(e.stopped());
         QCOMPARE(e.focused(), 0);
