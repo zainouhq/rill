@@ -18,8 +18,8 @@ skip() { echo "tst_cli: skipped on macOS: $1"; }
 
 if $macos; then
     # Qt asks the system for the library, settings and cache folders here. That ignores HOME and the XDG
-    # variables, and follows only this one. Prove it with a query, which changes nothing, before anything else
-    # runs: otherwise the checks below would use the library of the person running them.
+    # variables, and follows only this one. Prove it with one query before anything else runs: if it ever stops
+    # working, that query opens the library of the person running this, and nothing gets to write to it.
     export CFFIXED_USER_HOME="$home"
     mkdir -p "$home/Library/Application Support/rill"
     echo "This is not a library." >"$home/Library/Application Support/rill/rill.db"
@@ -45,7 +45,7 @@ expect_result 0 "Imported 3 feeds" --import "$opml"
 test -s "$home/feeds.db"
 expect_result 0 "3 skipped" "$opml"
 if $macos; then
-    skip "a launch without a display, because macOS always has one and the launch opens a window"
+    skip "a launch without a display, because Rill looks for one only on Linux and opens a window here"
 else
     expect_result 1 "a display or running Rill instance is required"
 fi
@@ -62,10 +62,11 @@ test "$("$app" --db "$home/feeds.db" articles --json)" = '{"command":"articles",
 
 # Write commands open the library without a display, whatever QT_QPA_PLATFORM says, also in the packaged app.
 if $macos; then
-    skip "write commands with an invalid QT_QPA_PLATFORM, because they run on Cocoa and follow that variable"
-    unset QT_QPA_PLATFORM
+    skip "star and save with an invalid QT_QPA_PLATFORM, because they run on Cocoa and follow that variable"
+    (unset QT_QPA_PLATFORM; expect_result 1 "No article 999999" star 999999)
+else
+    expect_result 1 "No article 999999" star 999999
 fi
-expect_result 1 "No article 999999" star 999999
 expect_result 0 "<opml" export --timeout 5
 # A save extracts the page with the bundled WebEngine and Readability, still without a display. Its own
 # library keeps the query fixtures below empty.
@@ -88,6 +89,7 @@ class Handler(BaseHTTPRequestHandler):
 server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 env = dict(os.environ)
+if sys.platform == 'darwin': env.pop('QT_QPA_PLATFORM')   # the skip above
 if os.getuid() == 0:
     env['QTWEBENGINE_CHROMIUM_FLAGS'] = '--no-sandbox --disable-gpu'
 p = subprocess.run([app, 'save', f'http://127.0.0.1:{server.server_port}/post', '--db', db, '--json', '--timeout', '90'],
@@ -135,7 +137,9 @@ def query(*args):
 keeps_wal = sys.platform == 'darwin' and Path(path + '-wal').exists()
 def no_wal(library=path):
     return not Path(library + '-wal').exists() and not Path(library + '-shm').exists()
-closed = Path(path).read_bytes()
+def library_bytes():
+    return [Path(file).read_bytes() for file in (path, path + '-wal') if Path(file).exists()]
+closed = library_bytes()
 assert run('articles') == ''
 # A query on a closed library leaves no WAL files behind.
 assert keeps_wal or no_wal()
@@ -149,11 +153,11 @@ if keeps_wal:
     print("tst_cli: skipped on macOS: the removal of idle WAL files, because Apple's SQLite keeps them", flush=True)
     # A copy without those files needs them for a moment. Queries still answer and change nothing in it.
     copy = Path(path).with_name('copy.db')
-    copy.write_bytes(closed)
+    copy.write_bytes(closed[0])
     for _ in range(2):
         p = subprocess.run([app, 'status', '--db', str(copy)], capture_output=True)
         assert p.returncode == 0 and p.stdout == b'Unread: 0\n', p
-        assert copy.read_bytes() == closed
+        assert copy.read_bytes() == closed[0]
 else:
     # Another read-only reader leaves empty WAL files. The next query removes them too.
     reader = sqlite3.connect(f'file:{path}?mode=ro', uri=True)
@@ -162,7 +166,7 @@ else:
     assert Path(path + '-wal').exists()
     assert run('status') == 'Unread: 0\n'
     assert no_wal()
-assert Path(path).read_bytes() == closed
+assert library_bytes() == closed
 
 # OPML keeps titles verbatim, including private addresses that differ from the canonical feed URL.
 opml = Path(path).with_name('private.opml')
@@ -577,7 +581,7 @@ assert cli('save', f'{base}/article.html').stdout.decode() == f'{saved["id"]}\te
 # other users could read it, in this process and in the ones that extract the page.
 assert js('save', f'{base}/article.html#part')['item']['id'] == saved['id']
 assert js('save', '--stdin', given=f'{base}/article.html#part'.encode())['item'] == saved
-mark = f'private={os.getpid()}'   # not that of another run of this test
+mark = f'private={os.getpid()}x'   # not that of another run of this test
 secret = f'{base}/article.html?{mark}'
 p = subprocess.Popen([app, '--stdin', 'save', '--db', W, '--json'], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 p.stdin.write(secret[:-len(mark)].encode()); p.stdin.flush()
@@ -837,7 +841,7 @@ target, follow = pair
 assert 'No article with that ID' in cli('open', '999999', code=1).stderr.decode()
 assert cli('open', 'x', code=2)
 if sys.platform == 'darwin':
-    print('tst_cli: skipped on macOS: open without a display, because macOS always has one and open starts a window', flush=True)
+    print('tst_cli: skipped on macOS: open without a display, because Rill looks for one only on Linux and starts a window here', flush=True)
 else:
     p = cli('open', target, code=1)   # this environment has no display
     assert b'no display' in p.stderr and lock_owner() is None and target in ids('--unread'), p
@@ -912,7 +916,7 @@ shown = dict(bare, QT_QPA_PLATFORM='offscreen', QTWEBENGINE_CHROMIUM_FLAGS='--no
 def run(env, *args):
     return subprocess.run([app, *args], env=env, capture_output=True, text=True, timeout=60)
 if sys.platform == 'darwin':
-    print('tst_cli: skipped on macOS: a damaged library without a display, because macOS always has one and shows the error window', flush=True)
+    print('tst_cli: skipped on macOS: a damaged library without a display, because Rill looks for one only on Linux and shows its error window here', flush=True)
 else:
     p = run(bare, '--db', path)
     assert p.returncode == 1 and 'display' in p.stderr, p
