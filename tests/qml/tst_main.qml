@@ -51,10 +51,13 @@ TestCase {
     // RILL-108: no key that acts on the open article moves the list, in any frame.
     function test_articleKeysKeepListStill_data() {
         return [{tag: "top", row: 0, y: 0}, {tag: "middle", row: 21, y: 20.3}, {tag: "top-page-first", row: 0, y: 0, pageFirst: true},
+                {tag: "top-early-frame", row: 0, y: 0, early: true}, {tag: "top-page-first-early-frame", row: 0, y: 0, pageFirst: true, early: true},
                 {tag: "top-reduced", row: 0, y: 0, still: true}, {tag: "middle-reduced", row: 21, y: 20.3, still: true}]
     }
     function test_articleKeysKeepListStill(data) {
         const motion = App.settings.reduceMotion
+        // A key click also runs Qt.callLater, so this frame has to come while the article is being added.
+        const early = () => frames.nextFrameNow()
         try {
             App.settings.reduceMotion = !!data.still
             bulkFeed = TestSeed.addFeedWithUnread(40)
@@ -78,11 +81,11 @@ TestCase {
                 compare(App.articles.count, count + 1)
             }
             let count = 0
+            if (data.early) App.articles.countChanged.connect(early)
             const saves = data.pageFirst ? [savePage, saveKey] : [saveKey, savePage]
             for (const act of [() => keyClick(Qt.Key_S), () => keyClick(Qt.Key_M)].concat(saves)) {
                 count = App.articles.count
-                frames.start(rows)
-                const before = frames.shown()
+                const before = frames.start(rows)
                 act()
                 frames.waitForFrames(10)
                 frames.verifyStill(before)
@@ -93,6 +96,7 @@ TestCase {
             }
             verify(App.articleDetails(id).isStarred && !App.articleDetails(id).isRead)
         } finally {
+            if (data.early) App.articles.countChanged.disconnect(early)
             App.settings.reduceMotion = motion
         }
     }

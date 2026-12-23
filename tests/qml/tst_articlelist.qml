@@ -268,7 +268,8 @@ TestCase {
             {tag: "saved-before-middle", selected: 21, y: 20.3, again: 3},
         ]
         const withMotion = still => cases.map(c => Object.assign({}, c, {tag: c.tag + (still ? "-reduced" : ""), still}))
-        return withMotion(false).concat(withMotion(true))
+        const early = cases.map(c => Object.assign({}, c, {tag: c.tag + "-early-frame", still: false, early: true}))
+        return withMotion(false).concat(withMotion(true), early)
     }
     function test_savingKeepsRowsStill(data) {
         const motion = Style.reduceMotion
@@ -296,11 +297,11 @@ TestCase {
             const place = data.future ? 1 : 0
             const above = Array.from({length: again ? data.again + 1 : 0}, (_, row) => App.articles.articleIdAt(row))
             const link = again ? App.articleDetails(again).url : "https://example.test/new-page"
-            frames.start(rows)
-            const before = frames.shown()
+            const before = frames.start(rows)
             verify(Object.keys(before.at).length > 2)
             compare(before.selected === null, data.selected < 0 || data.tag.includes("out-of-view"))
             verify(App.addReadLater(link))
+            if (data.early) frames.nextFrameNow()
             compare(App.articles.count, count + (again ? 0 : 1))
             compare(App.articleDetails(App.articles.articleIdAt(place)).url, link)
             frames.waitForFrames(10)
@@ -321,11 +322,14 @@ TestCase {
     function test_arrivalsKeepOrShiftRows_data() {
         const cases = [
             {tag: "selected", selected: 0, y: 0, still: true},
+            {tag: "selected-early-frame", selected: 0, y: 0, still: true, early: true},
             {tag: "part-row", selected: -1, y: 0.4, still: true},
             {tag: "middle", selected: 21, y: 20.3, still: true},
             {tag: "nothing-selected", selected: -1, y: 0, still: false},
             {tag: "short-list", selected: 1, y: 0, still: false, few: true},
+            {tag: "short-list-early-frame", selected: 1, y: 0, still: false, few: true, early: true},
             {tag: "short-list-save", selected: 1, y: 0, still: false, few: true, save: true},
+            {tag: "short-list-save-early-frame", selected: 1, y: 0, still: false, few: true, save: true, early: true},
         ]
         const withMotion = reduced => cases.map(c => Object.assign({}, c, {tag: c.tag + (reduced ? "-reduced" : ""), reduced}))
         return withMotion(false).concat(withMotion(true))
@@ -340,11 +344,11 @@ TestCase {
             if (data.selected >= 0) pane.activate(data.selected)
             rows.forceLayout()
             rows.contentY = rows.originY + Math.round(data.y * Style.rowHeight)
-            frames.start(rows)
-            const before = frames.shown()
+            const before = frames.start(rows)
             const first = App.articles.articleIdAt(0)
             if (data.save) verify(App.addReadLater("https://example.test/new-page"))
             else verify(TestSeed.saveLink("https://example.test/arrival", "Arrival") > 0)    // no save of this window's
+            if (data.early) frames.nextFrameNow()
             compare(App.articles.rowForArticle(first), 1)
             if (!data.still) {
                 // The slide starts from the old places. With Reduce motion the rows are at the new ones at once.
@@ -377,8 +381,7 @@ TestCase {
             const timer = findChild(rows, "scrollMark")
             const [top, selected] = [App.articles.articleIdAt(0), App.articles.articleIdAt(1)]
             pane.activate(1)
-            frames.start(rows)
-            const before = frames.shown()
+            const before = frames.start(rows)
             fixture = TestSeed.addFeedAround(1700000300, 1700000251, 9)     // one above the top row, nine below it
             compare(App.articles.rowForArticle(top), 1)
             compare(App.articles.rowForArticle(selected), 11)
