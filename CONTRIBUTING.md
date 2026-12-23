@@ -35,6 +35,10 @@ It validates the desktop and AppStream metadata, makes a Debug build in `build/`
 tests. No checks run on GitHub pull requests, so include the result in yours. On macOS use
 `make test`, and on Windows the [CMake commands in the build instructions](docs/building.md#windows-11-x64).
 
+The command-line test `tst_cli` skips a few checks on macOS. To see which ones and why, run
+`grep -a '^tst_cli: ' build-tests/Testing/Temporary/LastTest.log` after the tests, or use `scripts/check.sh`,
+which prints them.
+
 On Linux, rerun one test after a change with:
 
 ```bash

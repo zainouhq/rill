@@ -27,7 +27,7 @@ cmake --build build
 The `--db` option keeps the build away from your own library. Without it, the build opens the same library as an
 installed Rill. The two share settings and the icon cache either way.
 
-The Linux CLI tests use Python 3 with its standard SQLite module.
+The CLI tests on Linux and macOS use Python 3 with its standard SQLite module.
 
 Run `scripts/check.sh [build-dir]` to validate packaging metadata, configure, build and run
 the tests. On Arch the checks also need `desktop-file-utils`, `appstream` and `libxml2`.
@@ -162,9 +162,9 @@ per-user named pipes and identifies an open library by its volume and file ID,
 so a different path or `--socket` name still reaches the same writer. Exiting
 or terminating the writer releases its locks.
 
-Windows runs the Windows single-instance and credential tests. The Linux-only
-CLI shell harness, Secret Service, browser extension and Omarchy bar integration
-tests stay on Linux. The bar model runs everywhere. With Python installed,
+Windows runs the Windows single-instance and credential tests. The CLI
+shell harness runs on Linux and macOS. The Secret Service, browser extension
+and Omarchy bar integration tests stay on Linux. The bar model runs everywhere. With Python installed,
 Windows runs the WebDAV scenarios and convergence checks of the Read Later
 prototype. The folder scenarios and folder-based device trials need POSIX
 directory `fsync`.

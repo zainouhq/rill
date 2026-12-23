@@ -36,7 +36,7 @@ qt_add_executable(tst_faviconfetcher tst_faviconfetcher.cpp ../core/FakeHttpServ
 target_link_libraries(tst_faviconfetcher PRIVATE rillapp Qt6::Test)
 add_test(NAME tst_faviconfetcher COMMAND tst_faviconfetcher)
 
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     add_test(NAME tst_cli COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tst_cli.sh"
              "$<TARGET_FILE:rill>" "${CMAKE_SOURCE_DIR}/tests/fixtures/opml/nested.opml")
     set_tests_properties(tst_cli PROPERTIES TIMEOUT 240)
