@@ -268,7 +268,8 @@ TestCase {
             {tag: "saved-before-middle", selected: 21, y: 20.3, again: 3},
         ]
         const withMotion = still => cases.map(c => Object.assign({}, c, {tag: c.tag + (still ? "-reduced" : ""), still}))
-        return withMotion(false).concat(withMotion(true))
+        const early = cases.map(c => Object.assign({}, c, {tag: c.tag + "-early-frame", still: false, early: true}))
+        return withMotion(false).concat(withMotion(true), early)
     }
     function test_savingKeepsRowsStill(data) {
         const motion = Style.reduceMotion
@@ -301,6 +302,7 @@ TestCase {
             verify(Object.keys(before.at).length > 2)
             compare(before.selected === null, data.selected < 0 || data.tag.includes("out-of-view"))
             verify(App.addReadLater(link))
+            if (data.early) frames.nextFrameNow()
             compare(App.articles.count, count + (again ? 0 : 1))
             compare(App.articleDetails(App.articles.articleIdAt(place)).url, link)
             frames.waitForFrames(10)
@@ -321,6 +323,7 @@ TestCase {
     function test_arrivalsKeepOrShiftRows_data() {
         const cases = [
             {tag: "selected", selected: 0, y: 0, still: true},
+            {tag: "selected-early-frame", selected: 0, y: 0, still: true, early: true},
             {tag: "part-row", selected: -1, y: 0.4, still: true},
             {tag: "middle", selected: 21, y: 20.3, still: true},
             {tag: "nothing-selected", selected: -1, y: 0, still: false},
@@ -345,6 +348,7 @@ TestCase {
             const first = App.articles.articleIdAt(0)
             if (data.save) verify(App.addReadLater("https://example.test/new-page"))
             else verify(TestSeed.saveLink("https://example.test/arrival", "Arrival") > 0)    // no save of this window's
+            if (data.early) frames.nextFrameNow()
             compare(App.articles.rowForArticle(first), 1)
             if (!data.still) {
                 // The slide starts from the old places. With Reduce motion the rows are at the new ones at once.

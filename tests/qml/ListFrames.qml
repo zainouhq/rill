@@ -37,6 +37,12 @@ QtObject {
         rows.Window.window.update()
         waitForFrames(1)
     }
+    // What the GUI thread does for a frame. On macOS the window's update can come before Qt.callLater runs.
+    // Called right after a change, this gives every platform that order, every time.
+    function nextFrameNow() {
+        rows.forceLayout()
+        rows.Window.window.afterAnimating()
+    }
     // A shifted row shows in the first frames of a change, however slowly they come.
     function waitForFrames(count) {
         const target = recorded.length + count
