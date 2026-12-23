@@ -1646,7 +1646,8 @@ Item {
                 compare(markedText(mark.id), mark.quote)
                 verify(appJs("!!document.querySelector('b.rb') && !document.images[0].complete"))
                 const title = findChild(view, "articleHeadline")
-                const left = appJs("document.querySelector('.rill-body').getBoundingClientRect().left")
+                // On macOS the web view is only as wide as the column, centered in the pane.
+                const left = web().x + appJs("document.querySelector('.rill-body').getBoundingClientRect().left")
                 view.updateColumn(saved, old.document, old)  // late reply for the previous render of this story
                 verify(Math.abs(title.mapToItem(view, 0, 0).x - left) <= 1)
 
@@ -2210,8 +2211,13 @@ Item {
                            + '<p id="long">See https://example.test/' + "a-very-long-path-segment".repeat(12) + " and " + "Donaudampfschifffahrtsgesellschaft".repeat(6)
                            + " or <code>" + "unbroken_identifier_".repeat(15) + "</code>.</p>"
                 open(fixture("Layout", html, "https://example.test/layout"))
+                // With a chosen column the web view on macOS is as wide as that column with its margins and
+                // room for a scrollbar, not as wide as the pane. In a narrower pane the column still fits the pane.
+                const macColumn = Style.desktop.macOS && data.measure > 0
+                const surface = () => macColumn ? Math.ceil(parseFloat(appJs("getComputedStyle(document.querySelector('.rill-body')).maxWidth")) + 48 + 20)
+                                                : data.width
                 tryVerify(() => view.shownDocument === String(view.renderGeneration) && !view.settling
-                             && viewportMatches(appJs("visualViewport.width"), data.width), 5000)
+                             && web().width === surface() && viewportMatches(appJs("visualViewport.width"), web().width), 5000)
                 // Chromium snaps CSS borders to device pixels. Measure a plain
                 // 2px control in the same viewport, including fractional scales.
                 const m = appJs("(function(){const col=document.querySelector('.rill-body'),c=col.getBoundingClientRect(),r=e=>document.getElementById(e).getBoundingClientRect(),"
@@ -2224,7 +2230,7 @@ Item {
                               + "lineHeight:getComputedStyle(document.getElementById('ltr')).lineHeight,bionic:document.querySelectorAll('b.rb').length}})()")
                 verify(m.page <= m.inner, "page scrolls sideways: " + JSON.stringify(m))
                 verify(appJs("(function(){const e=document.getElementById('long');return e.scrollWidth<=e.clientWidth})()"), "long words stay in the column")
-                const available = m.inner - 48
+                const available = (macColumn ? Math.min(m.inner, data.width) : m.inner) - 48
                 const expected = data.measure === 0 ? Math.min(680, available) : data.measure < 0 ? available : Math.min(data.measure * m.ch, available)
                 verify(Math.abs(m.colWidth - expected) < 1.5, "column " + m.colWidth + " expected " + expected)
                 verify(Math.abs((m.colLeft + m.colRight) / 2 - m.inner / 2) < 1.5, "column is centered")

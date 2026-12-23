@@ -11,6 +11,11 @@
 
 namespace rill {
 
+// Text for a child process's command line. Qt on macOS splits a letter such as å in two on the way,
+// so a password handed over as it is would not be the one the server knows.
+inline QString toArgument(const QByteArray& text) { return QString::fromLatin1(text.toHex()); }
+inline QByteArray fromArgument(const QString& argument) { return QByteArray::fromHex(argument.toLatin1()); }
+
 // One Rill library with a Read Later account, on a clock that may run behind or ahead.
 struct Peer {
     qint64* wall;

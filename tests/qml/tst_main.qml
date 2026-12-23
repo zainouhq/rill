@@ -876,7 +876,7 @@ TestCase {
                 checkPosition()
                 compare(App.unreadCountInView(5, bulkFeed), 800)
             }
-            compare(Math.floor(rows.height / rows.currentItem.height), Style.desktop.nativeUi ? 8 : 9)
+            compare(Math.floor(rows.height / rows.currentItem.height), Style.desktop.macOS ? 7 : Style.desktop.windows ? 8 : 9)
             keyClick(Qt.Key_J)
             compare(win.currentArticleId, nextId)
             verify(!App.articleDetails(anchorId).isRead)
