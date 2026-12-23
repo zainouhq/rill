@@ -226,7 +226,16 @@ QString stripMarkup(const QString& html, bool titleTagsOnly) {
 // Qt's own macOS builds, unlike Homebrew's, come without ICU and know few encodings. macOS knows the rest.
 std::optional<QString> decodeWithSystem(const QByteArray& bytes, const QByteArray& charset) {
     if (charset.isEmpty()) return std::nullopt;            // iconv would take the locale's
-    const iconv_t converter = iconv_open("UTF-16LE", charset.constData());
+    // Pages mean the larger Windows sets by these names, as browsers know. Apple's iconv takes them literally or not
+    // at all: its Shift_JIS turns "~" in a link into an overline.
+    static const QHash<QByteArray, const char*> names{
+        {"shift_jis", "CP932"}, {"shift-jis", "CP932"}, {"sjis", "CP932"}, {"x-sjis", "CP932"}, {"ms_kanji", "CP932"},
+        {"euc-jp", "eucJP-ms"}, {"x-euc-jp", "eucJP-ms"},
+        {"gb2312", "GB18030"}, {"gbk", "GB18030"}, {"x-gbk", "GB18030"},
+        {"euc-kr", "CP949"}, {"ks_c_5601-1987", "CP949"}, {"windows-949", "CP949"},
+        {"iso-8859-8-i", "ISO-8859-8"},
+    };
+    const iconv_t converter = iconv_open("UTF-16LE", names.value(charset.toLower(), charset.constData()));
     if (converter == iconv_t(-1)) return std::nullopt;
     const auto close = qScopeGuard([&] { iconv_close(converter); });
     QString text;

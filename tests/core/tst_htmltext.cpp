@@ -19,11 +19,14 @@ private slots:
         QTest::newRow("ISO-8859-2") << QByteArray("\xb9koda \xbelu\xbb") << QStringLiteral("škoda žluť");
         QTest::newRow("windows-1250") << QByteArray("\x9akoda") << QStringLiteral("škoda");
         QTest::newRow("KOI8-R") << QByteArray("\xf0\xd2\xc9\xd7\xc5\xd4") << QStringLiteral("Привет");
-        QTest::newRow("Shift_JIS") << QByteArray("\x93\xfa\x96{") << QStringLiteral("日本");
-        QTest::newRow("EUC-JP") << QByteArray("\xc6\xfc\xcb\xdc") << QStringLiteral("日本");
+        QTest::newRow("Shift_JIS") << QByteArray("\x93\xfa\x96{ \\~ \x87\x40") << QStringLiteral("日本 \\~ ①");
+        QTest::newRow("x-sjis") << QByteArray("\x93\xfa\x96{") << QStringLiteral("日本");
+        QTest::newRow("EUC-JP") << QByteArray("\xc6\xfc\xcb\xdc \\~") << QStringLiteral("日本 \\~");
+        QTest::newRow("gb2312") << QByteArray("\xd6\xd0\xce\xc4 \\~") << QStringLiteral("中文 \\~");
         QTest::newRow("GBK") << QByteArray("\xd6\xd0\xce\xc4") << QStringLiteral("中文");
         QTest::newRow("Big5") << QByteArray("\xa4\xa4\xa4\xe5") << QStringLiteral("中文");
-        QTest::newRow("EUC-KR") << QByteArray("\xc7\xd1\xb1\xdb") << QStringLiteral("한글");
+        QTest::newRow("EUC-KR") << QByteArray("\xc7\xd1\xb1\xdb \\~") << QStringLiteral("한글 \\~");
+        QTest::newRow("ks_c_5601-1987") << QByteArray("\xc7\xd1\xb1\xdb") << QStringLiteral("한글");
     }
     void legacyEncodings() {
         QFETCH(QByteArray, bytes);

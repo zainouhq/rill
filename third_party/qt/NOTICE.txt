@@ -2,7 +2,7 @@ Rill.app contains the Qt 6 libraries and Qt WebEngine, unmodified, under the GNU
 version 3. Its text and that of the GNU General Public License version 3, on which it builds, are beside this file.
 
 Qt is Copyright (C) The Qt Company Ltd. and other contributors. The version is the one that QtCore.framework in
-Rill.app/Contents/Frameworks names. Its source code is at https://download.qt.io/official_releases/qt/
+Rill.app/Contents/Frameworks names. Its source code is at https://download.qt.io/archive/qt/
 
 You may replace these libraries with your own build of Qt. Sign the app again afterwards:
 scripts/macos-sign.sh in Rill's source code does that.

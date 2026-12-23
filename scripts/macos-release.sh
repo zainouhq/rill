@@ -57,11 +57,16 @@ notarized "Rill.app" --type execute "$app"
 for license in LICENSE OpenSSL/LICENSE.txt Readability/LICENSE.md Qt/NOTICE.txt Qt/LICENSE-LGPL-3.txt Qt/LICENSE-GPL-3.txt; do
     [ -s "$app/Contents/Resources/licenses/$license" ] || fail "Rill.app lacks the license $license"
 done
-[ -e "$app/Contents/PlugIns/imageformats/libqwebp.dylib" ] || fail "Rill.app cannot show WebP images"
+# Qt goes without these silently: no WebP images, and no TLS 1.3.
+for part in PlugIns/imageformats/libqwebp.dylib PlugIns/tls/libqopensslbackend.dylib \
+    Frameworks/libssl.3.dylib Frameworks/libcrypto.3.dylib; do
+    [ -e "$app/Contents/$part" ] || fail "Rill.app lacks $part"
+done
 
 # Every binary runs on both processors and the oldest macOS, finds its libraries in the app, and loads nothing from
 # this Mac's own folders.
 binaries=0
+bundled=0
 while IFS= read -r -d '' file; do
     case $(file -b "$file") in *Mach-O*) ;; *) continue ;; esac
     binaries=$((binaries + 1))
@@ -80,11 +85,17 @@ while IFS= read -r -d '' file; do
     [ -z "$outside" ] || fail "$file looks for libraries in $outside"
     while IFS= read -r library; do
         case $library in
-            @rpath/*) [ -e "$app/Contents/Frameworks/${library#@rpath/}" ] || fail "$file needs $library, which is not in Rill.app" ;;
+            @rpath/*) found=$app/Contents/Frameworks/${library#@rpath/} ;;
+            @loader_path/*) found=$(dirname "$file")/${library#@loader_path/} ;;
+            @executable_path/*) found=$app/Contents/MacOS/${library#@executable_path/} ;;
+            *) continue ;;
         esac
+        [ -e "$found" ] || fail "$file needs $library, which is not in Rill.app"
+        bundled=$((bundled + 1))
     done <<< "$libraries"
 done < <(find "$app" -type f -print0)
-[ "$binaries" -gt 50 ] || fail "found only $binaries binaries in Rill.app"
+[ "$binaries" -gt 50 ] && [ "$bundled" -gt "$binaries" ] ||
+    fail "found only $binaries binaries that load $bundled bundled libraries in Rill.app"
 echo "macos-release: $binaries binaries support both processors and macOS $minimum"
 
 # The packaged app answers queries, imports feeds and extracts an article with its own WebEngine.
