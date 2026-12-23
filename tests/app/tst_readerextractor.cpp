@@ -8,9 +8,9 @@
 #include <QWebEnginePage>
 #include <QWebEngineProfile>
 #include <QWebEngineScript>
-#include <QtWebEngineQuick/qtwebenginequickglobal.h>
 #include "reader/ArticleDocument.h"
 #include "reader/ReaderExtractor.h"
+#include "reader/WebEngineStart.h"
 #include "theme/ThemeProvider.h"
 #include "../core/FakeHttpServer.h"
 
@@ -518,7 +518,7 @@ int main(int argc, char* argv[]) {
     qputenv("QT_QPA_PLATFORM", "offscreen");    // headless Linux; on macOS WebEngine needs the Cocoa platform
 #endif
     qputenv("QTWEBENGINE_CHROMIUM_FLAGS", "--no-sandbox --disable-gpu");
-    QtWebEngineQuick::initialize();
+    rill::startWebEngine();
     QGuiApplication app(argc, argv);
     tst_readerextractor test;
     return QTest::qExec(&test, argc, argv);
