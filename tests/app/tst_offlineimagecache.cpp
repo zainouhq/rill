@@ -30,6 +30,18 @@ QStringList filesUnder(const QString& dir) {
     out.sort();
     return out;
 }
+
+// Notes the images asked for, in order. The server can see parallel requests in another order.
+class RecordingNetwork : public QNetworkAccessManager {
+public:
+    QStringList images;   // "a" for /img/a.gif
+
+protected:
+    QNetworkReply* createRequest(Operation op, const QNetworkRequest& request, QIODevice* data) override {
+        images << request.url().fileName().section(u'.', 0, 0);
+        return QNetworkAccessManager::createRequest(op, request, data);
+    }
+};
 }
 
 class tst_offlineimagecache : public QObject {
@@ -39,7 +51,7 @@ class tst_offlineimagecache : public QObject {
     struct Fixture {
         Store store;
         FakeHttpServer server;
-        QNetworkAccessManager nam;
+        RecordingNetwork nam;
         QTemporaryDir dir;
         qint64 account = 0, feed = 0;
         std::unique_ptr<OfflineImageCache> cache;
@@ -62,6 +74,25 @@ class tst_offlineimagecache : public QObject {
         }
         int imageRequests() const {
             return int(std::count_if(server.requests.cbegin(), server.requests.cend(), [](const auto& r) { return r.path.startsWith("/img/"); }));
+        }
+        // Images the server answers, and the markup showing them.
+        QString images(const QStringList& names) {
+            QString html;
+            for (const QString& name : names) {
+                server.routeStatic("/img/" + name + ".gif", 200, gif(1000), {{"Content-Type", "image/gif"}});
+                html += "<img src='/img/" + name + ".gif'>";
+            }
+            return html;
+        }
+        bool stored(const QString& name) const { return !cache->localUrl(account, QUrl(url("/img/" + name + ".gif"))).isEmpty(); }
+        // Answers a request the server holds.
+        void answer(const QString& name) {
+            for (qsizetype i = 0; i < server.held.size(); ++i)
+                if (server.requests.at(i).path == "/img/" + name + ".gif") server.held.at(i)();
+        }
+        void answerAll() {
+            server.holdResponses = false;
+            for (const auto& send : std::as_const(server.held)) send();
         }
         bool settle() {
             if (cache->pendingDownloads() == 0) return true;
@@ -578,6 +609,135 @@ private slots:
         QCOMPARE(f.imageRequests(), 4);
         QCOMPARE(f.render(first).count("rill-image:"), 2);
         QCOMPARE(f.render(second).count("rill-image:"), 1);
+    }
+
+    // Pages opened during a fill go ahead of it in the order they were opened, each in its own order. Every
+    // image is fetched once, whether it was running, queued by the fill, queued by the other page or new.
+    void openedPagesGoAheadOfTheFill() {
+        Fixture f;
+        f.server.holdResponses = true;
+        const auto second = f.save("/second", f.images({u"s1"_s, u"s2"_s}), 100);
+        const auto first = f.save("/first", f.images({u"p1"_s, u"n4"_s, u"p2"_s, u"n1"_s, u"p1"_s, u"p3"_s})
+                                            + "<img src='/img/p2.gif#again'>", 200);
+        f.save("/newest", f.images({u"n0"_s, u"n1"_s, u"n2"_s, u"n3"_s, u"n4"_s, u"n5"_s}), 300);
+        f.turnOn();
+        QCOMPARE(f.nam.images, (QStringList{u"n0"_s, u"n1"_s, u"n2"_s}));
+        QCOMPARE(f.cache->pendingDownloads(), 11);
+
+        f.cache->cachePage(first);
+        QCOMPARE(f.nam.images.last(), u"p1"_s);
+        QCOMPARE(f.cache->pendingDownloads(), 11);
+        f.store.setReadLaterContent(second, "Second", {}, f.images({u"s2"_s, u"p3"_s, u"new"_s, u"s1"_s, u"n2"_s}));
+        f.cache->cachePage(second);
+        f.cache->cachePage(first);            // again: nothing is left to move
+        QCOMPARE(f.cache->pendingDownloads(), 12);
+
+        // The page took over n1, which no longer waits for the fill's n0.
+        QTRY_COMPARE(f.server.held.size(), 4);
+        f.answer(u"n1"_s);
+        QTRY_VERIFY(f.stored(u"n1"_s));
+        QCOMPARE(f.cache->imageCount(), 1);
+        f.answerAll();
+        QVERIFY(f.settle());
+        QCOMPARE(f.nam.images, (QStringList{u"n0"_s, u"n1"_s, u"n2"_s, u"p1"_s, u"n4"_s, u"p2"_s, u"p3"_s,
+                                            u"s2"_s, u"new"_s, u"s1"_s, u"n3"_s, u"n5"_s}));
+        QCOMPARE(f.cache->imageCount(), 12);
+    }
+
+    // The fill finds the cache full and gives up its queue. The opened page's images stay and make room.
+    void openedPageOutlivesAFullFill() {
+        Fixture f;
+        f.server.holdResponses = true;
+        const auto page = f.save("/page", f.images({u"p1"_s, u"p2"_s, u"p3"_s, u"p4"_s}), 100);
+        f.save("/newest", f.images({u"n0"_s, u"n1"_s, u"n2"_s, u"n3"_s, u"n4"_s}), 200);
+        f.turnOn(2500);
+        f.cache->cachePage(page);
+        QTRY_COMPARE(f.server.held.size(), 4);
+        for (const QString& name : {u"n0"_s, u"n1"_s, u"n2"_s}) f.answer(name);
+        QTRY_COMPARE(f.cache->pendingDownloads(), 4);   // p4 was still queued, before n3 and n4
+        QVERIFY(f.stored(u"n0"_s) && f.stored(u"n1"_s));
+        f.answerAll();
+        QVERIFY(f.settle());
+        QCOMPARE(f.nam.images, (QStringList{u"n0"_s, u"n1"_s, u"n2"_s, u"p1"_s, u"p2"_s, u"p3"_s, u"p4"_s}));
+        QCOMPARE(f.cache->imageCount(), 2);   // two of the page's own: which ones depends on the replies
+        QVERIFY(!f.stored(u"n0"_s) && !f.stored(u"n1"_s));
+    }
+
+    // An opened page that is removed takes its waiting images along, except those another page shows.
+    void removingAnOpenedPageDropsItsQueue() {
+        Fixture f;
+        f.server.holdResponses = true;
+        const auto page = f.save("/page", f.images({u"p1"_s, u"n4"_s, u"p2"_s}), 100);
+        f.save("/newest", f.images({u"n0"_s, u"n1"_s, u"n2"_s, u"n3"_s, u"n4"_s}), 200);
+        f.turnOn();
+        f.cache->cachePage(page);
+        QCOMPARE(f.cache->pendingDownloads(), 7);
+        const auto before = f.cache->pageKeys(page);
+        QSqlQuery q(QSqlDatabase::database(QSqlDatabase::connectionNames().first()));
+        QVERIFY(q.exec(QStringLiteral("DELETE FROM articles WHERE id = %1").arg(page)));
+        f.cache->pageChanged(page, before);
+        QCOMPARE(f.cache->pendingDownloads(), 5);
+        f.answerAll();
+        QVERIFY(f.settle());
+        QCOMPARE(f.nam.images, (QStringList{u"n0"_s, u"n1"_s, u"n2"_s, u"p1"_s, u"n4"_s, u"n3"_s}));
+        QCOMPARE(f.cache->imageCount(), 5);
+    }
+
+    // Turned off with an opened page's images still queued: nothing more is asked for. Turned on again,
+    // every image is fetched.
+    void turningOffDropsAnOpenedPagesQueue() {
+        Fixture f;
+        f.server.holdResponses = true;
+        const auto page = f.save("/page", f.images({u"p1"_s, u"p2"_s}), 100);
+        f.save("/newest", f.images({u"n0"_s, u"n1"_s, u"n2"_s, u"n3"_s}), 200);
+        f.turnOn();
+        f.cache->cachePage(page);
+        QTRY_COMPARE(f.server.held.size(), 4);
+        f.cache->setEnabled(false);
+        QCOMPARE(f.cache->pendingDownloads(), 0);
+        f.cache->cachePage(page);
+        QCOMPARE(f.nam.images.size(), 4);
+        f.answerAll();
+        f.nam.images.clear();
+        f.cache->setEnabled(true);
+        QCOMPARE(f.cache->pendingDownloads(), 6);
+        QCOMPARE(f.cache->imageCount(), 0);
+        QVERIFY(f.settle());
+        QCOMPARE(f.nam.images, (QStringList{u"n0"_s, u"n1"_s, u"n2"_s, u"n3"_s, u"p1"_s, u"p2"_s}));
+        QCOMPARE(f.cache->imageCount(), 6);
+    }
+
+    // Moving each queued image to the front, or putting a new one there, went through the queue every time.
+    // The limit leaves room for a busy machine.
+    void openingAPageWithManyImagesStaysFast_data() {
+        QTest::addColumn<bool>("queued");
+        QTest::newRow("queued by a fill") << true;
+        QTest::newRow("new, behind a long fill") << false;
+    }
+
+    void openingAPageWithManyImagesStaysFast() {
+        QFETCH(bool, queued);
+        constexpr int kImages = 20000;
+        const auto html = [](QChar list) {
+            QString out;
+            for (int i = 0; i < kImages; ++i) out += u"<img src='/img/"_s + list + QString::number(i) + u".gif'>";
+            return out;
+        };
+        Fixture f;
+        f.server.holdResponses = true;
+        const auto page = f.save("/page", queued ? html(u'p') : QString(), 100);
+        f.save("/newest", queued ? u"<img src='/img/n0.gif'><img src='/img/n1.gif'><img src='/img/n2.gif'>"_s : html(u'n'), 200);
+        f.turnOn();
+        QCOMPARE(f.cache->pendingDownloads(), queued ? kImages + 3 : kImages);
+        if (!queued) f.store.setReadLaterContent(page, "Page", {}, html(u'p'));
+        QElapsedTimer timer;
+        timer.start();
+        f.cache->cachePage(page);
+        const auto elapsed = timer.elapsed();
+        qInfo("%lld ms", static_cast<long long>(elapsed));
+        QCOMPARE(f.cache->pendingDownloads(), queued ? kImages + 3 : 2 * kImages);
+        QCOMPARE(f.nam.images, (QStringList{u"n0"_s, u"n1"_s, u"n2"_s, u"p0"_s}));
+        QVERIFY2(elapsed < 3000, qPrintable(QString::number(elapsed)));
     }
 
     void readingOrRemovingAPageWhileAFillWaits_data() {

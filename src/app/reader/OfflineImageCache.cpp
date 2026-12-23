@@ -234,9 +234,15 @@ void OfflineImageCache::enqueue(std::optional<qint64> articleId, Mode mode) {
     if (!active() || !m_nam) return;
     if (mode == Mode::Fill && m_size >= m_limit) return;   // a fill never makes room
     const qint64 time = now();
-    int front = 0;   // a page being read goes before a fill, in its own order
-    if (mode == Mode::Evict)
+    // A page being read goes before a fill, in its own order. Its jobs are collected here and enter
+    // the queue together: moving them one by one takes quadratic time.
+    QList<Job> opened;
+    QHash<QString, qsizetype> fills;   // key -> place in the queue, of the fills not collected yet
+    qsizetype front = 0;               // the queue is all Evict jobs, then all Fill jobs
+    if (mode == Mode::Evict) {
         while (front < m_queue.size() && m_queue[front].mode == Mode::Evict) ++front;
+        for (qsizetype i = front; i < m_queue.size(); ++i) fills.insert(m_queue[i].key, i);
+    }
     qint64 rank = 0;
     m_store.savedPages([&](const Store::SavedPage& page) {
         const QList<QUrl> urls = pageImages(page);
@@ -256,13 +262,12 @@ void OfflineImageCache::enqueue(std::optional<qint64> articleId, Mode mode) {
                 if (mode != Mode::Evict) continue;
                 // Already on its way for a fill: it is now wanted by the page being read.
                 for (auto& job : m_running) if (job.key == key) { job.mode = mode; job.page = keys; }
-                for (qsizetype i = 0; i < m_queue.size(); ++i) {
-                    if (m_queue[i].key != key || m_queue[i].mode == Mode::Evict) continue;
-                    Job job = m_queue.takeAt(i);
+                if (const auto fill = fills.constFind(key); fill != fills.cend()) {
+                    Job job = m_queue[*fill];
                     job.mode = mode;
                     job.page = keys;
-                    m_queue.insert(front++, job);
-                    break;
+                    opened.append(job);
+                    fills.erase(fill);
                 }
                 continue;
             }
@@ -270,11 +275,17 @@ void OfflineImageCache::enqueue(std::optional<qint64> articleId, Mode mode) {
             if (failed != m_failedAt.cend() && time - *failed < m_retryDelayMs) continue;
             m_pending.insert(key);
             const Job job{page.accountId, url, referrer, key, mode, keys, mode == Mode::Fill ? time - ++rank : 0};
-            if (mode == Mode::Evict) m_queue.insert(front++, job);
+            if (mode == Mode::Evict) opened.append(job);
             else m_queue.append(job);
         }
         return true;
     }, articleId);
+    if (!opened.isEmpty()) {
+        QList<Job> queue = m_queue.first(front) + opened;
+        for (qsizetype i = front; i < m_queue.size(); ++i)
+            if (fills.contains(m_queue[i].key)) queue.append(m_queue[i]);
+        m_queue = queue;
+    }
     startNext();
 }
 
