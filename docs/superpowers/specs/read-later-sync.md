@@ -681,7 +681,11 @@ Every step may be the last one before the process dies.
   a hash of the machine and its path, and takes a new device id when that changes. A home folder shared
   by two systems takes a new id at each change.
 - **Shared unsent edits.** When a library is copied, both copies hold the same unsent edits. Those the
-  other copy has already sent, with the same content, count as sent before this one takes a new id.
+  other copy has already sent, with the same content, count as sent before this one takes a new id. Where
+  only a snapshot is left to compare with, they count up to the first one that it does not show. (Up to the
+  last one it shows was wrong, fixed in part 2: two copies that made different edits and then the same
+  removal lost the different ones on every device.) An edit that a later one replaced is no longer shown, so
+  it and those after it are sent once more under the new id, which the next point makes harmless.
 - **The same edit under two ids.** It still happens when a copy syncs before its original, and when two
   computers with copies of one library both turn sync on. Two merge rules, not in the prototype, make it
   harmless: the same note text twice is one note, not a conflict, and of a highlight's two origins every

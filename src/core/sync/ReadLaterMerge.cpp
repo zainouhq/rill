@@ -1528,11 +1528,11 @@ QJsonObject renumbered(QJsonObject op, const Renumbering& change) {
 }
 
 qsizetype sharedOps(const QList<QJsonObject>& ops, const Library& library) {
-    for (qsizetype n = ops.size(); n > 0; --n) {
-        const auto& op = ops.at(n - 1);
+    for (qsizetype n = 0; n < ops.size(); ++n) {
+        const auto& op = ops.at(n);
         const auto text = [&](const char* key) { return op.value(QLatin1String(key)).toString(); };
         const auto record = library.items.find(text("url"));
-        if (record == library.items.end()) continue;
+        if (record == library.items.end()) return n;
         const Record& r = record->second;
         const QString dot = text("dot"), type = text("type");
         const auto clock = op.value("hlc").toArray();
@@ -1563,9 +1563,9 @@ qsizetype sharedOps(const QList<QJsonObject>& ops, const Library& library) {
                        ? note != h->second.notes.end() && same(note->second.hlc) && note->second.text == text("text")
                        : removal != h->second.removals.end() && removal->second == ctxFrom(op.value("seen"));
         }
-        if (shared) return n;
+        if (!shared) return n;
     }
-    return 0;
+    return ops.size();
 }
 
 }
