@@ -180,8 +180,8 @@ also showed black text on white in Website with the desktop in dark mode.
 Keep RILL-77 open for the outstanding desktop observations.
 
 - On macOS, check physical dragging, full-screen Spaces and movement between
-  displays with different scales. The Linux-only headless CLI harness on
-  macOS is tracked in RILL-62.
+  displays with different scales. The headless CLI suite `tst_cli` runs there
+  too, and `scripts/check.sh` prints which of its checks were skipped and why.
 - On Windows, check physical title-bar dragging and the Explorer Snap flyout
   in an interactive session. Repeat the credential test in a disposable OS
   profile across sign-out. The automated test used synthetic targets under

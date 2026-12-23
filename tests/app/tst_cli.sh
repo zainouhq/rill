@@ -3,13 +3,32 @@
 set -euo pipefail
 app=$1
 opml=$2
-home=$(mktemp -d)
+macos=false
+[[ $(uname -s) != Darwin ]] || macos=true
+# On macOS the default library is under the home too: keep that short for the same reason as the runtime dir.
+if $macos; then home=$(mktemp -d /tmp/rill-home-XXXXXX); else home=$(mktemp -d); fi
 # A short runtime dir under /tmp whatever TMPDIR is, so the socket never needs the /tmp/rill-<uid> alias.
 run=$(mktemp -d /tmp/rill-cli-XXXXXX)
 trap 'rm -rf -- "$home" "$run"' EXIT
 export HOME="$home" XDG_RUNTIME_DIR="$run" XDG_CONFIG_HOME="$home/config"
 export XDG_DATA_HOME="$home/data" XDG_CACHE_HOME="$home/cache"
 unset DISPLAY WAYLAND_DISPLAY QT_QPA_PLATFORM OMARCHY_LOOK_SCREENSHOT
+
+skip() { echo "tst_cli: skipped on macOS: $1"; }
+
+if $macos; then
+    # Qt asks the system for the library, settings and cache folders here. That ignores HOME and the XDG
+    # variables, and follows only this one. Prove it with a query, which changes nothing, before anything else
+    # runs: otherwise the checks below would use the library of the person running them.
+    export CFFIXED_USER_HOME="$home"
+    mkdir -p "$home/Library/Application Support/rill"
+    echo "This is not a library." >"$home/Library/Application Support/rill/rill.db"
+    if [[ $("$app" status 2>&1) != *"file is not a database"* ]]; then
+        echo "tst_cli: Rill does not use the temporary home $home, stopping before it reaches a real library" >&2
+        exit 1
+    fi
+    rm -r -- "$home/Library"
+fi
 
 expect_result() {
     local expected=$1 message=$2 status=0 output
@@ -25,7 +44,11 @@ expect_result 1 "only one URL or OPML file" --import "$opml" --add https://examp
 expect_result 0 "Imported 3 feeds" --import "$opml"
 test -s "$home/feeds.db"
 expect_result 0 "3 skipped" "$opml"
-expect_result 1 "a display or running Rill instance is required"
+if $macos; then
+    skip "a launch without a display, because macOS always has one and the launch opens a window"
+else
+    expect_result 1 "a display or running Rill instance is required"
+fi
 # Qt removes some options itself, depending on the platform: the GUI parser catches the word after them.
 expect_result 2 "cannot be combined with status" -reverse status
 expect_result 2 "Unknown command: help" -reverse help
@@ -38,6 +61,10 @@ test "$status" = 1 && test ! -e "$home/missing" && test ! -s "$home/out" && test
 test "$("$app" --db "$home/feeds.db" articles --json)" = '{"command":"articles","items":[],"next":null,"version":1}'
 
 # Write commands open the library without a display, whatever QT_QPA_PLATFORM says, also in the packaged app.
+if $macos; then
+    skip "write commands with an invalid QT_QPA_PLATFORM, because they run on Cocoa and follow that variable"
+    unset QT_QPA_PLATFORM
+fi
 expect_result 1 "No article 999999" star 999999
 expect_result 0 "<opml" export --timeout 5
 # A save extracts the page with the bundled WebEngine and Readability, still without a display. Its own
@@ -103,21 +130,39 @@ def query(*args):
     assert result['version'] == 1 and result['command'] == args[0]
     return result
 
+# Apple's SQLite keeps the WAL files when the last writer closes, so Rill cannot remove them. Another SQLite
+# in Qt does not, so look at what the import above left.
+keeps_wal = sys.platform == 'darwin' and Path(path + '-wal').exists()
+def no_wal(library=path):
+    return not Path(library + '-wal').exists() and not Path(library + '-shm').exists()
+closed = Path(path).read_bytes()
 assert run('articles') == ''
 # A query on a closed library leaves no WAL files behind.
-assert not Path(path + '-wal').exists() and not Path(path + '-shm').exists()
+assert keeps_wal or no_wal()
 link = Path(path).with_name('link.db')
 link.symlink_to(path)
 assert subprocess.run([app, 'status', '--db', str(link)], capture_output=True).returncode == 0
-assert not Path(path + '-wal').exists() and not Path(path + '-shm').exists()
+assert keeps_wal or no_wal()
+assert no_wal(str(link))
 link.unlink()
-# Another read-only reader leaves empty WAL files. The next query removes them too.
-reader = sqlite3.connect(f'file:{path}?mode=ro', uri=True)
-reader.execute('SELECT count(*) FROM articles').fetchone()
-reader.close()
-assert Path(path + '-wal').exists()
-assert run('status') == 'Unread: 0\n'
-assert not Path(path + '-wal').exists() and not Path(path + '-shm').exists()
+if keeps_wal:
+    print("tst_cli: skipped on macOS: the removal of idle WAL files, because Apple's SQLite keeps them", flush=True)
+    # A copy without those files needs them for a moment. Queries still answer and change nothing in it.
+    copy = Path(path).with_name('copy.db')
+    copy.write_bytes(closed)
+    for _ in range(2):
+        p = subprocess.run([app, 'status', '--db', str(copy)], capture_output=True)
+        assert p.returncode == 0 and p.stdout == b'Unread: 0\n', p
+        assert copy.read_bytes() == closed
+else:
+    # Another read-only reader leaves empty WAL files. The next query removes them too.
+    reader = sqlite3.connect(f'file:{path}?mode=ro', uri=True)
+    reader.execute('SELECT count(*) FROM articles').fetchone()
+    reader.close()
+    assert Path(path + '-wal').exists()
+    assert run('status') == 'Unread: 0\n'
+    assert no_wal()
+assert Path(path).read_bytes() == closed
 
 # OPML keeps titles verbatim, including private addresses that differ from the canonical feed URL.
 opml = Path(path).with_name('private.opml')
@@ -532,24 +577,31 @@ assert cli('save', f'{base}/article.html').stdout.decode() == f'{saved["id"]}\te
 # other users could read it, in this process and in the ones that extract the page.
 assert js('save', f'{base}/article.html#part')['item']['id'] == saved['id']
 assert js('save', '--stdin', given=f'{base}/article.html#part'.encode())['item'] == saved
-secret = f'{base}/article.html?private=1'
+mark = f'private={os.getpid()}'   # not that of another run of this test
+secret = f'{base}/article.html?{mark}'
 p = subprocess.Popen([app, '--stdin', 'save', '--db', W, '--json'], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-p.stdin.write(secret[:-9].encode()); p.stdin.flush()
+p.stdin.write(secret[:-len(mark)].encode()); p.stdin.flush()
 time.sleep(0.5)   # the address is whole only once the input ends
-p.stdin.write(f'{secret[-9:]}\n'.encode()); p.stdin.close()
+p.stdin.write(f'{mark}\n'.encode()); p.stdin.close()
+def command_lines():
+    if sys.platform == 'darwin':   # no /proc
+        for line in subprocess.check_output(['/bin/ps', '-axww', '-o', 'pid=', '-o', 'args=']).splitlines():
+            pid, _, arguments = line.strip().partition(b' ')
+            yield int(pid), arguments
+    for path in Path('/proc').glob('[0-9]*/cmdline'):
+        try: yield int(path.parent.name), path.read_bytes()
+        except OSError: continue
 seen, own = [], 0
 while p.poll() is None:
-    for path in Path('/proc').glob('[0-9]*/cmdline'):   # none on macOS
-        try: arguments = path.read_bytes()
-        except OSError: continue
-        own += path.parent.name == str(p.pid) and b'--stdin' in arguments
-        if b'private=1' in arguments: seen.append(arguments)
+    for pid, arguments in command_lines():
+        own += pid == p.pid and b'--stdin' in arguments
+        if mark.encode() in arguments: seen.append(arguments)
     time.sleep(0.02)
 item = json.loads(p.stdout.read())['item']
 assert p.returncode == 0 and item['extracted'] is True and item['id'] != saved['id'], item
 assert js('save', secret)['item'] == item   # stored whole
 assert not seen, seen
-assert own or not Path('/proc/self/cmdline').exists(), 'the save was not looked at'
+assert own or sys.platform != 'darwin' and not Path('/proc/self/cmdline').exists(), 'the save was not looked at'
 
 # Import resolves a relative path against the caller; export writes OPML, and replaces a file only with --yes.
 work = Path(home, 'work'); work.mkdir()
@@ -784,8 +836,11 @@ assert js('unread', *pair)['changed'] >= 0 and set(pair) <= set(ids('--unread'))
 target, follow = pair
 assert 'No article with that ID' in cli('open', '999999', code=1).stderr.decode()
 assert cli('open', 'x', code=2)
-p = cli('open', target, code=1)   # this environment has no display
-assert b'no display' in p.stderr and lock_owner() is None and target in ids('--unread'), p
+if sys.platform == 'darwin':
+    print('tst_cli: skipped on macOS: open without a display, because macOS always has one and open starts a window', flush=True)
+else:
+    p = cli('open', target, code=1)   # this environment has no display
+    assert b'no display' in p.stderr and lock_owner() is None and target in ids('--unread'), p
 readlater = [a['id'] for a in js('accounts')['items'] if a['kind'] == 'readlater'][0]
 assert 'No article with that ID' in cli('open', target, '--account', readlater, code=1).stderr.decode()
 assert lock_owner() is None
@@ -856,8 +911,11 @@ bare = {k: v for k, v in os.environ.items() if k not in ('QT_QPA_PLATFORM', 'DIS
 shown = dict(bare, QT_QPA_PLATFORM='offscreen', QTWEBENGINE_CHROMIUM_FLAGS='--no-sandbox --disable-gpu')
 def run(env, *args):
     return subprocess.run([app, *args], env=env, capture_output=True, text=True, timeout=60)
-p = run(bare, '--db', path)
-assert p.returncode == 1 and 'display' in p.stderr, p
+if sys.platform == 'darwin':
+    print('tst_cli: skipped on macOS: a damaged library without a display, because macOS always has one and shows the error window', flush=True)
+else:
+    p = run(bare, '--db', path)
+    assert p.returncode == 1 and 'display' in p.stderr, p
 p = run(shown, '--db', path, '--import', opml)
 assert p.returncode == 2 and 'Cannot open database' in p.stderr, p
 log = path + '.log'
