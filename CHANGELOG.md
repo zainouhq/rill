@@ -14,5 +14,5 @@ The first release.
 ### Good to know
 
 - **Linux:** the AppImage needs x86-64, glibc 2.39 or newer, as in Ubuntu 24.04, and Wayland or X11. On Omarchy and Arch Linux, install the package, which updates when you install the next one.
-- **macOS:** the app needs macOS 14.4 or newer and runs on Apple silicon and Intel. It is signed by Zainou s. r. o. and notarized by Apple. It is newer than the Linux version and not yet fully checked by hand. The browser extension works only on Linux.
+- **macOS:** the app needs macOS 14.4 or newer and runs on Apple silicon and Intel. It is signed by Zainou s. r. o. and notarized by Apple. The browser extension works only on Linux.
 - **Windows:** there is no download yet. You can [build Rill from source](docs/building.md#windows-11-x64).

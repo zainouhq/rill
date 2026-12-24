@@ -1,0 +1,189 @@
+* { box-sizing: border-box }
+body, h1, h2, h3, p { margin: 0 }
+body { font: 17px/1.5 Park, sans-serif }
+img { width: 100%; display: block }
+button, a { color: inherit; font: inherit; cursor: pointer; touch-action: manipulation }
+button { padding: 0; border: 0; background: none; text-align: inherit }
+a { text-decoration: none }
+button:focus-visible, a:focus-visible, select:focus-visible, summary:focus-visible { outline: 3px solid currentColor; outline-offset: 3px }
+a:not(.pill):hover { text-decoration: underline; text-underline-offset: .22em }
+.pill, .brand, .topbar, .end, .links, .controls, .controls button { display: flex; align-items: center }
+.topbar, .end { justify-content: space-between; font-weight: 550; font-size: clamp(14px,1.3vw,19px) }
+.brand { gap: .45em; font-weight: 650 }
+.brand svg { height: 1.15em; width: 1.15em }
+.links { gap: clamp(1.2em,3.2vw,3.5em) }
+.pill { display: inline-flex; gap: .65em; font-weight: 650; padding: .9em 1.5em; border-radius: 100px; line-height: 1.2 }
+.pill svg { width: 1.2em; height: 1.2em }
+.pill:hover { filter: brightness(1.12) }
+.controls button { justify-content: center; min-height: 46px; gap: .6em }
+kbd { font: 550 .92em Park, sans-serif; display: inline-block; padding: .2em .5em; border: 1px solid; border-bottom-width: 3px; border-radius: 5px }
+.controls button:active kbd, .controls button.hit kbd { transform: translateY(2px); border-bottom-width: 1px; margin-bottom: 2px }
+dialog { width: min(91%, 530px); border-radius: 12px; color: #173a32; background: #fffaf0; padding: 32px; border: none; margin: auto; font: 16px/1.5 Park, sans-serif }
+dialog::backdrop { background: #091a19ac }
+dialog h2 { font: 650 34px/1.15 Park, sans-serif; margin-bottom: 14px; letter-spacing: -.05em }
+dialog button { float: right; font-size: 24px; padding: 0 8px }
+dialog h3 { margin-top: 20px; font-size: 19px }
+@media (max-width: 600px) {
+  .end { gap: 18px; flex-wrap: wrap }
+  .topbar { font-size: 14px }
+}
+@font-face { font-family: Park; src: url(fonts/national-park.woff2); font-weight: 200 800 }
+@font-face { font-family: Caslon; src: url(fonts/libre-caslon-italic.woff2); font-style: italic }
+@font-face { font-family: Caslon; src: url(fonts/libre-caslon.woff2) }
+html { background: #e4ebdd; color-scheme: light dark }
+/* ink: text, river and lake. on: anything set on ink. paper: keys, the article and the current bend. */
+.map { --ground: #e4ebdd; --ink: #17375e; --on: #fff; --paper: #fff; --c0: #e8826b; --c1: #e3b23c; --c2: #8db48e; --c3: #b9a2cf; --c4: #8cc0d6; --c5: #f0b8a0; --c6: #6fa8a0; --edge: #33413f; --u: calc(100vw / 1440); --mark: color-mix(in srgb, var(--c1) 52%, var(--paper)); --mark-ink: var(--ink); --min: 14.5px; position: relative; overflow: hidden; background: var(--ground); color: var(--ink); font: 500 max(var(--min), calc(21 * var(--u)))/1.5 Park, sans-serif }
+/* In dark mode the page wears Jade Horse until the visitor picks a theme. Same values as in page.js. */
+@media (prefers-color-scheme: dark) {
+  html { background: #142620 }
+  .map:not([data-picked]) { --ground: #142620; --ink: #f0faf4; --on: #142620; --paper: #203b31; --edge: #142620; --c0: #d88d91; --c1: #c5cc91; --c2: #8bcbb1; --c3: #b7a1c8; --c4: #96b7d0; --c5: #d2ab8d; --c6: #86c7c5; --mark: var(--c1); --mark-ink: #142620 }
+}
+.map h1, .map h2 { font-weight: 800; letter-spacing: -.025em; line-height: .98; text-wrap: balance }
+.map h1 { font-size: calc(106 * var(--u)) }
+.map h2 { font-size: calc(68 * var(--u)); margin-bottom: .42em }
+.map .topbar { font-size: max(var(--min), calc(19 * var(--u))) }
+.map .pill { background: var(--ink); color: var(--on); border-radius: 10px }
+.map section { position: relative }
+.map .band { display: block; position: absolute; inset: 0 0 auto; width: 100%; pointer-events: none }
+.map kbd { background: var(--paper); color: var(--ink); font: 700 1.05em/1.5 Park, sans-serif; min-width: 2.1em; text-align: center; padding: .3em .55em; border-radius: 7px; border-color: var(--ink) }
+.map .controls { gap: 1.3em; font-weight: 600 }
+.map .controls button { white-space: nowrap }
+.text-link { text-decoration: underline; text-underline-offset: .22em; font-weight: 600 }
+
+.channel, .current { fill: none; stroke-linejoin: round }
+.current { stroke: var(--paper); stroke-width: 44; stroke-linecap: round }
+.bend .on { stop-color: var(--on) }
+.bend .ink { stop-color: var(--ink) }
+.bend text { font: italic 23px Caslon, serif; text-anchor: middle; dominant-baseline: central; transition: opacity .3s }
+.bend .sign { fill: var(--on); display: none }
+.bend.unread .dot, .bend.starred .star, .bend.saved .flag { display: block }
+.bend:not(.unread) text { opacity: .6 }
+.bend.now text { opacity: 1 }
+.bend .under { fill: var(--ink) }
+
+.shot { border: 2px solid var(--ink); border-radius: 10px; overflow: hidden; background: var(--ink); color: var(--on) }
+.wears { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .3em 1.6em; padding: .55em 1.1em; font-size: max(var(--min), calc(18 * var(--u))) }
+.wears div { display: flex; flex-wrap: wrap; gap: 4px; margin-left: -8px }
+.wears button { width: 44px; height: 44px; display: grid; place-items: center; border-radius: 50% }
+.wears button:before { content: ''; width: 26px; height: 26px; border-radius: 50%; background: linear-gradient(135deg, var(--one) 50%, var(--two) 50%); box-shadow: 0 0 0 1px var(--on) }
+.wears button[aria-pressed=true]:before { box-shadow: 0 0 0 3px var(--ink), 0 0 0 5px var(--on) }
+
+.board { display: grid; grid-template-columns: repeat(41, 1fr); row-gap: calc(9 * var(--u)); margin: 1.5em 0 1em }
+.board > * { grid-column: span 4; margin-right: calc(9 * var(--u)); aspect-ratio: 1.02; border-radius: 9px; font: 700 max(var(--min), calc(27 * var(--u)))/1 Park, sans-serif; display: grid; place-items: center; text-align: center }
+.board button { background: var(--paper); border: 2px solid var(--ink); border-bottom-width: 6px }
+.board span { border: 1.5px dashed var(--ink); opacity: .38; font-weight: 500 }
+.board .r2 { grid-column: 2 / span 4 }
+.board .r3 { grid-column: 4 / span 4 }
+.board button:hover { background: color-mix(in srgb, var(--c4) 40%, var(--paper)) }
+.board button:is([aria-pressed=true], :active) { background: var(--ink); color: var(--on); border-bottom-width: 2px; padding-top: 4px }
+.does { font-size: max(22px, calc(36 * var(--u))); font-weight: 800; letter-spacing: -.02em; line-height: 1.2; min-height: 1.2em; margin-bottom: .5em }
+
+.pane { background: var(--paper); border: 2px solid var(--ink); border-radius: 10px; margin-top: 1.5em; position: relative; font: max(var(--min), calc(19 * var(--u)))/1.6 Caslon, serif }
+.pane header { border-bottom: 1px solid color-mix(in srgb, var(--ink) 30%, transparent); display: flex; flex-wrap: wrap; gap: .3em 1.5em; padding: .5em 1.3em; font: 600 max(var(--min), calc(18 * var(--u)))/1.4 Park, sans-serif }
+.pane header button { display: flex; align-items: center; gap: .6em; min-height: 44px }
+.pane .story { padding: 1.4em 1.4em 1em; position: relative }
+.pane h3 { font: 400 1.75em/1.15 Caslon, serif; letter-spacing: -.02em; margin-bottom: .55em }
+.pane p { margin-bottom: .85em; max-width: 27em }
+.pane.feed .full { display: none }
+.pane:not(.feed) .cut { display: none }
+.map mark { color: var(--mark-ink); background: var(--mark); padding: .1em .12em; margin: 0 -.12em; border-radius: 3px; -webkit-box-decoration-break: clone; box-decoration-break: clone; cursor: pointer }
+.map mark:focus-visible, .map textarea:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px }
+.note { font: italic .95em/1.35 Caslon, serif }
+.note textarea { width: 100%; height: 4.4em; resize: none; font: inherit; color: inherit; background: var(--ground); border: 1px solid var(--ink); border-radius: 5px; padding: .3em .5em }
+.pen { position: absolute; z-index: 5; display: flex; align-items: center; gap: .6em; background: var(--ink); color: var(--on); font: 650 17px/1 Park, sans-serif; padding: 8px 14px 8px 8px; border-radius: 9px; white-space: nowrap; box-shadow: 0 0 0 2px var(--on) }
+.pen[hidden] { display: none }
+
+.facts { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 1em 2em; font-size: max(var(--min), calc(18 * var(--u))); line-height: 1.45 }
+.facts strong { display: block; font-weight: 750 }
+.map :is(.facts, .install p) a { text-decoration: underline; text-underline-offset: .22em }
+.later .shot img { height: auto }
+
+.lake { color: var(--on) }
+.lake .links { justify-content: center; flex-wrap: wrap; gap: .4em 2.2em; margin-top: 1.8em; font-size: max(var(--min), calc(18 * var(--u))); font-weight: 600 }
+.lake .tick { width: 2.2em; margin: 0 auto .8em; display: block }
+.lake .pill { background: var(--on); color: var(--ink) }
+.kept[hidden] { display: none }
+.kept em { font-family: Caslon, serif }
+.hud { position: fixed; z-index: 10; left: 50%; bottom: 22px; transform: translateX(-50%); max-width: calc(100vw - 28px); display: flex; align-items: center; gap: .8em; background: var(--ink); color: var(--on); padding: 9px 18px 9px 10px; border-radius: 12px; box-shadow: 0 0 0 2px var(--on); font-weight: 600; font-size: 18px; line-height: 1.3; visibility: hidden; pointer-events: none }
+.hud kbd[hidden] { display: none }
+.hud kbd[hidden] + span { padding-left: 8px }
+.hud.up { visibility: visible }
+.hud button { pointer-events: auto; text-decoration: underline; text-underline-offset: .2em; min-height: 32px }
+.map dialog { font: 500 17px/1.45 Park, sans-serif; background: var(--paper); color: var(--ink); border-radius: 10px }
+.map dialog h2 { font: 800 34px/1.1 Park, sans-serif; letter-spacing: -.02em }
+.map .install { width: min(94vw, 640px); max-height: 92vh; overflow: auto }
+.install section { display: grid; grid-template-columns: 1fr auto; gap: .3em 1em; align-items: center; padding: 16px 0; border-top: 1px solid color-mix(in srgb, var(--ink) 22%, transparent) }
+.install h2 { margin-bottom: 18px }
+.install h3 { margin: 0; font-size: 20px; font-weight: 800 }
+.install .pill { padding: .7em 1.1em; white-space: nowrap }
+.install small { font-size: .85em; font-weight: 500 }
+.install section p { grid-column: 1 / -1 }
+.install > p { border-top: 1px solid color-mix(in srgb, var(--ink) 22%, transparent); padding-top: 16px }
+.map .every-key { width: min(94vw, 1080px); max-height: 88vh; overflow: auto }
+.every-key .groups { columns: 3 290px; column-gap: 40px; margin-top: 22px }
+.every-key section { break-inside: avoid; margin-bottom: 24px }
+.every-key h3 { margin: 0 0 6px; font-size: 19px; font-weight: 800 }
+.every-key dl { margin: 0 }
+.every-key dl div { display: flex; justify-content: space-between; gap: 14px; padding: 5px 0; border-top: 1px solid color-mix(in srgb, var(--ink) 22%, transparent) }
+.every-key dt { order: 2; font-weight: 700; text-align: right; flex: 0 0 auto; max-width: 48% }
+.every-key dd { margin: 0 }
+
+@media (min-width: 1000px) {
+  .map { height: calc(6980 * var(--u)) }
+  .map .small { display: none }
+  .map > section, .map > header { position: absolute; left: calc(80 * var(--u)); right: calc(80 * var(--u)) }
+  .map > header { top: calc(34 * var(--u)); justify-content: flex-start; gap: calc(64 * var(--u)) }
+  .hero { top: calc(150 * var(--u)) }
+  .hero > * { max-width: calc(610 * var(--u)) }
+  .hero p { margin: 1.3em 0 1.4em; max-width: calc(510 * var(--u)) }
+  .hero .hint { margin: 1.3em 0 0 }
+  .hero .go { display: flex; align-items: center; gap: 1.8em }
+  .app { top: calc(945 * var(--u)) }
+  .app .shot { margin: auto; width: calc(1200 * var(--u)) }
+  .wears { flex-wrap: nowrap; white-space: nowrap }
+  .wears div { flex-wrap: nowrap; gap: 0 }
+  .wears button { width: calc(38 * var(--u)) }
+  .wears button:before { width: calc(24 * var(--u)); height: calc(24 * var(--u)) }
+  .bring { top: calc(2010 * var(--u)); padding-left: calc(690 * var(--u)) }
+  .keys { top: calc(2730 * var(--u)); padding-right: calc(500 * var(--u)) }
+  .keys > p { max-width: calc(690 * var(--u)) }
+  .keep { top: calc(3830 * var(--u)); padding-left: calc(600 * var(--u)) }
+  .keep h2 { font-size: calc(62 * var(--u)); text-wrap: wrap }
+  .pane .story { min-height: calc(430 * var(--u)); padding-right: 35% }
+  .pane .note { position: absolute; right: 1.2em; width: 28% }
+  .later { top: calc(5350 * var(--u)); padding-right: calc(555 * var(--u)) }
+  .later .shot { margin: 1.3em 0 }
+  .lake { top: calc(6485 * var(--u)); text-align: center }
+  .lake p { max-width: 36em; margin: 0 auto 1.4em }
+}
+@media (max-width: 999px) {
+  .map { --min: 17px }
+  .map .wide { display: none }
+  .map .band { position: static; margin: 34px 0 }
+  .map > header, .map > section { padding: 0 6% }
+  .map > header { padding-top: 22px }
+  .map h1 { font-size: clamp(50px, 15.6vw, 108px) }
+  .map h2 { font-size: clamp(37px, 10.5vw, 74px) }
+  .map .hero { padding-top: 44px }
+  .hero p { margin: 1.2em 0 1.4em }
+  .hero .go { display: flex; flex-wrap: wrap; gap: 14px 26px }
+  .map .app { margin-top: -96px }
+  .app .shot { width: min(86%, 430px); margin: auto }
+  .map .bring { padding-top: 62px }
+  .board { row-gap: 7px }
+  .board > * { margin-right: 4px; aspect-ratio: .76; border-radius: 6px }
+  .board button { border-width: 1.5px; border-bottom-width: 4px }
+  .does { min-height: 2.4em }
+  .pane .story { padding: 1.1em 1.1em .5em }
+  .pane .note { margin: -.3em 0 1.1em 1.4em }
+  .later .shot { width: min(100%, 430px); margin: 1.6em auto }
+  .map .lake { background: var(--ink); text-align: center; padding: 34px 8% 90px; margin-top: -36px }
+  .lake p { margin-bottom: 1.4em }
+}
+@media (max-width: 600px) {
+  .topbar .links a:nth-child(n+3) { display: none }
+  .facts, .install section { grid-template-columns: 1fr }
+  .install .pill { justify-self: start }
+  .map .install { padding: 24px }
+}
+@media (prefers-reduced-motion: reduce) { .bend text { transition: none !important } }
