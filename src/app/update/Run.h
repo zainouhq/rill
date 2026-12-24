@@ -30,6 +30,7 @@ inline QString versionOf(const QString& program, const std::atomic<bool>& cancel
     return output.sliced(5);
 }
 
+#ifndef Q_OS_WIN
 // Starts `program` once this process has ended.
 inline bool startAfterExit(const QString& program, const QStringList& arguments) {
     QProcess process;
@@ -44,3 +45,4 @@ inline bool startAfterExit(const QString& program, const QStringList& arguments)
     process.setStandardErrorFile(QProcess::nullDevice());
     return process.startDetached();
 }
+#endif

@@ -115,6 +115,10 @@ int main(int argc, char* argv[]) {
         QCoreApplication app(argc, argv);
         return rejectUnknownCommand(word);
     }
+#ifdef Q_OS_WIN
+    // Before 24H2, Windows ignores data/windows/rill.manifest and opens a console for a launch from the Start menu.
+    if (DWORD ids[2]; GetConsoleProcessList(ids, 2) == 1) FreeConsole();
+#endif
 #ifdef Q_OS_LINUX
     // Allow imports and command help over SSH without a display server.
     const bool headless = qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM") && qEnvironmentVariableIsEmpty("DISPLAY")

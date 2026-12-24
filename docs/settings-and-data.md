@@ -46,15 +46,18 @@ Rill fills in the address and waits for you to choose the account.
 
 ## Updates
 
-The AppImage and the macOS download update themselves. Shortly after it starts and then once a day, Rill asks
-downloads.zainou.com for the newest version. It downloads a newer one in the background, usually only the few
-megabytes that changed, and checks that Zainou signed it. **Restart to update** in the window or in Settings →
-General opens it. Without a restart, the next start does. Your library, accounts and settings stay as they are.
+The AppImage, the macOS download and the Windows download update themselves. Shortly after it starts and then
+once a day, Rill asks downloads.zainou.com for the newest version. It downloads a newer one in the background, on
+Linux and macOS usually only the few megabytes that changed, and checks that Zainou signed it. **Restart to
+update** in the window or in Settings → General opens it. Without a restart, the next start does. Your library,
+accounts and settings stay as they are.
 
 Turn off **Automatic updates** in Settings → General to have Rill look only when you choose **Check for
 updates**. If Rill can't write to the folder it is in, it says so and offers the download page. It does the same if
 a version can't be installed, and tries that version again after a week or when you choose **Check for updates**.
-On macOS, an update waits until the last window closes if you have several libraries open.
+On macOS and Windows, an update waits until the last window closes if you have several libraries open.
+
+On Windows, remove Rill in **Settings → Apps**. Your library, accounts and settings stay.
 
 A package updates with your system, and a build of your own when you rebuild it. Neither has these settings.
 
