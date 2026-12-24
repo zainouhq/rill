@@ -17,11 +17,11 @@
 #include <QTimer>
 #include <QtQml>
 #include <QtQml/qqmlextensionplugin.h>
-#include <cstdio>
 #include <optional>
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
 #include <shellapi.h>
+#include "OwnConsole.h"
 #endif
 #include "AppController.h"
 #include "FaviconFetcher.h"
@@ -117,12 +117,7 @@ int main(int argc, char* argv[]) {
         return rejectUnknownCommand(word);
     }
 #ifdef Q_OS_WIN
-    // Before 24H2, Windows ignores data/windows/rill.manifest and opens a console for a launch from the Start menu.
-    // Its handles must not stay behind for the programs that Rill starts.
-    if (DWORD ids[2]; GetConsoleProcessList(ids, 2) == 1) {
-        for (FILE* stream : {stdin, stdout, stderr}) (void)std::freopen("NUL", stream == stdin ? "r" : "w", stream);
-        FreeConsole();
-    }
+    leaveOwnConsole();
 #endif
 #ifdef Q_OS_LINUX
     // Allow imports and command help over SSH without a display server.
