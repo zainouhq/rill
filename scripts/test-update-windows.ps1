@@ -169,8 +169,13 @@ try {
     Install-Old
     $setup = Start-Process "$work\$file" "/S /D=$folder" -PassThru
     Wait-Until 'the installer' { Test-Path "$folder\setup" }
-    $second = Start-Process "$work\$file" "/S /D=$folder" -Wait -PassThru
-    $removed = Start-Process "$folder\uninstall-rill.exe" "/S _?=$folder" -Wait -PassThru
+    # -Wait returns up to a second late, and the first one would be done by then. ExitCode needs the handle.
+    $second = Start-Process "$work\$file" "/S /D=$folder" -PassThru
+    [void]$second.Handle
+    $removed = Start-Process "$folder\uninstall-rill.exe" "/S _?=$folder" -PassThru
+    [void]$removed.Handle
+    $second.WaitForExit()
+    $removed.WaitForExit()
     if ($setup.HasExited) { Fail 'the first installer ended too soon to test a second one' }
     if ($second.ExitCode -ne 2 -or $removed.ExitCode -ne 2) { Fail 'two setups ran at once' }
     $setup.WaitForExit()
