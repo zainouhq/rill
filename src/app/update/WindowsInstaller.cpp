@@ -47,7 +47,7 @@ public:
             error = QStringLiteral("the installer failed");
         else if (versionOf(m_part + Program, m_cancelled) != version)
             error = QStringLiteral("the new version does not start on this computer");
-        else if (QDir(m_new).removeRecursively(); !rename(m_part, m_new))
+        else if (discardNew(); !rename(m_part, m_new))
             error = QStringLiteral("cannot write in Rill's folder");
         QDir(m_part).removeRecursively();
         if (error.isEmpty()) QFile::remove(file);
@@ -60,21 +60,23 @@ public:
         const auto ready = number(m_new);
         if (ready > QVersionNumber::fromString(rill::version())) return ready.toString();
         if (m_cancelled) return {};
-        for (const QString& folder : {m_part, m_new, m_folder + "/old"}) QDir(folder).removeRecursively();
+        discardNew();
+        for (const QString& folder : {m_part, m_folder + "/old"}) QDir(folder).removeRecursively();
         QFile::remove(downloadPath());
         return {};
     }
     // rill-swap.exe checks what can change until this process is gone, such as another open Rill.
     QString finish(const QString&) override {
         m_cancelled = false;
-        const QString version = versionOf(m_new + Program, m_cancelled);     // another process may have prepared a newer one
+        // Another process may have prepared a newer one. Without an answer, Rill only opens again.
+        const QString version = versionOf(m_new + Program, m_cancelled, QDeadlineTimer(10000));
         if (version.isEmpty() && !m_reopen) return QStringLiteral("the prepared version is gone");
         // A copy, because the original is in the folder to be renamed.
         const QString swap = m_work + "/rill-swap.exe";
         QDir().mkpath(m_work);
         QFile::remove(swap);
         QFile::copy(m_folder + Swap, swap);
-        QStringList arguments{QString::number(QCoreApplication::applicationPid()), native(m_folder), version};
+        QStringList arguments{QString::number(QCoreApplication::applicationPid()), native(m_folder), QStringLiteral("new"), version};
         if (m_reopen) arguments << QStringLiteral("--start") << m_arguments;
         return QProcess::startDetached(swap, arguments, m_folder) ? QString() : QStringLiteral("cannot start rill-swap.exe");
     }
@@ -90,6 +92,13 @@ private:
     static QString native(const QString& path) { return QDir::toNativeSeparators(path); }
     QVersionNumber number(const QString& folder) const {
         return QVersionNumber::fromString(versionOf(folder + Program, m_cancelled));
+    }
+    // By another name first: what is left if this is cut off must not look complete.
+    void discardNew() const {
+        const QString gone = m_work + "/gone";
+        QDir(gone).removeRecursively();
+        QDir().rename(m_new, gone);
+        QDir(gone).removeRecursively();
     }
     // A virus scanner can keep files that were just written open for a moment.
     bool rename(const QString& from, const QString& to) const {
@@ -117,6 +126,6 @@ std::shared_ptr<Installer> windowsInstaller(const QString& folder, const QByteAr
 std::shared_ptr<Installer> installerForThisCopy(const QByteArray& publicKey) {
     // FOLDER/app/bin/rill.exe, with the uninstaller in FOLDER
     QDir folder(QFileInfo(QCoreApplication::applicationFilePath()).canonicalPath());
-    if (!folder.cdUp() || folder.dirName() != u"app" || !folder.cdUp() || !folder.exists(QStringLiteral("uninstall.exe"))) return nullptr;
+    if (!folder.cdUp() || folder.dirName() != u"app" || !folder.cdUp() || !folder.exists(QStringLiteral("uninstall-rill.exe"))) return nullptr;
     return windowsInstaller(folder.path(), publicKey);
 }

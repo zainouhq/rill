@@ -1,7 +1,8 @@
 // Windows does not replace a program that runs, so this puts the new version in place once Rill has quit:
-//   rill-swap PID FOLDER VERSION [--start ARGUMENT...]
-// FOLDER holds app, the installed version, and new, the prepared one. They change places by renaming, which either
-// happens or does not. PID is the Rill to wait for, or 0. --start opens Rill afterwards, whichever version it is then.
+//   rill-swap PID FOLDER PREPARED VERSION [--start ARGUMENT...]
+// FOLDER holds app, the installed version, and PREPARED, the name of the new one's folder: new from an update and setup
+// from the installer. They change places by renaming, which either happens or does not. An empty VERSION changes
+// nothing. PID is the Rill to wait for, or 0. --start opens Rill afterwards, whichever version it is then.
 // Exit code: 0 for the new version, 3 if another Rill of this folder is open, 1 if something else is in the way.
 // The installer runs it too. It uses neither Qt nor a runtime library, because it runs from another folder than theirs.
 #include "OpenMark.h"
@@ -12,6 +13,7 @@ namespace fs = std::filesystem;
 
 namespace {
 constexpr int Done = 0, Failed = 1, Open = 3;
+constexpr wchar_t Uninstaller[] = L"uninstall-rill.exe";
 constexpr ULONGLONG Patience = 15000;     // the browser engine's processes end after Rill, and virus scanners look at new files
 
 bool move(const fs::path& from, const fs::path& to) { return MoveFileExW(from.c_str(), to.c_str(), 0); }
@@ -37,6 +39,13 @@ void clear(const fs::path& path) {
     fs::remove_all(path, ignored);
 }
 
+// By another name first: what is left if this is cut off must not look complete.
+void discard(const fs::path& path, const fs::path& old) {
+    clear(old);
+    move(path, old);
+    clear(old);
+}
+
 void setVersion(const fs::path& folder, const std::wstring& version) {
     // The entry in Settings > Apps, which the installer named after the folder.
     const std::wstring entry = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\" + folder.filename().wstring();
@@ -47,24 +56,28 @@ void setVersion(const fs::path& folder, const std::wstring& version) {
     RegCloseKey(key);
 }
 
-int swap(const fs::path& folder, const std::wstring& version) {
-    const fs::path app = folder / L"app", prepared = folder / L"new", old = folder / L"old";
-    if (!isThere(prepared / L"bin" / L"rill.exe")) return Failed;
+int swap(const fs::path& folder, const fs::path& prepared, const std::wstring& version) {
+    const fs::path app = folder / L"app", old = folder / L"old";
+    // One at a time: two libraries can close together, or Rill while the installer waits for that. Windows frees this
+    // when the process ends.
+    const HANDLE turn = CreateMutexW(nullptr, FALSE, (openMark(folder.wstring()) + L"|swap").c_str());
+    WaitForSingleObject(turn, 2 * Patience);
     for (const ULONGLONG end = GetTickCount64() + Patience;; Sleep(200)) {
+        if (!isThere(prepared / L"bin" / L"rill.exe")) return Failed;
         if (isOpen(folder.wstring())) return Open;
+        // Without app, an earlier swap was cut off halfway, and old may be the only version there is.
+        if (isThere(app)) clear(old);
         if (!isRunning(app) && !isRunning(prepared)) {
-            // Without app, an earlier swap was cut off halfway, and old may be the only version there is.
-            if (isThere(app)) {
-                clear(old);
-                move(app, old);
-            }
+            if (isThere(app)) move(app, old);
             if (!isThere(app) && move(prepared, app)) break;
             if (!isThere(app)) move(old, app);
         }
         if (GetTickCount64() > end) return Failed;
     }
     setVersion(folder, version);
+    CopyFileW((app / Uninstaller).c_str(), (folder / Uninstaller).c_str(), FALSE);
     clear(old);         // otherwise at the next start
+    if (prepared.filename() != L"new") discard(folder / L"new", old);      // an update that was ready before
     return Done;
 }
 
@@ -82,7 +95,7 @@ std::wstring quoted(const std::wstring& argument) {
 }
 
 int wmain(int argc, wchar_t* argv[]) {
-    if (argc < 4) return Failed;
+    if (argc < 5) return Failed;
     const fs::path folder = argv[2];
     SetCurrentDirectoryW(folder.c_str());      // the one from Rill may be in app, which could not be renamed then
     if (const DWORD pid = wcstoul(argv[1], nullptr, 10)) {
@@ -92,11 +105,11 @@ int wmain(int argc, wchar_t* argv[]) {
             if (ended != WAIT_OBJECT_0) return Open;
         }
     }
-    const int result = swap(folder, argv[3]);
-    if (argc < 5 || std::wstring(argv[4]) != L"--start") return result;
+    const int result = *argv[4] ? swap(folder, folder / argv[3], argv[4]) : Failed;
+    if (argc < 6 || std::wstring(argv[5]) != L"--start") return result;
     const std::wstring program = (folder / L"app" / L"bin" / L"rill.exe").wstring();
     std::wstring line = quoted(program);
-    for (int i = 5; i < argc; ++i) line += L' ' + quoted(argv[i]);
+    for (int i = 6; i < argc; ++i) line += L' ' + quoted(argv[i]);
     STARTUPINFOW startup{};
     startup.cb = sizeof startup;
     PROCESS_INFORMATION process;

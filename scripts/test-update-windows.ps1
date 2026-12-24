@@ -73,8 +73,9 @@ function Wait-Updated {
     Wait-Until 'the swap' { (Test-Path "$folder\app") -and -not (Test-Path "$folder\new") -and -not (Test-Path "$folder\old") } 40
     if ((Get-Version) -ne $new) { Fail "the installed version is $(Get-Version)" }
     if ((Get-ItemProperty $entry).DisplayVersion -ne $new) { Fail 'Settings > Apps shows the old version' }
-    $files = { param($at) Get-ChildItem $at -Recurse -File | ForEach-Object { $_.FullName.Substring($at.Length) + ' ' + (Get-FileHash $_.FullName).Hash } }
+    $files = { param($at) Get-ChildItem $at -Recurse -File -Exclude uninstall-rill.exe | ForEach-Object { $_.FullName.Substring($at.Length) + ' ' + (Get-FileHash $_.FullName).Hash } }
     if (Compare-Object (& $files "$work\stage-$new") (& $files "$folder\app")) { Fail 'the installed files are not those of the new version' }
+    if ((Get-FileHash "$folder\uninstall-rill.exe").Hash -ne (Get-FileHash "$folder\app\uninstall-rill.exe").Hash) { Fail 'the uninstaller is the old one' }
 }
 
 Add-Type @'
@@ -211,13 +212,13 @@ try {
     'Restarted into the new version'
 
     # Uninstalling refuses while Rill is open, and leaves the library.
-    $removed = Start-Process "$folder\uninstall.exe" "/S _?=$folder" -Wait -PassThru
+    $removed = Start-Process "$folder\uninstall-rill.exe" "/S _?=$folder" -Wait -PassThru
     if (-not $removed.ExitCode -or -not (Test-Path $app)) { Fail 'uninstalled an open Rill' }
     Close-Rill $rill
     Wait-Updated
-    $removed = Start-Process "$folder\uninstall.exe" "/S _?=$folder" -Wait -PassThru
+    $removed = Start-Process "$folder\uninstall-rill.exe" "/S _?=$folder" -Wait -PassThru
     if ($removed.ExitCode) { Fail 'cannot uninstall' }
-    Remove-Item "$folder\uninstall.exe" -ErrorAction SilentlyContinue
+    Remove-Item "$folder\uninstall-rill.exe" -ErrorAction SilentlyContinue
     Remove-Item $folder
     foreach ($left in $shortcut, $entry) { if (Test-Path $left) { Fail "uninstalling leaves $left" } }
     if (-not (Test-Path $library) -or -not (Test-Path "$env:LOCALAPPDATA\rill\rill.conf")) { Fail 'uninstalling removed the library or the settings' }
@@ -226,9 +227,9 @@ try {
     foreach ($variable in $profileNames) { [Environment]::SetEnvironmentVariable($variable, $profileBefore[$variable]) }
     $env:PATH = $path
     foreach ($process in @($windows) + $server) { if ($process -and -not $process.HasExited) { $process.Kill(); $process.WaitForExit() } }
-    if (Test-Path "$folder\uninstall.exe") {
+    if (Test-Path "$folder\uninstall-rill.exe") {
         Start-Sleep 2
-        Start-Process "$folder\uninstall.exe" '/S' -Wait
+        Start-Process "$folder\uninstall-rill.exe" '/S' -Wait
     }
     Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 }

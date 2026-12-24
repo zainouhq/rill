@@ -55,6 +55,7 @@ VIAddVersionKey LegalCopyright "Copyright (c) 2026 Peter Baricic. MIT License."
 !define APPS "Software\Microsoft\Windows\CurrentVersion\Uninstall"
 Var Prepare
 Var Folder       ; its name without the path
+Var Target       ; where the files go
 
 !macro StopWith MESSAGE
     SetErrorLevel 2
@@ -76,10 +77,10 @@ FunctionEnd
 
 Section
     ${If} $Prepare = 1
-        SetOutPath "$INSTDIR"
+        StrCpy $Target "$INSTDIR"
     ${Else}
         ; Never someone else's folder: updating and uninstalling delete folders in it.
-        ${IfNot} ${FileExists} "$INSTDIR\uninstall.exe"
+        ${IfNot} ${FileExists} "$INSTDIR\uninstall-rill.exe"
         ${AndIf} ${FileExists} "$INSTDIR\*.*"
             ${DirState} "$INSTDIR" $0
             ${If} $0 <> 0
@@ -88,14 +89,16 @@ Section
         ${EndIf}
         ; First, so that an installation that is cut off can be repeated and removed.
         SetOutPath "$INSTDIR"
-        WriteUninstaller "$INSTDIR\uninstall.exe"
+        WriteUninstaller "$INSTDIR\uninstall-rill.exe"
         ; Not into new yet: Rill takes that for a complete version when it quits.
         RMDir /r "$INSTDIR\setup"
-        SetOutPath "$INSTDIR\setup"
+        StrCpy $Target "$INSTDIR\setup"
     ${EndIf}
 
+    SetOutPath "$Target"
     ClearErrors
     File /r "${STAGE}\*"
+    WriteUninstaller "$Target\uninstall-rill.exe"      ; rill-swap puts it in place, so that updates bring theirs
     ${If} ${Errors}
         SetOutPath "$TEMP"
         RMDir /r "$INSTDIR\setup"
@@ -110,29 +113,16 @@ Section
     SetOutPath "$INSTDIR"
     InitPluginsDir
     CopyFiles /SILENT "$INSTDIR\setup\bin\rill-swap.exe" "$PLUGINSDIR\rill-swap.exe"
-    ; A virus scanner can keep files that were just written open for a moment.
-    ${For} $1 1 50
-        RMDir /r "$INSTDIR\new"
-        ClearErrors
-        Rename "$INSTDIR\setup" "$INSTDIR\new"
-        ${IfNot} ${Errors}
-            ${ExitFor}
-        ${EndIf}
-        Sleep 200
-    ${Next}
     retry:
     StrCpy $0 1
-    ${IfNot} ${FileExists} "$INSTDIR\setup\*.*"
-        ExecWait '"$PLUGINSDIR\rill-swap.exe" 0 "$INSTDIR" ${VERSION}' $0
-    ${EndIf}
+    ExecWait '"$PLUGINSDIR\rill-swap.exe" 0 "$INSTDIR" setup ${VERSION}' $0
     ${If} $0 = 3
         MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Rill is open. Close its windows, then choose Retry." /SD IDCANCEL IDRETRY retry
     ${EndIf}
     ${If} $0 <> 0
         RMDir /r "$INSTDIR\setup"
-        RMDir /r "$INSTDIR\new"
         ${IfNot} ${FileExists} "$INSTDIR\app\bin\rill.exe"
-            Delete "$INSTDIR\uninstall.exe"
+            Delete "$INSTDIR\uninstall-rill.exe"
         ${EndIf}
         !insertmacro StopWith "Rill was not installed. A file in $INSTDIR may be in use."
     ${EndIf}
@@ -143,8 +133,8 @@ Section
     WriteRegStr HKCU "${APPS}\$Folder" "DisplayIcon" "$INSTDIR\app\bin\rill.exe"
     WriteRegStr HKCU "${APPS}\$Folder" "Publisher" "Zainou s. r. o."
     WriteRegStr HKCU "${APPS}\$Folder" "InstallLocation" "$INSTDIR"
-    WriteRegStr HKCU "${APPS}\$Folder" "UninstallString" '"$INSTDIR\uninstall.exe"'
-    WriteRegStr HKCU "${APPS}\$Folder" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
+    WriteRegStr HKCU "${APPS}\$Folder" "UninstallString" '"$INSTDIR\uninstall-rill.exe"'
+    WriteRegStr HKCU "${APPS}\$Folder" "QuietUninstallString" '"$INSTDIR\uninstall-rill.exe" /S'
     WriteRegDWORD HKCU "${APPS}\$Folder" "NoModify" 1
     WriteRegDWORD HKCU "${APPS}\$Folder" "NoRepair" 1
     ${GetSize} "$INSTDIR\app" "/S=0K" $0 $1 $2
@@ -152,20 +142,26 @@ Section
     SetErrorLevel 0
 SectionEnd
 
+!macro StopIfRunning PROGRAM
+    ${If} ${FileExists} "${PROGRAM}"
+        FileOpen $0 "${PROGRAM}" a
+        IfErrors open
+        FileClose $0
+    ${EndIf}
+!macroend
+
 Section Uninstall
     ${GetFileName} "$INSTDIR" $Folder
     SetOutPath "$TEMP"
     ; Windows does not open a program for writing while it runs, and does not rename a folder with open files.
     ; Then nothing has been deleted yet.
+    RMDir /r "$INSTDIR\old"
+    retry:
+    ClearErrors
+    !insertmacro StopIfRunning "$INSTDIR\update\rill-swap.exe"
+    !insertmacro StopIfRunning "$INSTDIR\app\bin\rill.exe"
+    !insertmacro StopIfRunning "$INSTDIR\app\bin\QtWebEngineProcess.exe"
     ${If} ${FileExists} "$INSTDIR\app\*.*"
-        RMDir /r "$INSTDIR\old"
-        retry:
-        ClearErrors
-        ${If} ${FileExists} "$INSTDIR\app\bin\rill.exe"
-            FileOpen $0 "$INSTDIR\app\bin\rill.exe" a
-            IfErrors open
-            FileClose $0
-        ${EndIf}
         Rename "$INSTDIR\app" "$INSTDIR\old"
         ${If} ${Errors}
             open:
@@ -180,6 +176,6 @@ Section Uninstall
     RMDir /r "$INSTDIR\update"
     Delete "$SMPROGRAMS\$Folder.lnk"
     DeleteRegKey HKCU "${APPS}\$Folder"
-    Delete "$INSTDIR\uninstall.exe"
+    Delete "$INSTDIR\uninstall-rill.exe"
     RMDir "$INSTDIR"
 SectionEnd

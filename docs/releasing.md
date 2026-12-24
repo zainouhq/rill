@@ -35,13 +35,14 @@ Mac that has never run Rill.
 
 The Forgejo workflow **Windows download** does the same for Windows, on tags and on manual runs. It uploads the
 `Rill-windows-x64` artifact, an installer with `SHA256SUMS-windows`, only after the tests passed and the installer
-was tried. The runner's PC, with the label `windows`, needs someone logged in and the screen unlocked for the whole
-run, because the tests open windows. The [build instructions](building.md#windows-download) say what it needs.
+was tried. The runner's PC, with the label `windows`, needs Git, Node.js, someone logged in and the screen
+unlocked for the whole run, because the tests open windows. The [build instructions](building.md#windows-download)
+say what else it needs.
 
 The Windows download is not signed yet, so SmartScreen warns about it, and Smart App Control, where it is on,
 blocks it. To sign it, set the variable `RILL_WINDOWS_SIGN` in the repository's Actions settings to the
-command that signs one file. Keep the certificate and its password on the runner, not in the variable. The build
-then fails if a signature is not valid.
+command that signs one file, a script whose path has neither spaces nor quotes. Keep the certificate and its
+password on the runner, not in the variable. The build then fails if a signature is not valid.
 
 ## Assemble the release
 
@@ -64,7 +65,8 @@ one version before you tag the next. A tag's build fails if downloads.zainou.com
 
 Installed copies also rely on the following. Changing any of them leaves people on the version they have: the
 address, the file names of the AppImage, the DMG, the Windows installer and the patches, `Rill.app` at the top of
-the DMG, the installer's options `/S /PREPARE` and the `part\bin\rill.exe` that they make beside it, what
+the DMG, the installer's options `/S /PREPARE` and the `part\bin\rill.exe` that they make beside it, the
+names `rill.exe` and `QtWebEngineProcess.exe` in that `bin`, `uninstall-rill.exe` beside `bin`, what
 `rill --version` prints, the bundle identifier and the team that signs the Mac app.
 
 ## What the mirror pushes

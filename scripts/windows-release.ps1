@@ -2,9 +2,9 @@
 # checksum. It tests this build first and the finished installer afterwards.
 #   powershell -ExecutionPolicy Bypass -File scripts\windows-release.ps1
 # RILL_WINDOWS_TOOLS names another folder for Qt and NSIS than the default one. RILL_WINDOWS_SIGN is a command that
-# signs the file whose path follows it, for example a script that calls signtool with a certificate. Without it, the
-# download is not signed, and Windows warns the people who open it. Written for the PowerShell 5.1 that comes with
-# Windows.
+# signs the file whose path follows it, for example a script that calls signtool with a certificate. It cannot contain
+# quotes. Without it, the download is not signed, and Windows warns the people who open it. Written for the PowerShell
+# 5.1 that comes with Windows.
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot)
 $root = (Get-Location).Path
@@ -19,9 +19,16 @@ function Invoke-Checked([string]$Program) {
     if ($LASTEXITCODE) { Fail "$Program failed with exit code $LASTEXITCODE" }
 }
 
+if ($sign -like '*"*') { Fail 'RILL_WINDOWS_SIGN contains quotes' }
 # Windows shows no windows on a locked screen, and the QML tests would wait for theirs.
-$session = (Get-Process -Id $PID).SessionId
-if (Get-Process LogonUI -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $session }) { Fail 'unlock the screen first' }
+function Assert-Unlocked {
+    $session = (Get-Process -Id $PID).SessionId
+    if (Get-Process LogonUI -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $session }) { Fail 'unlock the screen first' }
+}
+Assert-Unlocked
+# Until this process ends, the screen does not go off and lock because nobody touches the computer.
+Add-Type -Namespace Rill -Name Power -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint state);'
+[void][Rill.Power]::SetThreadExecutionState(2147483651)     # continuous, system and display
 
 . "$PSScriptRoot\windows-compiler.ps1"
 if (Test-Path $build) { Remove-Item -Recurse -Force $build }
@@ -32,6 +39,7 @@ $env:PATH = "$qt\bin;$path"
 Invoke-Checked cmake -S . -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release -DRILL_BUILD_TESTS=ON -DRILL_UPDATES=ON "-DCMAKE_PREFIX_PATH=$qt"
 Invoke-Checked cmake --build $build
 # The QML tests open windows and take the keyboard, so leave the computer alone meanwhile.
+Assert-Unlocked
 Invoke-Checked ctest --test-dir $build --output-on-failure --no-tests=error
 Invoke-Checked cmake --install $build --prefix $stage
 $env:PATH = $path
@@ -94,8 +102,12 @@ try {
     if ($LASTEXITCODE) { Fail 'the installed Rill cannot import feeds' }
     $feeds = & $app --db "$library\rill.db" feeds --json | ConvertFrom-Json
     if ($LASTEXITCODE -or -not $feeds) { Fail 'the installed Rill does not list its feeds' }
+    # How installed copies get this version.
+    Copy-Item "$dist\$name" "$library\Rill-setup.exe"
+    $setup = Start-Process "$library\Rill-setup.exe" '/S /PREPARE' -Wait -PassThru
+    if ($setup.ExitCode -or (& "$library\part\bin\rill.exe" --version) -ne "rill $version") { Fail 'the installer cannot prepare an update' }
     if ($sign) {
-        foreach ($file in "$dist\$name", $app, "$folder\app\bin\rill-swap.exe", "$folder\uninstall.exe") {
+        foreach ($file in "$dist\$name", $app, "$folder\app\bin\rill-swap.exe", "$folder\uninstall-rill.exe") {
             $status = (Get-AuthenticodeSignature $file).Status
             if ($status -ne 'Valid') { Fail "the signature of $file is not valid: $status" }
         }
@@ -103,10 +115,10 @@ try {
 } finally {
     $env:PATH = $path
     $env:USERPROFILE = $userProfile
-    if (Test-Path "$folder\uninstall.exe") {
+    if (Test-Path "$folder\uninstall-rill.exe") {
         # _?= keeps the uninstaller from continuing in a copy of itself that nothing waits for.
-        $removed = Start-Process "$folder\uninstall.exe" "/S _?=$folder" -Wait -PassThru
-        if (-not $removed.ExitCode) { Remove-Item "$folder\uninstall.exe" -ErrorAction SilentlyContinue; Remove-Item $folder }
+        $removed = Start-Process "$folder\uninstall-rill.exe" "/S _?=$folder" -Wait -PassThru
+        if (-not $removed.ExitCode) { Remove-Item "$folder\uninstall-rill.exe" -ErrorAction SilentlyContinue; Remove-Item $folder }
     }
     Remove-Item -Recurse -Force $library
 }

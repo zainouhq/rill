@@ -31,7 +31,6 @@ $suffix = '-Windows-Windows_11_24H2-MSVC2022-Windows-Windows_11_24H2-X86_64.7z'
 Get-Archive "$base.${kit}qtbase$suffix" 7e96dac9569f350c4e328be9f4a53ed18175ebfeec3e997cdd16832582ceb71e "$work\qt"
 Get-Archive "$base.${kit}qtdeclarative$suffix" 00e0c3b59893fdb19379a50d695a795ba0264c5038c99b6f291f5b42752ebbe1 "$work\qt"
 Get-Archive "$base.${kit}qtsvg$suffix" a45551f4e5876ad1b2cd8d969967f78f5040f3c31cf9991892a3da130b8ee739 "$work\qt"
-Get-Archive "$base.${kit}qttranslations$suffix" 716a4c98a0a9db9f1ef043be44eac7a711e165f19e7b882625ba311617298a3e "$work\qt"
 Get-Archive "$base.addons.qtimageformats.${kit}qtimageformats$suffix" 5f757033000aba6f7e60b0886333c2baf8fd81b94be0f4d7bd48e4732b094612 "$work\qt"
 Get-Archive "$base.addons.qtpositioning.${kit}qtpositioning$suffix" eb35554aded37863f12d15e382f591cefaee5e6d56fa6e377b9b90b9c87997fe "$work\qt"
 Get-Archive "$base.addons.qtwebchannel.${kit}qtwebchannel$suffix" 9c6f579a830adce714e60d888b93619cc1cc0ab5294b88dc9d5d4aa63c126355 "$work\qt"

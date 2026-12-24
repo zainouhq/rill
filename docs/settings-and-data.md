@@ -57,7 +57,10 @@ updates**. If Rill can't write to the folder it is in, it says so and offers the
 a version can't be installed, and tries that version again after a week or when you choose **Check for updates**.
 On macOS and Windows, an update waits until the last window closes if you have several libraries open.
 
-On Windows, remove Rill in **Settings → Apps**. Your library, accounts and settings stay.
+On Windows, if a file of Rill is in use as it closes, the old version stays and the update is tried again the next
+time. If Rill ever does not open after an update, run the installer again.
+
+To remove Rill from Windows, use **Settings → Apps**. Your library, accounts and settings stay.
 
 A package updates with your system, and a build of your own when you rebuild it. Neither has these settings.
 

@@ -39,7 +39,7 @@ class TestWindowsInstaller : public QObject {
         return QFile::copy(FAKE_RILL, file) ? file : QString();
     }
     int swap(const QStringList& more = {}, qint64 pid = 0) const {
-        return QProcess::execute(RILL_SWAP, QStringList{QString::number(pid), QDir::toNativeSeparators(folder), "99.0.0"} + more);
+        return QProcess::execute(RILL_SWAP, QStringList{QString::number(pid), QDir::toNativeSeparators(folder), "new", "99.0.0"} + more);
     }
 
 private slots:
@@ -121,6 +121,53 @@ private slots:
         QCOMPARE(swap(), 1);                               // nothing is prepared
         QCOMPARE(version("app"), "99.0.0");
     }
+    void bringsItsUninstaller() {
+        place("new", "99.0.0");
+        write(folder + "/uninstall-rill.exe", "old");
+        write(folder + "/new/uninstall-rill.exe", "new");
+        QCOMPARE(swap(), 0);
+        QCOMPARE(read(folder + "/uninstall-rill.exe"), "new");
+    }
+    void swapsOneAtATime() {
+        place("new", "99.0.0");
+        QProcess first, second;
+        const QStringList arguments{"0", QDir::toNativeSeparators(folder), "new", "99.0.0"};
+        first.start(RILL_SWAP, arguments);
+        second.start(RILL_SWAP, arguments);
+        QVERIFY(first.waitForFinished() && second.waitForFinished());
+        QCOMPARE(first.exitCode() + second.exitCode(), 1);     // one had nothing left to do
+        QCOMPARE(version("app"), "99.0.0");
+        QVERIFY(!QFileInfo::exists(folder + "/old"));
+    }
+    // Rill quits and swaps its update in while the installer waits for that.
+    void theInstallerKeepsItsOwnVersion() {
+        place("new", "98.0.0");
+        place("setup", "99.0.0");
+        QCOMPARE(QProcess::execute(RILL_SWAP, {"0", QDir::toNativeSeparators(folder), "new", "98.0.0"}), 0);
+        QCOMPARE(version("app"), "98.0.0");
+        place("new", "97.0.0");
+        QCOMPARE(QProcess::execute(RILL_SWAP, {"0", QDir::toNativeSeparators(folder), "setup", "99.0.0"}), 0);
+        QCOMPARE(version("app"), "99.0.0");
+        QCOMPARE(QDir(folder).entryList(QDir::Dirs | QDir::NoDotAndDotDot), QStringList{"app"});
+    }
+    void restarts_data() {
+        QTest::addColumn<bool>("works");
+        QTest::newRow("into the new version") << true;
+        QTest::newRow("into the old one if the new one does not start") << false;
+    }
+    void restarts() {
+        QFETCH(bool, works);
+        place("new", "99.0.0");
+        if (!works) {
+            QVERIFY(QFile::remove(folder + "/new/bin/rill.exe"));
+            write(folder + "/new/bin/rill.exe", "not a program");
+        }
+        QCOMPARE(QProcess::execute(QCoreApplication::applicationFilePath(), {"--restart", folder}), 0);
+        const QString opened = folder + "/app/bin/opened.txt";
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(opened), 20000);
+        QCOMPARE(read(opened), "--db\nC:\\my library.db");
+        QCOMPARE(version("app"), works ? "99.0.0" : rill::version());
+    }
     void finishesASwapThatWasCutOff() {
         QVERIFY(QDir().rename(folder + "/app", folder + "/old"));
         place("new", "99.0.0");
@@ -135,7 +182,7 @@ private slots:
         QVERIFY(running.waitForReadyRead());
         const QStringList again{"--db", "C:\\Žofia's \"best\" library\\", "", "a\\\\\"b", "%PATH% & more"};
         QProcess helper;
-        helper.start(RILL_SWAP, QStringList{QString::number(running.processId()), QDir::toNativeSeparators(folder), "99.0.0", "--start"} + again);
+        helper.start(RILL_SWAP, QStringList{QString::number(running.processId()), QDir::toNativeSeparators(folder), "new", "99.0.0", "--start"} + again);
         QVERIFY(helper.waitForStarted());
         QVERIFY(!helper.waitForFinished(1500));
         QCOMPARE(version("app"), rill::version());
@@ -197,5 +244,15 @@ private slots:
     void onlyInstalledCopiesUpdate() { QVERIFY(!installerForThisCopy({})); }
 };
 
-QTEST_GUILESS_MAIN(TestWindowsInstaller)
+int main(int argc, char* argv[]) {
+    QCoreApplication app(argc, argv);
+    const QStringList arguments = app.arguments();
+    if (arguments.value(1) == u"--restart") {      // as Rill does when it quits
+        SetErrorMode(SEM_FAILCRITICALERRORS);
+        const auto installer = windowsInstaller(arguments.value(2), {});
+        return installer->reopen({"--db", "C:\\my library.db"}) && installer->finish("99.0.0").isEmpty() ? 0 : 1;
+    }
+    TestWindowsInstaller test;
+    return QTest::qExec(&test, argc, argv);
+}
 #include "tst_windowsinstaller.moc"

@@ -10,6 +10,8 @@ jobs:
   installer:
     runs-on: windows
     timeout-minutes: 120
+    env:
+      PSExecutionPolicyPreference: Bypass     # Windows runs no scripts by default
     steps:
       - uses: https://data.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
