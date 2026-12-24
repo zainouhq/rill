@@ -18,7 +18,7 @@ the next action after each transition, including when you interrupt one.
 | 6 | Selecting an article | Article fades over 180 ms and rises 8 px over 220 ms. Rapid J/K and a click leave the same story highlighted and displayed. | [ ] |
 | 7 | Row swipe right / left | icon scales 0.6→1 and overshoots 1.15 past 64 px; release past threshold toggles read / star; row springs back | [ ] |
 | 8 | Unread dot on read | scale 1→0.4 and fade over 200 ms | [ ] |
-| 9 | Unread badge count | digits roll vertically over 200 ms; badge scales away at 0 | [ ] |
+| 9 | Unread badge count | only the digits that change slide and cross-fade over 200 ms, down when the count falls and up when it grows; quick changes go straight to the latest count; at 0 the last number scales away | [ ] |
 | 10 | Pull to refresh | indicator rotates with pull, spins while syncing, list springs back | [ ] |
 | 11 | Reader View (T) / Bionic (Shift+B) | snapshot cross-fade over 200 ms | [ ] |
 | 12 | Folder collapse (X) | chevron rotates 90° over 180 ms; rows fade/displace over 220 ms | [ ] |
