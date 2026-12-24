@@ -74,8 +74,9 @@ $entry = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$name0"
 $library = Join-Path ([IO.Path]::GetTempPath()) "rill-check-$([guid]::NewGuid())"
 if (Test-Path $folder) { Fail "$folder is left from an earlier check. Uninstall $name0 in Settings > Apps first" }
 $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"      # no Qt
+$userProfile = $env:USERPROFILE
 try {
-    [void](New-Item -ItemType Directory $library)
+    foreach ($part in 'Roaming', 'Local') { [void](New-Item -ItemType Directory "$library\AppData\$part") }
     # /D= takes the rest of the line as it is, without quotes.
     $setup = Start-Process "$dist\$name" "/S /D=$folder" -Wait -PassThru
     if ($setup.ExitCode) { Fail "the installer failed with exit code $($setup.ExitCode)" }
@@ -84,6 +85,7 @@ try {
     if ($answer -ne "rill $version") { Fail "the installed Rill says '$answer'" }
     if (-not (Test-Path $shortcut)) { Fail 'the Start menu has no entry' }
     if ((Get-ItemProperty $entry).DisplayVersion -ne $version) { Fail 'Settings > Apps does not show the version' }
+    $env:USERPROFILE = $library      # Windows derives the folders for Rill's settings and caches from it
     & $app --db "$library\rill.db" --import "$root\tests\fixtures\opml\nested.opml"
     if ($LASTEXITCODE) { Fail 'the installed Rill cannot import feeds' }
     $feeds = & $app --db "$library\rill.db" feeds --json | ConvertFrom-Json
@@ -96,6 +98,7 @@ try {
     }
 } finally {
     $env:PATH = $path
+    $env:USERPROFILE = $userProfile
     if (Test-Path "$folder\uninstall.exe") {
         # _?= keeps the uninstaller from continuing in a copy of itself that nothing waits for.
         $removed = Start-Process "$folder\uninstall.exe" "/S _?=$folder" -Wait -PassThru
